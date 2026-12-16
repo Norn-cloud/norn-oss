@@ -54,7 +54,6 @@ fn dirty_column_majority_infers_type_and_quarantines_outlier() {
         "expected QuarantineRow with type_outlier in emitted TS:\n{ts}"
     );
 
-    // Below 20 non-null rows, dirty cell stays strict Text (no premature majority guess).
     let mut small = String::from("id,amount\n");
     for i in 1_u32..=10 {
         writeln!(small, "S{i},{i}").expect("write row");
@@ -66,7 +65,6 @@ fn dirty_column_majority_infers_type_and_quarantines_outlier() {
     assert_eq!(small_amount["kind"], "text");
     assert_eq!(small_amount["typeOutlierRows"], 0);
 
-    // Decimal outlier on a majority-typed Int column is quarantined and excluded from numericStats.
     let mut dec_csv = String::from("id,qty\n");
     for i in 1_u32..=20 {
         writeln!(dec_csv, "Q{i},{}", i.saturating_mul(10)).expect("write int row");
@@ -121,7 +119,6 @@ id,tier,price
     assert_eq!(top_values.len(), 5);
     assert_eq!(top_values[0], json!({"value": "gold", "count": 3}));
     assert_eq!(top_values[1], json!({"value": "silver", "count": 2}));
-    // Deterministic alphabetical tie-break among count==1 values: amber, bronze, diamond.
     assert_eq!(top_values[2], json!({"value": "amber", "count": 1}));
     assert_eq!(top_values[3], json!({"value": "bronze", "count": 1}));
     assert_eq!(top_values[4], json!({"value": "diamond", "count": 1}));
@@ -138,7 +135,6 @@ id,tier,price
         })
     );
 
-    // Exact odd-sum midpoint on decimal scale 2: median of 10.00 and 10.01 is "10.005".
     let mid_csv = "id,val\n1,10.00\n2,10.01\n";
     let mid_sample = from_delimited("mid", mid_csv, ',').expect("parse mid");
     let mid_doc = report_json(analyze("shop", vec![mid_sample]).expect("analyze mid"));
@@ -187,21 +183,17 @@ id,iso_d,compact_d,slash_ymd,slash_mdy,slash_dmy,ambig_d,mixed_d,bad_year,ts_fra
     assert_eq!(find_col(&doc, "events", "ts_frac")["kind"], "instant");
     assert_eq!(find_col(&doc, "events", "ts_frac")["dateFormat"], "rfc3339");
 
-    // Ambiguous MM/DD vs DD/MM must be explicitly refused rather than guessed.
     let ambig = find_col(&doc, "events", "ambig_d");
     assert_eq!(ambig["kind"], "text");
     assert_eq!(ambig["ambiguousDateFormat"], true);
 
-    // Mixed shapes flagged and kept as text.
     let mixed = find_col(&doc, "events", "mixed_d");
     assert_eq!(mixed["kind"], "text");
     assert_eq!(mixed["mixedDateFormats"], true);
 
-    // Impossible years rejected.
     let bad_year = find_col(&doc, "events", "bad_year");
     assert_eq!(bad_year["kind"], "text");
 
-    // UUID, ULID, and currency-symbol detection.
     assert_eq!(find_col(&doc, "events", "ext_uuid")["valueFormat"], "uuid");
     assert_eq!(find_col(&doc, "events", "ext_ulid")["valueFormat"], "ulid");
     let display_price = find_col(&doc, "events", "display_price");
@@ -244,7 +236,6 @@ fn dense_integer_coincidence_guard_and_schema_twin_isolation() {
     let doc = report_json(analyze("crm", samples).expect("analyze"));
     let links = doc["links"].as_array().expect("links");
 
-    // Name-aligned user_id -> users.id MUST link with structured FkEvidence.
     let user_link = links
         .iter()
         .find(|l| l["dataset"] == "tickets" && l["column"] == "user_id")
@@ -255,14 +246,12 @@ fn dense_integer_coincidence_guard_and_schema_twin_isolation() {
     assert_eq!(user_link["evidence"]["maxFanout"], 1);
     assert_eq!(user_link["evidence"]["orphanRows"], 0);
 
-    // Small integer priority_code and rank_no MUST NOT link to users.id or tickets.id.
     assert!(
         !links.iter().any(|l| l["dataset"] == "tickets"
             && (l["column"] == "priority_code" || l["column"] == "rank_no")),
         "dense integer coincidence guard failed to reject status/rank codes: {links:?}"
     );
 
-    // Schema twins must never cross-link across old/new or v1/v2.
     assert!(
         !links.iter().any(
             |l| (l["dataset"] == "old_orders" && l["target"] == "new_orders")
@@ -273,7 +262,6 @@ fn dense_integer_coincidence_guard_and_schema_twin_isolation() {
         "schema twins must never cross-link: {links:?}"
     );
 
-    // Versioned child tables link only within their matching generation.
     let v1_link = links
         .iter()
         .find(|l| l["dataset"] == "order_items_v1" && l["column"] == "order_id")
@@ -729,7 +717,6 @@ fn untagged_child_links_to_live_parent_not_archive_or_old_twins() {
         "live child must link to live orders, never archive_orders or old_orders: {links:?}"
     );
 
-    // Cross-tag `new_orders` sorts alphabetically before `orders` but must lose to same-generation `orders`.
     let with_new = vec![
         from_delimited("new_orders", orders_csv, ',').expect("new_orders"),
         from_delimited("order_items", items_csv, ',').expect("order_items"),
@@ -785,7 +772,6 @@ fn drifted_overridden_steward_entries_fail_closed_on_emission() {
         e.override_spec = Some(law_override.clone());
     }
 
-    // Drift both bindings: customer_code int -> text, amount int -> decimal.
     let customers_v2 = "customer_code,name\nC101,Acme\nC102,Beta\nC103,Gamma\n";
     let orders_v2 = "id,customer_code,amount\nO1,C101,100.50\nO2,C102,200.50\nO3,C103,300.50\n";
     let run2 = analyze_with_steward(

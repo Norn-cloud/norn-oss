@@ -1,5 +1,3 @@
-//! Static `TypeScript` module and JSX message extraction backed by `tsrs_parser`.
-
 use tsrs_ast::{ExternalModuleIndicatorOptions, Kind, Node, SourceFile, SourceFileParseOptions};
 use tsrs_core::arena::Region;
 use tsrs_core::{P, ensure_script_kind_from_file_name, tspath};
@@ -71,16 +69,42 @@ fn synthetic_virtual_file_name(file_name: &str) -> &'static str {
     }
 }
 
-/// Top-level static module import metadata extracted from one `TypeScript` file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleImports {
-    /// Relative (`./` and `../`) module specifiers in source order.
     pub relative: Vec<String>,
-    /// Legacy flag retained for CLI cache compatibility; always `false` in v2.
     pub needs_full_effect: bool,
 }
 
-/// Extracts static relative (`./` and `../`) module specifiers from one `TypeScript` file.
+#[must_use]
+pub(crate) fn extract_module_imports_from_sf(source_file: P<SourceFile>) -> ModuleImports {
+    let mut relative = Vec::new();
+    for &stmt in source_file.statements.nodes() {
+        let Some(specifier) = statement_module_specifier(stmt) else {
+            continue;
+        };
+        if specifier.kind() != Kind::StringLiteral {
+            continue;
+        }
+        let raw = node_text_static(source_file, specifier);
+        if !is_properly_terminated_string_literal(raw) {
+            continue;
+        }
+        let start = node_start(source_file, specifier);
+        let end = node_end(specifier);
+        if has_parse_error_in_span(source_file, start, end) {
+            continue;
+        }
+        let decoded = specifier.text();
+        if decoded.starts_with("./") || decoded.starts_with("../") {
+            relative.push(decoded.to_owned());
+        }
+    }
+    ModuleImports {
+        relative,
+        needs_full_effect: false,
+    }
+}
+
 #[must_use]
 pub fn extract_module_imports(source: &str, file_name: &str) -> ModuleImports {
     let effective_name = synthetic_virtual_file_name(file_name);
@@ -95,62 +119,22 @@ pub fn extract_module_imports(source: &str, file_name: &str) -> ModuleImports {
         };
         let script_kind = ensure_script_kind_from_file_name(effective_name);
         let source_file = parse_source_file_owned(opts, source.to_owned(), script_kind);
-
-        let mut relative = Vec::new();
-        for &stmt in source_file.statements.nodes() {
-            let Some(specifier) = statement_module_specifier(stmt) else {
-                continue;
-            };
-            if specifier.kind() != Kind::StringLiteral {
-                continue;
-            }
-            let raw = node_text_static(source_file, specifier);
-            if !is_properly_terminated_string_literal(raw) {
-                continue;
-            }
-            let start = node_start(source_file, specifier);
-            let end = node_end(specifier);
-            if has_parse_error_in_span(source_file, start, end) {
-                continue;
-            }
-            let decoded = specifier.text();
-            if decoded.starts_with("./") || decoded.starts_with("../") {
-                relative.push(decoded.to_owned());
-            }
-        }
-        ModuleImports {
-            relative,
-            needs_full_effect: false,
-        }
+        extract_module_imports_from_sf(source_file)
     }
 }
 
-/// Extracts static relative (`./` and `../`) module specifiers from top-level
-/// `TypeScript` `import` and `export ... from` declarations using `tsrs_parser`.
-///
-/// Parses `source` with the `ScriptKind` inferred from `file_name` (such as
-/// `.ts` versus `.tsx`), walks top-level `ImportDeclaration` and
-/// `ExportDeclaration` statements, skips missing, unterminated, or malformed
-/// string literals, and returns the AST-decoded `UTF-8` specifiers (with
-/// `ECMA-262` escapes such as `\x..`, `\uXXXX`, and `\u{...}` decoded) in
-/// source order.
 #[must_use]
 pub fn extract_relative_module_specifiers(source: &str, file_name: &str) -> Vec<String> {
     extract_module_imports(source, file_name).relative
 }
 
-/// A scanned `<T>` UI string call site from `.tsx` / `.ts` source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedUiString {
-    /// UI namespace (from `ns="..."` / `namespace="..."`, else `default_namespace`).
     pub namespace: String,
-    /// Deterministic GT-compatible message id (`norn_ir::widget_message_id`).
     pub content_hash: String,
-    /// Trimmed source text inside `<T>...</T>`.
     pub text: String,
 }
 
-/// Extract paired JSX `<T>` messages in source order, including literal expression attributes.
 #[must_use]
 pub fn scan_t_call_sites(source: &str, default_namespace: &str) -> Vec<ExtractedUiString> {
     let effective_name = "/input.tsx";

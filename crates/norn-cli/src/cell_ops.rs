@@ -1,60 +1,55 @@
-//! Local operator cell operations folded into `norn cell`:
-//! - `norn cell backup` (`norn-cell::export` + `norn-cell::restore`)
-//! - `norn cell restore` (`norn-cell::restore`, replacing standalone `norn-cell-restore`)
-//! - `norn cell verify-proof` (`norn-cell::transparency` RFC 6962 proofs)
-
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 
-/// Export a cell's proven commit journal to a content-addressed backup directory.
+#[doc = " Export a cell's proven commit journal to a content-addressed backup directory."]
 #[derive(Debug, Args)]
 pub(super) struct BackupArgs {
-    /// Path to the source SQLite cell file (opened read-only).
+    #[doc = " Path to the source SQLite cell file (opened read-only)."]
     pub(super) source: PathBuf,
-    /// Output directory for `manifest.json` and `commits/<hash>.json`.
+    #[doc = " Output directory for `manifest.json` and `commits/<hash>.json`."]
     pub(super) out_dir: PathBuf,
-    /// Print the machine-readable JSON backup report.
+    #[doc = " Print the machine-readable JSON backup report."]
     #[arg(long)]
     pub(super) json: bool,
 }
 
-/// Mode for `norn cell restore`.
+#[doc = " Mode for `norn cell restore`."]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub(super) enum RestoreMode {
-    /// Rebuild the proven commit prefix into an absent target SQLite file.
+    #[doc = " Rebuild the proven commit prefix into an absent target SQLite file."]
     #[default]
     Restore,
-    /// Diagnose history proof boundaries without writing a target file.
+    #[doc = " Diagnose history proof boundaries without writing a target file."]
     Diagnose,
 }
 
-/// Diagnose or rebuild the proven prefix of a SQLite cell into an absent target file.
+#[doc = " Diagnose or rebuild the proven prefix of a SQLite cell into an absent target file."]
 #[derive(Debug, Args)]
 pub(super) struct RestoreArgs {
-    /// Path to the source SQLite cell file (opened read-only).
+    #[doc = " Path to the source SQLite cell file (opened read-only)."]
     pub(super) source: PathBuf,
-    /// Absent target SQLite path to rebuild into (required when `--mode restore`).
+    #[doc = " Absent target SQLite path to rebuild into (required when `--mode restore`)."]
     #[arg(long)]
     pub(super) target: Option<PathBuf>,
-    /// Staging directory for the verified export journal (required when `--mode restore`).
+    #[doc = " Staging directory for the verified export journal (required when `--mode restore`)."]
     #[arg(long)]
     pub(super) staging: Option<PathBuf>,
-    /// Acknowledge restoring through exactly this diagnosed commit sequence.
+    #[doc = " Acknowledge restoring through exactly this diagnosed commit sequence."]
     #[arg(long)]
     pub(super) through: Option<u64>,
-    /// Operation mode: `restore` (default) or `diagnose`.
+    #[doc = " Operation mode: `restore` (default) or `diagnose`."]
     #[arg(long, value_enum, default_value_t = RestoreMode::Restore)]
     pub(super) mode: RestoreMode,
-    /// Print the machine-readable JSON restore/diagnosis report.
+    #[doc = " Print the machine-readable JSON restore/diagnosis report."]
     #[arg(long)]
     pub(super) json: bool,
 }
 
-/// Verify an RFC 6962 receipt inclusion or append-only consistency proof.
+#[doc = " Verify an RFC 6962 receipt inclusion or append-only consistency proof."]
 #[derive(Debug, Args)]
 pub(super) struct VerifyProofArgs {
-    /// Print the machine-readable JSON verification report.
+    #[doc = " Print the machine-readable JSON verification report."]
     #[arg(long)]
     pub(super) json: bool,
     #[command(subcommand)]
@@ -63,39 +58,39 @@ pub(super) struct VerifyProofArgs {
 
 #[derive(Debug, Subcommand)]
 pub(super) enum ProofKind {
-    /// Verify a receipt's inclusion in a retained RFC 6962 checkpoint.
+    #[doc = " Verify a receipt's inclusion in a retained RFC 6962 checkpoint."]
     Inclusion {
-        /// Base64-encoded 32-byte SHA-256 Merkle root hash of the checkpoint.
+        #[doc = " Base64-encoded 32-byte SHA-256 Merkle root hash of the checkpoint."]
         #[arg(long)]
         root: String,
-        /// Number of committed receipt leaves in the checkpoint.
+        #[doc = " Number of committed receipt leaves in the checkpoint."]
         #[arg(long)]
         tree_size: u64,
-        /// Canonical committed receipt hash (leaf value).
+        #[doc = " Canonical committed receipt hash (leaf value)."]
         #[arg(long)]
         receipt_hash: String,
-        /// Zero-based receipt index.
+        #[doc = " Zero-based receipt index."]
         #[arg(long)]
         index: u64,
-        /// Base64-encoded concatenated 32-byte audit-path hashes.
+        #[doc = " Base64-encoded concatenated 32-byte audit-path hashes."]
         #[arg(long)]
         proof: String,
     },
-    /// Verify append-only consistency between two retained RFC 6962 checkpoints.
+    #[doc = " Verify append-only consistency between two retained RFC 6962 checkpoints."]
     Consistency {
-        /// Base64-encoded 32-byte SHA-256 root hash of the earlier checkpoint.
+        #[doc = " Base64-encoded 32-byte SHA-256 root hash of the earlier checkpoint."]
         #[arg(long)]
         old_root: String,
-        /// Tree size of the earlier nonempty checkpoint.
+        #[doc = " Tree size of the earlier nonempty checkpoint."]
         #[arg(long)]
         old_size: u64,
-        /// Base64-encoded 32-byte SHA-256 root hash of the newer checkpoint.
+        #[doc = " Base64-encoded 32-byte SHA-256 root hash of the newer checkpoint."]
         #[arg(long)]
         new_root: String,
-        /// Tree size of the newer checkpoint.
+        #[doc = " Tree size of the newer checkpoint."]
         #[arg(long)]
         new_size: u64,
-        /// Base64-encoded concatenated 32-byte consistency-path hashes.
+        #[doc = " Base64-encoded concatenated 32-byte consistency-path hashes."]
         #[arg(long)]
         proof: String,
     },

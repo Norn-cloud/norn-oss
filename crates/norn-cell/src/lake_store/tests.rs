@@ -1,5 +1,3 @@
-//! Tests for lake segment manifests, CAS publication, pin-safe GC, and authenticated block cache.
-
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,
@@ -200,7 +198,6 @@ fn crash_before_manifest_publish_is_invisible_and_retry_is_idempotent() {
             .await
             .expect("gen1");
 
-        // Crash simulation: publish segment object for v2, but do NOT advance manifest.
         let bytes_v2 = deterministic_bytes(9_000, 22);
         let idx_v2_first = cas
             .publish_immutable_segment("segments/v2.parquet", &bytes_v2, MIN_BLOCK_SIZE)
@@ -211,14 +208,12 @@ fn crash_before_manifest_publish_is_invisible_and_retry_is_idempotent() {
         assert_eq!(visible.manifest.generation, 1);
         assert_eq!(visible.manifest.segments.len(), 1);
 
-        // Retry with identical bytes succeeds idempotently.
         let idx_v2_retry = cas
             .publish_immutable_segment("segments/v2.parquet", &bytes_v2, MIN_BLOCK_SIZE)
             .await
             .expect("idempotent retry");
         assert_eq!(idx_v2_retry, idx_v2_first);
 
-        // Retry with different bytes at the same immutable path fails closed.
         let conflicting = deterministic_bytes(9_000, 99);
         assert!(
             matches!(
@@ -446,7 +441,6 @@ fn lru_eviction_strictly_respects_max_bytes() {
     assert_eq!(cache.stats().cached_bytes, budget);
     assert_eq!(cache.stats().evictions, 0);
 
-    // Touch block 0 so block 1 becomes least recently used.
     assert_eq!(
         cache
             .get(&idx.whole_sha256, 0, &idx.block_sha256s[0])
@@ -631,7 +625,6 @@ fn multi_block_unaligned_boundaries_empty_and_oob_ranges() {
         assert_eq!(mid, raw[4_096..8_192]);
         assert_eq!(reader.stats().remote_gets, 1);
 
-        // Block 1 is warm; blocks 0 and 2 are fetched separately without refetching block 1.
         let unaligned = reader
             .read_verified_range(&desc, 3_000, 9_500)
             .await

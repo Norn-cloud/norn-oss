@@ -1,6 +1,3 @@
-//! Lowercase hexadecimal for canonical byte strings.
-
-/// Encode bytes as two lowercase hexadecimal digits per byte.
 #[must_use]
 pub fn encode(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(bytes.len().saturating_mul(2));
@@ -8,7 +5,6 @@ pub fn encode(bytes: &[u8]) -> String {
     text
 }
 
-/// Append two lowercase hexadecimal digits per byte to existing text.
 pub fn append(text: &mut String, bytes: &[u8]) {
     for &byte in bytes {
         text.push(digit(byte >> 4));
@@ -16,7 +12,6 @@ pub fn append(text: &mut String, bytes: &[u8]) {
     }
 }
 
-/// Decode exactly `N` bytes, refusing uppercase, non-hex and incorrect lengths.
 #[must_use]
 pub fn decode<const N: usize>(text: &str) -> Option<[u8; N]> {
     let (pairs, rest) = text.as_bytes().as_chunks::<2>();

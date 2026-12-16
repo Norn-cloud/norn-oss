@@ -18,24 +18,18 @@ Verus, Spock, and cargo; pass `--no-proofs` or `--no-cargo` to opt out). Use
 `norn-gate check --base REF` to compare against the integration base and
 `norn-gate report --tests` for clones, complexity, and test structure.
 
-## Production AST guards
+## Source comments
 
-The following source checks run with `--no-cargo`.
-Test and Kani configurations and files under `tests/`, `benches/`, and
-`examples/` are outside their scope.
-
-- `perf-antipatterns` detects repeated linear scans, heavyweight calls, and
-  SQL calls in loops and common iterator callbacks. For a justified exception,
-  use `// norn-guard: allow-perf-antipattern` or the narrower
-  `// norn-guard: allow-loop-sql` on the finding's line or the preceding line.
-- `no-float-money` detects floating-point types and casts in monetary modules.
-  Use `// norn-guard: allow-float` on the finding's line or the preceding line
-  for a justified non-monetary value.
-- `dead-enum-variants` checks domain enums in `norn-kernel`, `norn-cell`, and
-  `norn-cell-do` for source references outside the enum declaration. A serde
-  derive alone does not count as a reference.
-
-Append the reason to a suppression comment.
+`source-comments` runs in `norn-gate check`, `local` and `lint`. It lexes Rust
+sources across the checkout, including tests, examples and the guard itself.
+Rust doc attributes are reserved for executable doctests and inputs to CLI,
+schema and binding generators. Put behavioral constraints in executable checks.
+The scripts guard checks JavaScript, TypeScript, Python, Dockerfiles, Lean,
+Spock and Quint. Run `bun tools/lint/api.mjs --write` after changing public
+TypeScript declarations. The guard checks the generated references and hover
+text against the current exports and fields.
+Quoted text and raw strings remain data. The production AST guard checks
+floating-point types in monetary modules without inline overrides.
 
 ## Typed inputs and test evidence
 

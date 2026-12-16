@@ -1,5 +1,3 @@
-//! Grouped commit admission options, link reads, dispatch lineage, committed reads, and action definitions fence.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -230,7 +228,6 @@ impl Drop for ActionDefinitionsGuard {
 }
 
 impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
-    /// Run an action under the definitions version that supplied its authority.
     pub fn with_definitions_version<T>(
         &mut self,
         expected: u64,
@@ -326,11 +323,6 @@ where
     C: Serialize + DeserializeOwned,
     I: Serialize + DeserializeOwned,
 {
-    /// Record a refused timer and consume its incarnation only while the
-    /// entire ledger is still at the head observed before evaluating the guard.
-    ///
-    /// # Errors
-    /// A concurrent change, a superseded timer, or a store failure.
     pub fn commit_timer_refusal(
         &mut self,
         due: &DueTimer<I>,
@@ -374,7 +366,6 @@ fn is_host_bookkeeping_event(event: &norn_ir::RuntimeValue) -> bool {
 impl<E: DeserializeOwned, C: DeserializeOwned, I: DeserializeOwned, S: SqlEngine>
     SqliteCell<E, C, I, S>
 {
-    /// The pending commands, oldest first.
     pub fn pending_commands(&self) -> Result<Vec<Command<C>>, CellError> {
         self.store
             .read()
@@ -384,7 +375,6 @@ impl<E: DeserializeOwned, C: DeserializeOwned, I: DeserializeOwned, S: SqlEngine
             .collect()
     }
 
-    /// The pending timers, ordered by id.
     pub fn pending_timers(&self) -> Result<Vec<DueTimer<I>>, CellError> {
         let mut timers = self
             .store
@@ -402,13 +392,6 @@ impl<E: DeserializeOwned, C: DeserializeOwned, I: DeserializeOwned, S: SqlEngine
         Ok(timers)
     }
 
-    /// Every committed ledger entry, in order.
-    ///
-    /// Host bookkeeping events (such as `norn.action.timer.refused/v1`,
-    /// `definitions.installed`, `definitions.readmitted`, `quantity.transition`,
-    /// and store format boundary records) are decoded when `E` accepts them and
-    /// otherwise omitted from the typed event list while keeping their
-    /// `CommitRecord` and consumed timer metadata.
     pub fn commits(&self) -> Result<Vec<CommitRecord<E>>, CellError> {
         let reader = self.store.read();
         let mut events: BTreeMap<u64, Vec<E>> = BTreeMap::new();
@@ -442,13 +425,6 @@ impl<E: DeserializeOwned, C: DeserializeOwned, I: DeserializeOwned, S: SqlEngine
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    /// Up to `limit` v2 action timers (`norn.action.timer/v1`) due at `now` and
-    /// eligible to be tried under the shared retry table, earliest first, ties
-    /// by id. Filtering happens in SQL before `LIMIT` so earlier non-action
-    /// timers cannot starve action timer delivery.
-    ///
-    /// # Errors
-    /// SQL engine or decode errors.
     pub fn eligible_due_action_timers(
         &self,
         now: u64,
@@ -481,12 +457,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(out)
     }
 
-    /// Earliest timestamp at which any pending v2 action timer
-    /// (`norn.action.timer/v1`) may next be tried (accounting for retry
-    /// backoff), ignoring non-action timers.
-    ///
-    /// # Errors
-    /// SQL engine or decode errors.
     pub fn next_eligible_action_timer(&self) -> Result<Option<u64>, CellError> {
         self.check_live()?;
         let fresh = self.conn.query_optional(
@@ -510,12 +480,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(norn_kernel::timer_schedule::earliest(fresh, retried))
     }
 
-    /// Whether a pinned `nextLocalDayStart` action timer staged at
-    /// `after_commit_seq` has been superseded by a newer deadline schedule on
-    /// the same instance and property or by instance deletion/recreation.
-    ///
-    /// # Errors
-    /// SQL engine or range errors.
     pub fn is_action_deadline_superseded(
         &self,
         after_commit_seq: u64,
@@ -550,11 +514,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }
         let recreated = self
             .conn
-            .query_optional(
+            .query_optional_ref(
                 &format!(
-                    r#"SELECT 1 FROM "{LEDGER}" WHERE "world"=?1 AND "commit_seq">?2 AND json_extract("event", '$.op') IN ('created', 'deleted') AND json_extract("event", '$.key.objectType')=?3 AND json_extract("event", '$.key.key')=?4 LIMIT 1"#
+                    r#"SELECT 1 FROM "{LEDGER}" WHERE "world"=?1 AND "commit_seq">?2 AND "event_kind" IN (3, 4) AND "fact_type"=?3 AND "fact_key"=?4 LIMIT 1"#
                 ),
-                params![MAIN_WORLD, seq, object_type, object_id],
+                crate::engine::params_ref![MAIN_WORLD, seq, object_type, object_id],
                 |row| row.get::<i64>(0),
             )?
             .is_some();

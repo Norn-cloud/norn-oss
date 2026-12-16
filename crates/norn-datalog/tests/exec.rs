@@ -1,5 +1,3 @@
-//! Executor checks against graph search, stratified negation, and surface Datalog.
-
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,

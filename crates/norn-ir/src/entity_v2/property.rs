@@ -1,33 +1,3 @@
-//! Shared property types are the EntityIR v2 value vocabulary, including
-//! units, formats, enums, and constraints.
-//!
-//! A [`PropertyType`] is one of twelve kinds. A [`PropertyTypeDef`] assigns a
-//! type and its [`PropertyConstraints`] a [`PropertyTypeName`], so object
-//! types can reuse it by name through the `ref` kind.
-//!
-//! Rules that shape the wire:
-//!
-//! - **Exact numbers only.** There is no binary floating-point kind. A
-//!   `decimal` declares its `scale`, and every numeric bound is an exact
-//!   [`DecimalLiteral`] string, never a JSON number, so bounds never pass
-//!   through `f64` or `serde_json` number conversion.
-//! - **No ambient timezone.** A `timestamp` names its [`TimezonePolicy`]; a
-//!   local, zone-less date-time is not a value kind. A `date` is a calendar
-//!   date with no zone.
-//! - **Standards are referenced, not re-implemented.** Units are UCUM or QUDT
-//!   codes ([`UnitRef`]); ISO 4217 currencies, ISO 3166 countries, GS1
-//!   identifiers, and other Norn Core value types are registry property types
-//!   that a `ref` can name.
-//! - **Object references are links, not properties.** `ref` names a property
-//!   type; a reference to another object is a link, as in Gel and
-//!   Foundry.
-//! - Optional members may be omitted, but an explicit `null` and unknown
-//!   members are rejected. The same rule applies to `default`.
-//!
-//! Every consistency rule (name grammar, unique names, resolvable and acyclic
-//! refs, enum uniqueness, bound grammar and order, constraint applicability,
-//! pattern compilation) is a `norn-checker` diagnostic, not a decode error.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -35,19 +5,15 @@ use crate::MarkingId;
 use crate::members::WholeNumber;
 use crate::rule::JsonObject;
 
-/// Grammar of a [`PropertyTypeName`] (published as the schema `pattern`;
-/// `norn-checker` enforces it).
 pub const PROPERTY_TYPE_NAME_PATTERN: &str = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$";
 
-/// Grammar of a [`DecimalLiteral`] (published as the schema `pattern`;
-/// `norn-checker` enforces it).
 pub const DECIMAL_LITERAL_PATTERN: &str = r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?$";
 
-/// Dotted, lower-case name of a shared property type, for example
-/// `commerce.sku_code` or the registry value type `iso4217.currency_code`.
-///
-/// Grammar (checked by `norn-checker`): one or more `.`-separated segments,
-/// each `[a-z][a-z0-9_]*`.
+#[doc = " Dotted, lower-case name of a shared property type, for example"]
+#[doc = " `commerce.sku_code` or the registry value type `iso4217.currency_code`."]
+#[doc = ""]
+#[doc = " Grammar (checked by `norn-checker`): one or more `.`-separated segments,"]
+#[doc = " each `[a-z][a-z0-9_]*`."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -55,18 +21,17 @@ pub const DECIMAL_LITERAL_PATTERN: &str = r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?$";
 pub struct PropertyTypeName(#[schemars(regex(pattern = PROPERTY_TYPE_NAME_PATTERN))] pub String);
 
 impl PropertyTypeName {
-    /// The name as a string slice.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-/// An exact decimal number written as a JSON string: an optional `-`, an
-/// integer part without leading zeros, and an optional fraction
-/// (`"0"`, `"-12"`, `"19.990"`). No exponent, no `+`.
-///
-/// Trailing fraction zeros are kept: they carry the literal's scale.
+#[doc = " An exact decimal number written as a JSON string: an optional `-`, an"]
+#[doc = " integer part without leading zeros, and an optional fraction"]
+#[doc = " (`\"0\"`, `\"-12\"`, `\"19.990\"`). No exponent, no `+`."]
+#[doc = ""]
+#[doc = " Trailing fraction zeros are kept: they carry the literal's scale."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -74,7 +39,6 @@ impl PropertyTypeName {
 pub struct DecimalLiteral(#[schemars(regex(pattern = DECIMAL_LITERAL_PATTERN))] pub String);
 
 impl DecimalLiteral {
-    /// The literal as a string slice.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -82,45 +46,45 @@ impl DecimalLiteral {
 }
 
 crate::members::ir_types! {
-    /// A reusable, named property type: the unit of reuse across object types
-    /// (Foundry "shared property type", LinkML `type`).
+    #[doc = " A reusable, named property type: the unit of reuse across object types"]
+    #[doc = " (Foundry \"shared property type\", LinkML `type`)."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct PropertyTypeDef {
-        /// Unique name within the artifact set (and against registry names).
+        #[doc = " Unique name within the artifact set (and against registry names)."]
         pub name: PropertyTypeName,
         opt pub description: String,
-        /// The value kind.
+        #[doc = " The value kind."]
         #[serde(rename = "type")]
         pub property_type: PropertyType,
-        /// Constraints on values of this type. Omitted when empty.
+        #[doc = " Constraints on values of this type. Omitted when empty."]
         #[serde(default, skip_serializing_if = "PropertyConstraints::is_empty")]
         pub constraints: PropertyConstraints,
-        /// Classification markings applied to every property using this type.
-        /// Omitted when empty.
+        #[doc = " Classification markings applied to every property using this type."]
+        #[doc = " Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub markings: Vec<MarkingId>,
     }
 }
 
-/// METRIC-ADDITIVITY-1: aggregation semantics belong to the numeric type.
-/// Missing declarations permit point reads but never authorize aggregation.
+#[doc = " METRIC-ADDITIVITY-1: aggregation semantics belong to the numeric type."]
+#[doc = " Missing declarations permit point reads but never authorize aggregation."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PropertyAdditivity {
-    /// No aggregation contract has been declared.
+    #[doc = " No aggregation contract has been declared."]
     Undeclared {},
-    /// Summable across entities and time.
+    #[doc = " Summable across entities and time."]
     Additive {},
-    /// Summable across entities at a single instant, never across time.
+    #[doc = " Summable across entities at a single instant, never across time."]
     SemiAdditive {},
-    /// Requires a separately declared weighting calculation.
+    #[doc = " Requires a separately declared weighting calculation."]
     NonAdditive {},
-    /// Recompute from the sums of these operands, never average stored ratios.
+    #[doc = " Recompute from the sums of these operands, never average stored ratios."]
     Ratio {
-        /// Numerator property at the same object grain.
+        #[doc = " Numerator property at the same object grain."]
         numerator: super::object::PropertyId,
-        /// Denominator property at the same object grain.
+        #[doc = " Denominator property at the same object grain."]
         denominator: super::object::PropertyId,
     },
 }
@@ -132,7 +96,6 @@ impl Default for PropertyAdditivity {
 }
 
 impl PropertyAdditivity {
-    /// Whether canonical serialization omits the undeclared default.
     #[must_use]
     pub const fn is_undeclared(&self) -> bool {
         matches!(self, Self::Undeclared {})
@@ -140,7 +103,7 @@ impl PropertyAdditivity {
 }
 
 crate::members::ir_types! {
-    /// The value kind of a property, tagged by `kind`.
+    #[doc = " The value kind of a property, tagged by `kind`."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(
         tag = "kind",
@@ -149,82 +112,82 @@ crate::members::ir_types! {
         deny_unknown_fields
     )]
     pub enum PropertyType {
-        /// A Unicode string, optionally in a well-known [`TextFormat`].
+        #[doc = " A Unicode string, optionally in a well-known [`TextFormat`]."]
         Text {
             opt format: TextFormat,
         },
-        /// A signed 64-bit integer.
+        #[doc = " A signed 64-bit integer."]
         Integer {
-            /// Explicit aggregation contract; a missing declaration fails closed.
+            #[doc = " Explicit aggregation contract; a missing declaration fails closed."]
             #[serde(default, skip_serializing_if = "PropertyAdditivity::is_undeclared")]
             additivity: PropertyAdditivity,
         },
-        /// An exact decimal with a fixed number of fraction digits, optionally a
-        /// quantity in a declared unit.
+        #[doc = " An exact decimal with a fixed number of fraction digits, optionally a"]
+        #[doc = " quantity in a declared unit."]
         Decimal {
-            /// Explicit aggregation contract; units do not imply additivity.
+            #[doc = " Explicit aggregation contract; units do not imply additivity."]
             #[serde(default, skip_serializing_if = "PropertyAdditivity::is_undeclared")]
             additivity: PropertyAdditivity,
-            /// Fraction digits every value is held at (`2` for cents). At most 28,
-            /// the exact range of ZEN Expression's decimal (checked by
-            /// `norn-checker`).
+            #[doc = " Fraction digits every value is held at (`2` for cents). At most 28,"]
+            #[doc = " the exact range of ZEN Expression's decimal (checked by"]
+            #[doc = " `norn-checker`)."]
             scale: WholeNumber,
-            /// VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.
+            #[doc = " VAL-ROUND: explicit store/rescale mode; omission means exact/refuse."]
             opt rounding: crate::Rounding,
             opt unit: UnitRef,
-            /// Authoritative currency path relative to the object holding this amount.
-            /// Monetary decimals declare this instead of a quantity unit. Metrics
-            /// must verify this source; descriptions and names carry no semantics.
+            #[doc = " Authoritative currency path relative to the object holding this amount."]
+            #[doc = " Monetary decimals declare this instead of a quantity unit. Metrics"]
+            #[doc = " must verify this source; descriptions and names carry no semantics."]
             opt currency_source: crate::metric::DimensionPath,
-            /// VAL-RATE: currency per this unit, distinct from a quantity's `unit`.
+            #[doc = " VAL-RATE: currency per this unit, distinct from a quantity's `unit`."]
             opt per_unit: UnitRef,
-            /// METRIC-UNIT-PARTITION-1: the sibling properties whose values
-            /// together are this quantity's unit, when it has no static `unit`.
-            /// Aggregating questions must group by or fix each of them.
+            #[doc = " METRIC-UNIT-PARTITION-1: the sibling properties whose values"]
+            #[doc = " together are this quantity's unit, when it has no static `unit`."]
+            #[doc = " Aggregating questions must group by or fix each of them."]
             #[serde(default, skip_serializing_if = "Vec::is_empty")]
             unit_source: Vec<super::object::PropertyId>,
         },
-        /// VAL-DECIMAL-BIND-1: interface-only exact Decimal: this group shares the implementor's explicit unit and scale.
+        #[doc = " VAL-DECIMAL-BIND-1: interface-only exact Decimal: this group shares the implementor's explicit unit and scale."]
         DecimalBinding {
-            /// Same-name members in one interface bind identically.
+            #[doc = " Same-name members in one interface bind identically."]
             group: String,
         },
-        /// `true` or `false`.
+        #[doc = " `true` or `false`."]
         Boolean {},
-        /// An instant in time with an explicit timezone policy.
+        #[doc = " An instant in time with an explicit timezone policy."]
         Timestamp {
-            /// How the offset is held. Required: there is no ambient timezone.
+            #[doc = " How the offset is held. Required: there is no ambient timezone."]
             timezone: TimezonePolicy,
         },
-        /// An ISO 8601 calendar date (`YYYY-MM-DD`) with no time and no zone.
+        #[doc = " An ISO 8601 calendar date (`YYYY-MM-DD`) with no time and no zone."]
         Date {},
-        /// An exact elapsed duration (fixed-length units only; calendar periods
-        /// such as months are not durations).
+        #[doc = " An exact elapsed duration (fixed-length units only; calendar periods"]
+        #[doc = " such as months are not durations)."]
         Duration {},
-        /// One of a closed set of string values.
+        #[doc = " One of a closed set of string values."]
         Enum {
-            /// Declared values, in presentation order; unique and non-empty.
+            #[doc = " Declared values, in presentation order; unique and non-empty."]
             values: Vec<EnumValue>,
         },
-        /// A closed structured value. Every member is present; nullability of
-        /// the containing property applies to the whole record.
+        #[doc = " A closed structured value. Every member is present; nullability of"]
+        #[doc = " the containing property applies to the whole record."]
         Record { members: Vec<RecordMember> },
-        /// Opaque JSON (an extension payload), optionally described by a JSON
-        /// Schema document the checker does not interpret.
+        #[doc = " Opaque JSON (an extension payload), optionally described by a JSON"]
+        #[doc = " Schema document the checker does not interpret."]
         JsonExt {
             opt schema: JsonObject,
         },
-        /// The shared property type (local or registry) with this name.
+        #[doc = " The shared property type (local or registry) with this name."]
         Ref {
-            /// The referenced [`PropertyTypeDef`] name.
+            #[doc = " The referenced [`PropertyTypeDef`] name."]
             name: PropertyTypeName,
-            /// METRIC-ADDITIVITY-REF-1: the aggregation contract at this use
-            /// site. It may only refine a referenced type that declares none, and
-            /// applies only when the ref resolves to an integer or decimal.
+            #[doc = " METRIC-ADDITIVITY-REF-1: the aggregation contract at this use"]
+            #[doc = " site. It may only refine a referenced type that declares none, and"]
+            #[doc = " applies only when the ref resolves to an integer or decimal."]
             #[serde(default, skip_serializing_if = "PropertyAdditivity::is_undeclared")]
             additivity: PropertyAdditivity,
-            /// METRIC-UNIT-PARTITION-1: the unit source at this use site, for a
-            /// ref that resolves to a decimal declaring none of its own.
+            #[doc = " METRIC-UNIT-PARTITION-1: the unit source at this use site, for a"]
+            #[doc = " ref that resolves to a decimal declaring none of its own."]
             #[serde(default, skip_serializing_if = "Vec::is_empty")]
             unit_source: Vec<super::object::PropertyId>,
         },
@@ -232,9 +195,6 @@ crate::members::ir_types! {
 }
 
 impl PropertyType {
-    /// METRIC-ADDITIVITY-1: only an explicit numeric contract admits aggregation.
-    /// For a `ref` this is its use-site declaration only; the effective
-    /// contract of a resolved property is the checker's.
     #[must_use]
     pub const fn additivity(&self) -> &PropertyAdditivity {
         match self {
@@ -253,7 +213,6 @@ impl PropertyType {
         }
     }
 
-    /// Whether this type contains an interface-only Decimal binding.
     #[must_use]
     pub fn contains_decimal_binding(&self) -> bool {
         let mut pending = vec![self];
@@ -278,7 +237,6 @@ impl PropertyType {
         false
     }
 
-    /// The wire `kind` tag.
     #[must_use]
     pub const fn kind(&self) -> PropertyKind {
         match self {
@@ -298,7 +256,6 @@ impl PropertyType {
     }
 }
 
-/// The `kind` tag of a [`PropertyType`], without its members.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PropertyKind {
@@ -317,7 +274,6 @@ pub enum PropertyKind {
 }
 
 impl PropertyKind {
-    /// Every kind, in declaration order.
     pub const ALL: [Self; 12] = [
         Self::Text,
         Self::Integer,
@@ -333,7 +289,6 @@ impl PropertyKind {
         Self::Ref,
     ];
 
-    /// The wire `kind` tag.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -353,116 +308,115 @@ impl PropertyKind {
     }
 }
 
-/// One required member of a closed record. A nullable member must still be
-/// present, with an explicit null when it has no value.
+#[doc = " One required member of a closed record. A nullable member must still be"]
+#[doc = " present, with an explicit null when it has no value."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordMember {
-    /// Unique member name, using the property id grammar.
+    #[doc = " Unique member name, using the property id grammar."]
     pub id: super::object::PropertyId,
-    /// Inline member kind or a reference to a shared property type.
+    #[doc = " Inline member kind or a reference to a shared property type."]
     #[serde(rename = "type")]
     pub property_type: PropertyType,
-    /// Constraints on this required member, including its nullability.
+    #[doc = " Constraints on this required member, including its nullability."]
     #[serde(default, skip_serializing_if = "PropertyConstraints::is_empty")]
     pub constraints: PropertyConstraints,
 }
 
-/// Well-known string formats of a `text` property.
+#[doc = " Well-known string formats of a `text` property."]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum TextFormat {
-    /// An RFC 5322 address (`addr-spec`).
+    #[doc = " An RFC 5322 address (`addr-spec`)."]
     Email,
-    /// An RFC 3986 URI.
+    #[doc = " An RFC 3986 URI."]
     Uri,
-    /// An RFC 9562 UUID in its hyphenated text form.
+    #[doc = " An RFC 9562 UUID in its hyphenated text form."]
     Uuid,
 }
 
-/// A timestamp's declared source-offset policy. Both policies require an
-/// RFC 3339 date-time with an explicit offset; neither admits a local
-/// date-time. Runtime storage canonicalizes both to UTC; raw source
-/// observations retain the original offset as source evidence.
+#[doc = " A timestamp's declared source-offset policy. Both policies require an"]
+#[doc = " RFC 3339 date-time with an explicit offset; neither admits a local"]
+#[doc = " date-time. Runtime storage canonicalizes both to UTC; raw source"]
+#[doc = " observations retain the original offset as source evidence."]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum TimezonePolicy {
-    /// An instant normalized to UTC (`Z`); the source offset is not kept.
+    #[doc = " An instant normalized to UTC (`Z`); the source offset is not kept."]
     Utc,
-    /// Source data supplies an offset. The runtime stores the instant in UTC;
-    /// the original source representation belongs to raw observations.
+    #[doc = " Source data supplies an offset. The runtime stores the instant in UTC;"]
+    #[doc = " the original source representation belongs to raw observations."]
     Offset,
 }
 
-/// A reference to a unit of measure in a standard unit vocabulary.
-/// The code is not interpreted here; resolving it against the
-/// vocabulary is registry work.
+#[doc = " A reference to a unit of measure in a standard unit vocabulary."]
+#[doc = " The code is not interpreted here; resolving it against the"]
+#[doc = " vocabulary is registry work."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UnitRef {
     pub system: UnitSystem,
-    /// The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`).
+    #[doc = " The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`)."]
     pub code: String,
 }
 
-/// A standard unit vocabulary.
+#[doc = " A standard unit vocabulary."]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum UnitSystem {
-    /// The Unified Code for Units of Measure (case-sensitive codes).
+    #[doc = " The Unified Code for Units of Measure (case-sensitive codes)."]
     Ucum,
-    /// A QUDT unit (`unit:` local name).
+    #[doc = " A QUDT unit (`unit:` local name)."]
     Qudt,
 }
 
 crate::members::ir_types! {
-    /// One declared value of an `enum` property.
+    #[doc = " One declared value of an `enum` property."]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct EnumValue {
-        /// The stored value; stable once published.
+        #[doc = " The stored value; stable once published."]
         pub value: String,
         opt pub description: String,
     }
 
-    /// Constraints on the values of a property type.
-    ///
-    /// Applicability (checked by `norn-checker`): `min`/`max` apply to `integer`
-    /// and `decimal`; `minLength`/`maxLength`/`pattern` apply to `text`;
-    /// `nullable` applies to every kind. Through a `ref` they apply to the
-    /// referenced type's kind.
+    #[doc = " Constraints on the values of a property type."]
+    #[doc = ""]
+    #[doc = " Applicability (checked by `norn-checker`): `min`/`max` apply to `integer`"]
+    #[doc = " and `decimal`; `minLength`/`maxLength`/`pattern` apply to `text`;"]
+    #[doc = " `nullable` applies to every kind. Through a `ref` they apply to the"]
+    #[doc = " referenced type's kind."]
     #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct PropertyConstraints {
-        /// Whether a value may be absent (`null`). Defaults to `false`; the
-        /// canonical form omits `false`.
+        #[doc = " Whether a value may be absent (`null`). Defaults to `false`; the"]
+        #[doc = " canonical form omits `false`."]
         #[serde(default, skip_serializing_if = "is_false")]
         pub nullable: bool,
-        /// Inclusive lower bound.
+        #[doc = " Inclusive lower bound."]
         opt pub min: DecimalLiteral,
-        /// Inclusive upper bound.
+        #[doc = " Inclusive upper bound."]
         opt pub max: DecimalLiteral,
-        /// Minimum length in Unicode scalar values.
+        #[doc = " Minimum length in Unicode scalar values."]
         opt pub min_length: WholeNumber,
-        /// Maximum length in Unicode scalar values.
+        #[doc = " Maximum length in Unicode scalar values."]
         opt pub max_length: WholeNumber,
-        /// A regular expression the value must contain a match for (JSON Schema
-        /// `pattern` semantics: unanchored; write `^…$` for a full match). The
-        /// dialect is `regex-lite`, the ZEN Expression pure profile's engine.
+        #[doc = " A regular expression the value must contain a match for (JSON Schema"]
+        #[doc = " `pattern` semantics: unanchored; write `^…$` for a full match). The"]
+        #[doc = " dialect is `regex-lite`, the ZEN Expression pure profile's engine."]
         opt pub pattern: String,
     }
 }
 
 impl PropertyConstraints {
-    /// Whether no constraint is declared (the canonical form omits it).
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         !self.nullable

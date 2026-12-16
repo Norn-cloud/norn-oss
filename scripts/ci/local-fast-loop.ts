@@ -1,28 +1,4 @@
 #!/usr/bin/env bun
-/**
- * Local fast-verification loop with low RAM, zero linking, and cached proof delegation.
- *
- * Runs up to four stages reusing `norn-gate` as the single source of truth for guards
- * and proof suites:
- *
- * 1. `gate`  -- `norn-gate local --fast` (or `norn-gate check --no-cargo --only <subset>`),
- *               skipped cleanly if `norn-gate` is not installed.
- * 2. `spock` -- Bootstraps checksum-pinned Spock `v0.18.0` and Z3 `4.15.4.0` under
- *               `$NORN_TOOLS_DIR` (default `~/.cache/norn-tools`) and delegates to
- *               `norn-gate prove --spock --json`.
- * 3. `verus` -- Bootstraps checksum-pinned Verus `0.2026.11.22.1ce6a59` under
- *               `$NORN_TOOLS_DIR` and delegates to `norn-gate prove --verus --json`.
- * 4. `cargo` -- `cargo check` (or `cargo clippy` with `--clippy`) with
- *               `RUSTUP_TOOLCHAIN=1.100.0` and zero linking (never `build`/`test`/`run`,
- *               never `--target-dir`, `--release`, `-j`/`--jobs`, or `+toolchain`).
- *
- * Examples:
- *   bun scripts/ci/local-fast-loop.ts --crate norn-core
- *   bun scripts/ci/local-fast-loop.ts --proofs-only
- *   bun scripts/ci/local-fast-loop.ts --skip-cargo
- *   bun scripts/ci/local-fast-loop.ts --bootstrap-only
- *   bun scripts/ci/local-fast-loop.ts --crate norn-core --clippy --json
- */
 
 import { createHash } from "node:crypto"
 import { homedir } from "node:os"
@@ -718,8 +694,6 @@ export function decodeGateProofReport(rawStdout: string) {
   const trimmed = rawStdout.trim()
   const direct = Schema.decodeOption(Schema.fromJsonString(GateProofReport))(trimmed)
   if (Option.isSome(direct)) return direct
-  // `norn-gate prove` runs the `verus-manifest` check first, which prints a human
-  // summary line (`OK ...`) to stdout before appending the pretty-printed JSON report.
   const jsonStart = trimmed.indexOf("\n{")
   if (jsonStart >= 0) {
     return Schema.decodeOption(Schema.fromJsonString(GateProofReport))(trimmed.slice(jsonStart + 1))

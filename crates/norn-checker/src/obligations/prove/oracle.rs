@@ -1,19 +1,3 @@
-//! Differential SMT oracle: fail-closed admission of external solver answers.
-//!
-//! Ring 0 runs no external process. A host implements [`SmtOracle`] (for
-//! example an in-process pure-Rust `oxiz` SMT backend on a native target);
-//! where none is installed, including `wasm32`, [`UnavailableOracle`] answers
-//! every query with [`SolverReply::Unavailable`]. [`decide`] asks a primary
-//! certificate producer and a differential oracle and admits:
-//!
-//! - `Proved` only when both prove and the primary's certificate passes
-//!   `norn_cert::verify` against the Ring-0 goal;
-//! - `Refuted` only when both refute and the primary's model replays through
-//!   `norn_core::eval` to a law value of `false`.
-//!
-//! Every timeout, crash, unavailable solver, disagreement, refused certificate
-//! or spurious model is [`OracleAnswer::Unknown`], never `Proved`.
-
 use std::collections::BTreeMap;
 
 use norn_core::{AdmittedCore, EvalExit, ValidatedInputs, Value, eval};
@@ -27,25 +11,19 @@ use crate::residual_slicer::{
     BoundCertificate, CertBudget, CertError, CertGoal, Certificate, VerifiedCertificate,
 };
 
-/// One solver's answer to one query script.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SolverReply {
-    /// `unsat`, with a certificate claimed for the query's goal.
     Proved(BoundCertificate),
-    /// `sat`, with the law parameters of a claimed counterexample.
     Refuted(Vec<Value>),
     Timeout,
     Crashed,
     Unavailable,
 }
 
-/// An external SMT solver behind a host boundary.
 pub trait SmtOracle {
-    /// Run `script` and report the solver's answer.
     fn solve(&mut self, script: &str) -> SolverReply;
 }
 
-/// The oracle of a host with no solver: every query is unavailable.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UnavailableOracle;
 
@@ -55,8 +33,6 @@ impl SmtOracle for UnavailableOracle {
     }
 }
 
-/// One law query: the Ring-0 goal a proof must establish, the script sent to
-/// the solvers, and the admitted law program a counterexample must violate.
 #[derive(Debug, Clone, Copy)]
 pub struct OracleQuery<'a> {
     pub goal: &'a CertGoal,
@@ -65,21 +41,16 @@ pub struct OracleQuery<'a> {
     pub budget: &'a CertBudget,
 }
 
-/// Why an oracle answer degraded to unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnknownCause {
     Timeout,
     Crashed,
     Unavailable,
-    /// The primary and the differential oracle disagree.
     Disagreement,
-    /// `norn-cert` refused the primary's certificate.
     CertificateRejected(CertError),
-    /// The primary's model does not violate the law on replay.
     SpuriousModel,
 }
 
-/// The admitted answer to one query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OracleAnswer {
     Proved {
@@ -99,7 +70,6 @@ const fn failed(reply: &SolverReply) -> Option<UnknownCause> {
     }
 }
 
-/// Ask `primary` and `differential` and admit the answer fail-closed.
 pub fn decide(
     query: &OracleQuery<'_>,
     primary: &mut dyn SmtOracle,
@@ -137,7 +107,6 @@ pub fn decide(
     }
 }
 
-/// Whether `model` is a valid input of `law` on which it evaluates to `false`.
 #[must_use]
 pub fn violates(law: &AdmittedCore, model: &[Value]) -> bool {
     ValidatedInputs::new(law, model.to_vec(), BTreeMap::new())
@@ -151,8 +120,6 @@ pub fn violates(law: &AdmittedCore, model: &[Value]) -> bool {
 }
 
 impl OracleAnswer {
-    /// The canonical outcome for law `law_id`; a model with a value no literal
-    /// carries is `Unknown`.
     #[must_use]
     pub fn outcome(&self, law_id: &str, law: &AdmittedCore) -> ProofOutcome {
         match self {

@@ -1,19 +1,3 @@
-//! The Cedar PDP and the AND rule.
-//!
-//! A request is allowed only when **all** of these hold:
-//!
-//! 1. the request is well formed and carries an explicit scope;
-//! 2. **capability**: some scoped capability grant matches exactly
-//!    ([`crate::CapabilityGrant`], evaluated by Cedar over the grant set);
-//! 3. **delegation (Biscuit slot)**: the principal acts directly; any
-//!    presented token denies until Biscuit verification lands;
-//! 4. **access**: the admitted `AccessIR` policy set permits the request.
-//!
-//! Every error (malformed input, schema mismatch, evaluation error) denies.
-//! Cedar itself is default-deny with forbid-overrides-permit. The kernel calls
-//! this PDP on every request (`norn_kernel::authz`); the gateway is never the
-//! trust boundary.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -23,18 +7,20 @@ use cedar_policy::{
 };
 
 use crate::admit::ValidatedPolicySet;
-use crate::base::AuthzSchema;
+use crate::base::RuntimeAuthzSchema;
 use crate::diag::AuthzError;
 use crate::entitlement::{
     EntitlementEvaluation, EntitlementMatches, evaluate_enforced_kinds, evaluate_entitlements,
 };
-use crate::grants::{CapabilityQuery, CompiledGrants, cached_uid, scope_record};
+use crate::grants::{
+    CapabilityQuery, CompiledGrants, allows_direct_grant, allows_grants, cached_uid, scope_record,
+};
 use crate::lower::{
     ACTION_TYPE, ACTOR_TYPE, DECLASSIFY_ACTION_ID, MARKING_RESOURCE_TYPE, REVEAL_ACTION_ID,
     ROLE_TYPE, SCOPE_ATTRIBUTE, parse_cedar_type_name,
 };
 use crate::request::{
-    AccessRequest, AttrValue, CapabilityGrant, Delegation, EntitlementInput, EntityRef,
+    AccessRequest, ActorKind, AttrValue, CapabilityGrant, Delegation, EntitlementInput, EntityRef,
     ResourceInput, ScopeKey, is_exact_value,
 };
 
@@ -42,27 +28,18 @@ static ACTOR_NAME: OnceLock<Option<EntityTypeName>> = OnceLock::new();
 static ROLE_NAME: OnceLock<Option<EntityTypeName>> = OnceLock::new();
 static ACTION_NAME: OnceLock<Option<EntityTypeName>> = OnceLock::new();
 
-/// Why the PDP denied. The decision is the contract; the reason is for audit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DenyReason {
-    /// Malformed request (empty or wildcard identity, reserved attribute).
     InvalidRequest,
-    /// No request scope.
     AbsentScope,
-    /// No capability grant matches.
     Capability,
-    /// A delegated token was presented (unsupported until Biscuit lands).
     Delegation,
-    /// The `AccessIR` policies do not permit the request.
     Access,
-    /// The request could not be evaluated against the access schema (for
-    /// example an entity that does not conform), or evaluation errored.
     AccessError,
 }
 
 impl DenyReason {
-    /// Stable code.
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
@@ -76,70 +53,46 @@ impl DenyReason {
     }
 }
 
-/// The PDP's decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PdpDecision {
-    /// Every conjunct of the AND rule holds.
     Allow,
-    /// At least one conjunct fails (the first failing one is named).
     Deny(DenyReason),
 }
 
 impl PdpDecision {
-    /// Whether the request is allowed.
     #[must_use]
     pub const fn is_allow(self) -> bool {
         matches!(self, Self::Allow)
     }
 }
 
-/// Outcome of one conjunct in the PDP's ordered authorization path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConjunctOutcome {
-    /// The conjunct passed.
     Allow,
-    /// The conjunct denied the request.
     Deny,
-    /// The conjunct could not be evaluated safely.
     Error,
-    /// The production path stopped before evaluating this conjunct.
     NotEvaluated,
 }
 
-/// An `AccessIR` policy that Cedar reports as contributing to its decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeterminingPolicy {
-    /// Exact Cedar policy id used by the admitted policy set.
     pub cedar_policy_id: String,
-    /// Source `AccessIR` policy id, when the Cedar id maps to a compiled rule.
     pub policy_id: Option<String>,
-    /// Source `AccessIR` rule id, when the Cedar id maps to a compiled rule.
     pub rule_id: Option<String>,
 }
 
-/// Decision and diagnostics from one evaluation of the production PDP path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PdpExplanation {
-    /// The same fail-closed decision returned by [`Pdp::decide`].
     pub decision: PdpDecision,
-    /// Request shape and explicit-scope admission.
     pub scope: ConjunctOutcome,
-    /// Scoped capability-grant conjunct.
     pub capability: ConjunctOutcome,
-    /// Direct/delegated-principal envelope.
     pub delegation: ConjunctOutcome,
-    /// Admitted AccessIR/Cedar conjunct.
     pub access: ConjunctOutcome,
-    /// Cedar policies that contributed to the access decision.
     pub determining_policies: Vec<DeterminingPolicy>,
-    /// Cedar evaluation errors or request-lowering diagnostics.
     pub diagnostics: Vec<String>,
-    /// Typed entitlement evidence and shadow-mode comparison.
     pub entitlement_evaluation: EntitlementEvaluation,
 }
 
-/// The policy decision point: admitted `AccessIR` policies plus the
-/// compiled capability grants of one authorization epoch.
 #[derive(Debug, Clone)]
 pub struct Pdp {
     access: ValidatedPolicySet,
@@ -148,14 +101,6 @@ pub struct Pdp {
 }
 
 impl Pdp {
-    /// Build a PDP from an admitted policy set and the current grants.
-    ///
-    /// # Errors
-    ///
-    /// `authz.grant.invalid` for a malformed grant (empty or wildcard
-    /// subject, scope dimension, session, or capability), or a schema or
-    /// policy code if a grant cannot be compiled. The caller must deny while
-    /// it has no PDP.
     pub fn new(access: ValidatedPolicySet, grants: &[CapabilityGrant]) -> Result<Self, AuthzError> {
         Ok(Self {
             access,
@@ -164,34 +109,70 @@ impl Pdp {
         })
     }
 
-    /// The admitted policy set, retained when refreshing capability grants.
     #[must_use]
     pub const fn policy_set(&self) -> &ValidatedPolicySet {
         &self.access
     }
 
-    /// Attach a trusted immutable entitlement snapshot to this PDP. A later
-    /// per-call snapshot passed to `decide_with_entitlements` or
-    /// `explain_with_entitlements` replaces these rows for that evaluation.
     #[must_use]
     pub fn with_entitlements(mut self, entitlements: Vec<EntitlementInput>) -> Self {
         self.entitlements = entitlements;
         self
     }
 
-    /// Decide one request under the AND rule. Never errors: anything that
-    /// cannot be evaluated is a denial.
     #[must_use]
     pub fn decide(&self, request: &AccessRequest) -> PdpDecision {
         self.decide_with_entitlements(request, &self.entitlements)
     }
 
-    /// Decide with one trusted immutable entitlement snapshot.
     #[must_use]
     pub fn decide_with_entitlements(
         &self,
         request: &AccessRequest,
         entitlements: &[EntitlementInput],
+    ) -> PdpDecision {
+        self.decide_inner(request, entitlements, |capability, scope| {
+            self.grants.allows(capability, scope)
+        })
+    }
+
+    #[must_use]
+    pub fn decide_with_grants(
+        &self,
+        request: &AccessRequest,
+        grants: &[CapabilityGrant],
+    ) -> PdpDecision {
+        self.decide_inner(request, &self.entitlements, |capability, scope| {
+            allows_grants(grants, capability, scope)
+        })
+    }
+
+    #[must_use]
+    pub fn decide_with_direct_grant(
+        &self,
+        request: &AccessRequest,
+        subject_id: &str,
+        actor_kind: ActorKind,
+        grant_scope: &ScopeKey,
+        capabilities: &[&str],
+    ) -> PdpDecision {
+        self.decide_inner(request, &self.entitlements, |capability, scope| {
+            allows_direct_grant(
+                subject_id,
+                actor_kind,
+                grant_scope,
+                capabilities,
+                capability,
+                scope,
+            )
+        })
+    }
+
+    fn decide_inner(
+        &self,
+        request: &AccessRequest,
+        entitlements: &[EntitlementInput],
+        capability_ok: impl FnOnce(&CapabilityQuery<'_>, &ScopeKey) -> bool,
     ) -> PdpDecision {
         if !is_well_formed(request) {
             return PdpDecision::Deny(DenyReason::InvalidRequest);
@@ -199,14 +180,14 @@ impl Pdp {
         let Some(scope) = &request.scope else {
             return PdpDecision::Deny(DenyReason::AbsentScope);
         };
-        let scope_expr = scope_record(scope);
         let capability = capability_query(request);
-        if !self.grants.allows(&capability, scope_expr.as_ref()) {
+        if !capability_ok(&capability, scope) {
             return PdpDecision::Deny(DenyReason::Capability);
         }
         if request.delegation != Delegation::Direct {
             return PdpDecision::Deny(DenyReason::Delegation);
         }
+        let scope_expr = scope_record(scope);
         let enforced_kinds = if self.access.uses_entitlements() && !entitlements.is_empty() {
             evaluate_enforced_kinds(request, scope, entitlements)
         } else {
@@ -218,16 +199,11 @@ impl Pdp {
         )
     }
 
-    /// Explain one request using the same ordered, fail-closed path as
-    /// [`Pdp::decide`]. Later conjuncts remain [`ConjunctOutcome::NotEvaluated`]
-    /// after an earlier conjunct denies, matching production short-circuiting.
     #[must_use]
     pub fn explain(&self, request: &AccessRequest) -> PdpExplanation {
         self.explain_with_entitlements(request, &self.entitlements)
     }
 
-    /// Explain one request against a trusted immutable entitlement snapshot.
-    /// The supplied snapshot replaces the optional builder snapshot.
     #[must_use]
     pub fn explain_with_entitlements(
         &self,
@@ -256,12 +232,11 @@ impl Pdp {
             explanation.decision = PdpDecision::Deny(DenyReason::AbsentScope);
             return explanation;
         };
-        let scope_expr = scope_record(scope);
         let entitlement_matches = evaluate_entitlements(request, scope, entitlements);
         explanation.entitlement_evaluation = entitlement_matches.evaluation.clone();
 
         let capability = capability_query(request);
-        if !self.grants.allows(&capability, scope_expr.as_ref()) {
+        if !self.grants.allows(&capability, scope) {
             explanation.capability = ConjunctOutcome::Deny;
             explanation.decision = PdpDecision::Deny(DenyReason::Capability);
             explanation.entitlement_evaluation.outcome = ConjunctOutcome::NotEvaluated;
@@ -277,6 +252,8 @@ impl Pdp {
             return explanation;
         }
         explanation.delegation = ConjunctOutcome::Allow;
+
+        let scope_expr = scope_record(scope);
 
         let access = self.access_evaluation(
             request,
@@ -305,10 +282,6 @@ impl Pdp {
         explanation
     }
 
-    /// Explain whether `request`'s principal may use a marking action for one
-    /// exact marking id. The ordinary PDP path evaluates the same scoped
-    /// capability and `AccessIR` conjuncts against a synthetic `norn.Marking`
-    /// resource, so marking checks retain the production fail-closed behavior.
     #[must_use]
     pub fn explain_marking(
         &self,
@@ -320,8 +293,6 @@ impl Pdp {
         self.explain(&request)
     }
 
-    /// Decide one exact marking action using the same scoped PDP path as
-    /// [`Self::explain_marking`].
     #[must_use]
     pub fn decide_marking(
         &self,
@@ -493,7 +464,7 @@ fn capability_query(request: &AccessRequest) -> CapabilityQuery<'_> {
     let principal = &request.principal;
     CapabilityQuery {
         subject_id: &principal.subject_id,
-        actor_kind: principal.actor_kind.as_str(),
+        actor_kind: principal.actor_kind,
         agent_session_id: principal.agent_session_id.as_deref(),
         capability: &request.capability,
         binding: request.binding(),
@@ -510,7 +481,10 @@ const fn access_decision(outcome: ConjunctOutcome) -> PdpDecision {
     }
 }
 
-fn resolve_entity_type(schema: &AuthzSchema, object_type: &str) -> Result<EntityTypeName, String> {
+fn resolve_entity_type(
+    schema: &RuntimeAuthzSchema,
+    object_type: &str,
+) -> Result<EntityTypeName, String> {
     if let Some(cached) = schema.lookup_entity_type(object_type) {
         return Ok(cached.clone());
     }
@@ -574,10 +548,6 @@ enum AttributeMode<'a> {
     Resource,
 }
 
-/// Pre-decision checks, the reserved `scope`
-/// attribute, and target consistency: a commit binding must name the same
-/// action and resource the access conjunct evaluates, so a grant bound to one
-/// target can never authorize another.
 fn is_well_formed(request: &AccessRequest) -> bool {
     let principal = &request.principal;
     is_exact_value(&principal.subject_id)
@@ -609,7 +579,7 @@ fn is_well_formed(request: &AccessRequest) -> bool {
 }
 
 fn build_attributes(
-    schema: &AuthzSchema,
+    schema: &RuntimeAuthzSchema,
     scope_expr: &RestrictedExpression,
     values: &BTreeMap<String, AttrValue>,
     mode: AttributeMode<'_>,
@@ -642,7 +612,7 @@ fn build_attributes(
     Some(out)
 }
 
-fn restricted(schema: &AuthzSchema, value: &AttrValue) -> Option<RestrictedExpression> {
+fn restricted(schema: &RuntimeAuthzSchema, value: &AttrValue) -> Option<RestrictedExpression> {
     Some(match value {
         AttrValue::Bool(value) => RestrictedExpression::new_bool(*value),
         AttrValue::Long(value) => RestrictedExpression::new_long(*value),
@@ -666,7 +636,7 @@ fn restricted(schema: &AuthzSchema, value: &AttrValue) -> Option<RestrictedExpre
     })
 }
 
-fn entity_ref(schema: &AuthzSchema, reference: &EntityRef) -> Option<EntityUid> {
+fn entity_ref(schema: &RuntimeAuthzSchema, reference: &EntityRef) -> Option<EntityUid> {
     match reference {
         EntityRef::Actor(id) => cached_uid(&ACTOR_NAME, ACTOR_TYPE, id),
         EntityRef::Object { object_type, id } => {

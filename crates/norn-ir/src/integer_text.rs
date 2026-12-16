@@ -1,4 +1,3 @@
-//! Canonical signed integer encodings for evidence and typed programs.
 use serde::Serializer;
 pub(crate) fn schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"type": "string", "pattern": format!("^(0|{}|-{})(?![\\s\\S])",
@@ -30,8 +29,6 @@ fn magnitude(maximum: u64) -> String {
     format!("({})", alternatives.join("|"))
 }
 
-/// The envelope's binary64 JSON tree cannot preserve every i64. Each value has
-/// one representation. Safe integers use numbers and wider integers use decimal text.
 pub(crate) mod exact {
     use serde::{Deserialize, Deserializer, Serializer};
     const SAFE: i64 = 9_007_199_254_740_991;

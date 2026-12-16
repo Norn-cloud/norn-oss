@@ -223,7 +223,6 @@ fn imports_count_distinct_and_refuses_opaque_sql() {
         );
     }
 
-    // Duplicate ANSI_SQL dialects refuse as ambiguous.
     let dup_raw = ossie_v020_model(
         "erpnext.dup_ansi",
         &json!([
@@ -260,7 +259,6 @@ fn refuses_unbound_and_conflicting_relationships_with_exact_pointers() {
     );
     let doc = parse_osi_value(&raw).expect("parses");
 
-    // 1. Unbound relationship -> gap at /semantic_model/0/relationships/0/name
     let mut unbound = base_binding("erpnext.total_weight", MetricAdditivity::Additive);
     unbound.links.clear();
     let err = import_osi(&doc, &unbound, &catalog()).expect_err("unbound rel must fail");
@@ -270,7 +268,6 @@ fn refuses_unbound_and_conflicting_relationships_with_exact_pointers() {
         Some("/semantic_model/0/relationships/0/name")
     );
 
-    // 2. Conflicting cardinality (to: many via invoice.items -> line) -> gap at /semantic_model/0/relationships/0
     let bad_card_raw = ossie_v020_model(
         "erpnext.total_weight",
         &json!([{ "dialect": "ANSI_SQL", "expression": "SUM(line.weight)" }]),
@@ -297,7 +294,6 @@ fn refuses_unbound_and_conflicting_relationships_with_exact_pointers() {
         Some("/semantic_model/0/relationships/0")
     );
 
-    // 3. Target join column not matching target primary_key -> gap at /semantic_model/0/relationships/0/to_columns
     let bad_key_raw = ossie_v020_model(
         "erpnext.total_weight",
         &json!([{ "dialect": "ANSI_SQL", "expression": "SUM(line.weight)" }]),

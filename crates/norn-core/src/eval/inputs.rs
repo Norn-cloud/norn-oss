@@ -1,5 +1,3 @@
-//! Validated inputs and contract errors for [`crate::eval`].
-
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -9,32 +7,17 @@ use crate::check::AdmittedCore;
 use crate::settings::Settings;
 use crate::value::Value;
 
-/// Inputs that do not satisfy the admitted program's contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContractError {
-    ParamCount {
-        expected: usize,
-        actual: usize,
-    },
-    /// The parameter at this position is outside its declared type.
+    ParamCount { expected: usize, actual: usize },
     ParamValue(usize),
-    /// A non-optional read path with no snapshot value.
     MissingRead(ReadPath),
-    /// A snapshot value outside the type its read declares.
     ReadValue(ReadPath),
-    /// A snapshot path the program never reads.
     UnexpectedRead(ReadPath),
-    /// The inputs were validated for another admitted program.
     ProgramMismatch,
-    /// A version of this setting holds a value outside its read's type.
     SettingValue(String),
-    /// Two versions of this setting are active on one date, or one is
-    /// active on none.
     SettingOverlap(String),
-    /// An elision certificate not sealed for the admitted program, or one
-    /// naming a site admission did not prove; nothing is evaluated.
     ElisionCertificate,
-    /// An invariant admission established did not hold.
     Internal(&'static str),
 }
 
@@ -46,24 +29,15 @@ impl fmt::Display for ContractError {
 
 impl std::error::Error for ContractError {}
 
-/// Parameters and a read snapshot checked against one admitted program, and
-/// bound to that program's digest: [`crate::eval`] refuses them for any other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedInputs {
-    pub(super) core_digest: [u8; 32],
-    pub(super) params: Vec<Value>,
-    pub(super) reads: BTreeMap<ReadPath, Value>,
-    pub(super) settings: Option<Settings>,
+    pub(crate) core_digest: [u8; 32],
+    pub(crate) params: Vec<Value>,
+    pub(crate) dense_reads: Vec<Option<Value>>,
+    pub(crate) settings: Option<Settings>,
 }
 
 impl ValidatedInputs {
-    /// Check `params` (in parameter order) and the `reads` snapshot against
-    /// `core`. A snapshot holds each present property's value; a path a
-    /// program only tests with `Exists` may hold any value.
-    ///
-    /// # Errors
-    ///
-    /// The first [`ContractError`].
     pub fn new(
         core: &AdmittedCore,
         params: Vec<Value>,
@@ -82,14 +56,41 @@ impl ValidatedInputs {
         {
             return Err(ContractError::ParamValue(index));
         }
+        let read_paths = &core.compiled().read_paths;
+        let read_abs = core.read_abs();
+        let mut dense_reads: Vec<Option<Value>> = if read_paths.is_empty() {
+            Vec::new()
+        } else {
+            vec![None; read_paths.len()]
+        };
         if !reads.is_empty() {
-            for (path, value) in &reads {
-                check_read(core, path, value)?;
+            for (path, value) in reads {
+                if let Ok(index) = read_paths.binary_search(&path) {
+                    let Some((expected_abs, _)) = read_abs.get(index) else {
+                        return Err(ContractError::Internal("read type"));
+                    };
+                    if let Some(abs) = expected_abs
+                        && !abs.contains(&value)
+                    {
+                        return Err(ContractError::ReadValue(path));
+                    }
+                    if let Some(slot) = dense_reads.get_mut(index) {
+                        *slot = Some(value);
+                    }
+                } else if !core.footprints().prefetch.covers_exists(&path) {
+                    return Err(ContractError::UnexpectedRead(path));
+                }
             }
         }
         if core.has_required_reads() {
-            for (path, _, optional) in core.read_abs() {
-                if !optional && !reads.contains_key(path) {
+            for (index, (expected_abs, optional)) in read_abs.iter().enumerate() {
+                if expected_abs.is_some()
+                    && !*optional
+                    && dense_reads.get(index).is_none_or(Option::is_none)
+                {
+                    let Some(path) = read_paths.get(index) else {
+                        return Err(ContractError::Internal("read path"));
+                    };
                     return Err(ContractError::MissingRead(path.clone()));
                 }
             }
@@ -97,20 +98,11 @@ impl ValidatedInputs {
         Ok(Self {
             core_digest: *core.digest(),
             params,
-            reads,
+            dense_reads,
             settings: None,
         })
     }
 
-    /// Bind the reviewed settings `core` reads, keeping only its keys. Every
-    /// version must hold a value of its read's type, and no two versions of
-    /// one key may be active on the same date.
-    ///
-    /// # Errors
-    ///
-    /// [`ContractError::ProgramMismatch`] for inputs of another program, or
-    /// the first [`ContractError::SettingValue`] or
-    /// [`ContractError::SettingOverlap`].
     pub fn with_settings(
         mut self,
         core: &AdmittedCore,
@@ -134,26 +126,5 @@ impl ValidatedInputs {
         }
         self.settings = Some(settings);
         Ok(self)
-    }
-}
-
-/// A snapshot value must have its read's type, or belong to a path the
-/// program only tests for presence.
-fn check_read(core: &AdmittedCore, path: &ReadPath, value: &Value) -> Result<(), ContractError> {
-    let read_abs = core.read_abs();
-    let Ok(index) = read_abs.binary_search_by(|(entry, _, _)| entry.cmp(path)) else {
-        return if core.footprints().prefetch.covers_exists(path) {
-            Ok(())
-        } else {
-            Err(ContractError::UnexpectedRead(path.clone()))
-        };
-    };
-    let Some((_, abs, _)) = read_abs.get(index) else {
-        return Err(ContractError::Internal("read type"));
-    };
-    if abs.contains(value) {
-        Ok(())
-    } else {
-        Err(ContractError::ReadValue(path.clone()))
     }
 }

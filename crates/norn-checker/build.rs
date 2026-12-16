@@ -1,6 +1,3 @@
-//! Compile typed Rust diagnostic declarations and mandatory guidance into one
-//! diagnostic registry.
-
 use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
 
 #[path = "src/codes/tier.rs"]
@@ -10,11 +7,6 @@ pub use tier::Tier;
 #[path = "conformance/diagnostics/mod.rs"]
 mod declarations;
 
-/// Validate every declared entry and render the sorted static registry.
-///
-/// # Errors
-/// Refuses empty registries, malformed entries, duplicate identities, invalid metadata,
-/// and mismatched guidance.
 pub(crate) fn generate(
     groups: &[&[declarations::CodeDecl]],
     guidance_path: &Path,
@@ -50,9 +42,14 @@ pub(crate) fn generate(
     if entries.is_empty() {
         return Err("diagnostic registry is empty".to_owned());
     }
-    let mut result = String::from(
-        "/// Every registered diagnostic, sorted by code.\npub static REGISTRY: &[CodeEntry] = &[\n",
-    );
+    let mut result =
+        String::from("pub static SEVERITY_REGISTRY: &[(&str, DiagnosticSeverity)] = &[\n");
+    for (code, entry) in &entries {
+        let severity = entry.severity.as_variant();
+        writeln!(result, "({code:?}, DiagnosticSeverity::{severity}),")
+            .map_err(|e| e.to_string())?;
+    }
+    result.push_str("];\n\npub static REGISTRY: &[CodeEntry] = &[\n");
     for (code, entry) in entries {
         let (fix, no_fix) = guidance
             .remove(code)

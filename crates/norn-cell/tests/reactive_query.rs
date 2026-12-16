@@ -77,7 +77,6 @@ fn reactive_registry_budgets_and_tombstones_hold(tc: TestCase) {
     let expected_holds = (0..n).filter(|i| i % 2 == 0).count();
     assert_eq!(res.items.len(), expected_holds);
 
-    // Oversized candidate is refused before decoding under tight byte budget
     let mut tight = DecodeBudget::new(&ReactiveLimits {
         max_candidate_bytes_per_commit: 4,
         ..limits
@@ -90,7 +89,6 @@ fn reactive_registry_budgets_and_tombstones_hold(tc: TestCase) {
         BudgetedRead::Exhausted
     ));
 
-    // Tombstones in another world do not hide main root rows
     let tm = schema([
         json!({"name": "test.Node", "properties": []}),
         json!({"name": "norn.SystemRecord", "properties": [text("objectType"), text("key")]}),

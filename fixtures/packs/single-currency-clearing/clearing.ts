@@ -230,8 +230,6 @@ export const ClearingEntry = Norn.type({
   ],
 })
 
-// ------------------------------------------------------------------ Laws
-
 const PaymentFacts = Schema.Struct({
   message_profile: Schema.Literals(["pacs.008.001.10"]),
   quantity: Norn.ref("core.quantity"),
@@ -320,8 +318,6 @@ export const SingleCurrencyUsdEntry = Norn.law({
   },
   dependencies: [{ artifactId: "clearing.ClearingEntry.entity", kind: "entity", version: "0.1.0", required: true }],
 })
-
-// ------------------------------------------------------------------ Actions
 
 const InitiatePaymentInput = Schema.Struct({
   id: Schema.String,
@@ -466,13 +462,6 @@ const SettlePaymentInput = Schema.Struct({
   balance_versions: Schema.Array(BalanceVersionEntry),
 })
 
-/**
- * Single-turn atomic settlement: consumes the authenticated AML/sanctions
- * `FunctionReceipt` (`acceptReceipt`), checks that `reservation_id` matches
- * the payment's stored reservation, writes `screening_digest` +
- * `screening_decision`, captures the funded USD quantity reservation
- * (`post_reservation`), and transitions `reserved -> settled` in one SQLite commit.
- */
 export const SettlePayment = Norn.action({
   id: "clearing.payment.settle",
   title: "Settle payment with screening receipt and reservation capture",
@@ -637,8 +626,6 @@ export const ExpirePayment = Norn.action({
     transition: "expire",
   },
 })
-
-// ------------------------------------------------------------------ Access
 
 export const ClearingAccess = Norn.access({
   id: "clearing.usd.access",

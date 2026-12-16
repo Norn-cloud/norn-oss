@@ -4,12 +4,6 @@ use norn_ir::{InterfaceDef, InterfaceName, ObjectTypeDef, ObjectTypeName};
 
 use super::TypeCatalog;
 
-/// The complete contract lineage, parents first and this interface last.
-/// Shared ancestors in a diamond occur once, in declared parent order.
-///
-/// # Errors
-/// Returns the first missing or cyclic interface name; callers must not use a
-/// partial lineage.
 pub(super) fn interface_lineage<'a>(
     definition: &'a InterfaceDef,
     lookup: impl Fn(&InterfaceName) -> Option<&'a InterfaceDef>,
@@ -36,7 +30,6 @@ pub(super) fn interface_lineage<'a>(
     Ok(lineage)
 }
 
-/// A cell retains its index with the model. Other callers can let the catalog index it.
 #[derive(Debug, Clone)]
 pub(super) enum ObjectTypeIndex<'a> {
     Built(BTreeMap<&'a str, &'a ObjectTypeDef>),
@@ -77,9 +70,6 @@ impl<'a> ObjectTypeIndex<'a> {
 }
 
 impl TypeCatalog<'_> {
-    /// Whether `object_type`, a supertype, or an interface one of them
-    /// implements (or extends) declares a consumption discipline other than
-    /// unrestricted.
     pub(crate) fn restricts_consumption(&self, object_type: &ObjectTypeName) -> bool {
         let lookup = |name: &norn_ir::InterfaceName| self.interfaces.get(name.as_str()).copied();
         self.ancestry(object_type).into_iter().any(|def| {

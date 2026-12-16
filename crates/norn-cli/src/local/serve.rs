@@ -1,6 +1,3 @@
-//! `norn serve`: durable BYOC cell host with environment-scoped auth,
-//! `norn.live.v1` WebSocket live reads, and bounded periodic WAL checkpointing.
-
 use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -27,14 +24,11 @@ use super::serve_live::LiveCaller;
 use super::serve_units::{BackupArgs, InitSystemdArgs, execute_backup, execute_init_systemd};
 use super::serve_wal::{WalCheckpointPolicy, WalCheckpointer};
 
-/// The default loopback listen address.
 pub(super) const DEFAULT_BIND: &str = "127.0.0.1:4040";
-/// The cell database file inside `--data-dir`.
 pub(super) const CELL_DB: &str = "cell.db";
-/// The online backup directory inside `--data-dir`.
 pub(super) const BACKUPS_DIR: &str = "backups";
 
-/// Arguments for `norn serve`.
+#[doc = " Arguments for `norn serve`."]
 #[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub(crate) struct ServeArgs {
@@ -46,9 +40,9 @@ pub(crate) struct ServeArgs {
 
 #[derive(Debug, Subcommand)]
 enum ServeAction {
-    /// Print (or write with --out) systemd --user units for a self-hosted cell.
+    #[doc = " Print (or write with --out) systemd --user units for a self-hosted cell."]
     InitSystemd(InitSystemdArgs),
-    /// Copy `<data-dir>/cell.db` into `<data-dir>/backups/` with the online `SQLite` backup API.
+    #[doc = " Copy `<data-dir>/cell.db` into `<data-dir>/backups/` with the online `SQLite` backup API."]
     Backup(BackupArgs),
 }
 
@@ -56,21 +50,21 @@ enum ServeAction {
 struct ServeRunArgs {
     #[command(flatten)]
     pack: DevPackArgs,
-    /// Base pack(s) (JSON, `TypeScript`, or `std`/`foundation`) installed before the app pack.
+    #[doc = " Base pack(s) (JSON, `TypeScript`, or `std`/`foundation`) installed before the app pack."]
     #[arg(long = "base")]
     base: Vec<PathBuf>,
-    /// Organization scope (`scope.orgId`).
+    #[doc = " Organization scope (`scope.orgId`)."]
     #[arg(long, required = true)]
     org: Option<String>,
-    /// Environment scope (`scope.environmentId`).
+    #[doc = " Environment scope (`scope.environmentId`)."]
     #[arg(long, required = true)]
     env: Option<String>,
     #[command(flatten)]
     storage: ServeStorage,
-    /// Listen address; loopback unless --allow-non-loopback.
+    #[doc = " Listen address; loopback unless --allow-non-loopback."]
     #[arg(long, default_value = DEFAULT_BIND)]
     bind: String,
-    /// Permit a non-loopback --bind (put TLS in front of it).
+    #[doc = " Permit a non-loopback --bind (put TLS in front of it)."]
     #[arg(long)]
     allow_non_loopback: bool,
     #[command(flatten)]
@@ -79,34 +73,33 @@ struct ServeRunArgs {
 
 #[derive(Debug, Args)]
 struct ServeStorage {
-    /// Durable state directory (`cell.db` and `backups/`).
+    #[doc = " Durable state directory (`cell.db` and `backups/`)."]
     #[arg(long, required = true)]
     data_dir: Option<PathBuf>,
-    /// Optional operator pack-seal JSON file.
+    #[doc = " Optional operator pack-seal JSON file."]
     #[arg(long)]
     pack_seal: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
 struct ServeAuthArgs {
-    /// Owner-only (0600) file holding the operator's legacy static bearer token (deprecated; prefer --oidc-issuer).
+    #[doc = " Owner-only (0600) file holding the operator's legacy static bearer token (deprecated; prefer --oidc-issuer)."]
     #[arg(long)]
     token_file: Option<PathBuf>,
-    /// OIDC issuer URL for automatic `.well-known/openid-configuration` JWKS discovery.
+    #[doc = " OIDC issuer URL for automatic `.well-known/openid-configuration` JWKS discovery."]
     #[arg(long)]
     oidc_issuer: Option<String>,
-    /// JWKS URL of the issuer whose host JWTs this cell accepts (needs --issuer).
+    #[doc = " JWKS URL of the issuer whose host JWTs this cell accepts (needs --issuer)."]
     #[arg(long)]
     jwks_url: Option<String>,
-    /// Pinned `iss` of accepted host JWTs (needs --jwks-url).
+    #[doc = " Pinned `iss` of accepted host JWTs (needs --jwks-url)."]
     #[arg(long)]
     issuer: Option<String>,
-    /// Required `aud` of accepted host JWTs.
+    #[doc = " Required `aud` of accepted host JWTs."]
     #[arg(long, default_value = HOST_AUDIENCE)]
     audience: String,
 }
 
-/// Shared runtime state for `norn serve` request auth, SIGHUP reload, and shutdown.
 pub(super) struct ServeState {
     resolver: PrincipalResolver,
     ready: AtomicBool,
@@ -145,9 +138,6 @@ impl ServeState {
         Self::from_resolver(resolver, bound)
     }
 
-    /// Flip readiness to draining, latch the stop, and wake the accept loop.
-    /// Idempotent: subsequent calls leave the latch set without opening extra
-    /// wake sockets.
     #[cfg(any(unix, test))]
     pub(super) fn begin_shutdown(&self) {
         self.ready.store(false, Ordering::Release);
@@ -173,13 +163,11 @@ impl ServeState {
     }
 }
 
-/// Write one diagnostic line to stderr.
 pub(super) fn log(line: &str) {
     let mut stderr = std::io::stderr().lock();
     let _written = writeln!(stderr, "{line}");
 }
 
-/// Create `<data-dir>` and `<data-dir>/backups/` if missing, returning `<data-dir>/cell.db`.
 pub(super) fn prepare_data_dir(data_dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(data_dir.join(BACKUPS_DIR))
         .map_err(|err| format!("failed to create `{}`: {err}", data_dir.display()))?;
@@ -232,7 +220,6 @@ fn configure_auth(
     (ServeAuth { token, host }).into_resolver()
 }
 
-/// Execute `norn serve` over the durable WAL-backed cell and HTTP/1.1 + WS server.
 pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
     if let Some(action) = &args.action {
         return match action {
@@ -318,18 +305,12 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
     }
 }
 
-/// Checkpoint and truncate the SQLite WAL on clean shutdown.
 pub(super) fn finish(cell: &LocalCell) -> Result<CommandOutput, String> {
     cell.checkpoint_wal()
         .map_err(|refusal| super::format_refusal(&refusal))?;
     Ok(CommandOutput::ok(String::new()))
 }
 
-/// Authenticate a `norn.live.v1` WebSocket upgrade before sending `101`.
-///
-/// Only populates `jwt_authorization` when the caller authenticated via a
-/// verified JWKS JWT credential so static tokens containing `.` characters
-/// never trigger JWT expiry closure.
 pub(super) fn authenticate_serve_live(
     cell: &LocalCell,
     state: &ServeState,
@@ -349,8 +330,6 @@ pub(super) fn authenticate_serve_live(
     })
 }
 
-/// Answer probes unauthenticated; authenticate everything else before routing,
-/// reporting whether a cell commit landed independently of HTTP status.
 pub(super) fn dispatch_serve_outcome(
     cell: &LocalCell,
     state: &ServeState,

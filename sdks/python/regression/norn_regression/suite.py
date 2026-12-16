@@ -29,16 +29,15 @@ from statsmodels.stats.stattools import durbin_watson, jarque_bera
 from statsmodels.tools.sm_exceptions import SingularMatrixWarning
 
 SUITE_VERSION = "1"
-# Shapiro-Wilk's p-value is accurate up to n = 5000 (scipy's documented limit).
 SHAPIRO_MAX_N = 5000
 
 
 @dataclass(frozen=True)
 class Check:
-    assumption: str  # missingness | sanity | linearity | normality | homoscedasticity | independence | multicollinearity | influence
+    assumption: str
     test: str
-    subject: str  # a field name, or "model"
-    status: str  # pass | warn | fail | not_applicable
+    subject: str
+    status: str
     statistic: str
     p_value: str | None
     threshold: str
@@ -158,7 +157,7 @@ def sanity(frame: pd.DataFrame, target: str, features: list[str]) -> list[Check]
 def _vif(design: pd.DataFrame, features: list[str]) -> list[Check]:
     checks = []
     exog = design.to_numpy()
-    for index, feature in enumerate(features, start=1):  # column 0 is the intercept
+    for index, feature in enumerate(features, start=1):
         with np.errstate(divide="ignore", invalid="ignore"):
             vif = float(variance_inflation_factor(exog, index))
         if math.isnan(vif):
@@ -171,7 +170,6 @@ def _vif(design: pd.DataFrame, features: list[str]) -> list[Check]:
 
 
 def _condition(design: pd.DataFrame) -> Check:
-    # Belsley-Kuh-Welsch: columns scaled to unit length, intercept included.
     matrix = design.to_numpy(dtype=float)
     scaled = matrix / np.linalg.norm(matrix, axis=0)
     singular = np.linalg.svd(scaled, compute_uv=False)
@@ -259,7 +257,6 @@ def _suite(frame: pd.DataFrame, target: str, features: list[str], order: str | N
     fit = sm.OLS(data[target].astype(float), design).fit()
     residuals = np.asarray(fit.resid)
 
-    # Linearity: Ramsey's RESET (powers 2 and 3 of the fitted values).
     reset = linear_reset(fit, power=3, use_f=True)
     checks.append(_p_check(
         "linearity", "Ramsey RESET (powers 2-3 of fitted, F)", "model", float(reset.fvalue), float(reset.pvalue),
@@ -299,7 +296,6 @@ def _suite(frame: pd.DataFrame, target: str, features: list[str], order: str | N
             remediation="As for Breusch-Pagan: robust (HC3) standard errors or WLS.",
         ))
 
-    # Independence: Durbin-Watson needs the order the errors could be correlated in.
     if order is None:
         checks.append(Check("independence", "Durbin-Watson", "residuals", "not_applicable", "n/a", None,
                             "needs a time or order field", "Durbin & Watson (1950): defined for ordered observations",
@@ -309,7 +305,6 @@ def _suite(frame: pd.DataFrame, target: str, features: list[str], order: str | N
                             "needs complete order values", "Durbin & Watson (1950): defined for ordered observations",
                             f"Fill or filter missing {order} values before testing serial correlation."))
     else:
-        # Numeric when it parses (a CSV upload stores text), otherwise its own order (timestamps sort as text).
         numeric_order = _numeric(data, order)
         sort_keys = numeric_order.to_numpy() if numeric_order.notna().all() else data[order].astype(str).to_numpy()
         ordered = residuals[np.argsort(sort_keys, kind="mergesort")]

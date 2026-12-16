@@ -2,7 +2,6 @@ import { HashMap, Option } from "effect"
 import { readJson, type ExactJson } from "./exact-json.ts"
 import type { Schemas } from "./schema.ts"
 
-/** The representation of an exact runtime value, including any nested numeric tokens. */
 export type ExactValue<T> = unknown extends T ? ExactJson
   : T extends number ? string
   : T extends object ? { readonly [K in keyof T]: ExactValue<T[K]> }
@@ -16,12 +15,10 @@ type DecimalFields<T> =
     : "width" extends keyof T ? T extends Schemas["NornIrLayoutColumnLayout"] ? "width" : never
     : never
 
-/** A read-only route document. Protocol numbers stay numeric; exact decimals keep their digits. */
 export type ExactDocument<T> = T extends object
   ? { readonly [K in keyof T]: K extends DecimalFields<T> ? ExactValue<T[K]> : ExactDocument<T[K]> }
   : T
 
-// These paths are prefixes into success documents. A wildcard selects an array item or map entry.
 const question = ["rows.*.bucket", "rows.*.totals", "rows.*.value", "rows.*.members.*.amounts"]
 const historicalQuestion = question.map((path) => `result.${path}`)
 const answer = [...question, ...historicalQuestion]

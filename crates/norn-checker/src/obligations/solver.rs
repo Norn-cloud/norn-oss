@@ -1,15 +1,3 @@
-//! Unified Ring-0 direct-on-`CoreProgram` Octagon + Simplex/Farkas solver engine.
-//!
-//! Consolidates exact affine/linear arithmetic, octagonal DBM negative-cycle
-//! refutation, Dutertre–de Moura exact-rational Simplex with direct Farkas
-//! extraction ([`simplex`]), bounded Fourier-Motzkin integer elimination and
-//! back-substitution, exact rational equality elimination, and direct-on-
-//! `CoreProgram` law certification ([`core_program`]) into one shared WASM-safe
-//! module.
-//!
-//! Every linear infeasibility proof emits [`Certificate::FarkasLra`] witnesses
-//! that are admitted exclusively through [`norn_cert::verify`].
-
 mod core_program;
 mod simplex;
 
@@ -23,24 +11,18 @@ use crate::residual_slicer::{
 
 pub use core_program::{CoreProofOutcome, prove_core_program};
 
-/// Work-budget exhaustion message shared by value and linear checks.
 pub(crate) const BUDGET: &str = "linear work budget exhausted";
 
-/// Derived-row ceiling of one elimination step.
 pub(super) const MAX_ROWS: usize = 4_096;
-/// Maximum variables admitted by the `2n`-vertex Octagon DBM fast path.
 const MAX_OCTAGON_VARS: usize = 128;
-/// Maximum component magnitude accepted by `norn_cert::farkas::parse_multiplier` (63 bits).
 pub(super) const MAX_CERT_COMPONENT: i128 = 0x7fff_ffff_ffff_ffff;
 
-/// Deduct `units` from `work`, failing closed with [`BUDGET`] on exhaustion.
 pub(crate) fn spend(work: &mut u64, units: usize) -> Result<(), String> {
     let units = u64::try_from(units).unwrap_or(u64::MAX);
     *work = work.checked_sub(units).ok_or_else(|| BUDGET.to_owned())?;
     Ok(())
 }
 
-/// Exact greatest common divisor of `|left|` and `right`.
 #[must_use]
 pub(crate) fn gcd_u128(left: i128, right: u128) -> i128 {
     let (mut a, mut b) = (left.unsigned_abs(), right);
@@ -52,7 +34,6 @@ pub(crate) fn gcd_u128(left: i128, right: u128) -> i128 {
     i128::try_from(a).unwrap_or(1)
 }
 
-/// Exact non-negative greatest common divisor of two `i128` values.
 #[must_use]
 pub(crate) fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
     while let Some(remainder) = a.checked_rem(b) {
@@ -62,7 +43,6 @@ pub(crate) fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
     a.checked_abs().unwrap_or(1)
 }
 
-/// Exact Euclidean floor division `floor(num / den)` for `den > 0`.
 #[must_use]
 pub(crate) fn div_floor(num: i128, den: i128) -> Option<i128> {
     if den <= 0 {
@@ -71,7 +51,6 @@ pub(crate) fn div_floor(num: i128, den: i128) -> Option<i128> {
     num.checked_div_euclid(den)
 }
 
-/// Exact ceiling division `ceil(num / den)` for `den > 0`.
 #[must_use]
 pub(crate) fn div_ceil(num: i128, den: i128) -> Option<i128> {
     if den <= 0 {
@@ -86,8 +65,6 @@ pub(super) fn overflow() -> String {
     "linear arithmetic overflow".to_owned()
 }
 
-/// An exact integer affine form `sum(terms[slot] * x_slot) + constant`,
-/// interpreted as `<= 0` when used as a linear constraint.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Affine {
     pub(crate) constant: i128,
@@ -170,14 +147,6 @@ impl Affine {
     }
 }
 
-/// Feasibility verdict for a conjunction of linear constraints.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Decision {
-    Infeasible,
-    Open,
-}
-
-/// Everything a certificate for one law site is bound to, except its obligation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GoalContext {
     pub definition_digest: [u8; 32],
@@ -187,7 +156,6 @@ pub struct GoalContext {
 }
 
 impl GoalContext {
-    /// The context binding certificates to `site`.
     #[must_use]
     pub fn for_site(site: &LawSite, semantics_version: u32, arithmetic_scale: u32) -> Self {
         Self {
@@ -198,7 +166,6 @@ impl GoalContext {
         }
     }
 
-    /// The canonical `norn-cert` goal for `obligation` under this context.
     #[must_use]
     pub fn goal(&self, obligation: Obligation) -> CertGoal {
         CertGoal::new(
@@ -211,12 +178,9 @@ impl GoalContext {
     }
 }
 
-/// Why a linear obligation was not certified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FarkasFailure {
-    /// The solver found the rows feasible, or exceeded its row, pivot, or 128-bit budget.
     NoCertificate,
-    /// `norn-cert` refused the produced certificate.
     Rejected(CertError),
 }
 
@@ -235,8 +199,6 @@ enum OctRowEncode {
     Skipped,
 }
 
-/// Encode `a · x + c >= 0` (i.e. `(-a) · x <= c`) into DBM edges `v_to - v_from <= w`
-/// where `pos(i) = 2*i` (`+x_i`) and `neg(i) = 2*i + 1` (`-x_i`).
 fn encode_octagonal_row(
     row_idx: usize,
     row: &LinearInequality,
@@ -341,7 +303,6 @@ pub(super) fn format_integer_multipliers(raw: &[i128]) -> Option<Certificate> {
     Some(Certificate::FarkasLra { multipliers })
 }
 
-/// Fast-path `O(n * m)` Octagon DBM negative-cycle Farkas witness extraction.
 fn octagon_farkas(variables: usize, rows: &[LinearInequality]) -> Option<Certificate> {
     let mut edges = Vec::with_capacity(rows.len().saturating_mul(2));
     for (index, row) in rows.iter().enumerate() {
@@ -411,8 +372,6 @@ fn octagon_farkas(variables: usize, rows: &[LinearInequality]) -> Option<Certifi
     format_integer_multipliers(&multipliers)
 }
 
-/// Produce a [`Certificate::FarkasLra`] refuting `rows` over `variables`
-/// columns using Octagon DBM fast path -> exact Simplex -> provenance FM.
 #[must_use]
 pub fn farkas_certificate(variables: u32, rows: &[LinearInequality]) -> Option<Certificate> {
     let columns = usize::try_from(variables).ok()?;
@@ -429,8 +388,6 @@ pub fn farkas_certificate(variables: u32, rows: &[LinearInequality]) -> Option<C
     }
 }
 
-/// Certify that `rows` over `variables` columns are infeasible under
-/// `context`, admitting the produced certificate exclusively through `norn-cert`.
 pub fn certify_infeasible(
     context: &GoalContext,
     variables: u32,
@@ -449,18 +406,11 @@ pub fn certify_infeasible(
     norn_cert::verify(&goal, &bound, budget).map_err(FarkasFailure::Rejected)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HistoryMode {
-    Discard,
-    Capture,
-}
-
 type EliminationHistory = Vec<(usize, Vec<Affine>)>;
 
 fn eliminate_conjunction(
     constraints: &BTreeSet<Affine>,
     work: &mut u64,
-    mode: HistoryMode,
 ) -> Result<Option<EliminationHistory>, String> {
     spend(work, constraints.len())?;
     let mut current: BTreeSet<Affine> = BTreeSet::new();
@@ -498,15 +448,11 @@ fn eliminate_conjunction(
             let coeff = constraint.terms.get(&variable).copied().unwrap_or(0);
             match coeff.cmp(&0) {
                 Ordering::Greater => {
-                    if mode == HistoryMode::Capture {
-                        active.push(constraint.clone());
-                    }
+                    active.push(constraint.clone());
                     positive.push((coeff, constraint));
                 }
                 Ordering::Less => {
-                    if mode == HistoryMode::Capture {
-                        active.push(constraint.clone());
-                    }
+                    active.push(constraint.clone());
                     negative.push((coeff, constraint));
                 }
                 Ordering::Equal => {
@@ -514,9 +460,7 @@ fn eliminate_conjunction(
                 }
             }
         }
-        if mode == HistoryMode::Capture {
-            history.push((variable, active));
-        }
+        history.push((variable, active));
         for (p, upper) in &positive {
             for (n, lower) in &negative {
                 spend(work, upper.terms.len().saturating_add(lower.terms.len()))?;
@@ -537,17 +481,6 @@ fn eliminate_conjunction(
     }
 }
 
-/// Decide feasibility of one conjunction of `Affine` (`<= 0`) constraints.
-pub(crate) fn decide_conjunction(
-    constraints: &BTreeSet<Affine>,
-    work: &mut u64,
-) -> Result<Decision, String> {
-    match eliminate_conjunction(constraints, work, HistoryMode::Discard)? {
-        None => Ok(Decision::Infeasible),
-        Some(_) => Ok(Decision::Open),
-    }
-}
-
 fn choose_value_in_range(lo: i128, hi: i128) -> i128 {
     if (lo..=hi).contains(&0) {
         0
@@ -558,15 +491,11 @@ fn choose_value_in_range(lo: i128, hi: i128) -> i128 {
     }
 }
 
-/// Extract an integer assignment satisfying `disjunct` (all `Affine <= 0`)
-/// within `bounds` using elimination history and reverse back-substitution.
-pub(crate) fn extract_integer_witness(
-    disjunct: &BTreeSet<Affine>,
+fn back_substitute_integer_witness(
+    history: EliminationHistory,
     num_vars: usize,
     bounds: &[(i128, i128)],
-    work: &mut u64,
 ) -> Option<Vec<i128>> {
-    let history = eliminate_conjunction(disjunct, work, HistoryMode::Capture).ok()??;
     let mut values = vec![0_i128; num_vars];
     for (slot, (lo, hi)) in bounds.iter().enumerate() {
         if let Some(cell) = values.get_mut(slot) {
@@ -608,4 +537,33 @@ pub(crate) fn extract_integer_witness(
         }
     }
     Some(values)
+}
+
+pub(crate) enum WitnessOutcome {
+    Infeasible,
+    Open(Option<Vec<i128>>),
+}
+
+pub(crate) fn decide_and_extract_integer_witness(
+    disjunct: &BTreeSet<Affine>,
+    num_vars: usize,
+    bounds: &[(i128, i128)],
+    work: &mut u64,
+) -> Result<WitnessOutcome, String> {
+    match eliminate_conjunction(disjunct, work)? {
+        None => Ok(WitnessOutcome::Infeasible),
+        Some(history) => Ok(WitnessOutcome::Open(back_substitute_integer_witness(
+            history, num_vars, bounds,
+        ))),
+    }
+}
+
+pub(crate) fn extract_integer_witness(
+    disjunct: &BTreeSet<Affine>,
+    num_vars: usize,
+    bounds: &[(i128, i128)],
+    work: &mut u64,
+) -> Option<Vec<i128>> {
+    let history = eliminate_conjunction(disjunct, work).ok()??;
+    back_substitute_integer_witness(history, num_vars, bounds)
 }

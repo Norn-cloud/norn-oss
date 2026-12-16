@@ -1,16 +1,13 @@
-//! Scalar match-table dispatch construction for unguarded `First`/`Unique`
-//! single-column tables.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::Rounding;
 use norn_ir::v2::matching::{MatchTable, Pat};
+use norn_ir::v2::ty::CoreType;
 
 use crate::compiled::{CompiledBlock, CompiledOp, CompiledTallyMeasure, CompiledType};
 use crate::pat::CompiledPat;
 use crate::value::Value;
 
-/// One compiled match arm with pre-parsed patterns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledArm {
     pub(crate) pats: Vec<CompiledPat>,
@@ -18,8 +15,6 @@ pub(crate) struct CompiledArm {
     pub(crate) body: CompiledBlock,
 }
 
-/// Fast O(1) / O(log A) dispatch for unguarded `First`/`Unique` match tables
-/// over a single scalar scrutinee column.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ScalarDispatch {
     Bool([Option<usize>; 2]),
@@ -43,7 +38,6 @@ pub(crate) enum ScalarDispatch {
     },
 }
 
-/// One compiled match table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledTable {
     pub(crate) collect: bool,
@@ -51,6 +45,61 @@ pub(crate) struct CompiledTable {
     pub(crate) columns: Vec<CompiledType>,
     pub(crate) arms: Vec<CompiledArm>,
     pub(crate) fast_dispatch: Option<ScalarDispatch>,
+    pub(crate) dag: Option<norn_match::CompiledMatch>,
+}
+
+pub(super) fn build_match_dag(
+    table: &MatchTable,
+    arms: &[CompiledArm],
+) -> Option<norn_match::CompiledMatch> {
+    if table.columns.is_empty() || table.arms.is_empty() {
+        return None;
+    }
+    for (col_idx, col_ty) in table.columns.iter().enumerate() {
+        for (raw_arm, compiled_arm) in table.arms.iter().zip(arms) {
+            let raw_pat = raw_arm.pats.get(col_idx)?;
+            let compiled_pat = compiled_arm.pats.get(col_idx)?;
+            if !pat_is_dag_compatible(col_ty, raw_pat, compiled_pat) {
+                return None;
+            }
+        }
+    }
+    norn_match::compile_match(table, norn_match::DEFAULT_MAX_NODES).ok()
+}
+
+fn pat_is_dag_compatible(col_ty: &CoreType, raw: &Pat, compiled: &CompiledPat) -> bool {
+    match (col_ty, raw, compiled) {
+        (
+            CoreType::Decimal(dec),
+            Pat::DecInterval {
+                scale: pat_scale, ..
+            },
+            CompiledPat::DecInterval(Some(_)),
+        ) => *pat_scale == dec.scale,
+        (
+            CoreType::Quantity(q),
+            Pat::DecInterval {
+                scale: pat_scale, ..
+            },
+            CompiledPat::DecInterval(Some(_)),
+        ) => *pat_scale == q.amount.scale,
+        (
+            CoreType::Option { inner },
+            Pat::Some { inner: raw_inner },
+            CompiledPat::Some(compiled_inner),
+        ) => pat_is_dag_compatible(inner, raw_inner, compiled_inner),
+        (_, Pat::Wild, _)
+        | (
+            CoreType::Bool
+            | CoreType::Int(_)
+            | CoreType::Enum { .. }
+            | CoreType::Text { .. }
+            | CoreType::Option { .. },
+            _,
+            _,
+        ) => true,
+        _ => false,
+    }
 }
 
 pub(super) fn build_scalar_dispatch(
@@ -281,7 +330,11 @@ pub(super) fn block_uses_slot(
             .any(|binding| op_uses_slot(&binding.op, target, tables))
 }
 
-fn op_uses_slot(op: &CompiledOp, target: usize, tables: &[Option<CompiledTable>]) -> bool {
+pub(super) fn op_uses_slot(
+    op: &CompiledOp,
+    target: usize,
+    tables: &[Option<CompiledTable>],
+) -> bool {
     match op {
         CompiledOp::Const(_)
         | CompiledOp::Param(_)
@@ -308,7 +361,7 @@ fn op_uses_slot(op: &CompiledOp, target: usize, tables: &[Option<CompiledTable>]
             instant: a,
             seconds: b,
         }
-        | CompiledOp::ListConcat { lhs: a, rhs: b } => *a == target || *b == target,
+        | CompiledOp::ListConcat { lhs: a, rhs: b, .. } => *a == target || *b == target,
         CompiledOp::IntervalsOverlap {
             a_start,
             a_end,
@@ -320,7 +373,7 @@ fn op_uses_slot(op: &CompiledOp, target: usize, tables: &[Option<CompiledTable>]
             zone,
             policy,
         } => [*local, *zone, *policy].contains(&target),
-        CompiledOp::Record { fields } => fields.iter().any(|(_, slot)| *slot == target),
+        CompiledOp::Record { field_slots, .. } => field_slots.contains(&target),
         CompiledOp::List { items } => items.contains(&target),
         CompiledOp::Tally {
             list,

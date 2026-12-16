@@ -1,9 +1,3 @@
-//! `Norn.view`: a Tier-2 relational view over the rows of one declared object
-//! type. The `where` lambda and every computed `select` lambda lower to core
-//! programs; a lambda that only reads one stored path is a field column, and
-//! `Agg.count()`, `Agg.sum(column)`, `Agg.min(column)` and `Agg.max(column)`
-//! are exact aggregates typed from the column's declaration.
-
 use std::collections::BTreeSet;
 
 use norn_ir::v2::core::{CoreProgram, Op, ReadPath, RulePayloadV3};
@@ -27,12 +21,9 @@ const MEMBERS: [&str; 8] = [
 ];
 const DEFAULT_LIMIT: u32 = 100;
 const MAX_LIMIT: u32 = 10_000;
-/// The largest integer a binary64 envelope number holds exactly.
 const MAX_EXACT: i64 = 9_007_199_254_740_991;
-/// Digits of the widest exact sum a decimal column may reach.
 const SUM_DIGITS: usize = 18;
 
-/// Lowers `Norn.view(domain, spec)` bound to `binding`.
 pub(super) fn view(
     scope: &Scope,
     registry: &Registry,
@@ -132,7 +123,6 @@ pub(super) fn view(
     })
 }
 
-/// The boolean `where` row predicate of view `id`.
 fn where_rule(
     scope: &Scope,
     registry: &Registry,
@@ -154,7 +144,6 @@ fn refused(node: P<Node>, message: impl Into<String>) -> CompileError {
     CompileError::new("NORN-V2-VIEW", message, node)
 }
 
-/// Distinct stored, groupable properties of `object`.
 fn group_keys(
     scope: &Scope,
     object: &ObjectDecl,
@@ -226,7 +215,6 @@ fn column(
     })
 }
 
-/// The one stored path a program that only reads it returns.
 fn field(core: &CoreProgram) -> Option<ViewPath> {
     let [only] = core.body.lets.as_slice() else {
         return None;
@@ -304,8 +292,6 @@ fn aggregate(
     Ok(column(ty, Some(path)))
 }
 
-/// The output type of `fun` over a column of type `ty`: a sum widens to the
-/// exact range a group may reach, and a min or max is absent for an empty group.
 fn aggregate_type(fun: AggFn, ty: &CoreType) -> Option<CoreType> {
     match fun {
         AggFn::Count => None,
@@ -339,7 +325,6 @@ fn aggregate_type(fun: AggFn, ty: &CoreType) -> Option<CoreType> {
     }
 }
 
-/// The decimal type of `SUM_DIGITS` nines at `decimal`'s scale, both signs.
 fn widened(decimal: &DecimalTy) -> DecimalTy {
     let scale = usize::from(decimal.scale);
     let bound = if scale == 0 {
@@ -365,7 +350,6 @@ fn widened(decimal: &DecimalTy) -> DecimalTy {
     }
 }
 
-/// Whether values of `ty` compare totally and are supported by `Norn.view`.
 fn orderable(ty: &CoreType) -> bool {
     match ty {
         CoreType::Bool
@@ -385,8 +369,6 @@ fn orderable(ty: &CoreType) -> bool {
     }
 }
 
-/// With `group_by`, a column is a group key, an aggregate, or computed from
-/// group keys alone.
 fn shaped(group_by: &[PropertyId], column: &ViewColumn, at: P<Node>) -> Result<(), CompileError> {
     if group_by.is_empty() {
         return Ok(());
@@ -480,7 +462,6 @@ fn rules(select: &[ViewColumn]) -> impl Iterator<Item = &RulePayloadV3> {
     })
 }
 
-/// Every declared link chain the view reads through, with its target type.
 fn joins<'a>(
     registry: &Registry,
     from: &ObjectTypeName,
@@ -518,7 +499,6 @@ fn joins<'a>(
         .collect()
 }
 
-/// Every path `core` reads or tests, in its body, match arms and guards.
 fn reads(core: &CoreProgram) -> Vec<ReadPath> {
     let mut out = Vec::new();
     let mut visit = |path: &ReadPath| out.push(path.clone());

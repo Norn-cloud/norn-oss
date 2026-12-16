@@ -1,5 +1,3 @@
-//! Minimal mapping input and footprint types retained for host API compatibility.
-
 use std::collections::BTreeSet;
 
 use norn_ir::provenance::UtcTimestamp;

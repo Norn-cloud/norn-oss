@@ -1,11 +1,8 @@
-//! Single Axum HTTP/1.1 server and [`PrincipalResolver`] shared by `norn dev`
-//! and `norn serve`.
-
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -26,13 +23,10 @@ use crate::route_table;
 use crate::runtime::{CellRuntime, HttpRequest, HttpResponse};
 use crate::scope::CellScope;
 
-/// Default audience claim expected for hosted JWTs.
 pub const HOST_AUDIENCE: &str = "norn-cell";
 
-/// Environment variable holding an optional dev session secret.
 pub const DEV_TOKEN_ENV: &str = "NORN_DEV_TOKEN";
 
-/// Default maximum request body size when a route has no larger cap (2 MiB).
 pub const MAX_BODY_BYTES: usize = route_table::LARGE_COMPUTE_MAX_BODY_BYTES;
 
 const JWKS_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
@@ -41,15 +35,10 @@ const OIDC_DISCOVERY_MAX_BYTES: u64 = 64 * 1024;
 const MIN_TOKEN_BYTES: usize = 16;
 const MAX_TOKEN_BYTES: usize = 4096;
 
-/// Install `rustls`'s `aws-lc-rs` crypto provider (with `prefer-post-quantum` /
-/// `X25519MLKEM768`, FIPS 203 preferred ahead of classical TLS 1.3 key exchange
-/// groups) as the process-wide default provider if none is installed yet.
 pub fn install_post_quantum_tls_provider() {
     let _installed = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
-/// Build a `ureq` TLS configuration backed by `rustls` + `aws-lc-rs` preferring
-/// hybrid post-quantum TLS 1.3 key exchange (`X25519MLKEM768`, FIPS 203).
 #[must_use]
 pub fn post_quantum_tls_config() -> ureq::tls::TlsConfig {
     ureq::tls::TlsConfig::builder()
@@ -58,16 +47,11 @@ pub fn post_quantum_tls_config() -> ureq::tls::TlsConfig {
         .build()
 }
 
-/// Constant-time byte comparison for static bearer and dev session secrets.
 #[must_use]
 pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     bool::from(left.ct_eq(right))
 }
 
-/// Generate a 32-byte (64-hex-char) cryptographically random session secret.
-///
-/// # Errors
-/// Fails if OS randomness is unavailable.
 pub fn generate_random_hex_token() -> Result<String, String> {
     let mut bytes = Zeroizing::new([0_u8; 32]);
     getrandom::fill(&mut *bytes).map_err(|err| format!("randomness unavailable: {err}"))?;
@@ -154,25 +138,11 @@ fn looks_like_scoped_token_json(trimmed: &str) -> bool {
         || trimmed.contains("\"\\u")
 }
 
-/// Read an owner-only single-line secret token file (`0600` on Unix, >= 16 non-whitespace bytes).
-///
-/// # Errors
-/// Refuses directories, symlinks, group/world-accessible files, or malformed secrets.
 pub fn read_token_file(path: &Path) -> Result<String, String> {
     let raw = read_raw_token_file(path)?;
     parse_token_line(path, &raw)
 }
 
-/// Read an operator token file bound to `scope` (`(org, env)`).
-///
-/// Accepts either a plain single-line secret (backwards-compatible with
-/// `openssl rand -hex 32`) or an explicit scope-pinned JSON document
-/// `{"org":"<org>","env":"<env>","token":"<secret>"}`; a scoped file whose
-/// `org` or `env` differs from `scope` is refused fail-closed.
-///
-/// # Errors
-/// Refuses non-regular or group/world-accessible files, malformed JSON, scope
-/// mismatches, or invalid secret lines.
 pub fn read_scoped_token_file(path: &Path, scope: &CellScope) -> Result<String, String> {
     let raw = read_raw_token_file(path)?;
     let trimmed = raw.trim();
@@ -198,7 +168,6 @@ pub fn read_scoped_token_file(path: &Path, scope: &CellScope) -> Result<String, 
     parse_token_line(path, &raw)
 }
 
-/// Reloadable owner-only static bearer secret, optionally pinned to one `(org, env)` scope.
 pub struct StaticToken {
     path: PathBuf,
     scope: Option<CellScope>,
@@ -206,10 +175,6 @@ pub struct StaticToken {
 }
 
 impl StaticToken {
-    /// Load an unscoped plain static token from `path`.
-    ///
-    /// # Errors
-    /// Fails if `path` fails [`read_token_file`].
     pub fn load(path: &Path) -> Result<Self, String> {
         let secret = Zeroizing::new(read_token_file(path)?);
         Ok(Self {
@@ -219,11 +184,6 @@ impl StaticToken {
         })
     }
 
-    /// Load a static token pinned to `scope` (`(org, env)`), accepting either a
-    /// plain secret or a scope-checked JSON token file.
-    ///
-    /// # Errors
-    /// Fails if `path` fails [`read_scoped_token_file`].
     pub fn load_scoped(path: &Path, scope: CellScope) -> Result<Self, String> {
         let secret = Zeroizing::new(read_scoped_token_file(path, &scope)?);
         Ok(Self {
@@ -233,11 +193,6 @@ impl StaticToken {
         })
     }
 
-    /// Reload the token from disk (used on `SIGHUP`), enforcing the same scope
-    /// pin when loaded via [`Self::load_scoped`].
-    ///
-    /// # Errors
-    /// Fails if the file cannot be read, violates its scope pin, or fails validation.
     pub fn reload(&self) -> Result<(), String> {
         let next = Zeroizing::new(match &self.scope {
             Some(scope) => read_scoped_token_file(&self.path, scope)?,
@@ -251,7 +206,6 @@ impl StaticToken {
         Ok(())
     }
 
-    /// Verify `candidate` in constant time.
     #[must_use]
     pub fn verify(&self, candidate: &str) -> bool {
         self.secret
@@ -259,8 +213,6 @@ impl StaticToken {
             .is_ok_and(|secret| constant_time_eq(secret.as_bytes(), candidate.as_bytes()))
     }
 
-    /// Verify `candidate` in constant time for `scope`, refusing cross-scope
-    /// presentation when this token is pinned via [`Self::load_scoped`].
     #[must_use]
     pub fn verify_for_scope(&self, candidate: &str, scope: &CellScope) -> bool {
         if let Some(pinned) = &self.scope
@@ -272,6 +224,7 @@ impl StaticToken {
     }
 }
 
+#[derive(Clone)]
 enum JwksSource {
     ExplicitUrl(String),
     OidcDiscovery { discovery_url: String },
@@ -326,20 +279,17 @@ fn parse_oidc_discovery(expected_issuer: &str, body: &str) -> Result<String, Str
     Ok(jwks_uri.to_owned())
 }
 
-/// Cached OIDC / JWKS verifier for hosted JWTs (`EdDSA`, `ES256`, `RS256`).
 pub struct JwksVerifier {
     source: JwksSource,
     issuer: String,
     audience: String,
     require_env: bool,
-    cached: RwLock<Option<(Instant, TokenVerifier)>>,
+    cached: RwLock<Option<(Instant, Arc<TokenVerifier>)>>,
+    sync_refresh: Mutex<()>,
+    async_refresh: tokio::sync::Mutex<()>,
 }
 
 impl JwksVerifier {
-    /// Construct a JWKS verifier pinned to `jwks_url`, `issuer`, and `audience`.
-    ///
-    /// # Errors
-    /// Refuses blank URL, issuer, or audience.
     pub fn new(jwks_url: String, issuer: String, audience: String) -> Result<Self, String> {
         if jwks_url.trim().is_empty() || issuer.trim().is_empty() || audience.trim().is_empty() {
             return Err("jwks_url, issuer, and audience must be non-empty".to_owned());
@@ -351,15 +301,11 @@ impl JwksVerifier {
             audience,
             require_env: false,
             cached: RwLock::new(None),
+            sync_refresh: Mutex::new(()),
+            async_refresh: tokio::sync::Mutex::new(()),
         })
     }
 
-    /// Construct an OIDC-native verifier from an `issuer` URL using standard
-    /// `OpenID` Connect Discovery (`<issuer>/.well-known/openid-configuration`).
-    ///
-    /// # Errors
-    /// Refuses blank inputs, non-HTTPS issuer URLs (except loopback for local tests),
-    /// or issuer URLs containing credentials, query strings, or fragments.
     pub fn from_oidc_issuer(issuer: String, audience: String) -> Result<Self, String> {
         if issuer.trim().is_empty() || audience.trim().is_empty() {
             return Err("issuer and audience must be non-empty".to_owned());
@@ -375,20 +321,17 @@ impl JwksVerifier {
             audience,
             require_env: false,
             cached: RwLock::new(None),
+            sync_refresh: Mutex::new(()),
+            async_refresh: tokio::sync::Mutex::new(()),
         })
     }
 
-    /// Require every verified JWT to carry a `norn.env` claim matching the cell's environment.
     #[must_use]
     pub const fn with_environment_scope(mut self) -> Self {
         self.require_env = true;
         self
     }
 
-    /// Verify a bearer JWT against the pinned issuer, audience, scope, and current JWKS.
-    ///
-    /// # Errors
-    /// Returns a 401/403 refusal on invalid or unverifiable tokens.
     pub fn verify(
         &self,
         token: &str,
@@ -399,48 +342,113 @@ impl JwksVerifier {
         verifier.principal(token, scope, now_secs)
     }
 
-    fn current_verifier(&self) -> Result<TokenVerifier, Refusal> {
-        if let Ok(guard) = self.cached.read()
-            && let Some((fetched, verifier)) = guard.as_ref()
-            && fetched.elapsed() < JWKS_REFRESH_INTERVAL
-        {
-            return Ok(verifier.clone());
-        }
-        let jwks_url = match &self.source {
+    pub async fn verify_async(
+        &self,
+        token: &str,
+        scope: &CellScope,
+        now_secs: u64,
+    ) -> Result<Principal, Refusal> {
+        let verifier = self.current_verifier_async().await?;
+        verifier.principal(token, scope, now_secs)
+    }
+
+    fn cached_fresh(&self) -> Option<Arc<TokenVerifier>> {
+        let guard = self.cached.read().ok()?;
+        let (fetched, verifier) = guard.as_ref()?;
+        (fetched.elapsed() < JWKS_REFRESH_INTERVAL).then(|| Arc::clone(verifier))
+    }
+
+    fn fetch_verifier_sync(
+        source: &JwksSource,
+        issuer: &str,
+        audience: &str,
+        require_env: bool,
+    ) -> Result<Arc<TokenVerifier>, Refusal> {
+        let jwks_url = match source {
             JwksSource::ExplicitUrl(url) => url.clone(),
             JwksSource::OidcDiscovery { discovery_url } => {
                 let discovery_body = fetch_http_text(discovery_url, OIDC_DISCOVERY_MAX_BYTES)
                     .map_err(|_err| unauthenticated())?;
-                parse_oidc_discovery(&self.issuer, &discovery_body)
-                    .map_err(|_err| unauthenticated())?
+                parse_oidc_discovery(issuer, &discovery_body).map_err(|_err| unauthenticated())?
             }
         };
         let body = fetch_http_text(&jwks_url, JWKS_MAX_BYTES).map_err(|_err| unauthenticated())?;
-        let verifier = TokenVerifier::from_jwks(&self.issuer, &self.audience, &body, &STUDIO_ROLES)
+        let verifier = TokenVerifier::from_jwks(issuer, audience, &body, &STUDIO_ROLES)
             .map(|verifier| {
-                if self.require_env {
+                if require_env {
                     verifier.with_environment_scope()
                 } else {
                     verifier
                 }
             })
             .map_err(|_err| unauthenticated())?;
+        Ok(Arc::new(verifier))
+    }
+
+    fn store_cached(&self, verifier: &Arc<TokenVerifier>) {
         if let Ok(mut guard) = self.cached.write() {
-            *guard = Some((Instant::now(), verifier.clone()));
+            *guard = Some((Instant::now(), Arc::clone(verifier)));
         }
+    }
+
+    fn current_verifier(&self) -> Result<Arc<TokenVerifier>, Refusal> {
+        if let Some(verifier) = self.cached_fresh() {
+            return Ok(verifier);
+        }
+        let _singleflight = self
+            .sync_refresh
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(verifier) = self.cached_fresh() {
+            return Ok(verifier);
+        }
+        let verifier = Self::fetch_verifier_sync(
+            &self.source,
+            &self.issuer,
+            &self.audience,
+            self.require_env,
+        )?;
+        self.store_cached(&verifier);
+        Ok(verifier)
+    }
+
+    async fn current_verifier_async(&self) -> Result<Arc<TokenVerifier>, Refusal> {
+        if let Some(verifier) = self.cached_fresh() {
+            return Ok(verifier);
+        }
+        let _singleflight = self.async_refresh.lock().await;
+        if let Some(verifier) = self.cached_fresh() {
+            return Ok(verifier);
+        }
+        let source = self.source.clone();
+        let issuer = self.issuer.clone();
+        let audience = self.audience.clone();
+        let require_env = self.require_env;
+        let verifier = tokio::task::spawn_blocking(move || {
+            Self::fetch_verifier_sync(&source, &issuer, &audience, require_env)
+        })
+        .await
+        .map_err(|_join| unauthenticated())??;
+        self.store_cached(&verifier);
         Ok(verifier)
     }
 }
 
+fn jwks_http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .tls_config(post_quantum_tls_config())
+            .timeout_global(Some(Duration::from_secs(10)))
+            .max_redirects(0)
+            .build()
+            .into()
+    })
+}
+
 fn fetch_http_text(url: &str, max_bytes: u64) -> Result<String, String> {
     use std::io::Read as _;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .tls_config(post_quantum_tls_config())
-        .timeout_global(Some(Duration::from_secs(10)))
-        .max_redirects(0)
-        .build()
-        .into();
-    let mut response = agent
+    let mut response = jwks_http_agent()
         .get(url)
         .call()
         .map_err(|err| format!("HTTP fetch failed: {err}"))?;
@@ -457,23 +465,14 @@ fn fetch_http_text(url: &str, max_bytes: u64) -> Result<String, String> {
     String::from_utf8(buf).map_err(|err| format!("response is not UTF-8: {err}"))
 }
 
-/// Verified authentication outcome distinguishing verified JWT credentials from
-/// static or dev session tokens.
 pub struct ResolvedCaller {
-    /// Resolved local actor, if any.
     pub actor: Option<LocalActor>,
-    /// Whether the request authenticated via a verified JWKS JWT credential.
     pub via_jwt: bool,
 }
 
-/// Single unified principal resolver supporting JWT/JWKS, static operator tokens,
-/// and local dev session tokens.
 pub struct PrincipalResolver {
-    /// Optional local dev session secret (`x-norn-dev-token` / `Authorization: Bearer`).
     pub dev_token: Option<String>,
-    /// Optional reloadable operator token file (`--token-file`).
     pub static_token: Option<StaticToken>,
-    /// Optional JWKS JWT verifier (`--jwks-url` + `--issuer`).
     pub jwks: Option<JwksVerifier>,
 }
 
@@ -486,7 +485,6 @@ impl Drop for PrincipalResolver {
 impl ZeroizeOnDrop for PrincipalResolver {}
 
 impl PrincipalResolver {
-    /// Dev-mode resolver accepting only `dev_token`.
     #[must_use]
     pub const fn dev(token: String) -> Self {
         Self {
@@ -496,10 +494,6 @@ impl PrincipalResolver {
         }
     }
 
-    /// Production `norn serve` resolver requiring at least one of `static_token` or `jwks`.
-    ///
-    /// # Errors
-    /// Fails closed when neither authentication mechanism is configured.
     pub fn serve(
         static_token: Option<StaticToken>,
         jwks: Option<JwksVerifier>,
@@ -517,11 +511,73 @@ impl PrincipalResolver {
         })
     }
 
-    /// Authenticate `req` and resolve the caller [`LocalActor`] (if any).
-    ///
-    /// # Errors
-    /// Returns a 400 refusal on duplicate/conflicting authority headers, 401
-    /// when no valid credential is presented, or 403 when a JWT fails verification.
+    pub async fn resolve_async(
+        &self,
+        req: &HttpRequest,
+        scope: &CellScope,
+        now_secs: u64,
+    ) -> Result<Option<LocalActor>, Refusal> {
+        self.resolve_caller_async(req, scope, now_secs)
+            .await
+            .map(|caller| caller.actor)
+    }
+
+    pub async fn resolve_caller_async(
+        &self,
+        req: &HttpRequest,
+        scope: &CellScope,
+        now_secs: u64,
+    ) -> Result<ResolvedCaller, Refusal> {
+        validate_headers(req)?;
+        let bearer = req.header("authorization").and_then(|raw| {
+            raw.strip_prefix("Bearer ")
+                .or_else(|| raw.strip_prefix("bearer "))
+        });
+        let dev_hdr = req.header("x-norn-dev-token");
+        let presented = bearer.or(dev_hdr);
+        if let Some(secret) = &self.dev_token {
+            if let Some(tok) = presented
+                && constant_time_eq(secret.as_bytes(), tok.as_bytes())
+            {
+                return Ok(ResolvedCaller {
+                    actor: extract_header_actor(req)?,
+                    via_jwt: false,
+                });
+            }
+            return Err(unauthenticated());
+        }
+        if let Some(static_tok) = &self.static_token
+            && let Some(tok) = presented
+            && static_tok.verify_for_scope(tok, scope)
+        {
+            let actor = extract_header_actor(req)?
+                .map(|actor| actor.with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD));
+            return Ok(ResolvedCaller {
+                actor,
+                via_jwt: false,
+            });
+        }
+        if let Some(jwks) = &self.jwks
+            && let Some(tok) = bearer
+        {
+            if req.header("x-norn-actor").is_some()
+                || req.header("x-norn-roles").is_some()
+                || req.header("x-norn-represents-type").is_some()
+                || req.header("x-norn-represents-key").is_some()
+            {
+                return Err(Refusal::invalid(
+                    "JWT requests may not also carry x-norn-actor/x-norn-roles headers",
+                ));
+            }
+            let principal = jwks.verify_async(tok, scope, now_secs).await?;
+            return Ok(ResolvedCaller {
+                actor: Some(LocalActor::from_principal(&principal)),
+                via_jwt: true,
+            });
+        }
+        Err(unauthenticated())
+    }
+
     pub fn resolve(
         &self,
         req: &HttpRequest,
@@ -532,12 +588,6 @@ impl PrincipalResolver {
             .map(|caller| caller.actor)
     }
 
-    /// Authenticate `req` and return both the resolved [`LocalActor`] and
-    /// whether the caller authenticated via a verified JWKS JWT credential.
-    ///
-    /// # Errors
-    /// Returns a 400 refusal on duplicate/conflicting authority headers, 401
-    /// when no valid credential is presented, or 403 when a JWT fails verification.
     pub fn resolve_caller(
         &self,
         req: &HttpRequest,
@@ -604,10 +654,6 @@ fn unauthenticated() -> Refusal {
     )
 }
 
-/// Reject duplicate security-sensitive headers fail-closed.
-///
-/// # Errors
-/// Returns 400 `request.invalid` when a singleton authority header is repeated.
 pub fn validate_headers(req: &HttpRequest) -> Result<(), Refusal> {
     for name in [
         "authorization",
@@ -672,23 +718,16 @@ fn extract_header_actor(req: &HttpRequest) -> Result<Option<LocalActor>, Refusal
     }
 }
 
-/// Shared runtime state for the unified Axum HTTP server.
 pub struct ServerState<E: SqlEngine> {
-    /// Hosted cell runtime.
     pub runtime: Arc<CellRuntime<E>>,
-    /// Unified principal resolver.
     pub resolver: Arc<PrincipalResolver>,
-    /// Readiness flag (flipped to `false` during graceful drain).
     pub ready: AtomicBool,
-    /// Notification channel to trigger graceful server shutdown.
     pub shutdown: Arc<tokio::sync::Notify>,
-    /// Whether live wall clock advances the cell clock on each request.
     pub live_clock: bool,
     timer_wake: Arc<(Mutex<()>, Condvar)>,
 }
 
 impl<E: SqlEngine> ServerState<E> {
-    /// Construct server state in the ready state.
     #[must_use]
     pub fn new(
         runtime: Arc<CellRuntime<E>>,
@@ -705,14 +744,12 @@ impl<E: SqlEngine> ServerState<E> {
         }
     }
 
-    /// Flip readiness to draining (`GET /readyz` returns 503) and signal shutdown.
     pub fn begin_shutdown(&self) {
         self.ready.store(false, Ordering::Release);
         self.shutdown.notify_waiters();
         self.timer_wake.1.notify_all();
     }
 
-    /// Dispatch a transport-free [`HttpRequest`] through auth + [`CellRuntime::dispatch`].
     #[must_use]
     pub fn handle(&self, req: &HttpRequest) -> HttpResponse {
         if self.live_clock
@@ -732,6 +769,11 @@ impl<E: SqlEngine> ServerState<E> {
             }
             return self.runtime.dispatch(req, None);
         }
+        let now_secs = Duration::from_millis(self.runtime.clock_ms()).as_secs();
+        let actor = match self.resolver.resolve(req, self.runtime.scope(), now_secs) {
+            Ok(actor) => actor,
+            Err(refusal) => return HttpResponse::refusal(&refusal),
+        };
         if self
             .runtime
             .next_due_timer()
@@ -741,11 +783,6 @@ impl<E: SqlEngine> ServerState<E> {
         {
             let _work = self.runtime.run_due_timers();
         }
-        let now_secs = Duration::from_millis(self.runtime.clock_ms()).as_secs();
-        let actor = match self.resolver.resolve(req, self.runtime.scope(), now_secs) {
-            Ok(actor) => actor,
-            Err(refusal) => return HttpResponse::refusal(&refusal),
-        };
         let response = self.runtime.dispatch(req, actor.as_ref());
         if req.method != "GET" && req.method != "HEAD" {
             self.timer_wake.1.notify_all();
@@ -754,7 +791,6 @@ impl<E: SqlEngine> ServerState<E> {
     }
 }
 
-/// Build the unified Axum [`Router`] serving `state`.
 pub fn router<E: SqlEngine + Send + 'static>(state: Arc<ServerState<E>>) -> Router {
     Router::new()
         .fallback(any(axum_dispatch::<E>))
@@ -790,7 +826,7 @@ async fn axum_dispatch<E: SqlEngine + Send + 'static>(
             return into_axum_response(HttpResponse::refusal(&refusal));
         }
     };
-    let Ok(body) = String::from_utf8(body_bytes.to_vec()) else {
+    let Ok(body) = String::from_utf8(Vec::from(body_bytes)) else {
         return into_axum_response(HttpResponse::refusal(&Refusal::invalid(
             "request body must be valid UTF-8",
         )));
@@ -822,10 +858,6 @@ fn into_axum_response(resp: HttpResponse) -> Response {
     (status, header_map, resp.body).into_response()
 }
 
-/// Bind `addr` and serve `state` until [`ServerState::begin_shutdown`] is called.
-///
-/// # Errors
-/// Fails if binding or serving fails.
 pub fn serve_blocking<E: SqlEngine + Send + 'static>(
     addr: SocketAddr,
     state: Arc<ServerState<E>>,
@@ -837,10 +869,6 @@ pub fn serve_blocking<E: SqlEngine + Send + 'static>(
     rt.block_on(serve_async(addr, state))
 }
 
-/// Async version of [`serve_blocking`].
-///
-/// # Errors
-/// Fails if binding or serving fails.
 pub async fn serve_async<E: SqlEngine + Send + 'static>(
     addr: SocketAddr,
     state: Arc<ServerState<E>>,
@@ -899,7 +927,6 @@ fn run_timer_wake_loop<E: SqlEngine>(state: &ServerState<E>) {
     }
 }
 
-/// Current wall-clock epoch milliseconds (host boundary only).
 #[allow(
     clippy::disallowed_methods,
     reason = "the HTTP server is the trusted host boundary that supplies live wall time"
@@ -1036,9 +1063,7 @@ mod tests {
             parse_oidc_discovery("https://idp.example.com", valid).as_deref(),
             Ok("https://idp.example.com/.well-known/jwks.json")
         );
-        // Trailing slash mismatch must fail exact issuer equality.
         assert!(parse_oidc_discovery("https://idp.example.com/", valid).is_err());
-        // Non-loopback HTTP jwks_uri must be rejected.
         let insecure_jwks =
             r#"{"issuer":"https://idp.example.com","jwks_uri":"http://idp.example.com/jwks.json"}"#;
         assert!(parse_oidc_discovery("https://idp.example.com", insecure_jwks).is_err());

@@ -1,5 +1,3 @@
-//! Closed domain enums replacing flat `Option<T>` flags on [`CommitBatch`] and [`ReceiptBody`].
-
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::QuantityBatch;

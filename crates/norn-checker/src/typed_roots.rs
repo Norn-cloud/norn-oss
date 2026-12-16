@@ -1,5 +1,3 @@
-//! Single-pass serde decode and typed-root validation for active v2/v3 payloads.
-
 use std::collections::BTreeSet;
 
 use norn_ir::{
@@ -9,7 +7,6 @@ use norn_ir::{
 
 use crate::envelope::invalid_diagnostic;
 
-/// Stable diagnostic codes emitted by typed-root decode and validation.
 pub mod codes {
     pub const RETIRED_KIND: &str = "ir.validation.retired_kind";
     pub const UNKNOWN_KIND: &str = "ir.validation.unknown_kind";
@@ -225,17 +222,10 @@ fn envelope_diagnostic(
     }
 }
 
-/// Decode an artifact envelope from its JSON value.
-///
-/// # Errors
-/// Returns diagnostics when the value is not a decodable envelope.
-pub fn decode_artifact_json(
+fn validate_artifact_kind(
     value: &serde_json::Value,
-) -> Result<ArtifactEnvelope, Vec<Diagnostic>> {
-    let artifact_id = value
-        .get("artifactId")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string);
+    artifact_id: Option<&str>,
+) -> Result<(), Vec<Diagnostic>> {
     match value.get("kind") {
         Some(serde_json::Value::String(kind)) => {
             if let Some((_, reason)) = RETIRED_KINDS.iter().find(|(retired, _)| retired == kind) {
@@ -243,7 +233,7 @@ pub fn decode_artifact_json(
                     codes::RETIRED_KIND,
                     *reason,
                     Some("kind"),
-                    artifact_id,
+                    artifact_id.map(str::to_owned),
                 )]);
             }
             if serde_json::from_value::<ArtifactKind>(serde_json::Value::String(kind.clone()))
@@ -253,7 +243,7 @@ pub fn decode_artifact_json(
                     codes::UNKNOWN_KIND,
                     format!("artifact kind '{kind}' is not a known kind"),
                     Some("kind"),
-                    artifact_id,
+                    artifact_id.map(str::to_owned),
                 )]);
             }
         }
@@ -262,12 +252,41 @@ pub fn decode_artifact_json(
                 codes::UNKNOWN_KIND,
                 "kind must be a string",
                 Some("kind"),
-                artifact_id,
+                artifact_id.map(str::to_owned),
             )]);
         }
         None => {}
     }
+    Ok(())
+}
+
+pub fn decode_artifact_json(
+    value: &serde_json::Value,
+) -> Result<ArtifactEnvelope, Vec<Diagnostic>> {
+    let artifact_id = value
+        .get("artifactId")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    validate_artifact_kind(value, artifact_id.as_deref())?;
     serde_json::from_value::<ArtifactEnvelope>(value.clone()).map_err(|error| {
+        vec![envelope_diagnostic(
+            codes::INVALID_ENVELOPE,
+            format!("artifact envelope does not decode: {error}"),
+            None,
+            artifact_id,
+        )]
+    })
+}
+
+pub fn decode_artifact_json_owned(
+    value: serde_json::Value,
+) -> Result<ArtifactEnvelope, Vec<Diagnostic>> {
+    let artifact_id = value
+        .get("artifactId")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    validate_artifact_kind(&value, artifact_id.as_deref())?;
+    serde_json::from_value::<ArtifactEnvelope>(value).map_err(|error| {
         vec![envelope_diagnostic(
             codes::INVALID_ENVELOPE,
             format!("artifact envelope does not decode: {error}"),

@@ -98,7 +98,6 @@ impl Scope {
                     .cloned()
                     .collect();
                 let excl: BTreeSet<&str> = excluded.iter().map(String::as_str).collect();
-                // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup
                 let read = all.iter().map(|r| !excl.contains(r.id.as_str())).collect();
                 Ok(Self {
                     columns: snap.schema.columns,
@@ -120,7 +119,6 @@ impl Scope {
             }
             Source::Dataset { table, load } => {
                 let ds = ingest::dataset(engine, tenant, table, load)?;
-                // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup
                 let read = ds.rows.iter().map(|r| !ds.held.contains(&r.row)).collect();
                 let all = ds
                     .rows
@@ -186,7 +184,6 @@ impl Scope {
         let mut present: Vec<String> = self
             .all
             .iter()
-            // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup
             .filter(|r| excl.contains(r.id.as_str()))
             .map(|r| r.id.clone())
             .collect();
@@ -388,7 +385,6 @@ fn as_of_versions(scope: &Scope, as_of: &AsOf) -> Outcome<Picked> {
     }
     let subjects: BTreeSet<&str> = scope.population().map(|r| r.id.as_str()).collect();
     let mut by_sub: BTreeMap<&str, Vec<&Version>> = BTreeMap::new();
-    // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup
     for v in versions.iter().filter(|v| subjects.contains(v.id.as_str())) {
         by_sub.entry(v.id.as_str()).or_default().push(v);
     }
@@ -416,44 +412,75 @@ fn as_of_versions(scope: &Scope, as_of: &AsOf) -> Outcome<Picked> {
 }
 
 fn nfc(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_owned();
+    }
     text.nfc().collect()
 }
 
-fn cmp_key(lhs: &GroupKey, rhs: &GroupKey) -> Ordering {
-    let tag = |k: &GroupKey| -> u8 {
-        match k {
-            GroupKey::Null => 0,
-            GroupKey::Text(_) => 1,
-            GroupKey::Number(_) => 2,
-            GroupKey::Bool(_) => 3,
-            GroupKey::Period { .. } => 4,
-            GroupKey::Tuple(_) => 5,
+enum SortKey {
+    Null,
+    Text(String),
+    Number(Result<norn_ir::Decimal, String>),
+    Bool(bool),
+    Period(i64),
+    Tuple(Vec<Self>),
+}
+
+impl SortKey {
+    fn of(key: &GroupKey) -> Self {
+        match key {
+            GroupKey::Null => Self::Null,
+            GroupKey::Text(s) => Self::Text(nfc(s)),
+            GroupKey::Number(s) => Self::Number(norn_ir::Decimal::parse(s).map_err(|_e| s.clone())),
+            GroupKey::Bool(b) => Self::Bool(*b),
+            GroupKey::Period { day, .. } => Self::Period(*day),
+            GroupKey::Tuple(items) => Self::Tuple(items.iter().map(Self::of).collect()),
         }
-    };
-    match (lhs, rhs) {
-        (GroupKey::Null, GroupKey::Null) => Ordering::Equal,
-        (GroupKey::Null, _) => Ordering::Less,
-        (_, GroupKey::Null) => Ordering::Greater,
-        (GroupKey::Text(a), GroupKey::Text(b)) => nfc(a).as_bytes().cmp(nfc(b).as_bytes()),
-        (GroupKey::Number(a), GroupKey::Number(b)) => {
-            match (
-                norn_ir::Decimal::parse(a).ok(),
-                norn_ir::Decimal::parse(b).ok(),
-            ) {
-                (Some(da), Some(db)) => da.cmp(&db),
-                (None, _) | (Some(_), None) => a.as_bytes().cmp(b.as_bytes()),
-            }
-        }
-        (GroupKey::Bool(a), GroupKey::Bool(b)) => a.cmp(b),
-        (GroupKey::Period { day: a, .. }, GroupKey::Period { day: b, .. }) => a.cmp(b),
-        (GroupKey::Tuple(a), GroupKey::Tuple(b)) => a
-            .iter()
-            .zip(b)
-            .map(|(x, y)| cmp_key(x, y))
-            .find(|o| o.is_ne())
-            .unwrap_or_else(|| a.len().cmp(&b.len())),
-        (a, b) => tag(a).cmp(&tag(b)),
     }
+
+    const fn tag(&self) -> u8 {
+        match self {
+            Self::Null => 0,
+            Self::Text(_) => 1,
+            Self::Number(_) => 2,
+            Self::Bool(_) => 3,
+            Self::Period(_) => 4,
+            Self::Tuple(_) => 5,
+        }
+    }
+
+    fn cmp_key(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Null, Self::Null) => Ordering::Equal,
+            (Self::Null, _) => Ordering::Less,
+            (_, Self::Null) => Ordering::Greater,
+            (Self::Text(a), Self::Text(b)) => a.as_bytes().cmp(b.as_bytes()),
+            (Self::Number(a), Self::Number(b)) => match (a, b) {
+                (Ok(da), Ok(db)) => da.cmp(db),
+                (Err(sa), Err(sb)) => sa.as_bytes().cmp(sb.as_bytes()),
+                (Ok(da), Err(sb)) => da.canonical().as_bytes().cmp(sb.as_bytes()),
+                (Err(sa), Ok(db)) => sa.as_bytes().cmp(db.canonical().as_bytes()),
+            },
+            (Self::Bool(a), Self::Bool(b)) => a.cmp(b),
+            (Self::Period(a), Self::Period(b)) => a.cmp(b),
+            (Self::Tuple(a), Self::Tuple(b)) => a
+                .iter()
+                .zip(b)
+                .map(|(x, y)| x.cmp_key(y))
+                .find(|o| o.is_ne())
+                .unwrap_or_else(|| a.len().cmp(&b.len())),
+            (a, b) => a.tag().cmp(&b.tag()),
+        }
+    }
+}
+
+fn cmp_sort_keys(a: &[SortKey], b: &[SortKey]) -> Ordering {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| x.cmp_key(y))
+        .find(|o| o.is_ne())
+        .unwrap_or_else(|| a.len().cmp(&b.len()))
 }
 
 enum Dim {
@@ -709,14 +736,6 @@ fn projection(
     Ok((rows, plan.dims.len()))
 }
 
-fn cmp_keys(a: &[GroupKey], b: &[GroupKey]) -> Ordering {
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| cmp_key(x, y))
-        .find(|o| o.is_ne())
-        .unwrap_or(Ordering::Equal)
-}
-
 pub(super) fn evaluate(
     engine: &Engine,
     tenant: &mut Tenant,
@@ -741,20 +760,27 @@ pub(super) fn evaluate(
     .unwrap_or(u64::MAX);
     let (arity, inline) = (req.query.operands.len(), population <= req.inline_members);
     rows.retain(Projected::contributes);
-    rows.sort_by(|a, b| {
-        cmp_keys(&a.keys, &b.keys).then_with(|| a.id.as_bytes().cmp(b.id.as_bytes()))
+    let mut keyed: Vec<(Vec<SortKey>, Projected)> = rows
+        .into_iter()
+        .map(|row| {
+            let sk: Vec<SortKey> = row.keys.iter().map(SortKey::of).collect();
+            (sk, row)
+        })
+        .collect();
+    keyed.sort_by(|(ka, a), (kb, b)| {
+        cmp_sort_keys(ka, kb).then_with(|| a.id.as_bytes().cmp(b.id.as_bytes()))
     });
     let (mut buckets, mut start) = (Vec::new(), 0_usize);
-    while let Some(first) = rows.get(start) {
-        let end = rows
+    while let Some((first_sk, first)) = keyed.get(start) {
+        let end = keyed
             .iter()
             .skip(start)
-            .position(|r| cmp_keys(&r.keys, &first.keys).is_ne())
-            .map_or(rows.len(), |o| start.saturating_add(o));
-        let slice = rows.get(start..end).unwrap_or_default();
+            .position(|(sk, _)| cmp_sort_keys(sk, first_sk).is_ne())
+            .map_or(keyed.len(), |o| start.saturating_add(o));
+        let slice = keyed.get(start..end).unwrap_or_default();
         let members: Vec<MemberRow> = slice
             .iter()
-            .map(|r| MemberRow {
+            .map(|(_, r)| MemberRow {
                 id: r.id.clone(),
                 version: r.v,
                 amounts: r.amounts.clone(),
@@ -762,7 +788,7 @@ pub(super) fn evaluate(
             .collect();
         let (mut totals, mut mag, mut nulls) =
             (vec![0_i128; arity], vec![0_i128; arity], vec![0_u64; arity]);
-        for r in slice {
+        for (_, r) in slice {
             for (k, (amt, null)) in r.amounts.iter().zip(&r.nulls).enumerate() {
                 if let (Some(a), Some(t), Some(m)) = (amt, totals.get_mut(k), mag.get_mut(k)) {
                     *t = t
@@ -831,10 +857,11 @@ pub(super) fn members(
             }
         },
     };
+    let wanted_sort: Vec<SortKey> = raw.iter().map(SortKey::of).collect();
     let mut out = Vec::new();
     for row in rows.into_iter().filter(Projected::contributes) {
         let mut matched = true;
-        for (wanted, actual) in raw.iter().zip(&row.keys) {
+        for ((wanted, wanted_sk), actual) in raw.iter().zip(&wanted_sort).zip(&row.keys) {
             let same_kind = matches!(
                 (wanted, actual),
                 (GroupKey::Null, _)
@@ -847,7 +874,7 @@ pub(super) fn members(
             if !same_kind {
                 return Err(refusal(UNSUPPORTED, "a bucket of another kind"));
             }
-            matched &= cmp_key(wanted, actual).is_eq();
+            matched &= wanted_sk.cmp_key(&SortKey::of(actual)).is_eq();
         }
         if matched
             && req

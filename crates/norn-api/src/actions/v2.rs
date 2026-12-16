@@ -10,11 +10,12 @@ use http::StatusCode;
 use norn_cell::compute::lineage::keyed_receipt_handle;
 use norn_cell::{InstalledDefinitionSet, MAIN_WORLD, SqliteCell, engine::SqlEngine};
 use norn_cell_wasm::{
-    ActionMsg, CapabilityToken, Ctx, Decision, Definitions, Grant, Policies, Principal,
+    ActionMsg, Authorize, CapabilityToken, Ctx, Decision, Definitions, Grant, Policies, Principal,
     REFUSAL_FORMAT, RefusalV2, Snapshot, decide,
 };
 use norn_ir::RuntimeObject;
 use norn_ir::access::AccessIr;
+use norn_kernel::authz::ScopeKey;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallRecord, CellCommit, CellHost, CommitError, FactEvent, FactKey,
     RefusalCategory,
@@ -58,6 +59,11 @@ impl Mount {
         self.pinned = Some(Arc::new(hosted));
     }
 
+    pub(crate) fn invalidate_derived(&mut self) {
+        self.derived = None;
+        self.native = None;
+    }
+
     fn key(&mut self) -> Result<SigningKey, String> {
         if let Some(key) = &self.key {
             return Ok(key.clone());
@@ -78,14 +84,32 @@ fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, String> {
     if let Some(pinned) = &mount.pinned {
         return Ok(Arc::clone(pinned));
     }
-    let version = host
-        .active_definitions_version()
+    let identity = host
+        .cell()
         .map_err(|refusal| refusal.message)?
+        .owner()
+        .read()
+        .active_definitions_identity()
+        .map_err(|err| err.to_string())?
         .ok_or_else(|| "no definitions are installed".to_owned())?;
+    let (version, receipt_sha256) = identity;
     if let Some((derived, hosted)) = &mount.derived
         && *derived == version
     {
         return hosted.clone();
+    }
+    if let Some(pack) = host.compiled_pack_for_receipt(&receipt_sha256) {
+        let hosted = match pack.v2_pack() {
+            Some(shared) => Ok(Arc::new(HostedCell::from_shared_pack(
+                shared,
+                host.scope(),
+                mount.key()?,
+                TOKEN_TTL_MS,
+            ))),
+            None => Err("the installed definitions declare no v2 action".to_owned()),
+        };
+        mount.derived = Some((version, hosted.clone()));
+        return hosted;
     }
     let set = host
         .active_definitions()
@@ -101,7 +125,6 @@ fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, String> {
     hosted
 }
 
-/// Keep the selected cell alive throughout dispatch even if another mount is installed.
 pub(crate) fn pinned<E: SqlEngine>(
     host: &DevHost<E>,
 ) -> Result<Option<Arc<HostedCell>>, crate::refusal::Refusal> {
@@ -109,6 +132,28 @@ pub(crate) fn pinned<E: SqlEngine>(
         .lock()
         .map(|mount| mount.pinned.clone())
         .map_err(|_poisoned| crate::refusal::Refusal::host("the hosted cell is unavailable"))
+}
+
+pub(crate) fn serve_http_json<E: SqlEngine>(
+    host: &DevHost<E>,
+    actor: Option<&str>,
+    access: &dyn ObjectAccess,
+    (method, path, body): (&str, &str, &str),
+    now_ms: u64,
+) -> Option<(StatusCode, String)> {
+    let tail = path.strip_prefix(ROUTE_PREFIX)?;
+    if method == "POST" {
+        let (_action, verb) = tail.split_once('/').unwrap_or((tail, ""));
+        if verb == "definitions"
+            && let Ok(hosted) = mounted(host)
+            && actor.and_then(|a| hosted.principal(host, a)).is_some()
+            && let Some(rendered) = hosted.definitions_json()
+        {
+            return Some((StatusCode::OK, rendered));
+        }
+    }
+    serve(host, actor, access, (method, path, body), now_ms)
+        .map(|(status, value)| (status, value.to_string()))
 }
 
 pub fn serve<E: SqlEngine>(
@@ -191,74 +236,52 @@ fn key_readable<E: SqlEngine>(
         .is_some_and(|row| row_readable(host, access, actor, &row))
 }
 
-pub struct HostedCell {
-    definitions: Value,
-    defs: Definitions,
-    policies: Policies,
-    key: SigningKey,
-    handle: [u8; 32],
-    ttl_ms: u64,
-    issued: AtomicU64,
+struct DefinitionsTemplate {
+    prefix: Arc<str>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Committed {
-    pub output: BTreeMap<String, RuntimeObject>,
-    pub receipt_hash: String,
-}
-
-pub type Cell<S> = SqliteCell<FactEvent, RuntimeObject, RuntimeObject, S>;
-
-pub struct Caller<'r, S: SqlEngine> {
-    pub principal: Principal,
-    pub now_ms: u64,
-    pub readable: &'r dyn Fn(&Cell<S>, &FactKey) -> bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Body {
-    #[serde(default)]
-    action_id: Option<String>,
-    ids: BTreeMap<String, String>,
-    #[serde(default)]
-    input: RuntimeObject,
-    #[serde(default)]
-    idempotency_key: Option<String>,
-}
-
-fn handle_key(key: &SigningKey) -> [u8; 32] {
-    Sha256::new()
-        .chain_update(b"norn.v2.receipt-handle/1\0")
-        .chain_update(key.as_bytes())
-        .finalize()
-        .into()
-}
-
-impl HostedCell {
-    #[must_use]
-    pub fn new(defs: Definitions, policies: Policies, key: SigningKey, ttl_ms: u64) -> Self {
-        let handle = handle_key(&key);
-        Self {
-            definitions: Value::Null,
-            defs,
-            policies,
-            key,
-            handle,
-            ttl_ms,
-            issued: AtomicU64::new(0),
-        }
+impl DefinitionsTemplate {
+    fn render_json(
+        &self,
+        verifying_key_hex: &str,
+        scope: &BTreeMap<String, String>,
+    ) -> Option<String> {
+        let key_json = serde_json::to_string(verifying_key_hex).ok()?;
+        let scope_json = serde_json::to_string(scope).ok()?;
+        let mut out = String::with_capacity(
+            self.prefix
+                .len()
+                .saturating_add(key_json.len())
+                .saturating_add(scope_json.len())
+                .saturating_add(16),
+        );
+        out.push_str(&self.prefix);
+        out.push_str(&key_json);
+        out.push_str("},\"scope\":");
+        out.push_str(&scope_json);
+        out.push('}');
+        Some(out)
     }
 
-    pub fn from_installed(
-        set: &InstalledDefinitionSet,
-        scope: &CellScope,
-        key: SigningKey,
-        ttl_ms: u64,
+    fn estimated_bytes(&self) -> usize {
+        self.prefix.len()
+    }
+}
+
+pub(crate) struct SharedV2Pack {
+    defs: Definitions,
+    policies: Policies,
+    definitions_template: Option<DefinitionsTemplate>,
+    estimated_bytes: usize,
+}
+
+impl SharedV2Pack {
+    pub(crate) fn from_canonical_set(
+        canonical_set: &str,
+        receipt_sha256: &str,
     ) -> Result<Option<Self>, String> {
         let envelopes: Vec<Value> =
-            serde_json::from_str(&set.canonical_set).map_err(|error| error.to_string())?;
+            serde_json::from_str(canonical_set).map_err(|error| error.to_string())?;
         let (mut definitions, mut markings, mut access) = (Vec::new(), Vec::new(), Vec::new());
         let (mut refusals, mut namespaces) = (BTreeMap::new(), BTreeSet::new());
         for envelope in &envelopes {
@@ -311,29 +334,197 @@ impl HostedCell {
                 .map(|refusal| json!({ "kind": "refusal", "payload": refusal })),
         );
         let ledger = namespaces.first().filter(|_| namespaces.len() == 1);
-        let mut wire = json!({
-            "authoring": { "definitions": definitions },
-            "markings": markings,
-            "declassify": { "ledgerCategory": ledger },
-            "authz": { "key": norn_cell_wasm::hex(key.verifying_key().as_bytes()), "policies": {} },
-            "scope": { "org": scope.org_id, "environment": scope.environment_id },
-            "checkerReceipt": set.receipt_sha256,
-        });
-        let mut defs = Definitions::from_json(&wire.to_string()).map_err(|error| error.0)?;
+        let authoring_json = serde_json::to_string(&json!({ "definitions": definitions }))
+            .map_err(|e| e.to_string())?;
+        let markings_json = serde_json::to_string(&markings).map_err(|e| e.to_string())?;
+        let declassify_json = serde_json::to_string(&json!({ "ledgerCategory": ledger }))
+            .map_err(|e| e.to_string())?;
+        let receipt_json = serde_json::to_string(receipt_sha256).map_err(|e| e.to_string())?;
+        let parse_wire = format!(
+            "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"authz\":{{\"key\":\"\",\"policies\":{{}}}},\"scope\":{{\"org\":\"__pack__\"}},\"checkerReceipt\":{receipt_json}}}"
+        );
+        let mut defs = Definitions::from_json(&parse_wire).map_err(|error| error.0)?;
         let policies = Policies::for_definitions(&defs, &access).map_err(|error| error.0)?;
         defs.authz.policies = policies.hashes();
-        if let Some(slot) = wire.pointer_mut("/authz/policies") {
-            *slot = json!(defs.authz.policies);
-        }
+        let policies_json =
+            serde_json::to_string(&defs.authz.policies).map_err(|e| e.to_string())?;
+        let prefix = format!(
+            "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"checkerReceipt\":{receipt_json},\"authz\":{{\"policies\":{policies_json},\"key\":"
+        );
+        let template = DefinitionsTemplate {
+            prefix: Arc::from(prefix),
+        };
+        let estimated_bytes = template
+            .estimated_bytes()
+            .saturating_mul(2)
+            .saturating_add(defs.actions.len().saturating_mul(4096))
+            .saturating_add(4096);
         Ok(Some(Self {
-            definitions: wire,
-            ..Self::new(defs, policies, key, ttl_ms)
+            defs,
+            policies,
+            definitions_template: Some(template),
+            estimated_bytes,
         }))
+    }
+
+    pub(crate) const fn estimated_bytes(&self) -> usize {
+        self.estimated_bytes
+    }
+}
+
+struct ScopedPolicies<'a> {
+    policies: &'a Policies,
+    scope: &'a ScopeKey,
+}
+
+impl Authorize for ScopedPolicies<'_> {
+    fn authorize(
+        &self,
+        defs: &Definitions,
+        access: &str,
+        principal: &Principal,
+        call: &ActionCallRecord,
+    ) -> Result<(), String> {
+        self.policies
+            .authorize_in_scope(defs, access, principal, call, self.scope)
+    }
+}
+
+pub struct HostedCell {
+    shared: Arc<SharedV2Pack>,
+    scope_wire: BTreeMap<String, String>,
+    scope_key: ScopeKey,
+    key: SigningKey,
+    handle: [u8; 32],
+    ttl_ms: u64,
+    issued: AtomicU64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Committed {
+    pub output: BTreeMap<String, RuntimeObject>,
+    pub receipt_hash: String,
+}
+
+pub type Cell<S> = SqliteCell<FactEvent, RuntimeObject, RuntimeObject, S>;
+
+pub struct Caller<'r, S: SqlEngine> {
+    pub principal: Principal,
+    pub now_ms: u64,
+    pub readable: &'r dyn Fn(&Cell<S>, &FactKey) -> bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Body {
+    #[serde(default)]
+    action_id: Option<String>,
+    ids: BTreeMap<String, String>,
+    #[serde(default)]
+    input: RuntimeObject,
+    #[serde(default)]
+    idempotency_key: Option<String>,
+}
+
+fn handle_key(key: &SigningKey) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"norn.v2.receipt-handle/1\0")
+        .chain_update(key.as_bytes())
+        .finalize()
+        .into()
+}
+
+fn scope_key_from_wire(wire: &BTreeMap<String, String>) -> ScopeKey {
+    ScopeKey {
+        org: wire.get("org").cloned().unwrap_or_default(),
+        tenant: wire.get("tenant").cloned(),
+        workspace: wire.get("workspace").cloned(),
+        environment: wire.get("environment").cloned(),
+        business_unit: wire.get("businessUnit").cloned(),
+    }
+}
+
+fn scope_wire_from_cell(scope: &CellScope) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("org".to_owned(), scope.org_id.clone()),
+        ("environment".to_owned(), scope.environment_id.clone()),
+    ])
+}
+
+impl HostedCell {
+    #[must_use]
+    pub fn new(defs: Definitions, policies: Policies, key: SigningKey, ttl_ms: u64) -> Self {
+        let handle = handle_key(&key);
+        let scope_wire = defs.scope.clone();
+        let scope_key = scope_key_from_wire(&scope_wire);
+        let shared = Arc::new(SharedV2Pack {
+            defs,
+            policies,
+            definitions_template: None,
+            estimated_bytes: 0,
+        });
+        Self {
+            shared,
+            scope_wire,
+            scope_key,
+            key,
+            handle,
+            ttl_ms,
+            issued: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn from_shared_pack(
+        shared: Arc<SharedV2Pack>,
+        scope: &CellScope,
+        key: SigningKey,
+        ttl_ms: u64,
+    ) -> Self {
+        let handle = handle_key(&key);
+        let scope_wire = scope_wire_from_cell(scope);
+        let scope_key = scope.authz_key();
+        Self {
+            shared,
+            scope_wire,
+            scope_key,
+            key,
+            handle,
+            ttl_ms,
+            issued: AtomicU64::new(0),
+        }
+    }
+
+    pub fn from_installed(
+        set: &InstalledDefinitionSet,
+        scope: &CellScope,
+        key: SigningKey,
+        ttl_ms: u64,
+    ) -> Result<Option<Self>, String> {
+        let Some(shared) =
+            SharedV2Pack::from_canonical_set(&set.canonical_set, &set.receipt_sha256)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self::from_shared_pack(
+            Arc::new(shared),
+            scope,
+            key,
+            ttl_ms,
+        )))
+    }
+
+    #[must_use]
+    pub(crate) fn definitions_json(&self) -> Option<String> {
+        let template = self.shared.definitions_template.as_ref()?;
+        let verifying_hex = norn_cell_wasm::hex(self.key.verifying_key().as_bytes());
+        template.render_json(&verifying_hex, &self.scope_wire)
     }
 
     fn principal<E: SqlEngine>(&self, host: &DevHost<E>, actor: &str) -> Option<Principal> {
         let verified = host.authorizer.verified_principal(actor)?;
         let clearance: BTreeSet<_> = self
+            .shared
             .defs
             .properties
             .values()
@@ -365,8 +556,16 @@ impl HostedCell {
             nonce,
             key: &self.key,
         };
-        self.policies
-            .issue(&self.defs, &caller.principal, msg, grant)
+        self.shared
+            .policies
+            .issue_in_scope(
+                &self.shared.defs,
+                &caller.principal,
+                msg,
+                &self.scope_wire,
+                &self.scope_key,
+                grant,
+            )
             .map_err(|error| refusal("action.invalid", RefusalCategory::Invalid, &error.0))
     }
 
@@ -469,7 +668,8 @@ impl HostedCell {
     }
 
     fn bound(&self, msg: &ActionMsg) -> Vec<FactKey> {
-        self.defs
+        self.shared
+            .defs
             .actions
             .get(&msg.action_id)
             .map_or(&[][..], |action| action.def.contract.bindings.as_slice())
@@ -506,7 +706,7 @@ impl HostedCell {
         {
             return None;
         }
-        let action = self.defs.actions.get(&msg.action_id)?;
+        let action = self.shared.defs.actions.get(&msg.action_id)?;
         let trigger = action
             .trigger()
             .and_then(|name| msg.ids.get(name).map(|id| (action.binding_type(name), id)));
@@ -531,12 +731,55 @@ impl HostedCell {
         {
             keys.push(record);
         }
-        Snapshot::capture(
+        let reader = cell.owner().read();
+        Snapshot::capture_with(
             cell,
             caller.principal.clone(),
             &keys,
             consumed,
             caller.now_ms,
+            |key, version, properties| {
+                let unknown = || "norn.unknown-lineage".to_owned();
+                let Some(mut occurrence) = reader.fact_occurrence_markings(
+                    MAIN_WORLD,
+                    key.object_type.as_str(),
+                    &key.key,
+                    Some(version.0),
+                )?
+                else {
+                    let mut out = BTreeMap::from([(String::new(), BTreeSet::from([unknown()]))]);
+                    for &prop in properties {
+                        out.insert(prop.to_owned(), BTreeSet::from([unknown()]));
+                    }
+                    return Ok(Some(out));
+                };
+                let snap = reader.effective_markings(
+                    MAIN_WORLD,
+                    key.object_type.as_str(),
+                    &key.key,
+                    Some(version.0),
+                )?;
+                let Some(snap) = snap else {
+                    occurrence.insert(unknown());
+                    let mut out = BTreeMap::from([(String::new(), occurrence.clone())]);
+                    for &prop in properties {
+                        out.insert(prop.to_owned(), occurrence.clone());
+                    }
+                    return Ok(Some(out));
+                };
+                let mut out = BTreeMap::from([(String::new(), occurrence.clone())]);
+                for &prop in properties {
+                    let mut labels = occurrence.clone();
+                    match snap.get(prop) {
+                        Some(m) => labels.extend(m.iter().cloned()),
+                        None => {
+                            labels.insert(unknown());
+                        }
+                    }
+                    out.insert(prop.to_owned(), labels);
+                }
+                Ok(Some(out))
+            },
         )
         .ok()
     }
@@ -566,13 +809,17 @@ impl HostedCell {
         }
         let keys = self.bound(msg);
         let consumed = cell.consumed_claims(&keys).map_err(|_error| internal())?;
+        let scoped_policies = ScopedPolicies {
+            policies: &self.shared.policies,
+            scope: &self.scope_key,
+        };
         let ctx = Ctx {
-            defs: &self.defs,
+            defs: &self.shared.defs,
             host: cell,
             principal: &caller.principal,
             consumed: &consumed,
             now_ms: caller.now_ms,
-            authz: &self.policies,
+            authz: &scoped_policies,
         };
         Ok(decide(&ctx, msg))
     }
@@ -600,8 +847,13 @@ impl HostedCell {
                 "no such route",
             ));
         };
-        if verb == "definitions" && !self.definitions.is_null() {
-            return (StatusCode::OK, self.definitions.clone());
+        if verb == "definitions"
+            && let Some(rendered) = self.definitions_json()
+        {
+            return match serde_json::from_str::<Value>(&rendered) {
+                Ok(val) => (StatusCode::OK, val),
+                Err(_err) => refused(&internal()),
+            };
         }
         let msg = match message(action_id, verb, body) {
             Ok(msg) => msg,

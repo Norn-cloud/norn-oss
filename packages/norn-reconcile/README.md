@@ -1,5 +1,7 @@
 # `@norn/reconcile`
 
+[@norn/reconcile reference](API.md)
+
 Effect-native declarative resource reconciler core for Norn.
 
 ## Architecture

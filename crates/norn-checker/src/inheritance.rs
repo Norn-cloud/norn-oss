@@ -1,18 +1,9 @@
-//! Bounded O(N) inheritance cycle classification over one complete registered
-//! catalog snapshot.
-//!
-//! The caller supplies the chosen local/base registration map in name order.
-//! These inputs are complete for this query, unlike declared/incomplete IR
-//! projections. Catalog-local integer IDs and all traversal state are owned by
-//! this call; no scope, layer, snapshot or authorization result is cached.
-
 use std::collections::BTreeSet;
 
 use norn_ir::ObjectTypeName;
 
 pub(crate) const CYCLE_RULE_ID: &str = norn_datalog::overlap::REGISTERED_INHERITANCE_CYCLE_RULE_ID;
 
-/// Registered refusal: no partial classification may reach ancestry walkers.
 pub(crate) const BUDGET_EXHAUSTED: &str = "object_type.validation.inheritance_budget_exhausted";
 
 #[derive(Debug, Clone, Copy)]
@@ -110,8 +101,6 @@ pub(crate) struct Classification<'a> {
     usage: Usage,
 }
 
-/// `entries` is exactly the checker's sorted, registered local/base catalog.
-/// Unknown parents yield no edge; their existing diagnostic remains separate.
 pub(crate) fn classify<'a>(
     entries: impl ExactSizeIterator<Item = (&'a ObjectTypeName, Option<&'a ObjectTypeName>)>,
     budget: Budget,

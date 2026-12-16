@@ -1,6 +1,3 @@
-//! Typed separation-of-duties (`SoD`) Ring-0 checker admission and `RED-TEAM-1`
-//! soundness tests covering `AC1`–`AC4` and bypass regressions (`3a`–`3d`, `4a`–`4b`).
-
 use std::collections::BTreeSet;
 use std::error::Error;
 

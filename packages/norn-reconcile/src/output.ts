@@ -1,38 +1,23 @@
-/**
- * Lazy `Output<A>` expression graph for cross-resource dependencies, proxy-based
- * attribute chaining, template interpolation, dynamic `flatMap`, plan-time memoized
- * `effectOutput` (`ArtifactStore`), cross-stack `stackOutputRef`, external `lookupOutput`,
- * stable-attribute propagation, partial precreate evaluation, and persisted reference
- * tracking for drift repair.
- */
 import { Context, Data, Deferred, Duration, Effect, Exit, Layer, Redacted } from "effect"
 import { deepEqual, EXPR_SYMBOL, hashInput } from "./diff.ts"
 import type { FQN } from "./fqn.ts"
 import type { ProviderMode } from "./state.ts"
 
-// ---------------------------------------------------------------------------
-// Reference metadata persisted on state rows for Drift re-resolution
-// ---------------------------------------------------------------------------
-
+/** Required fields: `fqn`, `attr`, `path`, `computed`. */
 export interface RecordedRef {
   readonly fqn: FQN
-  /** Path inside the upstream resource's `attr` object (empty when computed/root). */
   readonly attr: readonly string[]
-  /** Path inside the consumer's `props` or `binding.data` where the value lives. */
   readonly path: readonly (string | number)[]
-  /** True when derived through `map` / `all` / `flatMap` / `effect` and therefore cannot be patched without re-running the program. */
   readonly computed: boolean
 }
 
+/** Optional fields: `props`, `bindings`. */
 export interface PersistedRefs {
   readonly props?: readonly RecordedRef[] | undefined
   readonly bindings?: Readonly<Record<string, readonly RecordedRef[]>> | undefined
 }
 
-// ---------------------------------------------------------------------------
-// Per-deploy ArtifactStore memo service for `EffectExpr` & `LookupExpr`
-// ---------------------------------------------------------------------------
-
+/** Required fields: `getOrCompute`, `get`, `has`, `clear`, `size`. */
 export interface ArtifactStoreShape {
   readonly getOrCompute: <A, E>(
     key: string,
@@ -48,16 +33,12 @@ export class ArtifactStore extends Context.Service<ArtifactStore, ArtifactStoreS
   "@norn/reconcile/ArtifactStore",
 ) {}
 
+/** Required fields: `store`, `layer`. */
 export interface ArtifactStoreHandle {
   readonly store: ArtifactStoreShape
   readonly layer: Layer.Layer<ArtifactStore>
 }
 
-/**
- * Create a concurrency-safe per-deploy `ArtifactStore` memo.
- * Concurrent calls with the same key deduplicate on an in-flight `Deferred` so
- * expensive build/hash/lookup effects execute at most once per deploy.
- */
 export const makeArtifactStore: Effect.Effect<ArtifactStoreHandle> = Effect.sync(() => {
   const inflight = new Map<string, Deferred.Deferred<unknown, unknown>>()
   const values = new Map<string, unknown>()
@@ -108,19 +89,16 @@ export const makeArtifactStore: Effect.Effect<ArtifactStoreHandle> = Effect.sync
   }
 })
 
-// ---------------------------------------------------------------------------
-// Expression ADT
-// ---------------------------------------------------------------------------
-
+/** Required fields: `kind`, `fqn`. Optional fields: `stables`, `_type`. */
 export interface ResourceExpr<A = Record<string, unknown>> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "resource"
   readonly fqn: FQN
-  /** Concrete attributes proven stable across an update/force-reconcile. */
   readonly stables?: Readonly<Record<string, unknown>> | undefined
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `base`, `key`. Optional fields: `_type`. */
 export interface PropExpr<A = unknown> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "prop"
@@ -129,6 +107,7 @@ export interface PropExpr<A = unknown> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `base`, `fn`. Optional fields: `_type`. */
 export interface ApplyExpr<A = unknown> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "apply"
@@ -137,6 +116,7 @@ export interface ApplyExpr<A = unknown> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `base`, `fn`. Optional fields: `_type`. */
 export interface FlatMapExpr<A = unknown> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "flatMap"
@@ -145,6 +125,7 @@ export interface FlatMapExpr<A = unknown> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `items`. Optional fields: `_type`. */
 export interface AllExpr<A = readonly unknown[]> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "all"
@@ -152,6 +133,7 @@ export interface AllExpr<A = readonly unknown[]> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `value`. Optional fields: `_type`. */
 export interface LiteralExpr<A = unknown> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "literal"
@@ -159,27 +141,28 @@ export interface LiteralExpr<A = unknown> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `fqn`. Optional fields: `stack`, `stage`, `bound`, `_type`. */
 export interface RefExpr<A = Record<string, unknown>> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "ref"
   readonly fqn: FQN
   readonly stack?: string | undefined
   readonly stage?: string | undefined
-  /** Bound to a resource declared in the same stack during Phase 1 of planning. */
   readonly bound?: boolean | undefined
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `effect`, `cacheKey`. Optional fields: `base`, `_type`. */
 export interface EffectExpr<A = unknown, E = unknown> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "effect"
   readonly base?: OutputExpr<unknown> | undefined
   readonly effect: (input: unknown) => Effect.Effect<A, E>
-  /** Deterministic cache prefix combined with canonical base input hash in `ArtifactStore`. */
   readonly cacheKey: string
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `stack`. Optional fields: `stage`, `_type`. */
 export interface StackRefExpr<A = unknown> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "stackRef"
@@ -188,6 +171,7 @@ export interface StackRefExpr<A = unknown> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `resourceType`, `query`. Optional fields: `mode`, `identityKeys`, `_type`. */
 export interface LookupExpr<A = Record<string, unknown>> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "lookup"
@@ -210,7 +194,6 @@ export type OutputExpr<A = unknown> =
   | StackRefExpr<A>
   | LookupExpr<A>
 
-/** Either a concrete value `A` or a lazy `OutputExpr<A>`. */
 export type Input<A> = A | OutputExpr<A>
 
 export class UnresolvedOutputError extends Data.TaggedError("UnresolvedOutputError")<{
@@ -230,10 +213,6 @@ export class LookupNotFoundError extends Data.TaggedError("LookupNotFoundError")
   readonly query: unknown
   readonly message: string
 }> {}
-
-// ---------------------------------------------------------------------------
-// Proxy-based attribute chaining (`outputProxy`)
-// ---------------------------------------------------------------------------
 
 const PROXY_TARGET_SYMBOL: unique symbol = Symbol.for("@norn/reconcile/OutputProxyTarget")
 
@@ -293,17 +272,12 @@ const NON_CHAINABLE_PROPERTIES: ReadonlySet<string> = new Set([
   "prototype",
 ])
 
-/** Unwrap an `outputProxy`-wrapped expression back to its underlying plain `OutputExpr`. */
 export function unwrapOutputExpr<A>(expr: OutputExpr<A>): OutputExpr<A> {
   const rec = expr as unknown as Record<symbol, unknown>
   const inner = rec[PROXY_TARGET_SYMBOL]
   return isExpr(inner) ? (inner as OutputExpr<A>) : expr
 }
 
-/**
- * Wrap any `OutputExpr<A>` in a lazy property-chaining Proxy so `db.id` or
- * `db.endpoint.host` constructs nested `PropExpr` nodes without losing `OutputExpr` identity.
- */
 export function outputProxy<A, E extends OutputExpr<A> = OutputExpr<A>>(
   expr: E,
 ): OutputProxy<A, E> {
@@ -327,10 +301,6 @@ export function outputProxy<A, E extends OutputExpr<A> = OutputExpr<A>>(
   })
   return proxy as unknown as OutputProxy<A, E>
 }
-
-// ---------------------------------------------------------------------------
-// Constructors
-// ---------------------------------------------------------------------------
 
 let nextEffectExprCounter = 0
 
@@ -404,10 +374,6 @@ export function bindRefExpr<A>(ref: RefExpr<A>): RefExpr<A> {
   return { ...raw, bound: true }
 }
 
-/**
- * Tagged template helper composing concrete values and lazy `OutputExpr`s into
- * a single string `OutputExpr<string>` (e.g. ``interpolate`https://${host}/api` ``).
- */
 export function interpolate(
   strings: TemplateStringsArray,
   ...values: readonly unknown[]
@@ -433,10 +399,6 @@ export function interpolate(
   })
 }
 
-/**
- * Plan-time Effect expression memoized per deploy in `ArtifactStore`.
- * Runs once per `(cacheKey)` across plan passes and apply.
- */
 export function effectOutput<A, E = never>(
   effect: Effect.Effect<A, E>,
   options?: { readonly cacheKey?: string | undefined },
@@ -450,10 +412,6 @@ export function effectOutput<A, E = never>(
   })
 }
 
-/**
- * Reactive Effect expression that depends on an upstream `OutputExpr<I>` and memoizes
- * results per `(cacheKey, hashInput(resolvedInput))` in `ArtifactStore`.
- */
 export function mapEffectOutput<I, O, E = never>(
   base: OutputExpr<I>,
   fn: (value: I) => Effect.Effect<O, E>,
@@ -469,9 +427,6 @@ export function mapEffectOutput<I, O, E = never>(
   })
 }
 
-/**
- * Reference the persisted stack output (`stateStore.getOutput`) of another stack/stage.
- */
 export function stackOutputRef<A = unknown>(
   stack: string,
   options?: { readonly stage?: string | undefined },
@@ -484,11 +439,6 @@ export function stackOutputRef<A = unknown>(
   })
 }
 
-/**
- * Read-only external resource lookup resolved via `provider.lookup(query)`.
- * Fails with `LookupOfManagedResourceError` if the looked-up physical resource
- * is already managed by a persisted state row in the current stack/stage.
- */
 export function lookupOutput<
   A extends Record<string, unknown> = Record<string, unknown>,
   P = unknown,
@@ -510,7 +460,6 @@ export function lookupOutput<
   })
 }
 
-/** Compute the deterministic `ArtifactStore` cache key for an `EffectExpr` and its resolved input. */
 export function effectExprCacheKey(expr: EffectExpr<unknown, unknown>, resolvedBase: unknown): string {
   return expr.base === undefined
     ? `effect:${expr.cacheKey}`
@@ -525,10 +474,6 @@ function isNonEmptyIdentityValue(value: unknown): boolean {
   return true
 }
 
-/**
- * Determine whether a read-only `lookup` result refers to the same physical resource
- * as an existing managed row's persisted `attr`.
- */
 export function matchesManagedResourceAttr(
   persistedAttr: Record<string, unknown>,
   lookupResult: Record<string, unknown>,
@@ -575,10 +520,6 @@ export function matchesManagedResourceAttr(
   return false
 }
 
-// ---------------------------------------------------------------------------
-// Plain-data & opacity helpers
-// ---------------------------------------------------------------------------
-
 function defineOwnProperty(
   target: Record<string, unknown>,
   key: string,
@@ -606,10 +547,6 @@ function isPlainRecord(value: object): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null
 }
 
-// ---------------------------------------------------------------------------
-// Inspection: isResolved, collectUpstream, collectRefs, collectReferences
-// ---------------------------------------------------------------------------
-
 function isResolvedWalk(value: unknown, ancestors: ReadonlySet<object>): boolean {
   if (value === null || value === undefined || typeof value !== "object") return true
   if (isExpr(value)) return false
@@ -634,7 +571,6 @@ function isResolvedWalk(value: unknown, ancestors: ReadonlySet<object>): boolean
   return true
 }
 
-/** Returns true iff no unresolved `OutputExpr` leaves remain anywhere in `value`. */
 export function isResolved(value: unknown): boolean {
   return isResolvedWalk(value, new Set())
 }
@@ -705,7 +641,6 @@ function collectUpstreamWalk(
   }
 }
 
-/** Collect all upstream resource/action FQNs referenced by `OutputExpr` leaves in `value`. */
 export function collectUpstream(value: unknown): ReadonlySet<FQN> {
   const out = new Set<FQN>()
   collectUpstreamWalk(value, out, new Set())
@@ -766,14 +701,12 @@ function collectRefsWalk(
   for (const item of Object.values(value)) collectRefsWalk(item, out, next)
 }
 
-/** Collect all `RefExpr` nodes anywhere inside `value`. */
 export function collectRefs(value: unknown): readonly RefExpr<unknown>[] {
   const out: RefExpr<unknown>[] = []
   collectRefsWalk(value, out, new Set())
   return out
 }
 
-/** Rebind matching same-stack `RefExpr` nodes in `value` to declared resources. */
 export function rebindSameStackRefs<T>(
   value: T,
   shouldBind: (ref: RefExpr<unknown>) => boolean,
@@ -820,10 +753,6 @@ export function rebindSameStackRefs<T>(
 
   return walk(value, new Set()) as T
 }
-
-// ---------------------------------------------------------------------------
-// Recorded reference extraction for Drift repair
-// ---------------------------------------------------------------------------
 
 function extractDirectPath(
   rawExpr: OutputExpr<unknown>,
@@ -923,18 +852,12 @@ function collectReferencesWalk(
   }
 }
 
-/** Extract all direct and computed upstream references inside a declaration tree. */
 export function collectReferences(value: unknown): readonly RecordedRef[] {
   const out: RecordedRef[] = []
   collectReferencesWalk(value, [], out, new Set())
   return out
 }
 
-// ---------------------------------------------------------------------------
-// Path helpers (for Drift reference patching)
-// ---------------------------------------------------------------------------
-
-/** Read a nested property path from an object/array; returns `undefined` if missing. */
 export function getIn(target: unknown, path: readonly (string | number)[]): unknown {
   let current: unknown = target
   for (const segment of path) {
@@ -951,7 +874,6 @@ export function getIn(target: unknown, path: readonly (string | number)[]): unkn
   return current
 }
 
-/** Immutably patch a nested property path inside an object/array. */
 export function setIn<T>(
   target: T,
   path: readonly (string | number)[],
@@ -978,10 +900,6 @@ export function setIn<T>(
   defineOwnProperty(base, key, setIn(base[key], rest, value))
   return base as T
 }
-
-// ---------------------------------------------------------------------------
-// Evaluation: strict (`evaluate`), partial (`evaluateAvailable`), and stable materialization
-// ---------------------------------------------------------------------------
 
 function evalExpr(
   rawExpr: OutputExpr<unknown>,
@@ -1010,7 +928,6 @@ function evalExpr(
     case "effect":
     case "stackRef":
     case "lookup":
-      // Effectful/store/provider expressions require the Effect-aware planner/apply evaluator.
       return { resolved: false, value: expr }
 
     case "prop": {
@@ -1148,10 +1065,6 @@ function walkEvaluate(
   return out
 }
 
-/**
- * Evaluate every pure `OutputExpr` in `value` using `outputs`.
- * Returns `{ ok: true, value }` or `{ ok: false, missingFqn }` without throwing.
- */
 export function evaluateOutputs<T>(
   value: T,
   outputs: ReadonlyMap<FQN, unknown>,
@@ -1164,10 +1077,6 @@ export function evaluateOutputs<T>(
   return { ok: true, value: evaluated as T }
 }
 
-/**
- * Partially evaluate `OutputExpr` leaves whose upstreams are already present in `outputs`,
- * leaving unavailable references intact (used for cycle `precreate` props).
- */
 export function evaluateAvailable<T>(
   value: T,
   outputs: ReadonlyMap<FQN, unknown>,
@@ -1175,12 +1084,6 @@ export function evaluateAvailable<T>(
   return walkEvaluate(value, outputs, false, new Set(), []) as T
 }
 
-/**
- * Lossy diff-only projection that replaces any `ResourceExpr` carrying `.stables`
- * (and `PropExpr` / `ApplyExpr` / `FlatMapExpr` reading solely those stables) with
- * concrete values so `provider.diff` and `havePropsChanged` see stable identities
- * without leaking them into persisted `applyProps`.
- */
 export function materializeStableRefs<T>(value: T): T {
   const evalStableExpr = (
     rawExpr: OutputExpr<unknown>,

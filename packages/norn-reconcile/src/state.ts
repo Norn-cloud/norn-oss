@@ -1,8 +1,3 @@
-/**
- * 7-state crash-safe resource state machine (`creating`, `created`, `updating`, `updated`,
- * `deleting`, `replacing`, `replaced`), action state (`running`, `ran`), `StateStore`
- * Effect service, `StateAccess` read-only enforcement, and `InMemoryStateStore`.
- */
 import { Context, Data, Effect, Layer, Random, Ref } from "effect"
 import type { BindingEntry } from "./diff.ts"
 import type { FQN, NamespaceNode } from "./fqn.ts"
@@ -11,35 +6,27 @@ import type { RemovalPolicy } from "./policies.ts"
 
 export type ProviderMode = "local" | "live"
 
-// ---------------------------------------------------------------------------
-// Resource & Action State Machine
-// ---------------------------------------------------------------------------
-
+/** Required fields: `fqn`, `logicalId`, `resourceType`, `instanceId`, `providerVersion`, `downstream`, `props`, `bindings`. Optional fields: `kind`, `namespace`, `removalPolicy`, `adoptionBlocked`, `propsIncomplete`, `providerMode`, `refs`, `storedInOldForm`. */
 export interface ResourceStateBase {
   readonly kind?: "resource" | undefined
   readonly fqn: FQN
   readonly logicalId: string
   readonly namespace?: NamespaceNode | undefined
   readonly resourceType: string
-  /** Stable across creates/updates/renames; rotates ONLY on replacement. */
   readonly instanceId: string
   readonly providerVersion: number
   readonly downstream: readonly FQN[]
   readonly props: unknown
   readonly bindings: readonly BindingEntry[]
   readonly removalPolicy?: RemovalPolicy | undefined
-  /** Set when a resource reuses a former FQN whose previous row was migrated elsewhere. */
   readonly adoptionBlocked?: "migrated-fqn" | undefined
-  /** True when `attr === undefined` and persisted props still had unresolved non-Effect refs. */
   readonly propsIncomplete?: true | undefined
-  /** Concrete provider mode stamped on dual-mode providers (`undefined` for mode-agnostic). */
   readonly providerMode?: ProviderMode | undefined
-  /** Persisted upstream reference paths used by `Drift` to patch recreated references. */
   readonly refs?: PersistedRefs | undefined
-  /** Transient flag set on read when persisted secret encoding differs from active `StateEncryption`. */
   readonly storedInOldForm?: true | undefined
 }
 
+/** Required fields: `props`, `bindings`, `attr`. Optional fields: `removalPolicy`. */
 export interface UpdatingOldSnapshot {
   readonly props: unknown
   readonly bindings: readonly BindingEntry[]
@@ -47,16 +34,19 @@ export interface UpdatingOldSnapshot {
   readonly removalPolicy?: RemovalPolicy | undefined
 }
 
+/** Required fields: `status`, `attr`. */
 export interface CreatingResourceState extends ResourceStateBase {
   readonly status: "creating"
   readonly attr: Record<string, unknown> | undefined
 }
 
+/** Required fields: `status`, `attr`. */
 export interface CreatedResourceState extends ResourceStateBase {
   readonly status: "created"
   readonly attr: Record<string, unknown>
 }
 
+/** Required fields: `status`, `attr`, `old`. Optional fields: `adopting`. */
 export interface UpdatingResourceState extends ResourceStateBase {
   readonly status: "updating"
   readonly attr: Record<string, unknown> | undefined
@@ -64,11 +54,13 @@ export interface UpdatingResourceState extends ResourceStateBase {
   readonly old: UpdatingOldSnapshot
 }
 
+/** Required fields: `status`, `attr`. */
 export interface UpdatedResourceState extends ResourceStateBase {
   readonly status: "updated"
   readonly attr: Record<string, unknown>
 }
 
+/** Required fields: `status`, `attr`. */
 export interface DeletingResourceState extends ResourceStateBase {
   readonly status: "deleting"
   readonly attr: Record<string, unknown> | undefined
@@ -83,6 +75,7 @@ export type ReplacementOldResourceState =
   | ReplacingResourceState
   | ReplacedResourceState
 
+/** Required fields: `status`, `attr`, `old`, `deleteFirst`. */
 export interface ReplacingResourceState extends ResourceStateBase {
   readonly status: "replacing"
   readonly attr: Record<string, unknown> | undefined
@@ -90,6 +83,7 @@ export interface ReplacingResourceState extends ResourceStateBase {
   readonly deleteFirst: boolean
 }
 
+/** Required fields: `status`, `attr`, `old`, `deleteFirst`. */
 export interface ReplacedResourceState extends ResourceStateBase {
   readonly status: "replaced"
   readonly attr: Record<string, unknown>
@@ -108,6 +102,7 @@ export type ResourceState =
 
 export type ResourceStatus = ResourceState["status"]
 
+/** Required fields: `kind`, `fqn`, `logicalId`, `actionType`, `downstream`, `inputHash`, `input`. Optional fields: `namespace`, `storedInOldForm`. */
 export interface ActionStateBase {
   readonly kind: "action"
   readonly fqn: FQN
@@ -117,15 +112,16 @@ export interface ActionStateBase {
   readonly downstream: readonly FQN[]
   readonly inputHash: string
   readonly input: unknown
-  /** Transient flag set on read when persisted secret encoding differs from active `StateEncryption`. */
   readonly storedInOldForm?: true | undefined
 }
 
+/** Required fields: `status`. Optional fields: `output`. */
 export interface RunningActionState extends ActionStateBase {
   readonly status: "running"
   readonly output?: unknown | undefined
 }
 
+/** Required fields: `status`, `output`. */
 export interface RanActionState extends ActionStateBase {
   readonly status: "ran"
   readonly output: unknown
@@ -143,11 +139,6 @@ export function isResourceState(row: StageStateRow | undefined): row is Resource
   return row !== undefined && row.kind !== "action"
 }
 
-// ---------------------------------------------------------------------------
-// Replacement chain & provider-mode helpers
-// ---------------------------------------------------------------------------
-
-/** Infer the concrete mode stamped on a resource row (legacy unstamped rows infer from `dev:`). */
 export function stampedMode(state: ResourceState): ProviderMode {
   if (state.providerMode !== undefined) return state.providerMode
   const attr = state.attr
@@ -161,7 +152,6 @@ export function stampedMode(state: ResourceState): ProviderMode {
   return "live"
 }
 
-/** True iff a dual-mode provider's desired mode differs from the persisted row's stamped mode. */
 export function hasModeSwitched(
   desiredMode: ProviderMode | undefined,
   state: ResourceState | undefined,
@@ -170,7 +160,6 @@ export function hasModeSwitched(
   return stampedMode(state) !== desiredMode
 }
 
-/** Walk the `.old` replacement chain starting at `state`, returning oldest-last order. */
 export function collectOldChain(state: ResourceState): readonly ResourceState[] {
   const out: ResourceState[] = []
   let current: ResourceState | undefined = state
@@ -187,7 +176,6 @@ export function collectOldChain(state: ResourceState): readonly ResourceState[] 
   return out
 }
 
-/** Union `downstream` across a resource and every generation in its `.old` chain. */
 export function collectDownstreamAcrossChain(state: ResourceState): readonly FQN[] {
   const merged = new Set<FQN>()
   for (const gen of collectOldChain(state)) {
@@ -198,10 +186,6 @@ export function collectDownstreamAcrossChain(state: ResourceState): readonly FQN
   return [...merged].sort()
 }
 
-/**
- * Collect every persisted attribute snapshot across a resource row, its `updating.old`
- * baseline, and every generation in its `replacing`/`replaced` `.old` chain.
- */
 export function collectResourceAttrsAcrossChain(
   state: ResourceState,
 ): readonly { readonly resourceType: string; readonly attr: Record<string, unknown> }[] {
@@ -217,10 +201,6 @@ export function collectResourceAttrsAcrossChain(
   return out
 }
 
-/**
- * Pick the newest old generation in a `replacing` or `replaced` row whose `instanceId`
- * is not already in `inProgress` (from an earlier `DeleteInProgress`).
- */
 export function nextOldGeneration(
   state: ReplacingResourceState | ReplacedResourceState,
   inProgress: ReadonlySet<string>,
@@ -241,10 +221,6 @@ export function nextOldGeneration(
   return undefined
 }
 
-/**
- * Remove the generation matching `targetInstanceId` from a `replacing`/`replaced` `.old` chain.
- * When the last old generation is removed, collapses `replaced -> created` and `replacing -> creating`.
- */
 export function withoutGeneration(
   state: ReplacingResourceState | ReplacedResourceState,
   targetInstanceId: string,
@@ -283,7 +259,6 @@ export function withoutGeneration(
   return { ...state, old: nextOld }
 }
 
-/** Generate a deterministic-under-`Random.withSeed` 128-bit hex instance ID. */
 export const generateInstanceId: Effect.Effect<string> = Effect.gen(function* () {
   const a = yield* Random.nextIntBetween(0, 0x100000000)
   const b = yield* Random.nextIntBetween(0, 0x100000000)
@@ -293,7 +268,6 @@ export const generateInstanceId: Effect.Effect<string> = Effect.gen(function* ()
   return `${hex(a)}-${hex(b).slice(0, 4)}-${hex(b).slice(4, 8)}-${hex(c).slice(0, 4)}-${hex(c).slice(4, 8)}${hex(d)}`
 })
 
-/** Generate a fresh instance ID guaranteed distinct from every ID in `avoid`. */
 export function generateDistinctInstanceId(avoid: ReadonlySet<string>): Effect.Effect<string> {
   return Effect.gen(function* () {
     let candidate = yield* generateInstanceId
@@ -303,10 +277,6 @@ export function generateDistinctInstanceId(avoid: ReadonlySet<string>): Effect.E
     return candidate
   })
 }
-
-// ---------------------------------------------------------------------------
-// StateAccess & StateStore Effect Service
-// ---------------------------------------------------------------------------
 
 export type StateAccess = "read-write" | "read-only"
 
@@ -333,11 +303,13 @@ export class StateStoreError extends Data.TaggedError("StateStoreError")<{
   readonly cause?: unknown | undefined
 }> {}
 
+/** Required fields: `stack`, `stage`. */
 export interface StateScope {
   readonly stack: string
   readonly stage: string
 }
 
+/** Required fields: `list`, `get`, `set`, `delete`, `getReplacedResources`, `getOutput`, `setOutput`, `deleteStack`. */
 export interface StateStoreShape {
   readonly list: (scope: StateScope) => Effect.Effect<readonly FQN[], StateStoreError>
   readonly get: (
@@ -367,7 +339,6 @@ export class StateStore extends Context.Service<StateStore, StateStoreShape>()(
   "@norn/reconcile/StateStore",
 ) {}
 
-/** Guard helper for StateStore implementations to enforce `StateAccess === "read-only"`. */
 export function assertWritable(operation: string): Effect.Effect<void, ReadOnlyStateError> {
   return currentStateAccess.pipe(
     Effect.flatMap((mode) =>
@@ -383,16 +354,13 @@ export function assertWritable(operation: string): Effect.Effect<void, ReadOnlyS
   )
 }
 
-// ---------------------------------------------------------------------------
-// InMemoryStateStore (transactional Ref-backed store for tests & embedded use)
-// ---------------------------------------------------------------------------
-
 interface InMemoryBucket {
   readonly rows: Map<FQN, StageStateRow>
   output: unknown
   hasOutput: boolean
 }
 
+/** Required fields: `store`, `layer`, `snapshot`, `seed`. */
 export interface InMemoryStateHandle {
   readonly store: StateStoreShape
   readonly layer: Layer.Layer<StateStore>
@@ -404,7 +372,6 @@ function scopeKey(scope: StateScope): string {
   return `${scope.stack}\0${scope.stage}`
 }
 
-/** Create an isolated in-memory `StateStore` with full `StateAccess` read-only enforcement. */
 export const makeInMemoryStateStore: Effect.Effect<InMemoryStateHandle> = Effect.gen(function* () {
   const bucketsRef = yield* Ref.make(new Map<string, InMemoryBucket>())
 

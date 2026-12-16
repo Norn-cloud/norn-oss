@@ -1,19 +1,3 @@
-//! Positive structural verification of restrictive emergency stops (`AC3`).
-//!
-//! An action declared as `SeparationOfDutiesDecl::EmergencyStop` is credited
-//! ONLY when positive structural evidence proves:
-//! 1. Zero external commands, timers, ledger transfers, quantity effects,
-//!    link writes, owned-row mutations, receipt acceptances, compensations,
-//!    synchronous writers, or newly produced objects.
-//! 2. Writes ONLY the declared lifecycle property to a constant non-initial,
-//!    non-`Completed`, non-`immutable` target state (plus optional exact
-//!    host-stamped non-creator/non-grant audit timestamps or actor ids).
-//! 3. Strictly authority-reducing relative to its source states (never widens
-//!    `AccessRule` grants, never enables forward operational transitions, and
-//!    never restores authority from a stopped state).
-//!
-//! Action names and terminal/outcome labels NEVER establish safety on their own.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::access::{AccessCondition, SeparationOfDutiesDecl};
@@ -42,16 +26,10 @@ pub(super) struct SodRejection {
 }
 
 pub(super) struct EmergencyStopAnalysis {
-    /// Verified `(action_id, object_type, lifecycle, transition_id)` stops.
     pub(super) credited: BTreeSet<(String, String, String, String)>,
-    /// Verified stop states `(object_type, lifecycle, state)` (terminal or pause).
     pub(super) verified_stop_states: BTreeSet<(String, String, String)>,
-    /// V2 terminal states where every incoming transition is a verified stop.
     pub(super) verified_terminal_stops: BTreeSet<(String, String, String)>,
-    /// Transitions `(object_type, lifecycle, transition_id)` that leave a
-    /// verified stop state into a non-stop state (authority restoration).
     pub(super) authority_restorations: BTreeSet<(String, String, String)>,
-    /// Exact classification and explanation for rejected `EmergencyStop` decls.
     pub(super) rejections: BTreeMap<(String, String), SodRejection>,
 }
 

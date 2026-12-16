@@ -1,17 +1,8 @@
 import RoundingReference
 
-/-!
-# Truncated division and remainder decide FOLD-ARITHMETIC rounding
-
-`viaRemainder` restates, over unbounded integers, the decision the production
-`ScaledArithmetic::quotient` makes from Rust's truncated quotient and remainder.
-`roundRat_eq_viaRemainder` proves it equals the written rational semantics.
-This file never mentions the extracted code.
--/
 
 namespace Norn.OrderedFold
 
-/-- The remainder-based decision, in the shape of the production code. -/
 def viaRemainder (mode : Mode) (n d : ℤ) : Option ℤ :=
   if n.tmod d = 0 then some (n.tdiv d)
   else
@@ -44,8 +35,6 @@ private theorem den_ne_one_of_frac (t : ℤ) (e : ℚ) (lo : ℤ) (_h1 : (lo : �
   simp only [Nat.cast_one, div_one] at hq
   exact h3 ⟨(↑t + e : ℚ).num - t, by push_cast; linarith⟩
 
-/-- Rounding of `t + e` for a nonzero fractional part `e` with the sign of the
-    quotient. -/
 theorem roundRat_frac (mode : Mode) (t : ℤ) (e : ℚ) (h1 : -1 < e) (h2 : e < 1)
     (hne : e ≠ 0) (hsign : 0 ≤ e * (t + e)) :
     roundRat mode (t + e) =
@@ -60,7 +49,7 @@ theorem roundRat_frac (mode : Mode) (t : ℤ) (e : ℚ) (h1 : -1 < e) (h2 : e < 
       | .halfAwayFromZero =>
           if 1 / 2 ≤ |e| then some (t + if 0 < e then 1 else -1) else some t := by
   rcases lt_or_gt_of_ne hne with hneg | hpos
-  · -- negative fractional part: the quotient is negative
+  ·
     have hle : (t : ℚ) + e ≤ 0 := by nlinarith
     have hlt : (t : ℚ) + e < 0 := by
       rcases lt_or_eq_of_le hle with h | h
@@ -114,7 +103,7 @@ theorem roundRat_frac (mode : Mode) (t : ℤ) (e : ℚ) (h1 : -1 < e) (h2 : e < 
             Int.floor_eq_iff.mpr ⟨by push_cast; linarith, by push_cast; linarith⟩
           rw [this, if_neg h]
           congr 1; ring
-  · -- positive fractional part: the quotient is positive
+  ·
     have hge : 0 ≤ (t : ℚ) + e := (mul_nonneg_iff_of_pos_left hpos).mp hsign
     have hfloor : ⌊(t : ℚ) + e⌋ = t :=
       Int.floor_eq_iff.mpr ⟨by linarith, by linarith⟩
@@ -154,7 +143,6 @@ theorem roundRat_frac (mode : Mode) (t : ℤ) (e : ℚ) (h1 : -1 < e) (h2 : e < 
             Int.floor_eq_iff.mpr ⟨by linarith, by linarith⟩
           rw [this, if_neg h]
 
-/-- An integral quotient is returned unchanged by every mode. -/
 theorem roundRat_int (mode : Mode) (t : ℤ) : roundRat mode (t : ℚ) = some t := by
   cases mode with
   | refuse => simp [roundRat]
@@ -174,8 +162,6 @@ theorem roundRat_int (mode : Mode) (t : ℤ) : roundRat mode (t : ℚ) = some t 
           Int.floor_eq_iff.mpr ⟨by push_cast; linarith, by push_cast; linarith⟩
         rw [this, neg_neg]
 
-/-- The production decision equals the written semantics for every nonzero
-    divisor. -/
 theorem roundRat_eq_viaRemainder (mode : Mode) (n d : ℤ) (hd : d ≠ 0) :
     roundRat mode ((n : ℚ) / d) = viaRemainder mode n d := by
   have hdq : (d : ℚ) ≠ 0 := by exact_mod_cast hd

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use super::object::MEMBER_ID_PATTERN;
 use crate::v2::core::RulePayloadV3;
 
-/// How a declared invariant is applied at a write boundary.
+#[doc = " How a declared invariant is applied at a write boundary."]
 #[derive(
     Debug,
     Clone,
@@ -21,26 +21,25 @@ use crate::v2::core::RulePayloadV3;
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ConstraintClass {
-    /// A command that would violate the invariant is refused atomically.
-    /// Observations still record the external state and emit a finding.
+    #[doc = " A command that would violate the invariant is refused atomically."]
+    #[doc = " Observations still record the external state and emit a finding."]
     #[default]
     Integrity,
-    /// A violation does not refuse a command or observation. Observed
-    /// violations produce expectation findings.
+    #[doc = " A violation does not refuse a command or observation. Observed"]
+    #[doc = " violations produce expectation findings."]
     Quality,
 }
 
 impl ConstraintClass {
-    /// Whether this is the historical integrity default.
     #[must_use]
     pub const fn is_integrity(&self) -> bool {
         matches!(self, Self::Integrity)
     }
 }
 
-/// Id of an [`Invariant`], unique within its owner's effective invariant
-/// contract. Same grammar as a property id ([`MEMBER_ID_PATTERN`]); invariants
-/// have their own name space.
+#[doc = " Id of an [`Invariant`], unique within its owner's effective invariant"]
+#[doc = " contract. Same grammar as a property id ([`MEMBER_ID_PATTERN`]); invariants"]
+#[doc = " have their own name space."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -48,7 +47,6 @@ impl ConstraintClass {
 pub struct InvariantId(#[schemars(regex(pattern = MEMBER_ID_PATTERN))] pub String);
 
 impl InvariantId {
-    /// The id as a string slice.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -56,27 +54,25 @@ impl InvariantId {
 }
 
 crate::members::ir_types! {
-    /// One declared invariant of an object type or interface.
+    #[doc = " One declared invariant of an object type or interface."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct Invariant {
-        /// Unique id among the type's invariants, inherited ones included.
+        #[doc = " Unique id among the type's invariants, inherited ones included."]
         pub id: InvariantId,
-        /// Whether violations reject commands (`integrity`) or remain findings
-        /// (`quality`). Both require an explicit classification.
+        #[doc = " Whether violations reject commands (`integrity`) or remain findings"]
+        #[doc = " (`quality`). Both require an explicit classification."]
         pub classification: ConstraintClass,
         opt pub description: String,
-        /// The typed core rule over the object's or interface's properties.
-        /// The rule id must equal this invariant's id.
+        #[doc = " The typed core rule over the object's or interface's properties."]
+        #[doc = " The rule id must equal this invariant's id."]
         pub rule: RulePayloadV3,
-        /// What a commit that violates the invariant reports; non-blank.
+        #[doc = " What a commit that violates the invariant reports; non-blank."]
         pub message: String,
     }
 }
 
 impl Invariant {
-    /// An embedded rule may omit the owner inferred from its enclosing object.
-    /// Explicit slices must name exactly that same required snapshot.
     #[must_use]
     pub fn binds_owner(&self, owner: &str) -> bool {
         match self.rule.slice.as_slice() {
@@ -91,7 +87,6 @@ impl Invariant {
         }
     }
 
-    /// Qualified identity used when an object-local rule joins standalone laws.
     #[must_use]
     pub fn law_id(owner: &str, id: &str) -> String {
         let (prefix, name) = owner.rsplit_once('.').unwrap_or(("", owner));
@@ -110,7 +105,6 @@ impl Invariant {
         output
     }
 
-    /// The implicit binding passed to standalone law evaluators.
     #[must_use]
     pub fn snapshot(owner: crate::ObjectTypeName) -> crate::SliceDeclaration {
         crate::SliceDeclaration {

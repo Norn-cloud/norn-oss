@@ -223,7 +223,6 @@ describe("plan + apply core lifecycle, stables, and replacement", () => {
     const handle = await Effect.runPromise(makeInMemoryStateStore)
     const env = Layer.mergeAll(handle.layer, ProviderRegistryLayer([dbProv, appProv]))
 
-    // 1. Initial create
     const spec1: StackSpec = {
       stack: "s",
       stage: "prod",
@@ -243,12 +242,10 @@ describe("plan + apply core lifecycle, stables, and replacement", () => {
     const res1 = await runWithEnv(applyPlan(plan1, { retry: false }), env)
     expect((res1.stackOutput as Record<string, unknown>).appId).toBeDefined()
 
-    // 2. Noop deploy
     const plan2 = await runWithEnv(makePlan(spec1), env)
     expect(plan2.resources.db?.action).toBe("noop")
     expect(plan2.resources.app?.action).toBe("noop")
 
-    // 3. Update `db.size` -> `db.id` is stable, so `app` MUST NOT replace or update!
     const spec3: StackSpec = {
       ...spec1,
       resources: [
@@ -261,12 +258,10 @@ describe("plan + apply core lifecycle, stables, and replacement", () => {
     expect(plan3.resources.app?.action).toBe("noop")
     await runWithEnv(applyPlan(plan3, { retry: false }), env)
 
-    // 4. `--force` preserves stables so `app` STILL does not falsely replace
     const planForce = await runWithEnv(makePlan(spec3, { force: true }), env)
     expect(planForce.resources.db?.action).toBe("update")
-    expect(planForce.resources.app?.action).toBe("update") // forced itself, not replace!
+    expect(planForce.resources.app?.action).toBe("update")
 
-    // 5. Immutable `db.engine` change -> create-first replace on `db`, delete-first replace on `app`
     const spec5: StackSpec = {
       ...spec3,
       resources: [
@@ -285,10 +280,9 @@ describe("plan + apply core lifecycle, stables, and replacement", () => {
     await runWithEnv(applyPlan(plan5, { retry: false }), env)
     const snapAfter5 = await Effect.runPromise(handle.snapshot({ stack: "s", stage: "prod" }))
     const newDb = snapAfter5.get("db") as ResourceState
-    expect(newDb.status).toBe("created") // Phase 2 GC drained old generation!
+    expect(newDb.status).toBe("created")
     expect(newDb.instanceId).not.toBe(oldDbInstance)
 
-    // 6. Full destroy deletes `app` BEFORE `db` (reverse topological order) and empties state
     log.length = 0
     const destroyPlan = await runWithEnv(makeDestroyPlan({ stack: "s", stage: "prod" }), env)
     expect(destroyPlan.destroy).toBe(true)
@@ -318,13 +312,11 @@ describe("AdoptPolicy, RemovalPolicy, and RenamePolicy edge cases", () => {
       resources: [{ logicalId: "b", type: "bucket", props: { name: "ext-bucket", tier: "std" } }],
     }
 
-    // adopt=false -> OwnedBySomeoneElse
     const failExit = await Effect.runPromiseExit(
       makePlan(spec).pipe(Effect.provide(env), Effect.provide(StateAccessLayer("read-only")), Random.withSeed(1)),
     )
     expect(expectFailureError(failExit)._tag).toBe("OwnedBySomeoneElse")
 
-    // adopt=true -> plan succeeds strictly read-only (does NOT write state!)
     const adoptPlan = await runWithEnv(
       makePlan(spec).pipe(
         Effect.provide(AdoptPolicyLayer(true)),
@@ -334,9 +326,8 @@ describe("AdoptPolicy, RemovalPolicy, and RenamePolicy edge cases", () => {
     )
     expect(adoptPlan.resources.b?.action).toBe("adopted")
     const snapAfterPlan = await Effect.runPromise(handle.snapshot({ stack: "s", stage: "prod" }))
-    expect(snapAfterPlan.size).toBe(0) // plan NEVER writes!
+    expect(snapAfterPlan.size).toBe(0)
 
-    // apply reconciles with olds=undefined and strips Unowned before persisting
     await runWithEnv(applyPlan(adoptPlan, { retry: false }), env)
     expect(log.some((l) => l.includes("reconcile:live:update:b:no-olds"))).toBe(true)
     const snapAfterApply = await Effect.runPromise(handle.snapshot({ stack: "s", stage: "prod" }))
@@ -357,7 +348,6 @@ describe("AdoptPolicy, RemovalPolicy, and RenamePolicy edge cases", () => {
     const handle = await Effect.runPromise(makeInMemoryStateStore)
     const env = Layer.mergeAll(handle.layer, ProviderRegistryLayer([prov]))
 
-    // Create protected resource
     const spec1: StackSpec = {
       stack: "s",
       stage: "prod",
@@ -372,7 +362,6 @@ describe("AdoptPolicy, RemovalPolicy, and RenamePolicy edge cases", () => {
     }
     await runWithEnv(makePlan(spec1).pipe(Effect.flatMap((p) => applyPlan(p, { retry: false }))), env)
 
-    // Attempt replace -> ProtectedResource
     const replaceExit = await Effect.runPromiseExit(
       makePlan({
         ...spec1,
@@ -381,13 +370,11 @@ describe("AdoptPolicy, RemovalPolicy, and RenamePolicy edge cases", () => {
     )
     expect(expectFailureError(replaceExit)._tag).toBe("ProtectedResource")
 
-    // Attempt delete (remove from spec) -> ProtectedResource
     const delExit = await Effect.runPromiseExit(
       makePlan({ ...spec1, resources: [] }).pipe(Effect.provide(env)),
     )
     expect(expectFailureError(delExit)._tag).toBe("ProtectedResource")
 
-    // Flip policy protect -> retain is a noop that commits metadata in place
     const flipSpec: StackSpec = {
       ...spec1,
       resources: [{ ...spec1.resources[0]!, removalPolicy: "retain" }],
@@ -396,7 +383,6 @@ describe("AdoptPolicy, RemovalPolicy, and RenamePolicy edge cases", () => {
     expect(flipPlan.resources.v?.action).toBe("noop")
     await runWithEnv(applyPlan(flipPlan, { retry: false }), env)
 
-    // Now removing from spec orphans state row WITHOUT deleting physical cloud resource
     log.length = 0
     const orphanPlan = await runWithEnv(makePlan({ ...spec1, resources: [] }), env)
     expect(orphanPlan.deletions.v?.action).toBe("orphaned")
@@ -413,7 +399,6 @@ describe("AdoptPolicy, RemovalPolicy, and RenamePolicy edge cases", () => {
     const handle = await Effect.runPromise(makeInMemoryStateStore)
     const env = Layer.mergeAll(handle.layer, ProviderRegistryLayer([prov]))
 
-    // Initial A and B
     const spec1: StackSpec = {
       stack: "s",
       stage: "prod",
@@ -427,7 +412,6 @@ describe("AdoptPolicy, RemovalPolicy, and RenamePolicy edge cases", () => {
     const idA = (snap1.get("A") as ResourceState).instanceId
     const idB = (snap1.get("B") as ResourceState).instanceId
 
-    // Shift: B -> C, A -> B, AND brand new resource reuses FQN A
     const specShift: StackSpec = {
       stack: "s",
       stage: "prod",
@@ -450,7 +434,6 @@ describe("AdoptPolicy, RemovalPolicy, and RenamePolicy edge cases", () => {
     expect((snap2.get("A") as ResourceState).instanceId).not.toBe(idA)
     expect((snap2.get("A") as ResourceState).adoptionBlocked).toBe("migrated-fqn")
 
-    // Swap cycle A <-> B -> RenameCycleError
     const swapExit = await Effect.runPromiseExit(
       makePlan({
         stack: "s",
@@ -463,7 +446,6 @@ describe("AdoptPolicy, RemovalPolicy, and RenamePolicy edge cases", () => {
     )
     expect(expectFailureError(swapExit)._tag).toBe("RenameCycleError")
 
-    // Duplicate former claim -> RenameConflictError
     const conflictExit = await Effect.runPromiseExit(
       makePlan({
         stack: "s",
@@ -598,15 +580,10 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
       stack: "s",
       stage: "prod",
       resources: [
-        // immutable changed on interrupted creating -> hydrated via read and planned as replace!
         { logicalId: "c", type: "svc", props: { name: "r-creating", v: 1, immutable: "b" } },
-        // updating with adopting=true resumes as adopted (olds=undefined)
         { logicalId: "u", type: "svc", props: { name: "r-u", v: 2 } },
-        // replaced row drains old gen; DeleteInProgress leaves it as replaced for next apply
         { logicalId: "rep", type: "svc", props: { name: "r-new-gen" } },
-        // deleting row re-declared -> recovers as create reusing inst-d
         { logicalId: "d", type: "svc", props: { name: "r-d" } },
-        // replacing row resumes with same inst-rpl-2
         { logicalId: "rpl", type: "svc", props: { name: "r-rpl-2" } },
       ],
     }
@@ -624,10 +601,8 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     expect((snapAfter1.get("d") as ResourceState).instanceId).toBe("inst-d")
     expect((snapAfter1.get("rpl") as ResourceState).instanceId).toBe("inst-rpl-2")
     expect((snapAfter1.get("rpl") as ResourceState).status).toBe("created")
-    // DeleteInProgress left `rep` in `replaced` state with `inst-old-gen` intact
     expect((snapAfter1.get("rep") as ResourceState).status).toBe("replaced")
 
-    // Next apply after DeleteInProgress clears collapses `rep` -> `created`
     deleteInProgressFor.clear()
     const plan2 = await runWithEnv(makePlan(spec), env)
     await runWithEnv(applyPlan(plan2, { retry: false }), env)
@@ -648,7 +623,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     const handle = await Effect.runPromise(makeInMemoryStateStore)
     const env = Layer.mergeAll(handle.layer, ProviderRegistryLayer([noPrecreate, withPrecreate]))
 
-    // 1. Direct prop cycle -> DeclarationCycleError
     const propCycleExit = await Effect.runPromiseExit(
       makePlan({
         stack: "s",
@@ -661,7 +635,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     )
     expect(expectFailureError(propCycleExit)._tag).toBe("DeclarationCycleError")
 
-    // 2. RefExpr prop cycle -> RefCycleError
     const refCycleExit = await Effect.runPromiseExit(
       makePlan({
         stack: "s",
@@ -674,7 +647,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     )
     expect(expectFailureError(refCycleExit)._tag).toBe("RefCycleError")
 
-    // 3. Binding cycle without precreate -> UnsatisfiedResourceCycle
     const unsatExit = await Effect.runPromiseExit(
       makePlan({
         stack: "s",
@@ -697,7 +669,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     )
     expect(expectFailureError(unsatExit)._tag).toBe("UnsatisfiedResourceCycle")
 
-    // 4. Binding cycle WITH precreate succeeds, runs precreate, converges, and preserves refs
     const cycleSpec: StackSpec = {
       stack: "s",
       stage: "prod",
@@ -743,7 +714,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     const handle = await Effect.runPromise(makeInMemoryStateStore)
     const baseEnv = Layer.mergeAll(handle.layer, ProviderRegistryLayer([dual]))
 
-    // Seed legacy queue-v1 row in live mode
     const specLocal: StackSpec = {
       stack: "s",
       stage: "dev",
@@ -759,7 +729,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     const snapLocal = await Effect.runPromise(handle.snapshot({ stack: "s", stage: "dev" }))
     expect((snapLocal.get("q") as ResourceState).providerMode).toBe("local")
 
-    // Switch default mode local -> live forces replace (deleteFirst: false)
     const switchPlan = await runWithEnv(
       makePlan(specLocal).pipe(Effect.provide(DefaultProviderModeLayer("live"))),
       baseEnv,
@@ -769,13 +738,11 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
       false,
     )
 
-    // Filtered destroy rejected with InvalidResourceSelection
     const badDestroy = await Effect.runPromiseExit(
       makeDestroyPlan({ stack: "s", stage: "dev" }, { include: ["q"] }).pipe(Effect.provide(baseEnv)),
     )
     expect(expectFailureError(badDestroy)._tag).toBe("InvalidResourceSelection")
 
-    // Legacy alias migration: seed `queue-v1` row and deploy `queue-v2` -> noop metadata update (no replace!)
     const legacyRow: CreatedResourceState = {
       kind: "resource",
       status: "created",
@@ -805,7 +772,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     expect((snapAlias.get("legacy-q") as ResourceState).resourceType).toBe("queue-v2")
     expect((snapAlias.get("legacy-q") as ResourceState).instanceId).toBe("inst-legacy")
 
-    // Zombie row with unregistered provider -> MissingProviderError
     await Effect.runPromise(
       handle.seed(
         { stack: "s", stage: "zombie" },
@@ -852,17 +818,14 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
       ],
     }
 
-    // Apply #1 runs action once
     await runWithEnv(makePlan(spec).pipe(Effect.flatMap((p) => applyPlan(p, { retry: false }))), env)
     expect(actionRuns).toBe(1)
 
-    // Apply #2 caches action via inputHash -> noop
     const plan2 = await runWithEnv(makePlan(spec), env)
     expect(plan2.actions.seed?.action).toBe("noop")
     await runWithEnv(applyPlan(plan2, { retry: false }), env)
     expect(actionRuns).toBe(1)
 
-    // Destroy fails on `child`, blocks `parent` from deleting, and raises DestroyError
     const dPlan = await runWithEnv(makeDestroyPlan({ stack: "s", stage: "prod" }), env)
     const dExit = await Effect.runPromiseExit(
       applyPlan(dPlan, { retry: false }).pipe(Effect.provide(env)),
@@ -875,7 +838,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     expect(err._tag).toBe("DestroyError")
     expect(err.failures?.map((f) => f.fqn)).toEqual(["child"])
     expect(err.blocked).toEqual([{ fqn: "parent", blockedBy: ["child"] }])
-    // `parent` is still safely alive in cloud!
     expect(cloud.has("p")).toBe(true)
   })
 
@@ -887,7 +849,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     const handle = await Effect.runPromise(makeInMemoryStateStore)
     const env = Layer.mergeAll(handle.layer, ProviderRegistryLayer([provA, provB]))
 
-    // 1. Seed parent + child; removing parent while child still references it -> DeleteResourceHasDownstreamDependencies
     await runWithEnv(
       makePlan({
         stack: "s",
@@ -919,7 +880,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     )
     expect(expectFailureError(orphanRefExit)._tag).toBe("DeleteResourceHasDownstreamDependencies")
 
-    // 2. Filtered deploy replacing `parent` while `child` is unselected -> UnsafeSelectionBoundary
     const boundaryExit = await Effect.runPromiseExit(
       makePlan(
         {
@@ -939,7 +899,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     )
     expect(expectFailureError(boundaryExit)._tag).toBe("UnsafeSelectionBoundary")
 
-    // 3. RenameTypeMismatchError: renaming svcB onto an existing svcA FQN
     const mismatchExit = await Effect.runPromiseExit(
       makePlan({
         stack: "s",
@@ -951,7 +910,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     )
     expect(expectFailureError(mismatchExit)._tag).toBe("RenameTypeMismatchError")
 
-    // 4. Interrupted migration leftover cleanup (two rows with same instanceId -> old dropped state-only)
     const snap = await Effect.runPromise(handle.snapshot({ stack: "s", stage: "g" }))
     const parentRow = snap.get("parent") as CreatedResourceState
     await Effect.runPromise(
@@ -997,7 +955,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     const handle = await Effect.runPromise(makeInMemoryStateStore)
     const env = Layer.mergeAll(handle.layer, ProviderRegistryLayer([prov]))
 
-    // 1. Historical mutual downstream cycle A <-> B deletes cleanly without deadlocking
     await Effect.runPromise(
       handle.seed({ stack: "s", stage: "cyc" }, [
         {
@@ -1032,7 +989,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     await runWithEnv(applyPlan(cycDestroy, { retry: false }), env)
     expect((await Effect.runPromise(handle.snapshot({ stack: "s", stage: "cyc" }))).size).toBe(0)
 
-    // 2. Upstream `up` stays deferred (NOT prematurely deleted and NOT failed/blocked!) while `dn`'s old1 is DeleteInProgress
     const dnOld2: CreatedResourceState = {
       kind: "resource",
       status: "created",
@@ -1095,8 +1051,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
       ]),
     )
 
-    // Removing `up` while `dn` stays declared and drains its .old chain:
-    // `dn-old1` returns DeleteInProgress -> `up` must remain deferred (NOT deleted, NOT hard-failed!)
     const dipPlan = await runWithEnv(
       makePlan({
         stack: "s",
@@ -1107,6 +1061,6 @@ describe("crash recovery, cycles, precreate, DeleteInProgress, and provider mode
     )
     const dipRes = await runWithEnv(applyPlan(dipPlan, { retry: false }), env)
     expect(dipRes.statuses.up).not.toBe("fail")
-    expect(cloud.has("up")).toBe(true) // NOT prematurely deleted!
+    expect(cloud.has("up")).toBe(true)
   })
 })

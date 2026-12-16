@@ -1,8 +1,3 @@
-/**
- * Norn anti-forgery rules for downstream app repos. Brands and proofs are author and agent
- * guardrails (Cedar and the Ring 0 kernel stay the runtime authority); these rules keep code from
- * minting them by cast, and keep hands off signed files under `generated/`.
- */
 import { createHash } from "node:crypto"
 
 const BRANDS = new Set([
@@ -56,7 +51,6 @@ function brandIn(root, aliases = new Set()) {
   return undefined
 }
 
-/** Local names that denote a brand: renamed imports, and type aliases or interfaces carrying one (any scope). */
 function collectAliases(program, aliases) {
   const declarations = []
   const pending = [program]

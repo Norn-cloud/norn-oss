@@ -1,39 +1,23 @@
-//! Exploring a grounded model and judging its counterexamples.
-
 use std::collections::BTreeSet;
 
 use norn_ir::ConsumptionMode;
 use norn_ir::v2::claims::{BindingMode, ClaimRef, ResourceBinding};
 use norn_mc::{
-    ActionModel, ClaimFault, ClaimStatus, CounterexampleTrace, FieldValue, Instance, McModel,
-    McOutcome, McState, Property, StepLabel, ViolationKind, replay,
+    ClaimFault, ClaimStatus, CounterexampleTrace, FieldValue, Instance, McOutcome, McState,
+    PreparedModel, Property, StepLabel, ViolationKind,
 };
 
-use super::{Act, CONFIG, Domain, Finding, Grounded, IDLE, Kind, claim, has, show, step_act};
+use super::{Act, CONFIG, Domain, Finding, Grounded, Kind, claim, has, show, step_act};
 use crate::v2_ext::SLOT;
 use crate::v2_ext::codes::{MC_CLAIM_FAULT, MC_DEADLOCK, MC_LAW_VIOLATION, MC_STRANDED_LINEAR};
 
 impl Domain {
-    /// The first reportable counterexample from any explored initial state.
     pub(super) fn explore(&self, grounded: &Grounded) -> Option<(Finding, CounterexampleTrace)> {
-        for initial in self.initial_states(grounded) {
-            let mut model = grounded.model.clone();
-            model.initial = initial;
-            let mut idle = model.clone();
-            idle.actions.push(ActionModel {
-                name: IDLE.to_owned(),
-                ..ActionModel::default()
-            });
-            match counterexample(&idle) {
-                Some(trace) if trace.kind == ViolationKind::Safety => {
-                    if let Some(found) = self.safety(grounded, &trace) {
-                        return Some((found, trace));
-                    }
-                    continue;
-                }
-                Some(_) | None => {}
-            }
-            let Some(trace) = counterexample(&model) else {
+        let initials = self.initial_states(grounded);
+        let extra_objects = initials.iter().flat_map(|state| state.keys());
+        let prepared = PreparedModel::with_universe(&grounded.model, extra_objects).ok()?;
+        for initial in initials {
+            let Some(trace) = counterexample(&prepared, &initial) else {
                 continue;
             };
             let found = match trace.kind {
@@ -98,8 +82,6 @@ impl Domain {
         }
     }
 
-    /// Report a live linear object, or else an unsettled one, that the stuck
-    /// state at the end of `trace` leaves where no step can ever move it.
     fn stuck(&self, grounded: &Grounded, trace: &CounterexampleTrace) -> Option<Finding> {
         if trace.lasso_start.is_some() {
             return None;
@@ -160,8 +142,6 @@ impl Domain {
         })
     }
 
-    /// Whether no step of the domain can ever consume `object` or settle it
-    /// from `state`.
     fn frozen(&self, grounded: &Grounded, object: &ClaimRef, state: &McState) -> bool {
         let binders: Vec<(&Act, &ResourceBinding)> = self
             .acts
@@ -178,8 +158,6 @@ impl Domain {
         local || !self.movable(&binders, object, state)
     }
 
-    /// Whether some binding of `binders` may consume `object`, or move its
-    /// lifecycle to a terminal state, ignoring every guard.
     fn movable(
         &self,
         binders: &[(&Act, &ResourceBinding)],
@@ -241,9 +219,14 @@ impl Domain {
     }
 }
 
-/// A replayed counterexample of `model` that passes through no timer.
-fn counterexample(model: &McModel) -> Option<CounterexampleTrace> {
-    let report = norn_mc::check(model, &CONFIG).ok()?;
+fn counterexample(
+    prepared: &PreparedModel<'_>,
+    initial: &std::collections::BTreeMap<
+        ClaimRef,
+        std::collections::BTreeMap<norn_ir::PropertyId, FieldValue>,
+    >,
+) -> Option<CounterexampleTrace> {
+    let report = prepared.check_initial(initial, &CONFIG, true).ok()?;
     let McOutcome::Violation(trace) = report.outcome else {
         return None;
     };
@@ -251,10 +234,9 @@ fn counterexample(model: &McModel) -> Option<CounterexampleTrace> {
         .steps
         .iter()
         .any(|step| !matches!(step.label, StepLabel::Action { .. }));
-    (!timed && replay(model, &trace).is_ok()).then_some(*trace)
+    (!timed && prepared.replay_trace(&trace).is_ok()).then_some(*trace)
 }
 
-/// The lifecycle state `instance` rests in.
 fn resting(kind: &Kind, instance: &Instance) -> Option<String> {
     let lifecycle = kind.lifecycle.as_ref()?;
     match instance.fields.get(&lifecycle.property) {
@@ -263,7 +245,6 @@ fn resting(kind: &Kind, instance: &Instance) -> Option<String> {
     }
 }
 
-/// `trace` as its initial state, then each step with the objects it changes.
 fn render(trace: &CounterexampleTrace) -> String {
     let mut parts = vec![format!("from {}", describe(&trace.initial, None))];
     let mut before = &trace.initial;
@@ -288,7 +269,6 @@ fn render(trace: &CounterexampleTrace) -> String {
     parts.join("; ")
 }
 
-/// Every object of `state`, or only those that differ from `before`.
 fn describe(state: &McState, before: Option<&McState>) -> String {
     let mut shown = Vec::new();
     for (object_type, instances) in &state.objects {

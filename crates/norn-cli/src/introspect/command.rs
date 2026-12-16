@@ -23,21 +23,21 @@ enum Format {
 
 #[derive(Debug, Args)]
 pub(crate) struct IntrospectArgs {
-    /// Source file or directory within the working directory. Use a checkpointed SQLite snapshot.
+    #[doc = " Source file or directory within the working directory. Use a checkpointed SQLite snapshot."]
     path: PathBuf,
-    /// Namespace for drafted entity types.
+    #[doc = " Namespace for drafted entity types."]
     #[arg(long)]
     namespace: String,
-    /// Input format. Auto detects from the file extension.
+    #[doc = " Input format. Auto detects from the file extension."]
     #[arg(long, value_enum, default_value = "auto")]
     format: Format,
-    /// Write the TypeScript draft to this file.
+    #[doc = " Write the TypeScript draft to this file."]
     #[arg(long)]
     out: Option<PathBuf>,
-    /// Print the structured report including the TypeScript draft.
+    #[doc = " Print the structured report including the TypeScript draft."]
     #[arg(long)]
     pub(crate) json: bool,
-    /// Path to a persistent steward certification ledger JSON sidecar (e.g. `norn.steward.json`).
+    #[doc = " Path to a persistent steward certification ledger JSON sidecar (e.g. `norn.steward.json`)."]
     #[arg(long)]
     steward: Option<PathBuf>,
 }

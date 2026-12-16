@@ -29,6 +29,10 @@ similar = "3.2.1"
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 subtle = "2.6.1"
 yaml_serde = "0.10"
+zstd = { version = "0.13.6", default-features = false }
+
+[build-dependencies]
+zstd = { version = "0.13.6", default-features = false }
 
 # Safe no-follow, directory-relative opens (openat, O_NOFOLLOW | O_NONBLOCK)
 # for reading pack files.

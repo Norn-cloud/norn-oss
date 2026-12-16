@@ -1,6 +1,3 @@
-//! Branch-condition narrowing: refine operand ranges and repeated reads on
-//! each arm, and report arms a condition proves dead.
-
 use norn_ir::v2::core::{BinOp, Block, Literal, Op, ReadPath, UnOp};
 use norn_ir::v2::idx::ValueId;
 
@@ -50,7 +47,6 @@ impl<'p> Analyzer<'p> {
         }
     }
 
-    /// Repeated reads share one immutable input value and one checked type per path.
     fn apply_narrow(&self, x: ValueId, abs: Abs, env: &mut Env) -> bool {
         if let Abs::Date { lo, hi } = &abs {
             let (lo, hi) = (*lo, *hi);

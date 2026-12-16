@@ -1,5 +1,3 @@
-//! Artifact-set dependency resolution, scope compatibility, and Ring-0 admission phases.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
@@ -19,44 +17,24 @@ pub use timing::{CheckObserver, CheckPhase, CheckPhaseEvent};
 use admission::check_phases;
 use timing::Observe;
 
-/// Diagnostic codes emitted by [`resolve_artifact_set`].
 pub mod codes {
-    /// Two candidates share an artifact id and version.
     pub const DUPLICATE_ARTIFACT: &str = "artifact_set.resolution.duplicate_artifact";
-    /// Two candidates share an artifact id with different versions.
     pub const CONFLICTING_VERSION: &str = "artifact_set.resolution.conflicting_version";
-    /// A candidate redefines an artifact id of the read-only installed base.
     pub const SHADOWS_BASE: &str = "artifact_set.resolution.shadows_base";
-    /// A required reference names an artifact id neither the set nor the
-    /// base contains.
     pub const MISSING_DEPENDENCY: &str = "artifact_set.resolution.missing_dependency";
-    /// A reference's artifact id is present, but not at the pinned version.
     pub const VERSION_MISMATCH: &str = "artifact_set.resolution.version_mismatch";
-    /// A reference declares a kind other than the resolved artifact's kind.
     pub const KIND_MISMATCH: &str = "artifact_set.resolution.kind_mismatch";
-    /// The referring artifact's kind may not reference the declared kind
-    /// (see [`super::may_reference`]).
     pub const KIND_INCOMPATIBLE: &str = "artifact_set.resolution.kind_incompatible";
-    /// Candidates depend on each other in a cycle.
     pub const DEPENDENCY_CYCLE: &str = "artifact_set.resolution.dependency_cycle";
-    /// A reference resolves to an artifact whose scope the referring
-    /// artifact cannot see (see [`super::scope_conflict`]).
     pub const INCOMPATIBLE_SCOPE: &str = "artifact_set.scope.incompatible_reference";
 }
 
-/// A candidate artifact set whose references all resolve.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedArtifactSet<'a> {
-    /// Every candidate artifact in installation order: each artifact after
-    /// the candidates it references, ties broken by artifact id.
     pub artifacts: Vec<&'a ArtifactEnvelope>,
-    /// The installed base artifacts the candidates reference directly, in
-    /// `(artifactId, version)` order, each once.
     pub base_dependencies: Vec<&'a ArtifactEnvelope>,
 }
 
-/// Whether an artifact of kind `from` may reference (depend on or, for a
-/// business pack, contain) an artifact of kind `to`. See the module docs.
 #[must_use]
 pub const fn may_reference(from: &ArtifactKind, to: &ArtifactKind) -> bool {
     use ArtifactKind::{
@@ -110,19 +88,17 @@ pub const fn may_reference(from: &ArtifactKind, to: &ArtifactKind) -> bool {
     }
 }
 
-/// Resolve `artifacts` against the installed, read-only `base`.
-///
-/// # Errors
-///
-/// Returns every resolution finding (duplicate or conflicting identities,
-/// base shadowing, missing dependencies, version and kind mismatches, kind
-/// incompatibility, and dependency cycles), each located at its artifact id
-/// and a JSON pointer into that artifact's envelope. The per-artifact (T2)
-/// checks are not run; see [`check_artifact_set`].
 pub fn resolve_artifact_set<'a>(
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
 ) -> Result<ResolvedArtifactSet<'a>, Vec<Diagnostic>> {
+    resolve_artifact_set_with_scopes(artifacts, base).map(|(resolved, _)| resolved)
+}
+
+pub(crate) fn resolve_artifact_set_with_scopes<'a>(
+    artifacts: &'a [ArtifactEnvelope],
+    base: &'a [ArtifactEnvelope],
+) -> Result<(ResolvedArtifactSet<'a>, Vec<Diagnostic>), Vec<Diagnostic>> {
     let pools = Pools {
         artifacts,
         base,
@@ -130,6 +106,7 @@ pub fn resolve_artifact_set<'a>(
         base_by_id: index_by_id(base),
     };
     let mut findings = identity_findings(artifacts, &pools.base_by_id);
+    let mut scope_diags = Vec::new();
 
     let mut edges: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     let mut base_dependencies = BTreeSet::new();
@@ -151,6 +128,11 @@ pub fn resolve_artifact_set<'a>(
             }
             match pools.resolve(owner, &reference) {
                 Ok(Some(Target::Candidate(index))) => {
+                    if let Some(target) = artifacts.get(index)
+                        && let Some(diag) = scope_finding(owner, target, &reference.pointer)
+                    {
+                        scope_diags.push(diag);
+                    }
                     if index != owner_index {
                         targets.insert(index);
                     } else if reference.origin == ReferenceOrigin::PackMember {
@@ -166,6 +148,11 @@ pub fn resolve_artifact_set<'a>(
                     }
                 }
                 Ok(Some(Target::Base(index))) => {
+                    if let Some(target) = base.get(index)
+                        && let Some(diag) = scope_finding(owner, target, &reference.pointer)
+                    {
+                        scope_diags.push(diag);
+                    }
                     base_dependencies.insert(index);
                 }
                 Ok(None) => {}
@@ -190,37 +177,49 @@ pub fn resolve_artifact_set<'a>(
     base_dependencies.dedup_by(|left, right| {
         left.artifact_id == right.artifact_id && left.version == right.version
     });
-    Ok(ResolvedArtifactSet {
-        artifacts: order
-            .into_iter()
-            .filter_map(|index| artifacts.get(index))
-            .collect(),
-        base_dependencies,
-    })
+    Ok((
+        ResolvedArtifactSet {
+            artifacts: order
+                .into_iter()
+                .filter_map(|index| artifacts.get(index))
+                .collect(),
+            base_dependencies,
+        },
+        scope_diags,
+    ))
 }
 
-/// Expand protected roots through dependencies, members, instance releases
-/// and referenced declarations. Pass the complete admitted set including its base.
-/// Missing roots are omitted so a removal can be reviewed. Present optional
-/// dependencies are included, even when newly introduced by an upgrade.
-///
-/// # Errors
-/// Returns findings for ambiguous or inconsistent sets and malformed instance declarations.
 pub fn protected_closure<'a>(
     artifacts: &'a [ArtifactEnvelope],
     roots: &BTreeSet<String>,
 ) -> Result<Vec<&'a ArtifactEnvelope>, Vec<Diagnostic>> {
     let resolved = resolve_artifact_set(artifacts, &[])?;
-    let mut protected = roots.clone();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for artifact in &resolved.artifacts {
-            if protected.contains(&artifact.artifact_id) {
-                for dep in &artifact.dependencies {
-                    if protected.insert(dep.artifact_id.clone()) {
-                        changed = true;
-                    }
+    let by_id: BTreeMap<&str, usize> = resolved
+        .artifacts
+        .iter()
+        .enumerate()
+        .map(|(idx, artifact)| (artifact.artifact_id.as_str(), idx))
+        .collect();
+    let mut visited = vec![false; resolved.artifacts.len()];
+    let mut queue = std::collections::VecDeque::new();
+    for root in roots {
+        if let Some(&idx) = by_id.get(root.as_str())
+            && let Some(slot) = visited.get_mut(idx)
+            && !*slot
+        {
+            *slot = true;
+            queue.push_back(idx);
+        }
+    }
+    while let Some(idx) = queue.pop_front() {
+        if let Some(artifact) = resolved.artifacts.get(idx) {
+            for dep in &artifact.dependencies {
+                if let Some(&dep_idx) = by_id.get(dep.artifact_id.as_str())
+                    && let Some(slot) = visited.get_mut(dep_idx)
+                    && !*slot
+                {
+                    *slot = true;
+                    queue.push_back(dep_idx);
                 }
             }
         }
@@ -228,27 +227,13 @@ pub fn protected_closure<'a>(
     Ok(resolved
         .artifacts
         .into_iter()
+        .enumerate()
         .rev()
-        .filter(|artifact| protected.remove(&artifact.artifact_id))
+        .filter(|(idx, _)| visited.get(*idx).copied().unwrap_or(false))
+        .map(|(_, artifact)| artifact)
         .collect())
 }
 
-/// Resolve `artifacts` against `context.base` and run the per-kind set
-/// checks over the resolved set: the recommended T3 entry point.
-///
-/// When resolution succeeds this is [`crate::check_entity_artifacts`] over the set
-/// (the per-artifact check of every artifact plus the `EntityIR` v2
-/// whole-model check), the scope compatibility of every resolved reference,
-/// the `RuleIR` v2 sub-decision closure check
-/// ([`crate::jdm_profile::check_sub_decision_closures`]), the `ActionIR` effect and write-set
-/// check ([`crate::action_set::check_action_set`]), and the source schema and mapping check
-/// ([`crate::mapping::check_mapping_artifacts`]); the resolved set holds exactly the
-/// candidates, so they are checked in their given order. When resolution fails it returns the
-/// per-artifact findings followed by the resolution findings, without set
-/// checks. Findings identical in `(code, artifactId, pointer)` are reported
-/// once; UI-law findings also distinguish their messages so each action effect
-/// at a render site remains visible. The set is valid when no returned finding
-/// satisfies [`Diagnostic::is_error`]; informational notes remain available.
 #[must_use]
 pub fn check_artifact_set(
     artifacts: &[ArtifactEnvelope],
@@ -257,7 +242,6 @@ pub fn check_artifact_set(
     check_artifact_set_using(artifacts, context, &mut crate::check_artifact)
 }
 
-/// Run the same admission as [`check_artifact_set`] with phase observations.
 #[must_use]
 pub fn check_artifact_set_observed(
     artifacts: &[ArtifactEnvelope],
@@ -265,35 +249,29 @@ pub fn check_artifact_set_observed(
     observer: &CheckObserver<'_>,
 ) -> Vec<Diagnostic> {
     let observe = Observe(Some(observer));
-    let phases = check_phases(
-        artifacts,
-        context,
-        &mut crate::check_artifact,
-        observe,
-        |_, _, _, _| (),
-    )
-    .0;
-    observe.run(CheckPhase::Deduplicate, || merge_phases(phases))
+    let (per_artifact, pre_ux_set, post_ux_set) =
+        admission::check_findings_only(artifacts, context, &mut crate::check_artifact, observe);
+    observe.run(CheckPhase::Deduplicate, || {
+        dedupe_findings(
+            per_artifact
+                .into_iter()
+                .flatten()
+                .chain(pre_ux_set)
+                .chain(post_ux_set),
+        )
+    })
 }
 
-/// Complete Ring-0 artifact-set findings partitioned by phase for higher rings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ring0ArtifactSetPhases {
-    /// Whether [`resolve_artifact_set`] succeeded over the normalized set.
     pub resolved_ok: bool,
-    /// Normalized candidate artifacts in input order.
     pub normalized_artifacts: Vec<ArtifactEnvelope>,
-    /// Normalized installed-base artifacts in input order.
     pub normalized_base: Vec<ArtifactEnvelope>,
-    /// Raw per-artifact Ring-0 findings per candidate index.
     pub per_artifact: Vec<Vec<Diagnostic>>,
-    /// Ring-0 set checks that precede Ring-1 Widget UX checks.
     pub pre_ux_set: Vec<Diagnostic>,
-    /// Ring-0 set checks that follow Ring-1 Widget UX checks.
     pub post_ux_set: Vec<Diagnostic>,
 }
 
-/// Run every Ring-0 artifact-set check to completion and return phased findings.
 #[must_use]
 pub fn check_artifact_set_ring0_phases(
     artifacts: &[ArtifactEnvelope],
@@ -309,8 +287,6 @@ pub fn check_artifact_set_ring0_phases(
     .0
 }
 
-/// Run Ring-0 admission, then pass its shared scoped views to a higher ring
-/// while the normalized input set is still available.
 #[must_use]
 pub fn check_artifact_set_ring0_phases_with<T: Default>(
     artifacts: &[ArtifactEnvelope],
@@ -331,7 +307,6 @@ pub fn check_artifact_set_ring0_phases_with<T: Default>(
     )
 }
 
-/// Run phased Ring-0 admission with observations for a higher-ring caller.
 #[must_use]
 pub fn check_artifact_set_ring0_phases_observed(
     artifacts: &[ArtifactEnvelope],
@@ -353,31 +328,17 @@ pub(crate) fn check_artifact_set_using(
     context: &EntityArtifactSetContext<'_>,
     local: &mut impl FnMut(&ArtifactEnvelope) -> Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
-    merge_phases(check_phases(artifacts, context, local, Observe(None), |_, _, _, _| ()).0)
-}
-
-fn merge_phases(phases: Ring0ArtifactSetPhases) -> Vec<Diagnostic> {
+    let (per_artifact, pre_ux_set, post_ux_set) =
+        admission::check_findings_only(artifacts, context, local, Observe(None));
     dedupe_findings(
-        phases
-            .per_artifact
+        per_artifact
             .into_iter()
             .flatten()
-            .chain(phases.pre_ux_set)
-            .chain(phases.post_ux_set),
+            .chain(pre_ux_set)
+            .chain(post_ux_set),
     )
 }
 
-fn normalize_artifacts(
-    artifacts: &[ArtifactEnvelope],
-    _findings: &mut Vec<Diagnostic>,
-) -> Vec<ArtifactEnvelope> {
-    artifacts.to_vec()
-}
-
-/// The first scope dimension, as `(wire name, referenced value, referring
-/// value)`, that makes an artifact scoped `to` invisible from one scoped
-/// `from`: a dimension `to` sets that `from` leaves unset or sets to another
-/// value. `None` when `from` sees `to`. See the module docs.
 #[must_use]
 pub fn scope_conflict<'s>(
     from: &'s ScopeRef,
@@ -401,8 +362,6 @@ pub fn scope_conflict<'s>(
     })
 }
 
-/// The finding for a reference from `owner` (at `pointer`) to `target` that
-/// `owner`'s scope cannot see, if any.
 pub(crate) fn scope_finding(
     owner: &ArtifactEnvelope,
     target: &ArtifactEnvelope,
@@ -424,32 +383,6 @@ pub(crate) fn scope_finding(
     })
 }
 
-/// Scope compatibility of every resolved reference of every candidate.
-fn scope_findings(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    let pools = Pools {
-        artifacts,
-        base,
-        artifacts_by_id: index_by_id(artifacts),
-        base_by_id: index_by_id(base),
-    };
-    let mut findings = Vec::new();
-    for owner in artifacts {
-        for reference in references(owner) {
-            let target = match pools.resolve(owner, &reference) {
-                Ok(Some(Target::Candidate(index))) => artifacts.get(index),
-                Ok(Some(Target::Base(index))) => base.get(index),
-                Ok(None) | Err(_) => None,
-            };
-            if let Some(finding) =
-                target.and_then(|target| scope_finding(owner, target, &reference.pointer))
-            {
-                findings.push(finding);
-            }
-        }
-    }
-    findings
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReferenceOrigin {
     OptionalDependency,
@@ -463,8 +396,6 @@ impl ReferenceOrigin {
     }
 }
 
-/// One reference of an artifact, with the JSON pointer of the reference
-/// object in its envelope.
 struct Reference {
     artifact_id: String,
     kind: ArtifactKind,
@@ -473,15 +404,11 @@ struct Reference {
     pointer: String,
 }
 
-/// Where a reference resolved.
 enum Target {
-    /// The candidate at this index.
     Candidate(usize),
-    /// The installed base artifact at this index.
     Base(usize),
 }
 
-/// The candidate set and the installed base, indexed by artifact id.
 struct Pools<'a> {
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
@@ -490,9 +417,6 @@ struct Pools<'a> {
 }
 
 impl Pools<'_> {
-    /// Resolve one reference of `owner`: `Ok(None)` for an absent optional
-    /// dependency. Candidates resolve first (a candidate that redefines a
-    /// base id is reported separately).
     fn resolve(
         &self,
         owner: &ArtifactEnvelope,
@@ -557,10 +481,6 @@ impl Pools<'_> {
     }
 }
 
-/// The well-formed references of `artifact`: its dependencies and, for a
-/// composition pack, its members. Malformed ones (blank id, missing or blank
-/// version, an undecodable member list) and a same-version self-dependency
-/// are T2 findings of the per-artifact check and are skipped.
 fn references(artifact: &ArtifactEnvelope) -> Vec<Reference> {
     artifact
         .dependencies
@@ -591,7 +511,6 @@ fn references(artifact: &ArtifactEnvelope) -> Vec<Reference> {
         .collect()
 }
 
-/// The wire name of a kind (`business_pack`).
 const fn kind_name(kind: &ArtifactKind) -> &'static str {
     match kind {
         ArtifactKind::Entity => "entity",
@@ -614,7 +533,6 @@ const fn kind_name(kind: &ArtifactKind) -> &'static str {
     }
 }
 
-/// Artifact indices by artifact id, in input order.
 fn index_by_id(artifacts: &[ArtifactEnvelope]) -> BTreeMap<&str, Vec<usize>> {
     let mut out: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (index, artifact) in artifacts.iter().enumerate() {
@@ -625,8 +543,6 @@ fn index_by_id(artifacts: &[ArtifactEnvelope]) -> BTreeMap<&str, Vec<usize>> {
     out
 }
 
-/// Duplicate and conflicting candidate identities (each repeat after the
-/// first occurrence of its id), and candidates that redefine a base id.
 fn identity_findings(
     artifacts: &[ArtifactEnvelope],
     base_by_id: &BTreeMap<&str, Vec<usize>>,
@@ -672,10 +588,6 @@ fn identity_findings(
     findings
 }
 
-/// Kahn's algorithm over the candidate dependency graph (`edges` maps each
-/// candidate to the candidates it references). Returns the installation
-/// order, ties broken by artifact id, and the candidates left over, which are
-/// on or behind a cycle.
 fn installation_order(
     artifacts: &[ArtifactEnvelope],
     edges: &BTreeMap<usize, BTreeSet<usize>>,
@@ -687,10 +599,6 @@ fn installation_order(
     })
 }
 
-/// One finding per dependency cycle among the `blocked` candidates (those
-/// Kahn's algorithm could not order). A cycle is a strongly connected group
-/// ([`cycle_groups`]), reported at its member with the smallest artifact id,
-/// on that member's first reference into the group.
 fn cycle_findings(
     artifacts: &[ArtifactEnvelope],
     edges: &BTreeMap<usize, BTreeSet<usize>>,

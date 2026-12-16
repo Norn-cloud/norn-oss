@@ -1,25 +1,17 @@
-//! Closed lifecycle and reversal-target states for quantity admission.
-
 use serde::{Deserialize, Serialize};
 
 use super::{QuantityError, QuantityPosting};
 
-/// Closed lifecycle status of a quantity reservation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReservationStatus {
-    /// Reservation holds quantity and may still be posted, voided, or expired.
     Open,
-    /// Reservation was completely posted (terminal).
     Posted,
-    /// Reservation was completely voided (terminal).
     Void,
-    /// Reservation reached its deadline and expired (terminal).
     Expired,
 }
 
 impl ReservationStatus {
-    /// Canonical wire and storage name of this reservation status.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -30,7 +22,6 @@ impl ReservationStatus {
         }
     }
 
-    /// Whether this reservation is still open and resolvable.
     #[must_use]
     pub const fn is_open(self) -> bool {
         matches!(self, Self::Open)
@@ -94,17 +85,10 @@ impl<'de> Deserialize<'de> for ReservationStatus {
     }
 }
 
-/// Reversal-target state of an original posting.
-///
-/// Eliminates the impossible state where an original posting is absent yet
-/// marked already reversed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum OriginalPostingState {
-    /// No original posting loaded (or none exists).
     #[default]
     Absent,
-    /// Original posting exists and has not yet been reversed.
     Active(QuantityPosting),
-    /// Original posting exists and already has a linked reversal.
     AlreadyReversed(QuantityPosting),
 }

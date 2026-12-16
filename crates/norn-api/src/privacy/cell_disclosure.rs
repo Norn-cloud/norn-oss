@@ -1,5 +1,3 @@
-//! Cell-owned IFC disclosure checks wired into API read boundaries.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::classification::ClassificationLabel;
@@ -41,8 +39,6 @@ fn issue_authority<E: SqlEngine>(
     })
 }
 
-/// Check whether one committed object is visible through the Cell-owned
-/// disclosure boundary at the caller's resolved marking clearance.
 pub(crate) fn object_disclosed<E: SqlEngine>(
     host: &DevHost<E>,
     store: &HostStore<E>,
@@ -68,8 +64,6 @@ fn visible<E: SqlEngine>(view: &GovernedReadView<'_, E>, object_type: &str, id: 
     matches!(view.object(object_type, id), Ok(Some(_)))
 }
 
-/// Evaluate Cell-owned IFC disclosure for a batch of `(needed, object_type, id)`
-/// entries inside an already-locked store.
 pub(crate) fn disclosed_batch<E: SqlEngine>(
     host: &DevHost<E>,
     store: &HostStore<E>,

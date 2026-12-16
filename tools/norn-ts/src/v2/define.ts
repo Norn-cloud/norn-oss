@@ -1,42 +1,31 @@
 import { Record as Dict } from "effect"
-/**
- * Functional "define it once" builders. A domain declares its version, scope and access once;
- * objects (anchored to L1/L2 interfaces), refusals, actions and laws inherit them. Every builder
- * returns plain branded data: there is no class, no `extends` and no `Story` API. Lambdas
- * (`decide`, invariants, laws) are pure; the native compiler lowers their source to structured core
- * programs and derives each action's input schema, slice, writes and claim contract from them.
- */
 import { type CalendarDate, type Currency, type IsoDate, type Decimal, type DecimalString, type ObjectTypeName, type QualifiedId, mint } from "./brand.ts"
 import type { Expr, Native, Operand, TypeSpec, UnknownPolicy } from "./builders.ts"
 import type { RefusalCategory } from "./hooks.ts"
 
-/** An L1/L2 interface an object type implements (`finance.CashContainer`). */
 export type InterfaceName = ObjectTypeName
 
-/** `MAJOR.MINOR.PATCH`. */
 export type SemVer = `${number}.${number}.${number}`
 
-/** How many targets a link has: `one` (required), `optional`, `many` or `oneOrMore`. */
 export type Cardinality = "one" | "optional" | "many" | "oneOrMore"
 
-/** How actions may consume an object's instances. */
 export type Consumption = "unrestricted" | "affine" | "linear"
 
-/** A property type carrying an inline data marking. */
+/** Required fields: `kind`, `marking`, `spec`. */
 export interface Marked<S extends TypeSpec<unknown> | Collaborative<TypeSpec<unknown>>> {
   readonly kind: "marked"
   readonly marking: string
   readonly spec: S
 }
 
-/** Options configuring a collaborative CRDT property backed by `SessionActor`. */
+/** Optional fields: `driver`, `checkpointAction`, `presence`. */
 export interface CollaborativeOptions {
   readonly driver?: "loro" | "yrs"
   readonly checkpointAction?: QualifiedId
   readonly presence?: boolean
 }
 
-/** A property type backed by a governed `SessionActor` CRDT room (`session/crdt/...`). */
+/** Required fields: `kind`, `spec`, `driver`, `checkpointAction`, `presence`. */
 export interface Collaborative<S extends TypeSpec<unknown> | Marked<TypeSpec<unknown>>> {
   readonly kind: "collaborative"
   readonly spec: S
@@ -45,7 +34,7 @@ export interface Collaborative<S extends TypeSpec<unknown> | Marked<TypeSpec<unk
   readonly presence: boolean
 }
 
-/** A link to `Target` (an object definition or a qualified type name). */
+/** Required fields: `kind`, `target`, `cardinality`. */
 export interface LinkSpec<Target, C extends Cardinality = Cardinality> {
   readonly kind: "link"
   readonly target: Target
@@ -68,21 +57,19 @@ type LinkSpecs = Readonly<Record<string, LinkSpec<unknown>>>
 type ValueSpecs = Readonly<Record<string, ValueSpec>>
 type NoSpecs = Readonly<Record<never, never>>
 
-/** `Norn.domain`: the namespace, version, tenant scope and access policy, declared once. */
+/** Required fields: `kind`, `namespace`, `version`, `scope`, `access`. Optional fields: `timezone`. */
 export interface DomainDef<NS extends string = string> {
   readonly kind: "domain"
   readonly namespace: NS
   readonly version: SemVer
   readonly scope: readonly [ScopeDimension, ...ScopeDimension[]]
   readonly access: QualifiedId
-  /** Optional IANA timezone (e.g. `"Africa/Cairo"`) for `ctx.today`, settings and naming series; defaults to `"UTC"`. */
   readonly timezone?: string
 }
 
-/** A tenant scope dimension every commit of a domain is bound to. */
 export type ScopeDimension = "org" | "tenant" | "workspace" | "environment" | "business_unit"
 
-/** `namingSeries`: a generated business number, `prefix` then a yearly or monthly part then a `pad`-digit counter. */
+/** Required fields: `prefix`. Optional fields: `pad`, `reset`, `property`. */
 export interface NamingSeries {
   readonly prefix: string
   readonly pad?: number
@@ -90,7 +77,7 @@ export interface NamingSeries {
   readonly property?: string
 }
 
-/** One `ownedRows` collection: ordered child rows that live and die with the parent. */
+/** Required fields: `of`. Optional fields: `max`, `rowId`, `order`, `cascade`. */
 export interface OwnedRows<Child extends ObjectDef = ObjectDef> {
   readonly of: Child
   readonly max?: number
@@ -99,15 +86,13 @@ export interface OwnedRows<Child extends ObjectDef = ObjectDef> {
   readonly cascade?: boolean
 }
 
-/** How a lifecycle run ends in a declared state (`LIFE-SOUND-1`). */
 export type LifecycleOutcome = "completed" | "compensated" | "cancelled" | "breached_visible" | "resting"
 
-/** Declared ending outcomes keyed by lifecycle state. */
 export type LifecycleEndings<State extends string = string> = {
   readonly [S in State]?: LifecycleOutcome
 }
 
-/** A lifecycle the object's `status` moves through. */
+/** Required fields: `states`, `initial`. Optional fields: `endings`. */
 export interface Lifecycle<State extends string> {
   readonly states: readonly [State, ...State[]]
   readonly initial: NoInfer<State>
@@ -120,14 +105,14 @@ type CatalogRow<Props> = {
   readonly fields: { readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: CatalogValue<Unmarked<Props[K]>> }
 }
 
-/** Literal rows managed by a governed upsert accepting { objectType, key, fields }. */
+/** Required fields: `tier`, `action`, `rows`. */
 export interface Catalog<Props> {
   readonly tier: "config" | "master"
   readonly action: QualifiedId
   readonly rows: readonly [CatalogRow<Props>, ...CatalogRow<Props>[]]
 }
 
-/** `Norn.object`: an anchored object type. */
+/** Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`. */
 export interface ObjectDef<
   Type extends string = string,
   Props extends PropertySpecs = PropertySpecs,
@@ -157,7 +142,6 @@ type Merged<Base, Own> = Omit<Base, keyof Own> & Own
 type FieldView<S> =
   S extends LinkSpec<infer Target> ? ObjectView<Target> : Native<Unwrapped<S>>
 
-/** What a lambda sees of one object: every property and lifecycle `status` as an expression, every link as a view. */
 export type ObjectView<D> =
   D extends ObjectDef<string, infer Props, infer Links, infer State>
     ? { readonly [K in keyof Props]: FieldView<Props[K]> } & { readonly [K in keyof Links]: FieldView<Links[K]> } & ([State] extends [never]
@@ -167,8 +151,6 @@ export type ObjectView<D> =
 
 declare const directInput: unique symbol
 type DirectInput = { readonly [directInput]: true }
-/** Indexed input reads include undefined under noUncheckedIndexedAccess.
- * An actual undefined literal is refused by the native compiler. */
 type Writable<Props> = {
   readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> | DirectInput | undefined
 }
@@ -178,13 +160,12 @@ type Relinkable<Links> = {
     : never
 }
 
-/** The properties (and single links, re-pointed to a binding or an id) an action may write on one bound object. */
 export type WriteShape<D> =
   D extends ObjectDef<string, infer Props, infer Links, infer State>
     ? Writable<Props> & Relinkable<Links> & ([State] extends [never] ? unknown : { readonly status?: Operand<State> })
     : Readonly<Record<string, Operand<never>>>
 
-/** `Norn.refusal`: a structured `norn/refusal@2` refusal with typed payload operands. */
+/** Required fields: `kind`, `code`, `status`, `payload`. */
 export interface RefusalDef<Code extends string = string, Payload extends ValueSpecs = ValueSpecs> {
   readonly kind: "refusal"
   readonly code: Code
@@ -192,7 +173,7 @@ export interface RefusalDef<Code extends string = string, Payload extends ValueS
   readonly payload: Payload
 }
 
-/** One refusal precondition of a `decide` result. */
+/** Required fields: `kind`, `when`, `refusal`, `payload`. */
 export interface RefuseIf {
   readonly kind: "refuseIf"
   readonly when: Operand<boolean>
@@ -205,17 +186,14 @@ type PayloadArgs<P> = [keyof P] extends [never] ? [] : [payload: { readonly [K i
 type ObjectRef = ObjectDef | ObjectTypeName
 type Bindings = Readonly<Record<string, ObjectRef>>
 type NoBindings = Readonly<Record<never, ObjectRef>>
-/** Declared operands retain their types. The compiler resolves every other input
- * from the property it is written to and rejects uses with no destination. */
 type InputView<In> = { readonly [K in keyof In]: Native<Unmarked<In[K]>> } & Readonly<Record<string, DirectInput>>
 
-/** The runtime-injected caller: never part of an action's input schema. */
+/** Required fields: `id`, `roles`. */
 export interface Actor {
   readonly id: Native<string>
   readonly roles: Expr<ReadonlyArray<string>>
 }
 
-/** The `decide` context: `ctx.input.<name>`, the actor and clock, and a view of every consumed or pinned binding. */
 export type ActionCtx<In, C, Pi> = {
   readonly input: InputView<In>
   readonly actor: Actor
@@ -225,7 +203,7 @@ export type ActionCtx<In, C, Pi> = {
 
 type BindingName<B> = keyof B & string
 
-/** One conserved move of a ledger quantity from one bound object to another. */
+/** Required fields: `ledger`, `from`, `to`, `amount`. */
 export interface Transfer<B> {
   readonly ledger: LedgerDef | QualifiedId
   readonly from: BindingName<B>
@@ -233,7 +211,7 @@ export interface Transfer<B> {
   readonly amount: Operand<Decimal> | Operand<number>
 }
 
-/** What `decide` returns: refusal preconditions, the writes of a successful commit and its ledger transfers. */
+/** Optional fields: `refuse`, `write`, `transfers`. */
 export interface Decision<B> {
   readonly refuse?: ReadonlyArray<RefuseIf>
   readonly write?: { readonly [K in keyof B as string extends K ? never : K]?: WriteShape<B[K]> }
@@ -243,14 +221,13 @@ export interface Decision<B> {
 type ActionRef = Pick<ActionDef, "kind" | "actionId"> | QualifiedId
 type Reference<In, B> = `input.${keyof In & string}` | `ids.${BindingName<B>}`
 
-/** One outbox command the commit emits to a connector or long-lived `SessionActor`. */
+/** Required fields: `connector`, `operation`, `doctype`. Optional fields: `name`, `fields`, `sessionKind`. */
 export interface Command<In = unknown, B = unknown> {
   readonly connector: string
   readonly operation: "create" | "submit" | "update" | "cancel"
   readonly doctype: string
   readonly name?: Reference<In, B>
   readonly fields?: Readonly<Record<string, Reference<In, B>>>
-  /** Optional `SessionActor` plane (`connector` or `stream`) for long-lived socket delivery. */
   readonly sessionKind?: "connector" | "stream"
 }
 
@@ -266,21 +243,11 @@ type NextLocalDayStartTarget<B> = unknown extends B
         : { readonly binding: K; readonly property: DateKeys<B[K]> }
     }[BindingName<B>]
 
-/**
- * Typed deadline derived from one bound object: the first valid instant of the
- * local calendar day strictly following an inclusive `T.date()` property in the
- * declared IANA timezone (or the domain's timezone when omitted).
- */
 export type TimerDeadline<B = unknown> = {
   readonly kind: "nextLocalDayStart"
-  /** Optional IANA timezone overriding the domain's `timezone` (defaults to domain timezone or `"UTC"`). */
   readonly timezone?: string
 } & NextLocalDayStartTarget<B>
 
-/**
- * A follow-up action scheduled either an ISO 8601 duration `after` commit, or at a
- * typed `at` deadline derived from a pinned or produced record.
- */
 export type Timer<B = unknown> =
   | {
       readonly id: string
@@ -295,7 +262,7 @@ export type Timer<B = unknown> =
       readonly action: ActionRef
     }
 
-/** Accepts an external receipt onto one binding, keyed by an input reference field. */
+/** Required fields: `referenceField`, `manifestDigest`, `digestProperty`. Optional fields: `binding`, `resultBindings`. */
 export interface ReceiptSpec<B = unknown> {
   readonly binding?: BindingName<B>
   readonly referenceField: string
@@ -304,7 +271,7 @@ export interface ReceiptSpec<B = unknown> {
   readonly resultBindings?: Readonly<Record<string, string>>
 }
 
-/** `Norn.action`: a claim contract and a pure `decide` lambda. */
+/** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. */
 export interface ActionDef<Id extends string = string, In = unknown, C = unknown, Pi = unknown, Pr = unknown> {
   readonly kind: "action"
   readonly actionId: Id
@@ -319,17 +286,14 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly timers: ReadonlyArray<Timer<Pi & Pr>>
   readonly acceptReceipt: ReceiptSpec<C & Pi & Pr> | null
   readonly ownedRows: RowWrites<C & Pi & Pr>
-  /** Markings protecting a confidential atomic commit-versus-refusal outcome; empty means public. */
   readonly confidentialOutcome: ReadonlyArray<string>
 }
 
-/** `ownedRows` of an action: per binding, each owned collection replaced by the row list in the named input. */
 export type RowWrites<B> = { readonly [K in BindingName<B>]?: Readonly<Record<string, string>> }
 
-/** A row predicate, optionally paired with its policy for incomplete evidence. */
 type Invariant<Row> = ((row: Row) => Operand<boolean>) | { readonly onUnknown: UnknownPolicy; readonly invariant: (row: Row) => Operand<boolean> }
 
-/** `Norn.law(domain, ...)`: a universal law over every row of one object type. */
+/** Required fields: `kind`, `id`, `on`, `invariant`. Optional fields: `onUnknown`. */
 export interface DomainLaw<Id extends string = string, D = unknown> {
   readonly kind: "domainLaw"
   readonly onUnknown?: UnknownPolicy
@@ -338,10 +302,7 @@ export interface DomainLaw<Id extends string = string, D = unknown> {
   readonly invariant: (row: ObjectView<D>) => Operand<boolean>
 }
 
-/**
- * `Norn.setting`: one reviewed, effective-dated parameter (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ` bounds).
- * Inside `decide`, invariant and law lambdas it is the exact constant of its declared type.
- */
+/** Required fields: `kind`, `key`, `type`, `value`, `effectiveFrom`, `effectiveTo`. */
 export interface SettingDef<Key extends string = string, V = unknown> extends Expr<V> {
   readonly kind: "setting"
   readonly key: Key
@@ -351,10 +312,9 @@ export interface SettingDef<Key extends string = string, V = unknown> extends Ex
   readonly effectiveTo: string | null
 }
 
-/** A setting literal: an exact decimal string for decimals, a number for ints, else the value itself. */
 export type SettingValue<V> = V extends Decimal ? DecimalString : V extends number ? number : V extends boolean ? boolean : V extends string ? V : string
 
-/** `Norn.ledger`: a conserved Ring-0 quantity held in one int or decimal property of an object. */
+/** Required fields: `kind`, `id`, `on`, `quantity`, `unit`, `negative`. */
 export interface LedgerDef<Id extends string = string, D = unknown> {
   readonly kind: "ledger"
   readonly id: Id
@@ -364,7 +324,7 @@ export interface LedgerDef<Id extends string = string, D = unknown> {
   readonly negative: boolean
 }
 
-/** `Norn.access`: the roles that run a policy's actions, extra per-role grants, per-role marking reveals, and separation-of-duties declarations. */
+/** Required fields: `kind`, `policyId`, `roles`, `grants`, `reveal`, `declassify`, `abac`, `separationOfDuties`. */
 export interface AccessDef<Id extends string = string> {
   readonly kind: "access"
   readonly policyId: Id
@@ -376,7 +336,6 @@ export interface AccessDef<Id extends string = string> {
   readonly separationOfDuties: ReadonlyArray<SeparationOfDutiesSpec>
 }
 
-/** Typed separation-of-duties policy declarations for `Norn.access`. */
 export type SeparationOfDutiesSpec =
   | {
       readonly kind: "independentActor"
@@ -409,7 +368,7 @@ export type SeparationOfDutiesSpec =
       readonly lifecycle?: string
     }
 
-/** Attribute-based access: maker-checker separation and resource-attribute permits. */
+/** Optional fields: `makerChecker`, `rules`. */
 export interface Abac {
   readonly makerChecker?: ReadonlyArray<{ readonly action: ActionRef; readonly requesterField: string; readonly binding?: string }>
   readonly rules?: ReadonlyArray<{
@@ -419,7 +378,7 @@ export interface Abac {
   }>
 }
 
-/** `Norn.noOverlap`: no two rows of one partition hold overlapping `[start, end)` windows. */
+/** Required fields: `kind`, `id`, `on`, `partitionBy`, `start`, `end`. */
 export interface NoOverlapDef<Id extends string = string, D = unknown> {
   readonly kind: "noOverlap"
   readonly id: Id
@@ -432,10 +391,9 @@ export interface NoOverlapDef<Id extends string = string, D = unknown> {
 type TemporalKeys<D> = D extends ObjectDef<string, infer Props> ? { [K in keyof Props]: Unmarked<Props[K]> extends CalendarDate | string ? K : never }[keyof Props] & string : string
 type NumericKeys<D> = D extends ObjectDef<string, infer Props> ? { [K in keyof Props]: Unmarked<Props[K]> extends number | Decimal ? K : never }[keyof Props] & string : string
 
-/** A `Norn.match` pattern: a `P.*` pattern or an exact literal. */
 export type Pattern = { readonly pat: string; readonly args: ReadonlyArray<unknown> } | boolean | number | string
 
-/** One `Norn.match` arm: a pattern per scrutinee and the value it selects. */
+/** Required fields: `when`, `value`. */
 export interface MatchArm<V> {
   readonly when: ReadonlyArray<Pattern>
   readonly value: Expr<V> | V
@@ -443,7 +401,6 @@ export interface MatchArm<V> {
 
 const pat = (name: string, ...args: ReadonlyArray<unknown>): Pattern => ({ pat: name, args })
 
-/** Match patterns, typed by the scrutinee column they test. */
 export const P = {
   any: (): Pattern => pat("any"),
   none: (): Pattern => pat("none"),
@@ -453,14 +410,12 @@ export const P = {
   range: <B extends number | `${number}`>(lo: B, hi: B): Pattern => pat("range", lo, hi),
 } as const
 
-/** Mark one property type inline (`marking("treasury.blind_count", T.decimal(...))`). */
 export const marking = <S extends TypeSpec<unknown> | Collaborative<TypeSpec<unknown>>>(id: string, spec: S): Marked<S> => ({
   kind: "marked",
   marking: id,
   spec,
 })
 
-/** Declare a property as collaborative (`SessionActor` CRDT room + optional presence & checkpoint action). */
 export const collaborative = <S extends TypeSpec<unknown> | Marked<TypeSpec<unknown>>>(
   spec: S,
   options?: CollaborativeOptions,
@@ -472,17 +427,14 @@ export const collaborative = <S extends TypeSpec<unknown> | Marked<TypeSpec<unkn
   presence: options?.presence ?? true,
 })
 
-/** `T.link(target, cardinality)`. */
 export const link = <const Target extends ObjectRef, const C extends Cardinality>(target: Target, cardinality: C): LinkSpec<Target, C> => ({
   kind: "link",
   target,
   cardinality,
 })
 
-/** An empty record of the declared shape (the shape has no required keys when its member is omitted). */
 const none = <Shape>(): Shape => mint<Shape>(Dict.empty())
 
-/** The domain-form builders. */
 export const Define = {
   domain: <const NS extends string>(spec: Omit<DomainDef<NS>, "kind">): DomainDef<NS> => ({ kind: "domain", ...spec }),
   object: <
@@ -562,7 +514,6 @@ export const Define = {
       readonly acceptReceipt?: ReceiptSpec<C & Pi & Pr>
       readonly ownedRows?: RowWrites<C & Pi & Pr>
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
-      /** Markings protecting a confidential atomic commit-versus-refusal outcome; omitted means public. */
       readonly confidentialOutcome?: ReadonlyArray<string>
     },
   ): ActionDef<`${NS}.${Id}`, In, C, Pi, Pr> => ({
@@ -654,16 +605,11 @@ export const Define = {
     start: spec.start,
     end: spec.end,
   }),
-  /** A refusal precondition: refuse with `refusal` (and its payload operands) when `when` holds. */
   refuseIf: <const R extends RefusalDef>(
     when: Operand<boolean>,
     refusal: R,
     ...payload: R extends RefusalDef<string, infer Payload> ? PayloadArgs<Payload> : never
   ): RefuseIf => ({ kind: "refuseIf", when, refusal, payload: payload[0] ?? {} }),
-  /**
-   * An exhaustive decision table (`norn_ir::v2::matching::MatchTable`). `unique` (the default)
-   * demands disjoint arms, `first` takes the first match and `collect` every match.
-   */
   match: <const V>(
     scrutinees: ReadonlyArray<Expr<unknown>>,
     arms: ReadonlyArray<MatchArm<V>>,

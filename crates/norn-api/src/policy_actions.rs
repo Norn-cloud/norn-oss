@@ -1,5 +1,3 @@
-//! Compiled declared `AccessIR` action policies for [`super::PolicyEngine`].
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::Model;
@@ -11,8 +9,8 @@ use norn_kernel::authz::cedar_projection::{
     project_cedar_schema_with_catalog_and_principal_attributes, project_host_access_schema,
 };
 use norn_kernel::authz::{
-    self, AccessRequest, ActorKind, AttrValue, AuthzSchema, Binding, CapabilityGrant, Pdp,
-    ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal,
+    self, AccessRequest, ActorKind, AttrValue, AuthzSchema, Binding, Pdp, ResourceInput, ScopeKey,
+    UnboundProfile, VerifiedPrincipal,
 };
 
 use crate::declared_reads::{ReadCaller, row_attributes};
@@ -24,7 +22,6 @@ struct CompiledActionPolicy {
     action_ids: BTreeSet<String>,
 }
 
-/// Compiled `AccessIR` action rules indexed by policy artifact id and action id.
 #[derive(Default)]
 pub(super) struct DeclaredActions {
     by_artifact: BTreeMap<String, CompiledActionPolicy>,
@@ -32,10 +29,6 @@ pub(super) struct DeclaredActions {
 }
 
 impl DeclaredActions {
-    /// Compile all declared `AccessIR` action rules from `artifacts` against `model`.
-    ///
-    /// Policies that fail to compile are omitted so evaluation fails closed for
-    /// actions governed by them.
     pub(super) fn compile_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Self {
         let types: Vec<ObjectTypeDef> = model.object_types().cloned().collect();
         let interfaces: Vec<InterfaceDef> = model.interfaces().cloned().collect();
@@ -86,7 +79,6 @@ impl DeclaredActions {
         }
     }
 
-    /// Whether `action_id` has a compiled action policy declaring rules for it.
     pub(super) fn has_policy_for(&self, action_id: &str) -> bool {
         let Some(policy_id) = self.by_action.get(action_id) else {
             return false;
@@ -96,7 +88,6 @@ impl DeclaredActions {
             .is_some_and(|compiled| compiled.action_ids.contains(action_id))
     }
 
-    /// Evaluate the action's declared `AccessIR` policy for `caller` and `request`.
     pub(super) fn permits(
         &self,
         caller: &ReadCaller<'_>,
@@ -116,17 +107,6 @@ impl DeclaredActions {
             "service" => ActorKind::Service,
             _ => return false,
         };
-        let grant = CapabilityGrant {
-            subject_id: caller.subject_id.to_owned(),
-            actor_kind,
-            agent_session_id: None,
-            scope: Some(scope.clone()),
-            capabilities: vec![request.action.action_id.clone()],
-            binding: None,
-        };
-        let Ok(pdp) = Pdp::new(compiled.base.policy_set().clone(), &[grant]) else {
-            return false;
-        };
         let principal_attrs = caller.projected_attributes(&compiled.principal_attributes);
         let principal = VerifiedPrincipal::new(
             caller.subject_id,
@@ -140,21 +120,31 @@ impl DeclaredActions {
             let raw = row_attributes(values);
             project_scalar_attributes(&compiled.attributes, object_type, &raw)
         });
+        let action_id = request.action.action_id.as_str();
         let access_request = AccessRequest::new(
             &principal,
             Some(scope.clone()),
-            request.action.action_id.as_str(),
-            request.action.action_id.as_str(),
+            action_id,
+            action_id,
             ResourceInput {
                 object_type: object_type.to_owned(),
                 id: request.target.key.clone(),
-                scope,
+                scope: scope.clone(),
                 attributes: resource_attrs,
             },
             BTreeMap::new(),
             Binding::Unbound(UnboundProfile::HostedAction),
         );
-        authz::authorize(&pdp, &access_request).is_ok()
+        compiled
+            .base
+            .decide_with_direct_grant(
+                &access_request,
+                caller.subject_id,
+                actor_kind,
+                &scope,
+                &[action_id],
+            )
+            .is_allow()
     }
 }
 

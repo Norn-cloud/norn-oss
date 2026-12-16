@@ -1,5 +1,3 @@
-//! Git object hashing (`SHA-1` and `SHA-256`), OID validation, and object graph parsing.
-
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -7,21 +5,17 @@ use transparency_sha2::{Digest as _, Sha256};
 
 use super::GitLakeError;
 
-/// Hash algorithm used by a Git repository.
 #[derive(
     Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum GitHashFormat {
-    /// Standard 20-byte (40-hex-character) `SHA-1` object format.
     #[default]
     Sha1,
-    /// Modern 32-byte (64-hex-character) `SHA-256` object format.
     Sha256,
 }
 
 impl GitHashFormat {
-    /// Raw byte length of an object digest.
     #[must_use]
     pub const fn raw_len(self) -> usize {
         match self {
@@ -30,7 +24,6 @@ impl GitHashFormat {
         }
     }
 
-    /// Lowercase hexadecimal string length of an object digest.
     #[must_use]
     pub const fn hex_len(self) -> usize {
         match self {
@@ -39,7 +32,6 @@ impl GitHashFormat {
         }
     }
 
-    /// Wire format name used by Git capabilities.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -49,22 +41,16 @@ impl GitHashFormat {
     }
 }
 
-/// Core Git object types stored in packs and manifests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GitObjectKind {
-    /// Commit object (`PACK` type 1).
     Commit,
-    /// Tree object (`PACK` type 2).
     Tree,
-    /// Blob object (`PACK` type 3).
     Blob,
-    /// Annotated tag object (`PACK` type 4).
     Tag,
 }
 
 impl GitObjectKind {
-    /// Numeric type identifier in a Git `PACK` v2 object header.
     #[must_use]
     pub const fn pack_type_id(self) -> u8 {
         match self {
@@ -75,7 +61,6 @@ impl GitObjectKind {
         }
     }
 
-    /// Decode a base object type from a Git `PACK` v2 header nibble.
     #[must_use]
     pub const fn from_pack_type_id(id: u8) -> Option<Self> {
         match id {
@@ -87,7 +72,6 @@ impl GitObjectKind {
         }
     }
 
-    /// Canonical ASCII type label used in Git loose-object headers.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -99,13 +83,11 @@ impl GitObjectKind {
     }
 }
 
-/// Validated lowercase hexadecimal Git object identifier (`SHA-1` or `SHA-256`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct GitOid(String);
 
 impl GitOid {
-    /// Parse a lowercase hex OID matching a specific [`GitHashFormat`].
     pub fn parse(format: GitHashFormat, value: &str) -> Result<Self, GitLakeError> {
         if value.len() != format.hex_len() || !is_lower_hex(value) {
             return Err(GitLakeError::InvalidOid(format!(
@@ -117,7 +99,6 @@ impl GitOid {
         Ok(Self(value.to_owned()))
     }
 
-    /// Parse a lowercase hex OID matching either `SHA-1` (40 hex) or `SHA-256` (64 hex).
     pub fn parse_any(value: &str) -> Result<Self, GitLakeError> {
         if (value.len() == 40 || value.len() == 64) && is_lower_hex(value) {
             return Ok(Self(value.to_owned()));
@@ -127,7 +108,6 @@ impl GitOid {
         )))
     }
 
-    /// Construct a [`GitOid`] from raw digest bytes.
     pub fn from_raw_bytes(format: GitHashFormat, raw: &[u8]) -> Result<Self, GitLakeError> {
         if raw.len() != format.raw_len() {
             return Err(GitLakeError::InvalidOid(format!(
@@ -140,24 +120,20 @@ impl GitOid {
         Ok(Self(hex::encode(raw)))
     }
 
-    /// Decode this OID into raw digest bytes.
     pub fn to_raw_bytes(&self) -> Result<Vec<u8>, GitLakeError> {
         hex::decode(&self.0).map_err(|err| GitLakeError::InvalidOid(err.to_string()))
     }
 
-    /// All-zero sentinel OID used for ref creation and deletion.
     #[must_use]
     pub fn zero(format: GitHashFormat) -> Self {
         Self("0".repeat(format.hex_len()))
     }
 
-    /// Returns `true` when every hex digit is `'0'`.
     #[must_use]
     pub fn is_zero(&self) -> bool {
         self.0.bytes().all(|byte| byte == b'0')
     }
 
-    /// Infer the [`GitHashFormat`] from this OID's validated length.
     #[must_use]
     pub fn format(&self) -> GitHashFormat {
         if self.0.len() == 64 {
@@ -167,7 +143,6 @@ impl GitOid {
         }
     }
 
-    /// Borrow the canonical lowercase hexadecimal representation.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -200,7 +175,6 @@ fn is_lower_hex(value: &str) -> bool {
         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// Streaming pure-Rust FIPS 180-4 `SHA-1` hasher.
 #[derive(Debug, Clone)]
 pub struct Sha1Hasher {
     state: [u32; 5],
@@ -216,7 +190,6 @@ impl Default for Sha1Hasher {
 }
 
 impl Sha1Hasher {
-    /// Initialize a fresh `SHA-1` digest state.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -233,7 +206,6 @@ impl Sha1Hasher {
         }
     }
 
-    /// Absorb additional input bytes into the hash state.
     pub fn update(&mut self, data: &[u8]) {
         let added = u64::try_from(data.len()).unwrap_or(0);
         self.total_len = self.total_len.wrapping_add(added);
@@ -277,7 +249,6 @@ impl Sha1Hasher {
         }
     }
 
-    /// Finalize the `SHA-1` computation and return the 20-byte digest.
     #[must_use]
     pub fn finalize(mut self) -> [u8; 20] {
         let bit_len = self.total_len.wrapping_mul(8);
@@ -357,7 +328,6 @@ fn compress_sha1_block(state: &mut [u32; 5], block: &[u8; 64]) {
     ];
 }
 
-/// Compute a FIPS 180-4 `SHA-1` digest over `data`.
 #[must_use]
 pub fn sha1_digest(data: &[u8]) -> [u8; 20] {
     let mut hasher = Sha1Hasher::new();
@@ -365,7 +335,6 @@ pub fn sha1_digest(data: &[u8]) -> [u8; 20] {
     hasher.finalize()
 }
 
-/// Compute a `SHA-256` digest over `data`.
 #[must_use]
 pub fn sha256_digest(data: &[u8]) -> [u8; 32] {
     let digest = Sha256::digest(data);
@@ -374,13 +343,11 @@ pub fn sha256_digest(data: &[u8]) -> [u8; 32] {
     out
 }
 
-/// Compute a lowercase hexadecimal `SHA-256` digest over `data`.
 #[must_use]
 pub fn sha256_hex(data: &[u8]) -> String {
     hex::encode(sha256_digest(data))
 }
 
-/// Compute raw digest bytes using the selected [`GitHashFormat`].
 #[must_use]
 pub fn digest_bytes(format: GitHashFormat, data: &[u8]) -> Vec<u8> {
     match format {
@@ -389,7 +356,6 @@ pub fn digest_bytes(format: GitHashFormat, data: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Compute the canonical Git object OID for `"{kind} {len}\0{body}"`.
 #[must_use]
 pub fn hash_git_object(format: GitHashFormat, kind: GitObjectKind, body: &[u8]) -> GitOid {
     let header = format!("{} {}\0", kind.as_str(), body.len());
@@ -409,7 +375,6 @@ pub fn hash_git_object(format: GitHashFormat, kind: GitObjectKind, body: &[u8]) 
     }
 }
 
-/// Extract the root tree OID and parent commit OIDs from a raw Git commit payload.
 #[must_use]
 pub fn parse_commit_parents_and_tree(body: &[u8]) -> (Option<GitOid>, Vec<GitOid>) {
     let mut tree = None;
@@ -436,7 +401,6 @@ pub fn parse_commit_parents_and_tree(body: &[u8]) -> (Option<GitOid>, Vec<GitOid
     (tree, parents)
 }
 
-/// Extract the referenced object OID from a raw Git annotated tag payload.
 #[must_use]
 pub fn parse_tag_target(body: &[u8]) -> Option<GitOid> {
     for line in body.split(|&byte| byte == b'\n') {
@@ -453,7 +417,6 @@ pub fn parse_tag_target(body: &[u8]) -> Option<GitOid> {
     None
 }
 
-/// Parse binary Git tree entries (`<mode> <name>\0<raw-oid>`).
 pub fn parse_tree_entries(
     format: GitHashFormat,
     body: &[u8],

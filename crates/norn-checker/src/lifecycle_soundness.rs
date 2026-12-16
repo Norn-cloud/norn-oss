@@ -1,6 +1,4 @@
-//! Lifecycle soundness net projection and LIFE-SOUND-9 cancellation gate.
-
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{Lifecycle, LifecycleOutcome, TransitionTrigger};
 
@@ -50,9 +48,14 @@ fn ending(machine: &Machine<'_>, state: &str) -> Option<(Ending, Option<Lifecycl
         .then_some((Ending::Good, None))
 }
 
-/// Lower an effective lifecycle [`Machine`] to a [`soundness::Net`].
 #[must_use]
 pub fn net(machine: &Machine<'_>) -> Net {
+    let state_index: BTreeMap<&str, usize> = machine
+        .states
+        .iter()
+        .enumerate()
+        .map(|(pos, &state)| (state, pos))
+        .collect();
     let mut net = Net {
         states: machine.states.len(),
         initial: machine
@@ -70,16 +73,12 @@ pub fn net(machine: &Machine<'_>) -> Net {
         edges: Vec::new(),
     };
     for (label, edge) in machine.transitions.iter().enumerate() {
-        let Some(to) = index(machine, edge.to) else {
+        let Some(&to) = state_index.get(edge.to) else {
             continue;
         };
-        for from in machine
-            .states
-            .iter()
-            .filter(|state| edge.from.contains(*state))
-        {
-            if let Some(from) = index(machine, from) {
-                let input = !is_timer(edge);
+        let input = !is_timer(edge);
+        for (from, &state) in machine.states.iter().enumerate() {
+            if edge.from.contains(state) {
                 net.edges.push(if edge.guards.is_empty() {
                     NetEdge::unguarded(from, to, label, input)
                 } else {
@@ -136,10 +135,6 @@ fn good_outcome(outcome: Option<LifecycleOutcome>) -> bool {
     )
 }
 
-/// LIFE-SOUND-9 cancellation gate over a declared lifecycle.
-///
-/// # Errors
-/// Returns [`CancellationRefusal`] on unknown trigger or failing cancelling states.
 pub fn cancellation_gate(
     lifecycle: &Lifecycle,
     states: &[String],
@@ -164,14 +159,21 @@ pub fn cancellation_gate(
         })
         .collect();
     let verdict = soundness::analyse(&graph);
+    let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); graph.states];
+    for (position, edge) in graph.edges.iter().enumerate() {
+        if let Some(list) = outgoing.get_mut(edge.from) {
+            list.push(position);
+        }
+    }
     let mut open = vec![false; graph.states];
     let mut queue = VecDeque::from([start]);
     if let Some(slot) = open.get_mut(start) {
         *slot = true;
     }
     while let Some(state) = queue.pop_front() {
-        for edge in graph.edges.iter().filter(|edge| edge.from == state) {
-            if let Some(slot) = open.get_mut(edge.to)
+        for &position in outgoing.get(state).into_iter().flatten() {
+            if let Some(edge) = graph.edges.get(position)
+                && let Some(slot) = open.get_mut(edge.to)
                 && !*slot
             {
                 *slot = true;
@@ -194,7 +196,7 @@ pub fn cancellation_gate(
             continue;
         }
         failure.states.push(name.to_owned());
-        match fewest_guards(&graph, state) {
+        match fewest_guards(&graph, &outgoing, state) {
             Some(labels) => {
                 blocking.extend(
                     labels
@@ -213,7 +215,7 @@ pub fn cancellation_gate(
     Err(CancellationRefusal::DeadEnd(failure))
 }
 
-fn fewest_guards(net: &Net, from: usize) -> Option<Vec<usize>> {
+fn fewest_guards(net: &Net, outgoing: &[Vec<usize>], from: usize) -> Option<Vec<usize>> {
     let mut cost = vec![usize::MAX; net.states];
     let mut parent: Vec<Option<usize>> = vec![None; net.states];
     let mut queue = VecDeque::from([from]);
@@ -233,10 +235,10 @@ fn fewest_guards(net: &Net, from: usize) -> Option<Vec<usize>> {
             labels.reverse();
             return Some(labels);
         }
-        for (position, edge) in net.edges.iter().enumerate() {
-            if edge.from != state {
+        for &position in outgoing.get(state).into_iter().flatten() {
+            let Some(edge) = net.edges.get(position) else {
                 continue;
-            }
+            };
             let step = usize::from(edge.modality() == Modality::May);
             let total = here.saturating_add(step);
             if let Some(known) = cost.get_mut(edge.to)

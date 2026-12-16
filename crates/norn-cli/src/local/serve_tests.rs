@@ -1,8 +1,3 @@
-//! Qualification tests for BYOC `norn serve` hardening (`#431`) and `/v1/labels`
-//! `ETag` `304 Not Modified` parity (`#421`): environment-scoped JWT and static
-//! tokens, `norn.live.v1` WebSocket streaming and clean shutdown, commit
-//! observation, and bounded periodic `PASSIVE` WAL checkpoints.
-
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -1137,7 +1132,6 @@ fn serve_live_websocket_does_not_apply_jwt_expiry_to_dotted_static_token() {
         .map_err(boot_err)
         .unwrap();
 
-    // Contains two `.` separators with middle segment decoding to `{"exp":1}` (1970).
     let dotted_static = "aaa.eyJleHAiOjF9.bbb";
     let tok_path = write_owner_only(&scratch, "token", &format!("{dotted_static}\n"));
     let scope = local_scope("org_demo", "dev");

@@ -1,9 +1,3 @@
-//! Portable lake segment manifest, block-digest index, and reader-pin registry.
-//!
-//! All types in this module compile without the `native` feature (including
-//! `wasm32` targets) and enforce canonical JSON serialization and fail-closed
-//! digest validation.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -13,88 +7,57 @@ use transparency_sha2::{Digest as _, Sha256};
 use crate::codec::canonical_json;
 use crate::error::CellError;
 
-/// Canonical format identifier for [`SegmentManifest`].
 pub const LAKE_MANIFEST_FORMAT: &str = "norn.lake.manifest/1";
-/// Reserved manifest filename within each tenant/environment lake prefix.
 pub const MANIFEST_FILENAME: &str = "manifest.json";
 
-/// Minimum allowed block size in bytes (4 KiB).
 pub const MIN_BLOCK_SIZE: u32 = 4_096;
 
-/// Maximum allowed block size in bytes (16 MiB).
 pub const MAX_BLOCK_SIZE: u32 = 16_777_216;
 
-/// Errors returned by lake manifest, CAS publication, or block cache operations.
 #[derive(Debug, thiserror::Error)]
 pub enum LakeStoreError {
-    /// Manifest format identifier is unsupported.
     #[error("unsupported lake manifest format `{found}` (expected `{expected}`)")]
     UnsupportedFormat {
-        /// Format identifier found in the payload.
         found: String,
-        /// Expected format identifier.
         expected: &'static str,
     },
-    /// Manifest or segment metadata failed structural validation.
     #[error("invalid lake manifest: {0}")]
     InvalidManifest(String),
-    /// Block digest index or block size is invalid.
     #[error("invalid block index: {0}")]
     InvalidBlockIndex(String),
-    /// Requested byte range is empty (where non-empty is required), inverted, or out of bounds.
     #[error("invalid byte range [{start}, {end}) for total_bytes {total_bytes}")]
     InvalidRange {
-        /// Requested start offset.
         start: u64,
-        /// Requested exclusive end offset.
         end: u64,
-        /// Total segment byte length.
         total_bytes: u64,
     },
-    /// Content or block SHA-256 verification failed.
     #[error("digest mismatch for {context}: expected `{expected}`, found `{actual}`")]
     DigestMismatch {
-        /// Description of the verified object or block.
         context: String,
-        /// Expected lowercase hex SHA-256 digest.
         expected: String,
-        /// Observed lowercase hex SHA-256 digest.
         actual: String,
     },
-    /// Compare-and-swap manifest publication lost a race.
     #[error("manifest CAS conflict: {0}")]
     ManifestConflict(String),
-    /// Relative object path or scope prefix failed safety validation.
     #[error("invalid object path `{path}`: {reason}")]
-    InvalidPath {
-        /// Rejected path string.
-        path: String,
-        /// Validation failure reason.
-        reason: &'static str,
-    },
-    /// Canonical JSON encoding failed.
+    InvalidPath { path: String, reason: &'static str },
     #[error("canonical serialization: {0}")]
     Canonical(#[from] CellError),
-    /// Manifest JSON decoding failed.
     #[error("manifest json: {0}")]
     Json(#[from] serde_json::Error),
-    /// Underlying object storage error.
     #[error("object storage: {0}")]
     Storage(String),
-    /// Local block cache filesystem error.
     #[cfg(feature = "native")]
     #[error("cache io: {0}")]
     Io(#[from] std::io::Error),
 }
 
-/// Compute the lowercase hex SHA-256 digest of `bytes`.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest: [u8; 32] = Sha256::digest(bytes).into();
     hex::encode(digest)
 }
 
-/// Return `true` when `digest` is exactly 64 lowercase ASCII hexadecimal digits.
 #[must_use]
 pub fn is_valid_sha256_hex(digest: &str) -> bool {
     digest.len() == 64
@@ -103,7 +66,6 @@ pub fn is_valid_sha256_hex(digest: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Validate that `digest` is a 64-character lowercase hexadecimal SHA-256 string.
 pub fn validate_sha256_hex(digest: &str, context: &str) -> Result<(), LakeStoreError> {
     if is_valid_sha256_hex(digest) {
         return Ok(());
@@ -113,8 +75,6 @@ pub fn validate_sha256_hex(digest: &str, context: &str) -> Result<(), LakeStoreE
     )))
 }
 
-/// Validate a normalized relative object path without leading `/`, trailing `/`,
-/// empty segments, backslashes, control characters, or `.` / `..` segments.
 pub fn validate_relative_path(path: &str) -> Result<(), LakeStoreError> {
     let invalid = |reason: &'static str| LakeStoreError::InvalidPath {
         path: path.to_owned(),
@@ -147,7 +107,6 @@ pub fn validate_relative_path(path: &str) -> Result<(), LakeStoreError> {
     Ok(())
 }
 
-/// Validate that `block_size` is a power of two within `[MIN_BLOCK_SIZE, MAX_BLOCK_SIZE]`.
 pub fn validate_block_size(block_size: u32) -> Result<(), LakeStoreError> {
     if !(MIN_BLOCK_SIZE..=MAX_BLOCK_SIZE).contains(&block_size) || !block_size.is_power_of_two() {
         return Err(LakeStoreError::InvalidBlockIndex(format!(
@@ -173,28 +132,19 @@ fn expected_block_count(total_bytes: u64, block_size: u32) -> Result<u64, LakeSt
         .ok_or_else(|| LakeStoreError::InvalidBlockIndex("block count overflow".to_owned()))
 }
 
-/// Cell snapshot coordinates pinned by a [`SegmentManifest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SnapshotPin {
-    /// Tenant organization identifier.
     pub org_id: String,
-    /// Environment identifier within the organization.
     pub environment_id: String,
-    /// World name (for example `main` or a fork world).
     pub world: String,
-    /// Cell commit sequence covered by this snapshot.
     pub frontier_commit_seq: u64,
-    /// Admitted definitions version at `frontier_commit_seq`.
     pub definitions_version: u64,
-    /// Norn1 model hash at `frontier_commit_seq`.
     pub model_hash: String,
-    /// Norn1 policy hash governing access at `frontier_commit_seq`.
     pub policy_hash: String,
 }
 
 impl SnapshotPin {
-    /// Validate that all scope and hash coordinates are non-empty.
     pub fn validate(&self) -> Result<(), LakeStoreError> {
         let fields = [
             ("org_id", self.org_id.as_str()),
@@ -214,34 +164,24 @@ impl SnapshotPin {
     }
 }
 
-/// Physical storage format and role of an immutable lake segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SegmentKind {
-    /// Apache Parquet columnar analytics segment.
     Parquet,
-    /// Vortex columnar analytics segment.
     Vortex,
-    /// Governed hybrid search segment.
     SearchSegment,
 }
 
-/// Cryptographic whole-object and per-block SHA-256 index for authenticated range reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BlockDigestIndex {
-    /// Fixed block size in bytes (final block may be shorter).
     pub block_size: u32,
-    /// Total segment byte length.
     pub total_bytes: u64,
-    /// Lowercase hex SHA-256 digest of the entire segment payload.
     pub whole_sha256: String,
-    /// Lowercase hex SHA-256 digest for each `block_size` block in order.
     pub block_sha256s: Vec<String>,
 }
 
 impl BlockDigestIndex {
-    /// Build a [`BlockDigestIndex`] by hashing `bytes` into `block_size` chunks.
     pub fn from_bytes(bytes: &[u8], block_size: u32) -> Result<Self, LakeStoreError> {
         validate_block_size(block_size)?;
         let total_bytes = u64::try_from(bytes.len()).map_err(|_err| {
@@ -260,7 +200,6 @@ impl BlockDigestIndex {
         })
     }
 
-    /// Validate block size, block count consistency, and all SHA-256 hex digests.
     pub fn validate(&self) -> Result<(), LakeStoreError> {
         let expected_blocks = expected_block_count(self.total_bytes, self.block_size)?;
         if !is_valid_sha256_hex(&self.whole_sha256) {
@@ -297,7 +236,6 @@ impl BlockDigestIndex {
         Ok(())
     }
 
-    /// Return the exact byte range `[start, end)` covered by `block_index`, or `None` if out of bounds.
     #[must_use]
     pub fn block_range(&self, block_index: u64) -> Option<(u64, u64)> {
         if validate_block_size(self.block_size).is_err() || self.total_bytes == 0 {
@@ -312,7 +250,6 @@ impl BlockDigestIndex {
         Some((start, end))
     }
 
-    /// Verify that `bytes` match the expected length and SHA-256 digest of `block_index`.
     pub fn verify_block(&self, block_index: u64, bytes: &[u8]) -> Result<(), LakeStoreError> {
         let (start, end) = self.block_range(block_index).ok_or_else(|| {
             LakeStoreError::InvalidBlockIndex(format!(
@@ -347,11 +284,6 @@ impl BlockDigestIndex {
         Ok(())
     }
 
-    /// Compute the inclusive block index range `(first_block, last_block)` covering
-    /// the non-empty byte range `[start, end)`.
-    ///
-    /// Rejects inverted (`start > end`), empty (`start == end`), or out-of-bounds
-    /// (`end > total_bytes`) ranges.
     pub fn covering_blocks(&self, start: u64, end: u64) -> Result<(u64, u64), LakeStoreError> {
         validate_block_size(self.block_size)?;
         if start >= end || end > self.total_bytes {
@@ -379,29 +311,20 @@ impl BlockDigestIndex {
     }
 }
 
-/// Metadata and cryptographic block index for one immutable lake segment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SegmentDescriptor {
-    /// Unique segment identifier within a [`SegmentManifest`].
     pub segment_id: String,
-    /// Physical storage format and role of this segment.
     pub kind: SegmentKind,
-    /// Relative object path within the lake store scope prefix.
     pub object_path: String,
-    /// Whole-object and per-block SHA-256 digest index.
     pub index: BlockDigestIndex,
-    /// Number of rows or documents in the segment.
     pub row_count: u64,
-    /// Cell commit sequence at which this segment was produced.
     pub created_at_commit_seq: u64,
-    /// Manifest generation that superseded or compacted this segment, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<u64>,
 }
 
 impl SegmentDescriptor {
-    /// Validate the segment identifier, object path, digest index, and supersession bound.
     pub fn validate(&self, max_generation: Option<u64>) -> Result<(), LakeStoreError> {
         if self.segment_id.trim().is_empty()
             || self
@@ -441,27 +364,19 @@ impl SegmentDescriptor {
     }
 }
 
-/// Versioned manifest of immutable lake segments published via compare-and-swap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SegmentManifest {
-    /// Manifest format identifier; must equal [`LAKE_MANIFEST_FORMAT`].
     pub format: String,
-    /// Monotonic manifest generation (`1` for genesis, `prev + 1` on each CAS advance).
     pub generation: u64,
-    /// Lowercase hex SHA-256 of the canonical parent manifest (`None` only at generation 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_manifest_sha256: Option<String>,
-    /// Cell snapshot coordinates pinned by this generation.
     pub snapshot: SnapshotPin,
-    /// Segment descriptors tracked by this manifest.
     pub segments: Vec<SegmentDescriptor>,
-    /// Segment IDs tombstoned by compaction or deletion.
     pub tombstoned_segments: Vec<String>,
 }
 
 impl SegmentManifest {
-    /// Validate manifest format, generation chain, snapshot scope, segment uniqueness, and digests.
     pub fn validate(&self) -> Result<(), LakeStoreError> {
         if self.format != LAKE_MANIFEST_FORMAT {
             return Err(LakeStoreError::UnsupportedFormat {
@@ -530,17 +445,14 @@ impl SegmentManifest {
         Ok(())
     }
 
-    /// Encode this manifest as canonical JSON bytes.
     pub fn canonical_bytes(&self) -> Result<Vec<u8>, LakeStoreError> {
         Ok(canonical_json(self)?.into_bytes())
     }
 
-    /// Compute the lowercase hex SHA-256 digest of [`Self::canonical_bytes`].
     pub fn digest_hex(&self) -> Result<String, LakeStoreError> {
         Ok(sha256_hex(&self.canonical_bytes()?))
     }
 
-    /// Return all active (non-superseded, non-tombstoned) segments, optionally filtered by `kind`.
     #[must_use]
     pub fn active_segments(&self, kind: Option<SegmentKind>) -> Vec<&SegmentDescriptor> {
         let tombstoned: BTreeSet<&str> = self
@@ -565,20 +477,17 @@ struct PinRegistryState {
     gc_floor: u64,
 }
 
-/// Shared registry of active pinned manifest generations protecting readers from GC.
 #[derive(Debug, Clone, Default)]
 pub struct ReaderPinRegistry {
     state: Arc<Mutex<PinRegistryState>>,
 }
 
 impl ReaderPinRegistry {
-    /// Create an empty [`ReaderPinRegistry`].
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Pin `generation` and return an RAII [`ReaderPinGuard`] that releases the pin on drop.
     #[must_use]
     pub fn pin(&self, generation: u64) -> ReaderPinGuard {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -591,8 +500,6 @@ impl ReaderPinRegistry {
         }
     }
 
-    /// Pin `generation` only if GC has not already advanced past it; returns
-    /// [`LakeStoreError::ManifestConflict`] if the reader must reload the current manifest.
     pub fn try_pin(&self, generation: u64) -> Result<ReaderPinGuard, LakeStoreError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if generation < state.gc_floor {
@@ -610,8 +517,6 @@ impl ReaderPinRegistry {
         })
     }
 
-    /// Atomically compute the GC cutoff for `current_generation` and advance the GC floor so
-    /// no concurrent reader can subsequently pin an already-reclaimable generation.
     #[must_use]
     pub fn advance_gc_floor(&self, current_generation: u64) -> u64 {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -625,14 +530,12 @@ impl ReaderPinRegistry {
         cutoff
     }
 
-    /// Return the oldest (minimum) currently pinned manifest generation, if any reader is active.
     #[must_use]
     pub fn oldest_pinned_generation(&self) -> Option<u64> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.counts.keys().next().copied()
     }
 
-    /// Return the number of active pins held on `generation`.
     #[must_use]
     pub fn active_pin_count(&self, generation: u64) -> u64 {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -640,7 +543,6 @@ impl ReaderPinRegistry {
     }
 }
 
-/// RAII guard holding one reader pin on a manifest generation.
 #[derive(Debug)]
 pub struct ReaderPinGuard {
     state: Arc<Mutex<PinRegistryState>>,
@@ -649,13 +551,11 @@ pub struct ReaderPinGuard {
 }
 
 impl ReaderPinGuard {
-    /// Return the manifest generation pinned by this guard.
     #[must_use]
     pub const fn generation(&self) -> u64 {
         self.generation
     }
 
-    /// Explicitly release this reader pin before the guard is dropped.
     pub fn release(mut self) {
         if !self.released {
             self.released = true;

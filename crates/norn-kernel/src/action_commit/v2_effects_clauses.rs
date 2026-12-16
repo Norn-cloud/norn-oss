@@ -1,26 +1,3 @@
-//! The effect clauses of a v2 `action` beyond its writes and link writes:
-//!
-//! - `transfers`: each moves a non-negative evaluated `amount` of one ledger
-//!   between two distinct bound rows of one object type. The debit and the
-//!   credit are the action's own derived writes of the balance; the commit is
-//!   refused unless the written post-state is exactly the pre-state minus
-//!   (`from`) and plus (`to`) the amount, and the ledger law governs both rows
-//!   as a write law. The amount program and both balances join `commit_pc`.
-//! - `commands`: connector commands enqueued atomically with the commit. Each
-//!   member is `input.<declared field>` or `ids.<binding>`, both already known
-//!   to the caller, and its identity derives from the action call, so a
-//!   retried call can never enqueue a second copy.
-//! - `timers`: each schedules the named action either `after` an ISO 8601
-//!   duration of weeks, days, hours, minutes and seconds, or `at` a typed
-//!   deadline derived from a bound record (such as `nextLocalDayStart`,
-//!   resolved atomically against the pinned offline IANA timezone database and
-//!   pinned to that bound instance), carrying the call's bound ids. Its id
-//!   derives from the action call, so a retry replaces it.
-//! - `acceptReceipt`: the host authenticates the receipt `referenceField`
-//!   names against the admitted Function manifest and the bound object; its
-//!   digest and result members are written onto the binding and its delivery
-//!   is consumed by the same commit, so it is accepted at most once.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
@@ -60,7 +37,6 @@ use super::{SYSTEM_PREFIX, SystemDecl, binding};
 
 const COMMAND_TYPE: &str = CONNECTOR_COMMAND_PAYLOAD_TYPE;
 
-/// One conserved move of `amount` between two bindings of a ledger's type.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Transfer {
@@ -71,7 +47,6 @@ pub(super) struct Transfer {
     amount: RulePayloadV3,
 }
 
-/// One outbound connector command.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ActionCommand {
@@ -86,8 +61,6 @@ pub(super) struct ActionCommand {
     function_binding: Option<ConnectorFunctionSpec>,
 }
 
-/// One follow-up action scheduled either `after` an ISO 8601 duration or `at`
-/// a typed deadline derived from a bound record.
 pub(super) type ActionTimer = ActionTimerSpec;
 
 enum PlannedTimerSchedule<'c> {
@@ -99,7 +72,6 @@ enum PlannedTimerSchedule<'c> {
     },
 }
 
-/// The host-authenticated Function receipt an action accepts.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Receipt {
@@ -111,8 +83,6 @@ pub(super) struct Receipt {
     result_bindings: BTreeMap<String, String>,
 }
 
-/// The effect clauses with every program admitted and every static shape
-/// checked before any row is read.
 pub(super) struct Planned<'c> {
     transfers: Vec<(&'c Transfer, Rule)>,
     commands: &'c [ActionCommand],
@@ -120,17 +90,12 @@ pub(super) struct Planned<'c> {
     receipt: Option<(&'c Receipt, ReceiptAcceptance)>,
 }
 
-/// The writes an accepted receipt makes onto its binding, and its delivery.
 pub(in super::super) struct Accepted {
     pub(in super::super) binding: String,
     pub(in super::super) values: JsonObject,
     pub(in super::super) acceptance: Acceptance,
 }
 
-/// Admit every effect clause of `action` under `env`.
-///
-/// # Errors
-/// A malformed transfer, command, timer or receipt.
 pub(super) fn plan<'c, X>(
     action: &'c SystemDecl,
     env: &CoreEnv,
@@ -269,19 +234,16 @@ impl Receipt {
 }
 
 impl Planned<'_> {
-    /// Every program the effect clauses evaluate.
     pub(super) fn rules(&self) -> impl Iterator<Item = &Rule> {
         self.transfers.iter().map(|(_, rule)| rule)
     }
 
-    /// The binding an accepted receipt writes onto, if any.
     pub(super) fn receipt_binding(&self) -> Option<&str> {
         self.receipt
             .as_ref()
             .map(|(receipt, _)| receipt.binding.as_str())
     }
 
-    /// Every `(binding, property)` an accepted receipt writes onto.
     pub(super) fn receipt_writes(&self) -> Vec<(&str, &str)> {
         let Some((receipt, _)) = &self.receipt else {
             return Vec::new();
@@ -296,12 +258,10 @@ impl Planned<'_> {
             .collect()
     }
 
-    /// Whether any outbound command or timer clause is present.
     pub(super) const fn has_egress(&self) -> bool {
         !self.commands.is_empty() || !self.timers.is_empty()
     }
 
-    /// Every binding name whose id is emitted into an outbound command or timer.
     pub(super) fn emitted_bindings<'a>(&'a self, bound: &'a [Bound]) -> BTreeSet<&'a str> {
         let mut names = BTreeSet::new();
         if !self.timers.is_empty() {
@@ -321,8 +281,6 @@ impl Planned<'_> {
         names
     }
 
-    /// Link-derivation paths for every emitted binding and deadline property
-    /// reads for day-boundary timers, to snapshot before IFC.
     pub(super) fn egress_paths(
         &self,
         slice: &[SliceDeclaration],
@@ -355,8 +313,6 @@ impl Planned<'_> {
         paths
     }
 
-    /// Verify outbound `commands`/`timers` flow only public, non-`local_only`
-    /// control-flow and emitted binding identities.
     pub(super) fn check_egress<H: CellHost + ?Sized>(
         &self,
         has_top_egress: bool,
@@ -481,11 +437,6 @@ impl Planned<'_> {
         Ok(())
     }
 
-    /// Authenticate the receipt through `host` and turn it into writes onto
-    /// its binding.
-    ///
-    /// # Errors
-    /// An unknown binding; a receipt the host refuses or does not resolve.
     pub(super) fn accept<H: CellHost + ?Sized>(
         &self,
         host: &H,
@@ -517,12 +468,6 @@ impl Planned<'_> {
         }))
     }
 
-    /// Check every transfer against the pending post-state and stage every
-    /// command and timer.
-    ///
-    /// # Errors
-    /// A negative amount; a post-state that does not conserve the amount; a
-    /// member that names no declared input or binding.
     pub(super) fn stage<H: CellHost + ?Sized>(
         &self,
         call: &ActionCall<'_>,
@@ -668,12 +613,10 @@ fn stage_timer<X>(
 }
 
 impl Transfer {
-    /// The ledger the transfer moves.
     pub(super) fn ledger(&self) -> &str {
         &self.ledger
     }
 
-    /// The bindings and balance property a transfer reads and writes.
     pub(super) fn sides(&self) -> [(&String, &String); 2] {
         [(&self.from, &self.property), (&self.to, &self.property)]
     }
@@ -789,8 +732,6 @@ fn timer_payload(
     payload
 }
 
-/// `P[nW][nD][T[nH][nM][nS]]` in milliseconds; calendar years and months,
-/// fractions and an empty part are refused.
 pub(super) fn duration_millis(text: &str) -> Option<u64> {
     norn_ir::v2::connector_function::duration_millis(text)
 }
@@ -942,7 +883,6 @@ fn bind_function<H: CellHost + ?Sized>(
     ))
 }
 
-/// `value` as an exact mantissa and scale.
 fn exact(value: &Value) -> Option<(i128, u8)> {
     if let Value::Int(n) = value {
         Some((i128::from(*n), 0))
@@ -953,7 +893,6 @@ fn exact(value: &Value) -> Option<(i128, u8)> {
     }
 }
 
-/// Stored numeric `RuntimeValue` as an exact mantissa and scale.
 fn exact_runtime(value: &RuntimeValue) -> Option<(i128, u8)> {
     match value {
         RuntimeValue::Number(number) => {
@@ -971,7 +910,6 @@ fn exact_runtime(value: &RuntimeValue) -> Option<(i128, u8)> {
     }
 }
 
-/// Reconstruct the root alias, link hops, and binding chain of `name`.
 fn link_chain<'a>(
     slice: &'a [SliceDeclaration],
     name: &'a str,
@@ -1003,7 +941,6 @@ fn link_chain<'a>(
     (cur, hops, chain)
 }
 
-/// Whether `before + sign * moved == after`, exactly.
 pub(super) fn conserved(
     before: (i128, u8),
     moved: (i128, u8),
@@ -1087,27 +1024,21 @@ mod tests {
         ));
 
         let bad_specs = [
-            // Whitespace-only id
             ActionTimerSpec {
                 id: "   ".to_owned(),
                 after: Some("PT1H".to_owned()),
                 at: None,
                 action: "passes.expire".to_owned(),
             },
-            // Both after and at
             day_timer("both", Some("PT1H"), None),
-            // Neither after nor at
             ActionTimerSpec {
                 id: "neither".to_owned(),
                 after: None,
                 at: None,
                 action: "passes.expire".to_owned(),
             },
-            // Unknown timezone
             day_timer("bad_tz", None, Some("Mars/Olympus")),
-            // Forbidden Factory timezone
             day_timer("factory_tz", None, Some("Factory")),
-            // Calendar-year duration
             ActionTimerSpec {
                 id: "cal_year".to_owned(),
                 after: Some("P1Y".to_owned()),

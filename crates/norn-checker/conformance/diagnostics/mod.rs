@@ -1,5 +1,3 @@
-//! Typed Rust declarations for every registered diagnostic code.
-
 macro_rules! decls {
     ($($code:literal, $tier:ident, $sev:ident, $msg:literal, $since:literal;)*) => {
         pub(super) const CODES: &[CodeDecl] = &[$(CodeDecl {
@@ -28,19 +26,14 @@ mod widget;
 
 use crate::Tier;
 
-/// Diagnostic severity for a declared diagnostic code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Severity {
-    /// Finding rejects admission.
     Error,
-    /// Advisory finding that does not reject admission.
     Warning,
-    /// Informational finding.
     Info,
 }
 
 impl Severity {
-    /// The `DiagnosticSeverity` variant name (`"Error"`).
     #[must_use]
     pub(crate) const fn as_variant(self) -> &'static str {
         match self {
@@ -51,22 +44,15 @@ impl Severity {
     }
 }
 
-/// One registered diagnostic code declaration before guidance is joined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CodeDecl {
-    /// The stable dotted diagnostic code.
     pub(crate) code: &'static str,
-    /// The checker tier that emits it.
     pub(crate) tier: Tier,
-    /// The severity every emission carries.
     pub(crate) severity: Severity,
-    /// The message template with `{placeholders}`.
     pub(crate) message: &'static str,
-    /// The checker version that introduced the code.
     pub(crate) since: &'static str,
 }
 
-/// Every diagnostic code declaration group, in lexicographical code order.
 pub(crate) const GROUPS: &[&[CodeDecl]] = &[
     action_to_artifact_set::CODES,
     business_to_consumption::CODES,

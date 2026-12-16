@@ -1,5 +1,3 @@
-//! Unauthenticated external settlement Datalog check for `RED-TEAM-1`.
-
 mod cancellation;
 
 use std::collections::BTreeSet;
@@ -17,10 +15,6 @@ use super::{
     v2_action_transitions, v2_json_array, v2_json_get, v2_json_str,
 };
 
-/// Returns `true` only when a transition claims an external fact (an explicit
-/// external `Event` trigger, or `mode: "fact"` without a local `Timer` trigger).
-/// Local expiry timers (`TransitionTrigger::Timer`) never claim external
-/// settlement and must not demand an external provider receipt.
 fn is_external_fact_transition(tr: &Transition) -> bool {
     match &tr.trigger {
         Some(TransitionTrigger::Timer { .. }) => false,

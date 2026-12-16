@@ -1,5 +1,3 @@
-//! `T.*` type builders lowered to refined [`CoreType`]s.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
@@ -14,7 +12,6 @@ use crate::compiler::types::CompileError;
 const MAX_TYPE_DEPTH: usize = 16;
 pub(super) const MAX_DECIMAL_SCALE: u8 = 28;
 
-/// Lowers one `T.*` call.
 pub(super) fn core_type(scope: &Scope, input: P<Node>) -> Result<CoreType, CompileError> {
     nested(scope, input, 0)
 }
@@ -186,7 +183,6 @@ fn bound(
     Ok(literal)
 }
 
-/// A rounding mode name (`half_even`, `floor`, ...).
 pub(super) fn rounding(scope: &Scope, node: P<Node>) -> Result<Rounding, CompileError> {
     let name = scope.string(node)?;
     serde_json::from_value(Value::String(name.to_owned())).map_err(|err| {

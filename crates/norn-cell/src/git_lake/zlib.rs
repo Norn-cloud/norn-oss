@@ -1,9 +1,3 @@
-//! Pure-Rust RFC 1950 (`zlib`) and RFC 1951 (`DEFLATE`) codec for Git pack streams.
-//!
-//! Supports inflating all three RFC 1951 block types (stored, fixed Huffman, and
-//! dynamic Huffman) with exact consumed-byte reporting, Adler-32 verification, and
-//! decompression-bomb output limits, plus emitting RFC 1950/1951 stored-block streams.
-
 use super::GitLakeError;
 
 const ADLER_MOD: u32 = 65_521;
@@ -37,7 +31,6 @@ fn zlib_err(message: impl Into<String>) -> GitLakeError {
     GitLakeError::Zlib(message.into())
 }
 
-/// Compute the RFC 1950 Adler-32 checksum over `data`.
 #[must_use]
 pub fn adler32(data: &[u8]) -> u32 {
     let mut sum1: u32 = 1;
@@ -55,7 +48,6 @@ pub fn adler32(data: &[u8]) -> u32 {
     sum2.wrapping_shl(16) | sum1
 }
 
-/// Compress `input` into a valid RFC 1950 `zlib` stream using RFC 1951 stored blocks.
 #[must_use]
 pub fn zlib_compress_stored(input: &[u8]) -> Vec<u8> {
     let block_count = if input.is_empty() {
@@ -66,7 +58,6 @@ pub fn zlib_compress_stored(input: &[u8]) -> Vec<u8> {
     let overhead = block_count.saturating_mul(5).saturating_add(6);
     let mut out = Vec::with_capacity(input.len().saturating_add(overhead));
 
-    // RFC 1950 header: CM=8 (DEFLATE), CINFO=7 (32 KiB window), FCHECK=1 (0x7801 % 31 == 0).
     out.extend_from_slice(&[0x78, 0x01]);
 
     if input.is_empty() {
@@ -88,10 +79,6 @@ pub fn zlib_compress_stored(input: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Inflate a single RFC 1950 `zlib` stream from the prefix of `input`.
-///
-/// Returns `(decompressed_bytes, bytes_consumed)` so concatenated `PACK` v2 object
-/// streams can be parsed without an external compressed-length prefix.
 pub fn zlib_decompress_prefix(
     input: &[u8],
     max_output: usize,

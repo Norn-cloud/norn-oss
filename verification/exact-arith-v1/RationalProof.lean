@@ -1,22 +1,13 @@
 import ExactRational.Funs
 import RationalReference
 
-/-!
-# Production `Rational` meets EXACT-RATIONAL-1
-
-`ExactRational` is the fresh Aeneas translation of the production file
-`crates/norn-checker/src/exact_rational.rs`, with the core models of
-`CoreModels.lean`.
--/
 
 namespace Norn.ExactRational
 open Aeneas Aeneas.Std Result
 open norn_checker_rational
 
-/-- A stored rational's components. -/
 def components (r : exact_rational.Rational) : ℤ × ℤ := (r.numerator.val, r.denominator.val)
 
-/-- The exact value of a stored rational. -/
 def value (r : exact_rational.Rational) : ℚ := (r.numerator.val : ℚ) / r.denominator.val
 
 private theorem ieq (a b : I128) : a = b ↔ a.val = b.val := IScalar.eq_equiv a b
@@ -52,7 +43,6 @@ private theorem abs_none (x : I128) (h : x.val = -2 ^ 127) :
   rw [dif_neg]
   simp [h]
 
-/-- Euclid's loop computes the gcd of two non-negative operands. -/
 private theorem gcd_loop (k : ℕ) : ∀ (a b : I128), b.val.toNat = k → 0 ≤ a.val → 0 ≤ b.val →
     ∃ g : I128, exact_rational.Rational.normalize_loop0 a b = ok (some g) ∧
       g.val = (Int.gcd a.val b.val : ℤ) := by
@@ -88,7 +78,6 @@ private theorem loop1_eq (a b : I128) :
     exact_rational.Rational.normalize_loop1 a b = exact_rational.Rational.normalize_loop0 a b :=
   rfl
 
-/-- Dividing by the gcd gives Mathlib's canonical numerator and denominator. -/
 private theorem reduce (n d : ℤ) (hd : 0 < d) :
     ((n : ℚ) / d).num = n / (Int.gcd n d : ℤ) ∧
       (((n : ℚ) / d).den : ℤ) = d / (Int.gcd n d : ℤ) := by
@@ -133,7 +122,6 @@ private theorem tf_none (x : I128) (h : fitsI64 x.val = false) :
   · exfalso; simp [fitsI64] at h h1; omega
   · rfl
 
-/-- The divisions by the gcd succeed, and storing their results is `represent`. -/
 private theorem tail (n1 d1 g : I128) (hd : 0 < d1.val) (hgv : g.val = (Int.gcd n1.val d1.val : ℤ)) :
     ∃ q1 q2 : I128, core.num.checked_div_IScalar n1 g = some q1 ∧
       core.num.checked_div_IScalar d1 g = some q2 ∧
@@ -162,7 +150,6 @@ private theorem tail (n1 d1 g : I128) (hd : 0 < d1.val) (hgv : g.val = (Int.gcd 
   simp only [represent, hnum, hden, ← e1, ← e2]
 
 set_option hygiene false in
-/-- Evaluate the extracted `normalize` from the per-operation facts in scope. -/
 local macro "eval_normalize" "[" extra:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
   simp [exact_rational.Rational.normalize, hdne, I128.checked_div, hq1, hq2,
     core.result.Result.ok, lift, core.option.Option.Insts.CoreOpsTry_traitTry.branch,
@@ -170,7 +157,6 @@ local macro "eval_normalize" "[" extra:Lean.Parser.Tactic.simpLemma,* "]" : tact
     $extra,*])
 
 set_option hygiene false in
-/-- Close the four fit/no-fit cases of the two stored components. -/
 local macro "finish_normalize" "[" extra:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
   (cases hf1 : fitsI64 q1.val <;> cases hf2 : fitsI64 q2.val
    · exact ⟨none, by eval_normalize [tf_none q1 hf1, $extra,*], by simp⟩
@@ -182,7 +168,6 @@ local macro "finish_normalize" "[" extra:Lean.Parser.Tactic.simpLemma,* "]" : ta
      exact ⟨some ⟨y1, y2⟩, by eval_normalize [hy1, hy2, $extra,*],
        by simp [components, hy1v, hy2v]⟩))
 
-/-- EXACT-RATIONAL-1 correspondence for `normalize`, over every pair of `i128`. -/
 theorem normalize_correct (n d : I128) :
     ∃ o, exact_rational.Rational.normalize n d = ok o ∧
       o.map components = normalizeSpec n.val d.val := by
@@ -235,7 +220,6 @@ theorem normalize_correct (n d : I128) :
     rw [hspec, hrep]
     finish_normalize [hlt, ha, hg1]
 
-/-- `normalize` of operands that avoid its intermediate refusals stores `x / y`. -/
 private theorem normalize_of (x y : I128) (hy : y.val ≠ 0) (hx : x.val ≠ -2 ^ 127)
     (hy' : y.val ≠ -2 ^ 127) (q : ℚ) (hq : (x.val : ℚ) / y.val = q) :
     ∃ o, exact_rational.Rational.normalize x y = ok o ∧ o.map components = represent q := by
@@ -249,8 +233,6 @@ private theorem from_val (x : I64) : (core.convert.num.FromI128I64.from x).val =
 private theorem i64_bounds (x : I64) : -2 ^ 63 ≤ x.val ∧ x.val < 2 ^ 63 := by
   have h := x.hBounds; simp at h; omega
 
-/-- The product of a stored numerator-sized and a positive denominator-sized
-    component never overflows `i128` and stays clear of `i128::MIN / 2`. -/
 private theorem mul_some (x y : I64) (hy : 0 < y.val) :
     ∃ z, core.num.checked_mul_IScalar (core.convert.num.FromI128I64.from x)
         (core.convert.num.FromI128I64.from y) = some z ∧ z.val = x.val * y.val ∧
@@ -270,7 +252,6 @@ private theorem mul_some (x y : I64) (hy : 0 < y.val) :
     obtain ⟨-, -, hzv, -⟩ := h
     exact ⟨z, rfl, hzv, by rw [hzv]; exact hb.1, by rw [hzv]; exact hb.2⟩
 
-/-- A product of two positive denominator-sized components. -/
 private theorem mul_pos_some (x y : I64) (hx : 0 < x.val) (hy : 0 < y.val) :
     ∃ z, core.num.checked_mul_IScalar (core.convert.num.FromI128I64.from x)
         (core.convert.num.FromI128I64.from y) = some z ∧ z.val = x.val * y.val ∧
@@ -295,14 +276,12 @@ private theorem sub_some (a b : I128) (ha : -(2 ^ 126 - 2 ^ 63) ≤ a.val ∧ a.
   | some z => rw [hz] at h; exact ⟨z, rfl, h.2.2.1⟩
 
 set_option hygiene false in
-/-- Evaluate an extracted operation from the per-operation facts in scope. -/
 local macro "eval_op" "[" extra:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
   simp [I128.checked_mul, I128.checked_add, I128.checked_sub, lift,
     core.option.Option.Insts.CoreOpsTry_traitTry.branch,
     core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionInfallible.from_residual,
     $extra,*])
 
-/-- `new` stores `n / d` and refuses a zero denominator. -/
 theorem new_correct (n d : I64) :
     ∃ o, exact_rational.Rational.new n d = ok o ∧
       o.map components = (if d.val = 0 then none else represent ((n.val : ℚ) / d.val)) := by
@@ -316,7 +295,6 @@ theorem new_correct (n d : I64) :
   · simp [h0]
   · rw [if_neg (by omega), if_neg h0]
 
-/-- Exact addition of stored rationals with positive denominators. -/
 theorem checked_add_correct (r s : exact_rational.Rational)
     (hr : 0 < r.denominator.val) (hs : 0 < s.denominator.val) :
     ∃ o, exact_rational.Rational.checked_add r s = ok o ∧
@@ -333,7 +311,6 @@ theorem checked_add_correct (r s : exact_rational.Rational)
   exact ⟨o, by eval_op [exact_rational.Rational.checked_add, exact_rational.Rational.add,
     ha, hb, hc, he]; exact ho, hrep⟩
 
-/-- Exact subtraction of stored rationals with positive denominators. -/
 theorem checked_sub_correct (r s : exact_rational.Rational)
     (hr : 0 < r.denominator.val) (hs : 0 < s.denominator.val) :
     ∃ o, exact_rational.Rational.checked_sub r s = ok o ∧
@@ -349,7 +326,6 @@ theorem checked_sub_correct (r s : exact_rational.Rational)
       push_cast; ring)
   exact ⟨o, by eval_op [exact_rational.Rational.checked_sub, ha, hb, hc, he]; exact ho, hrep⟩
 
-/-- Exact multiplication of stored rationals with positive denominators. -/
 theorem checked_mul_correct (r s : exact_rational.Rational)
     (hr : 0 < r.denominator.val) (hs : 0 < s.denominator.val) :
     ∃ o, exact_rational.Rational.checked_mul r s = ok o ∧
@@ -381,8 +357,6 @@ theorem checked_mul_correct (r s : exact_rational.Rational)
   eval_op [exact_rational.Rational.checked_mul, exact_rational.Rational.mul, ha, he]
   exact ho
 
-/-- Exact division of stored rationals with positive denominators; a zero
-    divisor refuses. -/
 theorem checked_div_correct (r s : exact_rational.Rational)
     (hr : 0 < r.denominator.val) (hs : 0 < s.denominator.val) :
     ∃ o, exact_rational.Rational.checked_div r s = ok o ∧
@@ -423,7 +397,6 @@ theorem checked_div_correct (r s : exact_rational.Rational)
     congr 1
     rw [hav, hb'.2, value, value, div_div_div_eq]; push_cast; ring
 
-/-- Exact negation of a stored rational with a positive denominator. -/
 theorem checked_neg_correct (r : exact_rational.Rational) (hr : 0 < r.denominator.val) :
     ∃ o, exact_rational.Rational.checked_neg r = ok o ∧
       o.map components = represent (-value r) := by
@@ -436,7 +409,6 @@ theorem checked_neg_correct (r : exact_rational.Rational) (hr : 0 < r.denominato
     (-value r) (by rw [hmv, from_val, from_val, value]; push_cast; ring)
   exact ⟨o, by eval_op [exact_rational.Rational.checked_neg, hm]; exact ho, hrep⟩
 
-/-- Exact comparison of stored rationals with positive denominators. -/
 theorem cmp_correct (r s : exact_rational.Rational)
     (hr : 0 < r.denominator.val) (hs : 0 < s.denominator.val) :
     exact_rational.Rational.cmp r s = ok (some (compare (value r) (value s))) := by

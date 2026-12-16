@@ -1,5 +1,3 @@
-//! Strict parser for declarative `"op": "reveal"` scenario steps.
-
 use norn_ir::RuntimeObject;
 
 use super::{

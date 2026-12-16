@@ -1,4 +1,3 @@
-// No liveness or fairness assumption. Run with spock prove, not a depth cap.
 type Owner = 0..2;
 type Key = 0..4;
 type Outcome = | Init | Replay | Conflict | Stale | Rollback | LostAck | Commit

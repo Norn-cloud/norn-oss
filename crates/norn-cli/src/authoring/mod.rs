@@ -1,9 +1,3 @@
-//! Native Rust `@norn/authoring/v2` subcommands (`compile`, `fmt`) and in-process
-//! `check --source` / `check --artifacts` wiring `norn-authoring` with zero Node/Bun/`tsc`.
-//!
-//! Retired v1 modes (`--pack-json`, `profile`, `question`, `dashboard`) return explicit
-//! retirement diagnostics while keeping CLI dispatch signatures intact.
-
 pub(crate) mod base_packs;
 mod check_artifacts;
 mod compile_scope;
@@ -43,7 +37,6 @@ use self::ts::{TsCompileOptions, TsCompileTarget};
 
 pub(super) const MAX_CHECK_CONTEXT_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Structured CLI execution result supporting exit codes `0` (ok), `1` (refusal), and `2` (usage/IO).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CommandOutput {
     pub(crate) stdout: String,
@@ -76,8 +69,6 @@ impl CommandOutput {
         }
     }
 
-    /// Attach a canonical `norn.cli.error/1` JSON error envelope on `stdout`
-    /// when a `--json` command fails without a structured stdout document.
     pub(crate) fn with_json_error_envelope(mut self) -> Self {
         if self.exit_code != 0 && self.stdout.is_empty() && !self.stderr.is_empty() {
             let message = self.stderr.strip_prefix("norn: ").unwrap_or(&self.stderr);
@@ -99,7 +90,6 @@ impl CommandOutput {
     }
 }
 
-/// Internal authoring failure distinguishing compiler diagnostics (exit `1`) from usage/IO (exit `2`).
 pub(crate) enum AuthoringFailure {
     Diagnostics(String),
     Io(String),
@@ -114,113 +104,112 @@ impl AuthoringFailure {
     }
 }
 
-/// Arguments for `norn compile`.
+#[doc = " Arguments for `norn compile`."]
 #[derive(Debug, Args, Default)]
 pub(crate) struct CompileArgs {
-    /// `TypeScript` (`.ts`, `.tsx`) authoring file or directory.
+    #[doc = " `TypeScript` (`.ts`, `.tsx`) authoring file or directory."]
     pub(crate) path: PathBuf,
     #[command(flatten)]
     pub(crate) scope: CompileScope,
-    /// Write compiled canonical JSON artifacts to this file instead of stdout.
+    #[doc = " Write compiled canonical JSON artifacts to this file instead of stdout."]
     #[arg(long)]
     pub(crate) out: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) client: ts::v2::ClientArgs,
     #[command(flatten)]
     pub(crate) metadata: PackMetadataArgs,
-    /// Retired v1 flag (requires `--pack-json`).
+    #[doc = " Retired v1 flag (requires `--pack-json`)."]
     #[arg(long, requires = "pack_json")]
     pub(crate) modules: Option<PathBuf>,
-    /// Retired v1 flag (requires `--pack-json`).
+    #[doc = " Retired v1 flag (requires `--pack-json`)."]
     #[arg(long, requires = "pack_json")]
     pub(crate) allow_empty: bool,
-    /// Retired v1 flag (requires `--pack-json`).
+    #[doc = " Retired v1 flag (requires `--pack-json`)."]
     #[arg(long, requires = "pack_json")]
     pub(crate) max_expansion_work: Option<usize>,
 }
 
 #[derive(Debug, Args, Default)]
 pub(crate) struct PackMetadataArgs {
-    /// Retired v1 pack metadata mode.
+    #[doc = " Retired v1 pack metadata mode."]
     #[arg(long)]
     pub(crate) pack_json: bool,
-    /// Retired v1 flag (requires `--pack-json`).
+    #[doc = " Retired v1 flag (requires `--pack-json`)."]
     #[arg(long, requires = "pack_json")]
     pub(crate) registry: Option<String>,
-    /// Retired v1 flag (requires `--pack-json`).
+    #[doc = " Retired v1 flag (requires `--pack-json`)."]
     #[arg(long, requires = "pack_json")]
     pub(crate) root: Option<PathBuf>,
-    /// Retired v1 flag (requires `--pack-json`).
+    #[doc = " Retired v1 flag (requires `--pack-json`)."]
     #[arg(long, requires = "pack_json")]
     pub(crate) source_path: Option<String>,
 }
 
 #[derive(Debug, Args, Default)]
 pub(crate) struct CompileScope {
-    /// Organization scope (`scope.orgId`; pair with `--env`, or omit both to use the enclosing `norn.json` scope).
+    #[doc = " Organization scope (`scope.orgId`; pair with `--env`, or omit both to use the enclosing `norn.json` scope)."]
     #[arg(long, requires = "env", conflicts_with = "registry")]
     pub(crate) org: Option<String>,
-    /// Environment scope (`scope.environmentId`; pair with `--org`, or omit both to use the enclosing `norn.json` scope).
+    #[doc = " Environment scope (`scope.environmentId`; pair with `--org`, or omit both to use the enclosing `norn.json` scope)."]
     #[arg(long, requires = "org", conflicts_with = "registry")]
     pub(crate) env: Option<String>,
-    /// Legacy v1 flag accepted for CLI compatibility.
+    #[doc = " Legacy v1 flag accepted for CLI compatibility."]
     #[arg(long)]
     pub(crate) forbid_unsafe_zen: bool,
-    /// Legacy v1 flag accepted for CLI compatibility.
+    #[doc = " Legacy v1 flag accepted for CLI compatibility."]
     #[arg(long)]
     pub(crate) tool_root: Option<PathBuf>,
 }
 
-/// Arguments for `norn fmt`.
+#[doc = " Arguments for `norn fmt`."]
 #[derive(Debug, Args)]
 pub(crate) struct FmtArgs {
-    /// Check formatting without modifying files (exit 1 if unformatted).
+    #[doc = " Check formatting without modifying files (exit 1 if unformatted)."]
     #[arg(long)]
     pub(crate) check: bool,
-    /// `TypeScript` (`.ts`, `.tsx`) file or directory.
+    #[doc = " `TypeScript` (`.ts`, `.tsx`) file or directory."]
     pub(crate) path: PathBuf,
 }
 
-/// Arguments for retired `norn profile`.
+#[doc = " Arguments for retired `norn profile`."]
 #[derive(Debug, Args)]
 pub(crate) struct ProfileArgs {
-    /// `TypeScript` authoring file (`.ts`).
+    #[doc = " `TypeScript` authoring file (`.ts`)."]
     pub(crate) path: PathBuf,
-    /// Legacy v1 option.
+    #[doc = " Legacy v1 option."]
     #[arg(long)]
     pub(crate) tool_root: Option<PathBuf>,
 }
 
-/// Arguments for retired `norn question`.
+#[doc = " Arguments for retired `norn question`."]
 #[derive(Debug, Args)]
 pub(crate) struct QuestionArgs {
-    /// `TypeScript` question module (`.ts`).
+    #[doc = " `TypeScript` question module (`.ts`)."]
     pub(crate) path: PathBuf,
-    /// Output path.
+    #[doc = " Output path."]
     #[arg(long)]
     pub(crate) out: Option<PathBuf>,
-    /// Legacy v1 option.
+    #[doc = " Legacy v1 option."]
     #[arg(long)]
     pub(crate) tool_root: Option<PathBuf>,
-    /// Legacy v1 option.
+    #[doc = " Legacy v1 option."]
     #[arg(long)]
     pub(crate) allow_empty: bool,
 }
 
-/// Arguments for retired `norn dashboard`.
+#[doc = " Arguments for retired `norn dashboard`."]
 #[derive(Debug, Args)]
 pub(crate) struct DashboardArgs {
-    /// `TypeScript` dashboard module (`.ts`).
+    #[doc = " `TypeScript` dashboard module (`.ts`)."]
     pub(crate) path: PathBuf,
-    /// Output path.
+    #[doc = " Output path."]
     #[arg(long)]
     pub(crate) out: Option<PathBuf>,
-    /// Legacy v1 option.
+    #[doc = " Legacy v1 option."]
     #[arg(long)]
     pub(crate) tool_root: Option<PathBuf>,
 }
 
-/// Inputs for `norn check --source`.
 pub(crate) struct CheckSourceRequest<'a> {
     pub(crate) source: &'a Path,
     pub(crate) context: Option<&'a Path>,
@@ -257,7 +246,6 @@ pub(super) struct CompileDirOptions<'a> {
 
 pub(super) struct CompileSourceOptions<'a> {
     pub(super) allow_empty: bool,
-    /// Absolute root that absolute source paths are made relative to in `provenance.sourcePath`.
     pub(super) provenance_root: Option<&'a Path>,
 }
 
@@ -592,7 +580,6 @@ pub(super) fn compile_directory_pinned(
         .map_err(AuthoringFailure::Io)
 }
 
-/// Compile the artifacts and retained questions of one embedded-cell pack together.
 pub(crate) fn compile_local_pack(
     args: &CompileArgs,
     boundary_root: Option<&Path>,
@@ -603,7 +590,6 @@ pub(crate) fn compile_local_pack(
     Ok((artifacts, budget.questions.take().unwrap_or_default()))
 }
 
-/// Compiles a `.ts` authoring file or directory to a canonical JSON artifact array.
 pub(crate) fn compile_source_to_json(
     path: &Path,
     org: &str,
@@ -645,12 +631,10 @@ pub(crate) fn compile_source_to_json(
     }
 }
 
-/// Executes `norn compile`.
 pub(crate) fn execute_compile(args: &CompileArgs) -> CommandOutput {
     execute_compile_with_boundary(args, None)
 }
 
-/// Executes `norn compile` confined strictly within `boundary_root`.
 pub(crate) fn execute_compile_confined(args: &CompileArgs, boundary_root: &Path) -> CommandOutput {
     execute_compile_with_boundary(args, Some(boundary_root))
 }
@@ -679,26 +663,22 @@ fn execute_compile_with_boundary(
     }
 }
 
-/// Executes `norn fmt`.
 pub(crate) fn execute_fmt(args: &FmtArgs) -> CommandOutput {
     fmt::execute_fmt(args)
 }
 
-/// Retired v1 `norn profile` subcommand.
 pub(crate) fn execute_profile(_args: &ProfileArgs) -> CommandOutput {
     CommandOutput::usage_or_io_error(
         "`norn profile` is retired with the v1 authoring compiler; `@norn/authoring/v2` enforces its grammar directly during `norn compile` and `norn check --source`",
     )
 }
 
-/// Retired v1 `norn question` subcommand.
 pub(crate) fn execute_question(_args: &QuestionArgs) -> CommandOutput {
     CommandOutput::usage_or_io_error(
         "`norn question` is retired with the v1 authoring compiler; use `Norn.view` in `@norn/authoring/v2`",
     )
 }
 
-/// Retired v1 `norn dashboard` subcommand.
 pub(crate) fn execute_dashboard(_args: &DashboardArgs) -> CommandOutput {
     CommandOutput::usage_or_io_error(
         "`norn dashboard` is retired with the v1 authoring compiler; use `@norn/authoring/v2`",
@@ -832,13 +812,11 @@ fn compile_check_target(
     }
 }
 
-/// [`execute_check_source_run`] without the compiled candidate artifacts.
 #[cfg(test)]
 pub(crate) fn execute_check_source(req: &CheckSourceRequest<'_>) -> CommandOutput {
     execute_check_source_run(req, crate::red_team::CheckPolicy::default()).output
 }
 
-/// Executes `norn check --source <PATH> [--org <ID> --env <ID>] [--context <FILE>] [--base <PATH>...]`.
 pub(crate) fn execute_check_source_run(
     req: &CheckSourceRequest<'_>,
     policy: crate::red_team::CheckPolicy,

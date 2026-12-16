@@ -1,7 +1,3 @@
-//! RECEIPT-AUTH-BIND-1: action input names evidence; only the host resolves it.
-//! Binding does not consume a receipt. The action commit must fence its acceptance
-//! reads and record consumption atomically; this is not publication authority.
-
 use crate::receipt_decision::{
     AcceptedPins, BindingPins, CommitPinRefusal, CommitPins, ConsumedResult, commit_pins_bind,
     pins_bind,
@@ -13,26 +9,18 @@ use norn_ir::{
 };
 use serde::de::DeserializeOwned;
 
-/// A receipt reference admitted from action JSON; no receipt body is accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiptReference(Digest);
 
-/// Invalid action-side receipt argument.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReferenceError {
-    /// Receipt bodies and other structured values are never authority.
     #[error("action.receipt_body_forbidden")]
     BodyForbidden,
-    /// A reference must be a content digest, never a mutable identifier.
     #[error("action.receipt_reference_invalid")]
     InvalidDigest,
 }
 
 impl ReceiptReference {
-    /// Admit only a digest string, refusing a supplied body even if it is valid.
-    ///
-    /// # Errors
-    /// A structured body, non-string value, or malformed content digest.
     pub fn parse(value: &RuntimeValue) -> Result<Self, ReferenceError> {
         let RuntimeValue::String(text) = value else {
             return Err(ReferenceError::BodyForbidden);
@@ -47,97 +35,59 @@ impl ReceiptReference {
         Ok(Self(digest))
     }
 
-    /// Immutable receipt identity the host must resolve.
     #[must_use]
     pub const fn digest(&self) -> &Digest {
         &self.0
     }
 }
 
-/// A host-scoped lookup of already authenticated, reconciled receipt evidence.
 pub enum ReceiptResolution<'a> {
-    /// No accepted receipt in the current tenant/world/authority context.
     Unknown,
-    /// A prior action already consumed this receipt; exact action retries are
-    /// handled by normal commit idempotency before this binding is evaluated.
     Replayed,
-    /// Authentic receipt and its persisted reconciliation acceptance.
     Accepted {
-        /// Acceptance produced by the existing result reconciliation path.
         acceptance: &'a Acceptance,
-        /// Receipt authenticated and retained by the host, never action JSON.
         receipt: &'a FunctionReceipt,
     },
 }
 
-/// The existing host receipt store supplies authentication and scope checks.
-/// Implementations must resolve persisted acceptance and consumption state;
-/// they must never manufacture acceptance from the action's input payload.
 pub trait AcceptedReceiptStore {
-    /// Host storage failure.
     type Error;
-    /// Resolve within current tenant, world and authority; inaccessible evidence
-    /// is `Unknown`. The accepting action must fence this read at commit.
-    ///
-    /// # Errors
-    /// Host storage or authentication failure.
     fn resolve(&self, reference: &Digest) -> Result<ReceiptResolution<'_>, Self::Error>;
 }
 
-/// A refused binding cannot supply a typed result or acceptance to an action.
 #[derive(Debug, thiserror::Error)]
 pub enum ReceiptBindingError<E> {
-    /// Reference is absent or inaccessible.
     #[error("action.receipt_unknown")]
     Unknown,
-    /// Receipt was consumed by an earlier action.
     #[error("action.receipt_replayed")]
     Replayed,
-    /// Stored acceptance and requested/actual receipt identities disagree.
     #[error("action.receipt_binding_mismatch")]
     Mismatch,
-    /// Only accepted successful results can become checked action inputs.
     #[error("action.receipt_not_accepted")]
     NotAccepted,
-    /// The accepted summary does not decode to the action's declared result type.
     #[error("action.receipt_result_type")]
     ResultType,
-    /// Canonical identity cannot be computed.
     #[error("receipt identity: {0}")]
     Canonical(#[from] norn_ir::canonical::CanonicalJsonError),
-    /// Host refused the lookup.
     #[error("receipt store: {0}")]
     Store(E),
 }
 
-/// RECEIPT-EFFECT-1: why an action call cannot consume its receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReceiptRefusal {
-    /// The input supplied a body, not a reference.
     BodyForbidden,
-    /// The reference is not a content digest.
     ReferenceInvalid,
-    /// The host does not support receipt effects, or the acceptance needs
-    /// fences this path has not qualified.
     EffectUnsupported,
-    /// No accepted receipt is visible under this reference.
     Unknown,
-    /// An earlier action consumed the receipt.
     Replayed,
-    /// The receipt's pins disagree with its acceptance or declaration.
     BindingMismatch,
-    /// The receipt is not an accepted success.
     NotAccepted,
-    /// The accepted summary does not fit the declared bindings.
     ResultType,
-    /// The receipt belongs to another run or generation.
     RunMismatch,
-    /// The receipt's delivery is no longer pending at commit.
     NotPending,
 }
 
 impl ReceiptRefusal {
-    /// Stable `action.receipt_*` code.
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
@@ -154,8 +104,6 @@ impl ReceiptRefusal {
         }
     }
 
-    /// The refusal's category: an unknown receipt is indistinguishable from
-    /// an invisible one; consumption races are conflicts.
     #[must_use]
     pub const fn category(self) -> crate::refusal::RefusalCategory {
         use crate::refusal::RefusalCategory;
@@ -174,10 +122,6 @@ impl ReceiptRefusal {
 }
 
 impl<E> ReceiptBindingError<E> {
-    /// The receipt refusal, or the host failure, which is never a refusal.
-    ///
-    /// # Errors
-    /// The host's own failure ([`ReceiptBindingError::Store`]).
     pub fn into_refusal(self) -> Result<ReceiptRefusal, E> {
         match self {
             Self::Unknown => Ok(ReceiptRefusal::Unknown),
@@ -199,7 +143,6 @@ impl From<ReferenceError> for ReceiptRefusal {
     }
 }
 
-/// A checked digest/result pair, retaining reconciliation reads for the commit.
 #[derive(Debug)]
 pub struct ReceiptBinding<T> {
     digest: Digest,
@@ -211,39 +154,27 @@ pub struct ReceiptBinding<T> {
 }
 
 impl<T> ReceiptBinding<T> {
-    /// The authenticated receipt's `Run` and generation.
     #[must_use]
     pub const fn run(&self) -> &RunRef {
         &self.run
     }
 
-    /// The Function manifest the authenticated receipt executed.
     #[must_use]
     pub const fn manifest(&self) -> &Digest {
         &self.manifest
     }
 
-    /// Pin the exact receiving action id bound at connector dispatch time.
     #[must_use]
     pub fn with_receiving_action(mut self, action_id: String) -> Self {
         self.receiving_action = Some(action_id);
         self
     }
 
-    /// The bound receiving action id, if this receipt came from a bound
-    /// connector command.
     #[must_use]
     pub fn receiving_action(&self) -> Option<&str> {
         self.receiving_action.as_deref()
     }
 
-    /// RUN-BIND-1 plus connector receiver binding: verify manifest, target run,
-    /// generation, and (when bound at dispatch) the receiving action id.
-    ///
-    /// # Errors
-    /// [`ReceiptRefusal::BindingMismatch`] for another manifest or receiving
-    /// action, then [`ReceiptRefusal::RunMismatch`] for another run or
-    /// generation.
     pub(crate) fn check_commit_for_action(
         &self,
         declared_manifest: &Digest,
@@ -259,13 +190,6 @@ impl<T> ReceiptBinding<T> {
         Ok(())
     }
 
-    /// RUN-BIND-1: the receipt binds exactly the action's commit: it executed
-    /// `declared_manifest`, under `target_run`, at the generation its result
-    /// record and command state carry.
-    ///
-    /// # Errors
-    /// [`ReceiptRefusal::BindingMismatch`] for another manifest, then
-    /// [`ReceiptRefusal::RunMismatch`] for another run or generation.
     pub(crate) fn check_commit(
         &self,
         declared_manifest: &Digest,
@@ -286,21 +210,12 @@ impl<T> ReceiptBinding<T> {
         })
     }
 
-    /// Move the typed result and its exact receipt/acceptance pins into preparation.
     #[must_use]
     pub fn into_parts(self) -> (Digest, T, Acceptance) {
         (self.digest, self.result, self.acceptance)
     }
 }
 
-/// Resolve a reference through the host and bind only its authenticated result.
-/// RECEIPT-AUTH-BIND-1 includes the full receipt digest, successful reconciliation,
-/// command/generation/attempt and deterministic result identity. Ordinary action
-/// JSON never supplies receipt evidence. Consumption still belongs to the commit.
-///
-/// # Errors
-/// Unknown/replayed evidence, mismatched acceptance/digests, failure outcomes,
-/// wrong result type, canonicalization or host storage failure.
 pub fn bind_receipt<T: DeserializeOwned, S: AcceptedReceiptStore>(
     store: &S,
     reference: &ReceiptReference,

@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-/** Acquire checksum-pinned interoperability test schemas outside the source tree. */
 import { homedir } from "node:os"
 import { basename, join, relative, resolve } from "node:path"
 import { inflateRawSync } from "node:zlib"
@@ -174,7 +173,6 @@ function readZipMembers(raw: Uint8Array): Effect.Effect<Map<string, Uint8Array>,
   return Effect.try({
     try: () => {
       const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
-      // Locate End of Central Directory (0x06054b50) scanning backwards from the end.
       const minEocd = Math.max(0, raw.byteLength - 22 - 65535)
       let eocdOffset = -1
       for (let pos = raw.byteLength - 22; pos >= minEocd; pos--) {
@@ -223,7 +221,6 @@ function readZipMembers(raw: Uint8Array): Effect.Effect<Map<string, Uint8Array>,
   })
 }
 
-/** An archive pin lists the members tests read, each with its own digest; only those members are written, under plain names. */
 export function extract(
   raw: Uint8Array,
   pin: InteropPin,
@@ -288,8 +285,6 @@ export function acquireInterop(
     const lockText = yield* readFileText(lockPath)
     const lock = yield* parseLockFile(lockText)
     const items = Object.entries(lock.interop)
-    // Bound simultaneous requests across the independent schema hosts.
-    // Publish and extract in lockfile order, propagating each worker error.
     const loaded = yield* Effect.all(
       items.map(([name, pin]) => loadPin(name, pin, opts)),
       { concurrency: 4 },

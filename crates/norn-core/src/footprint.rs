@@ -1,7 +1,3 @@
-//! Read footprints: the may-read prefetch set, the result's data and control
-//! dependencies, and the link hops both traverse. A read through an alias the
-//! environment does not declare fails closed to a whole-alias footprint.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::LinkId;
@@ -10,13 +6,10 @@ use norn_ir::v2::idx::{TableId, ValueId};
 
 use crate::tally;
 
-/// Read paths grouped by source, with fail-closed aliases and link hops.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReadSet {
     pub by_source: FootprintMap,
-    /// Aliases the environment does not declare: the whole alias is read.
     pub whole_aliases: BTreeSet<String>,
-    /// Every link-hop prefix a path traverses, per alias.
     pub link_hops: BTreeSet<(String, Vec<LinkId>)>,
 }
 
@@ -59,26 +52,20 @@ impl ReadSet {
             })
     }
 
-    /// Whether every read and presence check of `executed` is in this set.
     #[must_use]
     pub fn covers(&self, executed: &Footprint) -> bool {
         executed.reads.iter().all(|path| self.holds(path, false))
             && executed.exists.iter().all(|path| self.holds(path, true))
     }
 
-    /// Whether `path` is covered as an existence probe without allocating a
-    /// temporary [`Footprint`].
     pub(crate) fn covers_exists(&self, path: &ReadPath) -> bool {
         self.holds(path, true)
     }
 }
 
-/// The static footprints of one program.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Footprints {
-    /// Every path any evaluation may read.
     pub prefetch: ReadSet,
-    /// The paths the result depends on, by data or control flow.
     pub output: ReadSet,
 }
 

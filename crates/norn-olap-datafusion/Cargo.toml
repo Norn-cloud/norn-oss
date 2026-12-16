@@ -26,7 +26,7 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["raw_value"] }
 tokio = { version = "1.53.1", features = ["rt", "sync", "time"] }
 datafusion = { version = "=55.3.0", default-features = false, features = ["parquet", "recursive_protection", "sql"] }
-parquet = { version = "=59.3.3", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2", "brotli"] }
+parquet = { version = "=59.3.3", default-features = false, features = ["arrow", "snap", "zstd"] }
 futures = { version = "0.3.34", default-features = false, features = ["std", "executor"] }
 unicode-normalization = "=0.1.26"
 jiff = { version = "=0.2.37", default-features = false, features = ["std"] }

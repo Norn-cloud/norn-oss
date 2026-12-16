@@ -9,7 +9,6 @@ function nfc(text: string): string {
   }), error => error)
 }
 
-// Rust's str::cmp orders Unicode scalar values. JS's default orders UTF-16 code units.
 function scalarOrder(left: string, right: string): number {
   let index = 0
   while (index < left.length && index < right.length) {
@@ -21,19 +20,16 @@ function scalarOrder(left: string, right: string): number {
   return left.length - right.length
 }
 
-/** Norn1 canonical JSON, as used by norn-canonical for the output-manifest commitment. */
 export function canonicalJson(value: unknown): string {
   let expansionBytes = 0
 
   function decimal(token: string): string {
     return Result.getOrThrowWith(Result.gen(function* () {
-      // Inputs are finite JS number spellings or validated JSON.rawJSON number tokens.
       const [, sign, integer, fraction = "", exponent = "0"] = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(token)!
       const digits = integer! + fraction
       const start = digits.search(/[1-9]/)
       const power = Number(exponent)
       if (!Number.isSafeInteger(power)) {
-        // An i64 exponent has at most 19 significant digits. Bound the BigInt conversion, too.
         const digits = exponent.replace(/^[+-]?0*/, "")
         if (digits.length > 19) return yield* Result.fail(new RangeError("decimal exponent exceeds Norn1 limit"))
         const exact = BigInt((exponent.startsWith("-") ? "-" : "") + digits)

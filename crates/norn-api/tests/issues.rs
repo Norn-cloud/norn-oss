@@ -1,12 +1,3 @@
-//! End-to-end HTTP and MCP integration tests for Agent Self-Reporting V1 (#407)
-//! over post-Wave-C [`norn_api::CellRuntime`]:
-//! - Governed `POST /v1/issues/report` and MCP `report_issue` projection
-//! - Fail-closed server-side receipt binding (unknown, cross-principal, cross-tenant)
-//! - Strict schema enforcement (zero free-text body, zero untrusted metadata)
-//! - Retry-inflation deduplication & deterministic root-cause Issue clustering/ranking
-//! - Authenticated `GET /v1/issues` & `GET /v1/issues/{id}` isolation and filtering
-//! - Keyed receipt handle disclosure and fail-closed short-key handling
-
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
     clippy::unwrap_used,
@@ -564,7 +555,6 @@ fn disclosure_runtime_projects_keyed_handles_and_refuses_self_report_receipt() {
     );
     assert_eq!(detail["reports"][0]["receiptId"], expected_keyed);
 
-    // Self-report receipt itself must be refused if supplied back as receiptId.
     let self_report_raw = {
         let store = seeded.reopen_store();
         let reader = store.read();
@@ -636,7 +626,6 @@ fn issues_routes_enforce_authz_methods_and_route_table() {
     let runtime = seeded.open_runtime();
     let viewer = guest();
 
-    // Authz precedes body decoding: unauthenticated malformed JSON gets 403, not 400.
     let unauth_post = dispatch(
         &runtime,
         "POST",

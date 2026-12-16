@@ -1,10 +1,3 @@
-//! T2 policy admission: parse and strictly validate compiled policies against
-//! the composed schema.
-//!
-//! Only policies compiled from `AccessIR` are admitted: admission is
-//! crate-private, so hand-written Cedar cannot bypass the mandatory scope
-//! conjunct.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -16,24 +9,15 @@ use crate::narrow::SchemaNarrower;
 
 const NARROW_VALIDATION_THRESHOLD: usize = 4;
 
-/// One compiled Cedar policy: its id and source text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledPolicy {
     pub(crate) id: String,
-    /// Source `AccessIR` policy identity. Kept separately because Cedar ids
-    /// combine this with the rule id and the source ids need not be splittable.
     pub(crate) source_policy_id: String,
-    /// Source `AccessIR` rule identity.
     pub(crate) source_rule_id: String,
-    /// Cedar resource entity type pinned in the policy head.
     pub(crate) resource_type: String,
-    /// `AccessIR` action ids pinned in the policy head.
     pub(crate) actions: Vec<String>,
     pub(crate) text: String,
-    /// Validation-only policy pinning the three `scope` types to
-    /// `Norn::Scope`; never admitted.
     pub(crate) scope_probe: String,
-    /// Whether this generated policy reads the PDP-owned relationship signal.
     pub(crate) uses_entitlements: bool,
 }
 
@@ -73,61 +57,64 @@ impl CompiledPolicy {
 }
 
 #[derive(Debug)]
+struct AdmittedPolicyMeta {
+    id: Arc<str>,
+    source_policy_id: Arc<str>,
+    source_rule_id: Arc<str>,
+}
+
+#[derive(Debug)]
 struct ValidatedPolicySetInner {
-    policies: Vec<CompiledPolicy>,
-    policy_positions: HashMap<String, usize>,
+    policies: Vec<AdmittedPolicyMeta>,
+    policy_positions: HashMap<Arc<str>, usize>,
     set: PolicySet,
-    schema: AuthzSchema,
+    schema: Arc<crate::base::RuntimeAuthzSchema>,
     uses_entitlements: bool,
 }
 
-/// A policy set that parsed and passed strict Cedar validation against an
-/// [`AuthzSchema`] with no errors and no warnings.
-///
-/// This is the input the kernel PDP evaluates; the schema it
-/// was validated against travels with it so request validation uses the same
-/// schema. Policies keep compile order. Cloning is O(1) via shared ownership.
 #[derive(Debug, Clone)]
 pub struct ValidatedPolicySet {
     inner: Arc<ValidatedPolicySetInner>,
 }
 
 impl ValidatedPolicySet {
-    /// Number of policies.
     #[must_use]
     pub fn len(&self) -> usize {
         self.inner.policies.len()
     }
 
-    /// Whether the set is empty. An empty set denies every request.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.inner.policies.is_empty()
     }
 
-    /// Policy ids in compile order.
     pub fn policy_ids(&self) -> impl Iterator<Item = &str> {
-        self.inner.policies.iter().map(|policy| policy.id.as_str())
+        self.inner.policies.iter().map(|policy| policy.id.as_ref())
     }
 
-    /// Source `AccessIR` identities for one exact Cedar policy id.
     pub(crate) fn source_ids(&self, cedar_policy_id: &str) -> Option<(&str, &str)> {
         let policy = self
             .inner
             .policies
             .get(*self.inner.policy_positions.get(cedar_policy_id)?)?;
-        Some((&policy.source_policy_id, &policy.source_rule_id))
+        Some((
+            policy.source_policy_id.as_ref(),
+            policy.source_rule_id.as_ref(),
+        ))
     }
 
-    /// The whole set as Cedar source text, in compile order, one blank line
-    /// between policies. Deterministic; used for goldens and receipts.
     #[must_use]
     pub fn to_cedar(&self) -> String {
-        let texts: Vec<&str> = self
+        let texts: Vec<String> = self
             .inner
             .policies
             .iter()
-            .map(|policy| policy.text.as_str())
+            .filter_map(|policy| {
+                self.inner
+                    .set
+                    .policy(&PolicyId::new(policy.id.as_ref()))
+                    .map(ToString::to_string)
+            })
             .collect();
         texts.join("\n")
     }
@@ -136,7 +123,7 @@ impl ValidatedPolicySet {
         &self.inner.set
     }
 
-    pub(crate) fn schema(&self) -> &AuthzSchema {
+    pub(crate) fn schema(&self) -> &crate::base::RuntimeAuthzSchema {
         &self.inner.schema
     }
 
@@ -175,8 +162,6 @@ fn parse_policy_into(
     }
 }
 
-/// Parse every compiled policy, then validate the set in strict mode. Every
-/// finding is collected; any finding rejects the whole set.
 pub(crate) fn admit(
     schema: &AuthzSchema,
     policies: Vec<CompiledPolicy>,
@@ -217,17 +202,23 @@ pub(crate) fn admit(
     }
 
     let uses_entitlements = policies.iter().any(|policy| policy.uses_entitlements);
-    let policy_positions = policies
-        .iter()
-        .enumerate()
-        .map(|(position, policy)| (policy.id.clone(), position))
-        .collect();
+    let mut compact_policies = Vec::with_capacity(policies.len());
+    let mut policy_positions = HashMap::with_capacity(policies.len());
+    for (position, policy) in policies.into_iter().enumerate() {
+        let id: Arc<str> = Arc::from(policy.id);
+        policy_positions.insert(Arc::clone(&id), position);
+        compact_policies.push(AdmittedPolicyMeta {
+            id,
+            source_policy_id: Arc::from(policy.source_policy_id),
+            source_rule_id: Arc::from(policy.source_rule_id),
+        });
+    }
     Ok(ValidatedPolicySet {
         inner: Arc::new(ValidatedPolicySetInner {
-            policies,
+            policies: compact_policies,
             policy_positions,
             set,
-            schema: schema.clone(),
+            schema: schema.runtime(),
             uses_entitlements,
         }),
     })
@@ -489,8 +480,6 @@ fn validate_probes_against<'a>(
     Ok(())
 }
 
-/// The validator reports per policy in no promised order; sort so a rejection
-/// is deterministic.
 pub(crate) fn sort_diagnostics(diagnostics: &mut [AuthzDiagnostic]) {
     diagnostics.sort_by(|left, right| {
         (left.policy_id.as_deref(), left.code, left.message.as_str()).cmp(&(

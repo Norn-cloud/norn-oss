@@ -1,40 +1,357 @@
-//! Transactional journal of cell commits for canonical export and restore.
+use std::collections::{BTreeMap, BTreeSet};
 
-use std::collections::BTreeMap;
-
-use norn_ir::RuntimeValue as Value;
+use norn_ir::{FactChange, RuntimeValue as Value};
 use serde::{Deserialize, Serialize};
 
 use crate::codec::{canonical_json, hash_json};
-use crate::engine::{SqlEngine, SqlRow, params};
+use crate::engine::{SqlEngine, SqlRow, SqlValue, params, params_ref};
 use crate::error::CellError;
-use crate::export::{EXPORT_FORMAT, ExportInitialModelRef, ExportRecord, ExportStorageVersion};
-use crate::model::Model;
-use crate::read::{HostReader, LedgerEntry, to_i64};
-use crate::store::{CommitBatch, Consumption, DefinitionInstallRecord, HostStore, Receipt};
-use crate::system::{GENESIS_HASH, META};
+use crate::export::{
+    EXPORT_FORMAT, ExportInitialModel, ExportInitialModelRef, ExportRecord, ExportStorageVersion,
+};
+use crate::model::{Model, ModelDefinitionSnapshot};
+use crate::read::{
+    HostReader, LedgerEntry, decode_receipts, definition_by_version, to_i64, to_u64,
+};
+use crate::store::{
+    CommitBatch, Consumption, DefinitionInstallRecord, DefinitionReadmission, EffectRow,
+    FactWriteRow, HostStore, InstalledDefinitionSet, LinkChange, MarkingDeclassification, Receipt,
+    WriteRead,
+};
+use crate::system::{GENESIS_HASH, LEDGER, META, RECEIPT};
 
 pub(crate) const JOURNAL_DDL: &str = r#"CREATE TABLE IF NOT EXISTS "_norn_export_journal" (
   "commit_seq" INTEGER NOT NULL PRIMARY KEY, "hash" TEXT NOT NULL, "record" TEXT NOT NULL
 )"#;
 
+pub(crate) const CONTEXT_DDL: &str = r#"CREATE TABLE IF NOT EXISTS "_norn_export_context" (
+  "id" INTEGER NOT NULL PRIMARY KEY,
+  "store_format" TEXT NOT NULL,
+  "ddl_hash" TEXT NOT NULL,
+  "model_hash" TEXT NOT NULL,
+  "bindings_hash" TEXT NOT NULL,
+  "ddl_sql" TEXT NOT NULL,
+  "bindings" TEXT NOT NULL,
+  UNIQUE ("store_format", "ddl_hash", "model_hash", "bindings_hash")
+)"#;
+
+const NORMALIZED_JOURNAL_VERSION: u8 = 2;
+
 pub(crate) fn init(engine: &impl SqlEngine) -> Result<(), CellError> {
-    engine.execute_batch(JOURNAL_DDL)
+    engine.execute_batch(JOURNAL_DDL)?;
+    engine.execute_batch(CONTEXT_DDL)
 }
 
-pub(crate) fn read_record(
+#[derive(Debug, Clone)]
+pub(crate) struct ExportContext {
+    pub(crate) store_format: String,
+    pub(crate) ddl_hash: String,
+    pub(crate) model_hash: String,
+    pub(crate) ddl_sql: String,
+    pub(crate) bindings: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompactBatch {
+    scope: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    writes: Vec<FactWriteRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    marking_reads: Vec<norn_kernel::FactExpectation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    marking_reference_reads: Vec<norn_kernel::FactExpectation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    marking_property_reads: Vec<(norn_kernel::FactExpectation, Vec<String>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    marking_write_reads: Vec<WriteRead>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    marking_predicate_reads: Vec<(norn_ir::ObjectTypeName, Vec<String>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    marking_historical_reads: Vec<norn_kernel::FactExpectation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    marking_derived_properties: Vec<(norn_kernel::FactKey, Vec<String>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    marking_value_reads: Vec<norn_kernel::FactExpectation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    marking_events: Vec<u64>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    marking_action_call_labels: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    facts: Vec<FactChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    marking_declassifications: Vec<MarkingDeclassification>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    links: Vec<LinkChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    effects: Vec<EffectRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    events_override: Option<Vec<Value>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompactDefinitionInstall {
+    version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::store::is_zero")]
+    layout_revision: u64,
+    model: ModelDefinitionSnapshot,
+    diff: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    readmission: Option<DefinitionReadmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retained: Option<crate::retained::RetainedDefinitionChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    riding: Vec<crate::retained::RetainedDefinitionChange>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NormalizedEnvelope {
+    norn_export_journal: u8,
+    context_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous: Option<String>,
+    batch: CompactBatch,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quantity_input: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    consumed_input: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    definition_install: Option<CompactDefinitionInstall>,
+    #[serde(default, skip_serializing_if = "ExportInitialModel::is_none")]
+    initial_model: ExportInitialModel,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::export::is_legacy_storage_version"
+    )]
+    storage_version: ExportStorageVersion,
+}
+
+fn load_context(
+    engine: &impl SqlEngine,
+    context_id: i64,
+    commit_seq: u64,
+    cache: Option<&mut BTreeMap<i64, ExportContext>>,
+) -> Result<ExportContext, CellError> {
+    if let Some(cached) = cache.as_ref().and_then(|map| map.get(&context_id)) {
+        return Ok(cached.clone());
+    }
+    let ctx = engine
+        .query_optional_ref(
+            r#"SELECT "store_format", "ddl_hash", "model_hash", "ddl_sql", "bindings" FROM "_norn_export_context" WHERE "id" = ?1"#,
+            params_ref![context_id],
+            |row| {
+                let ddl_sql = crate::compression::decode_payload(engine, row.get_ref(3)?)?;
+                let bindings_raw: String = row.get(4)?;
+                let bindings: BTreeMap<String, String> = serde_json::from_str(&bindings_raw)?;
+                Ok(ExportContext {
+                    store_format: row.get(0)?,
+                    ddl_hash: row.get(1)?,
+                    model_hash: row.get(2)?,
+                    ddl_sql,
+                    bindings,
+                })
+            },
+        )?
+        .ok_or_else(|| CellError::LedgerCorrupt {
+            seq: commit_seq,
+            reason: "export journal context row is missing".to_owned(),
+        })?;
+    if let Some(map) = cache {
+        map.insert(context_id, ctx.clone());
+    }
+    Ok(ctx)
+}
+
+fn intern_context(
+    engine: &impl SqlEngine,
+    store_format: &str,
+    ddl_hash: &str,
+    model_hash: &str,
+    ddl_sql: &str,
+    bindings: &BTreeMap<String, String>,
+) -> Result<i64, CellError> {
+    let bindings_json = canonical_json(bindings)?;
+    let bindings_hash = hash_json(&bindings_json)?;
+    if let Some(existing) = engine.query_optional_ref(
+        r#"SELECT "id" FROM "_norn_export_context" WHERE "store_format" = ?1 AND "ddl_hash" = ?2 AND "model_hash" = ?3 AND "bindings_hash" = ?4"#,
+        params_ref![store_format, ddl_hash, model_hash, bindings_hash],
+        |r| r.get::<i64>(0),
+    )? {
+        return Ok(existing);
+    }
+    let stored_ddl = crate::compression::encode_payload(ddl_sql, None);
+    engine.execute_ref(
+        r#"INSERT OR IGNORE INTO "_norn_export_context" ("store_format", "ddl_hash", "model_hash", "bindings_hash", "ddl_sql", "bindings") VALUES (?1, ?2, ?3, ?4, ?5, ?6)"#,
+        params_ref![
+            store_format,
+            ddl_hash,
+            model_hash,
+            bindings_hash,
+            stored_ddl,
+            bindings_json
+        ],
+    )?;
+    engine
+        .query_optional_ref(
+            r#"SELECT "id" FROM "_norn_export_context" WHERE "store_format" = ?1 AND "ddl_hash" = ?2 AND "model_hash" = ?3 AND "bindings_hash" = ?4"#,
+            params_ref![store_format, ddl_hash, model_hash, bindings_hash],
+            |r| r.get::<i64>(0),
+        )?
+        .ok_or_else(|| CellError::Engine("export context was not retained".to_owned()))
+}
+
+fn load_commit_receipt(engine: &impl SqlEngine, commit_seq: u64) -> Result<Receipt, CellError> {
+    let seq_sql = to_i64(commit_seq, "commit_seq")?;
+    let rows = engine.query_ref(
+        &format!(
+            "SELECT \"commit_seq\", \"world\", \"idempotency_key\", \"request_hash\", \"receipt\", \"receipt_hash\" FROM \"{RECEIPT}\" WHERE \"commit_seq\" = ?1"
+        ),
+        params_ref![seq_sql],
+    )?;
+    decode_receipts(engine, rows)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| CellError::LedgerCorrupt {
+            seq: commit_seq,
+            reason: "retained receipt row is missing".to_owned(),
+        })
+}
+
+fn load_commit_entries(
     engine: &impl SqlEngine,
     commit_seq: u64,
-) -> Result<Option<ExportRecord>, CellError> {
-    let Some((stored_hash, serialized)): Option<(String, String)> = engine.query_optional(
-        r#"SELECT "hash", "record" FROM "_norn_export_journal" WHERE "commit_seq" = ?1"#,
-        params![to_i64(commit_seq, "commit_seq")?],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?
-    else {
-        return Ok(None);
+    fork_pin: Option<&crate::fork::ForkPin>,
+) -> Result<Vec<LedgerEntry>, CellError> {
+    let seq_sql = to_i64(commit_seq, "commit_seq")?;
+    let rows = engine.query_ref(
+        &format!(
+            "SELECT \"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\" FROM \"{LEDGER}\" WHERE \"commit_seq\" = ?1 ORDER BY \"seq\""
+        ),
+        params_ref![seq_sql],
+    )?;
+    let mut entries = Vec::with_capacity(rows.len());
+    for values in rows {
+        let row = SqlRow(values);
+        let event_raw = crate::compression::decode_payload(engine, row.get_ref(3)?)?;
+        entries.push(LedgerEntry {
+            seq: to_u64(row.get(0)?, "seq")?,
+            commit_seq: to_u64(row.get(1)?, "commit_seq")?,
+            world: row.get(2)?,
+            event: Value::from_json_text(&event_raw)
+                .map_err(|e| CellError::Encoding(e.to_string()))?,
+            prev_hash: row.get(4)?,
+            hash: row.get(5)?,
+            fork_pin: fork_pin.cloned(),
+        });
+    }
+    Ok(entries)
+}
+
+fn reconstruct_normalized(
+    engine: &impl SqlEngine,
+    commit_seq: u64,
+    env: NormalizedEnvelope,
+    ctx_cache: Option<&mut BTreeMap<i64, ExportContext>>,
+) -> Result<ExportRecord, CellError> {
+    if env.norn_export_journal != NORMALIZED_JOURNAL_VERSION {
+        return Err(CellError::LedgerCorrupt {
+            seq: commit_seq,
+            reason: "unsupported normalized export journal version".to_owned(),
+        });
+    }
+    let ctx = load_context(engine, env.context_id, commit_seq, ctx_cache)?;
+    let receipt = load_commit_receipt(engine, commit_seq)?;
+    let entries = load_commit_entries(engine, commit_seq, receipt.body.fork_pin.as_ref())?;
+    let events = match env.batch.events_override {
+        Some(ev) => ev,
+        None => entries.iter().map(|e| e.event.clone()).collect(),
     };
-    let record: ExportRecord = serde_json::from_str(&serialized)?;
+    let batch = CommitBatch {
+        world: receipt.body.world.clone(),
+        scope: env.batch.scope,
+        logical_time: receipt.body.logical_time,
+        idempotency_key: receipt.body.idempotency_key.clone(),
+        consumes: receipt.body.consumed.clone(),
+        quantity: receipt.body.quantity.as_ref().cloned(),
+        quantity_intent: receipt.body.quantity_intent.clone(),
+        writes: env.batch.writes,
+        marking_reads: env.batch.marking_reads,
+        marking_reference_reads: env.batch.marking_reference_reads,
+        marking_property_reads: env.batch.marking_property_reads,
+        marking_write_reads: env.batch.marking_write_reads,
+        marking_predicate_reads: env.batch.marking_predicate_reads,
+        marking_historical_reads: env.batch.marking_historical_reads,
+        marking_derived_properties: env.batch.marking_derived_properties,
+        marking_value_reads: env.batch.marking_value_reads,
+        marking_events: env.batch.marking_events,
+        marking_action_call_labels: env.batch.marking_action_call_labels,
+        facts: env.batch.facts,
+        marking_declassifications: env.batch.marking_declassifications,
+        links: env.batch.links,
+        events,
+        effects: env.batch.effects,
+    };
+    let definition_install = env
+        .definition_install
+        .map(|di| -> Result<DefinitionInstallRecord, CellError> {
+            let mut installed: InstalledDefinitionSet = definition_by_version(engine, di.version)?
+                .ok_or_else(|| CellError::LedgerCorrupt {
+                    seq: commit_seq,
+                    reason: "retained definition version row is missing".to_owned(),
+                })?;
+            installed.layout = di.layout;
+            installed.layout_revision = di.layout_revision;
+            Ok(DefinitionInstallRecord {
+                installed,
+                model: di.model,
+                diff: di.diff,
+                readmission: di.readmission,
+                retained: di.retained,
+                riding: di.riding,
+            })
+        })
+        .transpose()?;
+    Ok(ExportRecord {
+        format: EXPORT_FORMAT.to_owned(),
+        store_format: ctx.store_format,
+        ddl_hash: ctx.ddl_hash,
+        model_hash: ctx.model_hash,
+        ddl_sql: ctx.ddl_sql,
+        bindings: ctx.bindings,
+        previous: env.previous.unwrap_or_else(|| GENESIS_HASH.to_owned()),
+        batch,
+        quantity_input: env.quantity_input,
+        receipt,
+        entries,
+        consumed_input: env.consumed_input,
+        definition_install,
+        initial_model: env.initial_model,
+        storage_version: env.storage_version,
+    })
+}
+
+pub(crate) fn decode_stored_record(
+    engine: &impl SqlEngine,
+    commit_seq: u64,
+    stored_hash: &str,
+    raw_value: &SqlValue,
+    ctx_cache: Option<&mut BTreeMap<i64, ExportContext>>,
+) -> Result<ExportRecord, CellError> {
+    let serialized = crate::compression::decode_payload(engine, raw_value)?;
+    let record: ExportRecord = if serialized.contains("\"nornExportJournal\"") {
+        let env: NormalizedEnvelope =
+            serde_json::from_str(&serialized).map_err(|_err| CellError::LedgerCorrupt {
+                seq: commit_seq,
+                reason: "export journal record does not verify".to_owned(),
+            })?;
+        reconstruct_normalized(engine, commit_seq, env, ctx_cache)?
+    } else {
+        serde_json::from_str(&serialized)?
+    };
     if record.format != EXPORT_FORMAT
         || record.receipt.body.commit_seq != commit_seq
         || record.hash()? != stored_hash
@@ -44,7 +361,31 @@ pub(crate) fn read_record(
             reason: "export journal record does not verify".to_owned(),
         });
     }
-    Ok(Some(record))
+    Ok(record)
+}
+
+pub(crate) fn read_record(
+    engine: &impl SqlEngine,
+    commit_seq: u64,
+) -> Result<Option<ExportRecord>, CellError> {
+    let seq_sql = to_i64(commit_seq, "commit_seq")?;
+    let Some((stored_hash, raw_value)): Option<(String, SqlValue)> = engine.query_optional_ref(
+        r#"SELECT "hash", "record" FROM "_norn_export_journal" WHERE "commit_seq" = ?1"#,
+        params_ref![seq_sql],
+        |row| Ok((row.get(0)?, row.get_ref(1)?.clone())),
+    )?
+    else {
+        return Ok(None);
+    };
+    decode_stored_record(engine, commit_seq, &stored_hash, &raw_value, None).map(Some)
+}
+
+pub(crate) fn head_hash(engine: &impl SqlEngine) -> Result<Option<(u64, String)>, CellError> {
+    engine.query_optional(
+        r#"SELECT "commit_seq", "hash" FROM "_norn_export_journal" ORDER BY "commit_seq" DESC LIMIT 1"#,
+        params![],
+        |row| Ok((to_u64(row.get(0)?, "commit_seq")?, row.get::<String>(1)?)),
+    )
 }
 
 pub(crate) fn consumed_input<E: SqlEngine>(
@@ -159,15 +500,16 @@ pub(crate) fn record<E: SqlEngine>(
     definition_install: Option<&DefinitionInstallRecord>,
     storage_version: Option<u32>,
     entries: &[LedgerEntry],
-) -> Result<(), CellError> {
+) -> Result<String, CellError> {
     let commit_seq = receipt.body.commit_seq;
     let previous = if commit_seq <= 1 {
         GENESIS_HASH.to_owned()
     } else {
+        let prev_seq = to_i64(commit_seq.saturating_sub(1), "previous commit_seq")?;
         engine
-            .query_optional(
+            .query_optional_ref(
                 r#"SELECT "hash" FROM "_norn_export_journal" WHERE "commit_seq" = ?1"#,
-                params![to_i64(commit_seq.saturating_sub(1), "previous commit_seq")?],
+                params_ref![prev_seq],
                 |row| row.get::<String>(0),
             )?
             .unwrap_or_else(|| GENESIS_HASH.to_owned())
@@ -192,20 +534,81 @@ pub(crate) fn record<E: SqlEngine>(
         initial_model: ExportInitialModelRef::from_option(initial_snapshot.as_ref()),
         storage_version: ExportStorageVersion::from_option(storage_version),
     };
-    engine.execute(
+    let export_hash = hash_json(&export)?;
+    let context_id = intern_context(
+        engine,
+        crate::system::STORE_FORMAT,
+        model.ddl_hash(),
+        model.model_hash(),
+        model.ddl_sql(),
+        &bindings,
+    )?;
+    let events_match = batch.events.len() == entries.len()
+        && batch
+            .events
+            .iter()
+            .zip(entries)
+            .all(|(ev, entry)| ev == &entry.event);
+    let compact_batch = CompactBatch {
+        scope: batch.scope.clone(),
+        writes: batch.writes.clone(),
+        marking_reads: batch.marking_reads.clone(),
+        marking_reference_reads: batch.marking_reference_reads.clone(),
+        marking_property_reads: batch.marking_property_reads.clone(),
+        marking_write_reads: batch.marking_write_reads.clone(),
+        marking_predicate_reads: batch.marking_predicate_reads.clone(),
+        marking_historical_reads: batch.marking_historical_reads.clone(),
+        marking_derived_properties: batch.marking_derived_properties.clone(),
+        marking_value_reads: batch.marking_value_reads.clone(),
+        marking_events: batch.marking_events.clone(),
+        marking_action_call_labels: batch.marking_action_call_labels.clone(),
+        facts: batch.facts.clone(),
+        marking_declassifications: batch.marking_declassifications.clone(),
+        links: batch.links.clone(),
+        effects: batch.effects.clone(),
+        events_override: (!events_match).then(|| batch.events.clone()),
+    };
+    let compact_install = definition_install.map(|di| CompactDefinitionInstall {
+        version: di.installed.version,
+        layout: di.installed.layout.clone(),
+        layout_revision: di.installed.layout_revision,
+        model: di.model.clone(),
+        diff: di.diff.clone(),
+        readmission: di.readmission.clone(),
+        retained: di.retained.clone(),
+        riding: di.riding.clone(),
+    });
+    let envelope = NormalizedEnvelope {
+        norn_export_journal: NORMALIZED_JOURNAL_VERSION,
+        context_id,
+        previous: (previous != GENESIS_HASH).then_some(previous),
+        batch: compact_batch,
+        quantity_input: quantity_input.cloned(),
+        consumed_input: consumed_input.cloned(),
+        definition_install: compact_install,
+        initial_model: ExportInitialModel::from_option(initial_snapshot),
+        storage_version: ExportStorageVersion::from_option(storage_version),
+    };
+    let compact_json = canonical_json(&envelope)?;
+    let stored_record = crate::compression::encode_payload_with_conn(
+        engine,
+        &compact_json,
+        Some(model.pack_dictionary()),
+    )?;
+    let cseq_sql = to_i64(commit_seq, "commit_seq")?;
+    engine.execute_ref(
         r#"INSERT INTO "_norn_export_journal" ("commit_seq", "hash", "record") VALUES (?1, ?2, ?3)"#,
-        params![to_i64(commit_seq, "commit_seq")?, hash_json(&export)?, canonical_json(&export)?],
-    )
+        params_ref![cseq_sql, export_hash, stored_record],
+    )?;
+    Ok(export_hash)
 }
 
 impl<E: SqlEngine> HostStore<E> {
-    /// Total commits present in the store's export journal.
     pub fn export_commit_count(&self) -> Result<u64, CellError> {
         self.read().check_history("export reads")?;
         Ok(self.read().next_commit_seq()?.saturating_sub(1))
     }
 
-    /// Return a portable export record after verifying its hash, events, and cell identity.
     pub fn export_record(&self, commit_seq: u64) -> Result<Option<ExportRecord>, CellError> {
         if self
             .fork_pin()

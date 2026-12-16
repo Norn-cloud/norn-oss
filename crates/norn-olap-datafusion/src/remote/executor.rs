@@ -1,6 +1,3 @@
-//! Bounded serverless Apache `DataFusion` executor over [`AuthenticatedLakeStore`],
-//! format adapter abstraction, and as-of latest-version telemetry query planning.
-
 use std::fmt;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -34,27 +31,17 @@ use super::verified_store::{
 };
 use super::{RemoteLakeError, sha256_hex};
 
-/// Default per-query `DataFusion` memory pool limit (32 MiB).
 pub const DEFAULT_MEMORY_POOL_BYTES: u64 = 32 * 1024 * 1024;
-/// Default per-query remote byte fetch ceiling (64 MiB).
 pub const DEFAULT_MAX_BYTES_FETCHED: u64 = 64 * 1024 * 1024;
-/// Default maximum concurrent execution partitions / fan-out workers.
 pub const DEFAULT_MAX_CONCURRENCY: u32 = 4;
-/// Default wall-clock execution deadline in milliseconds (30 seconds).
 pub const DEFAULT_MAX_ELAPSED_MS: u64 = 30_000;
-/// Default `Parquet` footer read hint (4 KiB) to avoid over-fetching small/medium files.
 pub const DEFAULT_PARQUET_METADATA_HINT_BYTES: u32 = 4096;
 
-/// Resource and latency bounds enforced on every remote analytical query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteQueryBudget {
-    /// Maximum `DataFusion` memory pool bytes (`GreedyMemoryPool`).
     pub memory_pool_bytes: u64,
-    /// Maximum remote bytes fetched per query before failing closed.
     pub max_bytes_fetched: u64,
-    /// Maximum concurrent execution partitions or fan-out worker tasks.
     pub max_concurrency: u32,
-    /// Maximum elapsed query duration in milliseconds.
     pub max_elapsed_ms: u64,
 }
 
@@ -70,7 +57,6 @@ impl Default for RemoteQueryBudget {
 }
 
 impl RemoteQueryBudget {
-    /// Validate that all budget limits are strictly positive.
     pub fn validate(&self) -> Result<(), RemoteLakeError> {
         if self.memory_pool_bytes == 0 {
             return Err(RemoteLakeError::InvalidInput(
@@ -96,23 +82,14 @@ impl RemoteQueryBudget {
     }
 }
 
-/// Pluggable columnar file-format adapter for [`RemoteLakeExecutor`].
-///
-/// [`ParquetFormatAdapter`] is the default implementation; additional columnar
-/// formats can implement this trait without altering the verified range-read store
-/// or manifest protocol.
 pub trait FormatAdapter: fmt::Debug + Send + Sync {
-    /// Canonical lowercase format name (e.g. `"parquet"`).
     fn format_name(&self) -> &'static str;
 
-    /// Expected file extension suffix (e.g. `".parquet"`).
     fn file_extension(&self) -> &'static str;
 
-    /// Build a `DataFusion` [`FileFormat`] configured for remote range-read scans.
     fn build_file_format(&self, config: &SessionConfig) -> Arc<dyn FileFormat>;
 }
 
-/// Built-in Apache `Parquet` format adapter with filter pushdown and bounded footer hints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParquetFormatAdapter {
     metadata_size_hint_bytes: Option<u32>,
@@ -127,7 +104,6 @@ impl Default for ParquetFormatAdapter {
 }
 
 impl ParquetFormatAdapter {
-    /// Construct a [`ParquetFormatAdapter`] with an explicit footer read size hint.
     #[must_use]
     pub const fn new(metadata_size_hint_bytes: Option<u32>) -> Self {
         Self {
@@ -157,47 +133,26 @@ impl FormatAdapter for ParquetFormatAdapter {
     }
 }
 
-/// Output batches and remote I/O telemetry returned by [`RemoteLakeExecutor::execute_sql`].
 #[derive(Debug, Clone)]
 pub struct RemoteQueryResult {
-    /// Result Arrow [`RecordBatch`]es produced by the query.
     pub batches: Vec<RecordBatch>,
-    /// Per-query remote I/O, cache, and integrity counters.
     pub telemetry: RemoteIoSnapshot,
-    /// Measured wall-clock query execution duration in milliseconds.
     pub elapsed_ms: u64,
 }
 
-/// Specification for an as-of query that resolves each object's latest committed version
-/// (`commit_seq <= frontier_commit_seq`, excluding tombstones) strictly BEFORE applying
-/// mutable-column filters or aggregations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AsOfQuerySpec {
-    /// Registered SQL table name for the manifest segments.
     pub table_name: String,
-    /// Object identity column partitioned by during latest-version selection.
     pub object_id_column: String,
-    /// Monotonic commit sequence column ordered descending.
     pub commit_seq_column: String,
-    /// Optional boolean tombstone column; rows with `true` are excluded after deduplication.
     pub tombstone_column: Option<String>,
-    /// Optional descending tie-breaker column (e.g. `version`) after `commit_seq`.
     pub tie_breaker_column: Option<String>,
-    /// `SELECT` projection list evaluated after as-of deduplication.
     pub select_sql: String,
-    /// Optional `WHERE` predicate evaluated after as-of deduplication.
     pub where_sql: Option<String>,
-    /// Optional `GROUP BY` expression list evaluated after as-of deduplication.
     pub group_by_sql: Option<String>,
-    /// Optional `ORDER BY` expression list evaluated after as-of deduplication.
     pub order_by_sql: Option<String>,
 }
 
-/// Build the canonical as-of SQL statement for `spec` at `frontier_commit_seq`.
-///
-/// Latest-version selection (`ROW_NUMBER() OVER (PARTITION BY object_id ORDER BY commit_seq DESC)`)
-/// and tombstone exclusion run in dedicated CTEs strictly before any user `WHERE` or `GROUP BY`
-/// clauses so mutable-value predicates can never resurrect superseded versions.
 pub fn build_as_of_sql(
     spec: &AsOfQuerySpec,
     frontier_commit_seq: u64,
@@ -271,7 +226,6 @@ pub fn build_as_of_sql(
     Ok(sql)
 }
 
-/// Stateless, bounded Apache `DataFusion` executor over remote object storage.
 pub struct RemoteLakeExecutor {
     inner_store: Arc<dyn ObjectStore>,
     cache: Arc<VerifiedRangeCache>,
@@ -290,7 +244,6 @@ impl fmt::Debug for RemoteLakeExecutor {
 }
 
 impl RemoteLakeExecutor {
-    /// Construct a [`RemoteLakeExecutor`] backed by [`ParquetFormatAdapter`].
     pub fn new(
         inner_store: Arc<dyn ObjectStore>,
         cache: Arc<VerifiedRangeCache>,
@@ -304,7 +257,6 @@ impl RemoteLakeExecutor {
         )
     }
 
-    /// Construct a [`RemoteLakeExecutor`] with a custom [`FormatAdapter`].
     pub fn with_format_adapter(
         inner_store: Arc<dyn ObjectStore>,
         cache: Arc<VerifiedRangeCache>,
@@ -321,32 +273,26 @@ impl RemoteLakeExecutor {
         })
     }
 
-    /// Configured query budget.
     #[must_use]
     pub const fn budget(&self) -> RemoteQueryBudget {
         self.budget
     }
 
-    /// Borrow the disposable verified range cache shared by this executor.
     #[must_use]
     pub fn cache(&self) -> &Arc<VerifiedRangeCache> {
         &self.cache
     }
 
-    /// Active format adapter name.
     #[must_use]
     pub fn format_name(&self) -> &'static str {
         self.format_adapter.format_name()
     }
 
-    /// Cumulative remote I/O telemetry across all queries run on this executor (including
-    /// failed queries such as corrupt-block rejections).
     #[must_use]
     pub fn telemetry(&self) -> RemoteIoSnapshot {
         self.cumulative_telemetry.snapshot()
     }
 
-    /// Execute a read-only SQL query against the segments pinned by `manifest`.
     pub async fn execute_sql(
         &self,
         manifest: &RemoteLakeManifest,
@@ -394,9 +340,6 @@ impl RemoteLakeExecutor {
         }
     }
 
-    /// Execute an as-of latest-version query against `manifest`, deduplicating by object
-    /// identity at `manifest.snapshot.frontier_commit_seq` and excluding tombstones strictly
-    /// before applying mutable-column filters or aggregations.
     pub async fn query_as_of_telemetry(
         &self,
         manifest: &RemoteLakeManifest,
@@ -469,7 +412,6 @@ impl RemoteLakeExecutor {
     }
 }
 
-/// Validate a SQL identifier (table or column name) to prevent SQL injection.
 pub(crate) fn validate_sql_ident(label: &str, ident: &str) -> Result<(), RemoteLakeError> {
     let mut bytes = ident.bytes();
     let Some(first) = bytes.next() else {
@@ -488,7 +430,6 @@ pub(crate) fn validate_sql_ident(label: &str, ident: &str) -> Result<(), RemoteL
     Ok(())
 }
 
-/// Enforce single-statement read-only SQL using `check_read_only_statements`.
 pub(crate) fn enforce_read_only_sql(sql: &str) -> Result<(), RemoteLakeError> {
     if sql.trim().is_empty() {
         return Err(RemoteLakeError::ReadOnlyViolation(

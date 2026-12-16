@@ -1,10 +1,3 @@
-//! Bounded periodic `PASSIVE` WAL checkpoint coordinator for durable `norn serve`.
-//!
-//! Tracks committed writes atomically off the critical path so the background
-//! maintenance thread folds WAL frames with `PRAGMA wal_checkpoint(PASSIVE)`
-//! without stalling concurrent readers or writers, keeping the shutdown
-//! `TRUNCATE` fast and bounded.
-
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -13,12 +6,9 @@ use norn_api::local_cell::{LocalCell, WalCheckpoint};
 
 use super::serve::log;
 
-/// Committed writes between automatic non-blocking `PASSIVE` WAL checkpoints.
 pub(super) const WAL_CHECKPOINT_WRITE_THRESHOLD: u64 = 64;
-/// Maximum interval between `PASSIVE` WAL checkpoints while writes are pending.
 pub(super) const WAL_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Scheduling policy for bounded periodic `PASSIVE` WAL checkpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct WalCheckpointPolicy {
     pub(super) write_threshold: u64,
@@ -38,7 +28,6 @@ impl WalCheckpointPolicy {
     }
 }
 
-/// Non-blocking WAL checkpoint coordinator for durable `norn serve`.
 pub(super) struct WalCheckpointer {
     policy: WalCheckpointPolicy,
     pending_writes: AtomicU64,
@@ -54,8 +43,6 @@ impl WalCheckpointer {
         }
     }
 
-    /// Record one committed write; returns `true` when the write-count threshold
-    /// has been reached and the maintenance thread should wake immediately.
     pub(super) fn record_write(&self) -> bool {
         let count = self
             .pending_writes
@@ -64,7 +51,6 @@ impl WalCheckpointer {
         count >= self.policy.write_threshold
     }
 
-    /// Run a non-blocking `PASSIVE` WAL checkpoint if the policy says one is due.
     pub(super) fn maybe_checkpoint(
         &self,
         cell: &LocalCell,

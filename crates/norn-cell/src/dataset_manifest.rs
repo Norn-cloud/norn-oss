@@ -1,22 +1,13 @@
-//! Dataset manifest event type and pin types shared with analytics engines.
-
 use serde::{Deserialize, Serialize};
 
-/// The ledger event type of a committed manifest.
 pub const MANIFEST_EVENT: &str = "dataset.manifest";
 
-/// Pins identifying the schema, binding, mapping, and law set of a landed dataset.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManifestPins {
-    /// The admitted definitions version.
     pub definitions_version: u64,
-    /// The model's Norn1 hash.
     pub model_hash: String,
-    /// The column binding's pin.
     pub binding: String,
-    /// The admitted mapping (`<artifact id>@<sha256>`).
     pub mapping: String,
-    /// The pin of the laws and invariants that govern the type.
     pub laws: String,
 }

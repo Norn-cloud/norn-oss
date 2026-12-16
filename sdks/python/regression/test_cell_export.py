@@ -39,11 +39,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Norn-Snapshot", "c42")
             self.send_header("Norn-Withheld-Rows", "1")
         elif url.path == "/v1/objects/lab.Plain:export":
-            # A host without the engine reads the path as an object route.
             body = b'{"code":"request.invalid","explanation":"unknown query parameter columns"}'
             self.send_response(400)
         elif url.path == "/v1/objects/lab.Bad:export":
-            # The engine exists and refuses this request: not a reason to take the slow path.
             body = b'{"code":"request.invalid","explanation":"column nope is not declared"}'
             self.send_response(400)
         elif url.path == "/v1/objects/lab.Secret:export":

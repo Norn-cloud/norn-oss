@@ -1,6 +1,3 @@
-//! Norn-authored core and standard value types (`core.value_types.entity`,
-//! `std.value_types.entity`).
-
 use norn_ir::{
     ArtifactEnvelope, ArtifactLifecycle, ArtifactPayload, ArtifactProvenance, EntityIrVersion,
     EnumValue, MarkingId, PropertyAdditivity, PropertyConstraints, PropertyType,
@@ -8,9 +5,6 @@ use norn_ir::{
     TextFormat, TimezonePolicy, WholeNumber,
 };
 
-/// Active ISO 4217 currency codes: SIX list one (published 2026-09-17),
-/// excluding `XTS` (testing) and `XXX` (no currency). Matches `ISO_4217` in
-/// `registry/packs/canon/records.ts`.
 pub(super) const ISO_4217: [&str; 176] = [
     "AED", "AFN", "ALL", "AMD", "AOA", "ARS", "AUD", "AWG", "AZN", "BAM", "BBD", "BDT", "BHD",
     "BIF", "BMD", "BND", "BOB", "BOV", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF",
@@ -113,7 +107,6 @@ fn text_type(
     )
 }
 
-/// Norn Core shared value types (`core.value_types.entity`).
 pub(super) fn core_pack() -> Result<ArtifactEnvelope, serde_json::Error> {
     let property_types = vec![
         text_type(
@@ -330,7 +323,6 @@ fn std_identifier_types() -> Vec<PropertyTypeDef> {
     ]
 }
 
-/// Standard identifier and code value types (`std.value_types.entity`).
 pub(super) fn std_pack() -> Result<ArtifactEnvelope, serde_json::Error> {
     let mut property_types = std_temporal_and_currency_types();
     property_types.extend(std_identifier_types());

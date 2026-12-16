@@ -1,6 +1,3 @@
-//! Security, resource-budget, zero-CI ABI, and manifest source regression tests
-//! for native Rust authoring commands in `norn-cli`.
-
 use crate::test_support::{TempWorkspace, tools_norn_ts_root};
 use norn_testkit::hegel::generators as gs;
 use std::path::Path;

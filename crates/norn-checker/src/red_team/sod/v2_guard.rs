@@ -1,21 +1,3 @@
-//! Narrow, sound v2 action-guard separation-of-duties (`SoD`) recognition.
-//!
-//! Credits an unconditional typed actor-equality refusal in a pure v2 action
-//! guard (`norn.v2/1.0.0`) only when:
-//!
-//! 1. **Exact host identity**: `__norn_actor_id` is declared as a text
-//!    `systemParams` entry, is absent from `inputSchema`, and is read directly
-//!    as `Op::Param` without transformation.
-//! 2. **Binding and object alignment**: every non-produce binding writing the
-//!    transitioned lifecycle property is declared in `contract.bindings` for
-//!    the target object type, aligns with `write.objectType`, and is directly
-//!    guarded via a zero-hop `Op::Read` on that exact binding against a
-//!    property proven immutable by [`super::v2_creators::analyze_v2_creators`].
-//! 3. **Unconditional typed refusal**: the guard decodes as a `RulePayloadV3`,
-//!    admits as a total, straight-line Boolean core program over direct
-//!    snapshot reads with no settings or branches, and evaluates to `true`
-//!    whenever `binding.<creator_prop> == __norn_actor_id`.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, CoreEnv};
@@ -49,9 +31,6 @@ struct GuardTarget<'a> {
 
 type TransitionBindings = BTreeMap<(String, String, String), BTreeSet<String>>;
 
-/// Returns `(object_type, lifecycle_prop, transition_id)` tuples for which
-/// pure v2 `action` unconditionally refuses `binding.<creator> == __norn_actor_id`
-/// on every binding that performs the transition.
 pub(super) fn v2_guarded_sod_transitions(
     set: &ExtractedSet,
     action: &ActionRoot,
@@ -250,10 +229,6 @@ pub(super) fn matching_lifecycle_transitions(
     out
 }
 
-/// Returns every non-produce binding of pure v2 `action` that is
-/// unconditionally guarded against self-ratification by either a sound
-/// `refuseIf` actor-equality precondition or a verified v2 `makerChecker`
-/// clause on an immutable host-stamped creator property.
 pub(super) fn v2_guarded_bindings_for_action(
     action: &ActionRoot,
     immutable_creator_props: &BTreeMap<String, BTreeSet<String>>,
@@ -277,8 +252,6 @@ pub(super) fn v2_guarded_bindings_for_action(
     guarded
 }
 
-/// Returns `true` when `action` attempts a v2 actor comparison or `makerChecker`
-/// on a non-produce binding of `object_type` (even if soundness failed).
 pub(super) fn v2_attempted_actor_guard(action: &ActionRoot, object_type: &str) -> bool {
     let Some(v2_action) = is_pure_v2_action(action) else {
         return false;

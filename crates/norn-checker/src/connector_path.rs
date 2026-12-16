@@ -1,13 +1,7 @@
-//! Parsed JSON value paths shared by connector admission and execution.
-
 use std::fmt;
 
 use serde_json::Value;
 
-/// A parsed connector value path.
-///
-/// JSON Pointers are evaluated by `serde_json`; simple paths accept dot
-/// separated object keys and at most one terminal `[index]` per component.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectorValuePath {
     kind: PathKind,
@@ -26,20 +20,13 @@ struct PathComponent {
     index: Option<u64>,
 }
 
-/// A syntax error in a connector value path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectorValuePathError {
-    /// The path or a simple-path component has leading or trailing whitespace.
     WhitespacePadding,
-    /// The path contains a control character.
     ControlCharacter,
-    /// A dot-separated path has an empty component.
     EmptyComponent,
-    /// A JSON Pointer contains a `~` not followed by `0` or `1`.
     InvalidPointerEscape,
-    /// An array index has unmatched brackets, trailing content, or multiple indexes.
     MalformedArrayIndex,
-    /// An array index is not unsigned ASCII digits or does not fit in `u64`.
     InvalidArrayIndex,
 }
 
@@ -61,15 +48,6 @@ impl fmt::Display for ConnectorValuePathError {
 impl std::error::Error for ConnectorValuePathError {}
 
 impl ConnectorValuePath {
-    /// Parse a connector path without resolving it against a particular value.
-    ///
-    /// The empty string and `$` select the root for runtime compatibility.
-    /// Callers that require a member path must reject those two root forms
-    /// separately.
-    ///
-    /// # Errors
-    /// Returns an error when the path has invalid whitespace, control
-    /// characters, pointer escapes, dot components, or array-index syntax.
     pub fn parse(path: &str) -> Result<Self, ConnectorValuePathError> {
         if path.chars().any(char::is_control) {
             return Err(ConnectorValuePathError::ControlCharacter);
@@ -105,7 +83,6 @@ impl ConnectorValuePath {
         })
     }
 
-    /// Resolve this path against a JSON value.
     #[must_use]
     pub fn get<'value>(&self, value: &'value Value) -> Option<&'value Value> {
         match &self.kind {

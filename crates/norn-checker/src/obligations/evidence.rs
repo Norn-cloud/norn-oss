@@ -1,16 +1,12 @@
-//! PROOF-BIND-1: exact evidence identity, never a proof verdict or authority.
-
 use norn_canonical::JsonValue;
 use sha2::{Digest, Sha256};
 
 use super::{Challenge, exact_commitment};
 
-/// PROOF-STALE: old evidence is unknown for changed inputs, never passing evidence.
 pub const STALE_EVIDENCE: &str = "core.laws.stale_evidence";
 const PROFILE_LIMIT: usize = 65_536;
 const RESULT_LIMIT: usize = 1_048_576;
 
-/// Identity of the actual runner, supplied by its trusted controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceTool {
     pub id: String,
@@ -18,7 +14,6 @@ pub struct EvidenceTool {
     pub implementation_sha256: String,
 }
 
-/// Complete run identity. Fields are untrusted wire data, not proof capabilities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidencePins {
     pub challenge_sha256: String,
@@ -29,7 +24,6 @@ pub struct EvidencePins {
     pub seed: u64,
 }
 
-/// A result and its source identity. Deserializing or matching it grants no status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceRecord {
     pub pins: EvidencePins,
@@ -38,17 +32,13 @@ pub struct EvidenceRecord {
     pub result_sha256: String,
 }
 
-/// Pin freshness only. Neither variant means proved, checked or bounded-pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvidenceIdentity {
-    /// All identities match the current checker-owned goal and controller pins.
     Current,
-    /// Stale, malformed or substituted evidence: its assurance remains unknown.
     Unknown,
 }
 
 impl EvidenceIdentity {
-    /// Stable diagnostic for unknown identity.
     #[must_use]
     pub const fn code(self) -> Option<&'static str> {
         match self {
@@ -58,16 +48,11 @@ impl EvidenceIdentity {
     }
 }
 
-/// Why a bounded identity record could not be constructed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvidenceError {
-    /// Invalid tool identity, digest or JSON profile/result.
     Malformed,
-    /// No generated goal at the requested index.
     MissingGoal,
-    /// A profile/result exceeds its byte bound.
     Limit,
-    /// Pins belong to a different source/goal.
     Stale,
 }
 
@@ -105,11 +90,6 @@ fn tool_valid(tool: &EvidenceTool) -> bool {
 }
 
 impl Challenge {
-    /// PROOF-BIND-1: derive run pins only from an existing generated obligation.
-    /// Controller-supplied tool/bounds must describe the real execution; this
-    /// function checks identity/shape, not that a tool actually ran.
-    /// # Errors
-    /// Missing goal, malformed tool/bounds or profile byte limit.
     pub fn evidence_pins(
         &self,
         goal_index: u32,
@@ -146,9 +126,6 @@ impl Challenge {
         })
     }
 
-    /// Bind exact result bytes without interpreting or promoting their status.
-    /// # Errors
-    /// Stale pins, invalid JSON or a result larger than 1 MiB.
     pub fn record_evidence(
         &self,
         pins: &EvidencePins,
@@ -178,11 +155,6 @@ impl Challenge {
         })
     }
 
-    /// PROOF-STALE: compare with freshly derived controller pins. Any mismatch
-    /// yields unknown, including result edits accompanied by stale status text.
-    /// The expected result digest comes independently from the trusted checked
-    /// driver, never from the untrusted record being inspected. Even Current
-    /// authenticates neither the runner nor its claimed result.
     #[must_use]
     pub fn evidence_identity(
         &self,

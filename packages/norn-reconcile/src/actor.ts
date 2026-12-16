@@ -1,11 +1,3 @@
-/**
- * Native Norn runtime bridges for `@norn/reconcile`:
- * 1. `makeNornCellStateStore`: Ring-0 Norn Cell entity adapter implementing `StateStore`.
- * 2. `createReconcilePerformer`: `@norn/sdk` `Performer`-compatible outbox executor with
- *    deterministic summary receipts and domain-vs-transient error classification.
- * 3. `createReconcilerActor`: Ring-1 Rivet Actor controller with single-writer serialization,
- *    fencing token enforcement, live `ReconcileEvent` fan-out, and read-only plan/drift ops.
- */
 import { Cause, Clock, Data, Effect, Layer, Ref, Semaphore } from "effect"
 import { applyPlan, type ApplyOptions, type ApplyResult } from "./apply.ts"
 import { detectDrift, repairDrift, type DriftOptions, type DriftResult } from "./drift.ts"
@@ -37,11 +29,7 @@ import {
   type StateStoreShape,
 } from "./state.ts"
 
-// ---------------------------------------------------------------------------
-// 1. Ring-0 Norn Cell StateStore Adapter
-// ---------------------------------------------------------------------------
-
-/** Minimal Ring-0 Norn Cell key/entity persistence seam. */
+/** Required fields: `listKeys`, `getRecord`, `putRecord`, `deleteRecord`. */
 export interface NornCellEntityAdapter {
   readonly listKeys: (prefix: string) => Effect.Effect<readonly string[], unknown>
   readonly getRecord: (key: string) => Effect.Effect<unknown, unknown>
@@ -70,10 +58,6 @@ function mapCellError(operation: string) {
     })
 }
 
-/**
- * Wrap a Ring-0 Norn Cell entity adapter as a full `StateStore` with `StateAccess`
- * read-only enforcement and deterministic FQN-sorted listing.
- */
 export function makeNornCellStateStore(adapter: NornCellEntityAdapter): {
   readonly store: StateStoreShape
   readonly layer: Layer.Layer<StateStore>
@@ -168,11 +152,7 @@ export function makeNornCellStateStore(adapter: NornCellEntityAdapter): {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 2. `@norn/sdk`-Compatible Performer Bridge
-// ---------------------------------------------------------------------------
-
-/** Structural mirror of `@norn/sdk/performer` `PerformerContext`. */
+/** Required fields: `operationId`, `tenant`, `world`, `run`, `attempt`, `deadlineMillis`, `fencing`, `signal`. */
 export interface ReconcilePerformerContext {
   readonly operationId: string
   readonly tenant: string
@@ -186,6 +166,7 @@ export interface ReconcilePerformerContext {
 
 export type ReconcileOperation = "plan" | "apply" | "destroy" | "drift-detect" | "drift-repair"
 
+/** Required fields: `op`, `stack`, `stage`. Optional fields: `force`, `include`, `exclude`, `only`. */
 export interface ReconcilePerformerInput {
   readonly op: ReconcileOperation
   readonly stack: string
@@ -196,6 +177,7 @@ export interface ReconcilePerformerInput {
   readonly only?: readonly FQN[] | undefined
 }
 
+/** Required fields: `op`, `stack`, `stage`, `operationId`, `eventCount`. Optional fields: `plannedResources`, `plannedDeletions`, `convergedRounds`, `driftedCount`, `missingCount`, `repairedCount`, `recreatedCount`. */
 export interface ReconcilePerformerSummary {
   readonly op: ReconcileOperation
   readonly stack: string
@@ -211,11 +193,6 @@ export interface ReconcilePerformerSummary {
   readonly eventCount: number
 }
 
-/**
- * Terminal domain refusal thrown by the reconcile performer (maps directly to
- * `@norn/sdk` `PerformerError` / `FunctionOutcome.failure`). Transient provider errors
- * are NOT wrapped so the Ring-0 cell's durable alarm retries with the same `operationId`.
- */
 export class ReconcilePerformerError extends Data.TaggedError("ReconcilePerformerError")<{
   readonly code: string
   readonly detail: Readonly<Record<string, unknown>>
@@ -267,6 +244,7 @@ function toTerminalPerformerError(error: unknown): ReconcilePerformerError | und
   return undefined
 }
 
+/** Required fields: `id`, `version`, `manifest`, `resolveSpec`. Optional fields: `applyOptions`. */
 export interface ReconcilePerformerConfig {
   readonly id: string
   readonly version: string
@@ -275,9 +253,6 @@ export interface ReconcilePerformerConfig {
   readonly applyOptions?: ApplyOptions | undefined
 }
 
-/**
- * Create an Effect-native performer handler compatible with `@norn/sdk`'s `defineEffectPerformer`.
- */
 export function createReconcilePerformer(config: ReconcilePerformerConfig): {
   readonly id: string
   readonly version: string
@@ -415,21 +390,19 @@ export function createReconcilePerformer(config: ReconcilePerformerConfig): {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 3. Ring-1 Rivet Actor Controller (single-writer + fencing + live events)
-// ---------------------------------------------------------------------------
-
 export class FencingMismatchError extends Data.TaggedError("FencingMismatchError")<{
   readonly expectedEpoch: number
   readonly receivedEpoch: number
   readonly message: string
 }> {}
 
+/** Required fields: `epoch`, `token`. */
 export interface ActorFencing {
   readonly epoch: number
   readonly token: string
 }
 
+/** Required fields: `actorId`, `busy`, `currentOp`, `lastEpoch`, `lastToken`, `lastCompletedAtMillis`, `totalRuns`, `listenerErrors`. */
 export interface ReconcilerActorStatus {
   readonly actorId: string
   readonly busy: boolean
@@ -443,6 +416,7 @@ export interface ReconcilerActorStatus {
 
 export type ReconcileEventListener = (event: ReconcileEvent) => void
 
+/** Required fields: `actorId`, `status`, `subscribe`, `plan`, `apply`, `destroy`, `driftDetect`, `driftRepair`. */
 export interface ReconcilerActor {
   readonly actorId: string
   readonly status: Effect.Effect<ReconcilerActorStatus>
@@ -474,11 +448,6 @@ export interface ReconcilerActor {
   ) => Effect.Effect<DriftResult, unknown, StateStore | ProviderRegistry>
 }
 
-/**
- * Instantiate a Ring-1 Rivet Actor reconciler controller.
- * Serializes mutating operations (`apply`, `destroy`, `driftRepair`) via a single-permit
- * semaphore, rejects stale fencing epochs, and broadcasts live `ReconcileEvent`s to subscribers.
- */
 export function createReconcilerActor(actorId: string): Effect.Effect<ReconcilerActor> {
   return Effect.gen(function* () {
     const mutex = yield* Semaphore.make(1)

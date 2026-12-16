@@ -1,14 +1,3 @@
-//! V2 action timer delivery (`norn.action.timer/v1`).
-//!
-//! An action timer runs as a dedicated service subject under the active
-//! definitions and ordinary action, row and marking policies. Its successful
-//! action commit consumes precisely the scheduling incarnation. A declared
-//! precondition/conflict refusal, a terminal stale-instance refusal (already
-//! consumed/missing claim, incompatible lifecycle transition, or superseded
-//! pinned deadline) consumes it with an audit event, fenced at the head the
-//! decision read. All other failures (including policy denials, IFC denials,
-//! CAS conflicts, and host errors) leave it pending for due-work backoff.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use http::StatusCode;
@@ -35,22 +24,15 @@ use crate::host::{ActionCell, DevHost};
 use crate::principal::TIMER_KEY_PREFIX;
 use crate::refusal::Refusal;
 
-/// Internal service subject bound while dispatching validated action timers.
 pub const TIMER_PRINCIPAL: &str = "service:norn.timer";
-/// Initial backoff (in milliseconds) after a retryable timer delivery failure.
 pub const STUCK_RETRY_MS: u64 = 5_000;
-/// Maximum backoff (in milliseconds) for repeated retryable timer failures.
 pub const MAX_STUCK_RETRY_MS: u64 = 60_000;
 const MAX_DUE_PER_TURN: usize = 64;
 
-/// Summary of one bounded [`run_due`] sweep over eligible action timers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueWork {
-    /// Number of due action timers resolved (committed or terminally refused).
     pub timers: usize,
-    /// Retryable failures recorded for backoff, paired with their timer id.
     pub failed: Vec<(String, Refusal)>,
-    /// Earliest next eligible timer timestamp (in epoch ms), if any remain.
     pub next: Option<u64>,
 }
 
@@ -95,8 +77,6 @@ struct Delivery<'a> {
     instance_pin: Option<InstancePin<'a>>,
 }
 
-/// The declared v2 `action.timers` entry `(timer_id, target)` and the source
-/// action's optional IANA timezone, if present.
 #[must_use]
 pub fn v2_timer_spec(
     action: &ActionRoot,
@@ -124,11 +104,6 @@ fn v2_declaration(action: &ActionRoot) -> Option<V2ActionDecl> {
         .map(|ext| ext.action)
 }
 
-/// Earliest timestamp (in epoch ms) at which any pending timer is eligible to
-/// fire (accounting for retry backoff), or `None` when no timer is pending.
-///
-/// # Errors
-/// Store or lock failure.
 pub fn next_due<E: SqlEngine>(host: &DevHost<E>) -> Result<Option<u64>, Refusal> {
     let _epoch = host.definition_read()?;
     let cell = host.cell()?;
@@ -138,14 +113,6 @@ pub fn next_due<E: SqlEngine>(host: &DevHost<E>) -> Result<Option<u64>, Refusal>
         .map_err(Refusal::host)
 }
 
-/// Deliver up to a bounded batch of eligible due action timers at `now`.
-///
-/// Successful deliveries and terminal stale-instance refusals consume their
-/// timer incarnation; retryable failures (such as policy denials or CAS
-/// conflicts) leave the timer pending with durable backoff.
-///
-/// # Errors
-/// Store or lock failure outside individual timer delivery refusals.
 pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueWork, Refusal> {
     let _epoch = host.definition_read()?;
     let mut cell = host.cell()?;
@@ -211,11 +178,6 @@ pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueW
     Ok(work)
 }
 
-/// Deliver a single due v2 action timer against `cell` at logical time `now`.
-///
-/// # Errors
-/// Refuses early delivery, invalid/forged timer payloads, unauthorized timer
-/// principals, or retryable execution failures.
 pub(crate) fn deliver<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &mut ActionCell<E>,
@@ -240,7 +202,6 @@ fn decode_due_timer(pending: &norn_cell::PendingTimer) -> Result<DueTimer<Runtim
 }
 
 impl<'a> Delivery<'a> {
-    /// Require the scheduling transaction to have created the named v2 call record.
     fn read<E: SqlEngine>(
         cell: &ActionCell<E>,
         due: &'a DueTimer<RuntimeObject>,
@@ -668,9 +629,6 @@ fn commit_timer_delivery<E: SqlEngine>(
     .map_err(Refusal::host)?
 }
 
-/// Authorize the timer principal against the pinned instance, then detect
-/// whether that instance is missing or its deadline property has been
-/// superseded by a newer update/replacement.
 fn check_instance_pin<E: SqlEngine>(
     cell: &ActionCell<E>,
     (action, contract, kernel_call): (&ActionRoot, &ActionContractV2, &ActionCall<'_>),
@@ -755,9 +713,6 @@ fn check_instance_pin<E: SqlEngine>(
     Ok(None)
 }
 
-/// Whether a v2 domain refusal permanently resolves a timer delivery (as
-/// opposed to transient host/CAS errors, policy denials, or incomplete law
-/// evidence that must retry).
 #[must_use]
 fn is_terminal_timer_refusal(refusal: &norn_kernel::Refusal) -> bool {
     if matches!(
@@ -1327,7 +1282,6 @@ mod tests {
         assert!(matches!(first, ActionOutcome::Committed { .. }));
         assert_eq!(next_due(&host).map_err(refused)?, Some(expected_due));
 
-        // Idempotent replay does not alter or duplicate the scheduled timer.
         let replay = invoke_input(
             &host,
             "clerk",
@@ -1341,19 +1295,16 @@ mod tests {
         assert!(matches!(replay, ActionOutcome::Replayed { .. }));
         assert_eq!(next_due(&host).map_err(refused)?, Some(expected_due));
 
-        // Restart from SQLite on disk preserves the exact persisted absolute instant.
         drop(host);
         let reopened = HostStore::open(&db_path, model, StoreOptions::default())?;
         let host = test_host(reopened, Floor)?;
         assert_eq!(next_due(&host).map_err(refused)?, Some(expected_due));
 
-        // 1ms before the boundary must NOT expire.
         let just_before = expected_due.checked_sub(1).ok_or("underflow")?;
         let early = run_due(&host, LogicalTime::from_millis(just_before)).map_err(refused)?;
         assert_eq!((early.timers, early.next), (0, Some(expected_due)));
         assert_pass_status(&host, "p1", "active")?;
 
-        // At the exact boundary instant, the unused pass expires atomically.
         let work = run_due(&host, LogicalTime::from_millis(expected_due)).map_err(refused)?;
         assert!(
             work.failed.is_empty(),
@@ -1373,13 +1324,9 @@ mod tests {
     #[test]
     fn day_boundary_issuance_replay_restart_and_expiry_across_timezones_and_dst() -> Checked {
         let cases = [
-            // Normal non-UTC local day boundary (EDT -04:00)
             ("America/New_York", "2026-06-15", 1_781_582_400_000_u64),
-            // DST spring-forward skipped midnight (00:00 CST -> 01:00 CDT)
             ("America/Havana", "2026-03-07", 1_772_946_000_000_u64),
-            // DST spring-forward skipped midnight in Brazil (2018-11-04 00:00 -> 01:00)
             ("America/Sao_Paulo", "2018-11-03", 1_541_300_400_000_u64),
-            // DST fall-back repeated midnight (01:00 CDT -> 00:00 CST)
             ("America/Havana", "2026-10-31", 1_793_505_600_000_u64),
         ];
         for (timezone, valid_through, expected_due) in cases {
@@ -1462,8 +1409,8 @@ mod tests {
         let model = store.model().clone();
         let host = test_host(store, Floor)?;
 
-        let day1_due = 1_781_582_400_000_u64; // 2026-06-16T04:00:00Z (after 2026-06-15 EDT)
-        let day2_due = 1_781_668_800_000_u64; // 2026-06-17T04:00:00Z (after 2026-06-16 EDT)
+        let day1_due = 1_781_582_400_000_u64;
+        let day2_due = 1_781_668_800_000_u64;
         let t0 = day1_due.checked_sub(7_200_000).ok_or("underflow")?;
         setup_stale_day_passes(&host, t0, day1_due)?;
 
@@ -1520,7 +1467,7 @@ mod tests {
         };
         let host = test_host(store, authz)?;
 
-        let due = 1_781_582_400_000_u64; // 2026-06-16T04:00:00Z
+        let due = 1_781_582_400_000_u64;
         let issued_at = due.checked_sub(3_600_000).ok_or("underflow")?;
         let _outcome = invoke_input(
             &host,
@@ -1533,7 +1480,6 @@ mod tests {
         )
         .map_err(refused)?;
 
-        // Policy denial must NOT consume the timer; it stays pending with retry backoff.
         let denied = run_due(&host, LogicalTime::from_millis(due)).map_err(refused)?;
         assert_eq!(
             (denied.timers, denied.failed.len(), denied.next),
@@ -1545,7 +1491,6 @@ mod tests {
         );
         assert_pass_status(&host, "p_policy", "active")?;
 
-        // Once policy allows delivery, the retry succeeds and expires the pass.
         deny_timer.store(false, Ordering::Release);
         let retried = run_due(
             &host,
@@ -1654,7 +1599,7 @@ mod tests {
         let store = open_day_pass_store(&db_path, &documents)?;
         let host = test_host(store, Floor)?;
 
-        let expected_due = 1_781_568_000_000_u64; // 2026-06-16T00:00:00Z
+        let expected_due = 1_781_568_000_000_u64;
         let issued_at = expected_due.checked_sub(3_600_000).ok_or("underflow")?;
         {
             let mut cell = host.cell().map_err(refused)?;
@@ -1713,7 +1658,6 @@ mod tests {
         let issued_at = due.checked_sub(3_600_000).ok_or("underflow")?;
         let caller = pass_issuer();
 
-        // Permitted by AccessIR policy (`norn.timer` granted on `passes.expire` and `norn.read`).
         let allowed_docs = day_pass_documents("UTC");
         let allowed_store =
             open_day_pass_store(&dir.path().join("pe-allow.sqlite"), &allowed_docs)?;
@@ -1738,7 +1682,6 @@ mod tests {
         assert_eq!((allowed_work.timers, allowed_work.next), (1, None));
         assert_pass_status(&allowed_host, "p_allow", "expired")?;
 
-        // Forbidden by AccessIR policy (`norn.timer` removed from `passes.expire`).
         let mut denied_docs = day_pass_documents("UTC");
         for doc in &mut denied_docs {
             if doc.get("artifactId").and_then(Value::as_str) == Some("passes.ops.policy")
@@ -1786,7 +1729,7 @@ mod tests {
         let store = open_day_pass_store(&db_path, &day_pass_documents("UTC"))?;
         let host = test_host(store, Floor)?;
 
-        let utc_due = 1_781_568_000_000_u64; // 2026-06-16T00:00:00Z
+        let utc_due = 1_781_568_000_000_u64;
         let issued_at = utc_due.checked_sub(3_600_000).ok_or("underflow")?;
         let _issued = invoke_input(
             &host,
@@ -1819,8 +1762,8 @@ mod tests {
         let store = open_day_pass_store(&db_path, &day_pass_documents("UTC"))?;
         let host = test_host(store, Floor)?;
 
-        let utc_due = 1_781_568_000_000_u64; // 2026-06-16T00:00:00Z
-        let ny_due = 1_781_582_400_000_u64; // 2026-06-16T04:00:00Z
+        let utc_due = 1_781_568_000_000_u64;
+        let ny_due = 1_781_582_400_000_u64;
         let issued_at = utc_due.checked_sub(3_600_000).ok_or("underflow")?;
         let _issued = invoke_input(
             &host,

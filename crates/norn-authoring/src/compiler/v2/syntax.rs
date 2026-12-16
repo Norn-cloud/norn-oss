@@ -1,6 +1,3 @@
-//! The v2 module scope: SDK import bindings, top-level `const` initializers,
-//! closed-record readers and exact literal readers shared by every v2 pass.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::DecimalLiteral;
@@ -16,7 +13,6 @@ use crate::compiler::types::{
 const MAX_CONST_HOPS: usize = 64;
 const MAX_EXACT_INTEGER: i64 = 9_007_199_254_740_991;
 
-/// The SDK export a builder call goes through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Namespace {
     Norn,
@@ -26,7 +22,6 @@ pub(super) enum Namespace {
     Agg,
 }
 
-/// What a local name imported from the SDK stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Import {
     Namespace(Namespace),
@@ -34,7 +29,6 @@ enum Import {
     Collaborative,
 }
 
-/// A top-level definition builder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Builder {
     Rule,
@@ -52,7 +46,6 @@ pub(super) enum Builder {
     Lexicon,
 }
 
-/// The members of one closed object literal, in source order.
 pub(super) struct Record {
     node: P<Node>,
     members: Vec<(&'static str, P<Node>)>,
@@ -77,24 +70,19 @@ impl Record {
     }
 }
 
-/// One object-literal member: its name, its value node, and the property node.
 pub(super) type Entry = (&'static str, P<Node>, P<Node>);
 
-/// The top-level `const` bindings of every file of a module graph, by virtual path.
 pub(super) type Exports = BTreeMap<String, BTreeMap<&'static str, P<Node>>>;
 
-/// Bindings visible to every v2 pass of one module.
 pub(super) struct Scope {
     file: String,
     tool_root: String,
     imports: BTreeMap<&'static str, Import>,
     consts: BTreeMap<&'static str, P<Node>>,
-    /// Bindings imported from sibling files: local name to declared name.
     linked: BTreeMap<&'static str, &'static str>,
 }
 
 impl Scope {
-    /// The scope of `source`; `exports` resolves its relative imports when it is one file of a module graph.
     pub(super) fn new(
         source: P<SourceFile>,
         tool_root: &str,
@@ -148,7 +136,6 @@ impl Scope {
         Ok(scope)
     }
 
-    /// `import { a, b as c } from "./sibling"`: const bindings of a sibling file of the module graph.
     fn link(
         &mut self,
         stmt: P<Node>,
@@ -209,8 +196,6 @@ impl Scope {
         Ok(())
     }
 
-    /// The module-graph binding a top-level identifier names: a local `const`
-    /// or the declared name of an imported one.
     pub(super) fn symbol(&self, name: &'static str) -> Option<&'static str> {
         self.linked
             .get(name)
@@ -282,7 +267,6 @@ impl Scope {
         }
     }
 
-    /// Follows top-level `const` bindings to the expression they name.
     pub(super) fn deref(&self, input: P<Node>) -> P<Node> {
         let mut node = Self::unwrap(input);
         for _ in 0..MAX_CONST_HOPS {
@@ -297,7 +281,6 @@ impl Scope {
         node
     }
 
-    /// The SDK namespace, member name and call node of a builder call.
     pub(super) fn builder_call(
         &self,
         input: P<Node>,
@@ -344,7 +327,6 @@ impl Scope {
         }
     }
 
-    /// The call node of an inline `marking(id, spec)` or `T.protected(id, spec)` wrapper.
     pub(super) fn marking_call(&self, input: P<Node>) -> Option<P<Node>> {
         if let Some((Namespace::Type, "protected", call)) = self.builder_call(input) {
             return Some(call);
@@ -359,7 +341,6 @@ impl Scope {
         .then_some(call)
     }
 
-    /// The call node of an inline `collaborative(spec, options?)` or `T.collaborative(...)` wrapper.
     pub(super) fn collaborative_call(&self, input: P<Node>) -> Option<P<Node>> {
         if let Some((Namespace::Type, "collaborative", call)) = self.builder_call(input) {
             return Some(call);
@@ -374,7 +355,6 @@ impl Scope {
         .then_some(call)
     }
 
-    /// The module file, relative to the tool root.
     pub(super) fn file(&self) -> &str {
         &self.file
     }
@@ -396,7 +376,6 @@ impl Scope {
         }
     }
 
-    /// Every plain `name: value` member of an object literal.
     pub(super) fn entries(&self, input: P<Node>) -> Result<Vec<Entry>, CompileError> {
         let object = self.deref(input);
         if object.kind() != Kind::ObjectLiteralExpression {
@@ -422,7 +401,6 @@ impl Scope {
         Ok(out)
     }
 
-    /// A closed object literal: unknown members and missing required members are refused.
     pub(super) fn record(
         &self,
         input: P<Node>,
@@ -502,7 +480,6 @@ impl Scope {
         }
     }
 
-    /// An integer literal JavaScript represents exactly.
     pub(super) fn integer(&self, input: P<Node>) -> Result<i64, CompileError> {
         let node = self.deref(input);
         let Some((negative, text)) = Self::numeric(node) else {
@@ -548,7 +525,6 @@ impl Scope {
         })
     }
 
-    /// An exact decimal string; a numeric literal is refused as a binary float.
     pub(super) fn decimal(&self, input: P<Node>) -> Result<DecimalLiteral, CompileError> {
         let node = self.deref(input);
         if let Some((negative, text)) = Self::numeric(node) {
@@ -572,7 +548,6 @@ impl Scope {
         Ok(DecimalLiteral(text.to_owned()))
     }
 
-    /// The sign and digits of a (possibly negated) numeric literal.
     pub(super) fn numeric(node: P<Node>) -> Option<(bool, &'static str)> {
         if node.kind() == Kind::NumericLiteral {
             return Some((false, node.text()));
@@ -588,12 +563,10 @@ impl Scope {
     }
 }
 
-/// Whether an import specifier names a sibling file (`./vault`, `../shared/types.ts`).
 pub(super) fn is_relative(specifier: &str) -> bool {
     specifier.starts_with("./") || specifier.starts_with("../")
 }
 
-/// The virtual path a relative specifier names from the file at `from`; `.ts` is implied.
 pub(super) fn resolve(from: &str, specifier: &str) -> Option<String> {
     let mut parts: Vec<&str> = from.split('/').filter(|part| !part.is_empty()).collect();
     parts.pop()?;
@@ -651,13 +624,11 @@ pub(super) fn is_decimal_literal(text: &str) -> bool {
             .is_none_or(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Fraction digits of an exact decimal string.
 pub(super) fn decimal_scale(text: &str) -> usize {
     text.split_once('.')
         .map_or(0, |(_, fraction)| fraction.len())
 }
 
-/// `^[a-z][a-z0-9_]*$`.
 pub(super) fn is_member_id(text: &str) -> bool {
     text.starts_with(|c: char| c.is_ascii_lowercase())
         && text
@@ -665,12 +636,10 @@ pub(super) fn is_member_id(text: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// Dot-separated member ids, at least `min_segments` of them.
 pub(super) fn is_dotted_id(text: &str, min_segments: usize) -> bool {
     text.split('.').count() >= min_segments && text.split('.').all(is_member_id)
 }
 
-/// `namespace.Type`: lower-case dotted segments, then one `PascalCase` name.
 pub(super) fn is_object_type_name(text: &str) -> bool {
     let Some((namespace, name)) = text.rsplit_once('.') else {
         return false;
@@ -680,8 +649,6 @@ pub(super) fn is_object_type_name(text: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// Core binds names structurally. Operator and literal spellings are ordinary
-/// member names here. Keep the slice root reserved.
 pub(super) fn is_core_identifier(text: &str) -> bool {
     text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')

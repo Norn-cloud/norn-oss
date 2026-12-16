@@ -1,10 +1,3 @@
-//! A hash-consed decision DAG compiled under a node budget, and the cursor
-//! that steps it while the caller answers guards.
-//!
-//! `first` and `unique` tables select one arm; a `collect` table compiles to
-//! leaves listing every arm whose patterns hold, evaluated by
-//! [`eval_match_all`] in arm order.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::idx::{ArmId, Idx};
@@ -12,55 +5,35 @@ use norn_ir::v2::matching::{HitPolicyV3, MatchTable};
 
 use crate::analyze::{Budget, Exhausted, classes};
 use crate::domain::{AtomSet, Dom, Matrix, arm_id};
-use crate::{MatchError, Value};
+use crate::{MatchError, MatchScrutinee, Value};
 
-/// Maximum column domain size eligible for an O(1) direct-indexed branch table.
 const DIRECT_TABLE_MAX_ATOMS: usize = 256;
 
-/// Sentinel stored in [`Dispatch::Table`] for atoms unreachable at a node.
 const NO_TARGET: u32 = u32::MAX;
 
-/// Inline stack capacity for cursor column atoms (avoids heap `Vec` for <= 8 columns).
 const INLINE_COLUMNS: usize = 8;
 
-/// How a [`Node::Test`] maps a column atom to its child node id.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Dispatch {
-    /// Direct lookup by `atom` when the column domain has at most 256 atoms;
-    /// unreachable atoms hold [`NO_TARGET`].
     Table(Vec<u32>),
-    /// Fallback for wide domains (> 256 atoms).
-    Branches(Vec<(AtomSet, u32)>),
+    Ranges(Vec<(u32, u32)>),
 }
 
-/// One DAG node. Children always have smaller ids than their parent.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Node {
-    /// Selects the arm, or no arm.
     Leaf(Option<ArmId>),
-    /// Every pattern of `arm` holds: select it if its guard holds, else go on
-    /// at `otherwise`.
     Guard { arm: ArmId, otherwise: u32 },
-    /// Branch on the atom of one column.
     Test { column: usize, dispatch: Dispatch },
-    /// `collect`: every listed arm's patterns hold, in arm order; an arm
-    /// flagged guarded is selected only when its guard holds.
     Collect(Vec<(ArmId, bool)>),
 }
 
-/// One step of evaluating a compiled match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalStep {
-    /// Every pattern of the arm holds; answer its guard with the next
-    /// [`step_match`].
     Guard(ArmId),
-    /// The arm is selected.
     Selected(ArmId),
-    /// No arm matches.
     NoMatch,
 }
 
-/// A match table compiled to a decision DAG.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledMatch {
     collect: bool,
@@ -84,7 +57,6 @@ struct Builder<'m> {
     collect: bool,
 }
 
-/// Membership tests each allowed node may spend splitting columns.
 const WORK_PER_NODE: u64 = 4096;
 
 fn row(matrix: &Matrix, at: usize) -> &[AtomSet] {
@@ -114,8 +86,6 @@ impl Builder<'_> {
         Ok(id)
     }
 
-    /// The node selecting among `rows` (arm positions in source order) for
-    /// values whose atoms lie in `context`.
     fn build(&mut self, rows: &[usize], context: &[AtomSet]) -> Result<u32, MatchError> {
         let key = (rows.to_vec(), context.to_vec());
         if let Some(id) = self.memo.get(&key) {
@@ -140,7 +110,7 @@ impl Builder<'_> {
         };
         let matrix = self.matrix;
         let first_row = row(matrix, *first);
-        let mut open = None;
+        let mut necessary: Vec<usize> = Vec::new();
         for (col, (possible, pattern)) in context.iter().zip(first_row).enumerate() {
             let work = possible
                 .range_count()
@@ -150,33 +120,71 @@ impl Builder<'_> {
                 .charge(work)
                 .map_err(|Exhausted| self.too_large())?;
             if !possible.is_subset(pattern) {
-                open = Some(col);
-                break;
+                necessary.push(col);
             }
         }
-        let Some(column) = open else {
-            let arm = arm_id(*first);
-            if matrix.guarded.get(*first).copied().unwrap_or(false) {
-                let otherwise = self.build(rest, context)?;
-                return self.intern(Node::Guard { arm, otherwise });
+        let column = match necessary.as_slice() {
+            [] => {
+                let arm = arm_id(*first);
+                if matrix.guarded.get(*first).copied().unwrap_or(false) {
+                    let otherwise = self.build(rest, context)?;
+                    return self.intern(Node::Guard { arm, otherwise });
+                }
+                return self.intern(Node::Leaf(Some(arm)));
             }
-            return self.intern(Node::Leaf(Some(arm)));
+            [only] => *only,
+            candidates => self.choose_column(candidates, rows, context)?,
         };
         self.split(rows, context, column)
     }
 
-    /// The `collect` node for `rows` under `context`: rows that miss some
-    /// column drop out, and a column some remaining row covers only in part
-    /// is split until every remaining row holds whole.
+    fn choose_column(
+        &mut self,
+        candidates: &[usize],
+        rows: &[usize],
+        context: &[AtomSet],
+    ) -> Result<usize, MatchError> {
+        let matrix = self.matrix;
+        let mut best_col = candidates.first().copied().unwrap_or(0);
+        let mut best_score = (0_usize, usize::MAX);
+        for &col in candidates {
+            let Some(possible) = context.get(col) else {
+                continue;
+            };
+            let mut non_wild = 0_usize;
+            let mut range_sum = 0_usize;
+            for &at in rows {
+                let Some(pattern) = row(matrix, at).get(col) else {
+                    continue;
+                };
+                let work = possible
+                    .range_count()
+                    .saturating_add(pattern.range_count())
+                    .max(1);
+                self.work
+                    .charge(work)
+                    .map_err(|Exhausted| self.too_large())?;
+                if !possible.is_subset(pattern) {
+                    non_wild = non_wild.saturating_add(1);
+                    range_sum = range_sum.saturating_add(pattern.range_count());
+                }
+            }
+            if non_wild > best_score.0 || (non_wild == best_score.0 && range_sum < best_score.1) {
+                best_score = (non_wild, range_sum);
+                best_col = col;
+            }
+        }
+        Ok(best_col)
+    }
+
     fn expand_collect(&mut self, rows: &[usize], context: &[AtomSet]) -> Result<u32, MatchError> {
         let matrix = self.matrix;
         let mut live = Vec::new();
-        let mut open = None;
+        let mut col_counts = vec![0_usize; context.len()];
         for at in rows {
             let pats = row(matrix, *at);
-            let mut partial = None;
             let mut meets = true;
-            for (col, (possible, pattern)) in context.iter().zip(pats).enumerate() {
+            for (possible, pattern) in context.iter().zip(pats) {
                 let work = possible
                     .range_count()
                     .saturating_add(pattern.range_count())
@@ -188,16 +196,27 @@ impl Builder<'_> {
                     meets = false;
                     break;
                 }
-                if partial.is_none() && !possible.is_subset(pattern) {
-                    partial = Some(col);
-                }
             }
             if meets {
+                for (col, (possible, pattern)) in context.iter().zip(pats).enumerate() {
+                    if !possible.is_subset(pattern)
+                        && let Some(slot) = col_counts.get_mut(col)
+                    {
+                        *slot = slot.saturating_add(1);
+                    }
+                }
                 live.push(*at);
-                open = open.or(partial);
             }
         }
-        if let Some(column) = open {
+        let best_col = col_counts
+            .iter()
+            .enumerate()
+            .filter(|(_, count)| **count > 0)
+            .max_by(|(col_a, count_a), (col_b, count_b)| {
+                count_a.cmp(count_b).then(col_b.cmp(col_a))
+            })
+            .map(|(col, _)| col);
+        if let Some(column) = best_col {
             self.split(&live, context, column)
         } else {
             let arms = live.into_iter().map(|at| {
@@ -208,8 +227,6 @@ impl Builder<'_> {
         }
     }
 
-    /// A test on `column` whose branches narrow `context` to the classes the
-    /// patterns of `rows` induce on it.
     fn split(
         &mut self,
         rows: &[usize],
@@ -271,26 +288,48 @@ impl Builder<'_> {
             }
             Dispatch::Table(targets)
         } else {
-            Dispatch::Branches(branches)
+            let mut spans: Vec<(u32, u32, u32)> = Vec::new();
+            for (set, child) in branches {
+                for &(lo, hi) in set.ranges() {
+                    spans.push((lo, hi, child));
+                }
+            }
+            spans.sort_unstable_by_key(|span| span.0);
+            let mut entries: Vec<(u32, u32)> = Vec::with_capacity(spans.len());
+            let mut cursor = 0_u32;
+            let mut cursor_done = false;
+            for (lo, hi, child) in spans {
+                if !cursor_done && lo > cursor {
+                    let gap_end = lo.saturating_sub(1);
+                    if let Some(last) = entries.last_mut()
+                        && last.1 == NO_TARGET
+                    {
+                        last.0 = gap_end;
+                    } else {
+                        entries.push((gap_end, NO_TARGET));
+                    }
+                }
+                if let Some(last) = entries.last_mut()
+                    && last.1 == child
+                    && !cursor_done
+                    && lo == cursor
+                {
+                    last.0 = hi;
+                } else {
+                    entries.push((hi, child));
+                }
+                if let Some(next) = hi.checked_add(1) {
+                    cursor = next;
+                } else {
+                    cursor_done = true;
+                }
+            }
+            Dispatch::Ranges(entries)
         };
         self.intern(Node::Test { column, dispatch })
     }
 }
 
-/// Compile `table` to a decision DAG of at most `max_nodes` nodes, also
-/// spending at most `max_nodes` subproblem expansions and `max_nodes` × 4096
-/// atom membership tests.
-///
-/// Arms keep source order: under `first` and `unique` the first arm whose
-/// patterns hold is selected, and a guarded arm hands its guard to the
-/// caller ([`EvalStep::Guard`]) and falls through when it fails. A `collect`
-/// table selects every arm whose patterns and guard hold
-/// ([`eval_match_all`]).
-///
-/// # Errors
-///
-/// [`MatchError::TooLarge`] when the DAG needs more nodes or expansions, or
-/// the [`MatchError`] that makes the table ill-typed.
 pub fn compile_match(table: &MatchTable, max_nodes: usize) -> Result<CompiledMatch, MatchError> {
     let collect = match table.hit_policy {
         HitPolicyV3::Collect => true,
@@ -335,23 +374,121 @@ pub fn compile_match(table: &MatchTable, max_nodes: usize) -> Result<CompiledMat
     })
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct MatchColumn<'a>(&'a Dom);
+
+impl MatchColumn<'_> {
+    #[inline]
+    #[must_use]
+    pub fn atom_of_scrutinee(self, value: &MatchScrutinee<'_>) -> Option<u32> {
+        self.0.atom_of_scrutinee(value)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn atom_of_bool(self, flag: bool) -> Option<u32> {
+        self.0.atom_of_bool(flag)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn atom_of_int(self, int: i64) -> Option<u32> {
+        self.0.atom_of_int(int)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn atom_of_dec(self, mantissa: i128, scale: u8) -> Option<u32> {
+        self.0.atom_of_dec(mantissa, scale)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn atom_of_enum(self, name: &str) -> Option<u32> {
+        self.0.atom_of_enum(name)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn atom_of_text(self, text: &str) -> Option<u32> {
+        self.0.atom_of_text(text)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn atom_of_absent(self) -> Option<u32> {
+        self.0.opt_inner().map(|_| 0)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn opt_inner(self) -> Option<Self> {
+        self.0.opt_inner().map(Self)
+    }
+}
+
 impl CompiledMatch {
-    /// The number of distinct DAG nodes.
     #[must_use]
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
 
-    /// The scrutinee columns a source-order first-match evaluation depends on
-    /// to reach `selected` (`None`: no arm): every column that some arm up to
-    /// and including the selected one does not match whole. Values that agree
-    /// on these columns, with the same guard answers, select the same arm.
+    #[must_use]
+    pub fn column_count(&self) -> usize {
+        self.doms.len()
+    }
+
+    #[must_use]
+    pub const fn is_collect(&self) -> bool {
+        self.collect
+    }
+
     #[must_use]
     pub fn inspected_columns(&self, selected: Option<ArmId>) -> &[usize] {
         selected
             .and_then(|arm| usize::try_from(arm.raw()).ok())
             .and_then(|at| self.inspected.get(at))
             .unwrap_or(&self.inspected_all)
+    }
+
+    pub fn collect_candidates_from_atoms(
+        &self,
+        mut atom_of: impl FnMut(usize, MatchColumn<'_>) -> Option<u32>,
+    ) -> Result<&[(ArmId, bool)], MatchError> {
+        let atoms = build_atoms_from_fn(&self.doms, &mut atom_of)?;
+        let mut node = self.root;
+        loop {
+            match self.nodes.get(node_at(node)) {
+                Some(Node::Collect(arms)) => return Ok(arms.as_slice()),
+                Some(Node::Test { column, dispatch }) => {
+                    node = atoms
+                        .get(*column)
+                        .and_then(|atom| dispatch_for(dispatch, atom))
+                        .ok_or(MatchError::BadValue { column: *column })?;
+                }
+                Some(Node::Leaf(_) | Node::Guard { .. }) | None => return Ok(&[]),
+            }
+        }
+    }
+}
+
+fn build_atoms_from_fn(
+    doms: &[Dom],
+    atom_of: &mut impl FnMut(usize, MatchColumn<'_>) -> Option<u32>,
+) -> Result<Atoms, MatchError> {
+    if doms.len() <= INLINE_COLUMNS {
+        let mut data = [0_u32; INLINE_COLUMNS];
+        for (column, (dom, slot)) in doms.iter().zip(data.iter_mut()).enumerate() {
+            *slot = atom_of(column, MatchColumn(dom)).ok_or(MatchError::BadValue { column })?;
+        }
+        let len = u8::try_from(doms.len()).unwrap_or(0);
+        Ok(Atoms::Inline { data, len })
+    } else {
+        let mut vec = Vec::with_capacity(doms.len());
+        for (column, dom) in doms.iter().enumerate() {
+            vec.push(atom_of(column, MatchColumn(dom)).ok_or(MatchError::BadValue { column })?);
+        }
+        Ok(Atoms::Heap(vec))
     }
 }
 
@@ -380,7 +517,6 @@ impl Atoms {
     }
 }
 
-/// An evaluation of one [`CompiledMatch`] over one scrutinee vector.
 #[derive(Debug, Clone)]
 pub struct MatchCursor<'c> {
     compiled: &'c CompiledMatch,
@@ -391,18 +527,53 @@ pub struct MatchCursor<'c> {
 }
 
 impl<'c> MatchCursor<'c> {
-    /// A cursor at the root of `compiled` for `values`, one per column.
-    ///
-    /// # Errors
-    ///
-    /// [`MatchError::CollectPolicy`] for a `collect` DAG (it selects many
-    /// arms: use [`eval_match_all`]), or [`MatchError::ValueCount`] or
-    /// [`MatchError::BadValue`] when `values` do not fit the table's columns.
     pub fn new(compiled: &'c CompiledMatch, values: &[Value]) -> Result<Self, MatchError> {
         if compiled.collect {
             return Err(MatchError::CollectPolicy);
         }
         Self::at_root(compiled, values)
+    }
+
+    pub fn from_scrutinees(
+        compiled: &'c CompiledMatch,
+        values: &[MatchScrutinee<'_>],
+    ) -> Result<Self, MatchError> {
+        if compiled.collect {
+            return Err(MatchError::CollectPolicy);
+        }
+        if values.len() != compiled.doms.len() {
+            return Err(MatchError::ValueCount {
+                expected: compiled.doms.len(),
+                found: values.len(),
+            });
+        }
+        let atoms = build_atoms_from_fn(&compiled.doms, &mut |column, dom| {
+            values.get(column).and_then(|v| dom.atom_of_scrutinee(v))
+        })?;
+        Ok(Self {
+            compiled,
+            atoms,
+            node: compiled.root,
+            awaiting: None,
+            done: None,
+        })
+    }
+
+    pub fn from_atoms(
+        compiled: &'c CompiledMatch,
+        mut atom_of: impl FnMut(usize, MatchColumn<'_>) -> Option<u32>,
+    ) -> Result<Self, MatchError> {
+        if compiled.collect {
+            return Err(MatchError::CollectPolicy);
+        }
+        let atoms = build_atoms_from_fn(&compiled.doms, &mut atom_of)?;
+        Ok(Self {
+            compiled,
+            atoms,
+            node: compiled.root,
+            awaiting: None,
+            done: None,
+        })
     }
 
     fn at_root(compiled: &'c CompiledMatch, values: &[Value]) -> Result<Self, MatchError> {
@@ -447,14 +618,6 @@ impl<'c> MatchCursor<'c> {
     }
 }
 
-/// Advance `cursor` to its next [`EvalStep`]. `guard` answers the guard of
-/// the previous [`EvalStep::Guard`] and must be `None` otherwise. A finished
-/// cursor repeats its final step.
-///
-/// # Errors
-///
-/// [`MatchError::GuardProtocol`] when `guard` is given without a pending
-/// guard or missing with one.
 pub fn step_match(
     cursor: &mut MatchCursor<'_>,
     guard: Option<bool>,
@@ -506,10 +669,13 @@ fn dispatch_for(dispatch: &Dispatch, atom: u32) -> Option<u32> {
             .ok()
             .and_then(|idx| targets.get(idx).copied())
             .filter(|&target| target != NO_TARGET),
-        Dispatch::Branches(branches) => branches
-            .iter()
-            .find(|branch| branch.0.holds(atom))
-            .map(|branch| branch.1),
+        Dispatch::Ranges(entries) => {
+            let at = entries.partition_point(|&(end, _)| end < atom);
+            entries
+                .get(at)
+                .map(|&(_, target)| target)
+                .filter(|&target| target != NO_TARGET)
+        }
     }
 }
 
@@ -517,12 +683,6 @@ fn node_at(id: u32) -> usize {
     usize::try_from(id).unwrap_or(usize::MAX)
 }
 
-/// Evaluate `compiled` over `values` to the selected arm, asking `guard` for
-/// each guard in source order.
-///
-/// # Errors
-///
-/// As [`MatchCursor::new`].
 pub fn eval_match(
     compiled: &CompiledMatch,
     values: &[Value],
@@ -539,14 +699,6 @@ pub fn eval_match(
     }
 }
 
-/// Evaluate `compiled` over `values` to every selected arm in arm order,
-/// asking `guard` for each candidate guard in arm order: all matching arms
-/// for a `collect` table, at most the one selected arm otherwise.
-///
-/// # Errors
-///
-/// [`MatchError::ValueCount`] or [`MatchError::BadValue`] when `values` do
-/// not fit the table's columns.
 pub fn eval_match_all(
     compiled: &CompiledMatch,
     values: &[Value],

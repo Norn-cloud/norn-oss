@@ -1,5 +1,3 @@
-//! Backfill action call type for definition installation compatibility.
-
 use std::collections::BTreeMap;
 
 use norn_kernel::cell_host::JsonObject;

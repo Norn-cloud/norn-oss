@@ -1,5 +1,4 @@
-//! Integration tests for deterministic Ring-1 CRDT frontier sealing into
-//! immutable `core.Evidence` attestation payloads in `norn-cell-rivet`.
+#![doc = module_path!()]
 
 use std::collections::BTreeMap;
 
@@ -212,7 +211,6 @@ fn crdt_frontier_seal_rejects_version_vector_and_driver_tampering() -> Result<()
     malformed_frontier.frontier_b64 = "!!!invalid!!!".to_owned();
     assert!(!malformed_frontier.verify_integrity());
 
-    // Mismatched version_vector vs encoded loro-wire state vector must fail at build time.
     let sv_bytes = encode_loro_state_vector(&vv);
     let mut mismatched_vv = vv;
     mismatched_vv.insert(99, 1);
@@ -228,7 +226,6 @@ fn crdt_frontier_seal_rejects_version_vector_and_driver_tampering() -> Result<()
         Err(CrdtSealError::Malformed(_))
     ));
 
-    // Non-loro driver still binds version_vector into seal_digest and rejects tampering.
     let custom_vv = BTreeMap::from([(7_u64, 42_u64)]);
     let custom_input = CrdtFrontierInput {
         driver: "custom-crdt",

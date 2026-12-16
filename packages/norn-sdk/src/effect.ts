@@ -9,7 +9,6 @@ interface NativeEffect extends EffectFamily {
   readonly effect: Effect.Effect<this["success"], this["error"]>
 }
 
-/** Lift SDK calls into Effect with tagged refusals and interruption through the request signal. */
 export function createEffectNornClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O> = UntypedObjects>(
   client: NornClient<M, O>,
 ) {

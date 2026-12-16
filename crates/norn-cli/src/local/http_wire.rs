@@ -1,10 +1,3 @@
-//! Bounded, strict HTTP/1.1 wire codec and response helpers for `norn dev` and `norn serve`.
-//!
-//! Enforces strict CRLF line endings, RFC 9110 header name tokens (rejecting
-//! whitespace before `:`), ASCII-digit-only `Content-Length` with duplicate
-//! refusal, `Transfer-Encoding` refusal, whole-request deadlines across all
-//! reads, and distinct path vs query percent-decoding.
-
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::net::TcpStream;
@@ -16,13 +9,11 @@ pub(super) use norn_api::runtime::percent_decode_path;
 pub(super) use norn_api::runtime::{HttpRequest, HttpResponse, percent_decode_query};
 use serde_json::json;
 
-/// Maximum accepted HTTP/1.1 request body size (2 MiB).
 const MAX_BODY_BYTES: usize = norn_api::http_server::MAX_BODY_BYTES;
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
 const BODY_CHUNK: usize = 8 * 1024;
 
-/// First value of lowercase header `name`.
 pub(super) fn single_header<'a>(
     headers: &'a BTreeMap<String, Vec<String>>,
     name: &str,
@@ -33,8 +24,6 @@ pub(super) fn single_header<'a>(
         .map(String::as_str)
 }
 
-/// Parse URL query string (`k=v&...`) with query percent-decoding (`+` -> space);
-/// duplicate keys refuse.
 pub(super) fn parse_query(raw: &str) -> Result<BTreeMap<String, String>, String> {
     let mut map = BTreeMap::new();
     if raw.is_empty() {
@@ -54,7 +43,6 @@ pub(super) fn parse_query(raw: &str) -> Result<BTreeMap<String, String>, String>
     Ok(map)
 }
 
-/// Read one bounded, strict HTTP/1.1 request before `deadline`.
 pub(super) fn read_http_request(
     reader: &mut BufReader<&TcpStream>,
     deadline: Instant,
@@ -331,8 +319,6 @@ fn has_disallowed_header_value_byte(value: &str) -> bool {
     value.bytes().any(|b| b == 0x7f || (b < 0x20 && b != b'\t'))
 }
 
-/// Write one HTTP/1.1 response with `connection: close`, omitting body and
-/// `content-length` for `204` and `304` responses.
 pub(super) fn write_http_response(
     mut stream: &TcpStream,
     response: &HttpResponse,
@@ -402,7 +388,6 @@ const fn status_reason(status: u16) -> &'static str {
     }
 }
 
-/// Construct a synthetic `norn/refusal@2` HTTP response.
 pub(super) fn synthetic_refusal(
     status: u16,
     code: &str,
@@ -422,7 +407,6 @@ pub(super) fn synthetic_refusal(
     HttpResponse::json(status, body)
 }
 
-/// Return a `408 Request Timeout` refusal document.
 fn request_timeout_response() -> HttpResponse {
     synthetic_refusal(
         408,
@@ -433,7 +417,6 @@ fn request_timeout_response() -> HttpResponse {
     )
 }
 
-/// Return a `405 Method Not Allowed` refusal with an `Allow` header.
 pub(super) fn method_not_allowed(allowed: &str) -> HttpResponse {
     HttpResponse::method_not_allowed(allowed)
 }

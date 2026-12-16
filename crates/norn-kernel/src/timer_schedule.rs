@@ -1,5 +1,3 @@
-//! Pure timer ordering and deadline arithmetic; the cell owns persistence and authority.
-
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
@@ -51,8 +49,6 @@ verus! {
             },
     {}
 
-    /// Scheduling the same delay at a later clock sample cannot create an
-    /// earlier deadline when both additions are representable.
     proof fn fixed_delay_preserves_deadline_order(
         earlier_sample: u64,
         later_sample: u64,
@@ -81,16 +77,12 @@ const fn eligible(due: u64, sample: u64, floor: u64) -> bool {
     due <= effective_now(sample, floor)
 }
 
-/// The durable ordering fields of a pending timer. One incarnation per id is live.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimerDeadline<'a> {
-    /// Absolute logical deadline in milliseconds.
     pub due: u64,
-    /// Stable timer identity, compared by UTF-8 bytes.
     pub id: &'a str,
 }
 
-/// A failure counts against this incarnation only. A saturated count never wraps.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r >= 1,
@@ -115,7 +107,6 @@ pub const fn retry_attempt(incarnation: u64, previous: Option<(u64, u32)>) -> u3
     }
 }
 
-/// One exponential retry step, capped even if the mathematical sum overflows.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r <= cap,
@@ -133,8 +124,6 @@ pub const fn double_backoff(delay: u64, cap: u64) -> u64 {
     }
 }
 
-/// A retry defers precisely the incarnation that failed. A stale record
-/// cannot postpone a new item that reused its key.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r >= due,
@@ -156,7 +145,6 @@ pub const fn retry_deadline(due: u64, incarnation: u64, retry: Option<(u64, u64)
     }
 }
 
-/// Combine independent wake requests without inventing a deadline or delaying either one.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures first_wake(left, right, r),))]
 pub const fn earliest(left: Option<u64>, right: Option<u64>) -> Option<u64> {
@@ -173,8 +161,6 @@ pub const fn earliest(left: Option<u64>, right: Option<u64>) -> Option<u64> {
     }
 }
 
-/// Bound the dispatched prefix and retain an immediate wake for any overflow.
-/// The host probes one extra item, so the count may be a lower bound.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r.0 <= available,
@@ -191,8 +177,6 @@ pub const fn dispatch_window(available: usize, budget: usize) -> (usize, bool) {
     }
 }
 
-/// A truncated batch needs an immediate continuation. Otherwise wake for
-/// the first outstanding deadline, including an unfinished history scrub.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     more ==> r == Some(now),
@@ -211,7 +195,6 @@ pub const fn wake_after_turn(
     }
 }
 
-/// FLOW-TIME-1: a backwards clock sample never precedes the persisted floor.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r as int == effective_now_spec(sample, floor),
@@ -222,9 +205,6 @@ pub const fn effective_now(sample: u64, floor: u64) -> u64 {
     if sample < floor { floor } else { sample }
 }
 
-/// FLOW-TIME-1: schedule relative to trusted logical time, refusing overflow.
-///
-/// `None` must refuse the whole scheduling commit, never clamp the deadline.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     deadline_spec(sample, floor, after_millis, r),
@@ -233,10 +213,6 @@ pub const fn deadline(sample: u64, floor: u64, after_millis: u64) -> Option<u64>
     effective_now(sample, floor).checked_add(after_millis)
 }
 
-/// FLOW-ORDER-1: select the least eligible `(due, id)` independently of input order.
-///
-/// Selection neither consumes the timer nor grants authority. The caller must
-/// fence its incarnation and consume it atomically with the governed action.
 #[must_use]
 pub fn next_due<'a, 'id>(
     timers: &'a [TimerDeadline<'id>],

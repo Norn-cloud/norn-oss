@@ -1,38 +1,3 @@
-//! Terminating `norn-datalog` red-team analysis + unconstrained-write report (`RED-TEAM-1`).
-//!
-//! Runs purely on admitted IR (zero IO, guaranteed termination via stratified
-//! function-free Datalog over the finite artifact domain).
-//!
-//! 1. **Scope Confinement** (`scope_confinement`): a role that uses a set-scope
-//!    attribute (`in principalAttribute(Attr)`) on at least one rule, yet holds
-//!    another rule grant without checking `Attr` (or an explicit `eq` self-scope)
-//!    on a resource type that carries the scoped property (catches branch/warehouse
-//!    hopping, keyed per `rule_id` so one scoped rule can never mask an unscoped rule).
-//! 2. **Unauthenticated External Settlement** (`unauthenticated_settlements`):
-//!    an action firing a `mode: "fact"` or event-triggered transition on an entity
-//!    (or ancestor) with declared external `events` or outbound `commands` without
-//!    `acceptReceipt`.
-//! 3. **Self-Ratifiable Lifecycle Transition** (`self_ratifiable_transitions`):
-//!    recursive Datalog reachability finding any `fire_transition` action
-//!    reaching a completed, immutable or v2 terminal state without crossing an `SoD` gate
-//!    where one role can both create the object and fire the transition without
-//!    `independentOf` or per-rule `SoD` on a `protected` property.
-//! 4. **Unconstrained Caller Writes** (`unconstrained_writes`): stored
-//!    non-identity, non-lifecycle, non-`protected` properties (including inherited
-//!    properties) written directly from caller input in an `upsert_input_object`
-//!    with zero `Enforced` `LawIR`, `Invariant`, `preconditions`, or `derive`
-//!    referencing them.
-//! 5. **Missing Write Policies** (`missing_write_policies`): mutations of
-//!    governed or stateful entities without declared access coverage.
-//! 6. **Read Scope Broader Than Write** (`read_scope_broader_than_write`): read
-//!    grants missing restrictions shared by every declared write grant for the
-//!    role on the same resource type.
-//!
-//! Fail-closed completeness: any Datalog evaluation error (budget exhaustion,
-//! non-NFC constant) or undecodable artifact envelope is recorded explicitly in
-//! [`RedTeamReport::evaluation_errors`] / [`RedTeamReport::decode_errors`] rather
-//! than silently returning empty findings.
-
 mod admission;
 mod read_scope;
 mod reads;
@@ -62,18 +27,12 @@ use norn_ir::{
 };
 use serde_json::{Map, Value as JsonValue, json};
 
-/// Role granted access to an entity/action without its declared scope attribute.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ScopeConfinementFinding {
-    /// Policy rule id holding the unconstrained grant.
     pub rule_id: String,
-    /// Scoped role holding the unconstrained grant.
     pub role: String,
-    /// Action id granted without the scope predicate.
     pub action_id: String,
-    /// Target resource type on the unconstrained rule.
     pub resource_type: String,
-    /// Principal set attribute checked on other rules for this role.
     pub missing_attribute: String,
 }
 
@@ -89,14 +48,10 @@ impl ScopeConfinementFinding {
     }
 }
 
-/// External `mode: "fact"` transition callable without `acceptReceipt`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UnauthenticatedSettlementFinding {
-    /// Action id firing the `mode: "fact"` transition.
     pub action_id: String,
-    /// Target object type carrying external events or commands.
     pub object_type: String,
-    /// Lifecycle transition id lacking `acceptReceipt`.
     pub transition_id: String,
 }
 
@@ -110,27 +65,14 @@ impl UnauthenticatedSettlementFinding {
     }
 }
 
-/// Diagnostic classification for separation-of-duties findings.
-///
-/// All three classes remain strictly fail-closed at admission until proof is
-/// available, while separating missing policy intent, conservative unknowns,
-/// and demonstrated self-approval or bypass witnesses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SodClassification {
-    /// No typed independence, prior-approval, or emergency-stop policy covers
-    /// this sensitive transition path.
     UnspecifiedPolicy,
-    /// Conservative refusal: static analysis could not prove every required
-    /// independence, binding, or immutability invariant on all paths.
     UnprovenPath,
-    /// Demonstrated violation: a concrete self-approval, bypass, term-mutation,
-    /// cross-object substitution, reopened-cycle, or non-restrictive stop
-    /// witness refutes separation of duties.
     DemonstratedViolation,
 }
 
 impl SodClassification {
-    /// Canonical `snake_case` wire label.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -141,31 +83,17 @@ impl SodClassification {
     }
 }
 
-/// A possible path from a role's transition to a sensitive state.
-/// This is structural reachability, not an execution from an initial state.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SelfRatifiableFinding {
-    /// Role able to both create the object and fire the ratifying transition.
     pub role: String,
-    /// Transition action id lacking `independentOf` or `SoD` resource guard.
     pub action_id: String,
-    /// Target object type with a `protected` creator field.
     pub object_type: String,
-    /// Transition id that can reach a sensitive state.
     pub transition_id: String,
-    /// Lifecycle property checked for this transition.
     pub lifecycle: String,
-    /// An initial-state route to a source of this transition using only
-    /// edges without a recognized gate. Absence does not prove independence.
     pub unguarded_prefix: Option<Vec<String>>,
-    /// A shortest unguarded state path, starting at the transition target.
     pub state_path: Vec<String>,
-    /// Why the last state is sensitive.
     pub sensitivity: &'static str,
-    /// Diagnostic classification distinguishing unspecified policy, unproven
-    /// conservative reachability, and demonstrated violations.
     pub classification: SodClassification,
-    /// Actionable explanation of why this path was refused.
     pub reason: String,
 }
 
@@ -186,15 +114,10 @@ impl SelfRatifiableFinding {
     }
 }
 
-/// Stored property written directly from caller input with zero enforced law,
-/// invariant, precondition, or derivation constraint.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UnconstrainedWriteFinding {
-    /// Upsert action accepting the unconstrained property.
     pub action_id: String,
-    /// Target object type owning the property.
     pub object_type: String,
-    /// Stored property id written directly from caller input.
     pub property: String,
 }
 
@@ -208,12 +131,9 @@ impl UnconstrainedWriteFinding {
     }
 }
 
-/// Governed or sensitive entity type lacking an explicit `norn.read` policy rule.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MissingReadPolicyFinding {
-    /// Entity type governed by write/action policy or carrying protected/marked fields.
     pub object_type: String,
-    /// Why this entity requires an explicit `norn.read` policy.
     pub reasons: Vec<String>,
 }
 
@@ -226,38 +146,25 @@ impl MissingReadPolicyFinding {
     }
 }
 
-/// Complete deterministic red-team & unconstrained-write report.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RedTeamReport {
-    /// Roles that appear scoped on some rules yet hold unscoped grants elsewhere.
     pub scope_confinement: Vec<ScopeConfinementFinding>,
-    /// External `mode: "fact"` transitions callable without `acceptReceipt`.
     pub unauthenticated_settlements: Vec<UnauthenticatedSettlementFinding>,
-    /// Sensitive transitions reachable by a creator role without `SoD`.
     pub self_ratifiable_transitions: Vec<SelfRatifiableFinding>,
-    /// Caller-written stored properties lacking any enforced law, invariant, precondition, or derive.
     pub unconstrained_writes: Vec<UnconstrainedWriteFinding>,
-    /// Write-governed or protected/marked entity types lacking explicit `norn.read` rules.
     pub missing_read_policies: Vec<MissingReadPolicyFinding>,
-    /// Mutations of governed or stateful entity types without declared access coverage.
     pub missing_write_policies: Vec<MissingWritePolicyFinding>,
-    /// Read grants missing restrictions shared by the role's write grants.
     pub read_scope_broader_than_write: Vec<ReadScopeBroaderThanWriteFinding>,
-    /// Datalog evaluation refusals (e.g. budget exhaustion or non-NFC constants).
     pub evaluation_errors: Vec<String>,
-    /// Artifact envelopes that failed decoding during extraction.
     pub decode_errors: Vec<String>,
 }
 
 impl RedTeamReport {
-    /// Returns `true` only when every Datalog program evaluated cleanly and no
-    /// artifact failed decoding.
     #[must_use]
     pub fn is_complete(&self) -> bool {
         self.evaluation_errors.is_empty() && self.decode_errors.is_empty()
     }
 
-    /// Canonical `camelCase` JSON representation for CLI/WASM projections.
     #[must_use]
     pub fn to_json_value(&self) -> JsonValue {
         let mut map = Map::new();
@@ -375,8 +282,6 @@ pub(crate) struct ExtractedSet {
     pub(crate) entity_v2_extensions: BTreeMap<String, norn_ir::JsonValue>,
     pub(crate) interfaces: BTreeMap<String, InterfaceDef>,
     pub(crate) actions: Vec<ActionRoot>,
-    /// Source mappings can create or revise facts independently of action stamps.
-    /// An unresolved writer leaves the entire set of trusted targets unknown.
     observed_types: Option<BTreeSet<String>>,
     pub(crate) policies: Vec<AccessIr>,
     pub(crate) decode_errors: Vec<String>,
@@ -786,7 +691,6 @@ pub(super) fn is_principal_identity_attr(name: &str) -> bool {
     )
 }
 
-/// Executes the advisory red-team checks over an artifact set.
 #[must_use]
 pub fn analyze_red_team(artifacts: &[ArtifactEnvelope]) -> RedTeamReport {
     let set = extract_set(artifacts);

@@ -1,5 +1,3 @@
-// Two upload IDs, each with a durable attempt fence and a first receipt.
-// Worker messages outlive both a retry and the Cell process that launched them.
 module cell_upload_worker {
   type Job = { attempt: int, applied: int, receipt: int }
   type Message = { id: int, attempt: int, payload: int }

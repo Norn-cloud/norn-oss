@@ -1,6 +1,4 @@
 import { checkProtocols, replay } from "./replay.mjs";
-// Compare every retained Quint admission step to the independent Spock model.
-// The prior durable state is the "before" witness of the step properties.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -10,7 +8,6 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 const root = dirname(fileURLToPath(import.meta.url));
-// Check the full retained corpus once before replaying the admission subset.
 const corpus = join(root, "traces");
 const { traces } = JSON.parse(readFileSync(join(corpus, "index.json"), "utf8"));
 assert.deepEqual(readdirSync(corpus).sort(), ["index.json", ...traces.map(t => t.file)].sort());
@@ -48,7 +45,6 @@ assert.equal(proof.outcome.kind, "proved");
 assert.equal(proof.proved, 10);
 assert.equal(proof.passed, true);
 
-// Each fault must break its own obligation, not just fail compilation.
 const folder = mkdtempSync(join(tmpdir(), "admission-"));
 try {
   const source = readFileSync(spec, "utf8");
@@ -65,7 +61,6 @@ try {
     const result = prove(file, status);
     assert.equal(result.outcome.kind, "failed");
     assert.ok(result.failures.some(f => f.target === "State::" + property), property);
-    // An induction counterexample alone need not be reachable.
     const finite = JSON.parse(run(["check", file, "--json", "--workers", "1", "--ignore-expect"], "", status));
     assert.equal(finite.outcome.name, "State::" + property);
     assert.ok(finite.trace.length > 1);
@@ -81,7 +76,6 @@ function durable(d) {
   const receipt = i => ({ input: inputs[i], owner: owners[i], expected: expected[i] });
   const data = { commits, events, effects, a: row(0), b: row(1),
     k0: receipt(0), k1: receipt(1), k2: receipt(2), k3: receipt(3) };
-  // No wildcard or dropped data in the trace projection.
   assert.deepEqual(d, { commits, events, effects, values, versions, inputs, owners, expected });
   for (const v of [commits, events, effects, ...values, ...versions, ...inputs, ...owners, ...expected]) {
     assert.ok(Number.isSafeInteger(v));

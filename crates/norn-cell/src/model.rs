@@ -1,5 +1,3 @@
-//! The projected object model of a cell store.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -21,7 +19,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::IntoDeserializ
 use crate::codec::hash_json;
 use crate::error::CellError;
 
-/// Which index roles a binding requires on one stored property.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BindingIndexMode {
     #[default]
@@ -347,7 +344,6 @@ pub(crate) struct ColumnRef<'a> {
     pub(crate) column: &'a PropertyColumn,
 }
 
-/// The projected object model of one store.
 #[derive(Debug, Clone)]
 pub struct Model {
     inner: Arc<ModelInner>,
@@ -369,6 +365,8 @@ struct ModelInner {
     law_artifacts: Arc<[ArtifactEnvelope]>,
     setting_artifacts: Arc<[ArtifactEnvelope]>,
     definition_work: Arc<norn_kernel::DefinitionWork>,
+    pack_dict: std::sync::OnceLock<crate::compression::PackDictionary>,
+    has_normalized_keys: bool,
 }
 
 macro_rules! model_getters {
@@ -379,7 +377,6 @@ macro_rules! model_getters {
 }
 
 impl Model {
-    /// Project `input` and index it.
     pub fn new(input: &SqliteDdlInput<'_>) -> Result<Self, CellError> {
         Self::build(input, &[], &[], &[], &[], true)
     }
@@ -449,6 +446,11 @@ impl Model {
         let (law_artifacts, setting_artifacts): (Arc<[ArtifactEnvelope]>, Arc<[ArtifactEnvelope]>) =
             (Arc::from(law_artifacts), Arc::from(setting_artifacts));
         let definition_work = Arc::new(norn_kernel::DefinitionWork::default());
+        let has_normalized_keys = effective_objects.values().any(|obj| {
+            obj.keys
+                .iter()
+                .any(|k| k.declared_by == obj.name && !k.normalize.is_empty())
+        });
         Ok(Self {
             inner: Arc::new(ModelInner {
                 schema,
@@ -465,11 +467,12 @@ impl Model {
                 law_artifacts,
                 setting_artifacts,
                 definition_work,
+                pack_dict: std::sync::OnceLock::new(),
+                has_normalized_keys,
             }),
         })
     }
 
-    /// Project `object_types` with shared `property_types`.
     pub fn from_definitions(
         object_types: &[ObjectTypeDef],
         property_types: &[PropertyTypeDef],
@@ -477,7 +480,6 @@ impl Model {
         Self::from_definitions_with_binding_indexes(object_types, property_types, &[], &[])
     }
 
-    /// Project object, property, and interface definitions.
     pub fn from_definitions_with_interfaces(
         object_types: &[ObjectTypeDef],
         property_types: &[PropertyTypeDef],
@@ -486,7 +488,6 @@ impl Model {
         Self::from_definitions_with_binding_indexes(object_types, property_types, interfaces, &[])
     }
 
-    /// Project entity definitions and declared binding query indexes.
     pub fn from_definitions_with_binding_indexes(
         object_types: &[ObjectTypeDef],
         property_types: &[PropertyTypeDef],
@@ -504,6 +505,18 @@ impl Model {
             &[],
             true,
         )
+    }
+
+    #[must_use]
+    pub(crate) fn pack_dictionary(&self) -> &crate::compression::PackDictionary {
+        self.inner
+            .pack_dict
+            .get_or_init(|| crate::compression::build_pack_dictionary(self))
+    }
+
+    #[must_use]
+    pub(crate) fn has_normalized_keys(&self) -> bool {
+        self.inner.has_normalized_keys
     }
 
     #[must_use]
@@ -536,7 +549,6 @@ impl Model {
         self.inner.interfaces.iter()
     }
 
-    /// Apply object-type extensions onto a set of object type definitions.
     pub fn apply_extensions<'a>(
         objects: impl IntoIterator<Item = &'a mut ObjectTypeDef>,
         extensions: Vec<norn_ir::ObjectTypeExtension>,
@@ -561,7 +573,6 @@ impl Model {
         Ok(())
     }
 
-    /// Retain law and setting artifacts from an admitted artifact set.
     pub fn with_governing_laws(self, artifacts: &[ArtifactEnvelope]) -> Result<Self, CellError> {
         let object_types: Vec<_> = self.object_types().cloned().collect();
         Self::build(
@@ -641,7 +652,6 @@ impl Model {
             .ok_or_else(|| CellError::UnknownObjectType(name.to_owned()))
     }
 
-    /// The effective properties of `object_type`, inherited ones included.
     pub fn effective_property_types(
         &self,
         object_type: &str,
@@ -682,7 +692,6 @@ impl Model {
         Ok(markings)
     }
 
-    /// The declared markings of each property of `object_type`.
     pub fn effective_property_markings(
         &self,
         object_type: &str,
@@ -802,7 +811,6 @@ impl Model {
         )
     }
 
-    /// Rebuild a model from an exported typed snapshot.
     pub fn from_snapshot(snapshot: &ModelDefinitionSnapshot) -> Result<Self, CellError> {
         Self::build_snapshot(snapshot, true)
     }

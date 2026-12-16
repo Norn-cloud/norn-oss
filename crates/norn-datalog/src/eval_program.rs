@@ -1,5 +1,3 @@
-//! Packed stride-arity semi-naive evaluator for compiled surface Datalog programs.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::eval_join::{
@@ -7,28 +5,23 @@ use crate::eval_join::{
 };
 use crate::parser::parse_program;
 pub use crate::plan_program::PreparedProgram;
-use crate::plan_program::{
-    CompiledAtom, CompiledHeadTerm, CompiledRule, CompiledSlot, CompiledStratum,
-};
+use crate::plan_program::{CompiledRule, CompiledStratum, JoinPlan};
 use crate::program::{
     BudgetResource, SurfaceBudget, SurfaceError, SurfaceProgram, SurfaceResult, SurfaceValue,
 };
 use crate::storage::{InMemoryStorage, NumberedFacts, PackedRelation, ValueInterner};
 
-/// Derived relations produced by evaluating a surface Datalog program to fixpoint.
 #[derive(Debug, Clone, Default)]
 pub struct Derived {
     relations: BTreeMap<String, Vec<Vec<SurfaceValue>>>,
 }
 
 impl Derived {
-    /// Sorted derived tuples for `predicate` (empty slice if none were derived).
     #[must_use]
     pub fn tuples(&self, predicate: &str) -> &[Vec<SurfaceValue>] {
         self.relations.get(predicate).map_or(&[], Vec::as_slice)
     }
 
-    /// Every derived predicate materialized in this result.
     pub fn predicates(&self) -> impl Iterator<Item = &str> {
         self.relations.keys().map(String::as_str)
     }
@@ -44,7 +37,6 @@ impl Derived {
     }
 }
 
-/// Reusable environment for compiling and evaluating surface Datalog programs.
 #[derive(Debug, Clone, Default)]
 pub struct Environment {
     budget: SurfaceBudget,
@@ -103,7 +95,6 @@ impl Environment {
     }
 }
 
-/// Evaluate `program` over `storage` with default fail-closed budgets.
 pub fn evaluate(
     program: &SurfaceProgram,
     storage: &InMemoryStorage,
@@ -112,7 +103,6 @@ pub fn evaluate(
     evaluate_with_budget(program, storage, wanted, SurfaceBudget::default())
 }
 
-/// Evaluate `program` over `storage` under an explicit [`SurfaceBudget`].
 pub fn evaluate_with_budget(
     program: &SurfaceProgram,
     storage: &InMemoryStorage,
@@ -123,7 +113,6 @@ pub fn evaluate_with_budget(
     prepared.evaluate(storage, wanted, budget)
 }
 
-/// Evaluate `program` over pre-numbered [`NumberedFacts`] without re-interning.
 pub fn evaluate_numbered(
     program: &SurfaceProgram,
     facts: &NumberedFacts,
@@ -135,7 +124,6 @@ pub fn evaluate_numbered(
 }
 
 impl PreparedProgram {
-    /// Evaluate the compiled program over an [`InMemoryStorage`].
     pub fn evaluate(
         &self,
         storage: &InMemoryStorage,
@@ -191,7 +179,6 @@ impl PreparedProgram {
         self.run_engine(&mut interner, &mut tables, needed.as_ref(), budget)
     }
 
-    /// Evaluate the compiled program over pre-numbered [`NumberedFacts`].
     pub fn evaluate_numbered(
         &self,
         facts: &NumberedFacts,
@@ -271,13 +258,15 @@ impl PreparedProgram {
             }
         }
 
-        let mut const_ids = BTreeMap::new();
-        collect_rule_constants(&self.strata, interner, &mut const_ids)?;
+        let mut resolved_consts = Vec::with_capacity(self.constants.len());
+        for value in &self.constants {
+            resolved_consts.push(interner.intern_ref(value)?);
+        }
 
         let mut engine = Engine {
             tables,
             interner,
-            const_ids,
+            resolved_consts,
             indexes: RelationIndexes::new(self.predicates.len()),
             meter: Meter::new(budget),
         };
@@ -348,41 +337,10 @@ fn decode_sorted_tuples(
     tuples
 }
 
-fn collect_rule_constants(
-    strata: &[CompiledStratum],
-    interner: &mut ValueInterner,
-    const_ids: &mut BTreeMap<SurfaceValue, u32>,
-) -> SurfaceResult<()> {
-    for stratum in strata {
-        for rule in &stratum.rules {
-            for term in &rule.head_terms {
-                if let CompiledHeadTerm::Const(value) = term {
-                    let id = interner.intern_ref(value)?;
-                    const_ids.insert(value.clone(), id);
-                }
-            }
-            for atom in rule
-                .positive
-                .iter()
-                .chain(rule.negative.iter())
-                .chain(rule.delta_plans.iter().flat_map(|(_, atoms)| atoms.iter()))
-            {
-                for slot in &atom.slots {
-                    if let CompiledSlot::Const(value) = slot {
-                        let id = interner.intern_ref(value)?;
-                        const_ids.insert(value.clone(), id);
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 struct Engine<'a> {
     tables: &'a mut [PackedRelation],
     interner: &'a mut ValueInterner,
-    const_ids: BTreeMap<SurfaceValue, u32>,
+    resolved_consts: Vec<u32>,
     indexes: RelationIndexes,
     meter: Meter,
 }
@@ -392,7 +350,7 @@ impl Engine<'_> {
         if stratum.rules.is_empty() {
             return Ok(());
         }
-        self.prepare_stratum_indexes(stratum);
+        self.prepare_stratum_indexes(stratum, true);
         self.meter.round()?;
 
         let mut staged = StagedBuffers::default();
@@ -406,10 +364,10 @@ impl Engine<'_> {
 
         while !deltas.is_empty() {
             self.meter.round()?;
-            for &rel_id in deltas.keys() {
-                self.indexes.invalidate(rel_id);
+            for (&rel_id, delta_table) in &deltas {
+                self.indexes.update_delta(rel_id, delta_table);
             }
-            self.prepare_stratum_indexes(stratum);
+            self.prepare_stratum_indexes(stratum, false);
             let mut next_staged = StagedBuffers::default();
             for rule in &stratum.rules {
                 for (delta_rel, plan) in &rule.delta_plans {
@@ -423,15 +381,40 @@ impl Engine<'_> {
         Ok(())
     }
 
-    fn prepare_stratum_indexes(&mut self, stratum: &CompiledStratum) {
+    fn prepare_stratum_indexes(&mut self, stratum: &CompiledStratum, initial_round: bool) {
         let universe = self.interner.len();
         for rule in &stratum.rules {
-            for atom in rule
-                .positive
-                .iter()
-                .chain(rule.negative.iter())
-                .chain(rule.delta_plans.iter().flat_map(|(_, atoms)| atoms.iter()))
-            {
+            if initial_round {
+                if let Some(tri) = &rule.positive.triangle {
+                    if let Some(table) = self.tables.get(tri.rel_xy) {
+                        self.indexes
+                            .ensure_single_col(tri.rel_xy, tri.xy_col_x, table, universe);
+                    }
+                    if let Some(table) = self.tables.get(tri.rel_xz) {
+                        self.indexes
+                            .ensure_single_col(tri.rel_xz, tri.xz_col_x, table, universe);
+                    }
+                    if let Some(table) = self.tables.get(tri.rel_yz) {
+                        self.indexes
+                            .ensure_single_col(tri.rel_yz, tri.yz_col_y, table, universe);
+                    }
+                } else {
+                    for atom in &rule.positive.atoms {
+                        if let Some(table) = self.tables.get(atom.rel_id) {
+                            self.indexes.ensure_for_atom(atom, table, universe);
+                        }
+                    }
+                }
+            } else {
+                for (_, plan) in &rule.delta_plans {
+                    for atom in plan.atoms.iter().skip(1) {
+                        if let Some(table) = self.tables.get(atom.rel_id) {
+                            self.indexes.ensure_for_atom(atom, table, universe);
+                        }
+                    }
+                }
+            }
+            for atom in &rule.negative {
                 if let Some(table) = self.tables.get(atom.rel_id) {
                     self.indexes.ensure_for_atom(atom, table, universe);
                 }
@@ -460,20 +443,20 @@ impl Engine<'_> {
     fn eval_rule_plan(
         &mut self,
         rule: &CompiledRule,
-        plan: &[CompiledAtom],
+        plan: &JoinPlan,
         delta_first: Option<&PackedRelation>,
         staged: &mut StagedBuffers,
     ) -> SurfaceResult<()> {
         let mut scratch = Scratch::new(rule.num_vars, rule.head_terms.len());
         let mut agg = if rule.is_aggregate {
-            Some(AggregateCollector::default())
+            Some(AggregateCollector::for_rule(rule))
         } else {
             None
         };
         let read = JoinRead {
             tables: self.tables,
             indexes: &self.indexes,
-            const_ids: &self.const_ids,
+            resolved_consts: &self.resolved_consts,
         };
         let mut write = JoinWrite {
             interner: self.interner,
@@ -482,7 +465,7 @@ impl Engine<'_> {
             staged,
             agg: &mut agg,
         };
-        read.join_step(rule, plan, 0, delta_first, &mut write)?;
+        read.eval_plan(rule, plan, delta_first, &mut write)?;
         if let Some(collector) = agg {
             collector.flush(rule, self.interner, staged)?;
         }

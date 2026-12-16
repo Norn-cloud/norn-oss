@@ -1,7 +1,3 @@
-/**
- * Core identity and party closure definitions referenced by
- * `identity.BusinessUnit.entity.json` and `party.Brand.entity.json`.
- */
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

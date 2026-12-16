@@ -1,5 +1,3 @@
-//! Stage 2 semantic `LogicalPlan` checker for governed multi-view composition (#76).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use datafusion::common::Column;
@@ -251,9 +249,6 @@ impl RelationSem {
     }
 }
 
-/// Walk a `DataFusion` [`LogicalPlan`] and enforce Norn semantic invariants:
-/// read-only queries, currency/UCUM unit compatibility, `METRIC-ADDITIVITY-1`,
-/// fan-out-safe join aggregation, and converging `1:N` chasm-trap rejection.
 pub fn check_compose_plan(
     plan: &LogicalPlan,
     catalog: &BTreeMap<String, Vec<ComposeColumnMeta>>,

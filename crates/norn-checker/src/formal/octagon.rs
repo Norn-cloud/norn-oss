@@ -1,6 +1,3 @@
-//! Exact integer Octagon Abstract Domain (`±x ± y ≤ c`) with `0/1` Farkas
-//! certificate emission on negative DBM cycles.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cert::{
@@ -16,14 +13,11 @@ pub use guard_lowering::{
     check_guard_entailment, check_guard_satisfiable, check_guards_overlap, lower_guard_conjunction,
 };
 
-/// Hard upper bound on distinct octagon variables per domain.
 pub const MAX_OCTAGON_VARS: usize = 128;
 
-/// Zero-based variable identifier inside an [`OctagonDomain`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VarId(pub usize);
 
-/// An extended integer upper bound in `Z ∪ {+∞}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Bound {
     Finite(i128),
@@ -61,7 +55,6 @@ impl Bound {
     }
 }
 
-/// An octagonal integer linear constraint (`±x ± y ≤ c` or `x == y + c`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OctagonConstraint {
     UpperBound {
@@ -94,13 +87,14 @@ pub enum OctagonConstraint {
     },
 }
 
-/// Error returned when an octagon operation exceeds its budget or receives an unknown variable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OctagonError {
     VariableBudgetExceeded { limit: usize },
     UnknownVariable(VarId),
     IncompatibleDimensions { lhs: usize, rhs: usize },
 }
+
+const INF: i128 = i128::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClosureState {
@@ -116,12 +110,25 @@ enum LatticeOp {
     Widen,
 }
 
-/// Canonical flat `2n × 2n` Difference-Bound Matrix octagon over integer variables.
+enum ClosedRef<'a> {
+    Borrowed(&'a OctagonDomain),
+    Owned(OctagonDomain),
+}
+
+impl ClosedRef<'_> {
+    const fn get(&self) -> &OctagonDomain {
+        match self {
+            Self::Borrowed(d) => d,
+            Self::Owned(d) => d,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct OctagonDomain {
     var_names: Vec<String>,
     name_to_id: BTreeMap<String, VarId>,
-    matrix: Vec<Option<i128>>,
+    matrix: Vec<i128>,
     raw: BTreeMap<(u8, u8), i128>,
     negative_cycle: Option<Vec<(u8, u8, i128)>>,
     state: ClosureState,
@@ -155,26 +162,42 @@ impl OctagonDomain {
         }
     }
 
-    /// Creates an empty (bottom) octagon with named variables.
-    ///
-    /// # Errors
-    /// Returns [`OctagonError::VariableBudgetExceeded`] if `names` exceeds [`MAX_OCTAGON_VARS`].
     pub fn bottom_with_vars(names: &[&str]) -> Result<Self, OctagonError> {
         let mut d = Self::with_vars(names)?;
         d.mark_bottom();
         Ok(d)
     }
 
-    /// Creates a top octagon pre-populated with named variables.
-    ///
-    /// # Errors
-    /// Returns [`OctagonError::VariableBudgetExceeded`] if `names` exceeds [`MAX_OCTAGON_VARS`].
     pub fn with_vars(names: &[&str]) -> Result<Self, OctagonError> {
-        let mut d = Self::new();
-        for name in names {
-            let _ = d.intern_var(name)?;
+        let mut var_names = Vec::with_capacity(names.len().min(MAX_OCTAGON_VARS));
+        let mut name_to_id = BTreeMap::new();
+        for &name in names {
+            if name_to_id.contains_key(name) {
+                continue;
+            }
+            let n = var_names.len();
+            if n >= MAX_OCTAGON_VARS {
+                return Err(OctagonError::VariableBudgetExceeded {
+                    limit: MAX_OCTAGON_VARS,
+                });
+            }
+            let owned = name.to_owned();
+            name_to_id.insert(owned.clone(), VarId(n));
+            var_names.push(owned);
         }
-        Ok(d)
+        let n = var_names.len();
+        let mut matrix = vec![INF; half_size(n)];
+        for v in 0..n {
+            init_var_diagonals(&mut matrix, v);
+        }
+        Ok(Self {
+            var_names,
+            name_to_id,
+            matrix,
+            raw: BTreeMap::new(),
+            negative_cycle: None,
+            state: ClosureState::Closed,
+        })
     }
 
     #[must_use]
@@ -187,10 +210,6 @@ impl OctagonDomain {
         self.name_to_id.get(name).copied()
     }
 
-    /// Returns an existing variable's [`VarId`], or allocates a new one.
-    ///
-    /// # Errors
-    /// Returns [`OctagonError::VariableBudgetExceeded`] at [`MAX_OCTAGON_VARS`].
     pub fn intern_var(&mut self, name: &str) -> Result<VarId, OctagonError> {
         if let Some(id) = self.name_to_id.get(name).copied() {
             return Ok(id);
@@ -201,55 +220,152 @@ impl OctagonDomain {
                 limit: MAX_OCTAGON_VARS,
             });
         }
-        let (od, nd) = (n.saturating_mul(2), n.saturating_add(1).saturating_mul(2));
-        let mut next = vec![None; nd.saturating_mul(nd)];
-        for r in 0..od {
-            let (so, doff) = (r.saturating_mul(od), r.saturating_mul(nd));
-            if let (Some(src), Some(dst)) = (
-                self.matrix.get(so..so.saturating_add(od)),
-                next.get_mut(doff..doff.saturating_add(od)),
-            ) {
-                dst.copy_from_slice(src);
-            }
+        let new_n = n.saturating_add(1);
+        self.matrix.resize(half_size(new_n), INF);
+        if self.state != ClosureState::Bottom {
+            init_var_diagonals(&mut self.matrix, n);
         }
-        for i in od..nd {
-            cell_set(&mut next, nd, i, i, Some(0));
-        }
-        self.matrix = next;
         let id = VarId(n);
         self.var_names.push(name.to_owned());
         self.name_to_id.insert(name.to_owned(), id);
         Ok(id)
     }
 
-    /// Adds a single octagonal constraint and restores integer tight closure.
-    ///
-    /// # Errors
-    /// Returns [`OctagonError::UnknownVariable`] if a variable is out of range.
     pub fn add_constraint(&mut self, constraint: OctagonConstraint) -> Result<(), OctagonError> {
         self.validate(constraint)?;
         if self.state == ClosureState::Bottom {
             return Ok(());
         }
-        let d = self.dim();
+        let mut atomic_edges: [(usize, usize, i128); 2] = [(0, 0, INF); 2];
+        let mut atomic_len = 0usize;
         for_each_edge(constraint, |r, c, bound| {
-            if let Some(v) = bound {
-                if let Some(slot) = cell_idx(d, r, c).and_then(|i| self.matrix.get_mut(i))
-                    && slot.is_none_or(|cur| v < cur)
-                {
-                    *slot = Some(v);
-                }
+            if let Some(v) = bound
+                && v < INF
+            {
                 if let (Ok(ru), Ok(cu)) = (u8::try_from(r), u8::try_from(c)) {
                     self.raw
                         .entry((ru, cu))
                         .and_modify(|e| *e = (*e).min(v))
                         .or_insert(v);
                 }
+                let (cr, cc) = canon(r, c);
+                if let Some(existing) = atomic_edges
+                    .get_mut(..atomic_len)
+                    .and_then(|slice| slice.iter_mut().find(|(er, ec, _)| *er == cr && *ec == cc))
+                {
+                    existing.2 = existing.2.min(v);
+                } else if let Some(slot) = atomic_edges.get_mut(atomic_len) {
+                    *slot = (cr, cc, v);
+                    atomic_len = atomic_len.saturating_add(1);
+                }
             }
         });
+        if atomic_len == 0 {
+            return Ok(());
+        }
+        if self.state == ClosureState::Closed {
+            let d = self.dim();
+            for &(r, c, v) in atomic_edges.get(..atomic_len).unwrap_or(&[]) {
+                if !self.incremental_add_edge(r, c, v, d) {
+                    return Ok(());
+                }
+            }
+            return Ok(());
+        }
+        for &(r, c, v) in atomic_edges.get(..atomic_len).unwrap_or(&[]) {
+            half_min_set(&mut self.matrix, r, c, v);
+        }
         self.state = ClosureState::Open;
         self.close();
         Ok(())
+    }
+
+    fn incremental_add_edge(&mut self, a: usize, b: usize, w: i128, d: usize) -> bool {
+        if w >= half_get(&self.matrix, a, b) {
+            return true;
+        }
+        let back_edge = half_get(&self.matrix, b, a);
+        if sat_add_inf(w, back_edge) < 0 {
+            self.negative_cycle = extract_negative_cycle(&self.raw, d);
+            self.state = ClosureState::Bottom;
+            self.matrix.fill(INF);
+            return false;
+        }
+        let na = a ^ 1;
+        let nb = b ^ 1;
+        let self_dual = b == na;
+        let b_flip = half_get(&self.matrix, b, nb);
+        let a_flip = half_get(&self.matrix, na, a);
+        if !self_dual && sat_add_inf(sat_add_inf(w, b_flip), sat_add_inf(w, a_flip)) < 0 {
+            self.negative_cycle = extract_negative_cycle(&self.raw, d);
+            self.state = ClosureState::Bottom;
+            self.matrix.fill(INF);
+            return false;
+        }
+
+        let mut col_a = Vec::with_capacity(d);
+        let mut col_nb = Vec::with_capacity(d);
+        let mut row_b = Vec::with_capacity(d);
+        let mut row_na = Vec::with_capacity(d);
+        for i in 0..d {
+            col_a.push(half_get(&self.matrix, i, a));
+            col_nb.push(half_get(&self.matrix, i, nb));
+            row_b.push(half_get(&self.matrix, b, i));
+            row_na.push(half_get(&self.matrix, na, i));
+        }
+
+        let w_bb_w = if self_dual {
+            INF
+        } else {
+            sat_add_inf(sat_add_inf(w, b_flip), w)
+        };
+        let w_aa_w = if self_dual {
+            INF
+        } else {
+            sat_add_inf(sat_add_inf(w, a_flip), w)
+        };
+
+        for i in 0..d {
+            let ca = col_a.get(i).copied().unwrap_or(INF);
+            let cnb = col_nb.get(i).copied().unwrap_or(INF);
+            let ca_w = sat_add_inf(ca, w);
+            let cnb_w = sat_add_inf(cnb, w);
+            let ca_bb = sat_add_inf(ca, w_bb_w);
+            let cnb_aa = sat_add_inf(cnb, w_aa_w);
+            let row_len = (i >> 1).saturating_add(1).saturating_mul(2);
+            let row_off = row_offset(i);
+            let skip_odd_diag = (i & 1) == 1;
+            if let Some(row_slice) = self
+                .matrix
+                .get_mut(row_off..row_off.saturating_add(row_len))
+            {
+                for (j, slot) in row_slice.iter_mut().enumerate() {
+                    if skip_odd_diag && j == i {
+                        continue;
+                    }
+                    let rb = row_b.get(j).copied().unwrap_or(INF);
+                    let rna = row_na.get(j).copied().unwrap_or(INF);
+                    let c1 = sat_add_inf(ca_w, rb);
+                    let c2 = sat_add_inf(cnb_w, rna);
+                    let c3 = sat_add_inf(ca_bb, rna);
+                    let c4 = sat_add_inf(cnb_aa, rb);
+                    let best = c1.min(c2).min(c3).min(c4);
+                    if best < *slot {
+                        *slot = best;
+                    }
+                }
+            }
+        }
+
+        self.tighten_and_strong_close(d)
+    }
+
+    fn as_closed(&self) -> ClosedRef<'_> {
+        if self.state == ClosureState::Open {
+            ClosedRef::Owned(self.closed())
+        } else {
+            ClosedRef::Borrowed(self)
+        }
     }
 
     #[must_use]
@@ -268,17 +384,16 @@ impl OctagonDomain {
         copy
     }
 
-    /// Sound and complete integer entailment check.
     #[must_use]
     pub fn entails(&self, constraint: OctagonConstraint) -> bool {
         if self.validate(constraint).is_err() {
             return false;
         }
-        let closed = self.closed();
+        let closed_ref = self.as_closed();
+        let closed = closed_ref.get();
         if closed.state == ClosureState::Bottom {
             return true;
         }
-        let d = closed.dim();
         if let OctagonConstraint::UpperBound { bound, .. } = constraint
             && bound.checked_mul(2).is_none()
         {
@@ -296,8 +411,10 @@ impl OctagonDomain {
         }
         let mut ok = true;
         for_each_edge(constraint, |r, c, bound| {
-            ok &= bound
-                .is_some_and(|lim| cell_get(&closed.matrix, d, r, c).is_some_and(|v| v <= lim));
+            ok &= bound.is_some_and(|lim| {
+                let v = half_get(&closed.matrix, r, c);
+                v < INF && v <= lim
+            });
         });
         ok
     }
@@ -330,15 +447,18 @@ impl OctagonDomain {
         self.pair_bound(lhs, rhs, pos(lhs), neg(rhs))
     }
 
-    fn pair_bound(&self, l: VarId, r: VarId, row: usize, col: usize) -> Option<i128> {
-        let n = self.var_names.len();
-        if l.0 >= n || r.0 >= n {
+    fn pair_bound(&self, lhs: VarId, rhs: VarId, row: usize, col: usize) -> Option<i128> {
+        let count = self.var_names.len();
+        if lhs.0 >= count || rhs.0 >= count {
             return None;
         }
-        let c = self.closed();
-        (c.state != ClosureState::Bottom)
-            .then(|| cell_get(&c.matrix, c.dim(), row, col))
-            .flatten()
+        let closed_ref = self.as_closed();
+        let closed = closed_ref.get();
+        if closed.state == ClosureState::Bottom {
+            return None;
+        }
+        let val = half_get(&closed.matrix, row, col);
+        (val < INF).then_some(val)
     }
 
     fn combine(&self, other: &Self, op: LatticeOp) -> Result<Self, OctagonError> {
@@ -364,22 +484,23 @@ impl OctagonDomain {
         let d = self.dim();
         let (matrix, raw, close) = match op {
             LatticeOp::Join => {
-                let (l, r) = (self.closed(), other.closed());
-                let m: Vec<_> = l
+                let (l_ref, r_ref) = (self.as_closed(), other.as_closed());
+                let (l, r) = (l_ref.get(), r_ref.get());
+                let m: Vec<i128> = l
                     .matrix
                     .iter()
                     .zip(&r.matrix)
-                    .map(|(&a, &b)| a.zip(b).map(|(x, y)| x.max(y)))
+                    .map(|(&a, &b)| if a == INF || b == INF { INF } else { a.max(b) })
                     .collect();
-                let raw = raw_from_grid(&m, d);
+                let raw = raw_from_half(&m, d);
                 (m, raw, true)
             }
             LatticeOp::Meet => {
-                let m = self
+                let m: Vec<i128> = self
                     .matrix
                     .iter()
                     .zip(&other.matrix)
-                    .map(|(&a, &b)| opt_min(a, b))
+                    .map(|(&a, &b)| a.min(b))
                     .collect();
                 let mut raw = self.raw.clone();
                 for (&k, &v) in &other.raw {
@@ -388,14 +509,15 @@ impl OctagonDomain {
                 (m, raw, true)
             }
             LatticeOp::Widen => {
-                let nc = other.closed();
-                let m: Vec<_> = self
+                let nc_ref = other.as_closed();
+                let nc = nc_ref.get();
+                let m: Vec<i128> = self
                     .matrix
                     .iter()
                     .zip(&nc.matrix)
-                    .map(|(&o, &n)| o.filter(|&ov| n.is_some_and(|nv| nv <= ov)))
+                    .map(|(&o, &n)| if o < INF && n <= o { o } else { INF })
                     .collect();
-                let raw = raw_from_grid(&m, d);
+                let raw = raw_from_half(&m, d);
                 (m, raw, false)
             }
         };
@@ -413,34 +535,18 @@ impl OctagonDomain {
         Ok(out)
     }
 
-    /// Convex-hull join (`self ⊔ other`).
-    ///
-    /// # Errors
-    /// Returns [`OctagonError::IncompatibleDimensions`] if variable layouts differ.
     pub fn join(&self, other: &Self) -> Result<Self, OctagonError> {
         self.combine(other, LatticeOp::Join)
     }
 
-    /// Intersection meet (`self ⊓ other`).
-    ///
-    /// # Errors
-    /// Returns [`OctagonError::IncompatibleDimensions`] if variable layouts differ.
     pub fn meet(&self, other: &Self) -> Result<Self, OctagonError> {
         self.combine(other, LatticeOp::Meet)
     }
 
-    /// Standard octagon widening (`self ∇ next`), intentionally left unclosed.
-    ///
-    /// # Errors
-    /// Returns [`OctagonError::IncompatibleDimensions`] if variable layouts differ.
     pub fn widen(&self, next: &Self) -> Result<Self, OctagonError> {
         self.combine(next, LatticeOp::Widen)
     }
 
-    /// Compute an inductive overapproximation for repeatedly applied transitions.
-    ///
-    /// # Errors
-    /// Propagates errors from `transfer` or incompatible variable layouts.
     pub fn widened_fixpoint(
         &self,
         max_steps: usize,
@@ -462,14 +568,14 @@ impl OctagonDomain {
         if self.var_names != other.var_names {
             return false;
         }
-        let (l, r) = (self.closed(), other.closed());
+        let (l_ref, r_ref) = (self.as_closed(), other.as_closed());
+        let (l, r) = (l_ref.get(), r_ref.get());
         (l.state == ClosureState::Bottom && r.state == ClosureState::Bottom)
             || (l.state != ClosureState::Bottom
                 && r.state != ClosureState::Bottom
                 && l.matrix == r.matrix)
     }
 
-    /// Extracts an exact `0/1` [`Certificate::FarkasLra`] witness from a rational negative cycle.
     #[must_use]
     pub fn farkas_certificate(&self) -> Option<(Obligation, Certificate)> {
         if self.state == ClosureState::Open {
@@ -515,7 +621,6 @@ impl OctagonDomain {
         ))
     }
 
-    /// Emits and checks a negative-cycle Farkas certificate through [`norn_cert::verify`].
     #[must_use]
     pub fn verify_farkas_certificate(
         &self,
@@ -539,75 +644,78 @@ impl OctagonDomain {
         norn_cert::verify(&goal, &bound, &CertBudget::default()).ok()
     }
 
-    /// Runs `O(n^3)` Floyd-Warshall shortest paths + integer tight closure.
     pub fn close(&mut self) {
         if self.state != ClosureState::Open {
             return;
         }
+        let n = self.var_names.len();
         let d = self.dim();
         if d == 0 {
             self.state = ClosureState::Closed;
             return;
         }
-        if !fw_close(&mut self.matrix, d) {
+        if !fw_close_half(&mut self.matrix, n) {
             self.negative_cycle = extract_negative_cycle(&self.raw, d);
             self.state = ClosureState::Bottom;
-            self.matrix.fill(None);
+            self.matrix.fill(INF);
             return;
         }
+        let _ = self.tighten_and_strong_close(d);
+    }
+
+    fn tighten_and_strong_close(&mut self, d: usize) -> bool {
+        let n = self.var_names.len();
+        for v in 0..n {
+            init_var_diagonals(&mut self.matrix, v);
+        }
         for i in 0..d {
-            cell_set(&mut self.matrix, d, i, i, Some(0));
-            if let Some(v) = cell_get(&self.matrix, d, i, i ^ 1) {
-                cell_set(
-                    &mut self.matrix,
-                    d,
-                    i,
-                    i ^ 1,
-                    Some(half_floor(v).saturating_mul(2)),
-                );
+            let v = half_get(&self.matrix, i, i ^ 1);
+            if v < INF {
+                half_set(&mut self.matrix, i, i ^ 1, half_floor(v).saturating_mul(2));
             }
         }
-        for i in 0..self.var_names.len() {
-            let (p, n) = (pos(VarId(i)), neg(VarId(i)));
-            if let (Some(lo), Some(hi)) = (
-                cell_get(&self.matrix, d, p, n).map(half_floor),
-                cell_get(&self.matrix, d, n, p).map(half_floor),
-            ) && sat_add(lo, hi).is_some_and(|s| s < 0)
-            {
+        for i in 0..n {
+            let (p, ng) = (pos(VarId(i)), neg(VarId(i)));
+            let lo = half_get(&self.matrix, p, ng);
+            let hi = half_get(&self.matrix, ng, p);
+            if lo < INF && hi < INF && sat_add_inf(half_floor(lo), half_floor(hi)) < 0 {
                 self.mark_bottom();
-                return;
+                return false;
             }
         }
-        let hf: Vec<_> = (0..d)
-            .map(|a| cell_get(&self.matrix, d, a, a ^ 1).map(half_floor))
+        let hf: Vec<i128> = (0..d)
+            .map(|a| {
+                let v = half_get(&self.matrix, a, a ^ 1);
+                if v < INF { half_floor(v) } else { INF }
+            })
             .collect();
-        let ht: Vec<_> = (0..d)
-            .map(|b| cell_get(&self.matrix, d, b ^ 1, b).map(half_floor))
+        let ht: Vec<i128> = (0..d)
+            .map(|b| {
+                let v = half_get(&self.matrix, b ^ 1, b);
+                if v < INF { half_floor(v) } else { INF }
+            })
             .collect();
         for (a, &ha) in hf.iter().enumerate() {
-            let Some(ha) = ha else { continue };
-            let off = a.saturating_mul(d);
-            if let Some(row) = self.matrix.get_mut(off..off.saturating_add(d)) {
-                for (dst, &hb) in row.iter_mut().zip(&ht) {
-                    if let Some(cand) = hb.and_then(|v| sat_add(ha, v))
-                        && dst.is_none_or(|c| cand < c)
-                    {
-                        *dst = Some(cand);
+            if ha == INF {
+                continue;
+            }
+            let row_len = (a >> 1).saturating_add(1).saturating_mul(2);
+            let off = row_offset(a);
+            let skip_odd_diag = (a & 1) == 1;
+            if let Some(row) = self.matrix.get_mut(off..off.saturating_add(row_len)) {
+                for (b, (dst, &hb)) in row.iter_mut().zip(&ht).enumerate() {
+                    if skip_odd_diag && b == a {
+                        continue;
+                    }
+                    let cand = sat_add_inf(ha, hb);
+                    if cand < *dst {
+                        *dst = cand;
                     }
                 }
             }
         }
-        for a in 0..d {
-            for b in 0..d {
-                let best = opt_min(
-                    cell_get(&self.matrix, d, a, b),
-                    cell_get(&self.matrix, d, b ^ 1, a ^ 1),
-                );
-                cell_set(&mut self.matrix, d, a, b, best);
-                cell_set(&mut self.matrix, d, b ^ 1, a ^ 1, best);
-            }
-        }
         self.state = ClosureState::Closed;
+        true
     }
 
     fn dim(&self) -> usize {
@@ -617,7 +725,7 @@ impl OctagonDomain {
     pub(super) fn mark_bottom(&mut self) {
         self.state = ClosureState::Bottom;
         self.negative_cycle = None;
-        self.matrix.fill(None);
+        self.matrix.fill(INF);
     }
 
     fn validate(&self, c: OctagonConstraint) -> Result<(), OctagonError> {
@@ -707,47 +815,69 @@ fn for_each_edge(c: OctagonConstraint, mut f: impl FnMut(usize, usize, Option<i1
     }
 }
 
-fn fw_close(dist: &mut [Option<i128>], d: usize) -> bool {
-    for i in 0..d {
-        if cell_get(dist, d, i, i).is_some_and(|w| w < 0) {
+fn fw_close_half(dist: &mut [i128], n: usize) -> bool {
+    let d = n.saturating_mul(2);
+    for v in 0..n {
+        if half_get(dist, v.saturating_mul(2), v.saturating_mul(2)) < 0 {
             return false;
         }
     }
-    for k in 0..d {
-        let ko = k.saturating_mul(d);
+    let mut col0 = vec![INF; d];
+    let mut col1 = vec![INF; d];
+    let mut row0 = vec![INF; d];
+    let mut row1 = vec![INF; d];
+    for v in 0..n {
+        let k0 = v.saturating_mul(2);
+        let k1 = k0.saturating_add(1);
+        let d01 = half_get(dist, k0, k1);
+        let d10 = half_get(dist, k1, k0);
+        if sat_add_inf(d01, d10) < 0 {
+            return false;
+        }
         for i in 0..d {
-            let Some(mik) = (i != k).then(|| cell_get(dist, d, i, k)).flatten() else {
-                continue;
-            };
-            if cell_get(dist, d, k, i)
-                .and_then(|dki| sat_add(mik, dki))
-                .is_some_and(|s| s < 0)
-            {
+            let c0 = half_get(dist, i, k0);
+            let c1 = half_get(dist, i, k1);
+            let r0 = half_get(dist, k0, i);
+            let r1 = half_get(dist, k1, i);
+            if sat_add_inf(c0, r0) < 0 || sat_add_inf(c1, r1) < 0 {
                 return false;
             }
-            let io = i.saturating_mul(d);
-            let (di, dk) = if i < k {
-                dist.split_at_mut_checked(ko)
-                    .map_or((&mut [][..], &[][..]), |(h, t)| {
-                        (
-                            h.get_mut(io..io.saturating_add(d)).unwrap_or(&mut []),
-                            t.get(..d).unwrap_or(&[]),
-                        )
-                    })
-            } else {
-                dist.split_at_mut_checked(io)
-                    .map_or((&mut [][..], &[][..]), |(h, t)| {
-                        (
-                            t.get_mut(..d).unwrap_or(&mut []),
-                            h.get(ko..ko.saturating_add(d)).unwrap_or(&[]),
-                        )
-                    })
-            };
-            for (dst, &mkj) in di.iter_mut().zip(dk) {
-                if let Some(cand) = mkj.and_then(|v| sat_add(mik, v))
-                    && dst.is_none_or(|c| cand < c)
-                {
-                    *dst = Some(cand);
+            if let Some(s) = col0.get_mut(i) {
+                *s = c0;
+            }
+            if let Some(s) = col1.get_mut(i) {
+                *s = c1;
+            }
+            if let Some(s) = row0.get_mut(i) {
+                *s = r0;
+            }
+            if let Some(s) = row1.get_mut(i) {
+                *s = r1;
+            }
+        }
+        for i in 0..d {
+            let c0 = col0.get(i).copied().unwrap_or(INF);
+            let c1 = col1.get(i).copied().unwrap_or(INF);
+            let c0_d01 = sat_add_inf(c0, d01);
+            let c1_d10 = sat_add_inf(c1, d10);
+            let row_len = (i >> 1).saturating_add(1).saturating_mul(2);
+            let off = row_offset(i);
+            let skip_odd_diag = (i & 1) == 1;
+            if let Some(row_slice) = dist.get_mut(off..off.saturating_add(row_len)) {
+                for (j, slot) in row_slice.iter_mut().enumerate() {
+                    if skip_odd_diag && j == i {
+                        continue;
+                    }
+                    let r0 = row0.get(j).copied().unwrap_or(INF);
+                    let r1 = row1.get(j).copied().unwrap_or(INF);
+                    let p0 = sat_add_inf(c0, r0);
+                    let p1 = sat_add_inf(c1, r1);
+                    let p01 = sat_add_inf(c0_d01, r1);
+                    let p10 = sat_add_inf(c1_d10, r0);
+                    let best = p0.min(p1).min(p01).min(p10);
+                    if best < *slot {
+                        *slot = best;
+                    }
                 }
             }
         }
@@ -801,15 +931,17 @@ fn extract_negative_cycle(raw: &BTreeMap<(u8, u8), i128>, d: usize) -> Option<Ve
     None
 }
 
-fn raw_from_grid(m: &[Option<i128>], d: usize) -> BTreeMap<(u8, u8), i128> {
+fn raw_from_half(m: &[i128], d: usize) -> BTreeMap<(u8, u8), i128> {
     let mut raw = BTreeMap::new();
     for r in 0..d {
         for c in 0..d {
-            if r != c
-                && let Some(v) = cell_get(m, d, r, c)
-                && let (Ok(ru), Ok(cu)) = (u8::try_from(r), u8::try_from(c))
-            {
-                raw.insert((ru, cu), v);
+            if r != c {
+                let v = half_get(m, r, c);
+                if v < INF
+                    && let (Ok(ru), Ok(cu)) = (u8::try_from(r), u8::try_from(c))
+                {
+                    raw.insert((ru, cu), v);
+                }
             }
         }
     }
@@ -837,17 +969,28 @@ fn sat_add(a: i128, b: i128) -> Option<i128> {
     a.checked_add(b).or_else(|| (a <= 0).then_some(i128::MIN))
 }
 
+#[inline]
+fn sat_add_inf(a: i128, b: i128) -> i128 {
+    if a == INF || b == INF {
+        return INF;
+    }
+    match a.checked_add(b) {
+        Some(v) if v < INF => v,
+        Some(_) => INF,
+        None => {
+            if a <= 0 {
+                i128::MIN
+            } else {
+                INF
+            }
+        }
+    }
+}
+
 const fn half_floor(v: i128) -> i128 {
     match v.checked_div_euclid(2) {
         Some(x) => x,
         None => 0,
-    }
-}
-
-fn opt_min(a: Option<i128>, b: Option<i128>) -> Option<i128> {
-    match (a, b) {
-        (Some(x), Some(y)) => Some(x.min(y)),
-        (x, y) => x.or(y),
     }
 }
 
@@ -857,14 +1000,50 @@ const fn pos(v: VarId) -> usize {
 const fn neg(v: VarId) -> usize {
     v.0.saturating_mul(2).saturating_add(1)
 }
-fn cell_idx(d: usize, r: usize, c: usize) -> Option<usize> {
-    r.checked_mul(d)?.checked_add(c)
+const fn half_size(n: usize) -> usize {
+    n.saturating_mul(n.saturating_add(1)).saturating_mul(2)
 }
-fn cell_get<T: Copy>(grid: &[Option<T>], d: usize, r: usize, c: usize) -> Option<T> {
-    grid.get(cell_idx(d, r, c)?).copied().flatten()
+const fn row_offset(i: usize) -> usize {
+    let k = i >> 1;
+    let row_len = k.saturating_add(1).saturating_mul(2);
+    let base = k.saturating_mul(row_len);
+    if i & 1 == 0 {
+        base
+    } else {
+        base.saturating_add(row_len)
+    }
 }
-fn cell_set<T>(grid: &mut [Option<T>], d: usize, r: usize, c: usize, val: Option<T>) {
-    if let Some(slot) = cell_idx(d, r, c).and_then(|i| grid.get_mut(i)) {
+const fn canon(r: usize, c: usize) -> (usize, usize) {
+    if (r >> 1) < (c >> 1) || (r == c && (r & 1) == 1) {
+        (c ^ 1, r ^ 1)
+    } else {
+        (r, c)
+    }
+}
+const fn half_idx(r: usize, c: usize) -> usize {
+    let (i, j) = canon(r, c);
+    row_offset(i).saturating_add(j)
+}
+fn half_get(grid: &[i128], r: usize, c: usize) -> i128 {
+    grid.get(half_idx(r, c)).copied().unwrap_or(INF)
+}
+fn half_set(grid: &mut [i128], r: usize, c: usize, val: i128) {
+    if let Some(slot) = grid.get_mut(half_idx(r, c)) {
         *slot = val;
+    }
+}
+fn half_min_set(grid: &mut [i128], r: usize, c: usize, val: i128) {
+    if let Some(slot) = grid.get_mut(half_idx(r, c))
+        && val < *slot
+    {
+        *slot = val;
+    }
+}
+fn init_var_diagonals(grid: &mut [i128], var: usize) {
+    let p = var.saturating_mul(2);
+    let ng = p.saturating_add(1);
+    half_set(grid, p, p, 0);
+    if let Some(slot) = grid.get_mut(row_offset(ng).saturating_add(ng)) {
+        *slot = 0;
     }
 }

@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-/** Run the closed registry, structural, OWL, and SHACL v0 checks. */
 import { join, relative } from "node:path"
 import {
   type AppError,
@@ -220,7 +219,6 @@ function structuralChecks(pack: JsonRecord, contract: JsonRecord): Effect.Effect
   })
 }
 
-// Pinned external OWL 2 RL (`owlrl 7.6.2`) and SHACL (`pyshacl 0.40.1`) oracle runner.
 const OWL_SHACL_BRIDGE = `
 import json, sys
 from pathlib import Path

@@ -1,4 +1,3 @@
-//! Integration test suites for `norn-projections`.
 #![allow(dead_code, unreachable_pub, reason = "consolidated test suites")]
 mod cedar;
 mod lifecycle_diagram;

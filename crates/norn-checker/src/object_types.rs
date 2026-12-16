@@ -1,5 +1,3 @@
-//! Compact `EntityIR` v2 object-type codes, grammars, and resolved property helper.
-
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 

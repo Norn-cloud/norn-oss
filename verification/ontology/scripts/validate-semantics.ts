@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-/** Run bounded OWL 2 RL and SHACL differential checks over the v0 registry. */
 import { join, relative } from "node:path"
 import {
   type AppError,

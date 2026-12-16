@@ -1,5 +1,3 @@
-//! Disaggregated Git Smart HTTP engine backed by immutable pack layers and CAS manifests.
-
 pub mod hash;
 pub mod manifest;
 pub mod pack;
@@ -35,60 +33,40 @@ pub use pktline::{
 pub use store::{DisaggregatedGitStore, DisposablePackCache, GitRepoConfig};
 pub use zlib::{adler32, zlib_compress_stored, zlib_decompress_prefix};
 
-/// Errors produced by the disaggregated Git engine and its wire/pack codecs.
 #[derive(Debug, thiserror::Error)]
 pub enum GitLakeError {
-    /// Invalid hexadecimal or raw Git object identifier.
     #[error("invalid git object identifier: {0}")]
     InvalidOid(String),
-    /// Malformed commit, tree, or tag payload.
     #[error("invalid git object: {0}")]
     InvalidObject(String),
-    /// Invalid RFC 1950/1951 `zlib` or `DEFLATE` stream or output bound exceeded.
     #[error("zlib codec error: {0}")]
     Zlib(String),
-    /// Malformed or over-limit Git `PACK` v2 stream or delta.
     #[error("packfile codec error: {0}")]
     Pack(String),
-    /// Malformed Smart HTTP `pkt-line` frame or service payload.
     #[error("smart HTTP protocol error: {0}")]
     Protocol(String),
-    /// Invalid or incompatible [`GitRepoManifest`].
     #[error("manifest error: {0}")]
     Manifest(String),
-    /// Referenced Git object is absent from the incoming pack and active manifest layers.
     #[error("missing git object: {0}")]
     MissingObject(String),
-    /// Content digest verification failed for a pack layer, object, or trailer.
     #[error("digest mismatch for {context}: expected {expected}, got {actual}")]
     DigestMismatch {
-        /// Human-readable description of the verified artifact.
         context: String,
-        /// Expected hexadecimal digest or byte length.
         expected: String,
-        /// Observed hexadecimal digest or byte length.
         actual: String,
     },
-    /// Optimistic CAS conflict on a ref transition or `manifest.json` generation.
     #[error("ref conflict for {ref_name}: expected {expected}, actual {actual}")]
     RefConflict {
-        /// Reference or manifest key that experienced the conflict.
         ref_name: String,
-        /// Expected OID or manifest generation.
         expected: String,
-        /// Observed OID or concurrent state.
         actual: String,
     },
-    /// Error returned by a [`PushPolicyJudge`] implementation.
     #[error("policy judge error: {0}")]
     Policy(String),
-    /// Error reported by the backing object store.
     #[error("object storage error: {0}")]
     Storage(String),
-    /// JSON decoding error while reading a manifest.
     #[error("JSON serialization error: {0}")]
     Json(#[from] serde_json::Error),
-    /// Local filesystem error while reading or writing a disk-backed disposable cache.
     #[cfg(feature = "native")]
     #[error("local cache I/O error: {0}")]
     Io(#[from] std::io::Error),

@@ -198,9 +198,6 @@ const DatasetProperties = Schema.Struct({
   kind: Schema.Literals(["table", "stream", "log", "metric_cube", "document_corpus"]),
 })
 
-/**
- * Logical dataset catalog entry (W3C DCAT v3 `dcat:Dataset` + ISO/IEC 11179).
- */
 export const Dataset = Norn.interfaceType({
   name: "data.Dataset",
   role: "thing",
@@ -242,11 +239,6 @@ const SnapshotProperties = Schema.Struct({
   known_at: Norn.ref("core.time.instant"),
 })
 
-/**
- * Immutable content-addressed snapshot of a dataset (W3C DCAT v3 `dcat:DatasetSeries`
- * member + W3C PROV-O `prov:Entity`). Concrete implementations must declare
- * `acyclic: true` on `supersedes` (enforced on `data.SnapshotRecord`).
- */
 export const DatasetSnapshot = Norn.interfaceType({
   name: "data.DatasetSnapshot",
   role: "thing",
@@ -295,10 +287,6 @@ const ActivityOwnProperties = Schema.Struct({
   code_digest: Schema.String,
 })
 
-/**
- * Provenance execution activity over a proper half-open UTC interval `[starts_at, ends_at)`
- * (W3C PROV-O `prov:Activity` + W3C OWL-Time via `core.TimeInterval`).
- */
 export const Activity = Norn.interfaceType({
   name: "data.Activity",
   role: "happening",
@@ -329,10 +317,6 @@ const DerivationProperties = Schema.Struct({
   derivation_id: Schema.String,
 })
 
-/**
- * Qualified lineage edge connecting an input snapshot, producing activity, and
- * output snapshot (W3C PROV-O `prov:wasDerivedFrom` / `prov:used` + OpenLineage).
- */
 export const Derivation = Norn.interfaceType({
   name: "data.Derivation",
   role: "happening",
@@ -475,14 +459,6 @@ const ObservationProperties = Schema.Struct({
   payload_digest: Schema.String,
 })
 
-/**
- * Immutable append-only observed fact for logs, user events, telemetry, warehouse
- * scans, and external ERP captures (W3C SOSA/SSN `sosa:Observation` + CloudEvents).
- *
- * `occurred_at` (`sosa:phenomenonTime`) may equal or precede `observed_at`
- * (`sosa:resultTime`), allowing late-arriving observations while forbidding
- * observation before occurrence.
- */
 export const Observation = Norn.interfaceType({
   name: "data.Observation",
   role: "happening",
@@ -527,10 +503,6 @@ const QualityFindingProperties = Schema.Struct({
   offending_path: Schema.String,
 })
 
-/**
- * Data-quality finding against a dataset snapshot (W3C DQV `dqv:QualityMeasurement`
- * + ISO/IEC 25012 inherent quality dimensions / ISO 8000).
- */
 export const QualityFinding = Norn.interfaceType({
   name: "data.QualityFinding",
   role: "happening",
@@ -566,14 +538,6 @@ export const qualityFindingEmptyPathViolated = Norn.example("quality finding wit
   expect: "violated",
 })
 
-// ---------------------------------------------------------------------------
-// Concrete reference object types implementing all 6 data.* interfaces
-// ---------------------------------------------------------------------------
-
-/**
- * Concrete accountable agent (person, organization, or system) acting as dataset
- * owner, pipeline actor, or observation sensor within the `data` pack.
- */
 export const Steward = Norn.type({
   name: "data.Steward",
   role: "thing",
@@ -589,9 +553,6 @@ export const Steward = Norn.type({
   identity: [{ name: "primary", properties: ["steward_id"] }],
 })
 
-/**
- * Concrete catalog dataset implementing `data.Dataset`.
- */
 export const CatalogDataset = Norn.type({
   name: "data.CatalogDataset",
   role: "thing",
@@ -611,9 +572,6 @@ export const CatalogDataset = Norn.type({
   ],
 })
 
-/**
- * Concrete provenance execution run implementing `data.Activity` (and transitively `core.TimeInterval`).
- */
 export const PipelineRun = Norn.type({
   name: "data.PipelineRun",
   role: "happening",
@@ -640,10 +598,6 @@ export const PipelineRun = Norn.type({
   ],
 })
 
-/**
- * Concrete immutable snapshot record implementing `data.DatasetSnapshot`, with
- * an `acyclic: true` `supersedes` chain.
- */
 export const SnapshotRecord = Norn.type({
   name: "data.SnapshotRecord",
   role: "thing",
@@ -707,9 +661,6 @@ export const DerivationLink = Norn.type({
   ],
 })
 
-/**
- * Concrete telemetry/log/capture event implementing `data.Observation`.
- */
 export const TelemetryEvent = Norn.type({
   name: "data.TelemetryEvent",
   role: "happening",
@@ -790,10 +741,6 @@ export const QualityCase = Norn.type({
     },
   ],
 })
-
-// ---------------------------------------------------------------------------
-// Governed actions for concrete reference object types and QualityCase lifecycle
-// ---------------------------------------------------------------------------
 
 export const RegisterCatalogDataset = Norn.action({
   id: "data.catalog_dataset.register",

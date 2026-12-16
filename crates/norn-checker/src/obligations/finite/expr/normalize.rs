@@ -1,6 +1,3 @@
-//! Reduce total short-circuit predicates and exact pair sums to affine operations.
-//! The caller admits both the source and the reduced program under its finite bounds.
-
 use super::{BinOp, BoundedBounds, CoreProgram, CoreType, Let, Literal, Op, ValueId, demand};
 use norn_ir::v2::{core::TallyMeasure, row::RowComparison};
 use std::collections::BTreeSet;

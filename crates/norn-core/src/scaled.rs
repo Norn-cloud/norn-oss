@@ -1,14 +1,3 @@
-//! FOLD-SCALED / VAL-ROUND / VAL-EXACT-1: checked scaled-integer arithmetic
-//! over [`Dec`] for declared numeric profiles.
-//!
-//! Ported from `vendor/zen/core/expression/src/scaled.rs` (part of the
-//! vendored `GoRules` ZEN profile, MIT-licensed, Copyright 2023 `GoRules.io`;
-//! see `vendor/zen/LICENSE` and `NOTICE`), preserving the exact ten
-//! scaled-arithmetic claims over Ring-0 [`Dec`] values without altering
-//! ordinary Core arithmetic, delegating rounding-site and exact result-scale
-//! policy to [`crate::scaled_policy`], and delegating signed quotient
-//! quantization to [`crate::scaled_quotient::rounded_quotient`].
-
 use std::cmp::Ordering;
 use std::fmt;
 
@@ -82,7 +71,6 @@ const fn from_exact_scale_refusal(refusal: ExactScaleRefusal) -> ScaledRefusal {
     }
 }
 
-/// FOLD-SCALED: why the scaled-arithmetic core refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScaledRefusal {
     RoundingUndeclared,
@@ -104,7 +92,6 @@ pub enum ScaledRefusal {
 }
 
 impl ScaledRefusal {
-    /// Stable refusal message matching the original scaled-arithmetic profile.
     #[must_use]
     pub const fn message(self) -> &'static str {
         match self {
@@ -148,7 +135,6 @@ impl fmt::Display for ScaledRefusal {
 
 impl std::error::Error for ScaledRefusal {}
 
-/// Declared numeric profile combining a target decimal scale and rounding mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ScaledArithmetic {
     pub scale: u8,
@@ -156,13 +142,11 @@ pub struct ScaledArithmetic {
 }
 
 impl ScaledArithmetic {
-    /// Construct a scaled-arithmetic profile site.
     #[must_use]
     pub const fn new(scale: u8, rounding: Rounding) -> Self {
         Self { scale, rounding }
     }
 
-    /// VAL-ROUND: explicit modes override inherited sites; absent modes never round.
     pub const fn rounding_site(
         scale: u8,
         mode: Option<Rounding>,
@@ -172,42 +156,34 @@ impl ScaledArithmetic {
         rounding_site(scale, mode, inherited, exact)
     }
 
-    /// VAL-EXACT-1: exact operations derive their scale without a rounding site.
     pub const fn exact_result_scale(op: ScaledOp, a: u8, b: u8) -> Result<u8, ScaledRefusal> {
         exact_result_scale(op, a, b)
     }
 
-    /// VAL-EXACT-1: checked addition, subtraction and multiplication never round.
     pub fn exact_binary(op: ScaledOp, a: Dec, b: Dec) -> Result<Dec, ScaledRefusal> {
         exact_binary(op, a, b)
     }
 
-    /// VAL-EXACT-1: compare after checked exact scale alignment.
     pub fn exact_compare(a: Dec, b: Dec) -> Result<Ordering, ScaledRefusal> {
         exact_compare(a, b)
     }
 
-    /// FOLD-SCALED: exact integer coefficient of `value` at `self.scale`.
     pub const fn coefficient(self, value: Dec) -> Result<i128, ScaledRefusal> {
         coefficient(self.scale, value)
     }
 
-    /// FOLD-RESCALE / VAL-ROUND: quantize `value` at `self.scale` by `self.rounding`.
     pub fn rescale(self, value: Dec) -> Result<Dec, ScaledRefusal> {
         rescale(value, self.scale, self.rounding)
     }
 
-    /// VAL-ROUND: divide exact operands directly into this rounding site.
     pub fn divide(self, a: Dec, b: Dec) -> Result<Dec, ScaledRefusal> {
         divide(a, b, self.scale, self.rounding)
     }
 
-    /// FOLD-SCALED: evaluate one scaled operation at this profile site.
     pub fn binary(self, op: ScaledOp, a: Dec, b: Dec) -> Result<Dec, ScaledRefusal> {
         binary(op, a, b, self.scale, self.rounding)
     }
 
-    /// FOLD-ARITHMETIC: the declared rounding of an exact signed quotient.
     pub const fn quotient(
         self,
         numerator: i128,
@@ -217,15 +193,12 @@ impl ScaledArithmetic {
     }
 }
 
-/// Strip trailing fractional zeros from `value`; zero becomes mantissa `0` at scale `0`.
 #[must_use]
 pub fn normalize(value: Dec) -> Dec {
     let (mantissa, scale) = normalize_parts(value.mantissa(), value.scale());
     Dec::new(mantissa, scale).unwrap_or(value)
 }
 
-/// VAL-ROUND: explicit modes override inherited sites; absent modes never round,
-/// delegating to [`crate::scaled_policy::rounding_site`].
 pub const fn rounding_site(
     scale: u8,
     mode: Option<Rounding>,
@@ -249,8 +222,6 @@ pub const fn rounding_site(
     }
 }
 
-/// VAL-EXACT-1: exact operations derive their scale without a rounding site,
-/// delegating to [`crate::scaled_policy::exact_result_scale`].
 pub const fn exact_result_scale(op: ScaledOp, a: u8, b: u8) -> Result<u8, ScaledRefusal> {
     match scaled_policy::exact_result_scale(exact_scale_op(op), a, b) {
         Ok(scale) => Ok(scale),
@@ -258,15 +229,12 @@ pub const fn exact_result_scale(op: ScaledOp, a: u8, b: u8) -> Result<u8, Scaled
     }
 }
 
-/// An exact coefficient at a scale as a [`Dec`], or a range refusal when
-/// `scale > 28` or `|coefficient| >= 2^96`.
 pub fn to_decimal(coefficient: i128, scale: u8) -> Result<Dec, ScaledRefusal> {
     scaled_alignment::to_decimal(coefficient, scale)
         .and_then(Dec::try_from)
         .map_err(from_alignment_refusal)
 }
 
-/// FOLD-SCALED: a value's exact integer coefficient at a declared scale.
 pub const fn coefficient(scale: u8, value: Dec) -> Result<i128, ScaledRefusal> {
     match scaled_alignment::coefficient(scale, value.mantissa(), value.scale()) {
         Ok(aligned) => Ok(aligned),
@@ -274,7 +242,6 @@ pub const fn coefficient(scale: u8, value: Dec) -> Result<i128, ScaledRefusal> {
     }
 }
 
-/// VAL-EXACT-1: checked addition, subtraction and multiplication never round.
 pub fn exact_binary(op: ScaledOp, a: Dec, b: Dec) -> Result<Dec, ScaledRefusal> {
     let scale = exact_result_scale(op, a.scale(), b.scale())?;
     let result = match op {
@@ -287,15 +254,11 @@ pub fn exact_binary(op: ScaledOp, a: Dec, b: Dec) -> Result<Dec, ScaledRefusal> 
     to_decimal(result, scale)
 }
 
-/// VAL-EXACT-1: compare after checked exact scale alignment.
 pub fn exact_compare(a: Dec, b: Dec) -> Result<Ordering, ScaledRefusal> {
     let scale = exact_result_scale(ScaledOp::Add, a.scale(), b.scale())?;
     Ok(coefficient(scale, a)?.cmp(&coefficient(scale, b)?))
 }
 
-/// FOLD-RESCALE / VAL-ROUND: quantize at an explicit result-scale site.
-/// Higher source precision is accepted here; inexact results obey `rounding`.
-/// Invalid target scales and intermediate or exact-decimal overflow refuse.
 pub fn rescale(value: Dec, scale: u8, rounding: Rounding) -> Result<Dec, ScaledRefusal> {
     if scale > MAX_SCALED_SCALE {
         return Err(ScaledRefusal::OutsideDeclaredScale);
@@ -316,7 +279,6 @@ pub fn rescale(value: Dec, scale: u8, rounding: Rounding) -> Result<Dec, ScaledR
     to_decimal(scaled_coeff, scale)
 }
 
-/// VAL-ROUND: divide exact operands directly into a declared rounding site.
 pub fn divide(a: Dec, b: Dec, scale: u8, rounding: Rounding) -> Result<Dec, ScaledRefusal> {
     exact_result_scale(ScaledOp::Add, a.scale(), b.scale())?;
     if scale > MAX_SCALED_SCALE {
@@ -349,7 +311,6 @@ pub fn divide(a: Dec, b: Dec, scale: u8, rounding: Rounding) -> Result<Dec, Scal
     to_decimal(quotient, scale)
 }
 
-/// FOLD-SCALED: one scaled operation on exact operands at the declared scale.
 pub fn binary(
     op: ScaledOp,
     a: Dec,
@@ -383,8 +344,6 @@ pub fn binary(
     to_decimal(checked, scale)
 }
 
-/// FOLD-ARITHMETIC: exact signed quotient quantized under `rounding`,
-/// delegating to [`crate::scaled_quotient::rounded_quotient`].
 pub const fn rounded_quotient(
     rounding: Rounding,
     numerator: i128,

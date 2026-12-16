@@ -1,6 +1,3 @@
-// Fixed global cap split into local rights. An in-flight transfer is debited
-// once at its source and credited once at its destination. Commitment messages
-// address an immutable, owner-namespaced ID, and can be replayed in any order.
 module cell_commitment_escrow {
   type Commitment = { phase: str, owner: int, deadline: int }
   type Transfer = { phase: str, source: int }

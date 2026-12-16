@@ -1,44 +1,9 @@
-//! The canonical fact change: the item of a decide graph's
-//! `facts` output list
-//! `decide(slice, event) -> { facts: [FactChange], commands, timers }`).
-//!
-//! A [`FactChange`] is one closed record discriminated by `op`:
-//!
-//! | `op` | members | meaning |
-//! | --- | --- | --- |
-//! | `create` | `objectType`, `key`, `values` | create the object with these property values |
-//! | `set` | `objectType`, `key`, `property`, `value` | set one stored property |
-//! | `delete` | `objectType`, `key` | delete the object |
-//! | `transition` | `objectType`, `key`, `lifecycle`, `transition` | fire a declared transition of the lifecycle of property `lifecycle` |
-//!
-//! A decide graph may also emit **`patch`** records: `objectType`,
-//! `key`, and `patch`, a closed record of stored property values. A patch is
-//! not a canonical [`FactChange`]: the evaluator (`norn_expr::decision`) lowers
-//! it to one `set` per property, in property-id order, so the kernel, the
-//! hosts, and the ledger keep the four canonical ops. Unlike `set`, whose one `value`
-//! member has one schema type for every property a decision sets, a patch
-//! carries each property at its own type.
-//!
-//! **A lifecycle property changes only through `transition`**
-//! 2026-09-25 §2: the declared transition list "is the single owner of the
-//! state machine"). A decision names the transition by its id, which the
-//! lifecycle owns; `set` of a lifecycle property is rejected by the checker,
-//! and `create` may only write an initial state. The kernel resolves the
-//! transition against the object's current state and guards at commit.
-//!
-//! The decide graph's `outputSchema` declares its `facts` item schema as one
-//! closed record over [`FACT_CHANGE_MEMBERS`] (the closed schema subset has
-//! no unions). Which ops, object types, properties, and transitions the
-//! decision can emit are string `enum`s in that schema, so the checker knows
-//! them statically.
-
 use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize};
 
 use crate::runtime::{Member, RuntimeObject, RuntimeValue};
 use crate::{ObjectTypeName, PropertyId, TransitionId};
 
-/// Every member a [`FactChange`] record may carry.
 pub const FACT_CHANGE_MEMBERS: [&str; 9] = [
     "op",
     "objectType",
@@ -51,10 +16,9 @@ pub const FACT_CHANGE_MEMBERS: [&str; 9] = [
     "patch",
 ];
 
-/// The members every [`FactChange`] carries.
 pub const FACT_CHANGE_REQUIRED_MEMBERS: [&str; 3] = ["op", "objectType", "key"];
 
-/// One fact change a decision emits. See the module docs.
+#[doc = " One fact change a decision emits. See the module docs."]
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(
     tag = "op",
@@ -63,56 +27,48 @@ pub const FACT_CHANGE_REQUIRED_MEMBERS: [&str; 3] = ["op", "objectType", "key"];
     deny_unknown_fields
 )]
 pub enum FactChange {
-    /// Create an object. A lifecycle property it writes must hold an initial
-    /// state; one it omits takes its default, which is an initial state.
+    #[doc = " Create an object. A lifecycle property it writes must hold an initial"]
+    #[doc = " state; one it omits takes its default, which is an initial state."]
     Create {
         object_type: ObjectTypeName,
-        /// The object's identity key value.
+        #[doc = " The object's identity key value."]
         key: String,
-        /// Property values by property id.
+        #[doc = " Property values by property id."]
         values: RuntimeObject,
     },
-    /// Set one stored property. Never a lifecycle property.
+    #[doc = " Set one stored property. Never a lifecycle property."]
     Set {
         object_type: ObjectTypeName,
         key: String,
         property: PropertyId,
         value: RuntimeValue,
     },
-    /// Delete an object.
+    #[doc = " Delete an object."]
     Delete {
         object_type: ObjectTypeName,
         key: String,
     },
-    /// Fire a declared transition of the lifecycle of property `lifecycle`.
+    #[doc = " Fire a declared transition of the lifecycle of property `lifecycle`."]
     Transition {
         object_type: ObjectTypeName,
         key: String,
-        /// The lifecycle property (it names the lifecycle: one per property).
+        #[doc = " The lifecycle property (it names the lifecycle: one per property)."]
         lifecycle: PropertyId,
-        /// The transition id, declared by that lifecycle.
+        #[doc = " The transition id, declared by that lifecycle."]
         transition: TransitionId,
     },
 }
 
-/// The `op` of a [`FactChange`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FactChangeOp {
-    /// [`FactChange::Create`].
     Create,
-    /// [`FactChange::Set`].
     Set,
-    /// [`FactChange::Delete`].
     Delete,
-    /// [`FactChange::Transition`].
     Transition,
-    /// A multi-property `set`, lowered to [`FactChange::Set`]s by the
-    /// evaluator (`norn_expr::decision`); never a [`FactChange`] itself.
     Patch,
 }
 
 impl FactChangeOp {
-    /// Every op, in wire order.
     pub const ALL: [Self; 5] = [
         Self::Create,
         Self::Set,
@@ -121,7 +77,6 @@ impl FactChangeOp {
         Self::Patch,
     ];
 
-    /// The wire value of `op`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -133,13 +88,11 @@ impl FactChangeOp {
         }
     }
 
-    /// The op with this wire value.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|op| op.as_str() == value)
     }
 
-    /// The members this op carries besides [`FACT_CHANGE_REQUIRED_MEMBERS`].
     #[must_use]
     pub const fn members(self) -> &'static [&'static str] {
         match self {
@@ -153,7 +106,6 @@ impl FactChangeOp {
 }
 
 impl FactChange {
-    /// The record's op.
     #[must_use]
     pub const fn op(&self) -> FactChangeOp {
         match self {
@@ -165,8 +117,6 @@ impl FactChange {
     }
 }
 
-/// The decoded record of a [`FactChange`]: every member, present (even as
-/// `null`) or absent.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FactChangeWire {
@@ -258,7 +208,6 @@ impl<'de> Deserialize<'de> for FactChange {
     }
 }
 
-/// Emit the JSON Schema of one [`FactChange`] record.
 #[must_use]
 pub fn fact_change_schema() -> Schema {
     schema_for!(FactChange)

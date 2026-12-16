@@ -1,10 +1,3 @@
-//! Read-only MCP tool schemas, path confinement, and command dispatch.
-//!
-//! Each MCP tool advertises a lean, hand-curated schema (terse imperative descriptions, only the
-//! arguments an agent needs), while every call is validated strictly and parsed by the real clap
-//! definition and executed by the same handler as the human CLI. A unit test pins every advertised
-//! argument to its clap argument, so the two cannot drift apart.
-
 use std::path::{Component, Path, PathBuf};
 
 use clap::{Arg, ArgAction, CommandFactory as _, Parser as _};
@@ -23,14 +16,11 @@ mod summary;
 pub(crate) use summary::Detail;
 use summary::{summarize_check, summarize_compile, summarize_explain};
 
-/// Read-only human CLI subcommands exposed through `norn mcp`.
 pub(crate) const PLATFORM_TOOLS: &[&str] =
     &["capabilities", "check", "compile", "explain", "fmt", "test"];
 
-/// Plain-language guidance returned by `initialize`.
 pub(crate) const MCP_INSTRUCTIONS: &str = r#"Use norn.check (base:["std"] as needed), norn.explain for codes, norn.test for scenarios. detail defaults to "summary"; pass "full" for full output."#;
 
-/// JSON type of one advertised argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ParamKind {
     Text,
@@ -39,7 +29,6 @@ pub(crate) enum ParamKind {
     Flag,
 }
 
-/// One advertised MCP argument; `key` is the clap argument id it maps to.
 #[derive(Debug)]
 pub(crate) struct ParamSpec {
     pub(crate) key: &'static str,
@@ -47,7 +36,6 @@ pub(crate) struct ParamSpec {
     help: &'static str,
 }
 
-/// One MCP tool: its lean schema plus an example used in refusals.
 #[derive(Debug)]
 pub(crate) struct ToolSpec {
     pub(crate) op: &'static str,
@@ -154,7 +142,6 @@ pub(crate) fn tool_spec(op: &str) -> Option<&'static ToolSpec> {
     TOOL_SPECS.iter().find(|spec| spec.op == op)
 }
 
-/// A parameter's JSON Schema; self-explanatory names (`org`, `env`) carry no description.
 fn param_schema(spec: &ParamSpec) -> Value {
     let mut schema = match spec.kind {
         ParamKind::Text => json!({ "type": "string" }),
@@ -170,7 +157,6 @@ fn param_schema(spec: &ParamSpec) -> Value {
     schema
 }
 
-/// Projects one tool spec into its lean [`McpTool`] schema.
 pub(crate) fn command_tool(spec: &ToolSpec) -> Result<McpTool, String> {
     let mut properties = Map::new();
     for param in spec.params {
@@ -205,7 +191,6 @@ pub(crate) fn command_tool(spec: &ToolSpec) -> Result<McpTool, String> {
     .map_err(|error| error.to_string())
 }
 
-/// Confines a regular file or directory path strictly inside `workspace_root` without following symlinks.
 pub(crate) fn confine_path(path: &Path, workspace_root: &Path) -> Result<PathBuf, Refusal> {
     let candidate = if path.is_absolute() {
         path.to_path_buf()
@@ -273,7 +258,6 @@ fn verify_relative_no_symlink(rel: &Path, canonical_root: &Path) -> Result<(), R
     Ok(())
 }
 
-/// Argument vector for clap plus the MCP-only `detail` selector.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct McpArgv {
     pub(crate) argv: Vec<String>,
@@ -305,7 +289,6 @@ const fn expected_type(kind: ParamKind) -> &'static str {
     }
 }
 
-/// The string items of `value` for `param`, or an actionable refusal.
 fn param_texts(
     spec: &ToolSpec,
     param: &ParamSpec,
@@ -381,7 +364,6 @@ fn parse_detail(spec: &ToolSpec, value: &RuntimeValue) -> Result<Detail, Refusal
     }
 }
 
-/// Validates MCP arguments against the lean schema and builds the clap argument vector.
 pub(crate) fn build_argv(operation: &str, arguments: RuntimeObject) -> Result<McpArgv, Refusal> {
     let spec = tool_spec(operation).ok_or_else(|| Refusal::invalid("backend unavailable"))?;
     let mut root = Cli::command();
@@ -464,7 +446,6 @@ fn push_flag(
     Ok(())
 }
 
-/// One-line clap error with the tool's example, never clap's usage banner.
 fn clap_refusal(operation: &str, error: &clap::Error) -> Refusal {
     let rendered = error.to_string();
     let lines: Vec<&str> = rendered
@@ -481,8 +462,6 @@ fn clap_refusal(operation: &str, error: &clap::Error) -> Refusal {
     )
 }
 
-/// Wraps a command's stdout as one object: JSON objects verbatim, arrays under `array_key`,
-/// anything else as `text`.
 pub(crate) fn json_object_output(raw: &str, is_error: bool, array_key: Option<&str>) -> CallOutput {
     let wrap = |field: &str, value: RuntimeValue| CallOutput {
         value: RuntimeValue::Object(RuntimeObject::from([
@@ -632,7 +611,6 @@ fn run_mcp_test(
     from_command_output(&output, None)
 }
 
-/// Executes an MCP tool call confined strictly to `workspace_root`.
 pub(crate) fn call_tool(
     name: &str,
     arguments: RuntimeObject,

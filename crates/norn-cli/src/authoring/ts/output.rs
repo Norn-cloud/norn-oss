@@ -5,7 +5,6 @@ use serde_json::{Value, json, value::RawValue};
 
 use super::{AuthoringFailure, BoundedJsonArray, InvocationBudget};
 
-/// Replay the original emission order so cache hits check duplicate IDs and budget.
 #[derive(Serialize, Deserialize)]
 pub(super) enum Emission {
     Artifact {

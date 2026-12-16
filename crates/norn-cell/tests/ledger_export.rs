@@ -64,7 +64,6 @@ fn ledger_export_preserves_original_event_bytes_and_chain() {
                 Err(ExportError::SequenceMismatch)
             ));
 
-            // Foreign scope refuses
             let mut foreign = HostStore::open_in_memory(common::corpus_model()).expect("f");
             foreign.bind("scope", "org_other/dev").expect("fs");
             for mut b in [
@@ -82,7 +81,6 @@ fn ledger_export_preserves_original_event_bytes_and_chain() {
                 Err(ExportError::ManifestMismatch)
             ));
 
-            // Non-canonical / tampered blob & manifest detected
             let blob = dir
                 .path()
                 .join(object_path(&head.head_hash).expect("p").as_ref());

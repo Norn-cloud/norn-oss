@@ -1,5 +1,3 @@
-//! Policy checks combining workspace configuration and guard primitives.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

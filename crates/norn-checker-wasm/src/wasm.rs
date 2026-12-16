@@ -1,38 +1,34 @@
-//! The JavaScript exports (`wasm32` only). Each is a thin wrapper over the
-//! crate-level function of the same meaning; an [`crate::AbiError`] becomes a
-//! thrown JavaScript `Error` with the same message.
-
 use wasm_bindgen::prelude::*;
 
 #[cfg(feature = "checker")]
-/// `checkArtifactSet(artifactsJson, contextJson)`: see
-/// [`crate::check_artifact_set_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
+#[doc = " `checkArtifactSet(artifactsJson, contextJson)`: see"]
+#[doc = " [`crate::check_artifact_set_json`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Throws on invalid input."]
 #[wasm_bindgen(js_name = checkArtifactSet)]
 pub fn check_artifact_set(artifacts_json: &str, context_json: &str) -> Result<String, JsError> {
     crate::check_artifact_set_json(artifacts_json, context_json).map_err(JsError::from)
 }
 
 #[cfg(feature = "checker")]
-/// `lifecycleDiagrams(artifactsJson)`: see [`crate::lifecycle_diagrams_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
+#[doc = " `lifecycleDiagrams(artifactsJson)`: see [`crate::lifecycle_diagrams_json`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Throws on invalid input."]
 #[wasm_bindgen(js_name = lifecycleDiagrams)]
 pub fn lifecycle_diagrams(artifacts_json: &str) -> Result<String, JsError> {
     crate::lifecycle_diagrams_json(artifacts_json).map_err(JsError::from)
 }
 
 #[cfg(feature = "checker")]
-/// `lawHonesty(artifactsJson, contextJson?)`: see [`crate::law_honesty_with_context_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
+#[doc = " `lawHonesty(artifactsJson, contextJson?)`: see [`crate::law_honesty_with_context_json`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Throws on invalid input."]
 #[wasm_bindgen(js_name = lawHonesty)]
 #[allow(
     clippy::needless_pass_by_value,
@@ -44,11 +40,11 @@ pub fn law_honesty(artifacts_json: &str, context_json: Option<String>) -> Result
 }
 
 #[cfg(feature = "checker")]
-/// `ruleGrades(artifactsJson, contextJson?)`: see [`crate::rule_grades_with_context_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
+#[doc = " `ruleGrades(artifactsJson, contextJson?)`: see [`crate::rule_grades_with_context_json`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Throws on invalid input."]
 #[wasm_bindgen(js_name = ruleGrades)]
 #[allow(
     clippy::needless_pass_by_value,
@@ -60,12 +56,12 @@ pub fn rule_grades(artifacts_json: &str, context_json: Option<String>) -> Result
 }
 
 #[cfg(feature = "checker")]
-/// `gradesSidecar(artifactsJson, reportJson, contextJson?)`: see
-/// [`crate::grades_sidecar_with_context_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
+#[doc = " `gradesSidecar(artifactsJson, reportJson, contextJson?)`: see"]
+#[doc = " [`crate::grades_sidecar_with_context_json`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Throws on invalid input."]
 #[wasm_bindgen(js_name = gradesSidecar)]
 #[allow(
     clippy::needless_pass_by_value,
@@ -85,12 +81,12 @@ pub fn grades_sidecar(
 }
 
 #[cfg(feature = "checker")]
-/// `analyzeRedTeam(artifactsJson, contextJson?)`: see
-/// [`crate::analyze_red_team_with_context_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
+#[doc = " `analyzeRedTeam(artifactsJson, contextJson?)`: see"]
+#[doc = " [`crate::analyze_red_team_with_context_json`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Throws on invalid input."]
 #[wasm_bindgen(js_name = analyzeRedTeam)]
 #[allow(
     clippy::needless_pass_by_value,
@@ -108,24 +104,24 @@ pub fn analyze_red_team(
 }
 
 #[cfg(feature = "checker")]
-/// `analyzeCardinality(artifactsJson, contextJson)`: see
-/// [`crate::analyze_cardinality_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
+#[doc = " `analyzeCardinality(artifactsJson, contextJson)`: see"]
+#[doc = " [`crate::analyze_cardinality_json`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Throws on invalid input."]
 #[wasm_bindgen(js_name = analyzeCardinality)]
 pub fn analyze_cardinality(artifacts_json: &str, context_json: &str) -> Result<String, JsError> {
     crate::analyze_cardinality_json(artifacts_json, context_json).map_err(JsError::from)
 }
 
 #[cfg(feature = "checker")]
-/// `analyzeObligations(artifactsJson, contextJson)`: see
-/// [`crate::analyze_obligations_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
+#[doc = " `analyzeObligations(artifactsJson, contextJson)`: see"]
+#[doc = " [`crate::analyze_obligations_json`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Throws on invalid input."]
 #[wasm_bindgen(js_name = analyzeObligations)]
 pub fn analyze_obligations(artifacts_json: &str, context_json: &str) -> Result<String, JsError> {
     crate::analyze_obligations_json(artifacts_json, context_json)
@@ -133,12 +129,12 @@ pub fn analyze_obligations(artifacts_json: &str, context_json: &str) -> Result<S
 }
 
 #[cfg(feature = "checker")]
-/// `rippleEffects(beforeJson, afterJson, changedIdsJson)`: see
-/// [`crate::ripple_effects_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
+#[doc = " `rippleEffects(beforeJson, afterJson, changedIdsJson)`: see"]
+#[doc = " [`crate::ripple_effects_json`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Throws on invalid input."]
 #[wasm_bindgen(js_name = rippleEffects)]
 pub fn ripple_effects(
     before_json: &str,
@@ -149,60 +145,60 @@ pub fn ripple_effects(
 }
 
 #[cfg(feature = "checker")]
-/// `checkCoreProgram(programJson)`: admit one typed Core program and return its static facts.
-///
-/// # Errors
-/// Throws when the program is malformed or fails Core admission.
+#[doc = " `checkCoreProgram(programJson)`: admit one typed Core program and return its static facts."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Throws when the program is malformed or fails Core admission."]
 #[wasm_bindgen(js_name = checkCoreProgram)]
 pub fn check_core_program(program_json: &str) -> Result<String, JsError> {
     crate::check_core_program_json(program_json).map_err(JsError::from)
 }
 
 #[cfg(feature = "checker")]
-/// `evaluateCoreProgram(programJson, inputsJson)`: evaluate typed Core on explicit inputs.
-///
-/// # Errors
-/// Throws when the program or inputs are malformed or fail admission.
+#[doc = " `evaluateCoreProgram(programJson, inputsJson)`: evaluate typed Core on explicit inputs."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Throws when the program or inputs are malformed or fail admission."]
 #[wasm_bindgen(js_name = evaluateCoreProgram)]
 pub fn evaluate_core_program(program_json: &str, inputs_json: &str) -> Result<String, JsError> {
     crate::evaluate_core_program_json(program_json, inputs_json).map_err(JsError::from)
 }
 
 #[cfg(feature = "checker")]
-/// `canonicalRuntimeValue(json)`: see [`crate::canonical_runtime_value_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
+#[doc = " `canonicalRuntimeValue(json)`: see [`crate::canonical_runtime_value_json`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Throws on invalid input."]
 #[wasm_bindgen(js_name = canonicalRuntimeValue)]
 pub fn canonical_runtime_value(json: &str) -> Result<String, JsError> {
     crate::canonical_runtime_value_json(json).map_err(JsError::from)
 }
 
 #[cfg(feature = "checker")]
-/// `toolPort(schemaJson)`: see [`crate::tool_port_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
+#[doc = " `toolPort(schemaJson)`: see [`crate::tool_port_json`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Throws on invalid input."]
 #[wasm_bindgen(js_name = toolPort)]
 pub fn tool_port(schema_json: &str) -> Result<String, JsError> {
     crate::tool_port_json(schema_json).map_err(JsError::from)
 }
 
 #[cfg(feature = "checker")]
-/// `toolEdge(sourceSchemaJson, targetSchemaJson)`: see [`crate::tool_edge_json`].
-///
-/// # Errors
-///
-/// Throws on invalid input.
+#[doc = " `toolEdge(sourceSchemaJson, targetSchemaJson)`: see [`crate::tool_edge_json`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Throws on invalid input."]
 #[wasm_bindgen(js_name = toolEdge)]
 pub fn tool_edge(source_schema_json: &str, target_schema_json: &str) -> Result<String, JsError> {
     crate::tool_edge_json(source_schema_json, target_schema_json).map_err(JsError::from)
 }
 
 #[cfg(feature = "checker")]
-/// `version()`: see [`crate::version_json`].
+#[doc = " `version()`: see [`crate::version_json`]."]
 #[wasm_bindgen]
 #[must_use]
 pub fn version() -> String {

@@ -1,5 +1,3 @@
-//! Deterministic fault injection and Durable Object storage emulation for tests.
-
 use std::cell::Cell;
 
 use super::{CellError, ReadIsolation, SqlEngine, SqlValue};
@@ -291,7 +289,6 @@ mod do_native {
     const ROLLBACK_MARKER: &str = "norn:rollback";
 
     impl super::super::NativeEngine {
-        /// Open with `PRAGMA synchronous = OFF` for fault-simulation tests.
         pub fn open_unsynced(
             path: &std::path::Path,
             options: crate::store::StoreOptions,

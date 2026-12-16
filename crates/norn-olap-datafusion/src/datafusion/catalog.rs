@@ -187,7 +187,6 @@ pub(super) fn named(state: &CatalogState, path: &Path) -> bool {
         .flat_map(BTreeMap::values)
         .flatten()
         .any(|s| s.path.to_string_lossy() == text);
-    // norn-guard: allow-perf-antipattern — substring match on a single catalog JSON record
     in_segs || state.meta.values().any(|val| val.contains(text.as_ref()))
 }
 

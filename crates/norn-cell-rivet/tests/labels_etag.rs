@@ -1,4 +1,4 @@
-//! Exercised Rivet `/v1/labels` `ETag` / `304 Not Modified` qualification tests.
+#![doc = module_path!()]
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read as _, Write as _};

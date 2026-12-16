@@ -1,7 +1,3 @@
-// ERPNext as the source of suppliers and existing material requests: the
-// source schema as ERPNext describes the two doctypes, and the mapping onto
-// the purchasing types. The mapping binds the schema by reference, so the
-// checker pins its hash; nothing is pasted.
 import { Norn } from "@norn/authoring"
 import { Priced, PurchaseRequest, Supplier } from "./purchasing.ts"
 
@@ -25,7 +21,6 @@ export const ErpnextSchema = Norn.sourceSchema({
     { dataset: "Material Request", name: "owner", ordinal: 1, nativeType: "Link", typeCandidate: { type: "string", origin: "declared" }, required: true },
     { dataset: "Material Request", name: "supplier", ordinal: 2, nativeType: "Link", typeCandidate: { type: "string", origin: "declared" }, required: true },
     { dataset: "Material Request", name: "currency", ordinal: 3, nativeType: "Link", typeCandidate: { type: "string", origin: "declared" }, required: true },
-    // ERPNext sends currency amounts as exact decimal text.
     { dataset: "Material Request", name: "grand_total", ordinal: 4, nativeType: "Currency", typeCandidate: { type: "decimal", origin: "declared" }, required: true },
     { dataset: "Material Request", name: "workflow_state", ordinal: 5, nativeType: "Select", typeCandidate: { type: "string", origin: "declared" }, required: true },
   ],

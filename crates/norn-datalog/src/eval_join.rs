@@ -1,10 +1,8 @@
-//! Zero-allocation join probes, index caches, aggregates, and expression filters.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::plan_program::{
     CompiledAtom, CompiledExpr, CompiledHeadTerm, CompiledRule, CompiledSlot, FilterClause,
-    ProbeKind,
+    JoinPlan, ProbeKind, TrianglePlan,
 };
 use crate::program::{
     ArithOp, BudgetResource, CompareOp, HeadAggregate, SurfaceBudget, SurfaceError, SurfaceResult,
@@ -32,11 +30,28 @@ impl RelationIndexes {
         Self { entries }
     }
 
-    pub(crate) fn invalidate(&mut self, rel_id: usize) {
+    pub(crate) fn update_delta(&mut self, rel_id: usize, delta: &PackedRelation) {
         if let Some(entry) = self.entries.get_mut(rel_id) {
-            entry.unary_bitset = None;
+            if let Some(bitset) = entry.unary_bitset.as_mut() {
+                bitset.insert_relation(delta);
+            }
             entry.single_cols.clear();
             entry.multi_cols.clear();
+        }
+    }
+
+    pub(crate) fn ensure_single_col(
+        &mut self,
+        rel_id: usize,
+        col: usize,
+        table: &PackedRelation,
+        universe: usize,
+    ) {
+        if let Some(entry) = self.entries.get_mut(rel_id) {
+            entry
+                .single_cols
+                .entry(col)
+                .or_insert_with(|| SingleColCsr::build(table, col, universe));
         }
     }
 
@@ -53,7 +68,7 @@ impl RelationIndexes {
             ProbeKind::FullScan => {}
             ProbeKind::FullMatch => {
                 if table.arity() == 1 && entry.unary_bitset.is_none() {
-                    entry.unary_bitset = Some(UnaryBitset::from_relation(table, universe));
+                    entry.unary_bitset = UnaryBitset::from_relation(table, universe);
                 }
             }
             ProbeKind::SingleCol { col } => {
@@ -157,28 +172,120 @@ impl StagedBuffers {
     }
 }
 
-#[derive(Default)]
+enum AggSlot {
+    Count(BTreeSet<u32>),
+    Sum(i64),
+    Min(Option<i64>),
+    Max(Option<i64>),
+}
+
+impl AggSlot {
+    fn new(kind: HeadAggregate) -> Self {
+        match kind {
+            HeadAggregate::Count => Self::Count(BTreeSet::new()),
+            HeadAggregate::Sum => Self::Sum(0),
+            HeadAggregate::Min => Self::Min(None),
+            HeadAggregate::Max => Self::Max(None),
+        }
+    }
+
+    fn update(&mut self, id: u32, interner: &ValueInterner) -> SurfaceResult<()> {
+        match self {
+            Self::Count(distinct) => {
+                distinct.insert(id);
+                Ok(())
+            }
+            Self::Sum(acc) => {
+                let n = expect_int(id, HeadAggregate::Sum, interner)?;
+                *acc = acc
+                    .checked_add(n)
+                    .ok_or_else(|| SurfaceError::InvalidProgram {
+                        message: "integer overflow in `sum` aggregate".to_owned(),
+                    })?;
+                Ok(())
+            }
+            Self::Min(cur) => {
+                let n = expect_int(id, HeadAggregate::Min, interner)?;
+                *cur = Some(cur.map_or(n, |prev| prev.min(n)));
+                Ok(())
+            }
+            Self::Max(cur) => {
+                let n = expect_int(id, HeadAggregate::Max, interner)?;
+                *cur = Some(cur.map_or(n, |prev| prev.max(n)));
+                Ok(())
+            }
+        }
+    }
+
+    fn finish(self) -> SurfaceResult<i64> {
+        match self {
+            Self::Count(distinct) => Ok(i64::try_from(distinct.len()).unwrap_or(i64::MAX)),
+            Self::Sum(acc) => Ok(acc),
+            Self::Min(Some(val)) | Self::Max(Some(val)) => Ok(val),
+            Self::Min(None) => Err(SurfaceError::InvalidProgram {
+                message: "empty group in `min` aggregate".to_owned(),
+            }),
+            Self::Max(None) => Err(SurfaceError::InvalidProgram {
+                message: "empty group in `max` aggregate".to_owned(),
+            }),
+        }
+    }
+}
+
+fn expect_int(id: u32, aggregate: HeadAggregate, interner: &ValueInterner) -> SurfaceResult<i64> {
+    match interner.get(id) {
+        Some(SurfaceValue::Integer(n)) => Ok(*n),
+        Some(SurfaceValue::String(_)) | None => Err(SurfaceError::InvalidProgram {
+            message: format!("`{}` requires integer values", aggregate.as_str()),
+        }),
+    }
+}
+
 pub(crate) struct AggregateCollector {
+    needs_solution_dedup: bool,
+    agg_kinds: Vec<HeadAggregate>,
     seen_solutions: BTreeSet<Vec<u32>>,
-    groups: BTreeMap<Vec<u32>, Vec<Vec<u32>>>,
+    groups: BTreeMap<Vec<u32>, Vec<AggSlot>>,
 }
 
 impl AggregateCollector {
+    pub(crate) fn for_rule(rule: &CompiledRule) -> Self {
+        let mut agg_kinds = Vec::new();
+        let mut needs_solution_dedup = false;
+        for term in &rule.head_terms {
+            if let CompiledHeadTerm::Aggregate { aggregate, .. } = term {
+                agg_kinds.push(*aggregate);
+                if *aggregate == HeadAggregate::Sum {
+                    needs_solution_dedup = true;
+                }
+            }
+        }
+        Self {
+            needs_solution_dedup,
+            agg_kinds,
+            seen_solutions: BTreeSet::new(),
+            groups: BTreeMap::new(),
+        }
+    }
+
     pub(crate) fn record(
         &mut self,
         rule: &CompiledRule,
         bindings: &[Option<u32>],
-        const_ids: &BTreeMap<SurfaceValue, u32>,
+        resolved_consts: &[u32],
+        interner: &ValueInterner,
     ) -> SurfaceResult<()> {
-        let mut sol = Vec::with_capacity(rule.num_vars);
-        for slot in bindings {
-            sol.push(slot.unwrap_or(0));
-        }
-        if !self.seen_solutions.insert(sol) {
-            return Ok(());
+        if self.needs_solution_dedup {
+            let mut sol = Vec::with_capacity(rule.num_vars);
+            for slot in bindings {
+                sol.push(slot.unwrap_or(0));
+            }
+            if !self.seen_solutions.insert(sol) {
+                return Ok(());
+            }
         }
         let mut key = Vec::new();
-        let mut agg_vals = Vec::new();
+        let mut agg_vals = Vec::with_capacity(self.agg_kinds.len());
         for term in &rule.head_terms {
             match term {
                 CompiledHeadTerm::Var(var) => {
@@ -189,8 +296,8 @@ impl AggregateCollector {
                     })?;
                     key.push(id);
                 }
-                CompiledHeadTerm::Const(value) => {
-                    let id = const_ids.get(value).copied().ok_or_else(|| {
+                CompiledHeadTerm::Const(const_idx) => {
+                    let id = resolved_consts.get(*const_idx).copied().ok_or_else(|| {
                         SurfaceError::InvalidProgram {
                             message: "missing interned head constant".to_owned(),
                         }
@@ -207,12 +314,14 @@ impl AggregateCollector {
                 }
             }
         }
-        let group = self
-            .groups
-            .entry(key)
-            .or_insert_with(|| vec![Vec::new(); agg_vals.len()]);
-        for (bucket, id) in group.iter_mut().zip(agg_vals) {
-            bucket.push(id);
+        let group = self.groups.entry(key).or_insert_with(|| {
+            self.agg_kinds
+                .iter()
+                .map(|&kind| AggSlot::new(kind))
+                .collect()
+        });
+        for (slot, id) in group.iter_mut().zip(agg_vals) {
+            slot.update(id, interner)?;
         }
         Ok(())
     }
@@ -224,10 +333,10 @@ impl AggregateCollector {
         staged: &mut StagedBuffers,
     ) -> SurfaceResult<()> {
         let mut row = Vec::with_capacity(rule.head_terms.len());
-        for (key, buckets) in self.groups {
+        for (key, slots) in self.groups {
             row.clear();
             let mut key_iter = key.into_iter();
-            let mut bucket_iter = buckets.into_iter();
+            let mut slot_iter = slots.into_iter();
             for term in &rule.head_terms {
                 match term {
                     CompiledHeadTerm::Var(_) | CompiledHeadTerm::Const(_) => {
@@ -235,9 +344,11 @@ impl AggregateCollector {
                             row.push(id);
                         }
                     }
-                    CompiledHeadTerm::Aggregate { aggregate, .. } => {
-                        let ids = bucket_iter.next().unwrap_or_default();
-                        let computed = fold_aggregate(*aggregate, &ids, interner)?;
+                    CompiledHeadTerm::Aggregate { .. } => {
+                        let computed = match slot_iter.next() {
+                            Some(slot) => slot.finish()?,
+                            None => 0,
+                        };
                         let id = interner.intern_i64(computed)?;
                         row.push(id);
                     }
@@ -246,54 +357,6 @@ impl AggregateCollector {
             staged.push_row(rule.head_rel, &row);
         }
         Ok(())
-    }
-}
-
-fn fold_aggregate(
-    aggregate: HeadAggregate,
-    ids: &[u32],
-    interner: &ValueInterner,
-) -> SurfaceResult<i64> {
-    if aggregate == HeadAggregate::Count {
-        let distinct: BTreeSet<u32> = ids.iter().copied().collect();
-        return Ok(i64::try_from(distinct.len()).unwrap_or(i64::MAX));
-    }
-    let mut ints = Vec::with_capacity(ids.len());
-    for &id in ids {
-        match interner.get(id) {
-            Some(SurfaceValue::Integer(n)) => ints.push(*n),
-            Some(SurfaceValue::String(_)) | None => {
-                return Err(SurfaceError::InvalidProgram {
-                    message: format!("`{}` requires integer values", aggregate.as_str()),
-                });
-            }
-        }
-    }
-    match aggregate {
-        HeadAggregate::Count => Ok(i64::try_from(ints.len()).unwrap_or(i64::MAX)),
-        HeadAggregate::Sum => {
-            let mut acc = 0_i64;
-            for n in ints {
-                acc = acc
-                    .checked_add(n)
-                    .ok_or_else(|| SurfaceError::InvalidProgram {
-                        message: "integer overflow in `sum` aggregate".to_owned(),
-                    })?;
-            }
-            Ok(acc)
-        }
-        HeadAggregate::Min => ints
-            .into_iter()
-            .min()
-            .ok_or_else(|| SurfaceError::InvalidProgram {
-                message: "empty group in `min` aggregate".to_owned(),
-            }),
-        HeadAggregate::Max => ints
-            .into_iter()
-            .max()
-            .ok_or_else(|| SurfaceError::InvalidProgram {
-                message: "empty group in `max` aggregate".to_owned(),
-            }),
     }
 }
 
@@ -318,7 +381,7 @@ impl Scratch {
 pub(crate) struct JoinRead<'a> {
     pub(crate) tables: &'a [PackedRelation],
     pub(crate) indexes: &'a RelationIndexes,
-    pub(crate) const_ids: &'a BTreeMap<SurfaceValue, u32>,
+    pub(crate) resolved_consts: &'a [u32],
 }
 
 pub(crate) struct JoinWrite<'a> {
@@ -330,16 +393,195 @@ pub(crate) struct JoinWrite<'a> {
 }
 
 impl JoinRead<'_> {
-    pub(crate) fn join_step(
+    pub(crate) fn eval_plan(
         &self,
         rule: &CompiledRule,
-        plan: &[CompiledAtom],
+        plan: &JoinPlan,
+        delta_first: Option<&PackedRelation>,
+        write: &mut JoinWrite<'_>,
+    ) -> SurfaceResult<()> {
+        if delta_first.is_none()
+            && let Some(tri) = &plan.triangle
+        {
+            return self.eval_triangle_wcoj(rule, tri, write);
+        }
+        for (pos, atom) in plan.atoms.iter().enumerate() {
+            if pos == 0
+                && let Some(delta_table) = delta_first
+            {
+                if delta_table.is_empty() {
+                    return Ok(());
+                }
+                continue;
+            }
+            if self
+                .tables
+                .get(atom.rel_id)
+                .is_none_or(PackedRelation::is_empty)
+            {
+                return Ok(());
+            }
+        }
+        self.join_step(rule, plan, 0, delta_first, write)
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        clippy::similar_names,
+        reason = "three-level Leapfrog Triejoin over (x, y, z) edges uses standard xy/xz/yz naming"
+    )]
+    fn eval_triangle_wcoj(
+        &self,
+        rule: &CompiledRule,
+        tri: &TrianglePlan,
+        write: &mut JoinWrite<'_>,
+    ) -> SurfaceResult<()> {
+        let (Some(table_xy), Some(table_xz), Some(table_yz)) = (
+            self.tables.get(tri.rel_xy),
+            self.tables.get(tri.rel_xz),
+            self.tables.get(tri.rel_yz),
+        ) else {
+            return Ok(());
+        };
+        if table_xy.is_empty() || table_xz.is_empty() || table_yz.is_empty() {
+            return Ok(());
+        }
+        let (Some(csr_xy), Some(csr_xz), Some(csr_yz)) = (
+            self.indexes
+                .entries
+                .get(tri.rel_xy)
+                .and_then(|e| e.single_cols.get(&tri.xy_col_x)),
+            self.indexes
+                .entries
+                .get(tri.rel_xz)
+                .and_then(|e| e.single_cols.get(&tri.xz_col_x)),
+            self.indexes
+                .entries
+                .get(tri.rel_yz)
+                .and_then(|e| e.single_cols.get(&tri.yz_col_y)),
+        ) else {
+            return Ok(());
+        };
+
+        let keys_xy_x = csr_xy.distinct_keys();
+        let keys_xz_x = csr_xz.distinct_keys();
+        let keys_yz_y = csr_yz.distinct_keys();
+        if keys_xy_x.is_empty() || keys_xz_x.is_empty() || keys_yz_y.is_empty() {
+            return Ok(());
+        }
+
+        let mut ix_a = 0_usize;
+        let mut ix_b = 0_usize;
+        while let (Some(&kx_a), Some(&kx_b)) = (keys_xy_x.get(ix_a), keys_xz_x.get(ix_b)) {
+            if kx_a < kx_b {
+                ix_a = gallop_u32(&keys_xy_x, ix_a.saturating_add(1), kx_b);
+                continue;
+            }
+            if kx_b < kx_a {
+                ix_b = gallop_u32(&keys_xz_x, ix_b.saturating_add(1), kx_a);
+                continue;
+            }
+            let x = kx_a;
+            ix_a = ix_a.saturating_add(1);
+            ix_b = ix_b.saturating_add(1);
+            write.meter.step(1)?;
+
+            let rows_xy = csr_xy.lookup(x);
+            let rows_xz = csr_xz.lookup(x);
+            if rows_xy.is_empty() || rows_xz.is_empty() {
+                continue;
+            }
+
+            let mut iy_a = 0_usize;
+            let mut iy_b = 0_usize;
+            while let (Some(y_a), Some(&y_b)) = (
+                col_at(table_xy, rows_xy, tri.xy_col_y, iy_a),
+                keys_yz_y.get(iy_b),
+            ) {
+                if y_a < y_b {
+                    iy_a = gallop_col(table_xy, rows_xy, tri.xy_col_y, iy_a.saturating_add(1), y_b);
+                    continue;
+                }
+                if y_b < y_a {
+                    iy_b = gallop_u32(&keys_yz_y, iy_b.saturating_add(1), y_a);
+                    continue;
+                }
+                let y = y_a;
+                iy_a = iy_a.saturating_add(1);
+                iy_b = iy_b.saturating_add(1);
+
+                let rows_yz = csr_yz.lookup(y);
+                if rows_yz.is_empty() {
+                    continue;
+                }
+
+                let mut iz_a = 0_usize;
+                let mut iz_b = 0_usize;
+                while let (Some(z_a), Some(z_b)) = (
+                    col_at(table_xz, rows_xz, tri.xz_col_z, iz_a),
+                    col_at(table_yz, rows_yz, tri.yz_col_z, iz_b),
+                ) {
+                    if z_a < z_b {
+                        iz_a = gallop_col(
+                            table_xz,
+                            rows_xz,
+                            tri.xz_col_z,
+                            iz_a.saturating_add(1),
+                            z_b,
+                        );
+                        continue;
+                    }
+                    if z_b < z_a {
+                        iz_b = gallop_col(
+                            table_yz,
+                            rows_yz,
+                            tri.yz_col_z,
+                            iz_b.saturating_add(1),
+                            z_a,
+                        );
+                        continue;
+                    }
+                    let z = z_a;
+                    iz_a = iz_a.saturating_add(1);
+                    iz_b = iz_b.saturating_add(1);
+                    write.meter.step(1)?;
+
+                    if let Some(slot) = write.scratch.bindings.get_mut(tri.var_x) {
+                        *slot = Some(x);
+                    }
+                    if let Some(slot) = write.scratch.bindings.get_mut(tri.var_y) {
+                        *slot = Some(y);
+                    }
+                    if let Some(slot) = write.scratch.bindings.get_mut(tri.var_z) {
+                        *slot = Some(z);
+                    }
+                    let res = self.finish_body_all(rule, write);
+                    if let Some(slot) = write.scratch.bindings.get_mut(tri.var_x) {
+                        *slot = None;
+                    }
+                    if let Some(slot) = write.scratch.bindings.get_mut(tri.var_y) {
+                        *slot = None;
+                    }
+                    if let Some(slot) = write.scratch.bindings.get_mut(tri.var_z) {
+                        *slot = None;
+                    }
+                    res?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn join_step(
+        &self,
+        rule: &CompiledRule,
+        plan: &JoinPlan,
         pos: usize,
         delta_first: Option<&PackedRelation>,
         write: &mut JoinWrite<'_>,
     ) -> SurfaceResult<()> {
-        let Some(atom) = plan.get(pos) else {
-            return self.finish_body(rule, write);
+        let Some(atom) = plan.atoms.get(pos) else {
+            return self.finish_body_tail(rule, plan, write);
         };
         if pos == 0
             && let Some(delta_table) = delta_first
@@ -358,10 +600,11 @@ impl JoinRead<'_> {
                 write.scratch.key_buf.clear();
                 if fill_full_key(
                     atom,
-                    self.const_ids,
+                    self.resolved_consts,
                     &write.scratch.bindings,
                     &mut write.scratch.key_buf,
                 ) && self.relation_contains(atom.rel_id, &write.scratch.key_buf)
+                    && self.check_step_guards(rule, plan, pos, write)?
                 {
                     self.join_step(rule, plan, pos.saturating_add(1), delta_first, write)?;
                 }
@@ -386,7 +629,7 @@ impl JoinRead<'_> {
     fn scan_table(
         &self,
         rule: &CompiledRule,
-        plan: &[CompiledAtom],
+        plan: &JoinPlan,
         pos: usize,
         atom: &CompiledAtom,
         table: &PackedRelation,
@@ -410,7 +653,7 @@ impl JoinRead<'_> {
     fn probe_single_col(
         &self,
         rule: &CompiledRule,
-        plan: &[CompiledAtom],
+        plan: &JoinPlan,
         pos: usize,
         atom: &CompiledAtom,
         col: usize,
@@ -418,9 +661,11 @@ impl JoinRead<'_> {
         delta_first: Option<&PackedRelation>,
         write: &mut JoinWrite<'_>,
     ) -> SurfaceResult<()> {
-        let Some(key_id) =
-            slot_bound_id(atom.slots.get(col), self.const_ids, &write.scratch.bindings)
-        else {
+        let Some(key_id) = slot_bound_id(
+            atom.slots.get(col),
+            self.resolved_consts,
+            &write.scratch.bindings,
+        ) else {
             return Ok(());
         };
         let candidates = self
@@ -449,7 +694,7 @@ impl JoinRead<'_> {
     fn probe_multi_col(
         &self,
         rule: &CompiledRule,
-        plan: &[CompiledAtom],
+        plan: &JoinPlan,
         pos: usize,
         atom: &CompiledAtom,
         cols: &[usize],
@@ -459,9 +704,11 @@ impl JoinRead<'_> {
     ) -> SurfaceResult<()> {
         write.scratch.key_buf.clear();
         for &col in cols {
-            let Some(id) =
-                slot_bound_id(atom.slots.get(col), self.const_ids, &write.scratch.bindings)
-            else {
+            let Some(id) = slot_bound_id(
+                atom.slots.get(col),
+                self.resolved_consts,
+                &write.scratch.bindings,
+            ) else {
                 return Ok(());
             };
             write.scratch.key_buf.push(id);
@@ -495,7 +742,7 @@ impl JoinRead<'_> {
     fn try_row(
         &self,
         rule: &CompiledRule,
-        plan: &[CompiledAtom],
+        plan: &JoinPlan,
         pos: usize,
         atom: &CompiledAtom,
         row: &[u32],
@@ -506,18 +753,78 @@ impl JoinRead<'_> {
         if unify_row(
             atom,
             row,
-            self.const_ids,
+            self.resolved_consts,
             &mut write.scratch.bindings,
             &mut write.scratch.unbind,
         ) {
-            let res = self.join_step(rule, plan, pos.saturating_add(1), delta_first, write);
+            let res = match self.check_step_guards(rule, plan, pos, write) {
+                Ok(true) => self.join_step(rule, plan, pos.saturating_add(1), delta_first, write),
+                Ok(false) => Ok(()),
+                Err(err) => Err(err),
+            };
             rollback(&mut write.scratch.bindings, &mut write.scratch.unbind, mark);
             res?;
         }
         Ok(())
     }
 
-    fn finish_body(&self, rule: &CompiledRule, write: &mut JoinWrite<'_>) -> SurfaceResult<()> {
+    fn check_step_guards(
+        &self,
+        rule: &CompiledRule,
+        plan: &JoinPlan,
+        pos: usize,
+        write: &mut JoinWrite<'_>,
+    ) -> SurfaceResult<bool> {
+        if let Some(filter_ids) = plan.step_filters.get(pos) {
+            for &f_idx in filter_ids {
+                if let Some(filter) = rule.filters.get(f_idx) {
+                    write.meter.step(1)?;
+                    if !eval_filter(filter, &write.scratch.bindings, write.interner)? {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        if let Some(neg_ids) = plan.step_negatives.get(pos) {
+            for &n_idx in neg_ids {
+                if let Some(neg) = rule.negative.get(n_idx) {
+                    write.meter.step(1)?;
+                    if self.negated_atom_matches(
+                        neg,
+                        &write.scratch.bindings,
+                        &mut write.scratch.key_buf,
+                    ) {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn finish_body_tail(
+        &self,
+        rule: &CompiledRule,
+        plan: &JoinPlan,
+        write: &mut JoinWrite<'_>,
+    ) -> SurfaceResult<()> {
+        self.finish_body_with(
+            rule,
+            Some((&plan.tail_filters, &plan.tail_negatives)),
+            write,
+        )
+    }
+
+    fn finish_body_all(&self, rule: &CompiledRule, write: &mut JoinWrite<'_>) -> SurfaceResult<()> {
+        self.finish_body_with(rule, None, write)
+    }
+
+    fn finish_body_with(
+        &self,
+        rule: &CompiledRule,
+        subset: Option<(&[usize], &[usize])>,
+        write: &mut JoinWrite<'_>,
+    ) -> SurfaceResult<()> {
         let eq_mark = write.scratch.unbind.len();
         for eq in &rule.eq_bindings {
             write.meter.step(1)?;
@@ -548,7 +855,7 @@ impl JoinRead<'_> {
                 }
             }
         }
-        let res = self.eval_filters_and_emit(rule, write);
+        let res = self.eval_filters_and_emit(rule, subset, write);
         rollback(
             &mut write.scratch.bindings,
             &mut write.scratch.unbind,
@@ -560,22 +867,55 @@ impl JoinRead<'_> {
     fn eval_filters_and_emit(
         &self,
         rule: &CompiledRule,
+        subset: Option<(&[usize], &[usize])>,
         write: &mut JoinWrite<'_>,
     ) -> SurfaceResult<()> {
-        for filter in &rule.filters {
-            write.meter.step(1)?;
-            if !eval_filter(filter, &write.scratch.bindings, write.interner)? {
-                return Ok(());
+        if let Some((filter_ids, neg_ids)) = subset {
+            for &f_idx in filter_ids {
+                if let Some(filter) = rule.filters.get(f_idx) {
+                    write.meter.step(1)?;
+                    if !eval_filter(filter, &write.scratch.bindings, write.interner)? {
+                        return Ok(());
+                    }
+                }
             }
-        }
-        for neg in &rule.negative {
-            write.meter.step(1)?;
-            if self.negated_atom_matches(neg, &write.scratch.bindings, &mut write.scratch.key_buf) {
-                return Ok(());
+            for &n_idx in neg_ids {
+                if let Some(neg) = rule.negative.get(n_idx) {
+                    write.meter.step(1)?;
+                    if self.negated_atom_matches(
+                        neg,
+                        &write.scratch.bindings,
+                        &mut write.scratch.key_buf,
+                    ) {
+                        return Ok(());
+                    }
+                }
+            }
+        } else {
+            for filter in &rule.filters {
+                write.meter.step(1)?;
+                if !eval_filter(filter, &write.scratch.bindings, write.interner)? {
+                    return Ok(());
+                }
+            }
+            for neg in &rule.negative {
+                write.meter.step(1)?;
+                if self.negated_atom_matches(
+                    neg,
+                    &write.scratch.bindings,
+                    &mut write.scratch.key_buf,
+                ) {
+                    return Ok(());
+                }
             }
         }
         if let Some(collector) = write.agg.as_mut() {
-            return collector.record(rule, &write.scratch.bindings, self.const_ids);
+            return collector.record(
+                rule,
+                &write.scratch.bindings,
+                self.resolved_consts,
+                write.interner,
+            );
         }
         write.scratch.head_buf.clear();
         for term in &rule.head_terms {
@@ -588,8 +928,8 @@ impl JoinRead<'_> {
                     };
                     write.scratch.head_buf.push(id);
                 }
-                CompiledHeadTerm::Const(value) => {
-                    let Some(&id) = self.const_ids.get(value) else {
+                CompiledHeadTerm::Const(const_idx) => {
+                    let Some(&id) = self.resolved_consts.get(*const_idx) else {
                         return Err(SurfaceError::InvalidProgram {
                             message: "missing interned head constant".to_owned(),
                         });
@@ -639,11 +979,12 @@ impl JoinRead<'_> {
         match &atom.probe {
             ProbeKind::FullMatch => {
                 key_buf.clear();
-                fill_full_key(atom, self.const_ids, bindings, key_buf)
+                fill_full_key(atom, self.resolved_consts, bindings, key_buf)
                     && self.relation_contains(atom.rel_id, key_buf)
             }
             ProbeKind::SingleCol { col } => {
-                let Some(key_id) = slot_bound_id(atom.slots.get(*col), self.const_ids, bindings)
+                let Some(key_id) =
+                    slot_bound_id(atom.slots.get(*col), self.resolved_consts, bindings)
                 else {
                     return false;
                 };
@@ -656,7 +997,7 @@ impl JoinRead<'_> {
                 for &raw_idx in candidates {
                     if let Ok(row_idx) = usize::try_from(raw_idx)
                         && let Some(row) = table.row(row_idx)
-                        && row_matches_bound(atom, row, self.const_ids, bindings)
+                        && row_matches_bound(atom, row, self.resolved_consts, bindings)
                     {
                         return true;
                     }
@@ -666,7 +1007,8 @@ impl JoinRead<'_> {
             ProbeKind::MultiCol { cols } => {
                 key_buf.clear();
                 for &col in cols {
-                    let Some(id) = slot_bound_id(atom.slots.get(col), self.const_ids, bindings)
+                    let Some(id) =
+                        slot_bound_id(atom.slots.get(col), self.resolved_consts, bindings)
                     else {
                         return false;
                     };
@@ -683,7 +1025,7 @@ impl JoinRead<'_> {
                 for idx in multi.lookup_range(key_buf) {
                     if let Some(row_idx) = multi.row_id_at(idx)
                         && let Some(row) = table.row(row_idx)
-                        && row_matches_bound(atom, row, self.const_ids, bindings)
+                        && row_matches_bound(atom, row, self.resolved_consts, bindings)
                     {
                         return true;
                     }
@@ -693,7 +1035,7 @@ impl JoinRead<'_> {
             ProbeKind::FullScan => {
                 for row_idx in 0..table.len() {
                     if let Some(row) = table.row(row_idx)
-                        && row_matches_bound(atom, row, self.const_ids, bindings)
+                        && row_matches_bound(atom, row, self.resolved_consts, bindings)
                     {
                         return true;
                     }
@@ -704,13 +1046,72 @@ impl JoinRead<'_> {
     }
 }
 
+#[inline]
+fn col_at(table: &PackedRelation, row_ids: &[u32], col: usize, pos: usize) -> Option<u32> {
+    let raw_id = *row_ids.get(pos)?;
+    let row_index = usize::try_from(raw_id).ok()?;
+    table.row(row_index)?.get(col).copied()
+}
+
+fn gallop_u32(slice: &[u32], start: usize, target: u32) -> usize {
+    let len = slice.len();
+    if start >= len {
+        return len;
+    }
+    let mut lo = start;
+    let mut step = 1_usize;
+    let mut hi = start;
+    while hi < len && slice.get(hi).copied().is_some_and(|v| v < target) {
+        lo = hi.saturating_add(1);
+        hi = lo.saturating_add(step);
+        step = step.saturating_mul(2);
+    }
+    let bound_hi = hi.min(len);
+    let rel = slice
+        .get(lo..bound_hi)
+        .map_or(0, |window| window.partition_point(|&v| v < target));
+    lo.saturating_add(rel)
+}
+
+fn gallop_col(
+    table: &PackedRelation,
+    row_ids: &[u32],
+    col: usize,
+    start: usize,
+    target: u32,
+) -> usize {
+    let len = row_ids.len();
+    if start >= len {
+        return len;
+    }
+    let mut lo = start;
+    let mut step = 1_usize;
+    let mut hi = start;
+    while hi < len && col_at(table, row_ids, col, hi).is_some_and(|v| v < target) {
+        lo = hi.saturating_add(1);
+        hi = lo.saturating_add(step);
+        step = step.saturating_mul(2);
+    }
+    let mut right = hi.min(len);
+    let mut left = lo;
+    while left < right {
+        let mid = left.saturating_add(right.saturating_sub(left) / 2);
+        if col_at(table, row_ids, col, mid).is_some_and(|v| v < target) {
+            left = mid.saturating_add(1);
+        } else {
+            right = mid;
+        }
+    }
+    left
+}
+
 fn slot_bound_id(
     slot: Option<&CompiledSlot>,
-    const_ids: &BTreeMap<SurfaceValue, u32>,
+    resolved_consts: &[u32],
     bindings: &[Option<u32>],
 ) -> Option<u32> {
     match slot? {
-        CompiledSlot::Const(value) => const_ids.get(value).copied(),
+        CompiledSlot::Const(idx) => resolved_consts.get(*idx).copied(),
         CompiledSlot::Var(var) => bindings.get(*var).copied().flatten(),
         CompiledSlot::Wildcard => None,
     }
@@ -718,14 +1119,14 @@ fn slot_bound_id(
 
 fn fill_full_key(
     atom: &CompiledAtom,
-    const_ids: &BTreeMap<SurfaceValue, u32>,
+    resolved_consts: &[u32],
     bindings: &[Option<u32>],
     key_buf: &mut Vec<u32>,
 ) -> bool {
     for slot in &atom.slots {
         match slot {
-            CompiledSlot::Const(value) => {
-                let Some(&id) = const_ids.get(value) else {
+            CompiledSlot::Const(idx) => {
+                let Some(&id) = resolved_consts.get(*idx) else {
                     return false;
                 };
                 key_buf.push(id);
@@ -745,14 +1146,14 @@ fn fill_full_key(
 fn row_matches_bound(
     atom: &CompiledAtom,
     row: &[u32],
-    const_ids: &BTreeMap<SurfaceValue, u32>,
+    resolved_consts: &[u32],
     bindings: &[Option<u32>],
 ) -> bool {
     for (slot, &cell) in atom.slots.iter().zip(row.iter()) {
         match slot {
             CompiledSlot::Wildcard => {}
-            CompiledSlot::Const(value) => {
-                if const_ids.get(value).copied() != Some(cell) {
+            CompiledSlot::Const(idx) => {
+                if resolved_consts.get(*idx).copied() != Some(cell) {
                     return false;
                 }
             }
@@ -769,7 +1170,7 @@ fn row_matches_bound(
 fn unify_row(
     atom: &CompiledAtom,
     row: &[u32],
-    const_ids: &BTreeMap<SurfaceValue, u32>,
+    resolved_consts: &[u32],
     bindings: &mut [Option<u32>],
     unbind: &mut Vec<usize>,
 ) -> bool {
@@ -777,8 +1178,8 @@ fn unify_row(
     for (slot, &cell) in atom.slots.iter().zip(row.iter()) {
         match slot {
             CompiledSlot::Wildcard => {}
-            CompiledSlot::Const(value) => {
-                if const_ids.get(value).copied() != Some(cell) {
+            CompiledSlot::Const(idx) => {
+                if resolved_consts.get(*idx).copied() != Some(cell) {
                     rollback(bindings, unbind, mark);
                     return false;
                 }
@@ -851,6 +1252,21 @@ fn eval_filter(
 ) -> SurfaceResult<bool> {
     match filter {
         FilterClause::Compare { op, left, right } => {
+            if let (CompiledExpr::Var(lv), CompiledExpr::Var(rv)) = (left, right)
+                && matches!(op, CompareOp::Eq | CompareOp::Ne)
+            {
+                let (Some(lid), Some(rid)) = (
+                    bindings.get(*lv).copied().flatten(),
+                    bindings.get(*rv).copied().flatten(),
+                ) else {
+                    return Ok(false);
+                };
+                return Ok(if *op == CompareOp::Eq {
+                    lid == rid
+                } else {
+                    lid != rid
+                });
+            }
             let (Some(lhs), Some(rhs)) = (
                 eval_expr(left, bindings, interner)?,
                 eval_expr(right, bindings, interner)?,

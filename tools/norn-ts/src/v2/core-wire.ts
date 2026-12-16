@@ -1,7 +1,3 @@
-/**
- * The parameter-free CoreProgram wire subset used for classified entity
- * invariants, lifecycle guards, and LawIR predicates.
- */
 export type CoreRounding = "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor"
 
 export type CoreType =
@@ -21,7 +17,6 @@ export type CoreType =
   | { readonly kind: "json-ext" }
 
 export type CoreUnOp = "not" | "neg" | "abs" | "is-some" | "len" | "trim"
-/** `add` is typed arithmetic for numbers and bounded UTF-8 concatenation for text. */
 export type CoreBinOp = "add" | "sub" | "mul" | "try-mul" | "nearest-quotients" | "min" | "max" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"
 export type CoreScaledOp = "add" | "subtract" | "multiply" | "divide"
 export type CoreComparison = "equal" | "not-equal" | "less" | "less-or-equal" | "greater" | "greater-or-equal"
@@ -81,14 +76,12 @@ export interface CoreBlock {
   readonly result: number
 }
 
-/** A parameter-free CoreProgram for invariants, lifecycle guards, and laws. */
 export interface CoreProgram {
   readonly params: readonly []
   readonly tables?: readonly []
   readonly body: CoreBlock
 }
 
-/** Typed invariant contract embedded in an EntityIR v2 interface or object. */
 export interface RulePayloadV3 {
   readonly ruleId: string
   readonly ruleVersion: "3"

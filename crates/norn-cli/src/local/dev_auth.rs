@@ -1,19 +1,15 @@
-//! Thin dev-auth wrapper over [`norn_api::http_server`].
-
 #[cfg(test)]
 pub(super) use norn_api::http_server::generate_random_hex_token;
 #[cfg(not(test))]
 use norn_api::http_server::generate_random_hex_token;
 use norn_api::http_server::{DEV_TOKEN_ENV, PrincipalResolver};
 
-/// Local dev session authentication state.
 pub(super) struct DevAuth {
     token: String,
     ephemeral: bool,
 }
 
 impl DevAuth {
-    /// Load `NORN_DEV_TOKEN` or generate a cryptographically random ephemeral token.
     pub(super) fn from_env_or_generate() -> Result<Self, String> {
         match std::env::var(DEV_TOKEN_ENV) {
             Ok(token) if !token.trim().is_empty() => Ok(Self {

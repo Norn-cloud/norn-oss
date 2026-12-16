@@ -1,5 +1,3 @@
-//! Disaggregated object-store search engine and disposable verified range cache.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -27,22 +25,14 @@ use super::types::{
     SearchDocument, SearchError, SearchHit, SearchMode, SearchQuery, SearchResponse, VisibilitySet,
 };
 
-/// I/O, cache, WAND pruning, and integrity telemetry for [`DisaggregatedSearchStore`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchIoStats {
-    /// Number of remote `ObjectStore` GET or range-GET requests issued.
     pub remote_gets: u64,
-    /// Total bytes transferred from remote `ObjectStore`.
     pub remote_bytes: u64,
-    /// Number of verified range/header lookups served from the disposable local cache.
     pub cache_hits: u64,
-    /// Number of verified range/header lookups that missed the local cache.
     pub cache_misses: u64,
-    /// Number of verified segment blocks loaded during query or compaction operations.
     pub blocks_fetched: u64,
-    /// Number of candidate posting blocks pruned by Block-Max WAND upper bounds.
     pub blocks_skipped_wand: u64,
-    /// Number of segment headers or blocks rejected due to SHA-256 digest mismatch.
     pub corrupt_rejections: u64,
 }
 
@@ -59,11 +49,6 @@ struct CacheState {
     tick: u64,
 }
 
-/// Disposable, bounded-size LRU cache for verified immutable segment ranges.
-///
-/// May be backed solely by memory or also spilled to an optional disposable
-/// local directory. Any cached bytes are re-verified against expected SHA-256
-/// digests on read, and caller [`VisibilitySet`] is always re-checked on every query.
 #[derive(Debug)]
 pub struct DisposableSearchCache {
     max_bytes: u64,
@@ -72,7 +57,6 @@ pub struct DisposableSearchCache {
 }
 
 impl DisposableSearchCache {
-    /// Creates a new disposable range cache bounded by `max_bytes`.
     #[must_use]
     pub fn new(max_bytes: u64, cache_dir: Option<PathBuf>) -> Self {
         Self {
@@ -82,8 +66,6 @@ impl DisposableSearchCache {
         }
     }
 
-    /// Looks up cached bytes by content-addressed range `key` without promoting
-    /// unverified disk entries into memory.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<Vec<u8>> {
         if let Some(bytes) = self.get_in_memory(key) {
@@ -94,11 +76,6 @@ impl DisposableSearchCache {
         std::fs::read(path).ok()
     }
 
-    /// Looks up cached bytes by content-addressed range `key`, verifying
-    /// `expected_sha256` before promoting disk entries into memory.
-    ///
-    /// On digest mismatch, corrupt in-memory entries are evicted and corrupt
-    /// disk files are deleted without polluting the in-memory cache.
     pub fn get_verified(
         &self,
         key: &str,
@@ -128,7 +105,6 @@ impl DisposableSearchCache {
         Ok(Some(bytes))
     }
 
-    /// Inserts verified bytes into the cache, evicting LRU entries if needed.
     pub fn put(&self, key: &str, bytes: &[u8]) {
         let Ok(len) = u64::try_from(bytes.len()) else {
             return;
@@ -147,7 +123,6 @@ impl DisposableSearchCache {
         }
     }
 
-    /// Drops all cached in-memory entries and deletes any disposable cached files on disk.
     pub fn wipe(&self) -> Result<(), SearchError> {
         {
             let mut state = self
@@ -174,7 +149,6 @@ impl DisposableSearchCache {
         Ok(())
     }
 
-    /// Returns total cached payload bytes currently retained in memory.
     #[must_use]
     pub fn cached_bytes(&self) -> u64 {
         self.inner
@@ -183,7 +157,6 @@ impl DisposableSearchCache {
             .current_bytes
     }
 
-    /// Returns number of range entries currently retained in memory.
     #[must_use]
     pub fn entry_count(&self) -> usize {
         self.inner
@@ -257,20 +230,14 @@ impl DisposableSearchCache {
     }
 }
 
-/// Manifest loaded from `ObjectStore` paired with its CAS concurrency tokens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedManifest {
-    /// Verified [`SearchManifest`] contents.
     pub manifest: SearchManifest,
-    /// Canonical SHA-256 hex digest of `manifest`.
     pub sha256: String,
-    /// Object-store `ETag` used for [`PutMode::Update`] CAS checks.
     pub e_tag: Option<String>,
-    /// Object-store version indicator used for [`PutMode::Update`] CAS checks.
     pub version: Option<String>,
 }
 
-/// Kosha-style disaggregated governed hybrid search store over `ObjectStore`.
 #[derive(Debug)]
 pub struct DisaggregatedSearchStore {
     object_store: Arc<dyn ObjectStore>,
@@ -280,7 +247,6 @@ pub struct DisaggregatedSearchStore {
 }
 
 impl DisaggregatedSearchStore {
-    /// Creates a disaggregated search store rooted at `prefix` over `object_store`.
     #[must_use]
     pub fn new(
         object_store: Arc<dyn ObjectStore>,
@@ -296,7 +262,6 @@ impl DisaggregatedSearchStore {
         }
     }
 
-    /// Returns a snapshot of current I/O, cache, WAND, and integrity counters.
     #[must_use]
     pub fn stats(&self) -> SearchIoStats {
         *self
@@ -305,7 +270,6 @@ impl DisaggregatedSearchStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Resets telemetry counters to zero.
     pub fn reset_stats(&self) {
         let mut guard = self
             .stats
@@ -314,13 +278,11 @@ impl DisaggregatedSearchStore {
         *guard = SearchIoStats::default();
     }
 
-    /// Exposes the disposable local range cache (e.g. to call [`DisposableSearchCache::wipe`]).
     #[must_use]
     pub const fn cache(&self) -> &DisposableSearchCache {
         &self.cache
     }
 
-    /// Returns the object-store path of the active manifest.
     pub fn manifest_path(&self) -> Result<ObjectPath, SearchError> {
         let raw = if self.prefix.is_empty() {
             "manifest.json".to_owned()
@@ -333,7 +295,6 @@ impl DisaggregatedSearchStore {
         })
     }
 
-    /// Returns the deterministic object-store path string for `segment_id`.
     #[must_use]
     pub fn segment_object_path(&self, segment_id: &str) -> String {
         if self.prefix.is_empty() {
@@ -365,7 +326,6 @@ impl DisaggregatedSearchStore {
         })
     }
 
-    /// Publishes an immutable [`EncodedSegment`] via conditional `PutMode::Create`.
     pub async fn publish_segment(
         &self,
         encoded: &EncodedSegment,
@@ -408,7 +368,6 @@ impl DisaggregatedSearchStore {
         })
     }
 
-    /// Loads and verifies the current [`SearchManifest`] from object storage.
     pub async fn load_manifest(&self) -> Result<Option<LoadedManifest>, SearchError> {
         let path = self.manifest_path()?;
         let result = match self.object_store.get(&path).await {
@@ -433,7 +392,6 @@ impl DisaggregatedSearchStore {
         }))
     }
 
-    /// Atomically publishes or advances the manifest via `PutMode::Create` / `PutMode::Update`.
     pub async fn advance_manifest(
         &self,
         expected: Option<&LoadedManifest>,
@@ -493,8 +451,6 @@ impl DisaggregatedSearchStore {
         })
     }
 
-    /// Merges active segments, drops tombstoned and superseded document versions,
-    /// publishes a compacted segment, and CAS-advances the manifest.
     pub async fn compact_segments(
         &self,
         current: &LoadedManifest,
@@ -508,7 +464,6 @@ impl DisaggregatedSearchStore {
         .await
     }
 
-    /// Compacts active segments using explicit [`SegmentBuildConfig`].
     pub async fn compact_segments_with_config(
         &self,
         current: &LoadedManifest,
@@ -536,11 +491,6 @@ impl DisaggregatedSearchStore {
         self.advance_manifest(Some(current), &next).await
     }
 
-    /// Executes a governed hybrid search query against `manifest` under `visibility`.
-    ///
-    /// Fetches only the required TOC, `doc_meta`, filter, posting/vector/trigram,
-    /// and top-k `doc_store` blocks via verified `get_range` reads, re-checking
-    /// `visibility` on every call even when blocks are warm in cache.
     pub async fn query_hybrid(
         &self,
         manifest: &SearchManifest,

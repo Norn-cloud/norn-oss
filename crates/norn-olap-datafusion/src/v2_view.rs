@@ -1,19 +1,7 @@
-//! Live execution of Tier-2 views ([`ViewIrV2`]) over the governed Arrow
-//! snapshot bus.
-//!
-//! [`ArrowSnapshotBus::query_view`] reads exactly the columns a view names
-//! through the bus, so every row and column the caller's clearance does not
-//! cover is withheld before the view sees it: a withheld row never reaches a
-//! filter, a group or an aggregate, and a view that needs a withheld column is
-//! refused instead of answering over fewer columns. The filter and computed
-//! columns run on the `norn-core` evaluator, exactly as admitted; sums are
-//! exact `i128` mantissa sums checked against the column's declared range,
-//! and every output cell is checked against its column type.
-
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use datafusion::arrow::array::{ArrayRef, BooleanArray, Decimal128Array, Int64Array, StringArray};
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
@@ -35,13 +23,10 @@ use crate::snapshot_bus::{
 #[path = "v2_view_ifc.rs"]
 mod ifc;
 
-/// The fuel one row's program may spend.
 const BUDGET: u64 = 1_000_000;
-/// The precision of every decimal output column.
 const DECIMAL_PRECISION: u8 = 38;
+const MAX_PROGRAM_CACHE_ENTRIES: usize = 256;
 
-/// The rows a view returned, the version they were read at, and the join
-/// of the labels of every column and row they were computed from.
 #[derive(Debug, Clone)]
 pub struct ViewRows {
     pub version: u64,
@@ -50,33 +35,33 @@ pub struct ViewRows {
 }
 
 impl ViewRows {
-    /// Every output row as a JSON object keyed by column name: decimals as
-    /// exact strings, integers, booleans and text as themselves, an absent
-    /// value as `null`.
-    ///
-    /// # Errors
-    ///
-    /// [`ViewError::Column`] when a column has a type views do not return.
     pub fn json_rows(&self) -> Result<Vec<serde_json::Map<String, serde_json::Value>>, ViewError> {
         let schema = self.batch.schema();
+        let cols: Vec<(&String, TypedArray<'_>)> = schema
+            .fields()
+            .iter()
+            .zip(self.batch.columns())
+            .map(|(field, array)| {
+                let typed = TypedArray::from_array(array.as_ref())
+                    .ok_or_else(|| mismatch(field.name(), "an unsupported Arrow type"))?;
+                Ok((field.name(), typed))
+            })
+            .collect::<Result<Vec<_>, ViewError>>()?;
         (0..self.batch.num_rows())
             .map(|index| {
-                schema
-                    .fields()
-                    .iter()
-                    .zip(self.batch.columns())
-                    .map(|(field, array)| {
-                        let json = match cell(field.name(), array, index)? {
+                cols.iter()
+                    .map(|&(name, typed)| {
+                        let json = match cell_typed(name, typed, index)? {
                             Cell::Null => serde_json::Value::Null,
                             Cell::Bool(flag) => flag.into(),
                             Cell::Int(number) => number.into(),
                             Cell::Text(text) => text.into(),
                             Cell::Dec(mantissa, scale) => Dec::new(mantissa, scale)
-                                .ok_or_else(|| mismatch(field.name(), "decimal"))?
+                                .ok_or_else(|| mismatch(name, "decimal"))?
                                 .to_string()
                                 .into(),
                         };
-                        Ok((field.name().clone(), json))
+                        Ok((name.clone(), json))
                     })
                     .collect()
             })
@@ -84,15 +69,6 @@ impl ViewRows {
     }
 }
 
-/// The snapshot table of the object type `alias` over `rows`: one column per
-/// `(property, type, label)` of `columns` a view can read (booleans,
-/// integers, exact decimals, text-like values), an absent or `null` value
-/// as a null cell.
-///
-/// # Errors
-///
-/// [`ViewError::Column`] when a stored value does not hold its declared type
-/// exactly.
 pub fn view_table(
     alias: &str,
     columns: &[(String, CoreType, LabelSet)],
@@ -125,13 +101,6 @@ fn pack_column<T>(
         .collect()
 }
 
-/// Pack persisted [`RuntimeObject`] rows with per-row dynamic labels into a
-/// [`SnapshotTable`] for `alias`.
-///
-/// # Errors
-///
-/// [`ViewError::Column`] when a stored value does not fit its column's
-/// declared type or decimal scale.
 pub fn view_table_labelled(
     alias: &str,
     row_labels: Vec<LabelSet>,
@@ -184,31 +153,16 @@ pub fn view_table_labelled(
     Ok(SnapshotTable::new(alias, row_labels, out))
 }
 
-/// Why a view was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ViewError {
-    /// The asked limit is zero or above the view's `max_limit`.
-    Limit {
-        asked: u32,
-        max: u32,
-    },
-    /// The view reads no stored column, so the bus has no rows to give it.
+    Limit { asked: u32, max: u32 },
     NoColumns,
-    /// A column the view reads is withheld from the caller.
     Withheld(PropertyId),
-    /// A path through a link, which the bus does not join yet.
     HopUnsupported(ViewPath),
-    /// A program does not admit.
     Admit(String),
-    /// A row does not satisfy a program's input contract.
     Contract(String),
-    /// A program trapped or ran out of fuel on a row.
     Trap(String),
-    /// A value does not fit its column's type or Arrow representation.
-    Column {
-        column: String,
-        detail: String,
-    },
+    Column { column: String, detail: String },
     Bus(BusError),
 }
 
@@ -226,7 +180,6 @@ impl From<BusError> for ViewError {
     }
 }
 
-/// One cell: a decimal keeps its mantissa and scale.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Cell {
     Null,
@@ -238,22 +191,12 @@ enum Cell {
 
 type Row = BTreeMap<PropertyId, Cell>;
 
-/// An admitted program and the snapshot paths it reads.
 struct Program {
     core: AdmittedCore,
     paths: BTreeSet<ReadPath>,
 }
 
 impl ArrowSnapshotBus {
-    /// Execute `view` over the current snapshot for a caller holding
-    /// `clearance`, returning at most `limit` rows (`view.default_limit`
-    /// when `None`).
-    ///
-    /// # Errors
-    ///
-    /// [`ViewError`] when the limit is out of range, a program does not
-    /// admit or traps, a column it reads is withheld or crosses a link, or
-    /// a value does not fit its column.
     pub fn query_view(
         &self,
         view: &ViewIrV2,
@@ -263,16 +206,6 @@ impl ArrowSnapshotBus {
         self.query_view_scoped(self.scope_key(), view, clearance, limit)
     }
 
-    /// Execute `view` over the current snapshot for a caller holding raw
-    /// `clearance` and authorized `declassify_rules` (mapping canonical
-    /// `"<marking>/<purpose>"` rules to the down-closed [`LabelSet`] of
-    /// `<marking>`), returning at most `limit` rows.
-    ///
-    /// # Errors
-    ///
-    /// [`ViewError`] when the limit is out of range, a program does not
-    /// admit or traps, a column it reads is withheld or crosses a link, or
-    /// a value does not fit its column.
     pub fn query_view_with_declassify(
         &self,
         view: &ViewIrV2,
@@ -289,13 +222,6 @@ impl ArrowSnapshotBus {
         )
     }
 
-    /// Execute `view` for `scope_key`, refusing any request whose scope differs
-    /// from the bus's bound scope before touching cached slices or row counts.
-    ///
-    /// # Errors
-    ///
-    /// [`ViewError`] for scope mismatch, invalid limits, withheld columns, or
-    /// evaluation traps.
     pub fn query_view_scoped(
         &self,
         scope_key: &str,
@@ -306,16 +232,10 @@ impl ArrowSnapshotBus {
         self.query_view_scoped_with_declassify(scope_key, view, clearance, &BTreeMap::new(), limit)
     }
 
-    /// Execute `view` for `scope_key` with explicit `declassify_rules`. A
-    /// marked column above raw `clearance` is admitted only when every
-    /// reference to it in the view's projections, filter, group-bys, and traps
-    /// flows strictly through an authorized `Op::Declassify` rule covering its
-    /// markings.
-    ///
-    /// # Errors
-    ///
-    /// [`ViewError`] for scope mismatch, invalid limits, withheld columns, or
-    /// evaluation traps.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "orchestrates cache lookup, IFC slice resolution, hoisted TypedArray decode, and view grouping"
+    )]
     pub fn query_view_scoped_with_declassify(
         &self,
         scope_key: &str,
@@ -331,11 +251,21 @@ impl ArrowSnapshotBus {
                 max: view.max_limit,
             });
         }
-        let filter = view.filter.as_ref().map(program).transpose()?;
-        let mut computed = BTreeMap::new();
+        let cache_digests = if self.has_cache() {
+            let v_dig = hash_json(view);
+            let d_dig = hash_json(declassify_rules);
+            if let Some(cached) = self.get_cached_view(scope_key, clearance, d_dig, v_dig, limit)? {
+                return Ok(cached);
+            }
+            Some((d_dig, v_dig))
+        } else {
+            None
+        };
+        let filter = view.filter.as_ref().map(cached_program).transpose()?;
+        let mut computed: BTreeMap<usize, Arc<Program>> = BTreeMap::new();
         for (index, column) in view.select.iter().enumerate() {
             if let ViewValue::Computed { rule } = &column.value {
-                computed.insert(index, program(rule)?);
+                computed.insert(index, cached_program(rule)?);
             }
         }
         let mut properties = BTreeSet::new();
@@ -345,8 +275,8 @@ impl ArrowSnapshotBus {
             }
             properties.insert(path.property);
         }
-        for program in filter.iter().chain(computed.values()) {
-            properties.extend(program.paths.iter().map(|path| path.property.clone()));
+        for prog in filter.iter().chain(computed.values()) {
+            properties.extend(prog.paths.iter().map(|path| path.property.clone()));
         }
         let table = view.from.0.as_str();
         let (version, label, kept) = if properties.is_empty() {
@@ -388,17 +318,28 @@ impl ArrowSnapshotBus {
                     self,
                     (scope_key, table, view, &footprint),
                     (&slice, clearance, declassify_rules),
-                    (filter.as_ref(), &computed),
+                    (filter.as_deref(), &computed),
                 )?
             };
-            let mut kept = Vec::new();
-            for index in 0..batch.num_rows() {
-                let mut row = Row::new();
-                for property in &properties {
+            let cols: Vec<(&PropertyId, TypedArray<'_>)> = properties
+                .iter()
+                .map(|property| {
                     let array = batch
                         .column_by_name(property.as_str())
                         .ok_or_else(|| ViewError::Withheld(property.clone()))?;
-                    row.insert(property.clone(), cell(property.as_str(), array, index)?);
+                    let typed = TypedArray::from_array(array.as_ref())
+                        .ok_or_else(|| mismatch(property.as_str(), "an unsupported Arrow type"))?;
+                    Ok((property, typed))
+                })
+                .collect::<Result<Vec<_>, ViewError>>()?;
+            let mut kept = Vec::new();
+            for index in 0..batch.num_rows() {
+                let mut row = Row::new();
+                for &(property, typed) in &cols {
+                    row.insert(
+                        property.clone(),
+                        cell_typed(property.as_str(), typed, index)?,
+                    );
                 }
                 let keep = match &filter {
                     Some(filter) => {
@@ -419,19 +360,26 @@ impl ArrowSnapshotBus {
         let mut rows = grouped(view, &computed, &kept)?;
         order(view, &mut rows);
         rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        Ok(ViewRows {
+        let result = ViewRows {
             version,
             batch: arrow(view, &rows)?,
             label,
-        })
+        };
+        if let Some((d_dig, v_dig)) = cache_digests {
+            self.put_cached_view(table, clearance, d_dig, v_dig, limit, &result);
+        }
+        Ok(result)
     }
 }
 
-/// One output row per kept row, or per group (one group without `groupBy`
-/// when every column aggregates, even over no rows).
+fn hash_json<T: serde::Serialize>(value: &T) -> [u8; 32] {
+    norn_ir::canonical::digest_of(norn_ir::canonical::HashProfile::Norn1, value)
+        .unwrap_or([0_u8; 32])
+}
+
 fn grouped(
     view: &ViewIrV2,
-    computed: &BTreeMap<usize, Program>,
+    computed: &BTreeMap<usize, Arc<Program>>,
     kept: &[Row],
 ) -> Result<Vec<Vec<Cell>>, ViewError> {
     let aggregates = view
@@ -466,7 +414,25 @@ fn grouped(
         .collect()
 }
 
-/// Admit `rule`'s structured program over its one row alias.
+fn cached_program(rule: &RulePayloadV3) -> Result<Arc<Program>, ViewError> {
+    static CACHE: OnceLock<Mutex<HashMap<[u8; 32], Arc<Program>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = hash_json(rule);
+    if let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(&key)
+    {
+        return Ok(Arc::clone(hit));
+    }
+    let admitted = Arc::new(program(rule)?);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_PROGRAM_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&admitted));
+    }
+    Ok(admitted)
+}
+
 fn program(rule: &RulePayloadV3) -> Result<Program, ViewError> {
     let refused = |detail: String| ViewError::Admit(format!("{}: {detail}", rule.rule_id));
     let core = rule.program.clone();
@@ -498,7 +464,6 @@ fn program(rule: &RulePayloadV3) -> Result<Program, ViewError> {
     Ok(Program { core, paths })
 }
 
-/// Evaluate `program` on `row`.
 fn run(program: &Program, row: &Row) -> Result<Value, ViewError> {
     let reads = program
         .paths
@@ -519,7 +484,6 @@ fn run(program: &Program, row: &Row) -> Result<Value, ViewError> {
     }
 }
 
-/// The evaluator value of a present cell.
 fn value(cell: &Cell) -> Option<Value> {
     match cell {
         Cell::Null => None,
@@ -530,35 +494,31 @@ fn value(cell: &Cell) -> Option<Value> {
     }
 }
 
-/// Cell `index` of `array`.
-fn cell(column: &str, array: &ArrayRef, index: usize) -> Result<Cell, ViewError> {
-    if array.is_null(index) {
+fn cell_typed(column: &str, typed: TypedArray<'_>, index: usize) -> Result<Cell, ViewError> {
+    if typed.is_null(index) {
         return Ok(Cell::Null);
     }
-    match TypedArray::from_array(array.as_ref()) {
-        Some(TypedArray::Int64(values)) => Ok(Cell::Int(values.value(index))),
-        Some(TypedArray::Decimal128(values)) => {
+    match typed {
+        TypedArray::Int64(values) => Ok(Cell::Int(values.value(index))),
+        TypedArray::Decimal128(values) => {
             let scale =
                 u8::try_from(values.scale()).map_err(|_negative| mismatch(column, "scale"))?;
             Ok(Cell::Dec(values.value(index), scale))
         }
-        Some(TypedArray::Utf8(values)) => Ok(Cell::Text(values.value(index).to_owned())),
-        Some(TypedArray::Utf8View(values)) => Ok(Cell::Text(values.value(index).to_owned())),
-        Some(TypedArray::Bool(values)) => Ok(Cell::Bool(values.value(index))),
-        None
-        | Some(
-            TypedArray::Int8(_)
-            | TypedArray::Int16(_)
-            | TypedArray::Int32(_)
-            | TypedArray::UInt8(_)
-            | TypedArray::UInt16(_)
-            | TypedArray::UInt32(_)
-            | TypedArray::UInt64(_)
-            | TypedArray::Float32(_)
-            | TypedArray::Float64(_)
-            | TypedArray::LargeUtf8(_)
-            | TypedArray::Date32(_),
-        ) => Err(mismatch(column, "an unsupported Arrow type")),
+        TypedArray::Utf8(values) => Ok(Cell::Text(values.value(index).to_owned())),
+        TypedArray::Utf8View(values) => Ok(Cell::Text(values.value(index).to_owned())),
+        TypedArray::Bool(values) => Ok(Cell::Bool(values.value(index))),
+        TypedArray::Int8(_)
+        | TypedArray::Int16(_)
+        | TypedArray::Int32(_)
+        | TypedArray::UInt8(_)
+        | TypedArray::UInt16(_)
+        | TypedArray::UInt32(_)
+        | TypedArray::UInt64(_)
+        | TypedArray::Float32(_)
+        | TypedArray::Float64(_)
+        | TypedArray::LargeUtf8(_)
+        | TypedArray::Date32(_) => Err(mismatch(column, "an unsupported Arrow type")),
     }
 }
 
@@ -569,11 +529,9 @@ fn mismatch(column: &str, detail: &str) -> ViewError {
     }
 }
 
-/// One output row: `row` supplies fields and computed columns (a group's
-/// first row, whose keys every member shares), `members` the aggregates.
 fn output(
     view: &ViewIrV2,
-    computed: &BTreeMap<usize, Program>,
+    computed: &BTreeMap<usize, Arc<Program>>,
     row: &Row,
     members: &[&Row],
 ) -> Result<Vec<Cell>, ViewError> {
@@ -663,8 +621,6 @@ fn aggregate<'a>(
     }
 }
 
-/// `cell` as a value of `ty`: a decimal rescaled exactly to the column's
-/// scale, and every number inside the declared range.
 fn conform(
     column: &str,
     ty: &CoreType,
@@ -711,7 +667,6 @@ fn conform(
     if fits { Ok(cell) } else { Err(refuse(&cell)) }
 }
 
-/// The decimal type of a decimal or quantity column.
 fn decimal_of(ty: &CoreType) -> Option<&norn_ir::v2::ty::DecimalTy> {
     if let CoreType::Decimal(decimal) = ty {
         return Some(decimal);
@@ -722,7 +677,6 @@ fn decimal_of(ty: &CoreType) -> Option<&norn_ir::v2::ty::DecimalTy> {
     None
 }
 
-/// `mantissa` at `from` digits as an exact mantissa at `to` digits.
 fn rescale(mantissa: i128, from: u8, to: u8) -> Option<i128> {
     match from.cmp(&to) {
         Ordering::Equal => Some(mantissa),
@@ -739,7 +693,6 @@ fn rescale(mantissa: i128, from: u8, to: u8) -> Option<i128> {
     }
 }
 
-/// Sort `rows` by the view's ordering keys, stably.
 fn order(view: &ViewIrV2, rows: &mut [Vec<Cell>]) {
     let columns: BTreeMap<&str, usize> = view
         .select
@@ -766,7 +719,6 @@ fn order(view: &ViewIrV2, rows: &mut [Vec<Cell>]) {
     });
 }
 
-/// The Arrow batch of `rows`, one typed column per selected column.
 fn arrow(view: &ViewIrV2, rows: &[Vec<Cell>]) -> Result<RecordBatch, ViewError> {
     let mut fields = Vec::with_capacity(view.select.len());
     let mut columns: Vec<ArrayRef> = Vec::with_capacity(view.select.len());

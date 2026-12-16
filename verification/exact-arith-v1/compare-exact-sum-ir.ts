@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-/** One-shot comparison of typed source spans in ExactSum's two compiler dumps. */
 import {
   type AppError,
   Effect,
@@ -10,7 +9,6 @@ import {
   writeLine,
 } from "../../scripts/ci/lib/runtime.ts"
 
-// Include the two Clone bodies that Verus checks for the derived Copy types.
 const EXPECTED = new Set([
   "absolute",
   "plus",
@@ -38,8 +36,6 @@ interface Inventory {
 }
 
 function makeInventory(): Inventory {
-  // Both compilers introduce repeated, identically typed wrappers at a
-  // source span. Calls and bindings keep their occurrence counts.
   return {
     expressions: new Set<string>(),
     locals: new Map<string, number>(),
@@ -59,7 +55,6 @@ function parseSpan(location: string): Effect.Effect<string, ScriptError> {
   return Effect.succeed(match[1])
 }
 
-/** Read the pinned VIR printer's S-expressions, respecting quoted spans. */
 function parseForms(text: string): Effect.Effect<readonly SExpr[], ScriptError> {
   return Effect.suspend(() => {
     const stack: SExpr[][] = [[]]
@@ -197,7 +192,6 @@ function visitVir(node: SExpr, out: Inventory): Effect.Effect<void, ScriptError>
   return Effect.gen(function* () {
     if (!isList(node)) return
     if (node[0] === "Arm") {
-      // Verus materializes true for an unguarded Rust match arm.
       const guard = yield* field(node, ":guard")
       const expectedGuardTail: readonly SExpr[] = [
         [">", "Const", ["Constant", "Bool", "true"]],
@@ -334,7 +328,6 @@ function thirFunction(body: string): Effect.Effect<Inventory, ScriptError> {
         continue
       }
       if (kind === "Cast") {
-        // VIR anchors the cast's result type on its operand.
         const end = (expr.index ?? 0) + expr[0].length
         const operand = /^ \{\n\s*source:\s*Expr \{\n\s*ty: [^\n]+\n\s*temp_scope_id: [^\n]+\n\s*span: ([^\n]+)/.exec(
           body.slice(end),
@@ -363,7 +356,6 @@ function thirFunction(body: string): Effect.Effect<Inventory, ScriptError> {
       return yield* Effect.fail(new ScriptError({ message: "unparsed THIR binding" }))
     }
     for (const binding of bindings) {
-      // Each Binding belongs to the immediately preceding Pat declaration.
       const start = binding.index ?? 0
       const patIdx = body.lastIndexOf("Pat {\n", start)
       if (patIdx === -1) {

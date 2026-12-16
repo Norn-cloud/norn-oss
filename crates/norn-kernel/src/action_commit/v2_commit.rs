@@ -1,13 +1,3 @@
-//! The v2 commit pipeline: the one [`CommitChecks`] implementation.
-//!
-//! [`check_v2_commit`] runs, in the order [`certify`] fixes: idempotent replay
-//! (an exact retry, bound by its claim-delta digest, answers before any
-//! liveness or claim check; a different call at the same slot is refused),
-//! authorization, label clearance ([`clear_with_declassify`]), the claim delta
-//! ([`verify_claim_delta`]) and every write law under the local closed-world
-//! assumption at the commit-recorded `now_ms`, then every read version. A
-//! host that does not enforce v2 end to end refuses before any check runs.
-
 use std::collections::BTreeMap;
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
@@ -38,12 +28,6 @@ pub use super::v2_witness::V2Admitted;
 
 const V2_ADMITTED_CONTRACT_DOMAIN: &[u8] = b"norn.v2.admitted-contract/1\0";
 
-/// Canonical digest binding a [`V2Admitted`] witness to one action call, its
-/// attributed artifact revision, IFC summary, and claim delta.
-///
-/// # Errors
-///
-/// Returns a canonical encoding error if the binding tuple cannot be encoded.
 pub fn v2_contract_digest(
     record: &ActionCallRecord,
     summary: &IfcSummary,
@@ -68,16 +52,12 @@ pub fn v2_contract_digest(
     )
 }
 
-/// What a write law observed over its slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LawObservation {
-    /// `exists`: whether a witness row was observed.
     Exists { witness: bool },
-    /// `forall`: whether a counterexample row was observed.
     Forall { counterexample: bool },
 }
 
-/// One write law the commit must satisfy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteLaw {
     pub id: String,
@@ -86,12 +66,9 @@ pub struct WriteLaw {
     pub policy: UnknownPolicy,
 }
 
-/// Everything one v2 commit is checked against, read from one snapshot.
 pub struct V2CommitPlan<'a, H: ?Sized> {
     pub host: &'a H,
-    /// The record already at this call's idempotency slot, if any.
     pub recorded: Option<&'a ActionCallRecord>,
-    /// The record this call would write.
     pub record: &'a ActionCallRecord,
     pub authorize: &'a dyn Fn(&ActionCallRecord) -> Result<(), String>,
     pub summary: &'a IfcSummary,
@@ -103,20 +80,14 @@ pub struct V2CommitPlan<'a, H: ?Sized> {
     pub delta: &'a ClaimDelta,
     pub claim_reads: &'a [ClaimRead],
     pub laws: &'a [WriteLaw],
-    /// The instant the commit records; LCWA freshness is judged at it.
     pub now_ms: u64,
 }
 
-/// Why a v2 commit stopped. [`V2Stop::Replayed`] is an answer, not a refusal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum V2Stop<E> {
-    /// The host does not enforce v2 commits.
     Unwired,
-    /// An exact retry of the committed call at this slot.
     Replayed(Box<ActionCallRecord>),
-    /// A different call, or a different claim delta, at this slot.
     ReplayMismatch,
-    /// The record does not bind this call's claim-delta digest.
     DeltaDigestUnbound,
     Unauthorized(String),
     Labels(Box<LabelRefusal<E>>),
@@ -275,20 +246,12 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
     }
 }
 
-/// Run every v2 commit check against `plan`, in the fixed witness order.
-///
-/// # Errors
-///
-/// [`V2Stop::Unwired`] on a host without v2 support, [`V2Stop::Replayed`] for
-/// an exact retry, otherwise the first check's refusal.
 pub fn check_v2_commit<H: CellHost + ?Sized>(
     plan: &V2CommitPlan<'_, H>,
 ) -> Result<V2Admitted, V2Stop<H::Error>> {
     check_v2_commit_with_declassify(plan, plan.clearance)
 }
 
-/// As [`check_v2_commit`], checking declassification sites against
-/// `declassify` in strict witness order (`replay -> authorize -> clear_ifc`).
 pub(crate) fn check_v2_commit_with_declassify<H: CellHost + ?Sized>(
     plan: &V2CommitPlan<'_, H>,
     declassify: &LabelSet,
@@ -296,9 +259,6 @@ pub(crate) fn check_v2_commit_with_declassify<H: CellHost + ?Sized>(
     check_v2_commit_with_outcome(plan, declassify, None)
 }
 
-/// As [`check_v2_commit_with_declassify`], permitting `commit_pc` and
-/// `write_set_pc` to flow into a declared trusted `outcome` label when every
-/// write sink covers `outcome`.
 pub(crate) fn check_v2_commit_with_outcome<H: CellHost + ?Sized>(
     plan: &V2CommitPlan<'_, H>,
     declassify: &LabelSet,

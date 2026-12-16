@@ -1,12 +1,3 @@
-//! Static admission of v2 connector-to-Function bindings
-//! (`extensions["norn.v2/1.0.0"].action.commands[].functionBinding`).
-//!
-//! Verifies that every bound connector command pins a well-formed manifest,
-//! execution profile, dispatch authority, positive deadline, supported
-//! freshness policy, declared bindings, a matching receiving action declaring
-//! `acceptReceipt`, and (when claiming `operationKeyIdempotent` or naming a
-//! `toolBinding`) a qualified provider deduplication contract.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::function::FreshnessMode;
@@ -35,8 +26,6 @@ struct ConnectorInfo {
     has_command_idempotency: bool,
 }
 
-/// Check every v2 `action.commands[].functionBinding` in `candidates` against
-/// the full artifact `pool` (`base ∪ candidates`).
 pub(super) fn check(
     candidates: &[(&ArtifactEnvelope, Value)],
     pool: &[&ArtifactEnvelope],
@@ -475,8 +464,7 @@ fn push(
     pointer: &str,
     message: String,
 ) {
-    let severity = crate::codes::lookup(code)
-        .map_or(DiagnosticSeverity::Error, |entry| entry.severity.clone());
+    let severity = crate::codes::severity_of(code).unwrap_or(DiagnosticSeverity::Error);
     out.push(Diagnostic {
         code: DiagnosticCode::new(code),
         severity,

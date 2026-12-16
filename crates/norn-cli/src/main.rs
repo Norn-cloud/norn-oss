@@ -1,4 +1,3 @@
-//! Native entrypoint for the same checker ABI used by typed TypeScript authoring.
 use std::io::{Read as _, Write as _};
 mod authoring;
 mod cache;
@@ -36,7 +35,7 @@ const MAX_TREE_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) struct Cli {
     #[command(flatten)]
     cache: cache::CacheArgs,
-    /// Print stage durations and cache statistics to stderr.
+    #[doc = " Print stage durations and cache statistics to stderr."]
     #[arg(long, global = true)]
     timings: bool,
     #[command(subcommand)]
@@ -51,7 +50,7 @@ pub(crate) struct CheckArgs {
     pub(crate) source_input: CheckSourceArgs,
     #[command(flatten)]
     pub(crate) scope: CheckScopeArgs,
-    /// Refuse artifact sets that violate capability-gated L1/L2 admission or strict domain anchoring.
+    #[doc = " Refuse artifact sets that violate capability-gated L1/L2 admission or strict domain anchoring."]
     #[arg(long)]
     pub(crate) strict_anchoring: bool,
     #[command(flatten)]
@@ -60,64 +59,63 @@ pub(crate) struct CheckArgs {
 
 #[derive(Debug, Args, Default)]
 pub(crate) struct CheckOutputArgs {
-    /// Output format: concise `text`, minimal `compact` JSON, or the lossless checker `json` report.
+    #[doc = " Output format: concise `text`, minimal `compact` JSON, or the lossless checker `json` report."]
     #[arg(long, value_enum, default_value_t = check_render::CheckFormat::Text)]
     pub(crate) format: check_render::CheckFormat,
-    /// Print the lossless checker JSON report (same as `--format json`).
+    #[doc = " Print the lossless checker JSON report (same as `--format json`)."]
     #[arg(long, conflicts_with = "format")]
     pub(crate) json: bool,
 }
 
 #[derive(Debug, Args, Default)]
 pub(crate) struct CheckScopeArgs {
-    /// Explicit organization scope (`scope.orgId`; pair with `--env`, or omit both to use `norn.json` scope).
+    #[doc = " Explicit organization scope (`scope.orgId`; pair with `--env`, or omit both to use `norn.json` scope)."]
     #[arg(long, requires = "env")]
     pub(crate) org: Option<String>,
-    /// Explicit environment scope (`scope.environmentId`; pair with `--org`, or omit both to use `norn.json` scope).
+    #[doc = " Explicit environment scope (`scope.environmentId`; pair with `--org`, or omit both to use `norn.json` scope)."]
     #[arg(long, requires = "org")]
     pub(crate) env: Option<String>,
-    /// Deprecated no-op: governed or sensitive entity types without an explicit `norn.read` policy are now always refused during shared admission.
+    #[doc = " Deprecated no-op: governed or sensitive entity types without an explicit `norn.read` policy are now always refused during shared admission."]
     #[arg(long)]
     pub(crate) forbid_unscoped_reads: bool,
 }
 
 #[derive(Debug, Args, Default)]
 pub(crate) struct CheckSourceArgs {
-    /// `TypeScript` (`.ts`, `.tsx`) authoring file or directory to compile and check in-process.
+    #[doc = " `TypeScript` (`.ts`, `.tsx`) authoring file or directory to compile and check in-process."]
     #[arg(
         long,
         conflicts_with = "artifacts",
         required_unless_present = "artifacts"
     )]
     pub(crate) source: Option<PathBuf>,
-    /// Promote `NORN-AUTHORING-UNSAFE-ZEN` warnings to hard errors when compiling `--source`.
+    #[doc = " Promote `NORN-AUTHORING-UNSAFE-ZEN` warnings to hard errors when compiling `--source`."]
     #[arg(long, requires = "source")]
     pub(crate) forbid_unsafe_zen: bool,
-    /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect`.
+    #[doc = " Optional path to `tools/norn-ts` containing pinned `node_modules/effect`."]
     #[arg(long, requires = "source")]
     pub(crate) tool_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Args, Default)]
 pub(crate) struct CheckArtifactArgs {
-    /// JSON artifact array file, or a directory of `*.json` artifact envelopes (recursive, bounded, symlink-free).
+    #[doc = " JSON artifact array file, or a directory of `*.json` artifact envelopes (recursive, bounded, symlink-free)."]
     #[arg(long, conflicts_with = "source", required_unless_present = "source")]
     pub(crate) artifacts: Option<PathBuf>,
-    /// Checker context JSON (registry, base and tenant layers); optional when `--org`/`--env` or `norn.json` scope is known.
+    #[doc = " Checker context JSON (registry, base and tenant layers); optional when `--org`/`--env` or `norn.json` scope is known."]
     #[arg(long)]
     pub(crate) context: Option<PathBuf>,
-    /// Repeatable base pack path (artifact JSON file, JSON artifact directory, `.ts` authoring source, or `std`/`foundation`) merged into `context.base`.
+    #[doc = " Repeatable base pack path (artifact JSON file, JSON artifact directory, `.ts` authoring source, or `std`/`foundation`) merged into `context.base`."]
     #[arg(long)]
     pub(crate) base: Vec<PathBuf>,
     #[command(flatten)]
     pub(crate) foundation: authoring::base_packs::FoundationArgs,
-    /// Refuse artifact sets with unwaived non-trivial `STRUCT-FP-1` duplicate Objects.
+    #[doc = " Refuse artifact sets with unwaived non-trivial `STRUCT-FP-1` duplicate Objects."]
     #[arg(long)]
     pub(crate) forbid_structural_duplicates: bool,
 }
 
 impl CheckArgs {
-    /// The effective output format (`--json` selects `json`).
     pub(crate) const fn output_format(&self) -> check_render::CheckFormat {
         if self.output.json {
             check_render::CheckFormat::Json
@@ -129,33 +127,33 @@ impl CheckArgs {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Explain an action, law or concept through the shared checker.
+    #[doc = " Explain an action, law or concept through the shared checker."]
     Explain(explain::ExplainArgs),
-    /// Serve bounded read-only authoring tools over MCP stdio.
+    #[doc = " Serve bounded read-only authoring tools over MCP stdio."]
     Mcp,
-    /// Plan and apply hosted packs, back up or restore local SQLite cells, and verify proofs.
+    #[doc = " Plan and apply hosted packs, back up or restore local SQLite cells, and verify proofs."]
     Cell(cell::CellArgs),
-    /// Compile typed `TypeScript` (`@norn/authoring` or `/v2` Core) sources to canonical JSON IR.
+    #[doc = " Compile typed `TypeScript` (`@norn/authoring` or `/v2` Core) sources to canonical JSON IR."]
     Compile(authoring::CompileArgs),
-    /// Format typed `TypeScript` (`.ts`, `.tsx`) authoring sources in-process.
+    #[doc = " Format typed `TypeScript` (`.ts`, `.tsx`) authoring sources in-process."]
     Fmt(authoring::FmtArgs),
-    /// Draft an evidence-backed `@norn/authoring/v2` module from sampled brownfield data.
+    #[doc = " Draft an evidence-backed `@norn/authoring/v2` module from sampled brownfield data."]
     Introspect(introspect::IntrospectArgs),
-    /// Check a `TypeScript` authoring file against the `norn-effect` profile.
+    #[doc = " Check a `TypeScript` authoring file against the `norn-effect` profile."]
     Profile(authoring::ProfileArgs),
-    /// Compile standalone `Norn.question` declarations from a `TypeScript` module.
+    #[doc = " Compile standalone `Norn.question` declarations from a `TypeScript` module."]
     Question(authoring::QuestionArgs),
-    /// Compile standalone `Norn.dashboard` declarations from a `TypeScript` module.
+    #[doc = " Compile standalone `Norn.dashboard` declarations from a `TypeScript` module."]
     Dashboard(authoring::DashboardArgs),
     #[command(
         about = "Copy upstream packs into this project and merge later upstream changes into the copy"
     )]
     Pack(pack_lock::PackArgs),
-    /// Copy an upstream pack into this project and lock its source.
+    #[doc = " Copy an upstream pack into this project and lock its source."]
     Add(pack_lock::AddArgs),
-    /// Run declarative scenario suites against an isolated in-memory local cell.
+    #[doc = " Run declarative scenario suites against an isolated in-memory local cell."]
     Test(local::TestArgs),
-    /// Run a loopback-only local HTTP/1.1 development cell.
+    #[doc = " Run a loopback-only local HTTP/1.1 development cell."]
     Dev(local::DevArgs),
     #[command(
         about = "Run a durable self-hosted cell with stable token or host-JWT auth, health probes and graceful shutdown."
@@ -165,41 +163,40 @@ pub(crate) enum Command {
         about = "Perform one governed action against a local dev cell (SQLite file or in memory)."
     )]
     Perform(local::PerformArgs),
-    /// List the available human operations and their input schemas.
+    #[doc = " List the available human operations and their input schemas."]
     #[command(
         long_about = "List the available human operations and their input schemas. Returns tools and a catalogDigest, with at most 32 tools per page. Follow nextCursor using --cursor until it is absent. A cursor is bound to this working directory and catalog; restart without it after a revision. Only installed backends appear; discovery never installs definitions."
     )]
     Capabilities {
-        /// Opaque nextCursor from the preceding catalog page; omit to start discovery.
+        #[doc = " Opaque nextCursor from the preceding catalog page; omit to start discovery."]
         #[arg(long)]
         cursor: Option<String>,
     },
-    /// Check a JSON artifact array or native authoring source using the shared checker and resource limits.
+    #[doc = " Check a JSON artifact array or native authoring source using the shared checker and resource limits."]
     #[command(
         long_about = "Check typed TypeScript (--source) or compiled JSON (--artifacts) without installing it. Set --org and --env together or use norn.json scope. Compiled artifacts also accept --context. Add --foundation or --base for dependencies. Use --format compact for concise JSON or --json for the full report."
     )]
     Check(CheckArgs),
-    /// Print generated core IR and checker `OpenAPI` components.
+    #[doc = " Print generated core IR and checker `OpenAPI` components."]
     Openapi,
-    /// Export, import, or scaffold OSI 0.1.1 and Apache Ossie 0.2.0 semantic models.
+    #[doc = " Export, import, or scaffold OSI 0.1.1 and Apache Ossie 0.2.0 semantic models."]
     Osi(osi_cmd::OsiArgs),
-    /// Print the HOST-TREE-1 source-tree digest of a directory.
+    #[doc = " Print the HOST-TREE-1 source-tree digest of a directory."]
     #[command(
         long_about = "Print the HOST-TREE-1 source-tree digest of a directory (FUNCTION-HOST-1's implementation.digest for a built-in crate). Every regular file below the directory counts, except entries whose name starts with '.' and directories named 'target'. Symlinks and non-UTF-8 names refuse. Run it on a clean checkout."
     )]
     SourceDigest {
-        /// The source tree's root directory (for a built-in, its crate directory).
+        #[doc = " The source tree's root directory (for a built-in, its crate directory)."]
         dir: PathBuf,
     },
-    /// Print Norn CLI and checker ABI version metadata.
+    #[doc = " Print Norn CLI and checker ABI version metadata."]
     Version {
-        /// Print machine-readable checker ABI version JSON.
+        #[doc = " Print machine-readable checker ABI version JSON."]
         #[arg(long)]
         json: bool,
     },
 }
 
-/// Runs `norn check` and returns the raw checker JSON report.
 #[cfg(test)]
 pub(crate) fn run_check_args(args: &CheckArgs) -> authoring::CommandOutput {
     run_check_args_with_boundary(args, None, None).output
@@ -460,7 +457,6 @@ fn walk_source_tree(
     Ok(())
 }
 
-/// HOST-TREE-1: read every counted file below `root` and digest the tree.
 #[cfg(unix)]
 fn source_digest(root: &Path) -> Result<String, String> {
     let target: PathBuf = root.components().collect();
@@ -627,14 +623,15 @@ fn main() -> ExitCode {
 
 #[cfg(all(test, unix))]
 mod tests {
-    //! HOST-TREE-EXCLUDE: the walk's exclusion order (Core 07, HOST-TREE-1).
     use super::test_support::TempWorkspace;
     use norn_testkit::hegel::generators as gs;
 
     #[allow(clippy::unwrap_used, reason = "test fixture workspace builder")]
     fn tree(name: &str) -> TempWorkspace {
         let workspace = TempWorkspace::new(name).unwrap();
-        workspace.write("src/lib.rs", "//! crate\n").unwrap();
+        workspace
+            .write("src/lib.rs", "pub struct Example;\n")
+            .unwrap();
         workspace
     }
 

@@ -242,7 +242,6 @@ const DispatchInput = Schema.Struct({
 
 const DispatchRef = Schema.Struct({ id: Schema.String })
 
-/** Positive witness: reads only unmarked `dossier.code`, so `createLinks` commits with 0 compartment taint. */
 export const CreateUnmarkedDispatch = Norn.action({
   id: "intel.dispatch.create_unmarked",
   title: "Create unmarked dispatch linked to registered dossier",
@@ -277,7 +276,6 @@ export const CreateUnmarkedDispatch = Norn.action({
   },
 })
 
-/** Adversarial predicate-influence witness: reads `compartment.alpha` before `createLinks`, forcing refusal. */
 export const CreateAlphaInfluencedDispatch = Norn.action({
   id: "intel.dispatch.create_alpha_influenced",
   title: "Create dispatch conditioned on Compartment Alpha brief",
@@ -316,7 +314,6 @@ export const CreateAlphaInfluencedDispatch = Norn.action({
   },
 })
 
-/** Conjunction witness: reads BOTH `alpha_brief` and `beta_brief` without `createLinks`; inherits `alpha ∪ beta`. */
 export const CreateJointInfluencedDispatch = Norn.action({
   id: "intel.dispatch.create_joint_influenced",
   title: "Create dispatch conditioned on both Compartment Alpha and Beta briefs",

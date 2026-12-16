@@ -1,17 +1,3 @@
-//! What a law governing a row an action writes reads in the post-state.
-//!
-//! The kernel evaluates every law of a written row over the post-state, so a
-//! law's read of a property the same action writes on that row yields exactly
-//! the value of that write's program: its label is the write program's label,
-//! not the property's declared marking (which bounds only stored values the
-//! action did not compute). A law whose every read is such a write and whose
-//! body is a linear identity over the write programs (`a + (b - a) == b`)
-//! holds on every post-state, so whether it holds depends on nothing. A read
-//! through a link the action sets resolves to the row the link's target
-//! binding names (`Bindings`), and a law of an existing row reading none of
-//! the properties the action writes on it keeps its pre-state value
-//! ([`framed`]).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::Dec;
@@ -23,20 +9,14 @@ use serde_json::Value;
 
 use super::{array, at};
 
-/// One property an action writes on one binding: the label of the value it
-/// stores and, when a single program writes it, that program and its declared
-/// output type (enforced before the write commits).
 pub struct Written {
     pub label: LabelSet,
     pub program: Option<CoreProgram>,
     pub output: Option<CoreType>,
 }
 
-/// Every `(binding, property)` an action writes.
 pub type Writes = BTreeMap<(String, String), Written>;
 
-/// Parse a canonical `"<marking>/<purpose>"` declassification rule id: both
-/// sides non-empty and `<purpose>` free of extra `'/'`.
 #[must_use]
 pub fn canonical_declassify_rule(rule: &str) -> Option<(&str, &str)> {
     let (marking, purpose) = rule.split_once('/')?;
@@ -44,8 +24,6 @@ pub fn canonical_declassify_rule(rule: &str) -> Option<(&str, &str)> {
         .then_some((marking, purpose))
 }
 
-/// Project a v1/base `payload.objectType` into the map shape `World` reads for
-/// object markings, property markings, and link targets.
 pub(crate) fn entity_object_shape(payload: &Value) -> Option<(String, Value)> {
     let object_type = payload.get("objectType")?;
     let name = at(object_type, "/name").as_str()?.to_owned();
@@ -80,8 +58,6 @@ pub(crate) fn entity_object_shape(payload: &Value) -> Option<(String, Value)> {
     Some((name, Value::Object(shape)))
 }
 
-/// Validate any `timezone` field declared on `ext`'s `action` or `object`
-/// against the pinned offline IANA timezone database.
 pub(crate) fn bad_timezones(ext: &Value) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     for (slot, id_ptr, suffix) in [
@@ -115,9 +91,6 @@ pub(crate) fn bad_timezones(ext: &Value) -> Vec<(&'static str, String)> {
     out
 }
 
-/// One binding of an action: its name, object type, aliasing group (object
-/// type statically; concrete row key at runtime) and whether it produces its
-/// row.
 pub struct Binding<'a> {
     pub name: &'a str,
     pub object_type: &'a str,
@@ -125,38 +98,26 @@ pub struct Binding<'a> {
     pub produced: bool,
 }
 
-/// One link an action writes: `alias.link` set to the row `target` binds,
-/// or to a computed id when `target` is `None`.
 pub struct LinkWrite<'a> {
     pub alias: &'a str,
     pub link: &'a str,
     pub target: Option<&'a str>,
 }
 
-/// The bindings of one action and the binding each `(binding, link)` targets
-/// once it commits.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Bindings {
     produced: BTreeMap<String, bool>,
     groups: BTreeMap<String, String>,
     targets: BTreeMap<(String, String), String>,
-    /// Every link the action writes starts at a row it produces, so no stored
-    /// row's links change.
     stable: bool,
 }
 
-/// What a law's read of the post-state is: a property the action writes, or
-/// a pre-state read the action leaves unchanged.
 enum Source<'w> {
     Written(&'w Written),
     Unchanged(ReadPath),
 }
 
 impl Bindings {
-    /// Each produced row links to the one non-produced binding of each of its
-    /// links' target type, unless the action writes that link itself; an
-    /// explicit link write targets its named binding. `links_of` lists the
-    /// `(link, target type)` of an object type.
     #[must_use]
     pub fn new(
         bindings: &[Binding<'_>],
@@ -233,8 +194,6 @@ impl Bindings {
                 && self.groups.get(a) == self.groups.get(b))
     }
 
-    /// The bindings and link writes of a v2 `action` declaration, each
-    /// object type's links read from `objects`.
     #[must_use]
     pub(crate) fn of_action(action: &Value, objects: &BTreeMap<String, Value>) -> Self {
         fn text<'v>(value: &'v Value, pointer: &str) -> &'v str {
@@ -277,12 +236,6 @@ impl Bindings {
         Self::new(&bindings, &writes, &links_of)
     }
 
-    /// What `path`, read by a law on the row `binding` names, is in the
-    /// post-state: the write of a property the action writes on the row it
-    /// reaches with no further hop, or the pre-state read of a non-produced
-    /// row a link the action sets reaches when nothing the action writes can
-    /// change it (no binding writes that property, and no stored row's link
-    /// changes when the read hops on).
     fn source<'w>(
         &self,
         path: &ReadPath,
@@ -323,8 +276,6 @@ impl Bindings {
     }
 }
 
-/// Every `(binding, object type)` a v2 `action` declaration consumes,
-/// produces or writes.
 pub(crate) fn written(action: &Value) -> BTreeSet<(&str, &str)> {
     let sources: BTreeSet<_> = array(at(action, "/linkWrites"))
         .iter()
@@ -349,14 +300,12 @@ pub(crate) fn written(action: &Value) -> BTreeSet<(&str, &str)> {
         .collect()
 }
 
-/// A value of the action's pre-state or input.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Atom {
     Read(ReadPath),
     Param(String),
 }
 
-/// `constant + Σ coefficient · atom`, exactly.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Linear {
     terms: BTreeMap<Atom, i128>,
@@ -380,7 +329,6 @@ impl Linear {
         }
     }
 
-    /// `self + sign · other`, or `None` when a coefficient overflows.
     fn plus(mut self, other: &Self, sign: i128) -> Option<Self> {
         for (atom, coefficient) in &other.terms {
             let slot = self.terms.entry(atom.clone()).or_insert(0);
@@ -412,9 +360,6 @@ fn op_of(block: &Block, id: ValueId) -> Option<&Op> {
         .map(|binding| &binding.op)
 }
 
-/// The value `id` of `core`'s top-level block as a linear form, reading
-/// through `read`; `None` outside `+`, `-`, negation, constants, inputs and
-/// declassification.
 fn linear(
     core: &CoreProgram,
     id: ValueId,
@@ -576,15 +521,6 @@ pub(super) fn each_let<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Let
     }
 }
 
-/// Whether `law`, evaluated on the row `binding` names, holds on every
-/// post-state of an action writing `writes`: every `Op` anywhere in it
-/// (including unreferenced `lets`, nested blocks and match tables) reads a
-/// post-state value `shape` resolves with `CoreType` covering the write
-/// program's output or participating read type, with no parameters, settings
-/// or existence probes, and its result is a conjunction of `==`, `<=` or `>=`
-/// comparisons whose sides are equal linear forms once each read is replaced
-/// by the program that writes it or its unchanged pre-state read. A write
-/// that traps never commits, so only the law itself must be total.
 #[must_use]
 pub fn holds(
     law: &CoreProgram,
@@ -671,11 +607,6 @@ pub fn holds(
     accounted && always(law, law.body.result, &read)
 }
 
-/// Whether `law`, governing the existing row `binding` names, reads only
-/// direct properties of that row the action does not write (through `binding`
-/// or any binding that may alias it), with no parameters, settings, existence
-/// probes or links: its post-state value is its pre-state value, so the action
-/// neither changes nor depends on it.
 #[must_use]
 pub fn framed(
     law: &CoreProgram,

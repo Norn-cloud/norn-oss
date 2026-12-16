@@ -1,6 +1,3 @@
-//! The bounded domain model: object types, lifecycles, ground actions with
-//! their derived frames, global laws and the exploration bounds.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -12,10 +9,8 @@ use norn_ir::{
 };
 use serde::{Deserialize, Serialize};
 
-/// The fuel every guard, effect and invariant program may spend.
 pub const CORE_FUEL: u64 = 100_000;
 
-/// A stored field value.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
 pub enum FieldValue {
@@ -24,7 +19,6 @@ pub enum FieldValue {
     Enum(String),
 }
 
-/// The finite domain of a field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldDomain {
     Bool,
@@ -33,7 +27,6 @@ pub enum FieldDomain {
 }
 
 impl FieldDomain {
-    /// Whether `value` lies in this domain.
     #[must_use]
     pub fn admits(&self, value: &FieldValue) -> bool {
         match (self, value) {
@@ -45,14 +38,12 @@ impl FieldDomain {
     }
 }
 
-/// A field's domain and the value a new instance starts with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldSpec {
     pub domain: FieldDomain,
     pub initial: FieldValue,
 }
 
-/// One lifecycle transition; `timer_ticks` marks a cell-clock transition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransitionModel {
     pub id: TransitionId,
@@ -61,7 +52,6 @@ pub struct TransitionModel {
     pub timer_ticks: Option<u32>,
 }
 
-/// The state machine of one enum property, derived from a [`Lifecycle`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LifecycleModel {
     pub property: PropertyId,
@@ -71,13 +61,6 @@ pub struct LifecycleModel {
 }
 
 impl LifecycleModel {
-    /// Derive the model of `lifecycle`, rounding each timer up to whole
-    /// ticks of `millis_per_tick`. Guards and event triggers fail closed.
-    ///
-    /// # Errors
-    ///
-    /// [`McError::Unsupported`] for a guarded or event-triggered transition,
-    /// [`McError::Invalid`] for a malformed timer or a zero tick.
     pub fn from_ir(lifecycle: &Lifecycle, millis_per_tick: u64) -> Result<Self, McError> {
         let mut transitions = Vec::new();
         for transition in &lifecycle.transitions {
@@ -109,7 +92,6 @@ impl LifecycleModel {
         })
     }
 
-    /// The transition with `id`.
     #[must_use]
     pub fn transition(&self, id: &TransitionId) -> Option<&TransitionModel> {
         self.transitions
@@ -133,7 +115,6 @@ fn ticks(millis: &str, millis_per_tick: u64) -> Result<u32, McError> {
     u32::try_from(whole.max(1)).map_err(|_error| invalid())
 }
 
-/// An object type: its consumption discipline, lifecycle and fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectTypeModel {
     pub consumption: ConsumptionMode,
@@ -141,8 +122,6 @@ pub struct ObjectTypeModel {
     pub fields: BTreeMap<PropertyId, FieldSpec>,
 }
 
-/// A core program admitted over snapshot aliases, with the exact paths it
-/// may read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McProgram {
     pub(crate) core: AdmittedCore,
@@ -150,12 +129,6 @@ pub struct McProgram {
 }
 
 impl McProgram {
-    /// Admit a parameterless `program` whose reads name `aliases`.
-    ///
-    /// # Errors
-    ///
-    /// [`McError::Admission`] when `norn-core` refuses the program, or
-    /// [`McError::Unsupported`] for parameters, link hops or whole-alias reads.
     pub fn admit(program: CoreProgram, aliases: &[&str]) -> Result<Self, McError> {
         if !program.params.is_empty() {
             return Err(McError::Unsupported("program parameters".into()));
@@ -181,32 +154,25 @@ impl McProgram {
         Ok(Self { core, reads })
     }
 
-    /// Every path the program may read or test for presence.
     #[must_use]
     pub const fn reads(&self) -> &BTreeSet<ReadPath> {
         &self.reads
     }
 }
 
-/// How a write computes its new value from the pre-state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
     Set(FieldValue),
-    /// Checked integer increment.
     Add(i64),
-    /// A program over the action's binding slots, evaluated by `norn-core`.
     Core(Box<McProgram>),
 }
 
-/// One field write; `target.alias` names a binding slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Write {
     pub target: ReadPath,
     pub update: Update,
 }
 
-/// The binding slots an action consumes, produces, pins and releases; only
-/// a produced slot may name an object of an unrestricted type.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClaimFrame {
     pub consume: BTreeSet<String>,
@@ -225,30 +191,18 @@ impl ClaimFrame {
     }
 }
 
-/// A ground action: slots bound to concrete objects, an optional lifecycle
-/// transition, an optional guard, refusal conditions, simultaneous writes
-/// and a claim frame.
-///
-/// A `store_gated` action is answered by the claim store the way a v2
-/// commit is: it is disabled while an object it produces exists, an object
-/// it binds otherwise is missing, or such an object is consumed and its type
-/// has no lifecycle. A consumed object whose type has a lifecycle keeps its
-/// discipline in that lifecycle, so a step the lifecycle, guard and refusals
-/// still admit on it is a claim fault.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActionModel {
     pub name: String,
     pub bindings: BTreeMap<String, ClaimRef>,
     pub transition: Option<(String, TransitionId)>,
     pub guard: Option<McProgram>,
-    /// Boolean programs that each disable the step while they hold.
     pub refusals: Vec<McProgram>,
     pub writes: Vec<Write>,
     pub claims: ClaimFrame,
     pub store_gated: bool,
 }
 
-/// The frame an action is derived to touch, over its binding slots.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActionFrame {
     pub read_frame: BTreeSet<ReadPath>,
@@ -256,23 +210,18 @@ pub struct ActionFrame {
     pub claim_frame: ClaimFrame,
 }
 
-/// A global law checked in every reachable state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LawSpec {
-    /// A boolean program over `aliases`, which must hold.
     Invariant {
         name: String,
         aliases: BTreeMap<String, ClaimRef>,
         program: Box<McProgram>,
     },
-    /// A boolean program over `aliases`, which must hold while every
-    /// aliased object exists.
     WhilePresent {
         name: String,
         aliases: BTreeMap<String, ClaimRef>,
         program: Box<McProgram>,
     },
-    /// The integer fields named sum to `total`; an absent object adds zero.
     Conservation {
         name: String,
         terms: Vec<(ClaimRef, PropertyId)>,
@@ -281,7 +230,6 @@ pub enum LawSpec {
 }
 
 impl LawSpec {
-    /// The law's name.
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
@@ -292,18 +240,13 @@ impl LawSpec {
     }
 }
 
-/// Which infinite runs count when looking for an undischarged obligation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FairnessMode {
-    /// Every cycle counts.
     None,
-    /// A step enabled in every state of a cycle must be taken on it.
     WeakFairness,
-    /// A step enabled anywhere on a cycle must be taken on it.
     StrongFairness,
 }
 
-/// Explicit exploration bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct McConfig {
     pub max_depth: usize,
@@ -312,11 +255,9 @@ pub struct McConfig {
     pub fairness: FairnessMode,
 }
 
-/// A bounded domain model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct McModel {
     pub types: BTreeMap<ObjectTypeName, ObjectTypeModel>,
-    /// Objects present in the initial state, with field overrides.
     pub initial: BTreeMap<ClaimRef, BTreeMap<PropertyId, FieldValue>>,
     pub actions: Vec<ActionModel>,
     pub laws: Vec<LawSpec>,
@@ -347,11 +288,6 @@ impl McModel {
             .ok_or_else(|| McError::Invalid(format!("unknown field {}", property.0)))
     }
 
-    /// The action named `name`.
-    ///
-    /// # Errors
-    ///
-    /// [`McError::Invalid`] when no action has that name.
     pub fn action(&self, name: &str) -> Result<&ActionModel, McError> {
         self.actions
             .iter()
@@ -359,12 +295,6 @@ impl McModel {
             .ok_or_else(|| McError::Invalid(format!("unknown action {name}")))
     }
 
-    /// The derived read, write and claim frame of `action`.
-    ///
-    /// # Errors
-    ///
-    /// [`McError::Invalid`] when the transition slot is unbound or its type
-    /// has no lifecycle.
     pub fn frame(&self, action: &ActionModel) -> Result<ActionFrame, McError> {
         let mut frame = ActionFrame {
             claim_frame: action.claims.clone(),
@@ -399,7 +329,6 @@ impl McModel {
         Ok(frame)
     }
 
-    /// Check every reference the explorer relies on.
     pub(crate) fn validate(&self) -> Result<(), McError> {
         for (object, overrides) in &self.initial {
             for (property, value) in overrides {
@@ -488,7 +417,6 @@ impl McModel {
     }
 }
 
-/// Set membership: a logarithmic lookup.
 pub(crate) fn holds<T, Q>(set: &BTreeSet<T>, item: &Q) -> bool
 where
     T: Ord + std::borrow::Borrow<Q>,
@@ -504,7 +432,6 @@ pub(crate) fn binding<'a>(action: &'a ActionModel, slot: &str) -> Result<&'a Cla
         .ok_or_else(|| McError::Invalid(format!("unbound slot {slot} of {}", action.name)))
 }
 
-/// Why a model cannot be checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McError {
     Admission(CheckError),

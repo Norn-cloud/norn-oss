@@ -1,5 +1,3 @@
-//! Generic entitlement templates expanded into admitted type/action rules.
-
 use std::collections::BTreeSet;
 
 use norn_ir::access::{
@@ -22,12 +20,6 @@ pub(super) const fn entitlement_kind_spec(
     }
 }
 
-/// Expand generic entitlement templates into the same admitted type/action
-/// rules used by the Cedar compiler. Unsupported entitlement witnesses remain
-/// the host's responsibility; absence of a witness must deny, never fall back.
-///
-/// # Errors
-/// Invalid templates or duplicate rule identities refuse the entire expansion.
 pub fn expand_generic_access_rules(
     access: &AccessIr,
     projection: &CedarSchemaProjection,

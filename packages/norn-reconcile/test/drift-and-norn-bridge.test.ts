@@ -47,7 +47,6 @@ describe("Drift detection, preview, and two-phase repair with reference patching
                 const key = String(input.olds?.name ?? input.output?.name ?? input.fqn)
                 const live = cloud.get(key)
                 if (live === undefined) return undefined
-                // Simulate drifted tags returning Unowned so Drift strips Unowned and repairs!
                 if (live.tagDrifted === true) {
                   return Unowned(live)
                 }
@@ -84,7 +83,6 @@ describe("Drift detection, preview, and two-phase repair with reference patching
       ProviderRegistryLayer([makeProv("db"), makeProv("app"), makeProv("blind", false)]),
     )
 
-    // 1. Deploy initial stack: db -> app (direct ref in props + binding), plus blind (unreadable)
     const spec: StackSpec = {
       stack: "s",
       stage: "prod",
@@ -113,7 +111,6 @@ describe("Drift detection, preview, and two-phase repair with reference patching
       ),
     )
 
-    // Seed an unstable creating row to verify skip="unstable"
     const unstableRow: CreatingResourceState = {
       kind: "resource",
       status: "creating",
@@ -133,12 +130,10 @@ describe("Drift detection, preview, and two-phase repair with reference patching
     const oldDbId = (snapBefore.get("db") as CreatedResourceState).attr.id
     const oldDbInstanceId = (snapBefore.get("db") as CreatedResourceState).instanceId
 
-    // Mutate cloud out-of-band: delete db-1 (missing!) and tamper with app-1 tags (drifted + Unowned!)
     cloud.delete("db-1")
     const liveApp = cloud.get("app-1")!
     cloud.set("app-1", { ...liveApp, tagDrifted: true, tier: "tampered" })
 
-    // 2. Read-only detectDrift + planDrift
     const preview = await Effect.runPromise(
       planDrift({ stack: "s", stage: "prod", retry: false }).pipe(Effect.provide(env)),
     )
@@ -151,7 +146,6 @@ describe("Drift detection, preview, and two-phase repair with reference patching
     expect(preview.result.entries.wip?.skip).toBe("unstable")
     expect(preview.result.entries.blind?.skip).toBe("unreadable")
 
-    // 3. repairDrift recreates db (reusing instanceId!) and patches app's direct props + binding ref!
     reconcileLog.length = 0
     const repaired = await Effect.runPromise(
       repairDrift({ stack: "s", stage: "prod", retry: false }).pipe(Effect.provide(env)),
@@ -164,13 +158,11 @@ describe("Drift detection, preview, and two-phase repair with reference patching
     const appAfter = snapAfter.get("app") as CreatedResourceState
     expect(dbAfter.instanceId).toBe(oldDbInstanceId)
     expect(dbAfter.attr.id).not.toBe(oldDbId)
-    // Consumer direct prop AND binding ref were both patched to the fresh DB ID!
     expect((appAfter.props as Record<string, unknown>).dbId).toBe(dbAfter.attr.id)
     expect((appAfter.bindings[0]?.data as Record<string, unknown> | undefined)?.targetId).toBe(
       dbAfter.attr.id,
     )
 
-    // 4. Undrifted downstream consumer MUST still be patched when upstream `db` is recreated!
     const specUndrifted: StackSpec = {
       stack: "s-undrifted",
       stage: "prod",
@@ -190,7 +182,6 @@ describe("Drift detection, preview, and two-phase repair with reference patching
         Random.withSeed(19),
       ),
     )
-    // Delete ONLY db-u; leave app-u completely untouched/undrifted!
     cloud.delete("db-u")
     const repairedUndrifted = await Effect.runPromise(
       repairDrift({ stack: "s-undrifted", stage: "prod", retry: false }).pipe(Effect.provide(env)),
@@ -204,8 +195,6 @@ describe("Drift detection, preview, and two-phase repair with reference patching
     const appU = snapUndrifted.get("app") as CreatedResourceState
     expect((appU.props as Record<string, unknown>).dbId).toBe(dbU.attr.id)
 
-    // 5. Computed reference (`mapOutput`) against a recreated resource raises DriftStaleReferenceError
-    // even when the consumer itself was NOT tampered with!
     const specComputed: StackSpec = {
       stack: "s2",
       stage: "prod",
@@ -317,7 +306,6 @@ describe("Norn native bridges: NornCellStateStore, ReconcilePerformer, and Recon
       signal: new AbortController().signal,
     }
 
-    // 1. Read-only cell enforcement test
     const roExit = await Effect.runPromiseExit(
       cellStore.store
         .setOutput({ stack: "erp", stage: "prod", value: 1 })
@@ -325,7 +313,6 @@ describe("Norn native bridges: NornCellStateStore, ReconcilePerformer, and Recon
     )
     expect(expectFailureError(roExit)._tag).toBe("ReadOnlyStateError")
 
-    // 2. Plan & Apply via performer
     const planSummary = await Effect.runPromise(
       performer.execute({ op: "plan", stack: "erp", stage: "prod" }, ctx).pipe(
         Effect.provide(env),
@@ -345,7 +332,6 @@ describe("Norn native bridges: NornCellStateStore, ReconcilePerformer, and Recon
     expect(applySummary.eventCount).toBeGreaterThan(0)
     expect(table.has("reconcile/erp/prod/row/pro-plan")).toBe(true)
 
-    // 3. Domain refusal (`ProtectedResource`) maps cleanly to `ReconcilePerformerError`
     const destroyExit = await Effect.runPromiseExit(
       performer.execute({ op: "destroy", stack: "erp", stage: "prod" }, ctx).pipe(
         Effect.provide(env),
@@ -355,7 +341,6 @@ describe("Norn native bridges: NornCellStateStore, ReconcilePerformer, and Recon
     expect(domainErr._tag).toBe("ReconcilePerformerError")
     expect(domainErr.code).toBe("reconcile.ProtectedResource")
 
-    // 4. Transient provider crash propagates RAW (not wrapped as terminal domain refusal)
     transientFail = true
     currentSpec = {
       ...currentSpec,
@@ -406,7 +391,6 @@ describe("Norn native bridges: NornCellStateStore, ReconcilePerformer, and Recon
       }),
     )
 
-    // Launch two concurrent applies — single-writer semaphore guarantees maxConcurrent === 1
     const [r1, r2] = await Effect.runPromise(
       Effect.gen(function* () {
         const f1 = yield* Effect.forkChild(
@@ -438,7 +422,6 @@ describe("Norn native bridges: NornCellStateStore, ReconcilePerformer, and Recon
     expect(maxConcurrent).toBe(1)
     expect(seenEvents.length).toBeGreaterThan(0)
 
-    // Stale fencing epoch rejected with FencingMismatchError
     const staleExit = await Effect.runPromiseExit(
       actor
         .apply(
@@ -458,7 +441,6 @@ describe("Norn native bridges: NornCellStateStore, ReconcilePerformer, and Recon
     expect(st.lastEpoch).toBe(2)
     expect(st.totalRuns).toBe(2)
 
-    // Unsubscribe is an Effect (zero Effect.runSync inside actor!)
     const countBeforeUnsub = seenEvents.length
     await Effect.runPromise(unsub)
     await Effect.runPromise(
@@ -468,7 +450,6 @@ describe("Norn native bridges: NornCellStateStore, ReconcilePerformer, and Recon
     )
     expect(seenEvents.length).toBe(countBeforeUnsub)
 
-    // Throwing subscriber must be isolated and counted without aborting apply; conflicting token rejected
     const badUnsub = await Effect.runPromise(
       actor.subscribe(() => {
         throw new Error("subscriber boom")

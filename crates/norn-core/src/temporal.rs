@@ -1,7 +1,3 @@
-//! Deterministic Ring-0 local timestamp resolution (`ResolveLocalTimestamp`)
-//! over proleptic Gregorian years `0001..=9999` and the pinned offline `2025b`
-//! IANA timezone database.
-
 use std::fmt;
 use std::ops::Range;
 
@@ -15,20 +11,13 @@ use crate::abs::Fault;
 use crate::tzdb::{FORBIDDEN_FACTORY_ZONE, PinnedTzdb, TZDB_RELEASE_2025B, TimeZoneResolver};
 use crate::value::{Date, Value};
 
-/// Operational default IANA timezone database release (`2025b`) for naming-series
-/// allocation and local timestamp resolution provenance.
 pub const NAMING_SERIES_TZDB_VERSION: &str = TZDB_RELEASE_2025B;
 
-/// A temporal value did not satisfy the supported wire representation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TemporalError {
-    /// The value is not a real calendar date in `YYYY-MM-DD` form.
     InvalidDate,
-    /// The value is not a supported RFC 3339 timestamp with a known offset.
     InvalidTimestamp,
-    /// The supplied timezone is absent from the pinned IANA timezone data.
     InvalidTimezone,
-    /// The instant does not resolve to a date with a four-digit year.
     InstantOutOfRange,
 }
 
@@ -51,36 +40,19 @@ impl fmt::Display for TemporalError {
 
 impl std::error::Error for TemporalError {}
 
-/// A local calendar date used to render naming-series date placeholders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NamingSeriesDate {
-    /// Four-digit proleptic-Gregorian year.
     pub year: u16,
-    /// Month number, from 1 through 12.
     pub month: u8,
-    /// Day number in the local month.
     pub day: u8,
 }
 
-/// Validates a declared timezone against the operational default IANA tzdb
-/// bundle (`2025b`).
-///
-/// # Errors
-///
-/// Returns [`TemporalError::InvalidTimezone`] when the timezone is not present.
 pub fn validate_timezone(timezone: &str) -> Result<(), TemporalError> {
     lookup_timezone(PinnedTzdb::v2025b(), timezone)
         .map(|_| ())
         .map_err(|_err| TemporalError::InvalidTimezone)
 }
 
-/// Converts a supplied Unix epoch-millisecond commit instant to a local date
-/// using the operational default IANA tzdb bundle (`2025b`).
-///
-/// # Errors
-///
-/// Returns [`TemporalError::InvalidTimezone`] for an unknown IANA timezone, or
-/// [`TemporalError::InstantOutOfRange`] if the instant cannot be represented.
 pub fn naming_series_date_at(
     epoch_millis: i64,
     timezone: &str,
@@ -116,11 +88,6 @@ pub fn naming_series_date_at(
     })
 }
 
-/// Validates the exact `EntityIR` calendar-date representation (`YYYY-MM-DD`).
-///
-/// # Errors
-///
-/// Returns [`TemporalError::InvalidDate`] when the spelling or day is invalid.
 pub fn validate_date(value: &str) -> Result<(), TemporalError> {
     let bytes = value.as_bytes();
     if bytes.len() != 10
@@ -135,12 +102,6 @@ pub fn validate_date(value: &str) -> Result<(), TemporalError> {
         .ok_or(TemporalError::InvalidDate)
 }
 
-/// Parses an RFC 3339 timestamp and returns its canonical UTC instant.
-///
-/// # Errors
-///
-/// Returns [`TemporalError::InvalidTimestamp`] when the spelling, calendar
-/// value, offset, precision, or normalized UTC year is unsupported.
 pub fn canonical_timestamp(value: &str) -> Result<String, TemporalError> {
     let utc = parse_rfc3339_utc(value)?;
     if !(0..=9_999).contains(&utc.year()) {
@@ -167,11 +128,6 @@ pub fn canonical_timestamp(value: &str) -> Result<String, TemporalError> {
     ))
 }
 
-/// The exact UTC ordering key `(seconds, nanos)` of an admitted RFC 3339 timestamp.
-///
-/// # Errors
-///
-/// Returns [`TemporalError::InvalidTimestamp`] for unsupported timestamps.
 pub fn timestamp_ordering_key(value: &str) -> Result<(i64, u32), TemporalError> {
     let utc = parse_rfc3339_utc(value)?;
     let since_epoch = utc.duration_since(JiffDateTime::constant(1970, 1, 1, 0, 0, 0, 0));
@@ -296,28 +252,18 @@ fn parse_rfc3339_utc(value: &str) -> Result<JiffDateTime, TemporalError> {
 const NANOS_PER_SEC: i128 = 1_000_000_000;
 const SECS_PER_DAY: i128 = 86_400;
 
-/// Earliest representable UTC instant in years `0001..=9999`
-/// (`0001-01-01T00:00:00.000000000Z`) in nanoseconds since Unix epoch.
 pub const INSTANT_MIN_NANOS: i128 = -62_135_596_800_000_000_000;
 
-/// Latest representable UTC instant in years `0001..=9999`
-/// (`9999-12-31T23:59:59.999999999Z`) in nanoseconds since Unix epoch.
 pub const INSTANT_MAX_NANOS: i128 = 253_402_300_799_999_999_999;
 
-/// Explicit disambiguation policy for local wall-clock times during a DST
-/// fall-back fold. Nonexistent spring-forward gaps are always refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DstPolicy {
-    /// Refuse ambiguous fall-back wall times with [`TrapKind::AmbiguousLocalTime`].
     Reject,
-    /// Select the earlier UTC instant (pre-transition offset).
     Earlier,
-    /// Select the later UTC instant (post-transition offset).
     Later,
 }
 
 impl DstPolicy {
-    /// Parse a wire DST policy identifier (`"reject"`, `"earlier"`, or `"later"`).
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value {
@@ -328,7 +274,6 @@ impl DstPolicy {
         }
     }
 
-    /// Canonical wire spelling of this policy.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -339,20 +284,6 @@ impl DstPolicy {
     }
 }
 
-/// Resolves an offset-free local wall-clock timestamp `YYYY-MM-DDTHH:MM:SS[.f{1..9}]`
-/// in years `0001..=9999` against the pinned offline IANA `2025b` database under
-/// `policy`, returning signed UTC nanoseconds since the Unix epoch.
-///
-/// Nonexistent spring-forward wall times always trap with
-/// [`TrapKind::NonexistentLocalTime`]. Ambiguous fall-back wall times trap with
-/// [`TrapKind::AmbiguousLocalTime`] under [`DstPolicy::Reject`]. UTC shifts
-/// outside years `0001..=9999` trap with [`TrapKind::DateOverflow`].
-///
-/// # Errors
-///
-/// [`TrapKind::InvalidLocalTimestamp`], [`TrapKind::InvalidTimezone`],
-/// [`TrapKind::NonexistentLocalTime`], [`TrapKind::AmbiguousLocalTime`], or
-/// [`TrapKind::DateOverflow`].
 pub fn resolve_local_timestamp(
     local_wall_time: &str,
     iana_timezone: &str,
@@ -363,25 +294,6 @@ pub fn resolve_local_timestamp(
     resolve_parsed(&wall, timezone, policy)
 }
 
-/// Resolves the first valid UTC instant (in Unix epoch milliseconds) of the
-/// local calendar day strictly following an inclusive `YYYY-MM-DD` calendar
-/// date in `iana_timezone`, using the operational default IANA tzdb bundle
-/// (`2025b`).
-///
-/// Explicitly handles DST transitions at local midnight:
-/// - Skipped local midnight (spring-forward gap): selects the exact first valid
-///   instant immediately after the gap, never before the end of `inclusive_date`.
-/// - Repeated local midnight (fall-back fold): selects the earlier occurrence
-///   of the following day's midnight unless a subsequent transition returns to
-///   `inclusive_date`, in which case it selects the later occurrence so expiry
-///   never fires before `inclusive_date` ends.
-///
-/// # Errors
-///
-/// Returns [`TemporalError::InvalidDate`] for a malformed or non-existent
-/// calendar date, [`TemporalError::InvalidTimezone`] for an unknown or
-/// forbidden timezone, or [`TemporalError::InstantOutOfRange`] when the
-/// following day overflows year `9999` or resolves before the Unix epoch.
 pub fn resolve_next_local_day_start_millis(
     inclusive_date: &str,
     iana_timezone: &str,
@@ -389,14 +301,6 @@ pub fn resolve_next_local_day_start_millis(
     resolve_next_local_day_start_millis_in(inclusive_date, iana_timezone, PinnedTzdb::v2025b())
 }
 
-/// Resolves the first valid UTC instant (in Unix epoch milliseconds) of the
-/// local calendar day strictly following an inclusive `YYYY-MM-DD` calendar
-/// date in `iana_timezone`, using an explicit [`TimeZoneResolver`].
-///
-/// # Errors
-///
-/// Returns [`TemporalError::InvalidDate`], [`TemporalError::InvalidTimezone`],
-/// or [`TemporalError::InstantOutOfRange`].
 pub fn resolve_next_local_day_start_millis_in(
     inclusive_date: &str,
     iana_timezone: &str,
@@ -640,7 +544,6 @@ mod tests {
     );
 
     const DAY_BOUNDARY_CASES: &[DayBoundaryCase] = &[
-        // Normal local day boundaries
         (
             "2026-06-15",
             "UTC",
@@ -662,7 +565,6 @@ mod tests {
             (2026, 6, 15),
             (2026, 6, 16),
         ),
-        // Leap day transitions
         (
             "2024-02-28",
             "America/New_York",
@@ -677,7 +579,6 @@ mod tests {
             (2024, 2, 29),
             (2024, 3, 1),
         ),
-        // DST spring-forward skipped local midnight
         (
             "2026-03-07",
             "America/Havana",
@@ -699,7 +600,6 @@ mod tests {
             (2026, 4, 23),
             (2026, 4, 24),
         ),
-        // Whole skipped calendar day across International Date Line
         (
             "2011-12-29",
             "Pacific/Apia",
@@ -707,7 +607,6 @@ mod tests {
             (2011, 12, 29),
             (2011, 12, 31),
         ),
-        // DST fall-back repeated local midnight (01:00 -> 00:00)
         (
             "2026-10-31",
             "America/Havana",
@@ -715,7 +614,6 @@ mod tests {
             (2026, 10, 31),
             (2026, 11, 1),
         ),
-        // DST fall-back across 24:00 -> 23:00 on the inclusive date itself
         (
             "2026-10-29",
             "Africa/Cairo",
@@ -723,7 +621,6 @@ mod tests {
             (2026, 10, 29),
             (2026, 10, 30),
         ),
-        // Epoch boundaries
         ("1969-12-31", "UTC", 0_u64, (1969, 12, 31), (1970, 1, 1)),
         (
             "1969-12-31",

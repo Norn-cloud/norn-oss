@@ -1,5 +1,3 @@
-//! P3 (one write door): the engine's own writes, as a closed set.
-
 use norn_ir::RuntimeValue as Value;
 
 use super::{

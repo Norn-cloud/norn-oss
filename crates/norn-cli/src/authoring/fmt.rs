@@ -1,9 +1,3 @@
-//! Native Rust `norn fmt [--check] <path>` for `TypeScript` authoring sources.
-//!
-//! Reads every target directly from a trusted FD-pinned descriptor under an
-//! [`InvocationBudget`] and atomically writes modified files directly through
-//! the retained parent directory descriptor (never reopening pathnames).
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -157,7 +151,6 @@ fn execute_fmt_directory(
     }
 }
 
-/// Executes `norn fmt [--check] <path>`.
 pub(crate) fn execute_fmt(args: &FmtArgs) -> CommandOutput {
     let mut budget = InvocationBudget::new();
     match open_source_target_pinned(&args.path) {

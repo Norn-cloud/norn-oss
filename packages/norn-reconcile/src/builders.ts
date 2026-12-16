@@ -1,11 +1,3 @@
-/**
- * Ergonomic Effect builders and dual-mode provider/binding primitives for `@norn/reconcile`:
- * - `Namespace` ambient Effect service (`withNamespace("billing", eff)`)
- * - `defineStack`, `declareResource`, `declareAction` (with `Captures` reactive capture support)
- * - `ProviderLayer.dual` (lazy memoized `local`/`live` variants + `localDataPlane`/`liveDataPlane`)
- * - `physicalName` deterministic length-bounded naming helper
- * - `defineBinding` (`BindingService` dual deploy-time wiring + runtime call + `CapabilityGraph`)
- */
 import { Context, Data, Deferred, Duration, Effect, Exit, Layer, Redacted } from "effect"
 import { hashInput, type BindingEntry } from "./diff.ts"
 import {
@@ -33,10 +25,7 @@ import {
 } from "./provider.ts"
 import type { ProviderMode } from "./state.ts"
 
-// ---------------------------------------------------------------------------
-// 1. Ambient `Namespace` Effect Service
-// ---------------------------------------------------------------------------
-
+/** Required fields: `node`. */
 export interface NamespaceServiceShape {
   readonly node: NamespaceNode | undefined
 }
@@ -45,21 +34,15 @@ export class Namespace extends Context.Service<Namespace, NamespaceServiceShape>
   "@norn/reconcile/Namespace",
 ) {}
 
-/** Read the active ambient `NamespaceNode` (or `undefined` at stack root). */
 export const currentNamespace: Effect.Effect<NamespaceNode | undefined> = Effect.serviceOption(
   Namespace,
 ).pipe(Effect.map((opt) => (opt._tag === "Some" ? opt.value.node : undefined)))
 
-/** Build a `Layer` providing a root `Namespace`. */
 export function NamespaceLayer(segments: string | readonly string[]): Layer.Layer<Namespace> {
   const list = typeof segments === "string" ? segments.split("/").filter((s) => s.length > 0) : segments
   return Layer.succeed(Namespace, { node: makeNamespace(list) })
 }
 
-/**
- * Scope nested resource/action declarations inside one or more namespace segments,
- * auto-prefixing onto any enclosing `Namespace`.
- */
 export function withNamespace<A, E, R>(
   segments: string | readonly string[],
   effect: Effect.Effect<A, E, R>,
@@ -76,10 +59,7 @@ export function withNamespace<A, E, R>(
   })
 }
 
-// ---------------------------------------------------------------------------
-// 2. Capability Graph & Dual Deploy/Runtime `defineBinding` (`BindingService`)
-// ---------------------------------------------------------------------------
-
+/** Required fields: `from`, `to`, `tag`, `sid`. Optional fields: `permissions`, `metadata`. */
 export interface CapabilityEdge {
   readonly from: FQN
   readonly to: FQN
@@ -89,6 +69,7 @@ export interface CapabilityEdge {
   readonly metadata?: Readonly<Record<string, unknown>> | undefined
 }
 
+/** Required fields: `edges`, `outgoing`, `incoming`, `hasCapability`. */
 export interface CapabilityGraph {
   readonly edges: readonly CapabilityEdge[]
   readonly outgoing: (fqn: FQN) => readonly CapabilityEdge[]
@@ -116,11 +97,13 @@ export class MissingBindingHandlerError extends Data.TaggedError("MissingBinding
   readonly message: string
 }> {}
 
+/** Required fields: `tag`, `call`. */
 export interface BindingHandlerEntry {
   readonly tag: string
   readonly call: (target: unknown, request: unknown) => Effect.Effect<unknown, unknown>
 }
 
+/** Required fields: `call`, `hasHandler`, `listTags`. */
 export interface BindingServiceShape {
   readonly call: (
     tag: string,
@@ -135,7 +118,6 @@ export class BindingService extends Context.Service<BindingService, BindingServi
   "@norn/reconcile/BindingService",
 ) {}
 
-/** Compose one or more `defineBinding` definitions into a single runtime `BindingService` Layer. */
 export function makeBindingServiceLayer(
   handlers: readonly { readonly handler: BindingHandlerEntry }[],
 ): Layer.Layer<BindingService> {
@@ -161,36 +143,32 @@ export function makeBindingServiceLayer(
   })
 }
 
+/** Required fields: `tag`, `wire`, `runtime`. Optional fields: `permissions`. */
 export interface BindingDefinition<Target, DataPayload, Req, Res, E = unknown> {
   readonly tag: string
   readonly permissions?: readonly string[] | undefined
-  /** Produce deploy-time `BindingEntry` wiring payload from the target handle/descriptor. */
   readonly wire: (target: Target) => {
     readonly sid?: string | undefined
     readonly targetFqn?: FQN | undefined
     readonly data: DataPayload
     readonly metadata?: Readonly<Record<string, unknown>> | undefined
   }
-  /** Runtime capability handler executed via `BindingService` or `binding.call`. */
   readonly runtime: (input: {
     readonly target: Target
     readonly request: Req
   }) => Effect.Effect<Res, E>
 }
 
+/** Required fields: `tag`, `entry`, `attach`, `call`, `layer`, `handler`. Optional fields: `permissions`, `_dataType`. */
 export interface DefinedBinding<Target, DataPayload, Req, Res, E = unknown> {
   readonly tag: string
   readonly permissions?: readonly string[] | undefined
-  /** Pure deploy-time `BindingEntry` builder (does not require `StackCollector`). */
   readonly entry: (target: Target) => BindingEntry
-  /** Deploy-time binding attachment that also records the edge in the stack's `CapabilityGraph`. */
   readonly attach: (
     consumer: FQN | ResourceHandle<Record<string, unknown>>,
     target: Target,
   ) => Effect.Effect<BindingEntry, never, StackCollector>
-  /** Runtime capability invocation (routes through ambient `BindingService` when registered, else runs default `runtime`). */
   readonly call: (target: Target, request: Req) => Effect.Effect<Res, E>
-  /** Single-handler `BindingService` Layer for this capability. */
   readonly layer: Layer.Layer<BindingService>
   readonly handler: BindingHandlerEntry
   readonly _dataType?: () => DataPayload
@@ -206,13 +184,6 @@ function inferTargetFqn(target: unknown): FQN {
   return "external"
 }
 
-/**
- * Define a dual deploy-time / runtime capability binding:
- * - At deploy time, `.attach(consumer, target)` produces a `BindingEntry` and records a
- *   `CapabilityEdge` in the stack's `CapabilityGraph`.
- * - At runtime, `.call(target, request)` invokes the capability via `BindingService` (if provided)
- *   or directly via the binding's `runtime` handler.
- */
 export function defineBinding<Target, DataPayload, Req, Res, E = unknown>(
   definition: BindingDefinition<Target, DataPayload, Req, Res, E>,
 ): DefinedBinding<Target, DataPayload, Req, Res, E> {
@@ -282,18 +253,14 @@ export function defineBinding<Target, DataPayload, Req, Res, E = unknown>(
   }
 }
 
-// ---------------------------------------------------------------------------
-// 3. `defineStack`, `declareResource`, `declareAction` (+ `Captures`)
-// ---------------------------------------------------------------------------
-
 export const CAPTURES_SYMBOL: unique symbol = Symbol.for("@norn/reconcile/Captures")
 
+/** Required fields: `values`. */
 export interface CapturesBag<C extends Record<string, unknown> = Record<string, unknown>> {
   readonly [CAPTURES_SYMBOL]: true
   readonly values: C
 }
 
-/** Wrap a typed record of values / `OutputExpr`s as reactive Action `Captures`. */
 export function captures<const C extends Record<string, unknown>>(values: C): CapturesBag<C> {
   return { [CAPTURES_SYMBOL]: true, values }
 }
@@ -302,7 +269,6 @@ export function isCapturesBag(value: unknown): value is CapturesBag<Record<strin
   return typeof value === "object" && value !== null && CAPTURES_SYMBOL in value
 }
 
-/** Recursively unwrap `OutputExpr<V>` leaves into their concrete resolved types `V`. */
 export type UnwrapInput<T> =
   T extends OutputExpr<infer V>
     ? V
@@ -314,6 +280,7 @@ export type UnwrapInput<T> =
           ? { readonly [K in keyof T]: UnwrapInput<T[K]> }
           : T
 
+/** Required fields: `stack`, `stage`, `addResource`, `addAction`, `recordCapability`. */
 export interface StackCollectorShape {
   readonly stack: string
   readonly stage: string
@@ -326,17 +293,17 @@ export class StackCollector extends Context.Service<StackCollector, StackCollect
   "@norn/reconcile/StackCollector",
 ) {}
 
+/** Required fields: `fqn`, `logicalId`, `namespace`, `type`, `attr`, `output`. */
 export interface ResourceHandle<A extends Record<string, unknown> = Record<string, unknown>> {
   readonly fqn: FQN
   readonly logicalId: string
   readonly namespace: NamespaceNode | undefined
   readonly type: string
-  /** Proxy-chained attribute output (`db.attr.id`, `db.attr.endpoint.host`). */
   readonly attr: OutputProxy<A, ResourceExpr<A>>
-  /** Alias for `attr` (root `ResourceExpr<A>` proxy). */
   readonly output: OutputProxy<A, ResourceExpr<A>>
 }
 
+/** Optional fields: `bindings`, `adopt`, `removalPolicy`, `renamedFrom`, `mode`. */
 export interface DeclareResourceOptions {
   readonly bindings?: readonly BindingEntry[] | undefined
   readonly adopt?: boolean | undefined
@@ -345,10 +312,6 @@ export interface DeclareResourceOptions {
   readonly mode?: ProviderMode | undefined
 }
 
-/**
- * Declare a managed resource inside `defineStack`, automatically inheriting the ambient
- * `Namespace` and returning a typed `ResourceHandle<A>` with proxy-chained `.attr`.
- */
 export function declareResource<
   A extends Record<string, unknown> = Record<string, unknown>,
   P extends Record<string, unknown> = Record<string, unknown>,
@@ -388,6 +351,7 @@ export function declareResource<
   })
 }
 
+/** Required fields: `fqn`, `logicalId`, `namespace`, `type`, `output`. */
 export interface ActionHandle<O = unknown> {
   readonly fqn: FQN
   readonly logicalId: string
@@ -396,6 +360,7 @@ export interface ActionHandle<O = unknown> {
   readonly output: OutputProxy<O, ResourceExpr<O>>
 }
 
+/** Required fields: `run`. Optional fields: `type`, `input`, `captures`. */
 export interface DeclareActionOptions<
   I,
   O,
@@ -404,7 +369,6 @@ export interface DeclareActionOptions<
 > {
   readonly type?: string | undefined
   readonly input?: I | undefined
-  /** Reactive captured values or `OutputExpr`s hashed with input and passed resolved to `run`. */
   readonly captures?: C | CapturesBag<C> | undefined
   readonly run: (
     input: UnwrapInput<I>,
@@ -412,10 +376,6 @@ export interface DeclareActionOptions<
   ) => Effect.Effect<O, E>
 }
 
-/**
- * Declare a cached side-effecting action inside `defineStack` with ambient `Namespace`
- * and reactive `Captures` support.
- */
 export function declareAction<
   O,
   I = undefined,
@@ -472,6 +432,7 @@ export function declareAction<
   })
 }
 
+/** Required fields: `stack`, `stage`, `spec`, `output`, `capabilityGraph`. */
 export interface DefinedStack<Out = unknown> {
   readonly stack: string
   readonly stage: string
@@ -480,10 +441,6 @@ export interface DefinedStack<Out = unknown> {
   readonly capabilityGraph: CapabilityGraph
 }
 
-/**
- * Execute an Effect stack declaration program, collecting resources, actions,
- * stack output, and `CapabilityGraph` edges into a canonical `StackSpec`.
- */
 export function defineStack<Out = undefined, E = never, R = never>(
   config: { readonly stack: string; readonly stage: string },
   program: Effect.Effect<Out, E, R | StackCollector>,
@@ -534,10 +491,7 @@ export function defineStack<Out = undefined, E = never, R = never>(
   })
 }
 
-// ---------------------------------------------------------------------------
-// 4. `ProviderLayer.dual` (Lazy Memoized `local` / `live` + Data Plane Descriptors)
-// ---------------------------------------------------------------------------
-
+/** Required fields: `mode`, `kind`. Optional fields: `endpoint`, `env`, `metadata`. */
 export interface DataPlaneDescriptor {
   readonly mode: ProviderMode
   readonly kind: string
@@ -546,6 +500,7 @@ export interface DataPlaneDescriptor {
   readonly metadata?: Readonly<Record<string, unknown>> | undefined
 }
 
+/** Required fields: `type`, `local`, `live`. Optional fields: `aliases`, `version`, `stables`, `localDataPlane`, `liveDataPlane`. */
 export interface DualProviderSpec<
   P = Record<string, unknown>,
   A extends Record<string, unknown> = Record<string, unknown>,
@@ -561,6 +516,7 @@ export interface DualProviderSpec<
   readonly liveDataPlane?: DataPlaneDescriptor | undefined
 }
 
+/** Required fields: `type`, `provider`, `typedProvider`, `dataPlaneFor`, `layer`. Optional fields: `localDataPlane`, `liveDataPlane`. */
 export interface DualProviderBundle<
   P = Record<string, unknown>,
   A extends Record<string, unknown> = Record<string, unknown>,
@@ -622,10 +578,6 @@ function memoizeLazyProvider<P, A extends Record<string, unknown>, E>(
   )
 }
 
-/**
- * Build a dual-mode provider bundle whose `local` and `live` variants are lazily constructed
- * on first use and memoized across concurrent lookups, alongside optional data-plane descriptors.
- */
 export function makeDualProvider<
   P = Record<string, unknown>,
   A extends Record<string, unknown> = Record<string, unknown>,
@@ -649,7 +601,6 @@ export function makeDualProvider<
       local: localVariant,
       live: liveVariant,
     },
-    // Fallback delegates to live if invoked directly outside mode resolution
     reconcile: (input) => liveVariant.pipe(Effect.flatMap((p) => p.reconcile(input))),
     delete: (input) => liveVariant.pipe(Effect.flatMap((p) => p.delete(input))),
   }
@@ -683,24 +634,16 @@ export const ProviderLayer = {
     ProviderRegistryLayer(items.map(unwrapProviderInput)),
 } as const
 
-// ---------------------------------------------------------------------------
-// 5. `physicalName` Deterministic Suffix Helper
-// ---------------------------------------------------------------------------
-
+/** Required fields: `stack`, `stage`, `fqn`. Optional fields: `instanceId`, `prefix`, `maxLength`, `separator`, `hashLength`, `lowercase`. */
 export interface PhysicalNameOptions {
   readonly stack: string
   readonly stage: string
   readonly fqn: FQN
   readonly instanceId?: string | undefined
-  /** Optional explicit human prefix override (defaults to `stack-stage-fqn`). */
   readonly prefix?: string | undefined
-  /** Maximum total length (default: 63, DNS/bucket safe). */
   readonly maxLength?: number | undefined
-  /** Separator character (default: "-"). */
   readonly separator?: string | undefined
-  /** Deterministic hex suffix length between 4 and 32 (default: 8). */
   readonly hashLength?: number | undefined
-  /** Convert output to lowercase ASCII (default: true). */
   readonly lowercase?: boolean | undefined
 }
 
@@ -728,10 +671,6 @@ function sanitizeSlug(raw: string, separator: string, lowercase: boolean): strin
   return out
 }
 
-/**
- * Compute a deterministic, collision-resistant, length-bounded physical resource name
- * with a SHA-256 hex suffix derived from `(stack, stage, fqn, instanceId)`.
- */
 export function physicalName(options: PhysicalNameOptions): string {
   const separator = options.separator ?? "-"
   const lowercase = options.lowercase ?? true

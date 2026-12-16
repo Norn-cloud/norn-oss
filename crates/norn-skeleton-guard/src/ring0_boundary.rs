@@ -1,5 +1,3 @@
-//! Ring-0 / Ring-1 architectural boundary guards.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 

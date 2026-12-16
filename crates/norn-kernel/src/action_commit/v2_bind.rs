@@ -1,11 +1,3 @@
-//! Binding a v2 call's declared objects. Each row is authorized for the
-//! caller the moment it is loaded, before its existence, its link targets
-//! or its claim state can shape any answer. A row loaded through a link
-//! first clears the caller for the link's source occurrence and both
-//! endpoint types, so no uncleared caller learns how many targets it has;
-//! a given id a declared link contradicts is deferred until the caller's
-//! labels clear, and one no link backs is never loaded.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
@@ -48,19 +40,11 @@ use super::{Bound, FUEL_BUDGET, Refused, invalid, stopped, unwired};
 
 type Bindings<X> = (Vec<Bound>, Option<Refused<X>>);
 
-/// What a link-derived binding clears the caller against: the policy, its
-/// marking catalog and the caller's clearance.
 pub(super) type Clearance<'a> = (&'a V2Policy, &'a LabelCatalog, &'a LabelSet);
 
 const MAX_LINK_KEY_BYTES: u64 = 4_096;
-/// Claim markers share the call-record type under a key no
-/// `<action_id>/<idempotency_key>` can take: action ids never start with `$`,
-/// and the length prefix keeps a `/` in the type from shifting the id.
 const CLAIM_PREFIX: &str = "$claim/";
 
-/// The caller's authority over each bound row. The action's permit governs
-/// its primary binding, the first consumed, else pinned, else produced one;
-/// every other row needs an explicit read grant on its type.
 pub(super) struct Gate<'a> {
     call: &'a ActionCall<'a>,
     authorizer: &'a dyn ActionAuthorizer,
@@ -90,11 +74,6 @@ impl<'a> Gate<'a> {
         }
     }
 
-    /// Authorizes `values` of the row `name` binds at `key`; an absent row
-    /// answers not-found whatever the verdict.
-    ///
-    /// # Errors
-    /// A denial, or an absent row.
     pub(super) fn check<X>(
         &self,
         name: &str,
@@ -138,13 +117,6 @@ impl<'a> Gate<'a> {
     }
 }
 
-/// The rows `decl` binds for `call`, each authorized as loaded, and the
-/// refusal a contradicted link id defers.
-///
-/// # Errors
-/// An undeclared or missing id, an unauthorized or absent row, a caller
-/// uncleared for a link it loads through, an ambiguous link, or a host
-/// failure.
 fn bind<H: CellHost + ?Sized>(
     host: &H,
     gate: &Gate<'_>,
@@ -216,7 +188,6 @@ fn bind<H: CellHost + ?Sized>(
     Ok((bound, deferred))
 }
 
-/// Outcome of binding a v2 call that may allocate naming-series ids.
 pub(super) enum SeriesBind<X> {
     Replayed(Box<ActionCallRecord>),
     Bound {
@@ -227,8 +198,6 @@ pub(super) enum SeriesBind<X> {
     },
 }
 
-/// Bind one attempt of a v2 call, using naming-series allocation when
-/// `has_series` is set.
 pub(super) fn bind_attempt<H: CellHost + ?Sized>(
     host: &H,
     catalog: &TypeCatalog<'_>,
@@ -262,7 +231,6 @@ pub(super) fn bind_attempt<H: CellHost + ?Sized>(
     }
 }
 
-/// Split `call.input` into declared object `ids` and action input fields.
 pub(super) fn split_input<X>(
     call: &ActionCall<'_>,
 ) -> Result<(BTreeMap<String, String>, JsonObject), Refused<X>> {
@@ -294,7 +262,6 @@ fn admits(ty: &CoreType, value: &Value) -> bool {
     Abs::of(ty).is_ok_and(|abs| abs.contains(value))
 }
 
-/// Decode and validate every declared input field against `decl.input_schema`.
 pub(super) fn inputs<X>(
     decl: &ActionDecl,
     input: &JsonObject,
@@ -316,10 +283,6 @@ pub(super) fn inputs<X>(
         .collect()
 }
 
-/// Resolve the caller's reveal (and optionally declassify) clearance over
-/// `policy`. A clearance bounds disclosure only, so it admits untrusted data:
-/// integrity is enforced where untrusted data reaches a trusted sink, and the
-/// commit's program counter joins every write.
 pub(super) fn resolve_clearance<X>(
     call: &ActionCall<'_>,
     authorizer: &dyn ActionAuthorizer,
@@ -346,8 +309,6 @@ pub(super) fn resolve_clearance<X>(
         .map_err(|unknown| unwired(&format!("undeclared marking {}", unknown.0.as_str())))
 }
 
-/// Preserve the submitted input for idempotency. The primary target is already
-/// recorded, so only generated secondary bindings require a resolved input.
 pub(super) fn resolved_series_input(
     input: &JsonObject,
     allocations: &[V2SeriesAllocation],
@@ -375,7 +336,6 @@ pub(super) fn resolved_series_input(
     Some(resolved)
 }
 
-/// Build the idempotency call record for a bound v2 call.
 pub(super) fn record<X>(
     call: &ActionCall<'_>,
     bound: &[Bound],
@@ -431,8 +391,6 @@ pub(super) fn record<X>(
     })
 }
 
-/// Bind every non-series row, replay exact retries before touching counters,
-/// and allocate monotonic naming-series ids for each series `produces` row.
 fn bind_with_series<H: CellHost + ?Sized>(
     host: &H,
     catalog: &TypeCatalog<'_>,
@@ -787,12 +745,6 @@ fn series_scope_values<H: CellHost + ?Sized>(
     Ok((proposed, scope_label, scope_paths))
 }
 
-/// Refuse a caller uncleared for the occurrence of `source` and the object
-/// markings of its type and of `target`: whether `source` links to zero, one
-/// or several `target` rows is labelled by them.
-///
-/// # Errors
-/// An uncleared caller, unavailable or undeclared lineage, or a host failure.
 pub(super) fn link_cleared<H: CellHost + ?Sized>(
     host: &H,
     source: &Bound,
@@ -827,11 +779,6 @@ pub(super) fn link_cleared<H: CellHost + ?Sized>(
     }))
 }
 
-/// The one target of `source.link`, recording the complete set read so the
-/// commit can fence it.
-///
-/// # Errors
-/// More than one target, or a host failure.
 pub(super) fn read_target<H: CellHost + ?Sized>(
     host: &H,
     source: &FactKey,
@@ -853,8 +800,6 @@ pub(super) fn read_target<H: CellHost + ?Sized>(
     }
 }
 
-/// The call-record key that marks `claim` consumed: it exists once a commit
-/// consumes the claim, and a later consume of it refuses.
 #[must_use]
 pub fn claim_key(claim: &ClaimRef) -> FactKey {
     let object_type = claim.object_type.as_str();
@@ -938,7 +883,6 @@ pub(super) fn produced_links<H: CellHost + ?Sized>(
     Ok(links)
 }
 
-/// The lifecycle state, when `values` holds one.
 pub(super) fn state(values: Option<&JsonObject>, property: &str) -> Option<String> {
     match values?.get(property)? {
         RuntimeValue::String(state) => Some(state.clone()),
@@ -950,7 +894,6 @@ pub(super) fn state(values: Option<&JsonObject>, property: &str) -> Option<Strin
     }
 }
 
-/// The `linkWrites` of a v2 action declaration.
 #[derive(Deserialize)]
 struct LinkExt {
     action: LinkDecls,
@@ -975,7 +918,6 @@ struct LinkDecl {
 }
 
 impl LinkDecl {
-    /// The binding this link targets, unless a rule computes its target.
     fn target(&self) -> Option<&str> {
         if self.rule.is_some() {
             return None;
@@ -984,8 +926,6 @@ impl LinkDecl {
     }
 }
 
-/// The bindings of `bound` and the links the action `raw` declares writes,
-/// with every object type's links from `policy`, as the law flow reads them.
 pub(super) fn shape<X>(
     raw: &JsonValue,
     bound: &[Bound],

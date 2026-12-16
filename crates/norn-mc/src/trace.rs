@@ -1,5 +1,3 @@
-//! Deterministic counterexample traces and their replay.
-
 use std::collections::BTreeSet;
 
 use norn_ir::v2::claims::{ClaimDelta, ClaimRef};
@@ -10,8 +8,6 @@ use crate::explore::{Compiled, Graph, Hop};
 use crate::model::{McError, McModel};
 use crate::state::McState;
 
-/// One ground step: an action, a clock tick of one object, or a timer
-/// transition of one object.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -32,7 +28,6 @@ pub enum StepLabel {
     },
 }
 
-/// How a claim delta breaks the claim discipline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClaimFault {
@@ -45,7 +40,6 @@ pub enum ClaimFault {
     ReleaseUnpinned,
 }
 
-/// The property a counterexample violates.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -74,8 +68,6 @@ pub enum Property {
     },
 }
 
-/// Safety (a bad state or step), deadlock, or liveness (an obligation left
-/// undischarged on a stuck state or a fair lasso).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ViolationKind {
@@ -84,8 +76,6 @@ pub enum ViolationKind {
     Liveness,
 }
 
-/// One replayable step: its label, the claim delta it commits, the claims it
-/// releases, and the state after it (`None` for a refused step).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TraceStep {
@@ -95,8 +85,6 @@ pub struct TraceStep {
     pub after: Option<McState>,
 }
 
-/// A shortest path to the violation; a lasso repeats
-/// `steps[lasso_start..]` forever.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CounterexampleTrace {
@@ -109,6 +97,7 @@ pub struct CounterexampleTrace {
 
 pub(crate) fn hops_trace(
     compiled: &Compiled<'_>,
+    initial: &McState,
     graph: &Graph,
     hops: &[Hop],
     kind: ViolationKind,
@@ -117,29 +106,29 @@ pub(crate) fn hops_trace(
     CounterexampleTrace {
         kind,
         violated_property,
-        initial: compiled.initial.clone(),
+        initial: initial.clone(),
         steps: hops
             .iter()
-            .map(|hop| compiled.trace_step(hop.step, graph.state(hop.to).cloned()))
+            .map(|hop| {
+                let after = compiled.layout.decode(graph.words(hop.to));
+                compiled.trace_step(hop.step, Some(after))
+            })
             .collect(),
         lasso_start: None,
     }
 }
 
-/// Re-fire every step of `trace` through the model's semantics.
-///
-/// # Errors
-///
-/// [`McError::Invalid`] naming the first step whose label, enabledness,
-/// state or refusal differs, or a lasso that does not close.
-pub fn replay(model: &McModel, trace: &CounterexampleTrace) -> Result<(), McError> {
-    let compiled = Compiled::new(model)?;
+pub(crate) fn replay_compiled(
+    compiled: &Compiled<'_>,
+    trace: &CounterexampleTrace,
+    require_model_initial: bool,
+) -> Result<(), McError> {
     let diverged = |at: usize| McError::Invalid(format!("replay diverged at step {at}"));
-    if trace.initial != compiled.initial {
+    if require_model_initial && trace.initial != compiled.initial {
         return Err(diverged(0));
     }
-    let mut before = vec![compiled.initial.clone()];
-    let mut state = compiled.initial.clone();
+    let mut before = vec![trace.initial.clone()];
+    let mut state = trace.initial.clone();
     for (at, step) in trace.steps.iter().enumerate() {
         let id = compiled.step_id(&step.label).ok_or_else(|| diverged(at))?;
         let outcome = match compiled.enabled(&state, id) {
@@ -159,4 +148,9 @@ pub fn replay(model: &McModel, trace: &CounterexampleTrace) -> Result<(), McErro
         Some(start) if before.get(start) != Some(&state) => Err(diverged(start)),
         Some(_) | None => Ok(()),
     }
+}
+
+pub fn replay(model: &McModel, trace: &CounterexampleTrace) -> Result<(), McError> {
+    let compiled = Compiled::new(model)?;
+    replay_compiled(&compiled, trace, true)
 }

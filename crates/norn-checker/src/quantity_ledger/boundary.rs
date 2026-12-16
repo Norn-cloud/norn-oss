@@ -1,5 +1,3 @@
-//! Compact conservation seal and template evaluation boundary.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::Diagnostic;
@@ -16,7 +14,6 @@ use super::{
     check_ledger_pack_raw, diag, fail, has_str,
 };
 
-/// Evaluates one compiled template with checked `i128` arithmetic.
 #[allow(
     clippy::too_many_lines,
     reason = "input validation and exact leg evaluation run in one bounded pass"
@@ -159,13 +156,11 @@ pub fn evaluate_ledger_template(
     })
 }
 
-/// Validates identifiers, exact numeric premises, and conservation.
 #[must_use]
 pub fn validate_ledger_pack(pack: &LedgerPackIr) -> LedgerPackValidation {
     check_ledger_pack_raw(pack).0
 }
 
-/// Compiles a valid pack into the normalized representation consumed at runtime.
 pub fn compile_ledger_pack(
     pack: &LedgerPackIr,
 ) -> Result<CompiledLedgerPack, LedgerPackValidation> {
@@ -174,7 +169,6 @@ pub fn compile_ledger_pack(
 }
 
 impl CompiledLedgerPack {
-    /// Certifies symbolic conservation via the CONS-LINEAR-1 decision core.
     pub fn certify_conservation(
         &self,
     ) -> Result<
@@ -210,7 +204,6 @@ impl CompiledLedgerLeg {
     }
 }
 
-/// Checked pack plus the exact conservation certificates the runtime may rely on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerPackSeal {
     pack_sha256: String,
@@ -247,7 +240,6 @@ impl LedgerPackSeal {
     }
 }
 
-/// Domain-separated SHA-256 identity of the exact ordered pack IR.
 #[must_use]
 pub fn ledger_pack_sha256(pack: &LedgerPackIr) -> String {
     let mut hash = StableHash::new(b"norn.quantity.ledger-pack.v3");
@@ -258,7 +250,6 @@ pub fn ledger_pack_sha256(pack: &LedgerPackIr) -> String {
     hash.finish()
 }
 
-/// Domain-separated identity of the ontology pin and ordered pack-local unit bindings.
 #[must_use]
 pub fn ledger_unit_bindings_sha256(pack: &LedgerPackIr) -> String {
     let mut hash = StableHash::new(b"norn.quantity.unit-bindings.v1");
@@ -273,7 +264,6 @@ pub fn ledger_unit_bindings_sha256(pack: &LedgerPackIr) -> String {
     hash.finish()
 }
 
-/// Certificate identity from every claim except the identity itself.
 #[must_use]
 pub fn conservation_certificate_sha256(cert: &ConservationCertificate) -> String {
     let mut hash = StableHash::new(b"norn.quantity.conservation-certificate.v2");
@@ -300,7 +290,6 @@ pub fn conservation_certificate_sha256(cert: &ConservationCertificate) -> String
     hash.finish()
 }
 
-/// Validates and compiles a pack into a seal accepted by the posting boundary.
 pub fn seal_ledger_pack(pack: &LedgerPackIr) -> Result<LedgerPackSeal, LedgerPackValidation> {
     let (v, compiled, pack_sha256, _) = check_ledger_pack_raw(pack);
     if !v.ok {

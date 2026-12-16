@@ -1,6 +1,4 @@
 import { replay } from "./replay.mjs";
-// The immutable ITF files also drive the SQLite conformance tests. Project
-// the complete history, including rejected reopens, to the four-slot model.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -55,7 +53,6 @@ try {
     assert.equal(induction.outcome.kind, "failed");
     assert.ok(induction.failures.some(f => f.target === target));
     if (beyond) {
-      // Tamper thirteen times then reopen. The finite cap hides this bug.
       assert.equal(report("check", file).outcome.kind, "ok");
       const expanded = readFileSync(file, "utf8").replace("self.projected <= 12", "self.projected <= 13");
       writeFileSync(file, expanded);

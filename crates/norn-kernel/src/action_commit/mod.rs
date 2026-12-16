@@ -1,9 +1,3 @@
-//! The v2 action-commit pipeline (`@norn/authoring/v2`, `norn.v2/1.0.0`).
-//!
-//! Binds and authorizes declared rows, clears IFC labels before guards or
-//! claims answer, verifies lifecycles and write laws, and commits through
-//! [`CellHost::commit_v2`] with read, link, predicate, and claim CAS fences.
-
 mod approval;
 #[allow(
     dead_code,
@@ -53,11 +47,6 @@ pub use types::{
     NamingSeriesInspectionRequest, OWNED_ROWS_TYPE, WriteValueReads, owned_rows_manifest_key,
 };
 
-/// Commits one authorized v2 action call.
-///
-/// # Errors
-///
-/// An [`ActionRefusal`]; nothing was committed.
 pub fn commit_action<H>(
     host: &mut H,
     catalog: &TypeCatalog<'_>,
@@ -78,11 +67,6 @@ where
     })
 }
 
-/// Run a native v2 action through the intent fence without committing effects.
-/// An identical, authorized replay is also admissible.
-///
-/// # Errors
-/// Returns the same refusal as execution up to the commit boundary.
 pub fn preflight_action<H>(
     host: &mut H,
     catalog: &TypeCatalog<'_>,
@@ -149,8 +133,6 @@ fn recorded_call(state: &FactState) -> Recorded<ActionCallRecord> {
     }
 }
 
-/// The replay of an already committed call under the same key, or `None`
-/// when no call was committed under it.
 fn replay<X>(
     recorded: &FactState,
     call: &ActionCallRecord,

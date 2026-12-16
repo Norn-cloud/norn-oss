@@ -1,13 +1,3 @@
-//! Relational and subtype declarations of `Norn.object`, and `Norn.noOverlap`.
-//!
-//! `extends` merges a supertype declared above into the subtype at compile
-//! time: its properties, links, markings, unique keys, anchors, lifecycle and
-//! invariants. A redeclared member may only narrow (a subset enum, a range
-//! inside the inherited one, a shorter text, the same link) and keeps every
-//! inherited marking, so a subtype row is always a valid supertype row.
-//! `unique` keys name stored scalar properties; `Norn.noOverlap` names a
-//! `date` or `instant` interval and the properties or links that partition it.
-
 use std::collections::BTreeSet;
 
 use norn_ir::v2::core::{CoreProgram, RulePayloadV3};
@@ -24,7 +14,6 @@ use crate::compiler::types::CompileError;
 
 const NO_OVERLAP_MEMBERS: [&str; 5] = ["id", "on", "partitionBy", "start", "end"];
 
-/// The supertype `node` names: a `Norn.object` binding declared above or a base object schema.
 pub(super) fn parent(
     scope: &Scope,
     registry: &Registry,
@@ -42,7 +31,6 @@ pub(super) fn parent(
     })
 }
 
-/// Merges `parent` into `decl`; returns the inherited invariants to rebind.
 pub(super) fn inherit(
     decl: &mut ObjectDecl,
     parent: Option<ObjectDecl>,
@@ -167,7 +155,6 @@ fn inherit_meta(
     decl.unique = parent_unique;
 }
 
-/// Rebinds every inherited invariant to the subtype, ahead of its own ones.
 pub(super) fn rebind(
     inherited: Vec<RulePayloadV3>,
     object_type: &ObjectTypeName,
@@ -210,7 +197,6 @@ pub(super) fn rebind(
     Ok(inherited_rule_ids)
 }
 
-/// Appends the `unique` keys of `node` to the inherited ones.
 pub(super) fn unique(
     scope: &Scope,
     decl: &mut ObjectDecl,
@@ -253,7 +239,6 @@ pub(super) fn unique(
     Ok(())
 }
 
-/// Lowers one `Norn.noOverlap(domain, spec)`.
 pub(super) fn no_overlap(
     scope: &Scope,
     registry: &Registry,
@@ -335,7 +320,6 @@ pub(super) fn no_overlap(
     })
 }
 
-/// Whether a value of `own` is always a value of `inherited`.
 fn narrows(own: &CoreType, inherited: &CoreType) -> bool {
     match (own, inherited) {
         (CoreType::Enum { values }, CoreType::Enum { values: wider }) => values.is_subset(wider),
@@ -353,7 +337,6 @@ fn keeps(own: &PropertyDecl, inherited: &PropertyDecl) -> bool {
         && (inherited.collaborative.is_none() || own.collaborative.is_some())
 }
 
-/// A stored scalar with canonical equality: never optional, a collection or JSON.
 fn is_key_type(ty: &CoreType) -> bool {
     !matches!(
         ty,

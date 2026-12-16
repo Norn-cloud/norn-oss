@@ -1,14 +1,3 @@
-//! Enforcement of the `Norn.view` declarations an entity's v2 extension
-//! carries in `views`.
-//!
-//! A view's filter and every computed column are admitted once by
-//! `norn-core`, like any v2 program. A view returns its rows to whoever may
-//! read it, so every output is a sink labelled by what the view's access
-//! policy lets some role reveal: each program's result and whether it can
-//! trap, and the declared label of every field column, aggregate column and
-//! group key. A marked property read only by the filter or an ordering still
-//! decides which rows the caller sees, so it needs the same grant.
-
 use std::collections::BTreeMap;
 
 use norn_ir::MarkingId;
@@ -24,7 +13,6 @@ use super::{Grants, SLOT, Site, World, approved, codes, describe, granted};
 use crate::ifc::v2::admission::ActionFlows;
 use crate::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
 
-/// The alias a static view path is resolved through.
 const ROW: &str = "row";
 
 fn supported_column_ty(ty: &CoreType) -> bool {
@@ -103,8 +91,6 @@ fn validate_view_shape(site: &mut Site<'_>, pointer: &str, view: &ViewIrV2) {
 }
 
 impl World {
-    /// Admit every program of the view at `views/<index>` and check that
-    /// nothing it reads carries a marking its access policy does not reveal.
     pub(super) fn view(&self, site: &mut Site<'_>, index: usize, raw: &Value, owner: Option<&str>) {
         let pointer = format!("{SLOT}/views/{index}");
         let view: ViewIrV2 = match serde_json::from_value(raw.clone()) {
@@ -256,8 +242,6 @@ impl World {
         }
     }
 
-    /// Check that every field column, aggregate column and group key of
-    /// `view` reads only markings `revealed` covers.
     fn outputs(
         &self,
         site: &mut Site<'_>,
@@ -294,9 +278,6 @@ impl World {
         }
     }
 
-    /// The join of every declared marking `grants` let some role reveal. A
-    /// view only discloses, so it accepts untrusted rows: integrity bounds
-    /// writes and decisions, never reads.
     fn revealed(&self, grants: &Grants) -> LabelSet {
         let ids: Vec<MarkingId> = self
             .catalog

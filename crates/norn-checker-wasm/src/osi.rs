@@ -1,6 +1,3 @@
-//! OSI 0.1.1 and Apache Ossie 0.2.0 interchange ABI helpers shared by native
-//! CLI commands and WebAssembly hosts.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::entity_instance::{EffectiveCatalog, EffectiveKind};
@@ -27,11 +24,8 @@ use serde_json::{Value, json};
 
 use crate::checker::{AbiError, TenantInput, envelopes_or_invalid, parse_array};
 
-/// Format tag of [`export_osi_json`] output.
 pub const OSI_EXPORT_FORMAT: &str = "norn-checker-abi/osi-export@1";
-/// Format tag of [`import_osi_json`] output.
 pub const OSI_IMPORT_FORMAT: &str = "norn-checker-abi/osi-import@1";
-/// Format tag of [`scaffold_osi_json`] output.
 pub const OSI_SCAFFOLD_FORMAT: &str = "norn-checker-abi/osi-scaffold@1";
 
 #[derive(Debug, Default, Deserialize)]
@@ -143,11 +137,6 @@ fn decode_metrics(metrics_json: Option<&str>) -> Result<Vec<MetricDefinition>, A
     }
 }
 
-/// Check an ontology artifact set and export an OSI 0.1.1 or Apache Ossie 0.2.0
-/// JSON document with `x-norn` members stripped cleanly.
-///
-/// # Errors
-/// Returns [`AbiError`] when any input JSON is malformed.
 pub fn export_osi_json(
     artifacts_json: &str,
     context_json: &str,
@@ -214,12 +203,6 @@ pub fn export_osi_json(
     })))
 }
 
-/// Parse an external OSI 0.1.1 or Apache Ossie 0.2.0 JSON document together
-/// with an explicit [`OntologyBinding`] JSON and validate it fail-closed
-/// against the checked Norn ontology.
-///
-/// # Errors
-/// Returns [`AbiError`] when any JSON input is structurally malformed.
 pub fn import_osi_json(
     artifacts_json: &str,
     context_json: &str,
@@ -466,12 +449,6 @@ fn draft_metric_policy(time_dimension: Option<DimensionPath>) -> MetricNorn {
     }
 }
 
-/// Scaffold a `suggested_not_admitted` [`OntologyBinding`] from
-/// an external OSI 0.1.1 or Apache Ossie 0.2.0 JSON document, optionally
-/// matching datasets against an admitted target ontology.
-///
-/// # Errors
-/// Returns [`AbiError`] when the input document, namespace, or ontology JSON is malformed.
 #[allow(
     clippy::too_many_lines,
     reason = "single deterministic scaffold pass assembling brownfield matches, bindings and governance placeholders"

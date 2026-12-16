@@ -29,13 +29,13 @@ pub(super) const PINS: [Pin; 6] = [
     Pin {
         key: "production",
         path: "crates/norn-kernel/src/version_check.rs",
-        sha256: "bfcdd0738b42ae761725217b458c9ebd25c7284e1f993151f1c885f2075d2bb2",
+        sha256: "23704bcf93aed5572c32ac8c82fee14f2e9d1d04032d045e6f326f72ff1270cc",
         required: &["version.checked_add(1)"],
     },
     Pin {
         key: "publicCaller",
         path: "crates/norn-kernel/src/cell_host.rs",
-        sha256: "f783372a957186eae9fd5dcae8dd20d7dfb2c29514317c65e0f036fc291ce49f",
+        sha256: "7be34ecc7cc4f61671c0020c05793efb52d6d9a412fe99fe0a66b41e2a7ef079",
         required: &[
             "pub const fn checked_next(self) -> Option<Self>",
             "match crate::version_check::checked_next_version(self.0)",
@@ -47,7 +47,7 @@ pub(super) const PINS: [Pin; 6] = [
     Pin {
         key: "formal",
         path: "verification/kernel-l1/VersionProof.lean",
-        sha256: "72246c8f2b559c9394aa10e16a7397c5c0cfc0c26c1de078fcae9969f33cf57e",
+        sha256: "eec4520d73f7c636cb03fa981bbe2cc0b285b036deb93f662eb934f6422828ff",
         required: &[
             "U64.checked_add",
             "nextVersion",
@@ -58,7 +58,7 @@ pub(super) const PINS: [Pin; 6] = [
     Pin {
         key: "reference",
         path: "verification/kernel-l1/Reference.lean",
-        sha256: "20f8151c164981291874f50d6f21b319a4cfa8394fb4bb75740ac91ce311f204",
+        sha256: "573ed8fdb64dd21b1c5df16a4a54674fae5f5ed00e1aedac190a2698eb75b5ab",
         required: &[
             "def maxVersion : Nat",
             "def nextVersion (version : Nat) : Option Nat",

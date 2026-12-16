@@ -1,6 +1,4 @@
-//! ID-UNIQUE-1: bounded normalized-key equality and subtype key sync in the shared store transaction.
-
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::{EffectiveKey, EffectiveKind, EffectiveObjectType};
 use norn_ir::{PropertyId, PropertyType};
@@ -9,10 +7,11 @@ use norn_projections::sqlite_ddl::{
 };
 use norn_projections::{ObjectTable, PropertyColumn, SubtypeKeyTable};
 
-use crate::codec::decode;
-use crate::engine::{SqlEngine, SqlValue, params};
+use crate::codec::{canonical_json, decode};
+use crate::engine::{SqlEngine, SqlRow, SqlValue, params, params_ref};
 use crate::read::read_projection;
-use crate::{CellError, HostReader, Model};
+use crate::system::NORM_KEY;
+use crate::{CellError, CommitBatch, HostReader, Model};
 
 const MAX_ROWS: usize = 4096;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -245,8 +244,164 @@ fn scan_keys<E: SqlEngine>(
     Ok(())
 }
 
+fn encode_norm_tuple(tuple: &[norn_checker::KeyComponent]) -> Result<String, CellError> {
+    let encoded: Vec<serde_json::Value> = tuple
+        .iter()
+        .map(|c| match c {
+            norn_checker::KeyComponent::Text(t) => serde_json::json!(["t", t]),
+            norn_checker::KeyComponent::Integer(n) => serde_json::json!(["i", n.to_string()]),
+            norn_checker::KeyComponent::Boolean(b) => serde_json::json!(["b", b]),
+        })
+        .collect();
+    canonical_json(&encoded)
+}
+
+fn ensure_norm_key_index<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    owner: &EffectiveObjectType,
+    key: &EffectiveKey,
+) -> Result<(), CellError> {
+    let model = reader.model();
+    let owner_name = key.declared_by.as_str();
+    let key_name = key.name.as_str();
+    let has_indexed = reader
+        .conn
+        .query_optional_ref(
+            &format!("SELECT 1 FROM \"{NORM_KEY}\" WHERE \"owner\"=?1 AND \"key_name\"=?2 LIMIT 1"),
+            params_ref![owner_name, key_name],
+            |r| r.get::<i64>(0),
+        )?
+        .is_some();
+    if has_indexed {
+        return Ok(());
+    }
+    let table = model.table(owner_name)?;
+    let has_live = reader
+        .conn
+        .query_optional(
+            &format!("SELECT 1 FROM {} LIMIT 1", quote_identifier(&table.table)),
+            params![],
+            |r| r.get::<i64>(0),
+        )?
+        .is_some();
+    if !has_live {
+        return Ok(());
+    }
+    let inherited = table.subtype_keys.iter().any(|t| t.key == key.name);
+    let source = KeyRows::new(model, table, inherited)?;
+    let (mut rows_left, mut bytes_left) = (MAX_ROWS, MAX_BYTES);
+    check_key_and_index(
+        reader.conn,
+        &source,
+        owner,
+        key,
+        &mut rows_left,
+        &mut bytes_left,
+        true,
+    )
+}
+
 pub(crate) fn validate<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<(), CellError> {
+    if !reader.model().has_normalized_keys() {
+        return Ok(());
+    }
     scan_keys(reader.conn, reader.model(), reader.model(), false)
+}
+
+pub(crate) fn validate_commit<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    batch: &CommitBatch,
+    enforce_collisions: bool,
+) -> Result<(), CellError> {
+    let model = reader.model();
+    if !model.has_normalized_keys() {
+        return Ok(());
+    }
+    if batch.writes.is_empty() && batch.facts.is_empty() {
+        return Ok(());
+    }
+    let mut touched_roots: BTreeSet<(String, String)> = BTreeSet::new();
+    for (ty, key) in batch
+        .writes
+        .iter()
+        .map(crate::store::FactWriteRow::target)
+        .chain(
+            batch
+                .facts
+                .iter()
+                .map(crate::write::Writer::<E>::fact_target),
+        )
+    {
+        if let Ok(root) = reader.root_type(ty) {
+            touched_roots.insert((root.to_owned(), key.to_owned()));
+        }
+    }
+    if touched_roots.is_empty() {
+        return Ok(());
+    }
+    for object in model.identity_objects() {
+        let obj_keys: Vec<&EffectiveKey> = keys(object).collect();
+        if obj_keys.is_empty() {
+            continue;
+        }
+        let Ok(owner_root) = reader.root_type(object.name.as_str()) else {
+            continue;
+        };
+        let matching_ids: Vec<&str> = touched_roots
+            .iter()
+            .filter(|(r, _)| r == owner_root)
+            .map(|(_, id)| id.as_str())
+            .collect();
+        if matching_ids.is_empty() {
+            continue;
+        }
+        let owner_name = object.name.as_str();
+        for key in obj_keys {
+            ensure_norm_key_index(reader, object, key)?;
+            let key_name = key.name.as_str();
+            for &id in &matching_ids {
+                let live = reader.object(&batch.world, owner_name, id)?;
+                let Some(record) = live else {
+                    reader.conn.execute_ref(
+                        &format!("DELETE FROM \"{NORM_KEY}\" WHERE \"world\"=?1 AND \"owner\"=?2 AND \"key_name\"=?3 AND \"id\"=?4"),
+                        params_ref![batch.world, owner_name, key_name, id],
+                    )?;
+                    continue;
+                };
+                let mut payload = serde_json::Map::new();
+                for comp in &key.components {
+                    let val = record
+                        .values
+                        .get(comp.as_str())
+                        .cloned()
+                        .unwrap_or(norn_ir::RuntimeValue::Null);
+                    payload.insert(comp.as_str().to_owned(), serde_json::to_value(val)?);
+                }
+                let tuple = key.value(object, &payload).ok_or_else(|| {
+                    CellError::Encoding("unsupported normalized identity value".into())
+                })?;
+                let norm_tuple = encode_norm_tuple(&tuple)?;
+                if enforce_collisions
+                    && let Some(prev) = reader.conn.query_optional_ref(
+                        &format!("SELECT \"id\" FROM \"{NORM_KEY}\" WHERE \"world\"=?1 AND \"owner\"=?2 AND \"key_name\"=?3 AND \"scope\"=?4 AND \"norm_tuple\"=?5 AND \"id\"!=?6 LIMIT 1"),
+                        params_ref![batch.world, owner_name, key_name, record.scope, norm_tuple, id],
+                        |r| r.get::<String>(0),
+                    )?
+                {
+                    return Err(CellError::IdentityCollision {
+                        owner: owner_name.to_owned(),
+                        key: key_name.to_owned(),
+                        conflicts: [prev, id.to_owned()],
+                    });
+                }
+                reader.conn.execute_ref(
+                    &format!("INSERT OR REPLACE INTO \"{NORM_KEY}\" (\"world\",\"owner\",\"key_name\",\"id\",\"scope\",\"norm_tuple\") VALUES (?1,?2,?3,?4,?5,?6)"),
+                    params_ref![batch.world, owner_name, key_name, id, record.scope, norm_tuple],
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn preflight<E: SqlEngine>(
@@ -266,6 +421,18 @@ fn check_key<E: SqlEngine>(
     rows_left: &mut usize,
     bytes_left: &mut usize,
 ) -> Result<(), CellError> {
+    check_key_and_index(engine, source, object, key, rows_left, bytes_left, false)
+}
+
+fn check_key_and_index<E: SqlEngine>(
+    engine: &E,
+    source: &KeyRows<'_>,
+    object: &EffectiveObjectType,
+    key: &EffectiveKey,
+    rows_left: &mut usize,
+    bytes_left: &mut usize,
+    populate_index: bool,
+) -> Result<(), CellError> {
     let mut cols = Vec::new();
     let mut selected: Vec<_> = [WORLD_COLUMN, SCOPE_COLUMN, ID_COLUMN]
         .into_iter()
@@ -284,6 +451,8 @@ fn check_key<E: SqlEngine>(
         .map(quote_identifier)
         .collect();
     let count = scan_count(engine, &table, &names, rows_left, bytes_left)?;
+    let count_sql =
+        i64::try_from(count).map_err(|_err| CellError::OutOfRange("identity row count"))?;
     let proj = read_projection(
         &[
             (WORLD_COLUMN, false),
@@ -298,9 +467,11 @@ fn check_key<E: SqlEngine>(
         .collect::<Vec<_>>(),
     );
     let mut seen = BTreeMap::new();
-    for raw in engine.query(
-        &format!("SELECT {} FROM {table} LIMIT {count}", proj.join(", ")),
-        params![],
+    let owner_name = key.declared_by.as_str();
+    let key_name = key.name.as_str();
+    for raw in engine.query_ref(
+        &format!("SELECT {} FROM {table} LIMIT ?1", proj.join(", ")),
+        params_ref![count_sql],
     )? {
         let (Some(SqlValue::Text(world)), Some(SqlValue::Text(scope)), Some(SqlValue::Text(id))) =
             (raw.first(), raw.get(1), raw.get(2))
@@ -335,6 +506,13 @@ fn check_key<E: SqlEngine>(
                 .checked_sub(sz)
                 .ok_or(CellError::OutOfRange("normalized identity scan bytes"))?;
         }
+        if populate_index {
+            let norm_tuple = encode_norm_tuple(&tuple)?;
+            engine.execute_ref(
+                &format!("INSERT OR REPLACE INTO \"{NORM_KEY}\" (\"world\",\"owner\",\"key_name\",\"id\",\"scope\",\"norm_tuple\") VALUES (?1,?2,?3,?4,?5,?6)"),
+                params_ref![world, owner_name, key_name, id, scope, norm_tuple],
+            )?;
+        }
         if let Some(prev) = seen.insert((world.clone(), scope.clone(), tuple), id.clone()) {
             return Err(CellError::IdentityCollision {
                 owner: key.declared_by.as_str().to_owned(),
@@ -361,11 +539,13 @@ fn scan_count<E: SqlEngine>(
     let bound = rows_left
         .checked_add(1)
         .ok_or(CellError::OutOfRange("identity scan limit"))?;
+    let bound_sql =
+        i64::try_from(bound).map_err(|_err| CellError::OutOfRange("identity scan limit"))?;
     let (count, bytes) = engine
-        .query_optional(
-            &format!("SELECT COUNT(*), COALESCE(SUM(n), 0) FROM (SELECT {size} AS n FROM {table} LIMIT {bound})"),
-            params![],
-            |row| Ok((row.get::<i64>(0)?, row.get::<i64>(1)?)),
+        .query_optional_ref(
+            &format!("SELECT COUNT(*), COALESCE(SUM(n), 0) FROM (SELECT {size} AS n FROM {table} LIMIT ?1)"),
+            params_ref![bound_sql],
+            |row: &SqlRow| Ok((row.get::<i64>(0)?, row.get::<i64>(1)?)),
         )?
         .ok_or_else(|| CellError::Encoding("identity preflight returned no count".into()))?;
     let count =

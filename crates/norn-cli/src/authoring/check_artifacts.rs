@@ -1,7 +1,3 @@
-//! `norn check --artifacts <FILE|DIR>`: bounded, symlink-free candidate loading,
-//! tenant scope resolution (`--org`/`--env`, else the enclosing `norn.json`
-//! `scope`), and the checker call with optional `--context` and `--base` packs.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,12 +13,10 @@ use crate::cache::{self, Entry, sha256_hex};
 use crate::check_render::{CheckFormat, CheckRun, render_run};
 use crate::red_team::CheckPolicy;
 
-/// Size ceiling of one `--artifacts` JSON file (matches the `--context` ceiling).
 const MAX_CANDIDATE_FILE_BYTES: u64 = MAX_CHECK_CONTEXT_BYTES;
 
 const MISSING_SCOPE: &str = "missing tenant scope for --artifacts: the checker needs an explicit org/environment or a context. Pass --org <ID> --env <ID>, pass --context <FILE>, or run inside a norn.json project with scope.{orgId,environmentId} (for example: norn check --artifacts dist/ --org org_demo --env dev)";
 
-/// Inputs for `norn check --artifacts`.
 pub(crate) struct CheckArtifactsRequest<'a> {
     pub(crate) artifacts: &'a Path,
     pub(crate) context: Option<&'a Path>,
@@ -31,7 +25,6 @@ pub(crate) struct CheckArtifactsRequest<'a> {
     pub(crate) boundary_root: Option<&'a Path>,
 }
 
-/// Candidate text read from the pinned input before parsing any artifacts.
 enum Candidates {
     File(String),
     Directory(Vec<LoadedFile>),
@@ -115,8 +108,6 @@ fn file_key(file: &LoadedFile) -> (&[u8], String) {
     )
 }
 
-/// Executes the artifact check. CLI callers pass a format so the cache includes the grading
-/// sidecar and other rendering work. In-process callers can request the original report.
 pub(crate) fn execute_check_artifacts(
     req: &CheckArtifactsRequest<'_>,
     policy: CheckPolicy,
@@ -516,7 +507,6 @@ fn read_project_options(
     })
 }
 
-/// Reads one artifact file exactly (its bytes are the receipt's source text).
 fn read_candidate_file(opened: std::fs::File, display_path: &Path) -> Result<String, String> {
     crate::cell::read_file_bounded(
         display_path,
@@ -526,13 +516,10 @@ fn read_candidate_file(opened: std::fs::File, display_path: &Path) -> Result<Str
     )
 }
 
-/// A `*.json` file that may hold artifacts; a `norn.json` project manifest never does.
 fn is_candidate_json(name: &str, path: &Path) -> bool {
     is_json_file(path) && name != "norn.json"
 }
 
-/// Joins every candidate `*.json` envelope (or envelope array) below `dir`, depth-first in sorted
-/// name order, into one array; other files are never read.
 fn join_candidates(files: &[LoadedFile], path: &Path) -> Result<String, String> {
     let mut items: Vec<Box<RawValue>> = Vec::new();
     for file in files {
@@ -567,7 +554,6 @@ fn join_candidates(files: &[LoadedFile], path: &Path) -> Result<String, String> 
     Ok(format!("[{}]", parts.join(",")))
 }
 
-/// Fails closed when a candidate artifact declares a different org or environment than the resolved scope.
 fn verify_candidate_scope(artifacts_json: &str, org: &str, env: &str) -> Result<(), String> {
     for (flag, value) in [("--org", org), ("--env", env)] {
         if value.trim().is_empty() {

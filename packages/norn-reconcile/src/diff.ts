@@ -1,55 +1,42 @@
-/**
- * Diff contracts, canonical structural equality, binding deduplication/diffing,
- * and cycle-safe unresolved/Effect leaf stripping.
- */
 import { Duration, Effect, Layer, Redacted } from "effect"
 
-// ---------------------------------------------------------------------------
-// Diff types
-// ---------------------------------------------------------------------------
-
+/** Required fields: `id`. Optional fields: `type`. */
 export interface DeletedItem {
   readonly id: string
   readonly type?: string | undefined
 }
 
+/** Required fields: `action`. Optional fields: `stables`. */
 export interface NoopDiff {
   readonly action: "noop"
-  /** Attributes that remain unchanged even when `--force` re-reconciles this resource. */
   readonly stables?: readonly string[] | undefined
 }
 
+/** Required fields: `action`. Optional fields: `stables`, `deletes`. */
 export interface UpdateDiff {
   readonly action: "update"
-  /** Attributes guaranteed stable across this update (overrides provider-level `stables`). */
   readonly stables?: readonly string[] | undefined
-  /** Sub-items removed as part of this update (informational for previews/events). */
   readonly deletes?: readonly DeletedItem[] | undefined
 }
 
+/** Required fields: `action`. Optional fields: `deleteFirst`. */
 export interface ReplaceDiff {
   readonly action: "replace"
-  /** When true, delete the previous generation before creating the replacement. */
   readonly deleteFirst?: boolean | undefined
 }
 
 export type Diff = NoopDiff | UpdateDiff | ReplaceDiff
 
-// ---------------------------------------------------------------------------
-// Binding shapes & diffing
-// ---------------------------------------------------------------------------
-
+/** Required fields: `sid`, `tag`, `data`. */
 export interface BindingEntry {
-  /** Stable identifier distinguishing multiple bindings attached to the same resource. */
   readonly sid: string
-  /** Resource or capability tag (e.g. `"aws:s3:bucket-read"` or `"norn:action:invoke"`). */
   readonly tag: string
-  /** Binding payload (may contain `Output` expressions before apply-time evaluation). */
   readonly data: unknown
 }
 
 export type BindingAction = "create" | "update" | "delete" | "noop"
 
+/** Required fields: `sid`, `tag`, `action`. Optional fields: `old`, `next`. */
 export interface BindingDiff {
   readonly sid: string
   readonly tag: string
@@ -58,9 +45,6 @@ export interface BindingDiff {
   readonly next?: BindingEntry | undefined
 }
 
-/**
- * Deduplicate bindings by `sid` (last declaration wins) and sort deterministically by `sid`.
- */
 export function dedupeBindings(
   bindings: readonly BindingEntry[] | undefined,
 ): readonly BindingEntry[] {
@@ -72,7 +56,6 @@ export function dedupeBindings(
   return [...bySid.values()].sort((a, b) => (a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0))
 }
 
-/** Compute deterministic per-`sid` binding diffs between prior and desired binding sets. */
 export function diffBindings(
   olds: readonly BindingEntry[] | undefined,
   news: readonly BindingEntry[] | undefined,
@@ -112,10 +95,6 @@ export function diffBindings(
   }
   return out
 }
-
-// ---------------------------------------------------------------------------
-// Unresolved & Effect stripping (ancestor-path cycle safe, diamond preserving)
-// ---------------------------------------------------------------------------
 
 export const EXPR_SYMBOL: unique symbol = Symbol.for("@norn/reconcile/Expr")
 
@@ -189,7 +168,6 @@ function stripWalk(
   }
 
   if (!isPlainObject(value)) {
-    // Non-plain runtime class instances (handles, sockets, clients) cannot be persisted.
     return undefined
   }
 
@@ -203,27 +181,13 @@ function stripWalk(
   return out
 }
 
-/**
- * Strip unresolved Output expressions, Effect/Layer/Context leaves, functions, and non-plain
- * runtime handles while preserving shared DAG diamonds and opaque value types
- * (`Date`, `Uint8Array`, `Duration`, `Redacted`).
- */
 export function stripUnresolved<T>(value: T): T {
   return stripWalk(value, "unresolved", new Set()) as T
 }
 
-/**
- * Strip only Effect/Layer/Context leaves and functions while keeping unresolved `Output`
- * expressions intact so `isResolved(stripEffects(props))` distinguishes runtime handlers
- * from genuinely unresolved dependency outputs.
- */
 export function stripEffects<T>(value: T): T {
   return stripWalk(value, "effects", new Set()) as T
 }
-
-// ---------------------------------------------------------------------------
-// Canonicalization & deep equality
-// ---------------------------------------------------------------------------
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = ""
@@ -233,6 +197,7 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
+/** Optional fields: `stripNullish`. */
 export interface CanonicalizeOptions {
   readonly stripNullish?: boolean | undefined
 }
@@ -294,18 +259,15 @@ function canonicalWalk(
   return out
 }
 
-/** Produce a deterministic JSON-compatible canonical form with sorted object keys. */
 export function canonicalize(value: unknown, options?: CanonicalizeOptions): unknown {
   return canonicalWalk(value, options?.stripNullish === true, new Set())
 }
 
-/** Deterministic canonical JSON string for equality comparisons and input hashing. */
 export function canonicalString(value: unknown, options?: CanonicalizeOptions): string {
   const normalized = canonicalize(value, options)
   return JSON.stringify(normalized) ?? "undefined"
 }
 
-/** Deep structural equality over canonicalized values (`Redacted` by value, `Uint8Array` by bytes). */
 export function deepEqual(
   a: unknown,
   b: unknown,
@@ -333,17 +295,11 @@ function containsExprWalk(value: unknown, ancestors: ReadonlySet<object>): boole
   return false
 }
 
-/**
- * Default property diff predicate: returns true when desired props contain any unresolved
- * Output expression (cannot prove equality at plan time) or differ from prior props after
- * stripping Effect leaves while preserving `null` vs `undefined` transitions.
- */
 export function havePropsChanged(olds: unknown, news: unknown): boolean {
   if (containsExprWalk(news, new Set())) return true
   return !deepEqual(stripUnresolved(olds), stripUnresolved(news), { stripNullish: false })
 }
 
-// Portable FIPS 180-4 SHA-256 (zero runtime dependency: works on Bun, Node, Workers, browsers)
 const SHA256_K: readonly number[] = [
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -426,7 +382,6 @@ function sha256Hex(utf8: string): string {
     .join("")
 }
 
-/** Compute a deterministic, runtime-portable SHA-256 hex digest for action input caching. */
 export function hashInput(value: unknown): string {
   const encoded = canonicalString(stripUnresolved(value), { stripNullish: false })
   return `sha256:${sha256Hex(encoded)}`

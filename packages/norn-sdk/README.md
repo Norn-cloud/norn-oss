@@ -1,5 +1,7 @@
 # TypeScript SDK
 
+[@norn/sdk reference](API.md)
+
 The SDK ships erasable TypeScript source for Bun, Node with type stripping, and
 bundlers such as Vite and esbuild. Regenerate its wire contract with
 `norn openapi` and `bun run generate`.

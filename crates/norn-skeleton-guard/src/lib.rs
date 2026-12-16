@@ -1,11 +1,9 @@
-//! Enforces the typed boundary registry, Ring-0 isolation, soundness contracts,
-//! Verus/Spock proofs, and production AST rules.
-
 mod ascent;
 pub mod ast_guards;
 mod baseline_shrink;
 mod boundaries;
 mod cli_compat;
+mod comments;
 pub mod ci {
     pub mod cache;
     pub(crate) mod facts;

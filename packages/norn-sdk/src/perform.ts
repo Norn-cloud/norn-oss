@@ -3,32 +3,30 @@ import { Cause, Data, Effect, Exit, Result } from "effect"
 import { canonicalJson } from "./norn1.ts"
 export { canonicalJson } from "./norn1.ts"
 
-/** Domain separator of `norn_ir::function::output_manifest_digest`. */
 export const OUTPUT_MANIFEST_DOMAIN = "norn.function/output-manifest/v1\0"
 
-/** Maximum canonical UTF-8 byte length of a `SuccessOutcome.summary` (32 KiB). */
 export const MAX_RECEIPT_SUMMARY_BYTES = 32 * 1024
 
-/** Content digest (`sha256:<64 lower-case hex>`). */
 export type Digest = `sha256:${string}`
 
-/** Scalar runtime values allowed in `FunctionInvocation.inputs` and `summary`. */
 export type RuntimeValue = null | boolean | number | RawJSON | string | readonly RuntimeValue[] | { readonly [key: string]: RuntimeValue }
 
-/** Closed record of runtime values (`RuntimeObject` in `norn-ir`). */
 export type RuntimeObject = { readonly [key: string]: RuntimeValue }
 
+/** Required fields: `runId`, `generation`. */
 export interface RunRef {
   readonly runId: string
   readonly generation: number
 }
 
+/** Required fields: `digest`, `mediaType`, `sizeBytes`. */
 export interface BlobRef {
   readonly digest: Digest
   readonly mediaType: string
   readonly sizeBytes: number
 }
 
+/** Required fields: `name`, `digest`, `mediaType`, `sizeBytes`. */
 export interface OutputRef {
   readonly name: string
   readonly digest: Digest
@@ -36,25 +34,22 @@ export interface OutputRef {
   readonly sizeBytes: number
 }
 
+/** Required fields: `token`, `issuedAtMillis`. */
 export interface Fencing {
   readonly token: string
   readonly issuedAtMillis: number
 }
 
-/** Dispatched `norn.function/v1` invocation delivered from a cell's outbox. */
+/** Required fields: `tenant`, `world`, `commandId`, `run`, `attempt`, `dispatch`, `manifest`, `inputIdentity`, `dependencyToken`, `inputs`, `deadlineMillis`, `fencing`. Optional fields: `blobs`. */
 export interface FunctionInvocationEnvelope<I extends RuntimeObject = RuntimeObject> {
   readonly tenant: string
   readonly world: string
   readonly commandId: string
   readonly run: RunRef
   readonly attempt: number
-  /** Invocation content digest (`FunctionInvocation::content_digest`). */
   readonly dispatch: Digest
-  /** Immutable FunctionManifest digest. */
   readonly manifest: Digest
-  /** Immutable input-identity digest (`FunctionInvocation::input_identity`). */
   readonly inputIdentity: Digest
-  /** Dependency-token digest (`RelevantStateToken::digest`). */
   readonly dependencyToken: Digest
   readonly inputs: I
   readonly blobs?: Readonly<Record<string, BlobRef>>
@@ -62,12 +57,14 @@ export interface FunctionInvocationEnvelope<I extends RuntimeObject = RuntimeObj
   readonly fencing: Fencing
 }
 
+/** Required fields: `outputManifest`, `outputs`, `summary`. */
 export interface SuccessOutcome {
   readonly outputManifest: Digest
   readonly outputs: readonly OutputRef[]
   readonly summary: RuntimeObject
 }
 
+/** Required fields: `code`, `detail`. */
 export interface FailureOutcome {
   readonly code: string
   readonly detail: RuntimeObject
@@ -75,7 +72,6 @@ export interface FailureOutcome {
 
 export type ExhaustedResource = "cpu" | "memory" | "output" | "wall"
 
-/** Wire-identical encoding of `norn_ir::function::FunctionOutcome`. */
 export type FunctionOutcome =
   | { readonly success: SuccessOutcome }
   | { readonly failure: FailureOutcome }
@@ -83,12 +79,14 @@ export type FunctionOutcome =
   | { readonly deadline_exceeded: Record<string, never> }
   | { readonly cancelled: Record<string, never> }
 
+/** Required fields: `executor`, `placement`, `runtime`. */
 export interface ExecutionProvenance {
   readonly executor: string
   readonly placement: string
   readonly runtime: Digest
 }
 
+/** Required fields: `cpuMillis`, `wallMillis`, `peakMemoryBytes`, `outputBytes`, `fuel`. */
 export interface ResourceUse {
   readonly cpuMillis: number
   readonly wallMillis: number
@@ -101,7 +99,7 @@ export type CacheOrigin =
   | { readonly miss: Record<string, never> }
   | { readonly hit: { readonly actionKey: Digest } }
 
-/** Wire-identical encoding of `norn_ir::function::FunctionReceipt`. */
+/** Required fields: `commandId`, `run`, `attempt`, `dispatch`, `manifest`, `executionProfile`, `inputIdentity`, `dependencyToken`, `outcome`, `provenance`, `resources`, `cache`. */
 export interface FunctionReceipt {
   readonly commandId: string
   readonly run: RunRef
@@ -117,7 +115,7 @@ export interface FunctionReceipt {
   readonly cache: CacheOrigin
 }
 
-/** Context passed to a performer function; `operationId` is the stable idempotency key. */
+/** Required fields: `operationId`, `tenant`, `world`, `run`, `attempt`, `deadlineMillis`, `fencing`, `blobs`, `signal`. */
 export interface PerformerContext {
   readonly operationId: string
   readonly tenant: string
@@ -130,16 +128,10 @@ export interface PerformerContext {
   readonly signal: AbortSignal
 }
 
-/** Performer return value: either a plain summary object or explicit outputs + summary. */
 export type PerformerReturn<O extends RuntimeObject = RuntimeObject> =
   | O
   | { readonly summary: O; readonly outputs: readonly OutputRef[] }
 
-/**
- * Terminal domain failure thrown by a performer (becomes `FunctionOutcome.failure`).
- * Any other thrown error is treated as a transient crash so the cell's durable
- * alarm retries the invocation with the same `operationId`.
- */
 export class PerformerError extends Data.TaggedError("PerformerError")<{ message: string }> {
   readonly code: string
   readonly detail: RuntimeObject
@@ -152,6 +144,7 @@ export class PerformerError extends Data.TaggedError("PerformerError")<{ message
   }
 }
 
+/** Required fields: `id`, `version`, `manifest`, `run`. */
 export interface Performer<I extends RuntimeObject = RuntimeObject, O extends RuntimeObject = RuntimeObject> {
   readonly id: string
   readonly version: string
@@ -159,12 +152,11 @@ export interface Performer<I extends RuntimeObject = RuntimeObject, O extends Ru
   readonly run: (input: I, ctx: PerformerContext) => Promise<PerformerReturn<O>>
 }
 
-/** Structural Effect v4 Exit shape (zero runtime dependency on `effect`). */
 export type EffectExitLike<A, _E = unknown> =
   | { readonly _tag: "Success"; readonly value: A }
   | { readonly _tag: "Failure"; readonly cause: unknown }
 
-/** Structural Effect v4 Runtime / ManagedRuntime shape (`runPromiseExit`). */
+/** Required fields: `runPromiseExit`. */
 export interface EffectRuntimeLike<R = never> {
   readonly runPromiseExit: <A, E>(
     effect: EffectLike<A, E, R>,
@@ -172,7 +164,7 @@ export interface EffectRuntimeLike<R = never> {
   ) => Promise<EffectExitLike<A, E>>
 }
 
-/** Structural Effect v4 Effect shape (zero runtime dependency on `effect`). */
+/** Optional fields: `_A`, `_E`, `_R`. */
 export interface EffectLike<A, E = never, R = never> {
   readonly [Symbol.iterator]?: unknown
   readonly _A?: () => A
@@ -180,6 +172,7 @@ export interface EffectLike<A, E = never, R = never> {
   readonly _R?: () => R
 }
 
+/** Required fields: `executor`, `placement`, `runtimeDigest`, `executionProfileDigest`. Optional fields: `clock`. */
 export interface PerformerRegistryOptions {
   readonly executor: string
   readonly placement: string
@@ -188,6 +181,7 @@ export interface PerformerRegistryOptions {
   readonly clock?: () => number
 }
 
+/** Optional fields: `signal`. */
 export interface DispatchOptions {
   readonly signal?: AbortSignal
 }
@@ -200,12 +194,10 @@ export type PerformerDispatchResult =
 const DIGEST_RE = /^sha256:[0-9a-f]{64}$/
 const textEncoder = new TextEncoder()
 
-/** Returns whether `value` is a well-formed `sha256:<64 hex>` digest. */
 export function isWellFormedDigest(value: string): value is Digest {
   return DIGEST_RE.test(value)
 }
 
-/** Computes `norn_ir::function::output_manifest_digest` using WebCrypto SHA-256. */
 export function computeOutputManifestDigest(
   outputs: readonly OutputRef[],
   summary: RuntimeObject,
@@ -219,7 +211,6 @@ export function computeOutputManifestDigest(
   }))
 }
 
-/** Declares one plain async performer bound to its immutable `FunctionManifest` digest. */
 export function definePerformer<I extends RuntimeObject, O extends RuntimeObject>(
   spec: Performer<I, O>,
 ): Performer<I, O> {
@@ -231,11 +222,6 @@ export function definePerformer<I extends RuntimeObject, O extends RuntimeObject
   }), error => error)
 }
 
-/**
- * Declares an Effect v4 performer without coupling `@norn/sdk` to a specific Effect
- * release. Tagged Effect failures (`Fail`) map to `FunctionOutcome.failure`;
- * interruptions map to `cancelled`; unexpected defects stay retryable crashes.
- */
 export function defineEffectPerformer<I extends RuntimeObject, O extends RuntimeObject, E = unknown, R = never>(spec: {
   readonly id: string
   readonly version: string
@@ -271,7 +257,6 @@ function extractEffectFailure(cause: unknown):
   | { readonly kind: "defect"; readonly defect: unknown } {
   if (cause !== null && typeof cause === "object") {
     const rec = cause as Record<string, unknown>
-    // Effect v4 Cause has `reasons` array (Fail / Die / Interrupt); v3 has `_tag` tree.
     if (Array.isArray(rec.reasons)) {
       for (const reason of rec.reasons) {
         if (reason !== null && typeof reason === "object") {
@@ -334,6 +319,7 @@ function splitPerformerReturn<O extends RuntimeObject>(
   return { summary: result as RuntimeObject, outputs: [] }
 }
 
+/** Required fields: `execute`, `hasManifest`. */
 export interface PerformerRegistry {
   readonly execute: (
     envelope: FunctionInvocationEnvelope,
@@ -342,6 +328,7 @@ export interface PerformerRegistry {
   readonly hasManifest: (manifest: Digest) => boolean
 }
 
+/** Required fields: `id`, `version`, `manifest`. */
 export interface RegisteredPerformer {
   readonly id: string
   readonly version: string
@@ -349,11 +336,6 @@ export interface RegisteredPerformer {
   run(input: RuntimeObject, ctx: PerformerContext): Promise<PerformerReturn<RuntimeObject>>
 }
 
-/**
- * Creates the single durable dispatcher for a set of performers.
- * Every invocation goes through the same world, manifest, deadline, and receipt
- * contract; there is no ephemeral/non-durable execution mode.
- */
 export function createPerformerRegistry(
   performers: readonly RegisteredPerformer[],
   options: PerformerRegistryOptions,
@@ -407,7 +389,6 @@ export function createPerformerRegistry(
       },
 
       execute: (envelope, dispatchOptions) => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<PerformerDispatchResult> {
-        // Forks and historical worlds never perform external effects.
         if (envelope.world !== "main") {
           return {
             kind: "refused",

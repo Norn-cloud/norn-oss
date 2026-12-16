@@ -1,7 +1,3 @@
-/**
- * `@norn/reconcile` — Effect-native declarative resource reconciler core for Norn.
- */
-
 export * from "./fqn.ts"
 export * from "./output.ts"
 export * from "./policies.ts"

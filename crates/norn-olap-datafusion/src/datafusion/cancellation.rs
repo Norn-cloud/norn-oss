@@ -18,7 +18,6 @@ struct Signal {
     waker: AtomicWaker,
 }
 
-/// One analytical call's cooperative cancellation signal.
 #[derive(Debug, Default, Clone)]
 pub struct Cancellation(Arc<Signal>);
 

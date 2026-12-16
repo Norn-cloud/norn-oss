@@ -1,5 +1,3 @@
-//! Compact seal-time validation and compilation for conserved-quantity ledger packs.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 #[allow(
@@ -36,6 +34,10 @@ pub(super) struct LedgerDiagnostics {
     pub(super) truncated: bool,
 }
 
+fn serialized_json_len(value: &Diagnostic) -> usize {
+    norn_ir::canonical::canonical_json_byte_len(value).unwrap_or(usize::MAX)
+}
+
 impl LedgerDiagnostics {
     pub(super) fn new(artifact_id: Option<String>) -> Self {
         Self {
@@ -49,7 +51,7 @@ impl LedgerDiagnostics {
             return;
         }
         let d = diag(code, msg, path, self.artifact_id.clone());
-        let bytes = serde_json::to_string(&d).map_or(usize::MAX, |s| s.len());
+        let bytes = serialized_json_len(&d);
         let next = self.json_bytes.saturating_add(bytes).saturating_add(2);
         if self.entries.len() < MAX_LEDGER_DIAGNOSTICS.saturating_sub(1)
             && next <= MAX_LEDGER_DIAGNOSTIC_BYTES.saturating_sub(256)
@@ -101,14 +103,12 @@ impl LedgerDiagnostics {
     }
 }
 
-/// Successfully normalized pack consumed by the exact runtime evaluator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledLedgerPack {
     pub pack_id: String,
     pub templates: BTreeMap<String, CompiledLedgerTemplate>,
 }
 
-/// One checked template with exact parameter premises and fixed legs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledLedgerTemplate {
     pub template_id: String,
@@ -116,7 +116,6 @@ pub struct CompiledLedgerTemplate {
     pub legs: Vec<CompiledLedgerLeg>,
 }
 
-/// Leg normalized to its unit's canonical stored precision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledLedgerLeg {
     pub leg_id: String,

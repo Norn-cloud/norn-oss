@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{JsonObject, JsonValue, McpTool, McpToolAnnotations};
 
@@ -130,6 +130,7 @@ impl std::error::Error for ManifestError {}
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ToolManifest {
     tools: Vec<RouteTool>,
+    by_name: BTreeMap<String, usize>,
 }
 
 impl ToolManifest {
@@ -142,7 +143,7 @@ impl ToolManifest {
             .as_object()
             .ok_or_else(|| refused("paths".to_owned(), "is not an object"))?;
         let mut tools = Vec::new();
-        let mut names = BTreeSet::new();
+        let mut by_name = BTreeMap::new();
         for (path, item) in paths {
             let Some(item) = item.as_object() else {
                 return Err(refused(path.clone(), "is not a path item"));
@@ -160,13 +161,15 @@ impl ToolManifest {
                 };
                 let tool = route(method, path, operation, declared)
                     .map_err(|reason| refused(at.clone(), &reason))?;
-                if !names.insert(tool.name.clone()) {
+                if by_name.contains_key(&tool.name) {
                     return Err(refused(at, "repeats another operation's tool name"));
                 }
+                let idx = tools.len();
+                by_name.insert(tool.name.clone(), idx);
                 tools.push(tool);
             }
         }
-        Ok(Self { tools })
+        Ok(Self { tools, by_name })
     }
 
     #[must_use]
@@ -176,7 +179,7 @@ impl ToolManifest {
 
     #[must_use]
     pub fn tool(&self, name: &str) -> Option<&RouteTool> {
-        self.tools.iter().find(|tool| tool.name == name)
+        self.by_name.get(name).and_then(|&idx| self.tools.get(idx))
     }
 }
 

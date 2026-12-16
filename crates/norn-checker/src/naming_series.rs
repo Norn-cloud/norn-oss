@@ -1,52 +1,25 @@
-//! Shared tokenizer for the closed `EntityIR` naming-series pattern grammar.
-//!
-//! The kernel uses the same parser after definitions have been admitted so it
-//! does not maintain a second interpretation of date, scope, and counter
-//! placeholders. This parses syntax only; entity-specific checks remain in
-//! `object_types`.
-
 use std::fmt;
 
-/// One token parsed from a naming-series pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NamingPatternToken<'a> {
-    /// Literal text copied to the generated key.
     Literal(&'a str),
-    /// Four-digit local calendar year (`{YYYY}`).
     YearFour,
-    /// Two-digit local calendar year (`{YY}`).
     YearTwo,
-    /// Two-digit local calendar month (`{MM}`).
     Month,
-    /// Two-digit local calendar day (`{DD}`).
     Day,
-    /// A required scope property (`{property_id}`).
     ScopeField(&'a str),
-    /// A zero-padded counter with this exact width (`{#####}`).
-    Counter {
-        /// Number of decimal digits; overflow is refused by the allocator.
-        width: u8,
-    },
+    Counter { width: u8 },
 }
 
-/// A syntax error in an `EntityIR` naming-series pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NamingPatternError {
-    /// The pattern is empty or whitespace only.
     Empty,
-    /// A closing brace has no opening brace.
     UnmatchedClosingBrace,
-    /// An opening brace has no matching closing brace.
     UnclosedToken,
-    /// A token is not a date, counter, or property-id placeholder.
     UnknownToken,
-    /// Counter width must be between one and eighteen `#` characters.
     InvalidCounterWidth,
-    /// Exactly one counter token is required.
     MissingCounter,
-    /// More than one counter token is present.
     MultipleCounters,
-    /// A boundary involving a scope token has no safe literal delimiter.
     AdjacentVariables,
 }
 
@@ -69,18 +42,6 @@ impl fmt::Display for NamingPatternError {
 
 impl std::error::Error for NamingPatternError {}
 
-/// Parses the closed token syntax shared by the checker and kernel.
-///
-/// Scope field names are returned as text; `norn-checker` verifies that each
-/// one is declared and that its property is admissible for a generated key.
-///
-/// # Errors
-///
-/// Returns a [`NamingPatternError`] for malformed braces, unsupported tokens,
-/// invalid counter width, missing or multiple counters, or an ambiguous scope
-/// boundary. Adjacent fixed-width date and counter tokens are allowed, while
-/// each boundary involving a scope token needs a literal delimiter outside
-/// the `[A-Za-z0-9_]` scope alphabet.
 pub fn parse_naming_series_pattern(
     pattern: &str,
 ) -> Result<Vec<NamingPatternToken<'_>>, NamingPatternError> {

@@ -1,6 +1,3 @@
-//! Source assertions for universal write laws. Every mapping must cover the
-//! observed type. A missing assertion leaves it open, even beside a closed one.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::closure::Watermark;
@@ -13,13 +10,8 @@ const MISSING_ENVELOPE: &str = "lcwa.connector.missing_envelope";
 const ZERO_MAX_LAG: &str = "lcwa.connector.zero_max_lag";
 const UNHANDLED_UNKNOWN: &str = "lcwa.law.unhandled_unknown";
 
-/// All mappings for a type must agree on completeness.
 pub type Sources = BTreeMap<String, Vec<Option<Watermark>>>;
 
-/// Decode mapped sources, preserving missing evidence.
-///
-/// # Errors
-/// Returns the connector and mapping pointer for an invalid assertion.
 pub fn sources<'a>(
     artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>,
 ) -> Result<Sources, (&'a str, String, &'static str)> {
@@ -62,8 +54,6 @@ pub fn sources<'a>(
     Ok(sources)
 }
 
-/// Connector-only overlays can open installed laws. Keep policies local to
-/// their declarations even when two artifacts use the same rule id.
 pub(super) fn check(
     declared: &[(&ArtifactEnvelope, Value)],
     world: &World,

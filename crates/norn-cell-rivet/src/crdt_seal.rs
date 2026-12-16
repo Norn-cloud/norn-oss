@@ -1,10 +1,3 @@
-//! Deterministic Ring-1 CRDT frontier sealing into immutable `core.Evidence` payloads.
-//!
-//! Collaborative CRDT state stays in Ring 1; sealing a frozen frontier computes a
-//! deterministic `SHA-256` [`CrdtFrontierSeal`] carrying a `core.Evidence`-compatible
-//! [`CoreEvidencePayload`] ready for submission to a governed Ring-0 Norn action without
-//! promoting mutable CRDT working state to operational truth.
-
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -12,26 +5,26 @@ use norn_api::uploads::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-/// Canonical driver name for `NLR1` Loro-compatible binary state vectors.
+#[doc = "`pub const LORO_WIRE_DRIVER: &str`"]
 pub const LORO_WIRE_DRIVER: &str = "loro-wire";
-/// Magic header for `NLR1` Loro-compatible binary state vector frames.
+#[doc = "`pub const LORO_WIRE_MAGIC: &[u8; 4]`"]
 pub const LORO_WIRE_MAGIC: &[u8; 4] = b"NLR1";
-/// Canonical schema identifier for immutable CRDT frontier seal payloads.
+#[doc = "`pub const CRDT_SEAL_SCHEMA: &str`"]
 pub const CRDT_SEAL_SCHEMA: &str = "norn.crdt.frontier_seal/v1";
-/// Maximum binary CRDT snapshot size accepted for sealing (4 MiB).
+#[doc = "`pub const MAX_CRDT_SNAPSHOT_BYTES: usize`"]
 pub const MAX_CRDT_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
-/// Maximum encoded causal state vector size accepted for sealing (256 KiB).
+#[doc = "`pub const MAX_STATE_VECTOR_BYTES: usize`"]
 pub const MAX_STATE_VECTOR_BYTES: usize = 256 * 1024;
 
 const BASE64URL_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-/// Errors produced while building or decoding a [`CrdtFrontierSeal`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc = "`pub enum CrdtSealError`"]
 pub enum CrdtSealError {
-    /// Snapshot or encoded state vector exceeded the bounded byte limit.
+    #[doc = "`PayloadTooLarge`"]
     PayloadTooLarge,
-    /// Metadata, state vector framing, or seal inputs were empty or malformed.
+    #[doc = "`Malformed(String)`"]
     Malformed(String),
 }
 
@@ -46,28 +39,22 @@ impl fmt::Display for CrdtSealError {
 
 impl std::error::Error for CrdtSealError {}
 
-/// Immutable `core.Evidence`-compatible attestation payload (L1 constitution C4)
-/// referencing a frozen CRDT frontier snapshot.
-///
-/// The CRDT state itself remains Ring 1 collaborative working state; committing this
-/// payload through a governed Norn action records an immutable `core.Evidence` reference
-/// in Ring 0 without making live CRDT state operational truth.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[doc = "`pub struct CoreEvidencePayload`"]
 pub struct CoreEvidencePayload {
-    /// Evidence issuer (canonical actor address, e.g. `session/crdt/{org}/{env}/{key}`).
+    #[doc = "`pub issuer: String`"]
     pub issuer: String,
-    /// Deterministic causal frontier version tag (`crdt-frontier/v1:<digest16>:seq=<n>:rev=<r>`).
+    #[doc = "`pub source_version: String`"]
     pub source_version: String,
-    /// Content digest formatted as `sha256:<64 lowercase hex>` matching `core.Evidence`.
+    #[doc = "`pub digest: String`"]
     pub digest: String,
-    /// Logical acceptance timestamp (Unix milliseconds captured at seal time).
+    #[doc = "`pub accepted_at: u64`"]
     pub accepted_at: u64,
 }
 
 impl CoreEvidencePayload {
-    /// Serialize into the snake-case `core.Evidence` interface property layout
-    /// (`issuer`, `source_version`, `digest`, `accepted_at`).
     #[must_use]
+    #[doc = "`pub fn to_interface_json(&self) -> Value`"]
     pub fn to_interface_json(&self) -> Value {
         json!({
             "issuer": self.issuer,
@@ -77,9 +64,8 @@ impl CoreEvidencePayload {
         })
     }
 
-    /// Serialize into the camel-case `EvidenceRef` wire layout
-    /// (`issuer`, `sourceVersion`, `digest`, `acceptedAt`).
     #[must_use]
+    #[doc = "`pub fn to_evidence_ref_json(&self) -> Value`"]
     pub fn to_evidence_ref_json(&self) -> Value {
         json!({
             "issuer": self.issuer,
@@ -90,85 +76,79 @@ impl CoreEvidencePayload {
     }
 }
 
-/// Actor and session context bound into a deterministic [`CrdtFrontierSeal`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[doc = "`pub struct CrdtSealMetadata`"]
 pub struct CrdtSealMetadata {
-    /// Canonical actor address (`session/crdt/{orgId}/{envId}/{resourceKey}`).
+    #[doc = "`pub actor_key: String`"]
     pub actor_key: String,
-    /// Owning organization identifier.
+    #[doc = "`pub org_id: String`"]
     pub org_id: String,
-    /// Owning environment identifier.
+    #[doc = "`pub environment_id: String`"]
     pub environment_id: String,
-    /// Scoped resource key inside the workspace.
+    #[doc = "`pub resource_key: String`"]
     pub resource_key: String,
-    /// Monotonic session sequence number at seal time.
+    #[doc = "`pub session_seq: u64`"]
     pub session_seq: u64,
-    /// Monotonic seal/checkpoint revision number.
+    #[doc = "`pub revision: u64`"]
     pub revision: u64,
-    /// Seal timestamp in Unix milliseconds (passed explicitly, never read from ambient clock).
+    #[doc = "`pub sealed_at_ms: u64`"]
     pub sealed_at_ms: u64,
-    /// Authenticated principal requesting the seal, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[doc = "`pub principal: Option<String>`"]
     pub principal: Option<String>,
 }
 
-/// Driver-agnostic snapshot inputs bound into a [`CrdtFrontierSeal`].
 #[derive(Debug, Clone, Copy)]
+#[doc = "`pub struct CrdtFrontierInput<'a>`"]
 pub struct CrdtFrontierInput<'a> {
-    /// Underlying CRDT driver name (e.g. [`LORO_WIRE_DRIVER`]).
+    #[doc = "`pub driver: &'a str`"]
     pub driver: &'a str,
-    /// Projected `JSON` representation of the frozen CRDT document (canonicalized on seal).
+    #[doc = "`pub projected_state: &'a Value`"]
     pub projected_state: &'a Value,
-    /// Exported binary CRDT snapshot bytes.
+    #[doc = "`pub snapshot_bytes: &'a [u8]`"]
     pub snapshot_bytes: &'a [u8],
-    /// Encoded binary causal frontier / state vector bytes.
+    #[doc = "`pub state_vector_bytes: &'a [u8]`"]
     pub state_vector_bytes: &'a [u8],
-    /// Optional decoded causal version vector (`peer_id -> counter`).
-    ///
-    /// For [`LORO_WIRE_DRIVER`], the version vector is decoded from `state_vector_bytes` and,
-    /// when supplied here, must match the decoded vector exactly.
+    #[doc = "`pub version_vector: Option<&'a BTreeMap<u64, u64>>`"]
     pub version_vector: Option<&'a BTreeMap<u64, u64>>,
 }
 
-/// Deterministic, immutable snapshot payload sealing a CRDT frontier for governed
-/// Ring-0 action submission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[doc = "`pub struct CrdtFrontierSeal`"]
 pub struct CrdtFrontierSeal {
-    /// Schema identifier ([`CRDT_SEAL_SCHEMA`]).
+    #[doc = "`pub schema: String`"]
     pub schema: String,
-    /// Underlying CRDT driver name (e.g. `"loro-wire"`).
+    #[doc = "`pub driver: String`"]
     pub driver: String,
-    /// Deterministic `sha256:<64 hex>` seal digest committing to content, text, snapshot bytes,
-    /// causal frontier, version vector, and actor/session metadata.
+    #[doc = "`pub seal_digest: String`"]
     pub seal_digest: String,
-    /// Lowercase 64-hex `SHA-256` digest of the canonical projected `JSON` document.
+    #[doc = "`pub content_digest: String`"]
     pub content_digest: String,
-    /// Lowercase 64-hex `SHA-256` digest of the exported binary CRDT snapshot bytes.
+    #[doc = "`pub snapshot_bytes_digest: String`"]
     pub snapshot_bytes_digest: String,
-    /// Lowercase 64-hex `SHA-256` digest of the canonical `UTF-8` text projection.
+    #[doc = "`pub text_digest: String`"]
     pub text_digest: String,
-    /// Lowercase 64-hex `SHA-256` digest of the encoded causal frontier / state vector.
+    #[doc = "`pub frontier_digest: String`"]
     pub frontier_digest: String,
-    /// `Base64url`-encoded (no padding) binary causal frontier / state vector.
+    #[doc = "`pub frontier_b64: String`"]
     pub frontier_b64: String,
-    /// Decoded causal version vector (`peer_id -> counter`) at seal time.
+    #[doc = "`pub version_vector: BTreeMap<u64, u64>`"]
     pub version_vector: BTreeMap<u64, u64>,
-    /// Size of the exported binary CRDT snapshot in bytes.
+    #[doc = "`pub snapshot_bytes_len: u64`"]
     pub snapshot_bytes_len: u64,
-    /// Actor and session metadata bound into this seal.
+    #[doc = "`pub metadata: CrdtSealMetadata`"]
     pub metadata: CrdtSealMetadata,
-    /// Immutable `core.Evidence`-compatible payload ready for Ring-0 governance.
+    #[doc = "`pub evidence: CoreEvidencePayload`"]
     pub evidence: CoreEvidencePayload,
-    /// Canonical sorted-key `JSON` projection of the frozen CRDT state.
+    #[doc = "`pub projected_state: Value`"]
     pub projected_state: Value,
 }
 
 impl CrdtFrontierSeal {
-    /// Build a governed Norn action `input` `JSON` object carrying both the canonical projected
-    /// snapshot and its immutable `core.Evidence` seal metadata.
     #[must_use]
+    #[doc = "`pub fn to_action_input(&self) -> Value`"]
     pub fn to_action_input(&self) -> Value {
         json!({
             "schema": self.schema,
@@ -191,9 +171,8 @@ impl CrdtFrontierSeal {
         })
     }
 
-    /// Recompute every digest bound into this seal and verify internal consistency with
-    /// [`CoreEvidencePayload`] and `version_vector`.
     #[must_use]
+    #[doc = "`pub fn verify_integrity(&self) -> bool`"]
     pub fn verify_integrity(&self) -> bool {
         if self.schema != CRDT_SEAL_SCHEMA
             || self.driver.trim().is_empty()
@@ -265,8 +244,8 @@ struct StateVectorWire {
     frontier: BTreeMap<u64, u64>,
 }
 
-/// Encode a causal version vector (`peer_id -> counter`) in the canonical `NLR1` wire format.
 #[must_use]
+#[doc = "`pub fn encode_loro_state_vector(frontier: &BTreeMap<u64, u64>) -> Vec<u8>`"]
 pub fn encode_loro_state_vector(frontier: &BTreeMap<u64, u64>) -> Vec<u8> {
     let wire = StateVectorWire {
         version: 1,
@@ -279,11 +258,7 @@ pub fn encode_loro_state_vector(frontier: &BTreeMap<u64, u64>) -> Vec<u8> {
     out
 }
 
-/// Decode a causal version vector (`peer_id -> counter`) from the canonical `NLR1` wire format.
-///
-/// # Errors
-/// Returns [`CrdtSealError::PayloadTooLarge`] if `bytes` exceeds [`MAX_STATE_VECTOR_BYTES`], or
-/// [`CrdtSealError::Malformed`] if the `NLR1` header, `JSON` body, or version tag is invalid.
+#[doc = "`pub fn decode_loro_state_vector(bytes: &[u8]) -> Result<BTreeMap<u64, u64>, CrdtSealError>`\n\n# Errors\n\n`Result<BTreeMap<u64, u64>, CrdtSealError>`"]
 pub fn decode_loro_state_vector(bytes: &[u8]) -> Result<BTreeMap<u64, u64>, CrdtSealError> {
     if bytes.is_empty() {
         return Ok(BTreeMap::new());
@@ -305,12 +280,7 @@ pub fn decode_loro_state_vector(bytes: &[u8]) -> Result<BTreeMap<u64, u64>, Crdt
     Ok(wire.frontier)
 }
 
-/// Build a deterministic `SHA-256` [`CrdtFrontierSeal`] for a `loro-wire` frontier snapshot
-/// without promoting live CRDT state to Ring-0 operational truth.
-///
-/// # Errors
-/// Returns [`CrdtSealError`] when required metadata is empty or snapshot/state-vector sizes
-/// exceed configured limits.
+#[doc = "`pub fn build_loro_frontier_seal(projected_state: &Value, snapshot_bytes: &[u8], version_vector: &BTreeMap<u64, u64>, metadata: CrdtSealMetadata) -> Result<CrdtFrontierSeal, CrdtSealError>`\n\n# Errors\n\n`Result<CrdtFrontierSeal, CrdtSealError>`"]
 pub fn build_loro_frontier_seal(
     projected_state: &Value,
     snapshot_bytes: &[u8],
@@ -328,12 +298,7 @@ pub fn build_loro_frontier_seal(
     build_frontier_seal(&input, metadata)
 }
 
-/// Build a deterministic `SHA-256` [`CrdtFrontierSeal`] from driver-agnostic snapshot inputs
-/// without promoting CRDT state to Ring-0 operational truth.
-///
-/// # Errors
-/// Returns [`CrdtSealError`] when required actor/session metadata is empty, payload sizes exceed
-/// bounds, or a `loro-wire` state vector is malformed or inconsistent with `version_vector`.
+#[doc = "`pub fn build_frontier_seal(input: &CrdtFrontierInput<'_>, metadata: CrdtSealMetadata) -> Result<CrdtFrontierSeal, CrdtSealError>`\n\n# Errors\n\n`Result<CrdtFrontierSeal, CrdtSealError>`"]
 pub fn build_frontier_seal(
     input: &CrdtFrontierInput<'_>,
     metadata: CrdtSealMetadata,

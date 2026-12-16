@@ -1,6 +1,3 @@
-//! Static type, bound, fuel and trap analysis for `Op::ListConcat` and
-//! `Op::ScaledBinary`.
-
 use norn_ir::v2::core::{ScaledOp, TrapKind};
 use norn_ir::v2::idx::{TableId, ValueId};
 use norn_ir::v2::matching::{Exhaustiveness, MatchReport};
@@ -13,12 +10,6 @@ use crate::num::{self, MAX_MANTISSA, Num};
 use crate::ops::Traps;
 use crate::scaled::{self, MAX_SCALED_SCALE, QuotientRefusal};
 
-/// Analyze `lhs ++ rhs`: require two list operands with compatible element
-/// types and a declared `CoreType::List` binding type, enforce declared and
-/// hard length and canonical-byte bounds with an explicit
-/// [`TrapKind::ListTooLong`] trap, and precharge both operands' worst-case copy
-/// weights in addition to the declared output weight added by
-/// `Analyzer::binding` so narrow outputs cannot make wide copies cheap.
 pub(super) fn list_concat(
     left: &Abs,
     right: &Abs,
@@ -102,13 +93,6 @@ enum Aligned {
     AlwaysTraps,
 }
 
-/// Analyze fixed-scale (`0..=18`) checked `i128` arithmetic with a 96-bit
-/// signed decimal result at `scale`, matching `scaled::binary`:
-/// - `OutsideDeclaredScale` and `Quotient(Inexact)` map to
-///   [`TrapKind::RoundingRequired`].
-/// - `Quotient(ZeroDivisor)` maps to [`TrapKind::DivByZero`].
-/// - `Quotient(Overflow)`, intermediate `i128` overflow, and final 96-bit
-///   `DecimalRange` overflow map to [`TrapKind::Overflow`].
 pub(super) fn scaled_binary(
     fun: ScaledOp,
     (lhs, rhs): (&Abs, &Abs),
@@ -447,8 +431,6 @@ pub(super) fn join(acc: Option<Abs>, next: &Abs, at: Option<ValueId>) -> Result<
     }
 }
 
-/// A `unique` table must be proven disjoint over its reachable scrutinees;
-/// a report the match budget cut short proves nothing and refuses.
 pub(super) fn unique(
     table_id: TableId,
     report: &MatchReport,

@@ -1,23 +1,3 @@
-//! Deterministic, typed SMT-LIB2 encoding of a core-program law query.
-//!
-//! [`encode_violation_query`] asks for inputs on which a boolean law program
-//! evaluates, without trapping, to `false`: `sat` is a claimed counterexample,
-//! `unsat` a claimed proof. The encoding follows `norn_core::eval`:
-//!
-//! - `Int` and exact `Decimal`/`Quantity` values are SMT `Int` mantissas at
-//!   their declared scale (never `Real`), with their declared range asserted
-//!   on parameters and, as a trap, on every binding;
-//! - `Enum` values are `Int` indices into their sorted value set; `Option`
-//!   values are the `Opt` datatype, and `Unwrap` of `none` is a trap;
-//! - every `Let` is one `define-fun` in binding order; `If` and `Match`
-//!   branches carry their path condition, so a trap counts only where its
-//!   binding is evaluated, and a `Match` no arm takes is a trap;
-//! - an operation whose exact result needs rounding, reads, folds and text
-//!   are refused with [`EncodeError::Unsupported`], never approximated.
-//!
-//! Names are `p<param>` and `v<value>`, so one program always yields the same
-//! script bytes.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 
@@ -31,15 +11,12 @@ use norn_ir::v2::ty::{CoreType, DecimalTy};
 const PRELUDE: &str = "(set-logic ALL)\n(set-option :produce-models true)\n\
 (declare-datatypes ((Opt 1)) ((par (T) ((none) (some (val T))))))\n";
 
-/// Why a program has no exact encoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EncodeError {
-    /// The construct at `at` has no exact SMT-LIB2 encoding here.
     Unsupported {
         at: Option<ValueId>,
         what: &'static str,
     },
-    /// Writing the script failed.
     Format,
 }
 
@@ -187,14 +164,6 @@ fn all(terms: &[String]) -> String {
     }
 }
 
-fn none_of(terms: &[String]) -> String {
-    match terms {
-        [] => "true".to_owned(),
-        [only] => format!("(not {only})"),
-        [_, _, ..] => format!("(not (or {}))", terms.join(" ")),
-    }
-}
-
 fn collect_type_enums(ty: &CoreType, out: &mut BTreeSet<String>) {
     match ty {
         CoreType::Enum { values } => {
@@ -290,13 +259,6 @@ fn enum_universe(program: &CoreProgram) -> BTreeMap<String, usize> {
         .collect()
 }
 
-/// Encode the query "some valid input makes boolean `program` trap or evaluate
-/// to `false`".
-///
-/// # Errors
-///
-/// [`EncodeError`] when the program has a construct with no exact encoding
-/// or does not yield a boolean.
 pub fn encode_violation_query(program: &CoreProgram) -> Result<String, EncodeError> {
     let enums = enum_universe(program);
     let mut out = String::from(PRELUDE);
@@ -313,6 +275,7 @@ pub fn encode_violation_query(program: &CoreProgram) -> Result<String, EncodeErr
         sorts: BTreeMap::new(),
         body: String::new(),
         traps: Vec::new(),
+        paths: 0,
     };
     let result = encoder.block(&program.body, "true")?;
     if *encoder.sort_of(result)? != Sort::Bool {
@@ -339,9 +302,17 @@ struct Encoder<'p> {
     sorts: BTreeMap<ValueId, Sort>,
     body: String,
     traps: Vec<String>,
+    paths: u32,
 }
 
 impl Encoder<'_> {
+    fn define_path(&mut self, expr: &str) -> Result<String, EncodeError> {
+        let id = self.paths;
+        self.paths = self.paths.saturating_add(1);
+        let sym = format!("path_{id}");
+        writeln!(self.body, "(define-fun {sym} () Bool {expr})")?;
+        Ok(sym)
+    }
     fn block(&mut self, block: &Block, path: &str) -> Result<ValueId, EncodeError> {
         for binding in &block.lets {
             self.binding(binding, path)?;
@@ -367,7 +338,6 @@ impl Encoder<'_> {
             .ok_or_else(|| unsupported(Some(id), "unbound value"))
     }
 
-    /// `id` as a term of `target`'s scale; a narrower target needs rounding.
     fn operand(&self, id: ValueId, target: &Sort) -> Result<String, EncodeError> {
         let source = self.sort_of(id)?;
         match (source, target) {
@@ -409,8 +379,10 @@ impl Encoder<'_> {
                 otherwise,
             } => {
                 let cond = name(*cond);
-                let then = self.block(then, &format!("(and {path} {cond})"))?;
-                let otherwise = self.block(otherwise, &format!("(and {path} (not {cond}))"))?;
+                let then_path = self.define_path(&format!("(and {path} {cond})"))?;
+                let then = self.block(then, &then_path)?;
+                let else_path = self.define_path(&format!("(and {path} (not {cond}))"))?;
+                let otherwise = self.block(otherwise, &else_path)?;
                 let (then, otherwise) = (self.operand(then, sort)?, self.operand(otherwise, sort)?);
                 Ok(format!("(ite {cond} {then} {otherwise})"))
             }
@@ -563,8 +535,8 @@ impl Encoder<'_> {
             }
             columns.push((term, column));
         }
-        let mut taken: Vec<String> = Vec::new();
-        let mut arms = Vec::new();
+        let mut rem_path = path.to_owned();
+        let mut arms = Vec::with_capacity(table.arms.len());
         for arm in table.arms.iter() {
             if arm.pats.len() != columns.len() {
                 return Err(unsupported(None, "ragged match arm"));
@@ -575,18 +547,19 @@ impl Encoder<'_> {
                 .zip(&columns)
                 .map(|(pat, (term, column))| pattern(term, column, pat, self.enums))
                 .collect::<Result<Vec<_>, _>>()?;
-            let mut cond = all(&matched);
+            let pat_expr = all(&matched);
+            let mut cond_sym = self.define_path(&pat_expr)?;
             if let Some(guard) = &arm.guard {
-                let reach = format!("(and {path} {} {cond})", none_of(&taken));
-                let guard = self.block(guard, &reach)?;
-                cond = format!("(and {cond} {})", name(guard));
+                let guard_reach = self.define_path(&format!("(and {rem_path} {cond_sym})"))?;
+                let guard = self.block(guard, &guard_reach)?;
+                cond_sym = self.define_path(&format!("(and {cond_sym} {})", name(guard)))?;
             }
-            let reach = format!("(and {path} {} {cond})", none_of(&taken));
-            let body = self.block(&arm.body, &reach)?;
-            arms.push((cond.clone(), self.operand(body, sort)?));
-            taken.push(cond);
+            let body_reach = self.define_path(&format!("(and {rem_path} {cond_sym})"))?;
+            let body = self.block(&arm.body, &body_reach)?;
+            arms.push((cond_sym.clone(), self.operand(body, sort)?));
+            rem_path = self.define_path(&format!("(and {rem_path} (not {cond_sym}))"))?;
         }
-        self.traps.push(format!("(and {path} {})", none_of(&taken)));
+        self.traps.push(rem_path);
         let Some(((_, last), rest)) = arms.split_last() else {
             return Err(unsupported(None, "empty match table"));
         };

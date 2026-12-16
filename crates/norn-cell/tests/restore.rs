@@ -122,7 +122,6 @@ fn restore_reproduces_full_state_and_refuses_tampering_or_drift(tc: TestCase) {
             store.read().verify_ledger().expect("sh")
         );
 
-        // Existing target refuses without overwriting
         let err = super::common::restore_with_source_identity(
             &mut exporter,
             &dst,
@@ -133,7 +132,6 @@ fn restore_reproduces_full_state_and_refuses_tampering_or_drift(tc: TestCase) {
         .expect_err("existing");
         assert!(matches!(err, RestoreError::TargetExists(_)));
 
-        // Wrong scope refuses and leaves no staging file
         let wrong_scope = dir.path().join("wrong-scope.sqlite");
         assert!(
             super::common::restore_with_source_identity(
@@ -147,7 +145,6 @@ fn restore_reproduces_full_state_and_refuses_tampering_or_drift(tc: TestCase) {
         );
         assert!(!wrong_scope.exists());
 
-        // Tampered record blob refuses and cleans staging
         let manifest = exporter.verify().await.expect("verify");
         let rec_path = exp_dir.join(object_path(&manifest.head_hash).expect("p").as_ref());
         let mut rec: ExportRecord =
@@ -171,7 +168,6 @@ fn restore_reproduces_full_state_and_refuses_tampering_or_drift(tc: TestCase) {
         ));
         assert!(!tampered.exists());
 
-        // Corrupt manifest refuses
         std::fs::write(exp_dir.join(MANIFEST_PATH), b"not-json").expect("corrupt");
         assert!(exporter.verify().await.is_err());
     });

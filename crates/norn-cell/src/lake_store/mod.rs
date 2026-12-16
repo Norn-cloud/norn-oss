@@ -1,9 +1,3 @@
-//! Shared disaggregated lake segment store, CAS manifest, and disposable block cache.
-//!
-//! Pure manifest, block-digest, and reader-pin types live in [`manifest`] and compile
-//! without the `native` feature (including `wasm32`). Object-storage compare-and-swap
-//! publication and the read-through block cache are gated behind `#[cfg(feature = "native")]`.
-
 #[cfg(feature = "native")]
 pub mod cache;
 #[cfg(feature = "native")]
