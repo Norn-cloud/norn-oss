@@ -1,4 +1,3 @@
-#![doc = " Pure machine-version successor shared by commit admission and proof tools."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
@@ -22,7 +21,6 @@ verus! {
         ensures next > version,
     {}
 
-    #[doc = " A live version has at most one immediate predecessor."]
     proof fn successor_injective(left: u64, right: u64, next: u64)
         requires
             successor(left, Some(next)),
@@ -36,7 +34,6 @@ verus! {
     }
 }
 
-#[doc = " Return the strictly next version, refusing exhaustion rather than wrapping."]
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("successor")]
@@ -46,7 +43,6 @@ pub(crate) const fn checked_next_version(version: u64) -> Option<u64> {
     version.checked_add(1)
 }
 
-#[doc = " ID-STABLE-1: absence at a retained nonzero version records a committed deletion."]
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("deleted")]

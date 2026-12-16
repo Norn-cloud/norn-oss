@@ -1,4 +1,3 @@
-#![doc = " The CLI's commands and flags as a frozen, additive-only contract."]
 use std::collections::BTreeMap;
 
 use clap::{ArgAction, CommandFactory as _};

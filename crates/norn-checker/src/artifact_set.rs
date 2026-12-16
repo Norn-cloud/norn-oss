@@ -1,5 +1,3 @@
-#![doc = " Artifact-set dependency resolution, scope compatibility, and Ring-0 admission phases."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
@@ -19,44 +17,24 @@ pub use timing::{CheckObserver, CheckPhase, CheckPhaseEvent};
 use admission::check_phases;
 use timing::Observe;
 
-#[doc = " Diagnostic codes emitted by [`resolve_artifact_set`]."]
 pub mod codes {
-    #[doc = " Two candidates share an artifact id and version."]
     pub const DUPLICATE_ARTIFACT: &str = "artifact_set.resolution.duplicate_artifact";
-    #[doc = " Two candidates share an artifact id with different versions."]
     pub const CONFLICTING_VERSION: &str = "artifact_set.resolution.conflicting_version";
-    #[doc = " A candidate redefines an artifact id of the read-only installed base."]
     pub const SHADOWS_BASE: &str = "artifact_set.resolution.shadows_base";
-    #[doc = " A required reference names an artifact id neither the set nor the"]
-    #[doc = " base contains."]
     pub const MISSING_DEPENDENCY: &str = "artifact_set.resolution.missing_dependency";
-    #[doc = " A reference's artifact id is present, but not at the pinned version."]
     pub const VERSION_MISMATCH: &str = "artifact_set.resolution.version_mismatch";
-    #[doc = " A reference declares a kind other than the resolved artifact's kind."]
     pub const KIND_MISMATCH: &str = "artifact_set.resolution.kind_mismatch";
-    #[doc = " The referring artifact's kind may not reference the declared kind"]
-    #[doc = " (see [`super::may_reference`])."]
     pub const KIND_INCOMPATIBLE: &str = "artifact_set.resolution.kind_incompatible";
-    #[doc = " Candidates depend on each other in a cycle."]
     pub const DEPENDENCY_CYCLE: &str = "artifact_set.resolution.dependency_cycle";
-    #[doc = " A reference resolves to an artifact whose scope the referring"]
-    #[doc = " artifact cannot see (see [`super::scope_conflict`])."]
     pub const INCOMPATIBLE_SCOPE: &str = "artifact_set.scope.incompatible_reference";
 }
 
-#[doc = " A candidate artifact set whose references all resolve."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedArtifactSet<'a> {
-    #[doc = " Every candidate artifact in installation order: each artifact after"]
-    #[doc = " the candidates it references, ties broken by artifact id."]
     pub artifacts: Vec<&'a ArtifactEnvelope>,
-    #[doc = " The installed base artifacts the candidates reference directly, in"]
-    #[doc = " `(artifactId, version)` order, each once."]
     pub base_dependencies: Vec<&'a ArtifactEnvelope>,
 }
 
-#[doc = " Whether an artifact of kind `from` may reference (depend on or, for a"]
-#[doc = " business pack, contain) an artifact of kind `to`. See the module docs."]
 #[must_use]
 pub const fn may_reference(from: &ArtifactKind, to: &ArtifactKind) -> bool {
     use ArtifactKind::{
@@ -110,15 +88,6 @@ pub const fn may_reference(from: &ArtifactKind, to: &ArtifactKind) -> bool {
     }
 }
 
-#[doc = " Resolve `artifacts` against the installed, read-only `base`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns every resolution finding (duplicate or conflicting identities,"]
-#[doc = " base shadowing, missing dependencies, version and kind mismatches, kind"]
-#[doc = " incompatibility, and dependency cycles), each located at its artifact id"]
-#[doc = " and a JSON pointer into that artifact's envelope. The per-artifact (T2)"]
-#[doc = " checks are not run; see [`check_artifact_set`]."]
 pub fn resolve_artifact_set<'a>(
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
@@ -220,13 +189,6 @@ pub(crate) fn resolve_artifact_set_with_scopes<'a>(
     ))
 }
 
-#[doc = " Expand protected roots through dependencies, members, instance releases"]
-#[doc = " and referenced declarations. Pass the complete admitted set including its base."]
-#[doc = " Missing roots are omitted so a removal can be reviewed. Present optional"]
-#[doc = " dependencies are included, even when newly introduced by an upgrade."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns findings for ambiguous or inconsistent sets and malformed instance declarations."]
 pub fn protected_closure<'a>(
     artifacts: &'a [ArtifactEnvelope],
     roots: &BTreeSet<String>,
@@ -272,22 +234,6 @@ pub fn protected_closure<'a>(
         .collect())
 }
 
-#[doc = " Resolve `artifacts` against `context.base` and run the per-kind set"]
-#[doc = " checks over the resolved set: the recommended T3 entry point."]
-#[doc = ""]
-#[doc = " When resolution succeeds this is [`crate::check_entity_artifacts`] over the set"]
-#[doc = " (the per-artifact check of every artifact plus the `EntityIR` v2"]
-#[doc = " whole-model check), the scope compatibility of every resolved reference,"]
-#[doc = " the `RuleIR` v2 sub-decision closure check"]
-#[doc = " ([`crate::jdm_profile::check_sub_decision_closures`]), the `ActionIR` effect and write-set"]
-#[doc = " check ([`crate::action_set::check_action_set`]), and the source schema and mapping check"]
-#[doc = " ([`crate::mapping::check_mapping_artifacts`]); the resolved set holds exactly the"]
-#[doc = " candidates, so they are checked in their given order. When resolution fails it returns the"]
-#[doc = " per-artifact findings followed by the resolution findings, without set"]
-#[doc = " checks. Findings identical in `(code, artifactId, pointer)` are reported"]
-#[doc = " once; UI-law findings also distinguish their messages so each action effect"]
-#[doc = " at a render site remains visible. The set is valid when no returned finding"]
-#[doc = " satisfies [`Diagnostic::is_error`]; informational notes remain available."]
 #[must_use]
 pub fn check_artifact_set(
     artifacts: &[ArtifactEnvelope],
@@ -296,7 +242,6 @@ pub fn check_artifact_set(
     check_artifact_set_using(artifacts, context, &mut crate::check_artifact)
 }
 
-#[doc = " Run the same admission as [`check_artifact_set`] with phase observations."]
 #[must_use]
 pub fn check_artifact_set_observed(
     artifacts: &[ArtifactEnvelope],
@@ -317,24 +262,16 @@ pub fn check_artifact_set_observed(
     })
 }
 
-#[doc = " Complete Ring-0 artifact-set findings partitioned by phase for higher rings."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ring0ArtifactSetPhases {
-    #[doc = " Whether [`resolve_artifact_set`] succeeded over the normalized set."]
     pub resolved_ok: bool,
-    #[doc = " Normalized candidate artifacts in input order."]
     pub normalized_artifacts: Vec<ArtifactEnvelope>,
-    #[doc = " Normalized installed-base artifacts in input order."]
     pub normalized_base: Vec<ArtifactEnvelope>,
-    #[doc = " Raw per-artifact Ring-0 findings per candidate index."]
     pub per_artifact: Vec<Vec<Diagnostic>>,
-    #[doc = " Ring-0 set checks that precede Ring-1 Widget UX checks."]
     pub pre_ux_set: Vec<Diagnostic>,
-    #[doc = " Ring-0 set checks that follow Ring-1 Widget UX checks."]
     pub post_ux_set: Vec<Diagnostic>,
 }
 
-#[doc = " Run every Ring-0 artifact-set check to completion and return phased findings."]
 #[must_use]
 pub fn check_artifact_set_ring0_phases(
     artifacts: &[ArtifactEnvelope],
@@ -350,8 +287,6 @@ pub fn check_artifact_set_ring0_phases(
     .0
 }
 
-#[doc = " Run Ring-0 admission, then pass its shared scoped views to a higher ring"]
-#[doc = " while the normalized input set is still available."]
 #[must_use]
 pub fn check_artifact_set_ring0_phases_with<T: Default>(
     artifacts: &[ArtifactEnvelope],
@@ -372,7 +307,6 @@ pub fn check_artifact_set_ring0_phases_with<T: Default>(
     )
 }
 
-#[doc = " Run phased Ring-0 admission with observations for a higher-ring caller."]
 #[must_use]
 pub fn check_artifact_set_ring0_phases_observed(
     artifacts: &[ArtifactEnvelope],
@@ -405,10 +339,6 @@ pub(crate) fn check_artifact_set_using(
     )
 }
 
-#[doc = " The first scope dimension, as `(wire name, referenced value, referring"]
-#[doc = " value)`, that makes an artifact scoped `to` invisible from one scoped"]
-#[doc = " `from`: a dimension `to` sets that `from` leaves unset or sets to another"]
-#[doc = " value. `None` when `from` sees `to`. See the module docs."]
 #[must_use]
 pub fn scope_conflict<'s>(
     from: &'s ScopeRef,
@@ -432,8 +362,6 @@ pub fn scope_conflict<'s>(
     })
 }
 
-#[doc = " The finding for a reference from `owner` (at `pointer`) to `target` that"]
-#[doc = " `owner`'s scope cannot see, if any."]
 pub(crate) fn scope_finding(
     owner: &ArtifactEnvelope,
     target: &ArtifactEnvelope,
@@ -468,8 +396,6 @@ impl ReferenceOrigin {
     }
 }
 
-#[doc = " One reference of an artifact, with the JSON pointer of the reference"]
-#[doc = " object in its envelope."]
 struct Reference {
     artifact_id: String,
     kind: ArtifactKind,
@@ -478,15 +404,11 @@ struct Reference {
     pointer: String,
 }
 
-#[doc = " Where a reference resolved."]
 enum Target {
-    #[doc = " The candidate at this index."]
     Candidate(usize),
-    #[doc = " The installed base artifact at this index."]
     Base(usize),
 }
 
-#[doc = " The candidate set and the installed base, indexed by artifact id."]
 struct Pools<'a> {
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
@@ -495,9 +417,6 @@ struct Pools<'a> {
 }
 
 impl Pools<'_> {
-    #[doc = " Resolve one reference of `owner`: `Ok(None)` for an absent optional"]
-    #[doc = " dependency. Candidates resolve first (a candidate that redefines a"]
-    #[doc = " base id is reported separately)."]
     fn resolve(
         &self,
         owner: &ArtifactEnvelope,
@@ -562,10 +481,6 @@ impl Pools<'_> {
     }
 }
 
-#[doc = " The well-formed references of `artifact`: its dependencies and, for a"]
-#[doc = " composition pack, its members. Malformed ones (blank id, missing or blank"]
-#[doc = " version, an undecodable member list) and a same-version self-dependency"]
-#[doc = " are T2 findings of the per-artifact check and are skipped."]
 fn references(artifact: &ArtifactEnvelope) -> Vec<Reference> {
     artifact
         .dependencies
@@ -596,7 +511,6 @@ fn references(artifact: &ArtifactEnvelope) -> Vec<Reference> {
         .collect()
 }
 
-#[doc = " The wire name of a kind (`business_pack`)."]
 const fn kind_name(kind: &ArtifactKind) -> &'static str {
     match kind {
         ArtifactKind::Entity => "entity",
@@ -619,7 +533,6 @@ const fn kind_name(kind: &ArtifactKind) -> &'static str {
     }
 }
 
-#[doc = " Artifact indices by artifact id, in input order."]
 fn index_by_id(artifacts: &[ArtifactEnvelope]) -> BTreeMap<&str, Vec<usize>> {
     let mut out: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (index, artifact) in artifacts.iter().enumerate() {
@@ -630,8 +543,6 @@ fn index_by_id(artifacts: &[ArtifactEnvelope]) -> BTreeMap<&str, Vec<usize>> {
     out
 }
 
-#[doc = " Duplicate and conflicting candidate identities (each repeat after the"]
-#[doc = " first occurrence of its id), and candidates that redefine a base id."]
 fn identity_findings(
     artifacts: &[ArtifactEnvelope],
     base_by_id: &BTreeMap<&str, Vec<usize>>,
@@ -677,10 +588,6 @@ fn identity_findings(
     findings
 }
 
-#[doc = " Kahn's algorithm over the candidate dependency graph (`edges` maps each"]
-#[doc = " candidate to the candidates it references). Returns the installation"]
-#[doc = " order, ties broken by artifact id, and the candidates left over, which are"]
-#[doc = " on or behind a cycle."]
 fn installation_order(
     artifacts: &[ArtifactEnvelope],
     edges: &BTreeMap<usize, BTreeSet<usize>>,
@@ -692,10 +599,6 @@ fn installation_order(
     })
 }
 
-#[doc = " One finding per dependency cycle among the `blocked` candidates (those"]
-#[doc = " Kahn's algorithm could not order). A cycle is a strongly connected group"]
-#[doc = " ([`cycle_groups`]), reported at its member with the smallest artifact id,"]
-#[doc = " on that member's first reference into the group."]
 fn cycle_findings(
     artifacts: &[ArtifactEnvelope],
     edges: &BTreeMap<usize, BTreeSet<usize>>,

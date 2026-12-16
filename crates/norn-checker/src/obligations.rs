@@ -1,5 +1,3 @@
-#![doc = " Protected application challenges and Ring-0 proof discharge (`obligations`)."]
-
 use std::collections::BTreeSet;
 
 use norn_ir::{ArtifactEnvelope, PropertyTypeName};
@@ -19,7 +17,6 @@ mod frame_core;
 pub mod layers;
 pub mod prove;
 pub mod quint;
-#[doc = " Unified Ring-0 direct-on-`CoreProgram` Octagon + Simplex/Farkas solver engine."]
 pub mod solver;
 pub mod transition;
 pub mod translation;
@@ -29,10 +26,8 @@ pub mod translation;
 )]
 mod translation_text_core;
 
-#[doc = " Generator semantics; changing the obligation rules invalidates all challenges."]
 pub const GENERATOR_PROFILE: &str = "norn.application-obligations/9";
 
-#[doc = " Why a fixed challenge could not be reconstructed or a submission was rejected."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChallengeError {
     NotAdmitted,
@@ -64,7 +59,6 @@ impl std::fmt::Display for ChallengeError {
 
 impl std::error::Error for ChallengeError {}
 
-#[doc = " Exact source documents retained before any floating-point payload projection."]
 #[derive(Debug, Clone)]
 pub struct DefinitionSource {
     pub(crate) artifacts: Vec<ArtifactEnvelope>,
@@ -72,10 +66,6 @@ pub struct DefinitionSource {
 }
 
 impl DefinitionSource {
-    #[doc = " Parse complete candidate/base documents."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Refuses malformed or oversized JSON documents."]
     pub fn parse(artifacts: &str, base: &str) -> Result<Self, ChallengeError> {
         if artifacts.len().saturating_add(base.len()) > 8_388_608 {
             return Err(ChallengeError::Limit);
@@ -97,13 +87,11 @@ impl DefinitionSource {
     }
 }
 
-#[doc = " Approved contract handle for bounded obligation generation."]
 #[derive(Debug, Clone)]
 pub struct ApprovedContract {
     body: Value,
 }
 
-#[doc = " Reconstructed obligation challenge document."]
 #[derive(Debug, Clone)]
 pub struct Challenge {
     body: Value,
@@ -123,8 +111,6 @@ impl Challenge {
 }
 
 impl ApprovedContract {
-    #[doc = " # Errors"]
-    #[doc = " Returns [`ChallengeError::MissingProfile`] if any profile value is null."]
     #[allow(
         clippy::needless_pass_by_value,
         reason = "public compatibility signature"
@@ -150,8 +136,6 @@ impl ApprovedContract {
         })
     }
 
-    #[doc = " # Errors"]
-    #[doc = " Never fails on an approved handle."]
     pub fn challenge(
         &self,
         _source: &DefinitionSource,
@@ -165,10 +149,6 @@ impl ApprovedContract {
         })
     }
 
-    #[doc = " Retired v1 Quint obligation lowering shim retained for `norn-api`."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`ChallengeError::Closure`] because legacy Quint lowering is retired."]
     pub fn quint(
         &self,
         _source: &DefinitionSource,
@@ -179,7 +159,6 @@ impl ApprovedContract {
     }
 }
 
-#[doc = " Describe why a challenge exceeded limits."]
 #[must_use]
 pub fn describe_challenge_limit(
     _artifacts: &[ArtifactEnvelope],

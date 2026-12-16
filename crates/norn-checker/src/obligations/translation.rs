@@ -1,5 +1,3 @@
-#![doc = " Minimal compatibility shim for retired v1 SMT translation batches (`norn-api`)."]
-
 use super::Challenge;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

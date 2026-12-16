@@ -1,9 +1,3 @@
-#![doc = " Native Rust `@norn/authoring/v2` subcommands (`compile`, `fmt`) and in-process"]
-#![doc = " `check --source` / `check --artifacts` wiring `norn-authoring` with zero Node/Bun/`tsc`."]
-#![doc = ""]
-#![doc = " Retired v1 modes (`--pack-json`, `profile`, `question`, `dashboard`) return explicit"]
-#![doc = " retirement diagnostics while keeping CLI dispatch signatures intact."]
-
 pub(crate) mod base_packs;
 mod check_artifacts;
 mod compile_scope;
@@ -43,7 +37,6 @@ use self::ts::{TsCompileOptions, TsCompileTarget};
 
 pub(super) const MAX_CHECK_CONTEXT_BYTES: u64 = 16 * 1024 * 1024;
 
-#[doc = " Structured CLI execution result supporting exit codes `0` (ok), `1` (refusal), and `2` (usage/IO)."]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CommandOutput {
     pub(crate) stdout: String,
@@ -76,8 +69,6 @@ impl CommandOutput {
         }
     }
 
-    #[doc = " Attach a canonical `norn.cli.error/1` JSON error envelope on `stdout`"]
-    #[doc = " when a `--json` command fails without a structured stdout document."]
     pub(crate) fn with_json_error_envelope(mut self) -> Self {
         if self.exit_code != 0 && self.stdout.is_empty() && !self.stderr.is_empty() {
             let message = self.stderr.strip_prefix("norn: ").unwrap_or(&self.stderr);
@@ -99,7 +90,6 @@ impl CommandOutput {
     }
 }
 
-#[doc = " Internal authoring failure distinguishing compiler diagnostics (exit `1`) from usage/IO (exit `2`)."]
 pub(crate) enum AuthoringFailure {
     Diagnostics(String),
     Io(String),
@@ -220,7 +210,6 @@ pub(crate) struct DashboardArgs {
     pub(crate) tool_root: Option<PathBuf>,
 }
 
-#[doc = " Inputs for `norn check --source`."]
 pub(crate) struct CheckSourceRequest<'a> {
     pub(crate) source: &'a Path,
     pub(crate) context: Option<&'a Path>,
@@ -257,7 +246,6 @@ pub(super) struct CompileDirOptions<'a> {
 
 pub(super) struct CompileSourceOptions<'a> {
     pub(super) allow_empty: bool,
-    #[doc = " Absolute root that absolute source paths are made relative to in `provenance.sourcePath`."]
     pub(super) provenance_root: Option<&'a Path>,
 }
 
@@ -592,7 +580,6 @@ pub(super) fn compile_directory_pinned(
         .map_err(AuthoringFailure::Io)
 }
 
-#[doc = " Compile the artifacts and retained questions of one embedded-cell pack together."]
 pub(crate) fn compile_local_pack(
     args: &CompileArgs,
     boundary_root: Option<&Path>,
@@ -603,7 +590,6 @@ pub(crate) fn compile_local_pack(
     Ok((artifacts, budget.questions.take().unwrap_or_default()))
 }
 
-#[doc = " Compiles a `.ts` authoring file or directory to a canonical JSON artifact array."]
 pub(crate) fn compile_source_to_json(
     path: &Path,
     org: &str,
@@ -645,12 +631,10 @@ pub(crate) fn compile_source_to_json(
     }
 }
 
-#[doc = " Executes `norn compile`."]
 pub(crate) fn execute_compile(args: &CompileArgs) -> CommandOutput {
     execute_compile_with_boundary(args, None)
 }
 
-#[doc = " Executes `norn compile` confined strictly within `boundary_root`."]
 pub(crate) fn execute_compile_confined(args: &CompileArgs, boundary_root: &Path) -> CommandOutput {
     execute_compile_with_boundary(args, Some(boundary_root))
 }
@@ -679,26 +663,22 @@ fn execute_compile_with_boundary(
     }
 }
 
-#[doc = " Executes `norn fmt`."]
 pub(crate) fn execute_fmt(args: &FmtArgs) -> CommandOutput {
     fmt::execute_fmt(args)
 }
 
-#[doc = " Retired v1 `norn profile` subcommand."]
 pub(crate) fn execute_profile(_args: &ProfileArgs) -> CommandOutput {
     CommandOutput::usage_or_io_error(
         "`norn profile` is retired with the v1 authoring compiler; `@norn/authoring/v2` enforces its grammar directly during `norn compile` and `norn check --source`",
     )
 }
 
-#[doc = " Retired v1 `norn question` subcommand."]
 pub(crate) fn execute_question(_args: &QuestionArgs) -> CommandOutput {
     CommandOutput::usage_or_io_error(
         "`norn question` is retired with the v1 authoring compiler; use `Norn.view` in `@norn/authoring/v2`",
     )
 }
 
-#[doc = " Retired v1 `norn dashboard` subcommand."]
 pub(crate) fn execute_dashboard(_args: &DashboardArgs) -> CommandOutput {
     CommandOutput::usage_or_io_error(
         "`norn dashboard` is retired with the v1 authoring compiler; use `@norn/authoring/v2`",
@@ -832,13 +812,11 @@ fn compile_check_target(
     }
 }
 
-#[doc = " [`execute_check_source_run`] without the compiled candidate artifacts."]
 #[cfg(test)]
 pub(crate) fn execute_check_source(req: &CheckSourceRequest<'_>) -> CommandOutput {
     execute_check_source_run(req, crate::red_team::CheckPolicy::default()).output
 }
 
-#[doc = " Executes `norn check --source <PATH> [--org <ID> --env <ID>] [--context <FILE>] [--base <PATH>...]`."]
 pub(crate) fn execute_check_source_run(
     req: &CheckSourceRequest<'_>,
     policy: crate::red_team::CheckPolicy,

@@ -1,5 +1,3 @@
-#![doc = " `norn-cell`'s own suites that commit raw."]
-
 #[path = "../tests/builders.rs"]
 mod builders;
 #[path = "../tests/common/mod.rs"]

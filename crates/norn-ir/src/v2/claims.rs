@@ -1,5 +1,3 @@
-#![doc = " Durable resource claims and the v2 action contract that binds them."]
-
 use std::collections::BTreeSet;
 
 use schemars::JsonSchema;
@@ -7,7 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::entity_v2::object::ObjectTypeName;
 
-#[doc = " `actionVersion` of a v2 action contract."]
 pub const ACTION_V2_VERSION: &str = "2";
 
 #[doc = " The only `actionVersion` literal of an [`ActionContractV2`]."]
@@ -33,8 +30,6 @@ pub enum BindingMode {
 }
 
 impl BindingMode {
-    #[doc = " The primary resource is the first declared binding of the first"]
-    #[doc = " available mode in this order. Only that row receives the action permit."]
     pub const PRIMARY_ORDER: [Self; 3] = [Self::Consume, Self::Pin, Self::Produce];
 }
 

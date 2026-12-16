@@ -1,5 +1,3 @@
-#![doc = " Engine storage version stamp and admission checks (`STORAGE_VERSION = 14`)."]
-
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{SqlEngine, SqlValue, params};
@@ -74,7 +72,6 @@ fn order(cell: u32, writer: String, engine: EngineVersion) -> Result<Admission, 
     })
 }
 
-#[doc = " Decide what `engine` does with a cell carrying `stored`."]
 pub fn admit(stored: &StoredVersion, engine: EngineVersion) -> Result<Admission, CellError> {
     let (cell, writer) = match stored {
         StoredVersion::Fresh => return Ok(Admission::Fresh),
@@ -90,7 +87,6 @@ pub fn admit(stored: &StoredVersion, engine: EngineVersion) -> Result<Admission,
     order(cell, writer, engine)
 }
 
-#[doc = " Decide what `engine` does with an export written at `storage`."]
 pub fn admit_export(storage: Option<u32>, engine: EngineVersion) -> Result<Admission, CellError> {
     match storage {
         None => order(
@@ -103,7 +99,6 @@ pub fn admit_export(storage: Option<u32>, engine: EngineVersion) -> Result<Admis
     }
 }
 
-#[doc = " Read stored engine version without writing."]
 pub fn stored_version<E: SqlEngine>(engine: &E) -> Result<StoredVersion, CellError> {
     if engine
         .query_optional(
@@ -136,7 +131,6 @@ pub fn stored_version<E: SqlEngine>(engine: &E) -> Result<StoredVersion, CellErr
     }
 }
 
-#[doc = " Read-only admission check against [`THIS_ENGINE`]."]
 pub fn admission<E: SqlEngine>(engine: &E) -> Result<Admission, CellError> {
     admit(&stored_version(engine)?, THIS_ENGINE)
 }

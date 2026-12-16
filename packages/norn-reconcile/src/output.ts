@@ -3,6 +3,7 @@ import { deepEqual, EXPR_SYMBOL, hashInput } from "./diff.ts"
 import type { FQN } from "./fqn.ts"
 import type { ProviderMode } from "./state.ts"
 
+/** Required fields: `fqn`, `attr`, `path`, `computed`. */
 export interface RecordedRef {
   readonly fqn: FQN
   readonly attr: readonly string[]
@@ -10,11 +11,13 @@ export interface RecordedRef {
   readonly computed: boolean
 }
 
+/** Optional fields: `props`, `bindings`. */
 export interface PersistedRefs {
   readonly props?: readonly RecordedRef[] | undefined
   readonly bindings?: Readonly<Record<string, readonly RecordedRef[]>> | undefined
 }
 
+/** Required fields: `getOrCompute`, `get`, `has`, `clear`, `size`. */
 export interface ArtifactStoreShape {
   readonly getOrCompute: <A, E>(
     key: string,
@@ -30,6 +33,7 @@ export class ArtifactStore extends Context.Service<ArtifactStore, ArtifactStoreS
   "@norn/reconcile/ArtifactStore",
 ) {}
 
+/** Required fields: `store`, `layer`. */
 export interface ArtifactStoreHandle {
   readonly store: ArtifactStoreShape
   readonly layer: Layer.Layer<ArtifactStore>
@@ -85,6 +89,7 @@ export const makeArtifactStore: Effect.Effect<ArtifactStoreHandle> = Effect.sync
   }
 })
 
+/** Required fields: `kind`, `fqn`. Optional fields: `stables`, `_type`. */
 export interface ResourceExpr<A = Record<string, unknown>> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "resource"
@@ -93,6 +98,7 @@ export interface ResourceExpr<A = Record<string, unknown>> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `base`, `key`. Optional fields: `_type`. */
 export interface PropExpr<A = unknown> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "prop"
@@ -101,6 +107,7 @@ export interface PropExpr<A = unknown> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `base`, `fn`. Optional fields: `_type`. */
 export interface ApplyExpr<A = unknown> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "apply"
@@ -109,6 +116,7 @@ export interface ApplyExpr<A = unknown> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `base`, `fn`. Optional fields: `_type`. */
 export interface FlatMapExpr<A = unknown> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "flatMap"
@@ -117,6 +125,7 @@ export interface FlatMapExpr<A = unknown> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `items`. Optional fields: `_type`. */
 export interface AllExpr<A = readonly unknown[]> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "all"
@@ -124,6 +133,7 @@ export interface AllExpr<A = readonly unknown[]> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `value`. Optional fields: `_type`. */
 export interface LiteralExpr<A = unknown> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "literal"
@@ -131,6 +141,7 @@ export interface LiteralExpr<A = unknown> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `fqn`. Optional fields: `stack`, `stage`, `bound`, `_type`. */
 export interface RefExpr<A = Record<string, unknown>> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "ref"
@@ -141,6 +152,7 @@ export interface RefExpr<A = Record<string, unknown>> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `effect`, `cacheKey`. Optional fields: `base`, `_type`. */
 export interface EffectExpr<A = unknown, E = unknown> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "effect"
@@ -150,6 +162,7 @@ export interface EffectExpr<A = unknown, E = unknown> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `stack`. Optional fields: `stage`, `_type`. */
 export interface StackRefExpr<A = unknown> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "stackRef"
@@ -158,6 +171,7 @@ export interface StackRefExpr<A = unknown> {
   readonly _type?: () => A
 }
 
+/** Required fields: `kind`, `resourceType`, `query`. Optional fields: `mode`, `identityKeys`, `_type`. */
 export interface LookupExpr<A = Record<string, unknown>> {
   readonly [EXPR_SYMBOL]: true
   readonly kind: "lookup"

@@ -1,12 +1,3 @@
-#![doc = " `norn.live.v1` WebSocket live-read stream parity for `norn serve` and `norn dev`."]
-#![doc = ""]
-#![doc = " Implements RFC 6455 WebSocket upgrade and framing over `GET /v1/subscribe`:"]
-#![doc = " fail-closed auth before upgrade, `426 live.upgrade_required` for non-WebSocket"]
-#![doc = " callers, bounded concurrent sockets, `MAX_SUBSCRIPTIONS` per socket,"]
-#![doc = " `MAX_MESSAGE` / `MAX_PATH` caps, SHA-256 snapshot deduplication, verified-JWT"]
-#![doc = " expiry closure (`4401`) with fail-closed wall clock, interruptible incomplete"]
-#![doc = " frame reads, and clean drain (`1001`) on server shutdown."]
-
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::TcpStream;
@@ -26,17 +17,11 @@ use serde_json::value::RawValue;
 use super::dev_server::{route_request_outcome, wall_clock_ms};
 use super::http_wire::{HttpRequest, HttpResponse, parse_query, single_header, synthetic_refusal};
 
-#[doc = " Canonical live-read route matching `norn-cell-rivet`."]
 pub(super) const SUBSCRIBE_PATH: &str = "/v1/subscribe";
-#[doc = " WebSocket subprotocol for live-read streams."]
 const PROTOCOL: &str = "norn.live.v1";
-#[doc = " Maximum subscriptions held by one WebSocket connection."]
 const MAX_SUBSCRIPTIONS: usize = 8;
-#[doc = " Largest client WebSocket frame in UTF-8 bytes; larger closes with `1009`."]
 const MAX_MESSAGE: usize = 4096;
-#[doc = " Longest subscription path in bytes."]
 const MAX_PATH: usize = 512;
-#[doc = " Maximum concurrent live WebSocket connections served by one local process."]
 const MAX_LIVE_SOCKETS: usize = 64;
 const POLL_TIMEOUT: Duration = Duration::from_millis(25);
 const SHUTDOWN_POLL_SLICE: Duration = Duration::from_millis(50);
@@ -137,7 +122,6 @@ fn jwt_expired(authorization: &str, now_ms: u64) -> bool {
     jwt_expires_at_ms(authorization).is_some_and(|at| at <= now_ms)
 }
 
-#[doc = " Shared runtime references a live WebSocket connection reads and notifies."]
 pub(super) struct LiveRuntime<'a> {
     pub(super) cell: &'a LocalCell,
     pub(super) hub: &'a LiveHub,
@@ -145,15 +129,11 @@ pub(super) struct LiveRuntime<'a> {
     pub(super) on_commit: &'a dyn Fn(),
 }
 
-#[doc = " Authenticated identity bound to one live WebSocket connection."]
 pub(super) struct LiveCaller {
     pub(super) actor: Option<LocalActor>,
-    #[doc = " Present ONLY when authenticated via a verified JWKS JWT credential,"]
-    #[doc = " checked for expiry (`4401`). Static/dev tokens leave this `None`."]
     pub(super) jwt_authorization: Option<String>,
 }
 
-#[doc = " Shared commit-epoch counter and active-socket cap for live `WebSocket` connections."]
 #[derive(Default)]
 pub(super) struct LiveHub {
     epoch: AtomicU64,
@@ -196,7 +176,6 @@ impl Drop for SocketPermit {
     }
 }
 
-#[doc = " Refusal returned when a non-WebSocket request hits `GET /v1/subscribe`."]
 pub(super) fn upgrade_required_response() -> HttpResponse {
     synthetic_refusal(
         426,
@@ -207,14 +186,11 @@ pub(super) fn upgrade_required_response() -> HttpResponse {
     )
 }
 
-#[doc = " Whether `headers` asks for an HTTP/1.1 WebSocket upgrade."]
 pub(super) fn is_websocket_upgrade(headers: &BTreeMap<String, Vec<String>>) -> bool {
     single_header(headers, "upgrade")
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("websocket"))
 }
 
-#[doc = " Validate the upgrade handshake headers and optional scope parameters, returning"]
-#[doc = " the RFC 6455 `Sec-WebSocket-Accept` value and whether `norn.live.v1` was offered."]
 pub(super) fn prepare_upgrade(
     cell: &LocalCell,
     req: &HttpRequest,
@@ -305,7 +281,6 @@ fn check_optional_scope(cell: &LocalCell, req: &HttpRequest) -> Result<(), HttpR
     Ok(())
 }
 
-#[doc = " Write the `101 Switching Protocols` response and return a live-socket permit."]
 pub(super) fn complete_handshake(
     stream: &mut TcpStream,
     hub: &Arc<LiveHub>,
@@ -341,8 +316,6 @@ pub(super) fn complete_handshake(
     Ok(permit)
 }
 
-#[doc = " Run the `norn.live.v1` WebSocket loop until the client closes, its verified"]
-#[doc = " JWT expires, or the server begins shutting down (`stop`)."]
 pub(super) fn serve_live_socket(
     runtime: &LiveRuntime<'_>,
     stream: TcpStream,
@@ -871,7 +844,6 @@ fn write_ws_close(stream: &mut TcpStream, code: u16, reason: &str) -> std::io::R
     write_ws_frame(stream, 0x8, &payload)
 }
 
-#[doc = " RFC 6455 §4.2.2 `Sec-WebSocket-Accept` computation."]
 pub(super) fn ws_accept_key(key: &str) -> String {
     let mut input = Vec::with_capacity(key.len().saturating_add(WS_GUID.len()));
     input.extend_from_slice(key.as_bytes());
@@ -879,8 +851,6 @@ pub(super) fn ws_accept_key(key: &str) -> String {
     BASE64_STANDARD.encode(sha1_digest(&input))
 }
 
-#[doc = " RFC 3174 SHA-1 digest used exclusively for RFC 6455 WebSocket handshake"]
-#[doc = " (`Sec-WebSocket-Accept`), never for cryptographic security."]
 fn sha1_digest(input: &[u8]) -> [u8; 20] {
     let bit_len = u64::try_from(input.len())
         .unwrap_or(u64::MAX)

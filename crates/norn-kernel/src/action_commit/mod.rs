@@ -1,9 +1,3 @@
-#![doc = " The v2 action-commit pipeline (`@norn/authoring/v2`, `norn.v2/1.0.0`)."]
-#![doc = ""]
-#![doc = " Binds and authorizes declared rows, clears IFC labels before guards or"]
-#![doc = " claims answer, verifies lifecycles and write laws, and commits through"]
-#![doc = " [`CellHost::commit_v2`] with read, link, predicate, and claim CAS fences."]
-
 mod approval;
 #[allow(
     dead_code,
@@ -53,11 +47,6 @@ pub use types::{
     NamingSeriesInspectionRequest, OWNED_ROWS_TYPE, WriteValueReads, owned_rows_manifest_key,
 };
 
-#[doc = " Commits one authorized v2 action call."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " An [`ActionRefusal`]; nothing was committed."]
 pub fn commit_action<H>(
     host: &mut H,
     catalog: &TypeCatalog<'_>,
@@ -78,11 +67,6 @@ where
     })
 }
 
-#[doc = " Run a native v2 action through the intent fence without committing effects."]
-#[doc = " An identical, authorized replay is also admissible."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns the same refusal as execution up to the commit boundary."]
 pub fn preflight_action<H>(
     host: &mut H,
     catalog: &TypeCatalog<'_>,
@@ -149,8 +133,6 @@ fn recorded_call(state: &FactState) -> Recorded<ActionCallRecord> {
     }
 }
 
-#[doc = " The replay of an already committed call under the same key, or `None`"]
-#[doc = " when no call was committed under it."]
 fn replay<X>(
     recorded: &FactState,
     call: &ActionCallRecord,

@@ -1,12 +1,3 @@
-#![doc = " Typed client codegen: renders the signed `generated/norn.ts` module behind"]
-#![doc = " `@norn/authoring/client` (`createNornClient`) from compiled v2 envelopes."]
-#![doc = " The module includes type-only API documentation and one"]
-#![doc = " row type (marked properties are `Masked` and list their markings),"]
-#![doc = " branded id codec and row decoder per object type, one typed caller (with"]
-#![doc = " its consumption mode and required confirmation) and refusal union per"]
-#![doc = " action, and one row type and `view.<name>` query per view, all read from"]
-#![doc = " each envelope's v2 extension slot."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
@@ -14,7 +5,6 @@ use sha2::{Digest as _, Sha256};
 
 use super::envelope::EXTENSION_KEY;
 
-#[doc = " One decoded client field (`FieldSchema` in `@norn/authoring/client`)."]
 #[derive(Clone)]
 enum Field {
     Plain(String),
@@ -41,7 +31,6 @@ type Fields = BTreeMap<String, Field>;
 struct Object {
     fields: Fields,
     markings: BTreeMap<String, Vec<String>>,
-    #[doc = " The index of its mode in [`CONSUMPTION`]."]
     consumption: usize,
 }
 
@@ -49,16 +38,12 @@ struct Action {
     ids: Vec<(String, String)>,
     input: Fields,
     refusals: BTreeMap<String, Fields>,
-    #[doc = " The object types of its `consume` bindings."]
     consumes: Vec<String>,
-    #[doc = " The index in [`CONFIRMATION`] its declared effects alone require."]
     confirmation: usize,
 }
 
-#[doc = " The object consumption modes, least to most strict."]
 const CONSUMPTION: [&str; 3] = ["unrestricted", "affine", "linear"];
 
-#[doc = " The confirmations a UI asks for before a call, least to most strict."]
 const CONFIRMATION: [&str; 3] = ["none", "click", "typed"];
 
 struct View {
@@ -67,26 +52,14 @@ struct View {
     max_limit: u64,
 }
 
-#[doc = " JavaScript reserved words and strict-mode restricted names, which no"]
-#[doc = " generated export may take."]
 const RESERVED: &str = "arguments await break case catch class const continue debugger default \
     delete do else enum eval export extends false finally for function if implements import in \
     instanceof interface let new null package private protected public return static super switch \
     this throw true try typeof var void while with yield";
 
-#[doc = " The names the module imports, which no generated export may shadow."]
 const IMPORTED: &str =
     "actionCaller objectDecoder objectIdOf viewQuery CalendarDate Decimal Masked ObjectId";
 
-#[doc = " The signed `generated/norn.ts` of the v2 envelopes in `artifacts`; `from`"]
-#[doc = " names the authoring module in the header."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns a message when an envelope's v2 extension is malformed, `from`"]
-#[doc = " holds a line terminator, an object or action name is not dot-separated"]
-#[doc = " ASCII identifiers, or two exports would share a name or take a reserved"]
-#[doc = " one."]
 #[allow(
     clippy::too_many_lines,
     reason = "existing v2 client renderer preserved intact"
@@ -343,7 +316,6 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
     Ok(format!("export type $NornGenerated = {header}\n{body}"))
 }
 
-#[doc = " Accept dot-separated ASCII identifiers for well-formed exports."]
 fn checked(name: &str) -> Result<&str, String> {
     let identifier = |segment: &str| {
         let mut chars = segment.chars();
@@ -359,8 +331,6 @@ fn checked(name: &str) -> Result<&str, String> {
     }
 }
 
-#[doc = " Record `names` as exports, refusing a duplicate, an imported or a"]
-#[doc = " reserved name."]
 fn exports_once(
     exports: &mut BTreeSet<String>,
     names: impl IntoIterator<Item = String>,
@@ -400,7 +370,6 @@ fn text(value: &Value, what: &str) -> Result<String, String> {
         .ok_or_else(|| format!("client schema: {what} must be a string"))
 }
 
-#[doc = " The index of `mode` in [`CONSUMPTION`]."]
 fn consumption_rank(mode: &str) -> Result<usize, String> {
     CONSUMPTION
         .iter()
@@ -412,7 +381,6 @@ fn number(value: &Value) -> u64 {
     value.as_u64().unwrap_or_default()
 }
 
-#[doc = " The client field of one serialized `CoreType`."]
 fn field(ty: &Value) -> Result<Field, String> {
     let bounds = |spec: &Value| -> Result<Bounds, String> {
         Ok(Bounds {
@@ -472,12 +440,10 @@ fn link_field(link: &Value) -> Result<Field, String> {
     })
 }
 
-#[doc = " `JSON.stringify` of a string."]
 fn quote(text: &str) -> String {
     Value::String(text.to_owned()).to_string()
 }
 
-#[doc = " `JSON.stringify` of one field, members in the client's key order."]
 fn literal(field: &Field) -> String {
     let bounds = |b: &Bounds| {
         format!(
@@ -524,7 +490,6 @@ fn fields_literal(fields: &Fields) -> String {
     format!("{{{}}}", members.join(","))
 }
 
-#[doc = " The TypeScript type of a decoded field; records the brand types it needs."]
 fn type_of(field: &Field, uses: &mut BTreeSet<&'static str>) -> String {
     match field {
         Field::Plain(kind) => match kind.as_str() {
@@ -571,7 +536,6 @@ fn shape(fields: &Fields, uses: &mut BTreeSet<&'static str>, indent: &str) -> St
     marked_shape(fields, &BTreeMap::new(), uses, indent)
 }
 
-#[doc = " The members of `fields` with `Masked` types for marked properties."]
 fn marked_shape(
     fields: &Fields,
     markings: &BTreeMap<String, Vec<String>>,
@@ -619,7 +583,6 @@ fn render_object(name: &str, object: &Object, uses: &mut BTreeSet<&'static str>)
     row + &codec
 }
 
-#[doc = " The union of every refusal `id` may raise, each with its typed payload."]
 fn render_refusals(id: &str, action: &Action, uses: &mut BTreeSet<&'static str>) -> String {
     let local = pascal(local_name(id));
     let doc = format!("export type {local}Refusal =");
@@ -644,10 +607,6 @@ fn render_refusals(id: &str, action: &Action, uses: &mut BTreeSet<&'static str>)
     format!("{doc}\n{}", arms.join("\n"))
 }
 
-#[doc = " ACTION-CATALOG-UI-1: the strictest consumption mode of the object types"]
-#[doc = " `action` consumes, and how a UI confirms it: by typing for a destructive or"]
-#[doc = " irreversible effect; by a click when it consumes a restricted object,"]
-#[doc = " moves a ledgered quantity, issues a command or moves money; else not at all."]
 fn action_meta(action: &Action, objects: &BTreeMap<String, Object>) -> String {
     let consumption = action
         .consumes
@@ -714,7 +673,6 @@ fn local_name(qualified: &str) -> &str {
         .map_or(qualified, |(_, local)| local)
 }
 
-#[doc = " `name` with each leading, `_`- or `.`-led ASCII alphanumeric capitalized and its separator dropped."]
 fn pascal(name: &str) -> String {
     let mut out = String::new();
     let mut chars = name.chars().peekable();
@@ -774,7 +732,6 @@ fn is_typed_ui(root: &Value) -> bool {
     })
 }
 
-#[doc = " A bare property key when `name` is an identifier, else its JSON string."]
 fn key(name: &str) -> String {
     let mut chars = name.chars();
     let ident = chars

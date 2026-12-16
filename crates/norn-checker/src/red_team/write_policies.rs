@@ -8,12 +8,10 @@ use super::{
     reads::action_written_types, type_governed_subjects,
 };
 
-#[doc = " A mutation of a governed or stateful entity with no declared access coverage."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MissingWritePolicyFinding {
     pub action_id: String,
     pub object_type: String,
-    #[doc = " Governance signals found on the target, including lifecycle property ids."]
     pub reasons: Vec<String>,
 }
 

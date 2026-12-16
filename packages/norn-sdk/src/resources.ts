@@ -35,9 +35,11 @@ export type ObjectFilter<F> = {
   }[Comparable<F>][]
 }
 
+/** Optional fields: `signal`. */
 export interface ReadOptions {
   readonly signal?: AbortSignal
 }
+/** Optional fields: `after`, `limit`, `sort`, `filter`. */
 export interface ObjectQueryOptions<F> extends ReadOptions {
   readonly after?: string
   readonly limit?: number

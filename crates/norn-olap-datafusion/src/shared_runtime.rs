@@ -1,6 +1,3 @@
-#![doc = " Shared bounded `DataFusion` `RuntimeEnv`, `SessionState` template, process-wide"]
-#![doc = " memory admission controller, and reusable Tokio runtime bridge."]
-
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -16,13 +13,10 @@ use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
 use datafusion::execution::session_state::SessionStateBuilder;
 use datafusion::prelude::{SessionConfig, SessionContext};
 
-#[doc = " Default process-wide memory ceiling shared by auxiliary OLAP contexts"]
-#[doc = " (`TelemetryQuerySession`, `DataFusionWarehouseDriver`, and `compose`)."]
 pub(crate) const DEFAULT_GLOBAL_MEMORY_BYTES: usize = 256_usize * 1024 * 1024;
 
 const TOP_CONSUMERS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(15);
 
-#[doc = " Construct a bounded `TrackConsumersPool<FairSpillPool>` with per-consumer OOM attribution."]
 #[must_use]
 pub(crate) fn new_bounded_pool(memory_bytes: usize) -> Arc<dyn MemoryPool> {
     Arc::new(TrackConsumersPool::new(
@@ -31,15 +25,12 @@ pub(crate) fn new_bounded_pool(memory_bytes: usize) -> Arc<dyn MemoryPool> {
     ))
 }
 
-#[doc = " Shared process-wide bounded memory pool for read-only OLAP contexts."]
 #[must_use]
 pub(crate) fn global_memory_pool() -> Arc<dyn MemoryPool> {
     static POOL: OnceLock<Arc<dyn MemoryPool>> = OnceLock::new();
     Arc::clone(POOL.get_or_init(|| new_bounded_pool(DEFAULT_GLOBAL_MEMORY_BYTES)))
 }
 
-#[doc = " Shared process-wide `RuntimeEnv` with bounded `TrackConsumersPool<FairSpillPool>`"]
-#[doc = " and disk spill disabled for auxiliary read-only sessions."]
 #[must_use]
 pub(crate) fn global_runtime_env() -> Arc<RuntimeEnv> {
     static ENV: OnceLock<Arc<RuntimeEnv>> = OnceLock::new();
@@ -53,8 +44,6 @@ pub(crate) fn global_runtime_env() -> Arc<RuntimeEnv> {
     }))
 }
 
-#[doc = " Atomic byte-budget controller preventing `Q × M` concurrent retained-batch overshoot"]
-#[doc = " across scans and compose executions."]
 #[derive(Debug)]
 pub(crate) struct MemoryAdmission {
     limit: usize,
@@ -70,14 +59,12 @@ impl MemoryAdmission {
         })
     }
 
-    #[doc = " Process-wide admission controller shared across auxiliary OLAP executions."]
     #[must_use]
     pub(crate) fn global() -> Arc<Self> {
         static GLOBAL: OnceLock<Arc<MemoryAdmission>> = OnceLock::new();
         Arc::clone(GLOBAL.get_or_init(|| Self::new(DEFAULT_GLOBAL_MEMORY_BYTES)))
     }
 
-    #[doc = " Attempt to reserve `bytes` under `self.limit` (and an optional tighter `cap`)."]
     pub(crate) fn try_reserve(
         self: &Arc<Self>,
         bytes: usize,
@@ -117,7 +104,6 @@ impl MemoryAdmission {
     }
 }
 
-#[doc = " RAII lease releasing reserved bytes back to its [`MemoryAdmission`] on drop."]
 #[derive(Debug)]
 pub(crate) struct MemoryLease {
     admission: Arc<MemoryAdmission>,
@@ -143,7 +129,6 @@ impl Drop for MemoryLease {
     }
 }
 
-#[doc = " Process-wide `SessionState` template amortizing `DataFusion` built-in function registration."]
 #[must_use]
 pub(crate) fn session_state_template() -> &'static SessionState {
     static TEMPLATE: OnceLock<SessionState> = OnceLock::new();
@@ -155,7 +140,6 @@ pub(crate) fn session_state_template() -> &'static SessionState {
     })
 }
 
-#[doc = " Fresh empty isolated catalog list derived from `template`."]
 #[must_use]
 pub(crate) fn fresh_catalog_list(template: &SessionState) -> Arc<dyn CatalogProviderList> {
     let opts = &template.config().options().catalog;
@@ -167,8 +151,6 @@ pub(crate) fn fresh_catalog_list(template: &SessionState) -> Arc<dyn CatalogProv
     list
 }
 
-#[doc = " Build an ephemeral `SessionContext` cloning the cached `SessionState` template"]
-#[doc = " with an isolated fresh catalog and the supplied bounded `RuntimeEnv`."]
 #[must_use]
 pub(crate) fn build_context(runtime: Arc<RuntimeEnv>, config: SessionConfig) -> SessionContext {
     let template = session_state_template();
@@ -273,8 +255,6 @@ mod native_rt {
         })
     }
 
-    #[doc = " Execute a `'static` future on a reusable Tokio runtime without spawning"]
-    #[doc = " per-query OS threads or rebuilding Tokio runtimes."]
     pub(crate) fn block_on_static<F>(future: F) -> Result<F::Output, String>
     where
         F: std::future::Future + Send + 'static,
@@ -287,8 +267,6 @@ mod native_rt {
         }
     }
 
-    #[doc = " Execute a borrowed future using the thread-local cached Tokio runtime when"]
-    #[doc = " outside Tokio, avoiding OS thread and runtime churn on synchronous paths."]
     pub(crate) fn block_on_borrowed<F>(future: F) -> Result<F::Output, String>
     where
         F: std::future::Future + Send,

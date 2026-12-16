@@ -1,20 +1,3 @@
-#![doc = " Localized labels: presentation metadata kept outside every identity digest"]
-#![doc = " (LABEL-LOCALE-1)."]
-#![doc = ""]
-#![doc = " A `labels` artifact maps canonical definition ids (an object type, a"]
-#![doc = " property, an enum value, an action, a rule, a law or a page) to"]
-#![doc = " human-readable labels and descriptions per BCP 47 locale tag. Labels live in"]
-#![doc = " their own artifact kind rather than in the definitions they describe, so"]
-#![doc = " they cannot reach an object definition, a law, a rule, the cell model hash"]
-#![doc = " or any digest computed from those: localizing never changes an artifact"]
-#![doc = " hash, a model hash or evidence identity. A label catalog is itself a"]
-#![doc = " governed artifact with its own hash and history."]
-#![doc = ""]
-#![doc = " Catalogs layer: a downstream pack (a tenant or locale pack) may add or"]
-#![doc = " replace labels for upstream definitions without touching them. For one"]
-#![doc = " target and locale, a candidate catalog's label replaces the installed"]
-#![doc = " base's; two candidate catalogs in the same layer that label the same target and locale"]
-#![doc = " are refused (`norn-checker`), never resolved by order."]
 use crate::i18n::LocaleText;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -60,9 +43,6 @@ pub enum LabelTarget {
 }
 
 impl LabelTarget {
-    #[doc = " A stable lookup key for the target, e.g. `property:sales.Invoice.total`"]
-    #[doc = " or `enumValue:sales.Invoice.status=draft`. Property ids contain no `.`"]
-    #[doc = " and the enum value comes last, so the key splits back unambiguously."]
     #[must_use]
     pub fn key(&self) -> String {
         match self {
@@ -219,7 +199,6 @@ crate::members::ir_types! {
 }
 
 impl LabelCatalogRoot {
-    #[doc = " Precedence shared by label admission and presentation. Legacy catalogs are base."]
     #[must_use]
     pub fn layer_rank(&self) -> u8 {
         if let Some(ext) = &self.extensions
@@ -236,8 +215,6 @@ impl LabelCatalogRoot {
     }
 }
 
-#[doc = " Whether `tag` is a well-formed BCP 47 language tag (RFC 5646 syntax, not"]
-#[doc = " registry membership). The same rule the law and question wording use."]
 #[must_use]
 pub fn is_valid_locale_tag(tag: &str) -> bool {
     const IRREGULAR: &[&str] = &[
@@ -321,30 +298,17 @@ pub fn is_valid_locale_tag(tag: &str) -> bool {
     true
 }
 
-#[doc = " One locale's resolved label for one target."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedLabel {
-    #[doc = " The label text."]
     pub label: String,
-    #[doc = " The description, when the winning layer gives one for this locale."]
     pub description: Option<String>,
-    #[doc = " The winning layer's review state for this locale."]
     pub review: LabelReview,
-    #[doc = " The winning layer's aliases for this locale."]
     pub aliases: Vec<String>,
-    #[doc = " The winning layer's plural forms for this locale."]
     pub plural: Option<PluralForms>,
 }
 
-#[doc = " Resolved labels: target → locale tag → label."]
 pub type ResolvedLabels = BTreeMap<LabelTarget, BTreeMap<String, ResolvedLabel>>;
 
-#[doc = " Resolve layered catalogs, lowest precedence first (the installed base,"]
-#[doc = " then each downstream layer). For one target and locale (compared ignoring"]
-#[doc = " case), the last layer that labels it supplies the label, description and"]
-#[doc = " review state, aliases and plural forms together; a locale no later layer labels keeps its earlier"]
-#[doc = " label, so layering never drops a locale. Within one layer, admission"]
-#[doc = " refuses a target that is labelled twice in one locale."]
 #[must_use]
 pub fn resolve<'a>(layers: impl IntoIterator<Item = &'a LabelCatalogRoot>) -> ResolvedLabels {
     let mut resolved = ResolvedLabels::new();
@@ -388,7 +352,6 @@ fn lookup_locale<'a, T>(map: &'a BTreeMap<String, T>, tag: &str) -> Option<&'a T
         .map(|(_, value)| value)
 }
 
-#[doc = " Union glossary terms in lexical order, with the last layer winning by term."]
 #[must_use]
 pub fn resolve_glossary<'a>(
     layers: impl IntoIterator<Item = &'a LabelCatalogRoot>,

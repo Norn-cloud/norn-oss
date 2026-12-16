@@ -1,4 +1,3 @@
-#![doc = " HOST-READ-1: default denial, joint gates and physical-scope correspondence."]
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(clippy::expect_used, reason = "read authority conformance fixtures")]
 use ReadCapability::{Population, Sources, Values};

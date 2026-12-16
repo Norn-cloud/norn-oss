@@ -1,6 +1,3 @@
-#![doc = " Match tables over typed scrutinees, their patterns, and the coverage"]
-#![doc = " report the checker computes for them."]
-
 use std::collections::BTreeSet;
 
 use schemars::JsonSchema;

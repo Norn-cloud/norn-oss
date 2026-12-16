@@ -1,6 +1,3 @@
-#![doc = " Exact posting-leg contracts used by generic cell admission."]
-#![doc = " This module contains no accounting calendar, journal state or inventory authority."]
-
 use crate::PropertyId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -104,7 +101,6 @@ pub enum AccountingError {
 }
 
 impl AccountingError {
-    #[doc = " Stable machine-readable result code."]
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {

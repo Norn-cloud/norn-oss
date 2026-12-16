@@ -1,4 +1,3 @@
-#![doc = " `norn-checker`: shared contract/lifecycle diagnostics (Ring 0)."]
 #![deny(clippy::disallowed_types)]
 
 pub mod admission_analysis;
@@ -141,7 +140,6 @@ pub use tool_effect::{
 };
 pub use typed_roots::{decode_artifact_json, decode_artifact_json_owned};
 
-#[doc = " Check one artifact envelope and return every finding in the checker [`Diagnostic`] model."]
 #[must_use]
 pub fn check_artifact(artifact: &norn_ir::ArtifactEnvelope) -> Vec<Diagnostic> {
     let (legacy, locations) = crate::envelope::collect_artifact_diagnostics(artifact);
@@ -153,7 +151,6 @@ pub fn check_artifact(artifact: &norn_ir::ArtifactEnvelope) -> Vec<Diagnostic> {
     expression_diagnostics::convert(artifact, legacy, locations, document.as_ref())
 }
 
-#[doc = " Decode an artifact envelope from its wire JSON and check it."]
 #[must_use]
 pub fn check_artifact_json(value: &serde_json::Value) -> Vec<Diagnostic> {
     match decode_artifact_json(value) {
@@ -172,7 +169,6 @@ pub fn check_artifact_json(value: &serde_json::Value) -> Vec<Diagnostic> {
     }
 }
 
-#[doc = " Whether `text` is a timestamp the engine admits (RFC 3339 subset)."]
 #[must_use]
 pub fn is_canonical_timestamp(text: &str) -> bool {
     norn_expr::temporal::canonical_timestamp(text).is_ok()

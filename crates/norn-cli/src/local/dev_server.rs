@@ -1,5 +1,3 @@
-#![doc = " `norn dev` and shared HTTP/1.1 + `norn.live.v1` WebSocket server loop over `LocalCell`."]
-
 use std::io::{BufReader, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -70,7 +68,6 @@ pub(crate) struct DevArgs {
     pub(crate) clock_ms: Option<u64>,
 }
 
-#[doc = " Parse `--bind`, refusing non-loopback addresses unless `allow_non_loopback` is set."]
 pub(super) fn parse_bind(bind: &str, allow_non_loopback: bool) -> Result<SocketAddr, String> {
     let addr: SocketAddr = bind
         .parse()
@@ -83,8 +80,6 @@ pub(super) fn parse_bind(bind: &str, allow_non_loopback: bool) -> Result<SocketA
     Ok(addr)
 }
 
-#[doc = " The app pack `norn dev` installs: `--source` or `--artifacts`, else the app"]
-#[doc = " rooted at `dir` when it holds a `norn.json` manifest."]
 pub(super) fn dev_app_pack(pack: &DevPackArgs, dir: &Path) -> Option<PackInput> {
     if let Some(source) = &pack.source {
         return Some(PackInput::Source(source.clone()));
@@ -97,8 +92,6 @@ pub(super) fn dev_app_pack(pack: &DevPackArgs, dir: &Path) -> Option<PackInput> 
         .then(|| PackInput::Source(dir.to_path_buf()))
 }
 
-#[doc = " Result of routing one HTTP request, including whether any cell commit landed"]
-#[doc = " (independently of the final HTTP status code)."]
 pub(super) struct RoutedResponse {
     pub(super) response: HttpResponse,
     pub(super) committed: bool,
@@ -113,8 +106,6 @@ impl RoutedResponse {
     }
 }
 
-#[doc = " Dispatch, live-WebSocket authentication, and optional periodic WAL"]
-#[doc = " maintenance hooks shared by `norn dev` and `norn serve`."]
 pub(super) struct ServeHooks<'a> {
     pub(super) dispatch: &'a (dyn Fn(&HttpRequest) -> RoutedResponse + Sync),
     pub(super) live_auth: &'a (dyn Fn(&HttpRequest) -> Result<LiveCaller, HttpResponse> + Sync),
@@ -169,11 +160,6 @@ fn run_maintenance_loop(
     }
 }
 
-#[doc = " Serve `listener` on a bounded worker pool with a WAL-maintenance thread and"]
-#[doc = " scoped `norn.live.v1` WebSocket threads until `stop` is set (and a connection"]
-#[doc = " wakes the accept loop); queued, in-flight, and live connections drain before"]
-#[doc = " this returns. Fails closed before serving if WAL maintenance is configured"]
-#[doc = " and its background thread cannot start."]
 pub(super) fn serve_listener(
     listener: &TcpListener,
     cell: &LocalCell,
@@ -331,12 +317,6 @@ fn handle_live_upgrade(
     Ok(())
 }
 
-#[doc = " Determine whether a routed request committed durable cell state."]
-#[doc = ""]
-#[doc = " Observes `head_commit_seq` and `active_definitions_version` advancement"]
-#[doc = " independently of HTTP response status so that an action or definition commit"]
-#[doc = " still advances live subscribers and WAL checkpoint accounting even if a"]
-#[doc = " subsequent receipt/read step fails."]
 pub(super) fn commit_observed(
     before_commit: Option<u64>,
     after_commit: Option<u64>,
@@ -363,9 +343,6 @@ fn route_may_commit(req: &HttpRequest) -> bool {
         || !matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS")
 }
 
-#[doc = " Route one validated, authenticated request against `cell` as `actor`"]
-#[doc = " (shared by `norn dev`, `norn serve`, and `norn.live.v1`), reporting whether"]
-#[doc = " any durable commit landed independently of HTTP response status."]
 pub(super) fn route_request_outcome(
     cell: &LocalCell,
     req: &HttpRequest,
@@ -409,7 +386,6 @@ pub(super) fn route_request_outcome(
     }
 }
 
-#[doc = " Execute `norn dev` over the local HTTP/1.1 + `norn.live.v1` WebSocket server."]
 pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
     let addr = match parse_bind(&args.bind, false) {
         Ok(addr) => addr,

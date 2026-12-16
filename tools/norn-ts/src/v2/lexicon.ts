@@ -19,6 +19,7 @@ export type LabelTarget =
   | { readonly kind: "page"; readonly widgetId: string; readonly pageId: string }
   | { readonly kind: "uiString"; readonly namespace: string; readonly contentHash: string }
 
+/** Optional fields: `zero`, `one`, `two`, `few`, `many`, `other`. */
 export interface PluralForms {
   readonly zero?: string
   readonly one?: string
@@ -32,12 +33,14 @@ export type GlossaryMode =
   | { readonly kind: "do_not_translate" | "DoNotTranslate" }
   | { readonly kind: "fixed" | "Fixed"; readonly byLocale: LocaleText }
 
+/** Required fields: `term`, `mode`. Optional fields: `caseSensitive`. */
 export interface GlossaryLock {
   readonly term: string
   readonly mode: GlossaryMode
   readonly caseSensitive?: boolean
 }
 
+/** Required fields: `target`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. */
 export interface LexiconEntry {
   readonly target: LabelTarget
   readonly label: LocaleText
@@ -48,6 +51,7 @@ export interface LexiconEntry {
   readonly plural?: Readonly<Record<string, PluralForms>>
 }
 
+/** Required fields: `namespace`, `contentHash`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. */
 export interface LexiconUiString {
   readonly namespace: string
   readonly contentHash: string
@@ -59,6 +63,7 @@ export interface LexiconUiString {
   readonly plural?: Readonly<Record<string, PluralForms>>
 }
 
+/** Required fields: `id`. Optional fields: `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. */
 export interface LexiconSpec<Id extends string = string> {
   readonly id: Id
   readonly title?: string
@@ -72,6 +77,7 @@ export interface LexiconSpec<Id extends string = string> {
   readonly glossary?: ReadonlyArray<GlossaryLock>
 }
 
+/** Required fields: `kind`, `id`, `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. */
 export interface LexiconDef<Id extends string = string> {
   readonly kind: "lexicon"
   readonly id: Id

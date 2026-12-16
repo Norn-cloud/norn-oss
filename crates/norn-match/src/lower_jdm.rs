@@ -1,22 +1,3 @@
-#![doc = " Lowers JDM decision tables with typed literal [`CoreProgram`] cells to v2"]
-#![doc = " [`MatchTable`]s, so `norn-match` can prove coverage, reachability and"]
-#![doc = " `unique` disjointness and compile a decision DAG."]
-#![doc = ""]
-#![doc = " One input column becomes one match column of the caller-supplied"]
-#![doc = " [`CoreType`]; one row becomes one unguarded arm in row order. An absent"]
-#![doc = " input cell is a wildcard (`_`). Present input cells are typed"]
-#![doc = " [`CoreProgram`]s over `Param(0)` named `\"$\"`: `null` checks on `option`"]
-#![doc = " columns, boolean equality/negation, numeric comparisons and bounded"]
-#![doc = " intervals, or equality/disjunction over text/enum literals. Open numeric"]
-#![doc = " bounds become the nearest unit at the column scale. Malformed present cells"]
-#![doc = " and inputs without a strict field path are refused with a [`LowerError`]."]
-#![doc = " A `collect` table lowers to a `collect` match table."]
-#![doc = ""]
-#![doc = " An arm yields the row ordinal, one literal, or a closed record of literals"]
-#![doc = " for multiple distinct flat output fields. Nested paths and array-collect"]
-#![doc = " destinations do not describe flat records. Slots are unique across arms;"]
-#![doc = " callers embedding the table in a larger program must renumber the ids."]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -29,78 +10,49 @@ use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
 use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 
-#[doc = " A lowered decision table: the match table and each arm's row `_id`."]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoweredTable {
-    #[doc = " The match table; arm `i` is row `i`."]
     pub table: MatchTable,
-    #[doc = " Row `_id`s by arm position."]
     pub rows: Vec<String>,
 }
 
-#[doc = " Why a cell has no pattern."]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CellReason {
-    #[doc = " The cell is not one of the literal unary tests this lowering reads."]
     NotLiteral,
-    #[doc = " The test does not fit the column type."]
     ColumnType,
-    #[doc = " A bound is malformed, or a point is not a value at the column scale."]
     Unrepresentable,
 }
 
-#[doc = " Why a decision table has no match-table form."]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LowerError {
-    #[doc = " A blank, reserved or repeated input id."]
     InvalidInput {
-        #[doc = " Column identifier."]
         id: String,
     },
-    #[doc = " A cell outside the declared columns would otherwise be silently dropped."]
     UnknownColumn {
-        #[doc = " Row identifier."]
         row: String,
-        #[doc = " Undeclared key."]
         column: String,
     },
-    #[doc = " A record needs distinct, nonempty ids and flat scalar fields."]
     InvalidOutput {
-        #[doc = " Column identifier."]
         id: String,
-        #[doc = " Declared destination."]
         field: String,
     },
-    #[doc = " One column type per input is required."]
     ColumnCount {
-        #[doc = " Table inputs."]
         inputs: usize,
-        #[doc = " Column types given."]
         columns: usize,
     },
-    #[doc = " The selector is missing or is not a direct field path."]
     ExpressionColumn {
-        #[doc = " The input id."]
         input: String,
     },
-    #[doc = " No column type is given for the input's field path."]
     MissingColumnType {
-        #[doc = " The input id."]
         input: String,
     },
-    #[doc = " The cell has no pattern."]
     UnsupportedCell {
-        #[doc = " The row `_id`."]
         row: String,
-        #[doc = " The input id."]
         input: String,
-        #[doc = " The cell summary."]
         cell: String,
-        #[doc = " Why it has no pattern."]
         reason: CellReason,
     },
-    #[doc = " The row count exceeds the arm id space."]
     TooManyRows,
 }
 
@@ -147,12 +99,6 @@ impl fmt::Display for LowerError {
 
 impl std::error::Error for LowerError {}
 
-#[doc = " Lower `content` with one column type per input, in input order."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " [`LowerError`] for a column count mismatch, ambiguous outputs, or a cell"]
-#[doc = " outside the typed literal pattern grammar."]
 pub fn lower_decision_table(
     content: &JdmDecisionTableContent,
     columns: &[CoreType],
@@ -233,8 +179,6 @@ pub fn lower_decision_table(
     })
 }
 
-#[doc = " Lower every decision table node of `graph`, typing each input by its"]
-#[doc = " field path in `types`. Results are keyed by node id in graph order."]
 #[must_use]
 pub fn lower_graph(
     graph: &JdmGraph,
@@ -282,7 +226,6 @@ fn validate_keys(row: &JdmTableRow, ids: &BTreeSet<&str>) -> Result<(), LowerErr
     Ok(())
 }
 
-#[doc = " Allocate one slot per literal and a final record slot for multi-output rows."]
 fn row_body(row: &JdmTableRow, outputs: &[JdmTableOutput], slot: u32) -> Result<Block, LowerError> {
     let literal = |output: &JdmTableOutput, id| {
         let Some(program) = row.cells.get(&output.id) else {
@@ -353,8 +296,6 @@ fn row_body(row: &JdmTableRow, outputs: &[JdmTableOutput], slot: u32) -> Result<
     })
 }
 
-#[doc = " Check the source coefficient before rounding an endpoint onto a column"]
-#[doc = " grid. Otherwise an out-of-range literal can become a plausible bound."]
 fn literal_scale(text: &str) -> Option<u8> {
     if !norn_ir::Decimal::is_wire_decimal(text) {
         return None;
@@ -364,7 +305,6 @@ fn literal_scale(text: &str) -> Option<u8> {
     DecimalTy::fits_exact(to_units(text, scale, Round::Floor)?, scale).then_some(scale)
 }
 
-#[doc = " The exact type and value of a literal output cell [`CoreProgram`]."]
 fn output_literal(program: &CoreProgram) -> Option<(CoreType, Literal)> {
     if !program.params.is_empty() || !program.tables.is_empty() {
         return None;
@@ -422,8 +362,6 @@ fn output_literal(program: &CoreProgram) -> Option<(CoreType, Literal)> {
     }
 }
 
-#[doc = " Only dotted names have a stable field identity in the column type map."]
-#[doc = " Expressions, shared subjects and callback references require evaluation."]
 fn field_segment(segment: &str) -> bool {
     let mut bytes = segment.bytes();
     !matches!(
@@ -496,7 +434,6 @@ fn param_matches_column(param: &CoreType, column: &CoreType) -> bool {
     }
 }
 
-#[doc = " Structural SSA view of a pure unary-test [`Block`]."]
 #[derive(Clone)]
 struct Scope<'a> {
     bindings: BTreeMap<ValueId, &'a Let>,

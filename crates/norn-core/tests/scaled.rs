@@ -1,5 +1,3 @@
-#![doc = " `norn_core::scaled` quotient, rescale and wrapper agreement over exhaustive finite"]
-#![doc = " domains; the delegated primitives carry Verus proofs."]
 use super::programs::{dec_of, number, root};
 use Rounding::{Floor, HalfAwayFromZero, HalfEven, Refuse, TowardZero};
 use norn_core::Dec;

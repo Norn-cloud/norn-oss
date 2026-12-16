@@ -22,10 +22,12 @@ Verus, Spock, and cargo; pass `--no-proofs` or `--no-cargo` to opt out). Use
 
 `source-comments` runs in `norn-gate check`, `local` and `lint`. It lexes Rust
 sources across the checkout, including tests, examples and the guard itself.
-Remove all line and block comments, including documentation comments and
-suppression markers. Use `#[doc = "..."]` or `#![doc = "..."]` for Rustdoc
-and doctests. Keep TypeScript and Lean references in Markdown. The scripts
-guard checks JavaScript, TypeScript, Python, Dockerfiles, Lean, Spock and Quint.
+Rust doc attributes are reserved for executable doctests and inputs to CLI,
+schema and binding generators. Put behavioral constraints in executable checks.
+The scripts guard checks JavaScript, TypeScript, Python, Dockerfiles, Lean,
+Spock and Quint. Run `bun tools/lint/api.mjs --write` after changing public
+TypeScript declarations. The guard checks the generated references and hover
+text against the current exports and fields.
 Quoted text and raw strings remain data. The production AST guard checks
 floating-point types in monetary modules without inline overrides.
 

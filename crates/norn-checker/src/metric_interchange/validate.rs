@@ -1,8 +1,3 @@
-#![doc = " Pure metric definition validation against an admitted [`EffectiveCatalog`]."]
-#![doc = ""]
-#![doc = " Self-contained v2 metric validation used by [`super`] for OSI 0.1.1,"]
-#![doc = " Apache Ossie 0.2.0, and `MetricFlow` interchange."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::metric::{
@@ -15,59 +10,32 @@ use crate::entity_instance::{EffectiveCatalog, EffectiveKind, EffectiveProperty}
 use crate::property_types::error;
 use crate::{Diagnostic, Span};
 
-#[doc = " Stable diagnostic codes for metric interchange and validation."]
 pub mod codes {
-    #[doc = " Numeric types without an explicit aggregation contract fail closed."]
     pub const UNDECLARED_ADDITIVITY: &str = "metric.validation.undeclared_additivity";
-    #[doc = " Ratios must be recomputed from operand sums, never aggregated as scalars."]
     pub const RATIO_AGGREGATION: &str = "metric.validation.ratio_aggregation";
-    #[doc = " Calculation semantics outside the admitted pure checker profile."]
     pub const UNSUPPORTED_SEMANTICS: &str = "metric.validation.unsupported_semantics";
-    #[doc = " Norn policy values must be explicit and valid."]
     pub const INVALID_POLICY: &str = "metric.validation.invalid_policy";
-    #[doc = " Generated datasets and relationships must match the effective ontology."]
     pub const ONTOLOGY_PROJECTION: &str = "metric.validation.ontology_projection";
-    #[doc = " OSI imports need a checked calculation and ontology binding."]
     pub const IMPORT_GAP: &str = "metric.validation.import_gap";
-    #[doc = " Metric currency must match the amount type's authoritative currency source."]
     pub const CURRENCY_SOURCE_MISMATCH: &str = "metric.validation.currency_source_mismatch";
-    #[doc = " Currency and rate inputs require total paths."]
     pub const PARTIAL_PATH: &str = "metric.validation.partial_path";
-    #[doc = " Metric names must be dotted lower-case identifiers."]
     pub const INVALID_NAME: &str = "metric.validation.invalid_name";
-    #[doc = " Metric names must be unique."]
     pub const DUPLICATE_METRIC: &str = "metric.validation.duplicate_metric";
-    #[doc = " Metrics require an explicit non-blank owner."]
     pub const INVALID_OWNER: &str = "metric.validation.invalid_owner";
-    #[doc = " The referenced metric does not exist."]
     pub const UNKNOWN_METRIC: &str = "metric.validation.unknown_metric";
-    #[doc = " Ratio dependencies must be acyclic."]
     pub const METRIC_CYCLE: &str = "metric.validation.cycle";
-    #[doc = " The aggregate requires a compatible property."]
     pub const INVALID_MEASURE: &str = "metric.validation.invalid_measure";
-    #[doc = " The measure object type is unavailable."]
     pub const UNKNOWN_OBJECT: &str = "metric.validation.unknown_object";
-    #[doc = " Every path role and terminal property must resolve."]
     pub const UNKNOWN_PATH: &str = "metric.validation.unknown_path";
-    #[doc = " The time axis must be a single-valued date or timestamp."]
     pub const INVALID_TIME: &str = "metric.validation.invalid_time";
-    #[doc = " Dimensions require a scalar property and compatible grain."]
     pub const INVALID_DIMENSION: &str = "metric.validation.invalid_dimension";
-    #[doc = " The filter literal and operator must match the property contract."]
     pub const INVALID_FILTER: &str = "metric.validation.invalid_filter";
-    #[doc = " Additivity must match the measure algebra."]
     pub const INVALID_ADDITIVITY: &str = "metric.validation.invalid_additivity";
-    #[doc = " Ratio operand units and currencies must agree."]
     pub const UNIT_MISMATCH: &str = "metric.validation.unit_mismatch";
-    #[doc = " Ratio operands must share their object and time grain."]
     pub const GRAIN_MISMATCH: &str = "metric.validation.grain_mismatch";
-    #[doc = " Currency must bind a single-valued currency property."]
     pub const INVALID_CURRENCY: &str = "metric.validation.invalid_currency";
-    #[doc = " Conversion requires a target currency and a dimensionless decimal rate."]
     pub const INVALID_CONVERSION: &str = "metric.validation.invalid_conversion";
-    #[doc = " Metric dependencies and link paths are bounded to 64 levels."]
     pub const COMPLEXITY_LIMIT: &str = "metric.validation.complexity_limit";
-    #[doc = " Semi-additive metrics require their declared time reduction."]
     pub const SEMI_ADDITIVE_TIME: &str = "question.validation.semi_additive_time";
 }
 
@@ -149,7 +117,6 @@ struct Checker<'a> {
     out: Vec<Diagnostic>,
 }
 
-#[doc = " Canonical field identifier for a directional ontology path."]
 #[must_use]
 pub fn field_name(path: &DimensionPath) -> String {
     if path.links.is_empty()
@@ -195,7 +162,6 @@ pub(super) fn projection_path(
     result.ok_or(checker.out)
 }
 
-#[doc = " Check metric definitions against an admitted ontology."]
 #[must_use]
 pub(super) fn check_metrics(
     definitions: &[MetricDefinition],

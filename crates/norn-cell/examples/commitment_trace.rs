@@ -1,6 +1,3 @@
-#![doc = " Emit native SQLite observations for the transfer and handoff models."]
-#![doc = " Each invocation uses fresh actors and a single reservation per outcome."]
-
 use norn_cell::cell_identity::{CellId, CellOwnership, OwnershipGeneration};
 use norn_cell::federation::{
     AuthorityBoundary, AuthorityKind, CellCommand as Cmd, CellSplitHandoff as Phase,
@@ -46,8 +43,6 @@ struct Trace {
 }
 
 impl Trace {
-    #[doc = " After the fence, no quota or reservation is readable. Check the denial"]
-    #[doc = " instead of substituting the last known balance for an observation."]
     fn record(&mut self, src: &NornCell, dst: &NornCell, action: &str, outcome: &str) -> Run<()> {
         let phase = match src.handoff()? {
             Phase::Active => "Active",
@@ -157,8 +152,6 @@ fn setup(
     Ok((src, dst, topology, trace))
 }
 
-#[doc = " Exercise each independent reason the source is not drained. The released"]
-#[doc = " case has acknowledged delivery but still awaits the terminal reply."]
 fn history(result: State) -> Run<Vec<Value>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("source");
@@ -284,9 +277,6 @@ fn publish(
     Ok(trace.steps)
 }
 
-#[doc = " Project the parent prefix only. After fencing, the copied authority's"]
-#[doc = " receipt index is not readable through the source handle. Request keys"]
-#[doc = " 2..=5 follow genesis, deliberately issued in nonmonotone key order."]
 fn handoff_prefix() -> Run<Vec<Value>> {
     let dir = tempfile::tempdir()?;
     let (mut src, dst, topology, trace) = setup(&dir, 8)?;

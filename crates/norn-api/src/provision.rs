@@ -1,28 +1,3 @@
-#![doc = " HOST-PROVISION-1: the host-neutral tenant provisioning contract,"]
-#![doc = " `POST /v1/cell:provision`."]
-#![doc = ""]
-#![doc = " One service for every network host. A host supplies its own storage"]
-#![doc = " engine, its compiled-in [`TrustedBase`](crate::provision::TrustedBase) and its server policy; this module"]
-#![doc = " decides nothing about who the caller is."]
-#![doc = ""]
-#![doc = " - **Authority** is the host's [`Authorizer`](crate::authz::Authorizer) deciding"]
-#![doc = "   [`Operation::ProvisionCell`](crate::authz::Operation::ProvisionCell) for the verified actor on the physical"]
-#![doc = "   scope ([`authorize`](crate::provision::authorize)). A cell that does not exist yet has no definitions,"]
-#![doc = "   so this one decision cannot come from the cell's own policy."]
-#![doc = " - **The submission is untrusted** ([`admit_submission`](crate::provision::admit_submission)). It carries no"]
-#![doc = "   artifact in a reserved namespace ([`kernel_set::is_reserved`]): the host"]
-#![doc = "   prepends its own base and admits the tenant's artifacts as candidates"]
-#![doc = "   against it, so base membership never depends on a name or on bytes the"]
-#![doc = "   client sent. The submission names the base it was authored against by"]
-#![doc = "   digest; another digest refuses and states the host's."]
-#![doc = "   [`kernel_set::admit_kernel_set`] trusts reserved names and is for"]
-#![doc = "   compiled-in seeds and the local dev host only; this path never calls it."]
-#![doc = " - **The write is atomic** ([`provision_cell`](crate::provision::provision_cell)): HOST-PROVISION-ATOMIC,"]
-#![doc = "   `HostStore::provision_definitions`. A failure leaves a fresh engine."]
-#![doc = " - **A retry** of a provisioned cell is answered from its first installed"]
-#![doc = "   revision ([`replay`](crate::provision::replay)): the same submission replays without writing, a"]
-#![doc = "   different one refuses."]
-
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
@@ -41,36 +16,20 @@ use crate::{
     scope::{CellScope, ScopeQuery},
 };
 
-#[doc = " The provisioning route."]
 pub const PROVISION_PATH: &str = "/v1/cell:provision";
 
-#[doc = " The largest provisioning body a host accepts, in bytes."]
 pub const MAX_PROVISION_BYTES: usize = 1 << 20;
 
-#[doc = " Stable refusal codes of the provisioning contract."]
 pub mod codes {
-    #[doc = " The scope has no cell yet; told only to a verified member of its"]
-    #[doc = " organization."]
     pub const NOT_PROVISIONED: &str = "cell.not_provisioned";
-    #[doc = " The scope has a cell this host cannot open (its stored layout is not"]
-    #[doc = " the one its definitions rebuild); told only to a verified member of"]
-    #[doc = " its organization, with the reason only to a definition writer."]
     pub const UNOPENABLE: &str = "cell.unopenable";
-    #[doc = " The cell was provisioned from a different submission."]
     pub const PROVISION_CONFLICT: &str = "cell.provision_conflict";
-    #[doc = " The submitted definitions are not admissible."]
     pub const PROVISION_REFUSED: &str = "cell.provision_refused";
-    #[doc = " The submission carries an artifact in a reserved namespace."]
     pub const RESERVED_ARTIFACT: &str = "cell.reserved_artifact";
-    #[doc = " The submission was authored against another trusted base."]
     pub const BASE_MISMATCH: &str = "cell.base_mismatch";
-    #[doc = " A submitted artifact is scoped outside the cell being provisioned"]
-    #[doc = " (a diagnostic of `cell.provision_refused`)."]
     pub const SCOPE_CONFLICT: &str = "cell.scope_conflict";
 }
 
-#[doc = " The trusted base a host compiles in: the only artifacts a provisioned"]
-#[doc = " cell holds in a reserved namespace."]
 #[derive(Debug, Clone)]
 pub struct TrustedBase {
     artifacts: Vec<ArtifactEnvelope>,
@@ -80,11 +39,6 @@ pub struct TrustedBase {
 }
 
 impl TrustedBase {
-    #[doc = " The base made of `sources`, each one artifact envelope as JSON text."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " A source that is not an artifact envelope, an id outside the reserved"]
-    #[doc = " namespaces, or a repeated id."]
     pub fn from_sources(sources: &[&str]) -> Result<Self, String> {
         let mut values = Vec::with_capacity(sources.len());
         for source in sources {
@@ -93,10 +47,6 @@ impl TrustedBase {
         Self::from_values(values)
     }
 
-    #[doc = " The base made of `values`, each one artifact envelope."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " As [`Self::from_sources`]."]
     pub fn from_values(values: Vec<RuntimeValue>) -> Result<Self, String> {
         let mut entries = Vec::with_capacity(values.len());
         for value in values {
@@ -130,21 +80,17 @@ impl TrustedBase {
         })
     }
 
-    #[doc = " Lower-case hex SHA-256 of the canonical JSON array of the base"]
-    #[doc = " artifacts, ordered by artifact id."]
     #[must_use]
     pub fn sha256(&self) -> &str {
         &self.sha256
     }
 
-    #[doc = " The base artifact ids."]
     #[must_use]
     pub const fn ids(&self) -> &BTreeSet<String> {
         &self.ids
     }
 }
 
-#[doc = " The submitted artifacts: artifact envelopes, as the IR defines them."]
 fn submitted_artifacts_schema() -> utoipa::openapi::schema::Array {
     utoipa::openapi::schema::ArrayBuilder::new()
         .items(utoipa::openapi::Ref::from_schema_name(
@@ -169,7 +115,6 @@ pub struct ProvisionRequest {
     pub artifacts: Vec<Box<RawValue>>,
 }
 
-#[doc = " The one member read before an artifact is decoded."]
 #[derive(Deserialize)]
 struct Named {
     #[serde(rename = "artifactId")]
@@ -202,11 +147,6 @@ pub struct ProvisionReceipt {
     pub base_sha256: String,
 }
 
-#[doc = " Decide [`Operation::ProvisionCell`] for `actor` on the physical scope"]
-#[doc = " `cell` and admit the explicit request scope, before a body is read."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " The one opaque 403 for an anonymous, denied or out-of-scope request."]
 pub fn authorize(
     authorizer: &dyn Authorizer,
     cell: &CellScope,
@@ -225,8 +165,6 @@ pub fn authorize(
     Ok(())
 }
 
-#[doc = " The refusal a verified member of the organization gets from a scope with"]
-#[doc = " no cell."]
 #[must_use]
 pub fn not_provisioned() -> Refusal {
     Refusal::new(
@@ -237,9 +175,6 @@ pub fn not_provisioned() -> Refusal {
     )
 }
 
-#[doc = " The refusal for a scope whose stored cell this host cannot open: an"]
-#[doc = " operator must restore or repair it. `reason` (the open failure, naming the"]
-#[doc = " layout found and the one expected) goes only to a definition writer."]
 #[must_use]
 pub fn unopenable(reason: Option<&str>) -> Refusal {
     Refusal::new(
@@ -250,8 +185,6 @@ pub fn unopenable(reason: Option<&str>) -> Refusal {
     )
 }
 
-#[doc = " The refusal for provisioning on a host that serves an existing cell and"]
-#[doc = " provisions cells itself; the submission is not read."]
 #[must_use]
 pub fn already_provisioned() -> Refusal {
     Refusal::new(
@@ -282,7 +215,6 @@ fn refused(diagnostics: Vec<RefusalDiagnostic>) -> Refusal {
     refusal
 }
 
-#[doc = " A refusal that the host cannot serve the admitted model."]
 #[must_use]
 pub fn unservable(detail: impl Into<String>) -> Refusal {
     refused(vec![RefusalDiagnostic {
@@ -295,9 +227,6 @@ pub fn unservable(detail: impl Into<String>) -> Refusal {
     }])
 }
 
-#[doc = " The submission's own artifacts, decoded from their exact text: none in a"]
-#[doc = " reserved namespace, each an artifact envelope scoped inside `cell`."]
-#[doc = " `refused` makes the refusal of artifacts scoped outside the cell."]
 pub(crate) fn tenant_artifacts(
     cell: &CellScope,
     sources: &[Box<RawValue>],
@@ -382,17 +311,6 @@ pub(crate) fn tenant_artifacts(
     Ok(tenant)
 }
 
-#[doc = " Bound, decode and admit one provisioning body for the cell `cell` against"]
-#[doc = " `base`. Call only after [`authorize`]: the findings describe the caller's"]
-#[doc = " own submission."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " `request.too_large` (413) above [`MAX_PROVISION_BYTES`]; `request.invalid`"]
-#[doc = " (400) for a body that is not a submission; `cell.base_mismatch` (409) for"]
-#[doc = " another base digest, stating the host's; `cell.reserved_artifact` (400)"]
-#[doc = " for any artifact in a reserved namespace, before admission;"]
-#[doc = " `cell.provision_refused` (422) with `cell.scope_conflict` findings for"]
-#[doc = " artifacts scoped outside `cell`, or with the checker's findings."]
 pub fn admit_submission(
     base: &TrustedBase,
     cell: &CellScope,
@@ -459,9 +377,6 @@ pub fn admit_submission(
     })
 }
 
-#[doc = " The checker's `findings` as refusal diagnostics placed in a submission of"]
-#[doc = " `tenant`: a finding that names one of the submitted artifacts points at"]
-#[doc = " it (`/artifacts/{index}…`); a finding on the retained set has no place."]
 pub(crate) fn placed(
     findings: &[norn_checker::Diagnostic],
     tenant: &[ArtifactEnvelope],
@@ -494,7 +409,6 @@ pub(crate) fn placed(
         .collect()
 }
 
-#[doc = " The install input of `admitted` at the logical time `installed_at`."]
 #[must_use]
 pub fn install_input(admitted: &AdmittedSet, installed_at: u64) -> InstalledDefinitionInput {
     InstalledDefinitionInput {
@@ -567,14 +481,6 @@ pub fn provision_cell<E: SqlEngine>(
     Ok((store, receipt))
 }
 
-#[doc = " The trusted base an existing cell's first revision was admitted over,"]
-#[doc = " rebuilt from that revision's retained set: the artifacts its receipt"]
-#[doc = " recorded as base, or its reserved artifacts when the revision kept no"]
-#[doc = " receipt body. A provisioning retry is checked against it, never against a"]
-#[doc = " base this host compiled later."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " The cell has no first revision, or its retained set does not read."]
 pub fn first_revision_base<E: SqlEngine>(host: &DevHost<E>) -> Result<TrustedBase, Refusal> {
     let _epoch = host.definition_read()?;
     let cell = host.cell()?;
@@ -607,14 +513,6 @@ pub fn first_revision_base<E: SqlEngine>(host: &DevHost<E>) -> Result<TrustedBas
     TrustedBase::from_values(base).map_err(Refusal::host)
 }
 
-#[doc = " Answer a provisioning request for a cell that already exists, from its"]
-#[doc = " first installed revision: the same submission replays, whatever was"]
-#[doc = " installed since; anything else refuses. Never writes."]
-#[doc = ""]
-#[doc = " The caller has already authorized [`Operation::ProvisionCell`] on `host`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " `cell.provision_conflict` (409) for a different submission."]
 pub fn replay<E: SqlEngine>(
     host: &DevHost<E>,
     base: &TrustedBase,

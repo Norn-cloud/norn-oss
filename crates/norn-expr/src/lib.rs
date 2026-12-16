@@ -1,7 +1,3 @@
-#![doc = " Compatibility re-export shim for the 3 surviving Ring-0 symbols now owned"]
-#![doc = " by `norn-core` (`TurnFuel`/`fuel_core`, `validate_timezone`,"]
-#![doc = " `naming_series_date_at`) plus Verus proof modules preserved until"]
-#![doc = " `verus-manifest.json` integration."]
 #![forbid(unsafe_code)]
 
 #[allow(
@@ -10,7 +6,6 @@
 )]
 pub mod fuel_core;
 
-#[doc = " Temporal and timezone helpers re-exported from `norn-core`."]
 pub mod temporal {
     #[allow(
         dead_code,

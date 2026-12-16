@@ -1,5 +1,3 @@
-#![doc = " Property values ↔ SQLite values, by [`ValueEncoding`]."]
-
 use norn_checker::property_codec::{self, EncodedValue, PropertyCodecError};
 use norn_ir::canonical::HashProfile;
 use norn_ir::{PropertyKind, RuntimeValue as Value};

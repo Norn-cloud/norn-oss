@@ -1,5 +1,3 @@
-#![doc = " Git `PACK` v2 parser, delta reconstructor, writer, and byte-range index."]
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -20,16 +18,11 @@ fn pack_err(message: impl Into<String>) -> GitLakeError {
     GitLakeError::Pack(message.into())
 }
 
-#[doc = " Resource bounds enforced while decoding untrusted Git `PACK` v2 streams."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackLimits {
-    #[doc = " Maximum number of objects permitted in a single packfile."]
     pub max_objects: u32,
-    #[doc = " Maximum inflated size of any individual object in bytes."]
     pub max_object_bytes: u64,
-    #[doc = " Maximum cumulative inflated bytes across all objects in a packfile."]
     pub max_total_bytes: u64,
-    #[doc = " Maximum chained delta resolution depth (`OFS_DELTA` / `REF_DELTA`)."]
     pub max_delta_depth: u32,
 }
 
@@ -44,19 +37,14 @@ impl Default for PackLimits {
     }
 }
 
-#[doc = " A verified Git object with its canonical OID and uncompressed body."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitObject {
-    #[doc = " Core object type (`commit`, `tree`, `blob`, or `tag`)."]
     pub kind: GitObjectKind,
-    #[doc = " Verified lowercase hex object identifier."]
     pub oid: GitOid,
-    #[doc = " Raw uncompressed Git object payload (without the loose-object header)."]
     pub body: Vec<u8>,
 }
 
 impl GitObject {
-    #[doc = " Construct a [`GitObject`] and compute its canonical [`GitOid`]."]
     #[must_use]
     pub fn new(format: GitHashFormat, kind: GitObjectKind, body: Vec<u8>) -> Self {
         let oid = hash_git_object(format, kind, &body);
@@ -64,38 +52,26 @@ impl GitObject {
     }
 }
 
-#[doc = " Byte-range metadata for a single non-delta object inside an immutable pack layer."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PackObjectEntry {
-    #[doc = " Core object type stored at `offset`."]
     pub kind: GitObjectKind,
-    #[doc = " Byte offset from the start of the packfile to the entry header."]
     pub offset: u64,
-    #[doc = " Exact encoded byte length of the entry header plus compressed payload."]
     pub encoded_len: u64,
-    #[doc = " Uncompressed object payload length in bytes."]
     pub raw_len: u64,
 }
 
-#[doc = " Deterministic OID-to-byte-range index for an immutable pack layer."]
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PackLayerIndex {
-    #[doc = " Map from lowercase hex OID to its byte-range entry inside the pack layer."]
     pub entries: BTreeMap<String, PackObjectEntry>,
 }
 
-#[doc = " Output of [`build_pack`] ready for immutable publication to object storage."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuiltPack {
-    #[doc = " Complete canonical Git `PACK` v2 bytes including trailing digest."]
     pub pack_bytes: Vec<u8>,
-    #[doc = " Lowercase `SHA-256` hex digest of the entire `pack_bytes` payload."]
     pub pack_sha256: String,
-    #[doc = " Byte-range index enabling verified `O(1)` range reads of individual objects."]
     pub index: PackLayerIndex,
-    #[doc = " Number of unique objects encoded in the packfile."]
     pub object_count: u64,
 }
 
@@ -262,7 +238,6 @@ impl PackAccumulator {
     }
 }
 
-#[doc = " Parse and verify a complete Git `PACK` v2 stream, reconstructing all deltas."]
 pub fn parse_pack(
     format: GitHashFormat,
     bytes: &[u8],
@@ -448,7 +423,6 @@ fn add_total_bytes(current: u64, added: usize, limit: u64) -> Result<u64, GitLak
     Ok(next)
 }
 
-#[doc = " Apply a Git binary delta instruction stream to `base` and validate source/target lengths."]
 pub fn apply_git_delta(
     base: &[u8],
     delta: &[u8],
@@ -605,7 +579,6 @@ fn decode_delta_varint(delta: &[u8], start: usize) -> Result<(u64, usize), GitLa
     }
 }
 
-#[doc = " Build a canonical, deduplicated Git `PACK` v2 layer and its byte-range index."]
 pub fn build_pack(format: GitHashFormat, objects: &[GitObject]) -> Result<BuiltPack, GitLakeError> {
     let mut deduped: BTreeMap<&str, &GitObject> = BTreeMap::new();
     for object in objects {
@@ -666,7 +639,6 @@ pub fn build_pack(format: GitHashFormat, objects: &[GitObject]) -> Result<BuiltP
     })
 }
 
-#[doc = " Decode and cryptographically verify a single non-delta object slice from a pack layer."]
 pub fn decode_single_pack_entry(
     format: GitHashFormat,
     entry_bytes: &[u8],

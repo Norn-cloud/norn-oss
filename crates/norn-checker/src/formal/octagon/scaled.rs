@@ -1,5 +1,3 @@
-#![doc = " Embed rational octagonal comparisons on a common integer grid (`> 4n`)."]
-
 use super::MAX_OCTAGON_VARS;
 
 fn gcd(mut a: i128, mut b: i128) -> i128 {
@@ -82,10 +80,6 @@ pub(in crate::formal) fn normalize(source: &str) -> Option<String> {
     Some(output)
 }
 
-#[doc = " Decide satisfiability over exact rational numbers, including strict bounds."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " The formula is unsupported or exceeds the deterministic analysis budget."]
 pub fn check_guard_satisfiable(guard: &str) -> Result<bool, String> {
     let scaled =
         normalize(guard).ok_or("rational literal or formula exceeds the exact octagon profile")?;
@@ -99,18 +93,10 @@ pub fn check_guard_satisfiable(guard: &str) -> Result<bool, String> {
     }
 }
 
-#[doc = " Decide whether the guards share a rational valuation."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Either guard is unsupported or the conjunction exceeds the analysis budget."]
 pub fn check_guards_overlap(left: &str, right: &str) -> Result<bool, String> {
     check_guard_satisfiable(&format!("({left}) and ({right})"))
 }
 
-#[doc = " Decide whether every rational valuation of the premise satisfies the conclusion."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Either guard is unsupported or the implication exceeds the analysis budget."]
 pub fn check_guard_entailment(premise: &str, conclusion: &str) -> Result<bool, String> {
     check_guard_satisfiable(&format!("({premise}) and not ({conclusion})")).map(|sat| !sat)
 }

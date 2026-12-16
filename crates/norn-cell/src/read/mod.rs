@@ -1,5 +1,3 @@
-#![doc = " Committed-state reads of a cell store, shared by the public read API and writers."]
-
 use std::collections::BTreeMap;
 
 use norn_ir::RuntimeValue as Value;
@@ -447,7 +445,6 @@ pub(crate) struct ReaderLiveness<'a> {
     pub(crate) fork_state: Option<&'a std::cell::Cell<Option<crate::fork::ForkState>>>,
 }
 
-#[doc = " Read-only view of committed store state."]
 pub struct HostReader<'a, E: SqlEngine = DefaultEngine> {
     pub(crate) conn: &'a E,
     pub(crate) model: &'a Model,
@@ -545,13 +542,11 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         self.model
     }
 
-    #[doc = " Active retained definition version without loading its payload."]
     pub fn active_definitions_version(&self) -> Result<Option<u64>, CellError> {
         self.check_live()?;
         validate_active_definition_pointer(self.conn)
     }
 
-    #[doc = " Active definitions version and receipt digest."]
     pub fn active_definitions_identity(&self) -> Result<Option<(u64, String)>, CellError> {
         self.check_live()?;
         let Some(version) = validate_active_definition_pointer(self.conn)? else {
@@ -573,7 +568,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         Ok(Some((version, digest)))
     }
 
-    #[doc = " Retained definition set at `version`, or the active set when `None`."]
     pub fn installed_definitions(
         &self,
         version: Option<u64>,
@@ -592,7 +586,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         Ok(inst)
     }
 
-    #[doc = " All retained definition versions in ascending order."]
     pub fn installed_definition_versions(&self) -> Result<Vec<InstalledDefinitionSet>, CellError> {
         self.check_live()?;
         self.conn
@@ -605,7 +598,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             .collect()
     }
 
-    #[doc = " Compatibility stub for removed v1 retained definitions."]
     pub fn retained_definition(
         &self,
         _: &str,
@@ -613,7 +605,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
     ) -> Result<Option<crate::retained::RetainedDefinitionRecord>, CellError> {
         Ok(None)
     }
-    #[doc = " Compatibility stub for removed v1 retained definitions listing."]
     pub fn retained_definitions(
         &self,
         _: &str,
@@ -623,7 +614,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
     ) -> Result<Vec<crate::retained::RetainedDefinitionRecord>, CellError> {
         Ok(Vec::new())
     }
-    #[doc = " Compatibility stub for removed v1 mapping footprints."]
     pub fn mapping_footprint(
         &self,
         _: &crate::mapping_bundle::MappingInput,
@@ -631,7 +621,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         Err(CellError::Engine("v1 mapping ingestion removed".to_owned()))
     }
 
-    #[doc = " A deterministic dump of every table: table name to rendered rows."]
     pub fn dump(&self) -> Result<BTreeMap<String, Vec<String>>, CellError> {
         self.check_history("dump")?;
         let names: Vec<String> = self

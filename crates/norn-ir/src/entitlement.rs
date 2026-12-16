@@ -1,9 +1,3 @@
-#![doc = " Canonical Norn entitlement data."]
-#![doc = ""]
-#![doc = " Entitlements are serializable permission facts. They do not contain"]
-#![doc = " executable predicates: the closed condition variants describe the small"]
-#![doc = " relationship checks understood by the authorization kernel."]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -86,7 +80,6 @@ pub enum EntitlementGrantee {
 }
 
 impl EntitlementGrantee {
-    #[doc = " The referenced Norn object type."]
     #[must_use]
     pub fn object_type(&self) -> &ObjectTypeName {
         match self {
@@ -96,7 +89,6 @@ impl EntitlementGrantee {
         }
     }
 
-    #[doc = " The canonical referenced object key."]
     #[must_use]
     pub fn key(&self) -> &str {
         match self {

@@ -25,6 +25,7 @@ import {
 } from "./provider.ts"
 import type { ProviderMode } from "./state.ts"
 
+/** Required fields: `node`. */
 export interface NamespaceServiceShape {
   readonly node: NamespaceNode | undefined
 }
@@ -58,6 +59,7 @@ export function withNamespace<A, E, R>(
   })
 }
 
+/** Required fields: `from`, `to`, `tag`, `sid`. Optional fields: `permissions`, `metadata`. */
 export interface CapabilityEdge {
   readonly from: FQN
   readonly to: FQN
@@ -67,6 +69,7 @@ export interface CapabilityEdge {
   readonly metadata?: Readonly<Record<string, unknown>> | undefined
 }
 
+/** Required fields: `edges`, `outgoing`, `incoming`, `hasCapability`. */
 export interface CapabilityGraph {
   readonly edges: readonly CapabilityEdge[]
   readonly outgoing: (fqn: FQN) => readonly CapabilityEdge[]
@@ -94,11 +97,13 @@ export class MissingBindingHandlerError extends Data.TaggedError("MissingBinding
   readonly message: string
 }> {}
 
+/** Required fields: `tag`, `call`. */
 export interface BindingHandlerEntry {
   readonly tag: string
   readonly call: (target: unknown, request: unknown) => Effect.Effect<unknown, unknown>
 }
 
+/** Required fields: `call`, `hasHandler`, `listTags`. */
 export interface BindingServiceShape {
   readonly call: (
     tag: string,
@@ -138,6 +143,7 @@ export function makeBindingServiceLayer(
   })
 }
 
+/** Required fields: `tag`, `wire`, `runtime`. Optional fields: `permissions`. */
 export interface BindingDefinition<Target, DataPayload, Req, Res, E = unknown> {
   readonly tag: string
   readonly permissions?: readonly string[] | undefined
@@ -153,6 +159,7 @@ export interface BindingDefinition<Target, DataPayload, Req, Res, E = unknown> {
   }) => Effect.Effect<Res, E>
 }
 
+/** Required fields: `tag`, `entry`, `attach`, `call`, `layer`, `handler`. Optional fields: `permissions`, `_dataType`. */
 export interface DefinedBinding<Target, DataPayload, Req, Res, E = unknown> {
   readonly tag: string
   readonly permissions?: readonly string[] | undefined
@@ -248,6 +255,7 @@ export function defineBinding<Target, DataPayload, Req, Res, E = unknown>(
 
 export const CAPTURES_SYMBOL: unique symbol = Symbol.for("@norn/reconcile/Captures")
 
+/** Required fields: `values`. */
 export interface CapturesBag<C extends Record<string, unknown> = Record<string, unknown>> {
   readonly [CAPTURES_SYMBOL]: true
   readonly values: C
@@ -272,6 +280,7 @@ export type UnwrapInput<T> =
           ? { readonly [K in keyof T]: UnwrapInput<T[K]> }
           : T
 
+/** Required fields: `stack`, `stage`, `addResource`, `addAction`, `recordCapability`. */
 export interface StackCollectorShape {
   readonly stack: string
   readonly stage: string
@@ -284,6 +293,7 @@ export class StackCollector extends Context.Service<StackCollector, StackCollect
   "@norn/reconcile/StackCollector",
 ) {}
 
+/** Required fields: `fqn`, `logicalId`, `namespace`, `type`, `attr`, `output`. */
 export interface ResourceHandle<A extends Record<string, unknown> = Record<string, unknown>> {
   readonly fqn: FQN
   readonly logicalId: string
@@ -293,6 +303,7 @@ export interface ResourceHandle<A extends Record<string, unknown> = Record<strin
   readonly output: OutputProxy<A, ResourceExpr<A>>
 }
 
+/** Optional fields: `bindings`, `adopt`, `removalPolicy`, `renamedFrom`, `mode`. */
 export interface DeclareResourceOptions {
   readonly bindings?: readonly BindingEntry[] | undefined
   readonly adopt?: boolean | undefined
@@ -340,6 +351,7 @@ export function declareResource<
   })
 }
 
+/** Required fields: `fqn`, `logicalId`, `namespace`, `type`, `output`. */
 export interface ActionHandle<O = unknown> {
   readonly fqn: FQN
   readonly logicalId: string
@@ -348,6 +360,7 @@ export interface ActionHandle<O = unknown> {
   readonly output: OutputProxy<O, ResourceExpr<O>>
 }
 
+/** Required fields: `run`. Optional fields: `type`, `input`, `captures`. */
 export interface DeclareActionOptions<
   I,
   O,
@@ -419,6 +432,7 @@ export function declareAction<
   })
 }
 
+/** Required fields: `stack`, `stage`, `spec`, `output`, `capabilityGraph`. */
 export interface DefinedStack<Out = unknown> {
   readonly stack: string
   readonly stage: string
@@ -477,6 +491,7 @@ export function defineStack<Out = undefined, E = never, R = never>(
   })
 }
 
+/** Required fields: `mode`, `kind`. Optional fields: `endpoint`, `env`, `metadata`. */
 export interface DataPlaneDescriptor {
   readonly mode: ProviderMode
   readonly kind: string
@@ -485,6 +500,7 @@ export interface DataPlaneDescriptor {
   readonly metadata?: Readonly<Record<string, unknown>> | undefined
 }
 
+/** Required fields: `type`, `local`, `live`. Optional fields: `aliases`, `version`, `stables`, `localDataPlane`, `liveDataPlane`. */
 export interface DualProviderSpec<
   P = Record<string, unknown>,
   A extends Record<string, unknown> = Record<string, unknown>,
@@ -500,6 +516,7 @@ export interface DualProviderSpec<
   readonly liveDataPlane?: DataPlaneDescriptor | undefined
 }
 
+/** Required fields: `type`, `provider`, `typedProvider`, `dataPlaneFor`, `layer`. Optional fields: `localDataPlane`, `liveDataPlane`. */
 export interface DualProviderBundle<
   P = Record<string, unknown>,
   A extends Record<string, unknown> = Record<string, unknown>,
@@ -617,6 +634,7 @@ export const ProviderLayer = {
     ProviderRegistryLayer(items.map(unwrapProviderInput)),
 } as const
 
+/** Required fields: `stack`, `stage`, `fqn`. Optional fields: `instanceId`, `prefix`, `maxLength`, `separator`, `hashLength`, `lowercase`. */
 export interface PhysicalNameOptions {
   readonly stack: string
   readonly stage: string

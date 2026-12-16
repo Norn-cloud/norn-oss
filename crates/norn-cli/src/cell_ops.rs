@@ -1,8 +1,3 @@
-#![doc = " Local operator cell operations folded into `norn cell`:"]
-#![doc = " - `norn cell backup` (`norn-cell::export` + `norn-cell::restore`)"]
-#![doc = " - `norn cell restore` (`norn-cell::restore`, replacing standalone `norn-cell-restore`)"]
-#![doc = " - `norn cell verify-proof` (`norn-cell::transparency` RFC 6962 proofs)"]
-
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};

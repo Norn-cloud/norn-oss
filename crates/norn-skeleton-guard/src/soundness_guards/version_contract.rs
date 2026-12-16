@@ -29,13 +29,13 @@ pub(super) const PINS: [Pin; 6] = [
     Pin {
         key: "production",
         path: "crates/norn-kernel/src/version_check.rs",
-        sha256: "4c2e853ddd37453764062c0c41d03d87b7a9ef784a8d2ee755a751af5d273bf6",
+        sha256: "23704bcf93aed5572c32ac8c82fee14f2e9d1d04032d045e6f326f72ff1270cc",
         required: &["version.checked_add(1)"],
     },
     Pin {
         key: "publicCaller",
         path: "crates/norn-kernel/src/cell_host.rs",
-        sha256: "522b4de3030f48c2058cffafbfc711460e173952c19e30c3d9bbb0de7d2f6df6",
+        sha256: "7be34ecc7cc4f61671c0020c05793efb52d6d9a412fe99fe0a66b41e2a7ef079",
         required: &[
             "pub const fn checked_next(self) -> Option<Self>",
             "match crate::version_check::checked_next_version(self.0)",

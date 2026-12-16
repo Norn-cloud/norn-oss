@@ -1,980 +1,325 @@
-# Norn TypeScript authoring and client reference
-
-[`client/http.ts`](#srcclienthttpts) · [`client/index.ts`](#srcclientindexts) · [`codegen/v2.ts`](#srccodegenv2ts) · [`v2/brand.ts`](#srcv2brandts) · [`v2/builders.ts`](#srcv2buildersts) · [`v2/core-wire.ts`](#srcv2core-wirets) · [`v2/define.ts`](#srcv2definets) · [`v2/hooks.ts`](#srcv2hooksts) · [`v2/index.ts`](#srcv2indexts) · [`v2/lexicon.ts`](#srcv2lexiconts) · [`v2/view.ts`](#srcv2viewts)
-
-## [src/client/http.ts](src/client/http.ts)
-
-The built-in HTTP transport over a Norn host's REST API: `POST /v1/actions/{actionId}` for
-submits, `GET /v1/objects/{type}/{id}` for loads, `GET /v1/objects/{type}` for cursor
-pages and `GET /v1/views/{viewId}` for bounded view reads, each scoped by `orgId` and `environmentId`. The host has no dry-run route, so the
-preflight only admits a call whose input already encoded; the cell decides on submit.
-
-### `FetchLike`
-
-The `fetch` subset the transport needs; `globalThis.fetch` satisfies it.
-
-### `ObjectQueryWire`
-
-Query string fields of `GET /v1/objects/{type}` (`ObjectQueryParams`), already serialized.
-
-### `NornTransport`
-
-The transport a client calls: preflight, submit, row loads, optional cursor queries and capability tokens.
-
-### `NornTransport.load`
-
-The object envelope (or a bare row); rejects with a [`NornRequestError`](#nornrequesterror) on a refusal.
-
-### `NornTransport.query`
-
-One query page; rejects with a [`NornRequestError`](#nornrequesterror) on a refusal.
-
-### `NornTransport.queryView`
-
-The `{ viewId, limit, rows }` of one bounded view read; rejects with a [`NornRequestError`](#nornrequesterror) on a refusal.
-
-### `NornRequestError`
-
-A read the host refused, carrying its decoded `norn/refusal@2`.
-
-### `HttpTransportOptions`
-
-Where and how the transport reaches the host.
-
-### `HttpTransportOptions.baseUrl`
-
-The host origin, for example `https://norn.example`; a trailing slash is ignored.
-
-### `HttpTransportOptions.headers`
-
-Extra headers (authorization) sent on every request, or a function computing them per request.
-
-### `HttpTransportOptions.newIdempotencyKey`
-
-The idempotency key of a submit given none; a random UUID by default.
-
-### `createHttpTransport`
-
-A [`NornTransport`](#norntransport) over the host's REST API.
-
-## [src/client/index.ts](src/client/index.ts)
-
-Framework-agnostic headless client helpers behind generated `generated/norn.ts` files: branded
-object id codecs, schema-checked row decoders and action callers, and the `useNornAction` /
-`useNornObject` helpers React hooks or Effect UI adapters wrap. Every branded value is minted
-here after a check, so app code never casts to `ObjectId<T>`, `Decimal` or a run proof. The
-browser preflight is optimistic; the server cell decides and its receipt is final.
-
-### `CoreTypeJson`
-
-A refined core type as the compiler serializes it (`norn_ir::v2::ty::CoreType`).
-
-### `Decoded`
-
-A decoded value, or the JSON pointer of the first mismatch.
-
-### `FieldSchema`
-
-One field of an object row or action input: a core type, or one or many links to an object type.
-
-### `ObjectIdCodec`
-
-Checks and brands raw ids of one object type.
-
-### `ObjectIdCodec.parse`
-
-The branded id, or `null` when `raw` is empty, too long or holds control characters.
-
-### `objectIdOf`
-
-The id codec of `objectType`.
-
-### `parseDecimal`
-
-The exact decimal `raw`, or `null` when it is not a plain decimal string.
-
-### `parseDate`
-
-The calendar date `raw` (`YYYY-MM-DD`), or `null` when it is not a real date.
-
-### `decodeField`
-
-Decodes one JSON value against a field schema (bounds are the server's to enforce).
-
-### `decodeRecord`
-
-Decodes a closed record; missing optional fields decode to `null`.
-
-### `Markings`
-
-The markings of each marked property, keyed by property.
-
-### `Hidden`
-
-How the server hid one property of a readable row.
-
-### `maskOf`
-
-A marked property's mask: the server's when it hid the property, or a strict `{ masked: true }` wrapper on a bare row.
-
-### `decodeValues`
-
-Decodes a row's values: a marked property to a `Masked` value (a hidden one, or a strict wrapper
-on a bare row, is masked unchecked; any other must match its schema), a hidden unmarked one to
-its projection.
-
-### `ObjectDecoder`
-
-A typed decoder of one object type's rows; each marked property decodes to a `Masked` value.
-
-### `objectDecoder`
-
-The row decoder of `objectType`; `Row` is the generated row type the schema checks, `markings` its marked properties.
-
-### `ViewRead`
-
-One bounded read of a view: its id, the checked row limit and the decoder of each result row.
-
-### `viewQuery`
-
-The typed query of view `viewId`: `query({ limit })` checks `1 <= limit <= maxLimit`, defaulting to `defaultLimit`.
-
-### `RequiredConfirmation`
-
-How firmly a UI confirms a call before it submits: not at all, with a click, or by typing.
-
-### `ActionMeta`
-
-What a UI needs to know before it calls an action; both default to the least strict.
-
-### `ActionMeta.consumption`
-
-The strictest consumption mode among the object types the action consumes.
-
-### `ActionCaller`
-
-A typed action caller: the action reference, its checked input encoder and its declared refusals.
-
-### `ActionCaller.refusals`
-
-The payload schema of every refusal the action declares, keyed by refusal code.
-
-### `ActionCaller.refusalCodes`
-
-Every declared refusal code, sorted.
-
-### `ActionCaller.encode`
-
-The wire body of a call, or the first field that does not match the input schema.
-
-### `ActionCaller.refused`
-
-`refusal` as one of the declared refusals, its payload decoded from `reason.values`; `null` for any other refusal.
-
-### `actionCaller`
-
-The caller of `actionId`; `ids` maps each consumed or pinned binding to its object type,
-`refusals` each declared refusal to its payload, `meta` says how a UI confirms a call.
-
-### `Send`
-
-A fetch the hosted transport posts through.
-
-### `hostedTransport`
-
-The hosted v2 routes: the server issues permission tokens, re-authorizes at commit and returns the final receipt.
-
-### `ObjectState`
-
-One object's load state; a hidden marked property is a masked `Masked` value, a hidden unmarked one holds its projection, unchecked.
-
-### `ObjectState.maskedFields`
-
-Every masked property, with its marking and whether the viewer may reveal it.
-
-### `ObjectState.withheldProperties`
-
-Properties a policy kept out of the row; they read as `null`.
-
-### `LoadedState`
-
-A loaded object state (never `loading`).
-
-### `Comparable`
-
-The value a filter compares a property with: a marked property's underlying value.
-
-### `FilterClause`
-
-One filter clause of `GET /v1/objects/{type}`, typed by the row's properties.
-
-### `SortKey`
-
-One sort key; ascending by default.
-
-### `ListQuery`
-
-A cursor-paginated query: at most 8 clauses (all must hold), 3 sort keys and 200 rows a page.
-
-### `ListQuery.after`
-
-The `next` cursor of the previous page of the same query.
-
-### `ListedObject`
-
-One listed object.
-
-### `ObjectPage`
-
-One page of a list, in the applied order.
-
-### `ObjectPage.next`
-
-The cursor of the next page; `null` at the end.
-
-### `InvalidateScope`
-
-Narrows `invalidate` to one action's calls, one object type (and id), or both.
-
-### `IntentId`
-
-An opaque handle on one prepared call; only `prepare` mints one.
-
-### `PreparedIntent`
-
-A frozen call: its canonical wire bytes bound to one immutable idempotency key.
-
-### `PreparedIntent.body`
-
-The canonical wire body `submit` must match byte for byte.
-
-### `NornClient`
-
-The headless client a UI binding wraps.
-
-### `NornClient.prepare`
-
-Freezes `call` into an intent; its key is never reused for another payload.
-
-### `NornClient.submit`
-
-Submits a checked call under its prepared intent; input that differs from the frozen bytes is refused.
-
-### `NornClient.useNornAction`
-
-The latest checked state of `call` (or, without one, of the action's most recent check);
-unchecked calls cannot run.
-
-### `NornClient.check`
-
-Preflights `call`; a run proof exists only when the preflight admits it.
-
-### `NornClient.retry`
-
-Drops the cached state of `call` and checks it again.
-
-### `NornClient.useNornObject`
-
-The latest state of one object, loading it on first use.
-
-### `NornClient.list`
-
-One page of `decoder`'s objects; loaded rows also refresh `useNornObject`.
-
-### `NornClient.view`
-
-The decoded rows of one bounded view read, or the host's refusal (a withheld column refuses the whole read).
-
-### `NornClient.invalidate`
-
-Drops cached checks and objects (all of them, or those in `scope`) so the next use reloads.
-
-### `NornClient.subscribe`
-
-Called after any action or object state changes; returns the unsubscribe function.
-
-### `NornClientOptions`
-
-Client options.
-
-### `NornClientOptions.newIdempotencyKey`
-
-The idempotency key minted per checked call; a random UUID by default.
-
-### `ClientOptions`
-
-Alias of [`NornClientOptions`](#nornclientoptions) for local-cell callers.
-
-### `decodeRow`
-
-Checks a readable envelope's row; a masked or withheld property is not checked (see `decodeValues`).
-
-### `createNornClient`
-
-A headless client over `transport`.
-
-## [src/codegen/v2.ts](src/codegen/v2.ts)
-
-### `mayReadActor`
-
-Fail-closed `actor` read analysis on typed `CoreProgram` wire ASTs.
-
-### `GenerateOptions.base`
-
-Artifacts that resolve value types, supertypes and extensions but are not typed themselves.
-
-### `generateTypes`
-
-The `.d.ts` text for an artifact set. Pure: the same set and base always yield the same bytes, in any order.
-
-### `readArtifactSet`
-
-The artifacts of a compiled set: a JSON array (`norn compile --out`), one envelope, or a directory of envelopes.
-
-### `codegenCli`
-
-`norn-ts codegen --ts`: emits deterministic types-only `.d.ts` for compiled EntityIR v2 / ActionIR JSON artifact sets.
-
-## [src/v2/brand.ts](src/v2/brand.ts)
-
-### `objectIdBrand`
-
-Nominal brands and operation-scoped witnesses. They are author and agent guardrails checked
-by `tsc`, the Norn v2 compiler cast ban and the Oxlint anti-forgery preset; Cedar and the
-Ring 0 kernel stay the runtime authority. No brand has a public constructor: values come
-only from the SDK calls that check them.
-
-### `ObjectId`
-
-The id of one object of qualified type `T` (`"inventory.Lot"`).
-
-### `Currency`
-
-An ISO 4217 code known to be currency `C`.
-
-### `Decimal`
-
-An exact decimal value; never a binary float.
-
-### `CalendarDate`
-
-A calendar date with no time and no zone.
-
-### `Proof`
-
-A witness that the check named `Tag` passed for one operation.
-
-### `BindingMode`
-
-How an action uses a bound resource (`norn_ir::v2::claims::BindingMode`).
-
-### `ClaimHandle`
-
-A typed handle on one durable claim an action consumes, produces or pins.
-
-### `DecimalString`
-
-Exact decimal source text (`"12.50"`); the compiler refuses anything inexact.
-
-### `IsoDate`
-
-A `YYYY-MM-DD` calendar date.
-
-### `ObjectTypeName`
-
-`namespace.Type`, for example `"inventory.Lot"`.
-
-### `QualifiedId`
-
-A dotted snake_case id with at least one dot, for example `"lending.late_fee"`.
-
-### `Rounding`
-
-Rounding modes (`norn_ir::Rounding`).
-
-### `mint`
-
-SDK-internal: the single place a checked value receives its nominal type.
-
-## [src/v2/builders.ts](src/v2/builders.ts)
-
-Typed v2 authoring builders. Every call returns inert data with no callback, so the native
-compiler (`crates/norn-authoring/src/compiler/v2`) lowers the same source to `RulePayloadV3`
-(`ruleVersion: "3"`) and `ActionContractV2` (`actionVersion: "2"`).
-
-### `TypeSpec`
-
-A `T.*` type descriptor whose values have TypeScript type `V`.
-
-### `Expr`
-
-An `E.*` expression whose value has TypeScript type `V`.
-
-### `Native`
-
-An expression usable with native operators inside `decide`, invariant and law lambdas: numeric values
-act as `number`, booleans as `boolean`, enums and text as their string type. The native compiler lowers
-`+ - * === !== < <= > >= && || ! -` and `cond ? a : b` to the same core operations as `E.*`.
-
-### `Operand`
-
-An expression or a literal of the same type; a native arithmetic result is a numeric operand.
-
-### `T`
-
-Refined core types (`norn_ir::v2::ty::CoreType`).
-
-### `T`
-
-A link property to an object definition or a qualified type name, with its cardinality.
-
-### `T.protected`
-
-A property protected by `marking`: `marking(id, spec)` spelled on `T`.
-
-### `T`
-
-A property backed by a governed `SessionActor` CRDT room (`collaborative(spec, options?)`).
-
-### `E`
-
-Core expressions. Division and month shifts always state their rounding or overflow mode.
-
-### `E.round`
-
-`value` at `scale` fraction digits, rounded by `mode`: a division by one.
-
-### `E.intervalsOverlap`
-
-Half-open `[aStart, aEnd)` and `[bStart, bEnd)` overlap over four `T.instant()` operands (`Op::IntervalsOverlap`).
-
-### `E.fold`
-
-Folds a bounded list (`Op::Fold`): `step` is a pure `(acc, elem) => expression`; record elements read as `elem.member`.
-
-### `SliceEntry`
-
-One bounded object read (`norn_ir::SliceDeclaration`), keyed by the trigger or an earlier entry.
-
-### `DerivationBound`
-
-A range every integer result of a rule lies in (`norn_ir::v2::core::DerivationBound`); `norn check` must prove it.
-
-### `RuleDefinition`
-
-A RuleIR v3 rule definition.
-
-### `RuleDefinition.bound`
-
-`Norn.bounded(lo, hi)` or `Norn.nonNegative()`: proved by `norn check`, else refused with a counterexample or as unknown.
-
-### `UnknownPolicy`
-
-A partial or unconfigured connector mapping requires an explicit policy.
-Otherwise omission defaults to refusal. Both outcomes block the write.
-`require_approval` signals review without granting approval.
-
-### `LawDefinition`
-
-A boolean RuleIR v3 rule that must hold.
-
-### `AffineAction`
-
-A v2 action claim contract and typed handles on every bound resource.
-
-### `law`
-
-`Norn.law(spec)`: a boolean `RuleIR` v3 rule; `Norn.law(domain, spec)`: a universal law over every row of one object.
-
-### `Norn`
-
-Typed v2 definition builders.
-
-### `Norn.bounded`
-
-Every integer result of the rule lies in `lo..=hi`.
-
-### `Norn.nonNegative`
-
-Every integer result of the rule is at least zero.
-
-### `Norn.declassify`
-
-Lower `value`'s label under `marking` for the named `purpose` (`Op::Declassify`).
-
-### `Norn.endorse`
-
-Raise `value`'s integrity to trusted behind a `schema`, `signature` or `approval` boundary (`Op::Endorse`).
-
-## [src/v2/core-wire.ts](src/v2/core-wire.ts)
-
-### `CoreRounding`
-
-The parameter-free CoreProgram wire subset used for classified entity
-invariants, lifecycle guards, and LawIR predicates.
-
-### `CoreBinOp`
-
-`add` is typed arithmetic for numbers and bounded UTF-8 concatenation for text.
-
-### `CoreProgram`
-
-A parameter-free CoreProgram for invariants, lifecycle guards, and laws.
-
-### `RulePayloadV3`
-
-Typed invariant contract embedded in an EntityIR v2 interface or object.
-
-## [src/v2/define.ts](src/v2/define.ts)
-
-Functional "define it once" builders. A domain declares its version, scope and access once;
-objects (anchored to L1/L2 interfaces), refusals, actions and laws inherit them. Every builder
-returns plain branded data: there is no class, no `extends` and no `Story` API. Lambdas
-(`decide`, invariants, laws) are pure; the native compiler lowers their source to structured core
-programs and derives each action's input schema, slice, writes and claim contract from them.
-
-### `InterfaceName`
-
-An L1/L2 interface an object type implements (`finance.CashContainer`).
-
-### `SemVer`
-
-`MAJOR.MINOR.PATCH`.
-
-### `Cardinality`
-
-How many targets a link has: `one` (required), `optional`, `many` or `oneOrMore`.
-
-### `Consumption`
-
-How actions may consume an object's instances.
-
-### `Marked`
-
-A property type carrying an inline data marking.
-
-### `CollaborativeOptions`
-
-Options configuring a collaborative CRDT property backed by `SessionActor`.
-
-### `Collaborative`
-
-A property type backed by a governed `SessionActor` CRDT room (`session/crdt/...`).
-
-### `LinkSpec`
-
-A link to `Target` (an object definition or a qualified type name).
-
-### `DomainDef`
-
-`Norn.domain`: the namespace, version, tenant scope and access policy, declared once.
-
-### `DomainDef.timezone`
-
-Optional IANA timezone (e.g. `"Africa/Cairo"`) for `ctx.today`, settings and naming series; defaults to `"UTC"`.
-
-### `ScopeDimension`
-
-A tenant scope dimension every commit of a domain is bound to.
-
-### `NamingSeries`
-
-`namingSeries`: a generated business number, `prefix` then a yearly or monthly part then a `pad`-digit counter.
-
-### `OwnedRows`
-
-One `ownedRows` collection: ordered child rows that live and die with the parent.
-
-### `LifecycleOutcome`
-
-How a lifecycle run ends in a declared state (`LIFE-SOUND-1`).
-
-### `LifecycleEndings`
-
-Declared ending outcomes keyed by lifecycle state.
-
-### `Lifecycle`
-
-A lifecycle the object's `status` moves through.
-
-### `Catalog`
-
-Literal rows managed by a governed upsert accepting { objectType, key, fields }.
-
-### `ObjectDef`
-
-`Norn.object`: an anchored object type.
-
-### `ObjectView`
-
-What a lambda sees of one object: every property and lifecycle `status` as an expression, every link as a view.
-
-### `Writable`
-
-Indexed input reads include undefined under noUncheckedIndexedAccess.
-An actual undefined literal is refused by the native compiler.
-
-### `WriteShape`
-
-The properties (and single links, re-pointed to a binding or an id) an action may write on one bound object.
-
-### `RefusalDef`
-
-`Norn.refusal`: a structured `norn/refusal@2` refusal with typed payload operands.
-
-### `RefuseIf`
-
-One refusal precondition of a `decide` result.
-
-### `InputView`
-
-Declared operands retain their types. The compiler resolves every other input
-from the property it is written to and rejects uses with no destination.
-
-### `Actor`
-
-The runtime-injected caller: never part of an action's input schema.
-
-### `ActionCtx`
-
-The `decide` context: `ctx.input.<name>`, the actor and clock, and a view of every consumed or pinned binding.
-
-### `Transfer`
-
-One conserved move of a ledger quantity from one bound object to another.
-
-### `Decision`
-
-What `decide` returns: refusal preconditions, the writes of a successful commit and its ledger transfers.
-
-### `Command`
-
-One outbox command the commit emits to a connector or long-lived `SessionActor`.
-
-### `Command.sessionKind`
-
-Optional `SessionActor` plane (`connector` or `stream`) for long-lived socket delivery.
-
-### `TimerDeadline`
-
-Typed deadline derived from one bound object: the first valid instant of the
-local calendar day strictly following an inclusive `T.date()` property in the
-declared IANA timezone (or the domain's timezone when omitted).
-
-### `TimerDeadline.timezone`
-
-Optional IANA timezone overriding the domain's `timezone` (defaults to domain timezone or `"UTC"`).
-
-### `Timer`
-
-A follow-up action scheduled either an ISO 8601 duration `after` commit, or at a
-typed `at` deadline derived from a pinned or produced record.
-
-### `ReceiptSpec`
-
-Accepts an external receipt onto one binding, keyed by an input reference field.
-
-### `ActionDef`
-
-`Norn.action`: a claim contract and a pure `decide` lambda.
-
-### `ActionDef.confidentialOutcome`
-
-Markings protecting a confidential atomic commit-versus-refusal outcome; empty means public.
-
-### `RowWrites`
-
-`ownedRows` of an action: per binding, each owned collection replaced by the row list in the named input.
-
-### `Invariant`
-
-A row predicate, optionally paired with its policy for incomplete evidence.
-
-### `DomainLaw`
-
-`Norn.law(domain, ...)`: a universal law over every row of one object type.
-
-### `SettingDef`
-
-`Norn.setting`: one reviewed, effective-dated parameter (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ` bounds).
-Inside `decide`, invariant and law lambdas it is the exact constant of its declared type.
-
-### `SettingValue`
-
-A setting literal: an exact decimal string for decimals, a number for ints, else the value itself.
-
-### `LedgerDef`
-
-`Norn.ledger`: a conserved Ring-0 quantity held in one int or decimal property of an object.
-
-### `AccessDef`
-
-`Norn.access`: the roles that run a policy's actions, extra per-role grants, per-role marking reveals, and separation-of-duties declarations.
-
-### `SeparationOfDutiesSpec`
-
-Typed separation-of-duties policy declarations for `Norn.access`.
-
-### `Abac`
-
-Attribute-based access: maker-checker separation and resource-attribute permits.
-
-### `NoOverlapDef`
-
-`Norn.noOverlap`: no two rows of one partition hold overlapping `[start, end)` windows.
-
-### `Pattern`
-
-A `Norn.match` pattern: a `P.*` pattern or an exact literal.
-
-### `MatchArm`
-
-One `Norn.match` arm: a pattern per scrutinee and the value it selects.
-
-### `P`
-
-Match patterns, typed by the scrutinee column they test.
-
-### `marking`
-
-Mark one property type inline (`marking("treasury.blind_count", T.decimal(...))`).
-
-### `collaborative`
-
-Declare a property as collaborative (`SessionActor` CRDT room + optional presence & checkpoint action).
-
-### `link`
-
-`T.link(target, cardinality)`.
-
-### `none`
-
-An empty record of the declared shape (the shape has no required keys when its member is omitted).
-
-### `Define`
-
-The domain-form builders.
-
-### `Define.confidentialOutcome`
-
-Markings protecting a confidential atomic commit-versus-refusal outcome; omitted means public.
-
-### `Define.refuseIf`
-
-A refusal precondition: refuse with `refusal` (and its payload operands) when `when` holds.
-
-### `Define.match`
-
-An exhaustive decision table (`norn_ir::v2::matching::MatchTable`). `unique` (the default)
-demands disjoint arms, `first` takes the first match and `collect` every match.
-
-## [src/v2/hooks.ts](src/v2/hooks.ts)
-
-The stable headless action hook contract a UI binds to (`useNornAction`), framework-free so
-React hooks and Effect UI `Cmd`/`Sub` adapters share it. The browser preflight is optimistic;
-the server cell decides and its receipt is final.
-
-### `RefusalCategory`
-
-What the caller can do about a refusal (`norn/refusal@2` `category`).
-
-### `RefusalReason`
-
-Structured refusal evidence: the governing law, the refused subject and its typed operands.
-
-### `RefusalDiagnostic`
-
-One checker finding, pointing into the submitted document.
-
-### `Refusal`
-
-A `norn/refusal@2` projection.
-
-### `MaskMode`
-
-How the server projected a marked value for this viewer (`NornMaskMode`).
-
-### `MaskedField`
-
-An input or output field the viewer sees masked under `marking`.
-
-### `MaskedField.mode`
-
-The projection applied; `refuse` means the value was left out.
-
-### `Masked`
-
-A marked property's value: revealed to this viewer, or masked under its markings, holding the
-non-null projection the server sent (`"[REDACTED]"`, a pseudonym) unchecked when there was one.
-
-### `revealed`
-
-A marked value the viewer may read.
-
-### `maskedValue`
-
-A marked value the server masked; `mode` and `projected` are kept only when known.
-
-### `isMasked`
-
-Whether `value` is masked for this viewer.
-
-### `RevealPrompt`
-
-A pending request to reveal a masked field for a declared purpose.
-
-### `PreviewChange`
-
-One property the optimistic preview would change.
-
-### `OptimisticPreview`
-
-The local preflight's predicted result, pending the server cell's receipt.
-
-### `OptimisticPreview.checkerReceipt`
-
-`norn-checker/receipt@2` hash of the definitions the preflight ran.
-
-### `PendingDecision`
-
-The approval decision a parked call waits on (`POST /v1/decisions/{id}:decide`).
-
-### `SubmitResult`
-
-The server cell's answer. `committed` and `replayed` are final; `pending` means an approval
-gate parked the call with nothing committed, and its `refusal` (`approval.pending`) says so
-for views that only read `ok`.
-
-### `SubmitOptions`
-
-Per-submit options; a caller-supplied key makes a resubmit replay instead of commit twice.
-
-### `RunProof`
-
-Witness that the preflight admitted action `Id`; only a runnable hook state carries one.
-
-### `ActionRef`
-
-A typed reference to one action's input and output.
-
-### `ActionHookState`
-
-What `useNornAction(action)` exposes. `submit` exists only while `canRun` holds, and it
-demands the run proof of the same action, so an unchecked submit does not type-check.
-
-### `UseNornAction`
-
-The hook signature framework adapters implement.
-
-### `ActionMsg`
-
-Effect UI `Sub` messages a hook adapter emits.
-
-### `SubmitActionCmd`
-
-The Effect UI `Cmd` that submits a checked action.
-
-## [src/v2/index.ts](src/v2/index.ts)
-
-`@norn/authoring/v2`: typed v2 authoring builders (including the functional "define it once" domain builders), nominal
-brands and the headless action hook contract.
-
-## [src/v2/lexicon.ts](src/v2/lexicon.ts)
-
-`Norn.lexicon`: layered (`base | industry | tenant`) localized label catalogs (`LEXICON-1`).
-
-Keeps human labels, descriptions, taxonomy aliases, 6-form CLDR plurals, inline UI strings,
-glossary locks, and review states outside every semantic identity digest. The native v2 compiler
-(`crates/norn-authoring/src/compiler/v2/dx_lexicon.rs`) lowers `Norn.lexicon(...)` directly to
-canonical `labels` (`labelsVersion: "0.1"`) IR envelopes checked by `norn-checker`.
-
-### `LocaleText`
-
-BCP 47 language tag -> localized text (`{ en: "Invoice", "ar-EG": "فاتورة" }`).
-
-### `LexiconLayer`
-
-Layer precedence of a lexicon catalog (`base < industry < tenant`).
-
-### `LabelReviewStatus`
-
-Review state of a localized entry.
-
-### `LabelTarget`
-
-Canonical language-neutral definition target (`norn_ir::LabelTarget`).
-
-### `PluralForms`
-
-6-form CLDR cardinal plural forms per locale (`norn_ir::PluralForms`).
-
-### `GlossaryMode`
-
-How a locked glossary term is rendered across locales (`norn_ir::GlossaryMode`).
-
-### `GlossaryLock`
-
-Locked glossary term enforced across translations (`norn_ir::GlossaryLock`).
-
-### `LexiconEntry`
-
-One localized entry targeting a canonical definition or UI string.
-
-### `LexiconUiString`
-
-Shorthand inline UI string entry lowered to `LabelTarget::UiString`.
-
-### `LexiconSpec`
-
-Spec accepted by `Norn.lexicon(spec)` or `Norn.lexicon(domain, spec)`.
-
-### `LexiconDef`
-
-`Norn.lexicon`: inert data value lowered by the native v2 compiler to a `labels` artifact.
-
-### `lexicon`
-
-`Norn.lexicon(spec)` (standalone overlay) or `Norn.lexicon(domain, spec)` (domain-bound).
-
-## [src/v2/view.ts](src/v2/view.ts)
-
-`Norn.view`: a Tier-2 relational view over the rows of one object type. `where` and computed `select`
-lambdas are pure; the native compiler lowers them to core programs (`norn_ir::v2::view::ViewIrV2`). A
-`select` lambda that only reads one stored path is a field column, and `Agg.*` columns are exact
-aggregates over each group's rows.
-
-### `AggFn`
-
-An exact aggregate function.
-
-### `Aggregate`
-
-An exact aggregate of `fun` over each group's rows of stored column `C` (none for `count`).
-
-### `Agg`
-
-Exact aggregates: `sum` keeps the column's scale, `min` and `max` are absent for an empty group.
-
-### `KeysOf`
-
-The stored properties of `D` whose values are `V`.
-
-### `ViewColumn`
-
-One `select` entry: a pure row lambda, or an aggregate over a stored column of the right type.
-
-### `OrderKey`
-
-One ordering key: a selected column and its direction (ascending by default).
-
-### `ViewLimit`
-
-Rows returned without an explicit limit, and the most a caller may ask for.
-
-### `ViewDef`
-
-`Norn.view`: a filtered, optionally grouped and aggregated, ordered and bounded read of one object type.
-
-### `view`
-
-`Norn.view(domain, spec)`; `access` defaults to the domain's policy.
+# @norn/authoring API
+
+Generated from package exports and TypeScript declarations with `bun tools/lint/api.mjs --write`.
+
+## `@norn/authoring`
+
+| Export | Declaration | Contract |
+| --- | --- | --- |
+| [`Abac`](src/v2/define.ts#L372) | Interface | Optional fields: `makerChecker`, `rules`. |
+| [`AccessDef`](src/v2/define.ts#L328) | Interface | Required fields: `kind`, `policyId`, `roles`, `grants`, `reveal`, `declassify`, `abac`, `separationOfDuties`. |
+| [`ActionCtx`](src/v2/define.ts#L197) | TypeAlias | — |
+| [`ActionDef`](src/v2/define.ts#L275) | Interface | Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. |
+| [`ActionHookState`](src/v2/hooks.ts#L135) | TypeAlias | — |
+| [`ActionMsg`](src/v2/hooks.ts#L151) | TypeAlias | — |
+| [`ActionRef`](src/v2/hooks.ts#L123) | Interface | Required fields: `actionId`. Optional fields: `io`. |
+| [`Actor`](src/v2/define.ts#L192) | Interface | Required fields: `id`, `roles`. |
+| [`AffineAction`](src/v2/builders.ts#L149) | Interface | Required fields: `kind`, `actionId`, `consumes`, `produces`, `pins`. |
+| [`Agg`](src/v2/view.ts#L14) | Variable | — |
+| [`AggFn`](src/v2/view.ts#L5) | TypeAlias | `` "count" \| "sum" \| "min" \| "max" `` |
+| [`Aggregate`](src/v2/view.ts#L8) | Interface | Required fields: `kind`, `fun`, `column`. |
+| [`BindingMode`](src/v2/brand.ts#L18) | TypeAlias | `` "consume" \| "produce" \| "pin" `` |
+| [`CalendarDate`](src/v2/brand.ts#L14) | TypeAlias | `` { readonly [dateBrand]: true } `` |
+| [`Cardinality`](src/v2/define.ts#L10) | TypeAlias | `` "one" \| "optional" \| "many" \| "oneOrMore" `` |
+| [`Catalog`](src/v2/define.ts#L109) | Interface | Required fields: `tier`, `action`, `rows`. |
+| [`ClaimHandle`](src/v2/brand.ts#L20) | TypeAlias | `` { readonly name: string readonly [claimBrand]: { readonly mode: Mode; readonly objectType: T } } `` |
+| [`Collaborative`](src/v2/define.ts#L29) | Interface | Required fields: `kind`, `spec`, `driver`, `checkpointAction`, `presence`. |
+| [`CollaborativeOptions`](src/v2/define.ts#L22) | Interface | Optional fields: `driver`, `checkpointAction`, `presence`. |
+| [`Command`](src/v2/define.ts#L225) | Interface | Required fields: `connector`, `operation`, `doctype`. Optional fields: `name`, `fields`, `sessionKind`. |
+| [`Consumption`](src/v2/define.ts#L12) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
+| [`Currency`](src/v2/brand.ts#L10) | TypeAlias | `` C & { readonly [currencyBrand]: C } `` |
+| [`Decimal`](src/v2/brand.ts#L12) | TypeAlias | `` { readonly [decimalBrand]: true } `` |
+| [`DecimalString`](src/v2/brand.ts#L25) | TypeAlias | `` `${number}` `` |
+| [`Decision`](src/v2/define.ts#L215) | Interface | Optional fields: `refuse`, `write`, `transfers`. |
+| [`DerivationBound`](src/v2/builders.ts#L123) | TypeAlias | `` { readonly kind: "bounded"; readonly lo: number; readonly hi: number } \| { readonly kind: "non_negative" } `` |
+| [`DomainDef`](src/v2/define.ts#L61) | Interface | Required fields: `kind`, `namespace`, `version`, `scope`, `access`. Optional fields: `timezone`. |
+| [`DomainLaw`](src/v2/define.ts#L297) | Interface | Required fields: `kind`, `id`, `on`, `invariant`. Optional fields: `onUnknown`. |
+| [`E`](src/v2/builders.ts#L69) | Variable | — |
+| [`Expr`](src/v2/builders.ts#L23) | TypeAlias | `` { readonly op: string; readonly args: ReadonlyArray<unknown>; readonly [valueType]?: V } `` |
+| [`GlossaryLock`](src/v2/lexicon.ts#L37) | Interface | Required fields: `term`, `mode`. Optional fields: `caseSensitive`. |
+| [`GlossaryMode`](src/v2/lexicon.ts#L32) | TypeAlias | `` \| { readonly kind: "do_not_translate" \| "DoNotTranslate" } \| { readonly kind: "fixed" \| "Fixed"; readonly byLocale: LocaleText } `` |
+| [`InterfaceName`](src/v2/define.ts#L6) | TypeAlias | `` ObjectTypeName `` |
+| [`IsoDate`](src/v2/brand.ts#L27) | TypeAlias | `` `${number}-${number}-${number}` `` |
+| [`LabelReviewStatus`](src/v2/lexicon.ts#L10) | TypeAlias | `` "needs_review" \| "reviewed" `` |
+| [`LabelTarget`](src/v2/lexicon.ts#L12) | TypeAlias | — |
+| [`LawDefinition`](src/v2/builders.ts#L139) | Interface | Required fields: `kind`, `id`, `params`, `holds`. Optional fields: `slice`, `onUnknown`. |
+| [`LedgerDef`](src/v2/define.ts#L318) | Interface | Required fields: `kind`, `id`, `on`, `quantity`, `unit`, `negative`. |
+| [`LexiconDef`](src/v2/lexicon.ts#L81) | Interface | Required fields: `kind`, `id`, `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
+| [`LexiconEntry`](src/v2/lexicon.ts#L44) | Interface | Required fields: `target`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
+| [`LexiconLayer`](src/v2/lexicon.ts#L8) | TypeAlias | `` "base" \| "industry" \| "tenant" `` |
+| [`LexiconSpec`](src/v2/lexicon.ts#L67) | Interface | Required fields: `id`. Optional fields: `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
+| [`LexiconUiString`](src/v2/lexicon.ts#L55) | Interface | Required fields: `namespace`, `contentHash`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
+| [`Lifecycle`](src/v2/define.ts#L96) | Interface | Required fields: `states`, `initial`. Optional fields: `endings`. |
+| [`LifecycleEndings`](src/v2/define.ts#L91) | TypeAlias | `` { readonly [S in State]?: LifecycleOutcome } `` |
+| [`LifecycleOutcome`](src/v2/define.ts#L89) | TypeAlias | `` "completed" \| "compensated" \| "cancelled" \| "breached_visible" \| "resting" `` |
+| [`LinkSpec`](src/v2/define.ts#L38) | Interface | Required fields: `kind`, `target`, `cardinality`. |
+| [`LocaleText`](src/v2/lexicon.ts#L6) | TypeAlias | `` Readonly<Record<string, string>> `` |
+| [`Marked`](src/v2/define.ts#L15) | Interface | Required fields: `kind`, `marking`, `spec`. |
+| [`MaskMode`](src/v2/hooks.ts#L40) | TypeAlias | `` "pseudonym" \| "redacted" \| "null" \| "last-n" \| "refuse" `` |
+| [`Masked`](src/v2/hooks.ts#L50) | TypeAlias | — |
+| [`MaskedField`](src/v2/hooks.ts#L43) | Interface | Required fields: `pointer`, `marking`, `revealable`. Optional fields: `mode`. |
+| [`MatchArm`](src/v2/define.ts#L397) | Interface | Required fields: `when`, `value`. |
+| [`NamingSeries`](src/v2/define.ts#L73) | Interface | Required fields: `prefix`. Optional fields: `pad`, `reset`, `property`. |
+| [`Native`](src/v2/builders.ts#L24) | TypeAlias | — |
+| [`NoOverlapDef`](src/v2/define.ts#L382) | Interface | Required fields: `kind`, `id`, `on`, `partitionBy`, `start`, `end`. |
+| [`Norn`](src/v2/builders.ts#L174) | Variable | — |
+| [`ObjectDef`](src/v2/define.ts#L116) | Interface | Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`. |
+| [`ObjectId`](src/v2/brand.ts#L8) | TypeAlias | `` string & { readonly [objectIdBrand]: T } `` |
+| [`ObjectTypeName`](src/v2/brand.ts#L29) | TypeAlias | `` `${string}.${Capitalize<string>}` `` |
+| [`ObjectView`](src/v2/define.ts#L145) | TypeAlias | — |
+| [`Operand`](src/v2/builders.ts#L36) | TypeAlias | — |
+| [`OptimisticPreview`](src/v2/hooks.ts#L91) | Interface | Required fields: `status`, `output`, `changes`, `checkerReceipt`. |
+| [`OrderKey`](src/v2/view.ts#L38) | Interface | Required fields: `column`. Optional fields: `direction`. |
+| [`OwnedRows`](src/v2/define.ts#L81) | Interface | Required fields: `of`. Optional fields: `max`, `rowId`, `order`, `cascade`. |
+| [`P`](src/v2/define.ts#L404) | Variable | — |
+| [`Pattern`](src/v2/define.ts#L394) | TypeAlias | `` { readonly pat: string; readonly args: ReadonlyArray<unknown> } \| boolean \| number \| string `` |
+| [`PluralForms`](src/v2/lexicon.ts#L23) | Interface | Optional fields: `zero`, `one`, `two`, `few`, `many`, `other`. |
+| [`PreviewChange`](src/v2/hooks.ts#L82) | Interface | Required fields: `objectType`, `objectId`, `property`, `before`, `after`. |
+| [`Proof`](src/v2/brand.ts#L16) | TypeAlias | `` { readonly [proofBrand]: Tag } `` |
+| [`QualifiedId`](src/v2/brand.ts#L31) | TypeAlias | `` `${string}.${string}` `` |
+| [`ReceiptSpec`](src/v2/define.ts#L266) | Interface | Required fields: `referenceField`, `manifestDigest`, `digestProperty`. Optional fields: `binding`, `resultBindings`. |
+| [`Refusal`](src/v2/hooks.ts#L25) | Interface | Required fields: `format`, `retryable`, `reason`, `code`, `category`, `message`, `explanation`. Optional fields: `diagnostics`, `decidedAt`, `incidentId`, `restatement`, `restatementSha256`. |
+| [`RefusalCategory`](src/v2/hooks.ts#L4) | TypeAlias | `` "visibility" \| "permission" \| "precondition" \| "conflict" \| "invalid" \| "limit" \| "internal" `` |
+| [`RefusalDef`](src/v2/define.ts#L169) | Interface | Required fields: `kind`, `code`, `status`, `payload`. |
+| [`RefusalDiagnostic`](src/v2/hooks.ts#L15) | Interface | Required fields: `code`, `severity`, `message`, `span`. Optional fields: `law`, `witness`. |
+| [`RefusalReason`](src/v2/hooks.ts#L7) | Interface | Required fields: `law`, `subject`, `values`. Optional fields: `pin`. |
+| [`RefuseIf`](src/v2/define.ts#L177) | Interface | Required fields: `kind`, `when`, `refusal`, `payload`. |
+| [`RevealPrompt`](src/v2/hooks.ts#L75) | Interface | Required fields: `pointer`, `marking`, `purposes`. |
+| [`Rounding`](src/v2/brand.ts#L33) | TypeAlias | `` "refuse" \| "toward_zero" \| "half_even" \| "half_away_from_zero" \| "floor" `` |
+| [`RowWrites`](src/v2/define.ts#L292) | TypeAlias | `` { readonly [K in BindingName<B>]?: Readonly<Record<string, string>> } `` |
+| [`RuleDefinition`](src/v2/builders.ts#L126) | Interface | Required fields: `kind`, `id`, `params`, `output`, `body`. Optional fields: `slice`, `bound`. |
+| [`RunProof`](src/v2/hooks.ts#L120) | TypeAlias | `` Proof<`run:${Id}`> `` |
+| [`ScopeDimension`](src/v2/define.ts#L70) | TypeAlias | `` "org" \| "tenant" \| "workspace" \| "environment" \| "business_unit" `` |
+| [`SemVer`](src/v2/define.ts#L8) | TypeAlias | `` `${number}.${number}.${number}` `` |
+| [`SeparationOfDutiesSpec`](src/v2/define.ts#L339) | TypeAlias | — |
+| [`SettingDef`](src/v2/define.ts#L306) | Interface | Required fields: `kind`, `key`, `type`, `value`, `effectiveFrom`, `effectiveTo`. |
+| [`SettingValue`](src/v2/define.ts#L315) | TypeAlias | `` V extends Decimal ? DecimalString : V extends number ? number : V extends boolean ? boolean : V extends string ? V : string `` |
+| [`SliceEntry`](src/v2/builders.ts#L113) | TypeAlias | — |
+| [`SubmitActionCmd`](src/v2/hooks.ts#L156) | Interface | Required fields: `_tag`, `actionId`, `input`, `proof`. |
+| [`SubmitResult`](src/v2/hooks.ts#L104) | TypeAlias | — |
+| [`T`](src/v2/builders.ts#L49) | Variable | — |
+| [`Timer`](src/v2/define.ts#L251) | TypeAlias | — |
+| [`TimerDeadline`](src/v2/define.ts#L246) | TypeAlias | `` { readonly kind: "nextLocalDayStart" readonly timezone?: string } & NextLocalDayStartTarget<B> `` |
+| [`Transfer`](src/v2/define.ts#L207) | Interface | Required fields: `ledger`, `from`, `to`, `amount`. |
+| [`TypeSpec`](src/v2/builders.ts#L22) | TypeAlias | `` { readonly kind: string; readonly spec?: unknown; readonly [valueType]?: V } `` |
+| [`UnknownPolicy`](src/v2/builders.ts#L136) | TypeAlias | `` "refuse" \| "require_approval" `` |
+| [`UseNornAction`](src/v2/hooks.ts#L149) | TypeAlias | `` <Id extends string, In, Out>(action: ActionRef<Id, In, Out>) => ActionHookState<In, Out, Id> `` |
+| [`ViewColumn`](src/v2/view.ts#L31) | TypeAlias | — |
+| [`ViewDef`](src/v2/view.ts#L50) | Interface | Required fields: `kind`, `viewId`, `from`, `where`, `groupBy`, `select`, `orderBy`, `limit`, `access`. |
+| [`ViewLimit`](src/v2/view.ts#L44) | Interface | Required fields: `default`, `max`. |
+| [`WriteShape`](src/v2/define.ts#L163) | TypeAlias | — |
+| [`collaborative`](src/v2/define.ts#L419) | Variable | — |
+| [`isMasked`](src/v2/hooks.ts#L72) | Variable | — |
+| [`marking`](src/v2/define.ts#L413) | Variable | — |
+| [`maskedValue`](src/v2/hooks.ts#L62) | Variable | — |
+| [`revealed`](src/v2/hooks.ts#L60) | Variable | — |
+
+## `@norn/authoring/v2`
+
+| Export | Declaration | Contract |
+| --- | --- | --- |
+| [`Abac`](src/v2/define.ts#L372) | Interface | Optional fields: `makerChecker`, `rules`. |
+| [`AccessDef`](src/v2/define.ts#L328) | Interface | Required fields: `kind`, `policyId`, `roles`, `grants`, `reveal`, `declassify`, `abac`, `separationOfDuties`. |
+| [`ActionCtx`](src/v2/define.ts#L197) | TypeAlias | — |
+| [`ActionDef`](src/v2/define.ts#L275) | Interface | Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. |
+| [`ActionHookState`](src/v2/hooks.ts#L135) | TypeAlias | — |
+| [`ActionMsg`](src/v2/hooks.ts#L151) | TypeAlias | — |
+| [`ActionRef`](src/v2/hooks.ts#L123) | Interface | Required fields: `actionId`. Optional fields: `io`. |
+| [`Actor`](src/v2/define.ts#L192) | Interface | Required fields: `id`, `roles`. |
+| [`AffineAction`](src/v2/builders.ts#L149) | Interface | Required fields: `kind`, `actionId`, `consumes`, `produces`, `pins`. |
+| [`Agg`](src/v2/view.ts#L14) | Variable | — |
+| [`AggFn`](src/v2/view.ts#L5) | TypeAlias | `` "count" \| "sum" \| "min" \| "max" `` |
+| [`Aggregate`](src/v2/view.ts#L8) | Interface | Required fields: `kind`, `fun`, `column`. |
+| [`BindingMode`](src/v2/brand.ts#L18) | TypeAlias | `` "consume" \| "produce" \| "pin" `` |
+| [`CalendarDate`](src/v2/brand.ts#L14) | TypeAlias | `` { readonly [dateBrand]: true } `` |
+| [`Cardinality`](src/v2/define.ts#L10) | TypeAlias | `` "one" \| "optional" \| "many" \| "oneOrMore" `` |
+| [`Catalog`](src/v2/define.ts#L109) | Interface | Required fields: `tier`, `action`, `rows`. |
+| [`ClaimHandle`](src/v2/brand.ts#L20) | TypeAlias | `` { readonly name: string readonly [claimBrand]: { readonly mode: Mode; readonly objectType: T } } `` |
+| [`Collaborative`](src/v2/define.ts#L29) | Interface | Required fields: `kind`, `spec`, `driver`, `checkpointAction`, `presence`. |
+| [`CollaborativeOptions`](src/v2/define.ts#L22) | Interface | Optional fields: `driver`, `checkpointAction`, `presence`. |
+| [`Command`](src/v2/define.ts#L225) | Interface | Required fields: `connector`, `operation`, `doctype`. Optional fields: `name`, `fields`, `sessionKind`. |
+| [`Consumption`](src/v2/define.ts#L12) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
+| [`Currency`](src/v2/brand.ts#L10) | TypeAlias | `` C & { readonly [currencyBrand]: C } `` |
+| [`Decimal`](src/v2/brand.ts#L12) | TypeAlias | `` { readonly [decimalBrand]: true } `` |
+| [`DecimalString`](src/v2/brand.ts#L25) | TypeAlias | `` `${number}` `` |
+| [`Decision`](src/v2/define.ts#L215) | Interface | Optional fields: `refuse`, `write`, `transfers`. |
+| [`DerivationBound`](src/v2/builders.ts#L123) | TypeAlias | `` { readonly kind: "bounded"; readonly lo: number; readonly hi: number } \| { readonly kind: "non_negative" } `` |
+| [`DomainDef`](src/v2/define.ts#L61) | Interface | Required fields: `kind`, `namespace`, `version`, `scope`, `access`. Optional fields: `timezone`. |
+| [`DomainLaw`](src/v2/define.ts#L297) | Interface | Required fields: `kind`, `id`, `on`, `invariant`. Optional fields: `onUnknown`. |
+| [`E`](src/v2/builders.ts#L69) | Variable | — |
+| [`Expr`](src/v2/builders.ts#L23) | TypeAlias | `` { readonly op: string; readonly args: ReadonlyArray<unknown>; readonly [valueType]?: V } `` |
+| [`GlossaryLock`](src/v2/lexicon.ts#L37) | Interface | Required fields: `term`, `mode`. Optional fields: `caseSensitive`. |
+| [`GlossaryMode`](src/v2/lexicon.ts#L32) | TypeAlias | `` \| { readonly kind: "do_not_translate" \| "DoNotTranslate" } \| { readonly kind: "fixed" \| "Fixed"; readonly byLocale: LocaleText } `` |
+| [`InterfaceName`](src/v2/define.ts#L6) | TypeAlias | `` ObjectTypeName `` |
+| [`IsoDate`](src/v2/brand.ts#L27) | TypeAlias | `` `${number}-${number}-${number}` `` |
+| [`LabelReviewStatus`](src/v2/lexicon.ts#L10) | TypeAlias | `` "needs_review" \| "reviewed" `` |
+| [`LabelTarget`](src/v2/lexicon.ts#L12) | TypeAlias | — |
+| [`LawDefinition`](src/v2/builders.ts#L139) | Interface | Required fields: `kind`, `id`, `params`, `holds`. Optional fields: `slice`, `onUnknown`. |
+| [`LedgerDef`](src/v2/define.ts#L318) | Interface | Required fields: `kind`, `id`, `on`, `quantity`, `unit`, `negative`. |
+| [`LexiconDef`](src/v2/lexicon.ts#L81) | Interface | Required fields: `kind`, `id`, `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
+| [`LexiconEntry`](src/v2/lexicon.ts#L44) | Interface | Required fields: `target`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
+| [`LexiconLayer`](src/v2/lexicon.ts#L8) | TypeAlias | `` "base" \| "industry" \| "tenant" `` |
+| [`LexiconSpec`](src/v2/lexicon.ts#L67) | Interface | Required fields: `id`. Optional fields: `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
+| [`LexiconUiString`](src/v2/lexicon.ts#L55) | Interface | Required fields: `namespace`, `contentHash`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
+| [`Lifecycle`](src/v2/define.ts#L96) | Interface | Required fields: `states`, `initial`. Optional fields: `endings`. |
+| [`LifecycleEndings`](src/v2/define.ts#L91) | TypeAlias | `` { readonly [S in State]?: LifecycleOutcome } `` |
+| [`LifecycleOutcome`](src/v2/define.ts#L89) | TypeAlias | `` "completed" \| "compensated" \| "cancelled" \| "breached_visible" \| "resting" `` |
+| [`LinkSpec`](src/v2/define.ts#L38) | Interface | Required fields: `kind`, `target`, `cardinality`. |
+| [`LocaleText`](src/v2/lexicon.ts#L6) | TypeAlias | `` Readonly<Record<string, string>> `` |
+| [`Marked`](src/v2/define.ts#L15) | Interface | Required fields: `kind`, `marking`, `spec`. |
+| [`MaskMode`](src/v2/hooks.ts#L40) | TypeAlias | `` "pseudonym" \| "redacted" \| "null" \| "last-n" \| "refuse" `` |
+| [`Masked`](src/v2/hooks.ts#L50) | TypeAlias | — |
+| [`MaskedField`](src/v2/hooks.ts#L43) | Interface | Required fields: `pointer`, `marking`, `revealable`. Optional fields: `mode`. |
+| [`MatchArm`](src/v2/define.ts#L397) | Interface | Required fields: `when`, `value`. |
+| [`NamingSeries`](src/v2/define.ts#L73) | Interface | Required fields: `prefix`. Optional fields: `pad`, `reset`, `property`. |
+| [`Native`](src/v2/builders.ts#L24) | TypeAlias | — |
+| [`NoOverlapDef`](src/v2/define.ts#L382) | Interface | Required fields: `kind`, `id`, `on`, `partitionBy`, `start`, `end`. |
+| [`Norn`](src/v2/builders.ts#L174) | Variable | — |
+| [`ObjectDef`](src/v2/define.ts#L116) | Interface | Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`. |
+| [`ObjectId`](src/v2/brand.ts#L8) | TypeAlias | `` string & { readonly [objectIdBrand]: T } `` |
+| [`ObjectTypeName`](src/v2/brand.ts#L29) | TypeAlias | `` `${string}.${Capitalize<string>}` `` |
+| [`ObjectView`](src/v2/define.ts#L145) | TypeAlias | — |
+| [`Operand`](src/v2/builders.ts#L36) | TypeAlias | — |
+| [`OptimisticPreview`](src/v2/hooks.ts#L91) | Interface | Required fields: `status`, `output`, `changes`, `checkerReceipt`. |
+| [`OrderKey`](src/v2/view.ts#L38) | Interface | Required fields: `column`. Optional fields: `direction`. |
+| [`OwnedRows`](src/v2/define.ts#L81) | Interface | Required fields: `of`. Optional fields: `max`, `rowId`, `order`, `cascade`. |
+| [`P`](src/v2/define.ts#L404) | Variable | — |
+| [`Pattern`](src/v2/define.ts#L394) | TypeAlias | `` { readonly pat: string; readonly args: ReadonlyArray<unknown> } \| boolean \| number \| string `` |
+| [`PluralForms`](src/v2/lexicon.ts#L23) | Interface | Optional fields: `zero`, `one`, `two`, `few`, `many`, `other`. |
+| [`PreviewChange`](src/v2/hooks.ts#L82) | Interface | Required fields: `objectType`, `objectId`, `property`, `before`, `after`. |
+| [`Proof`](src/v2/brand.ts#L16) | TypeAlias | `` { readonly [proofBrand]: Tag } `` |
+| [`QualifiedId`](src/v2/brand.ts#L31) | TypeAlias | `` `${string}.${string}` `` |
+| [`ReceiptSpec`](src/v2/define.ts#L266) | Interface | Required fields: `referenceField`, `manifestDigest`, `digestProperty`. Optional fields: `binding`, `resultBindings`. |
+| [`Refusal`](src/v2/hooks.ts#L25) | Interface | Required fields: `format`, `retryable`, `reason`, `code`, `category`, `message`, `explanation`. Optional fields: `diagnostics`, `decidedAt`, `incidentId`, `restatement`, `restatementSha256`. |
+| [`RefusalCategory`](src/v2/hooks.ts#L4) | TypeAlias | `` "visibility" \| "permission" \| "precondition" \| "conflict" \| "invalid" \| "limit" \| "internal" `` |
+| [`RefusalDef`](src/v2/define.ts#L169) | Interface | Required fields: `kind`, `code`, `status`, `payload`. |
+| [`RefusalDiagnostic`](src/v2/hooks.ts#L15) | Interface | Required fields: `code`, `severity`, `message`, `span`. Optional fields: `law`, `witness`. |
+| [`RefusalReason`](src/v2/hooks.ts#L7) | Interface | Required fields: `law`, `subject`, `values`. Optional fields: `pin`. |
+| [`RefuseIf`](src/v2/define.ts#L177) | Interface | Required fields: `kind`, `when`, `refusal`, `payload`. |
+| [`RevealPrompt`](src/v2/hooks.ts#L75) | Interface | Required fields: `pointer`, `marking`, `purposes`. |
+| [`Rounding`](src/v2/brand.ts#L33) | TypeAlias | `` "refuse" \| "toward_zero" \| "half_even" \| "half_away_from_zero" \| "floor" `` |
+| [`RowWrites`](src/v2/define.ts#L292) | TypeAlias | `` { readonly [K in BindingName<B>]?: Readonly<Record<string, string>> } `` |
+| [`RuleDefinition`](src/v2/builders.ts#L126) | Interface | Required fields: `kind`, `id`, `params`, `output`, `body`. Optional fields: `slice`, `bound`. |
+| [`RunProof`](src/v2/hooks.ts#L120) | TypeAlias | `` Proof<`run:${Id}`> `` |
+| [`ScopeDimension`](src/v2/define.ts#L70) | TypeAlias | `` "org" \| "tenant" \| "workspace" \| "environment" \| "business_unit" `` |
+| [`SemVer`](src/v2/define.ts#L8) | TypeAlias | `` `${number}.${number}.${number}` `` |
+| [`SeparationOfDutiesSpec`](src/v2/define.ts#L339) | TypeAlias | — |
+| [`SettingDef`](src/v2/define.ts#L306) | Interface | Required fields: `kind`, `key`, `type`, `value`, `effectiveFrom`, `effectiveTo`. |
+| [`SettingValue`](src/v2/define.ts#L315) | TypeAlias | `` V extends Decimal ? DecimalString : V extends number ? number : V extends boolean ? boolean : V extends string ? V : string `` |
+| [`SliceEntry`](src/v2/builders.ts#L113) | TypeAlias | — |
+| [`SubmitActionCmd`](src/v2/hooks.ts#L156) | Interface | Required fields: `_tag`, `actionId`, `input`, `proof`. |
+| [`SubmitResult`](src/v2/hooks.ts#L104) | TypeAlias | — |
+| [`T`](src/v2/builders.ts#L49) | Variable | — |
+| [`Timer`](src/v2/define.ts#L251) | TypeAlias | — |
+| [`TimerDeadline`](src/v2/define.ts#L246) | TypeAlias | `` { readonly kind: "nextLocalDayStart" readonly timezone?: string } & NextLocalDayStartTarget<B> `` |
+| [`Transfer`](src/v2/define.ts#L207) | Interface | Required fields: `ledger`, `from`, `to`, `amount`. |
+| [`TypeSpec`](src/v2/builders.ts#L22) | TypeAlias | `` { readonly kind: string; readonly spec?: unknown; readonly [valueType]?: V } `` |
+| [`UnknownPolicy`](src/v2/builders.ts#L136) | TypeAlias | `` "refuse" \| "require_approval" `` |
+| [`UseNornAction`](src/v2/hooks.ts#L149) | TypeAlias | `` <Id extends string, In, Out>(action: ActionRef<Id, In, Out>) => ActionHookState<In, Out, Id> `` |
+| [`ViewColumn`](src/v2/view.ts#L31) | TypeAlias | — |
+| [`ViewDef`](src/v2/view.ts#L50) | Interface | Required fields: `kind`, `viewId`, `from`, `where`, `groupBy`, `select`, `orderBy`, `limit`, `access`. |
+| [`ViewLimit`](src/v2/view.ts#L44) | Interface | Required fields: `default`, `max`. |
+| [`WriteShape`](src/v2/define.ts#L163) | TypeAlias | — |
+| [`collaborative`](src/v2/define.ts#L419) | Variable | — |
+| [`isMasked`](src/v2/hooks.ts#L72) | Variable | — |
+| [`marking`](src/v2/define.ts#L413) | Variable | — |
+| [`maskedValue`](src/v2/hooks.ts#L62) | Variable | — |
+| [`revealed`](src/v2/hooks.ts#L60) | Variable | — |
+
+## `@norn/authoring/client`
+
+| Export | Declaration | Contract |
+| --- | --- | --- |
+| [`ActionCaller`](src/client/index.ts#L221) | Interface | Required fields: `ids`, `input`, `refusals`, `consumption`, `requiredConfirmation`, `refusalCodes`, `encode`, `refused`. |
+| [`ActionMeta`](src/client/index.ts#L215) | Interface | Optional fields: `consumption`, `requiredConfirmation`. |
+| [`ActionReceipt`](src/client/wire.ts#L96) | Interface | Required fields: `outcome`, `objectType`, `objectId`, `version`, `receiptHash`, `commitSeq`, `recordedAtMs`. |
+| [`CalendarDate`](src/v2/brand.ts#L14) | TypeAlias | `` { readonly [dateBrand]: true } `` |
+| [`CapabilityToken`](src/client/local-cell.ts#L13) | Interface | Required fields: `claims`, `signature`. |
+| [`CellWasm`](src/client/local-cell.ts#L58) | Interface | Required fields: `loadSnapshot`, `preflight`, `explain`. |
+| [`ClientOptions`](src/client/index.ts#L399) | TypeAlias | `` NornClientOptions `` |
+| [`Comparable`](src/client/index.ts#L312) | TypeAlias | `` [V] extends [Masked<infer T>] ? T : V `` |
+| [`Consumption`](src/v2/define.ts#L12) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
+| [`CoreTypeJson`](src/client/index.ts#L21) | TypeAlias | — |
+| [`Decimal`](src/v2/brand.ts#L12) | TypeAlias | `` { readonly [decimalBrand]: true } `` |
+| [`Decoded`](src/client/index.ts#L32) | TypeAlias | `` { readonly ok: true; readonly value: V } \| { readonly ok: false; readonly pointer: string; readonly expected: string } `` |
+| [`EnvelopePage`](src/client/wire.ts#L176) | Interface | Required fields: `records`, `next`, `total`, `quarantineCount`. |
+| [`Explanation`](src/client/local-cell.ts#L40) | Interface | Required fields: `code`, `category`, `summary`, `fix`, `law`, `subject`, `retryable`. |
+| [`FetchLike`](src/client/http.ts#L6) | TypeAlias | — |
+| [`FieldSchema`](src/client/index.ts#L34) | TypeAlias | `` CoreTypeJson \| { readonly kind: "link" \| "links"; readonly target: string } `` |
+| [`FilterClause`](src/client/index.ts#L314) | TypeAlias | — |
+| [`HttpTransportOptions`](src/client/http.ts#L39) | Interface | Required fields: `baseUrl`, `orgId`, `environmentId`. Optional fields: `headers`, `fetch`, `newIdempotencyKey`. |
+| [`IntentId`](src/client/index.ts#L359) | TypeAlias | `` string & { readonly [intentBrand]: true } `` |
+| [`InvalidateScope`](src/client/index.ts#L351) | Interface | Optional fields: `actionId`, `objectType`, `id`. |
+| [`ListQuery`](src/client/index.ts#L329) | Interface | Optional fields: `filter`, `sort`, `limit`, `after`. |
+| [`ListedObject`](src/client/index.ts#L337) | Interface | Required fields: `id`, `state`. |
+| [`LoadedState`](src/client/index.ts#L310) | TypeAlias | `` Exclude<ObjectState<Row>, { readonly status: "loading" }> `` |
+| [`LocalActionMsg`](src/client/local-cell.ts#L5) | Interface | Required fields: `actionId`, `ids`, `input`, `idempotencyKey`. |
+| [`LocalCell`](src/client/local-cell.ts#L51) | Interface | Required fields: `preflight`, `explain`, `apply`. |
+| [`LocalPreflight`](src/client/local-cell.ts#L31) | Interface | Required fields: `canRun`, `refusal`, `maskedFields`, `revealPrompt`, `optimisticPreview`. |
+| [`Markings`](src/client/index.ts#L128) | TypeAlias | `` Readonly<Record<string, ReadonlyArray<string>>> `` |
+| [`MaskMode`](src/v2/hooks.ts#L40) | TypeAlias | `` "pseudonym" \| "redacted" \| "null" \| "last-n" \| "refuse" `` |
+| [`Masked`](src/v2/hooks.ts#L50) | TypeAlias | — |
+| [`MaskedField`](src/v2/hooks.ts#L43) | Interface | Required fields: `pointer`, `marking`, `revealable`. Optional fields: `mode`. |
+| [`NornClient`](src/client/index.ts#L370) | Interface | Required fields: `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `view`, `invalidate`, `subscribe`. |
+| [`NornClientOptions`](src/client/index.ts#L392) | Interface | Optional fields: `newIdempotencyKey`, `local`, `nextTurn`, `now`. |
+| [`NornRequestError`](src/client/http.ts#L29) | Class | — |
+| [`NornTransport`](src/client/http.ts#L20) | Interface | Required fields: `preflight`, `submit`, `load`. Optional fields: `authorize`, `query`, `queryView`. |
+| [`ObjectDecoder`](src/client/index.ts#L179) | Interface | Required fields: `objectType`, `fields`, `markings`, `decode`. |
+| [`ObjectEnvelope`](src/client/wire.ts#L127) | Interface | Required fields: `objectType`, `id`, `version`, `values`, `withheld`, `withheldProperties`, `maskedFields`. |
+| [`ObjectId`](src/v2/brand.ts#L8) | TypeAlias | `` string & { readonly [objectIdBrand]: T } `` |
+| [`ObjectIdCodec`](src/client/index.ts#L42) | Interface | Required fields: `objectType`, `parse`. |
+| [`ObjectPage`](src/client/index.ts#L343) | Interface | Required fields: `items`, `next`, `total`, `quarantineCount`. |
+| [`ObjectQueryWire`](src/client/http.ts#L12) | Interface | Optional fields: `limit`, `sort`, `filter`, `after`. |
+| [`ObjectState`](src/client/index.ts#L297) | TypeAlias | — |
+| [`PendingDecision`](src/v2/hooks.ts#L99) | Interface | Required fields: `id`, `expiresAtMs`. |
+| [`PreparedIntent`](src/client/index.ts#L362) | Interface | Required fields: `intentId`, `actionId`, `idempotencyKey`, `body`. |
+| [`QueryTotal`](src/client/wire.ts#L170) | Interface | Required fields: `count`, `approximate`. |
+| [`Refusal`](src/v2/hooks.ts#L25) | Interface | Required fields: `format`, `retryable`, `reason`, `code`, `category`, `message`, `explanation`. Optional fields: `diagnostics`, `decidedAt`, `incidentId`, `restatement`, `restatementSha256`. |
+| [`RequiredConfirmation`](src/client/index.ts#L212) | TypeAlias | `` "none" \| "click" \| "typed" `` |
+| [`Send`](src/client/index.ts#L266) | TypeAlias | `` (url: string, init?: RequestInit) => Promise<Response> `` |
+| [`Settlement`](src/v2/hooks.ts#L114) | TypeAlias | — |
+| [`SortKey`](src/client/index.ts#L323) | Interface | Required fields: `property`. Optional fields: `direction`. |
+| [`SubmitOptions`](src/v2/hooks.ts#L110) | Interface | Optional fields: `idempotencyKey`. |
+| [`SubmitResult`](src/v2/hooks.ts#L104) | TypeAlias | — |
+| [`ViewRead`](src/client/index.ts#L198) | Interface | Required fields: `viewId`, `limit`, `decode`. |
+| [`actionCaller`](src/client/index.ts#L232) | Variable | — |
+| [`clientRefusal`](src/client/wire.ts#L44) | Variable | — |
+| [`createHttpTransport`](src/client/http.ts#L51) | Function | `` NornTransport `` |
+| [`createNornClient`](src/client/index.ts#L449) | Function | `` NornClient `` |
+| [`decodeEnvelope`](src/client/wire.ts#L150) | Function | `` ObjectEnvelope \| null `` |
+| [`decodeField`](src/client/index.ts#L71) | Function | `` Decoded<unknown> `` |
+| [`decodePage`](src/client/wire.ts#L183) | Function | `` EnvelopePage \| null `` |
+| [`decodePending`](src/client/wire.ts#L120) | Function | `` PendingDecision \| null `` |
+| [`decodeReceipt`](src/client/wire.ts#L112) | Function | `` ActionReceipt \| null `` |
+| [`decodeRecord`](src/client/index.ts#L116) | Function | `` Decoded<unknown> `` |
+| [`decodeRefusal`](src/client/wire.ts#L76) | Function | `` Refusal `` |
+| [`hostedTransport`](src/client/index.ts#L270) | Function | `` NornTransport `` |
+| [`isMasked`](src/v2/hooks.ts#L72) | Variable | — |
+| [`maskedValue`](src/v2/hooks.ts#L62) | Variable | — |
+| [`objectDecoder`](src/client/index.ts#L186) | Variable | — |
+| [`objectIdOf`](src/client/index.ts#L47) | Variable | — |
+| [`parseDate`](src/client/index.ts#L57) | Variable | — |
+| [`parseDecimal`](src/client/index.ts#L55) | Variable | — |
+| [`revealed`](src/v2/hooks.ts#L60) | Variable | — |
+| [`viewQuery`](src/client/index.ts#L204) | Variable | — |
+| [`wasmLocalCell`](src/client/local-cell.ts#L67) | Function | `` LocalCell `` |
+
+## `@norn/authoring/client/effect`
+
+| Export | Declaration | Contract |
+| --- | --- | --- |
+| [`NornActions`](src/client/effect.ts#L5) | Class | — |
+| [`actionStates`](src/client/effect.ts#L9) | Variable | — |
+| [`checkAction`](src/client/effect.ts#L24) | Variable | — |
+| [`nornActionsLayer`](src/client/effect.ts#L7) | Variable | — |
+| [`submitAction`](src/client/effect.ts#L27) | Variable | — |
+
+## `@norn/authoring/codegen`
+
+| Export | Declaration | Contract |
+| --- | --- | --- |
+| [`CodegenError`](src/codegen/v2.ts#L8) | Class | — |
+| [`GenerateOptions`](src/codegen/v2.ts#L589) | Interface | Optional fields: `base`. |
+| [`codegenCli`](src/codegen/v2.ts#L666) | Function | `` Promise<number> `` |
+| [`generateTypes`](src/codegen/v2.ts#L593) | Function | `` string `` |
+| [`readArtifactSet`](src/codegen/v2.ts#L643) | Function | `` unknown[] `` |

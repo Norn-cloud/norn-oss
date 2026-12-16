@@ -1,12 +1,3 @@
-#![doc = " Rounding-site resolution and exact result-scale policy primitives with"]
-#![doc = " inline Verus specifications for `VAL-ROUND` and `VAL-EXACT-1`."]
-#![doc = ""]
-#![doc = " Registered in `crates/norn-skeleton-guard/verus-manifest.json` with"]
-#![doc = " executable contracts and lemmas specifying `rounding_site_correct` across"]
-#![doc = " all rounding modes, explicit override, inherited mode selection, absent-mode"]
-#![doc = " refusal precedence, and the `0..=18` scale cap, and"]
-#![doc = " `exact_result_scale_correct` across all four arithmetic ops, exact scale"]
-#![doc = " cap, checked `u8` scale overflow, and division refusal."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
@@ -15,48 +6,34 @@ use vstd::prelude::*;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const MAX_SITE_SCALE: u8 = 18_u8;
 
-#[doc = " Maximum decimal scale admitted for rounding sites and exact results"]
-#[doc = " (`VAL-ROUND` / `VAL-EXACT-1`)."]
 pub const MAX_SCALED_SCALE: u8 = MAX_SITE_SCALE;
 
-#[doc = " Declared numeric profile combining a target decimal scale and rounding mode."]
-#[doc = ""]
-#[doc = " Parametric over the rounding mode type `M` so callers can pass"]
-#[doc = " `norn_ir::Rounding` directly without duplicating IR rounding enums."]
 #[derive(Clone, Copy)]
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq, Hash))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct RoundingSite<M> {
-    #[doc = " Target decimal fraction-digit count (`0..=MAX_SCALED_SCALE`)."]
     pub scale: u8,
-    #[doc = " Rounding mode active at this site."]
     pub rounding: M,
 }
 
 #[cfg(not(verus_keep_ghost))]
 impl<M> RoundingSite<M> {
-    #[doc = " Construct a rounding site pairing `scale` with `rounding`."]
     #[must_use]
     pub const fn new(scale: u8, rounding: M) -> Self {
         Self { scale, rounding }
     }
 }
 
-#[doc = " Typed refusal for [`rounding_site`] (`VAL-ROUND`). Every variant is"]
-#[doc = " reachable and corresponds to a disjoint refusal condition."]
 #[derive(Clone, Copy)]
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq, Hash))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum RoundingSiteRefusal {
-    #[doc = " An exact site declared neither an explicit nor an inherited rounding mode."]
     RoundingUndeclared,
-    #[doc = " A rounding site requested a scale exceeding `MAX_SCALED_SCALE` (`18`)."]
     InvalidSiteScale,
 }
 
 #[cfg(not(verus_keep_ghost))]
 impl RoundingSiteRefusal {
-    #[doc = " Static refusal message matching `VAL-ROUND` diagnostics."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -65,7 +42,6 @@ impl RoundingSiteRefusal {
         }
     }
 
-    #[doc = " Stable refusal message matching `VAL-ROUND` diagnostics."]
     #[must_use]
     pub const fn message(self) -> &'static str {
         self.as_str()
@@ -89,39 +65,27 @@ impl std::fmt::Display for RoundingSiteRefusal {
 #[cfg(not(verus_keep_ghost))]
 impl std::error::Error for RoundingSiteRefusal {}
 
-#[doc = " Closed arithmetic operator set for [`exact_result_scale`] (`VAL-EXACT-1`)."]
 #[derive(Clone, Copy)]
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq, Hash))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum ExactScaleOp {
-    #[doc = " Exact addition: derived scale is `max(a, b)` when `<= 18`."]
     Add,
-    #[doc = " Exact subtraction: derived scale is `max(a, b)` when `<= 18`."]
     Subtract,
-    #[doc = " Exact multiplication: derived scale is `a + b` when `<= 18`."]
     Multiply,
-    #[doc = " Division: always requires a declared rounding site."]
     Divide,
 }
 
-#[doc = " Typed refusal for [`exact_result_scale`] (`VAL-EXACT-1`). Every variant is"]
-#[doc = " reachable and corresponds to a disjoint refusal condition over full `u8`"]
-#[doc = " operand scales."]
 #[derive(Clone, Copy)]
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq, Hash))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum ExactScaleRefusal {
-    #[doc = " Checked `u8` addition overflowed while summing multiplication scales."]
     ExactScaleOverflow,
-    #[doc = " The derived exact result scale exceeded `MAX_SCALED_SCALE` (`18`)."]
     ExactScaleExceeded,
-    #[doc = " Division has no exact derived scale and requires a rounding site."]
     NeedsRoundingSite,
 }
 
 #[cfg(not(verus_keep_ghost))]
 impl ExactScaleRefusal {
-    #[doc = " Static refusal message matching `VAL-EXACT-1` diagnostics."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -131,7 +95,6 @@ impl ExactScaleRefusal {
         }
     }
 
-    #[doc = " Stable refusal message matching `VAL-EXACT-1` diagnostics."]
     #[must_use]
     pub const fn message(self) -> &'static str {
         self.as_str()
@@ -157,16 +120,10 @@ impl std::error::Error for ExactScaleRefusal {}
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    #[doc = " Mathematical maximum on unbounded integers."]
     pub open spec fn max_int(a: int, b: int) -> int {
         if a >= b { a } else { b }
     }
 
-    #[doc = " Functional specification of `VAL-ROUND` rounding-site resolution,"]
-    #[doc = " matching `ScaledProof.lean::rounding_site_correct` for any mode type `M`:"]
-    #[doc = " explicit modes override inherited sites, absent modes never round,"]
-    #[doc = " missing exact sites refuse with `RoundingUndeclared` before scale checks,"]
-    #[doc = " and admitted rounding sites enforce `scale <= 18`."]
     pub open spec fn rounding_site_spec<M>(
         scale: u8,
         mode: Option<M>,
@@ -198,9 +155,6 @@ verus! {
         }
     }
 
-    #[doc = " Project a production `exact_result_scale` result to the written-semantics"]
-    #[doc = " `Option<int>`: any refusal maps to `None`, matching"]
-    #[doc = " `ScaledProof.lean::exact_result_scale_correct`."]
     pub open spec fn project_exact_scale(result: Result<u8, ExactScaleRefusal>) -> Option<int> {
         match result {
             Ok(scale) => Some(scale as int),
@@ -208,8 +162,6 @@ verus! {
         }
     }
 
-    #[doc = " `VAL-EXACT-1` written semantics matching"]
-    #[doc = " `ScaledReference.lean::exactResultScaleSpec`."]
     pub open spec fn exact_result_scale_spec(op: ExactScaleOp, a: int, b: int) -> Option<int> {
         match op {
             ExactScaleOp::Add | ExactScaleOp::Subtract => {
@@ -231,9 +183,6 @@ verus! {
         }
     }
 
-    #[doc = " Full typed `VAL-EXACT-1` specification over `u8` operand scales,"]
-    #[doc = " distinguishing `NeedsRoundingSite`, checked-addition `ExactScaleOverflow`,"]
-    #[doc = " and `ExactScaleExceeded`."]
     pub open spec fn exact_result_scale_typed_spec(
         op: ExactScaleOp,
         a: u8,
@@ -261,7 +210,6 @@ verus! {
         }
     }
 
-    #[doc = " An explicit rounding mode overrides any inherited site and ignores `exact`."]
     pub proof fn rounding_site_explicit_overrides_inherited<M>(
         scale: u8,
         explicit: M,
@@ -278,8 +226,6 @@ verus! {
                 == rounding_site_spec(scale, Some(explicit), None, false),
     {}
 
-    #[doc = " When no explicit mode is given, an inherited site supplies its rounding mode"]
-    #[doc = " while the requested `scale` (not `site.scale`) is validated against `18`."]
     pub proof fn rounding_site_inherits_mode_not_scale<M>(
         scale: u8,
         site: RoundingSite<M>,
@@ -295,8 +241,6 @@ verus! {
                 == rounding_site_spec(scale, Some(site.rounding), None, false),
     {}
 
-    #[doc = " Absent explicit and inherited modes never produce a rounding site and"]
-    #[doc = " resolve `RoundingUndeclared` vs `Ok(None)` before any scale bound check."]
     pub proof fn rounding_site_absent_never_rounds<M>(scale: u8, exact: bool)
         ensures
             match rounding_site_spec::<M>(scale, None, None, exact) {
@@ -310,7 +254,6 @@ verus! {
             (rounding_site_spec::<M>(scale, None, None, exact) == Ok(None)) <==> !exact,
     {}
 
-    #[doc = " Disjoint refusal classification and scale bound for `rounding_site_spec`."]
     pub proof fn rounding_site_refusal_precedence<M>(
         scale: u8,
         mode: Option<M>,
@@ -332,14 +275,12 @@ verus! {
             },
     {}
 
-    #[doc = " The typed `u8` specification projects exactly to `exact_result_scale_spec`."]
     pub proof fn exact_result_scale_typed_projects_to_spec(op: ExactScaleOp, a: u8, b: u8)
         ensures
             project_exact_scale(exact_result_scale_typed_spec(op, a, b))
                 == exact_result_scale_spec(op, a as int, b as int),
     {}
 
-    #[doc = " Every exact result scale operation is symmetric in its operand scales."]
     pub proof fn exact_result_scale_commutative(op: ExactScaleOp, a: u8, b: u8)
         ensures
             exact_result_scale_typed_spec(op, a, b) == exact_result_scale_typed_spec(op, b, a),
@@ -347,7 +288,6 @@ verus! {
                 == exact_result_scale_spec(op, b as int, a as int),
     {}
 
-    #[doc = " Addition and subtraction share the identical exact scale derivation."]
     pub proof fn exact_result_scale_add_eq_subtract(a: u8, b: u8)
         ensures
             exact_result_scale_typed_spec(ExactScaleOp::Add, a, b)
@@ -356,8 +296,6 @@ verus! {
                 == exact_result_scale_spec(ExactScaleOp::Subtract, a as int, b as int),
     {}
 
-    #[doc = " Disjoint refusal classification, overflow-over-cap precedence, and"]
-    #[doc = " output bounds for `exact_result_scale_typed_spec`."]
     pub proof fn exact_result_scale_refusal_precedence(op: ExactScaleOp, a: u8, b: u8)
         ensures
             (exact_result_scale_typed_spec(op, a, b) == Err(ExactScaleRefusal::NeedsRoundingSite))
@@ -381,12 +319,6 @@ verus! {
             },
     {}
 
-    #[doc = " Concrete boundary and non-vacuity witnesses over `rounding_site_spec`"]
-    #[doc = " (all five mode tags `0..=4`, explicit override, inherited mode with"]
-    #[doc = " out-of-range inherited scale, absent-mode precedence over invalid scale,"]
-    #[doc = " and `0`/`18`/`19`/`u8::MAX` boundaries) and `exact_result_scale_typed_spec`"]
-    #[doc = " (`Add`/`Subtract`/`Multiply`/`Divide`, cap `18`, `19..=255` exceeded,"]
-    #[doc = " `256+` checked `u8` overflow, and divide refusal at every scale)."]
     proof fn policy_boundary_witnesses()
         ensures
             rounding_site_spec(0_u8, Some(0_u8), None, false)
@@ -459,20 +391,6 @@ verus! {
     {}
 }
 
-#[doc = " Resolve a `VAL-ROUND` rounding site from `scale`, an optional explicit"]
-#[doc = " rounding `mode`, an optional `inherited` site, and whether the site is"]
-#[doc = " `exact` (`rounding_site_correct`)."]
-#[doc = ""]
-#[doc = " Explicit `mode` overrides `inherited`; when neither is present, an exact"]
-#[doc = " site refuses with [`RoundingSiteRefusal::RoundingUndeclared`] before any"]
-#[doc = " scale check, while a non-exact site returns `Ok(None)`. Any selected"]
-#[doc = " rounding site enforces `scale <= MAX_SCALED_SCALE` (`18`)."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns [`RoundingSiteRefusal::RoundingUndeclared`] when `mode` and"]
-#[doc = " `inherited` are both `None` and `exact` is `true`, and"]
-#[doc = " [`RoundingSiteRefusal::InvalidSiteScale`] when a rounding mode is selected"]
-#[doc = " and `scale > MAX_SCALED_SCALE`."]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("rounding_site_correct")]
     r == rounding_site_spec(scale, mode, inherited, exact),
@@ -509,20 +427,6 @@ pub const fn rounding_site<M: Copy>(
     Ok(Some(RoundingSite { scale, rounding }))
 }
 
-#[doc = " Derive the exact result scale of `op` on operand scales `a` and `b`"]
-#[doc = " without a rounding site (`VAL-EXACT-1`, `exact_result_scale_correct`)."]
-#[doc = ""]
-#[doc = " `Add` and `Subtract` yield `max(a, b)` when `<= MAX_SCALED_SCALE` (`18`);"]
-#[doc = " `Multiply` yields `a + b` when checked `u8` addition succeeds and the sum"]
-#[doc = " is `<= MAX_SCALED_SCALE` (`18`); `Divide` always refuses with"]
-#[doc = " [`ExactScaleRefusal::NeedsRoundingSite`]."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns [`ExactScaleRefusal::NeedsRoundingSite`] for"]
-#[doc = " [`ExactScaleOp::Divide`], [`ExactScaleRefusal::ExactScaleOverflow`] when"]
-#[doc = " [`ExactScaleOp::Multiply`] overflows `u8` addition (`a + b > u8::MAX`),"]
-#[doc = " and [`ExactScaleRefusal::ExactScaleExceeded`] when the derived scale"]
-#[doc = " exceeds `MAX_SCALED_SCALE` (`18`)."]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("exact_result_scale_correct")]
     r == exact_result_scale_typed_spec(op, a, b),

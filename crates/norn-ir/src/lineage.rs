@@ -1,23 +1,3 @@
-#![doc = " The lineage input contract (:"]
-#![doc = " \"Lineage is therefore a traversal over ordinary relations, not a separate"]
-#![doc = " lineage store\")."]
-#![doc = ""]
-#![doc = " A [`LineageInput`] is what a lineage traversal reads, assembled from data"]
-#![doc = " the platform already keeps; nothing here is a second store:"]
-#![doc = ""]
-#![doc = " - [`LineageCommit`]: one cell ledger commit (the receipt): the delivery it"]
-#![doc = "   consumed ([`LineageTrigger`]), the decision that produced it"]
-#![doc = "   ([`DecisionRef`]), the fact versions it read (its compare-and-swap"]
-#![doc = "   expectations) and wrote, and its ledger events."]
-#![doc = " - [`LineageObservation`]: one ingested observation (the cell inbox) with its"]
-#![doc = "   [`InstanceProvenance`]."]
-#![doc = " - [`ProvenancedInstance`]: provenance records stored with a fact."]
-#![doc = " - [`LineageObject`]: ontology objects and their links, technical-view ones"]
-#![doc = "   (`technical.Mapping`, `technical.Column`, ...) included."]
-#![doc = ""]
-#![doc = " The traversal and the business/technical projections live in"]
-#![doc = " `norn-projections` (`lineage`); this module is data only."]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -54,15 +34,12 @@ pub struct LineageObject {
 }
 
 impl LineageObject {
-    #[doc = " The stable lineage id: `object:{objectType}/{key}`."]
     #[must_use]
     pub fn stable_id(&self) -> String {
         object_stable_id(&self.object_type, &self.key)
     }
 }
 
-#[doc = " The stable lineage id of object `key` of type `object_type`:"]
-#[doc = " `object:{objectType}/{key}`."]
 #[must_use]
 pub fn object_stable_id(object_type: &ObjectTypeName, key: &str) -> String {
     format!("object:{}/{key}", object_type.as_str())
@@ -114,7 +91,6 @@ pub struct DecisionRef {
 }
 
 impl DecisionRef {
-    #[doc = " The stable lineage id: `decision:{artifactId}@{version}`."]
     #[must_use]
     pub fn stable_id(&self) -> String {
         format!("decision:{}@{}", self.artifact_id, self.version)
@@ -150,14 +126,12 @@ crate::members::ir_types! {
 }
 
 impl LineageCommit {
-    #[doc = " The stable lineage id: `commit:{world}/{seq}`."]
     #[must_use]
     pub fn stable_id(&self) -> String {
         commit_stable_id(&self.world, self.seq)
     }
 }
 
-#[doc = " The stable lineage id of commit `seq` of `world`: `commit:{world}/{seq}`."]
 #[must_use]
 pub fn commit_stable_id(world: &str, seq: u64) -> String {
     format!("commit:{world}/{seq}")
@@ -174,7 +148,6 @@ pub struct LineageObservation {
 }
 
 impl LineageObservation {
-    #[doc = " The stable lineage id: `observation:{id}`."]
     #[must_use]
     pub fn stable_id(&self) -> String {
         format!("observation:{}", self.id)

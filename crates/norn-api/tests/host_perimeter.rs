@@ -1,4 +1,3 @@
-#![doc = " HOST-SCOPE, HOST-WIRE and HOST-REFUSAL correspondence."]
 use crate::cell_fixture::physical_scope;
 use hegel::generators as gs;
 use norn_api::refusal::Refusal;

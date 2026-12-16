@@ -1,5 +1,3 @@
-#![doc = " Point link reads and bounded neighborhood pagination."]
-
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -70,7 +68,6 @@ fn decode_link_ref(row: &SqlRow) -> Result<(String, LinkRef), CellError> {
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    #[doc = " The links `link` from `source` (of `object_type`) in `world`, by target id."]
     pub fn links(
         &self,
         world: &str,
@@ -134,7 +131,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .collect()
     }
 
-    #[doc = " Target ids of at most `limit` links `link` from `source`, within `max_bytes`."]
     pub fn link_targets(
         &self,
         world: &str,
@@ -183,7 +179,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .map(Some)
     }
 
-    #[doc = " Bounded live targets of one outgoing link with each edge's CAS version."]
     pub fn link_targets_with_versions(
         &self,
         world: &str,
@@ -236,7 +231,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .map_or_else(|| name.to_owned(), Clone::clone)
     }
 
-    #[doc = " Compare-and-swap version of link `link` from `source` to `target`."]
     pub fn link_version(
         &self,
         world: &str,
@@ -268,7 +262,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         })
     }
 
-    #[doc = " Read one link from `source` to `target`, if present."]
     pub fn link(
         &self,
         world: &str,
@@ -281,7 +274,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         crate::link_guard::point_link(self, world, object_type, link, source, None, target)
     }
 
-    #[doc = " Read one bounded page of live links touching an existing object."]
     #[allow(
         clippy::too_many_arguments,
         reason = "public bounded link pagination API"
@@ -310,7 +302,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         .ok_or(CellError::OutOfRange("link read budget"))
     }
 
-    #[doc = " Read a link page while charging its raw candidates before fetching."]
     #[allow(
         clippy::too_many_arguments,
         reason = "public budgeted link pagination API"
@@ -607,7 +598,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }))
     }
 
-    #[doc = " Every live link touching object `id` (addressed as `object_type`)."]
     pub fn links_touching(
         &self,
         world: &str,

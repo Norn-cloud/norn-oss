@@ -1,21 +1,3 @@
-#![doc = " `GET /v1/views/{viewId}`: one `Norn.view` of the active definitions,"]
-#![doc = " executed live over the rows of its object type the caller may read."]
-#![doc = ""]
-#![doc = " The caller needs Population on the view's object type; every row it may"]
-#![doc = " not read is dropped before the view sees it, and every column and row is"]
-#![doc = " labelled with both its declared static markings and its dynamic effective"]
-#![doc = " markings, so a view reading data the caller's reveal clearance does not"]
-#![doc = " cover is refused (`view.withheld`) instead of answering over masked or"]
-#![doc = " fewer columns. Execution is the governed Arrow snapshot bus"]
-#![doc = " (`norn_olap_datafusion::v2_view`); a host built without it refuses"]
-#![doc = " `view.unavailable`."]
-#![doc = ""]
-#![doc = " An answer also carries the store version it was read at and, for each"]
-#![doc = " selected column, only declared metadata: the markings of the row and of"]
-#![doc = " every property the column reads, and the purposes its program"]
-#![doc = " declassifies under. A withheld view is refused whole, so this metadata"]
-#![doc = " never accompanies withheld values."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use http::StatusCode;
@@ -44,10 +26,8 @@ use crate::object_routes::{
 use crate::refusal::{Refusal, RefusalCategory};
 use crate::scope::ScopeQuery;
 
-#[doc = " The route prefix; the rest of the path is the percent-encoded view id."]
 pub const VIEW_PREFIX: &str = "/v1/views/";
 
-#[doc = " The extension slot v2 envelopes carry their declarations in."]
 const EXT: &str = "norn.v2/1.0.0";
 
 #[doc = " The rows one view answered."]
@@ -93,18 +73,14 @@ struct ViewScan {
     revision: Option<(u64, u64)>,
 }
 
-#[doc = " Compact typed descriptor replacing the raw `serde_json::Value` object DOM"]
-#[doc = " previously retained in [`ViewIndex`]."]
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 struct ViewPropertyDescriptor {
     ty: Option<norn_ir::v2::ty::CoreType>,
-    #[doc = " `Some(ids)` when valid (empty if omitted), `None` when malformed/unrevealable."]
     markings: Option<Vec<norn_ir::MarkingId>>,
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 struct ViewObjectDescriptor {
-    #[doc = " `Some(ids)` when valid (empty if omitted), `None` when malformed/unrevealable."]
     markings: Option<Vec<norn_ir::MarkingId>>,
     properties: BTreeMap<String, ViewPropertyDescriptor>,
 }
@@ -149,8 +125,6 @@ const fn build_object_descriptor(_obj: &Value) -> ViewObjectDescriptor {
     ViewObjectDescriptor
 }
 
-#[doc = " Parsed `Norn.view` declarations, object type names, and marking catalog"]
-#[doc = " extracted once per content-addressed definitions pack."]
 pub(crate) struct ViewIndex {
     #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     receipt: String,
@@ -609,9 +583,6 @@ fn not_found(view_id: &str) -> Refusal {
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 type ColumnLabels = BTreeMap<String, Vec<String>>;
 
-#[doc = " Each selected column's declared markings (the row's and those of every"]
-#[doc = " property it reads) and the purposes its program declassifies under;"]
-#[doc = " columns with none are left out."]
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn column_metadata(view: &ViewIrV2, object: &ViewObjectDescriptor) -> (ColumnLabels, ColumnLabels) {
     let mut markings = BTreeMap::new();
@@ -651,8 +622,6 @@ fn column_metadata(view: &ViewIrV2, object: &ViewObjectDescriptor) -> (ColumnLab
     (markings, purposes)
 }
 
-#[doc = " The properties `program` reads into `reads` and the purposes of the"]
-#[doc = " `marking/purpose` rules it declassifies under into `reveals`."]
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn scan_program(
     program: &CoreProgram,
@@ -719,8 +688,6 @@ fn scan_block(block: &Block, reads: &mut BTreeSet<String>, reveals: &mut BTreeSe
     }
 }
 
-#[doc = " Every full `Op::Declassify` rule (`\"<marking>/<purpose>\"`) referenced by"]
-#[doc = " `view`'s filter or computed columns."]
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn collect_declassify_rules(view: &ViewIrV2) -> BTreeSet<String> {
     fn walk_block(block: &Block, out: &mut BTreeSet<String>) {

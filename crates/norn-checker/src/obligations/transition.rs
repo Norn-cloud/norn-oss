@@ -1,10 +1,3 @@
-#![doc = " PROOF-TRANSITION-1: exact affine views of the checker-owned relation."]
-#![doc = ""]
-#![doc = " This consumes the same normalized expressions as Quint, never declarations"]
-#![doc = " or emitted solver text. Integers are coefficients in the retained common"]
-#![doc = " scale/unit, not floating point. All finite input/presence assumptions remain"]
-#![doc = " on the relation; these views supply neither writer closure nor proof authority."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::explicit::{
@@ -15,7 +8,6 @@ pub use super::finite::{Batch, Bounds};
 use norn_ir::{ObjectTypeName, PropertyId, PropertyType};
 use std::sync::Arc;
 
-#[doc = " Where the final stored value came from; never an implicit universal claim."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssignmentOrigin {
     Input,
@@ -23,7 +15,6 @@ pub enum AssignmentOrigin {
     DefaultAbsentInput,
 }
 
-#[doc = " One numeric derivation in the finite checker profile."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Derivation {
     pub property: PropertyId,
@@ -31,7 +22,6 @@ pub struct Derivation {
     pub input_required: bool,
 }
 
-#[doc = " One stored numeric coefficient, interpreted by its effective declaration."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScalarState {
     pub symbol: String,
@@ -39,7 +29,6 @@ pub struct ScalarState {
     pub property_type: PropertyType,
 }
 
-#[doc = " Inclusive finite coefficient domain for one writer input."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FiniteInput {
     pub symbol: String,
@@ -48,7 +37,6 @@ pub struct FiniteInput {
     pub upper: i64,
 }
 
-#[doc = " Finite empty-to-singleton creation and its pointwise law interpretation."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateRelation {
     pub law_artifact: String,
@@ -66,7 +54,6 @@ pub struct CreateRelation {
     pub response: Predicate,
 }
 
-#[doc = " One immutable slot layout for all expressions over a single domain."]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Bindings {
     slots: BTreeMap<String, usize>,
@@ -102,8 +89,6 @@ impl Bindings {
     }
 }
 
-#[doc = " Keep normalized spelling for byte-exact solver emission only. Slot names"]
-#[doc = " belong to the checked tree and cannot be rebound by changing the relation."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Term {
     spelling: String,
@@ -145,7 +130,6 @@ impl Term {
     }
 }
 
-#[doc = " A checked integer expression in the common coefficient scale."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Number(Term);
 
@@ -154,7 +138,6 @@ impl Number {
         Term::parse(text, names, Type::Int).map(Self)
     }
 
-    #[doc = " Normalized backend spelling."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0.spelling
@@ -165,7 +148,6 @@ impl Number {
     }
 }
 
-#[doc = " A checked Boolean guard, law condition or response."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Predicate(Term);
 
@@ -174,7 +156,6 @@ impl Predicate {
         Term::parse(text, names, Type::Bool).map(Self)
     }
 
-    #[doc = " Normalized backend spelling."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0.spelling
@@ -190,12 +171,9 @@ impl Predicate {
     }
 }
 
-#[doc = " An exact integer constant plus a sorted map of symbolic integer coefficients."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Affine {
-    #[doc = " Constant in the relation's scaled integer interpretation."]
     pub constant: i128,
-    #[doc = " Dimensionless coefficients keyed by retained state/input symbols."]
     pub coefficients: BTreeMap<String, i128>,
 }
 
@@ -223,19 +201,13 @@ fn accumulate(left: i128, right: i128, sign: i128) -> Result<i128, String> {
         .ok_or_else(|| "affine overflow".into())
 }
 
-#[doc = " Arithmetic views only; each unsupported part has its own Unknown reason."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AffineRelation {
-    #[doc = " Empty-to-created per-property delta; the absent numeric pre-state is zero."]
     pub deltas: Vec<(String, Result<Affine, String>)>,
-    #[doc = " Ordered derivation values, with targets and input requirements on the relation."]
     pub derivations: Vec<Result<Affine, String>>,
-    #[doc = " Left minus right of one equality, interpreted as equal to zero."]
-    #[doc = " Guards and the law condition are not discharged or erased by this view."]
     pub law_equality: Result<Affine, String>,
 }
 
-#[doc = " Project already lowered relations; finite coverage is never generalized."]
 #[must_use]
 pub fn project(relation: &CreateRelation) -> AffineRelation {
     let inputs = relation
@@ -263,16 +235,10 @@ pub fn project(relation: &CreateRelation) -> AffineRelation {
     }
 }
 
-#[doc = " Parse only normalized additive arithmetic over explicitly retained symbols."]
-#[doc = " # Errors"]
-#[doc = " Unsupported syntax, unknown symbols, budget exhaustion or overflow is Unknown."]
 pub fn affine(source: &str, symbols: &BTreeSet<String>) -> Result<Affine, String> {
     Number::parse(source, &Bindings::bind(symbols.clone()))?.project(symbols)
 }
 
-#[doc = " Return the exact residual of a single affine equality."]
-#[doc = " # Errors"]
-#[doc = " Non-equality/Boolean predicates remain Unknown, rather than losing conjuncts."]
 pub fn equality(source: &str, symbols: &BTreeSet<String>) -> Result<Affine, String> {
     Predicate::parse(source, &Bindings::bind(symbols.clone()))?.residual(symbols)
 }

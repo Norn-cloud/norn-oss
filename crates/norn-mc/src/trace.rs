@@ -1,5 +1,3 @@
-#![doc = " Deterministic counterexample traces and their replay."]
-
 use std::collections::BTreeSet;
 
 use norn_ir::v2::claims::{ClaimDelta, ClaimRef};
@@ -10,8 +8,6 @@ use crate::explore::{Compiled, Graph, Hop};
 use crate::model::{McError, McModel};
 use crate::state::McState;
 
-#[doc = " One ground step: an action, a clock tick of one object, or a timer"]
-#[doc = " transition of one object."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -32,7 +28,6 @@ pub enum StepLabel {
     },
 }
 
-#[doc = " How a claim delta breaks the claim discipline."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClaimFault {
@@ -45,7 +40,6 @@ pub enum ClaimFault {
     ReleaseUnpinned,
 }
 
-#[doc = " The property a counterexample violates."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -74,8 +68,6 @@ pub enum Property {
     },
 }
 
-#[doc = " Safety (a bad state or step), deadlock, or liveness (an obligation left"]
-#[doc = " undischarged on a stuck state or a fair lasso)."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ViolationKind {
@@ -84,8 +76,6 @@ pub enum ViolationKind {
     Liveness,
 }
 
-#[doc = " One replayable step: its label, the claim delta it commits, the claims it"]
-#[doc = " releases, and the state after it (`None` for a refused step)."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TraceStep {
@@ -95,8 +85,6 @@ pub struct TraceStep {
     pub after: Option<McState>,
 }
 
-#[doc = " A shortest path to the violation; a lasso repeats"]
-#[doc = " `steps[lasso_start..]` forever."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CounterexampleTrace {
@@ -130,7 +118,6 @@ pub(crate) fn hops_trace(
     }
 }
 
-#[doc = " Re-fire every step of `trace` through an already-compiled model's semantics."]
 pub(crate) fn replay_compiled(
     compiled: &Compiled<'_>,
     trace: &CounterexampleTrace,
@@ -163,12 +150,6 @@ pub(crate) fn replay_compiled(
     }
 }
 
-#[doc = " Re-fire every step of `trace` through the model's semantics."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " [`McError::Invalid`] naming the first step whose label, enabledness,"]
-#[doc = " state or refusal differs, or a lasso that does not close."]
 pub fn replay(model: &McModel, trace: &CounterexampleTrace) -> Result<(), McError> {
     let compiled = Compiled::new(model)?;
     replay_compiled(&compiled, trace, true)

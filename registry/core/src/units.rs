@@ -1,5 +1,3 @@
-#![doc = " Norn-authored bounded unit definitions; no implicit conversion operation."]
-
 use norn_ir::{
     ArtifactEnvelope, ArtifactLifecycle, ArtifactPayload, ArtifactProvenance, DecimalLiteral,
     EntityIrVersion, EnumValue, PropertyConstraints, PropertyId, PropertyType,
@@ -7,11 +5,8 @@ use norn_ir::{
     ScopeRef,
 };
 
-#[doc = " UCUM essence 2.2, exact upstream file; the XML itself is not redistributed."]
 pub(super) const ESSENCE: &str = "https://raw.githubusercontent.com/ucum-org/ucum/ef214f6da4e060690f1dca21873d535c35cd9793/ucum-essence.xml#version=2.2&sha256=dfccea1b5dc284245ebae97edd1dc03c45864da4e87df55bc9851797b4fd0b61";
 
-#[doc = " Code, value-type member, dimension, numerator and denominator to its base."]
-#[doc = " Bases are gram, unity, each and second. Currencies are separate money types."]
 pub(super) const UNITS: [(&str, &str, &str, i64, i64); 14] = [
     ("g", "g", "mass", 1, 1),
     ("mg", "mg", "mass", 1, 1000),
@@ -63,8 +58,6 @@ fn definition(name: &str, property_type: PropertyType) -> PropertyTypeDef {
     }
 }
 
-#[doc = " VAL-UNIT-1: the bounded catalog carries exact, immutable code/factor records."]
-#[doc = " Membership and record constraints are enforced by the ordinary value checker."]
 pub(super) fn pack() -> Result<ArtifactEnvelope, serde_json::Error> {
     let mut property_types = vec![
         definition("code", enumeration(UNITS.iter().map(|unit| unit.0))),

@@ -1,5 +1,3 @@
-#![doc = " Thin Axum HTTP router forwarding requests to the scoped [`CellActor`](crate::actor::CellActor)."]
-
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -13,7 +11,6 @@ use serde_json::json;
 use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key};
 use crate::thread::global_ingress_budget;
 
-#[doc = " Thin router forwarding requests to Rivet [`CellActor`](crate::actor::CellActor)s."]
 pub struct Router {
     client: Client,
     allowed_origins: Vec<String>,
@@ -26,7 +23,6 @@ impl std::fmt::Debug for Router {
 }
 
 impl Router {
-    #[doc = " Construct a router backed by `client`."]
     #[must_use]
     pub const fn new(client: Client, allowed_origins: Vec<String>) -> Self {
         Self {
@@ -35,7 +31,6 @@ impl Router {
         }
     }
 
-    #[doc = " Handle one incoming HTTP request."]
     pub async fn serve(self: Arc<Self>, request: Request) -> Response {
         let cors = self.cors(request.headers());
         let mut response = self.dispatch(request).await;
@@ -258,7 +253,6 @@ fn json_refusal(status: StatusCode, code: &str, message: &str) -> Response {
     (status, [("content-type", "application/json")], body).into_response()
 }
 
-#[doc = " Build the Axum router serving `router`."]
 pub fn app(router: Arc<Router>) -> axum::Router {
     axum::Router::new()
         .fallback(axum::routing::any(

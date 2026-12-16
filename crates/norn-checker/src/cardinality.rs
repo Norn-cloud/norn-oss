@@ -1,5 +1,3 @@
-#![doc = " Compact cardinality tier reporting and seed declaration checks."]
-
 use norn_ir::ArtifactEnvelope;
 use serde_json::{Map, Value, json};
 
@@ -44,8 +42,6 @@ pub fn analyze_cardinality_with_base(
     (CardinalityReport::default(), Vec::new())
 }
 
-#[doc = " # Errors"]
-#[doc = " Never fails in compact mode."]
 pub const fn check_seed_values(
     _artifacts: &[ArtifactEnvelope],
     _desired: &[SeedValues],

@@ -1,12 +1,3 @@
-#![doc = " Zero-tree streaming typed Norn1 serialization, stack integer formatting,"]
-#![doc = " and streaming SHA-256 hashing."]
-#![doc = ""]
-#![doc = " `INGEST-CANONICAL-ONCE-1`: a typed value streams directly into any"]
-#![doc = " [`CanonicalSink`] (`String`, [`Sha256Sink`], [`crate::ByteCounter`]) without"]
-#![doc = " constructing an intermediate `DirectValue` or `JsonValue` heap tree."]
-#![doc = " Anything outside the plain JSON shapes declines so the text path remains the"]
-#![doc = " single source of refusals."]
-
 use std::fmt::{Display, Formatter};
 
 use serde::Serialize;
@@ -19,16 +10,10 @@ use crate::{
     normalize_number_cow, parse_json_tokens, write_string, write_string_raw,
 };
 
-#[doc = " `serde_json`'s raw-value token (`serde_json::raw::TOKEN`)."]
 pub(crate) const RAW_VALUE: &str = "$serde_json::private::RawValue";
 
-#[doc = " Nesting this deep declines, far inside the parser's own limit, so a depth"]
-#[doc = " refusal is always the text path's."]
 const MAX_DEPTH: usize = 64;
 
-#[doc = " Format `value` as canonical base-10 ASCII into a stack `[u8; 40]` buffer"]
-#[doc = " with zero heap allocation. Uses a `u64` fast-path to avoid 128-bit division"]
-#[doc = " for values in `0..=u64::MAX`."]
 pub(crate) fn format_u128(mut value: u128, buf: &mut [u8; 40]) -> &str {
     let mut pos = buf.len();
     if value == 0 {
@@ -61,9 +46,6 @@ pub(crate) fn format_u128(mut value: u128, buf: &mut [u8; 40]) -> &str {
         .unwrap_or("0")
 }
 
-#[doc = " Format `value` as canonical base-10 ASCII into a stack `[u8; 40]` buffer"]
-#[doc = " with zero heap allocation (`i128::MIN` is 40 bytes). Uses a `u64` fast-path"]
-#[doc = " for magnitudes in `0..=u64::MAX`."]
 pub(crate) fn format_i128(value: i128, buf: &mut [u8; 40]) -> &str {
     let negative = value < 0;
     let mut mag = value.unsigned_abs();
@@ -104,9 +86,6 @@ pub(crate) fn format_i128(value: i128, buf: &mut [u8; 40]) -> &str {
         .unwrap_or("0")
 }
 
-#[doc = " A [`CanonicalSink`] that streams canonical UTF-8 bytes directly into a"]
-#[doc = " [`Sha256`] hasher through a small stack buffer, avoiding any intermediate"]
-#[doc = " canonical JSON `String`/`Vec<u8>` allocation."]
 pub struct Sha256Sink {
     hasher: Sha256,
     buf: [u8; 512],
@@ -114,7 +93,6 @@ pub struct Sha256Sink {
 }
 
 impl Sha256Sink {
-    #[doc = " Create a new streaming SHA-256 sink with an optional domain prefix."]
     #[must_use]
     pub fn new(prefix: Option<&[u8]>) -> Self {
         let mut hasher = Sha256::new();
@@ -159,7 +137,6 @@ impl Sha256Sink {
         }
     }
 
-    #[doc = " Finalize the hash and return the 32-byte SHA-256 digest."]
     #[must_use]
     pub fn finish(mut self) -> [u8; 32] {
         self.flush();
@@ -192,7 +169,6 @@ impl CanonicalSink for Sha256Sink {
     }
 }
 
-#[doc = " The text path must decide."]
 #[derive(Debug)]
 pub(crate) struct Declined;
 
@@ -260,9 +236,6 @@ impl StreamState {
     }
 }
 
-#[doc = " Stream `value` directly into `sink` as Norn1 canonical JSON without"]
-#[doc = " materializing an intermediate value tree. Returns `false` when the text"]
-#[doc = " path must decide (e.g. duplicate keys, nesting > 64, unsupported raw value)."]
 pub(crate) fn stream_into<S: CanonicalSink, T: Serialize + ?Sized>(
     value: &T,
     sink: &mut S,
@@ -276,8 +249,6 @@ pub(crate) fn stream_into<S: CanonicalSink, T: Serialize + ?Sized>(
         .is_ok()
 }
 
-#[doc = " Stream `value` directly into canonical Norn1 UTF-8 bytes, returning `None`"]
-#[doc = " when the text path must decide."]
 pub(crate) fn stream_to_vec<T: Serialize + ?Sized>(value: &T) -> Option<Vec<u8>> {
     let mut output = String::new();
     if stream_into(value, &mut output) {
@@ -858,8 +829,6 @@ impl<S: CanonicalSink> ser::SerializeStructVariant for StreamMap<'_, S> {
     }
 }
 
-#[doc = " Serialize a `serde_json::value::RawValue` string payload directly into a"]
-#[doc = " [`CanonicalSink`] with a zero-alloc fast path for already-canonical numbers."]
 struct RawValueSerializer<'a, S: CanonicalSink> {
     sink: &'a mut S,
     state: &'a mut StreamState,
@@ -1012,8 +981,6 @@ impl<S: CanonicalSink> ser::Serializer for RawValueSerializer<'_, S> {
     }
 }
 
-#[doc = " Map keys: strings only (and what Serde JSON writes as one plainly), written"]
-#[doc = " directly into the map's reusable scratch buffer with NFC normalization."]
 struct StreamKeySerializer<'a> {
     buf: &'a mut String,
 }

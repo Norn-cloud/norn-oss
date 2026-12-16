@@ -1,9 +1,3 @@
-#![doc = " Trusted matching for Core entitlement rows."]
-#![doc = ""]
-#![doc = " Source rows are data, not policy. The matcher validates and compares each"]
-#![doc = " row against one trusted principal/resource/scope snapshot, then returns only"]
-#![doc = " the closed relationship kind that generic `AccessIR` rules understand."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::entitlement::{EntitlementCondition, EntitlementGrantee, EntitlementStatus};
@@ -14,27 +8,18 @@ use crate::request::{
     AccessRequest, AttrValue, EntitlementInput, PrincipalInput, ScopeKey, is_exact_value,
 };
 
-#[doc = " Stable validation error for an imported entitlement row."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EntitlementValidationError {
-    #[doc = " A required identity or provenance field is empty or wildcarded."]
     ValueInvalid,
-    #[doc = " A Norn object type or action id has invalid shape."]
     IdentifierInvalid,
-    #[doc = " The grantee reference does not agree with its closed kind."]
     GranteeTypeInvalid,
-    #[doc = " The action list is empty or duplicated."]
     ActionsInvalid,
-    #[doc = " An entitlement scope attribute is not an exact scalar binding."]
     ScopeAttributeInvalid,
-    #[doc = " The entitlement's physical scope is empty or wildcarded."]
     ScopeInvalid,
-    #[doc = " A relationship link id is invalid."]
     LinkInvalid,
 }
 
 impl EntitlementValidationError {
-    #[doc = " Stable machine-readable code."]
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
@@ -49,13 +34,6 @@ impl EntitlementValidationError {
     }
 }
 
-#[doc = " Validate the canonical row and its physical scope before admitting it to a"]
-#[doc = " trusted entitlement snapshot."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns a stable validation error for malformed identities, provenance,"]
-#[doc = " actions, scope attributes, physical scope, or relationship references."]
 pub fn validate_entitlement(input: &EntitlementInput) -> Result<(), EntitlementValidationError> {
     let row = &input.entitlement;
     if !evidence_value(&row.id)
@@ -122,53 +100,34 @@ pub fn validate_entitlement(input: &EntitlementInput) -> Result<(), EntitlementV
     Ok(())
 }
 
-#[doc = " Stable, bounded per-row outcome included by the explain path."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntitlementRowEvaluation {
-    #[doc = " Canonical `core.Entitlement` key."]
     pub id: String,
-    #[doc = " Provenance system."]
     pub source_system: String,
-    #[doc = " Source record id."]
     pub source_record_id: String,
-    #[doc = " Source record version."]
     pub source_version: String,
-    #[doc = " Imported status."]
     pub status: EntitlementStatus,
-    #[doc = " Result after comparing the row with this request."]
     pub outcome: EntitlementRowOutcome,
 }
 
-#[doc = " Why one relevant row did or did not match."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntitlementRowOutcome {
-    #[doc = " An enforced row matched every predicate and can contribute a grant."]
     EnforcedMatch,
-    #[doc = " A matching shadow row is visible in explain but cannot grant in production."]
     ShadowMatch,
-    #[doc = " A candidate row did not match one of the request predicates."]
     Mismatch(EntitlementDenialReason),
-    #[doc = " The row unexpectedly failed validation and was excluded defensively."]
     Invalid(EntitlementValidationError),
 }
 
-#[doc = " Stable reason that a related entitlement row did not match."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EntitlementDenialReason {
-    #[doc = " The row targets another Norn type."]
     TargetTypeMismatch,
-    #[doc = " The row grants another action."]
     ActionMismatch,
-    #[doc = " A target scope attribute is absent or has another exact value."]
     ScopeAttributeMismatch,
-    #[doc = " The owner link does not resolve to the acting principal's represented identity."]
     OwnerMismatch,
-    #[doc = " The configured link does not resolve to the row's exact linked object."]
     LinkedRecordMismatch,
 }
 
 impl EntitlementDenialReason {
-    #[doc = " Stable machine-readable code."]
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
@@ -181,34 +140,21 @@ impl EntitlementDenialReason {
     }
 }
 
-#[doc = " Exact provenance for one row that matched in either mode."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntitlementMatch {
-    #[doc = " Canonical `core.Entitlement` key."]
     pub id: String,
-    #[doc = " Provenance system."]
     pub source_system: String,
-    #[doc = " Source record id."]
     pub source_record_id: String,
-    #[doc = " Source record version."]
     pub source_version: String,
 }
 
-#[doc = " Entitlement-specific result attached to every PDP explanation."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntitlementEvaluation {
-    #[doc = " Whether an enforced row matched; `notEvaluated` when an outer gate stops access."]
     pub outcome: ConjunctOutcome,
-    #[doc = " Enforced rows that matched all predicates."]
     pub enforced_matches: Vec<EntitlementMatch>,
-    #[doc = " Matching shadow rows; they never grant in production."]
     pub shadow_matches: Vec<EntitlementMatch>,
-    #[doc = " Bounded diagnostics for rows related to this principal and physical scope."]
     pub rows: Vec<EntitlementRowEvaluation>,
-    #[doc = " Relevant row diagnostics omitted by the fixed output bound."]
     pub omitted_rows: usize,
-    #[doc = " Final PDP result after promoting matching shadow rows. Absent when none"]
-    #[doc = " match; outer capability, delegation, and request gates still apply."]
     pub would_allow_if_enforced: Option<bool>,
 }
 
@@ -236,8 +182,6 @@ pub(crate) struct EntitlementMatches {
     pub(crate) has_relevant_shadow: bool,
 }
 
-#[doc = " Fast path for [`crate::Pdp::decide`]: collects only the matched enforced"]
-#[doc = " condition kinds without allocating row diagnostics or sorting."]
 pub(crate) fn evaluate_enforced_kinds(
     request: &AccessRequest,
     scope: &ScopeKey,

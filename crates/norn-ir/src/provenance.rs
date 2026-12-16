@@ -1,33 +1,9 @@
-#![doc = " The provenance envelope on instances (provenance part;"]
-#![doc = " \"Provenance is not a feature; it is refusing to"]
-#![doc = " discard the observation\")."]
-#![doc = ""]
-#![doc = " Every fact that entered from outside carries one [`InstanceProvenance`]"]
-#![doc = " per contributing source record: the record's identity in its source system"]
-#![doc = " ([`SourceRecordRef`]), the [`MappingVersion`] and optional transform that"]
-#![doc = " produced the fact, when Norn recorded it, and the upstream facts it was"]
-#![doc = " derived from ([`FactRef`]). Source identities are kept per external"]
-#![doc = " system; several source records may resolve to one object, so an instance"]
-#![doc = " carries a list ([`ProvenancedInstance`]), never one flattened record."]
-#![doc = ""]
-#![doc = " The envelope is data only: mappings (MappingIR) emit it, the cell stores"]
-#![doc = " it with the fact, and lineage projections (`norn-projections`) read it."]
-#![doc = " Every consistency rule (timestamp ranges, non-empty identities, versions"]
-#![doc = " starting at `1`) is a `norn-checker` diagnostic, not a decode error."]
-#![doc = ""]
-#![doc = " Stable ids ([`FactRef::stable_id`], [`SourceRecordRef::stable_id`]) are"]
-#![doc = " the node ids lineage traversals and interop exports use, so the same fact"]
-#![doc = " or source record has the same id in every projection."]
-
 use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize};
 
 use crate::MarkingId;
 use crate::ObjectTypeName;
 
-#[doc = " Grammar of a [`UtcTimestamp`] (published as the schema `pattern`;"]
-#[doc = " `norn-checker` also checks the date and time exist): RFC 3339 in UTC"]
-#[doc = " (`Z`), with optional fractional seconds."]
 pub const UTC_TIMESTAMP_PATTERN: &str =
     r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$";
 
@@ -39,7 +15,6 @@ pub const UTC_TIMESTAMP_PATTERN: &str =
 pub struct UtcTimestamp(#[schemars(regex(pattern = UTC_TIMESTAMP_PATTERN))] pub String);
 
 impl UtcTimestamp {
-    #[doc = " The timestamp as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -55,7 +30,6 @@ impl UtcTimestamp {
 pub struct MappingVersion(pub String);
 
 impl MappingVersion {
-    #[doc = " The version as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -76,7 +50,6 @@ pub struct SourceRecordRef {
 }
 
 impl SourceRecordRef {
-    #[doc = " The record of `system` identified by `record`."]
     #[must_use]
     pub fn new(system: impl Into<String>, record: impl Into<String>) -> Self {
         Self {
@@ -85,7 +58,6 @@ impl SourceRecordRef {
         }
     }
 
-    #[doc = " The stable lineage id: `source:{system}/{record}`."]
     #[must_use]
     pub fn stable_id(&self) -> String {
         format!("source:{}/{}", self.system, self.record)
@@ -111,7 +83,6 @@ pub struct FactRef {
 }
 
 impl FactRef {
-    #[doc = " Version `version` of object `key` of type `object_type`."]
     #[must_use]
     pub fn new(object_type: impl Into<String>, key: impl Into<String>, version: u64) -> Self {
         Self {
@@ -121,9 +92,6 @@ impl FactRef {
         }
     }
 
-    #[doc = " The stable lineage id: `fact:{objectType}/{key}@v{version}`. The type"]
-    #[doc = " name contains no `/`, and the version follows the last `@v`, so the id"]
-    #[doc = " is unambiguous for any key."]
     #[must_use]
     pub fn stable_id(&self) -> String {
         format!(
@@ -182,7 +150,6 @@ pub struct ProvenancedInstance {
     pub provenance: Vec<InstanceProvenance>,
 }
 
-#[doc = " Emit the JSON Schema of one [`InstanceProvenance`] record."]
 #[must_use]
 pub fn instance_provenance_schema() -> Schema {
     schema_for!(InstanceProvenance)

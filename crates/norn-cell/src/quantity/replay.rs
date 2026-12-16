@@ -1,5 +1,3 @@
-#![doc = " Reconstruct quantity caches exclusively from verified, typed receipts."]
-
 use serde::{Deserialize, Serialize};
 
 use super::{

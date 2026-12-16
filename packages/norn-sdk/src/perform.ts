@@ -13,17 +13,20 @@ export type RuntimeValue = null | boolean | number | RawJSON | string | readonly
 
 export type RuntimeObject = { readonly [key: string]: RuntimeValue }
 
+/** Required fields: `runId`, `generation`. */
 export interface RunRef {
   readonly runId: string
   readonly generation: number
 }
 
+/** Required fields: `digest`, `mediaType`, `sizeBytes`. */
 export interface BlobRef {
   readonly digest: Digest
   readonly mediaType: string
   readonly sizeBytes: number
 }
 
+/** Required fields: `name`, `digest`, `mediaType`, `sizeBytes`. */
 export interface OutputRef {
   readonly name: string
   readonly digest: Digest
@@ -31,11 +34,13 @@ export interface OutputRef {
   readonly sizeBytes: number
 }
 
+/** Required fields: `token`, `issuedAtMillis`. */
 export interface Fencing {
   readonly token: string
   readonly issuedAtMillis: number
 }
 
+/** Required fields: `tenant`, `world`, `commandId`, `run`, `attempt`, `dispatch`, `manifest`, `inputIdentity`, `dependencyToken`, `inputs`, `deadlineMillis`, `fencing`. Optional fields: `blobs`. */
 export interface FunctionInvocationEnvelope<I extends RuntimeObject = RuntimeObject> {
   readonly tenant: string
   readonly world: string
@@ -52,12 +57,14 @@ export interface FunctionInvocationEnvelope<I extends RuntimeObject = RuntimeObj
   readonly fencing: Fencing
 }
 
+/** Required fields: `outputManifest`, `outputs`, `summary`. */
 export interface SuccessOutcome {
   readonly outputManifest: Digest
   readonly outputs: readonly OutputRef[]
   readonly summary: RuntimeObject
 }
 
+/** Required fields: `code`, `detail`. */
 export interface FailureOutcome {
   readonly code: string
   readonly detail: RuntimeObject
@@ -72,12 +79,14 @@ export type FunctionOutcome =
   | { readonly deadline_exceeded: Record<string, never> }
   | { readonly cancelled: Record<string, never> }
 
+/** Required fields: `executor`, `placement`, `runtime`. */
 export interface ExecutionProvenance {
   readonly executor: string
   readonly placement: string
   readonly runtime: Digest
 }
 
+/** Required fields: `cpuMillis`, `wallMillis`, `peakMemoryBytes`, `outputBytes`, `fuel`. */
 export interface ResourceUse {
   readonly cpuMillis: number
   readonly wallMillis: number
@@ -90,6 +99,7 @@ export type CacheOrigin =
   | { readonly miss: Record<string, never> }
   | { readonly hit: { readonly actionKey: Digest } }
 
+/** Required fields: `commandId`, `run`, `attempt`, `dispatch`, `manifest`, `executionProfile`, `inputIdentity`, `dependencyToken`, `outcome`, `provenance`, `resources`, `cache`. */
 export interface FunctionReceipt {
   readonly commandId: string
   readonly run: RunRef
@@ -105,6 +115,7 @@ export interface FunctionReceipt {
   readonly cache: CacheOrigin
 }
 
+/** Required fields: `operationId`, `tenant`, `world`, `run`, `attempt`, `deadlineMillis`, `fencing`, `blobs`, `signal`. */
 export interface PerformerContext {
   readonly operationId: string
   readonly tenant: string
@@ -133,6 +144,7 @@ export class PerformerError extends Data.TaggedError("PerformerError")<{ message
   }
 }
 
+/** Required fields: `id`, `version`, `manifest`, `run`. */
 export interface Performer<I extends RuntimeObject = RuntimeObject, O extends RuntimeObject = RuntimeObject> {
   readonly id: string
   readonly version: string
@@ -144,6 +156,7 @@ export type EffectExitLike<A, _E = unknown> =
   | { readonly _tag: "Success"; readonly value: A }
   | { readonly _tag: "Failure"; readonly cause: unknown }
 
+/** Required fields: `runPromiseExit`. */
 export interface EffectRuntimeLike<R = never> {
   readonly runPromiseExit: <A, E>(
     effect: EffectLike<A, E, R>,
@@ -151,6 +164,7 @@ export interface EffectRuntimeLike<R = never> {
   ) => Promise<EffectExitLike<A, E>>
 }
 
+/** Optional fields: `_A`, `_E`, `_R`. */
 export interface EffectLike<A, E = never, R = never> {
   readonly [Symbol.iterator]?: unknown
   readonly _A?: () => A
@@ -158,6 +172,7 @@ export interface EffectLike<A, E = never, R = never> {
   readonly _R?: () => R
 }
 
+/** Required fields: `executor`, `placement`, `runtimeDigest`, `executionProfileDigest`. Optional fields: `clock`. */
 export interface PerformerRegistryOptions {
   readonly executor: string
   readonly placement: string
@@ -166,6 +181,7 @@ export interface PerformerRegistryOptions {
   readonly clock?: () => number
 }
 
+/** Optional fields: `signal`. */
 export interface DispatchOptions {
   readonly signal?: AbortSignal
 }
@@ -303,6 +319,7 @@ function splitPerformerReturn<O extends RuntimeObject>(
   return { summary: result as RuntimeObject, outputs: [] }
 }
 
+/** Required fields: `execute`, `hasManifest`. */
 export interface PerformerRegistry {
   readonly execute: (
     envelope: FunctionInvocationEnvelope,
@@ -311,6 +328,7 @@ export interface PerformerRegistry {
   readonly hasManifest: (manifest: Digest) => boolean
 }
 
+/** Required fields: `id`, `version`, `manifest`. */
 export interface RegisteredPerformer {
   readonly id: string
   readonly version: string

@@ -1,5 +1,3 @@
-#![doc = " Governed action contracts and v2 action execution (`/v2/actions/{id}`)."]
-
 pub mod confidential;
 pub mod timers;
 #[cfg(not(target_arch = "wasm32"))]
@@ -9,11 +7,8 @@ use norn_ir::RuntimeValue;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-#[doc = " Longest accepted request body, in bytes."]
 pub const MAX_ACTION_BODY_BYTES: usize = 260 * 1024;
-#[doc = " Longest idempotency key, in characters."]
 pub const MAX_IDEMPOTENCY_KEY_CHARS: usize = 128;
-#[doc = " Longest idempotency key, in UTF-8 bytes."]
 pub const MAX_IDEMPOTENCY_KEY_BYTES: usize = 256;
 
 #[doc = " Explicit scope and optional definitions pin for action routes."]
@@ -82,12 +77,9 @@ pub struct ActionReceipt {
     pub output: RuntimeValue,
 }
 
-#[doc = " Outcome of an action call (`Receipt` or `Pending`)."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum ActionAnswer {
-    #[doc = " Committed or replayed action receipt."]
     Receipt(ActionReceipt),
-    #[doc = " Legacy pending variant retained for wire compatibility."]
     Pending(serde_json::Value),
 }

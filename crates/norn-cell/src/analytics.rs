@@ -506,7 +506,6 @@ impl MembershipDigest {
     }
 }
 
-#[doc = " The runtime value of a stored analytical value."]
 pub fn runtime_value(value: &Value) -> Result<RuntimeValue, norn_ir::RuntimeValueError> {
     Ok(match value {
         Value::Null => RuntimeValue::Null,

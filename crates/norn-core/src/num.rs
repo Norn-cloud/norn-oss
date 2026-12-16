@@ -1,7 +1,3 @@
-#![doc = " Exact fixed-scale arithmetic on `i128` mantissas, shared by the analyzer"]
-#![doc = " (on interval endpoints) and the evaluator (on values), so both agree on"]
-#![doc = " every overflow, zero divisor and rounding site."]
-
 use std::cmp::Ordering;
 
 use norn_ir::Rounding;
@@ -9,20 +5,16 @@ pub(crate) use norn_ir::rounding::floor_ceil;
 use norn_ir::rounding::round_div;
 use norn_ir::v2::core::TrapKind;
 
-#[doc = " The largest fraction-digit count a decimal may carry."]
 pub const MAX_SCALE: u8 = 28;
 
-#[doc = " The largest decimal mantissa magnitude: `2^96 - 1`."]
 pub const MAX_MANTISSA: i128 = 79_228_162_514_264_337_593_543_950_335;
 
-#[doc = " A mantissa at a scale: the number `m / 10^s`."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Num {
     pub(crate) m: i128,
     pub(crate) s: u8,
 }
 
-#[doc = " A checked arithmetic operator over aligned operands."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arith {
     Add,
@@ -32,7 +24,6 @@ pub(crate) enum Arith {
     Max,
 }
 
-#[doc = " Exact powers of 10 from `10^0` through `10^38` (every power fitting in `i128`)."]
 const POW10: [i128; 39] = [
     1,
     10,
@@ -88,7 +79,6 @@ pub(crate) fn bounded(m: Option<i128>) -> Result<i128, TrapKind> {
     }
 }
 
-#[doc = " `m` at scale `from`, re-expressed exactly at the larger scale `to`."]
 #[inline]
 pub(crate) fn upscale(m: i128, from: u8, to: u8) -> Result<i128, TrapKind> {
     if from == to {
@@ -98,7 +88,6 @@ pub(crate) fn upscale(m: i128, from: u8, to: u8) -> Result<i128, TrapKind> {
     bounded(pow10(diff).and_then(|factor| m.checked_mul(factor)))
 }
 
-#[doc = " `a op b` at the common scale (`Mul`: the scale sum)."]
 pub(crate) fn arith(op: Arith, lhs: Num, rhs: Num) -> Result<Num, TrapKind> {
     if op == Arith::Mul {
         let scale = lhs.s.checked_add(rhs.s).ok_or(TrapKind::Overflow)?;
@@ -122,7 +111,6 @@ pub(crate) fn arith(op: Arith, lhs: Num, rhs: Num) -> Result<Num, TrapKind> {
     Ok(Num { m: out, s: scale })
 }
 
-#[doc = " The exact order of two numbers at any scales."]
 #[inline]
 pub(crate) fn compare(a: Num, b: Num) -> Option<Ordering> {
     if a.s == b.s && a.s <= MAX_SCALE {
@@ -139,7 +127,6 @@ fn key(n: Num) -> Option<(i128, i128)> {
     Some((whole, frac.checked_mul(spread)?))
 }
 
-#[doc = " The scaled numerator and denominator of `num / den` quantized to `scale`."]
 pub(crate) fn div_operands(num: Num, den: Num, scale: u8) -> Result<(i128, i128), TrapKind> {
     let target = scale.checked_add(den.s).ok_or(TrapKind::Overflow)?;
     let raise = |m: i128, by: u8| {
@@ -153,7 +140,6 @@ pub(crate) fn div_operands(num: Num, den: Num, scale: u8) -> Result<(i128, i128)
     }
 }
 
-#[doc = " `num / den` quantized to `scale` digits by `mode`."]
 pub(crate) fn div(num: Num, den: Num, scale: u8, mode: Rounding) -> Result<i128, TrapKind> {
     if den.m == 0 {
         return Err(TrapKind::DivByZero);
@@ -162,8 +148,6 @@ pub(crate) fn div(num: Num, den: Num, scale: u8, mode: Rounding) -> Result<i128,
     bounded(Some(round_div(n, d, mode)?))
 }
 
-#[doc = " `m` at scale `from` re-expressed at scale `to`, rounding by `mode` when"]
-#[doc = " `to` is smaller."]
 pub(crate) fn rescale(m: i128, from: u8, to: u8, mode: Rounding) -> Result<i128, TrapKind> {
     match from.checked_sub(to) {
         None | Some(0) => upscale(m, from, to),
@@ -174,8 +158,6 @@ pub(crate) fn rescale(m: i128, from: u8, to: u8, mode: Rounding) -> Result<i128,
     }
 }
 
-#[doc = " Parse a canonical decimal literal at exactly `scale` digits; `None` when it"]
-#[doc = " is malformed, has more fraction digits than `scale`, or exceeds the bound."]
 pub(crate) fn parse_at(text: &str, scale: u8) -> Option<i128> {
     if scale > MAX_SCALE {
         return None;
@@ -207,8 +189,6 @@ pub(crate) fn parse_at(text: &str, scale: u8) -> Option<i128> {
     if negative { m.checked_neg() } else { Some(m) }
 }
 
-#[doc = " Format `m` at scale `s` into a stack `[u8; 48]` buffer with zero heap"]
-#[doc = " allocations (valid for all `s <= MAX_SCALE` and any `i128` mantissa)."]
 pub(crate) fn format_dec_to_buf(m: i128, s: u8, buf: &mut [u8; 48]) -> &str {
     let negative = m < 0;
     let mut mag = m.unsigned_abs();
@@ -289,7 +269,6 @@ pub(crate) fn format_dec_to_buf(m: i128, s: u8, buf: &mut [u8; 48]) -> &str {
         .unwrap_or("0")
 }
 
-#[doc = " The canonical decimal text of `m` at scale `s`."]
 #[allow(
     dead_code,
     reason = "Display uses zero-alloc format_dec_to_buf; format_dec kept for callers needing String"

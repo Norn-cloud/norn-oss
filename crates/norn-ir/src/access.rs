@@ -1,39 +1,15 @@
-#![doc = " Typed Access root: the payload of a `policy` artifact."]
-#![doc = ""]
-#![doc = " The rulings' \"Access\" primitive (2026-08-27 §2/§7, 2026-09-25 §2) is carried"]
-#![doc = " on the wire by the existing `policy` kind; the kind string is unchanged. An"]
-#![doc = " action's [`crate::AccessRef`] names a policy artifact."]
-#![doc = ""]
-#![doc = " Three forms, selected by their members:"]
-#![doc = ""]
-#![doc = " - [`AccessIr`] (`accessVersion` present): the restricted access"]
-#![doc = "   predicate (`allOf`, mandatory structural `scope` conjunct, directional"]
-#![doc = "   `rel`, roles), compiled to Cedar by `norn-authz` at admission, never from"]
-#![doc = "   arbitrary expressions."]
-#![doc = " - [`ObligationPolicyRoot`] (`policyVersion`, `obligations`, or"]
-#![doc = "   `scopeRequired` present): versioned, scope-bearing obligations."]
-#![doc = " - [`ApprovalPolicyRoot`]: the pre-versioned approval policy."]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::members::{IrVersion01, one_of_forms};
 use crate::rule::JsonObject;
 
-#[doc = " Explicit read authority for direct object/collection reads (`GET /v1/objects`)."]
 pub const READ_ACTION: &str = "norn.read";
-#[doc = " Explicit purpose-scoped authority for action slice/aggregate reads without"]
-#[doc = " granting direct object/collection reads (`GET /v1/objects`)."]
 pub const SLICE_READ_ACTION: &str = "norn.read.slice";
-#[doc = " Explicit authority to disclose one complete action-refusal diagnostic."]
 pub const DISCLOSE_REFUSAL_DETAIL_ACTION: &str = "norn.disclose_refusal_detail";
-#[doc = " Host resource whose identity is the admitted action id."]
 pub const REFUSAL_DETAIL_RESOURCE: &str = "norn.RefusalDetail";
-#[doc = " The `AccessIR` action and capability of a marking reveal."]
 pub const REVEAL_ACTION: &str = "norn.reveal";
-#[doc = " The `AccessIR` action and capability of a marking declassification."]
 pub const DECLASSIFY_ACTION: &str = "norn.declassify";
-#[doc = " The synthetic resource type a reveal or declassify rule governs."]
 pub const MARKING_RESOURCE_TYPE: &str = "norn.Marking";
 
 fn decode_policy_marking_rules(
@@ -61,45 +37,18 @@ fn decode_policy_marking_rules(
         .collect())
 }
 
-#[doc = " Decode the `norn.reveal` rules on `norn.Marking` from a single `Policy`"]
-#[doc = " artifact, narrowing each rule's `actions` to `[REVEAL_ACTION]`."]
-#[doc = ""]
-#[doc = " Non-`Policy` artifacts and non-`AccessIR` policy forms yield an empty list."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns the decode error message when a `Policy` artifact payload fails to"]
-#[doc = " decode into [`PolicyRoot`]."]
 pub fn decode_policy_reveal_rules(
     artifact: &crate::ArtifactEnvelope,
 ) -> Result<Vec<AccessRule>, String> {
     decode_policy_marking_rules(artifact, REVEAL_ACTION)
 }
 
-#[doc = " Decode the `norn.declassify` rules on `norn.Marking` from a single `Policy`"]
-#[doc = " artifact, narrowing each rule's `actions` to `[DECLASSIFY_ACTION]`."]
-#[doc = ""]
-#[doc = " Non-`Policy` artifacts and non-`AccessIR` policy forms yield an empty list."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns the decode error message when a `Policy` artifact payload fails to"]
-#[doc = " decode into [`PolicyRoot`]."]
 pub fn decode_policy_declassify_rules(
     artifact: &crate::ArtifactEnvelope,
 ) -> Result<Vec<AccessRule>, String> {
     decode_policy_marking_rules(artifact, DECLASSIFY_ACTION)
 }
 
-#[doc = " Extract every `norn.reveal` rule on `norn.Marking` from all `AccessIR`"]
-#[doc = " policy artifacts in `artifacts`, paired with each owning policy's"]
-#[doc = " `artifact_id`. Each returned rule has `actions` narrowed to"]
-#[doc = " `[REVEAL_ACTION]`."]
-#[doc = ""]
-#[doc = " Non-`AccessIR` policy forms are skipped cleanly so they never abort"]
-#[doc = " extraction of `norn.reveal` rules from other policies."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns `(artifact_id, error)` for the first `AccessIR` `Policy` artifact"]
-#[doc = " whose payload fails to decode into [`AccessIr`]."]
 pub fn extract_reveal_rules(
     artifacts: &[crate::ArtifactEnvelope],
 ) -> Result<Vec<(&str, AccessRule)>, (&str, String)> {
@@ -119,13 +68,6 @@ pub fn extract_reveal_rules(
     Ok(rules)
 }
 
-#[doc = " Extract every `norn.reveal` and `norn.declassify` rule on `norn.Marking`"]
-#[doc = " from all `AccessIR` policy artifacts in `artifacts`, paired with each"]
-#[doc = " owning policy's `artifact_id`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns `(artifact_id, error)` for the first `AccessIR` `Policy` artifact"]
-#[doc = " whose payload fails to decode into [`AccessIr`]."]
 pub fn extract_marking_rules(
     artifacts: &[crate::ArtifactEnvelope],
 ) -> Result<Vec<(&str, AccessRule)>, (&str, String)> {
@@ -274,8 +216,6 @@ crate::members::ir_types! {
 }
 
 impl AccessIr {
-    #[doc = " A policy of `rules` alone: no generic rules, catalog entries,"]
-    #[doc = " separation-of-duties declarations, or extensions."]
     #[must_use]
     pub fn with_rules(policy_id: impl Into<String>, rules: Vec<AccessRule>) -> Self {
         Self {
@@ -435,42 +375,19 @@ pub enum PrincipalAttributeSource {
     Attribute,
 }
 
-#[doc = " Why a catalog entry or a principal input does not resolve."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrincipalCatalogError {
-    #[doc = " The entry's name is not well formed (a scoped attribute is an"]
-    #[doc = " identifier, `[A-Za-z_][A-Za-z0-9_]*`), or its type contradicts its"]
-    #[doc = " source (a role is `bool`, a role profile `stringSet`)."]
-    InvalidEntry {
-        #[doc = " The entry."]
-        name: String,
-    },
-    #[doc = " Two declarations of one name differ."]
-    Conflict {
-        #[doc = " The entry."]
-        name: String,
-    },
-    #[doc = " No entry of the source the input reads has this name."]
-    Unknown {
-        #[doc = " The name the input reads."]
-        name: String,
-    },
+    InvalidEntry { name: String },
+    Conflict { name: String },
+    Unknown { name: String },
 }
 
-#[doc = " The principal attribute catalog shared by `AccessIR` and decisions"]
-#[doc = " every declared entry, by name. One implementation resolves a"]
-#[doc = " decision's [`crate::rule::PrincipalInputKind`] to its type for the"]
-#[doc = " checker, `norn-authz` and the host resolver."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrincipalAttributeCatalog {
     entries: std::collections::BTreeMap<String, PrincipalCatalogEntry>,
 }
 
 impl PrincipalAttributeCatalog {
-    #[doc = " Add one declaration. Declaring an identical entry twice is accepted."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " An invalid entry, or one that differs from an earlier declaration."]
     pub fn declare(&mut self, entry: &PrincipalCatalogEntry) -> Result<(), PrincipalCatalogError> {
         let attribute = entry.source == PrincipalAttributeSource::Attribute;
         let named = entry
@@ -509,23 +426,15 @@ impl PrincipalAttributeCatalog {
         }
     }
 
-    #[doc = " The declared entry named `name`."]
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&PrincipalCatalogEntry> {
         self.entries.get(name)
     }
 
-    #[doc = " Every declared entry, ordered by name."]
     pub fn entries(&self) -> impl Iterator<Item = &PrincipalCatalogEntry> {
         self.entries.values()
     }
 
-    #[doc = " The entry a decision input reads: a `holdsRole` reads a role, a"]
-    #[doc = " `roleProfile` a role profile and an `attribute` a scoped attribute."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " [`PrincipalCatalogError::Unknown`] when no entry of that source has"]
-    #[doc = " the name."]
     pub fn resolve(
         &self,
         kind: &crate::rule::PrincipalInputKind,
@@ -656,7 +565,6 @@ pub enum AccessCondition {
 }
 
 impl AccessCondition {
-    #[doc = " Whether a read rule needs evidence from an individual row."]
     #[must_use]
     pub const fn reads_row(&self) -> bool {
         match self {

@@ -1,5 +1,3 @@
-#![doc = " Compare-and-swap manifest publication, immutable segment publishing, and pin-safe GC."]
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -12,18 +10,13 @@ use super::manifest::{
     SegmentManifest, sha256_hex, validate_relative_path,
 };
 
-#[doc = " Manifest loaded from object storage alongside its CAS version token and canonical digest."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedManifest {
-    #[doc = " Validated manifest payload."]
     pub manifest: SegmentManifest,
-    #[doc = " Object storage conditional-update token (`e_tag` and `version`)."]
     pub version: UpdateVersion,
-    #[doc = " Lowercase hex SHA-256 of the canonical manifest bytes."]
     pub sha256: String,
 }
 
-#[doc = " Tenant-scoped compare-and-swap manifest and immutable segment store backed by [`ObjectStore`]."]
 #[derive(Debug, Clone)]
 pub struct CasManifestStore {
     store: Arc<dyn ObjectStore>,
@@ -31,8 +24,6 @@ pub struct CasManifestStore {
 }
 
 impl CasManifestStore {
-    #[doc = " Create a [`CasManifestStore`] scoped to a validated relative `scope_prefix`"]
-    #[doc = " (for example `lake/org_demo/dev`)."]
     pub fn new(
         store: Arc<dyn ObjectStore>,
         scope_prefix: impl Into<String>,
@@ -45,19 +36,16 @@ impl CasManifestStore {
         })
     }
 
-    #[doc = " Return the validated tenant/environment scope prefix."]
     #[must_use]
     pub fn scope_prefix(&self) -> &str {
         &self.scope_prefix
     }
 
-    #[doc = " Return a cloned handle to the underlying [`ObjectStore`]."]
     #[must_use]
     pub fn object_store(&self) -> Arc<dyn ObjectStore> {
         Arc::clone(&self.store)
     }
 
-    #[doc = " Resolve a validated relative path under `scope_prefix` into an object storage [`ObjectPath`]."]
     pub fn scoped_path(&self, relative_path: &str) -> Result<ObjectPath, LakeStoreError> {
         validate_relative_path(relative_path)?;
         let full = format!("{}/{relative_path}", self.scope_prefix);
@@ -71,12 +59,6 @@ impl CasManifestStore {
         self.scoped_path(MANIFEST_FILENAME)
     }
 
-    #[doc = " Publish immutable segment `bytes` at `relative_path` using [`PutMode::Create`]"]
-    #[doc = " and return its [`BlockDigestIndex`]."]
-    #[doc = ""]
-    #[doc = " If the object already exists (for example after a crash before manifest publication),"]
-    #[doc = " existing bytes are read back and verified against `whole_sha256` so retries are"]
-    #[doc = " idempotent while conflicting payloads fail closed with [`LakeStoreError::DigestMismatch`]."]
     pub async fn publish_immutable_segment(
         &self,
         relative_path: &str,
@@ -134,7 +116,6 @@ impl CasManifestStore {
         Ok(())
     }
 
-    #[doc = " Load and validate `{scope_prefix}/manifest.json`, returning `None` when absent."]
     pub async fn load_manifest(&self) -> Result<Option<LoadedManifest>, LakeStoreError> {
         let path = self.manifest_path()?;
         let result = match self.store.get(&path).await {
@@ -169,11 +150,6 @@ impl CasManifestStore {
         }))
     }
 
-    #[doc = " Atomically advance `{scope_prefix}/manifest.json` using compare-and-swap."]
-    #[doc = ""]
-    #[doc = " Uses [`PutMode::Create`] when `expected` is `None` and [`PutMode::Update`]"]
-    #[doc = " with `expected.version` otherwise. Concurrent writers lose with"]
-    #[doc = " [`LakeStoreError::ManifestConflict`]."]
     pub async fn advance_manifest(
         &self,
         expected: Option<&LoadedManifest>,
@@ -201,9 +177,6 @@ impl CasManifestStore {
         }
     }
 
-    #[doc = " Atomically load the current manifest and acquire a GC-safe [`ReaderPinGuard`]."]
-    #[doc = ""]
-    #[doc = " Retries if GC concurrently advanced past the loaded generation before pinning."]
     pub async fn load_and_pin_manifest(
         &self,
         pins: &ReaderPinRegistry,
@@ -223,9 +196,6 @@ impl CasManifestStore {
         ))
     }
 
-    #[doc = " Delete superseded, unreferenced segment objects that are safe to reclaim,"]
-    #[doc = " atomically advancing `pins`'s GC floor before deletion so concurrent readers"]
-    #[doc = " cannot pin a generation whose segments are being reclaimed."]
     pub async fn gc_unreferenced_segments_with_pins(
         &self,
         current: &SegmentManifest,
@@ -238,11 +208,6 @@ impl CasManifestStore {
             .await
     }
 
-    #[doc = " Delete superseded, unreferenced segment objects that are safe to reclaim."]
-    #[doc = ""]
-    #[doc = " Only deletes candidates whose `superseded_by` generation is strictly less than"]
-    #[doc = " `min_pinned_generation.unwrap_or(current.generation)` (clamped to `current.generation`)"]
-    #[doc = " and that are not referenced by `current.segments`."]
     pub async fn gc_unreferenced_segments(
         &self,
         current: &SegmentManifest,

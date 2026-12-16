@@ -1,11 +1,3 @@
-#![doc = " RuleIR v2 uses the GoRules JSON Decision Model (JDM)."]
-#![doc = ""]
-#![doc = " These closed wire types decode graphs from `jdm-editor`. Unknown members"]
-#![doc = " produce diagnostics in `norn-checker` before `norn_expr::decision`"]
-#![doc = " evaluates the graph. The profile admits input, output, expression,"]
-#![doc = " decision table, switch and sub-decision nodes. Function and custom nodes"]
-#![doc = " decode so the checker can reject them at their own paths."]
-
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
@@ -14,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use crate::JsonValue;
 use crate::v2::core::CoreProgram;
 
-#[doc = " The JDM `contentType` emitted by `jdm-editor`."]
 pub const JDM_CONTENT_TYPE: &str = "application/vnd.gorules.decision";
 
 #[doc = " A JDM decision graph."]
@@ -144,7 +135,6 @@ crate::members::ir_types! {
     }
 }
 
-#[doc = " The JDM `type` discriminator of a [`JdmNode`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JdmNodeType {
     InputNode,
@@ -158,7 +148,6 @@ pub enum JdmNodeType {
 }
 
 impl JdmNodeType {
-    #[doc = " The wire `type` string."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -173,7 +162,6 @@ impl JdmNodeType {
         }
     }
 
-    #[doc = " Parse a wire `type` string."]
     #[must_use]
     pub fn from_wire(node_type: &str) -> Option<Self> {
         [
@@ -192,7 +180,6 @@ impl JdmNodeType {
 }
 
 impl JdmNode {
-    #[doc = " The node's graph-unique id."]
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
@@ -207,7 +194,6 @@ impl JdmNode {
         }
     }
 
-    #[doc = " The node's display name."]
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
@@ -222,7 +208,6 @@ impl JdmNode {
         }
     }
 
-    #[doc = " The node's JDM `type`."]
     #[must_use]
     pub const fn node_type(&self) -> JdmNodeType {
         match self {
@@ -291,7 +276,6 @@ crate::members::ir_types! {
 }
 
 impl JdmDecisionTableContent {
-    #[doc = " Blank keys and row metadata cannot identify an executable column."]
     #[must_use]
     pub fn reserved_column(id: &str) -> bool {
         matches!(id.trim(), "" | "_id" | "_description")

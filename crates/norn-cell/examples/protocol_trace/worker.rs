@@ -1,6 +1,3 @@
-#![doc = " A slot is one independent FIFO. Observe result consumption in the ledger."]
-#![doc = " Held denotes a fresh dispatch. Orphaned(0) requires a durable unknown"]
-#![doc = " outcome after reopen. No elapsed time or external upload I/O is inferred."]
 use super::{Cell, Run, open, rows};
 use norn_cell::{ClaimOutcome, HostStore, Model, StoreOptions};
 use norn_kernel::{
@@ -100,10 +97,6 @@ impl Slot {
     }
 }
 
-#[doc = " Retry the first delivery while the other FIFO is pending. Seed two loses"]
-#[doc = " its process before that retry. Both seeds reopen after consumption too."]
-#[doc = " All launches precede the first restart, so every still-pending dispatch"]
-#[doc = " after it must continue to report an unknown outcome until consumption."]
 pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
     let dir = tempfile::tempdir()?;
     let paths = [dir.path().join("a.db"), dir.path().join("b.db")];

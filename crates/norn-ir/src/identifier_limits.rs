@@ -1,32 +1,12 @@
-#![doc = " Shared UTF-8 byte budgets for new admissions and historical reads."]
-#![doc = ""]
-#![doc = " These are byte counts, independent of Unicode normalization. Names leave"]
-#![doc = " ample room for namespaced ERPNext DocTypes/actions; keys retain the 4 KiB"]
-#![doc = " object identity budget. Validators live in the checker and kernel. Admission"]
-#![doc = " limits govern new definitions and writes, never existing stored identities."]
-#![doc = " Historical reads retain their original tolerances; retained definitions use"]
-#![doc = " the identifier policy recorded by their verified admission receipt."]
-
-#[doc = " Identifier admission profile for new definitions and writes."]
 pub const IDENTIFIER_ADMISSION_PROFILE: &str = "norn-identifiers/1";
-#[doc = " Identifier rules of definitions admitted before byte limits were introduced."]
 pub const HISTORICAL_IDENTIFIER_PROFILE: &str = "norn-identifiers/legacy";
-#[doc = " Original `acted_by` index read cutoff, retained for historical `ActionCall` records."]
 pub const HISTORICAL_ACTION_CALL_READ_BYTES: usize = 4_096;
 
-#[doc = " Largest ordinary object key."]
 pub const MAX_OBJECT_KEY_BYTES: usize = 4_096;
-#[doc = " Largest object type or interface name, including its namespace."]
 pub const MAX_OBJECT_TYPE_NAME_BYTES: usize = 256;
-#[doc = " Largest action ID or definition name."]
 pub const MAX_ACTION_ID_BYTES: usize = 256;
-#[doc = " Largest action idempotency key."]
 pub const MAX_IDEMPOTENCY_KEY_BYTES: usize = 256;
-#[doc = " Largest link name (including inverse link names)."]
 pub const MAX_LINK_NAME_BYTES: usize = 256;
-#[doc = " Largest `actionId/idempotencyKey` ActionCall identity."]
 pub const MAX_ACTION_CALL_ID_BYTES: usize = MAX_ACTION_ID_BYTES + 1 + MAX_IDEMPOTENCY_KEY_BYTES;
-#[doc = " Largest `objectType/key` observed-tombstone identity."]
 pub const MAX_TOMBSTONE_KEY_BYTES: usize = MAX_OBJECT_TYPE_NAME_BYTES + 1 + MAX_OBJECT_KEY_BYTES;
-#[doc = " Largest stored object identity, including kernel-composed system keys."]
 pub const MAX_STORED_OBJECT_KEY_BYTES: usize = MAX_TOMBSTONE_KEY_BYTES;

@@ -1,14 +1,3 @@
-#![doc = " Supertype inheritance of a [`V2Policy`]: each subtype named by an entity's"]
-#![doc = " `extends` (on its object type or in its v2 extension) inherits its"]
-#![doc = " ancestor chain's write laws, `noOverlap` laws, object and property"]
-#![doc = " markings, links, lifecycles and timezone."]
-#![doc = ""]
-#![doc = " The compiler already rebinds inherited invariants to the subtype, so only"]
-#![doc = " declared `Norn.law` and ledger laws are inherited here. A subtype's own"]
-#![doc = " law or `noOverlap` id, link, lifecycle property or timezone wins over an"]
-#![doc = " ancestor's, the nearest ancestor wins over farther ones, and a cyclic"]
-#![doc = " `extends` stops at the first repeated type."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::core::RulePayloadV3;
@@ -60,10 +49,6 @@ struct ObjectWire {
 type Parents = BTreeMap<ObjectTypeName, ObjectTypeName>;
 type InheritableLaws = BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>;
 
-#[doc = " `policy` with every subtype's inherited metadata resolved."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " An entity whose object type or v2 extension does not decode."]
 pub(super) fn resolve(
     mut policy: V2Policy,
     artifacts: &[ArtifactEnvelope],
@@ -239,7 +224,6 @@ fn inherit_metadata(
     }
 }
 
-#[doc = " Appends to `held` each of `inherited` it does not hold yet, in order."]
 fn union(held: &mut Vec<MarkingId>, inherited: &[MarkingId]) {
     let mut seen: BTreeSet<MarkingId> = held.iter().cloned().collect();
     held.extend(

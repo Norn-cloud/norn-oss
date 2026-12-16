@@ -1,10 +1,8 @@
-#![doc = " Versioned unit-agnostic quantity commits on the normalized cell path."]
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{LedgerPackIr, LedgerParameterValue};
 
-#[doc = " Wire version of the current cell quantity boundary."]
 pub const QUANTITY_CELL_VERSION: &str = "norn.quantity.commit/2";
 
 #[doc = " A signed amount selected from one pinned reservation leg."]

@@ -1,5 +1,3 @@
-#![doc = " Minimal helper retained for `red_team::sod::v2_creators`."]
-
 use std::collections::BTreeSet;
 
 use super::{json_usize, v2_json_array, v2_json_get, v2_json_str};

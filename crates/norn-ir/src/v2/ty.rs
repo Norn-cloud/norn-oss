@@ -1,10 +1,3 @@
-#![doc = " Refined core types: every resolved Norn property kind, with the bounds the"]
-#![doc = " v2 checker reasons over."]
-#![doc = ""]
-#![doc = " A `ref` property type and an interface `decimal-binding` resolve to the type"]
-#![doc = " they name before lowering, `timestamp` lowers to [`CoreType::Instant`], and"]
-#![doc = " a monetary or quantity decimal keeps its scale and range in [`DecimalTy`]."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
@@ -39,7 +32,6 @@ pub struct DecimalTy {
     pub rounding: Option<Rounding>,
 }
 
-#[doc = " Widest exact 96-bit decimal at `scale` fraction digits."]
 #[must_use]
 pub fn widest_decimal(scale: u8) -> DecimalTy {
     const MAX_MANTISSA_DIGITS: &str = "79228162514264337593543950335";
@@ -64,8 +56,6 @@ pub fn widest_decimal(scale: u8) -> DecimalTy {
 }
 
 impl DecimalTy {
-    #[doc = " Whether the original coefficient fits at this scale. Normalizing first"]
-    #[doc = " would silently discard declared fraction digits, including trailing zeros."]
     #[must_use]
     pub fn fits_exact(mantissa: i128, scale: u8) -> bool {
         rust_decimal::Decimal::try_from_i128_with_scale(mantissa, u32::from(scale)).is_ok()
@@ -122,8 +112,6 @@ pub enum CoreType {
     JsonExt,
 }
 
-#[doc = " Keep the declared record shape and constructor operands unambiguous before"]
-#[doc = " the map would overwrite a key or canonical hashing would normalize it."]
 pub(super) fn record_members<'de, D, T>(input: D) -> Result<BTreeMap<String, T>, D::Error>
 where
     D: serde::Deserializer<'de>,

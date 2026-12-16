@@ -1,4 +1,3 @@
-#![doc = " Literal and declassification checks shared by Core expression builders."]
 use super::syntax::{Namespace, Scope};
 use crate::compiler::types::{CompileError, is_string_literal_like};
 use tsrs_ast::{Kind, Node};

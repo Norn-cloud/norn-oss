@@ -29,6 +29,7 @@ export class NornPendingError extends Data.TaggedError("NornPending")<{ message:
   }
 }
 
+/** Required fields: `success`, `error`, `effect`. */
 export interface EffectFamily {
   readonly success: unknown
   readonly error: unknown
@@ -41,6 +42,7 @@ interface StructuralEffect extends EffectFamily {
 
 type Kind<F extends EffectFamily, A, E> = (F & { readonly success: A; readonly error: E })["effect"]
 
+/** Required fields: `tryPromise`, `fail`, `succeed`, `flatMap`. */
 export interface EffectAdapter<F extends EffectFamily = StructuralEffect> {
   readonly tryPromise: <A, E>(opts: {
     readonly try: (signal: AbortSignal) => Promise<A>
@@ -64,12 +66,14 @@ export type EffectCatalogSuccess =
   | { readonly kind: "catalog"; readonly items: readonly ActionSummary[]; readonly definitionsVersion: number }
   | { readonly kind: "stale"; readonly pinned: number; readonly served: number }
 
+/** Required fields: `kind`, `status`, `document`. */
 export interface EffectDocumentSuccess<T> {
   readonly kind: "document"
   readonly status: number
   readonly document: ExactDocument<T>
 }
 
+/** Required fields: `kind`, `status`, `contentType`, `bytes`. */
 export interface EffectFileSuccess {
   readonly kind: "file"
   readonly status: number

@@ -1,5 +1,3 @@
-#![doc = " Compact seal-time validation and compilation for conserved-quantity ledger packs."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 #[allow(
@@ -105,14 +103,12 @@ impl LedgerDiagnostics {
     }
 }
 
-#[doc = " Successfully normalized pack consumed by the exact runtime evaluator."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledLedgerPack {
     pub pack_id: String,
     pub templates: BTreeMap<String, CompiledLedgerTemplate>,
 }
 
-#[doc = " One checked template with exact parameter premises and fixed legs."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledLedgerTemplate {
     pub template_id: String,
@@ -120,7 +116,6 @@ pub struct CompiledLedgerTemplate {
     pub legs: Vec<CompiledLedgerLeg>,
 }
 
-#[doc = " Leg normalized to its unit's canonical stored precision."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledLedgerLeg {
     pub leg_id: String,

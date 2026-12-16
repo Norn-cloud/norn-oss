@@ -1,10 +1,3 @@
-#![doc = " Typed, bounded exact numeric/Boolean affine lowering for [`CoreProgram`]."]
-#![doc = ""]
-#![doc = " Emits the exact internal grammar consumed by `Number`, `Predicate`,"]
-#![doc = " `agreement` and `values`, enforcing read scope, closed scalar types,"]
-#![doc = " strict SSA, exactness/bounds, and expansion budgets including nested"]
-#![doc = " field substitutions."]
-
 mod normalize;
 
 use super::{demand, extract_scaled_range, narrow_program_reads, scaled};
@@ -35,19 +28,12 @@ enum ValueType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
-    #[doc = " Identifier, unsigned integer, Boolean literal, or one balanced outer `(...)`."]
     Atom,
-    #[doc = " Unary negation or negative integer literal (starts with `-`)."]
     Neg,
-    #[doc = " Additive sum or difference (`a + b`, `a - b`)."]
     Add,
-    #[doc = " Comparison (`a == b`, `a <= b`, etc.)."]
     Compare,
-    #[doc = " Logical negation (`not(...)`)."]
     Not,
-    #[doc = " Conjunction (`a and b`)."]
     And,
-    #[doc = " Disjunction (`a or b`)."]
     Or,
 }
 

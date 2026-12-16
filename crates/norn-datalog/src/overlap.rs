@@ -31,7 +31,6 @@ pub fn declared_metadata_v1() -> Program {
     }
 }
 
-#[doc = " Canonical validation rule ID for registered inheritance cycles."]
 pub const REGISTERED_INHERITANCE_CYCLE_RULE_ID: &str = "registered.inheritance.cycle";
 
 #[must_use]

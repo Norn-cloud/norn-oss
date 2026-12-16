@@ -1,5 +1,3 @@
-#![doc = " Declared lifecycle codes and effective [`Machine`] representation."]
-
 use std::collections::BTreeSet;
 
 use norn_ir::v2::core::CoreProgram;
@@ -105,7 +103,6 @@ impl<'a> Machine<'a> {
     }
 }
 
-#[doc = " One lifecycle declaration extracted from an `EntityIR` v2 object type."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeclaredLifecycle {
     pub artifact_id: String,
@@ -114,7 +111,6 @@ pub struct DeclaredLifecycle {
     pub lifecycle: Lifecycle,
 }
 
-#[doc = " Extract declared lifecycles from `EntityIR` v2 object types in `artifacts`."]
 #[must_use]
 pub fn declared_lifecycles(artifacts: &[ArtifactEnvelope]) -> Vec<DeclaredLifecycle> {
     let mut out = Vec::new();

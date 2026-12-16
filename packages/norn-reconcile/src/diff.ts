@@ -1,21 +1,25 @@
 import { Duration, Effect, Layer, Redacted } from "effect"
 
+/** Required fields: `id`. Optional fields: `type`. */
 export interface DeletedItem {
   readonly id: string
   readonly type?: string | undefined
 }
 
+/** Required fields: `action`. Optional fields: `stables`. */
 export interface NoopDiff {
   readonly action: "noop"
   readonly stables?: readonly string[] | undefined
 }
 
+/** Required fields: `action`. Optional fields: `stables`, `deletes`. */
 export interface UpdateDiff {
   readonly action: "update"
   readonly stables?: readonly string[] | undefined
   readonly deletes?: readonly DeletedItem[] | undefined
 }
 
+/** Required fields: `action`. Optional fields: `deleteFirst`. */
 export interface ReplaceDiff {
   readonly action: "replace"
   readonly deleteFirst?: boolean | undefined
@@ -23,6 +27,7 @@ export interface ReplaceDiff {
 
 export type Diff = NoopDiff | UpdateDiff | ReplaceDiff
 
+/** Required fields: `sid`, `tag`, `data`. */
 export interface BindingEntry {
   readonly sid: string
   readonly tag: string
@@ -31,6 +36,7 @@ export interface BindingEntry {
 
 export type BindingAction = "create" | "update" | "delete" | "noop"
 
+/** Required fields: `sid`, `tag`, `action`. Optional fields: `old`, `next`. */
 export interface BindingDiff {
   readonly sid: string
   readonly tag: string
@@ -191,6 +197,7 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
+/** Optional fields: `stripNullish`. */
 export interface CanonicalizeOptions {
   readonly stripNullish?: boolean | undefined
 }

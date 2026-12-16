@@ -79,6 +79,7 @@ export const ReconcileEventSchema = Schema.Union([
 
 export type ReconcileEvent = typeof ReconcileEventSchema.Type
 
+/** Required fields: `emit`. */
 export interface EventSinkShape {
   readonly emit: (event: ReconcileEvent) => Effect.Effect<void>
 }
@@ -97,6 +98,7 @@ export function emitEvent(event: ReconcileEvent): Effect.Effect<void> {
   )
 }
 
+/** Required fields: `layer`, `events`. */
 export interface CollectingEventSink {
   readonly layer: Layer.Layer<EventSink>
   readonly events: Effect.Effect<readonly ReconcileEvent[]>

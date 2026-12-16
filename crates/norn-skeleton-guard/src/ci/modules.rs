@@ -1,5 +1,3 @@
-#![doc = " Path-independent module declarations and their resolution in a worktree."]
-
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};

@@ -41,6 +41,7 @@ export type DriftAction =
 
 export type DriftSkipReason = "unstable" | "unreadable"
 
+/** Required fields: `fqn`, `resourceType`, `action`. Optional fields: `skip`, `expected`, `actual`, `attr`. */
 export interface DriftEntry {
   readonly fqn: FQN
   readonly resourceType: string
@@ -51,6 +52,7 @@ export interface DriftEntry {
   readonly attr?: Record<string, unknown> | undefined
 }
 
+/** Required fields: `stack`, `stage`, `dryRun`, `entries`, `driftedCount`, `missingCount`, `repairedCount`, `recreatedCount`, `skippedCount`. */
 export interface DriftResult {
   readonly stack: string
   readonly stage: string
@@ -63,6 +65,7 @@ export interface DriftResult {
   readonly skippedCount: number
 }
 
+/** Required fields: `fqn`, `resourceType`, `action`, `drift`. */
 export interface DriftPreviewNode {
   readonly fqn: FQN
   readonly resourceType: string
@@ -74,6 +77,7 @@ export interface DriftPreviewNode {
   }
 }
 
+/** Required fields: `stack`, `stage`, `nodes`, `result`. */
 export interface DriftPreviewPlan {
   readonly stack: string
   readonly stage: string
@@ -81,6 +85,7 @@ export interface DriftPreviewPlan {
   readonly result: DriftResult
 }
 
+/** Required fields: `stack`, `stage`. Optional fields: `only`, `retry`. */
 export interface DriftOptions {
   readonly stack: string
   readonly stage: string

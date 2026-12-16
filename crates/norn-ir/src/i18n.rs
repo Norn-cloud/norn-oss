@@ -1,12 +1,3 @@
-#![doc = " Translatable user-facing text, shaped as GT shapes it."]
-#![doc = ""]
-#![doc = " Text a person reads is either locale-keyed ([`LocaleText`]) or a source message"]
-#![doc = " ([`WidgetMessage`]) whose stable id is [`message_id`] of its text and context; a host draws a"]
-#![doc = " message through its translations, keyed by that id, and falls back to the source text. The"]
-#![doc = " vocabulary is shared by every surface that shows text (labels and Widget UX here; Studio's own"]
-#![doc = " pages through `tools/norn-ts`), so it lives apart from any one of them. Wire shapes and schema"]
-#![doc = " names are those the types have always had; checks that an id matches its text are the checkers'."]
-
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
@@ -55,7 +46,6 @@ crate::members::ir_types! {
 }
 
 impl WidgetText {
-    #[doc = " Every text as written: each locale's, or a message's source text under `\"source\"`."]
     #[must_use]
     pub fn entries(&self) -> Vec<(&str, &str)> {
         match self {
@@ -68,7 +58,6 @@ impl WidgetText {
         }
     }
 
-    #[doc = " Whether it holds no text at all (an empty locale map)."]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         match self {
@@ -77,7 +66,6 @@ impl WidgetText {
         }
     }
 
-    #[doc = " Whether every text it holds is blank, or it holds none."]
     #[must_use]
     pub fn is_blank(&self) -> bool {
         self.is_empty()
@@ -88,12 +76,6 @@ impl WidgetText {
     }
 }
 
-#[doc = " A message's stable id: `m` and the 64-bit FNV-1a hash, in lowercase hex, of the UTF-8 bytes of"]
-#[doc = " its context (empty when it has none), U+0000, and its source text. `tools/norn-ts`'s"]
-#[doc = " `messageId` computes the same id."]
-#[doc = ""]
-#[doc = " `None` when the text or context holds U+0000: the separator would then be ambiguous, and two"]
-#[doc = " different messages (`\"a\\0b\"` in `\"c\"`, `\"b\"` in `\"c\\0a\"`) would share one id."]
 #[must_use]
 pub fn message_id(source: &str, context: Option<&str>) -> Option<String> {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;

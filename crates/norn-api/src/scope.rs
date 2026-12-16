@@ -1,6 +1,3 @@
-#![doc = " The cell's tenant scope and the explicit scope every request carries,"]
-#![doc = " validated before any data access (fail closed)."]
-
 use http::StatusCode;
 use norn_ir::ScopeRef;
 use serde::{Deserialize, Serialize};
@@ -27,16 +24,11 @@ pub(crate) fn demo_scope() -> CellScope {
 }
 
 impl CellScope {
-    #[doc = " The scope string recorded on objects this cell creates and bound to"]
-    #[doc = " its store file: `{orgId}/{environmentId}` with `%` and `/` escaped in"]
-    #[doc = " each part, so distinct scopes never share a key"]
-    #[doc = " (`org/x` + `dev` versus `org` + `x/dev`)."]
     #[must_use]
     pub fn key(&self) -> String {
         format!("{}/{}", escape(&self.org_id), escape(&self.environment_id))
     }
 
-    #[doc = " The scope as an artifact [`ScopeRef`], for visibility checks."]
     #[must_use]
     pub fn as_scope_ref(&self) -> ScopeRef {
         ScopeRef {
@@ -46,8 +38,6 @@ impl CellScope {
         }
     }
 
-    #[doc = " The scope as the kernel's five-dimension authorization key: an exact"]
-    #[doc = " org and environment with every other dimension absent."]
     #[must_use]
     pub fn authz_key(&self) -> norn_kernel::authz::ScopeKey {
         norn_kernel::authz::ScopeKey {
@@ -59,11 +49,6 @@ impl CellScope {
         }
     }
 
-    #[doc = " Admit both explicit scope dimensions, exactly matching this cell."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " `scope.missing` or `scope.denied`."]
     pub fn admit(&self, org_id: Option<&str>, environment_id: Option<&str>) -> Result<(), Refusal> {
         let (Some(org_id), Some(environment_id)) = (org_id, environment_id) else {
             return Err(Refusal::new(
@@ -93,7 +78,6 @@ impl CellScope {
     }
 }
 
-#[doc = " Percent-escape the key separator (and the escape character itself)."]
 fn escape(part: &str) -> String {
     part.replace('%', "%25").replace('/', "%2F")
 }

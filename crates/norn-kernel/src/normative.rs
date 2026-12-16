@@ -1,19 +1,9 @@
-#![doc = " The `norn.normative/1.0.0` slot of an admitted `EntityIR` v2 object type:"]
-#![doc = " the obligations, prohibitions and permissions declared over a type."]
-#![doc = ""]
-#![doc = " A cell binds every carrier's norms when it binds the v2 policy its actions"]
-#![doc = " commit under, and refuses the definitions when a slot has another version,"]
-#![doc = " sits on an entity without an object type, does not decode, or holds a norm"]
-#![doc = " not grounded in its carrier and in an object type of the same set. The"]
-#![doc = " kernel never commits under norms it cannot attribute."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{ArtifactEnvelope, ArtifactKind, JsonValue, ObjectTypeName};
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
 
-#[doc = " The one normative slot version the kernel reads."]
 pub const NORMATIVE_SLOT: &str = "norn.normative/1.0.0";
 const NORMATIVE_FAMILY: &str = "norn.normative/";
 
@@ -63,13 +53,6 @@ struct Named {
     name: ObjectTypeName,
 }
 
-#[doc = " Bind every norm the entity artifacts of `artifacts` carry."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Another normative slot version, a slot on an entity without an object"]
-#[doc = " type, a slot that does not decode, or a norm whose source is not its"]
-#[doc = " carrier, whose scope is not exactly its subject, whose subject is not an"]
-#[doc = " object type of `artifacts`, or whose exceptions have two homes."]
 pub fn bind_norms(artifacts: &[ArtifactEnvelope]) -> Result<(), String> {
     let mut types = BTreeSet::new();
     let mut subjects = Vec::new();

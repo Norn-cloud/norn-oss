@@ -1,73 +1,40 @@
-#![doc = " Flanagan-Godefroid Source-DPOR scheduler over `CellCommit` read/write footprints."]
-#![doc = ""]
-#![doc = " Uses Mazurkiewicz trace independence (`Footprint::conflicts`) with vector-clock"]
-#![doc = " happens-before race detection, source backtrack sets, and sleep sets to explore"]
-#![doc = " one representative execution per equivalence class while remaining bounded and"]
-#![doc = " strictly deterministic."]
-
 use std::collections::BTreeSet;
 
 use norn_kernel::{CellCommit, CommitModel, Consumed, Effect, FactKey};
 
-#[doc = " Default world key used when extracting a [`Footprint`] from a [`CellCommit`]."]
 pub const MAIN_WORLD_KEY: &str = "main";
 
-#[doc = " Object identity within a world: `(canonical_root_type, object_id)`."]
-#[doc = ""]
-#[doc = " With a [`CommitModel`], `canonical_root_type` is `Some(root_type)` matching"]
-#[doc = " [`CommitModel::canonical`]; without model hierarchy info it is `None` so"]
-#[doc = " subtypes and supertypes sharing `object_id` conservatively conflict."]
 pub type ObjectIdentity = (Option<String>, String);
 
-#[doc = " `(world, object_identity)` key for object-level conflict tracking."]
 pub type FactFootprintKey = (String, ObjectIdentity);
 
-#[doc = " `(world, source_identity, link_name, target_identity)` key for point link conflict tracking."]
 pub type LinkFootprintKey = (String, ObjectIdentity, String, ObjectIdentity);
 
-#[doc = " `(world, endpoint_identity, link_name)` key for directional link adjacency tracking."]
 pub type LinkAdjacencyKey = (String, ObjectIdentity, String);
 
-#[doc = " Read/write resource footprint of a single scheduled step."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Footprint {
-    #[doc = " Object keys read without mutating (e.g. `FactExpectation` and link endpoint checks)."]
     pub read_facts: BTreeSet<FactFootprintKey>,
-    #[doc = " Object keys mutated (e.g. `FactWrite` / `FactMutation`)."]
     pub write_facts: BTreeSet<FactFootprintKey>,
-    #[doc = " Point links read (members of `LinkReadExpectation`)."]
     pub read_links: BTreeSet<LinkFootprintKey>,
-    #[doc = " Outgoing link adjacency sets guarded against phantom adds/removes."]
     pub read_link_adjacencies: BTreeSet<LinkAdjacencyKey>,
-    #[doc = " Outgoing link adjacency slots mutated (`to: one`, required, and adjacency reads)."]
     pub write_link_adjacencies: BTreeSet<LinkAdjacencyKey>,
-    #[doc = " Incoming link adjacency slots mutated (`from: one` cardinality checks)."]
     pub write_link_incoming: BTreeSet<LinkAdjacencyKey>,
-    #[doc = " Model-free link writes are also barriers because existing paths can close a cycle."]
-    #[doc = " Point links mutated (`LinkWrite` / `LinkMutation`)."]
     pub write_links: BTreeSet<LinkFootprintKey>,
-    #[doc = " Timers read/observed without mutating."]
     pub read_timers: BTreeSet<String>,
-    #[doc = " Timers scheduled, cancelled, or consumed."]
     pub write_timers: BTreeSet<String>,
-    #[doc = " Commands read without mutating."]
     pub read_commands: BTreeSet<String>,
-    #[doc = " Commands enqueued or whose results are consumed."]
     pub write_commands: BTreeSet<String>,
-    #[doc = " Idempotency keys and observation identities claimed by the step."]
     pub idempotency_keys: BTreeSet<String>,
-    #[doc = " Conservative barrier that conflicts with every other step."]
     pub global_barrier: bool,
 }
 
 impl Footprint {
-    #[doc = " An empty footprint that commutes with every non-barrier step."]
     #[must_use]
     pub fn empty() -> Self {
         Self::default()
     }
 
-    #[doc = " A conservative global barrier that conflicts with every step."]
     #[must_use]
     pub fn global_barrier() -> Self {
         Self {
@@ -76,7 +43,6 @@ impl Footprint {
         }
     }
 
-    #[doc = " Records a conservative object read in [`MAIN_WORLD_KEY`]."]
     #[must_use]
     pub fn with_read_fact(mut self, object_id: impl Into<String>) -> Self {
         self.read_facts
@@ -84,7 +50,6 @@ impl Footprint {
         self
     }
 
-    #[doc = " Records a conservative object write in [`MAIN_WORLD_KEY`]."]
     #[must_use]
     pub fn with_write_fact(mut self, object_id: impl Into<String>) -> Self {
         self.write_facts
@@ -92,7 +57,6 @@ impl Footprint {
         self
     }
 
-    #[doc = " Returns `true` iff `self` and `other` are dependent (cannot safely commute)."]
     #[must_use]
     pub fn conflicts(&self, other: &Self) -> bool {
         let (a, b) = (self, other);
@@ -176,13 +140,11 @@ fn obj_id(model: Option<CommitModel<'_, '_>>, key: &FactKey) -> ObjectIdentity {
     )
 }
 
-#[doc = " Extracts the conservative read/write [`Footprint`] of `commit` in [`MAIN_WORLD_KEY`]."]
 #[must_use]
 pub fn footprint_of_commit<E, C, O>(commit: &CellCommit<E, C, O>) -> Footprint {
     extract_footprint(MAIN_WORLD_KEY, None, commit)
 }
 
-#[doc = " Extracts the conservative read/write [`Footprint`] of `commit` scoped to `world`."]
 #[must_use]
 pub fn footprint_of_commit_in_world<E, C, O>(
     world: &str,
@@ -191,7 +153,6 @@ pub fn footprint_of_commit_in_world<E, C, O>(
     extract_footprint(world, None, commit)
 }
 
-#[doc = " Extracts a model-aware canonical [`Footprint`] of `commit` in [`MAIN_WORLD_KEY`]."]
 #[must_use]
 pub fn footprint_of_commit_with_model<E, C, O>(
     model: CommitModel<'_, '_>,
@@ -200,7 +161,6 @@ pub fn footprint_of_commit_with_model<E, C, O>(
     extract_footprint(MAIN_WORLD_KEY, Some(model), commit)
 }
 
-#[doc = " Extracts a model-aware canonical [`Footprint`] of `commit` scoped to `world`."]
 #[must_use]
 pub fn footprint_of_commit_in_world_with_model<E, C, O>(
     world: &str,
@@ -292,17 +252,13 @@ fn extract_footprint<E, C, O>(
     fp
 }
 
-#[doc = " One scheduled step belonging to an actor, pairing its [`Footprint`] with payload `S`."]
 #[derive(Debug, Clone)]
 pub struct DporStep<S> {
-    #[doc = " Resource footprint used for independence and race detection."]
     pub footprint: Footprint,
-    #[doc = " Caller-defined payload executed when this step is scheduled."]
     pub payload: S,
 }
 
 impl<S> DporStep<S> {
-    #[doc = " Pairs an explicit [`Footprint`] with `payload`."]
     #[must_use]
     pub const fn new(footprint: Footprint, payload: S) -> Self {
         Self { footprint, payload }
@@ -310,7 +266,6 @@ impl<S> DporStep<S> {
 }
 
 impl<E, C, O> DporStep<CellCommit<E, C, O>> {
-    #[doc = " Builds a step whose conservative [`Footprint`] is derived from `commit`."]
     #[must_use]
     pub fn from_commit(commit: CellCommit<E, C, O>) -> Self {
         Self {
@@ -319,7 +274,6 @@ impl<E, C, O> DporStep<CellCommit<E, C, O>> {
         }
     }
 
-    #[doc = " Builds a step whose model-aware canonical [`Footprint`] is derived from `commit`."]
     #[must_use]
     pub fn from_commit_with_model(model: CommitModel<'_, '_>, commit: CellCommit<E, C, O>) -> Self {
         Self {
@@ -329,24 +283,16 @@ impl<E, C, O> DporStep<CellCommit<E, C, O>> {
     }
 }
 
-#[doc = " Summary of one [`DporExplorer::explore`] run."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DporReport<T> {
-    #[doc = " Number of complete Mazurkiewicz trace representatives executed."]
     pub traces_explored: usize,
-    #[doc = " Total interleavings naive enumeration would visit (saturating `u128`)."]
     pub total_naive_interleavings: u128,
-    #[doc = " Total reversible happens-before races detected during exploration."]
     pub races_detected: usize,
-    #[doc = " Total new backtrack entries added due to detected races."]
     pub backtrack_points: usize,
-    #[doc = " True if exploration stopped early at `max_traces` with remaining work."]
     pub truncated: bool,
-    #[doc = " Outcomes returned by the caller callback, one per explored trace."]
     pub outcomes: Vec<T>,
 }
 
-#[doc = " Bounded, deterministic Flanagan-Godefroid Source-DPOR explorer with sleep sets."]
 #[derive(Debug, Clone, Copy)]
 pub struct DporExplorer {
     max_traces: usize,
@@ -359,14 +305,11 @@ impl Default for DporExplorer {
 }
 
 impl DporExplorer {
-    #[doc = " Creates an explorer capped at `max_traces` complete schedules."]
     #[must_use]
     pub const fn new(max_traces: usize) -> Self {
         Self { max_traces }
     }
 
-    #[doc = " Explores Mazurkiewicz equivalence classes of `actors`, invoking `run_trace`"]
-    #[doc = " with each complete schedule as `(actor_index, step_index)` pairs."]
     #[must_use]
     pub fn explore<S, T>(
         &self,

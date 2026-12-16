@@ -6,6 +6,7 @@ import type { RemovalPolicy } from "./policies.ts"
 
 export type ProviderMode = "local" | "live"
 
+/** Required fields: `fqn`, `logicalId`, `resourceType`, `instanceId`, `providerVersion`, `downstream`, `props`, `bindings`. Optional fields: `kind`, `namespace`, `removalPolicy`, `adoptionBlocked`, `propsIncomplete`, `providerMode`, `refs`, `storedInOldForm`. */
 export interface ResourceStateBase {
   readonly kind?: "resource" | undefined
   readonly fqn: FQN
@@ -25,6 +26,7 @@ export interface ResourceStateBase {
   readonly storedInOldForm?: true | undefined
 }
 
+/** Required fields: `props`, `bindings`, `attr`. Optional fields: `removalPolicy`. */
 export interface UpdatingOldSnapshot {
   readonly props: unknown
   readonly bindings: readonly BindingEntry[]
@@ -32,16 +34,19 @@ export interface UpdatingOldSnapshot {
   readonly removalPolicy?: RemovalPolicy | undefined
 }
 
+/** Required fields: `status`, `attr`. */
 export interface CreatingResourceState extends ResourceStateBase {
   readonly status: "creating"
   readonly attr: Record<string, unknown> | undefined
 }
 
+/** Required fields: `status`, `attr`. */
 export interface CreatedResourceState extends ResourceStateBase {
   readonly status: "created"
   readonly attr: Record<string, unknown>
 }
 
+/** Required fields: `status`, `attr`, `old`. Optional fields: `adopting`. */
 export interface UpdatingResourceState extends ResourceStateBase {
   readonly status: "updating"
   readonly attr: Record<string, unknown> | undefined
@@ -49,11 +54,13 @@ export interface UpdatingResourceState extends ResourceStateBase {
   readonly old: UpdatingOldSnapshot
 }
 
+/** Required fields: `status`, `attr`. */
 export interface UpdatedResourceState extends ResourceStateBase {
   readonly status: "updated"
   readonly attr: Record<string, unknown>
 }
 
+/** Required fields: `status`, `attr`. */
 export interface DeletingResourceState extends ResourceStateBase {
   readonly status: "deleting"
   readonly attr: Record<string, unknown> | undefined
@@ -68,6 +75,7 @@ export type ReplacementOldResourceState =
   | ReplacingResourceState
   | ReplacedResourceState
 
+/** Required fields: `status`, `attr`, `old`, `deleteFirst`. */
 export interface ReplacingResourceState extends ResourceStateBase {
   readonly status: "replacing"
   readonly attr: Record<string, unknown> | undefined
@@ -75,6 +83,7 @@ export interface ReplacingResourceState extends ResourceStateBase {
   readonly deleteFirst: boolean
 }
 
+/** Required fields: `status`, `attr`, `old`, `deleteFirst`. */
 export interface ReplacedResourceState extends ResourceStateBase {
   readonly status: "replaced"
   readonly attr: Record<string, unknown>
@@ -93,6 +102,7 @@ export type ResourceState =
 
 export type ResourceStatus = ResourceState["status"]
 
+/** Required fields: `kind`, `fqn`, `logicalId`, `actionType`, `downstream`, `inputHash`, `input`. Optional fields: `namespace`, `storedInOldForm`. */
 export interface ActionStateBase {
   readonly kind: "action"
   readonly fqn: FQN
@@ -105,11 +115,13 @@ export interface ActionStateBase {
   readonly storedInOldForm?: true | undefined
 }
 
+/** Required fields: `status`. Optional fields: `output`. */
 export interface RunningActionState extends ActionStateBase {
   readonly status: "running"
   readonly output?: unknown | undefined
 }
 
+/** Required fields: `status`, `output`. */
 export interface RanActionState extends ActionStateBase {
   readonly status: "ran"
   readonly output: unknown
@@ -291,11 +303,13 @@ export class StateStoreError extends Data.TaggedError("StateStoreError")<{
   readonly cause?: unknown | undefined
 }> {}
 
+/** Required fields: `stack`, `stage`. */
 export interface StateScope {
   readonly stack: string
   readonly stage: string
 }
 
+/** Required fields: `list`, `get`, `set`, `delete`, `getReplacedResources`, `getOutput`, `setOutput`, `deleteStack`. */
 export interface StateStoreShape {
   readonly list: (scope: StateScope) => Effect.Effect<readonly FQN[], StateStoreError>
   readonly get: (
@@ -346,6 +360,7 @@ interface InMemoryBucket {
   hasOutput: boolean
 }
 
+/** Required fields: `store`, `layer`, `snapshot`, `seed`. */
 export interface InMemoryStateHandle {
   readonly store: StateStoreShape
   readonly layer: Layer.Layer<StateStore>

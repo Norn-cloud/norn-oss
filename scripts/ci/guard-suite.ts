@@ -290,11 +290,11 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
 
     const commentProbe = join(replayRoot, "tests/comment_probe.rs")
     yield* ensureDir(join(replayRoot, "tests"))
-    for (const text of ["fn f() {} // trailing", "/* outer /* nested */ */", "//// banner", "/// Contract.", "//! Module", "/** API */", "/*! Module */"]) {
+    for (const text of ["fn f() {} // trailing", "/* outer /* nested */ */", "//// banner", "/// Contract.\nstruct X;", "//! Module", "/** API */ struct X;", "/*! Module */", '#[doc = "manual rule"] struct X;']) {
       yield* writeFileText(commentProbe, text)
       yield* checkRule("source-comments", "source-comment", 1)
     }
-    yield* writeFileText(commentProbe, '#[doc = "Contract."]\nconst TEXT: &str = r#"// /*"#;')
+    yield* writeFileText(commentProbe, '#[doc = "CLI help"]\n#[derive(clap::Args)] struct Args {}\nconst TEXT: &str = r#"// /*"#;')
     yield* checkRule("source-comments", "source-comment", 0)
 
     for (const [change, expected] of [

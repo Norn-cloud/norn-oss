@@ -1,4 +1,3 @@
-#![doc = " Explicit quantization modes shared by exact value and computation contracts."]
 use crate::v2::core::TrapKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -38,7 +37,6 @@ define_rounding! {
 }
 
 impl Rounding {
-    #[doc = " VAL-ROUND: omitted modes are exact/refuse before canonicalization."]
     #[must_use]
     pub const fn effective(mode: Option<Self>) -> Self {
         match mode {
@@ -47,7 +45,6 @@ impl Rounding {
         }
     }
 
-    #[doc = " Canonical wire spelling; the default Refuse field is omitted."]
     #[must_use]
     pub const fn canonical_field(self) -> Option<&'static str> {
         match self {
@@ -60,8 +57,6 @@ impl Rounding {
     }
 }
 
-#[doc = " `floor(n / d)` and `ceil(n / d)` for a non-zero `d`."]
-#[doc = " Returns None for zero divisors and signed division overflow."]
 #[must_use]
 pub fn floor_ceil(n: i128, d: i128) -> Option<(i128, i128)> {
     let q = n.checked_div(d)?;
@@ -75,11 +70,6 @@ pub fn floor_ceil(n: i128, d: i128) -> Option<(i128, i128)> {
     }
 }
 
-#[doc = " `n / d` rounded to an integer by `mode`."]
-#[doc = " Shared by the Core analyzer, evaluator and persisted decimal sites."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Traps on division by zero, arithmetic overflow or forbidden precision loss."]
 pub fn round_div(n: i128, d: i128, mode: Rounding) -> Result<i128, TrapKind> {
     if d == 0 {
         return Err(TrapKind::DivByZero);

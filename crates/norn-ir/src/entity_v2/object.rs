@@ -1,40 +1,3 @@
-#![doc = " Object types declare properties, identity, defaults, computed properties,"]
-#![doc = " single inheritance, implemented interfaces, and resource status."]
-#![doc = ""]
-#![doc = " An [`ObjectTypeDef`] declares [`Property`]s and an `identity` made from"]
-#![doc = " [`KeySpec`]s. Each key is an ordered list of property ids and may declare an"]
-#![doc = " [`IdentityRule`] with per-component [`Normalization`] and an optional"]
-#![doc = " entity-resolution policy. A property may have a literal [`DefaultValue`] or"]
-#![doc = " be `computed` from a typed Core program, which makes it read-only."]
-#![doc = ""]
-#![doc = " Rules that shape the wire:"]
-#![doc = ""]
-#![doc = " - **Keys are the object's own business identity.** An identity in an"]
-#![doc = "   external system (`ERPNext.Employee/EMP182`) is provenance on ingested"]
-#![doc = "   facts, not a key property: several source identities may resolve to one"]
-#![doc = "   object, so flattening them into one key is forbidden."]
-#![doc = " - **Key order is significant.** `[company, number]` and `[number, company]`"]
-#![doc = "   are different ordered tuples; declaring both is redundant."]
-#![doc = " - **Defaults are literals.** A default is a JSON literal of the property's"]
-#![doc = "   type, never an expression. A clock- or context-dependent initial value is"]
-#![doc = "   an action input. Integer and decimal defaults use exact decimal strings"]
-#![doc = "   (for example, `\"0.00\"`), never JSON numbers."]
-#![doc = " - Optional members may be omitted, but an explicit `null` is rejected. An"]
-#![doc = "   absent default means that the property has no default value."]
-#![doc = " - **The name's namespace is the domain namespace.** `retail.Sku` is in the"]
-#![doc = "   `retail` domain; there is no separate `domain` member to disagree with"]
-#![doc = "   it. A tenant's types use its extension namespace"]
-#![doc = "   (`acme.WholesaleCustomer`)."]
-#![doc = " - **Inheritance only narrows.** A subtype inherits every property, link,"]
-#![doc = "   key, invariant, and implemented interface of its single supertype;"]
-#![doc = "   redeclaring an inherited property or link id may only narrow it."]
-#![doc = " - Links ([`super::link`]), invariants ([`super::invariant`]), and lifecycles"]
-#![doc = "   ([`super::lifecycle`]) are declared on the object type."]
-#![doc = ""]
-#![doc = " Every consistency rule (names, key components, admissible key kinds,"]
-#![doc = " nullability, normalization applicability, default type checks) is a"]
-#![doc = " `norn-checker` diagnostic, not a decode error."]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -50,15 +13,9 @@ use crate::posting::AccountingLegDeclaration;
 use crate::v2::core::CoreProgram;
 use crate::{JsonValue, MarkingId};
 
-#[doc = " Grammar of an [`ObjectTypeName`] (published as the schema `pattern`;"]
-#[doc = " `norn-checker` enforces it)."]
 pub const OBJECT_TYPE_NAME_PATTERN: &str =
     r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*\.[A-Z][A-Za-z0-9]*$";
 
-#[doc = " Grammar of a [`PropertyId`] and a [`KeyName`] (published as the schema"]
-#[doc = " `pattern`; `norn-checker` enforces it). `__` is reserved as the extension"]
-#[doc = " namespace separator ([`super::extension::EXTENSION_MEMBER_SEPARATOR`]):"]
-#[doc = " only members a tenant or extension adds contain it."]
 pub const MEMBER_ID_PATTERN: &str = r"^[a-z][a-z0-9_]*$";
 
 #[doc = " Qualified name of an object type: dotted lower-case namespace segments and"]
@@ -72,21 +29,16 @@ pub const MEMBER_ID_PATTERN: &str = r"^[a-z][a-z0-9_]*$";
 pub struct ObjectTypeName(#[schemars(regex(pattern = OBJECT_TYPE_NAME_PATTERN))] pub String);
 
 impl ObjectTypeName {
-    #[doc = " The name as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    #[doc = " The type's domain namespace: every segment before the last `.`"]
-    #[doc = " (`retail` for `retail.Sku`, `acme.retail` for `acme.retail.LoyaltySku`)."]
-    #[doc = " `None` when the name has no `.` (an invalid name)."]
     #[must_use]
     pub fn domain(&self) -> Option<&str> {
         self.0.rsplit_once('.').map(|(domain, _)| domain)
     }
 
-    #[doc = " The PascalCase local name after the domain namespace (`Sku`)."]
     #[must_use]
     pub fn local_name(&self) -> &str {
         self.0
@@ -103,7 +55,6 @@ impl ObjectTypeName {
 pub struct PropertyId(#[schemars(regex(pattern = MEMBER_ID_PATTERN))] pub String);
 
 impl PropertyId {
-    #[doc = " The id as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -119,7 +70,6 @@ impl PropertyId {
 pub struct KeyName(#[schemars(regex(pattern = MEMBER_ID_PATTERN))] pub String);
 
 impl KeyName {
-    #[doc = " The name as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -235,13 +185,11 @@ pub enum ConsumptionMode {
 }
 
 impl ConsumptionMode {
-    #[doc = " Whether this mode is the default [`Self::Unrestricted`] discipline."]
     #[must_use]
     pub const fn is_unrestricted(&self) -> bool {
         matches!(self, Self::Unrestricted)
     }
 
-    #[doc = " Canonical wire string for this consumption mode."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -349,7 +297,6 @@ crate::members::ir_types! {
     }
 }
 
-#[doc = " Whether a property can be updated after creation."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "bool", into = "bool")]
 pub enum PropertyUpdatePolicy {
@@ -359,7 +306,6 @@ pub enum PropertyUpdatePolicy {
 }
 
 impl PropertyUpdatePolicy {
-    #[doc = " Whether this declaration enables the effect."]
     #[must_use]
     pub const fn is_create_only(self) -> bool {
         matches!(self, Self::CreateOnly)
@@ -387,7 +333,6 @@ impl From<PropertyUpdatePolicy> for bool {
 }
 
 impl Property {
-    #[doc = " Whether the property is read-only (derived from `computed`)."]
     #[must_use]
     pub const fn is_read_only(&self) -> bool {
         self.computed.is_some()
@@ -469,7 +414,6 @@ pub struct ResolutionPolicyName(
 );
 
 impl ResolutionPolicyName {
-    #[doc = " The name as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

@@ -1,5 +1,3 @@
-#![doc = " Runtime HTTP contract. Compiler tooling uses the standalone artifact schema."]
-
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 
@@ -11,10 +9,8 @@ use utoipa::{Modify, OpenApi};
 
 use crate::contracts::ContractSchemas;
 
-#[doc = " The security scheme's name in `components.securitySchemes`."]
 pub const HOST_TOKEN_SCHEME: &str = "hostToken";
 
-#[doc = " Operations a caller may reach without a host token, by `operationId`."]
 const PUBLIC_OPERATIONS: &[&str] = &[];
 
 pub(crate) struct HostTokenSecurity;
@@ -59,7 +55,6 @@ impl Modify for HostTokenSecurity {
     }
 }
 
-#[doc = " The path extension listing the methods whose route may commit, read from the route table."]
 pub const COMMITS_EXTENSION: &str = "x-norn-commits";
 
 pub(crate) struct RouteEffects;
@@ -157,11 +152,6 @@ const SDK_ROOTS: &[&str] = &[
     "Refusal",
 ];
 
-#[doc = " Serialize the runtime HTTP contract and its SDK types, returning a cached"]
-#[doc = " process-wide shared string."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns a serialization failure."]
 pub fn openapi_json_cached() -> Result<Arc<str>, serde_json::Error> {
     static CACHED: OnceLock<Arc<str>> = OnceLock::new();
     if let Some(doc) = CACHED.get() {
@@ -172,10 +162,6 @@ pub fn openapi_json_cached() -> Result<Arc<str>, serde_json::Error> {
     Ok(CACHED.get().map_or(built, Arc::clone))
 }
 
-#[doc = " Serialize the runtime HTTP contract and its SDK types."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns a serialization failure."]
 pub fn openapi_json() -> Result<String, serde_json::Error> {
     openapi_json_cached().map(|doc| doc.as_ref().to_owned())
 }

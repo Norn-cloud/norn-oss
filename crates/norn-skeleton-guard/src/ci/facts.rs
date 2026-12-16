@@ -1,5 +1,3 @@
-#![doc = " Cached facts used by the production source and syntactic guards."]
-
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -54,7 +52,7 @@ impl FileFacts {
             };
         Ok(Self {
             production: is_prod,
-            comments: crate::comments::scan(text),
+            comments: crate::comments::scan(text, syntax),
             laws: laws::summarize(text, syntax),
             ast: ast_guards::scan_file(path, text, syntax),
             sealed_idents: crate::ring0_boundary::sealed_idents(text),

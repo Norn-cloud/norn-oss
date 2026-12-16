@@ -1,34 +1,3 @@
-#![doc = " Bounded model checking of the v2 domain a pool declares, through"]
-#![doc = " `norn-mc`."]
-#![doc = ""]
-#![doc = " The v2 objects, actions and single-object laws are lowered to an"]
-#![doc = " [`McModel`] that is exact where it is defined and silent elsewhere:"]
-#![doc = ""]
-#![doc = " - a property is modelled when it is a bool, an enum, an int of at most"]
-#![doc = "   [`MAX_INT_VALUES`] values, or the one lifecycle property; decimals,"]
-#![doc = "   dates, text and links are not;"]
-#![doc = " - an action is modelled only when every precondition and write is a"]
-#![doc = "   parameter-free program over modelled properties of its own bindings,"]
-#![doc = "   its lifecycle write is a constant some declared transition reaches, and"]
-#![doc = "   every object it produces gets each modelled property any program reads."]
-#![doc = "   Any other action is left out, so the model under-approximates the"]
-#![doc = "   domain;"]
-#![doc = " - a law is modelled when it reads only modelled properties of its trigger"]
-#![doc = "   object, and holds of every object of that type while it exists;"]
-#![doc = " - the objects actions bind exist from the start, in an initial lifecycle"]
-#![doc = "   state with any modelled values the laws admit; each grounding produces"]
-#![doc = "   one fresh object; pins keep a claim live and consumes end it, and the"]
-#![doc = "   claim store refuses a missing, already produced, or (without a"]
-#![doc = "   lifecycle) consumed object."]
-#![doc = ""]
-#![doc = " Every counterexample is replayed through `norn-mc` before it is reported;"]
-#![doc = " one through a timer is not. A law or claim violation reached by modelled"]
-#![doc = " steps is a real run. A stuck state is reported only for an object no step"]
-#![doc = " of the whole domain can ever move: none can consume it or change its"]
-#![doc = " lifecycle state from where it rests, or every action binding its type is"]
-#![doc = " modelled and binds nothing else. `BoundedExhausted` and `BudgetExceeded`"]
-#![doc = " verdicts report nothing."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::{ClaimRef, ResourceBinding};
@@ -47,24 +16,17 @@ mod ground;
 mod lower;
 mod verdict;
 
-#[doc = " The exploration bound of one run: small enough for every `norn check`."]
 const CONFIG: McConfig = McConfig {
     max_depth: 12,
     max_states: 2048,
     enable_por: true,
     fairness: FairnessMode::None,
 };
-#[doc = " The most values a modelled int property may take."]
 const MAX_INT_VALUES: u64 = 16;
-#[doc = " The most ground actions one model may hold."]
 const MAX_STEPS: usize = 256;
-#[doc = " The most initial states explored."]
 const MAX_INITIAL: usize = 16;
-#[doc = " Timer transitions round to whole minutes; a trace through one is never"]
-#[doc = " reported."]
 const MILLIS_PER_TICK: u64 = 60_000;
 
-#[doc = " One v2 object type."]
 struct Kind {
     artifact: String,
     consumption: ConsumptionMode,
@@ -72,27 +34,21 @@ struct Kind {
     fields: BTreeMap<PropertyId, FieldDomain>,
 }
 
-#[doc = " One v2 action."]
 struct Act {
     artifact: String,
     id: String,
     bindings: Vec<ResourceBinding>,
-    #[doc = " The constant lifecycle target each slot is written, or `None` for a"]
-    #[doc = " lifecycle write that is not a constant."]
     moves: BTreeMap<String, Option<String>>,
     exact: Option<Exact>,
 }
 
-#[doc = " The modelled part of an action."]
 #[derive(Default)]
 struct Exact {
     refusals: Vec<McProgram>,
     writes: Vec<(ReadPath, McProgram)>,
-    #[doc = " The slot its lifecycle write moves and each transition that may."]
     transition: Option<(String, Vec<TransitionId>)>,
 }
 
-#[doc = " One modelled single-object law."]
 struct Law {
     artifact: String,
     pointer: String,
@@ -102,24 +58,20 @@ struct Law {
     program: McProgram,
 }
 
-#[doc = " The modelled declarations of a pool."]
 struct Domain {
     kinds: BTreeMap<ObjectTypeName, Kind>,
     acts: Vec<Act>,
     laws: Vec<Law>,
 }
 
-#[doc = " A grounded model and where its names came from."]
 struct Grounded {
     model: McModel,
     steps: BTreeMap<String, usize>,
     laws: BTreeMap<String, (usize, ClaimRef)>,
-    #[doc = " Objects every modelled action was grounded over."]
     complete: BTreeSet<ClaimRef>,
     seeds: Vec<ClaimRef>,
 }
 
-#[doc = " One reportable counterexample."]
 struct Finding {
     code: &'static str,
     artifact: String,
@@ -127,8 +79,6 @@ struct Finding {
     message: String,
 }
 
-#[doc = " Model-check the v2 domain `pool` declares and report a counterexample"]
-#[doc = " that involves one of the `candidates` artifacts."]
 pub(crate) fn check(
     pool: &[(&ArtifactEnvelope, Value)],
     candidates: &BTreeSet<&str>,
@@ -220,7 +170,6 @@ fn claim(object_type: &ObjectTypeName, object_id: String) -> ClaimRef {
     }
 }
 
-#[doc = " Set membership: a logarithmic lookup."]
 fn has<T: Ord + ?Sized, Q: Ord + std::borrow::Borrow<T>>(set: &BTreeSet<Q>, item: &T) -> bool {
     set.contains(item)
 }

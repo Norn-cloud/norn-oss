@@ -1,14 +1,3 @@
-#![doc = " The integrity axis of v2 information-flow labels."]
-#![doc = ""]
-#![doc = " A value is `Trusted` unless it derives from external content (a fetched"]
-#![doc = " page, an inbound message, a third-party payload), which is `Untrusted`."]
-#![doc = " Untrusted taint joins through every computation and reaches a trusted sink"]
-#![doc = " only through an explicit, audited endorsement."]
-#![doc = ""]
-#![doc = " Verus verifies the two-point lattice directly on this file in the PR"]
-#![doc = " `verus` job and `nightly (verus-proofs)`: the join is the least upper"]
-#![doc = " bound of the order [`integrity_flows_to`] decides, it is monotone in each"]
-#![doc = " operand, and no join with an untrusted operand flows to a trusted sink."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(not(verus_keep_ghost))]
@@ -18,7 +7,6 @@ use serde::{Deserialize, Serialize};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-#[doc = " Whether a value may drive authority-bearing state without endorsement."]
 #[cfg_attr(
     not(verus_keep_ghost),
     derive(
@@ -38,10 +26,8 @@ use vstd::prelude::*;
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum IntegrityLevel {
-    #[doc = " Computed from governed state, the caller's input and reviewed settings."]
     #[cfg_attr(not(verus_keep_ghost), default)]
     Trusted,
-    #[doc = " Derived from external content: refused at trusted sinks until endorsed."]
     Untrusted,
 }
 
@@ -102,7 +88,6 @@ verus! {
     {}
 }
 
-#[doc = " The least upper bound of two integrity levels: untrusted when either is."]
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == expected_join(left, right),
@@ -114,8 +99,6 @@ pub const fn integrity_join(left: IntegrityLevel, right: IntegrityLevel) -> Inte
     }
 }
 
-#[doc = " Whether a value of integrity `from` may reach a sink of integrity `to`"]
-#[doc = " without endorsement: only a sink declared untrusted accepts untrusted data."]
 #[must_use]
 #[allow(
     clippy::match_like_matches_macro,

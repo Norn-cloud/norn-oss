@@ -31,7 +31,6 @@ struct UnsupportedRow {
     source: String,
 }
 
-#[doc = " Exercise typed operations without passing decimal mantissas through JS numbers."]
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Builtin {
@@ -56,7 +55,6 @@ fn path(property: &str) -> Option<ReadPath> {
     serde_json::from_value(json!({"alias":"root","property":property})).ok()
 }
 
-#[doc = " Overlapping ranges make first-hit order observable at zero."]
 fn first_match(score: i64) -> Option<Json> {
     let mut arms = IdxVec::new();
     for (id, lo, hi, flag) in [(2, -1, 0, true), (3, 0, 1, false)] {
@@ -118,7 +116,6 @@ fn first_match(score: i64) -> Option<Json> {
     )
 }
 
-#[doc = " Require a typed program and reject even an explicit null source field."]
 fn typed_rule() -> Option<Json> {
     use norn_checker::ifc::v2::admission::ProgramFacts;
     use norn_ir::v2::core::RulePayloadV3;

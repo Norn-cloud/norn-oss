@@ -1,14 +1,10 @@
-#![doc = " Keyed HMAC-SHA-256 lineage and receipt handles."]
-
 use transparency_sha2::{Digest, Sha256};
 
-#[doc = " Public handle for a receipt hash, domain-separated from lineage handles."]
 #[must_use]
 pub fn keyed_receipt_handle(key: &[u8], receipt_hash: &str) -> String {
     keyed_lineage_handle(key, &format!("norn.receipt/1:{receipt_hash}"))
 }
 
-#[doc = " Public HMAC-SHA-256 handle for a lineage reference (lowercase hex)."]
 #[must_use]
 pub fn keyed_lineage_handle(key: &[u8], lineage_ref: &str) -> String {
     let hashed;

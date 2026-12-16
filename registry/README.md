@@ -1,7 +1,5 @@
 # Ontology registry
 
-[Registry reference](API.md)
-
 [catalog.json](catalog.json) lists packs by ID, kind, path, dependencies, and
 profile pin. Pack and projection evidence paths are repository-relative.
 Optional `artifacts` paths are pack-relative.

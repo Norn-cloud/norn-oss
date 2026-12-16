@@ -4,18 +4,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::AuthoringError;
 
-#[doc = " Hard resource ceilings enforced by [`BoundedVfs`] on caller-supplied files."]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VfsLimits {
-    #[doc = " Maximum number of caller-supplied files admitted into the virtual filesystem."]
     pub max_files: usize,
-    #[doc = " Maximum cumulative `UTF-8` byte length across all caller-supplied files."]
     pub max_total_bytes: usize,
-    #[doc = " Maximum `UTF-8` byte length of any single caller-supplied file."]
     pub max_file_bytes: usize,
-    #[doc = " Maximum `UTF-8` byte length of any virtual file path."]
     pub max_path_bytes: usize,
-    #[doc = " Maximum number of path segments (directory nesting depth plus filename)."]
     pub max_path_depth: usize,
 }
 
@@ -31,15 +25,6 @@ impl Default for VfsLimits {
     }
 }
 
-#[doc = " Normalizes a caller-supplied virtual path to a canonical POSIX absolute path."]
-#[doc = ""]
-#[doc = " Rejects empty paths, NUL bytes, and parent-directory traversal (`..`) so the"]
-#[doc = " virtual filesystem stays strictly confined and symlink-free."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns [`AuthoringError::InvalidPath`] if `path` is empty, contains NUL"]
-#[doc = " bytes, or contains a `..` path component."]
 pub fn normalize_virtual_path(path: &str) -> Result<String, AuthoringError> {
     if path.is_empty() {
         return Err(AuthoringError::InvalidPath {
@@ -124,10 +109,6 @@ fn record_ancestor_dirs(path: &str, dirs: &mut BTreeSet<String>) {
     }
 }
 
-#[doc = " Read-only, symlink-free, quota-bounded in-memory virtual filesystem."]
-#[doc = ""]
-#[doc = " Stores caller-supplied files admitted under [`VfsLimits`]. Any quota breach"]
-#[doc = " permanently marks the filesystem as breached and fails closed."]
 #[derive(Debug)]
 pub struct BoundedVfs {
     limits: VfsLimits,
@@ -138,7 +119,6 @@ pub struct BoundedVfs {
 }
 
 impl BoundedVfs {
-    #[doc = " Creates an empty bounded VFS."]
     #[must_use]
     pub fn new(limits: VfsLimits) -> Self {
         let mut directories = BTreeSet::new();
@@ -152,37 +132,26 @@ impl BoundedVfs {
         }
     }
 
-    #[doc = " Returns the configured resource limits."]
     #[must_use]
     pub fn limits(&self) -> VfsLimits {
         self.limits
     }
 
-    #[doc = " Returns the number of caller-supplied files currently stored."]
     #[must_use]
     pub fn file_count(&self) -> usize {
         self.files.len()
     }
 
-    #[doc = " Returns the cumulative `UTF-8` byte length of caller-supplied files."]
     #[must_use]
     pub fn total_bytes(&self) -> usize {
         self.total_bytes
     }
 
-    #[doc = " Returns `true` if any quota limit was breached; when `true`, the VFS"]
-    #[doc = " fails closed on every subsequent mutation and read."]
     #[must_use]
     pub fn quota_breached(&self) -> bool {
         self.quota_breached.load(Ordering::Acquire)
     }
 
-    #[doc = " Inserts or replaces a caller-supplied virtual file under [`VfsLimits`]."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " Returns [`AuthoringError::InvalidPath`] if `path` is invalid, or"]
-    #[doc = " [`AuthoringError::VfsQuotaExceeded`] if a quota has been or would be exceeded."]
     pub fn add_file(
         &mut self,
         path: &str,
@@ -270,7 +239,6 @@ impl BoundedVfs {
         Ok(normalized)
     }
 
-    #[doc = " Returns `true` if `path` exists as a caller-supplied file in this VFS."]
     #[must_use]
     pub fn file_exists(&self, path: &str) -> bool {
         if self.quota_breached() {
@@ -279,7 +247,6 @@ impl BoundedVfs {
         normalize_lookup_path(path).is_some_and(|norm| self.files.contains_key(norm.as_ref()))
     }
 
-    #[doc = " Reads the contents of `path` if it exists and the VFS is not quota-breached."]
     #[must_use]
     pub fn read_file(&self, path: &str) -> Option<&str> {
         if self.quota_breached() {
@@ -289,7 +256,6 @@ impl BoundedVfs {
         self.files.get(norm.as_ref()).map(String::as_str)
     }
 
-    #[doc = " Returns `true` if `path` exists as a directory in this VFS."]
     #[must_use]
     pub fn directory_exists(&self, path: &str) -> bool {
         if self.quota_breached() {
@@ -298,7 +264,6 @@ impl BoundedVfs {
         normalize_lookup_path(path).is_some_and(|norm| self.directories.contains(norm.as_ref()))
     }
 
-    #[doc = " Lists immediate child `(files, directories)` of `path` using O(log N + K) `BTreeMap::range`."]
     #[must_use]
     pub fn list_directory(&self, path: &str) -> (Vec<String>, Vec<String>) {
         if self.quota_breached() {
@@ -340,7 +305,6 @@ impl BoundedVfs {
         (files, directories)
     }
 
-    #[doc = " Consumes this VFS and yields its normalized `(path, content)` map."]
     pub(crate) fn into_files(self) -> BTreeMap<String, String> {
         self.files
     }

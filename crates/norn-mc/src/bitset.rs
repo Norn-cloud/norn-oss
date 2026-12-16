@@ -1,7 +1,3 @@
-#![doc = " Compact deterministic bitset with zero-allocation inline storage up to 64 bits."]
-
-#[doc = " Compact bitset backed by an inline `u64` up to bit 63, promoting to `Vec<u64>`"]
-#[doc = " only when a higher bit index is inserted."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BitSet {
     Inline(u64),

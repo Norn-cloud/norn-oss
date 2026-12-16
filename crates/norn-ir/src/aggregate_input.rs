@@ -1,13 +1,3 @@
-#![doc = " Bounded aggregate inputs of an action (G-QUESTION-FOLD)."]
-#![doc = ""]
-#![doc = " An [`ActionAggregateInput`] declares one exact fold over the stored"]
-#![doc = " objects of a type: the objects whose properties equal values from the"]
-#![doc = " action input, optionally inside a time window, summed over one property"]
-#![doc = " or counted. The action's commit evaluates it against the snapshot it"]
-#![doc = " commits on, and the matched set joins the commit's read set, so a"]
-#![doc = " concurrent write that changes the match set conflicts. More than"]
-#![doc = " `maxItems` matches refuses; a fold never truncates."]
-
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
@@ -55,7 +45,6 @@ pub struct AggregateWindow {
     pub end_inclusive: WindowEdge,
 }
 
-#[doc = " Whether an aggregate window includes its endpoint."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "bool", into = "bool")]
 pub enum WindowEdge {
@@ -65,7 +54,6 @@ pub enum WindowEdge {
 }
 
 impl WindowEdge {
-    #[doc = " Whether this declaration enables the effect."]
     #[must_use]
     pub const fn is_inclusive(self) -> bool {
         matches!(self, Self::Inclusive)
@@ -108,8 +96,6 @@ pub enum AggregateFunction {
 }
 
 impl ActionAggregateInput {
-    #[doc = " Every input field the aggregate reads, filter fields first in property"]
-    #[doc = " order, then the window edges."]
     #[must_use]
     pub fn input_fields(&self) -> Vec<&str> {
         let mut fields: Vec<&str> = self.filter.values().map(String::as_str).collect();

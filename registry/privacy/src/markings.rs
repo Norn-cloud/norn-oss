@@ -1,5 +1,3 @@
-#![doc = " Canonical privacy catalog. Regenerate through the `norn-cell`"]
-#![doc = " `path_equations::privacy_catalog_matches_typed_source` test."]
 use norn_ir::{
     ArtifactEnvelope, ArtifactLifecycle, ArtifactPayload, ArtifactProvenance, EntityIrVersion,
     MarkingCatalogRootV2, MarkingId, MarkingIr, MarkingSeverity, MaskPolicy, ProvenanceSource,
@@ -16,7 +14,6 @@ fn marking(id: &str, label: &str, severity: MarkingSeverity, mask: MaskPolicy) -
     }
 }
 
-#[doc = " The shipped markings, including every marking referenced by core value types."]
 pub fn artifact() -> Result<ArtifactEnvelope, serde_json::Error> {
     let root = MarkingCatalogRootV2 {
         entity_version: EntityIrVersion::V2_0,

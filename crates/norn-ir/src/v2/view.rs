@@ -1,14 +1,3 @@
-#![doc = " Tier-2 relational views: a read-only query over the rows of one object"]
-#![doc = " type, whose row predicate and computed columns are core programs."]
-#![doc = ""]
-#![doc = " A view filters rows of [`ViewIrV2::from`] by a boolean [`RulePayloadV3`],"]
-#![doc = " optionally groups them by stored properties, and selects stored fields,"]
-#![doc = " computed core programs or exact aggregates. Ordering names output columns,"]
-#![doc = " and every read is bounded by [`ViewIrV2::max_limit`]. Nothing here admits"]
-#![doc = " or evaluates a view: `norn-checker` admits its programs and checks the"]
-#![doc = " information flow of every column it reads, and `norn-olap-datafusion`"]
-#![doc = " executes it over clearance-filtered Arrow batches."]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -128,8 +117,6 @@ pub enum SortDirection {
 }
 
 impl ViewIrV2 {
-    #[doc = " The filter and every computed column's program, each with its JSON"]
-    #[doc = " pointer relative to the view (`/filter`, `/select/<i>/value/rule`)."]
     #[must_use]
     pub fn rules(&self) -> Vec<(String, &RulePayloadV3)> {
         let filter = self.filter.iter().map(|rule| ("/filter".to_owned(), rule));
@@ -146,9 +133,6 @@ impl ViewIrV2 {
         filter.chain(computed).collect()
     }
 
-    #[doc = " Every stored path the view reads outside its programs (field and"]
-    #[doc = " aggregate columns, and group keys), each with its JSON pointer"]
-    #[doc = " relative to the view."]
     #[must_use]
     pub fn paths(&self) -> Vec<(String, ViewPath)> {
         let columns = self

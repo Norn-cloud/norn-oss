@@ -8,6 +8,7 @@ export const LIVE_PROTOCOL = "norn.live.v1"
 export type LiveClientMessage = components["schemas"]["LiveClientMessage"]
 export type LiveServerMessage = components["schemas"]["LiveServerMessage"]
 
+/** Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`. */
 export interface LiveSnapshot {
   readonly status: number
   readonly digest: string
@@ -16,11 +17,13 @@ export interface LiveSnapshot {
   readonly refusal?: Refusal
 }
 
+/** Required fields: `code`, `message`. */
 export interface LiveRefusal {
   readonly code: string
   readonly message: string
 }
 
+/** Required fields: `id`, `path`. */
 export interface LiveClientRefusal extends LiveRefusal {
   readonly id: string | null
   readonly path: string | null
@@ -30,10 +33,12 @@ export type LiveState = "idle" | "connecting" | "open" | "unavailable"
 
 export type LiveListener = (snapshot: LiveSnapshot) => void
 
+/** Optional fields: `onRefused`. */
 export interface LiveSubscribeOptions {
   readonly onRefused?: (refusal: LiveRefusal) => void
 }
 
+/** Required fields: `readyState`. */
 export interface SocketLike {
   readonly readyState: number
   send(data: string): void
@@ -41,6 +46,7 @@ export interface SocketLike {
   addEventListener(type: "open" | "close" | "message" | "error", listener: (event: { readonly code?: number; readonly data?: unknown }) => void): void
 }
 
+/** Required fields: `url`. Optional fields: `connect`, `maxFailures`, `delay`, `schedule`, `onState`, `onRefused`. */
 export interface LiveOptions {
   readonly url: () => string | Promise<string>
   readonly connect?: (url: string) => SocketLike

@@ -1,13 +1,9 @@
-#![doc = " Core v2/v3 cell system tables and sparse marking storage helpers."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::{SqlEngine, SqlRow, params, params_ref};
 use crate::error::CellError;
 
-#[doc = " Canonical store format tag recorded in `_norn_meta` and ledger events."]
 pub const STORE_FORMAT: &str = "norn.cell.store/8";
-#[doc = " Previous-hash of the first ledger entry."]
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 macro_rules! table_consts { ($($name:ident = $val:literal;)*) => { $(pub(crate) const $name: &str = $val;)* }; }
@@ -48,7 +44,6 @@ pub(crate) const EVENT_KIND_QTY_REVERSE: i64 = 2;
 pub(crate) const EVENT_KIND_FACT_CREATED: i64 = 3;
 pub(crate) const EVENT_KIND_FACT_DELETED: i64 = 4;
 
-#[doc = " Extracted scalar index fields for a canonical ledger event payload."]
 #[derive(Debug, Default)]
 pub(crate) struct LedgerEventIndex<'a> {
     pub(crate) event_kind: Option<i64>,
@@ -58,8 +53,6 @@ pub(crate) struct LedgerEventIndex<'a> {
     pub(crate) fact_key: Option<&'a str>,
 }
 
-#[doc = " Extract typed scalar index columns from an event payload so SQLite queries"]
-#[doc = " and partial indexes never invoke `json_extract()` over compressed event blobs."]
 pub(crate) fn classify_ledger_event(event: &norn_ir::RuntimeValue) -> LedgerEventIndex<'_> {
     if event.get("type").and_then(norn_ir::RuntimeValue::as_str) == Some("quantity.transition") {
         let req = event.get("request");
@@ -375,7 +368,6 @@ pub(crate) fn apply_sparse_declassification<E: SqlEngine>(
     }
 }
 
-#[doc = " Core v2/v3 system DDL in application order."]
 pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS "_norn_clock" ("id" INTEGER NOT NULL PRIMARY KEY CHECK ("id"=1), "logical_time" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, "receipt_hash" TEXT NOT NULL)"#,
     r#"INSERT OR IGNORE INTO "_norn_clock" ("id","logical_time","commit_seq","receipt_hash") VALUES (1,0,0,'')"#,

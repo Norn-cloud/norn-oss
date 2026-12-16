@@ -1,9 +1,3 @@
-#![doc = " GRAPH-ROLE-1: roles are declared or inherited; they are never inferred."]
-#![doc = ""]
-#![doc = " This file has no dependencies so it compiles unchanged in every"]
-#![doc = " configuration of this crate. The wire encoding lives in the sibling"]
-#![doc = " `concept_role_wire` module."]
-
 macro_rules! define_concept_role {
     (
         $(#[$enum_meta:meta])*
@@ -35,21 +29,13 @@ define_concept_role! {
     }
 }
 
-#[doc = " A role contract cannot be weakened by specialization."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoleConflict {
-    #[doc = " Parents supply different roles."]
     Inherited,
-    #[doc = " A declaration contradicts its parents."]
     Declared,
 }
 
 impl ConceptRole {
-    #[doc = " GRAPH-ROLE-1: meet every parent contract before accepting a declaration."]
-    #[doc = " With no declaration or parent, the documented default is `Thing`."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Refuses conflicting parents or a declaration that contradicts them."]
     pub fn resolve(declared: Option<Self>, inherited: &[Self]) -> Result<Self, RoleConflict> {
         let mut parent = None;
         for role in inherited {

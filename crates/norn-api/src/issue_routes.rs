@@ -1,29 +1,3 @@
-#![doc = " Agent Self-Reporting V1 (`POST /v1/issues/report`, `GET /v1/issues`,"]
-#![doc = " `GET /v1/issues/{id}`): governed structured issue reporting, fail-closed"]
-#![doc = " server-side receipt binding, retry-inflation deduplication, and"]
-#![doc = " deterministic root-cause Issue clustering (#407)."]
-#![doc = ""]
-#![doc = " # Security & Privacy Invariants"]
-#![doc = ""]
-#![doc = " - **Zero free-text surface by default:** [`ReportIssueRequest`] uses"]
-#![doc = "   `deny_unknown_fields` and accepts only a closed [`IssueCategory`],"]
-#![doc = "   required opaque `receiptId`, and strictly validated identifier fields."]
-#![doc = "   Arbitrary prose (`summary`, `details`, `message`, etc.) and untrusted"]
-#![doc = "   agent metadata (`sessionId`, `definitionsVersion`, `modelHash`,"]
-#![doc = "   `refusalCode`, `tenantId`, `principal`) are refused with `400`."]
-#![doc = " - **Server-side context resolution:** `tenantId`, `principal`, `sessionId`,"]
-#![doc = "   `definitionsVersion`, `refusalCode`, canonical `artifactId`, and served"]
-#![doc = "   Norn `modelHash` are resolved exclusively from the persisted cell receipt"]
-#![doc = "   and its committed records/events. Any optional `callerModel` LLM ID is"]
-#![doc = "   kept strictly separate from Norn's `modelHash`."]
-#![doc = " - **Fail-closed receipt binding:** unknown, cross-tenant, cross-principal,"]
-#![doc = "   fork-bound (on a main cell), system-only, or self-report receipts refuse"]
-#![doc = "   with one opaque `404` `issue.receipt_unknown` (`visibility` category)."]
-#![doc = " - **Retry-inflation immunity:** repeated reports for the same"]
-#![doc = "   `(issueId, receiptHash)` or `(issueId, sessionId)` by the same principal"]
-#![doc = "   deduplicate without writing duplicate ledger events or inflating"]
-#![doc = "   `affectedSessions`."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use http::StatusCode;
@@ -45,80 +19,51 @@ use crate::{
     scope::{CellScope, ScopeQuery},
 };
 
-#[doc = " Canonical HTTP path for submitting a governed agent self-report."]
 pub const REPORT_PATH: &str = "/v1/issues/report";
 
-#[doc = " Canonical HTTP path for querying ranked root-cause Issues."]
 pub const ISSUES_PATH: &str = "/v1/issues";
 
-#[doc = " Prefix for single-issue detail reads (`GET /v1/issues/{id}`)."]
 pub const ISSUES_PREFIX: &str = "/v1/issues/";
 
-#[doc = " MCP tool name projected over [`REPORT_PATH`]."]
 pub const REPORT_ISSUE_TOOL: &str = "report_issue";
 
-#[doc = " Ledger event type tag for durable bound agent issue reports."]
 pub const ISSUE_EVENT_TYPE: &str = "norn.agent.issue_report/1";
 
-#[doc = " Minimum byte length required for a receipt-handle disclosure key."]
 pub const MIN_HANDLE_KEY_BYTES: usize = 32;
 
-#[doc = " Idempotency key prefix for bound issue-report commits."]
 const REPORT_KEY_PREFIX: &str = "issue-report:";
 
-#[doc = " Maximum length of an opaque `receiptId` handle, in bytes."]
 pub const MAX_RECEIPT_ID_BYTES: usize = 256;
 
-#[doc = " Maximum length of an optional `tool` identifier, in bytes."]
 pub const MAX_TOOL_BYTES: usize = 128;
 
-#[doc = " Maximum length of an optional `artifactId` identifier, in bytes."]
 pub const MAX_ARTIFACT_ID_BYTES: usize = 256;
 
-#[doc = " Maximum length of an optional `callerModel` LLM identifier, in bytes."]
 pub const MAX_CALLER_MODEL_BYTES: usize = 128;
 
-#[doc = " Sliding rate-limit window per principal, in seconds."]
 pub const DEFAULT_RATE_LIMIT_WINDOW_SECS: u64 = 60;
 
-#[doc = " Sliding rate-limit window per principal, in milliseconds (60 seconds)."]
 pub const DEFAULT_RATE_LIMIT_WINDOW_MS: u64 = 60_000;
 
-#[doc = " Maximum distinct new issue reports one principal may commit per window."]
 pub const DEFAULT_RATE_LIMIT_MAX_REPORTS: usize = 30;
 
-#[doc = " Default page limit for `GET /v1/issues`."]
 pub const DEFAULT_LIST_LIMIT: usize = 50;
 
-#[doc = " Maximum page limit for `GET /v1/issues`."]
 pub const MAX_LIST_LIMIT: usize = 200;
 
-#[doc = " Maximum bound reports attached to one [`IssueBucket`] response."]
 pub const MAX_REPORTS_PER_ISSUE: usize = 100;
 
 const RECEIPT_PAGE_LIMIT: usize = 256;
 
-#[doc = " Stable refusal codes for governed agent self-reporting."]
 pub mod codes {
-    #[doc = " Referenced receipt does not exist in scope or is not owned by the caller."]
     pub const RECEIPT_UNKNOWN: &str = "issue.receipt_unknown";
-    #[doc = " Principal exceeded the per-window issue report rate limit."]
     pub const RATE_LIMITED: &str = "issue.rate_limited";
-    #[doc = " Requested issue bucket does not exist or is not visible to the caller."]
     pub const ISSUE_NOT_FOUND: &str = "issue.not_found";
 }
 
-#[doc = " Host-supplied receipt-handle keying and whole-world Values disclosure seam"]
-#[doc = " for governed agent self-reporting."]
 pub trait IssueDisclosure: Send + Sync {
-    #[doc = " Lineage/receipt handle key (at least [`MIN_HANDLE_KEY_BYTES`] bytes;"]
-    #[doc = " shorter keys fail closed with `500 host.error`)."]
     fn handle_key(&self) -> &[u8];
 
-    #[doc = " Map `capability` over the whole collection `object_type` without"]
-    #[doc = " reading cell data. A caller granted unconditional `Values` on every"]
-    #[doc = " object type of an unmarked cell sees raw receipt hashes; every other"]
-    #[doc = " caller sees keyed handles. Defaults to denying."]
     fn collection_access(
         &self,
         _scope: &CellScope,
@@ -130,15 +75,12 @@ pub trait IssueDisclosure: Send + Sync {
     }
 }
 
-#[doc = " Concrete [`IssueDisclosure`] pairing a handle key with an [`ObjectAccess`]"]
-#[doc = " mapper (defaults to [`PolicyObjectAccess`])."]
 pub struct PolicyIssueDisclosure<A = PolicyObjectAccess> {
     handle_key: Vec<u8>,
     access: A,
 }
 
 impl PolicyIssueDisclosure<PolicyObjectAccess> {
-    #[doc = " Construct a policy-backed disclosure adapter over `handle_key`."]
     #[must_use]
     pub const fn new(handle_key: Vec<u8>) -> Self {
         Self {
@@ -207,8 +149,6 @@ fn world_values<E: SqlEngine>(
         })
 }
 
-#[doc = " Extract `{id}` from `/v1/issues/{id}`, excluding the reserved `/v1/issues/report`"]
-#[doc = " submission route."]
 #[must_use]
 pub fn issue_id_path(path: &str) -> Option<&str> {
     let id = path.strip_prefix(ISSUES_PREFIX)?;
@@ -238,7 +178,6 @@ pub enum IssueCategory {
 }
 
 impl IssueCategory {
-    #[doc = " Canonical `snake_case` wire spelling."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -252,7 +191,6 @@ impl IssueCategory {
         }
     }
 
-    #[doc = " Parse a canonical `snake_case` category string."]
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value {
@@ -346,25 +284,16 @@ pub struct ReportIssueResponse {
     pub reported_at_ms: u64,
 }
 
-#[doc = " Query filters for `GET /v1/issues`."]
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListIssuesQuery {
-    #[doc = " Required organization."]
     pub org_id: Option<String>,
-    #[doc = " Required environment."]
     pub environment_id: Option<String>,
-    #[doc = " Optional failure category filter."]
     pub category: Option<IssueCategory>,
-    #[doc = " Optional artifact ID filter."]
     pub artifact_id: Option<String>,
-    #[doc = " Optional tool name filter."]
     pub tool: Option<String>,
-    #[doc = " Optional refusal code filter."]
     pub refusal_code: Option<String>,
-    #[doc = " Optional definitions version filter."]
     pub definitions_version: Option<u64>,
-    #[doc = " Maximum ranked Issue buckets to return (`1..=200`, default `50`)."]
     pub limit: Option<usize>,
 }
 
@@ -446,7 +375,6 @@ pub struct NornIssuesResponse {
     pub issues: Vec<IssueBucket>,
 }
 
-#[doc = " Durable ledger event payload written for each non-duplicate self-report."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StoredIssueReport {
@@ -471,7 +399,6 @@ struct StoredIssueReport {
     reported_at_ms: u64,
 }
 
-#[doc = " Server-side context resolved strictly from a persisted receipt."]
 struct BoundReceiptContext {
     receipt_hash: String,
     commit_seq: u64,
@@ -542,15 +469,6 @@ fn validate_identifier(
     Ok(())
 }
 
-#[doc = " Parse and strictly validate a `POST /v1/issues/report` request body."]
-#[doc = ""]
-#[doc = " Any unknown or free-text field (`summary`, `details`, `message`, etc.) and"]
-#[doc = " any untrusted metadata field (`sessionId`, `modelHash`, `refusalCode`, etc.)"]
-#[doc = " is refused with `400 request.invalid`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " `request.invalid` (400) if JSON is malformed, carries unknown/free-text"]
-#[doc = " fields, or fails strict identifier validation."]
 pub fn decode_report_request(body: &str) -> Result<ReportIssueRequest, Refusal> {
     let request: ReportIssueRequest = serde_json::from_str(body).map_err(|error| {
         Refusal::invalid(format!(
@@ -561,11 +479,6 @@ pub fn decode_report_request(body: &str) -> Result<ReportIssueRequest, Refusal> 
     Ok(request)
 }
 
-#[doc = " Strictly validate all fields of a [`ReportIssueRequest`]."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " `request.invalid` (400) when any identifier is blank, overlong, or carries"]
-#[doc = " whitespace/control/free-text characters."]
 pub fn validate_report_request(request: &ReportIssueRequest) -> Result<(), Refusal> {
     validate_identifier(
         &request.receipt_id,
@@ -585,8 +498,6 @@ pub fn validate_report_request(request: &ReportIssueRequest) -> Result<(), Refus
     Ok(())
 }
 
-#[doc = " Deterministic root-cause bucket ID over"]
-#[doc = " `(tenant_id, category, refusal_code, artifact_id, definitions_version)`."]
 #[must_use]
 pub fn compute_issue_id(
     tenant_id: &str,
@@ -1106,18 +1017,6 @@ fn build_stored_report(
     }
 }
 
-#[doc = " `POST /v1/issues/report`: bind a strictly structured agent self-report to an"]
-#[doc = " authenticated persisted receipt in this tenant cell, deduplicating repeated"]
-#[doc = " reports on the same receipt or trajectory/session and bucketing"]
-#[doc = " deterministically by root cause."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " - `403 authz.denied` for missing/unverified caller or foreign scope."]
-#[doc = " - `400 request.invalid` for malformed identifiers."]
-#[doc = " - `404 issue.receipt_unknown` when `receiptId` does not resolve to a"]
-#[doc = "   persisted receipt owned by `actor` in this cell."]
-#[doc = " - `429 issue.rate_limited` when `actor` exceeds the per-window report cap."]
-#[doc = " - `500 host.error` on storage failure or an invalid disclosure handle key."]
 pub fn report_issue<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
@@ -1338,16 +1237,6 @@ fn visible_reports<E: SqlEngine>(
     })
 }
 
-#[doc = " `GET /v1/issues`: list deterministically clustered and ranked Issues for"]
-#[doc = " this tenant cell, respecting caller authz and tenant/env isolation."]
-#[doc = ""]
-#[doc = " Operators holding [`Operation::WriteDefinitions`] see all tenant reports;"]
-#[doc = " other verified members see only reports they filed themselves."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " - `403 authz.denied` for missing/unverified caller or foreign scope."]
-#[doc = " - `400 request.invalid` when `limit` is outside `1..=200`."]
-#[doc = " - `500 host.error` on storage failure or an invalid disclosure handle key."]
 pub fn list_issues<E: SqlEngine>(
     host: &DevHost<E>,
     query: &ListIssuesQuery,
@@ -1402,14 +1291,6 @@ pub fn list_issues<E: SqlEngine>(
     })
 }
 
-#[doc = " `GET /v1/issues/{id}`: fetch one ranked Issue bucket and its underlying"]
-#[doc = " bound reports, respecting caller authz and tenant/env isolation."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " - `403 authz.denied` for missing/unverified caller or foreign scope."]
-#[doc = " - `404 issue.not_found` when the Issue does not exist or has no reports"]
-#[doc = "   visible to `actor`."]
-#[doc = " - `500 host.error` on storage failure or an invalid disclosure handle key."]
 pub fn get_issue<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,

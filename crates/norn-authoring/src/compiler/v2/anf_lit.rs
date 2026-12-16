@@ -1,14 +1,3 @@
-#![doc = " Literal typing and operand checks of the core lowering."]
-#![doc = ""]
-#![doc = " A bare string literal is an enum constant until it meets text: compared"]
-#![doc = " with a text or currency value, stored in a text property, or joined with a"]
-#![doc = " text branch, it is re-typed to [`Literal::Text`]. `null` is"]
-#![doc = " [`Literal::None`] at the option type it is compared with, stored as or"]
-#![doc = " joined with. `E.orElse(option, fallback)` (and `option ?? fallback`) lowers"]
-#![doc = " to `isSome(option) ? unwrap(option) : fallback`, which the core checker"]
-#![doc = " narrows so the unwrap never traps. Comparisons, `&&`, `||`, `!` and"]
-#![doc = " `E.isSome` check their operand types here, as the core checker would."]
-
 use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::CoreType;
@@ -20,7 +9,6 @@ use crate::compiler::types::CompileError;
 use crate::compiler::v2::core_ty;
 use crate::compiler::v2::syntax::Scope;
 
-#[doc = " The type of a `null` no context has typed yet."]
 pub(super) fn untyped_none() -> CoreType {
     CoreType::Option {
         inner: Box::new(CoreType::JsonExt),
@@ -28,7 +16,6 @@ pub(super) fn untyped_none() -> CoreType {
 }
 
 impl<'a> Core<'a> {
-    #[doc = " Lowers `node` to a program whose result is stored as `expected`."]
     pub(in crate::compiler::v2) fn program_expect(
         scope: &'a Scope,
         env: &'a Env<'a>,
@@ -44,12 +31,10 @@ impl<'a> Core<'a> {
         })
     }
 
-    #[doc = " Re-types the literal (or conditional of literals) bound to `id` as `hint`."]
     pub(super) fn retype(&mut self, (id, ty): Lowered, hint: &CoreType) -> Lowered {
         (id, retype_in(&mut self.lets, id, hint).unwrap_or(ty))
     }
 
-    #[doc = " Both operands of `fun`, literals re-typed against each other, checked."]
     pub(super) fn operands(
         &mut self,
         fun: BinOp,
@@ -94,7 +79,6 @@ impl<'a> Core<'a> {
         }
     }
 
-    #[doc = " `E.orElse(option, fallback)` or `option ?? fallback`."]
     pub(super) fn or_else(
         &mut self,
         value: P<Node>,
@@ -144,8 +128,6 @@ impl<'a> Core<'a> {
     }
 }
 
-#[doc = " The type both branches fit; a literal or untyped empty-list branch takes the"]
-#[doc = " other branch's type first."]
 pub(super) fn join_branches(
     (then, then_ty): (&mut Block, CoreType),
     (otherwise, else_ty): (&mut Block, CoreType),
@@ -171,7 +153,6 @@ pub(super) fn join_branches(
     core_ty::join(&then_ty, &else_ty)
 }
 
-#[doc = " A condition or logical operand: a boolean."]
 pub(super) fn boolean(ty: &CoreType, at: P<Node>) -> Result<(), CompileError> {
     if matches!(ty, CoreType::Bool | CoreType::JsonExt) {
         Ok(())
@@ -184,7 +165,6 @@ pub(super) fn boolean(ty: &CoreType, at: P<Node>) -> Result<(), CompileError> {
     }
 }
 
-#[doc = " The operand of `!` is a boolean, `E.isSome` an option, and `E.trim` text."]
 pub(super) fn unary_operand(fun: UnOp, ty: &CoreType, at: P<Node>) -> Result<(), CompileError> {
     match fun {
         UnOp::Not => boolean(ty, at),
@@ -219,7 +199,6 @@ fn optional(ty: &CoreType) -> CoreType {
     }
 }
 
-#[doc = " Whether the core checker can compare values of `a` and `b`."]
 fn comparable(a: &CoreType, b: &CoreType, ordered: bool) -> bool {
     if matches!(a, CoreType::JsonExt) || matches!(b, CoreType::JsonExt) {
         return true;
@@ -364,9 +343,6 @@ fn retype_empty_list_in_block(block: &mut Block, id: ValueId, hint: &CoreType) -
     retype_empty_list_in_lets(&mut block.lets, id, hint).is_some()
 }
 
-#[doc = " Re-types the binding `id` of `lets` as `hint` when it is a bare literal,"]
-#[doc = " untyped empty list, or a conditional of them; the new type, or `None` when"]
-#[doc = " nothing changed."]
 fn retype_in(lets: &mut [Let], id: ValueId, hint: &CoreType) -> Option<CoreType> {
     if let Some(retyped) = retype_empty_list_in_lets(lets, id, hint) {
         return Some(retyped);
@@ -421,7 +397,6 @@ fn retype_in(lets: &mut [Let], id: ValueId, hint: &CoreType) -> Option<CoreType>
     Some(ty)
 }
 
-#[doc = " The type of `block`'s result after re-typing it as `hint`, and whether it changed."]
 fn branch_as(block: &mut Block, hint: &CoreType) -> (Option<CoreType>, bool) {
     if let Some(ty) = retype_in(&mut block.lets, block.result, hint) {
         return (Some(ty), true);

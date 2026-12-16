@@ -1,5 +1,3 @@
-#![doc = " Wire-compatible optional metadata types on [`ExportRecord`]."]
-
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::ModelDefinitionSnapshot;

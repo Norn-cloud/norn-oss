@@ -1,10 +1,3 @@
-#![doc = " Shared declared entity read-policy compiler and evaluator."]
-#![doc = ""]
-#![doc = " Used by both hosted/dev cell servers (`norn-cell-do::reads`) and"]
-#![doc = " `norn explain` (`object --who-can-read`, `role`) so semantic access"]
-#![doc = " explanations and live runtime read enforcement share one exact policy"]
-#![doc = " compiler and Cedar PDP evaluation path with zero duplicated evaluator."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::Model;
@@ -27,34 +20,23 @@ pub use query::{
     ConcreteReadDecision, ConcreteReadQuery, PolicyGovernance, ReadVerdict, compile_and_lineage,
 };
 
-#[doc = " The `AccessIR` action id for direct object/collection reads."]
 pub const READ_ACTION: &str = "norn.read";
 
-#[doc = " The resource attribute a row request carries so the policy decides it as"]
-#[doc = " that row, never as its collection. It is not an identifier a property can"]
-#[doc = " take, and it never reaches the PDP."]
 pub const ROW_MARKER: &str = "norn.row";
 
-#[doc = " The resource attribute a collection gate carries when its id is not its"]
-#[doc = " type (a question's gate names the question): the policy decides it as the"]
-#[doc = " collection, and each row the question reads is then decided on its own."]
 pub const COLLECTION_MARKER: &str = "norn.collection";
 
-#[doc = " The one principal attribute hosts always verify: the caller's subject id."]
 const PRINCIPAL_ID: &str = "id";
 const SUBJECT_ID: &str = "subject_id";
 
-#[doc = " The principal attribute the PDP fills from its entitlement snapshot."]
 const ENTITLEMENT_KINDS: &str = "entitlement_kinds";
 
-#[doc = " All three read capabilities accepted by declared read policies."]
 const READ_CAPABILITIES: [&str; 3] = [
     read_capability_name(ReadCapability::Population),
     read_capability_name(ReadCapability::Values),
     read_capability_name(ReadCapability::Sources),
 ];
 
-#[doc = " Capability name of a [`ReadCapability`]."]
 #[must_use]
 pub const fn read_capability_name(capability: ReadCapability) -> &'static str {
     match capability {
@@ -64,15 +46,11 @@ pub const fn read_capability_name(capability: ReadCapability) -> &'static str {
     }
 }
 
-#[doc = " The resource attributes of a question's collection gate."]
 #[must_use]
 pub fn collection_attributes() -> BTreeMap<String, AttrValue> {
     BTreeMap::from([(COLLECTION_MARKER.to_owned(), AttrValue::Bool(true))])
 }
 
-#[doc = " A row's values as the resource attributes of its read request: every"]
-#[doc = " string, boolean and integer value, and [`ROW_MARKER`]. The policy keeps"]
-#[doc = " only the values its projected schema types the same way."]
 #[must_use]
 pub fn row_attributes(values: &RuntimeObject) -> BTreeMap<String, AttrValue> {
     let mut attributes: BTreeMap<String, AttrValue> = values
@@ -95,23 +73,15 @@ fn scalar(value: &RuntimeValue) -> Option<AttrValue> {
     }
 }
 
-#[doc = " Verified caller identity passed to [`DeclaredReads`] evaluation."]
 #[derive(Debug, Clone)]
 pub struct ReadCaller<'a> {
-    #[doc = " Norn subject id."]
     pub subject_id: &'a str,
-    #[doc = " Verified Norn roles."]
     pub roles: &'a [String],
-    #[doc = " `\"user\"` or `\"service\"`."]
     pub actor_kind: &'static str,
-    #[doc = " Verified custom principal attributes."]
     pub attributes: &'a BTreeMap<String, AttrValue>,
 }
 
 impl ReadCaller<'_> {
-    #[doc = " Project verified attributes matching `expected` Cedar principal schema types."]
-    #[doc = " `id` and `subject_id` come exclusively from the verified subject. Missing or"]
-    #[doc = " mismatched attributes are omitted so Cedar fails closed."]
     #[must_use]
     pub fn projected_attributes(
         &self,
@@ -190,16 +160,12 @@ fn has_conditional_read_rule(docs: &[AccessIr]) -> bool {
         .any(|rule| !rule_subsumed_by_unconditional_roles(rule, &unconditional))
 }
 
-#[doc = " What a read request asks about."]
 #[derive(Debug, Clone, Copy)]
 pub enum ReadStage<'a> {
-    #[doc = " A collection gate: conditions on the row are left to the row gate."]
     Collection,
-    #[doc = " One row (or every row at once), with its values."]
     Row(&'a BTreeMap<String, AttrValue>),
 }
 
-#[doc = " One compiled rule set and what its requests carry."]
 struct Stage {
     base: Pdp,
     principal_attributes: BTreeMap<String, CedarPrincipalAttribute>,
@@ -527,9 +493,6 @@ fn build_governance_layers(
     (reads, layers)
 }
 
-#[doc = " The compiled declared `norn.read` / `norn.read.slice` rules of one"]
-#[doc = " definitions revision. Stateless and immutable so one instance can be shared"]
-#[doc = " across all tenants running the same pack."]
 pub struct DeclaredReads {
     governed: BTreeMap<String, TypeGovernance>,
     descendants: BTreeMap<String, Vec<String>>,
@@ -549,7 +512,6 @@ impl std::fmt::Debug for DeclaredReads {
 }
 
 impl DeclaredReads {
-    #[doc = " No declared rule: every type keeps the host's own read policy."]
     #[must_use]
     pub fn none() -> Self {
         Self {
@@ -563,10 +525,6 @@ impl DeclaredReads {
         }
     }
 
-    #[doc = " Compile the declared rules for `types` and `artifacts`."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns why the model or rules could not compile."]
     pub fn compile(
         types: &[ObjectTypeDef],
         artifacts: &[ArtifactEnvelope],
@@ -580,10 +538,6 @@ impl DeclaredReads {
         Self::compile_model(&served, artifacts)
     }
 
-    #[doc = " Compile the declared rules of `artifacts` against their served model."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns why the model or rules could not compile."]
     pub fn compile_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
         let model =
             crate::kernel_set::kernel_model(artifacts).map_err(|error| format!("{error:?}"))?;
@@ -592,18 +546,10 @@ impl DeclaredReads {
         Self::compile_model(&served, artifacts)
     }
 
-    #[doc = " Compile the declared rules of one revision's canonical artifact JSON."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns why the artifact set failed to decode or compile."]
     pub fn compile_set(canonical_set: &str) -> Result<Self, String> {
         Self::compile_artifacts(&crate::kernel_set::retained_artifacts(canonical_set)?)
     }
 
-    #[doc = " Compile declared read rules against a prepared `model`."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns why the rules could not compile."]
     pub fn compile_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
         let types: Vec<_> = model.object_types().cloned().collect();
         let interfaces: Vec<_> = model.interfaces().cloned().collect();
@@ -640,30 +586,21 @@ impl DeclaredReads {
         Ok(reads)
     }
 
-    #[doc = " Whether declared rules decide reads of `object_type`."]
     #[must_use]
     pub fn governs(&self, object_type: &str) -> bool {
         self.governed.contains_key(object_type)
     }
 
-    #[doc = " Whether explicit `norn.read` / `norn.read.slice` policies for"]
-    #[doc = " `object_type` and its concrete subtypes are independent of stored row"]
-    #[doc = " values, relations, context, markings, and entitlements."]
     #[must_use]
     pub fn is_row_independent(&self, object_type: &str) -> bool {
         !self.row_conditional_types.contains(object_type)
     }
 
-    #[doc = " Whether declared rules govern `object_type` or any concrete subtype."]
     #[must_use]
     pub fn governs_range(&self, object_type: &str) -> bool {
         self.descendants.contains_key(object_type)
     }
 
-    #[doc = " Whether the declared rules let `caller` read what `access` asks: that"]
-    #[doc = " row with the values it carries when it carries [`ROW_MARKER`]; its"]
-    #[doc = " collection when it carries [`COLLECTION_MARKER`] or its id is its type;"]
-    #[doc = " else a row. `true` for a type no declared rule governs."]
     #[must_use]
     pub fn permits_request(&self, caller: &ReadCaller<'_>, access: &AccessRequest) -> bool {
         let resource = access.resource();
@@ -684,8 +621,6 @@ impl DeclaredReads {
         )
     }
 
-    #[doc = " Whether the declared read or purpose-scoped slice-read rules let `caller`"]
-    #[doc = " read `access` inside an action slice. `true` for an ungoverned type."]
     #[must_use]
     pub fn permits_slice_request(&self, caller: &ReadCaller<'_>, access: &AccessRequest) -> bool {
         let resource = access.resource();
@@ -707,16 +642,11 @@ impl DeclaredReads {
         )
     }
 
-    #[doc = " Whether the declared rules let `caller` read every row of the type"]
-    #[doc = " `access` names at once, whatever their values. `true` for an ungoverned"]
-    #[doc = " type."]
     #[must_use]
     pub fn unconditional(&self, caller: &ReadCaller<'_>, access: &AccessRequest) -> bool {
         self.unconditional_with(false, caller, access)
     }
 
-    #[doc = " Whether the declared read or slice-read rules let `caller` read every"]
-    #[doc = " row of the type `access` names at once inside an action slice/aggregate."]
     #[must_use]
     pub fn unconditional_slice(&self, caller: &ReadCaller<'_>, access: &AccessRequest) -> bool {
         self.unconditional_with(true, caller, access)
@@ -745,9 +675,6 @@ impl DeclaredReads {
             })
     }
 
-    #[doc = " Whether the declared rules let `caller` read `(object_type, id)` in"]
-    #[doc = " `resource_scope` at `stage`, asked in `scope` for `capability`. `true`"]
-    #[doc = " for a type no declared rule governs; every error denies."]
     #[must_use]
     pub fn permits(
         &self,
@@ -760,8 +687,6 @@ impl DeclaredReads {
         self.permits_inner(false, caller, scope, target, capability, stage)
     }
 
-    #[doc = " Like [`Self::permits`], also honoring explicit `norn.read.slice` rules"]
-    #[doc = " for action slice reads."]
     #[must_use]
     pub fn permits_slice(
         &self,

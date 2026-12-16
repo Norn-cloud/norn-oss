@@ -12,6 +12,7 @@ const RETRYABLE_CATEGORIES: ReadonlySet<string> = new Set([
   "RetryableError",
 ])
 
+/** Optional fields: `baseDelayMs`, `maxDelayMs`, `throttleFloorMs`, `jitterMs`, `maxRetries`, `maxRetryAfterMs`, `onRetry`. */
 export interface DeployRetryOptions {
   readonly baseDelayMs?: number | undefined
   readonly maxDelayMs?: number | undefined
@@ -22,6 +23,7 @@ export interface DeployRetryOptions {
   readonly onRetry?: ((info: RetryNotice) => Effect.Effect<void>) | undefined
 }
 
+/** Required fields: `attempt`, `delayMs`, `throttled`, `error`. */
 export interface RetryNotice {
   readonly attempt: number
   readonly delayMs: number
@@ -29,6 +31,7 @@ export interface RetryNotice {
   readonly error: unknown
 }
 
+/** Required fields: `retryable`, `throttled`, `retryAfterMs`. */
 export interface RetryClassification {
   readonly retryable: boolean
   readonly throttled: boolean

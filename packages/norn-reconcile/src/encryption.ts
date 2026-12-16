@@ -20,6 +20,7 @@ export const PLAINTEXT_REDACTED_MARKER = "@norn/reconcile/PlaintextRedacted" as 
 export const MAX_PBKDF2_ITERATIONS = 2_000_000
 export const DERIVED_KEY_CACHE_MAX_ENTRIES = 256
 
+/** Required fields: `kind`. Optional fields: `stack`, `stage`, `fqn`, `key`. */
 export interface EncryptionAadContext {
   readonly kind: "row" | "output" | "secret" | "secret-default" | (string & {})
   readonly stack?: string | undefined
@@ -107,6 +108,7 @@ function deriveChildContext(
   return { ...context, key: nextKey }
 }
 
+/** Required fields: `__nornEncrypted`, `v`, `alg`, `iv`, `ct`. Optional fields: `keyId`, `salt`, `iterations`. */
 export interface EncryptedEnvelope {
   readonly __nornEncrypted: typeof ENCRYPTED_ENVELOPE_MARKER
   readonly v: 1
@@ -118,6 +120,7 @@ export interface EncryptedEnvelope {
   readonly iterations?: number | undefined
 }
 
+/** Required fields: `__nornRedacted`, `value`. */
 export interface PlaintextRedactedEnvelope {
   readonly __nornRedacted: typeof PLAINTEXT_REDACTED_MARKER
   readonly value: unknown
@@ -244,12 +247,14 @@ function restoreNestedRedacted(value: unknown): unknown {
 
 export type StateEncryptionMode = "encrypt" | "decrypt-only"
 
+/** Required fields: `plaintext`, `usedFallbackKey`, `needsReencryption`. */
 export interface DecryptDetailedResult {
   readonly plaintext: unknown
   readonly usedFallbackKey: boolean
   readonly needsReencryption: boolean
 }
 
+/** Required fields: `mode`, `encrypt`, `decrypt`. Optional fields: `keyId`, `iterations`, `decryptWithMeta`. */
 export interface StateEncryptionShape {
   readonly mode: StateEncryptionMode
   readonly keyId?: string | undefined
@@ -272,6 +277,7 @@ export class StateEncryption extends Context.Service<StateEncryption, StateEncry
   "@norn/reconcile/StateEncryption",
 ) {}
 
+/** Optional fields: `keyId`, `iterations`, `mode`, `fallbackPassphrases`. */
 export interface PassphraseEncryptionOptions {
   readonly keyId?: string | undefined
   readonly iterations?: number | undefined
@@ -1096,11 +1102,13 @@ export function withEncryptedStateStoreLayer<E, R>(
 
 export type SecretEntryValue = string | Redacted.Redacted<string> | EncryptedEnvelope
 
+/** Optional fields: `defaults`, `stages`. */
 export interface SecretsStageMap {
   readonly defaults?: Readonly<Record<string, SecretEntryValue>> | undefined
   readonly stages?: Readonly<Record<string, Readonly<Record<string, SecretEntryValue>>>> | undefined
 }
 
+/** Required fields: `stage`, `secrets`. Optional fields: `encryption`, `fallback`, `prefix`. */
 export interface SecretsProviderOptions {
   readonly stage: string
   readonly secrets: SecretsStageMap

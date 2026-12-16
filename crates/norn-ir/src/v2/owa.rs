@@ -1,14 +1,3 @@
-#![doc = " Open-world assumption (OWA) claim & evidence graph IR and the unified"]
-#![doc = " [`EpistemicEnvelope`] separating certified closed-world Ring-0 truth from"]
-#![doc = " open-world frontier signals."]
-#![doc = ""]
-#![doc = " Claims carry bitemporal stamps (phenomenon time `occurred_on` and result"]
-#![doc = " time `recorded_at`), verbatim evidence digests, source provenance, and exact"]
-#![doc = " basis-point confidence (`0..=10_000`, never floats). Closed semantic edges"]
-#![doc = " ([`OwaEdgeKind`]) relate claims so unresolved contradictions can be"]
-#![doc = " deterministically surfaced to LCWA closure checks and pre-flight"]
-#![doc = " answerability grading."]
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use schemars::{JsonSchema, Schema, schema_for};
@@ -19,7 +8,6 @@ use crate::provenance::{FactRef, SourceRecordRef, UtcTimestamp};
 use crate::v2::closure::{ClosureMode, CoverageGap, Watermark};
 use crate::{PropertyId, RuntimeValue};
 
-#[doc = " Maximum basis-point confidence (`100.00%`)."]
 pub const MAX_CONFIDENCE_BPS: u16 = 10_000;
 
 const OWA_CLAIM_DIGEST_DOMAIN: &[u8] = b"norn.owa.claim.v1\0";
@@ -67,10 +55,6 @@ where
 }
 
 impl OwaClaim {
-    #[doc = " Validate that this claim satisfies closed basis-point bounds."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns an error string when `confidence_bps` exceeds [`MAX_CONFIDENCE_BPS`]."]
     pub fn validate(&self) -> Result<(), String> {
         if self.confidence_bps > MAX_CONFIDENCE_BPS {
             return Err(format!(
@@ -81,10 +65,6 @@ impl OwaClaim {
         Ok(())
     }
 
-    #[doc = " Canonical domain-separated SHA-256 hex digest of this claim."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`CanonicalJsonError`] if the claim cannot be canonically encoded."]
     pub fn canonical_digest(&self) -> Result<String, CanonicalJsonError> {
         domain_hash_hex(OWA_CLAIM_DIGEST_DOMAIN, self)
     }
@@ -215,20 +195,11 @@ fn canonical_sorted_dedup<T: Serialize>(items: &[T]) -> Result<Vec<&T>, Canonica
 }
 
 impl OwaClaimGraph {
-    #[doc = " Look up a claim by its `claim_id`."]
     #[must_use]
     pub fn claim(&self, claim_id: &str) -> Option<&OwaClaim> {
         self.claims.iter().find(|claim| claim.claim_id == claim_id)
     }
 
-    #[doc = " Return the set of claim ids that have been cleanly superseded by an"]
-    #[doc = " active (unsuperseded) resolution claim present in this graph."]
-    #[doc = ""]
-    #[doc = " Dangling `Supersedes` edges (whose `from_claim_id` or `to_claim_id` is"]
-    #[doc = " absent from `claims`), self-loops (`Supersedes(c, c)`), and mutual"]
-    #[doc = " supersession cycles fail closed and do **not** allow cyclic or missing"]
-    #[doc = " claims to resolve contradictions—even when reachable from an acyclic"]
-    #[doc = " head."]
     #[must_use]
     pub fn superseded_claim_ids(&self) -> BTreeSet<&str> {
         let known: BTreeSet<&str> = self
@@ -285,9 +256,6 @@ impl OwaClaimGraph {
         superseded
     }
 
-    #[doc = " Return every `Contradicts` edge whose endpoints have not been"]
-    #[doc = " superseded by a later active resolution claim, sorted and deduplicated"]
-    #[doc = " deterministically."]
     #[must_use]
     pub fn unresolved_contradictions(&self) -> Vec<&OwaEdge> {
         let superseded = self.superseded_claim_ids();
@@ -305,8 +273,6 @@ impl OwaClaimGraph {
         unresolved
     }
 
-    #[doc = " Whether any unresolved `Contradicts` edge references a claim id that is"]
-    #[doc = " absent from `claims`."]
     #[must_use]
     pub fn has_dangling_unresolved_contradictions(&self) -> bool {
         let known: BTreeSet<&str> = self
@@ -320,13 +286,6 @@ impl OwaClaimGraph {
         })
     }
 
-    #[doc = " Return every unresolved `Contradicts` edge touching `subject_type`,"]
-    #[doc = " sorted and deduplicated deterministically."]
-    #[doc = ""]
-    #[doc = " Duplicate `claim_id`s retain every affected `subject_type`. Any"]
-    #[doc = " unresolved `Contradicts` edge whose endpoints are both absent from"]
-    #[doc = " `claims` cannot be narrowed to a specific `subject_type` and therefore"]
-    #[doc = " fails closed for every `subject_type`."]
     #[must_use]
     pub fn unresolved_contradictions_for_subject_type(&self, subject_type: &str) -> Vec<&OwaEdge> {
         let mut claims_by_id: BTreeMap<&str, Vec<&OwaClaim>> = BTreeMap::new();
@@ -358,9 +317,6 @@ impl OwaClaimGraph {
             .collect()
     }
 
-    #[doc = " Whether any unresolved `Contradicts` edge touches `subject_type` (or"]
-    #[doc = " fails closed due to an unscoped dangling contradiction with unknown"]
-    #[doc = " claims on both endpoints)."]
     #[must_use]
     pub fn has_unresolved_contradiction_for(&self, subject_type: &str) -> bool {
         !self
@@ -368,14 +324,6 @@ impl OwaClaimGraph {
             .is_empty()
     }
 
-    #[doc = " Order-independent canonical SHA-256 hex digest of this claim graph."]
-    #[doc = ""]
-    #[doc = " Claims and edges are canonically sorted (including canonical `value`"]
-    #[doc = " encoding) and deduplicated before hashing so insertion order and"]
-    #[doc = " duplicate entries never change the digest."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`CanonicalJsonError`] if the graph cannot be canonically encoded."]
     pub fn graph_digest(&self) -> Result<String, CanonicalJsonError> {
         let claims = canonical_sorted_dedup(&self.claims)?;
         let edges = canonical_sorted_dedup(&self.edges)?;
@@ -485,8 +433,6 @@ pub struct OpenWorldFrontier {
 }
 
 impl OpenWorldFrontier {
-    #[doc = " Build an open-world frontier seeded with the unresolved contradictions"]
-    #[doc = " of `graph`."]
     #[must_use]
     pub fn from_claim_graph(graph: &OwaClaimGraph) -> Self {
         Self {
@@ -502,8 +448,6 @@ impl OpenWorldFrontier {
         }
     }
 
-    #[doc = " Whether the open-world frontier has zero contradictions, review items,"]
-    #[doc = " quarantined rows, source disagreements, and coverage gaps."]
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.unresolved_contradictions.is_empty()
@@ -531,8 +475,6 @@ pub struct EpistemicEnvelope<T> {
 }
 
 impl<T> EpistemicEnvelope<T> {
-    #[doc = " Construct an epistemic envelope from a closed-world core and an"]
-    #[doc = " open-world frontier."]
     #[must_use]
     pub const fn new(
         closed_world_core: ClosedWorldCore<T>,
@@ -544,8 +486,6 @@ impl<T> EpistemicEnvelope<T> {
         }
     }
 
-    #[doc = " Whether this envelope is strictly closed: complete core, `Closed` mode,"]
-    #[doc = " and a completely clean open-world frontier."]
     #[must_use]
     pub fn is_strictly_closed(&self) -> bool {
         self.closed_world_core.complete
@@ -553,9 +493,6 @@ impl<T> EpistemicEnvelope<T> {
             && self.open_world_frontier.is_clean()
     }
 
-    #[doc = " Effective closure mode after accounting for incomplete core flags and"]
-    #[doc = " open-world frontier signals (unresolved contradictions, pending reviews,"]
-    #[doc = " quarantined rows, source disagreements, and declared coverage gaps)."]
     #[must_use]
     pub fn effective_closure_mode(&self) -> ClosureMode {
         match self.closed_world_core.closure_mode {
@@ -571,7 +508,6 @@ impl<T> EpistemicEnvelope<T> {
     }
 }
 
-#[doc = " Emit the JSON Schema for [`OwaClaimGraph`]."]
 #[must_use]
 pub fn owa_claim_graph_schema() -> Schema {
     schema_for!(OwaClaimGraph)

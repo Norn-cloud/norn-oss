@@ -1,8 +1,3 @@
-#![doc = " Bounded, reproducible `DataFusion` and Parquet workload for KPI collection."]
-#![doc = ""]
-#![doc = " Run from the workspace root with `cargo run -p norn-olap-datafusion --example olap_measure`."]
-#![doc = " An optional first argument sets the number of sessions (`1..=250_000`)."]
-
 use std::error::Error;
 use std::hint::black_box;
 use std::io::Write as _;

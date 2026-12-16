@@ -8,6 +8,7 @@ export type FetchLike = (
   init: { readonly method: string; readonly headers: Record<string, string>; readonly body?: string },
 ) => Promise<{ readonly status: number; readonly json: () => Promise<unknown> }>
 
+/** Optional fields: `limit`, `sort`, `filter`, `after`. */
 export interface ObjectQueryWire {
   readonly limit?: number
   readonly sort?: string
@@ -15,6 +16,7 @@ export interface ObjectQueryWire {
   readonly after?: string
 }
 
+/** Required fields: `preflight`, `submit`, `load`. Optional fields: `authorize`, `query`, `queryView`. */
 export interface NornTransport {
   readonly authorize?: (actionId: string, body: unknown) => Promise<CapabilityToken>
   readonly preflight: (actionId: string, body: unknown) => Promise<{ readonly ok: true } | { readonly ok: false; readonly refusal: Refusal }>
@@ -33,6 +35,7 @@ export class NornRequestError extends Data.TaggedError("NornRequestError")<{ mes
   }
 }
 
+/** Required fields: `baseUrl`, `orgId`, `environmentId`. Optional fields: `headers`, `fetch`, `newIdempotencyKey`. */
 export interface HttpTransportOptions {
   readonly baseUrl: string
   readonly orgId: string

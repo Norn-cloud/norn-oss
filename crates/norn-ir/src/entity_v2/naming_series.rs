@@ -1,9 +1,3 @@
-#![doc = " Declarative business-numbering series attached to an entity key."]
-#![doc = ""]
-#![doc = " The IR records a pattern and its scoping/reset rules. It does not contain"]
-#![doc = " allocation logic or tenant counter state; counters are facts owned by a"]
-#![doc = " tenant cell and travel separately as [`NamingCounterSeed`] values."]
-
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;

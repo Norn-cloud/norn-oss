@@ -1,26 +1,3 @@
-#![doc = " PRIVACY-1: marked properties leave the server already projected."]
-#![doc = ""]
-#![doc = " A property whose effective markings are non-empty never reaches a document"]
-#![doc = " as its stored value. Each marking declares its projection in the ontology"]
-#![doc = " ([`norn_ir::MaskPolicy`]); the strongest one among a property's markings"]
-#![doc = " applies:"]
-#![doc = ""]
-#![doc = " - `pseudonym`: a stable keyed hash, `<subject> #<10 base32 digits>`. It is"]
-#![doc = "   HMAC-SHA256 under a key derived from the host's lineage key and the"]
-#![doc = "   cell's scope, over the subject and the value's canonical JSON. Equal"]
-#![doc = "   values keep equal pseudonyms within a cell (joins, counts, filters and"]
-#![doc = "   sorts still work on them), two cells never share them, and they cannot"]
-#![doc = "   be reversed without the key. A host without a key redacts instead."]
-#![doc = " - `redacted`: `•••`; `null`: JSON null; `last-n`: `•••` and the final"]
-#![doc = "   characters (a value no longer than them is fully redacted)."]
-#![doc = " - `refuse`: the property is left out and listed in `withheldProperties`."]
-#![doc = ""]
-#![doc = " A marking the cell's catalog does not declare, or a row whose marking"]
-#![doc = " snapshot is unavailable, fails closed: the property (or every property)"]
-#![doc = " is refused. The document says how each property was projected and whether"]
-#![doc = " the caller may reveal it; the reveal itself is a governed action with a"]
-#![doc = " ledger receipt ([`reveal`](crate::privacy::reveal)). Nothing here trusts the client."]
-
 pub(crate) mod cell_disclosure;
 pub mod disclosure;
 
@@ -39,7 +16,6 @@ use utoipa::ToSchema;
 
 use crate::{host::DevHost, refusal::Refusal, scope::CellScope};
 
-#[doc = " The text a redacted value is replaced with."]
 pub const REDACTED_TEXT: &str = "•••";
 
 #[doc = " How a marked property was projected for this caller."]
@@ -72,7 +48,6 @@ pub struct NornMaskedProperty {
     pub revealable: bool,
 }
 
-#[doc = " The key a cell's pseudonyms are computed under."]
 #[derive(Clone)]
 pub struct PseudonymKey([u8; 32]);
 
@@ -82,14 +57,11 @@ impl std::fmt::Debug for PseudonymKey {
     }
 }
 
-#[doc = " The shortest secret a pseudonym key is derived from, in bytes."]
 pub const MIN_PSEUDONYM_SECRET_BYTES: usize = 32;
 
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 impl PseudonymKey {
-    #[doc = " The key of the cell at `scope`, derived from the host's secret, or"]
-    #[doc = " `None` for a secret shorter than [`MIN_PSEUDONYM_SECRET_BYTES`]."]
     #[must_use]
     pub fn derive(secret: &[u8], scope: &CellScope) -> Option<Self> {
         if secret.len() < MIN_PSEUDONYM_SECRET_BYTES {
@@ -104,7 +76,6 @@ impl PseudonymKey {
         Some(Self(key))
     }
 
-    #[doc = " The pseudonym of `value` as an identifier of `subject`."]
     #[must_use]
     pub fn pseudonym(&self, subject: &str, value: &RuntimeValue) -> String {
         let canonical = value
@@ -133,8 +104,6 @@ impl PseudonymKey {
 }
 
 impl PseudonymKey {
-    #[doc = " A keyed, unlinkable stand-in for a derived row's id: its plain id is"]
-    #[doc = " a hash of grain values a dictionary could reverse."]
     #[must_use]
     pub fn keyed_id(&self, id: &str) -> String {
         let mut message = b"norn.row-id/1\0".to_vec();
@@ -143,17 +112,8 @@ impl PseudonymKey {
     }
 }
 
-#[doc = " How a derived row's id leaves the server: as it is, or keyed when a"]
-#[doc = " grain column carries markings in a cell that declares them. A cell with"]
-#[doc = " The cell's declared markings and the kernel's own, by id. Empty exactly"]
-#[doc = " when the cell holds no marking label at all, current or past"]
-#[doc = " (`DevHost::marking_catalog`): then every field is served as itself."]
 pub type MarkingCatalog = Arc<BTreeMap<String, MarkingIr>>;
 
-#[doc = " The labels the kernel writes without any declaration (no declared id"]
-#[doc = " holds a `-`): `norn.unknown-lineage` marks a value whose lineage the cell"]
-#[doc = " cannot prove, such as a `norn.RuleRun`'s detail, and is withheld (S3,"]
-#[doc = " ). They resolve as themselves, never as undeclared."]
 fn built_in_markings() -> impl Iterator<Item = (String, MarkingIr)> {
     [MarkingIr {
         id: norn_ir::MarkingId("norn.unknown-lineage".to_owned()),
@@ -166,26 +126,17 @@ fn built_in_markings() -> impl Iterator<Item = (String, MarkingIr)> {
     .map(|marking| (marking.id.0.clone(), marking))
 }
 
-#[doc = " Whether `catalog` holds a marking the cell's definitions declare, not"]
-#[doc = " only the kernel's own."]
 pub(crate) fn declares(catalog: &MarkingCatalog) -> bool {
     let built_in = built_in_catalog();
     catalog.keys().any(|id| !built_in.contains_key(id))
 }
 
-#[doc = " The catalog of a cell that declares no marking but holds labels: the"]
-#[doc = " kernel's own, so every privacy path projects and any other label (one"]
-#[doc = " declassified, or whose declaration was removed) withholds its field."]
 pub(crate) fn built_in_catalog() -> MarkingCatalog {
     static BUILT_IN: std::sync::LazyLock<MarkingCatalog> =
         std::sync::LazyLock::new(|| Arc::new(built_in_markings().collect()));
     Arc::clone(&BUILT_IN)
 }
 
-#[doc = " The marking catalog of the cell's active definitions."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " The retained definitions cannot be read."]
 pub(crate) fn catalog_of<E: SqlEngine>(
     reader: &HostReader<'_, E>,
 ) -> Result<(Option<u64>, MarkingCatalog), Refusal> {
@@ -209,12 +160,6 @@ pub(crate) fn catalog_of<E: SqlEngine>(
     Ok((version, Arc::new(catalog)))
 }
 
-#[doc = " A row's effective markings by property. `None` when the snapshot is"]
-#[doc = " unavailable, which projects every property as refused. A cell that"]
-#[doc = " declares no marking has nothing to project."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " A store failure."]
 pub(crate) fn row_markings<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     catalog: &MarkingCatalog,
@@ -228,16 +173,12 @@ pub(crate) fn row_markings<E: SqlEngine>(
         .map_err(Refusal::host)
 }
 
-#[doc = " What a projection did to one row."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Projected {
-    #[doc = " Every marked property and how it was projected."]
     pub masked: BTreeMap<String, NornMaskedProperty>,
-    #[doc = " Properties left out of the row's values."]
     pub withheld: Vec<String>,
 }
 
-#[doc = " The strongest projection among `markings`; `None` when one is undeclared."]
 pub(crate) fn strongest(catalog: &MarkingCatalog, markings: &[String]) -> Option<MaskPolicy> {
     let mut chosen: Option<MaskPolicy> = None;
     for id in markings {
@@ -265,7 +206,6 @@ fn text_of(value: &RuntimeValue) -> String {
     )
 }
 
-#[doc = " Apply `mask` to `value` in place; the mode actually applied."]
 pub(crate) fn apply(
     mask: &MaskPolicy,
     key: Option<&PseudonymKey>,
@@ -318,8 +258,6 @@ pub(crate) fn apply(
     }
 }
 
-#[doc = " Project `row`'s values for `actor` in place, from its effective"]
-#[doc = " `markings` (`None`: unavailable, so every property is refused)."]
 fn project<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
@@ -429,7 +367,6 @@ fn revealed_value_schema() -> utoipa::openapi::schema::Schema {
     utoipa::openapi::schema::Schema::Object(schema)
 }
 
-#[doc = " The longest purpose a reveal keeps, in characters."]
 pub const MAX_PURPOSE_CHARS: usize = 500;
 
 fn reveal_denied() -> Refusal {
@@ -517,13 +454,6 @@ pub fn reveal<E: SqlEngine>(
     Ok(NornRevealed { value, receipt })
 }
 
-#[doc = " Commit the receipt of revealing `property` (with its effective"]
-#[doc = " `markings`) of `row` to `actor`, after checking the row is still at the"]
-#[doc = " version read. The caller has already had the PDP allow every marking."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " The row moved (409), the key was used for another reveal (409), or a"]
-#[doc = " host failure."]
 pub(crate) fn record_reveal<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,

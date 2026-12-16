@@ -1,5 +1,3 @@
-#![doc = " CAS-advanced manifest and tombstone definitions (`norn.search.manifest/1`)."]
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -10,74 +8,49 @@ use crate::codec::canonical_json;
 use super::segment::is_valid_segment_id;
 use super::types::{AnalyzerPin, EmbeddingPin, SearchError};
 
-#[doc = " Canonical format tag for [`SearchManifest`]."]
 pub const MANIFEST_FORMAT: &str = "norn.search.manifest/1";
 
-#[doc = " Immutable segment reference recorded inside [`SearchManifest`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SegmentManifestEntry {
-    #[doc = " Unique immutable segment identifier."]
     pub segment_id: String,
-    #[doc = " Object-store path of the encoded segment payload."]
     pub object_path: String,
-    #[doc = " Lower-case hexadecimal SHA-256 of the entire segment payload."]
     pub whole_sha256: String,
-    #[doc = " Lower-case hexadecimal SHA-256 of the segment header (`NSG2` + len + TOC)."]
     pub toc_sha256: String,
-    #[doc = " Byte length of the canonical JSON table of contents inside the header."]
     pub header_len: u32,
-    #[doc = " Total byte length of the immutable segment object."]
     pub total_bytes: u64,
-    #[doc = " Number of documents stored in this segment."]
     pub doc_count: u32,
 }
 
-#[doc = " CAS-advanced manifest pinning active immutable search segments and tombstones."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchManifest {
-    #[doc = " Format version tag (`\"norn.search.manifest/1\"`)."]
     pub format: String,
-    #[doc = " Strictly monotonic manifest generation (starts at `1`)."]
     pub generation: u64,
-    #[doc = " SHA-256 hex digest of the parent manifest (`None` for generation `1`)."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_manifest_sha256: Option<String>,
-    #[doc = " Tenant organization identifier."]
     pub org_id: String,
-    #[doc = " Deployment environment identifier."]
     pub environment_id: String,
-    #[doc = " World or branch identifier."]
     pub world: String,
-    #[doc = " Pinned commit sequence frontier reflected by this manifest."]
     pub frontier_commit_seq: u64,
-    #[doc = " Hash of the active governance and indexing policy."]
     pub policy_hash: String,
-    #[doc = " Pinned lexical analyzer configuration."]
     pub analyzer: AnalyzerPin,
-    #[doc = " Optional pinned embedding model configuration."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding: Option<EmbeddingPin>,
-    #[doc = " Ordered list of active immutable segments."]
     pub segments: Vec<SegmentManifestEntry>,
-    #[doc = " Deleted or superseded `(object_type, object_id) -> tombstoned_through_version`."]
     #[serde(default, with = "tombstones_serde")]
     pub tombstones: BTreeMap<(String, String), u64>,
 }
 
 impl SearchManifest {
-    #[doc = " Encodes this manifest as Norn1 canonical JSON bytes."]
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, SearchError> {
         let json = canonical_json(self).map_err(|err| SearchError::Codec(err.to_string()))?;
         Ok(json.into_bytes())
     }
 
-    #[doc = " Computes the lower-case hex SHA-256 digest of this manifest's canonical JSON."]
     pub fn sha256(&self) -> Result<String, SearchError> {
         let bytes = self.to_canonical_bytes()?;
         Ok(hex::encode(Sha256::digest(&bytes)))
     }
 
-    #[doc = " Parses and validates a [`SearchManifest`] from JSON bytes."]
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, SearchError> {
         let manifest: Self =
             serde_json::from_slice(bytes).map_err(|err| SearchError::Codec(err.to_string()))?;
@@ -85,7 +58,6 @@ impl SearchManifest {
         Ok(manifest)
     }
 
-    #[doc = " Validates structural invariants, format tag, and segment digest syntax."]
     pub fn validate(&self) -> Result<(), SearchError> {
         if self.format != MANIFEST_FORMAT {
             return Err(SearchError::InvalidManifest(format!(
@@ -117,7 +89,6 @@ impl SearchManifest {
         Ok(())
     }
 
-    #[doc = " Returns `true` iff `(object_type, object_id)` at `version` is tombstoned."]
     #[must_use]
     pub fn is_tombstoned(&self, object_type: &str, object_id: &str, version: u64) -> bool {
         self.tombstones
@@ -125,8 +96,6 @@ impl SearchManifest {
             .is_some_and(|tomb_version| version <= *tomb_version)
     }
 
-    #[doc = " Records a tombstone for `(object_type, object_id)` through `version`,"]
-    #[doc = " preserving the maximum tombstoned version if one already exists."]
     pub fn record_tombstone(
         &mut self,
         object_type: impl Into<String>,
@@ -140,7 +109,6 @@ impl SearchManifest {
         }
     }
 
-    #[doc = " Derives the next-generation manifest linked to `self` by `parent_manifest_sha256`."]
     pub fn next_generation(&self, frontier_commit_seq: u64) -> Result<Self, SearchError> {
         let next_gen = self.generation.checked_add(1).ok_or_else(|| {
             SearchError::InvalidManifest("manifest generation overflow".to_owned())
@@ -153,7 +121,6 @@ impl SearchManifest {
         Ok(next)
     }
 
-    #[doc = " Validates that `next` is a legal monotonic successor of `self`."]
     pub fn validate_advance(&self, next: &Self) -> Result<(), SearchError> {
         next.validate()?;
         let expected_gen = self.generation.checked_add(1).ok_or_else(|| {

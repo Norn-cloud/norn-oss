@@ -1,13 +1,3 @@
-#![doc = " `abac` of `Norn.access`: maker-checker separations and resource-attribute"]
-#![doc = " permits, both over an action's primary resource (its first consumed, then"]
-#![doc = " pinned, then produced binding), the resource its permit rule governs."]
-#![doc = ""]
-#![doc = " A maker-checker names the text property recording who requested the"]
-#![doc = " object; the policy refuses a runner whose subject id equals it. A rule"]
-#![doc = " permits extra roles on resources whose text or enum properties equal the"]
-#![doc = " stated literals. Both lower to checker-native `resource` conditions and"]
-#![doc = " ride in the policy's v2 extension for runtime enforcement."]
-
 use std::collections::BTreeMap;
 
 use norn_ir::v2::claims::{BindingMode, ResourceBinding};
@@ -22,7 +12,6 @@ use super::model::{AbacDecl, AbacRuleDecl, MakerCheckerDecl};
 use super::syntax::Scope;
 use crate::compiler::types::CompileError;
 
-#[doc = " Lowers the `abac` member of one `Norn.access` spec."]
 pub(super) fn abac(
     scope: &Scope,
     registry: &Registry,
@@ -150,7 +139,6 @@ fn rule(scope: &Scope, registry: &Registry, node: P<Node>) -> Result<AbacRuleDec
     })
 }
 
-#[doc = " The primary binding of a module action: its first consumed, then pinned, then produced binding."]
 fn primary<'r>(
     registry: &'r Registry,
     action: &str,

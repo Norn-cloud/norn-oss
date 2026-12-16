@@ -1,22 +1,3 @@
-#![doc = " Ring-0 instantiation of symbolic v2 information-flow labels."]
-#![doc = ""]
-#![doc = " [`instantiate`] resolves a [`LabelExpr`] against the markings the pinned"]
-#![doc = " snapshot carries: per-row, per-property `fact_property_markings` and the"]
-#![doc = " markings of every traversed link. Lineage the host cannot supply refuses"]
-#![doc = " the commit; nothing falls back to a weaker label. [`clear`] then checks the"]
-#![doc = " three summary levels: `commit_pc` and `write_set_pc` against the caller's"]
-#![doc = " clearance, each write against its property's sink, and each"]
-#![doc = " declassification against residency and the caller's clearance. A marked"]
-#![doc = " read flowing only into a sink marked as high needs no clearance; a"]
-#![doc = " declassification granted via `norn.declassify` clears against"]
-#![doc = " `declassify_clearance` in [`clear_with_declassify`] without granting read"]
-#![doc = " clearance on `commit_pc` or `write_set_pc`. Integrity is checked on the"]
-#![doc = " same levels: an untrusted label reaching a trusted bound refuses"]
-#![doc = " [`LabelRefusal::Unendorsed`], and every endorsement site must name a"]
-#![doc = " canonical `<boundary>/<justification>` rule."]
-#![doc = ""]
-#![doc = " Inert for v1: no v1 commit path calls this module."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
@@ -32,26 +13,12 @@ use norn_ir::v2::label::{
 use super::v2_exec::V2Policy;
 use crate::cell_host::{CellHost, FactKey, FactVersion, LinkKey, LinkMarkingsLookup};
 
-#[doc = " The markings of one pinned snapshot, by read path. `Ok(None)` means the"]
-#[doc = " host cannot supply that lineage."]
 pub trait SnapshotMarkings {
-    #[doc = " The host's read failure."]
     type Error;
-    #[doc = " Occurrence and property markings of the row `path` reads; an empty"]
-    #[doc = " property names the row's occurrence markings alone."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " A host read failure."]
     fn row_markings(&self, path: &ReadPath) -> Result<Option<BTreeSet<String>>, Self::Error>;
-    #[doc = " Markings of every link `path` traverses."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " A host read failure."]
     fn link_markings(&self, path: &ReadPath) -> Result<Option<BTreeSet<String>>, Self::Error>;
 }
 
-#[doc = " The path naming the occurrence of the row `path` visits before its hop"]
-#[doc = " `hop`: its source row when `hop` is 0."]
 #[must_use]
 pub fn visited(path: &ReadPath, hop: usize) -> ReadPath {
     ReadPath {
@@ -61,8 +28,6 @@ pub fn visited(path: &ReadPath, hop: usize) -> ReadPath {
     }
 }
 
-#[doc = " `parts` joined with the occurrence markings of every row `path` visits"]
-#[doc = " and of the links it traverses, as `rows` and `links` record them."]
 #[must_use]
 pub fn occurrences(
     path: &ReadPath,
@@ -85,7 +50,6 @@ pub fn occurrences(
     LabelExpr::Join { parts }
 }
 
-#[doc = " Join several per-program IFC summaries and extra implicit reads into one."]
 pub(crate) fn joined(
     parts: Vec<IfcSummary>,
     implicit_reads: Vec<norn_ir::v2::label::ImplicitRead>,
@@ -116,9 +80,6 @@ pub(crate) fn joined(
     }
 }
 
-#[doc = " A [`CellHost`] read at the rows and links one commit's slice resolved."]
-#[doc = " The row of a path that hops is labelled with the occurrence markings of"]
-#[doc = " every row it passes through, as `rows` records them under [`visited`]."]
 #[derive(Debug, Clone, Copy)]
 pub struct HostSnapshot<'a, H: ?Sized> {
     pub host: &'a H,
@@ -175,7 +136,6 @@ impl<H: CellHost + ?Sized> SnapshotMarkings for HostSnapshot<'_, H> {
     }
 }
 
-#[doc = " Which check a label failed."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ClearanceStage {
     CommitPc,
@@ -184,45 +144,41 @@ pub enum ClearanceStage {
     Declassify,
 }
 
-#[doc = " Why a v2 commit's labels refuse it."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LabelRefusal<E> {
-    #[doc = " The host failed to read markings."]
     Host(E),
-    #[doc = " The host cannot supply the lineage of `path`."]
-    LineageUnavailable { path: ReadPath },
-    #[doc = " The snapshot carries a marking the catalog does not declare."]
-    UnknownMarking { marking: MarkingId },
-    #[doc = " `label` does not flow to `bound` at `stage`."]
+    LineageUnavailable {
+        path: ReadPath,
+    },
+    UnknownMarking {
+        marking: MarkingId,
+    },
     Uncleared {
         stage: ClearanceStage,
         label: LabelSet,
         bound: LabelSet,
     },
-    #[doc = " The untrusted `label` reaches the trusted `bound` at `stage` without"]
-    #[doc = " an approved endorsement."]
     Unendorsed {
         stage: ClearanceStage,
         label: LabelSet,
         bound: LabelSet,
     },
-    #[doc = " A written property has no declared sink label."]
     MissingSink {
         object_type: ObjectTypeName,
         property: PropertyId,
     },
-    #[doc = " A declassification would drop `local_only` residency."]
-    LocalOnlyStripped { rule: String },
-    #[doc = " A declassification lowers a marking its `<marking>/<purpose>` rule"]
-    #[doc = " does not cover."]
-    DeclassifyUncovered { rule: String },
-    #[doc = " An endorsement names no canonical `<boundary>/<justification>` rule"]
-    #[doc = " for its recorded boundary."]
-    EndorseUnbound { rule: String },
+    LocalOnlyStripped {
+        rule: String,
+    },
+    DeclassifyUncovered {
+        rule: String,
+    },
+    EndorseUnbound {
+        rule: String,
+    },
 }
 
 impl<E> LabelRefusal<E> {
-    #[doc = " Stable refusal code."]
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
@@ -239,12 +195,10 @@ impl<E> LabelRefusal<E> {
     }
 }
 
-#[doc = " The concrete labels of one cleared summary."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClearedLabels {
     pub commit_pc: LabelSet,
     pub write_set_pc: LabelSet,
-    #[doc = " One per [`IfcSummary::writes`], in order."]
     pub writes: Vec<LabelSet>,
 }
 
@@ -262,12 +216,6 @@ fn known<E>(
         .map_err(|unknown| LabelRefusal::UnknownMarking { marking: unknown.0 })
 }
 
-#[doc = " The concrete label `expr` names in `snapshot`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " [`LabelRefusal`] when the host fails, cannot supply a lineage, or returns"]
-#[doc = " a marking `catalog` does not declare."]
 pub fn instantiate<S: SnapshotMarkings + ?Sized>(
     expr: &LabelExpr,
     snapshot: &S,
@@ -309,17 +257,6 @@ fn bounded<E>(
     }
 }
 
-#[doc = " Instantiate and clear every label of `summary` for a caller holding"]
-#[doc = " `clearance`, writing into properties labelled by `sinks`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " The first [`LabelRefusal`], in summary order: `commit_pc` (joined with"]
-#[doc = " every implicit read), `write_set_pc`, declassifications, then writes."]
-#[doc = " Implicit reads decide whether the commit happens at all, so the write"]
-#[doc = " set inherits them with `commit_pc`. A declassification may lower only"]
-#[doc = " what its `<marking>/<purpose>` rule's marking, and its descendants, cover"]
-#[doc = " at no higher severity than that marking."]
 pub fn clear<S: SnapshotMarkings + ?Sized>(
     summary: &IfcSummary,
     snapshot: &S,
@@ -330,15 +267,6 @@ pub fn clear<S: SnapshotMarkings + ?Sized>(
     clear_with_declassify(summary, snapshot, catalog, clearance, clearance, sinks)
 }
 
-#[doc = " As [`clear`], checking each declassification site against"]
-#[doc = " `declassify_clearance` (which includes both `norn.reveal` and explicit"]
-#[doc = " `norn.declassify` grants) while keeping `commit_pc` and `write_set_pc`"]
-#[doc = " bounded strictly by read `clearance`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " The first [`LabelRefusal`], in summary order: `commit_pc`, `write_set_pc`,"]
-#[doc = " declassifications, endorsements, then writes."]
 pub fn clear_with_declassify<S: SnapshotMarkings + ?Sized>(
     summary: &IfcSummary,
     snapshot: &S,
@@ -358,15 +286,6 @@ pub fn clear_with_declassify<S: SnapshotMarkings + ?Sized>(
     )
 }
 
-#[doc = " As [`clear_with_declassify`], additionally allowing `commit_pc` and"]
-#[doc = " `write_set_pc` to flow into a declared trusted `outcome` label"]
-#[doc = " (`confidentialOutcome`) provided every write sink covers `outcome` and"]
-#[doc = " integrity remains [`IntegrityLevel::Trusted`]."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " The first [`LabelRefusal`], in summary order: `commit_pc`, `write_set_pc`,"]
-#[doc = " declassifications, endorsements, then writes."]
 pub fn clear_with_outcome<S: SnapshotMarkings + ?Sized>(
     summary: &IfcSummary,
     snapshot: &S,
@@ -430,8 +349,6 @@ pub fn clear_with_outcome<S: SnapshotMarkings + ?Sized>(
 }
 
 impl V2Policy {
-    #[doc = " Whether `access` grants some role a reveal or declassification of a"]
-    #[doc = " reserved untrusted marking, which authorizes `Norn.endorse`."]
     pub(super) fn endorse_granted(&self, access: Option<&str>) -> bool {
         access
             .and_then(|id| self.reveals.get(id))
@@ -439,8 +356,6 @@ impl V2Policy {
     }
 }
 
-#[doc = " `site` names a canonical `<boundary>/<justification>` rule for the"]
-#[doc = " boundary it records."]
 fn bound_endorsement<E>(site: &EndorseSite) -> Result<(), LabelRefusal<E>> {
     if canonical_endorse_rule(&site.rule) == Some(site.boundary) {
         Ok(())
@@ -451,8 +366,6 @@ fn bound_endorsement<E>(site: &EndorseSite) -> Result<(), LabelRefusal<E>> {
     }
 }
 
-#[doc = " The label `site` lowers, once it keeps `local_only` residency and lowers"]
-#[doc = " only what its canonical `<marking>/<purpose>` rule's marking covers."]
 fn released<S: SnapshotMarkings + ?Sized>(
     site: &DeclassifySite,
     snapshot: &S,

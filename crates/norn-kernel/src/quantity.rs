@@ -1,5 +1,3 @@
-#![doc = " Pure bounded quantity admission. Hosts load only touched normalized heads"]
-#![doc = " and apply this plan inside their existing commit transaction."]
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -15,95 +13,57 @@ use serde::{Deserialize, Serialize};
 mod status;
 pub use status::{OriginalPostingState, ReservationStatus};
 
-#[doc = " Bound on one pinned vector and its balance reads."]
 pub const MAX_QUANTITY_LEGS: usize = 64;
-#[doc = " Maximum definitions of each unit, layer, template, parameter and affine term."]
 pub const MAX_QUANTITY_PACK_MEMBERS: usize = 16;
-#[doc = " Maximum UTF-8 bytes in any pack identifier, ontology pin or version string."]
 pub const MAX_QUANTITY_IDENTIFIER_BYTES: usize = 128;
-#[doc = " Longest signed i128 decimal encoding, including its sign."]
 pub const MAX_QUANTITY_INTEGER_BYTES: usize = 40;
-#[doc = " Maximum canonical bytes of one quantity record: a request, its pack and"]
-#[doc = " account list, a reservation or a posting. One constant for writer and"]
-#[doc = " reader (Q1): the kernel refuses a plan whose record exceeds it, and the cell"]
-#[doc = " refuses to decode above it, so a writer never stores what its reader refuses."]
 pub const MAX_QUANTITY_RECORD_BYTES: usize = 256 * 1024;
 
-#[doc = " Whether `record`'s canonical encoding (the bytes a host persists) fits"]
-#[doc = " [`MAX_QUANTITY_RECORD_BYTES`]. A record that cannot be encoded never fits."]
 #[must_use]
 pub fn quantity_record_fits<T: Serialize + ?Sized>(record: &T) -> bool {
     norn_ir::canonical::canonical_json_of(record)
         .is_ok_and(|bytes| bytes.len() <= MAX_QUANTITY_RECORD_BYTES)
 }
 
-#[doc = " Typed refusal; every refusal leaves the whole cell transaction unchanged."]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum QuantityError {
-    #[doc = " Malformed, unsupported or unbounded input."]
     #[error("invalid quantity contract")]
     InvalidContract,
-    #[doc = " Exact arithmetic cannot be represented by i128 (including MIN negation)."]
     #[error("quantity arithmetic overflow")]
     Overflow,
-    #[doc = " A balance partition revision changed."]
     #[error("stale quantity revision: expected {expected}, current {current}")]
-    StaleVersion {
-        #[doc = " Requested revision."]
-        expected: u64,
-        #[doc = " Stored revision."]
-        current: u64,
-    },
-    #[doc = " A nonnegative account would spend quantity held or absent."]
+    StaleVersion { expected: u64, current: u64 },
     #[error("insufficient available quantity for {account}")]
-    InsufficientAvailable {
-        #[doc = " Pack-local account identity."]
-        account: String,
-    },
-    #[doc = " Trusted time reached the exclusive deadline."]
+    InsufficientAvailable { account: String },
     #[error("quantity reservation expired")]
     Expired,
-    #[doc = " Expiry requested before the deadline."]
     #[error("quantity reservation is not expired")]
     NotExpired,
-    #[doc = " A missing or already resolved reservation."]
     #[error("quantity reservation is missing or terminal")]
     Terminal,
-    #[doc = " Transaction/reservation identity already exists."]
     #[error("quantity identity already exists")]
     Duplicate,
-    #[doc = " Missing original, repeated reversal, or reversal of a reversal."]
     #[error("invalid quantity reversal")]
     InvalidReversal,
-    #[doc = " Injected trusted time moved behind the last committed quantity turn."]
     #[error("quantity clock regressed")]
     ClockRegression,
-    #[doc = " Persisted state violates the pinned contract."]
     #[error("corrupt quantity state")]
     Corrupt,
 }
 
-#[doc = " Normalized balance partition; accounts can identify lots, owners or transit."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QuantityKey {
-    #[doc = " Pack-local account/lot identity."]
     pub account: String,
-    #[doc = " Opaque unit identifier."]
     pub unit: String,
-    #[doc = " Opaque conserved layer identifier."]
     pub layer: String,
 }
 
-#[doc = " Exact signed posted balance and nonnegative outgoing holds."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QuantityBalance {
-    #[doc = " Independent CAS version of this partition."]
     pub version: u64,
-    #[doc = " Exact integer at the pinned unit precision, encoded as canonical text."]
     pub posted: String,
-    #[doc = " Exact outgoing holds, encoded as canonical text."]
     pub held: String,
 }
 
@@ -117,73 +77,47 @@ impl Default for QuantityBalance {
     }
 }
 
-#[doc = " Persisted complete reservation vector."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QuantityReservation {
-    #[doc = " Exact ordered evaluated legs, never caller-supplied at resolution."]
     pub legs: Vec<EvaluatedLedgerLeg>,
-    #[doc = " Unresolved legs, retaining original identities and directions."]
     pub remaining: Vec<EvaluatedLedgerLeg>,
-    #[doc = " Exclusive deadline supplied at reserve."]
     pub expires_at: u64,
-    #[doc = " Closed lifecycle status: open, posted, void or expired."]
     pub status: ReservationStatus,
 }
 
-#[doc = " Append-only posting and its optional exact-negation link."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QuantityPosting {
-    #[doc = " Exact ordered evaluated legs."]
     pub legs: Vec<EvaluatedLedgerLeg>,
-    #[doc = " Original transaction identity for a reversal."]
     pub reverses: Option<String>,
 }
 
-#[doc = " Receipt-bound result of one quantity admission."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QuantityResult {
-    #[doc = " Ledger ordering revision, never a balance fence."]
     pub version: u64,
-    #[doc = " Resulting reservation projection, if changed."]
     pub reservation: Option<(String, QuantityReservation)>,
-    #[doc = " Immutable posting, if appended."]
     pub posting: Option<(String, QuantityPosting)>,
-    #[doc = " Balance projections actually changed by this commit."]
     pub balance_keys: Vec<QuantityKey>,
 }
 
-#[doc = " Bounded current state read inside the host transaction."]
 #[derive(Debug, Clone, Default)]
 pub struct QuantityState {
-    #[doc = " Ledger ordering revision (zero means absent), never a caller fence."]
     pub version: u64,
-    #[doc = " Immutable checked pack."]
     pub pack: Option<LedgerPackIr>,
-    #[doc = " Explicit exceptions to the zero available floor."]
     pub unrestricted_accounts: Vec<String>,
-    #[doc = " Only heads touched by this operation."]
     pub balances: BTreeMap<QuantityKey, QuantityBalance>,
-    #[doc = " Named reservation, when resolving."]
     pub reservation: Option<QuantityReservation>,
-    #[doc = " Named original posting and its reversal state, when reversing."]
     pub original: OriginalPostingState,
-    #[doc = " Whether the new reservation or posting identity already exists."]
     pub identity_exists: bool,
 }
 
-#[doc = " Mutations to apply atomically with facts, events, effects and the receipt."]
 #[derive(Debug, Clone)]
 pub struct QuantityPlan {
-    #[doc = " Next ledger ordering revision."]
     pub version: u64,
-    #[doc = " All changed heads (also append one history row per head)."]
     pub balances: BTreeMap<QuantityKey, QuantityBalance>,
-    #[doc = " New, partially resolved or terminal reservation."]
     pub reservation: Option<(String, QuantityReservation)>,
-    #[doc = " Immutable posting to append."]
     pub posting: Option<(String, QuantityPosting)>,
 }
 
@@ -191,10 +125,6 @@ fn identity(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.trim() == id
 }
 
-#[doc = " Check resource bounds before invoking the shared pack checker."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Unsupported or excessive definitions are refused."]
 pub fn check_quantity_pack_bounds(pack: &LedgerPackIr) -> Result<(), QuantityError> {
     if pack.units.is_empty()
         || pack.units.len() > MAX_QUANTITY_PACK_MEMBERS
@@ -313,12 +243,6 @@ fn open_reservation(state: &QuantityState) -> Result<&QuantityReservation, Quant
         .ok_or(QuantityError::Terminal)
 }
 
-#[doc = " Check the shared envelope, identity and lifecycle order before discovering"]
-#[doc = " dependencies or admitting a vector. Hosts must verify retained records first."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Invalid envelopes, revision overflow, duplicate identities and missing or"]
-#[doc = " terminal reservations refuse before subset selection."]
 pub fn preflight_quantity(
     request: &QuantityRequest,
     state: &QuantityState,
@@ -346,11 +270,6 @@ pub fn preflight_quantity(
     Ok(version)
 }
 
-#[doc = " Reconstruct the exact vector to be admitted, using the immutable pack or"]
-#[doc = " stored reservation/original. This performs no time-dependent mutation."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Bad templates, inputs, missing state and MIN/overflow refuse."]
 pub fn quantity_legs(
     request: &QuantityRequest,
     state: &QuantityState,
@@ -600,11 +519,6 @@ fn balance_dependencies(
     Ok(keys)
 }
 
-#[doc = " Exact balance dependencies: mutations and declared funding reads, excluding"]
-#[doc = " zero-effect legs and pending incoming quantity that provides no funding."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Invalid templates, subsets or arithmetic refuse."]
 pub fn quantity_balance_keys(
     request: &QuantityRequest,
     state: &QuantityState,
@@ -616,13 +530,6 @@ pub fn quantity_balance_keys(
     balance_dependencies(&quantity_legs(request, state)?, state, &request.operation)
 }
 
-#[doc = " Admit a complete vector against version-fenced current heads and injected"]
-#[doc = " trusted time. The declared account funding policy determines its outgoing"]
-#[doc = " requirement, including the funded remainder after partial resolution."]
-#[doc = " At the deadline only expire may resolve."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Typed arithmetic, CAS, conservation, availability and lifecycle refusals."]
 #[allow(
     clippy::too_many_lines,
     reason = "closed quantity operations share one atomic admission algorithm"

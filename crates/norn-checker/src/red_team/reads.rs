@@ -1,11 +1,3 @@
-#![doc = " Governed/protected entity read-policy coverage check (`RED-TEAM-1`)."]
-#![doc = ""]
-#![doc = " Flags any non-system object type that is write-governed (targeted by a"]
-#![doc = " non-read `AccessIR` rule or written by an access-governed action) or carries"]
-#![doc = " `protected` / marked properties (directly or inherited), yet has no explicit"]
-#![doc = " `norn.read` policy rule covering it (directly, via supertype/interface"]
-#![doc = " lineage, or via a generic entitlement rule)."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::ActionRoot;

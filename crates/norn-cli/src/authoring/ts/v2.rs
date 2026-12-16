@@ -1,10 +1,3 @@
-#![doc = " `@norn/authoring/v2` modules in the `TypeScript` compile path: a module"]
-#![doc = " importing the v2 SDK compiles with the v2 compiler instead of the v1"]
-#![doc = " definition and flow compilers, and lowers to the same canonical envelope"]
-#![doc = " stream, so `norn compile`, `norn check --source`, `norn test` and"]
-#![doc = " `norn dev` all take it. `--client-out` renders the typed client module of"]
-#![doc = " the compiled v2 definitions."]
-
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -85,8 +78,6 @@ fn with_active_base<T>(active: Option<Arc<ActiveBaseObjects>>, run: impl FnOnce(
     run()
 }
 
-#[doc = " Bind external base object schemas extracted from `context_json`'s `base`"]
-#[doc = " array for v2 compilation during `run`."]
 pub(crate) fn with_base_context_json<T>(context_json: &str, run: impl FnOnce() -> T) -> T {
     if !context_json.contains("\"objectType\"") {
         return run();
@@ -111,8 +102,6 @@ pub(crate) fn with_base_context_json<T>(context_json: &str, run: impl FnOnce() -
     with_active_base(active, run)
 }
 
-#[doc = " Bind external base object schemas extracted from raw base artifact envelopes"]
-#[doc = " for v2 compilation during `run`."]
 pub(crate) fn with_base_raw_artifacts<T>(
     base_artifacts: &[Box<RawValue>],
     run: impl FnOnce() -> T,
@@ -149,7 +138,6 @@ pub(crate) fn with_base_raw_artifacts<T>(
     with_active_base(active, run)
 }
 
-#[doc = " Cache key distinguishing v2 compilations with active external base objects."]
 pub(super) fn base_objects_cache_key() -> Option<String> {
     ACTIVE_BASE_OBJECTS.with(|slot| {
         slot.borrow()
@@ -170,7 +158,6 @@ fn current_v2_options() -> v2::Options {
     }
 }
 
-#[doc = " Splits module roots into v2 modules and every other module, keeping order."]
 pub(super) fn partition<'a>(
     program: &AuthoringProgram,
     roots: &[&'a str],
@@ -181,9 +168,6 @@ pub(super) fn partition<'a>(
         .partition(|vpath| v2::is_v2_module(program, vpath))
 }
 
-#[doc = " Compiles every v2 root and emits its envelopes; returns per-module failures."]
-#[doc = " Roots that import one another by relative specifier compile together as"]
-#[doc = " one module graph; every other root compiles on its own."]
 pub(super) fn compile(
     program: &AuthoringProgram,
     roots: &[&str],
@@ -241,7 +225,6 @@ pub(super) fn compile(
     Ok(failures)
 }
 
-#[doc = " One failure of a module (or module graph) of `files`."]
 fn failure(files: &[&str], display: &dyn Fn(&str) -> String, diagnostics: &Value) -> Value {
     let paths: Vec<String> = files.iter().map(|file| display(file)).collect();
     match paths.as_slice() {
@@ -250,8 +233,6 @@ fn failure(files: &[&str], display: &dyn Fn(&str) -> String, diagnostics: &Value
     }
 }
 
-#[doc = " The file of a module graph that declared `artifact`, or the one declaring"]
-#[doc = " its namespace's domain; `None` for a single-file module."]
 fn declaring_file<'a>(artifact: &Value, modules: &'a BTreeMap<String, String>) -> Option<&'a str> {
     let kind = artifact.get("kind").and_then(Value::as_str)?;
     let id = artifact.get("artifactId").and_then(Value::as_str)?;
@@ -271,7 +252,6 @@ pub(crate) struct ClientArgs {
     pub(crate) client_out: Option<PathBuf>,
 }
 
-#[doc = " Compiles `args` and, with `--client-out`, writes the typed client of its v2 envelopes."]
 pub(crate) fn compile_with_client(
     args: &CompileArgs,
     boundary_root: Option<&Path>,

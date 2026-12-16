@@ -1,37 +1,3 @@
-#![doc = " The additive `norn.v2/1.0.0` clauses of a v2 action beyond its writes and"]
-#![doc = " guards, each defaulting to empty so a declaration without them commits"]
-#![doc = " exactly as before:"]
-#![doc = ""]
-#![doc = " - `action.systemParams`: the verified caller (`__norn_actor_id`), the"]
-#![doc = "   turn's logical time (`__norn_now`) and its calendar date in the domain's"]
-#![doc = "   declared IANA timezone (UTC by default, `__norn_today`),"]
-#![doc = "   bound as program parameters. Caller input naming any `__norn_` key is"]
-#![doc = "   refused, so none of them can be spoofed."]
-#![doc = " - Reviewed, effective-dated settings: every admitted `setting` artifact"]
-#![doc = "   answers `ReadSetting` with the one version active on the read date."]
-#![doc = " - `action.linkWrites`: set a link of a bound object to another binding or"]
-#![doc = "   to an evaluated target id, replacing its previous targets. An evaluated"]
-#![doc = "   target is authorized and cleared before its existence can answer, and"]
-#![doc = "   the target row and the link set it replaces are fenced in the commit."]
-#![doc = " - `action.transfers`, `action.commands`, `action.timers` and"]
-#![doc = "   `action.acceptReceipt` ([`clauses`]): conserved ledger moves, outbox"]
-#![doc = "   commands, timers and an authenticated receipt, all in the one commit."]
-#![doc = "   `action.ownedRows` replaces owned child rows in the same commit"]
-#![doc = "   (`v2_owned_rows`)."]
-#![doc = " - `quantityEffects`: an entry naming a `template` posts one transfer whose"]
-#![doc = "   amounts the core evaluates; the host's quantity ledger prepares it and"]
-#![doc = "   enforces conservation and unit balance in the same commit. An entry"]
-#![doc = "   naming a written ledger property, or an `action.transfers` move of its"]
-#![doc = "   ledger, is governed by its ledger law; any other entry refuses the call."]
-#![doc = " - `unique` and `noOverlap` ([`constraints`]): the post-state of a binding"]
-#![doc = "   may not repeat another row's key, nor overlap another row's interval."]
-#![doc = " - `makerChecker`: the caller may not be the requester recorded on the"]
-#![doc = "   bound object."]
-#![doc = " - `commands` and `timers`: outbox commands and timers enqueued atomically."]
-#![doc = ""]
-#![doc = " Every program these clauses evaluate joins the action's IFC summary as a"]
-#![doc = " decision input, and every field a constraint reads joins `commit_pc`."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::admission::ActionFlows;
@@ -85,7 +51,6 @@ const MAX_LINK_TARGETS: usize = 64;
 const MAX_LINK_KEY_BYTES: u64 = 4_096;
 pub(super) const MAX_PREDICATE_BYTES: u64 = 1 << 20;
 
-#[doc = " The additive clauses of one v2 action extension."]
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Clauses {
@@ -142,18 +107,11 @@ struct QuantityDecl {
     template: Option<String>,
     #[serde(default)]
     parameters: BTreeMap<String, AmountDecl>,
-    #[doc = " Every other member: `binding` and `property` of a written ledger"]
-    #[doc = " property, or the declaration of an effect this host does not execute."]
     #[serde(flatten)]
     shape: BTreeMap<String, norn_ir::JsonValue>,
 }
 
 impl QuantityDecl {
-    #[doc = " The template this entry posts; `None` for a written ledger property,"]
-    #[doc = " which its ledger law governs as a write law."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " An entry that is none of these, nor an `action.transfers` move."]
     fn posting<X>(&self) -> Result<Option<&str>, Refused<X>> {
         let shape: Vec<&str> = self.shape.keys().map(String::as_str).collect();
         if let (Some(template), []) = (&self.template, shape.as_slice()) {
@@ -222,7 +180,6 @@ struct TimerDecl {
 type Fields = Vec<(String, Rule)>;
 type Amounts = Vec<(String, u8, Rule)>;
 
-#[doc = " The clauses with every program they evaluate admitted."]
 pub(super) struct Admitted<'c> {
     clauses: &'c Clauses,
     effects: clauses::Planned<'c>,
@@ -232,15 +189,12 @@ pub(super) struct Admitted<'c> {
     timers: Vec<Fields>,
 }
 
-#[doc = " What the clauses add to the commit."]
 #[derive(Default)]
 pub(super) struct Staged {
     pub(super) links: Vec<LinkWrite>,
     pub(super) quantity: Option<(QuantityRequest, String)>,
     pub(super) effects: Vec<Effect<JsonObject, JsonObject>>,
     pub(super) function_commands: Vec<FactWrite>,
-    #[doc = " Link targets the commit reads but does not write, fenced at the"]
-    #[doc = " version their authorization and existence were decided on."]
     pub(super) reads: Vec<FactExpectation>,
 }
 
@@ -263,7 +217,6 @@ impl Clauses {
         })
     }
 
-    #[doc = " Refuse caller input that names a system parameter."]
     pub(super) fn refuse_spoofed<X>(input: &JsonObject) -> Result<(), Refused<X>> {
         match input.keys().find(|name| name.starts_with(SYSTEM_PREFIX)) {
             Some(name) => Err(invalid(name)),
@@ -271,7 +224,6 @@ impl Clauses {
         }
     }
 
-    #[doc = " Bind every declared system parameter from the verified call."]
     pub(super) fn bind_system<X>(
         &self,
         call: &super::ActionCall<'_>,
@@ -298,13 +250,10 @@ impl Clauses {
         Ok(())
     }
 
-    #[doc = " The calendar date of `millis` in this action's declared IANA timezone"]
-    #[doc = " (UTC when omitted), used for `__norn_today` and effective-dated settings."]
     pub(super) fn today<X>(&self, millis: u64) -> Result<Date, Refused<X>> {
         today_in(millis, self.action.timezone.as_deref())
     }
 
-    #[doc = " Admit every program the clauses evaluate under the action's `env`."]
     pub(super) fn admit<X>(&self, env: &CoreEnv) -> Result<Admitted<'_>, Refused<X>> {
         let fields = |payload: &BTreeMap<String, RulePayloadV3>| {
             payload
@@ -369,7 +318,6 @@ impl Clauses {
         })
     }
 
-    #[doc = " The caller may not check what they requested."]
     pub(super) fn check_makers<X>(&self, actor: &str, bound: &[Bound]) -> Result<(), Refused<X>> {
         for decl in &self.maker_checker {
             let row = binding(bound, &decl.binding)?;
@@ -391,7 +339,6 @@ impl Clauses {
         Ok(())
     }
 
-    #[doc = " The labels of every field a constraint or maker-checker reads."]
     fn constraint_labels(
         &self,
         catalog: &LabelCatalog,
@@ -442,7 +389,6 @@ impl Clauses {
 }
 
 impl Admitted<'_> {
-    #[doc = " Every program the clauses evaluate."]
     pub(super) fn rules(&self) -> impl Iterator<Item = &Rule> {
         self.links
             .iter()
@@ -457,7 +403,6 @@ impl Admitted<'_> {
             .chain(self.effects.rules())
     }
 
-    #[doc = " Sources are governed even when no scalar property changes."]
     pub(super) fn link_sources(&self) -> std::collections::BTreeSet<&str> {
         self.clauses
             .action
@@ -467,12 +412,10 @@ impl Admitted<'_> {
             .collect()
     }
 
-    #[doc = " The binding an accepted receipt writes onto, if any."]
     pub(super) fn receipt_binding(&self) -> Option<&str> {
         self.effects.receipt_binding()
     }
 
-    #[doc = " Authenticate the accepted receipt, if any, into writes onto its binding."]
     pub(super) fn accept<H: CellHost + ?Sized>(
         &self,
         host: &H,
@@ -483,7 +426,6 @@ impl Admitted<'_> {
         self.effects.accept(host, action_id, input, bound)
     }
 
-    #[doc = " Register receipt-written properties so law framing never skips them."]
     pub(super) fn register_receipt_writes(&self, action_writes: &mut Writes) {
         for (binding, prop) in self.effects.receipt_writes() {
             action_writes
@@ -500,8 +442,6 @@ impl Admitted<'_> {
         }
     }
 
-    #[doc = " Extra paths (`action.transfers` balances and link-derived egress ids)"]
-    #[doc = " to include in the pre-commit IFC snapshot."]
     pub(super) fn snapshot_paths(
         &self,
         slice: &[SliceDeclaration],
@@ -527,8 +467,6 @@ impl Admitted<'_> {
         paths
     }
 
-    #[doc = " Join every evaluated program, transfer balance markings, receipt write"]
-    #[doc = " sites/sinks, and constraint fields into `summary`."]
     pub(super) fn summarize_into<H: CellHost + ?Sized>(
         &self,
         summary: &mut IfcSummary,
@@ -607,7 +545,6 @@ impl Admitted<'_> {
         Ok(())
     }
 
-    #[doc = " Enforce public/egress IFC on outbound commands and timers."]
     pub(super) fn check_egress<H: CellHost + ?Sized>(
         &self,
         (slice, bound): (&[SliceDeclaration], &[Bound]),
@@ -625,8 +562,6 @@ impl Admitted<'_> {
         )
     }
 
-    #[doc = " Evaluate the clauses into link writes, one transfer, and effects,"]
-    #[doc = " checking every `action.transfers` move against the `pending` post-state."]
     pub(super) fn stage<H: CellHost + ?Sized>(
         &self,
         call: &super::ActionCall<'_>,
@@ -752,17 +687,11 @@ enum Target<'a> {
     Bound(&'a FactKey),
 }
 
-#[doc = " The caller's authority over a link write's evaluated target: its read"]
-#[doc = " grant and clearance, checked before the target's existence answers."]
 pub(super) struct TargetGate<'a> {
     pub(super) gate: &'a Gate<'a>,
     pub(super) clearance: Clearance<'a>,
 }
 
-#[doc = " Set `decl.link` of its source to `target`, removing its other targets."]
-#[doc = " An evaluated target answers not found whether it is absent, ungranted or"]
-#[doc = " labelled above the caller's clearance; the complete link set replaced is"]
-#[doc = " recorded so the commit fences it."]
 fn set_link<H: CellHost + ?Sized>(
     (view, access): (&View<'_, H>, &TargetGate<'_>),
     bound: &[Bound],
@@ -834,7 +763,6 @@ fn set_link<H: CellHost + ?Sized>(
     Ok(())
 }
 
-#[doc = " Refuse, as not found, a caller uncleared for `key`'s type or occurrence."]
 fn target_cleared<H: CellHost + ?Sized>(
     host: &H,
     key: &FactKey,
@@ -870,7 +798,6 @@ fn binding<'b, X>(bound: &'b [Bound], name: &str) -> Result<&'b Bound, Refused<X
         .ok_or_else(|| unwired(&format!("undeclared binding {name}")))
 }
 
-#[doc = " `value` as an exact unscaled integer at `scale`."]
 fn unscaled(value: &Value, scale: u8) -> Option<String> {
     let (mantissa, own) = if let Value::Int(n) = value {
         (i128::from(*n), 0)
@@ -883,8 +810,6 @@ fn unscaled(value: &Value, scale: u8) -> Option<String> {
     mantissa.checked_mul(factor).map(|n| n.to_string())
 }
 
-#[doc = " The calendar date of `millis` since the epoch in `timezone` (UTC when `None`),"]
-#[doc = " using the pinned offline IANA timezone database."]
 pub(crate) fn today_in<X>(millis: u64, timezone: Option<&str>) -> Result<Date, Refused<X>> {
     let Some(tz) = timezone else {
         return today(millis);
@@ -898,7 +823,6 @@ pub(crate) fn today_in<X>(millis: u64, timezone: Option<&str>) -> Result<Date, R
         .ok_or_else(|| unwired("the turn date is out of range"))
 }
 
-#[doc = " The UTC calendar date of `millis` since the epoch."]
 pub(crate) fn today<X>(millis: u64) -> Result<Date, Refused<X>> {
     let days = millis
         .checked_div(MILLIS_PER_DAY)
@@ -914,7 +838,6 @@ pub(crate) fn today<X>(millis: u64) -> Result<Date, Refused<X>> {
         .ok_or_else(|| unwired("the turn date is out of range"))
 }
 
-#[doc = " The UTC date of an ISO date or of a full RFC 3339 instant."]
 fn utc_date(text: &str) -> Option<Date> {
     if let Some(date) = Date::parse(text) {
         return Some(date);
@@ -928,10 +851,6 @@ fn utc_date(text: &str) -> Option<Date> {
     )
 }
 
-#[doc = " One admitted `setting` artifact as an effective-dated version of its key."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " An effective date that is not an ISO date or RFC 3339 instant."]
 pub(super) fn setting_version(root: SettingRoot) -> Result<(String, V2Setting), String> {
     let date = |text: &str| utc_date(text).ok_or_else(|| format!("{text} is not a date"));
     let to = root.effective_to.as_deref().map(date).transpose()?;
@@ -945,8 +864,6 @@ pub(super) fn setting_version(root: SettingRoot) -> Result<(String, V2Setting), 
     ))
 }
 
-#[doc = " The settings `core` reads, typed by its reads, as of `today`; `None`"]
-#[doc = " when a version's value does not decode at its read's type."]
 pub(crate) fn settings(policy: &V2Policy, core: &AdmittedCore, today: Date) -> Option<Settings> {
     let mut versions = BTreeMap::new();
     for (key, ty) in core.settings() {

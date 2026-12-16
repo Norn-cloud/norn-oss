@@ -1,9 +1,3 @@
-#![doc = " `OpenAPI` projections of canonical IR and checker wire contracts."]
-#![doc = ""]
-#![doc = " Definition artifacts stay as raw JSON at runtime so exact numeric literals"]
-#![doc = " survive reads. This module only supplies schemas for those bytes and typed"]
-#![doc = " DTOs for the checker's stable JSON documents."]
-
 use serde::Serialize;
 use serde_json::{Value, json};
 use utoipa::openapi::schema::{
@@ -12,8 +6,6 @@ use utoipa::openapi::schema::{
 };
 use utoipa::{Modify, ToSchema};
 
-#[doc = " The schemas that are not expressible by `ToSchema` alone: canonical Norn IR"]
-#[doc = " definitions and the install response unions."]
 pub(crate) struct ContractSchemas;
 
 impl Modify for ContractSchemas {
@@ -559,8 +551,6 @@ fn artifact_envelope_schemas() -> Vec<(String, Schema)> {
     schemas
 }
 
-#[doc = " The action input object, with the action boundary's decimal wire rule:"]
-#[doc = " the generic exact value schema alone does not say that decimals are text."]
 #[allow(
     clippy::expect_used,
     reason = "the runtime object schema is a static schemars schema"
@@ -583,9 +573,6 @@ fn action_input_component() -> Value {
     schema
 }
 
-#[doc = " Project a canonical Schemars root and its `$defs` into `OpenAPI` components."]
-#[doc = " Callers choose stable root and nested names so they can compose definitions"]
-#[doc = " from multiple canonical sources without collisions."]
 #[allow(
     clippy::expect_used,
     reason = "canonical IR schemas are projected during OpenAPI document generation"

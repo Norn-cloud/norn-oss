@@ -1,10 +1,3 @@
-#![doc = " T2 policy admission: parse and strictly validate compiled policies against"]
-#![doc = " the composed schema."]
-#![doc = ""]
-#![doc = " Only policies compiled from `AccessIR` are admitted: admission is"]
-#![doc = " crate-private, so hand-written Cedar cannot bypass the mandatory scope"]
-#![doc = " conjunct."]
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -16,24 +9,15 @@ use crate::narrow::SchemaNarrower;
 
 const NARROW_VALIDATION_THRESHOLD: usize = 4;
 
-#[doc = " One compiled Cedar policy: its id and source text."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledPolicy {
     pub(crate) id: String,
-    #[doc = " Source `AccessIR` policy identity. Kept separately because Cedar ids"]
-    #[doc = " combine this with the rule id and the source ids need not be splittable."]
     pub(crate) source_policy_id: String,
-    #[doc = " Source `AccessIR` rule identity."]
     pub(crate) source_rule_id: String,
-    #[doc = " Cedar resource entity type pinned in the policy head."]
     pub(crate) resource_type: String,
-    #[doc = " `AccessIR` action ids pinned in the policy head."]
     pub(crate) actions: Vec<String>,
     pub(crate) text: String,
-    #[doc = " Validation-only policy pinning the three `scope` types to"]
-    #[doc = " `Norn::Scope`; never admitted."]
     pub(crate) scope_probe: String,
-    #[doc = " Whether this generated policy reads the PDP-owned relationship signal."]
     pub(crate) uses_entitlements: bool,
 }
 
@@ -72,8 +56,6 @@ impl CompiledPolicy {
     }
 }
 
-#[doc = " Compact metadata retained per admitted policy after validation completes."]
-#[doc = " Drops `text`, `scope_probe`, `resource_type`, and `actions`."]
 #[derive(Debug)]
 struct AdmittedPolicyMeta {
     id: Arc<str>,
@@ -90,37 +72,26 @@ struct ValidatedPolicySetInner {
     uses_entitlements: bool,
 }
 
-#[doc = " A policy set that parsed and passed strict Cedar validation against an"]
-#[doc = " [`AuthzSchema`] with no errors and no warnings."]
-#[doc = ""]
-#[doc = " This is the input the kernel PDP evaluates; the runtime schema it"]
-#[doc = " was validated against travels with it so request validation uses the same"]
-#[doc = " schema while dropping admission-only validator and narrower state."]
-#[doc = " Policies keep compile order. Cloning is O(1) via shared ownership."]
 #[derive(Debug, Clone)]
 pub struct ValidatedPolicySet {
     inner: Arc<ValidatedPolicySetInner>,
 }
 
 impl ValidatedPolicySet {
-    #[doc = " Number of policies."]
     #[must_use]
     pub fn len(&self) -> usize {
         self.inner.policies.len()
     }
 
-    #[doc = " Whether the set is empty. An empty set denies every request."]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.inner.policies.is_empty()
     }
 
-    #[doc = " Policy ids in compile order."]
     pub fn policy_ids(&self) -> impl Iterator<Item = &str> {
         self.inner.policies.iter().map(|policy| policy.id.as_ref())
     }
 
-    #[doc = " Source `AccessIR` identities for one exact Cedar policy id."]
     pub(crate) fn source_ids(&self, cedar_policy_id: &str) -> Option<(&str, &str)> {
         let policy = self
             .inner
@@ -132,8 +103,6 @@ impl ValidatedPolicySet {
         ))
     }
 
-    #[doc = " The whole set as Cedar source text, in compile order, one blank line"]
-    #[doc = " between policies. Deterministic; used for goldens and receipts."]
     #[must_use]
     pub fn to_cedar(&self) -> String {
         let texts: Vec<String> = self
@@ -193,8 +162,6 @@ fn parse_policy_into(
     }
 }
 
-#[doc = " Parse every compiled policy, then validate the set in strict mode. Every"]
-#[doc = " finding is collected; any finding rejects the whole set."]
 pub(crate) fn admit(
     schema: &AuthzSchema,
     policies: Vec<CompiledPolicy>,
@@ -513,8 +480,6 @@ fn validate_probes_against<'a>(
     Ok(())
 }
 
-#[doc = " The validator reports per policy in no promised order; sort so a rejection"]
-#[doc = " is deterministic."]
 pub(crate) fn sort_diagnostics(diagnostics: &mut [AuthzDiagnostic]) {
     diagnostics.sort_by(|left, right| {
         (left.policy_id.as_deref(), left.code, left.message.as_str()).cmp(&(

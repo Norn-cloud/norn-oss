@@ -1,26 +1,16 @@
-#[doc = " The checker tier a code belongs to (2026-08-27 ruling, \"Tiers\")."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tier {
-    #[doc = " Authoring syntax, names, advisory types, module resolution, limits."]
     T0,
-    #[doc = " Builder construction (arguments, enums, ranges, local ids, ZEN parse)."]
     T1,
-    #[doc = " Per-artifact IR validation."]
     T2,
-    #[doc = " Artifact-set and graph semantics."]
     T3,
-    #[doc = " BAC plan (compatibility diff, monotonicity, approvals)."]
     T4,
-    #[doc = " Activation (re-run T2–T4 on exact bytes, verify plan and evidence)."]
     T5,
-    #[doc = " Runtime/commit (input validation, scope, CAS, idempotency, receipts)."]
     T6,
-    #[doc = " Gateway/edge."]
     T7,
 }
 
 impl Tier {
-    #[doc = " The tier label (`\"T2\"`)."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

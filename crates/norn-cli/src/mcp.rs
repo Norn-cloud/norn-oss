@@ -1,4 +1,3 @@
-#![doc = " Stdio adapter over the human command catalog; unavailable backends are absent."]
 use norn_api::{
     mcp::{Backend, CallOutput, Session},
     refusal::Refusal,
@@ -30,8 +29,6 @@ fn platform_tools() -> Result<Vec<McpTool>, String> {
 
 struct Human {
     workspace_root: Option<PathBuf>,
-    #[doc = " Server-filled `PRIVACY-4` marking clearance for the session principal."]
-    #[doc = " Never populated from untrusted MCP tool arguments."]
     caller_clearance: BTreeSet<String>,
 }
 
@@ -44,7 +41,6 @@ impl Human {
         }
     }
 
-    #[doc = " Serve every call against `root`, resolved once when the session starts."]
     const fn with_workspace(root: PathBuf) -> Self {
         Self {
             workspace_root: Some(root),
@@ -268,8 +264,6 @@ fn serve_io(
     Ok(())
 }
 
-#[doc = " The stdio session: the catalog plus `norn_check_answerable` and the"]
-#[doc = " authoring-loop `initialize` instructions."]
 fn serving_session_for(workspace_root: &Path) -> Result<Session, Refusal> {
     let mut tools = platform_tools().map_err(Refusal::host)?;
     tools.push(norn_checker_wasm::check_answerable_tool());

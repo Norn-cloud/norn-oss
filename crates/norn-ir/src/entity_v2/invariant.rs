@@ -31,7 +31,6 @@ pub enum ConstraintClass {
 }
 
 impl ConstraintClass {
-    #[doc = " Whether this is the historical integrity default."]
     #[must_use]
     pub const fn is_integrity(&self) -> bool {
         matches!(self, Self::Integrity)
@@ -48,7 +47,6 @@ impl ConstraintClass {
 pub struct InvariantId(#[schemars(regex(pattern = MEMBER_ID_PATTERN))] pub String);
 
 impl InvariantId {
-    #[doc = " The id as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -75,8 +73,6 @@ crate::members::ir_types! {
 }
 
 impl Invariant {
-    #[doc = " An embedded rule may omit the owner inferred from its enclosing object."]
-    #[doc = " Explicit slices must name exactly that same required snapshot."]
     #[must_use]
     pub fn binds_owner(&self, owner: &str) -> bool {
         match self.rule.slice.as_slice() {
@@ -91,7 +87,6 @@ impl Invariant {
         }
     }
 
-    #[doc = " Qualified identity used when an object-local rule joins standalone laws."]
     #[must_use]
     pub fn law_id(owner: &str, id: &str) -> String {
         let (prefix, name) = owner.rsplit_once('.').unwrap_or(("", owner));
@@ -110,7 +105,6 @@ impl Invariant {
         output
     }
 
-    #[doc = " The implicit binding passed to standalone law evaluators."]
     #[must_use]
     pub fn snapshot(owner: crate::ObjectTypeName) -> crate::SliceDeclaration {
         crate::SliceDeclaration {

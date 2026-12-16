@@ -1,5 +1,3 @@
-#![doc = " The runtime refusal taxonomy."]
-
 use std::{collections::BTreeMap, fmt};
 
 use norn_ir::RuntimeValue;
@@ -12,28 +10,19 @@ use crate::decision_commit::DecisionRefusal;
 use crate::limits::IngressLimitExceeded;
 use crate::receipt_binding::ReceiptRefusal;
 
-#[doc = " The category of a refusal: what the caller can do about it."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RefusalCategory {
-    #[doc = " The target does not exist for this actor (absent or invisible)."]
     Visibility,
-    #[doc = " The actor may see the target but may not do this."]
     Permission,
-    #[doc = " The request is well-formed, but the current state does not allow it."]
     Precondition,
-    #[doc = " State changed concurrently, or a retry does not match the original."]
     Conflict,
-    #[doc = " The request or decision output is malformed or undeclared."]
     Invalid,
-    #[doc = " A resource limit of the limit profile was exceeded."]
     Limit,
-    #[doc = " The host failed; nothing was committed. Never carries details."]
     Internal,
 }
 
 impl RefusalCategory {
-    #[doc = " The wire name of the category."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -54,25 +43,17 @@ impl fmt::Display for RefusalCategory {
     }
 }
 
-#[doc = " The fixed message of every visibility refusal."]
 pub const NOT_FOUND_MESSAGE: &str = "not found";
-#[doc = " The fixed message of every internal refusal."]
 pub const INTERNAL_MESSAGE: &str = "the cell could not complete the request; nothing was committed";
 
-#[doc = " The safe, stable form of one refusal: `{code, category, message}`."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Refusal {
-    #[doc = " Stable machine-readable code."]
     pub code: String,
-    #[doc = " What the caller can do about it."]
     pub category: RefusalCategory,
-    #[doc = " A message safe to show the caller."]
     pub message: String,
-    #[doc = " Definition-derived law and operands, when the refusal identifies them."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<RefusalReason>,
-    #[doc = " Only engine-defined stale preparation/concurrency paths permit retry."]
     #[serde(default, skip_serializing_if = "is_false")]
     pub retryable: bool,
 }
@@ -88,8 +69,6 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl Refusal {
-    #[doc = " A refusal with `message`; visibility and internal refusals always get"]
-    #[doc = " their fixed message instead."]
     #[must_use]
     pub fn new(code: &str, category: RefusalCategory, message: impl fmt::Display) -> Self {
         let message = match category {
@@ -117,14 +96,11 @@ impl fmt::Display for Refusal {
     }
 }
 
-#[doc = " A kernel refusal type that maps into the taxonomy."]
 pub trait Refusable {
-    #[doc = " The refusal's safe, stable form."]
     fn refusal(&self) -> Refusal;
 }
 
 impl<X> CommitError<X> {
-    #[doc = " Stable machine-readable code of the refusal."]
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
@@ -169,7 +145,6 @@ impl<X> CommitError<X> {
         }
     }
 
-    #[doc = " The refusal's category."]
     #[must_use]
     pub const fn category(&self) -> RefusalCategory {
         match self {
@@ -265,7 +240,6 @@ impl<X> Refusable for CommitError<X> {
 }
 
 impl<X> DecisionRefusal<X> {
-    #[doc = " The refusal's category."]
     #[must_use]
     pub const fn category(&self) -> RefusalCategory {
         match self {
@@ -317,7 +291,6 @@ impl<X> Refusable for DecisionRefusal<X> {
 }
 
 impl<X> ActionRefusal<X> {
-    #[doc = " The refusal's category."]
     #[must_use]
     pub const fn category(&self) -> RefusalCategory {
         match self {
@@ -352,7 +325,6 @@ impl<X> Refusable for ActionRefusal<X> {
 }
 
 impl<R: Refusable> StepError<R> {
-    #[doc = " Stable machine-readable code, preserving a rejected domain's code."]
     #[must_use]
     pub fn code(&self) -> String {
         match self {
@@ -363,7 +335,6 @@ impl<R: Refusable> StepError<R> {
         }
     }
 
-    #[doc = " The refusal's category."]
     #[must_use]
     pub fn category(&self) -> RefusalCategory {
         match self {

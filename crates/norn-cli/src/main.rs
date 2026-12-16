@@ -1,4 +1,3 @@
-#![doc = " Native entrypoint for the same checker ABI used by typed TypeScript authoring."]
 use std::io::{Read as _, Write as _};
 mod authoring;
 mod cache;
@@ -117,7 +116,6 @@ pub(crate) struct CheckArtifactArgs {
 }
 
 impl CheckArgs {
-    #[doc = " The effective output format (`--json` selects `json`)."]
     pub(crate) const fn output_format(&self) -> check_render::CheckFormat {
         if self.output.json {
             check_render::CheckFormat::Json
@@ -199,7 +197,6 @@ pub(crate) enum Command {
     },
 }
 
-#[doc = " Runs `norn check` and returns the raw checker JSON report."]
 #[cfg(test)]
 pub(crate) fn run_check_args(args: &CheckArgs) -> authoring::CommandOutput {
     run_check_args_with_boundary(args, None, None).output
@@ -460,7 +457,6 @@ fn walk_source_tree(
     Ok(())
 }
 
-#[doc = " HOST-TREE-1: read every counted file below `root` and digest the tree."]
 #[cfg(unix)]
 fn source_digest(root: &Path) -> Result<String, String> {
     let target: PathBuf = root.components().collect();
@@ -627,7 +623,6 @@ fn main() -> ExitCode {
 
 #[cfg(all(test, unix))]
 mod tests {
-    #![doc = " HOST-TREE-EXCLUDE: the walk's exclusion order (Core 07, HOST-TREE-1)."]
     use super::test_support::TempWorkspace;
     use norn_testkit::hegel::generators as gs;
 
@@ -635,7 +630,7 @@ mod tests {
     fn tree(name: &str) -> TempWorkspace {
         let workspace = TempWorkspace::new(name).unwrap();
         workspace
-            .write("src/lib.rs", "#![doc = \" crate\"]\n")
+            .write("src/lib.rs", "pub struct Example;\n")
             .unwrap();
         workspace
     }

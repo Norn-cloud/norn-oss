@@ -1,6 +1,3 @@
-#![doc = " Observe post-state laws against all contributing source declarations."]
-#![doc = " Framing proves the row unchanged, never that a source is complete."]
-
 use super::super::super::v2_commit::{LawObservation, WriteLaw};
 use super::super::super::v2_lcwa::{SliceClosure, evaluate_slice_closure};
 use super::{
@@ -13,9 +10,6 @@ fn is_framed(framed: &Framed, row: &Bound, rule: &Rule) -> bool {
 }
 
 impl<H: CellHost + ?Sized> View<'_, H> {
-    #[doc = " Explicit link targets are resolved after initial clearance. Record"]
-    #[doc = " post-state occurrences under distinct aliases so pre-state reads of"]
-    #[doc = " the same path remain fenced and labelled independently."]
     pub(in crate::action_commit::v2_exec) fn post_link_reads(
         &self,
         bound: &[Bound],
@@ -58,10 +52,6 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         Ok(())
     }
 
-    #[doc = " Unframed post-state write laws of written rows, refusing link-mutated reads."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " An alias-less/unadmitted law, bad timezone, or a law reading a mutated link property."]
     pub(in crate::action_commit::v2_exec) fn laws(
         &self,
         bound: &[Bound],
@@ -135,8 +125,6 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         Ok(laws)
     }
 
-    #[doc = " Intersect every contributing mapping, including linked rows. Only an"]
-    #[doc = " entirely closed intersection can use the native (closed) verdict."]
     fn law_coverage(&self, owner: &ObjectTypeName, rule: &Rule, now_ms: u64) -> SliceCoverage {
         let mut types = BTreeSet::from([owner]);
         for path in rule.reads.keys() {

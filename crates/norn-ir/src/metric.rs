@@ -1,8 +1,3 @@
-#![doc = " Declarative BI metric interchange contracts for OSI 0.1.1 and Apache Ossie 0.2.0."]
-#![doc = ""]
-#![doc = " Paths are relative to each measure's object type. Units are inferred from"]
-#![doc = " effective property types; money binds the separate ontology currency property."]
-
 use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize};
 
@@ -415,13 +410,11 @@ pub enum FreshnessPolicy {
     },
 }
 
-#[doc = " JSON Schema for the standalone metric vocabulary."]
 #[must_use]
 pub fn metric_ir_schema() -> Schema {
     schema_for!(crate::osi::MetricIR)
 }
 
-#[doc = " JSON Schema for one named metric definition."]
 #[must_use]
 pub fn metric_definition_schema() -> Schema {
     schema_for!(MetricDefinition)

@@ -1,5 +1,3 @@
-#![doc = " Stable diagnostic codes emitted by [`super::validate_ledger_pack`]."]
-
 pub const TOO_MANY_DIAGNOSTICS: &str = "ledger.validation.too_many_diagnostics";
 pub const UNSUPPORTED_IR_VERSION: &str = "ledger.pack.unsupported_ir_version";
 pub const EMPTY_PACK_ID: &str = "ledger.pack.empty_id";

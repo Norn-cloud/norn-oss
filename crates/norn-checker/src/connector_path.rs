@@ -1,13 +1,7 @@
-#![doc = " Parsed JSON value paths shared by connector admission and execution."]
-
 use std::fmt;
 
 use serde_json::Value;
 
-#[doc = " A parsed connector value path."]
-#[doc = ""]
-#[doc = " JSON Pointers are evaluated by `serde_json`; simple paths accept dot"]
-#[doc = " separated object keys and at most one terminal `[index]` per component."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectorValuePath {
     kind: PathKind,
@@ -26,20 +20,13 @@ struct PathComponent {
     index: Option<u64>,
 }
 
-#[doc = " A syntax error in a connector value path."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectorValuePathError {
-    #[doc = " The path or a simple-path component has leading or trailing whitespace."]
     WhitespacePadding,
-    #[doc = " The path contains a control character."]
     ControlCharacter,
-    #[doc = " A dot-separated path has an empty component."]
     EmptyComponent,
-    #[doc = " A JSON Pointer contains a `~` not followed by `0` or `1`."]
     InvalidPointerEscape,
-    #[doc = " An array index has unmatched brackets, trailing content, or multiple indexes."]
     MalformedArrayIndex,
-    #[doc = " An array index is not unsigned ASCII digits or does not fit in `u64`."]
     InvalidArrayIndex,
 }
 
@@ -61,15 +48,6 @@ impl fmt::Display for ConnectorValuePathError {
 impl std::error::Error for ConnectorValuePathError {}
 
 impl ConnectorValuePath {
-    #[doc = " Parse a connector path without resolving it against a particular value."]
-    #[doc = ""]
-    #[doc = " The empty string and `$` select the root for runtime compatibility."]
-    #[doc = " Callers that require a member path must reject those two root forms"]
-    #[doc = " separately."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns an error when the path has invalid whitespace, control"]
-    #[doc = " characters, pointer escapes, dot components, or array-index syntax."]
     pub fn parse(path: &str) -> Result<Self, ConnectorValuePathError> {
         if path.chars().any(char::is_control) {
             return Err(ConnectorValuePathError::ControlCharacter);
@@ -105,7 +83,6 @@ impl ConnectorValuePath {
         })
     }
 
-    #[doc = " Resolve this path against a JSON value."]
     #[must_use]
     pub fn get<'value>(&self, value: &'value Value) -> Option<&'value Value> {
         match &self.kind {

@@ -1,4 +1,3 @@
-#![doc = " Exact quantity derivations cross the action boundary as integer strings."]
 use super::ActionInputDerivation;
 use crate::v2::core::{Block, CoreProgram, Let, Literal, Op, ReadPath};
 use crate::v2::idx::{Idx, IdxVec, ValueId};
@@ -6,7 +5,6 @@ use crate::v2::ty::{CoreType, DecimalTy, widest_decimal};
 use crate::{DecimalLiteral, PropertyId, Rounding};
 
 impl ActionInputDerivation {
-    #[doc = " Recognize only the canonical unscaled calculation on a generated amount field."]
     #[must_use]
     pub fn is_unscaled_amount(&self) -> bool {
         if self.input_required
@@ -31,9 +29,6 @@ impl ActionInputDerivation {
     }
 }
 
-#[doc = " Lowers an exact decimal input field `input.<field>` at `scale` to an exact"]
-#[doc = " scale-0 unscaled decimal [`CoreProgram`], trapping with `RoundingRequired`"]
-#[doc = " if fractional digits exceed `scale`."]
 #[must_use]
 pub fn decimal_to_unscaled_core(field: &str, scale: usize) -> CoreProgram {
     let scale_u8 = u8::try_from(scale).unwrap_or(18).min(18);

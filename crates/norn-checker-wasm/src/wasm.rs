@@ -1,7 +1,3 @@
-#![doc = " The JavaScript exports (`wasm32` only). Each is a thin wrapper over the"]
-#![doc = " crate-level function of the same meaning; an [`crate::AbiError`] becomes a"]
-#![doc = " thrown JavaScript `Error` with the same message."]
-
 use wasm_bindgen::prelude::*;
 
 #[cfg(feature = "checker")]

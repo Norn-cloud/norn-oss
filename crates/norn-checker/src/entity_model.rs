@@ -1,6 +1,3 @@
-#![doc = " Compact `EntityIR` v2 whole-model resolution, inheritance cycle detection,"]
-#![doc = " and effective object-type computation."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
@@ -165,10 +162,6 @@ pub(crate) fn check_with_effective_objects(
     check_with_effective_objects_in(model, context, &Roots::DOCUMENT)
 }
 
-#[doc = " Derive the effective view of every registered local object type."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns [`EffectiveViewRefused`] when inheritance classification exceeds its budget."]
 pub fn effective_object_types(
     model: &EntityModel<'_>,
     context: &EntityContext<'_>,

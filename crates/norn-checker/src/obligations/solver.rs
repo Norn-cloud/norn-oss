@@ -1,15 +1,3 @@
-#![doc = " Unified Ring-0 direct-on-`CoreProgram` Octagon + Simplex/Farkas solver engine."]
-#![doc = ""]
-#![doc = " Consolidates exact affine/linear arithmetic, octagonal DBM negative-cycle"]
-#![doc = " refutation, Dutertre–de Moura exact-rational Simplex with direct Farkas"]
-#![doc = " extraction ([`simplex`]), bounded Fourier-Motzkin integer elimination and"]
-#![doc = " back-substitution, exact rational equality elimination, and direct-on-"]
-#![doc = " `CoreProgram` law certification ([`core_program`]) into one shared WASM-safe"]
-#![doc = " module."]
-#![doc = ""]
-#![doc = " Every linear infeasibility proof emits [`Certificate::FarkasLra`] witnesses"]
-#![doc = " that are admitted exclusively through [`norn_cert::verify`]."]
-
 mod core_program;
 mod simplex;
 
@@ -23,24 +11,18 @@ use crate::residual_slicer::{
 
 pub use core_program::{CoreProofOutcome, prove_core_program};
 
-#[doc = " Work-budget exhaustion message shared by value and linear checks."]
 pub(crate) const BUDGET: &str = "linear work budget exhausted";
 
-#[doc = " Derived-row ceiling of one elimination step."]
 pub(super) const MAX_ROWS: usize = 4_096;
-#[doc = " Maximum variables admitted by the `2n`-vertex Octagon DBM fast path."]
 const MAX_OCTAGON_VARS: usize = 128;
-#[doc = " Maximum component magnitude accepted by `norn_cert::farkas::parse_multiplier` (63 bits)."]
 pub(super) const MAX_CERT_COMPONENT: i128 = 0x7fff_ffff_ffff_ffff;
 
-#[doc = " Deduct `units` from `work`, failing closed with [`BUDGET`] on exhaustion."]
 pub(crate) fn spend(work: &mut u64, units: usize) -> Result<(), String> {
     let units = u64::try_from(units).unwrap_or(u64::MAX);
     *work = work.checked_sub(units).ok_or_else(|| BUDGET.to_owned())?;
     Ok(())
 }
 
-#[doc = " Exact greatest common divisor of `|left|` and `right`."]
 #[must_use]
 pub(crate) fn gcd_u128(left: i128, right: u128) -> i128 {
     let (mut a, mut b) = (left.unsigned_abs(), right);
@@ -52,7 +34,6 @@ pub(crate) fn gcd_u128(left: i128, right: u128) -> i128 {
     i128::try_from(a).unwrap_or(1)
 }
 
-#[doc = " Exact non-negative greatest common divisor of two `i128` values."]
 #[must_use]
 pub(crate) fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
     while let Some(remainder) = a.checked_rem(b) {
@@ -62,7 +43,6 @@ pub(crate) fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
     a.checked_abs().unwrap_or(1)
 }
 
-#[doc = " Exact Euclidean floor division `floor(num / den)` for `den > 0`."]
 #[must_use]
 pub(crate) fn div_floor(num: i128, den: i128) -> Option<i128> {
     if den <= 0 {
@@ -71,7 +51,6 @@ pub(crate) fn div_floor(num: i128, den: i128) -> Option<i128> {
     num.checked_div_euclid(den)
 }
 
-#[doc = " Exact ceiling division `ceil(num / den)` for `den > 0`."]
 #[must_use]
 pub(crate) fn div_ceil(num: i128, den: i128) -> Option<i128> {
     if den <= 0 {
@@ -86,8 +65,6 @@ pub(super) fn overflow() -> String {
     "linear arithmetic overflow".to_owned()
 }
 
-#[doc = " An exact integer affine form `sum(terms[slot] * x_slot) + constant`,"]
-#[doc = " interpreted as `<= 0` when used as a linear constraint."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Affine {
     pub(crate) constant: i128,
@@ -170,7 +147,6 @@ impl Affine {
     }
 }
 
-#[doc = " Everything a certificate for one law site is bound to, except its obligation."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GoalContext {
     pub definition_digest: [u8; 32],
@@ -180,7 +156,6 @@ pub struct GoalContext {
 }
 
 impl GoalContext {
-    #[doc = " The context binding certificates to `site`."]
     #[must_use]
     pub fn for_site(site: &LawSite, semantics_version: u32, arithmetic_scale: u32) -> Self {
         Self {
@@ -191,7 +166,6 @@ impl GoalContext {
         }
     }
 
-    #[doc = " The canonical `norn-cert` goal for `obligation` under this context."]
     #[must_use]
     pub fn goal(&self, obligation: Obligation) -> CertGoal {
         CertGoal::new(
@@ -204,12 +178,9 @@ impl GoalContext {
     }
 }
 
-#[doc = " Why a linear obligation was not certified."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FarkasFailure {
-    #[doc = " The solver found the rows feasible, or exceeded its row, pivot, or 128-bit budget."]
     NoCertificate,
-    #[doc = " `norn-cert` refused the produced certificate."]
     Rejected(CertError),
 }
 
@@ -228,8 +199,6 @@ enum OctRowEncode {
     Skipped,
 }
 
-#[doc = " Encode `a · x + c >= 0` (i.e. `(-a) · x <= c`) into DBM edges `v_to - v_from <= w`"]
-#[doc = " where `pos(i) = 2*i` (`+x_i`) and `neg(i) = 2*i + 1` (`-x_i`)."]
 fn encode_octagonal_row(
     row_idx: usize,
     row: &LinearInequality,
@@ -334,7 +303,6 @@ pub(super) fn format_integer_multipliers(raw: &[i128]) -> Option<Certificate> {
     Some(Certificate::FarkasLra { multipliers })
 }
 
-#[doc = " Fast-path `O(n * m)` Octagon DBM negative-cycle Farkas witness extraction."]
 fn octagon_farkas(variables: usize, rows: &[LinearInequality]) -> Option<Certificate> {
     let mut edges = Vec::with_capacity(rows.len().saturating_mul(2));
     for (index, row) in rows.iter().enumerate() {
@@ -404,8 +372,6 @@ fn octagon_farkas(variables: usize, rows: &[LinearInequality]) -> Option<Certifi
     format_integer_multipliers(&multipliers)
 }
 
-#[doc = " Produce a [`Certificate::FarkasLra`] refuting `rows` over `variables`"]
-#[doc = " columns using Octagon DBM fast path -> exact Simplex -> provenance FM."]
 #[must_use]
 pub fn farkas_certificate(variables: u32, rows: &[LinearInequality]) -> Option<Certificate> {
     let columns = usize::try_from(variables).ok()?;
@@ -422,8 +388,6 @@ pub fn farkas_certificate(variables: u32, rows: &[LinearInequality]) -> Option<C
     }
 }
 
-#[doc = " Certify that `rows` over `variables` columns are infeasible under"]
-#[doc = " `context`, admitting the produced certificate exclusively through `norn-cert`."]
 pub fn certify_infeasible(
     context: &GoalContext,
     variables: u32,
@@ -580,7 +544,6 @@ pub(crate) enum WitnessOutcome {
     Open(Option<Vec<i128>>),
 }
 
-#[doc = " Single-pass feasibility decision + integer witness extraction."]
 pub(crate) fn decide_and_extract_integer_witness(
     disjunct: &BTreeSet<Affine>,
     num_vars: usize,
@@ -595,8 +558,6 @@ pub(crate) fn decide_and_extract_integer_witness(
     }
 }
 
-#[doc = " Extract an integer assignment satisfying `disjunct` (all `Affine <= 0`)"]
-#[doc = " within `bounds` using elimination history and reverse back-substitution."]
 pub(crate) fn extract_integer_witness(
     disjunct: &BTreeSet<Affine>,
     num_vars: usize,

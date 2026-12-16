@@ -1,5 +1,3 @@
-#![doc = " Symbolic information-flow labels and the per-program IFC summary."]
-
 use std::collections::BTreeSet;
 
 use schemars::JsonSchema;
@@ -11,13 +9,8 @@ pub use super::integrity::IntegrityLevel;
 use crate::entity_v2::object::{ObjectTypeName, PropertyId};
 use crate::marking::MarkingId;
 
-#[doc = " The reserved marking id and category: a marking under it stamps"]
-#[doc = " [`IntegrityLevel::Untrusted`] on every value it labels instead of adding a"]
-#[doc = " compartment, as `local_only` stamps residency."]
 pub const UNTRUSTED_MARKING: &str = "untrusted";
 
-#[doc = " Whether a `norn.reveal` or `norn.declassify` grant on `marking` authorizes"]
-#[doc = " a `Norn.endorse`: `marking` is [`UNTRUSTED_MARKING`] or a descendant."]
 #[must_use]
 pub fn grants_endorse(marking: &str) -> bool {
     marking
@@ -177,13 +170,11 @@ pub enum RowIndependence {
 pub struct ConfidentialOutcome(pub Vec<MarkingId>);
 
 impl ConfidentialOutcome {
-    #[doc = " Whether this action declares a confidential outcome sink."]
     #[must_use]
     pub const fn is_confidential(&self) -> bool {
         !self.0.is_empty()
     }
 
-    #[doc = " The markings protecting the commit-versus-refusal bit."]
     #[must_use]
     pub fn markings(&self) -> &[MarkingId] {
         &self.0

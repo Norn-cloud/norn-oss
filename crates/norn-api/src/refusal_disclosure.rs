@@ -1,4 +1,3 @@
-#![doc = " Explicit diagnostic disclosure through the same scoped AccessIR/Cedar PDP."]
 use crate::{
     authz::{AccessRequest, Authorizer, RefusalDetailRequest},
     refusal::Refusal,
@@ -6,15 +5,12 @@ use crate::{
 use norn_ir::access::{DISCLOSE_REFUSAL_DETAIL_ACTION, REFUSAL_DETAIL_RESOURCE};
 use norn_kernel::authz::{self, AttrValue, Pdp, PdpDecision, ScopeKey};
 
-#[doc = " Compose an existing server authorizer with its PDP and trusted claim mapper."]
-#[doc = " The mapper supplies principal/session/role/delegation claims; none are inferred."]
 pub struct PdpRefusalAuthorizer<A, F> {
     inner: A,
     pdp: Pdp,
     build_request: F,
 }
 impl<A, F> PdpRefusalAuthorizer<A, F> {
-    #[doc = " Use the server's admitted PDP and principal-resolution seam."]
     #[must_use]
     pub const fn new(inner: A, pdp: Pdp, build_request: F) -> Self {
         Self {
@@ -94,10 +90,6 @@ where
     }
 }
 
-#[doc = " DIAG-DISCLOSE-1: whether `pdp` allows the trusted `access` request to"]
-#[doc = " disclose `request`'s refusal detail. The mapped request must ask exactly"]
-#[doc = " for the diagnostic of the admitted action, for the resolved actor, in the"]
-#[doc = " cell's own scope; anything else denies before the PDP is asked."]
 #[must_use]
 pub fn pdp_discloses(
     pdp: &Pdp,
@@ -123,8 +115,6 @@ pub fn pdp_discloses(
         && matches!(pdp.decide(access), PdpDecision::Allow)
 }
 
-#[doc = " Project the shared refusal@2 under the explicit diagnostic decision."]
-#[doc = " Visibility/internal refusals remain opaque even when this permission exists."]
 #[must_use]
 pub fn project_refusal(
     authorizer: &dyn Authorizer,

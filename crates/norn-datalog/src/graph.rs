@@ -228,11 +228,6 @@ pub fn topological_order<N: Ord + Clone>(
     Prepared::new(graph, &mut meter)?.order(&mut meter)
 }
 
-#[doc = " Return strongly connected components ordered by their least member."]
-#[doc = ""]
-#[doc = " The indexed Tarjan traversal charges each root candidate, discovery,"]
-#[doc = " outgoing edge, frame completion and component member once. Ordered"]
-#[doc = " maps intern node names and ordered sets represent the returned members."]
 pub fn strongly_connected<N: Ord + Clone>(
     graph: &Graph<N>,
     budget: Budget,
@@ -466,14 +461,10 @@ pub type ExplanationPaths = (
     BTreeMap<String, Vec<String>>,
 );
 
-#[doc = " Result of a fused metered upstream reachability + explanation traversal."]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpstreamExplanations {
-    #[doc = " Reached node names in sorted order."]
     pub reached: Vec<String>,
-    #[doc = " Per reached node (same index as `reached`), the sorted root IDs that can reach it."]
     pub triggered_by: Vec<Vec<String>>,
-    #[doc = " Per reached node (same index as `reached`), the lexicographically smallest shortest path."]
     pub best_via: Vec<Vec<String>>,
 }
 
@@ -588,8 +579,6 @@ fn compute_reached_sccs<E>(
     Ok((scc_of, sccs))
 }
 
-#[doc = " Propagate root reachability bits across the condensation DAG in topological order."]
-#[doc = " Returns `(scc_of, scc_bits, words_per_scc)` when `root_ids.len() > 1`."]
 fn propagate_root_triggers<E>(
     reached_nodes: &[u32],
     root_ids: &[u32],
@@ -715,11 +704,6 @@ fn decode_triggers(
     triggers
 }
 
-#[doc = " Fused single-pass metered upstream reachability and shortest explanation paths."]
-#[doc = ""]
-#[doc = " Replaces running `reachability` followed by `|roots|` separate BFS passes with one"]
-#[doc = " multi-source BFS over dense `u32` IDs (preserving exact shortest + lexicographical"]
-#[doc = " tie-breaking) and one Tarjan SCC + topological bitset pass for `triggered_by`."]
 pub fn upstream_explanations(
     nodes: &[&str],
     edges: &[(&str, &str)],

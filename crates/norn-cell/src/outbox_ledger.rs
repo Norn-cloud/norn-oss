@@ -1,5 +1,3 @@
-#![doc = " D1: immutable per-generation outbox ledger and reconciliation store."]
-
 use norn_ir::RuntimeValue as Value;
 use norn_ir::canonical::HashProfile;
 use norn_ir::cell_id::CellId;

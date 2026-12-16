@@ -1,13 +1,3 @@
-#![doc = " Pure connector-to-Function dispatch derivation and binding validation."]
-#![doc = ""]
-#![doc = " A bound `norn.connector.command/v1` command carries a generation-independent"]
-#![doc = " [`PinnedConnectorFunctionBinding`] under `payload.functionBinding` and its"]
-#![doc = " matching wire label under `payload.dedupContract`. Combining that pinned"]
-#![doc = " binding with the outbox row's `(command_id, generation)` and canonical"]
-#![doc = " command inputs deterministically yields the [`FunctionInvocation`] and"]
-#![doc = " [`DispatchedCommand`] for that generation without changing the outbox"]
-#![doc = " payload digest across idempotent reissues."]
-
 use std::collections::BTreeMap;
 
 use norn_ir::RuntimeValue;
@@ -24,8 +14,6 @@ pub use norn_ir::v2::connector_function::{
     PinnedConnectorFunctionBinding, duration_millis,
 };
 
-#[doc = " Convert a pinned connector deduplication contract into the outbox ledger's"]
-#[doc = " [`ProviderDedupContract`]."]
 #[must_use]
 pub const fn dedup_contract_of(binding: &PinnedConnectorFunctionBinding) -> ProviderDedupContract {
     match binding.dedup_contract {
@@ -36,17 +24,6 @@ pub const fn dedup_contract_of(binding: &PinnedConnectorFunctionBinding) -> Prov
     }
 }
 
-#[doc = " Parse and validate the [`PinnedConnectorFunctionBinding`] carried by a"]
-#[doc = " `norn.connector.command/v1` payload, if present."]
-#[doc = ""]
-#[doc = " Returns `Ok(None)` for non-connector payloads or legacy connector commands"]
-#[doc = " without `functionBinding`. Fails closed (`Err`) when `functionBinding` is"]
-#[doc = " present but malformed or disagrees with `payload.dedupContract`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns a descriptive reason string when `functionBinding` is malformed or"]
-#[doc = " violates its invariants."]
 pub fn parse_pinned_binding(
     payload: &JsonObject,
 ) -> Result<Option<PinnedConnectorFunctionBinding>, String> {
@@ -105,16 +82,6 @@ fn validate_pinned_binding(
     Ok(())
 }
 
-#[doc = " Deterministically derive the [`FunctionInvocation`] for `(command_id, generation)`"]
-#[doc = " from a bound `norn.connector.command/v1` payload and its pinned binding."]
-#[doc = ""]
-#[doc = " Every connector command field is canonicalized into scalar `inputs` so the"]
-#[doc = " invocation's `input_identity` commits to the exact outbound command."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns an error if required connector command envelope fields are missing"]
-#[doc = " or cannot be canonicalized."]
 pub fn derive_invocation(
     command_id: &str,
     generation: u64,
@@ -181,14 +148,6 @@ pub fn derive_invocation(
     })
 }
 
-#[doc = " Derive the pinned [`DispatchedCommand`] and [`PinnedConnectorFunctionBinding`]"]
-#[doc = " from a claimed outbox [`Command`], or `Ok(None)` when the command carries no"]
-#[doc = " connector-to-Function binding."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns an error when the command carries a malformed binding or cannot be"]
-#[doc = " canonicalized."]
 pub fn dispatched_from_command(
     command: &Command<JsonObject>,
 ) -> Result<Option<(DispatchedCommand, PinnedConnectorFunctionBinding)>, String> {

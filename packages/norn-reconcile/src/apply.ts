@@ -80,6 +80,7 @@ import {
   type UpdatePlanNode,
 } from "./plan.ts"
 
+/** Required fields: `fqn`, `blockedBy`. */
 export interface BlockedDelete {
   readonly fqn: FQN
   readonly blockedBy: readonly FQN[]
@@ -97,11 +98,13 @@ export class NonConvergentApplyError extends Data.TaggedError("NonConvergentAppl
   readonly message: string
 }> {}
 
+/** Optional fields: `retry`, `maxConvergeRounds`. */
 export interface ApplyOptions {
   readonly retry?: DeployRetryOptions | false | undefined
   readonly maxConvergeRounds?: number | undefined
 }
 
+/** Required fields: `stack`, `stage`, `outputs`, `stackOutput`, `statuses`, `convergedRounds`. */
 export interface ApplyResult {
   readonly stack: string
   readonly stage: string

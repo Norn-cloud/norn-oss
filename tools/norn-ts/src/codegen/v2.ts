@@ -16,7 +16,6 @@ type Json = null | boolean | number | RawJSON | string | ReadonlyArray<Json> | {
 type Node = { readonly [key: string]: unknown }
 const record = (value: unknown): value is Node => typeof value === "object" && value !== null && !Array.isArray(value)
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
-const doc = (text: string): string => text.replace(/\s+/g, " ").trim()
 const key = (name: string): string => JSON.stringify(name)
 const pad = (depth: number): string => "  ".repeat(depth)
 const pointer = (name: string): string => name.replaceAll("~", "~0").replaceAll("/", "~1")
@@ -150,18 +149,12 @@ const ADMITTED: ReadonlyMap<string, readonly string[]> = new Map([
 const SCALARS = new Set(["string", "integer", "number", "boolean"])
 type Mode = "input" | "output"
 
-function schemaDoc(node: unknown): string | null {
-  if (!record(node)) return null
-  const notes = [node["title"], node["description"]].filter((v): v is string => typeof v === "string").map(doc)
-  const text = notes.join(" — ")
-  let decimal: string | null = null
-  if (record(node["nornType"])) {
-    const norn = node["nornType"]
-    const parts = [`Exact decimal text${typeof norn["scale"] === "number" ? `, scale ${norn["scale"]}` : ""}`]
-    if (record(norn["unit"]) && typeof norn["unit"]["code"] === "string") parts.push(`unit ${doc(norn["unit"]["code"])}`)
-    decimal = `${parts.join(", ")}.`
+function decimalHelp(type: unknown, depth: number, catalog?: Catalog): string {
+  while (catalog && record(type) && type["kind"] === "ref" && typeof type["name"] === "string") {
+    type = catalog.get(type["name"])?.def.type
   }
-  return [text, decimal].filter((v): v is string => v !== null && v !== "").join(" ") || null
+  if (!record(type) || type["kind"] !== "decimal" || typeof type["scale"] !== "number") return ""
+  return `${pad(depth)}/** Exact decimal text, scale ${type["scale"]}. */\n`
 }
 
 const DECIMAL_MEMBERS = new Set(["kind", "scale", "unit", "currencySource", "perUnit", "rounding", "additivity", "unitSource"])
@@ -316,9 +309,9 @@ function objectType(schema: Node, at: string, depth: number, mode: Mode, omit: R
       const child = properties[name]
       const rendered = schemaType(child, `${at}/properties/${pointer(name)}`, depth + 1, mode)
       if (omit.has(name)) continue
-      const comment = schemaDoc(child)
+      const help = record(child) ? decimalHelp(child["nornType"], depth + 1) : ""
       const present = required.has(name) && !optional.has(name)
-      lines.push(`${comment === null ? "" : `${pad(depth + 1)}@doc ${comment}\n`}${pad(depth + 1)}readonly ${key(name)}${present ? "" : "?"}: ${rendered}`)
+      lines.push(`${help}${pad(depth + 1)}readonly ${key(name)}${present ? "" : "?"}: ${rendered}`)
     }
     return lines.length === 0 ? CLOSED_EMPTY : `{\n${lines.join("\n")}\n${pad(depth)}}`
   }), error => error)
@@ -345,7 +338,7 @@ function callerInput(payload: Node, at: string): string {
   }), error => error)
 }
 
-interface Property { readonly id: string; readonly type: unknown; readonly constraints?: unknown; readonly description?: unknown }
+interface Property { readonly id: string; readonly type: unknown; readonly constraints?: unknown }
 const nullable = (type: string, constraints: unknown): string =>
   record(constraints) && constraints["nullable"] === true && !type.endsWith("| null") ? `${type} | null` : type
 
@@ -394,8 +387,7 @@ function fieldsType(properties: readonly Property[], at: string, catalog: Catalo
     if (ids.has(property.id)) return yield* Result.fail(new CodegenError(at, `property \`${property.id}\` is declared twice`))
     ids.add(property.id)
     const type = nullable(propertyType(property.type, `${at}/${property.id}`, catalog, depth + 1, seen), property.constraints)
-    const comment = typeof property.description === "string" ? `${pad(depth + 1)}@doc ${doc(property.description)}\n` : ""
-    return `${comment}${pad(depth + 1)}readonly ${key(property.id)}: ${type}`
+    return `${decimalHelp(property.type, depth + 1, catalog)}${pad(depth + 1)}readonly ${key(property.id)}: ${type}`
   }), error => error))
   return `{\n${lines.join("\n")}\n${pad(depth)}}`
 }
@@ -473,7 +465,7 @@ function collect(set: readonly unknown[], base: readonly unknown[]): Collected {
         if (!Array.isArray(defs)) return yield* Result.fail(new CodegenError(at, "`propertyTypes` is not a list"))
         for (const def of defs as Node[]) {
           if (!record(def) || typeof def["name"] !== "string") return yield* Result.fail(new CodegenError(at, "a shared value type has no name"))
-          const property: Property = { id: def["name"], type: def["type"], constraints: def["constraints"], description: def["description"] }
+          const property: Property = { id: def["name"], type: def["type"], constraints: def["constraints"] }
           claim(out.catalog as Map<string, Owned<unknown>>, def["name"], { artifact, value: def, base: isBase, def: property } as Owned<unknown> & { def: Property }, "value type")
         }
       }
@@ -593,6 +585,7 @@ const HEADER = [
   "",
 ]
 
+/** Optional fields: `base`. */
 export interface GenerateOptions {
   readonly base?: readonly unknown[]
 }
@@ -605,10 +598,9 @@ export function generateTypes(artifacts: readonly unknown[], options: GenerateOp
     }
     const actionEntries = [...found.actions.keys()].sort(compare).map((actionId) => {
       const { artifact, value: payload } = found.actions.get(actionId)!
-      const comment = schemaDoc(payload)
       const input = callerInput(payload, artifact.artifactId)
       const output = schemaType(payload["outputSchema"], `${artifact.artifactId}#/outputSchema`, 2, "output")
-      return `${comment === null ? "" : `  @doc ${comment}\n`}  readonly ${key(actionId)}: {\n    readonly input: ${input}\n    readonly output: ${output}\n  }`
+      return `  readonly ${key(actionId)}: {\n    readonly input: ${input}\n    readonly output: ${output}\n  }`
     })
     const objectEntries = [...found.objects.entries()].filter(([, owned]) => !owned.base).map(([name]) => name).sort(compare).map((name) => {
       const owned = found.objects.get(name)!

@@ -11,18 +11,21 @@ export type Cardinality = "one" | "optional" | "many" | "oneOrMore"
 
 export type Consumption = "unrestricted" | "affine" | "linear"
 
+/** Required fields: `kind`, `marking`, `spec`. */
 export interface Marked<S extends TypeSpec<unknown> | Collaborative<TypeSpec<unknown>>> {
   readonly kind: "marked"
   readonly marking: string
   readonly spec: S
 }
 
+/** Optional fields: `driver`, `checkpointAction`, `presence`. */
 export interface CollaborativeOptions {
   readonly driver?: "loro" | "yrs"
   readonly checkpointAction?: QualifiedId
   readonly presence?: boolean
 }
 
+/** Required fields: `kind`, `spec`, `driver`, `checkpointAction`, `presence`. */
 export interface Collaborative<S extends TypeSpec<unknown> | Marked<TypeSpec<unknown>>> {
   readonly kind: "collaborative"
   readonly spec: S
@@ -31,6 +34,7 @@ export interface Collaborative<S extends TypeSpec<unknown> | Marked<TypeSpec<unk
   readonly presence: boolean
 }
 
+/** Required fields: `kind`, `target`, `cardinality`. */
 export interface LinkSpec<Target, C extends Cardinality = Cardinality> {
   readonly kind: "link"
   readonly target: Target
@@ -53,6 +57,7 @@ type LinkSpecs = Readonly<Record<string, LinkSpec<unknown>>>
 type ValueSpecs = Readonly<Record<string, ValueSpec>>
 type NoSpecs = Readonly<Record<never, never>>
 
+/** Required fields: `kind`, `namespace`, `version`, `scope`, `access`. Optional fields: `timezone`. */
 export interface DomainDef<NS extends string = string> {
   readonly kind: "domain"
   readonly namespace: NS
@@ -64,6 +69,7 @@ export interface DomainDef<NS extends string = string> {
 
 export type ScopeDimension = "org" | "tenant" | "workspace" | "environment" | "business_unit"
 
+/** Required fields: `prefix`. Optional fields: `pad`, `reset`, `property`. */
 export interface NamingSeries {
   readonly prefix: string
   readonly pad?: number
@@ -71,6 +77,7 @@ export interface NamingSeries {
   readonly property?: string
 }
 
+/** Required fields: `of`. Optional fields: `max`, `rowId`, `order`, `cascade`. */
 export interface OwnedRows<Child extends ObjectDef = ObjectDef> {
   readonly of: Child
   readonly max?: number
@@ -85,6 +92,7 @@ export type LifecycleEndings<State extends string = string> = {
   readonly [S in State]?: LifecycleOutcome
 }
 
+/** Required fields: `states`, `initial`. Optional fields: `endings`. */
 export interface Lifecycle<State extends string> {
   readonly states: readonly [State, ...State[]]
   readonly initial: NoInfer<State>
@@ -97,12 +105,14 @@ type CatalogRow<Props> = {
   readonly fields: { readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: CatalogValue<Unmarked<Props[K]>> }
 }
 
+/** Required fields: `tier`, `action`, `rows`. */
 export interface Catalog<Props> {
   readonly tier: "config" | "master"
   readonly action: QualifiedId
   readonly rows: readonly [CatalogRow<Props>, ...CatalogRow<Props>[]]
 }
 
+/** Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`. */
 export interface ObjectDef<
   Type extends string = string,
   Props extends PropertySpecs = PropertySpecs,
@@ -155,6 +165,7 @@ export type WriteShape<D> =
     ? Writable<Props> & Relinkable<Links> & ([State] extends [never] ? unknown : { readonly status?: Operand<State> })
     : Readonly<Record<string, Operand<never>>>
 
+/** Required fields: `kind`, `code`, `status`, `payload`. */
 export interface RefusalDef<Code extends string = string, Payload extends ValueSpecs = ValueSpecs> {
   readonly kind: "refusal"
   readonly code: Code
@@ -162,6 +173,7 @@ export interface RefusalDef<Code extends string = string, Payload extends ValueS
   readonly payload: Payload
 }
 
+/** Required fields: `kind`, `when`, `refusal`, `payload`. */
 export interface RefuseIf {
   readonly kind: "refuseIf"
   readonly when: Operand<boolean>
@@ -176,6 +188,7 @@ type Bindings = Readonly<Record<string, ObjectRef>>
 type NoBindings = Readonly<Record<never, ObjectRef>>
 type InputView<In> = { readonly [K in keyof In]: Native<Unmarked<In[K]>> } & Readonly<Record<string, DirectInput>>
 
+/** Required fields: `id`, `roles`. */
 export interface Actor {
   readonly id: Native<string>
   readonly roles: Expr<ReadonlyArray<string>>
@@ -190,6 +203,7 @@ export type ActionCtx<In, C, Pi> = {
 
 type BindingName<B> = keyof B & string
 
+/** Required fields: `ledger`, `from`, `to`, `amount`. */
 export interface Transfer<B> {
   readonly ledger: LedgerDef | QualifiedId
   readonly from: BindingName<B>
@@ -197,6 +211,7 @@ export interface Transfer<B> {
   readonly amount: Operand<Decimal> | Operand<number>
 }
 
+/** Optional fields: `refuse`, `write`, `transfers`. */
 export interface Decision<B> {
   readonly refuse?: ReadonlyArray<RefuseIf>
   readonly write?: { readonly [K in keyof B as string extends K ? never : K]?: WriteShape<B[K]> }
@@ -206,6 +221,7 @@ export interface Decision<B> {
 type ActionRef = Pick<ActionDef, "kind" | "actionId"> | QualifiedId
 type Reference<In, B> = `input.${keyof In & string}` | `ids.${BindingName<B>}`
 
+/** Required fields: `connector`, `operation`, `doctype`. Optional fields: `name`, `fields`, `sessionKind`. */
 export interface Command<In = unknown, B = unknown> {
   readonly connector: string
   readonly operation: "create" | "submit" | "update" | "cancel"
@@ -246,6 +262,7 @@ export type Timer<B = unknown> =
       readonly action: ActionRef
     }
 
+/** Required fields: `referenceField`, `manifestDigest`, `digestProperty`. Optional fields: `binding`, `resultBindings`. */
 export interface ReceiptSpec<B = unknown> {
   readonly binding?: BindingName<B>
   readonly referenceField: string
@@ -254,6 +271,7 @@ export interface ReceiptSpec<B = unknown> {
   readonly resultBindings?: Readonly<Record<string, string>>
 }
 
+/** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. */
 export interface ActionDef<Id extends string = string, In = unknown, C = unknown, Pi = unknown, Pr = unknown> {
   readonly kind: "action"
   readonly actionId: Id
@@ -275,6 +293,7 @@ export type RowWrites<B> = { readonly [K in BindingName<B>]?: Readonly<Record<st
 
 type Invariant<Row> = ((row: Row) => Operand<boolean>) | { readonly onUnknown: UnknownPolicy; readonly invariant: (row: Row) => Operand<boolean> }
 
+/** Required fields: `kind`, `id`, `on`, `invariant`. Optional fields: `onUnknown`. */
 export interface DomainLaw<Id extends string = string, D = unknown> {
   readonly kind: "domainLaw"
   readonly onUnknown?: UnknownPolicy
@@ -283,6 +302,7 @@ export interface DomainLaw<Id extends string = string, D = unknown> {
   readonly invariant: (row: ObjectView<D>) => Operand<boolean>
 }
 
+/** Required fields: `kind`, `key`, `type`, `value`, `effectiveFrom`, `effectiveTo`. */
 export interface SettingDef<Key extends string = string, V = unknown> extends Expr<V> {
   readonly kind: "setting"
   readonly key: Key
@@ -294,6 +314,7 @@ export interface SettingDef<Key extends string = string, V = unknown> extends Ex
 
 export type SettingValue<V> = V extends Decimal ? DecimalString : V extends number ? number : V extends boolean ? boolean : V extends string ? V : string
 
+/** Required fields: `kind`, `id`, `on`, `quantity`, `unit`, `negative`. */
 export interface LedgerDef<Id extends string = string, D = unknown> {
   readonly kind: "ledger"
   readonly id: Id
@@ -303,6 +324,7 @@ export interface LedgerDef<Id extends string = string, D = unknown> {
   readonly negative: boolean
 }
 
+/** Required fields: `kind`, `policyId`, `roles`, `grants`, `reveal`, `declassify`, `abac`, `separationOfDuties`. */
 export interface AccessDef<Id extends string = string> {
   readonly kind: "access"
   readonly policyId: Id
@@ -346,6 +368,7 @@ export type SeparationOfDutiesSpec =
       readonly lifecycle?: string
     }
 
+/** Optional fields: `makerChecker`, `rules`. */
 export interface Abac {
   readonly makerChecker?: ReadonlyArray<{ readonly action: ActionRef; readonly requesterField: string; readonly binding?: string }>
   readonly rules?: ReadonlyArray<{
@@ -355,6 +378,7 @@ export interface Abac {
   }>
 }
 
+/** Required fields: `kind`, `id`, `on`, `partitionBy`, `start`, `end`. */
 export interface NoOverlapDef<Id extends string = string, D = unknown> {
   readonly kind: "noOverlap"
   readonly id: Id
@@ -369,6 +393,7 @@ type NumericKeys<D> = D extends ObjectDef<string, infer Props> ? { [K in keyof P
 
 export type Pattern = { readonly pat: string; readonly args: ReadonlyArray<unknown> } | boolean | number | string
 
+/** Required fields: `when`, `value`. */
 export interface MatchArm<V> {
   readonly when: ReadonlyArray<Pattern>
   readonly value: Expr<V> | V

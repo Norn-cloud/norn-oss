@@ -1,41 +1,3 @@
-#![doc = " The symbolic per-expression IFC summary of one v2 core program."]
-#![doc = ""]
-#![doc = " Every value carries three labels:"]
-#![doc = ""]
-#![doc = " - `explicit`: the data it was computed from; lowered to the rule target by"]
-#![doc = "   an approved [`Op::Declassify`]."]
-#![doc = " - `implicit`: the branch conditions, match scrutinees, guards and fold"]
-#![doc = "   lengths that selected it. An approved [`Op::Declassify`] lowers the"]
-#![doc = "   expression's internal selection flow (recording the full observed source"]
-#![doc = "   on [`DeclassifySite`]), while `bind` still joins any enclosing branch"]
-#![doc = "   `pc` back in so a secret enclosing branch is never stripped."]
-#![doc = " - `raw`: both, ignoring every declassification. Traps and write-set"]
-#![doc = "   identity read this one; preconditions read the observed label so an"]
-#![doc = "   audited, approved declassification can drive a refusal while runtime"]
-#![doc = "   clearance still checks every [`DeclassifySite`]."]
-#![doc = ""]
-#![doc = " The summary has three levels. `commit_pc` joins what decides commit or"]
-#![doc = " refusal: every trap the [`TotalityReport`] keeps (its operands and the"]
-#![doc = " branch pc it sits under), every match that may find no arm, every"]
-#![doc = " precondition, every governing kernel [`ImplicitRead`], and every value"]
-#![doc = " of a program whose fuel bound exceeds its budget. A total expression adds"]
-#![doc = " nothing to it. `write_set_pc` joins `commit_pc` with the"]
-#![doc = " values that fix target identity, existence and created cardinality. Each"]
-#![doc = " write joins its value's label with `write_set_pc`, so a secret that only"]
-#![doc = " feeds a total derive taints that field and nothing else."]
-#![doc = ""]
-#![doc = " A setting read is public, reviewed configuration: its value carries only"]
-#![doc = " the label of the date it is read at, and a non-optional read that may find"]
-#![doc = " no active version is a trap site, so that date's label joins `commit_pc`."]
-#![doc = ""]
-#![doc = " Integrity joins like every other axis, so a value computed from, or"]
-#![doc = " selected by, an untrusted read is untrusted, and a trusted write, a"]
-#![doc = " refusal or the commit decision it reaches is a finding. An approved"]
-#![doc = " [`Op::Endorse`] on an audited action whose access policy grants endorsement"]
-#![doc = " ([`DeclassifyGuard::endorse_granted`]) raises one value back to trusted on"]
-#![doc = " all three labels and is recorded as an [`EndorseSite`]; it never lowers a"]
-#![doc = " confidentiality axis."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::MarkingId;
@@ -51,8 +13,6 @@ use norn_ir::v2::proof::DiagnosticWitness;
 
 use super::lattice::LabelCatalog;
 
-#[doc = " One property the program writes, the value written, and the label of the"]
-#[doc = " property's declared sink."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteTarget {
     pub object_type: ObjectTypeName,
@@ -61,25 +21,16 @@ pub struct WriteTarget {
     pub sink: LabelSet,
 }
 
-#[doc = " The action facts an [`Op::Declassify`] needs, and its approved rules."]
 #[derive(Debug, Clone, Copy)]
 pub struct DeclassifyGuard<'a> {
-    #[doc = " The ledger category of the event the action appends; `None` when it"]
-    #[doc = " appends none."]
     pub ledger_category: Option<&'a str>,
-    #[doc = " The access policy the action is bound to."]
     pub access_policy: Option<&'a str>,
     pub scope_required: &'a [String],
-    #[doc = " Approved rule name to the label it lowers to."]
     pub rules: &'a BTreeMap<String, LabelSet>,
-    #[doc = " The access policy grants some role `norn.reveal` or `norn.declassify`"]
-    #[doc = " on a reserved untrusted marking ([`norn_ir::v2::label::grants_endorse`]),"]
-    #[doc = " which authorizes [`Op::Endorse`]."]
     pub endorse_granted: bool,
 }
 
 impl DeclassifyGuard<'_> {
-    #[doc = " Ledgered with a category, bound to an access policy and tenant-scoped."]
     #[must_use]
     pub fn audited(&self) -> bool {
         let named = |value: Option<&str>| value.is_some_and(|text| !text.trim().is_empty());
@@ -90,26 +41,17 @@ impl DeclassifyGuard<'_> {
     }
 }
 
-#[doc = " What [`summarize`] reads."]
 #[derive(Debug, Clone, Copy)]
 pub struct SummaryInput<'a> {
     pub program: &'a CoreProgram,
     pub totality: &'a TotalityReport,
     pub matches: &'a BTreeMap<TableId, MatchReport>,
-    #[doc = " Boolean values the commit refuses on."]
     pub preconditions: &'a [ValueId],
-    #[doc = " Values fixing target identity, existence, created cardinality or order."]
     pub identity: &'a [ValueId],
     pub writes: &'a [WriteTarget],
-    #[doc = " Governing invariant, link-law, uniqueness and claim-liveness reads."]
     pub governing: &'a [ImplicitRead],
     pub declassify: DeclassifyGuard<'a>,
-    #[doc = " Schema-declared label of each read path: a lower bound of the row's"]
-    #[doc = " dynamic markings. A path without one is bounded below by public."]
     pub schema: &'a BTreeMap<ReadPath, LabelSet>,
-    #[doc = " The program's static fuel bound exceeds its budget: whether it runs"]
-    #[doc = " out of fuel depends on every value it reaches, so all of them join"]
-    #[doc = " `commit_pc`."]
     pub fuel_over_budget: bool,
 }
 
@@ -118,8 +60,6 @@ static NO_MATCHES: BTreeMap<TableId, MatchReport> = BTreeMap::new();
 static NO_SCHEMA: BTreeMap<ReadPath, LabelSet> = BTreeMap::new();
 
 impl Default for DeclassifyGuard<'_> {
-    #[doc = " An unaudited action with no approved rule: every declassification is"]
-    #[doc = " a finding."]
     fn default() -> Self {
         Self {
             ledger_category: None,
@@ -132,8 +72,6 @@ impl Default for DeclassifyGuard<'_> {
 }
 
 impl<'a> SummaryInput<'a> {
-    #[doc = " The input of a program with no match tables, preconditions, identity"]
-    #[doc = " values, governing reads, declassification rules or schema labels."]
     #[must_use]
     pub fn new(
         program: &'a CoreProgram,
@@ -155,9 +93,6 @@ impl<'a> SummaryInput<'a> {
     }
 }
 
-#[doc = " Parse a canonical `\"<boundary>/<justification>\"` endorsement rule id:"]
-#[doc = " `<boundary>` is `schema`, `signature` or `approval`, and `<justification>`"]
-#[doc = " is a non-empty `snake_case` name."]
 #[must_use]
 pub fn canonical_endorse_rule(rule: &str) -> Option<EndorsementBoundary> {
     let (boundary, justification) = rule.split_once('/')?;
@@ -176,14 +111,12 @@ pub fn canonical_endorse_rule(rule: &str) -> Option<EndorsementBoundary> {
     }
 }
 
-#[doc = " The summary and every illegal flow found statically."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SummaryReport {
     pub summary: IfcSummary,
     pub findings: Vec<DiagnosticWitness>,
 }
 
-#[doc = " Compact bitset over interned [`ReadPath`] IDs: zero heap allocations for `<= 64` paths."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PathBits {
     Small(u64),
@@ -335,8 +268,6 @@ struct Sym {
     fixed: LabelSet,
     rows: PathBits,
     links: PathBits,
-    #[doc = " Rows whose markings bound only confidentiality: an endorsement vouched"]
-    #[doc = " for their integrity."]
     vouched: PathBits,
 }
 
@@ -491,8 +422,6 @@ struct Walk<'a> {
     findings: Vec<DiagnosticWitness>,
 }
 
-#[doc = " Compute the symbolic IFC summary of `input.program` and its static"]
-#[doc = " findings."]
 #[must_use]
 pub fn summarize(catalog: &LabelCatalog, input: &SummaryInput<'_>) -> SummaryReport {
     let mut walk = Walk {
@@ -562,8 +491,6 @@ impl Walk<'_> {
         self.labels(value).raw
     }
 
-    #[doc = " The join of every label the program reaches: the fail-closed label of"]
-    #[doc = " a value the walk never bound."]
     fn everything(&self) -> Sym {
         let mut all = Sym::default();
         for labels in self.values.values() {
@@ -759,12 +686,6 @@ impl Walk<'_> {
         )
     }
 
-    #[doc = " An approved declassification is a leaf of the flow graph: it lowers the"]
-    #[doc = " value's observed label (explicit data and internal selection flow) to"]
-    #[doc = " the rule's target. A `\"<marking>/<purpose>\"` rule releases only what"]
-    #[doc = " that declared marking and the target cover, so it never launders any"]
-    #[doc = " other marking. `bind` still joins the enclosing branch `pc` after this"]
-    #[doc = " returns, so declassification never strips an enclosing secret `pc`."]
     fn declassify(&mut self, at: ValueId, value: ValueId, rule: &str) -> (Labels, Vec<ValueId>) {
         let input = self.input;
         let source = self.labels(value);
@@ -811,14 +732,6 @@ impl Walk<'_> {
         (labels, Vec::new())
     }
 
-    #[doc = " An endorsement raises the value's integrity to trusted on its"]
-    #[doc = " explicit, implicit and raw labels and keeps every confidentiality"]
-    #[doc = " axis, so it launders no marking. It is a leaf of the flow graph like"]
-    #[doc = " an approved declassification, and `bind` still joins the enclosing"]
-    #[doc = " branch `pc`, so an endorsement under an untrusted branch stays"]
-    #[doc = " untrusted. Only a canonical `\"<boundary>/<justification>\"` rule on an"]
-    #[doc = " audited action whose access policy grants endorsement is approved; any"]
-    #[doc = " other is a finding and endorses nothing."]
     fn endorse(&mut self, at: ValueId, value: ValueId, rule: &str) -> (Labels, Vec<ValueId>) {
         let source = self.labels(value);
         let observed = source.observed(self.catalog);
@@ -883,9 +796,6 @@ impl Walk<'_> {
         }
     }
 
-    #[doc = " The dependency chain from a value whose own read or declassification"]
-    #[doc = " cannot flow to `sink`, through to `sink_value`; the write set when no"]
-    #[doc = " single value is to blame."]
     fn flow_path(
         &self,
         sink_value: ValueId,

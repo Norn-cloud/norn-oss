@@ -1,5 +1,3 @@
-#![doc = " Cargo-free local stages (`local` and `lint`) and optional Cargo checks."]
-
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

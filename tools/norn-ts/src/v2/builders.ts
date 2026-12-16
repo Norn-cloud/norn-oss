@@ -122,6 +122,7 @@ type Handles<B extends Bindings, M extends BindingMode> = { readonly [K in keyof
 
 export type DerivationBound = { readonly kind: "bounded"; readonly lo: number; readonly hi: number } | { readonly kind: "non_negative" }
 
+/** Required fields: `kind`, `id`, `params`, `output`, `body`. Optional fields: `slice`, `bound`. */
 export interface RuleDefinition<Id extends QualifiedId, P extends Params, O> {
   readonly kind: "rule"
   readonly id: Id
@@ -134,6 +135,7 @@ export interface RuleDefinition<Id extends QualifiedId, P extends Params, O> {
 
 export type UnknownPolicy = "refuse" | "require_approval"
 
+/** Required fields: `kind`, `id`, `params`, `holds`. Optional fields: `slice`, `onUnknown`. */
 export interface LawDefinition<Id extends QualifiedId, P extends Params> {
   readonly kind: "law"
   readonly id: Id
@@ -143,6 +145,7 @@ export interface LawDefinition<Id extends QualifiedId, P extends Params> {
   readonly onUnknown?: UnknownPolicy
 }
 
+/** Required fields: `kind`, `actionId`, `consumes`, `produces`, `pins`. */
 export interface AffineAction<Id extends QualifiedId, C extends Bindings, Pr extends Bindings, Pi extends Bindings> {
   readonly kind: "affine"
   readonly actionId: Id

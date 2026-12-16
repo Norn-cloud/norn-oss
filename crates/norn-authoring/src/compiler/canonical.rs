@@ -1,29 +1,17 @@
-#![doc = " Canonical JSON formatting and `Norn1` hashing helpers."]
-#![doc = ""]
-#![doc = " Object keys are ordered by `UTF-16` code units, as JavaScript's"]
-#![doc = " `Array.prototype.sort()` orders them, regardless of `serde_json`'s map"]
-#![doc = " backend, so the output matches `tools/norn-ts/src/canonical.ts`."]
-
 use std::cmp::Ordering;
 use std::fmt::Write as _;
 
 use serde_json::{Map, Number, Value};
 use thiserror::Error;
 
-#[doc = " Maximum safe IEEE-754 integer (`2^53 - 1`), matching JavaScript `Number.MAX_SAFE_INTEGER`."]
 pub(crate) const MAX_SAFE_INTEGER_I64: i64 = 9_007_199_254_740_991;
-#[doc = " Minimum safe IEEE-754 integer (`-(2^53 - 1)`), matching JavaScript `Number.MIN_SAFE_INTEGER`."]
 pub(crate) const MIN_SAFE_INTEGER_I64: i64 = -9_007_199_254_740_991;
-#[doc = " Maximum safe IEEE-754 unsigned integer (`2^53 - 1`)."]
 const MAX_SAFE_INTEGER_U64: u64 = 9_007_199_254_740_991;
 
-#[doc = " Error returned when a value violates the canonical JSON data contract."]
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 #[error("{path}: {reason}")]
 pub struct CanonicalError {
-    #[doc = " `JSONPath`-like location of the offending member."]
     pub path: String,
-    #[doc = " Human-readable reason the member is not canonical JSON."]
     pub reason: String,
 }
 
@@ -36,8 +24,6 @@ impl CanonicalError {
     }
 }
 
-#[doc = " Compares two strings by their `UTF-16` code unit sequence, matching"]
-#[doc = " JavaScript's `Array.prototype.sort()`."]
 #[must_use]
 pub(crate) fn utf16_cmp(left: &str, right: &str) -> Ordering {
     let mut left_units = left.encode_utf16();
@@ -57,7 +43,6 @@ pub(crate) fn utf16_cmp(left: &str, right: &str) -> Ordering {
     }
 }
 
-#[doc = " Parses an ECMAScript array index key (`0..=2^32-2` in canonical decimal form)."]
 fn js_array_index(key: &str) -> Option<u32> {
     if key == "0" {
         return Some(0);
@@ -70,10 +55,6 @@ fn js_array_index(key: &str) -> Option<u32> {
     if idx == u32::MAX { None } else { Some(idx) }
 }
 
-#[doc = " Orders object property keys identically to `JSON.stringify(toJson(value))`"]
-#[doc = " in `tools/norn-ts/src/canonical.ts`: ECMAScript array-index keys"]
-#[doc = " (`0..=2^32-2`) first in ascending numeric order, followed by remaining keys"]
-#[doc = " in `UTF-16` code-unit order."]
 #[must_use]
 pub(crate) fn js_key_cmp(left: &str, right: &str) -> Ordering {
     match (js_array_index(left), js_array_index(right)) {
@@ -84,19 +65,6 @@ pub(crate) fn js_key_cmp(left: &str, right: &str) -> Ordering {
     }
 }
 
-#[doc = " Validates and normalizes `value` into canonical JSON form:"]
-#[doc = ""]
-#[doc = " - Rejects `__proto__` object member names."]
-#[doc = " - Rejects `i64`/`u64` integers outside the IEEE-754 safe integer range"]
-#[doc = "   `-(2^53 - 1)..=(2^53 - 1)` (`-9_007_199_254_740_991..=9_007_199_254_740_991`)"]
-#[doc = "   so canonical formatting matches JavaScript `Number` without silent rounding."]
-#[doc = " - Normalizes `-0.0` to `0`."]
-#[doc = " - Recursively sorts object members in JavaScript `toJson` enumeration order."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns [`CanonicalError`] if any member name is `__proto__`, a number is"]
-#[doc = " non-finite, or an integer lies outside `-(2^53 - 1)..=(2^53 - 1)`."]
 pub fn to_canonical_json(value: &Value) -> Result<Value, CanonicalError> {
     to_canonical_at(value, "$")
 }
@@ -179,18 +147,6 @@ fn normalize_number(num: &Number, path: &str) -> Result<Value, CanonicalError> {
         .ok_or_else(|| CanonicalError::new(path, format!("non-finite number {f}")))
 }
 
-#[doc = " Formats `value` as canonical golden-file JSON: `UTF-16`-sorted keys,"]
-#[doc = " two-space indentation, and a single trailing newline, matching"]
-#[doc = " `canonicalJson` in `tools/norn-ts/src/canonical.ts`."]
-#[doc = ""]
-#[doc = " Integers must fall within the IEEE-754 safe integer range"]
-#[doc = " `-(2^53 - 1)..=(2^53 - 1)` (`-9_007_199_254_740_991..=9_007_199_254_740_991`)"]
-#[doc = " so formatted output never silently diverges from JavaScript `Number`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns [`CanonicalError`] if `value` contains `__proto__`, a non-finite"]
-#[doc = " number, or an integer outside `-(2^53 - 1)..=(2^53 - 1)`."]
 pub fn canonical_json(value: &Value) -> Result<String, CanonicalError> {
     let normalized = to_canonical_json(value)?;
     let mut out = String::new();
@@ -199,17 +155,6 @@ pub fn canonical_json(value: &Value) -> Result<String, CanonicalError> {
     Ok(out)
 }
 
-#[doc = " Formats `value` as compact canonical JSON (sorted by `UTF-16` code units,"]
-#[doc = " no indentation or trailing newline), matching `JSON.stringify(toJson(value))`."]
-#[doc = ""]
-#[doc = " Integers must fall within the IEEE-754 safe integer range"]
-#[doc = " `-(2^53 - 1)..=(2^53 - 1)` (`-9_007_199_254_740_991..=9_007_199_254_740_991`)"]
-#[doc = " so formatted output never silently diverges from JavaScript `Number`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns [`CanonicalError`] if `value` contains `__proto__`, a non-finite"]
-#[doc = " number, or an integer outside `-(2^53 - 1)..=(2^53 - 1)`."]
 pub fn compact_canonical_json(value: &Value) -> Result<String, CanonicalError> {
     let normalized = to_canonical_json(value)?;
     let mut out = String::new();
@@ -413,10 +358,6 @@ fn write_compact(value: &Value, out: &mut String) {
     }
 }
 
-#[doc = " Computes the lower-case 64-hex `Norn1` `SHA-256` hash of `value` through"]
-#[doc = " `norn_canonical::HashProfile::Norn1` for the exact canonical subset,"]
-#[doc = " returning `None` when `value` falls outside it (for example control"]
-#[doc = " characters, non-ASCII object keys, or non-safe-integer numbers)."]
 #[must_use]
 pub fn norn1_sha256(value: &Value) -> Option<String> {
     let normalized = to_canonical_json(value).ok()?;
@@ -443,9 +384,6 @@ fn is_norn1_subset(value: &Value) -> bool {
     }
 }
 
-#[doc = " Computes the `Norn1` `SHA-256` hash of `value` through"]
-#[doc = " `norn_canonical::HashProfile::Norn1`, returning `None` if canonical JSON"]
-#[doc = " formatting or `norn-canonical` hashing refuses `value`."]
 #[must_use]
 pub fn norn_canonical_hash(value: &Value) -> Option<String> {
     let compact = compact_canonical_json(value).ok()?;

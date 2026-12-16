@@ -1,5 +1,3 @@
-#![doc = " Integration and unit tests for serverless remote lake analytics,"]
-#![doc = " authenticated range-read caching, CAS manifest advances, and elastic fan-out."]
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,

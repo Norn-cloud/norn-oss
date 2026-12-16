@@ -1,5 +1,3 @@
-#![doc = " Shared workspace guard suite for the command line and integration tests."]
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

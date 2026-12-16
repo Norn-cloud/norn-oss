@@ -1,5 +1,3 @@
-#![doc = " Shared `EntityIR` v2 property-type resolution, decimal ordering, and catalog checks."]
-
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;

@@ -1,7 +1,3 @@
-#![doc = " `CellActor`: ultra-thin Rivet actor delegating HTTP requests directly to"]
-#![doc = " [`norn_api::CellRuntime<RivetEngine>`], delivering durable v2 action timers"]
-#![doc = " on [`WakeNow`], and evicting resident state on [`Actor::on_sleep`]."]
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -20,20 +16,16 @@ use crate::alarm::{Alarm, WAKE_ACTION};
 use crate::config::parse_scope_pair;
 use crate::thread::{CellThread, global_ingress_budget};
 
-#[doc = " The cell actor's name in the `RivetKit` registry."]
 pub const CELL_ACTOR: &str = "cell";
-#[doc = " Header carrying the cell's `[orgId, environmentId]` JSON array from the router."]
 pub const CELL_HEADER: &str = "x-norn-cell";
 
 static RESOLVER: OnceLock<Arc<PrincipalResolver>> = OnceLock::new();
 static CHECKPOINT_KEY: OnceLock<Option<norn_cell::CheckpointKey>> = OnceLock::new();
 
-#[doc = " Install the process-wide [`PrincipalResolver`] used by [`CellActor`]."]
 pub fn install_resolver(resolver: Arc<PrincipalResolver>) {
     let _installed = RESOLVER.set(resolver);
 }
 
-#[doc = " Install the process-wide optional [`norn_cell::CheckpointKey`] used by [`CellActor`]."]
 pub fn install_checkpoint_key(key: Option<norn_cell::CheckpointKey>) {
     let _installed = CHECKPOINT_KEY.set(key);
 }
@@ -52,13 +44,11 @@ fn checkpoint_key() -> Option<norn_cell::CheckpointKey> {
     CHECKPOINT_KEY.get().copied().flatten()
 }
 
-#[doc = " Canonical Rivet actor key for `scope`."]
 #[must_use]
 pub fn cell_key(scope: &CellScope) -> String {
     format!("{}/{}", scope.org_id, scope.environment_id)
 }
 
-#[doc = " Host wall clock in Unix epoch milliseconds."]
 #[must_use]
 #[allow(
     clippy::disallowed_methods,
@@ -72,7 +62,6 @@ pub fn now_ms() -> u64 {
         })
 }
 
-#[doc = " Scheduled wake action fired by [`Alarm`]."]
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct WakeNow;
 
@@ -81,7 +70,6 @@ impl Action for WakeNow {
     type Output = ();
 }
 
-#[doc = " One tenant cell hosted as a Rivet actor."]
 pub struct CellActor {
     cell: CellThread,
     alarm: Alarm,

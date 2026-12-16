@@ -1,52 +1,25 @@
-#![doc = " Shared tokenizer for the closed `EntityIR` naming-series pattern grammar."]
-#![doc = ""]
-#![doc = " The kernel uses the same parser after definitions have been admitted so it"]
-#![doc = " does not maintain a second interpretation of date, scope, and counter"]
-#![doc = " placeholders. This parses syntax only; entity-specific checks remain in"]
-#![doc = " `object_types`."]
-
 use std::fmt;
 
-#[doc = " One token parsed from a naming-series pattern."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NamingPatternToken<'a> {
-    #[doc = " Literal text copied to the generated key."]
     Literal(&'a str),
-    #[doc = " Four-digit local calendar year (`{YYYY}`)."]
     YearFour,
-    #[doc = " Two-digit local calendar year (`{YY}`)."]
     YearTwo,
-    #[doc = " Two-digit local calendar month (`{MM}`)."]
     Month,
-    #[doc = " Two-digit local calendar day (`{DD}`)."]
     Day,
-    #[doc = " A required scope property (`{property_id}`)."]
     ScopeField(&'a str),
-    #[doc = " A zero-padded counter with this exact width (`{#####}`)."]
-    Counter {
-        #[doc = " Number of decimal digits; overflow is refused by the allocator."]
-        width: u8,
-    },
+    Counter { width: u8 },
 }
 
-#[doc = " A syntax error in an `EntityIR` naming-series pattern."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NamingPatternError {
-    #[doc = " The pattern is empty or whitespace only."]
     Empty,
-    #[doc = " A closing brace has no opening brace."]
     UnmatchedClosingBrace,
-    #[doc = " An opening brace has no matching closing brace."]
     UnclosedToken,
-    #[doc = " A token is not a date, counter, or property-id placeholder."]
     UnknownToken,
-    #[doc = " Counter width must be between one and eighteen `#` characters."]
     InvalidCounterWidth,
-    #[doc = " Exactly one counter token is required."]
     MissingCounter,
-    #[doc = " More than one counter token is present."]
     MultipleCounters,
-    #[doc = " A boundary involving a scope token has no safe literal delimiter."]
     AdjacentVariables,
 }
 
@@ -69,18 +42,6 @@ impl fmt::Display for NamingPatternError {
 
 impl std::error::Error for NamingPatternError {}
 
-#[doc = " Parses the closed token syntax shared by the checker and kernel."]
-#[doc = ""]
-#[doc = " Scope field names are returned as text; `norn-checker` verifies that each"]
-#[doc = " one is declared and that its property is admissible for a generated key."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns a [`NamingPatternError`] for malformed braces, unsupported tokens,"]
-#[doc = " invalid counter width, missing or multiple counters, or an ambiguous scope"]
-#[doc = " boundary. Adjacent fixed-width date and counter tokens are allowed, while"]
-#[doc = " each boundary involving a scope token needs a literal delimiter outside"]
-#[doc = " the `[A-Za-z0-9_]` scope alphabet."]
 pub fn parse_naming_series_pattern(
     pattern: &str,
 ) -> Result<Vec<NamingPatternToken<'_>>, NamingPatternError> {

@@ -1,55 +1,3 @@
-#![doc = " The `EntityIR` v2 artifact-set check: the whole-model"]
-#![doc = " check [`crate::check_entity_model`] over a set of `entity` artifacts."]
-#![doc = ""]
-#![doc = " An `entity` artifact in the `EntityIR` v2 form carries exactly one"]
-#![doc = " definition (see [`norn_ir::EntityRoot`]): an object type (`objectType`), an"]
-#![doc = " interface (`interface`), an extension of another layer's object type"]
-#![doc = " (`objectTypeExtension`), or a catalog of shared property types"]
-#![doc = " (`propertyTypes`). The per-artifact (T2) check decodes each one and runs"]
-#![doc = " its per-definition rules. Rules that resolve across definitions —"]
-#![doc = " supertypes, interfaces, link targets and inverse roles, `ref`s into the"]
-#![doc = " property type catalog, and extension targets — run here, over one"]
-#![doc = " **layer** of artifacts checked against its installed **base layer**."]
-#![doc = ""]
-#![doc = " # Layers"]
-#![doc = ""]
-#![doc = " The caller names the layer being checked. The base layer is the registry"]
-#![doc = " packages (Norn Core, domain packages) the layer builds on: they are"]
-#![doc = " read-only, already checked, and only resolve names here. A tenant layer is"]
-#![doc = " checked as a [`TenantLayer`]: the tenant's id and its"]
-#![doc = " [`ExtensionNamespace`] (allocated by the registry). An artifact"]
-#![doc = " states which layer it belongs to through the envelope's existing"]
-#![doc = " `scope.tenantId`: every artifact of a tenant layer is scoped to exactly"]
-#![doc = " that layer's tenant id, and no artifact of a registry layer is tenant"]
-#![doc = " scoped. A disagreement is [`codes::LAYER_SCOPE_MISMATCH`]."]
-#![doc = ""]
-#![doc = " # Findings"]
-#![doc = ""]
-#![doc = " Every finding carries the owning artifact's id and a JSON pointer into"]
-#![doc = " that artifact's envelope (`/payload/objectType/links/0/target`,"]
-#![doc = " `/payload/propertyTypes/2/type/name`)."]
-#![doc = ""]
-#![doc = " [`check_artifact_set_entity_model`] is fail-closed on its own: it reports"]
-#![doc = " every finding of the whole-model check, including per-definition ones the"]
-#![doc = " per-artifact check also reports, and it always reports an `EntityIR` v2"]
-#![doc = " artifact whose payload does not decode (for example one with no"]
-#![doc = " definition member) as `entity.validation.invalid_payload` at `/payload`;"]
-#![doc = " such an artifact takes no part in the model. v1 `entity` artifacts and"]
-#![doc = " other kinds are not part of the v2 model and are skipped; consumers read v1"]
-#![doc = " through [`crate::entity_lowering`]; this check does not resolve them into"]
-#![doc = " the v2 model."]
-#![doc = ""]
-#![doc = " **Recommended API:** [`check_entity_artifacts`] runs the per-artifact"]
-#![doc = " check ([`crate::check_artifact`]) of every artifact in the layer plus the"]
-#![doc = " set check, and removes findings identical in `(code, artifactId,"]
-#![doc = " pointer)`, so each finding is reported once."]
-#![doc = ""]
-#![doc = " This is the entity-model slice of artifact-set checking. Resolving the set"]
-#![doc = " itself — dependency and version closure, duplicate artifact identities,"]
-#![doc = " kind compatibility of references — is [`crate::artifact_set`];"]
-#![doc = " [`crate::check_artifact_set`] resolves a set and then runs"]
-#![doc = " [`check_entity_artifacts`] over it."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
@@ -68,44 +16,25 @@ use crate::entity_scopes::{
 };
 use crate::{Diagnostic, DiagnosticCode, Span};
 
-#[doc = " Diagnostic codes emitted by [`check_artifact_set_entity_model`]."]
 pub mod codes {
-    #[doc = " An artifact's `scope.tenantId` disagrees with the layer it is checked"]
-    #[doc = " in: a tenant layer's artifact is not scoped to the layer's one tenant,"]
-    #[doc = " or a registry layer's artifact is tenant scoped."]
     pub const LAYER_SCOPE_MISMATCH: &str = "entity.validation.layer_scope_mismatch";
 }
 
 const INVALID_PAYLOAD: &str = "entity.validation.invalid_payload";
 
-#[doc = " What an entity artifact set is checked against."]
 #[derive(Debug, Clone, Copy)]
 pub struct EntityArtifactSetContext<'a> {
-    #[doc = " Registry (Norn Core) value type names a `ref` may name."]
     pub registry: &'a BTreeSet<PropertyTypeName>,
-    #[doc = " The installed, read-only base layer: its `EntityIR` v2 artifacts"]
-    #[doc = " resolve names but are not re-checked (an undecodable one is ignored)."]
     pub base: &'a [ArtifactEnvelope],
-    #[doc = " `Some` when the checked artifacts are a tenant layer; `None` for a"]
-    #[doc = " registry (base) layer."]
     pub tenant: Option<TenantLayer<'a>>,
 }
 
-#[doc = " The identity of a tenant layer: every artifact of the layer is scoped to"]
-#[doc = " `tenant_id`, and every member it adds is named in `namespace`."]
 #[derive(Debug, Clone, Copy)]
 pub struct TenantLayer<'a> {
-    #[doc = " The tenant every artifact's `scope.tenantId` must equal."]
     pub tenant_id: &'a str,
-    #[doc = " The tenant's extension namespace."]
     pub namespace: &'a ExtensionNamespace,
 }
 
-#[doc = " Check one layer of `EntityIR` v2 `entity` artifacts as a whole model"]
-#[doc = " against `context`. Returns every finding of the whole-model check, located"]
-#[doc = " in its artifact; fail-closed on its own (an undecodable v2 artifact is"]
-#[doc = " always reported). Prefer [`check_entity_artifacts`], which adds the"]
-#[doc = " per-artifact checks and reports each finding once. See the module docs."]
 #[must_use]
 pub fn check_artifact_set_entity_model(
     artifacts: &[ArtifactEnvelope],
@@ -346,13 +275,6 @@ fn append_scope_findings(
     scope_sites
 }
 
-#[doc = " Check one layer of artifacts completely: the per-artifact check"]
-#[doc = " ([`crate::check_artifact`]) of every artifact in `artifacts`, then"]
-#[doc = " [`check_artifact_set_entity_model`] over the layer. Findings identical in"]
-#[doc = " `(code, artifactId, pointer)` are reported once (the first occurrence,"]
-#[doc = " per-artifact findings first). The layer is valid when no returned finding"]
-#[doc = " satisfies [`Diagnostic::is_error`]; informational notes may remain. This is"]
-#[doc = " the recommended entry point; the base layer in `context` is not re-checked."]
 #[must_use]
 pub fn check_entity_artifacts(
     artifacts: &[ArtifactEnvelope],
@@ -401,7 +323,6 @@ pub(crate) fn check_entity_artifacts_using(
     )
 }
 
-#[doc = " Lifecycle findings, one per state, that share the lifecycle's pointer."]
 const STATE_FINDINGS: [&str; 2] = [
     crate::lifecycles::codes::UNREACHABLE_STATE,
     crate::lifecycles::codes::DEAD_END_STATE,
@@ -415,13 +336,6 @@ const fn severity_rank(severity: &DiagnosticSeverity) -> u8 {
     }
 }
 
-#[doc = " Keep one diagnostic per `(code, artifactId, pointer)` identity, preserving"]
-#[doc = " first-seen order while always retaining the higher severity (`Error >"]
-#[doc = " Warning > Info`) so a lower-severity finding can never displace an error."]
-#[doc = " UI-law findings also include their message in the identity, because distinct"]
-#[doc = " effects and composed render paths may share the same real JSON pointer. So"]
-#[doc = " do a lifecycle's unreachable and dead-end states: each is its own finding,"]
-#[doc = " all at the lifecycle's pointer, and the message is what names the state."]
 #[must_use]
 pub fn dedupe_findings(findings: impl IntoIterator<Item = Diagnostic>) -> Vec<Diagnostic> {
     let mut positions: std::collections::BTreeMap<_, usize> = std::collections::BTreeMap::new();
@@ -456,9 +370,6 @@ pub fn dedupe_findings(findings: impl IntoIterator<Item = Diagnostic>) -> Vec<Di
     out
 }
 
-#[doc = " Findings of the property type catalog check on the layer's own"]
-#[doc = " definitions (`catalog` is the base layer's definitions, then `local`'s),"]
-#[doc = " located in their artifacts."]
 fn catalog_findings(
     catalog: &[PropertyTypeDef],
     context: &EntityArtifactSetContext<'_>,
@@ -514,7 +425,6 @@ fn catalog_findings(
     findings
 }
 
-#[doc = " Findings of the model check, located in the artifacts that own them."]
 fn model_findings(
     local: &Layer,
     artifacts: &[&ArtifactEnvelope],
@@ -544,12 +454,6 @@ fn model_findings(
     findings
 }
 
-#[doc = " Check a catalog of shared property types on its own: the per-definition"]
-#[doc = " (T2) subset of [`crate::check_property_type_defs`] for an `EntityIR` v2"]
-#[doc = " `propertyTypes` entity artifact. A `ref` to a property type of"]
-#[doc = " another catalog, or to a registry value type, resolves only in the"]
-#[doc = " artifact-set check, so `unknown_ref` is dropped here. Spans are JSON"]
-#[doc = " pointers into the catalog array (`/0/type/name`)."]
 #[must_use]
 pub fn check_property_type_catalog_local(defs: &[PropertyTypeDef]) -> Vec<Diagnostic> {
     crate::check_property_type_defs(defs, &BTreeSet::new())
@@ -558,8 +462,6 @@ pub fn check_property_type_catalog_local(defs: &[PropertyTypeDef]) -> Vec<Diagno
         .collect()
 }
 
-#[doc = " `scope.tenantId` of every `EntityIR` v2 artifact against the layer's"]
-#[doc = " tenant id (`None` for a registry layer)."]
 fn check_layer_scopes(
     artifacts: &[&ArtifactEnvelope],
     layer_tenant: Option<&str>,
@@ -596,7 +498,6 @@ fn check_layer_scopes(
     out
 }
 
-#[doc = " The definitions of one layer, each with the index of its artifact."]
 #[derive(Default)]
 pub(crate) struct Layer {
     pub(crate) object_types: Vec<ObjectTypeDef>,
@@ -605,7 +506,6 @@ pub(crate) struct Layer {
     pub(crate) interface_owners: Vec<usize>,
     pub(crate) extensions: Vec<ObjectTypeExtension>,
     pub(crate) extension_owners: Vec<usize>,
-    #[doc = " `((artifact, position in its propertyTypes), definition)`."]
     pub(crate) catalog: Vec<((usize, usize), PropertyTypeDef)>,
 }
 
@@ -656,9 +556,7 @@ impl Layer {
 }
 
 pub(crate) enum Decoded {
-    #[doc = " Not an `EntityIR` v2 `entity` artifact."]
     NotV2,
-    #[doc = " An `EntityIR` v2 payload that does not decode."]
     Invalid,
     Root(Box<EntityRoot>),
 }
@@ -701,7 +599,6 @@ pub(crate) fn decode_v2(artifact: &ArtifactEnvelope) -> Decoded {
     root.map_or(Decoded::Invalid, |root| Decoded::Root(Box::new(root)))
 }
 
-#[doc = " Split `/<index>/rest` into the index and `/rest` (possibly empty)."]
 fn split_index(pointer: &str) -> Option<(usize, &str)> {
     let rest = pointer.strip_prefix('/')?;
     let index_len = rest.find('/').unwrap_or(rest.len());

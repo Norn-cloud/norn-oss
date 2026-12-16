@@ -15,6 +15,7 @@ export type TelemetryEventKind =
   | "action.committed"
   | "action.refused"
 
+/** Required fields: `event`, `timestampMs`, `scopeHash`, `actorKind`, `resourceHash`, `bytes`, `latencyMs`, `peerCount`. Optional fields: `principalHash`, `refusalCode`, `mode`. */
 export interface TelemetryEvent {
   readonly event: TelemetryEventKind
   readonly timestampMs: number
@@ -29,6 +30,7 @@ export interface TelemetryEvent {
   readonly mode?: string
 }
 
+/** Required fields: `sinkName`. */
 export interface TelemetrySink {
   readonly sinkName: string
   emit(event: TelemetryEvent): void
@@ -110,6 +112,7 @@ export function createCompositeTelemetrySink(sinks: ReadonlyArray<TelemetrySink>
   }
 }
 
+/** Required fields: `apiKey`. Optional fields: `host`, `batchSize`, `flushIntervalMs`, `fetch`. */
 export interface PostHogSinkOptions {
   readonly apiKey: string
   readonly host?: string
@@ -221,6 +224,7 @@ export function createPostHogSink(options: PostHogSinkOptions): TelemetrySink {
   })
 }
 
+/** Optional fields: `ingestUrl`, `maxBuffer`, `batchSize`, `flushIntervalMs`, `fetch`. */
 export interface NornEventSinkOptions {
   readonly ingestUrl?: string
   readonly maxBuffer?: number

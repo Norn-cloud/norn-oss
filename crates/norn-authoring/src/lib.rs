@@ -1,16 +1,3 @@
-#![doc = " Native Rust TypeScript v2 authoring compiler and formatter embedding `tsrs_parser`."]
-#![doc = ""]
-#![doc = " Provides:"]
-#![doc = " - [`v2`]: the typed Core / `RuleIR` v3 / `ActionContract` v2 authoring compiler"]
-#![doc = "   for `@norn/authoring/v2`."]
-#![doc = " - [`BoundedVfs`] and [`VfsLimits`]: a symlink-free, read-only, quota-bounded"]
-#![doc = "   in-memory virtual filesystem for caller-supplied TypeScript sources."]
-#![doc = " - [`AuthoringProgram`]: bounded `tsrs_parser` parsing and source-file lookup."]
-#![doc = " - [`format_source`]: the canonical formatter for authored TypeScript, upholding"]
-#![doc = "   `FMT-SEMANTIC-1` (never executes authored source and never deletes unused imports)."]
-#![doc = " - [`extract_module_imports`], [`extract_relative_module_specifiers`], and"]
-#![doc = "   [`scan_t_call_sites`]: `tsrs_parser`-backed static module and JSX extraction."]
-
 mod compiler;
 mod error;
 mod fmt;

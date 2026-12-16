@@ -1,6 +1,3 @@
-#![doc = " `P.*` match patterns and bare literals lowered to [`Pat`], typed by the"]
-#![doc = " scrutinee column they test."]
-
 use std::collections::BTreeSet;
 
 use norn_ir::DecimalLiteral;
@@ -14,7 +11,6 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 const MAX_PATTERN_DEPTH: usize = 8;
 
-#[doc = " Lowers one pattern for a column of type `column`."]
 pub(super) fn pattern(
     scope: &Scope,
     input: P<Node>,
@@ -168,7 +164,6 @@ fn range(
     })
 }
 
-#[doc = " An exact decimal bound written at exactly `scale` fraction digits."]
 fn padded(scope: &Scope, node: P<Node>, scale: u8) -> Result<DecimalLiteral, CompileError> {
     let literal = scope.decimal(node)?;
     let text = literal.as_str();
@@ -190,7 +185,6 @@ fn padded(scope: &Scope, node: P<Node>, scale: u8) -> Result<DecimalLiteral, Com
     )))
 }
 
-#[doc = " Every pattern value is one of the scrutinee's declared enum values."]
 fn member_of(
     node: P<Node>,
     values: &BTreeSet<String>,

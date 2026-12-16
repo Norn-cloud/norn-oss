@@ -1,33 +1,3 @@
-#![doc = " Shared property types are the EntityIR v2 value vocabulary, including"]
-#![doc = " units, formats, enums, and constraints."]
-#![doc = ""]
-#![doc = " A [`PropertyType`] is one of twelve kinds. A [`PropertyTypeDef`] assigns a"]
-#![doc = " type and its [`PropertyConstraints`] a [`PropertyTypeName`], so object"]
-#![doc = " types can reuse it by name through the `ref` kind."]
-#![doc = ""]
-#![doc = " Rules that shape the wire:"]
-#![doc = ""]
-#![doc = " - **Exact numbers only.** There is no binary floating-point kind. A"]
-#![doc = "   `decimal` declares its `scale`, and every numeric bound is an exact"]
-#![doc = "   [`DecimalLiteral`] string, never a JSON number, so bounds never pass"]
-#![doc = "   through `f64` or `serde_json` number conversion."]
-#![doc = " - **No ambient timezone.** A `timestamp` names its [`TimezonePolicy`]; a"]
-#![doc = "   local, zone-less date-time is not a value kind. A `date` is a calendar"]
-#![doc = "   date with no zone."]
-#![doc = " - **Standards are referenced, not re-implemented.** Units are UCUM or QUDT"]
-#![doc = "   codes ([`UnitRef`]); ISO 4217 currencies, ISO 3166 countries, GS1"]
-#![doc = "   identifiers, and other Norn Core value types are registry property types"]
-#![doc = "   that a `ref` can name."]
-#![doc = " - **Object references are links, not properties.** `ref` names a property"]
-#![doc = "   type; a reference to another object is a link, as in Gel and"]
-#![doc = "   Foundry."]
-#![doc = " - Optional members may be omitted, but an explicit `null` and unknown"]
-#![doc = "   members are rejected. The same rule applies to `default`."]
-#![doc = ""]
-#![doc = " Every consistency rule (name grammar, unique names, resolvable and acyclic"]
-#![doc = " refs, enum uniqueness, bound grammar and order, constraint applicability,"]
-#![doc = " pattern compilation) is a `norn-checker` diagnostic, not a decode error."]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -35,12 +5,8 @@ use crate::MarkingId;
 use crate::members::WholeNumber;
 use crate::rule::JsonObject;
 
-#[doc = " Grammar of a [`PropertyTypeName`] (published as the schema `pattern`;"]
-#[doc = " `norn-checker` enforces it)."]
 pub const PROPERTY_TYPE_NAME_PATTERN: &str = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$";
 
-#[doc = " Grammar of a [`DecimalLiteral`] (published as the schema `pattern`;"]
-#[doc = " `norn-checker` enforces it)."]
 pub const DECIMAL_LITERAL_PATTERN: &str = r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?$";
 
 #[doc = " Dotted, lower-case name of a shared property type, for example"]
@@ -55,7 +21,6 @@ pub const DECIMAL_LITERAL_PATTERN: &str = r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?$";
 pub struct PropertyTypeName(#[schemars(regex(pattern = PROPERTY_TYPE_NAME_PATTERN))] pub String);
 
 impl PropertyTypeName {
-    #[doc = " The name as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -74,7 +39,6 @@ impl PropertyTypeName {
 pub struct DecimalLiteral(#[schemars(regex(pattern = DECIMAL_LITERAL_PATTERN))] pub String);
 
 impl DecimalLiteral {
-    #[doc = " The literal as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -132,7 +96,6 @@ impl Default for PropertyAdditivity {
 }
 
 impl PropertyAdditivity {
-    #[doc = " Whether canonical serialization omits the undeclared default."]
     #[must_use]
     pub const fn is_undeclared(&self) -> bool {
         matches!(self, Self::Undeclared {})
@@ -232,9 +195,6 @@ crate::members::ir_types! {
 }
 
 impl PropertyType {
-    #[doc = " METRIC-ADDITIVITY-1: only an explicit numeric contract admits aggregation."]
-    #[doc = " For a `ref` this is its use-site declaration only; the effective"]
-    #[doc = " contract of a resolved property is the checker's."]
     #[must_use]
     pub const fn additivity(&self) -> &PropertyAdditivity {
         match self {
@@ -253,7 +213,6 @@ impl PropertyType {
         }
     }
 
-    #[doc = " Whether this type contains an interface-only Decimal binding."]
     #[must_use]
     pub fn contains_decimal_binding(&self) -> bool {
         let mut pending = vec![self];
@@ -278,7 +237,6 @@ impl PropertyType {
         false
     }
 
-    #[doc = " The wire `kind` tag."]
     #[must_use]
     pub const fn kind(&self) -> PropertyKind {
         match self {
@@ -298,7 +256,6 @@ impl PropertyType {
     }
 }
 
-#[doc = " The `kind` tag of a [`PropertyType`], without its members."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PropertyKind {
@@ -317,7 +274,6 @@ pub enum PropertyKind {
 }
 
 impl PropertyKind {
-    #[doc = " Every kind, in declaration order."]
     pub const ALL: [Self; 12] = [
         Self::Text,
         Self::Integer,
@@ -333,7 +289,6 @@ impl PropertyKind {
         Self::Ref,
     ];
 
-    #[doc = " The wire `kind` tag."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -462,7 +417,6 @@ crate::members::ir_types! {
 }
 
 impl PropertyConstraints {
-    #[doc = " Whether no constraint is declared (the canonical form omits it)."]
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         !self.nullable

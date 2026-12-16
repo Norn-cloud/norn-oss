@@ -1,5 +1,3 @@
-#![doc = " ID-UNIQUE-1: bounded normalized-key equality and subtype key sync in the shared store transaction."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::{EffectiveKey, EffectiveKind, EffectiveObjectType};
@@ -310,7 +308,6 @@ pub(crate) fn validate<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<(), C
     scan_keys(reader.conn, reader.model(), reader.model(), false)
 }
 
-#[doc = " Incremental `O(log N)` normalized-key validation & index maintenance for objects touched by `batch`."]
 pub(crate) fn validate_commit<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     batch: &CommitBatch,

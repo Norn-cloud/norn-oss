@@ -1,4 +1,3 @@
-#![doc = " Catalog per-type record counts (`objectCounts`) match records-list first-page totals."]
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
     clippy::expect_used,

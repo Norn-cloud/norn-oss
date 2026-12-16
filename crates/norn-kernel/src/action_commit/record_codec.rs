@@ -1,5 +1,3 @@
-#![doc = " Wire and cell-storage codecs for [`ActionCallRecord`]."]
-
 use std::fmt;
 
 use serde::de::{self, MapAccess, Visitor};
@@ -32,8 +30,6 @@ fn required_string(values: &JsonObject, name: &str) -> Option<String> {
 }
 
 impl ActionCallRecord {
-    #[doc = " The record's stored property values, exactly as [`Self::from_values`]"]
-    #[doc = " decodes them for replay."]
     #[must_use]
     pub fn to_values(&self) -> JsonObject {
         let string = |value: &str| JsonValue::String(value.to_owned());
@@ -133,9 +129,6 @@ impl ActionCallRecord {
         values
     }
 
-    #[doc = " Decodes a stored call record, including absent or null evidence columns"]
-    #[doc = " on records committed before those columns were added. Malformed"]
-    #[doc = " identities or non-null evidence values return `None`."]
     #[must_use]
     pub fn from_values(values: &JsonObject) -> Option<Self> {
         let Some(JsonValue::Object(object)) = values.get("object") else {

@@ -1,6 +1,3 @@
-#![doc = " Interface lifecycle inheritance, narrowing, and non-weakening meet"]
-#![doc = " helpers for [`super::lifecycle`] (`INTERFACE-LIFECYCLE-1`)."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::interface::InterfaceDef;
@@ -83,8 +80,6 @@ pub(super) fn inline_enum_values(property_type: &PropertyType) -> Option<Vec<Str
     }
 }
 
-#[doc = " Compute effective inline enum values per interface across `owners`"]
-#[doc = " (ordered parents-first), in linear O(V + E) time without recursion."]
 fn compute_interface_enum_states<'a>(
     owners: &[&'a InterfaceDef],
 ) -> BTreeMap<&'a str, BTreeMap<PropertyId, Option<Vec<String>>>> {
@@ -133,9 +128,6 @@ fn compute_interface_enum_states<'a>(
     enum_cache
 }
 
-#[doc = " Effective lifecycles of an interface, computed iteratively in topological"]
-#[doc = " order (`owners`, parents-first) with per-call memoization so diamond graphs"]
-#[doc = " stay linear. Returns `(resolved, conflicted_properties)`."]
 pub(super) fn interface_effective_lifecycles<'a>(
     interfaces: &dyn Fn(&str) -> Option<&'a InterfaceDef>,
     owners: &[&'a InterfaceDef],
@@ -193,8 +185,6 @@ pub(super) fn interface_effective_lifecycles<'a>(
     cache.get(target.name.as_str()).cloned().unwrap_or_default()
 }
 
-#[doc = " Apply `declared` as a narrowing redeclaration over inherited machine `wide`"]
-#[doc = " on `states`."]
 fn narrow_lifecycle(declared: &Lifecycle, wide: &Lifecycle, states: &[String]) -> Lifecycle {
     let mut machine = declared.restricted(states);
     machine.terminal = states
@@ -264,8 +254,6 @@ fn narrow_lifecycle(declared: &Lifecycle, wide: &Lifecycle, states: &[String]) -
     machine
 }
 
-#[doc = " Meet (greatest lower bound / conjunction) of two inherited lifecycles over"]
-#[doc = " `states`. Returns `None` when the two machines conflict."]
 fn meet_lifecycles(left: &Lifecycle, right: &Lifecycle, states: &[String]) -> Option<Lifecycle> {
     let left = left.restricted(states);
     let right = right.restricted(states);

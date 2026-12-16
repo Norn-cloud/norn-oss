@@ -1,12 +1,3 @@
-#![doc = " Live commit of an `@norn/authoring/v2` action (`norn.v2/1.0.0` extension)."]
-#![doc = ""]
-#![doc = " Binds and authorizes declared rows (by id or slice link), records the call"]
-#![doc = " with its claim-delta digest, replays exact retries, clears labels through"]
-#![doc = " `check_v2_commit_with_declassify` (plus public refusal and egress sinks)"]
-#![doc = " before guards or claim conflicts answer, checks lifecycles, post-state"]
-#![doc = " authorization and write laws, and commits via [`CellHost::commit_v2`] with"]
-#![doc = " read, link, predicate and claim CAS fences."]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -66,11 +57,9 @@ pub use rules::{V2Lifecycle, V2NoOverlap, V2Policy, V2Setting, V2Transition};
 use transitions::{authorized, transitions};
 use values::{decode, runtime};
 
-#[doc = " The extension slot a v2 declaration lives in."]
 pub const V2_EXTENSION: &str = "norn.v2/1.0.0";
 const FUEL_BUDGET: u64 = 10_000;
 
-#[doc = " Whether `call` declares a v2 action."]
 #[must_use]
 pub fn declares_v2(call: &ActionCall<'_>) -> bool {
     call.action.effect_program.is_none()
@@ -232,12 +221,6 @@ fn cached_admitted_rules<X>(
     Ok(admitted)
 }
 
-#[doc = " Commit one v2 action call, or, given `capture`, record the commit it"]
-#[doc = " would make there instead of making it."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " The first refusal of the pipeline the module documents; a captured or"]
-#[doc = " changed approved intent ([`bind_approved_intent`])."]
 pub(super) fn commit_v2_action<H>(
     host: &mut H,
     catalog: &TypeCatalog<'_>,

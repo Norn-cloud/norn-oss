@@ -1,6 +1,3 @@
-#![doc = " Local closed-world assumption policies: how complete each source and"]
-#![doc = " property is, and how questions and write laws treat what was not observed."]
-
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;

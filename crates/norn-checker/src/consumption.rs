@@ -1,5 +1,3 @@
-#![doc = " Consumption index for v2 consumption checking and Ring-1 UI semantic anchors."]
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{
@@ -13,7 +11,6 @@ use crate::entity_scopes::scope_visible;
 #[path = "consumption_v2.rs"]
 pub mod v2;
 
-#[doc = " Indexed entity definitions for effective consumption and lineage queries."]
 pub struct ConsumptionIndex {
     objects: BTreeMap<String, ObjectTypeDef>,
     interfaces: BTreeMap<String, InterfaceDef>,
@@ -21,7 +18,6 @@ pub struct ConsumptionIndex {
 }
 
 impl ConsumptionIndex {
-    #[doc = " Build the effective consumption index from definitions in layer order."]
     #[must_use]
     pub fn from_artifacts<'a>(pool: impl IntoIterator<Item = &'a ArtifactEnvelope>) -> Self {
         let mut objects = BTreeMap::new();
@@ -144,7 +140,6 @@ impl ConsumptionIndex {
     }
 }
 
-#[doc = " Reachable states from `lifecycle.initial` over declared transitions."]
 #[must_use]
 pub fn reachable_states(lifecycle: &Lifecycle) -> BTreeSet<&str> {
     let mut visited = BTreeSet::new();

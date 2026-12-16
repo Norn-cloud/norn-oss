@@ -46,4 +46,4 @@ the [v2 domain examples](../../fixtures/authoring_v2/domain_examples) (inferred 
 
 ## Generated API help
 
-Generated TypeScript exports two types with no runtime code. `$NornGenerated` identifies the generator. The native client's `$NornDocs` maps exported names and marked row fields to their descriptions, for example `$NornDocs["CashDrawerRow"]`. In types-only declarations, `$NornDocs` maps each documented declaration's one-based line number to its description, including nested input fields and exact decimal scales. Regenerate the module whenever definitions change.
+Generated TypeScript exports two types with no runtime code. `$NornGenerated` identifies the generator. The native client's `$NornDocs` maps exported names and marked row fields to their descriptions, for example `$NornDocs["CashDrawerRow"]`. In types-only declarations, `$NornDocs` indexes declaration help by line. Decimal fields get editor hover text from the validated scale. Regenerate the module whenever definitions change.

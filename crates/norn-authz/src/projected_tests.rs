@@ -1,5 +1,3 @@
-#![doc = " Integration of `AccessIR` lowering with the `EntityIR` Cedar projection."]
-
 use std::collections::BTreeMap;
 
 use norn_ir::{

@@ -1,5 +1,3 @@
-#![doc = " Production AST traversal and module-graph helpers shared by source guards."]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;

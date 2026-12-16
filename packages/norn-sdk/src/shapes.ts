@@ -15,6 +15,7 @@ export type Check =
   | { readonly kind: "object"; readonly shape: Shape }
   | { readonly kind: "shape"; readonly name: ShapeName }
 
+/** Required fields: `required`, `optional`. Optional fields: `closed`. */
 export interface Shape {
   readonly required: Readonly<Record<string, Check>>
   readonly optional: Readonly<Record<string, Check>>

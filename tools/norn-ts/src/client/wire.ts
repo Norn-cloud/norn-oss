@@ -92,6 +92,7 @@ export function decodeRefusal(raw: unknown): Refusal {
   return diagnostics === null ? refusal : { ...refusal, diagnostics }
 }
 
+/** Required fields: `outcome`, `objectType`, `objectId`, `version`, `receiptHash`, `commitSeq`, `recordedAtMs`. */
 export interface ActionReceipt {
   readonly outcome: "committed" | "replayed"
   readonly objectType: string
@@ -122,6 +123,7 @@ export function decodePending(raw: unknown): PendingDecision | null {
   return body === null ? null : { id: body.decision.id, expiresAtMs: body.decision.expiresAtMs }
 }
 
+/** Required fields: `objectType`, `id`, `version`, `values`, `withheld`, `withheldProperties`, `maskedFields`. */
 export interface ObjectEnvelope {
   readonly objectType: string
   readonly id: string
@@ -164,11 +166,13 @@ export function decodeEnvelope(raw: unknown, objectType: string, id: string): Ob
   }
 }
 
+/** Required fields: `count`, `approximate`. */
 export interface QueryTotal {
   readonly count: number
   readonly approximate: boolean
 }
 
+/** Required fields: `records`, `next`, `total`, `quarantineCount`. */
 export interface EnvelopePage {
   readonly records: ReadonlyArray<ObjectEnvelope>
   readonly next: string | null

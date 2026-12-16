@@ -1,16 +1,3 @@
-#![doc = " Typed ActionIR root and its MCP tool shape."]
-#![doc = ""]
-#![doc = " Canonical ActionIR is an MCP-compatible tool (name, title, description,"]
-#![doc = " closed input/output schemas) plus Norn fields: scope, typed boolean"]
-#![doc = " preconditions, the whitelisted effect program, idempotency, ledger"]
-#![doc = " category, compensation, access, and the declared write set (rulings"]
-#![doc = " 2026-08-27 §2 and 2026-09-25 §16). MCP is a projection of this root"]
-#![doc = " ([`McpTool`]); canonical IR is never reconstructed from an MCP tool."]
-#![doc = ""]
-#![doc = " The envelope's [`crate::ActionPayload`] stays the lenient wire root (unknown"]
-#![doc = " or malformed members become `norn-checker` diagnostics); the checker decodes"]
-#![doc = " its members into these types."]
-
 mod unscaled;
 pub use unscaled::decimal_to_unscaled_core;
 
@@ -131,7 +118,6 @@ pub enum SliceReadPolicy {
 }
 
 impl SliceReadPolicy {
-    #[doc = " Whether this policy is the default (`ActionGoverned`)."]
     #[must_use]
     #[allow(
         clippy::trivially_copy_pass_by_ref,
@@ -142,7 +128,6 @@ impl SliceReadPolicy {
     }
 }
 
-#[doc = " Whether an action appends a ledger event."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "bool", into = "bool")]
 pub enum ActionLedgerEffect {
@@ -152,7 +137,6 @@ pub enum ActionLedgerEffect {
 }
 
 impl ActionLedgerEffect {
-    #[doc = " Whether this declaration enables the effect."]
     #[must_use]
     pub const fn appends_event(self) -> bool {
         matches!(self, Self::AppendEvent)
@@ -229,16 +213,10 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
-#[doc = " ACTOR-STAMP-1: canonical diagnostic name of the server principal stamp"]
-#[doc = " (`self.actor.subjectId`)."]
 pub const ACTOR_SUBJECT_STAMP: &str = "actor.subjectId";
 
-#[doc = " ACTION-CLOCK-1: canonical diagnostic name of the UTC ISO-8601 commit"]
-#[doc = " timestamp stamp (`self.clock.nowIso`, `call.turn.now`)."]
 pub const CLOCK_NOW_ISO_STAMP: &str = "clock.nowIso";
 
-#[doc = " ACTION-CLOCK-1: canonical diagnostic name of the epoch-millisecond commit"]
-#[doc = " instant stamp (`self.clock.nowMillis`, `call.turn.now`)."]
 pub const CLOCK_NOW_MILLIS_STAMP: &str = "clock.nowMillis";
 
 fn is_root_field_stamp(
@@ -281,9 +259,6 @@ fn is_root_field_stamp(
     )
 }
 
-#[doc = " Whether `program` is the exact canonical typed Core stamp for"]
-#[doc = " [`ACTOR_SUBJECT_STAMP`] (`self.actor.subjectId` with no parameters, match"]
-#[doc = " tables, hops, extra bindings, or fallback logic)."]
 #[must_use]
 pub fn is_actor_subject_stamp(program: &CoreProgram) -> bool {
     is_root_field_stamp(program, "actor", "subjectId", |ty| {
@@ -291,8 +266,6 @@ pub fn is_actor_subject_stamp(program: &CoreProgram) -> bool {
     })
 }
 
-#[doc = " Whether `program` is the exact canonical typed Core stamp for"]
-#[doc = " [`CLOCK_NOW_ISO_STAMP`] (`self.clock.nowIso`)."]
 #[must_use]
 pub fn is_clock_now_iso_stamp(program: &CoreProgram) -> bool {
     is_root_field_stamp(program, "clock", "nowIso", |ty| {
@@ -300,8 +273,6 @@ pub fn is_clock_now_iso_stamp(program: &CoreProgram) -> bool {
     })
 }
 
-#[doc = " Whether `program` is the exact canonical typed Core stamp for"]
-#[doc = " [`CLOCK_NOW_MILLIS_STAMP`] (`self.clock.nowMillis`)."]
 #[must_use]
 pub fn is_clock_now_millis_stamp(program: &CoreProgram) -> bool {
     is_root_field_stamp(program, "clock", "nowMillis", |ty| {
@@ -309,16 +280,12 @@ pub fn is_clock_now_millis_stamp(program: &CoreProgram) -> bool {
     })
 }
 
-#[doc = " Whether `program` is an exact canonical typed Core commit clock stamp"]
-#[doc = " ([`CLOCK_NOW_ISO_STAMP`] or [`CLOCK_NOW_MILLIS_STAMP`])."]
 #[must_use]
 pub fn is_clock_stamp(program: &CoreProgram) -> bool {
     is_clock_now_iso_stamp(program) || is_clock_now_millis_stamp(program)
 }
 
 impl ActionRoot {
-    #[doc = " Whether this action's declared slice, aggregates, effect target, or"]
-    #[doc = " `createLinks` reference `object_type`."]
     #[must_use]
     pub fn declares_slice_type(&self, object_type: &crate::ObjectTypeName) -> bool {
         self.slice
@@ -341,12 +308,6 @@ impl ActionRoot {
             })
     }
 
-    #[doc = " ACTOR-STAMP-1: input fields whose only derivation is the server stamp"]
-    #[doc = " of the verified principal ([`ACTOR_SUBJECT_STAMP`], never"]
-    #[doc = " caller-supplied). These are the only fields a governed create may"]
-    #[doc = " write into a protected creator property. A field that any other"]
-    #[doc = " derivation also targets is not a stamp, because that derivation could"]
-    #[doc = " replace the principal's id."]
     #[must_use]
     pub fn actor_stamped_fields(&self) -> BTreeSet<String> {
         self.derive
@@ -363,9 +324,6 @@ impl ActionRoot {
             .collect()
     }
 
-    #[doc = " ACTION-CLOCK-1: input fields whose sole derivation is a server commit"]
-    #[doc = " clock stamp ([`CLOCK_NOW_ISO_STAMP`] or [`CLOCK_NOW_MILLIS_STAMP`],"]
-    #[doc = " never caller-supplied)."]
     #[must_use]
     pub fn clock_stamped_fields(&self) -> BTreeSet<String> {
         self.derive
@@ -382,13 +340,6 @@ impl ActionRoot {
             .collect()
     }
 
-    #[doc = " The closed effects a UI must handle for this action."]
-    #[doc = ""]
-    #[doc = " Effects with trustworthy sources in the action definition are derived:"]
-    #[doc = " outbound commands are external and asynchronous and may have an unknown"]
-    #[doc = " outcome, idempotency follows the action's declared flag, and deleted"]
-    #[doc = " writes are destructive. Other effects come from the optional, versioned"]
-    #[doc = " UI effect declaration."]
     #[must_use]
     pub fn effective_ui_effects(&self) -> BTreeSet<ActionUiEffect> {
         let mut effects = BTreeSet::new();
@@ -467,7 +418,6 @@ pub struct ActionUiEffects {
     pub result_codes: Vec<String>,
 }
 
-#[doc = " Whether a declared UI effect can be reversed."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "bool", into = "bool")]
 pub enum EffectReversibility {
@@ -477,7 +427,6 @@ pub enum EffectReversibility {
 }
 
 impl EffectReversibility {
-    #[doc = " Whether this declaration enables the effect."]
     #[must_use]
     pub const fn is_irreversible(self) -> bool {
         matches!(self, Self::Irreversible)
@@ -800,8 +749,6 @@ crate::members::ir_types! {
 }
 
 impl ActionCreateLink {
-    #[doc = " Returns the declared input field carrying target id(s), whether singular"]
-    #[doc = " (`targetIdField`) or plural (`targetIdsField`)."]
     #[must_use]
     pub fn input_field(&self) -> &str {
         self.target_ids_field

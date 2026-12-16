@@ -59,8 +59,6 @@ impl Mount {
         self.pinned = Some(Arc::new(hosted));
     }
 
-    #[doc = " Drop derived v2 mounts and cached native action metadata when the cell's"]
-    #[doc = " installed definitions change (fixing stale mount retention)."]
     pub(crate) fn invalidate_derived(&mut self) {
         self.derived = None;
         self.native = None;
@@ -127,7 +125,6 @@ fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, String> {
     hosted
 }
 
-#[doc = " Keep the selected cell alive throughout dispatch even if another mount is installed."]
 pub(crate) fn pinned<E: SqlEngine>(
     host: &DevHost<E>,
 ) -> Result<Option<Arc<HostedCell>>, crate::refusal::Refusal> {
@@ -137,8 +134,6 @@ pub(crate) fn pinned<E: SqlEngine>(
         .map_err(|_poisoned| crate::refusal::Refusal::host("the hosted cell is unavailable"))
 }
 
-#[doc = " Direct HTTP JSON string dispatch avoiding intermediate `serde_json::Value`"]
-#[doc = " DOM round-trips on `/v2/actions/*/definitions`."]
 pub(crate) fn serve_http_json<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
@@ -241,11 +236,7 @@ fn key_readable<E: SqlEngine>(
         .is_some_and(|row| row_readable(host, access, actor, &row))
 }
 
-#[doc = " Pre-encoded compact JSON prefix for `/v2/actions/*/definitions` that"]
-#[doc = " replaces the ~1.4 MB retained `serde_json::Value` DOM and interpolates only"]
-#[doc = " the two per-tenant fields (`authz.key` and `scope`) on demand."]
 struct DefinitionsTemplate {
-    #[doc = " Compact JSON prefix ending right after `\"authz\":{\"policies\":<...>, \"key\":`."]
     prefix: Arc<str>,
 }
 
@@ -277,8 +268,6 @@ impl DefinitionsTemplate {
     }
 }
 
-#[doc = " Immutable, tenant-free v2 pack state shared across all tenants running the"]
-#[doc = " same content-addressed pack."]
 pub(crate) struct SharedV2Pack {
     defs: Definitions,
     policies: Policies,
@@ -525,8 +514,6 @@ impl HostedCell {
         )))
     }
 
-    #[doc = " Render the `/v2/actions/*/definitions` JSON payload directly from the"]
-    #[doc = " pack-shared pre-encoded template without retaining a 1.4 MB `Value` DOM."]
     #[must_use]
     pub(crate) fn definitions_json(&self) -> Option<String> {
         let template = self.shared.definitions_template.as_ref()?;

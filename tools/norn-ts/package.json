@@ -31,7 +31,8 @@
     "schema",
     "templates/agent-v2",
     "tsconfig.authoring.json",
-    "README.md"
+    "README.md",
+    "API.md"
   ],
   "bin": {
     "norn-ts": "./src/cli.ts"

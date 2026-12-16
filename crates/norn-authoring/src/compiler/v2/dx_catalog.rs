@@ -1,4 +1,3 @@
-#![doc = " Closed, literal data only. Keep the owner implicit and order rows by stable id."]
 use std::collections::BTreeMap;
 
 use norn_ir::v2::ty::CoreType;

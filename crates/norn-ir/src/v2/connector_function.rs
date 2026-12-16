@@ -1,12 +1,3 @@
-#![doc = " Checked connector-to-Function binding types for v2 outbound commands."]
-#![doc = ""]
-#![doc = " A v2 `action.commands` entry may attach a [`ConnectorFunctionSpec`] under"]
-#![doc = " `functionBinding`. At dispatch time the kernel pins that specification into"]
-#![doc = " a generation-independent [`PinnedConnectorFunctionBinding`] carried on the"]
-#![doc = " enqueued `norn.connector.command/v1` payload alongside its `dedupContract`,"]
-#![doc = " and writes the initial `norn.FunctionCommand` reconciliation state in the"]
-#![doc = " same commit."]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +5,6 @@ use crate::function::{
     Authority, Digest, Fencing, FreshnessMode, RelevantStateToken, RetryCeiling,
 };
 
-#[doc = " The `payload.type` of an enqueued v2 connector command."]
 pub const CONNECTOR_COMMAND_PAYLOAD_TYPE: &str = "norn.connector.command/v1";
 
 const DATE_UNITS: [(char, u64); 2] = [('W', 604_800_000), ('D', 86_400_000)];
@@ -49,7 +39,6 @@ pub enum ConnectorDedupContract {
 }
 
 impl ConnectorDedupContract {
-    #[doc = " Canonical wire label matching the outbox ledger's `dedupContract`."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -143,9 +132,6 @@ pub struct PinnedConnectorFunctionBinding {
     pub fencing: Fencing,
 }
 
-#[doc = " Parse an ISO 8601 duration (`P[nW][nD][T[nH][nM][nS]]`) into milliseconds."]
-#[doc = ""]
-#[doc = " Calendar years and months, fractional values, and empty parts are refused."]
 #[must_use]
 pub fn duration_millis(text: &str) -> Option<u64> {
     let body = text.strip_prefix('P')?;

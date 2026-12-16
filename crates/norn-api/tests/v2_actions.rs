@@ -10,7 +10,6 @@ use norn_kernel::{
 pub(super) fn refused(Refusal { code, message, .. }: Refusal) -> Box<dyn std::error::Error> {
     format!("{code}: {message}").into()
 }
-#[doc = " Every caller is a verified, accountable picker; no question is disclosed."]
 pub(super) struct Floor;
 impl Authorizer for Floor {
     fn authorize(&self, r: &AccessRequest<'_>) -> Result<(), Refusal> {

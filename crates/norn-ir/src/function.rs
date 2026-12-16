@@ -1,5 +1,3 @@
-#![doc = " The Function invocation, receipt, and relevant-state dependency contracts."]
-
 use std::collections::BTreeMap;
 
 use norn_canonical::CanonicalJsonError;
@@ -8,23 +6,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::runtime::{RuntimeObject, RuntimeValue};
 
-#[doc = " Domain separator of [`FunctionInvocation::content_digest`]."]
 pub const INVOCATION_DOMAIN: &[u8] = b"norn.function/invocation/v1\0";
-#[doc = " Domain separator of [`FunctionInvocation::input_identity`]."]
 pub const INPUT_IDENTITY_DOMAIN: &[u8] = b"norn.function/inputs/v1\0";
-#[doc = " Domain separator of [`RelevantStateToken::digest`]."]
 pub const DEPENDENCY_TOKEN_DOMAIN: &[u8] = b"norn.function/dependency-token/v1\0";
-#[doc = " Domain separator of [`output_manifest_digest`]."]
 pub const OUTPUT_MANIFEST_DOMAIN: &[u8] = b"norn.function/output-manifest/v1\0";
-#[doc = " Domain separator of [`FunctionReceipt::result_identity`]."]
 pub const RESULT_IDENTITY_DOMAIN: &[u8] = b"norn.function/result/v1\0";
-#[doc = " Domain separator of [`FunctionReceipt::content_digest`]."]
 pub const RECEIPT_DOMAIN: &[u8] = b"norn.function/receipt/v1\0";
 
-#[doc = " The pattern every [`Digest`] matches."]
 pub const DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
 
-#[doc = " The most canonical bytes a receipt's bounded summary may hold (32 KiB)."]
 pub const MAX_RECEIPT_SUMMARY_BYTES: u64 = 32 * 1024;
 
 #[doc = " A content digest, `sha256:<64 lower-case hex>`."]
@@ -35,13 +25,11 @@ pub const MAX_RECEIPT_SUMMARY_BYTES: u64 = 32 * 1024;
 pub struct Digest(#[schemars(regex(pattern = DIGEST_PATTERN))] pub String);
 
 impl Digest {
-    #[doc = " The digest of lower-case hex `hex`."]
     #[must_use]
     pub fn from_hex(hex: &str) -> Self {
         Self(format!("sha256:{hex}"))
     }
 
-    #[doc = " Whether this is `sha256:` followed by exactly 64 lower-case hex digits."]
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
         self.0.strip_prefix("sha256:").is_some_and(|hex| {
@@ -52,17 +40,12 @@ impl Digest {
         })
     }
 
-    #[doc = " The content digest of a JSON document."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " The text is not a Norn1 JSON document."]
     pub fn of_json_document(text: impl AsRef<[u8]>) -> Result<Self, CanonicalJsonError> {
         norn_canonical::HashProfile::Norn1
             .hash_json(text)
             .map(|hex| Self::from_hex(&hex))
     }
 
-    #[doc = " The digest text."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -134,16 +117,11 @@ pub struct RelevantStateToken {
 }
 
 impl RelevantStateToken {
-    #[doc = " Whether the token pins nothing."]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.facts.is_empty() && self.predicates.is_empty() && self.collections.is_empty()
     }
 
-    #[doc = " The token digest."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " A canonicalization failure."]
     pub fn digest(&self) -> Result<Digest, CanonicalJsonError> {
         digest_of(DEPENDENCY_TOKEN_DOMAIN, self)
     }
@@ -245,10 +223,6 @@ struct InputIdentityDoc<'a> {
 }
 
 impl FunctionInvocation {
-    #[doc = " The command digest: the identity a receipt binds to (its dispatch)."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " A canonicalization failure."]
     pub fn content_digest(&self) -> Result<Digest, CanonicalJsonError> {
         digest_of(INVOCATION_DOMAIN, self)
     }
@@ -260,10 +234,6 @@ impl FunctionInvocation {
             .collect()
     }
 
-    #[doc = " The immutable-input identity: scalar inputs and blob content digests."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " A canonicalization failure."]
     pub fn input_identity(&self) -> Result<Digest, CanonicalJsonError> {
         digest_of(
             INPUT_IDENTITY_DOMAIN,
@@ -375,10 +345,6 @@ struct OutputManifestDoc<'a> {
     summary: &'a RuntimeObject,
 }
 
-#[doc = " The output-manifest digest of a success: its outputs and summary."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " A canonicalization failure."]
 pub fn output_manifest_digest(
     outputs: &[OutputRef],
     summary: &RuntimeObject,
@@ -402,18 +368,10 @@ struct ResultIdentityDoc<'a> {
 }
 
 impl FunctionReceipt {
-    #[doc = " The whole receipt's digest, as ledgered."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " A canonicalization failure."]
     pub fn content_digest(&self) -> Result<Digest, CanonicalJsonError> {
         digest_of(RECEIPT_DOMAIN, self)
     }
 
-    #[doc = " The deterministic result identity."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " A canonicalization failure."]
     pub fn result_identity(&self) -> Result<Digest, CanonicalJsonError> {
         digest_of(
             RESULT_IDENTITY_DOMAIN,
@@ -430,13 +388,11 @@ impl FunctionReceipt {
     }
 }
 
-#[doc = " The published JSON Schema of [`FunctionInvocation`]."]
 #[must_use]
 pub fn function_invocation_schema() -> Schema {
     schema_for!(FunctionInvocation)
 }
 
-#[doc = " The published JSON Schema of [`FunctionReceipt`]."]
 #[must_use]
 pub fn function_receipt_schema() -> Schema {
     schema_for!(FunctionReceipt)

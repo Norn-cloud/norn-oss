@@ -1,16 +1,3 @@
-#![doc = " Conserved-quantity ledger pack IR types."]
-#![doc = ""]
-#![doc = " The pure seal-time checker, evaluator, and posting boundary that consume"]
-#![doc = " these types live in `norn_checker::quantity_ledger`."]
-#![doc = ""]
-#![doc = " This module is intentionally independent of CALA, Turso, CEL, and the"]
-#![doc = " runtime engine. The closed authoring-expression module lowers a deliberately"]
-#![doc = " small affine language into [`LinearAmountIr`]. The seal checker then"]
-#![doc = " validates that exact scaled-integer representation and checks that every"]
-#![doc = " template has a zero constant and zero coefficient for every `(unit, layer)`"]
-#![doc = " partition. It is executable code and testable evidence, but it is not a"]
-#![doc = " Lean or other proof-assistant correspondence claim."]
-
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
@@ -24,7 +11,6 @@ pub use cell::{
     QuantityResolution, QuantitySlice,
 };
 
-#[doc = " VAL-EXACT-1: remove only representational zeros; retain the exact value."]
 #[must_use]
 pub fn canonical_parts(mut unscaled: i128, mut scale: u8) -> (i128, u8) {
     if unscaled == 0 {
@@ -43,7 +29,6 @@ pub fn canonical_parts(mut unscaled: i128, mut scale: u8) -> (i128, u8) {
     (unscaled, scale)
 }
 
-#[doc = " VAL-EXACT-1: exact decimal alignment multiplier, or overflow refusal."]
 #[must_use]
 pub fn checked_pow10(exponent: u8) -> Option<i128> {
     let mut value = 1_i128;
@@ -55,19 +40,14 @@ pub fn checked_pow10(exponent: u8) -> Option<i128> {
     Some(value)
 }
 
-#[doc = " Wire version of the narrow v1 quantity-ledger checker input."]
 pub const LEDGER_PACK_IR_VERSION: &str = "1.2";
 
-#[doc = " Version of the executable normalization and conservation algorithm."]
 pub const LEDGER_PACK_CHECKER_VERSION: &str = "0.3.0";
 
-#[doc = " Wire version of a conservation certificate and its hash preimage."]
 pub const CONSERVATION_CERTIFICATE_VERSION: &str = "1.1";
 
-#[doc = " Wire version of the proof-to-authority posting boundary."]
 pub const QUANTITY_POSTING_CONTRACT_VERSION: &str = "1.1";
 
-#[doc = " Highest scale admitted by the downstream decimal boundary."]
 pub const MAX_LEDGER_SCALE: u8 = 28;
 
 #[doc = " Minimal declarative input required to check quantity conservation."]

@@ -1,32 +1,24 @@
-#![doc = " Compact deterministic transitive ripple-effect computation via `norn-datalog`."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_datalog::graph::{Budget, Error as GraphError, Limit, upstream_explanations};
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::{Map, Value, json};
 
-#[doc = " Format tag of [`RippleReport::to_json_value`]."]
 pub const RIPPLE_FORMAT: &str = "norn-checker/ripple@1";
 
-#[doc = " Default graph resource ceiling for ripple-effect computation."]
 pub const DEFAULT_RIPPLE_BUDGET: Budget = Budget {
     max_nodes: 16_384,
     max_edges: 131_072,
     max_steps: 1_048_576,
 };
 
-#[doc = " Completeness status of a [`RippleReport`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RippleStatus {
-    #[doc = " Exact transitive closure completed within the graph budget."]
     Exact,
-    #[doc = " Graph budget was exhausted or projection failed."]
     Unknown,
 }
 
 impl RippleStatus {
-    #[doc = " Stable wire string for this status."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -36,7 +28,6 @@ impl RippleStatus {
     }
 }
 
-#[doc = " Classification of how a root change ripples into an impacted artifact."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ImpactKind {
     DirectChange,
@@ -50,7 +41,6 @@ pub enum ImpactKind {
 }
 
 impl ImpactKind {
-    #[doc = " Stable snake-case wire string for this impact kind."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -66,7 +56,6 @@ impl ImpactKind {
     }
 }
 
-#[doc = " One artifact impacted directly or transitively by a planned definition change."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RippleEntry {
     pub artifact_id: String,
@@ -77,7 +66,6 @@ pub struct RippleEntry {
 }
 
 impl RippleEntry {
-    #[doc = " Canonical `camelCase` JSON representation."]
     #[must_use]
     pub fn to_json_value(&self) -> Value {
         json!({
@@ -90,7 +78,6 @@ impl RippleEntry {
     }
 }
 
-#[doc = " Explicit budget refusal metadata when [`RippleReport::status`] is [`RippleStatus::Unknown`]."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BudgetRefusal {
     pub resource: String,
@@ -112,7 +99,6 @@ impl BudgetRefusal {
         }
     }
 
-    #[doc = " Canonical `camelCase` JSON representation."]
     #[must_use]
     pub fn to_json_value(&self) -> Value {
         json!({
@@ -123,7 +109,6 @@ impl BudgetRefusal {
     }
 }
 
-#[doc = " Deterministic transitive ripple-effect report for a definition change."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RippleReport {
     pub status: RippleStatus,
@@ -145,7 +130,6 @@ impl RippleReport {
         }
     }
 
-    #[doc = " Canonical `camelCase` JSON representation."]
     #[must_use]
     pub fn to_json_value(&self) -> Value {
         let mut map = Map::new();
@@ -171,7 +155,6 @@ impl RippleReport {
     }
 }
 
-#[doc = " Compute exact transitive ripple effects under [`DEFAULT_RIPPLE_BUDGET`]."]
 #[must_use]
 pub fn compute_ripple_effects(
     before_artifacts: &[ArtifactEnvelope],
@@ -186,7 +169,6 @@ pub fn compute_ripple_effects(
     )
 }
 
-#[doc = " Compute exact transitive ripple effects under an explicit metered [`Budget`]."]
 #[must_use]
 #[allow(
     clippy::too_many_lines,

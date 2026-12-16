@@ -1,6 +1,3 @@
-#![doc = " Typed Core / `RuleIR` v3 / `ActionContract` v2 authoring compiler (`@norn/authoring/v2`),"]
-#![doc = " canonical JSON helpers, and shared compiler diagnostics and envelope types."]
-
 pub(crate) mod canonical;
 pub(crate) mod types;
 pub mod v2;

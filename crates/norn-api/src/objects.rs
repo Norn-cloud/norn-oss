@@ -1,11 +1,3 @@
-#![doc = " Typed object reads for Studio's Data Explorer: one concept's page of"]
-#![doc = " objects, one object, its link neighbourhood and its source lineage."]
-#![doc = ""]
-#![doc = " Each document is the wire projection of a `norn_cell` authorized read. The"]
-#![doc = " host decides what a principal may see before projecting; nothing here"]
-#![doc = " grants access. Property values keep the cell's exact JSON number tokens."]
-#![doc = " No physical table, link table, row locator or SQL crosses this boundary"]
-
 use norn_cell::read::{LinkEdgeRecord, LinkReadPage};
 use norn_cell::{AuthoritativePage, ObjectRecord};
 use norn_ir::RuntimeValue;
@@ -51,7 +43,6 @@ impl From<ObjectRecord> for NornObjectRecord {
 }
 
 impl NornObjectRecord {
-    #[doc = " A record whose values were projected by `privacy::project`."]
     #[must_use]
     pub fn projected(record: ObjectRecord, projected: crate::privacy::Projected) -> Self {
         Self {
@@ -77,7 +68,6 @@ pub struct NornObjectPage {
 }
 
 impl NornObjectPage {
-    #[doc = " Project one `authoritative_page` read of `object_type`."]
     #[must_use]
     pub fn new(object_type: &str, page: AuthoritativePage) -> Self {
         Self {
@@ -140,7 +130,6 @@ pub enum NornSortDirection {
 }
 
 impl NornSortDirection {
-    #[doc = " The wire name: `asc` or `desc`."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -239,7 +228,6 @@ pub struct NornLinkPage {
 }
 
 impl NornLinkPage {
-    #[doc = " Project one `links_touching_page` read; the physical keyset position stays server-side."]
     #[must_use]
     pub fn new(object_type: &str, id: &str, page: LinkReadPage) -> Self {
         Self {
@@ -373,9 +361,6 @@ fn applied_filter_schema() -> Object {
     )
 }
 
-#[doc = " A JSON object whose members this document does not enumerate. Every such"]
-#[doc = " object says so with `additionalProperties: true`, so a generated client"]
-#[doc = " types its members as unknown values rather than as no members at all."]
 pub(crate) fn free_form(description: &str, nullable: bool) -> Object {
     let object = utoipa::openapi::Type::Object;
     ObjectBuilder::new()

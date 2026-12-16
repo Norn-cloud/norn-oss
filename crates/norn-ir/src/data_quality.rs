@@ -1,5 +1,3 @@
-#![doc = " Minimal invariant-owner and refusal-outcome types shared with `norn-kernel`."]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

@@ -1,5 +1,3 @@
-#![doc = " Unified link-slot identity, point SQL lookup, bounded cardinality proofs, and predicate markings."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::ObjectTypeName;

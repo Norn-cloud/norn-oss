@@ -1,29 +1,3 @@
-#![doc = " Ring-1 live read-only warehouse profiling contract, SQL catalog adapters,"]
-#![doc = " and guarded introspection runner."]
-#![doc = ""]
-#![doc = " Enforces five non-negotiable Ring-1 safety and soundness guardrails when"]
-#![doc = " profiling external warehouses (`DataFusion`, `DuckDB`, `SQLite`, `PostgreSQL`,"]
-#![doc = " Parquet, or generic read-only SQL backends):"]
-#![doc = ""]
-#![doc = " 1. **Pre-SELECT metadata-only PII exclusion.** Columns whose metadata (name"]
-#![doc = "    tokens, explicit tags, or caller denylist) match PII/sensitive rules are"]
-#![doc = "    classified *before* any `SELECT` statement is synthesized, so PII values"]
-#![doc = "    are never queried out of the source database."]
-#![doc = " 2. **Per-query timeout cap & consecutive-failure circuit breaker.** Every"]
-#![doc = "    query executes under an explicit timeout cap and a circuit breaker that"]
-#![doc = "    trips after `N` consecutive failures (default `3`), halting further"]
-#![doc = "    warehouse traffic fail-closed."]
-#![doc = " 3. **Batched `COUNT(col)` empty-column proof.** Non-PII columns are batched"]
-#![doc = "    into `SELECT COUNT(*), COUNT(\"c1\"), COUNT(\"c2\"), ...` queries to prove"]
-#![doc = "    exact row counts and whole-table empty columns."]
-#![doc = " 4. **Low-cardinality `SELECT DISTINCT col LIMIT 26` rare-enum probe.**"]
-#![doc = "    Probes eligible non-PII, non-empty columns with `LIMIT 26` (`<= 25`"]
-#![doc = "    distinct values proven bounded, catching rare enum values missed by row"]
-#![doc = "    sampling)."]
-#![doc = " 5. **Ascending bottom-K key-value probe.** Deterministic"]
-#![doc = "    `SELECT DISTINCT \"col\" ... ORDER BY \"col\" ASC LIMIT K` key probes enabling"]
-#![doc = "    foreign-key containment verification across tables."]
-
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -40,20 +14,14 @@ use serde::{Deserialize, Serialize};
 use crate::arrow_conv::TypedArray;
 use crate::sql_guard::check_read_only_statements;
 
-#[doc = " Default per-query timeout cap (5 seconds)."]
 pub const DEFAULT_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
-#[doc = " Default consecutive failure threshold that trips the circuit breaker."]
 pub const DEFAULT_CIRCUIT_BREAKER_THRESHOLD: u32 = 3;
-#[doc = " Default number of columns profiled per batched `COUNT(col)` query."]
 pub const DEFAULT_EMPTY_COLUMN_BATCH_SIZE: usize = 32;
-#[doc = " Default `LIMIT` for low-cardinality rare-enum probing (`26` proves `<= 25` values)."]
 pub const DEFAULT_ENUM_PROBE_LIMIT: usize = 26;
-#[doc = " Default ascending bottom-K key probe size for FK containment checks."]
 pub const DEFAULT_BOTTOM_K_KEY_LIMIT: usize = 128;
 
 const ROW_COUNT_ALIAS: &str = "__norn_row_count";
 
-#[doc = " Default normalized metadata tokens treated as PII before any `SELECT`."]
 const DEFAULT_PII_NAME_TOKENS: &[&str] = &[
     "api_key",
     "bank_account",
@@ -92,29 +60,19 @@ const DEFAULT_PII_NAME_TOKENS: &[&str] = &[
     "token",
 ];
 
-#[doc = " Default metadata tags that force pre-SELECT PII exclusion."]
 const DEFAULT_PII_TAGS: &[&str] = &["pci", "phi", "pii", "secret", "sensitive"];
 
-#[doc = " SQL warehouse dialect supported by the read-only catalog adapters."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WarehouseDialect {
-    #[doc = " Embedded Apache `DataFusion` (in-memory Arrow / Parquet)."]
     DataFusion,
-    #[doc = " `DuckDB` SQL warehouse."]
     DuckDb,
-    #[doc = " `SQLite` read-only database."]
     Sqlite,
-    #[doc = " `PostgreSQL` read-only database."]
     Postgres,
-    #[doc = " Generic ANSI / `information_schema` SQL warehouse."]
     GenericSql,
 }
 
 impl WarehouseDialect {
-    #[doc = " Quote an identifier safely for this dialect using doubled double-quotes."]
-    #[doc = ""]
-    #[doc = " Fails closed on empty identifiers or identifiers containing embedded NUL (`\\0`) bytes."]
     pub fn quote_ident(self, ident: &str) -> Result<String, DriverError> {
         if ident.is_empty() {
             return Err(DriverError::QueryFailed {
@@ -132,9 +90,6 @@ impl WarehouseDialect {
         Ok(format!("\"{escaped}\""))
     }
 
-    #[doc = " Quote a possibly schema-qualified table reference."]
-    #[doc = ""]
-    #[doc = " Fails closed on empty table names or embedded NUL (`\\0`) bytes in schema or table names."]
     pub fn quote_table(self, table: &TableMetadata) -> Result<String, DriverError> {
         if let Some(schema) = &table.schema
             && schema.contains('\0')
@@ -155,17 +110,13 @@ impl WarehouseDialect {
     }
 }
 
-#[doc = " Metadata describing one discoverable table or view (no row values)."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TableMetadata {
-    #[doc = " Optional schema or namespace name."]
     pub schema: Option<String>,
-    #[doc = " Native table or view name."]
     pub name: String,
 }
 
 impl TableMetadata {
-    #[doc = " Construct table metadata without a schema prefix."]
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -174,7 +125,6 @@ impl TableMetadata {
         }
     }
 
-    #[doc = " Construct schema-qualified table metadata."]
     #[must_use]
     pub fn with_schema(schema: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
@@ -184,23 +134,16 @@ impl TableMetadata {
     }
 }
 
-#[doc = " Metadata describing one column, read strictly from catalog/schema metadata."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColumnMetadata {
-    #[doc = " Native column name."]
     pub name: String,
-    #[doc = " Native warehouse data type (e.g. `VARCHAR`, `BIGINT`, `Int64`, `Utf8`)."]
     pub native_type: String,
-    #[doc = " Whether NULL values are permitted by the schema."]
     pub nullable: bool,
-    #[doc = " Whether the catalog declares this column as part of the primary key."]
     pub is_primary_key: bool,
-    #[doc = " Optional governance tags or comment markers (e.g. `pii`, `pci`, `phi`)."]
     pub tags: Vec<String>,
 }
 
 impl ColumnMetadata {
-    #[doc = " Construct a nullable, non-PK column metadata descriptor."]
     #[must_use]
     pub fn new(name: impl Into<String>, native_type: impl Into<String>) -> Self {
         Self {
@@ -212,21 +155,18 @@ impl ColumnMetadata {
         }
     }
 
-    #[doc = " Mark whether this column is nullable."]
     #[must_use]
     pub const fn with_nullable(mut self, nullable: bool) -> Self {
         self.nullable = nullable;
         self
     }
 
-    #[doc = " Mark whether this column belongs to the primary key."]
     #[must_use]
     pub const fn with_primary_key(mut self, is_primary_key: bool) -> Self {
         self.is_primary_key = is_primary_key;
         self
     }
 
-    #[doc = " Attach a governance/classification metadata tag."]
     #[must_use]
     pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
         self.tags.push(tag.into());
@@ -234,29 +174,14 @@ impl ColumnMetadata {
     }
 }
 
-#[doc = " Ordered, deterministic scalar cell returned by [`ReadOnlyWarehouseDriver`]."]
-#[doc = ""]
-#[doc = " Exact fixed-point decimals use [`ScalarCell::Decimal`] so ascending bottom-K"]
-#[doc = " key probes compare numerically (`2.00 < 10.00`), matching SQL `ORDER BY col ASC`."]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum ScalarCell {
-    #[doc = " SQL `NULL`."]
     Null,
-    #[doc = " Boolean scalar."]
     Bool(bool),
-    #[doc = " Signed 64-bit integer scalar."]
     Int(i64),
-    #[doc = " Unsigned 64-bit integer scalar (when above `i64::MAX`)."]
     Uint(u64),
-    #[doc = " Exact decimal scalar (`scaled * 10^(-scale)`), compared and hashed numerically."]
-    Decimal {
-        #[doc = " Unscaled signed 128-bit integer value."]
-        scaled: i128,
-        #[doc = " Base-10 scale (positive = digits right of decimal point)."]
-        scale: i8,
-    },
-    #[doc = " Canonical string representation (text, float, or formatted scalar)."]
+    Decimal { scaled: i128, scale: i8 },
     Text(String),
 }
 
@@ -272,7 +197,6 @@ impl ScalarCell {
         }
     }
 
-    #[doc = " Parse this cell as a non-negative `u64` count, when possible."]
     #[must_use]
     pub fn as_u64(&self) -> Option<u64> {
         match self {
@@ -284,7 +208,6 @@ impl ScalarCell {
         }
     }
 
-    #[doc = " Return string text when this cell holds a [`ScalarCell::Text`] value."]
     #[must_use]
     pub fn as_text(&self) -> Option<&str> {
         match self {
@@ -295,7 +218,6 @@ impl ScalarCell {
         }
     }
 
-    #[doc = " Render a non-null scalar into a canonical string label."]
     #[must_use]
     pub fn to_canonical_string(&self) -> Option<String> {
         match self {
@@ -444,45 +366,29 @@ fn format_decimal(scaled: i128, scale: i8) -> String {
     }
 }
 
-#[doc = " Tabular result set returned by a read-only warehouse query."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueryResultSet {
-    #[doc = " Column names in projection order."]
     pub columns: Vec<String>,
-    #[doc = " Rows in deterministic order returned by the driver."]
     pub rows: Vec<Vec<ScalarCell>>,
 }
 
-#[doc = " Errors returned by [`ReadOnlyWarehouseDriver`] and [`LiveIntrospectRunner`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DriverError {
-    #[doc = " Query exceeded the configured per-query timeout cap."]
     Timeout {
-        #[doc = " Elapsed wall time in milliseconds."]
         elapsed_ms: u64,
-        #[doc = " Configured timeout limit in milliseconds."]
         limit_ms: u64,
-        #[doc = " SQL query that timed out."]
         query: String,
     },
-    #[doc = " Driver rejected a query because it was not strictly read-only."]
     NonReadOnlyRejected {
-        #[doc = " Rejected SQL string."]
         query: String,
     },
-    #[doc = " Underlying warehouse query execution or metadata fetch failed."]
     QueryFailed {
-        #[doc = " Human-readable error message."]
         message: String,
-        #[doc = " SQL query or metadata operation that failed."]
         query: String,
     },
-    #[doc = " Consecutive-failure circuit breaker tripped; all further queries are refused."]
     CircuitBreakerOpen {
-        #[doc = " Consecutive failures recorded before tripping."]
         consecutive_failures: u32,
-        #[doc = " Last error message that tripped the breaker."]
         last_error: String,
     },
 }
@@ -520,29 +426,21 @@ impl fmt::Display for DriverError {
 
 impl std::error::Error for DriverError {}
 
-#[doc = " Ring-1 read-only warehouse connector trait."]
-#[doc = ""]
-#[doc = " Implementations must execute strictly read-only catalog and `SELECT`"]
-#[doc = " queries and respect the per-query `timeout` budget."]
 pub trait ReadOnlyWarehouseDriver {
-    #[doc = " Dialect used for safe identifier quoting and metadata SQL."]
     fn dialect(&self) -> WarehouseDialect;
 
-    #[doc = " List discoverable tables/views strictly from catalog metadata."]
     fn list_tables(
         &mut self,
         schema: Option<&str>,
         timeout: Duration,
     ) -> Result<Vec<TableMetadata>, DriverError>;
 
-    #[doc = " List column metadata for `table` strictly from catalog metadata (no row reads)."]
     fn table_columns(
         &mut self,
         table: &TableMetadata,
         timeout: Duration,
     ) -> Result<Vec<ColumnMetadata>, DriverError>;
 
-    #[doc = " Execute one read-only SQL `SELECT` query bounded by `timeout`."]
     fn execute_read_only_query(
         &mut self,
         sql: &str,
@@ -550,41 +448,31 @@ pub trait ReadOnlyWarehouseDriver {
     ) -> Result<QueryResultSet, DriverError>;
 }
 
-#[doc = " Lightweight read-only SQL execution seam for plugging `DuckDB`, `SQLite`,"]
-#[doc = " `PostgreSQL`, or generic SQL connections into [`GenericSqlCatalogAdapter`]."]
 pub trait ReadOnlySqlExecutor {
-    #[doc = " Target SQL dialect."]
     fn dialect(&self) -> WarehouseDialect;
 
-    #[doc = " Execute one read-only query bounded by `timeout`."]
     fn query(&mut self, sql: &str, timeout: Duration) -> Result<QueryResultSet, DriverError>;
 }
 
-#[doc = " Generic read-only SQL catalog-and-sample adapter supporting `DuckDB`,"]
-#[doc = " `SQLite`, `PostgreSQL`, and ANSI `information_schema` warehouses."]
 pub struct GenericSqlCatalogAdapter<E: ReadOnlySqlExecutor> {
     executor: E,
 }
 
 impl<E: ReadOnlySqlExecutor> GenericSqlCatalogAdapter<E> {
-    #[doc = " Wrap any [`ReadOnlySqlExecutor`] in a catalog-aware adapter."]
     #[must_use]
     pub const fn new(executor: E) -> Self {
         Self { executor }
     }
 
-    #[doc = " Access the underlying executor."]
     #[must_use]
     pub const fn executor(&self) -> &E {
         &self.executor
     }
 
-    #[doc = " Mutably access the underlying executor."]
     pub const fn executor_mut(&mut self) -> &mut E {
         &mut self.executor
     }
 
-    #[doc = " Build the dialect-appropriate metadata query for listing tables."]
     pub fn list_tables_sql(
         dialect: WarehouseDialect,
         schema: Option<&str>,
@@ -623,7 +511,6 @@ impl<E: ReadOnlySqlExecutor> GenericSqlCatalogAdapter<E> {
         }
     }
 
-    #[doc = " Build the dialect-appropriate metadata query for listing columns of `table`."]
     pub fn table_columns_sql(
         dialect: WarehouseDialect,
         table: &TableMetadata,
@@ -771,8 +658,6 @@ impl<E: ReadOnlySqlExecutor> ReadOnlyWarehouseDriver for GenericSqlCatalogAdapte
 
 const MAX_EXECUTED_QUERIES_LOG: usize = 512;
 
-#[doc = " Embedded Apache `DataFusion` read-only warehouse driver supporting in-memory"]
-#[doc = " Arrow [`RecordBatch`] tables and Parquet files with zero external network I/O."]
 pub struct DataFusionWarehouseDriver {
     ctx: SessionContext,
     registered_tables: BTreeMap<String, Vec<ColumnMetadata>>,
@@ -786,8 +671,6 @@ impl Default for DataFusionWarehouseDriver {
 }
 
 impl DataFusionWarehouseDriver {
-    #[doc = " Create a fresh sandboxed `DataFusion` read-only driver backed by the"]
-    #[doc = " shared bounded `TrackConsumersPool<FairSpillPool>` runtime."]
     #[must_use]
     pub fn new() -> Self {
         let config = SessionConfig::new()
@@ -803,8 +686,6 @@ impl DataFusionWarehouseDriver {
         }
     }
 
-    #[doc = " Register an in-memory Arrow [`RecordBatch`] as table `name`, recording"]
-    #[doc = " its column metadata without querying any row values."]
     pub fn register_batch(
         &mut self,
         name: impl Into<String>,
@@ -839,8 +720,6 @@ impl DataFusionWarehouseDriver {
         Ok(())
     }
 
-    #[doc = " Register a local Parquet file or directory as table `name` and record its"]
-    #[doc = " Arrow schema metadata strictly from the Parquet footer."]
     pub fn register_parquet(
         &mut self,
         name: impl Into<String>,
@@ -885,7 +764,6 @@ impl DataFusionWarehouseDriver {
         Ok(())
     }
 
-    #[doc = " Audit log of every SQL query actually dispatched to `DataFusion`."]
     #[must_use]
     pub fn executed_queries(&self) -> &[String] {
         &self.executed_queries
@@ -1081,19 +959,14 @@ where
     }
 }
 
-#[doc = " Metadata-only PII exclusion policy applied strictly *before* any `SELECT`."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PiiExclusionPolicy {
-    #[doc = " Additional normalized substring/token patterns to treat as PII."]
     pub extra_name_tokens: Vec<String>,
-    #[doc = " Exact column names (case-insensitive) forced excluded."]
     pub excluded_columns: BTreeSet<String>,
-    #[doc = " Exact column names (case-insensitive) explicitly allowed despite heuristic match."]
     pub allowlist_columns: BTreeSet<String>,
 }
 
 impl PiiExclusionPolicy {
-    #[doc = " Add an exact column name to exclude before `SELECT`."]
     #[must_use]
     pub fn exclude_column(mut self, column: impl Into<String>) -> Self {
         self.excluded_columns
@@ -1101,7 +974,6 @@ impl PiiExclusionPolicy {
         self
     }
 
-    #[doc = " Add an extra metadata token pattern treated as PII."]
     #[must_use]
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.extra_name_tokens
@@ -1109,8 +981,6 @@ impl PiiExclusionPolicy {
         self
     }
 
-    #[doc = " Classify a column strictly from its metadata; returns `Some(reason)` when"]
-    #[doc = " the column must be excluded from every `SELECT` query."]
     #[must_use]
     pub fn exclusion_reason(&self, column: &ColumnMetadata) -> Option<String> {
         let lower_name = column.name.to_ascii_lowercase();
@@ -1146,9 +1016,6 @@ impl PiiExclusionPolicy {
     }
 }
 
-#[doc = " Split an identifier into lowercase word tokens, preserving `camelCase`,"]
-#[doc = " `PascalCase`, acronym-to-word (`SSNNumber` -> `[\"ssn\", \"number\"]`), and"]
-#[doc = " letter-to-digit boundaries *before* lowercasing."]
 fn split_identifier_tokens(raw: &str) -> Vec<String> {
     let chars: Vec<char> = raw.chars().collect();
     let mut tokens = Vec::new();
@@ -1204,18 +1071,13 @@ fn matches_pii_token(lower_name: &str, tokens: &[String], pattern: &str) -> bool
         .any(|window| window == pattern_tokens.as_slice())
 }
 
-#[doc = " Record of one column excluded before any `SELECT` was issued."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExcludedPiiColumn {
-    #[doc = " Native column name."]
     pub name: String,
-    #[doc = " Native column type from metadata."]
     pub native_type: String,
-    #[doc = " Why this column was excluded prior to querying data."]
     pub reason: String,
 }
 
-#[doc = " Consecutive-failure circuit breaker protecting the source warehouse."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CircuitBreaker {
     threshold: u32,
@@ -1225,8 +1087,6 @@ pub struct CircuitBreaker {
 }
 
 impl CircuitBreaker {
-    #[doc = " Construct a circuit breaker that trips after `threshold` consecutive failures"]
-    #[doc = " (clamped to at least `1`)."]
     #[must_use]
     pub fn new(threshold: u32) -> Self {
         Self {
@@ -1237,19 +1097,16 @@ impl CircuitBreaker {
         }
     }
 
-    #[doc = " True once the circuit breaker has tripped."]
     #[must_use]
     pub const fn is_open(&self) -> bool {
         self.tripped
     }
 
-    #[doc = " Number of consecutive failures currently recorded."]
     #[must_use]
     pub const fn consecutive_failures(&self) -> u32 {
         self.consecutive_failures
     }
 
-    #[doc = " Refuse execution immediately if the breaker is open."]
     pub fn check(&self) -> Result<(), DriverError> {
         if self.tripped {
             return Err(DriverError::CircuitBreakerOpen {
@@ -1263,13 +1120,11 @@ impl CircuitBreaker {
         Ok(())
     }
 
-    #[doc = " Record a successful query, resetting the consecutive failure streak."]
     pub fn record_success(&mut self) {
         self.consecutive_failures = 0;
         self.last_error = None;
     }
 
-    #[doc = " Record one query failure; trips the breaker upon reaching `threshold`."]
     pub fn record_failure(&mut self, error: &DriverError) {
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
         self.last_error = Some(error.to_string());
@@ -1279,22 +1134,14 @@ impl CircuitBreaker {
     }
 }
 
-#[doc = " Configuration for [`LiveIntrospectRunner`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveIntrospectConfig {
-    #[doc = " Per-query timeout cap."]
     pub per_query_timeout: Duration,
-    #[doc = " Consecutive failures before tripping the circuit breaker (default `3`)."]
     pub circuit_breaker_threshold: u32,
-    #[doc = " Number of non-PII columns included per batched `COUNT(col)` query."]
     pub empty_column_batch_size: usize,
-    #[doc = " `LIMIT` used for low-cardinality rare-enum probing (default `26`)."]
     pub enum_probe_limit: usize,
-    #[doc = " `LIMIT` used for ascending bottom-K key probes (default `128`)."]
     pub bottom_k_key_limit: usize,
-    #[doc = " Pre-SELECT metadata-only PII exclusion policy."]
     pub pii_policy: PiiExclusionPolicy,
-    #[doc = " Additional column names (case-insensitive) forced into bottom-K key probing."]
     pub extra_key_columns: BTreeSet<String>,
 }
 
@@ -1312,83 +1159,50 @@ impl Default for LiveIntrospectConfig {
     }
 }
 
-#[doc = " Exact empty-column proof derived from batched `SELECT COUNT(*), COUNT(col)...`."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColumnCountProof {
-    #[doc = " Column name."]
     pub column: String,
-    #[doc = " Total rows in the table."]
     pub total_rows: u64,
-    #[doc = " Non-null values counted across the whole table."]
     pub non_null_count: u64,
-    #[doc = " True iff `non_null_count == 0` (proven completely empty across the entire table)."]
     pub is_empty: bool,
 }
 
-#[doc = " Outcome of the low-cardinality `SELECT DISTINCT col LIMIT 26` rare-enum probe."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EnumProbeResult {
-    #[doc = " Strictly fewer than `limit` distinct non-null values exist in the whole"]
-    #[doc = " table, proving the complete enum domain (including rare values)."]
     ProvenBounded {
-        #[doc = " Complete sorted list of distinct non-null values."]
         values: Vec<String>,
     },
-    #[doc = " At least `limit` distinct values exist, so the column is not a small enum."]
     ExceedsLimit {
-        #[doc = " First `limit` sorted distinct values observed."]
         sampled_prefix: Vec<String>,
-        #[doc = " Probe limit that was reached."]
         limit: usize,
     },
 }
 
-#[doc = " Outcome of an ascending bottom-K key probe (`ORDER BY col ASC LIMIT K`)."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BottomKKeyProbe {
-    #[doc = " Table name."]
     pub table: String,
-    #[doc = " Column name."]
     pub column: String,
-    #[doc = " Sorted ascending distinct non-null key values (up to `limit`)."]
     pub values: Vec<ScalarCell>,
-    #[doc = " Maximum K requested."]
     pub limit: usize,
-    #[doc = " True when `values.len() == limit` (more distinct keys may exist above `max`)."]
     pub truncated: bool,
 }
 
-#[doc = " Result of checking foreign-key containment between two ascending [`BottomKKeyProbe`]s."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FkContainmentResult {
-    #[doc = " Every inspected child key within the overlapping ascending prefix exists in the parent probe."]
     Verified {
-        #[doc = " Number of child keys checked inside the overlapping ascending prefix."]
         checked_child_keys: usize,
-        #[doc = " True when neither probe was truncated (full-domain containment proof)."]
         full_domain: bool,
     },
-    #[doc = " At least one child key within the parent's ascending range is absent from the parent key set."]
     Refuted {
-        #[doc = " Missing child keys that refute the candidate foreign key."]
         missing_child_keys: Vec<ScalarCell>,
     },
-    #[doc = " One or both probes had no comparable keys in the overlapping ascending prefix."]
     Inconclusive {
-        #[doc = " Human-readable reason containment could not be verified or refuted."]
         reason: String,
     },
 }
 
-#[doc = " Verify whether `child` key values are contained in `parent` key values using"]
-#[doc = " their ascending bottom-K probes."]
-#[doc = ""]
-#[doc = " Because both probes return strictly ascending distinct keys from the bottom"]
-#[doc = " of the domain, every child value `v` with `v <= parent_max` (or every child"]
-#[doc = " value when `!parent.truncated`) MUST appear in `parent.values` if `child` is"]
-#[doc = " a valid foreign key into `parent`."]
 #[must_use]
 pub fn verify_fk_containment(
     child: &BottomKKeyProbe,
@@ -1447,57 +1261,41 @@ pub fn verify_fk_containment(
     }
 }
 
-#[doc = " Complete live profile collected for one table."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableLiveProfile {
-    #[doc = " Table metadata."]
     pub table: TableMetadata,
-    #[doc = " Exact total row count proven by `COUNT(*)`."]
     pub row_count: u64,
-    #[doc = " Columns excluded strictly from metadata before any `SELECT`."]
     pub excluded_pii_columns: Vec<ExcludedPiiColumn>,
-    #[doc = " Batched `COUNT(col)` proofs for every non-PII column."]
     pub column_counts: Vec<ColumnCountProof>,
-    #[doc = " Rare-enum probes (`SELECT DISTINCT col LIMIT 26`) keyed by column name."]
     pub enum_probes: BTreeMap<String, EnumProbeResult>,
-    #[doc = " Ascending bottom-K key probes keyed by column name."]
     pub key_probes: BTreeMap<String, BottomKKeyProbe>,
 }
 
-#[doc = " Complete live profile collected across a warehouse catalog."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogLiveProfile {
-    #[doc = " Dialect of the profiled warehouse."]
     pub dialect: WarehouseDialect,
-    #[doc = " Profiles for each discovered table."]
     pub tables: Vec<TableLiveProfile>,
-    #[doc = " Non-fatal per-table errors recorded before the circuit breaker tripped."]
     pub table_errors: BTreeMap<String, DriverError>,
-    #[doc = " Whether the circuit breaker tripped during the run."]
     pub circuit_breaker_tripped: bool,
 }
 
-#[doc = " Guarded Ring-1 live warehouse introspection runner."]
 pub struct LiveIntrospectRunner {
     config: LiveIntrospectConfig,
     breaker: CircuitBreaker,
 }
 
 impl LiveIntrospectRunner {
-    #[doc = " Create a runner with the supplied configuration."]
     #[must_use]
     pub fn new(config: LiveIntrospectConfig) -> Self {
         let breaker = CircuitBreaker::new(config.circuit_breaker_threshold);
         Self { config, breaker }
     }
 
-    #[doc = " Inspect the current circuit-breaker state."]
     #[must_use]
     pub const fn circuit_breaker(&self) -> &CircuitBreaker {
         &self.breaker
     }
 
-    #[doc = " Execute one read-only SQL query through the timeout cap and circuit breaker."]
     pub fn run_guarded_query<D: ReadOnlyWarehouseDriver>(
         &mut self,
         driver: &mut D,
@@ -1530,7 +1328,6 @@ impl LiveIntrospectRunner {
         }
     }
 
-    #[doc = " Profile every discoverable table in `schema` (or default schema when `None`)."]
     pub fn profile_catalog<D: ReadOnlyWarehouseDriver>(
         &mut self,
         driver: &mut D,
@@ -1576,9 +1373,6 @@ impl LiveIntrospectRunner {
         })
     }
 
-    #[doc = " Profile one table with pre-SELECT PII exclusion, batched `COUNT(col)`"]
-    #[doc = " empty-column proof, low-cardinality `SELECT DISTINCT ... LIMIT 26`"]
-    #[doc = " rare-enum probe, and ascending bottom-K key-value probe."]
     pub fn profile_table<D: ReadOnlyWarehouseDriver>(
         &mut self,
         driver: &mut D,
@@ -1850,14 +1644,6 @@ fn escape_sql_literal(value: &str) -> Result<String, DriverError> {
     Ok(value.replace('\'', "''"))
 }
 
-#[doc = " Strictly verify that `sql` is a single read-only `SELECT` / `WITH` statement"]
-#[doc = " before dispatching it to any warehouse driver."]
-#[doc = ""]
-#[doc = " Shares the exhaustive AST-visitor read-only guard with [`crate::sql_guard`],"]
-#[doc = " rejecting non-`Query` statements, data-modifying CTEs (`WITH d AS (DELETE ..."]
-#[doc = " RETURNING *) SELECT ...`), `FOR UPDATE`/`FOR SHARE` locks anywhere (including"]
-#[doc = " subqueries), `SELECT ... INTO` anywhere, and side-effecting SQL or table"]
-#[doc = " functions (`pg_read_file`, `pg_sleep`, etc.) anywhere in the AST."]
 pub fn ensure_read_only_sql(sql: &str) -> Result<(), DriverError> {
     if sql.trim().is_empty() {
         return Err(DriverError::NonReadOnlyRejected {

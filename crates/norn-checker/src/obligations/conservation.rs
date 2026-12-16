@@ -1,12 +1,9 @@
-#![doc = " Compatibility surface for exact-rational conservation checks (`norn-cell`, `norn-kernel`)."]
-
 use std::collections::BTreeMap;
 
 use norn_ir::{ActionRoot, UnitRef};
 
 pub use crate::exact_rational::Rational;
 
-#[doc = " One coordinate of a conserved functional."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Coordinate {
     pub id: String,
@@ -79,14 +76,11 @@ impl InstalledActions {
         Self
     }
 
-    #[doc = " # Errors"]
-    #[doc = " Never fails in compatibility mode."]
     pub fn from_canonical_set(_canonical_set: &str) -> Result<Self, Failure> {
         Ok(Self)
     }
 }
 
-#[doc = " Why a conservation check failed or could not be established."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
     Malformed,
@@ -103,17 +97,12 @@ pub enum Failure {
     Unknown(String),
 }
 
-#[doc = " Certification result for a compiled ledger pack."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerPackCertification {
     pub pack_id: String,
     pub templates_checked: usize,
 }
 
-#[doc = " Check exact conservation over coordinates and writers."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Fails closed with [`Failure::Unknown`] because legacy conservation solver is retired."]
 pub fn check(
     _coordinates: &[Coordinate],
     _writers: &[Writer],
@@ -125,10 +114,6 @@ pub fn check(
     ))
 }
 
-#[doc = " Certify a compiled ledger pack (compatibility shim for `quantity_ledger/boundary.rs`)."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Fails closed with [`Failure::Unknown`]."]
 pub fn certify_ledger_pack(
     _pack: &crate::quantity_ledger::CompiledLedgerPack,
 ) -> Result<LedgerPackCertification, Failure> {
@@ -140,8 +125,6 @@ pub fn certify_ledger_pack(
 pub mod discovery {
     use super::{Coordinate, Failure, Rational, Writer};
 
-    #[doc = " # Errors"]
-    #[doc = " Fails closed with [`Failure::Unknown`]."]
     pub fn discover(
         _coordinates: &[Coordinate],
         _writers: &[Writer],

@@ -1,8 +1,6 @@
-#![doc = " Project the owning snapshot and explicitly declared laws for every checker consumer."]
 use super::{EXT, SLOT, array, at};
 use serde_json::Value;
 
-#[doc = " Every v2 invariant, law and ledger law of one extension, with its pointer."]
 pub(crate) fn laws(payload: &Value) -> Vec<(String, Value)> {
     let ext = at(payload, EXT);
     let invariants = at(payload, "/objectType/invariants");

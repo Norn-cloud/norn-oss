@@ -1,5 +1,3 @@
-#![doc = " Ring-0 exact integer Octagon abstract domain and typed Core admission checks."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::ArtifactEnvelope;
@@ -13,10 +11,8 @@ pub use octagon::{
     check_guard_entailment, check_guard_satisfiable, check_guards_overlap, lower_guard_conjunction,
 };
 
-#[doc = " Bounded relational verification primitives shared with document admission."]
 pub use norn_datalog as datalog;
 
-#[doc = " Evidence level for a compatibility law-lock comparison."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockEvidence {
     CheckedProof,
@@ -74,7 +70,6 @@ pub struct LawSetLockReport {
     pub blocking_law_ids: Vec<String>,
 }
 
-#[doc = " Fail-closed law-weakening check retained for compatibility."]
 #[must_use]
 pub fn check_law_weakening(
     old_expr: &str,
@@ -98,7 +93,6 @@ pub fn check_law_weakening(
     }
 }
 
-#[doc = " Retired v1 upgrade check shim retained for `norn-api`."]
 #[must_use]
 pub const fn check_upgrade(
     _before: &[ArtifactEnvelope],

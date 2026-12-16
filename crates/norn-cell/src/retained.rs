@@ -1,5 +1,3 @@
-#![doc = " Minimal retained-definition types and payload SHA-256 helper."]
-
 use serde::{Deserialize, Serialize};
 use transparency_sha2::{Digest, Sha256};
 
@@ -51,7 +49,6 @@ retained_dto! {
     }
 }
 
-#[doc = " Lower-case hex SHA-256 of a canonical payload."]
 #[must_use]
 pub fn payload_sha256(payload: &str) -> String {
     let mut hex = String::with_capacity(64);

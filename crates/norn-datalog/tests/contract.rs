@@ -1,4 +1,3 @@
-#![doc = " Shared Datalog contract regression tests."]
 #![allow(clippy::expect_used, reason = "bounded contract fixtures fail fast")]
 
 use norn_datalog::{

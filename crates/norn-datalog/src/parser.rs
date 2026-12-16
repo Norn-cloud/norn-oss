@@ -1,5 +1,3 @@
-#![doc = " Surface Datalog lexer and recursive-descent parser."]
-
 use crate::program::{
     ArithOp, Clause, CompareOp, Head, HeadAggregate, HeadTerm, SurfaceAtom, SurfaceError,
     SurfaceProgram, SurfaceQuery, SurfaceResult, SurfaceRule, SurfaceTerm, SurfaceValue,
@@ -37,22 +35,18 @@ struct Token {
     offset: usize,
 }
 
-#[doc = " Parse a surface Datalog program: facts (`edge(1, 2).`), rules (`reach(A, B) :- edge(A, B).`),"]
-#[doc = " and optional semicolon-separated queries."]
 pub fn parse_program(source: &str) -> SurfaceResult<SurfaceProgram> {
     let tokens = lex(source)?;
     let mut parser = Parser::new(tokens);
     parser.parse_program()
 }
 
-#[doc = " Parse a single surface Datalog query."]
 pub fn parse_query(source: &str) -> SurfaceResult<SurfaceQuery> {
     let tokens = lex(source)?;
     let mut parser = Parser::new(tokens);
     parser.parse_single_query()
 }
 
-#[doc = " Parse one or more semicolon-separated surface Datalog queries."]
 pub fn parse_queries(source: &str) -> SurfaceResult<Vec<SurfaceQuery>> {
     let tokens = lex(source)?;
     let mut parser = Parser::new(tokens);

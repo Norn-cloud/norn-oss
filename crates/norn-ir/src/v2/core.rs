@@ -1,6 +1,3 @@
-#![doc = " The typed A-normal-form core program a v2 rule or action body lowers to,"]
-#![doc = " with its read paths, totality report and read footprint."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
@@ -16,22 +13,16 @@ use crate::entity_v2::object::PropertyId;
 use crate::entity_v2::property::DecimalLiteral;
 use crate::rule::SliceDeclaration;
 
-#[doc = " `ruleVersion` of a v2 core-program rule (RuleIR v3)."]
 pub const RULE_IR_V3_VERSION: &str = "3";
 
-#[doc = " Maximum Unicode scalar count statically admitted for [`Op::Take`]."]
 pub const MAX_TAKE_SCALARS: u32 = 16_384;
 
-#[doc = " Maximum token count statically admitted for [`Op::Tokens`]."]
 pub const MAX_TOKEN_COUNT: u32 = 256;
 
-#[doc = " Maximum per-token UTF-8 byte length statically admitted for [`Op::Tokens`]."]
 pub const MAX_TOKEN_BYTES: u32 = 256;
 
-#[doc = " Maximum decimal scale statically admitted for [`Op::ScaledBinary`]."]
 pub const MAX_SCALED_SCALE: u8 = 18;
 
-#[doc = " Fixed decimal scale of [`Op::SecondsBetween`] results (nanoseconds)."]
 pub const SECONDS_BETWEEN_SCALE: u8 = 9;
 
 #[doc = " The only `ruleVersion` literal of a [`RulePayloadV3`]."]
@@ -89,7 +80,6 @@ pub enum DerivationBound {
 }
 
 impl DerivationBound {
-    #[doc = " The inclusive interval the bound admits."]
     #[must_use]
     pub const fn interval(self) -> (i64, i64) {
         match self {
@@ -99,7 +89,6 @@ impl DerivationBound {
     }
 }
 
-#[doc = " The domain separator of an [`ElisionCertificate`] seal."]
 const ELISION_DOMAIN: &[u8] = b"norn.elision-certificate.v1\0";
 
 #[doc = " The integer binding sites of one admitted core program whose declared"]
@@ -118,7 +107,6 @@ pub struct ElisionCertificate {
 }
 
 impl ElisionCertificate {
-    #[doc = " Seal `proven_elidable` to the program with Norn1 digest `program`."]
     #[must_use]
     pub fn seal(program: &[u8; 32], proven_elidable: BTreeSet<ValueId>) -> Self {
         let program_digest = norn_canonical::hex::encode(program);
@@ -130,7 +118,6 @@ impl ElisionCertificate {
         }
     }
 
-    #[doc = " Whether the seal matches the program digest and sites it carries."]
     #[must_use]
     pub fn sealed(&self) -> bool {
         Self::seal_of(&self.program_digest, &self.proven_elidable)
@@ -142,10 +129,8 @@ impl ElisionCertificate {
     }
 }
 
-#[doc = " Why a JSON value is not a RuleIR v3 payload."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleV3DecodeError {
-    #[doc = " The value does not have the payload's shape."]
     Shape(String),
 }
 
@@ -160,19 +145,11 @@ impl std::fmt::Display for RuleV3DecodeError {
 impl std::error::Error for RuleV3DecodeError {}
 
 impl RulePayloadV3 {
-    #[doc = " Whether `value` declares `ruleVersion: \"3\"`, so it must decode as a"]
-    #[doc = " v3 payload and never as a v1 or v2 rule root."]
     #[must_use]
     pub fn declared(value: &serde_json::Value) -> bool {
         value.get("ruleVersion").and_then(serde_json::Value::as_str) == Some(RULE_IR_V3_VERSION)
     }
 
-    #[doc = " Decode a v3 payload with its required typed program. Unknown fields,"]
-    #[doc = " including the retired source `body`, are rejected by the wire type."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " [`RuleV3DecodeError::Shape`] for a missing program, retired body field,"]
-    #[doc = " or malformed payload."]
     pub fn decode(value: serde_json::Value) -> Result<Self, RuleV3DecodeError> {
         let rule: Self = serde_json::from_value(value)
             .map_err(|error| RuleV3DecodeError::Shape(error.to_string()))?;
@@ -180,12 +157,6 @@ impl RulePayloadV3 {
         Ok(rule)
     }
 
-    #[doc = " The program addresses inputs by dense position, while consumers bind"]
-    #[doc = " them by name. Both must use the same canonical parameter sequence."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns a shape error for missing, extra, reordered, renamed or"]
-    #[doc = " differently typed parameters, including duplicate program names."]
     pub fn check_params(&self) -> Result<(), RuleV3DecodeError> {
         let slots = self.program.params.iter().map(|p| (&p.name, &p.ty));
         if self.params.iter().eq(slots) {
@@ -210,7 +181,6 @@ pub struct CoreProgram {
 }
 
 impl CoreProgram {
-    #[doc = " Read one field directly from a named input without traversing links."]
     #[must_use]
     pub fn direct_read(alias: &str, property: &str, ty: CoreType) -> Self {
         use super::idx::Idx;
@@ -234,8 +204,6 @@ impl CoreProgram {
         }
     }
 
-    #[doc = " Whether a single snapshot supplies every input, including in dormant"]
-    #[doc = " branches. Presence, settings and policy transforms require other hosts."]
     #[must_use]
     pub fn is_snapshot_program(&self) -> bool {
         fn allowed(block: &Block) -> bool {
@@ -284,8 +252,6 @@ impl CoreProgram {
             })
     }
 
-    #[doc = " Every read or presence-check path named by this program, including"]
-    #[doc = " nested conditional, fold and match blocks."]
     #[must_use]
     pub fn read_paths(&self) -> BTreeSet<ReadPath> {
         fn visit(current: &Block, out: &mut BTreeSet<ReadPath>) {
@@ -755,5 +721,4 @@ pub struct Footprint {
     pub exists: BTreeSet<ReadPath>,
 }
 
-#[doc = " A program's read footprint, per source."]
 pub type FootprintMap = BTreeMap<ReadSource, Footprint>;

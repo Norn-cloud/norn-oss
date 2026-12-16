@@ -1,9 +1,3 @@
-#![doc = " Pure-Rust deterministic per-pack dictionary LZ77 compression for immutable canonical JSON blobs."]
-#![doc = ""]
-#![doc = " Legacy uncompressed `TEXT` rows decode transparently without migration."]
-#![doc = " All cryptographic digests (SHA-256 / `HashProfile::Norn1`) are computed strictly over"]
-#![doc = " pre-compression canonical UTF-8 bytes before encoding and re-verified after decoding."]
-
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -14,33 +8,21 @@ use crate::error::CellError;
 use crate::model::Model;
 use crate::system::PACK_DICT;
 
-#[doc = " 4-byte magic prefix for plain (no-dictionary) LZ77 compressed blobs."]
 const MAGIC_PLAIN: &[u8; 4] = b"\x00NC1";
-#[doc = " 4-byte magic prefix for per-pack dictionary LZ77 compressed blobs."]
 const MAGIC_DICT: &[u8; 4] = b"\x00NC2";
 
-#[doc = " Payloads smaller than this stay uncompressed `TEXT` to avoid framing overhead"]
-#[doc = " and preserve compatibility with tiny inline JSON fixtures."]
 const MIN_COMPRESS_BYTES: usize = 512;
-#[doc = " Only store a compressed `BLOB` if it saves at least this many bytes."]
 const MIN_SAVINGS_BYTES: usize = 16;
-#[doc = " Hard ceiling on uncompressed size to prevent decompression bombs."]
 const MAX_DECOMPRESS_BYTES: usize = 32 * 1024 * 1024;
-#[doc = " Maximum dictionary size (kept well below the 64 KiB LZ77 offset window)."]
 const MAX_DICT_BYTES: usize = 16 * 1024;
-#[doc = " Maximum LZ77 backreference distance (fits in `u16`)."]
 const MAX_OFFSET: usize = 65_535;
-#[doc = " Minimum match length for LZ77 backreferences."]
 const MIN_MATCH: usize = 4;
-#[doc = " Hash table size (power of two; heap-allocated to avoid large stack arrays)."]
 const HASH_BITS: u32 = 12;
 const HASH_SIZE: usize = 1_usize << HASH_BITS;
 const HASH_MASK: usize = HASH_SIZE - 1;
-#[doc = " 53-bit mask (`2^53 - 1`, strictly `<= MAX_SAFE_INTEGER`) for deterministic dictionary IDs."]
 const DICT_ID_MASK: u64 = 0x001F_FFFF_FFFF_FFFF;
 const DICT_CACHE_CAP: usize = 64;
 
-#[doc = " Deterministic compression dictionary derived from a [`Model`]'s schema identifiers."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PackDictionary {
     pub(crate) id: i64,
@@ -74,7 +56,6 @@ fn cache_put(dict: &PackDictionary) {
     guard.push(dict.clone());
 }
 
-#[doc = " Build a deterministic per-pack dictionary from system JSON keys and the model's schema."]
 pub(crate) fn build_pack_dictionary(model: &Model) -> PackDictionary {
     const SYSTEM_TOKENS: &[&str] = &[
         r#"{"commitSeq":"#,
@@ -185,7 +166,6 @@ fn append_bounded(buf: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
-#[doc = " Ensure a pack dictionary is durably recorded in `_norn_pack_dict`."]
 pub(crate) fn persist_pack_dictionary<E: SqlEngine>(
     conn: &E,
     dict: &PackDictionary,
@@ -220,8 +200,6 @@ fn load_pack_dictionary<E: SqlEngine>(conn: &E, dict_id: i64) -> Result<Arc<[u8]
     Ok(dict.bytes)
 }
 
-#[doc = " Encode a canonical UTF-8 payload for storage, compressing as `BLOB` when beneficial"]
-#[doc = " and falling back to uncompressed `TEXT` for small or incompressible inputs."]
 pub(crate) fn encode_payload(canonical_utf8: &str, dict: Option<&PackDictionary>) -> SqlValue {
     let input = canonical_utf8.as_bytes();
     if input.len() < MIN_COMPRESS_BYTES || u32::try_from(input.len()).is_err() {
@@ -238,7 +216,6 @@ pub(crate) fn encode_payload(canonical_utf8: &str, dict: Option<&PackDictionary>
     }
 }
 
-#[doc = " Encode and persist dictionary on demand if dictionary compression is selected."]
 pub(crate) fn encode_payload_with_conn<E: SqlEngine>(
     conn: &E,
     canonical_utf8: &str,
@@ -253,7 +230,6 @@ pub(crate) fn encode_payload_with_conn<E: SqlEngine>(
     Ok(value)
 }
 
-#[doc = " Decode a stored `TEXT` (legacy uncompressed) or `BLOB` (compressed) UTF-8 payload."]
 pub(crate) fn decode_payload<E: SqlEngine>(
     conn: &E,
     value: &SqlValue,
@@ -267,7 +243,6 @@ pub(crate) fn decode_payload<E: SqlEngine>(
     }
 }
 
-#[doc = " Decode a raw compressed blob with a dictionary lookup callback."]
 pub(crate) fn decode_blob(
     bytes: &[u8],
     mut lookup_dict: impl FnMut(i64) -> Result<Arc<[u8]>, CellError>,

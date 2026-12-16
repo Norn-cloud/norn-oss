@@ -418,7 +418,6 @@ fn nfc(text: &str) -> String {
     text.nfc().collect()
 }
 
-#[doc = " Pre-normalized sort key avoiding per-comparison NFC and Decimal allocations in `sort_by`."]
 enum SortKey {
     Null,
     Text(String),

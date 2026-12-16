@@ -1,5 +1,3 @@
-#![doc = " Point object, identity, marking, and quantity reads."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::RuntimeValue as Value;
@@ -21,7 +19,6 @@ use crate::system::{
 
 pub(super) type EffectiveMarkings = BTreeMap<String, Vec<String>>;
 
-#[doc = " One object as stored."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectRecord {
@@ -34,7 +31,6 @@ pub struct ObjectRecord {
 
 macro_rules! quantity_reads {
     ($( $fn:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty => $target:ident ; )*) => {$(
-        #[doc = " Delegate a trusted quantity read after live-store verification."]
         pub fn $fn(&self, $($arg: $ty),*) -> Result<$ret, CellError> {
             self.check_live()?;
             crate::quantity::$target(self.conn, $($arg),*)
@@ -157,12 +153,10 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         version.map_or(Ok(0), |v| to_u64(v, "version"))
     }
 
-    #[doc = " The compare-and-swap version of object `id` as `object_type`."]
     pub fn version(&self, world: &str, object_type: &str, id: &str) -> Result<u64, CellError> {
         self.high_water(world, object_type, id)
     }
 
-    #[doc = " The object `id` of `object_type` (or of a subtype) in `world`."]
     pub fn object(
         &self,
         world: &str,
@@ -310,7 +304,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         })
     }
 
-    #[doc = " Durable effective markings for one current (`version=None`) or historical object."]
     pub fn effective_markings(
         &self,
         world: &str,
@@ -368,7 +361,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         Ok((nonempty == expected_slots).then_some((result, occ)))
     }
 
-    #[doc = " Durable classifications of the occurrence/version of one fact."]
     pub fn fact_occurrence_markings(
         &self,
         world: &str,
@@ -381,12 +373,10 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             .map(|(_, occ)| occ))
     }
 
-    #[doc = " Effective identity properties of the requested object type."]
     pub fn identity_properties(&self, object_type: &str) -> Result<BTreeSet<String>, CellError> {
         self.model.identity_properties(object_type)
     }
 
-    #[doc = " Whether any object version holds a marking label."]
     pub fn stores_markings(&self) -> Result<bool, CellError> {
         self.check_live()?;
         for (table, index) in [
@@ -400,7 +390,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         Ok(false)
     }
 
-    #[doc = " Read the cell's snapshot version `(head_commit_seq, database_revision)`."]
     pub fn snapshot_version(&self) -> Result<(u64, Option<(u64, u64)>), CellError> {
         self.check_live()?;
         let revision = match self.read_isolation() {
@@ -413,7 +402,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         Ok((self.head_commit_seq()?, revision))
     }
 
-    #[doc = " Read one object as authoritative (current live state)."]
     pub fn authoritative_object(
         &self,
         world: &str,
@@ -423,7 +411,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         self.object(world, object_type, id)
     }
 
-    #[doc = " The first `limit` objects after `after` of `object_type` (and its subtypes) in key order."]
     pub fn list_after(
         &self,
         world: &str,

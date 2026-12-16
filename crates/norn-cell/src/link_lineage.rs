@@ -1,5 +1,3 @@
-#![doc = " Link endpoint occurrence/identity lineage and newly-created occurrence propagation."]
-
 use std::collections::BTreeSet;
 
 use crate::CellError;
@@ -297,7 +295,6 @@ pub(crate) fn link_markings_for_key<E: SqlEngine>(
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    #[doc = " Classification markings persisted on one live link edge."]
     pub fn link_markings(
         &self,
         world: &str,

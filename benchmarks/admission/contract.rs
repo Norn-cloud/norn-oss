@@ -1,4 +1,3 @@
-#![doc = " Compile beside the production module with rustc. No external dependencies."]
 mod commit_versions;
 use commit_versions::{CurrentVersion, first_conflict};
 

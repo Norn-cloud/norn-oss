@@ -1,24 +1,3 @@
-#![doc = " Links (\"links with cardinality"]
-#![doc = " declared on both ends, inverses, and optional link properties\", 2026-09-25"]
-#![doc = " §2 \"`Relation` (with `Role`s; link properties as today)\")."]
-#![doc = ""]
-#![doc = " A [`Link`] is a directional relation declared on its source object type"]
-#![doc = " (Gel/LinkML style): a [`LinkId`] that names the forward role (`customer`"]
-#![doc = " on `commerce.SalesOrder`), a target object type or interface, a"]
-#![doc = " [`LinkCardinality`] for both ends, an optional `inverse` role name that"]
-#![doc = " the target traverses back by (`orders` on `crm.Customer`), and optional"]
-#![doc = " link properties (relationship attributes, reusing [`Property`])."]
-#![doc = ""]
-#![doc = " One relation is declared once. Its two roles are the link id (a member of"]
-#![doc = " the source type) and the inverse (a member of the target type); both are"]
-#![doc = " directional names that AccessIR `rel(...)` and link traversal resolve on"]
-#![doc = " the type they start from. The inverse is derived, never declared a second"]
-#![doc = " time on the target, so the two ends cannot disagree."]
-#![doc = ""]
-#![doc = " Every rule (role grammar, resolvable targets, member collisions, narrowing"]
-#![doc = " overrides, interface conformance, namespaces) is a `norn-checker`"]
-#![doc = " diagnostic, not a decode error."]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -36,7 +15,6 @@ use super::property::is_false;
 pub struct LinkId(#[schemars(regex(pattern = MEMBER_ID_PATTERN))] pub String);
 
 impl LinkId {
-    #[doc = " The id as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

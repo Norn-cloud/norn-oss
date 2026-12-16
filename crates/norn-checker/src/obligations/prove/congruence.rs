@@ -1,18 +1,3 @@
-#![doc = " Checked congruence closure over core-program values."]
-#![doc = ""]
-#![doc = " Hash-consing in A-normal form: two bindings of one block share a class iff"]
-#![doc = " they apply the same operator, at the same declared type, to operands of"]
-#![doc = " the same classes (commutative operators compare their operands as a set)."]
-#![doc = " That relation is exactly congruence, so equal classes evaluate to the same"]
-#![doc = " value and trap at the same inputs."]
-#![doc = ""]
-#![doc = " There are no rewrite rules. `x - x` is never `0`, `x + 0` never `x`, and"]
-#![doc = " nothing distributes: on checked, range-refined scaled decimals each such"]
-#![doc = " rewrite can remove a trap (`Overflow`, `OutOfRange`, `RoundingRequired`)"]
-#![doc = " and so change which commits are refused. Classes never cross blocks: a"]
-#![doc = " branch-local binding is never merged with a binding of another block, so"]
-#![doc = " no trapping operation can be hoisted out of the branch that guards it."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::Rounding;
@@ -46,7 +31,6 @@ impl DecimalKey {
     }
 }
 
-#[doc = " Structural ordering key for [`CoreType`], avoiding `serde_json::to_string` per binding."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum TypeKey {
     Bool,
@@ -95,7 +79,6 @@ impl TypeKey {
     }
 }
 
-#[doc = " Structural ordering key for [`Literal`], avoiding `serde_json::to_string`."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum LiteralKey {
     Bool(bool),
@@ -130,7 +113,6 @@ enum Node {
     Opaque(u32),
 }
 
-#[doc = " The congruence classes of every binding of one program."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CongruenceClosure {
     classes: BTreeMap<ValueId, u32>,
@@ -140,7 +122,6 @@ pub struct CongruenceClosure {
 }
 
 impl CongruenceClosure {
-    #[doc = " Close `program` under congruence."]
     #[must_use]
     pub fn close(program: &CoreProgram) -> Self {
         let mut closure = Self::default();
@@ -156,7 +137,6 @@ impl CongruenceClosure {
         closure
     }
 
-    #[doc = " Whether `left` and `right` are bound and congruent."]
     #[must_use]
     pub fn congruent(&self, left: ValueId, right: ValueId) -> bool {
         matches!(
@@ -165,7 +145,6 @@ impl CongruenceClosure {
         )
     }
 
-    #[doc = " The number of distinct classes."]
     #[must_use]
     pub fn class_count(&self) -> usize {
         self.table.len()
@@ -295,8 +274,6 @@ const fn un_code(fun: UnOp) -> u8 {
     }
 }
 
-#[doc = " A stable code per operator and whether swapping its operands keeps both"]
-#[doc = " its value and its traps."]
 const fn bin_code(fun: BinOp) -> (u8, bool) {
     match fun {
         BinOp::Add => (0, true),

@@ -1,5 +1,3 @@
-#![doc = " Lifecycle transition validation and post-state authorization projection for v2 actions."]
-
 use norn_ir::{PropertyId, RuntimeValue, TransitionId};
 
 use crate::cell_host::JsonObject;
@@ -11,10 +9,6 @@ use super::bind::state;
 use super::rules::{V2Policy, V2Transition};
 use super::{Bound, Refused, typed};
 
-#[doc = " The lifecycle events of writing `after` over `row`. A produced row takes"]
-#[doc = " its written state, or its lifecycle's one initial state, which must be"]
-#[doc = " initial; an existing row may not clear its state, nor leave it but by a"]
-#[doc = " declared transition."]
 pub(super) fn transitions<X>(
     policy: &V2Policy,
     call: &ActionCall<'_>,
@@ -77,10 +71,6 @@ pub(super) fn transitions<X>(
     Ok(events)
 }
 
-#[doc = " The values `row`'s post-state `after` is authorized on: as written for a"]
-#[doc = " produced row; for an existing row, which bind authorized on its"]
-#[doc = " pre-state, as written except each lifecycle property a declared"]
-#[doc = " transition in `moved` changed, which keeps its pre-state value."]
 pub(super) fn authorized(row: &Bound, after: &JsonObject, moved: &[FactEvent]) -> JsonObject {
     let mut values = after.clone();
     if !row.state.exists() {

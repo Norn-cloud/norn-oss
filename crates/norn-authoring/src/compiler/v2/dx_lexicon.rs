@@ -1,8 +1,3 @@
-#![doc = " `Norn.lexicon`: layered (`base | industry | tenant`) localized label"]
-#![doc = " catalogs (`LEXICON-1`) lowered directly to canonical [`norn_ir::LabelEntry`]"]
-#![doc = " and [`norn_ir::GlossaryLock`] declarations, and emitted by `envelope.rs` as"]
-#![doc = " `ArtifactKind::Labels` (`kind: \"labels\"`, `labelsVersion: \"0.1\"`)."]
-
 use std::collections::BTreeMap;
 
 use norn_ir::labels::{NumberedPluralForms, OtherPluralForms};
@@ -54,7 +49,6 @@ const UI_STRING_MEMBERS: [&str; 8] = [
 const PLURAL_MEMBERS: [&str; 6] = ["zero", "one", "two", "few", "many", "other"];
 const GLOSSARY_MEMBERS: [&str; 3] = ["term", "mode", "caseSensitive"];
 
-#[doc = " Lowers `Norn.lexicon(spec)` or `Norn.lexicon(domain, spec)` bound to `binding`."]
 pub(super) fn lexicon(
     scope: &Scope,
     domain: Option<&DomainDecl>,
@@ -490,8 +484,6 @@ fn string_list(scope: &Scope, node: P<Node>) -> Result<Vec<String>, CompileError
         .collect()
 }
 
-#[doc = " Lowers a compiled [`LexiconDecl`] into a canonical `labels` (`labelsVersion: \"0.1\"`)"]
-#[doc = " JSON payload carrying layer precedence in the `norn.v2/1.0.0` extension slot."]
 pub(super) fn lexicon_payload(lexicon: &LexiconDecl) -> Result<serde_json::Value, String> {
     let mut layer_meta = norn_ir::JsonObject::new();
     layer_meta.insert(

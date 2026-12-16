@@ -1,20 +1,11 @@
-#![doc = " Decision-output envelope limits and an aggregate meter for a synchronous turn."]
-#![doc = ""]
-#![doc = " The per-decision limits are the versioned profile values in"]
-#![doc = " [`EnvelopeLimits`]. Aggregate count limits are host supplied until the"]
-#![doc = " qualification work in publishes calibrated values."]
-
 use crate::decider::EnvelopeKind;
 use crate::decider::decider_fold::{Counts, EnvelopeCap, exceeded_cap, exceeded_turn_cap};
 use crate::limits::EnvelopeLimits;
 
-#[doc = " A `usize` count as `u64`. Lossless on every supported target; a count that"]
-#[doc = " did not fit would saturate and so exceed every cap."]
 pub(crate) fn wide(count: usize) -> u64 {
     u64::try_from(count).unwrap_or(u64::MAX)
 }
 
-#[doc = " The per-decision caps as the decision core compares them."]
 pub(crate) fn decision_caps(limits: &EnvelopeLimits) -> Counts {
     Counts {
         events: u64::from(limits.max_events),
@@ -23,7 +14,6 @@ pub(crate) fn decision_caps(limits: &EnvelopeLimits) -> Counts {
     }
 }
 
-#[doc = " The per-decision cap of one kind."]
 pub(crate) const fn decision_cap(limits: &EnvelopeLimits, cap: EnvelopeCap) -> u32 {
     match cap {
         EnvelopeCap::Events => limits.max_events,
@@ -32,7 +22,6 @@ pub(crate) const fn decision_cap(limits: &EnvelopeLimits, cap: EnvelopeCap) -> u
     }
 }
 
-#[doc = " Counts in one decision output, or in the effects of one `step`."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EnvelopeCounts {
     pub(crate) events: usize,
@@ -49,7 +38,6 @@ impl EnvelopeCounts {
         }
     }
 
-    #[doc = " The counts as the decision core compares them."]
     fn wide(self) -> Counts {
         Counts {
             events: wide(self.events),
@@ -58,7 +46,6 @@ impl EnvelopeCounts {
         }
     }
 
-    #[doc = " The count of one kind."]
     const fn of(self, cap: EnvelopeCap) -> usize {
         match cap {
             EnvelopeCap::Events => self.events,
@@ -68,7 +55,6 @@ impl EnvelopeCounts {
     }
 }
 
-#[doc = " A per-decision limit violation."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EnvelopeExceeded {
     pub(crate) kind: EnvelopeKind,
@@ -76,8 +62,6 @@ pub(crate) struct EnvelopeExceeded {
     pub(crate) actual: usize,
 }
 
-#[doc = " Checks one decision's event, command, and timer counts: the first kind, in"]
-#[doc = " that order, above its cap (`decider_fold::exceeded_cap`)."]
 pub(crate) fn check_decision_envelope(
     limits: &EnvelopeLimits,
     counts: EnvelopeCounts,
@@ -92,39 +76,20 @@ pub(crate) fn check_decision_envelope(
     }
 }
 
-#[doc = " Explicit aggregate event, command, and timer limits for one cell turn."]
-#[doc = ""]
-#[doc = " The values are supplied by the host because `norn.limits/1` does not yet"]
-#[doc = " define calibrated aggregate count caps. They are not part of, or hashed"]
-#[doc = " into, that resource profile."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TurnEnvelopeLimits {
-    #[doc = " Maximum events across all commits admitted to this turn."]
     pub max_events: u64,
-    #[doc = " Maximum commands across all commits admitted to this turn."]
     pub max_commands: u64,
-    #[doc = " Maximum timers across all commits admitted to this turn."]
     pub max_timers: u64,
 }
 
-#[doc = " Envelope counts committed so far in one turn."]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TurnEnvelopeUsage {
-    #[doc = " Events committed so far."]
     pub events: u64,
-    #[doc = " Commands committed so far."]
     pub commands: u64,
-    #[doc = " Timers committed so far."]
     pub timers: u64,
 }
 
-#[doc = " Shared, synchronous aggregate envelope meter for a multi-commit turn."]
-#[doc = ""]
-#[doc = " A host creates one meter at the start of a turn and passes it to each"]
-#[doc = " `commit_decision_with_meter` or `commit_action_with_meter` call. Successful"]
-#[doc = " commits charge the meter; a replay or refusal leaves it unchanged. The"]
-#[doc = " default per-decision limits are `EnvelopeLimits::V1`; use [`Self::with_limits`]"]
-#[doc = " when the host has an explicitly selected per-decision profile."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnEnvelopeMeter {
     decision_limits: EnvelopeLimits,
@@ -133,14 +98,11 @@ pub struct TurnEnvelopeMeter {
 }
 
 impl TurnEnvelopeMeter {
-    #[doc = " Starts a turn meter with the default v1 per-decision limits and"]
-    #[doc = " host-supplied aggregate limits."]
     #[must_use]
     pub const fn new(limits: TurnEnvelopeLimits) -> Self {
         Self::with_limits(EnvelopeLimits::V1, limits)
     }
 
-    #[doc = " Starts a turn meter with explicit per-decision and aggregate limits."]
     #[must_use]
     pub const fn with_limits(decision_limits: EnvelopeLimits, limits: TurnEnvelopeLimits) -> Self {
         Self {
@@ -154,27 +116,21 @@ impl TurnEnvelopeMeter {
         }
     }
 
-    #[doc = " The per-decision limits checked by commits using this meter."]
     #[must_use]
     pub const fn decision_limits(&self) -> EnvelopeLimits {
         self.decision_limits
     }
 
-    #[doc = " The aggregate limits for this turn."]
     #[must_use]
     pub const fn limits(&self) -> TurnEnvelopeLimits {
         self.limits
     }
 
-    #[doc = " The successfully committed envelope counts so far."]
     #[must_use]
     pub const fn used(&self) -> TurnEnvelopeUsage {
         self.used
     }
 
-    #[doc = " Checks a commit's counts against what is left of the turn: the first"]
-    #[doc = " kind, in the order events, commands, timers, whose total would be above"]
-    #[doc = " its cap or overflow (`decider_fold::exceeded_turn_cap`)."]
     pub(crate) fn check(&self, counts: EnvelopeCounts) -> Result<(), TurnEnvelopeExceeded> {
         let used = Counts {
             events: self.used.events,
@@ -216,7 +172,6 @@ impl TurnEnvelopeMeter {
     }
 }
 
-#[doc = " An aggregate turn envelope limit violation."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TurnEnvelopeExceeded {
     pub(crate) kind: EnvelopeKind,

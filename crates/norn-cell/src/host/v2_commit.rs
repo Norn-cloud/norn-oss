@@ -1,5 +1,3 @@
-#![doc = " v2 commits: the claim fences a v2 admission returns ride the commit's own"]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::RuntimeValue;
@@ -86,7 +84,6 @@ fn step<'a>(lifecycle: &'a Lifecycle, from: &str, to: &str) -> Option<&'a Transi
         .find(|step| step.to == to && step.from.iter().any(|source| source == from))
 }
 
-#[doc = " Hold every fence against the committed high-water versions `reader` sees"]
 pub(crate) fn hold_claim_fences<S: SqlEngine, E, C, I>(
     reader: &HostReader<'_, S>,
     commit: &CellCommit<E, C, I>,

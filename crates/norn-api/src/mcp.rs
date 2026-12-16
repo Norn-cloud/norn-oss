@@ -1,4 +1,3 @@
-#![doc = " Generic MCP boundary; catalogs are IR and execution remains backend-owned."]
 use crate::refusal::Refusal;
 use norn_ir::{McpTool, RuntimeObject, RuntimeValue};
 use serde::{Deserialize, Serialize};
@@ -7,26 +6,15 @@ use utoipa::ToSchema;
 use utoipa::openapi::Type;
 use utoipa::openapi::schema::{Object, ObjectBuilder, SchemaType};
 
-#[doc = " The backend's unchanged payload and failure classification."]
 pub struct CallOutput {
-    #[doc = " Shared checker report, action receipt, or other existing backend output."]
     pub value: RuntimeValue,
-    #[doc = " Whether the backend refused the task."]
     pub is_error: bool,
 }
-#[doc = " Implemented by the human operation's service, never by a permission evaluator in a client."]
 pub trait Backend {
-    #[doc = " Accept an authorized call for asynchronous completion on the host."]
-    #[doc = " Returning true transfers responsibility for the reply to the backend."]
     fn defer(&mut self, _id: &RuntimeValue, _name: &str, _arguments: &RuntimeObject) -> bool {
         false
     }
 
-    #[doc = " Dispatch through the same authorized implementation used by human callers."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " The backend's already-projected shared refusal. Metadata is untrusted"]
-    #[doc = " request context (for example retry identity), never a disclosure grant."]
     fn call(
         &mut self,
         name: &str,
@@ -34,11 +22,8 @@ pub trait Backend {
         metadata: RuntimeObject,
     ) -> Result<CallOutput, Refusal>;
 }
-#[doc = " MCP revisions this boundary speaks, newest first. `initialize` answers"]
-#[doc = " with the client's revision when it is listed here, else the newest."]
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
-#[doc = " One connection over a fixed, authorized catalog snapshot."]
 pub struct Session {
     tools: Vec<McpTool>,
     digest: String,
@@ -49,8 +34,6 @@ pub struct Session {
 #[derive(Deserialize)]
 struct Request {
     jsonrpc: String,
-    #[doc = " Absent for notifications (`None`); present `\"id\": null` decodes as `Some(RuntimeValue::Null)`"]
-    #[doc = " so `Session::handle` rejects it with `-32600` instead of silently treating it as a notification."]
     #[serde(default, deserialize_with = "deserialize_present_id")]
     id: Option<RuntimeValue>,
     method: String,
@@ -253,11 +236,6 @@ fn protocol_error(id: RuntimeValue, code: i32, refusal: Refusal) -> Result<Strin
     )
 }
 impl Session {
-    #[doc = " Bind generated tool IR to the server's scope, actor and definition revision."]
-    #[doc = " MCP-CATALOG-1: cursor reuse requires this entire binding and catalog to agree."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Duplicate/empty names, absent descriptions, or non-object input schemas."]
     pub fn new(mut tools: Vec<McpTool>, binding: &str) -> Result<Self, Refusal> {
         if binding.trim().is_empty() {
             return Err(Refusal::invalid(
@@ -300,43 +278,30 @@ impl Session {
             instructions: None,
         })
     }
-    #[doc = " The catalog's tools, in name order."]
     #[must_use]
     pub fn tools(&self) -> &[McpTool] {
         &self.tools
     }
-    #[doc = " MCP-CATALOG-1's digest of the binding and the catalog."]
     #[must_use]
     pub fn digest(&self) -> &str {
         &self.digest
     }
-    #[doc = " A stateless Streamable HTTP request: each POST is answered on its own"]
-    #[doc = " over the catalog the server rebuilt for it, so no handshake state is"]
-    #[doc = " carried between requests. The transport checks `MCP-Protocol-Version`."]
     #[must_use]
     pub fn stateless(mut self) -> Self {
         self.initialized = true;
         self
     }
-    #[doc = " Capabilities the server declares beside `tools` (for example"]
-    #[doc = " `resources`, or an `extensions` map); `tools` itself stays the catalog's."]
     #[must_use]
     pub fn with_capabilities(mut self, capabilities: RuntimeObject) -> Self {
         self.capabilities = capabilities;
         self.capabilities.remove("tools");
         self
     }
-    #[doc = " Plain-language guidance `initialize` returns for the model."]
     #[must_use]
     pub fn with_instructions(mut self, instructions: impl Into<String>) -> Self {
         self.instructions = Some(instructions.into());
         self
     }
-    #[doc = " Handle one bounded JSON-RPC message without converting exact arguments through floats."]
-    #[doc = " Notifications never execute a tool. No transport-side authorization is inferred."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Serialization failure; protocol and backend refusals otherwise stay on the wire."]
     pub fn handle(
         &mut self,
         source: &str,
@@ -498,11 +463,6 @@ impl Session {
         }
         response(id, "result", RuntimeValue::Object(result))
     }
-    #[doc = " Read the same bounded catalog snapshot used by MCP discovery."]
-    #[doc = " MCP-CATALOG-1: human services and MCP share tool IR, digests and cursors."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Invalid page bounds, malformed cursors, or a changed authority/revision binding."]
     pub fn catalog(
         &self,
         cursor: Option<&str>,
@@ -619,10 +579,8 @@ pub fn post_message(
     session.handle(message, backend)
 }
 
-#[doc = " Concise MCP session guidance advertising structured agent self-reporting."]
 pub const ISSUE_MCP_INSTRUCTIONS: &str = "Use report_issue with a prior receiptId to flag silent tool breakage or dead-end refusals without free text.";
 
-#[doc = " Structured runtime guidance entries for Agent Self-Reporting refusal codes."]
 pub const ISSUE_RUNTIME_GUIDANCE: &[(&str, &str, &str)] = &[
     (
         crate::issue_routes::codes::RECEIPT_UNKNOWN,
@@ -641,13 +599,6 @@ pub const ISSUE_RUNTIME_GUIDANCE: &[(&str, &str, &str)] = &[
     ),
 ];
 
-#[doc = " Project the Agent Self-Reporting V1 `report_issue` MCP tool schema."]
-#[doc = ""]
-#[doc = " Strictly structured: `additionalProperties: false`, zero free-text fields,"]
-#[doc = " server-side receipt binding over `POST /v1/issues/report`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Host serialization error if the static tool schema fails to decode."]
 pub fn report_issue_tool() -> Result<McpTool, Refusal> {
     use crate::issue_routes::{
         MAX_ARTIFACT_ID_BYTES, MAX_CALLER_MODEL_BYTES, MAX_RECEIPT_ID_BYTES, MAX_TOOL_BYTES,

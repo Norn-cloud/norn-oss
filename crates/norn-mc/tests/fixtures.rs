@@ -1,6 +1,3 @@
-#![doc = " Model builders for the suites: escrows, payouts, a switch-gated job and"]
-#![doc = " stock-backed orders, with core-program helpers."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::ClaimRef;

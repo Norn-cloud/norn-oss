@@ -1,5 +1,3 @@
-#![doc = " Minimal compatibility shim for retired legacy agent admission (`norn-checker-wasm`)."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::ResourceLimitProfile;
@@ -20,8 +18,6 @@ pub struct AgentContext {
 }
 
 impl AgentContext {
-    #[doc = " # Errors"]
-    #[doc = " Returns an error string on blank binding fields, malformed digest, or duplicate id."]
     pub fn new(
         _models: BTreeSet<String>,
         bindings: Vec<ToolBinding>,
@@ -53,8 +49,6 @@ impl AgentContext {
     }
 }
 
-#[doc = " # Errors"]
-#[doc = " Returns a syntax error string if `payload` is not valid JSON."]
 pub fn agent_payload_syntax(payload: &str) -> Result<(), String> {
     serde_json::from_str::<serde_json::Value>(payload)
         .map(|_| ())

@@ -1,5 +1,3 @@
-#![doc = " Validated inputs and contract errors for [`crate::eval`]."]
-
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -9,32 +7,17 @@ use crate::check::AdmittedCore;
 use crate::settings::Settings;
 use crate::value::Value;
 
-#[doc = " Inputs that do not satisfy the admitted program's contract."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContractError {
-    ParamCount {
-        expected: usize,
-        actual: usize,
-    },
-    #[doc = " The parameter at this position is outside its declared type."]
+    ParamCount { expected: usize, actual: usize },
     ParamValue(usize),
-    #[doc = " A non-optional read path with no snapshot value."]
     MissingRead(ReadPath),
-    #[doc = " A snapshot value outside the type its read declares."]
     ReadValue(ReadPath),
-    #[doc = " A snapshot path the program never reads."]
     UnexpectedRead(ReadPath),
-    #[doc = " The inputs were validated for another admitted program."]
     ProgramMismatch,
-    #[doc = " A version of this setting holds a value outside its read's type."]
     SettingValue(String),
-    #[doc = " Two versions of this setting are active on one date, or one is"]
-    #[doc = " active on none."]
     SettingOverlap(String),
-    #[doc = " An elision certificate not sealed for the admitted program, or one"]
-    #[doc = " naming a site admission did not prove; nothing is evaluated."]
     ElisionCertificate,
-    #[doc = " An invariant admission established did not hold."]
     Internal(&'static str),
 }
 
@@ -46,26 +29,15 @@ impl fmt::Display for ContractError {
 
 impl std::error::Error for ContractError {}
 
-#[doc = " Parameters and a read snapshot checked against one admitted program, and"]
-#[doc = " bound to that program's digest: [`crate::eval`] refuses them for any other."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedInputs {
     pub(crate) core_digest: [u8; 32],
     pub(crate) params: Vec<Value>,
-    #[doc = " Dense read snapshot indexed 1-to-1 with `CompiledProgram::read_paths`"]
-    #[doc = " for O(1) slice reads during evaluation without `BTreeMap` lookups."]
     pub(crate) dense_reads: Vec<Option<Value>>,
     pub(crate) settings: Option<Settings>,
 }
 
 impl ValidatedInputs {
-    #[doc = " Check `params` (in parameter order) and the `reads` snapshot against"]
-    #[doc = " `core`. A snapshot holds each present property's value; a path a"]
-    #[doc = " program only tests with `Exists` may hold any value."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " The first [`ContractError`]."]
     pub fn new(
         core: &AdmittedCore,
         params: Vec<Value>,
@@ -131,15 +103,6 @@ impl ValidatedInputs {
         })
     }
 
-    #[doc = " Bind the reviewed settings `core` reads, keeping only its keys. Every"]
-    #[doc = " version must hold a value of its read's type, and no two versions of"]
-    #[doc = " one key may be active on the same date."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " [`ContractError::ProgramMismatch`] for inputs of another program, or"]
-    #[doc = " the first [`ContractError::SettingValue`] or"]
-    #[doc = " [`ContractError::SettingOverlap`]."]
     pub fn with_settings(
         mut self,
         core: &AdmittedCore,

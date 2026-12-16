@@ -1,9 +1,3 @@
-#![doc = " Workspace-scoped built-in Apache `DataFusion` telemetry SQL views."]
-#![doc = ""]
-#![doc = " All built-in views query the tenant- and environment-filtered `telemetry_events`"]
-#![doc = " view constructed with typed `DataFusion` predicates (`org_id = $org AND env_id = $env`),"]
-#![doc = " guaranteeing strict cross-tenant isolation without interpolating scope identifiers into SQL."]
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,15 +10,10 @@ use crate::arrow_conv::TypedArray;
 
 use super::{MAX_TELEMETRY_LABEL_BYTES, TelemetryError, telemetry_schema};
 
-#[doc = " Registered base relation filtered strictly to a single `(org_id, env_id)` workspace."]
 pub const TELEMETRY_EVENTS_TABLE: &str = "telemetry_events";
-#[doc = " Built-in view computing daily (DAU) and weekly (WAU) active sessions (exact + `approx_distinct`)."]
 pub const TELEMETRY_DAU_WAU_VIEW: &str = "telemetry_dau_wau";
-#[doc = " Built-in view computing p50/p95/p99 latency quantiles (exact `PERCENTILE_CONT` + `approx_percentile_cont`)."]
 pub const TELEMETRY_LATENCY_QUANTILES_VIEW: &str = "telemetry_latency_quantiles";
-#[doc = " Built-in view computing per-view funnel conversion and drop-off rates."]
 pub const TELEMETRY_FUNNEL_VIEW: &str = "telemetry_view_funnel";
-#[doc = " Built-in view surfacing dead views (opened with zero downstream action attempts)."]
 pub const TELEMETRY_DEAD_VIEWS_VIEW: &str = "telemetry_dead_views";
 
 const DAU_WAU_VIEW_SQL: &str = r"
@@ -138,23 +127,13 @@ FROM telemetry_view_funnel
 WHERE is_dead_view = true
 ";
 
-#[doc = " Tenant and environment boundary enforced on every registered telemetry view."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TelemetryWorkspaceScope {
-    #[doc = " Owning organization identifier."]
     pub org_id: String,
-    #[doc = " Owning environment identifier."]
     pub env_id: String,
 }
 
 impl TelemetryWorkspaceScope {
-    #[doc = " Construct and validate a workspace scope (`org_id` and `env_id` must be non-empty,"]
-    #[doc = " bounded to [`MAX_TELEMETRY_LABEL_BYTES`], and contain only safe ASCII identifier"]
-    #[doc = " characters `[A-Za-z0-9._:/-]`)."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError::InvalidScope`] when either identifier is empty, exceeds"]
-    #[doc = " [`MAX_TELEMETRY_LABEL_BYTES`], or contains disallowed characters."]
     pub fn new(org_id: &str, env_id: &str) -> Result<Self, TelemetryError> {
         validate_scope_id("org_id", org_id)?;
         validate_scope_id("env_id", env_id)?;
@@ -164,11 +143,6 @@ impl TelemetryWorkspaceScope {
         })
     }
 
-    #[doc = " Validate that `org_id` and `env_id` satisfy workspace scope bounds and allowed ASCII"]
-    #[doc = " identifier characters."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError::InvalidScope`] when either identifier is invalid."]
     pub fn validate(&self) -> Result<(), TelemetryError> {
         validate_scope_id("org_id", &self.org_id)?;
         validate_scope_id("env_id", &self.env_id)?;
@@ -198,87 +172,50 @@ fn validate_scope_id(field: &str, value: &str) -> Result<(), TelemetryError> {
     Ok(())
 }
 
-#[doc = " One row from [`TELEMETRY_DAU_WAU_VIEW`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DauWauRow {
-    #[doc = " `\"day\"` (DAU) or `\"week\"` (WAU)."]
     pub window_kind: String,
-    #[doc = " UTC day (`timestamp_ms / 86_400_000`) or 7-day week (`timestamp_ms / 604_800_000`) bucket."]
     pub window_bucket: i64,
-    #[doc = " Exact distinct active sessions (`COUNT(DISTINCT session_id)`)."]
     pub exact_active_sessions: i64,
-    #[doc = " `HyperLogLog` approximate distinct sessions (`approx_distinct(session_id)`)."]
     pub approx_active_sessions: i64,
-    #[doc = " Total telemetry events observed in this bucket."]
     pub event_count: i64,
 }
 
-#[doc = " One row from [`TELEMETRY_LATENCY_QUANTILES_VIEW`]."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LatencyQuantileRow {
-    #[doc = " Canonical event kind (e.g. `approval_resolved`, `kernel_refusal`, `action_attempt`)."]
     pub event_kind: String,
-    #[doc = " Number of latency samples observed for `event_kind`."]
     pub sample_count: i64,
-    #[doc = " Exact continuous 50th percentile latency in milliseconds (`PERCENTILE_CONT(0.50)`)."]
     pub p50_ms: f64,
-    #[doc = " Exact continuous 95th percentile latency in milliseconds (`PERCENTILE_CONT(0.95)`)."]
     pub p95_ms: f64,
-    #[doc = " Exact continuous 99th percentile latency in milliseconds (`PERCENTILE_CONT(0.99)`)."]
     pub p99_ms: f64,
-    #[doc = " Approximate T-Digest 50th percentile latency (`approx_percentile_cont(0.50)`)."]
     pub approx_p50_ms: f64,
-    #[doc = " Approximate T-Digest 95th percentile latency (`approx_percentile_cont(0.95)`)."]
     pub approx_p95_ms: f64,
-    #[doc = " Approximate T-Digest 99th percentile latency (`approx_percentile_cont(0.99)`)."]
     pub approx_p99_ms: f64,
 }
 
-#[doc = " One row from [`TELEMETRY_FUNNEL_VIEW`]."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewFunnelRow {
-    #[doc = " Structural view identifier."]
     pub view_id: String,
-    #[doc = " Distinct sessions that opened this view."]
     pub opened_sessions: i64,
-    #[doc = " Total `view_open` events recorded for this view."]
     pub open_events: i64,
-    #[doc = " Distinct sessions that opened this view and later triggered an `action_attempt` on it."]
     pub converted_sessions: i64,
-    #[doc = " Total downstream `action_attempt` events on this view."]
     pub action_events: i64,
-    #[doc = " `converted_sessions / opened_sessions` in `[0.0, 1.0]`."]
     pub conversion_rate: f64,
-    #[doc = " `1.0 - conversion_rate` in `[0.0, 1.0]`."]
     pub drop_off_rate: f64,
-    #[doc = " `true` when `opened_sessions > 0` and `converted_sessions == 0`."]
     pub is_dead_view: bool,
 }
 
-#[doc = " One row from [`TELEMETRY_DEAD_VIEWS_VIEW`]."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeadViewRow {
-    #[doc = " Structural view identifier opened with zero downstream action attempts."]
     pub view_id: String,
-    #[doc = " Distinct sessions that opened this view."]
     pub opened_sessions: i64,
-    #[doc = " Total `view_open` events recorded for this view."]
     pub open_events: i64,
-    #[doc = " Always `0` for dead views."]
     pub converted_sessions: i64,
-    #[doc = " Always `0` for dead views."]
     pub action_events: i64,
-    #[doc = " Always `0.0` for dead views."]
     pub conversion_rate: f64,
-    #[doc = " Always `1.0` for dead views."]
     pub drop_off_rate: f64,
 }
 
-#[doc = " Self-contained workspace-scoped `DataFusion` telemetry query session."]
-#[doc = ""]
-#[doc = " Wraps a `SessionContext` with `information_schema` disabled and all built-in telemetry views"]
-#[doc = " registered strictly for one `(org_id, env_id)` workspace so host crates can query telemetry"]
-#[doc = " without depending on `datafusion` directly."]
 pub struct TelemetryQuerySession {
     ctx: SessionContext,
     scope: TelemetryWorkspaceScope,
@@ -293,10 +230,6 @@ impl std::fmt::Debug for TelemetryQuerySession {
 }
 
 impl TelemetryQuerySession {
-    #[doc = " Open a workspace-scoped telemetry session over all `.parquet` files in `parquet_dir`."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError`] if reading `Parquet` files or registering built-in views fails."]
     pub async fn open_parquet_dir(
         parquet_dir: &Path,
         scope: TelemetryWorkspaceScope,
@@ -316,69 +249,39 @@ impl TelemetryQuerySession {
         Ok(Self { ctx, scope })
     }
 
-    #[doc = " Borrow the underlying `DataFusion` `SessionContext`."]
     #[must_use]
     pub const fn context(&self) -> &SessionContext {
         &self.ctx
     }
 
-    #[doc = " Workspace scope enforced by every view in this session."]
     #[must_use]
     pub const fn scope(&self) -> &TelemetryWorkspaceScope {
         &self.scope
     }
 
-    #[doc = " Query daily and weekly active sessions (`DAU` / `WAU`)."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError`] if query execution fails."]
     pub async fn dau_wau(&self) -> Result<Vec<DauWauRow>, TelemetryError> {
         query_dau_wau(&self.ctx).await
     }
 
-    #[doc = " Query p50/p95/p99 latency quantiles for all event kinds with latencies."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError`] if query execution fails."]
     pub async fn latency_quantiles(&self) -> Result<Vec<LatencyQuantileRow>, TelemetryError> {
         query_latency_quantiles(&self.ctx).await
     }
 
-    #[doc = " Query p50/p95/p99 latency quantiles specifically for approvals and kernel refusals."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError`] if query execution fails."]
     pub async fn approval_refusal_latencies(
         &self,
     ) -> Result<Vec<LatencyQuantileRow>, TelemetryError> {
         query_approval_refusal_latencies(&self.ctx).await
     }
 
-    #[doc = " Query per-view funnel conversion and drop-off metrics."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError`] if query execution fails."]
     pub async fn view_funnel(&self) -> Result<Vec<ViewFunnelRow>, TelemetryError> {
         query_view_funnel(&self.ctx).await
     }
 
-    #[doc = " Query dead views (views opened with zero downstream action attempts)."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError`] if query execution fails."]
     pub async fn dead_views(&self) -> Result<Vec<DeadViewRow>, TelemetryError> {
         query_dead_views(&self.ctx).await
     }
 }
 
-#[doc = " Register the workspace-scoped `telemetry_events` relation and all built-in telemetry SQL views"]
-#[doc = " over every `.parquet` micro-batch file found in `parquet_dir`."]
-#[doc = ""]
-#[doc = " When `parquet_dir` does not exist yet or contains no `.parquet` files, an empty relation with"]
-#[doc = " the canonical schema is registered so built-in view queries succeed cleanly with zero rows."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns [`TelemetryError`] if reading `Parquet` metadata or planning built-in views fails."]
 pub async fn register_workspace_telemetry_views(
     ctx: &SessionContext,
     parquet_dir: &Path,
@@ -405,11 +308,6 @@ pub async fn register_workspace_telemetry_views(
     register_scoped_frame_and_views(ctx, base_frame, scope).await
 }
 
-#[doc = " Register the workspace-scoped `telemetry_events` relation and all built-in telemetry SQL views"]
-#[doc = " over in-memory Arrow `RecordBatch` slices."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns [`TelemetryError`] if registering the in-memory table or planning views fails."]
 pub async fn register_workspace_telemetry_views_from_batches(
     ctx: &SessionContext,
     batches: Vec<RecordBatch>,
@@ -461,10 +359,6 @@ async fn register_scoped_frame_and_views(
     Ok(())
 }
 
-#[doc = " Query [`TELEMETRY_DAU_WAU_VIEW`] ordered deterministically by `(window_kind, window_bucket)`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns [`TelemetryError`] if the view is not registered or query execution fails."]
 pub async fn query_dau_wau(ctx: &SessionContext) -> Result<Vec<DauWauRow>, TelemetryError> {
     let batches = collect_sql(
         ctx,
@@ -494,10 +388,6 @@ pub async fn query_dau_wau(ctx: &SessionContext) -> Result<Vec<DauWauRow>, Telem
     Ok(rows)
 }
 
-#[doc = " Query [`TELEMETRY_LATENCY_QUANTILES_VIEW`] for all event kinds with recorded latencies."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns [`TelemetryError`] if the view is not registered or query execution fails."]
 pub async fn query_latency_quantiles(
     ctx: &SessionContext,
 ) -> Result<Vec<LatencyQuantileRow>, TelemetryError> {
@@ -510,11 +400,6 @@ pub async fn query_latency_quantiles(
     .await
 }
 
-#[doc = " Query [`TELEMETRY_LATENCY_QUANTILES_VIEW`] filtered strictly to approval resolution and"]
-#[doc = " kernel refusal events (`approval_resolved`, `kernel_refusal`)."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns [`TelemetryError`] if the view is not registered or query execution fails."]
 pub async fn query_approval_refusal_latencies(
     ctx: &SessionContext,
 ) -> Result<Vec<LatencyQuantileRow>, TelemetryError> {
@@ -559,10 +444,6 @@ async fn query_latency_sql(
     Ok(rows)
 }
 
-#[doc = " Query [`TELEMETRY_FUNNEL_VIEW`] ordered deterministically by `view_id`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns [`TelemetryError`] if the view is not registered or query execution fails."]
 pub async fn query_view_funnel(ctx: &SessionContext) -> Result<Vec<ViewFunnelRow>, TelemetryError> {
     let batches = collect_sql(
         ctx,
@@ -599,10 +480,6 @@ pub async fn query_view_funnel(ctx: &SessionContext) -> Result<Vec<ViewFunnelRow
     Ok(rows)
 }
 
-#[doc = " Query [`TELEMETRY_DEAD_VIEWS_VIEW`] ordered by highest traffic (`opened_sessions DESC, view_id ASC`)."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns [`TelemetryError`] if the view is not registered or query execution fails."]
 pub async fn query_dead_views(ctx: &SessionContext) -> Result<Vec<DeadViewRow>, TelemetryError> {
     let batches = collect_sql(
         ctx,

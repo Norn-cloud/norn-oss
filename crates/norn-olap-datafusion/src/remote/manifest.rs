@@ -1,6 +1,3 @@
-#![doc = " Canonical remote lake manifest (`norn.lake.manifest/1`) and compare-and-swap"]
-#![doc = " publication helpers over [`datafusion::object_store::ObjectStore`]."]
-
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
@@ -14,33 +11,22 @@ use serde::{Deserialize, Serialize};
 
 use super::{RemoteLakeError, is_valid_sha256_hex, sha256_hex};
 
-#[doc = " Canonical format identifier for remote lake manifests."]
 pub const LAKE_MANIFEST_FORMAT: &str = "norn.lake.manifest/1";
 
-#[doc = " Default verified block size (64 KiB) used when indexing published `Parquet` segments."]
 pub const DEFAULT_BLOCK_SIZE: u32 = 64 * 1024;
 
-#[doc = " Snapshot and governance pin recorded inside every [`RemoteLakeManifest`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteSnapshotPin {
-    #[doc = " Owning organization identifier."]
     pub org_id: String,
-    #[doc = " Owning environment identifier."]
     pub environment_id: String,
-    #[doc = " Logical world identifier."]
     pub world: String,
-    #[doc = " Inclusive commit sequence frontier visible in this snapshot."]
     pub frontier_commit_seq: u64,
-    #[doc = " Installed definitions version bound to this snapshot."]
     pub definitions_version: u64,
-    #[doc = " Content digest of the compiled model."]
     pub model_hash: String,
-    #[doc = " Content digest of the active policy bundle."]
     pub policy_hash: String,
 }
 
 impl RemoteSnapshotPin {
-    #[doc = " Validate that required scope fields are non-empty."]
     pub fn validate(&self) -> Result<(), RemoteLakeError> {
         if self.org_id.trim().is_empty() {
             return Err(RemoteLakeError::InvalidInput(
@@ -61,21 +47,15 @@ impl RemoteSnapshotPin {
     }
 }
 
-#[doc = " Content-addressed block digest index for one immutable remote segment."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteBlockIndex {
-    #[doc = " Fixed byte size of every full block (the final block may be shorter)."]
     pub block_size: u32,
-    #[doc = " Exact total byte length of the segment object."]
     pub total_bytes: u64,
-    #[doc = " Lowercase hexadecimal SHA-256 digest of the entire object."]
     pub whole_sha256: String,
-    #[doc = " Lowercase hexadecimal SHA-256 digest for each contiguous `block_size` block."]
     pub block_sha256s: Vec<String>,
 }
 
 impl RemoteBlockIndex {
-    #[doc = " Compute a [`RemoteBlockIndex`] over `bytes` with fixed `block_size`."]
     pub fn compute(bytes: &[u8], block_size: u32) -> Result<Self, RemoteLakeError> {
         if block_size == 0 {
             return Err(RemoteLakeError::InvalidInput(
@@ -100,7 +80,6 @@ impl RemoteBlockIndex {
         })
     }
 
-    #[doc = " Validate structural and cryptographic invariants of this block index."]
     pub fn validate(&self) -> Result<(), RemoteLakeError> {
         if self.block_size == 0 {
             return Err(RemoteLakeError::InvalidInput(
@@ -131,7 +110,6 @@ impl RemoteBlockIndex {
         Ok(())
     }
 
-    #[doc = " Exact byte range covered by zero-based `block_index`, or `None` if out of bounds."]
     #[must_use]
     pub fn block_byte_range(&self, block_index: u64) -> Option<Range<u64>> {
         if self.block_size == 0 {
@@ -147,14 +125,12 @@ impl RemoteBlockIndex {
         Some(start..end)
     }
 
-    #[doc = " Return the expected lowercase hexadecimal SHA-256 digest for `block_index`."]
     #[must_use]
     pub fn expected_block_sha256(&self, block_index: u64) -> Option<&str> {
         let idx = usize::try_from(block_index).ok()?;
         self.block_sha256s.get(idx).map(String::as_str)
     }
 
-    #[doc = " Verify `bytes` against the expected length and SHA-256 digest for `block_index`."]
     pub fn verify_block(
         &self,
         path: &str,
@@ -197,25 +173,17 @@ impl RemoteBlockIndex {
     }
 }
 
-#[doc = " One immutable `Parquet` segment tracked by a [`RemoteLakeManifest`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteSegment {
-    #[doc = " Stable logical segment identifier within the manifest."]
     pub segment_id: String,
-    #[doc = " Canonical object-store key for this segment (no leading slash)."]
     pub object_path: String,
-    #[doc = " Block-level SHA-256 integrity index for range-read verification."]
     pub index: RemoteBlockIndex,
-    #[doc = " Total rows written into this segment."]
     pub row_count: u64,
-    #[doc = " Minimum commit sequence present in this segment."]
     pub min_commit_seq: u64,
-    #[doc = " Maximum commit sequence present in this segment."]
     pub max_commit_seq: u64,
 }
 
 impl RemoteSegment {
-    #[doc = " Validate segment metadata, object path syntax, and block index integrity."]
     pub fn validate(&self) -> Result<(), RemoteLakeError> {
         validate_segment_id(&self.segment_id)?;
         let parsed = ObjectPath::parse(&self.object_path).map_err(|err| {
@@ -240,23 +208,16 @@ impl RemoteSegment {
     }
 }
 
-#[doc = " Canonical remote lake manifest (`norn.lake.manifest/1`)."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteLakeManifest {
-    #[doc = " Canonical schema identifier ([`LAKE_MANIFEST_FORMAT`])."]
     pub format: String,
-    #[doc = " Monotonically increasing manifest generation counter."]
     pub generation: u64,
-    #[doc = " SHA-256 digest of the previous manifest JSON, or `None` for the initial generation."]
     pub parent_manifest_sha256: Option<String>,
-    #[doc = " Governance and commit-frontier pin for this manifest generation."]
     pub snapshot: RemoteSnapshotPin,
-    #[doc = " Immutable segments belonging to this manifest snapshot."]
     pub segments: Vec<RemoteSegment>,
 }
 
 impl RemoteLakeManifest {
-    #[doc = " Construct an initial generation-1 [`RemoteLakeManifest`] with `LAKE_MANIFEST_FORMAT`."]
     #[must_use]
     pub fn initial(snapshot: RemoteSnapshotPin, segments: Vec<RemoteSegment>) -> Self {
         Self {
@@ -268,7 +229,6 @@ impl RemoteLakeManifest {
         }
     }
 
-    #[doc = " Construct the next generation manifest linked to `parent`."]
     pub fn next_generation(
         parent: &LoadedManifest,
         snapshot: RemoteSnapshotPin,
@@ -286,7 +246,6 @@ impl RemoteLakeManifest {
         })
     }
 
-    #[doc = " Validate manifest format, parent hash, snapshot pin, and unique validated segments."]
     pub fn validate(&self) -> Result<(), RemoteLakeError> {
         if self.format != LAKE_MANIFEST_FORMAT {
             return Err(RemoteLakeError::InvalidInput(format!(
@@ -337,32 +296,25 @@ impl RemoteLakeManifest {
         Ok(())
     }
 
-    #[doc = " Serialize this manifest to canonical UTF-8 JSON bytes."]
     pub fn canonical_json_bytes(&self) -> Result<Vec<u8>, RemoteLakeError> {
         serde_json::to_string(self)
             .map(String::into_bytes)
             .map_err(|err| RemoteLakeError::Codec(err.to_string()))
     }
 
-    #[doc = " Compute the SHA-256 digest of this manifest's canonical JSON encoding."]
     pub fn sha256_hex(&self) -> Result<String, RemoteLakeError> {
         let bytes = self.canonical_json_bytes()?;
         Ok(sha256_hex(&bytes))
     }
 }
 
-#[doc = " Manifest read from object storage together with its conditional-update version token."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedManifest {
-    #[doc = " Parsed and validated manifest payload."]
     pub manifest: RemoteLakeManifest,
-    #[doc = " Object-store version/ETag token used for compare-and-swap advances."]
     pub version: UpdateVersion,
-    #[doc = " Lowercase hexadecimal SHA-256 digest of the stored manifest bytes."]
     pub manifest_sha256: String,
 }
 
-#[doc = " Validate a logical segment identifier so it maps cleanly to a single path component."]
 pub(crate) fn validate_segment_id(segment_id: &str) -> Result<(), RemoteLakeError> {
     if segment_id.is_empty() || segment_id.len() > 128 {
         return Err(RemoteLakeError::InvalidInput(
@@ -385,13 +337,11 @@ pub(crate) fn validate_segment_id(segment_id: &str) -> Result<(), RemoteLakeErro
     Ok(())
 }
 
-#[doc = " Build the normalized manifest object path `{prefix}/manifest.json`."]
 pub fn manifest_object_path(prefix: &str) -> Result<ObjectPath, RemoteLakeError> {
     let base = parse_prefix(prefix)?;
     Ok(base.join("manifest.json"))
 }
 
-#[doc = " Build the normalized segment object path `{prefix}/segments/{segment_id}.parquet`."]
 pub fn segment_object_path(prefix: &str, segment_id: &str) -> Result<ObjectPath, RemoteLakeError> {
     validate_segment_id(segment_id)?;
     let base = parse_prefix(prefix)?;
@@ -413,8 +363,6 @@ fn parse_prefix(prefix: &str) -> Result<ObjectPath, RemoteLakeError> {
     })
 }
 
-#[doc = " Publish an immutable `Parquet` segment using `PutMode::Create` and compute its"]
-#[doc = " [`RemoteBlockIndex`]."]
 pub async fn publish_parquet_segment(
     store: &Arc<dyn ObjectStore>,
     prefix: &str,
@@ -454,7 +402,6 @@ pub async fn publish_parquet_segment(
     })
 }
 
-#[doc = " Load and validate `{prefix}/manifest.json` along with its conditional [`UpdateVersion`]."]
 pub async fn load_manifest(
     store: &Arc<dyn ObjectStore>,
     prefix: &str,
@@ -488,8 +435,6 @@ pub async fn load_manifest(
     })
 }
 
-#[doc = " Advance `{prefix}/manifest.json` via compare-and-swap (`PutMode::Create` when"]
-#[doc = " `expected` is `None`, or `PutMode::Update` when advancing from an existing generation)."]
 pub async fn advance_manifest(
     store: &Arc<dyn ObjectStore>,
     prefix: &str,

@@ -1,5 +1,6 @@
 export type FQN = string
 
+/** Required fields: `id`. Optional fields: `parent`. */
 export interface NamespaceNode {
   readonly id: string
   readonly parent?: NamespaceNode | undefined

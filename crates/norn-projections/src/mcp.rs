@@ -9,7 +9,6 @@ pub const TRANSITION_META_KEY: &str = "norn/transition";
 
 pub const INPUT_DERIVATIONS_META_KEY: &str = "norn/inputDerivations";
 
-#[doc = " Canonical MCP tool name for the pre-flight epistemic answerability grader."]
 pub const CHECK_ANSWERABLE_TOOL_NAME: &str = "norn_check_answerable";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -507,14 +506,6 @@ fn transition_meta(program: &ActionEffectProgram) -> Option<JsonObject> {
     )]))
 }
 
-#[doc = " Read-only MCP tool descriptor for `norn_check_answerable`, the deterministic"]
-#[doc = " pre-flight coverage and epistemic-answerability grader over object types,"]
-#[doc = " metrics, dimensions, LCWA/OWA closure modes, `PRIVACY-4` markings, and"]
-#[doc = " currency/unit compatibility."]
-#[doc = ""]
-#[doc = " Caller clearance for `PRIVACY-4` markings is server-filled from the"]
-#[doc = " authenticated principal at the host boundary and is never accepted from or"]
-#[doc = " self-asserted by the untrusted MCP caller."]
 #[must_use]
 pub fn check_answerable_tool() -> McpTool {
     static CACHED: std::sync::OnceLock<McpTool> = std::sync::OnceLock::new();

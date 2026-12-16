@@ -1,5 +1,3 @@
-#![doc = " Normalized quantity persistence inside the cell commit transaction (`KERNEL-V2-QUANTITY`)."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::quantity_ledger::{QuantityBalanceVersion, QuantityOperation, QuantityRequest};

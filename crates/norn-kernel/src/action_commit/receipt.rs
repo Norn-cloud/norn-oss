@@ -10,14 +10,11 @@ use crate::cell_host::{
 use super::host_failure;
 use super::types::ActionRefusal;
 
-#[doc = " The property changes and delivery a receipt-accepting transition commits."]
 pub(super) struct ReceiptEffect {
     pub(super) changes: Vec<FactChange>,
     pub(super) acceptance: crate::result_reconciliation::Acceptance,
 }
 
-#[doc = " RECEIPT-EFFECT-1: resolve the input's receipt reference through the host and"]
-#[doc = " turn the authenticated result into the declared property changes."]
 pub(super) fn resolve_receipt_effect<H: CellHost + ?Sized>(
     host: &H,
     action_id: &str,
@@ -70,8 +67,6 @@ pub(super) fn resolve_receipt_effect<H: CellHost + ?Sized>(
     })
 }
 
-#[doc = " RECEIPT-EFFECT-1: the receipt's delivery joins the transition's commit, with"]
-#[doc = " every reconciliation pin as a compare-and-swap read."]
 pub(super) fn consume_receipt<X>(
     catalog: &crate::decision_commit::TypeCatalog<'_>,
     already_consumes: bool,
@@ -114,12 +109,8 @@ pub(super) fn consume_receipt<X>(
     Ok(acceptance.consumed.clone())
 }
 
-#[doc = " One patched `(target, property)` and the operands its value reads."]
 pub type WriteValueReads = (FactKey, String, Vec<(FactExpectation, Vec<String>)>);
 
-#[doc = " [`ActionReferenceReads::property_reads`] split by target property: the"]
-#[doc = " program-counter operands every changed property inherits and each patched"]
-#[doc = " property's value operands."]
 #[derive(Debug)]
 pub struct ActionWriteLineage {
     pub(super) counter: Vec<(FactExpectation, Vec<String>)>,
@@ -127,20 +118,17 @@ pub struct ActionWriteLineage {
 }
 
 impl ActionWriteLineage {
-    #[doc = " Operands every changed property of the commit inherits."]
     #[must_use]
     pub fn counter_reads(&self) -> &[(FactExpectation, Vec<String>)] {
         &self.counter
     }
 
-    #[doc = " Value operands of one target property, beyond the counter reads."]
     #[must_use]
     pub fn value_reads(&self) -> &[WriteValueReads] {
         &self.values
     }
 }
 
-#[doc = " Kernel-owned attribution for direct reference validation."]
 #[derive(Debug)]
 pub struct ActionReferenceReads {
     pub(super) reads: Vec<FactExpectation>,
@@ -159,8 +147,6 @@ pub struct ActionReferenceReads {
 }
 
 impl ActionReferenceReads {
-    #[doc = " Canonical order-independent digest of the governing law artifacts used"]
-    #[doc = " when this proof was constructed."]
     pub(crate) fn governing_laws_digest<'a>(
         laws: impl IntoIterator<Item = &'a norn_ir::ArtifactEnvelope>,
     ) -> Option<String> {
@@ -174,35 +160,26 @@ impl ActionReferenceReads {
         Some(norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&encoded))
     }
 
-    #[doc = " Exact-version references whose existence, rather than values, was used."]
     #[must_use]
     pub fn reference_reads(&self) -> &[FactExpectation] {
         &self.references
     }
 
-    #[doc = " Exact property operands proved by the kernel's expression analysis."]
     #[must_use]
     pub fn property_reads(&self) -> &[(FactExpectation, Vec<String>)] {
         &self.property_reads
     }
 
-    #[doc = " The per-property split of [`Self::property_reads`], when the kernel"]
-    #[doc = " proved one."]
     #[must_use]
     pub const fn write_lineage(&self) -> Option<&ActionWriteLineage> {
         self.lineage.as_ref()
     }
 
-    #[doc = " Known classification markings that the verified caller holds"]
-    #[doc = " `norn.reveal` authority for on a non-`CreateOnly` governed action"]
-    #[doc = " mutating links."]
     #[must_use]
     pub fn cleared_link_markings(&self) -> &BTreeSet<String> {
         &self.cleared_link_markings
     }
 
-    #[doc = " Extra markings that must stamp every `norn.ActionCall` record written in"]
-    #[doc = " this commit (for example `confidentialOutcome` markings `L_out`)."]
     #[must_use]
     pub fn action_call_markings(&self) -> &BTreeSet<String> {
         &self.action_call_markings
@@ -213,15 +190,11 @@ impl ActionReferenceReads {
         self
     }
 
-    #[doc = " Whether the kernel built this proof against the exact governing-law set"]
-    #[doc = " the host enforces inside its commit transaction."]
     #[must_use]
     pub fn matches_governing_laws(&self, laws: &[norn_ir::ArtifactEnvelope]) -> bool {
         self.matches_governing_laws_and_settings(laws, &[])
     }
 
-    #[doc = " Whether the kernel built this proof against the exact governing-law and"]
-    #[doc = " retained-setting set."]
     #[must_use]
     pub fn matches_governing_laws_and_settings(
         &self,
@@ -232,7 +205,6 @@ impl ActionReferenceReads {
             .is_some_and(|digest| digest == self.laws_digest)
     }
 
-    #[doc = " Bind the one-use proof to the kernel-prepared transaction."]
     #[must_use]
     pub fn validates<E, C, I>(&self, commit: &CellCommit<E, C, I>) -> bool {
         self.reads == commit.reads
@@ -245,7 +217,6 @@ impl ActionReferenceReads {
             && commit.consumes.is_none()
     }
 
-    #[doc = " Add ordinary CAS/lineage guards without changing any authorized output."]
     pub fn with_read_guards<E, C, I>(
         mut self,
         commit: &mut CellCommit<E, C, I>,

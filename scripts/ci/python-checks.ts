@@ -28,6 +28,7 @@ export function runPythonChecks(): Effect.Effect<number, AppError> {
           "*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.mjs", "*.cjs", "*.jsx",
         ], { cwd, env: pyEnv })
         yield* runChecked(["python3", "-B", "scripts/ci/source_comments.py"], { cwd, env: pyEnv })
+        yield* runChecked(["bun", "tools/lint/api.mjs"], { cwd, env: pyEnv })
         const commentCode = yield* runInherit([
           "tools/lint/node_modules/.bin/oxlint", "--config", "tools/lint/comments.json",
           "--disable-nested-config", "--no-ignore", "--", ...sources.stdout.split("\0").filter(Boolean),

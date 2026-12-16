@@ -1,5 +1,3 @@
-#![doc = " Content-addressed checker receipt (`norn-checker/receipt@2..4`)."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_canonical::{CanonicalJsonError, HashProfile, JsonValue};
@@ -32,7 +30,6 @@ pub const EXPR_PROFILE: &str = "norn-core/v2";
 pub const RECEIPT_HASH_PROFILE: HashProfile = HashProfile::Norn1;
 pub const CURRENT_SETTING_VERSION: &str = "0.1";
 
-#[doc = " Legacy type-environment commitment reference retained for receipt wire compatibility."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TypeEnvRef {
     pub id: String,
@@ -50,7 +47,6 @@ const HISTORIC_ADMISSION_PROFILES: &[(&str, &str)] = &[
 const LEGACY_INLINE_LAYOUT_CHECKER_VERSION: &str = "0.1.0";
 const IDENTIFIER_LIMIT_DIAGNOSTIC: &str = crate::codes::IDENTIFIER_TOO_LONG;
 
-#[doc = " Checker/profile identity attested by a verified admission receipt."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiptVersion {
     receipt_format: String,
@@ -83,7 +79,6 @@ impl ReceiptVersion {
     }
 }
 
-#[doc = " Content-addressed identity of one artifact envelope."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ArtifactRef {
     pub artifact_id: String,
@@ -91,7 +86,6 @@ pub struct ArtifactRef {
     pub sha256: String,
 }
 
-#[doc = " Content-addressed identity of candidates checked against an installed base."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ArtifactSetRef {
     pub artifacts: Vec<ArtifactRef>,
@@ -99,7 +93,6 @@ pub struct ArtifactSetRef {
     pub sha256: String,
 }
 
-#[doc = " Digest of a check's findings."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DiagnosticsDigest {
     pub count: u64,
@@ -107,7 +100,6 @@ pub struct DiagnosticsDigest {
     pub sha256: String,
 }
 
-#[doc = " Canonical receipt of one artifact-set check."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CheckReceipt {
     pub checker: String,
@@ -121,14 +113,12 @@ pub struct CheckReceipt {
     pub admitted: bool,
 }
 
-#[doc = " Findings and canonical receipt of one artifact-set check."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckedArtifactSet {
     pub diagnostics: Vec<Diagnostic>,
     pub receipt: CheckReceipt,
 }
 
-#[doc = " Why a receipt could not be issued or verified."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReceiptError {
@@ -184,7 +174,6 @@ impl From<CanonicalJsonError> for ReceiptError {
     }
 }
 
-#[doc = " Retained candidate and base sources prepared for receipt issuance."]
 #[derive(Debug, Clone)]
 pub struct ReceiptSources {
     artifacts: Vec<ArtifactEnvelope>,
@@ -194,10 +183,6 @@ pub struct ReceiptSources {
 }
 
 impl ReceiptSources {
-    #[doc = " Prepare candidate and base sources for receipt issuance."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Refuses undecodable sources or values outside Norn1."]
     pub fn new(artifacts: &[RuntimeValue], base: &[RuntimeValue]) -> Result<Self, ReceiptError> {
         let decode = |sources: &[RuntimeValue]| {
             sources
@@ -221,11 +206,6 @@ impl ReceiptSources {
         })
     }
 
-    #[doc = " Prepare receipt sources from already-decoded candidate and base envelopes"]
-    #[doc = " alongside pre-extracted expression source spans, avoiding duplicate decode passes."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Refuses envelopes whose canonical identity cannot be hashed under Norn1."]
     pub fn from_decoded(
         artifacts: Vec<ArtifactEnvelope>,
         base: Vec<ArtifactEnvelope>,
@@ -255,10 +235,6 @@ impl ReceiptSources {
         &self.identity
     }
 
-    #[doc = " Validate that `context.base` matches `self.base` and return a bound context."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Fails if `context.base` differs from `self.base` or cannot be hashed."]
     pub fn validated_context<'a>(
         &'a self,
         context: &EntityArtifactSetContext<'a>,
@@ -276,10 +252,6 @@ impl ReceiptSources {
     }
 }
 
-#[doc = " Check `artifacts` against `context` under `limits` and issue a [`CheckReceipt`]."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns [`ReceiptError`] if hashing or canonical JSON serialization fails."]
 pub fn check_artifact_set_with_receipt(
     artifacts: &ReceiptSources,
     context: &EntityArtifactSetContext<'_>,
@@ -298,13 +270,6 @@ pub fn check_artifact_set_with_receipt(
     })
 }
 
-#[doc = " Check retained sources directly and issue a [`CheckReceipt`]."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Check candidate sources with an admission receipt."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns [`ReceiptError`] on decode, canonicalization, or hashing failure."]
 pub fn check_artifact_sources_with_receipt(
     artifacts: &[RuntimeValue],
     base: &[RuntimeValue],
@@ -321,10 +286,6 @@ pub fn check_artifact_sources_with_receipt(
     check_artifact_set_with_receipt(&sources, &context, limits)
 }
 
-#[doc = " Re-check definitions using the identifier profile attested by `version`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " As [`check_artifact_set_with_receipt`], or when `version` does not bind `artifacts`."]
 pub fn check_artifact_set_with_verified_receipt(
     artifacts: &ReceiptSources,
     context: &EntityArtifactSetContext<'_>,
@@ -340,10 +301,6 @@ pub fn check_artifact_set_with_verified_receipt(
     )
 }
 
-#[doc = " Check an install candidate, preserving a verified receipt's profile when unchanged."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " As [`check_artifact_set_with_receipt`]."]
 pub fn check_artifact_set_for_install(
     artifacts: &ReceiptSources,
     context: &EntityArtifactSetContext<'_>,
@@ -427,10 +384,6 @@ fn check_artifact_set_with_profile(
     })
 }
 
-#[doc = " Recompute the Norn1 content hash of a canonical admission receipt body."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Fails if `stored` is not valid Norn1 canonical JSON."]
 pub fn admission_receipt_sha256(stored: &str) -> Result<String, ReceiptError> {
     let canonical = RECEIPT_HASH_PROFILE.canonicalize_json(stored.as_bytes())?;
     if canonical.as_slice() != stored.as_bytes() {
@@ -441,10 +394,6 @@ pub fn admission_receipt_sha256(stored: &str) -> Result<String, ReceiptError> {
     Ok(RECEIPT_HASH_PROFILE.hash_canonical_bytes(&canonical))
 }
 
-#[doc = " Verify a stored clean admission receipt against `artifacts`, `base`, and `limits`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Refuses malformed, tampered, unsupported, or mismatched receipts."]
 pub fn verify_admission_receipt(
     stored: &str,
     expected_sha256: &str,
@@ -455,10 +404,6 @@ pub fn verify_admission_receipt(
     verify_receipt(stored, expected_sha256, artifacts, base, limits).map(drop)
 }
 
-#[doc = " Verify retained candidate and base sources against a stored receipt."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Refuses undecodable sources or invalid historical receipts."]
 pub fn verify_admission_receipt_sources(
     stored: &str,
     expected_sha256: &str,
@@ -584,10 +529,6 @@ fn retained_identifier_profile(parsed: &StoredReceipt) -> Result<String, Receipt
     Ok(profile)
 }
 
-#[doc = " Reconstruct the canonical body of a hash-only admission receipt if it matches current admission."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Fails on invalid hash or digest mismatch."]
 pub fn recover_legacy_admission_receipt(
     expected_sha256: &str,
     artifacts: &[ArtifactEnvelope],
@@ -633,10 +574,6 @@ pub(crate) fn hash_serde_json(value: &serde_json::Value) -> Result<String, Canon
 }
 
 impl ArtifactRef {
-    #[doc = " Compute the Norn1 reference of one artifact envelope."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Fails if serialization or canonical hashing fails."]
     pub fn of(artifact: &ArtifactEnvelope) -> Result<Self, ReceiptError> {
         let value =
             serde_json::to_value(artifact).map_err(|error| ReceiptError::Unserializable {
@@ -660,10 +597,6 @@ impl ArtifactRef {
 }
 
 impl ArtifactSetRef {
-    #[doc = " Compute the reference of a candidate set checked against `base`."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Fails if an envelope cannot be serialized or hashed."]
     pub fn of(
         artifacts: &[ArtifactEnvelope],
         base: &[ArtifactEnvelope],
@@ -690,10 +623,6 @@ impl ArtifactSetRef {
         })
     }
 
-    #[doc = " Legacy alias of [`Self::of`]."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " As [`Self::of`]."]
     pub fn of_legacy(
         artifacts: &[ArtifactEnvelope],
         base: &[ArtifactEnvelope],
@@ -715,10 +644,6 @@ fn refs_value(refs: &[ArtifactRef]) -> JsonValue {
 }
 
 impl DiagnosticsDigest {
-    #[doc = " Compute the digest of `diagnostics`, in reported order."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Fails if canonical hashing fails."]
     pub fn of(diagnostics: &[Diagnostic]) -> Result<Self, CanonicalJsonError> {
         let errors = diagnostics
             .iter()
@@ -741,10 +666,6 @@ impl DiagnosticsDigest {
 }
 
 impl CheckReceipt {
-    #[doc = " Serialize the receipt as a Norn1 canonical [`JsonValue`]."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Fails if canonical serialization or parsing fails."]
     pub fn to_canonical_value(&self) -> Result<JsonValue, CanonicalJsonError> {
         let format = RECEIPT_FORMAT;
         let profile = |id: &str, version: u32, sha256: &str| {
@@ -789,26 +710,14 @@ impl CheckReceipt {
         Ok(JsonValue::Object(members))
     }
 
-    #[doc = " Norn1 canonical JSON bytes of the receipt."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Fails if canonical serialization fails."]
     pub fn canonical_json(&self) -> Result<Vec<u8>, CanonicalJsonError> {
         norn_canonical::serialize(&self.to_canonical_value()?)
     }
 
-    #[doc = " Lowercase hex Norn1 SHA-256 of the receipt."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Fails if canonical serialization fails."]
     pub fn content_sha256(&self) -> Result<String, CanonicalJsonError> {
         Ok(RECEIPT_HASH_PROFILE.hash_canonical_bytes(&self.canonical_json()?))
     }
 
-    #[doc = " Norn1 canonical JSON bytes and lowercase hex SHA-256 computed in a single pass."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Fails if canonical serialization fails."]
     pub fn canonical_json_and_sha256(&self) -> Result<(Vec<u8>, String), CanonicalJsonError> {
         let bytes = self.canonical_json()?;
         let sha256 = RECEIPT_HASH_PROFILE.hash_canonical_bytes(&bytes);

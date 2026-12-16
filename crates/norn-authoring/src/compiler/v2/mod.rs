@@ -1,26 +1,3 @@
-#![doc = " Typed TypeScript SDK v2 authoring: lowers `Norn.rule`, `Norn.law` and"]
-#![doc = " `Norn.affine` declarations written against `@norn/authoring/v2` to"]
-#![doc = " canonical [`norn_ir::v2`] payloads (`ruleVersion: \"3\"`,"]
-#![doc = " `actionVersion: \"2\"`) plus an out-of-band [`OriginMap`]."]
-#![doc = ""]
-#![doc = " The functional \"define it once\" builders (`Norn.domain`, `Norn.object`,"]
-#![doc = " `Norn.refusal`, `Norn.action`, the domain form of `Norn.law`, and"]
-#![doc = " `Norn.match` inside their lambdas) also lower every pure lambda to a"]
-#![doc = " structured [`CoreProgram`], kept in [`Output::core_programs`] by rule id and"]
-#![doc = " paired with its payload by [`Output::compiled_rules`]. No `class`,"]
-#![doc = " `extends` or `Story` construct is accepted."]
-#![doc = ""]
-#![doc = " A v2 module is a closed grammar checked syntactically on the `tsrs` AST:"]
-#![doc = " imports come only from [`SDK_MODULE`], top-level statements are imports,"]
-#![doc = " type declarations and `const` bindings, and every value is a builder call"]
-#![doc = " or an exact literal. Before lowering, the guard pass refuses casts onto Norn"]
-#![doc = " brand and witness types, every `any`, and every lint or type-check"]
-#![doc = " suppression directive, so no `eslint-disable` or `@ts-ignore` can forge a"]
-#![doc = " brand the compiler will accept. Brands are author and agent guardrails;"]
-#![doc = " Cedar and Ring 0 stay the runtime authority."]
-#![doc = ""]
-#![doc = " v1 modules never reach this pass, so every v1 artifact keeps its bytes."]
-
 mod anf;
 mod base;
 mod client;
@@ -75,18 +52,12 @@ pub use self::model::{
 };
 use self::syntax::{Builder, Exports, Scope};
 
-#[doc = " The module specifier every v2 authoring import names."]
 pub const SDK_MODULE: &str = "@norn/authoring/v2";
 
-#[doc = " Options for one v2 compile."]
 #[derive(Clone, Debug)]
 pub struct Options {
-    #[doc = " Virtual root that origin and diagnostic paths are relative to."]
     pub tool_root: String,
-    #[doc = " Compiler resource ceilings."]
     pub limits: CompilerLimits,
-    #[doc = " External base object schemas (e.g. from `--base` / `--foundation`) for"]
-    #[doc = " cross-pack `extends` and typed cross-pack `pins` reads."]
     pub base_objects: BTreeMap<ObjectTypeName, BaseObjectSchema>,
 }
 
@@ -100,100 +71,61 @@ impl Default for Options {
     }
 }
 
-#[doc = " Which builder declared a [`Definition`]."]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DefinitionKind {
-    #[doc = " `Norn.rule`: a typed core-program rule."]
     Rule,
-    #[doc = " `Norn.law`: a boolean core-program rule that must hold."]
     Law,
-    #[doc = " `Norn.affine`: an action's durable claim contract."]
     Affine,
-    #[doc = " `Norn.domain`: a namespace's version, scope and access defaults."]
     Domain,
-    #[doc = " `Norn.object`: an anchored object type."]
     Object,
-    #[doc = " `Norn.refusal`: a structured refusal."]
     Refusal,
-    #[doc = " `Norn.action`: a claim contract with a pure `decide` lambda."]
     Action,
-    #[doc = " `Norn.setting`: an effective-dated parameter."]
     Setting,
-    #[doc = " `Norn.ledger`: a conserved Ring-0 quantity."]
     Ledger,
-    #[doc = " `Norn.access`: a role, marking and reveal access policy."]
     Access,
-    #[doc = " `Norn.noOverlap`: an interval exclusion law."]
     NoOverlap,
-    #[doc = " `Norn.view`: a Tier-2 relational view over one object type."]
     View,
-    #[doc = " `Norn.lexicon`: a layered localized label catalog (`LEXICON-1`)."]
     Lexicon,
 }
 
-#[doc = " The canonical payload one definition lowers to."]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Payload {
-    #[doc = " A `RuleIR` v3 payload (`Norn.rule` or `Norn.law`)."]
     Rule(RulePayloadV3),
-    #[doc = " A v2 action claim contract (`Norn.affine`)."]
     Action(ActionContractV2),
-    #[doc = " A domain's defaults (`Norn.domain`)."]
     Domain(DomainDecl),
-    #[doc = " An object type (`Norn.object`)."]
     Object(Box<ObjectDecl>),
-    #[doc = " A structured refusal (`Norn.refusal`)."]
     Refusal(RefusalDecl),
-    #[doc = " An action and everything derived from its `decide` lambda (`Norn.action`)."]
     ActionDecl(Box<ActionDecl>),
-    #[doc = " An effective-dated parameter (`Norn.setting`)."]
     Setting(SettingDecl),
-    #[doc = " A conserved quantity and its derived law (`Norn.ledger`)."]
     Ledger(Box<LedgerDecl>),
-    #[doc = " An access policy (`Norn.access`)."]
     Access(AccessDecl),
-    #[doc = " An interval exclusion law (`Norn.noOverlap`)."]
     NoOverlap(NoOverlapDecl),
-    #[doc = " A Tier-2 relational view (`Norn.view`)."]
     View(Box<norn_ir::v2::view::ViewIrV2>),
-    #[doc = " A layered localized label catalog (`Norn.lexicon`)."]
     Lexicon(Box<LexiconDecl>),
 }
 
-#[doc = " One lowered top-level v2 definition."]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Definition {
-    #[doc = " The `const` binding that declared it."]
     pub binding: String,
-    #[doc = " The declaring builder."]
     pub kind: DefinitionKind,
-    #[doc = " The canonical payload."]
     pub payload: Payload,
 }
 
-#[doc = " Every definition of one module and where each came from."]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Output {
-    #[doc = " Definitions in declaration order."]
     pub definitions: Vec<Definition>,
-    #[doc = " Source spans keyed by `<file>#<binding>[.<member>]`, never hashed."]
     pub origins: OriginMap,
-    #[doc = " The structured core program of every compiled rule, by rule id."]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub core_programs: BTreeMap<String, CoreProgram>,
-    #[doc = " The file of a module graph that declared each definition, by id;"]
-    #[doc = " empty for a single-file module."]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub modules: BTreeMap<String, String>,
 }
 
 impl Output {
-    #[doc = " Borrows every `RuleIR` v3 payload that has a structured core program,"]
-    #[doc = " paired with its [`CoreProgram`], in declaration order without cloning."]
     #[must_use]
     pub fn compiled_rule_refs(&self) -> Vec<(&RulePayloadV3, &CoreProgram)> {
         let mut out = Vec::with_capacity(self.core_programs.len());
@@ -244,8 +176,6 @@ impl Output {
         out
     }
 
-    #[doc = " Every `RuleIR` v3 payload that has a structured core program, paired"]
-    #[doc = " with it, in declaration order."]
     #[must_use]
     pub fn compiled_rules(&self) -> Vec<CompiledV2Rule> {
         self.compiled_rule_refs()
@@ -258,21 +188,13 @@ impl Output {
     }
 }
 
-#[doc = " The result of compiling one v2 module."]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "kebab-case")]
 pub enum Outcome {
-    #[doc = " Every definition lowered."]
     Ok(Box<Output>),
-    #[doc = " The module was refused; each diagnostic points at its exact TS span."]
-    Err {
-        #[doc = " Diagnostics in source order."]
-        diagnostics: Vec<ProfileDiagnostic>,
-    },
+    Err { diagnostics: Vec<ProfileDiagnostic> },
 }
 
-#[doc = " Whether `file` of `program` imports from [`SDK_MODULE`], so it is a v2"]
-#[doc = " module and never reaches the v1 definition and flow compilers."]
 #[must_use]
 pub fn is_v2_module(program: &AuthoringProgram, file: &str) -> bool {
     program.source_file(file).is_ok_and(|source| {
@@ -283,11 +205,6 @@ pub fn is_v2_module(program: &AuthoringProgram, file: &str) -> bool {
     })
 }
 
-#[doc = " Compiles `file` of `program` as a v2 authoring module."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns [`AuthoringError`] if `file` is missing or invalid in `program`."]
 pub fn compile_program(
     program: &AuthoringProgram,
     file: &str,
@@ -297,12 +214,6 @@ pub fn compile_program(
     Ok(compile_sources(&[source], None, options))
 }
 
-#[doc = " Builds a one-file program over `text` at virtual path `file` and compiles it."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns [`AuthoringError`] if the path is invalid, the source exceeds the"]
-#[doc = " virtual filesystem quota, or the embedded profile fails to load."]
 pub fn compile_source(
     file: &str,
     text: &str,
@@ -314,15 +225,6 @@ pub fn compile_source(
     compile_program(&program, &path, options)
 }
 
-#[doc = " Compiles the v2 files `files` (`(virtual path, text)`) as one module"]
-#[doc = " graph: each file imports the `const` bindings of others by relative"]
-#[doc = " specifier, files lower in dependency order against one shared registry,"]
-#[doc = " and [`Output::modules`] records the file that declared each definition."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns [`AuthoringError`] if a path is invalid, the sources exceed the"]
-#[doc = " virtual filesystem quota, or the embedded profile fails to load."]
 pub fn compile_module_graph(
     files: &[(&str, &str)],
     options: &Options,
@@ -337,13 +239,6 @@ pub fn compile_module_graph(
     compile_program_graph(&program, &roots, options)
 }
 
-#[doc = " The files `files` of `program` grouped by their relative imports into"]
-#[doc = " module graphs: each group in `files` order, groups ordered by their first"]
-#[doc = " file, and a file no other file links to or from a group of its own."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns [`AuthoringError`] if a file is missing or invalid in `program`."]
 pub fn module_groups(
     program: &AuthoringProgram,
     files: &[&str],
@@ -358,12 +253,6 @@ pub fn module_groups(
     Ok(graph::groups(&sources))
 }
 
-#[doc = " Compiles the v2 files `files` of `program` as one module graph, as"]
-#[doc = " [`compile_module_graph`] does over its own program."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns [`AuthoringError`] if a file is missing or invalid in `program`."]
 pub fn compile_program_graph(
     program: &AuthoringProgram,
     files: &[&str],
@@ -542,9 +431,6 @@ impl Session {
         }
     }
 
-    #[doc = " Cross-definition checks once every definition has lowered: an action's access"]
-    #[doc = " policy is declared, and a law on a namespace this module's domains own"]
-    #[doc = " constrains an object type the module declares."]
     fn close(&self, diagnostics: &mut Vec<ProfileDiagnostic>) {
         let mut declared: BTreeMap<&str, DefinitionKind> = BTreeMap::new();
         for definition in &self.output.definitions {
@@ -608,7 +494,6 @@ impl Session {
     }
 }
 
-#[doc = " Whether `call` is a domain-form builder: every new builder, and `Norn.law(domain, spec)`."]
 fn is_domain_form(builder: Builder, call: P<Node>) -> bool {
     match builder {
         Builder::Domain

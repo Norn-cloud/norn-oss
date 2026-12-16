@@ -1,16 +1,3 @@
-#![doc = " The effects of `Norn.action` beyond scalar writes: runtime context, link"]
-#![doc = " re-pointing, ledger transfers, outbound commands, timers and receipts."]
-#![doc = ""]
-#![doc = " - `ctx.actor.id`, `ctx.actor.roles`, `ctx.now` and `ctx.today` lower to"]
-#![doc = "   reserved typed program parameters (`__norn_*`) the host supplies; they are"]
-#![doc = "   recorded in `systemParams` and never enter the caller's input schema."]
-#![doc = " - A link in a `write` shape takes a binding (`ctx.vault`) or a text id"]
-#![doc = "   operand (`ctx.input.vault_id`), never a scalar write."]
-#![doc = " - `transfers` move `amount` between two readable bindings of one ledger's"]
-#![doc = "   object type: the debit and the credit are derived writes of its balance."]
-#![doc = " - `commands`, `timers` and `acceptReceipt` are declared once on the action;"]
-#![doc = "   command members reference the call as `input.<field>` or `ids.<binding>`."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::{BindingMode, ResourceBinding};
@@ -30,16 +17,12 @@ use super::model::{CommandDecl, LedgerDecl, ReceiptDecl, TimerDecl, WriteDecl};
 use super::syntax::{Record, Scope, is_core_identifier, is_member_id};
 use crate::compiler::types::CompileError;
 
-#[doc = " The prefix of every reserved runtime parameter."]
 pub(super) const RESERVED: &str = "__norn_";
-#[doc = " Names a binding may not take: `ctx` already uses them."]
 pub(super) fn is_ctx_member(name: &str) -> bool {
     matches!(name, "input" | "actor" | "now" | "today")
 }
-#[doc = " The type of an object id written to a link."]
 pub(super) const ID_TYPE: CoreType = CoreType::Text { max_bytes: 256 };
 
-#[doc = " The reserved parameter a `ctx.<segments>` path reads, if it is one."]
 pub(super) fn system_param(segments: &[&str]) -> Option<&'static str> {
     match segments {
         ["actor", "id"] => Some("__norn_actor_id"),
@@ -62,7 +45,6 @@ fn system_type(name: &str) -> CoreType {
     }
 }
 
-#[doc = " Every reserved parameter `decide` reads."]
 pub(super) fn system_params(decide: &Lambda) -> BTreeMap<String, CoreType> {
     decide
         .ctx_paths()
@@ -72,7 +54,6 @@ pub(super) fn system_params(decide: &Lambda) -> BTreeMap<String, CoreType> {
         .collect()
 }
 
-#[doc = " The binding a link value names (`ctx.<binding>`), if it names one."]
 pub(super) fn bound_target<'b>(
     decide: &Lambda,
     bindings: &'b [ResourceBinding],
@@ -85,7 +66,6 @@ pub(super) fn bound_target<'b>(
     bindings.iter().find(|binding| binding.name == *name)
 }
 
-#[doc = " One `{ ledger, from, to, amount }` of `transfers`."]
 pub(super) struct Transfer {
     pub(super) ledger: String,
     pub(super) from: String,
@@ -96,7 +76,6 @@ pub(super) struct Transfer {
     pub(super) amount: P<Node>,
 }
 
-#[doc = " Parses `transfers`; both sides are distinct readable bindings of the ledger's type."]
 pub(super) fn transfers(
     scope: &Scope,
     registry: &Registry,
@@ -175,7 +154,6 @@ fn ledger<'r>(
     found.ok_or_else(|| transfer_error(node, "name a Norn.ledger binding declared above or its id"))
 }
 
-#[doc = " Parses `commands`; every reference is a declared input or binding id."]
 pub(super) fn commands(
     scope: &Scope,
     record: &Record,
@@ -256,8 +234,6 @@ pub(super) fn commands(
     Ok(out)
 }
 
-#[doc = " Parses `timers`: each fires a declared action either `after` a fixed ISO 8601"]
-#[doc = " duration or `at` a typed deadline derived from a bound record."]
 pub(super) fn timers(
     scope: &Scope,
     registry: &Registry,
@@ -501,7 +477,6 @@ fn validate_constant_deadline_dates(block: &Block, node: P<Node>) -> Result<(), 
     }
 }
 
-#[doc = " Parses `acceptReceipt` onto the primary (or named) binding."]
 pub(super) fn receipt(
     scope: &Scope,
     registry: &Registry,

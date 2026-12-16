@@ -1,4 +1,3 @@
-#![doc = " DIAG-DISCLOSE-1: actual scoped AccessIR/Cedar decisions, never endpoint grants."]
 #![allow(
     clippy::unwrap_used,
     reason = "policy setup must succeed before refusal assertions"
@@ -49,8 +48,6 @@ fn pdp(capabilities: &[&str], declared: bool) -> Pdp {
     )
     .unwrap()
 }
-#[doc = " The trusted mapper's claims, before they are sealed into a request; the"]
-#[doc = " mutants below edit one claim each."]
 struct Claim {
     principal: PrincipalInput,
     scope: ScopeKey,

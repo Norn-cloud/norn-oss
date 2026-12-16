@@ -1,83 +1,38 @@
-#![doc = " Stable, typed admission diagnostics."]
-#![doc = ""]
-#![doc = " Every rejection carries an [`AuthzCode`] whose string form is part of the"]
-#![doc = " T2 contract: callers branch on the code, never on the message. The error"]
-#![doc = " types are hand-written because `thiserror` is not on this crate's"]
-#![doc = " dependency allowlist (boundary registry); they are plain data plus `Display`."]
-
 use std::fmt;
 
-#[doc = " Stable machine-readable code of an authorization admission finding."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum AuthzCode {
-    #[doc = " A schema fragment failed to parse."]
     SchemaParse,
-    #[doc = " The fragments parsed but do not compose into one schema, or a fragment"]
-    #[doc = " produced a warning (fail closed)."]
     SchemaInvalid,
-    #[doc = " A principal, resource, or action-context `scope` is not typed"]
-    #[doc = " `Norn::Scope` in the composed schema, so the structural scope"]
-    #[doc = " conjunct would not compare scopes."]
     SchemaScopeType,
-    #[doc = " A compiled policy failed to parse. This is a compiler defect; the"]
-    #[doc = " policy is still rejected."]
     PolicyParse,
-    #[doc = " A policy failed schema validation (strict mode)."]
     PolicyInvalid,
-    #[doc = " A policy passed type checking but the validator flagged it (for"]
-    #[doc = " example an impossible policy or a confusable string); rejected."]
     PolicyLint,
-    #[doc = " A policy or rule id is empty."]
     AccessIdEmpty,
-    #[doc = " Two rules of one policy share a rule id."]
     AccessRuleDuplicate,
-    #[doc = " A generic entitlement template does not use the fixed closed grammar."]
     AccessGenericRuleInvalid,
-    #[doc = " A rule permits no action."]
     AccessActionsEmpty,
-    #[doc = " The structural scope conjunct does not list `org`."]
     AccessScopeOrgRequired,
-    #[doc = " A role condition names no role."]
     AccessRolesEmpty,
-    #[doc = " A type, link role, or context name does not fit its grammar."]
     AccessNameInvalid,
-    #[doc = " A context condition names the reserved `scope` context value."]
     AccessContextReserved,
-    #[doc = " A resource condition was compiled without the projection metadata"]
-    #[doc = " needed to type-check it and reject unsupported values."]
     AccessProjectionRequired,
-    #[doc = " An `AccessIR` comparison refers to a decimal property, whose string"]
-    #[doc = " projection does not preserve numeric comparison semantics."]
     AccessDecimalComparison,
-    #[doc = " A trusted principal attribute uses a reserved actor member name."]
     AccessPrincipalReserved,
-    #[doc = " An attribute is inferred with conflicting types or cardinalities."]
     AccessPrincipalConflict,
-    #[doc = " The Cedar projection omits or disagrees with inferred principal fields."]
     AccessPrincipalProjectionRequired,
-    #[doc = " A principal attribute comparison uses an unsupported operator."]
     AccessPrincipalOperator,
-    #[doc = " `in` is used with a literal resource comparison."]
     AccessResourceOperator,
-    #[doc = " A projected `rel` cannot be represented by the supported record"]
-    #[doc = " binding semantics."]
     AccessRelUnsupported,
-    #[doc = " A marking condition names no markings."]
     AccessMarkingsEmpty,
-    #[doc = " A marking condition names an empty, wildcard, or non-canonical marking id."]
     AccessMarkingIdInvalid,
-    #[doc = " A marking condition is attached to a resource other than `norn.Marking`."]
     AccessMarkingResource,
-    #[doc = " A marking condition is attached to a non-marking system action."]
     AccessMarkingAction,
-    #[doc = " A capability grant is malformed (empty or wildcard identity, scope,"]
-    #[doc = " or capability)."]
     GrantInvalid,
 }
 
 impl AuthzCode {
-    #[doc = " The stable code string."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -118,15 +73,10 @@ impl fmt::Display for AuthzCode {
     }
 }
 
-#[doc = " One admission finding."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthzDiagnostic {
-    #[doc = " Stable code."]
     pub code: AuthzCode,
-    #[doc = " Human-readable detail; not part of the contract."]
     pub message: String,
-    #[doc = " The compiled Cedar policy id (`<policyId>/<ruleId>`) the finding"]
-    #[doc = " belongs to, when it belongs to one."]
     pub policy_id: Option<String>,
 }
 
@@ -155,8 +105,6 @@ impl fmt::Display for AuthzDiagnostic {
     }
 }
 
-#[doc = " A rejected schema, policy, or `AccessIR` document: one or more findings,"]
-#[doc = " in a deterministic order (input order)."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthzError {
     diagnostics: Vec<AuthzDiagnostic>,
@@ -173,13 +121,11 @@ impl AuthzError {
         Self::new(vec![AuthzDiagnostic::new(code, message)])
     }
 
-    #[doc = " Every finding."]
     #[must_use]
     pub fn diagnostics(&self) -> &[AuthzDiagnostic] {
         &self.diagnostics
     }
 
-    #[doc = " Whether any finding has `code`."]
     #[must_use]
     pub fn has(&self, code: AuthzCode) -> bool {
         self.diagnostics.iter().any(|d| d.code == code)

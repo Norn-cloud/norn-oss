@@ -1,4 +1,3 @@
-#![doc = " Derive the immutable ledger activations carried by a definition install."]
 use std::collections::BTreeMap;
 
 use norn_ir::quantity_ledger::QuantityRequest;

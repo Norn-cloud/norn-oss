@@ -31,6 +31,7 @@ export class LookupOfManagedResourceError extends Data.TaggedError("LookupOfMana
   readonly message: string
 }> {}
 
+/** Required fields: `id`, `fqn`, `instanceId`, `stack`, `stage`. */
 export interface ProviderCallMeta {
   readonly id: string
   readonly fqn: FQN
@@ -39,6 +40,7 @@ export interface ProviderCallMeta {
   readonly stage: string
 }
 
+/** Required fields: `olds`, `news`, `output`, `oldBindings`, `newBindings`. Optional fields: `force`. */
 export interface DiffInput<P = Record<string, unknown>, A = Record<string, unknown>>
   extends ProviderCallMeta {
   readonly olds: P
@@ -49,6 +51,7 @@ export interface DiffInput<P = Record<string, unknown>, A = Record<string, unkno
   readonly force?: boolean | undefined
 }
 
+/** Required fields: `news`, `olds`, `output`, `bindings`, `protected`, `op`. */
 export interface ReconcileInput<P = Record<string, unknown>, A = Record<string, unknown>>
   extends ProviderCallMeta {
   readonly news: P
@@ -59,23 +62,27 @@ export interface ReconcileInput<P = Record<string, unknown>, A = Record<string, 
   readonly op: "create" | "update"
 }
 
+/** Required fields: `olds`, `output`. */
 export interface ReadInput<P = Record<string, unknown>, A = Record<string, unknown>>
   extends ProviderCallMeta {
   readonly olds: P | undefined
   readonly output: A | undefined
 }
 
+/** Required fields: `news`. Optional fields: `previous`. */
 export interface ObserveInput<P = Record<string, unknown>, A = Record<string, unknown>>
   extends ProviderCallMeta {
   readonly news: P
   readonly previous?: A | undefined
 }
 
+/** Required fields: `news`, `bindings`. */
 export interface PrecreateInput<P = Record<string, unknown>> extends ProviderCallMeta {
   readonly news: P
   readonly bindings: readonly BindingEntry[]
 }
 
+/** Required fields: `olds`, `output`, `bindings`. */
 export interface DeleteInput<P = Record<string, unknown>, A = Record<string, unknown>>
   extends ProviderCallMeta {
   readonly olds: P
@@ -94,6 +101,7 @@ export type ObserveResult<A extends Record<string, unknown> = Record<string, unk
   | UnresolvedMarker
   | undefined
 
+/** Required fields: `type`, `reconcile`, `delete`. Optional fields: `aliases`, `version`, `stables`, `modes`, `diff`, `read`, `observe`, `precreate`, `lookup`, `list`. */
 export interface ProviderService<
   P = Record<string, unknown>,
   A extends Record<string, unknown> = Record<string, unknown>,
@@ -132,6 +140,7 @@ export const currentDefaultProviderMode: Effect.Effect<ProviderMode> = Effect.se
   DefaultProviderMode,
 ).pipe(Effect.map((opt) => (opt._tag === "Some" ? opt.value.mode : "live")))
 
+/** Required fields: `findRegistration`, `find`, `listTypes`. */
 export interface ProviderRegistryShape {
   readonly findRegistration: (resourceType: string) => Option.Option<AnyProviderService>
   readonly find: (

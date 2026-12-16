@@ -9,36 +9,23 @@ use tsrs_scanner::{get_scanner_for_source_file, get_token_pos_of_node};
 use crate::compiler::types::{node_end, node_start, node_text_static};
 use crate::{AuthoringError, normalize_virtual_path};
 
-#[doc = " Canonical Norn TypeScript formatting settings matching `FORMAT_SETTINGS`"]
-#[doc = " in `tools/norn-ts/src/fmt.ts`."]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "mirrors TypeScript FormatCodeSettings boolean switches"
 )]
 pub struct FormatCodeSettings {
-    #[doc = " Spaces per indentation level (2)."]
     pub indent_size: usize,
-    #[doc = " Spaces per tab stop (2)."]
     pub tab_size: usize,
-    #[doc = " Line ending character (`\"\\n\"`)."]
     pub new_line_character: String,
-    #[doc = " Remove optional trailing statement semicolons."]
     pub remove_semicolons: bool,
-    #[doc = " Trim trailing horizontal whitespace on lines."]
     pub trim_trailing_whitespace: bool,
-    #[doc = " Insert a single space after comma delimiters."]
     pub insert_space_after_comma_delimiter: bool,
-    #[doc = " Insert a single space before and after binary operators."]
     pub insert_space_before_and_after_binary_operators: bool,
-    #[doc = " Insert a single space after keywords in control-flow statements."]
     pub insert_space_after_keywords_in_control_flow_statements: bool,
-    #[doc = " Insert a single space after `{` and before `}` in non-empty single-line braces."]
     pub insert_space_after_opening_and_before_closing_nonempty_braces: bool,
 }
 
-#[doc = " Returns the canonical Norn TypeScript [`FormatCodeSettings`] matching"]
-#[doc = " `FORMAT_SETTINGS` in `tools/norn-ts/src/fmt.ts`."]
 #[must_use]
 pub fn norn_format_settings() -> FormatCodeSettings {
     FormatCodeSettings {
@@ -54,9 +41,6 @@ pub fn norn_format_settings() -> FormatCodeSettings {
     }
 }
 
-#[doc = " Validates all byte-offset edits against the original `UTF-8` `source`,"]
-#[doc = " rejects any out-of-bounds, non-char-boundary, or overlapping ranges, and"]
-#[doc = " applies the validated batch in a single forward pass."]
 fn apply_byte_edits(
     source: &str,
     mut edits: Vec<(usize, usize, String)>,
@@ -290,9 +274,6 @@ fn flush_import_group(group: &mut Vec<ImportItem>, edits: &mut Vec<(usize, usize
     group.clear();
 }
 
-#[doc = " Non-destructively sorts contiguous top-level import groups and named import"]
-#[doc = " specifiers using `tsrs_parser` without ever removing unused imports"]
-#[doc = " (`FMT-SEMANTIC-1`)."]
 fn sort_imports_non_destructive(file_name: &str, text: &str) -> Result<String, AuthoringError> {
     let region = Region::new_scratch(64_usize.saturating_mul(1_024));
     let edits = {
@@ -862,22 +843,6 @@ where
     )))
 }
 
-#[doc = " Formats a Norn TypeScript source file in memory without executing code."]
-#[doc = ""]
-#[doc = " Upholds `FMT-SEMANTIC-1`:"]
-#[doc = " - Never executes authored source."]
-#[doc = " - Non-destructively sorts imports using `tsrs_parser` without removing"]
-#[doc = "   unused imports."]
-#[doc = " - Applies canonical Norn formatting settings (2-space indent, semicolons"]
-#[doc = "   removed, brace and operator spacing)."]
-#[doc = " - Normalizes `CRLF` to `LF` and emits a single trailing newline."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns [`AuthoringError::InvalidPath`] if `file_name` is not a valid"]
-#[doc = " virtual path, or [`AuthoringError::FormatFailed`] /"]
-#[doc = " [`AuthoringError::InvalidEditRange`] if formatting fails or fails to reach"]
-#[doc = " a fixed point."]
 pub fn format_source(file_name: &str, text: &str) -> Result<String, AuthoringError> {
     let normalized_file = normalize_virtual_path(file_name)?;
     let normalized_input = normalize_lf_and_trailing_newline(text);

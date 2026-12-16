@@ -1,4 +1,3 @@
-#![doc = " ASOF-KNOWLEDGE-1: select the newest incarnation eligible at a knowledge cutoff."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
@@ -81,7 +80,6 @@ verus! {
     {}
 }
 
-#[doc = " Selection is independent of arrival order; future knowledge cannot replace it."]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == select_known_spec(cutoff, selected, version, recorded_at),
 ))]
@@ -101,7 +99,6 @@ pub(crate) const fn select_known_version(
     }
 }
 
-#[doc = " ASOF-KNOWLEDGE-1: event-free commits retain the preceding ledger sequence."]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     receipt_last_spec(first, count, r),
 ))]
@@ -112,7 +109,6 @@ pub(crate) const fn receipt_last_sequence(first: u64, count: u64) -> Option<u64>
     }
 }
 
-#[doc = " RESTATE-HISTORY-1: a private generation advances at most one source receipt."]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == next_known_spec(old_frontier, old_clock, new_frontier, new_clock),
 ))]
@@ -128,11 +124,6 @@ pub(crate) const fn next_known_slice(
     }
 }
 
-#[doc = " RESTATE-HISTORY-1: a private generation advances at most one visible"]
-#[doc = " frontier step — either staying at `old_frontier` or moving to the exact"]
-#[doc = " next visible frontier `next_frontier` (normally `old_frontier + 1`, or the"]
-#[doc = " closing commit `end` of an atomic install+backfill span"]
-#[doc = " `(old_frontier + 1)..=end`)."]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == next_visible_spec(old_frontier, old_clock, next_frontier, new_frontier, new_clock),
 ))]

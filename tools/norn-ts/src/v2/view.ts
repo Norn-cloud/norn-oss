@@ -4,6 +4,7 @@ import type { DomainDef, Marked, ObjectDef, ObjectView } from "./define.ts"
 
 export type AggFn = "count" | "sum" | "min" | "max"
 
+/** Required fields: `kind`, `fun`, `column`. */
 export interface Aggregate<F extends AggFn = AggFn, C extends string = string> {
   readonly kind: "aggregate"
   readonly fun: F
@@ -33,16 +34,19 @@ export type ViewColumn<D> =
   | Aggregate<"sum", KeysOf<D, number | Decimal>>
   | Aggregate<"min" | "max", KeysOf<D, Scalar>>
 
+/** Required fields: `column`. Optional fields: `direction`. */
 export interface OrderKey<C extends string = string> {
   readonly column: C
   readonly direction?: "asc" | "desc"
 }
 
+/** Required fields: `default`, `max`. */
 export interface ViewLimit {
   readonly default: number
   readonly max: number
 }
 
+/** Required fields: `kind`, `viewId`, `from`, `where`, `groupBy`, `select`, `orderBy`, `limit`, `access`. */
 export interface ViewDef<Id extends string = string, D = unknown, S = unknown> {
   readonly kind: "view"
   readonly viewId: Id

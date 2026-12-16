@@ -1,6 +1,3 @@
-#![doc = " Match-table dispatch (scalar fast-path, `norn-match` decision DAG, and"]
-#![doc = " linear fallback) and fold execution for [`super::Machine`]."]
-
 use norn_ir::v2::core::TrapKind;
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_match::{CompiledMatch, EvalStep, MatchColumn, MatchCursor, step_match};
@@ -12,8 +9,6 @@ use crate::value::Value;
 
 use super::{FrameSlot, Machine, Stop, fault};
 
-#[doc = " Conform `value` against `ty` without cloning and immediately compute its"]
-#[doc = " `norn-match` column atom."]
 fn conform_and_atomize(
     value: &Value,
     ty: &CompiledType,

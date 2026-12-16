@@ -1,5 +1,3 @@
-#![doc = " `norn serve init-systemd` unit templates and `norn serve backup`."]
-
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -52,7 +50,6 @@ pub(super) struct BackupArgs {
     keep: usize,
 }
 
-#[doc = " Rendered unit parameters, each already validated for a unit file."]
 pub(super) struct Units<'a> {
     pub(super) org: &'a str,
     pub(super) env: &'a str,
@@ -63,7 +60,6 @@ pub(super) struct Units<'a> {
     pub(super) tunnel: &'a str,
 }
 
-#[doc = " Render the cell, backup service, 6-hour backup timer and loopback tunnel units."]
 pub(super) fn render_units(units: &Units<'_>) -> [(&'static str, String); 4] {
     let Units {
         org,
@@ -140,8 +136,6 @@ pub(super) fn render_units(units: &Units<'_>) -> [(&'static str, String); 4] {
     ]
 }
 
-#[doc = " A value safe to place unquoted in a unit line: no whitespace, quotes,"]
-#[doc = " escapes or systemd specifier/variable characters."]
 fn unit_word<'a>(flag: &str, value: &'a str) -> Result<&'a str, String> {
     let unsafe_char = |ch: char| {
         ch.is_whitespace() || ch.is_control() || matches!(ch, '"' | '\'' | '\\' | '%' | '$' | ';')
@@ -163,7 +157,6 @@ fn absolute(flag: &str, path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("{flag} {} is not UTF-8", path.display()))
 }
 
-#[doc = " Execute `norn serve init-systemd`."]
 pub(super) fn execute_init_systemd(args: &InitSystemdArgs) -> CommandOutput {
     match init_systemd(args) {
         Ok(stdout) => CommandOutput::ok(stdout),
@@ -210,7 +203,6 @@ fn init_systemd(args: &InitSystemdArgs) -> Result<String, String> {
     Ok(out)
 }
 
-#[doc = " Execute `norn serve backup`."]
 pub(super) fn execute_backup(args: &BackupArgs) -> CommandOutput {
     match backup(args) {
         Ok(stdout) => CommandOutput::ok(stdout),

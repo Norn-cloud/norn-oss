@@ -1,4 +1,3 @@
-#![doc = " Inclusive nearest-quotient rounding, retaining both sides of ties."]
 use super::{Abs, Dec, Fault, MAX_MANTISSA, Value};
 pub(super) fn range(a: &Abs, b: &Abs) -> Result<(Abs, u64), String> {
     let (
@@ -30,9 +29,6 @@ pub(super) fn range(a: &Abs, b: &Abs) -> Result<(Abs, u64), String> {
     ))
 }
 
-#[doc = " Nearest representable quotients at the common operand scale. Each digit"]
-#[doc = " step divides a remainder smaller than a 96-bit divisor times ten. This"]
-#[doc = " avoids materializing a scaled dividend of up to 190 bits."]
 pub(super) fn nearest(a: Dec, b: Dec) -> Result<Value, Fault> {
     let divisor = b.mantissa().saturating_abs();
     if divisor == 0 {

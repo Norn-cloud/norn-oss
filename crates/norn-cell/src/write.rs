@@ -1,5 +1,3 @@
-#![doc = " The writes of one commit, inside its transaction."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{FactChange, RuntimeValue as Value};

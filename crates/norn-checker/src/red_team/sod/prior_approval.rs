@@ -1,16 +1,3 @@
-#![doc = " All-path prior-approval continuation verification (`AC2`, fail-closed)."]
-#![doc = ""]
-#![doc = " Credits a continuation action (`SeparationOfDutiesDecl::PriorApproval`) ONLY"]
-#![doc = " when every reachable path proves:"]
-#![doc = " 1. Separate execution authorization (`AccessRule` permit for the continuation)."]
-#![doc = " 2. Independent prior approval (creator != approver on immutable host-stamped"]
-#![doc = "    actor identity for the exact target resource, preventing two-resource masking)."]
-#![doc = " 3. All-path dominance (no alternate unguarded route from an initial state can"]
-#![doc = "    reach the continuation's source states or approval state bypassing approval)."]
-#![doc = " 4. Exact subject binding (same object or immutable cross-object link/equality)."]
-#![doc = " 5. Exact version/cycle binding (rejects reopened cycles and approval replay)."]
-#![doc = " 6. Immutable business terms (no post-approval mutation of bound terms)."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::access::{AccessCondition, ResourceOperand, SeparationOfDutiesDecl};
@@ -35,7 +22,6 @@ use super::v2_creators::{
 use super::v2_guard::v2_guarded_bindings_for_action;
 use super::v2_predicates::{v2_refuses_binding_field_ne, v2_required_enum_states};
 
-#[doc = " Direct (non-prior-approval) `SoD` facts already proven for the artifact set."]
 pub(super) struct DirectSodFacts {
     pub(super) independent: BTreeSet<String>,
     pub(super) has_sod: BTreeSet<(String, String)>,
@@ -56,9 +42,7 @@ impl DirectSodFacts {
 }
 
 pub(super) struct PriorApprovalAnalysis {
-    #[doc = " Credited `(action_id, object_type, lifecycle, transition_id)` tuples."]
     pub(super) credited: BTreeSet<(String, String, String, String)>,
-    #[doc = " Rejection reasons for declared `PriorApproval` policies that failed proof."]
     pub(super) rejections: BTreeMap<(String, String), SodRejection>,
 }
 

@@ -1,25 +1,3 @@
-#![doc = " `norn-cert`: the Ring-0 proof-certificate checker."]
-#![doc = ""]
-#![doc = " Untrusted solvers emit [`Certificate`]s; this crate re-checks them"]
-#![doc = " deterministically with exact integer arithmetic and no solver dependency."]
-#![doc = " A certificate is checked against an explicit [`CertGoal`] and the"]
-#![doc = " [`CertBinding`] it was issued under, inside a [`CertBudget`]. The result is"]
-#![doc = " an opaque [`VerifiedCertificate`] or a fail-closed [`CertError`]."]
-#![doc = ""]
-#![doc = " - [`Certificate::FarkasLra`]: one canonical reduced rational per hypothesis"]
-#![doc = "   `coefficients · x + constant >= 0`. The multipliers must be non-negative,"]
-#![doc = "   cancel every variable column exactly and leave a strictly negative"]
-#![doc = "   constant, which refutes every rational assignment."]
-#![doc = " - [`Certificate::FiniteEnumeration`]: every distinct point in the goal's"]
-#![doc = "   finite domain (matching `cases == domain_size`) is independently checked"]
-#![doc = "   in Ring 0 to refute the negated-law inequalities; duplicates or any"]
-#![doc = "   counterexample fail closed."]
-#![doc = " - [`Certificate::ExternalKernel`]: refused; Ring 0 replays no external"]
-#![doc = "   kernel."]
-#![doc = ""]
-#![doc = " The soundness argument (Farkas, binding, limits) is proved in Verus in"]
-#![doc = " `cert_core.rs`. [`proof_log`] records which proof roots and axioms a"]
-#![doc = " verdict rests on."]
 #![deny(clippy::disallowed_types, clippy::float_arithmetic)]
 
 mod cert_core;
@@ -37,25 +15,18 @@ use cert_core::{BindingKey, DigestWords, Evidence, FarkasShape, ShapeLimits, Sha
 const GOAL_DOMAIN: &[u8] = b"norn-cert/goal/v1\0";
 const CERTIFICATE_DOMAIN: &[u8] = b"norn-cert/certificate/v1\0";
 
-#[doc = " One hypothesis `coefficients · x + constant >= 0`. Coefficients and the"]
-#[doc = " constant are decimals scaled by `10^arithmetic_scale` of their goal."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinearInequality {
     pub coefficients: Vec<i64>,
     pub constant: i64,
 }
 
-#[doc = " What a certificate must establish."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Obligation {
-    #[doc = " The hypotheses over `variables` columns have no rational solution."]
     LinearInfeasible {
         variables: u32,
         inequalities: Vec<LinearInequality>,
     },
-    #[doc = " Every distinct assignment in `domain` (covering all `domain_size` finite"]
-    #[doc = " cases) refutes the negated-law `inequalities` (at least one row evaluates"]
-    #[doc = " `< 0` in exact integer arithmetic)."]
     FiniteDomain {
         variables: u32,
         domain_size: u64,
@@ -64,7 +35,6 @@ pub enum Obligation {
     },
 }
 
-#[doc = " A canonical goal with everything its certificates are bound to."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CertGoal {
     canonical_goal_hash: [u8; 32],
@@ -76,7 +46,6 @@ pub struct CertGoal {
 }
 
 impl CertGoal {
-    #[doc = " Build a goal; its canonical hash covers the scale and the obligation."]
     #[must_use]
     pub fn new(
         definition_digest: [u8; 32],
@@ -126,13 +95,11 @@ impl CertGoal {
         }
     }
 
-    #[doc = " The canonical hash of the scale and obligation."]
     #[must_use]
     pub const fn canonical_goal_hash(&self) -> [u8; 32] {
         self.canonical_goal_hash
     }
 
-    #[doc = " The binding a producer stamps on certificates for this goal."]
     #[must_use]
     pub const fn binding(&self) -> CertBinding {
         CertBinding {
@@ -145,7 +112,6 @@ impl CertGoal {
     }
 }
 
-#[doc = " The goal identity a certificate was issued for."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CertBinding {
     pub goal_hash: [u8; 32],
@@ -167,21 +133,18 @@ impl CertBinding {
     }
 }
 
-#[doc = " A certificate together with the binding it was issued under."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundCertificate {
     pub binding: CertBinding,
     pub certificate: Certificate,
 }
 
-#[doc = " Size and step limits for one check."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CertBudget {
     pub hypotheses: u64,
     pub variables: u64,
     pub multiplier_bytes: u64,
     pub cases: u64,
-    #[doc = " Multiply-adds of the Farkas combination: hypotheses × (variables + 1)."]
     pub steps: u64,
 }
 
@@ -208,8 +171,6 @@ impl CertBudget {
     }
 }
 
-#[doc = " Proof that one certificate checked against one goal. Only [`verify`]"]
-#[doc = " constructs it."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VerifiedCertificate {
     certificate_ref: [u8; 32],
@@ -217,64 +178,40 @@ pub struct VerifiedCertificate {
 }
 
 impl VerifiedCertificate {
-    #[doc = " SHA-256 identity of the bound certificate."]
     #[must_use]
     pub const fn certificate_ref(&self) -> [u8; 32] {
         self.certificate_ref
     }
 
-    #[doc = " The full canonical binding tuple the certificate was checked against."]
     #[must_use]
     pub const fn binding(&self) -> CertBinding {
         self.binding
     }
 
-    #[doc = " The canonical goal hash the certificate proves."]
     #[must_use]
     pub const fn goal_hash(&self) -> [u8; 32] {
         self.binding.goal_hash
     }
 }
 
-#[doc = " Why a certificate was refused. Every path not proven valid is an error."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertError {
-    #[doc = " The binding names another goal, definition set, semantics version or scale."]
     BindingMismatch,
-    #[doc = " The certificate kind does not prove this obligation kind."]
     ObligationMismatch,
-    #[doc = " Ring 0 replays no external kernel."]
     UnsupportedExternalKernel,
-    #[doc = " A size limit of the budget is exceeded."]
     Oversized,
-    #[doc = " The multiplier count or a row width disagrees with the goal."]
     MalformedShape,
-    #[doc = " The step budget is exceeded."]
     StepBudgetExceeded,
-    #[doc = " Multiplier `index` is not a canonical reduced rational within 63 bits."]
     MalformedRational { index: usize },
-    #[doc = " Multiplier `index` is negative."]
     NegativeMultiplier { index: usize },
-    #[doc = " The combination leaves `variable` with a nonzero coefficient."]
     VariableNotCancelled { variable: usize },
-    #[doc = " The combined constant is not strictly negative."]
     NonNegativeConstant,
-    #[doc = " Exact arithmetic exceeded `i128`."]
     ArithmeticOverflow,
-    #[doc = " The enumeration covers `cases` of `domain` cases."]
     IncompleteEnumeration { cases: u64, domain: u64 },
-    #[doc = " Finite domain repeated an assignment at `case_index`."]
     DuplicateDomainPoint { case_index: usize },
-    #[doc = " Assignment `case_index` satisfied every negated hypothesis (refutes the law)."]
     CounterexampleFound { case_index: usize },
 }
 
-#[doc = " Check `bound` against `goal` within `budget`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns [`CertError`] for every certificate not proven valid for exactly"]
-#[doc = " this goal."]
 pub fn verify(
     goal: &CertGoal,
     bound: &BoundCertificate,
@@ -339,7 +276,6 @@ pub fn verify(
     Ok(sealed(goal, bound))
 }
 
-#[doc = " Gate on the verified core's admission; name the first failing reason."]
 fn decide(
     (claimed, expected): (BindingKey, BindingKey),
     verdict: ShapeVerdict,

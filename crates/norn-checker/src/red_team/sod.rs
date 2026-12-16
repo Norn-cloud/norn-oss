@@ -1,5 +1,3 @@
-#![doc = " Recursive lifecycle separation-of-duties (`SoD`) Datalog check for `RED-TEAM-1`."]
-
 mod classify;
 mod cycle_binding;
 mod emergency_stop;
@@ -32,8 +30,6 @@ use emergency_stop::{EmergencyStopAnalysis, analyze_emergency_stops};
 use prior_approval::{DirectSodFacts, PriorApprovalAnalysis, analyze_prior_approvals};
 use v2_creators::V2CreatorAnalysis;
 
-#[doc = " Resource predicates run on the primary row only. A type is a sufficient"]
-#[doc = " key only when the action binds exactly one row of that type."]
 fn policy_subject(action: &ActionRoot) -> Option<String> {
     if let Some(ActionEffectProgram::FireTransition { object_kind, .. }) = &action.effect_program {
         return (action_v2_decl(action).is_none() && action.synchronous_rule.is_none())
@@ -78,9 +74,6 @@ fn sod_protected_props<'a>(
     props
 }
 
-#[doc = " Only credit a policy `ne principal.<identity>` check as `SoD` when the"]
-#[doc = " compared resource field is a declared `protected` property or a v2"]
-#[doc = " immutable creator stamp on the exact resource type."]
 fn rule_has_sod(
     set: &ExtractedSet,
     rule: &AccessRule,
@@ -657,8 +650,6 @@ fn sod_reachability_rules() -> Vec<Rule> {
     ]
 }
 
-#[doc = " Admission rejects duplicate IDs separately. Standalone analysis still"]
-#[doc = " reports possible paths but cannot share an action's protections by ID."]
 fn ambiguous_actions(set: &ExtractedSet) -> BTreeSet<&str> {
     let mut ids = BTreeSet::new();
     let mut duplicates = BTreeSet::new();

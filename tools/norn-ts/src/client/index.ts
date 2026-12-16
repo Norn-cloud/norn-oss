@@ -38,6 +38,7 @@ const DECIMAL = /^-?(?:0|[1-9]\d*)(?:\.(\d+))?$/u
 const DATE = /^\d{4}-\d{2}-\d{2}$/u
 const encoder = new TextEncoder()
 
+/** Required fields: `objectType`, `parse`. */
 export interface ObjectIdCodec<T extends string> {
   readonly objectType: T
   readonly parse: (raw: string) => ObjectId<T> | null
@@ -174,6 +175,7 @@ function decodeValues(
   return pass(row)
 }
 
+/** Required fields: `objectType`, `fields`, `markings`, `decode`. */
 export interface ObjectDecoder<T extends string, Row> {
   readonly objectType: T
   readonly fields: Readonly<Record<string, FieldSchema>>
@@ -192,6 +194,7 @@ export const objectDecoder = <Row, const T extends string = string>(
   decode: (raw) => mint<Decoded<Row>>(decodeValues(fields, markings, raw, new Map(), true)),
 })
 
+/** Required fields: `viewId`, `limit`, `decode`. */
 export interface ViewRead<Id extends string, Row> {
   readonly viewId: Id
   readonly limit: number
@@ -208,11 +211,13 @@ export const viewQuery =
 
 export type RequiredConfirmation = "none" | "click" | "typed"
 
+/** Optional fields: `consumption`, `requiredConfirmation`. */
 export interface ActionMeta {
   readonly consumption?: Consumption
   readonly requiredConfirmation?: RequiredConfirmation
 }
 
+/** Required fields: `ids`, `input`, `refusals`, `consumption`, `requiredConfirmation`, `refusalCodes`, `encode`, `refused`. */
 export interface ActionCaller<Id extends string, In, Out, Refused extends { readonly code: string } = { readonly code: string }> extends ActionRef<Id, In, Out> {
   readonly ids: Readonly<Record<string, string>>
   readonly input: Readonly<Record<string, FieldSchema>>
@@ -314,11 +319,13 @@ export type FilterClause<Row> = {
     | { readonly property: K; readonly op: "empty" | "present" }
 }[keyof Row & string]
 
+/** Required fields: `property`. Optional fields: `direction`. */
 export interface SortKey<Row> {
   readonly property: keyof Row & string
   readonly direction?: "asc" | "desc"
 }
 
+/** Optional fields: `filter`, `sort`, `limit`, `after`. */
 export interface ListQuery<Row> {
   readonly filter?: ReadonlyArray<FilterClause<Row>>
   readonly sort?: ReadonlyArray<SortKey<Row>>
@@ -326,11 +333,13 @@ export interface ListQuery<Row> {
   readonly after?: string
 }
 
+/** Required fields: `id`, `state`. */
 export interface ListedObject<T extends string, Row> {
   readonly id: ObjectId<T>
   readonly state: LoadedState<Row>
 }
 
+/** Required fields: `items`, `next`, `total`, `quarantineCount`. */
 export interface ObjectPage<T extends string, Row> {
   readonly items: ReadonlyArray<ListedObject<T, Row>>
   readonly next: string | null
@@ -338,6 +347,7 @@ export interface ObjectPage<T extends string, Row> {
   readonly quarantineCount: number
 }
 
+/** Optional fields: `actionId`, `objectType`, `id`. */
 export interface InvalidateScope {
   readonly actionId?: string
   readonly objectType?: string
@@ -348,6 +358,7 @@ declare const intentBrand: unique symbol
 
 export type IntentId = string & { readonly [intentBrand]: true }
 
+/** Required fields: `intentId`, `actionId`, `idempotencyKey`, `body`. */
 export interface PreparedIntent<Id extends string> {
   readonly intentId: IntentId
   readonly actionId: Id
@@ -355,6 +366,7 @@ export interface PreparedIntent<Id extends string> {
   readonly body: string
 }
 
+/** Required fields: `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `view`, `invalidate`, `subscribe`. */
 export interface NornClient {
   readonly prepare: <Id extends string, In, Out>(
     action: ActionCaller<Id, In, Out>,
@@ -376,6 +388,7 @@ export interface NornClient {
   readonly subscribe: (listener: () => void) => () => void
 }
 
+/** Optional fields: `newIdempotencyKey`, `local`, `nextTurn`, `now`. */
 export interface NornClientOptions {
   readonly newIdempotencyKey?: () => string
   readonly local?: LocalCell

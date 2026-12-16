@@ -1,6 +1,3 @@
-#![doc = " `norn osi export|import|scaffold`: OSI 0.1.1 and Apache Ossie 0.2.0"]
-#![doc = " YAML/JSON interchange CLI commands."]
-
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -648,7 +645,6 @@ fn execute_scaffold(args: &OsiScaffoldArgs) -> CommandOutput {
     }
 }
 
-#[doc = " Dispatch `norn osi export|import|scaffold`."]
 pub(crate) fn execute(args: &OsiArgs) -> CommandOutput {
     match &args.command {
         OsiCommand::Export(export_args) => execute_export(export_args),

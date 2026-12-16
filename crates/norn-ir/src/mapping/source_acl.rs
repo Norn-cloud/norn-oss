@@ -1,29 +1,12 @@
-#![doc = " Source-ACL mirroring contracts: how a connector mapping declares the"]
-#![doc = " source system's access-control metadata beside its ontology maps, and the"]
-#![doc = " per-object envelope that ingest attaches to each mirrored record."]
-#![doc = ""]
-#![doc = " Mirroring is fail-closed and only ever narrows access. `norn-authz`"]
-#![doc = " intersects the mirrored source ACL with Norn's own ontology, field, and"]
-#![doc = " marking authorization (`EffectiveAccess = MappedSourceACL ∩"]
-#![doc = " NornOntologyAuthz`): an unknown, malformed, unmapped, stale, or revoked"]
-#![doc = " source ACL denies, and nothing in this contract can fall back to public or"]
-#![doc = " tenant-wide visibility."]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::MarkingId;
 
-#[doc = " Smallest admitted `freshnessTtlMs`: a zero TTL could never be fresh."]
 pub const MIN_FRESHNESS_TTL_MS: u64 = 1;
 
-#[doc = " Largest admitted `freshnessTtlMs` (seven days). A longer TTL would keep"]
-#[doc = " revoked source grants alive past any reasonable delta-sync lag."]
 pub const MAX_FRESHNESS_TTL_MS: u64 = 604_800_000;
 
-#[doc = " Source ACL tokens that denote public, anonymous, or tenant-wide audiences."]
-#[doc = " They are never bindable and never resolve: mirroring cannot widen a record"]
-#[doc = " to everyone. Compared ASCII case-insensitively."]
 pub const PUBLIC_AUDIENCE_TOKENS: [&str; 9] = [
     "*",
     "all",
@@ -36,9 +19,6 @@ pub const PUBLIC_AUDIENCE_TOKENS: [&str; 9] = [
     "public",
 ];
 
-#[doc = " Whether `id` is an exact, bindable external principal or group"]
-#[doc = " identifier: a [`valid_sensitivity_label`] that is not a public-audience"]
-#[doc = " token."]
 #[must_use]
 pub fn valid_external_id(id: &str) -> bool {
     valid_sensitivity_label(id)
@@ -47,16 +27,11 @@ pub fn valid_external_id(id: &str) -> bool {
             .any(|token| token.eq_ignore_ascii_case(id))
 }
 
-#[doc = " Whether `label` is an exact source sensitivity label: non-empty, already"]
-#[doc = " trimmed, and free of control characters and quotes. A label may share a"]
-#[doc = " public-audience token's name (Purview ships `Public`): a label only ever"]
-#[doc = " adds a required marking, so it can never widen access."]
 #[must_use]
 pub fn valid_sensitivity_label(label: &str) -> bool {
     !label.is_empty() && label.trim() == label && !label.chars().any(|c| c.is_control() || c == '"')
 }
 
-#[doc = " Whether a declared freshness TTL lies within the admitted bounds."]
 #[must_use]
 pub const fn freshness_ttl_in_bounds(ttl_ms: u64) -> bool {
     ttl_ms >= MIN_FRESHNESS_TTL_MS && ttl_ms <= MAX_FRESHNESS_TTL_MS
@@ -142,35 +117,23 @@ pub struct SensitivityMarkingBinding {
     pub marking: MarkingId,
 }
 
-#[doc = " The mirrored ACL of one ingested source object, as of one sync."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceAclEnvelope {
-    #[doc = " Connector the ACL was synced through."]
     pub connector_id: String,
-    #[doc = " Source system name."]
     pub source_system: String,
-    #[doc = " Source object id."]
     pub source_object_id: String,
-    #[doc = " Source ACL version."]
     pub acl_version: String,
-    #[doc = " Sync time in epoch milliseconds."]
     pub synced_at_ms: u64,
-    #[doc = " Freshness bound in milliseconds."]
     pub freshness_ttl_ms: u64,
-    #[doc = " External owners."]
     #[serde(default)]
     pub owners: Vec<String>,
-    #[doc = " External readers."]
     #[serde(default)]
     pub readers: Vec<String>,
-    #[doc = " External writers."]
     #[serde(default)]
     pub writers: Vec<String>,
-    #[doc = " Containing external groups bounding visibility."]
     #[serde(default)]
     pub groups: Vec<String>,
-    #[doc = " Source sensitivity labels."]
     #[serde(default)]
     pub sensitivity_markings: Vec<String>,
 }

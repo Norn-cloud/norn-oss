@@ -1,6 +1,3 @@
-#![doc = " `norn serve`: durable BYOC cell host with environment-scoped auth,"]
-#![doc = " `norn.live.v1` WebSocket live reads, and bounded periodic WAL checkpointing."]
-
 use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -27,11 +24,8 @@ use super::serve_live::LiveCaller;
 use super::serve_units::{BackupArgs, InitSystemdArgs, execute_backup, execute_init_systemd};
 use super::serve_wal::{WalCheckpointPolicy, WalCheckpointer};
 
-#[doc = " The default loopback listen address."]
 pub(super) const DEFAULT_BIND: &str = "127.0.0.1:4040";
-#[doc = " The cell database file inside `--data-dir`."]
 pub(super) const CELL_DB: &str = "cell.db";
-#[doc = " The online backup directory inside `--data-dir`."]
 pub(super) const BACKUPS_DIR: &str = "backups";
 
 #[doc = " Arguments for `norn serve`."]
@@ -106,7 +100,6 @@ struct ServeAuthArgs {
     audience: String,
 }
 
-#[doc = " Shared runtime state for `norn serve` request auth, SIGHUP reload, and shutdown."]
 pub(super) struct ServeState {
     resolver: PrincipalResolver,
     ready: AtomicBool,
@@ -145,9 +138,6 @@ impl ServeState {
         Self::from_resolver(resolver, bound)
     }
 
-    #[doc = " Flip readiness to draining, latch the stop, and wake the accept loop."]
-    #[doc = " Idempotent: subsequent calls leave the latch set without opening extra"]
-    #[doc = " wake sockets."]
     #[cfg(any(unix, test))]
     pub(super) fn begin_shutdown(&self) {
         self.ready.store(false, Ordering::Release);
@@ -173,13 +163,11 @@ impl ServeState {
     }
 }
 
-#[doc = " Write one diagnostic line to stderr."]
 pub(super) fn log(line: &str) {
     let mut stderr = std::io::stderr().lock();
     let _written = writeln!(stderr, "{line}");
 }
 
-#[doc = " Create `<data-dir>` and `<data-dir>/backups/` if missing, returning `<data-dir>/cell.db`."]
 pub(super) fn prepare_data_dir(data_dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(data_dir.join(BACKUPS_DIR))
         .map_err(|err| format!("failed to create `{}`: {err}", data_dir.display()))?;
@@ -232,7 +220,6 @@ fn configure_auth(
     (ServeAuth { token, host }).into_resolver()
 }
 
-#[doc = " Execute `norn serve` over the durable WAL-backed cell and HTTP/1.1 + WS server."]
 pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
     if let Some(action) = &args.action {
         return match action {
@@ -318,18 +305,12 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
     }
 }
 
-#[doc = " Checkpoint and truncate the SQLite WAL on clean shutdown."]
 pub(super) fn finish(cell: &LocalCell) -> Result<CommandOutput, String> {
     cell.checkpoint_wal()
         .map_err(|refusal| super::format_refusal(&refusal))?;
     Ok(CommandOutput::ok(String::new()))
 }
 
-#[doc = " Authenticate a `norn.live.v1` WebSocket upgrade before sending `101`."]
-#[doc = ""]
-#[doc = " Only populates `jwt_authorization` when the caller authenticated via a"]
-#[doc = " verified JWKS JWT credential so static tokens containing `.` characters"]
-#[doc = " never trigger JWT expiry closure."]
 pub(super) fn authenticate_serve_live(
     cell: &LocalCell,
     state: &ServeState,
@@ -349,8 +330,6 @@ pub(super) fn authenticate_serve_live(
     })
 }
 
-#[doc = " Answer probes unauthenticated; authenticate everything else before routing,"]
-#[doc = " reporting whether a cell commit landed independently of HTTP status."]
 pub(super) fn dispatch_serve_outcome(
     cell: &LocalCell,
     state: &ServeState,

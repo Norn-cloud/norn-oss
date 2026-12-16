@@ -1,9 +1,6 @@
-#![doc = " Data markings attached to definitions and propagated through lineage."]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[doc = " Grammar of a marking identifier (for example `pii.contact`)."]
 pub const MARKING_ID_PATTERN: &str = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$";
 
 #[doc = " Stable identity of a data marking."]
@@ -14,7 +11,6 @@ pub const MARKING_ID_PATTERN: &str = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$";
 pub struct MarkingId(#[schemars(regex(pattern = MARKING_ID_PATTERN))] pub String);
 
 impl MarkingId {
-    #[doc = " The identifier as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -70,10 +66,6 @@ pub enum MaskPolicy {
 }
 
 impl MaskPolicy {
-    #[doc = " How much this projection hides: a projection may only be replaced by"]
-    #[doc = " one of at least the same strength (`last-n` also by no larger count)."]
-    #[doc = " `pseudonym` keeps equality only, `redacted` and `null` keep nothing,"]
-    #[doc = " `refuse` hides even that the property exists."]
     #[must_use]
     pub const fn strength(&self) -> u8 {
         match self {
@@ -84,7 +76,6 @@ impl MaskPolicy {
         }
     }
 
-    #[doc = " Whether replacing `self` with `candidate` would show more of a value."]
     #[must_use]
     pub const fn weakened_by(&self, candidate: &Self) -> bool {
         match (self, candidate) {

@@ -1,10 +1,3 @@
-#![doc = " Flat dense-slot compiled representation of an admitted [`CoreProgram`]."]
-#![doc = ""]
-#![doc = " Built once during [`crate::admit_core`] so evaluation executes over dense"]
-#![doc = " `0..num_slots` array indices, inlined fuel costs and elision flags,"]
-#![doc = " pre-parsed numeric/date constants, pre-parsed decimal type and pattern"]
-#![doc = " bounds, and direct/binary-search dispatch for unguarded scalar match tables."]
-
 mod dispatch;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,7 +20,6 @@ use crate::value::Value;
 pub(crate) use dispatch::{CompiledArm, CompiledTable, ScalarDispatch};
 use dispatch::{block_uses_slot, build_match_dag, build_scalar_dispatch, op_uses_slot};
 
-#[doc = " Pre-parsed runtime conformance schema for a [`CoreType`]."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CompiledType {
     Bool,
@@ -59,7 +51,6 @@ pub(crate) enum CompiledType {
 }
 
 impl CompiledType {
-    #[doc = " Compile `ty`, pre-parsing decimal bounds and effective limits once."]
     pub(crate) fn of(ty: &CoreType) -> Result<Self, String> {
         if let Some((dec, _)) = abs::dec_target(ty) {
             let (lo, hi) = abs::dec_bounds(dec)?;
@@ -108,7 +99,6 @@ impl CompiledType {
     }
 }
 
-#[doc = " Pre-compiled tally filter referencing a dense slot."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledTallyFilter {
     pub(crate) field: String,
@@ -116,7 +106,6 @@ pub(crate) struct CompiledTallyFilter {
     pub(crate) rhs: usize,
 }
 
-#[doc = " Pre-compiled tally measure referencing dense slots."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CompiledTallyMeasure {
     Count,
@@ -127,18 +116,14 @@ pub(crate) enum CompiledTallyMeasure {
     },
 }
 
-#[doc = " Pre-compiled operation referencing dense slot indices."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CompiledOp {
-    #[doc = " Index into `CompiledProgram::consts`."]
     Const(u32),
     Param(usize),
-    #[doc = " Index into `CompiledProgram::read_paths` (and `ValidatedInputs::dense_reads`)."]
     Read {
         read_id: usize,
         optional: bool,
     },
-    #[doc = " Index into `CompiledProgram::read_paths` (and `ValidatedInputs::dense_reads`)."]
     Exists {
         read_id: usize,
     },
@@ -204,8 +189,6 @@ pub(crate) enum CompiledOp {
         zone: usize,
         policy: usize,
     },
-    #[doc = " Record construction using pre-registered schema (sorted field names) and"]
-    #[doc = " slot indices in sorted field-name order."]
     Record {
         schema_id: u16,
         field_slots: Vec<usize>,
@@ -216,12 +199,7 @@ pub(crate) enum CompiledOp {
     ListConcat {
         lhs: usize,
         rhs: usize,
-        #[doc = " True when `lhs` is local (or fold `acc`), distinct from `rhs`, and"]
-        #[doc = " dead after this instruction so its buffer may be moved and appended"]
-        #[doc = " in-place in O(1) amortized time."]
         lhs_last_use: bool,
-        #[doc = " True when `lhs`'s compiled element type equals this binding's list"]
-        #[doc = " element type so existing elements in `lhs` already conform."]
         lhs_same_elem: bool,
     },
     Tokens {
@@ -239,8 +217,6 @@ pub(crate) enum CompiledOp {
     Field {
         record: usize,
         field: String,
-        #[doc = " Compile-time sorted offset into the record's field list, used for"]
-        #[doc = " O(1) projection on internal tuple-backed records."]
         field_idx: Option<usize>,
     },
     If {
@@ -260,8 +236,6 @@ pub(crate) enum CompiledOp {
         step: Box<CompiledBlock>,
         per_item: u64,
         step_reads_list: bool,
-        #[doc = " True when `step`'s result binding has the exact same `CompiledType`"]
-        #[doc = " as this `Fold` binding (so `step`'s result is already conformed)."]
         step_result_same_ty: bool,
     },
     Unwrap {
@@ -277,14 +251,12 @@ pub(crate) enum CompiledOp {
     },
 }
 
-#[doc = " Whether a compiled binding requires a runtime `conform` pass on its output."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConformCheck {
     Required,
     Skip,
 }
 
-#[doc = " One compiled let-binding with inlined fuel cost and elision metadata."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledLet {
     pub(crate) id: ValueId,
@@ -296,32 +268,22 @@ pub(crate) struct CompiledLet {
     pub(crate) op: CompiledOp,
 }
 
-#[doc = " A compiled ANF block."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledBlock {
     pub(crate) lets: Vec<CompiledLet>,
     pub(crate) result: usize,
-    #[doc = " True when `result` was bound inside `self.lets` and can be moved out"]
-    #[doc = " on block exit without cloning."]
     pub(crate) result_is_local: bool,
 }
 
-#[doc = " Flat dense-slot compiled program stored inside [`crate::AdmittedCore`]."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledProgram {
     pub(crate) body: CompiledBlock,
     pub(crate) tables: Vec<CompiledTable>,
     pub(crate) num_slots: usize,
     pub(crate) has_reads: bool,
-    #[doc = " Sorted, deduplicated table of every `ReadPath` referenced by `Op::Read`"]
-    #[doc = " or `Op::Exists` in the program; indexed by `read_id`."]
     pub(crate) read_paths: Vec<ReadPath>,
-    #[doc = " Shared constant value pool indexed by `CompiledOp::Const(idx)`."]
     pub(crate) consts: Vec<Value>,
-    #[doc = " Shared sorted field-name schemas for internal tuple-backed records."]
     pub(crate) record_schemas: Vec<Vec<String>>,
-    #[doc = " Optional compact 8-byte flat register bytecode VM image (used when"]
-    #[doc = " lowered without unsupported ops)."]
     pub(crate) flat_vm: Option<crate::vm::FlatProgram>,
 }
 
@@ -368,9 +330,6 @@ fn collect_block_reads(block: &Block, out: &mut BTreeSet<ReadPath>) {
     }
 }
 
-#[doc = " Compile an already-admitted [`CoreProgram`] into dense-slot form with"]
-#[doc = " liveness register reuse, dense read indices, record schemas, decision DAGs"]
-#[doc = " and optional flat register bytecode."]
 pub(crate) fn compile_program(
     program: &CoreProgram,
     costs: &BTreeMap<ValueId, u64>,
@@ -1144,14 +1103,8 @@ fn present_type(ty: &CoreType) -> &CoreType {
     }
 }
 
-#[doc = " Pre-parsed runtime read-path abstractions aligned 1-to-1 with"]
-#[doc = " `CompiledProgram::read_paths` (zero duplicate `ReadPath` copies):"]
-#[doc = " `Some(abs)` for typed `Op::Read` paths, `None` for `Op::Exists`-only paths,"]
-#[doc = " plus a flag recording whether a typed read is optional."]
 pub(crate) type CompiledReadAbs = Vec<(Option<Abs>, bool)>;
 
-#[doc = " Pre-parse every admitted read path's runtime [`Abs`] once at admission,"]
-#[doc = " aligned with `read_paths`."]
 pub(crate) fn compile_read_abs(
     read_paths: &[ReadPath],
     reads: &BTreeMap<ReadPath, CoreType>,
@@ -1173,7 +1126,6 @@ pub(crate) fn compile_read_abs(
     Ok((out, has_required))
 }
 
-#[doc = " Pre-parse every admitted setting key's runtime [`Abs`] once at admission."]
 pub(crate) fn compile_setting_abs(
     settings: &BTreeMap<String, CoreType>,
 ) -> Result<BTreeMap<String, Abs>, CheckError> {

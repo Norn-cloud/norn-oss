@@ -1,15 +1,5 @@
-#![doc = " Small directed-graph helpers shared by the checks that order or bound a"]
-#![doc = " graph: the artifact-set resolver (dependency order and cycles) and the"]
-#![doc = " `RuleIR` v2 profile (JDM node order, cycles, and reachability)."]
-#![doc = ""]
-#![doc = " Vertices are `usize` indices; `edges` maps a vertex to the vertices it"]
-#![doc = " points at. Hand-rolled on purpose: ring-0 `norn-checker` may not take a"]
-#![doc = " graph crate (boundary registry), and these are the three textbook routines the"]
-#![doc = " checks need, over graphs of at most a few thousand vertices."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
-#[doc = " Reverse dependency edges without changing the vertex identities."]
 pub(crate) fn dependents(
     requires: &BTreeMap<usize, BTreeSet<usize>>,
 ) -> BTreeMap<usize, BTreeSet<usize>> {
@@ -22,10 +12,6 @@ pub(crate) fn dependents(
     unlocks
 }
 
-#[doc = " Kahn's algorithm. `requires` maps every vertex (each vertex must be a key)"]
-#[doc = " to the vertices that must come before it. Returns the vertices in order —"]
-#[doc = " among the ready vertices, the smallest `key` first — and the vertices left"]
-#[doc = " over, which are on or behind a cycle."]
 #[must_use]
 pub fn topological_order<K: Ord>(
     requires: &BTreeMap<usize, BTreeSet<usize>>,
@@ -54,11 +40,6 @@ pub fn topological_order<K: Ord>(
     (order, pending.into_keys().collect())
 }
 
-#[doc = " The cycles among `blocked` (the leftovers of [`topological_order`]): each"]
-#[doc = " strongly connected group of two or more vertices, or one vertex with an"]
-#[doc = " edge to itself, found by Tarjan's SCC algorithm within `blocked`. Groups are"]
-#[doc = " returned in the order of their smallest vertex; vertices that are only"]
-#[doc = " behind a cycle belong to no group."]
 #[must_use]
 #[allow(
     clippy::too_many_lines,

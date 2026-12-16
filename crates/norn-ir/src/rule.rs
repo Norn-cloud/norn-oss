@@ -1,6 +1,3 @@
-#![doc = " Shared JSON object, principal-input, and slice-declaration types retained"]
-#![doc = " for `v2::core`, `v2::ingress`, `access`, `action`, `norn-authz`, and `norn-kernel`."]
-
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
@@ -8,7 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::JsonValue;
 
-#[doc = " A JSON object (for example a closed JSON Schema document or extension map)."]
 pub type JsonObject = BTreeMap<String, JsonValue>;
 
 #[doc = " One declared principal input (PRINCIPAL-INPUT-1)."]
@@ -66,7 +62,6 @@ pub struct AttributeInput {
 }
 
 impl PrincipalInputKind {
-    #[doc = " The catalog entry this input reads."]
     #[must_use]
     pub fn catalog_name(&self) -> &str {
         match self {
@@ -89,7 +84,6 @@ pub struct SliceDeclaration {
 }
 
 impl SliceDeclaration {
-    #[doc = " Whether the entry loads a list ([`SliceKey::Link`] or [`SliceKey::Predicate`])."]
     #[must_use]
     pub const fn is_list(&self) -> bool {
         matches!(self.key, SliceKey::Link { .. } | SliceKey::Predicate { .. })

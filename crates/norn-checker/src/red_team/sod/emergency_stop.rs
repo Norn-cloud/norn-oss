@@ -1,19 +1,3 @@
-#![doc = " Positive structural verification of restrictive emergency stops (`AC3`)."]
-#![doc = ""]
-#![doc = " An action declared as `SeparationOfDutiesDecl::EmergencyStop` is credited"]
-#![doc = " ONLY when positive structural evidence proves:"]
-#![doc = " 1. Zero external commands, timers, ledger transfers, quantity effects,"]
-#![doc = "    link writes, owned-row mutations, receipt acceptances, compensations,"]
-#![doc = "    synchronous writers, or newly produced objects."]
-#![doc = " 2. Writes ONLY the declared lifecycle property to a constant non-initial,"]
-#![doc = "    non-`Completed`, non-`immutable` target state (plus optional exact"]
-#![doc = "    host-stamped non-creator/non-grant audit timestamps or actor ids)."]
-#![doc = " 3. Strictly authority-reducing relative to its source states (never widens"]
-#![doc = "    `AccessRule` grants, never enables forward operational transitions, and"]
-#![doc = "    never restores authority from a stopped state)."]
-#![doc = ""]
-#![doc = " Action names and terminal/outcome labels NEVER establish safety on their own."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::access::{AccessCondition, SeparationOfDutiesDecl};
@@ -42,16 +26,10 @@ pub(super) struct SodRejection {
 }
 
 pub(super) struct EmergencyStopAnalysis {
-    #[doc = " Verified `(action_id, object_type, lifecycle, transition_id)` stops."]
     pub(super) credited: BTreeSet<(String, String, String, String)>,
-    #[doc = " Verified stop states `(object_type, lifecycle, state)` (terminal or pause)."]
     pub(super) verified_stop_states: BTreeSet<(String, String, String)>,
-    #[doc = " V2 terminal states where every incoming transition is a verified stop."]
     pub(super) verified_terminal_stops: BTreeSet<(String, String, String)>,
-    #[doc = " Transitions `(object_type, lifecycle, transition_id)` that leave a"]
-    #[doc = " verified stop state into a non-stop state (authority restoration)."]
     pub(super) authority_restorations: BTreeSet<(String, String, String)>,
-    #[doc = " Exact classification and explanation for rejected `EmergencyStop` decls."]
     pub(super) rejections: BTreeMap<(String, String), SodRejection>,
 }
 

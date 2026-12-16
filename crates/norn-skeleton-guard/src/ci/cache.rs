@@ -1,5 +1,3 @@
-#![doc = " Worktree-shared content-addressed scan cache and parallel single-pass scanner."]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,7 +12,7 @@ pub(crate) use crate::ci::modules::{
     extract_mod_tree, resolve_mod_tree, resolve_module_declarations,
 };
 
-pub const CACHE_SCHEMA_VERSION: u32 = 24;
+pub const CACHE_SCHEMA_VERSION: u32 = 25;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,10 +1,3 @@
-#![doc = " Non-blocking Ring-1 telemetry micro-batch `Parquet` sink backed by a bounded"]
-#![doc = " `tokio::sync::mpsc` ring buffer."]
-#![doc = ""]
-#![doc = " Callers enqueue [`TelemetryRecord`] values via [`TelemetryParquetSink::emit`], which uses"]
-#![doc = " `try_send` and immediately drops or deterministically samples events under backpressure so"]
-#![doc = " Ring-0 commits and request handlers are never blocked."]
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,28 +6,19 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{TelemetryError, TelemetryRecord, TelemetryWorkspaceScope, write_records_parquet};
 
-#[doc = " Default bounded channel capacity for [`TelemetryParquetSink`]."]
 pub const DEFAULT_CHANNEL_CAPACITY: usize = 1024;
-#[doc = " Default micro-batch row threshold before flushing a `Parquet` part file."]
 pub const DEFAULT_BATCH_SIZE: usize = 65_536;
 
-#[doc = " Configuration for [`TelemetryParquetSink`]."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelemetrySinkConfig {
-    #[doc = " Directory where flushed `Parquet` micro-batch files (`<prefix>-NNNNNNNN.parquet`) are stored."]
     pub output_dir: PathBuf,
-    #[doc = " Bounded `tokio::sync::mpsc` channel depth; excess events are dropped without blocking."]
     pub channel_capacity: usize,
-    #[doc = " Number of queued records accumulated per micro-batch before flushing to `Parquet`."]
     pub max_batch_size: usize,
-    #[doc = " Filename prefix for generated `Parquet` part files (sanitized to ASCII safe characters)."]
     pub file_prefix: String,
-    #[doc = " Deterministic sampling stride (`1` keeps every event, `N > 1` keeps 1 in `N` events)."]
     pub sample_every: u64,
 }
 
 impl TelemetrySinkConfig {
-    #[doc = " Construct a default sink configuration writing micro-batches into `output_dir`."]
     #[must_use]
     pub fn new(output_dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -46,28 +30,24 @@ impl TelemetrySinkConfig {
         }
     }
 
-    #[doc = " Set the bounded `tokio::sync::mpsc` ring capacity (clamped to at least `1`)."]
     #[must_use]
     pub fn with_channel_capacity(mut self, capacity: usize) -> Self {
         self.channel_capacity = capacity.max(1);
         self
     }
 
-    #[doc = " Set the micro-batch flush threshold (clamped to at least `1`)."]
     #[must_use]
     pub fn with_max_batch_size(mut self, max_batch_size: usize) -> Self {
         self.max_batch_size = max_batch_size.max(1);
         self
     }
 
-    #[doc = " Set the deterministic sampling stride (`1` = keep all, `N` = keep 1 of every `N`)."]
     #[must_use]
     pub fn with_sample_every(mut self, sample_every: u64) -> Self {
         self.sample_every = sample_every.max(1);
         self
     }
 
-    #[doc = " Set the `Parquet` file prefix (empty values fall back to `\"telemetry\"`)."]
     #[must_use]
     pub fn with_file_prefix(mut self, prefix: &str) -> Self {
         self.file_prefix = sanitize_file_prefix(prefix);
@@ -88,33 +68,21 @@ fn sanitize_file_prefix(prefix: &str) -> String {
     }
 }
 
-#[doc = " Immediate non-blocking outcome of [`TelemetryParquetSink::emit`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmitOutcome {
-    #[doc = " Event was accepted into the bounded `tokio::sync::mpsc` queue."]
     Enqueued,
-    #[doc = " Event was dropped immediately because the bounded channel was full."]
     DroppedBackpressure,
-    #[doc = " Event was deterministically skipped by `sample_every > 1`."]
     SampledOut,
-    #[doc = " Event was dropped because the background worker had already shut down."]
     Closed,
 }
 
-#[doc = " Snapshot of atomic observability counters for [`TelemetryParquetSink`]."]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TelemetrySinkStats {
-    #[doc = " Total events accepted into the bounded channel."]
     pub accepted: u64,
-    #[doc = " Total events dropped due to full queue backpressure or closed worker."]
     pub dropped_backpressure: u64,
-    #[doc = " Total events skipped by deterministic sampling."]
     pub sampled_out: u64,
-    #[doc = " Total events durably flushed into `Parquet` files."]
     pub flushed_events: u64,
-    #[doc = " Total `Parquet` micro-batch files written."]
     pub flushed_files: u64,
-    #[doc = " Total micro-batch flush failures observed by the background worker."]
     pub flush_errors: u64,
 }
 
@@ -147,7 +115,6 @@ enum SinkCommand {
     Flush(oneshot::Sender<Result<usize, TelemetryError>>),
 }
 
-#[doc = " Cloneable, non-blocking producer handle for Ring-1 `Parquet` telemetry ingestion."]
 #[derive(Debug, Clone)]
 pub struct TelemetryParquetSink {
     sender: mpsc::Sender<SinkCommand>,
@@ -156,19 +123,12 @@ pub struct TelemetryParquetSink {
     sample_every: u64,
 }
 
-#[doc = " Background task handle returned by [`TelemetryParquetSink::spawn`]."]
 #[derive(Debug)]
 pub struct TelemetrySinkHandle {
     join: tokio::task::JoinHandle<()>,
 }
 
 impl TelemetrySinkHandle {
-    #[doc = " Wait for the background worker to drain remaining buffered records and exit."]
-    #[doc = ""]
-    #[doc = " Callers should drop all [`TelemetryParquetSink`] clones before awaiting this method."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError::DataFusion`] if the worker task panicked or was cancelled."]
     pub async fn join(self) -> Result<(), TelemetryError> {
         self.join
             .await
@@ -176,8 +136,6 @@ impl TelemetrySinkHandle {
     }
 }
 
-#[doc = " Consumer half of [`TelemetryParquetSink::with_worker`] for deterministic testing or custom"]
-#[doc = " runtime hosting."]
 pub struct TelemetryParquetWorker {
     receiver: mpsc::Receiver<SinkCommand>,
     counters: Arc<SinkCounters>,
@@ -198,12 +156,6 @@ impl std::fmt::Debug for TelemetryParquetWorker {
 }
 
 impl TelemetryParquetSink {
-    #[doc = " Create a bounded non-blocking sink and its unstarted [`TelemetryParquetWorker`]."]
-    #[doc = ""]
-    #[doc = " Useful both for custom task supervision and deterministic backpressure tests."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError::Io`] if `config.output_dir` cannot be created."]
     pub fn with_worker(
         config: TelemetrySinkConfig,
     ) -> Result<(Self, TelemetryParquetWorker), TelemetryError> {
@@ -233,11 +185,6 @@ impl TelemetryParquetSink {
         Ok((sink, worker))
     }
 
-    #[doc = " Create a bounded non-blocking sink and spawn its background micro-batch writer on the"]
-    #[doc = " active Tokio runtime."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError::Io`] if `config.output_dir` cannot be created."]
     pub fn spawn(
         config: TelemetrySinkConfig,
     ) -> Result<(Self, TelemetrySinkHandle), TelemetryError> {
@@ -246,10 +193,6 @@ impl TelemetryParquetSink {
         Ok((sink, TelemetrySinkHandle { join }))
     }
 
-    #[doc = " Enqueue `record` without blocking."]
-    #[doc = ""]
-    #[doc = " Drops immediately when the bounded channel is full or the worker has closed, and skips"]
-    #[doc = " deterministically when `sample_every > 1`."]
     #[must_use]
     pub fn emit(&self, record: TelemetryRecord) -> EmitOutcome {
         if self.sample_every > 1 {
@@ -279,12 +222,6 @@ impl TelemetryParquetSink {
         }
     }
 
-    #[doc = " Request an explicit micro-batch flush to `Parquet` and await its completion."]
-    #[doc = ""]
-    #[doc = " Returns the number of events written by this flush."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError`] if the worker is closed or writing the `Parquet` file fails."]
     pub async fn flush(&self) -> Result<usize, TelemetryError> {
         let (tx, rx) = oneshot::channel();
         self.sender
@@ -298,24 +235,17 @@ impl TelemetryParquetSink {
         })?
     }
 
-    #[doc = " Read current atomic ingestion, backpressure drop, sampling, and flush statistics."]
     #[must_use]
     pub fn stats(&self) -> TelemetrySinkStats {
         self.counters.snapshot()
     }
 
-    #[doc = " Directory receiving flushed `Parquet` micro-batch files."]
     #[must_use]
     pub fn output_dir(&self) -> &Path {
         &self.output_dir
     }
 }
 
-#[doc = " Workspace-scoped non-blocking `Parquet` telemetry sink enforcing strict `(org_id, env_id)`"]
-#[doc = " tenant isolation on every enqueued [`TelemetryRecord`]."]
-#[doc = ""]
-#[doc = " Wraps [`TelemetryParquetSink`] with a validated [`TelemetryWorkspaceScope`] and rejects"]
-#[doc = " records targeting any other organization or environment before they enter the bounded queue."]
 #[derive(Debug, Clone)]
 pub struct ScopedTelemetrySink {
     inner: TelemetryParquetSink,
@@ -323,11 +253,6 @@ pub struct ScopedTelemetrySink {
 }
 
 impl ScopedTelemetrySink {
-    #[doc = " Create a workspace-scoped non-blocking sink and its unstarted [`TelemetryParquetWorker`]."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError::InvalidScope`] when `(org_id, env_id)` is empty or invalid, or"]
-    #[doc = " [`TelemetryError::Io`] if `config.output_dir` cannot be created."]
     pub fn with_worker(
         config: TelemetrySinkConfig,
         org_id: &str,
@@ -338,11 +263,6 @@ impl ScopedTelemetrySink {
         Ok((Self { inner, scope }, worker))
     }
 
-    #[doc = " Spawn a workspace-scoped non-blocking `Parquet` telemetry sink bound to `(org_id, env_id)`."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError::InvalidScope`] when `(org_id, env_id)` is empty or invalid, or"]
-    #[doc = " [`TelemetryError::Io`] if `config.output_dir` cannot be created."]
     pub fn spawn(
         config: TelemetrySinkConfig,
         org_id: &str,
@@ -353,11 +273,6 @@ impl ScopedTelemetrySink {
         Ok((Self { inner, scope }, handle))
     }
 
-    #[doc = " Wrap an existing [`TelemetryParquetSink`] with a validated `(org_id, env_id)` workspace"]
-    #[doc = " boundary."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError::InvalidScope`] when `org_id` or `env_id` is empty or invalid."]
     pub fn from_sink(
         inner: TelemetryParquetSink,
         org_id: &str,
@@ -367,14 +282,6 @@ impl ScopedTelemetrySink {
         Ok(Self { inner, scope })
     }
 
-    #[doc = " Enqueue `record` without blocking after verifying its `(org_id, env_id)` matches this"]
-    #[doc = " sink's bound [`TelemetryWorkspaceScope`]."]
-    #[doc = ""]
-    #[doc = " Rejects cross-tenant or cross-environment records before they enter the bounded queue."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError::InvalidScope`] when `record.org_id` or `record.env_id` does not"]
-    #[doc = " match this sink's bound scope."]
     pub fn emit_record(&self, record: TelemetryRecord) -> Result<EmitOutcome, TelemetryError> {
         if record.org_id != self.scope.org_id || record.env_id != self.scope.env_id {
             return Err(TelemetryError::InvalidScope(format!(
@@ -385,27 +292,20 @@ impl ScopedTelemetrySink {
         Ok(self.inner.emit(record))
     }
 
-    #[doc = " Trigger an explicit micro-batch flush to `Parquet` and await completion."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError`] if the worker is closed or writing fails."]
     pub async fn flush(&self) -> Result<usize, TelemetryError> {
         self.inner.flush().await
     }
 
-    #[doc = " Read current atomic ingestion, backpressure drop, sampling, and flush statistics."]
     #[must_use]
     pub fn stats(&self) -> TelemetrySinkStats {
         self.inner.stats()
     }
 
-    #[doc = " Borrow the validated [`TelemetryWorkspaceScope`] bound to this sink."]
     #[must_use]
     pub const fn scope(&self) -> &TelemetryWorkspaceScope {
         &self.scope
     }
 
-    #[doc = " Directory receiving flushed `Parquet` micro-batch files."]
     #[must_use]
     pub fn output_dir(&self) -> &Path {
         self.inner.output_dir()
@@ -413,8 +313,6 @@ impl ScopedTelemetrySink {
 }
 
 impl TelemetryParquetWorker {
-    #[doc = " Run the async micro-batch worker until all [`TelemetryParquetSink`] handles are dropped,"]
-    #[doc = " flushing any buffered events before exiting."]
     pub async fn run(mut self) {
         let init_cap = self.max_batch_size.min(256);
         let mut batch = Vec::with_capacity(init_cap);
@@ -439,12 +337,6 @@ impl TelemetryParquetWorker {
         }
     }
 
-    #[doc = " Synchronously drain every currently queued event and flush it to `Parquet` micro-batches."]
-    #[doc = ""]
-    #[doc = " Returns total rows flushed across all written micro-batch files."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns [`TelemetryError`] if writing a `Parquet` part file fails."]
     pub fn drain_and_flush_sync(&mut self) -> Result<usize, TelemetryError> {
         let mut batch = Vec::with_capacity(self.max_batch_size.min(256));
         let mut total = 0_usize;

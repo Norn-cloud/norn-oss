@@ -1,15 +1,3 @@
-#![doc = " HOST-PRINCIPAL: the trusted transport's identity seam."]
-#![doc = ""]
-#![doc = " The Studio Worker signs, per request, a short-lived `EdDSA` JWT for the"]
-#![doc = " session or API key it has verified. The host checks it against the"]
-#![doc = " issuer's published JWKS (signature, `iss`, `aud`, `exp`, `nbf`) and maps"]
-#![doc = " it to a Norn principal. The token says who the subject is, which"]
-#![doc = " organization the request is scoped to and the subject's membership role"]
-#![doc = " there; Norn roles come only from the declared, versioned [`RoleTable`](crate::principal::RoleTable), so an"]
-#![doc = " undeclared role grants nothing. A service (API key) can never hold an"]
-#![doc = " approving role. Every failure is the same indistinguishable denial, before"]
-#![doc = " any data access; authorization itself stays with the kernel PDP."]
-
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -32,27 +20,19 @@ use crate::{
     scope::CellScope,
 };
 
-#[doc = " Dedicated role reserved for internal timer subjects, never assignable externally."]
 pub const TIMER_ROLE: &str = "norn.timer";
-#[doc = " Prefix reserved for internal Norn service subjects."]
 pub const RESERVED_SERVICE_PREFIX: &str = "service:norn.";
-#[doc = " Prefix reserved for internal timer idempotency keys."]
 pub(crate) const TIMER_KEY_PREFIX: &str = "norn.timer/";
 
-#[doc = " Whether `subject` names a reserved internal Norn service principal."]
 #[must_use]
 pub fn is_reserved_principal(subject: &str) -> bool {
     subject == "service:norn.timer" || subject.starts_with(RESERVED_SERVICE_PREFIX)
 }
 
-#[doc = " Seconds of clock skew tolerated on `exp`, `nbf` and `iat`."]
 pub const LEEWAY_SECONDS: u64 = 30;
-#[doc = " Longest token lifetime the host admits, whatever the issuer says."]
 pub const MAX_LIFETIME_SECONDS: u64 = 300;
-#[doc = " Maximum number of verified domain roles admitted in `norn.domainRoles`."]
 pub const MAX_DOMAIN_ROLES: usize = 64;
 const MAX_DOMAIN_ROLE_LEN: usize = 128;
-#[doc = " Maximum number of verified custom caller attributes admitted in `norn.attributes`."]
 pub const MAX_PRINCIPAL_ATTRIBUTES: usize = 32;
 const MAX_ATTRIBUTE_KEY_LEN: usize = 64;
 const MAX_ATTRIBUTE_STRING_LEN: usize = 256;
@@ -79,15 +59,11 @@ const RESERVED_HOST_ROLES: &[&str] = &[
     "cloud.admin",
 ];
 
-#[doc = " Declared mapping from an organization membership role to Norn roles."]
 pub struct RoleTable {
-    #[doc = " Identity of this table; a change of mapping is a new version."]
     pub version: &'static str,
-    #[doc = " Membership role, Norn roles it confers, and whether a service may hold it."]
     pub entries: &'static [(&'static str, &'static [&'static str], bool)],
 }
 
-#[doc = " The hosted Studio's roles (`studio.workspace.access`). API keys are viewers or members only."]
 pub const STUDIO_ROLES: RoleTable = RoleTable {
     version: "studio-roles/1",
     entries: &[
@@ -98,31 +74,19 @@ pub const STUDIO_ROLES: RoleTable = RoleTable {
     ],
 };
 
-#[doc = " A verified Norn principal for one request."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Principal {
-    #[doc = " `user:<id>` or `service:<api key id>`."]
     pub subject_id: String,
-    #[doc = " User or service."]
     pub actor_kind: ActorKind,
-    #[doc = " The organization the request is scoped to; always the cell's."]
     pub org_id: String,
-    #[doc = " Optional environment the token is pinned to; when present, always the cell's."]
     pub environment_id: Option<String>,
-    #[doc = " Norn roles from the declared table, followed by verified non-escalating domain roles."]
     pub roles: Vec<String>,
-    #[doc = " `password`, `magic_link`, `oauth` or `api_key`."]
     pub auth_method: String,
-    #[doc = " The table version the roles came from."]
     pub role_table: &'static str,
-    #[doc = " AUTH-INDEPENDENT-PERSON: the accountable person the issuer"]
-    #[doc = " names for a user (`norn.accountablePerson`); `None` when it names none."]
     pub accountable_person: Option<String>,
-    #[doc = " Verified custom caller attributes from `norn.attributes` (e.g. `branch_code`, `party_id`)."]
     pub attributes: BTreeMap<String, AttrValue>,
 }
 
-#[doc = " Whether `name` is a valid, non-reserved custom caller attribute identifier."]
 #[must_use]
 pub fn is_valid_principal_attribute_name(name: &str) -> bool {
     let bytes = name.as_bytes();
@@ -137,7 +101,6 @@ pub fn is_valid_principal_attribute_name(name: &str) -> bool {
         && !RESERVED_PRINCIPAL_ATTRIBUTES.contains(&name)
 }
 
-#[doc = " Whether a verified custom caller attribute value is within bounds."]
 #[must_use]
 pub fn is_valid_principal_attribute_value(value: &AttrValue) -> bool {
     let valid_str = |text: &str| {
@@ -156,23 +119,17 @@ pub fn is_valid_principal_attribute_value(value: &AttrValue) -> bool {
     }
 }
 
-#[doc = " Minimum and maximum admitted RSA modulus sizes (bits) for OIDC `RS256` JWKs."]
 const RSA_MIN_MODULUS_BITS: usize = 2048;
 const RSA_MAX_MODULUS_BITS: usize = 8192;
 
-#[doc = " Algorithm-pinned verifying key extracted from a JWKS document."]
 #[derive(Clone)]
 pub enum VerifyingKeyKind {
-    #[doc = " Strict RFC 8032 Ed25519 (`kty = \"OKP\"`, `crv = \"Ed25519\"`, `alg = \"EdDSA\"`)."]
     Ed25519(VerifyingKey),
-    #[doc = " NIST P-256 ECDSA (`kty = \"EC\"`, `crv = \"P-256\"`, `alg = \"ES256\"`)."]
     Es256(p256::ecdsa::VerifyingKey),
-    #[doc = " RSASSA-PKCS1-v1_5 SHA-256 (`kty = \"RSA\"`, `alg = \"RS256\"`, 2048..=8192-bit modulus)."]
     Rs256(Box<RsaVerifyingKey<rsa::sha2::Sha256>>),
 }
 
 impl VerifyingKeyKind {
-    #[doc = " The single JWT `alg` header value permitted for this verifying key."]
     #[must_use]
     pub const fn expected_alg(&self) -> &'static str {
         match self {
@@ -183,7 +140,6 @@ impl VerifyingKeyKind {
     }
 }
 
-#[doc = " Where tokens come from and which keys may sign them."]
 #[derive(Clone)]
 pub struct TokenVerifier {
     issuer: Box<str>,
@@ -193,10 +149,8 @@ pub struct TokenVerifier {
     require_env: bool,
 }
 
-#[doc = " Strict RFC 8032 Ed25519 `jwt-compact` algorithm pinned to `\"EdDSA\"`."]
 struct EdDsaStrict;
 
-#[doc = " 64-byte Ed25519 signature wrapper implementing [`AlgorithmSignature`]."]
 struct Ed25519Signature(Signature);
 
 impl AlgorithmSignature for Ed25519Signature {
@@ -236,7 +190,6 @@ impl Algorithm for EdDsaStrict {
     }
 }
 
-#[doc = " P-256 ECDSA `jwt-compact` algorithm pinned to `\"ES256\"` (fixed 64-byte IEEE P1363 `r || s`)."]
 struct Es256Alg;
 
 struct Es256Signature(P256Signature);
@@ -278,7 +231,6 @@ impl Algorithm for Es256Alg {
     }
 }
 
-#[doc = " RSASSA-PKCS1-v1_5 SHA-256 `jwt-compact` algorithm pinned to `\"RS256\"`."]
 struct Rs256Alg;
 
 struct Rs256Signature(RsaSignature);
@@ -318,7 +270,6 @@ impl Algorithm for Rs256Alg {
     }
 }
 
-#[doc = " Extract the unverified `kid` header from a compact JWT without trusting it."]
 #[must_use]
 pub fn unverified_token_kid(token: &str) -> Option<String> {
     UntrustedToken::new(token).ok()?.header().key_id.clone()
@@ -479,11 +430,6 @@ fn claim_attributes(
 }
 
 impl TokenVerifier {
-    #[doc = " Admit the issuer's JWKS document; usable `EdDSA` (Ed25519), `ES256` (P-256),"]
-    #[doc = " and `RS256` (RSA >= 2048-bit) signing keys with a `kid` are kept."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " A document that is not a JWKS, or one with no usable signing key, refuses."]
     pub fn from_jwks(
         issuer: &str,
         audience: &str,
@@ -506,20 +452,12 @@ impl TokenVerifier {
         })
     }
 
-    #[doc = " Require every verified host token to pin `norn.env` to the target cell's"]
-    #[doc = " environment (`cell.environment_id`), refusing org-wide tokens without an"]
-    #[doc = " explicit environment claim."]
     #[must_use]
     pub const fn with_environment_scope(mut self) -> Self {
         self.require_env = true;
         self
     }
 
-    #[doc = " Verify one bearer token for this cell at `now` (Unix seconds)."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Any malformed, forged, expired, foreign-scope or undeclared-role token"]
-    #[doc = " returns the same `authz.denied` refusal."]
     pub fn principal(&self, token: &str, cell: &CellScope, now: u64) -> Result<Principal, Refusal> {
         self.verify(token, cell, now).ok_or_else(denied)
     }
@@ -673,7 +611,6 @@ impl TokenVerifier {
     }
 }
 
-#[doc = " Deterministic Ed25519 host-token issuer for local CLI and integration tests."]
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub struct TestHostIssuer {
     key: SigningKey,
@@ -682,7 +619,6 @@ pub struct TestHostIssuer {
 
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 impl TestHostIssuer {
-    #[doc = " Build an issuer from a 32-byte Ed25519 seed and key id."]
     #[must_use]
     pub fn from_seed(seed: [u8; 32], kid: impl Into<String>) -> Self {
         Self {
@@ -691,7 +627,6 @@ impl TestHostIssuer {
         }
     }
 
-    #[doc = " Render the issuer's single-key Ed25519 JWKS JSON document."]
     #[must_use]
     pub fn jwks_json(&self) -> String {
         let x = URL_SAFE_NO_PAD.encode(self.key.verifying_key().as_bytes());
@@ -707,13 +642,11 @@ impl TestHostIssuer {
         .to_string()
     }
 
-    #[doc = " Sign `claims` as a compact `EdDSA` JWT carrying this issuer's `kid`."]
     #[must_use]
     pub fn sign_jwt(&self, claims: &serde_json::Value) -> String {
         self.sign_jwt_with_kid(&self.kid, claims)
     }
 
-    #[doc = " Sign `claims` as a compact `EdDSA` JWT carrying an explicit `kid`."]
     #[must_use]
     pub fn sign_jwt_with_kid(&self, kid: &str, claims: &serde_json::Value) -> String {
         let head =

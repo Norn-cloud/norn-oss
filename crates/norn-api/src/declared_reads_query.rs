@@ -1,5 +1,3 @@
-#![doc = " Concrete read-decision query helpers over [`super::DeclaredReads`]."]
-
 use std::collections::BTreeMap;
 
 use norn_ir::{ArtifactEnvelope, RuntimeObject};
@@ -15,43 +13,28 @@ use super::{
     read_capability_name, row_attributes,
 };
 
-#[doc = " Input for evaluating one concrete read decision via [`DeclaredReads`]."]
 #[derive(Debug, Clone)]
 pub struct ConcreteReadQuery<'a> {
-    #[doc = " Subject id of the principal."]
     pub principal: &'a str,
-    #[doc = " Roles held by the principal."]
     pub roles: &'a [String],
-    #[doc = " Concrete object type to evaluate."]
     pub object_type: &'a str,
-    #[doc = " Optional resource id (`None` evaluates the collection gate)."]
     pub resource_id: Option<&'a str>,
-    #[doc = " Optional row values (`Some` evaluates the row stage with [`row_attributes`])."]
     pub resource_values: Option<&'a RuntimeObject>,
-    #[doc = " Optional scope dimensions (`org`/`orgId`, `environment`/`environmentId`, etc.)."]
     pub scope: Option<&'a BTreeMap<String, String>>,
 }
 
-#[doc = " Whether declared read policies govern a type and whether they depend on row values."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyGovernance {
-    #[doc = " Governed by declared `norn.read` / `norn.read.slice` rules."]
-    Governed {
-        #[doc = " Whether reads of this type are independent of row values."]
-        row_independent: bool,
-    },
-    #[doc = " No declared read policy governs this type."]
+    Governed { row_independent: bool },
     Ungoverned,
 }
 
 impl PolicyGovernance {
-    #[doc = " Whether declared read policies govern this type."]
     #[must_use]
     pub const fn is_governed(self) -> bool {
         matches!(self, Self::Governed { .. })
     }
 
-    #[doc = " Whether reads of this type are independent of stored row values."]
     #[must_use]
     pub const fn is_row_independent(self) -> bool {
         match self {
@@ -61,48 +44,34 @@ impl PolicyGovernance {
     }
 }
 
-#[doc = " Binary verdict of one read-policy gate."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadVerdict {
-    #[doc = " Permitted by the compiled read policy."]
     Allowed,
-    #[doc = " Denied by the compiled read policy."]
     Denied,
 }
 
 impl ReadVerdict {
-    #[doc = " Convert a boolean permit result into a [`ReadVerdict`]."]
     #[must_use]
     pub const fn from_allowed(allowed: bool) -> Self {
         if allowed { Self::Allowed } else { Self::Denied }
     }
 
-    #[doc = " Whether the verdict permits the read."]
     #[must_use]
     pub const fn is_allowed(self) -> bool {
         matches!(self, Self::Allowed)
     }
 }
 
-#[doc = " Runtime read decision produced by the shared [`DeclaredReads`] evaluator."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConcreteReadDecision {
-    #[doc = " Governance status of the queried object type."]
     pub governance: PolicyGovernance,
-    #[doc = " Direct read decision (`DeclaredReads::permits_request`)."]
     pub direct_read: ReadVerdict,
-    #[doc = " Action slice read decision (`DeclaredReads::permits_slice_request`)."]
     pub slice_read: ReadVerdict,
-    #[doc = " Unconditional whole-type read decision (`DeclaredReads::unconditional`)."]
     pub unconditional: ReadVerdict,
-    #[doc = " Evaluation stage (`\"row\"` or `\"collection\"`)."]
     pub stage: &'static str,
 }
 
 impl DeclaredReads {
-    #[doc = " Evaluate a concrete principal + resource query through the exact"]
-    #[doc = " runtime read-decision path ([`Self::permits_request`],"]
-    #[doc = " [`Self::permits_slice_request`], and [`Self::unconditional`])."]
     #[must_use]
     pub fn evaluate_query(&self, query: &ConcreteReadQuery<'_>) -> ConcreteReadDecision {
         let empty_attrs = BTreeMap::new();
@@ -190,11 +159,6 @@ impl DeclaredReads {
     }
 }
 
-#[doc = " Compile [`DeclaredReads`] and extract each object type's resolved lineage"]
-#[doc = " (`self`, supertypes, implemented interfaces) from `artifacts`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns why the served model or declared read rules could not compile."]
 pub fn compile_and_lineage(
     artifacts: &[ArtifactEnvelope],
 ) -> Result<(DeclaredReads, BTreeMap<String, Vec<String>>), String> {

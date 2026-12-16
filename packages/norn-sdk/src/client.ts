@@ -17,6 +17,7 @@ export type Immutable<T> = T extends (...args: never[]) => unknown ? T
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
+/** Required fields: `input`, `output`. */
 export interface ActionContract {
   readonly input: object
   readonly output: object
@@ -29,6 +30,7 @@ export type ObjectMapShape<O> = { readonly [T in keyof O]: object }
 export type UntypedActions = { readonly [actionId: string]: { readonly input: { readonly [field: string]: unknown }; readonly output: object } }
 export type UntypedObjects = Readonly<Record<string, Readonly<Record<string, ExactJson>>>>
 
+/** Required fields: `actions`, `objects`, `definitionsDigest`. */
 export interface NornDefinitions<M = object, O = object> {
   readonly actions: M
   readonly objects: O
@@ -40,22 +42,32 @@ export type ActionInput<M, A extends keyof M> = M[A] extends ActionContract ? M[
 export type ActionOutput<M, A extends keyof M> = M[A] extends ActionContract ? M[A]["output"] : never
 export type ObjectFields<O, T extends keyof O> = O[T]
 
+/** Required fields: `orgId`, `environmentId`. */
 export interface Scope { readonly orgId: string; readonly environmentId: string }
 
+/** Uses `NornActionSummary` from `Wire`. */
 export type ActionSummary = Immutable<Wire["NornActionSummary"]>
+/** Uses `NornActionUiEffects` from `Wire`. */
 export type UiEffects = Immutable<Wire["NornActionUiEffects"]>
+/** Uses `ActionReceipt` from `Wire`. */
 export type ActionReceipt = Immutable<Wire["ActionReceipt"]>
+/** Uses `PendingDecision` from `Wire`. */
 export type PendingDecision = Immutable<Wire["PendingDecision"]>
+/** Uses `TraceContext` from `Wire`. */
 export type TraceContext = Immutable<Wire["TraceContext"]>
+/** Uses `RefusalCategory` from `Wire`. */
 export type RefusalCategory = Wire["RefusalCategory"]
+/** Uses `NornIrRefusalReason` from `Wire`. */
 export type RefusalReason = Immutable<Omit<Wire["NornIrRefusalReason"], "values"> & { readonly values: { readonly [path: string]: ExactJson } }>
 
+/** Required fields: `code`, `message`, `pointer`. */
 export interface Diagnostic {
   readonly code: Wire["RefusalDiagnostic"]["code"]
   readonly message: Wire["RefusalDiagnostic"]["message"]
   readonly pointer: Wire["RefusalSpan"]["pointer"] | null
 }
 
+/** Required fields: `status`, `code`, `message`, `diagnostics`, `category`, `retryable`, `explanation`. Optional fields: `reason`, `decidedAt`, `incidentId`. */
 export interface Refusal {
   readonly status: number
   readonly code: Wire["Refusal"]["code"]
@@ -242,6 +254,7 @@ function readsAsJson(contentType: string | null): boolean {
   return media === "" || media === "application/json" || media.endsWith("+json") || media.startsWith("text/")
 }
 
+/** Required fields: `scope`. Optional fields: `baseUrl`, `fetch`, `definitionsVersion`, `headers`. */
 export interface NornClientOptions {
   readonly baseUrl?: string
   readonly scope: Scope
@@ -250,6 +263,7 @@ export interface NornClientOptions {
   readonly headers?: () => Record<string, string> | Promise<Record<string, string>>
 }
 
+/** Required fields: `idempotencyKey`. Optional fields: `signal`, `definitionsVersion`, `trace`. */
 export interface CallOptions {
   readonly idempotencyKey: string
   readonly signal?: AbortSignal
@@ -259,6 +273,7 @@ export interface CallOptions {
 
 export type IntentOptions = Omit<CallOptions, "idempotencyKey" | "signal"> & { readonly idempotencyKey?: string }
 
+/** Required fields: `actionId`, `idempotencyKey`, `input`. */
 export interface Intent {
   readonly actionId: string
   readonly idempotencyKey: string
@@ -266,6 +281,7 @@ export interface Intent {
   send(signal?: AbortSignal): Promise<CallResult>
 }
 
+/** Required fields: `scope`, `definitionsVersion`, `objects`, `questions`, `decisions`, `scenarios`. */
 export interface NornClient<M extends ActionMapShape<M> = UntypedActions, O extends ObjectMapShape<O> = UntypedObjects> {
   readonly scope: Scope
   readonly definitionsVersion: number | undefined

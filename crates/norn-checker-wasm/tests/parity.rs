@@ -5,7 +5,6 @@
     missing_docs,
     reason = "integration-test crate"
 )]
-#![doc = " Native checker ABI parity runner for `tests/parity/cases.json`."]
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 

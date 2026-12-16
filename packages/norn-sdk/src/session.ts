@@ -17,6 +17,7 @@ export type SessionKind = "crdt" | "presence" | "connector" | "stream"
 export type SessionMode = "read" | "write" | "admin"
 export type SessionConnectionState = "idle" | "connecting" | "authenticating" | "open" | "revoked" | "closed"
 
+/** Required fields: `field`, `anchor`, `head`. */
 export interface PresenceCursor {
   readonly field: string
   readonly anchor: number
@@ -53,6 +54,7 @@ export interface LoroDocLike {
   toJSON(): unknown
 }
 
+/** Required fields: `driverName`. */
 export interface CrdtDocAdapter {
   readonly driverName: string
   applyUpdate(bytes: Uint8Array): void
@@ -83,6 +85,7 @@ export function createLoroAdapter(doc: LoroDocLike): CrdtDocAdapter {
   }
 }
 
+/** Required fields: `peerId`, `counter`, `lamport`, `kind`. */
 export interface MemoryCrdtOp {
   readonly peerId: number
   readonly counter: number
@@ -221,6 +224,7 @@ export function decodeBase64Url(encoded: string): Uint8Array {
   return out
 }
 
+/** Required fields: `url`, `kind`, `scopeKey`, `resourceKey`, `capability`. Optional fields: `connect`, `telemetry`, `onState`, `onOp`, `onSync`, `onPresence`, `onCheckpoint`, `onRevoke`, `onAck`, `onError`. */
 export interface SessionClientOptions {
   readonly url: string
   readonly kind: SessionKind
@@ -470,6 +474,7 @@ export function createSessionClient(options: SessionClientOptions): SessionClien
   return new SessionClient(options)
 }
 
+/** Required fields: `client`, `doc`. */
 export interface CollaborativeBinding {
   readonly client: SessionClient
   readonly doc: CrdtDocAdapter

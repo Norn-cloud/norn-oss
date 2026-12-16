@@ -1,33 +1,3 @@
-#![doc = " Pre-execution static SQL AST validator and query-history SQL miner."]
-#![doc = ""]
-#![doc = " Operates directly on the `sqlparser` AST re-exported through `DataFusion`"]
-#![doc = " (`datafusion::sql::sqlparser`) so unsafe or semantically invalid SQL is"]
-#![doc = " refused *before* any query reaches a warehouse or `DataFusion` executor:"]
-#![doc = ""]
-#![doc = " - Blocks DML/DDL/admin statements (`INSERT`, `UPDATE`, `DELETE`, `MERGE`,"]
-#![doc = "   `CREATE`, `DROP`, `ALTER`, `TRUNCATE`, `COPY`, `LOCK`, etc.), locking"]
-#![doc = "   clauses (`FOR UPDATE` / `FOR SHARE`), `SELECT ... INTO`, and"]
-#![doc = "   side-effecting functions."]
-#![doc = " - Validates referenced table and column names against a profiled"]
-#![doc = "   [`CatalogKeyProfile`] with deterministic Levenshtein closest-match"]
-#![doc = "   suggestions."]
-#![doc = " - Detects repeating-key fan-out (`SUM`/`AVG`/`COUNT` over a repeating join"]
-#![doc = "   key unless the multiplying side's unique key is grouped/pinned or the"]
-#![doc = "   aggregate is `COUNT(DISTINCT ...)`), multi-branch converging `1:N` chasm"]
-#![doc = "   traps, mixed-currency / mixed-unit aggregation without `GROUP BY` or"]
-#![doc = "   filter pinning, marked PII column leakage across predicate, grouping,"]
-#![doc = "   ordering, join, qualify, and window clauses (`WHERE`, `JOIN ON`,"]
-#![doc = "   `GROUP BY` including positional `GROUP BY 1` and `GROUP BY ALL`, `HAVING`,"]
-#![doc = "   `ORDER BY`, `QUALIFY`, `FILTER (WHERE ...)`, and window"]
-#![doc = "   `PARTITION BY`/`ORDER BY`; direct row projection `SELECT email` is"]
-#![doc = "   intentionally permitted for downstream masking/redaction), and Local"]
-#![doc = "   Closed-World Assumption (`SILENT_CWA_OVER_OPEN`) violations"]
-#![doc = "   (`COUNT`/`SUM`/`NOT EXISTS`/`NOT IN` over open or stale slices, including"]
-#![doc = "   through CTEs and derived subqueries)."]
-#![doc = " - Mines historical `SELECT` batches to extract observed join predicates,"]
-#![doc = "   observed filter predicates, and candidate metric/view proposals (every"]
-#![doc = "   proposal tagged [`ProposalStatus::SuggestedNotAdmitted`])."]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::ControlFlow;
@@ -48,7 +18,6 @@ type JoinEdgeColumns = BTreeMap<(String, String), (BTreeSet<String>, BTreeSet<St
 type CteTableMap = BTreeMap<String, BTreeSet<String>>;
 type AliasColumnSetMap = BTreeMap<String, BTreeSet<String>>;
 
-#[doc = " Side-effecting or external-IO SQL functions refused by the static guard."]
 const FORBIDDEN_SIDE_EFFECT_FUNCTIONS: &[&str] = &[
     "attach",
     "copy_to",
@@ -81,35 +50,26 @@ const FORBIDDEN_SIDE_EFFECT_FUNCTIONS: &[&str] = &[
     "xp_cmdshell",
 ];
 
-#[doc = " Completeness state of a table slice for Local Closed-World Assumption (LCWA) checks."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SliceCompleteness {
-    #[doc = " Complete snapshot where closed-world aggregation and negation are valid."]
     #[default]
     Closed,
-    #[doc = " Open-world or partially ingested slice where missing rows do not prove absence."]
     Open {
-        #[doc = " Human-readable reason the slice is open."]
         reason: String,
     },
-    #[doc = " Slice whose freshness exceeded its declared maximum age."]
     Stale {
-        #[doc = " Measured slice age in milliseconds."]
         age_ms: u64,
-        #[doc = " Maximum admitted age in milliseconds."]
         max_age_ms: u64,
     },
 }
 
 impl SliceCompleteness {
-    #[doc = " True when closed-world assumptions (`COUNT`, `SUM`, `NOT EXISTS`) are unsound."]
     #[must_use]
     pub const fn is_open_or_stale(&self) -> bool {
         matches!(self, Self::Open { .. } | Self::Stale { .. })
     }
 
-    #[doc = " Short human-readable label describing the slice completeness state."]
     #[must_use]
     pub const fn label(&self) -> &'static str {
         match self {
@@ -120,43 +80,25 @@ impl SliceCompleteness {
     }
 }
 
-#[doc = " Currency or physical unit contract attached to a numeric column."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UnitAnnotation {
-    #[doc = " Every row shares one fixed currency or unit code (e.g. `\"USD\"`, `\"kg\"`)."]
-    Fixed {
-        #[doc = " Fixed currency/unit identifier."]
-        code: String,
-    },
-    #[doc = " Currency or unit varies per row and is stored in a sibling column."]
-    ColumnScoped {
-        #[doc = " Sibling column holding the row's currency or unit code."]
-        unit_column: String,
-    },
+    Fixed { code: String },
+    ColumnScoped { unit_column: String },
 }
 
-#[doc = " Profiled column metadata used by the static SQL validator."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColumnProfile {
-    #[doc = " Native column name."]
     pub name: String,
-    #[doc = " True when this column is (part of) the table's primary key."]
     pub is_primary_key: bool,
-    #[doc = " True when values in this column are unique within the table."]
     pub is_unique: bool,
-    #[doc = " True when nulls may occur."]
     pub nullable: bool,
-    #[doc = " Currency annotation for monetary columns."]
     pub currency: Option<UnitAnnotation>,
-    #[doc = " Physical unit annotation for quantity columns."]
     pub unit: Option<UnitAnnotation>,
-    #[doc = " Declared PII / sensitivity markings (non-empty forbids `GROUP BY`/`WHERE` leakage)."]
     pub pii_markings: Vec<String>,
 }
 
 impl ColumnProfile {
-    #[doc = " Create a unique primary-key column profile."]
     #[must_use]
     pub fn primary_key(name: impl Into<String>) -> Self {
         Self {
@@ -170,7 +112,6 @@ impl ColumnProfile {
         }
     }
 
-    #[doc = " Create a non-unique attribute column profile."]
     #[must_use]
     pub fn attribute(name: impl Into<String>) -> Self {
         Self {
@@ -184,14 +125,12 @@ impl ColumnProfile {
         }
     }
 
-    #[doc = " Set whether values in this column are unique."]
     #[must_use]
     pub const fn with_unique(mut self, is_unique: bool) -> Self {
         self.is_unique = is_unique;
         self
     }
 
-    #[doc = " Attach a row-scoped sibling currency column (requires `GROUP BY` or filter pin)."]
     #[must_use]
     pub fn with_currency_column(mut self, currency_col: impl Into<String>) -> Self {
         self.currency = Some(UnitAnnotation::ColumnScoped {
@@ -200,14 +139,12 @@ impl ColumnProfile {
         self
     }
 
-    #[doc = " Attach a fixed currency code."]
     #[must_use]
     pub fn with_fixed_currency(mut self, code: impl Into<String>) -> Self {
         self.currency = Some(UnitAnnotation::Fixed { code: code.into() });
         self
     }
 
-    #[doc = " Attach a row-scoped sibling physical-unit column (requires `GROUP BY` or filter pin)."]
     #[must_use]
     pub fn with_unit_column(mut self, unit_col: impl Into<String>) -> Self {
         self.unit = Some(UnitAnnotation::ColumnScoped {
@@ -216,7 +153,6 @@ impl ColumnProfile {
         self
     }
 
-    #[doc = " Attach a PII / sensitivity marking to this column."]
     #[must_use]
     pub fn with_pii_marking(mut self, marking: impl Into<String>) -> Self {
         self.pii_markings.push(marking.into());
@@ -224,21 +160,15 @@ impl ColumnProfile {
     }
 }
 
-#[doc = " Profiled table metadata (keys, columns, and LCWA slice completeness)."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableKeyProfile {
-    #[doc = " Canonical table name."]
     pub name: String,
-    #[doc = " Primary-key columns, in tuple order."]
     pub primary_key: Vec<String>,
-    #[doc = " Columns indexed by lowercase normalized name."]
     pub columns: BTreeMap<String, ColumnProfile>,
-    #[doc = " Slice completeness state for LCWA enforcement."]
     pub slice_completeness: SliceCompleteness,
 }
 
 impl TableKeyProfile {
-    #[doc = " Construct a closed-world table profile from a list of column profiles."]
     #[must_use]
     pub fn new(name: impl Into<String>, columns: Vec<ColumnProfile>) -> Self {
         let mut primary_key = Vec::new();
@@ -257,21 +187,17 @@ impl TableKeyProfile {
         }
     }
 
-    #[doc = " Set the slice completeness state (`Closed`, `Open`, or `Stale`)."]
     #[must_use]
     pub fn with_slice_completeness(mut self, completeness: SliceCompleteness) -> Self {
         self.slice_completeness = completeness;
         self
     }
 
-    #[doc = " Look up a column case-insensitively."]
     #[must_use]
     pub fn column(&self, name: &str) -> Option<&ColumnProfile> {
         self.columns.get(&name.to_ascii_lowercase())
     }
 
-    #[doc = " True if `cols` uniquely identify a row in this table (either any single"]
-    #[doc = " column is unique, or the column set covers the entire declared primary key)."]
     #[must_use]
     pub fn is_unique_key_set(&self, cols: &BTreeSet<String>) -> bool {
         if cols.is_empty() {
@@ -288,39 +214,32 @@ impl TableKeyProfile {
     }
 }
 
-#[doc = " Catalog of profiled tables and key uniqueness metadata used by [`validate_sql_static`]."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogKeyProfile {
-    #[doc = " Tables indexed by lowercase normalized table name."]
     pub tables: BTreeMap<String, TableKeyProfile>,
 }
 
 impl CatalogKeyProfile {
-    #[doc = " Create an empty catalog profile."]
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    #[doc = " Register a table profile (replacing any prior entry with the same name)."]
     pub fn add_table(&mut self, table: TableKeyProfile) {
         self.tables.insert(table.name.to_ascii_lowercase(), table);
     }
 
-    #[doc = " Look up a table profile case-insensitively."]
     #[must_use]
     pub fn table(&self, name: &str) -> Option<&TableKeyProfile> {
         self.tables.get(&name.to_ascii_lowercase())
     }
 
-    #[doc = " Suggest the closest matching table name in the catalog, if within edit distance."]
     #[must_use]
     pub fn closest_table_suggestion(&self, unknown: &str) -> Option<String> {
         let candidates: Vec<&str> = self.tables.values().map(|t| t.name.as_str()).collect();
         closest_match(unknown, &candidates)
     }
 
-    #[doc = " Suggest the closest matching column name across the given catalog tables."]
     #[must_use]
     pub fn closest_column_suggestion(&self, unknown: &str, tables: &[&str]) -> Option<String> {
         let mut candidates = Vec::new();
@@ -335,49 +254,31 @@ impl CatalogKeyProfile {
     }
 }
 
-#[doc = " Severity of a static SQL guard finding."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SqlGuardSeverity {
-    #[doc = " Query must be refused before execution."]
     Error,
-    #[doc = " Advisory warning that does not by itself block execution."]
     Warning,
 }
 
-#[doc = " Stable machine-readable code for every static SQL guard refusal."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum SqlGuardCode {
-    #[doc = " Empty query or SQL syntax parse error."]
     ParseError,
-    #[doc = " Multiple SQL statements in one submission."]
     MultipleStatements,
-    #[doc = " DML, DDL, or administrative statement (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, `CREATE`, `DROP`, `COPY`, `LOCK`, etc.)."]
     NonReadOnlyStatement,
-    #[doc = " Locking clause (`FOR UPDATE`, `FOR SHARE`) inside a `SELECT`."]
     LockingClause,
-    #[doc = " Side-effecting or external-IO SQL function call."]
     SideEffectFunction,
-    #[doc = " Referenced table or alias does not exist in the profiled catalog."]
     UnknownTable,
-    #[doc = " Referenced column does not exist in the in-scope catalog tables."]
     UnknownColumn,
-    #[doc = " Aggregate (`SUM`/`AVG`/`COUNT`) over a repeating join key without grouping or pinning."]
     RepeatingKeyFanOut,
-    #[doc = " Two or more independent `1:N` branches converge on the same hub table in one `SELECT`."]
     ChasmTrap,
-    #[doc = " Aggregating a row-scoped monetary amount without `GROUP BY` or filter on its currency column."]
     MixedCurrencyAggregation,
-    #[doc = " Aggregating a row-scoped quantity without `GROUP BY` or filter on its unit column."]
     MixedUnitAggregation,
-    #[doc = " Grouping or filtering by a column carrying PII markings."]
     PiiGroupByOrWhereLeakage,
-    #[doc = " Local Closed-World Assumption violation (`COUNT`/`SUM`/`NOT EXISTS` over an open or stale slice)."]
     SilentCwaOverOpen,
 }
 
 impl SqlGuardCode {
-    #[doc = " Stable string code representation."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -398,30 +299,21 @@ impl SqlGuardCode {
     }
 }
 
-#[doc = " One static SQL validation finding."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SqlGuardFinding {
-    #[doc = " Machine-readable diagnostic code."]
     pub code: SqlGuardCode,
-    #[doc = " Finding severity."]
     pub severity: SqlGuardSeverity,
-    #[doc = " Human-readable explanation."]
     pub message: String,
-    #[doc = " Optional closest-match suggestion (for unknown table/column names)."]
     pub suggestion: Option<String>,
 }
 
-#[doc = " Complete report returned by [`validate_sql_static`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SqlGuardReport {
-    #[doc = " All static findings in deterministic discovery order."]
     pub findings: Vec<SqlGuardFinding>,
-    #[doc = " Catalog tables referenced by the query (normalized lowercase, sorted)."]
     pub referenced_tables: BTreeSet<String>,
 }
 
 impl SqlGuardReport {
-    #[doc = " True when no error-level findings were emitted and the query is safe to plan/execute."]
     #[must_use]
     pub fn is_admitted(&self) -> bool {
         !self
@@ -430,14 +322,12 @@ impl SqlGuardReport {
             .any(|finding| finding.severity == SqlGuardSeverity::Error)
     }
 
-    #[doc = " True if a finding with `code` is present."]
     #[must_use]
     pub fn has_code(&self, code: SqlGuardCode) -> bool {
         self.findings.iter().any(|finding| finding.code == code)
     }
 }
 
-#[doc = " Structured read-only violation discovered by [`check_read_only_statements`]."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReadOnlyViolation {
     pub(crate) code: SqlGuardCode,
@@ -448,11 +338,6 @@ fn visit_all<N: Visit, V: Visitor<Break = ()>>(node: &N, visitor: &mut V) {
     let (ControlFlow::Continue(()) | ControlFlow::Break(())) = node.visit(visitor);
 }
 
-#[doc = " Exhaustively walk parsed SQL statements with [`Visitor`] and report every"]
-#[doc = " read-only safety violation: non-`Query` statements (including data-modifying"]
-#[doc = " CTEs such as `WITH d AS (DELETE ... RETURNING *) SELECT ...`), `FOR UPDATE` /"]
-#[doc = " `FOR SHARE` locking clauses anywhere in the AST, `SELECT ... INTO` anywhere,"]
-#[doc = " and forbidden side-effecting scalar or table functions anywhere."]
 #[must_use]
 pub(crate) fn check_read_only_statements(statements: &[Statement]) -> Vec<ReadOnlyViolation> {
     let mut visitor = ReadOnlyAstVisitor {
@@ -559,7 +444,6 @@ impl Visitor for ReadOnlyAstVisitor {
     }
 }
 
-#[doc = " Validate a SQL query statically against `profile` before execution."]
 #[must_use]
 pub fn validate_sql_static(sql: &str, profile: &CatalogKeyProfile) -> SqlGuardReport {
     let mut state = ValidatorState {
@@ -2240,11 +2124,6 @@ impl ExprClause {
         }
     }
 
-    #[doc = " True when PII columns are forbidden in this clause to prevent predicate,"]
-    #[doc = " bucketization, join-key, or sort-order side-channel leakage."]
-    #[doc = ""]
-    #[doc = " Direct row projection (`ExprClause::Projection`, e.g. `SELECT email FROM customers`)"]
-    #[doc = " is intentionally allowed so downstream masking/redaction layers can project raw rows."]
     const fn blocks_pii(self) -> bool {
         match self {
             Self::Projection => false,
@@ -2262,13 +2141,9 @@ impl ExprClause {
 
 #[derive(Debug, Clone, Default)]
 struct SelectScope {
-    #[doc = " Bound table alias (lowercase) -> catalog table name (lowercase)."]
     alias_to_table: BTreeMap<String, String>,
-    #[doc = " Aliases bound to CTEs or derived subqueries (columns not verified against raw catalog)."]
     virtual_aliases: BTreeSet<String>,
-    #[doc = " Virtual alias (lowercase) -> underlying catalog table names (lowercase) for LCWA provenance."]
     virtual_alias_tables: BTreeMap<String, BTreeSet<String>>,
-    #[doc = " Aliases whose base table was already reported as unknown."]
     unknown_aliases: BTreeSet<String>,
 }
 
@@ -2320,9 +2195,7 @@ impl SelectScope {
 
 #[derive(Debug, Clone, Default)]
 struct JoinAnalysis {
-    #[doc = " Alias whose rows are multiplied -> set of `(repeating_alias, repeating_col)` causes."]
     fanned_out_by: BTreeMap<String, BTreeSet<(String, String)>>,
-    #[doc = " Hub alias -> set of distinct `1:N` child aliases joined onto it."]
     chasm_branches: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -2989,7 +2862,6 @@ const fn statement_kind_label(stmt: &Statement) -> &'static str {
     }
 }
 
-#[doc = " Deterministic Levenshtein edit distance without slice indexing."]
 fn levenshtein(left: &str, right: &str) -> usize {
     let left_chars: Vec<char> = left.chars().collect();
     let right_chars: Vec<char> = right.chars().collect();
@@ -3046,13 +2918,8 @@ fn closest_match(query: &str, candidates: &[&str]) -> Option<String> {
     best.map(|(_, name)| name.to_owned())
 }
 
-#[doc = " Admission status attached to every proposal emitted by [`mine_query_history`]."]
-#[doc = ""]
-#[doc = " Mined SQL heuristics are strictly unverified suggestions and must pass full"]
-#[doc = " human review and Ring-0 admission before becoming authoritative definitions."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ProposalStatus {
-    #[doc = " Proposed from historical SQL evidence; NOT admitted by Ring-0 checking."]
     SuggestedNotAdmitted,
 }
 
@@ -3064,96 +2931,58 @@ impl fmt::Display for ProposalStatus {
     }
 }
 
-#[doc = " Join predicate observed across historical `SELECT` queries."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedJoinPredicate {
-    #[doc = " Left canonical table name."]
     pub left_table: String,
-    #[doc = " Left join column name."]
     pub left_column: String,
-    #[doc = " Right canonical table name."]
     pub right_table: String,
-    #[doc = " Right join column name."]
     pub right_column: String,
-    #[doc = " Join operator kind (`inner`, `left`, `right`, `full_outer`, etc.)."]
     pub join_kind: String,
-    #[doc = " Number of queries observing this predicate."]
     pub frequency: usize,
 }
 
-#[doc = " Filter predicate observed in historical `WHERE` clauses."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedFilterPredicate {
-    #[doc = " Canonical table name (or `\"*\"` if unqualified across multiple tables)."]
     pub table: String,
-    #[doc = " Filtered column name."]
     pub column: String,
-    #[doc = " SQL comparison operator (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `IS NULL`, `IS NOT NULL`, `BETWEEN`, `LIKE`)."]
     pub operator: String,
-    #[doc = " Bounded distinct sample literal values seen in the query batch."]
     pub sample_literals: Vec<String>,
-    #[doc = " Number of queries observing this filter."]
     pub frequency: usize,
 }
 
-#[doc = " Candidate metric definition mined from an aggregate projection."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandidateMetricProposal {
-    #[doc = " Proposed metric name (alias or `<fn>_<column>`)."]
     pub proposed_name: String,
-    #[doc = " Aggregate function (`SUM`, `AVG`, `COUNT`, `MIN`, `MAX`)."]
     pub aggregate_fn: String,
-    #[doc = " Source table owning the measure column (when resolvable)."]
     pub source_table: Option<String>,
-    #[doc = " Measure column name (`\"*\"` for `COUNT(*)`)."]
     pub measure_column: String,
-    #[doc = " Grouping dimensions observed alongside this aggregate."]
     pub group_by_columns: Vec<String>,
-    #[doc = " Number of queries observing this metric shape."]
     pub frequency: usize,
-    #[doc = " Always [`ProposalStatus::SuggestedNotAdmitted`]."]
     pub status: ProposalStatus,
 }
 
-#[doc = " Candidate view definition mined from a historical `SELECT` or CTE shape."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandidateViewProposal {
-    #[doc = " Proposed view name (CTE name or synthesized table-set name)."]
     pub proposed_name: String,
-    #[doc = " Base tables referenced in this view."]
     pub tables: Vec<String>,
-    #[doc = " Join predicates linking the base tables."]
     pub join_predicates: Vec<String>,
-    #[doc = " Projected column / alias names."]
     pub projected_columns: Vec<String>,
-    #[doc = " Number of queries observing this view shape."]
     pub frequency: usize,
-    #[doc = " Always [`ProposalStatus::SuggestedNotAdmitted`]."]
     pub status: ProposalStatus,
 }
 
-#[doc = " Deterministic summary emitted by [`mine_query_history`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueryHistoryMiningReport {
-    #[doc = " Number of historical `SELECT` queries successfully parsed and mined."]
     pub parsed_queries: usize,
-    #[doc = " Number of inputs skipped (parse failure or non-`SELECT` statement)."]
     pub skipped_queries: usize,
-    #[doc = " Deduplicated join predicates sorted deterministically."]
     pub observed_joins: Vec<ObservedJoinPredicate>,
-    #[doc = " Deduplicated filter predicates sorted deterministically."]
     pub observed_filters: Vec<ObservedFilterPredicate>,
-    #[doc = " Candidate metric proposals (all tagged [`ProposalStatus::SuggestedNotAdmitted`])."]
     pub candidate_metrics: Vec<CandidateMetricProposal>,
-    #[doc = " Candidate view proposals (all tagged [`ProposalStatus::SuggestedNotAdmitted`])."]
     pub candidate_views: Vec<CandidateViewProposal>,
 }
 
 const MAX_MINED_SAMPLE_LITERALS: usize = 16;
 
-#[doc = " Parse a batch of historical SQL queries and mine observed join predicates,"]
-#[doc = " filter predicates, and candidate metric/view proposals (all tagged"]
-#[doc = " [`ProposalStatus::SuggestedNotAdmitted`])."]
 #[must_use]
 pub fn mine_query_history(queries: &[&str]) -> QueryHistoryMiningReport {
     let dialect = GenericDialect {};

@@ -1,8 +1,3 @@
-#![doc = " Qualification tests for BYOC `norn serve` hardening (`#431`) and `/v1/labels`"]
-#![doc = " `ETag` `304 Not Modified` parity (`#421`): environment-scoped JWT and static"]
-#![doc = " tokens, `norn.live.v1` WebSocket streaming and clean shutdown, commit"]
-#![doc = " observation, and bounded periodic `PASSIVE` WAL checkpoints."]
-
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};

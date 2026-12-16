@@ -1,6 +1,3 @@
-#![doc = " Scalar operators, each defined on abstractions (for the analyzer) beside"]
-#![doc = " its definition on values (for the evaluator) over the same arithmetic."]
-
 mod quotient;
 
 use std::cmp::Ordering;
@@ -40,7 +37,6 @@ fn literal_num(literal: &Literal) -> Option<Num> {
     }
 }
 
-#[doc = " The abstraction of a constant bound at type `ty`."]
 pub(crate) fn literal(literal: &Literal, ty: &CoreType) -> Result<Abs, String> {
     let bad = || format!("literal {literal:?} cannot have type {ty:?}");
     if let Some((_, unit)) = abs::dec_target(ty) {
@@ -74,7 +70,6 @@ pub(crate) fn literal(literal: &Literal, ty: &CoreType) -> Result<Abs, String> {
     })
 }
 
-#[doc = " The value of a constant before conformance."]
 pub(crate) fn literal_value(literal: &Literal) -> Option<Value> {
     Some(match literal {
         Literal::Bool(flag) => Value::Bool(*flag),
@@ -212,7 +207,6 @@ fn comparable(a: &Abs, b: &Abs, ordered: bool) -> bool {
     }
 }
 
-#[doc = " `(lo, hi, scale)` over the four corner combinations of two intervals."]
 fn corners(op: Arith, (alo, ahi): (Num, Num), (blo, bhi): (Num, Num)) -> Option<(i128, i128)> {
     let mut out: Option<(i128, i128)> = None;
     for x in [alo, ahi] {
@@ -421,8 +415,6 @@ pub(crate) fn binary_value(
     }))
 }
 
-#[doc = " The unit of `num / den`: a quantity over a scalar keeps its unit, and a"]
-#[doc = " quantity over the same unit is a scalar."]
 fn quotient_unit(num: &Abs, den: &Abs) -> Result<Option<norn_ir::UnitRef>, String> {
     match (num.unit(), den.unit()) {
         (unit, None) => Ok(unit.cloned()),
@@ -431,7 +423,6 @@ fn quotient_unit(num: &Abs, den: &Abs) -> Result<Option<norn_ir::UnitRef>, Strin
     }
 }
 
-#[doc = " The sign-definite halves of a divisor interval, excluding zero."]
 fn halves((lo, hi): (Num, Num)) -> Vec<(Num, Num)> {
     if lo.m > 0 || hi.m < 0 {
         return vec![(lo, hi)];
@@ -447,8 +438,6 @@ fn halves((lo, hi): (Num, Num)) -> Vec<(Num, Num)> {
     out
 }
 
-#[doc = " The abstraction of `num / den` quantized to `scale` by `rounding`, as an"]
-#[doc = " integer when the declared type `ty` is one."]
 pub(crate) fn divide(
     (num, den): (&Abs, &Abs),
     (scale, rounding): (u8, Rounding),
@@ -822,14 +811,12 @@ pub(crate) fn resolve_local_timestamp(
     Ok((Abs::Instant, cost))
 }
 
-#[doc = " What a branch condition proves about one operand."]
 pub(crate) enum Narrow {
     Keep,
     Dead,
     To(Abs),
 }
 
-#[doc = " `fun` with its truth value inverted."]
 pub(crate) const fn negate(fun: BinOp) -> BinOp {
     match fun {
         BinOp::Eq => BinOp::Ne,
@@ -850,7 +837,6 @@ pub(crate) const fn negate(fun: BinOp) -> BinOp {
     }
 }
 
-#[doc = " `fun` with its operands swapped."]
 pub(crate) const fn flip(fun: BinOp) -> BinOp {
     match fun {
         BinOp::Lt => BinOp::Gt,
@@ -928,7 +914,6 @@ fn narrow_date((xlo, xhi): (Date, Date), fun: BinOp, (clo, chi): (Date, Date)) -
     }
 }
 
-#[doc = " Narrow a numeric or date `x` under `x fun c`."]
 pub(crate) fn narrow(x: &Abs, fun: BinOp, c: &Abs) -> Narrow {
     if let (Abs::Date { lo: xlo, hi: xhi }, Abs::Date { lo: clo, hi: chi }) = (x, c) {
         return narrow_date((*xlo, *xhi), fun, (*clo, *chi));

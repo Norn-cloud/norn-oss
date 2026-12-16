@@ -1,16 +1,3 @@
-#![doc = " HOST-READ-2: authorized typed object pages and objects."]
-#![doc = ""]
-#![doc = " Every read passes the shared HOST-READ-1 gate for the collection, then each"]
-#![doc = " row is decided on its own: a record appears only when the principal holds"]
-#![doc = " both Population and Values for that exact row. Visibility is applied"]
-#![doc = " before data quality, so quarantine counts and cursors describe only rows"]
-#![doc = " the principal may see. A cursor always names a visible row, and a page"]
-#![doc = " fills from visible rows only: every response is the one the principal would"]
-#![doc = " get if the unreadable rows did not exist. The work behind a page is bounded"]
-#![doc = " by the collection, which only the server can grow; its latency is the one"]
-#![doc = " remaining channel. An absent, an invisible and a quarantined object refuse"]
-#![doc = " the same way. No table, column, row locator or SQL crosses this boundary"]
-
 mod indexed_grid;
 mod snapshot;
 
@@ -38,19 +25,10 @@ use crate::{
 };
 use norn_cell::{HostReader, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
 
-#[doc = " Largest page a caller may ask for."]
 pub const MAX_PAGE: usize = 100;
-#[doc = " Rows read per store call, whatever the page size: a small page over many"]
-#[doc = " unreadable rows costs batches, not one store read per row."]
 pub const SCAN_BATCH: usize = 256;
 
-#[doc = " Server-owned mapping from principal and resource to the kernel PDP input."]
-#[doc = " No client role, grant or scope enters here."]
 pub trait ObjectAccess: Send + Sync {
-    #[doc = " The PDP request for `capability` on a collection (`row` is `None`; the"]
-    #[doc = " resource id is the object type) or on one row (its actual id and type)."]
-    #[doc = " # Errors"]
-    #[doc = " An unavailable mapping denies the read."]
     fn access(
         &self,
         scope: &CellScope,
@@ -60,24 +38,15 @@ pub trait ObjectAccess: Send + Sync {
         row: Option<&ObjectRecord>,
     ) -> Result<norn_kernel::authz::AccessRequest, Refusal>;
 
-    #[doc = " Whether [`Self::access`] maps every row of one `object_type` to the same"]
-    #[doc = " principal, request scope, and resource scope (varying only `resource.id`"]
-    #[doc = " and `resource.attributes`), allowing scans to cache uniform type-level"]
-    #[doc = " policy decisions across rows. Defaults to `false` (fail-closed)."]
     fn is_row_independent_mapping(&self) -> bool {
         false
     }
 
-    #[doc = " A local read's policy and data revision, captured before authorization."]
-    #[doc = " Every read section must agree with this fence."]
     #[doc(hidden)]
     fn read_version(&self) -> Option<(u64, Option<(u64, u64)>)> {
         None
     }
 
-    #[doc = " Fault-injection seam for tests: called inside each locked read section"]
-    #[doc = " of a page, after its opening head check and before its reads. A host"]
-    #[doc = " mapping does nothing here."]
     #[doc(hidden)]
     fn within_snapshot(&self) {}
 }
@@ -115,7 +84,6 @@ pub(crate) fn mapped(
     Ok(request)
 }
 
-#[doc = " Whether the caller holds both Population and Values on this exact row."]
 pub(crate) fn row_readable<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -127,8 +95,6 @@ pub(crate) fn row_readable<E: SqlEngine>(
         .all(|capability| permitted(host, access, actor, row, capability))
 }
 
-#[doc = " Whether the caller holds Population and Values on `row` and on every"]
-#[doc = " inherited `RunQuestionRead` source recorded on it."]
 pub(crate) fn row_and_sources_readable<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -141,11 +107,6 @@ pub(crate) fn row_and_sources_readable<E: SqlEngine>(
         && question_sources_permitted(host, access, actor, sources, Values)
 }
 
-#[doc = " QUESTION-STEP-1 / PRIVACY-3: a Run object that persisted settled"]
-#[doc = " `norn.question@1` outputs or `StaleSource` source identifiers inherits the"]
-#[doc = " read gate of every source object type those questions read, so an ordinary"]
-#[doc = " Run reader without source clearance cannot read restricted question data via"]
-#[doc = " Run bindings."]
 pub(crate) fn question_sources_permitted<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -184,11 +145,8 @@ pub(crate) fn question_sources_permitted<E: SqlEngine>(
     })
 }
 
-#[doc = " Declared property names and resolved base types of an object type."]
 pub(crate) type EffectiveProperties = Vec<(String, Option<norn_ir::PropertyType>)>;
 
-#[doc = " The effective property types of `object_type`, or `None` when the model"]
-#[doc = " does not declare `object_type`."]
 pub(crate) fn effective_properties<E: SqlEngine>(
     host: &DevHost<E>,
     object_type: &str,
@@ -205,7 +163,6 @@ pub(crate) fn effective_properties<E: SqlEngine>(
         .map_err(Refusal::host)
 }
 
-#[doc = " The collection gate: scope and Population on the collection, under the epoch."]
 pub(crate) fn collection<'h, E: SqlEngine>(
     host: &'h DevHost<E>,
     scope: &ScopeQuery,
@@ -243,13 +200,6 @@ fn uniform_row<'h, E: SqlEngine>(
     Ok((epoch, actor, every))
 }
 
-#[doc = " The collection gate, then the row gate asked once for every row of"]
-#[doc = " `object_type`, for a host whose read policy decides rows by their type"]
-#[doc = " alone (it is asked for [`norn_cell::compute::ALL_MEMBERS`]). The answer is"]
-#[doc = " whether the caller may also read the rows' values."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " A denied collection or population gate (one opaque 403)."]
 pub fn uniform_gate<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
@@ -264,8 +214,6 @@ pub fn uniform_gate<E: SqlEngine>(
     Ok(permitted(host, access, &actor, &every, Values))
 }
 
-#[doc = " For each listed row: whether it is held back, and (for a visible one)"]
-#[doc = " its effective markings; with the cell's marking catalog."]
 pub(crate) type HeldAndMarked = (
     Vec<bool>,
     privacy::MarkingCatalog,
@@ -309,15 +257,6 @@ pub(crate) fn held_and_marked<E: SqlEngine>(
     Ok((held, catalog, marked))
 }
 
-#[doc = " One page of a concept's visible, unquarantined objects after `after`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " A denied gate (one opaque 403), an undeclared type (404), an oversized"]
-#[doc = " page (400), an engine that cannot prove one snapshot (503"]
-#[doc = " `object.snapshot_unavailable`), a commit while the page was read (409 `object.snapshot_moved`,"]
-#[doc = " `retryable`: the client repeats the read with bounded backoff; the host"]
-#[doc = " never retries internally) or a host failure. Unreadable rows never refuse a page: a bound on raw rows would"]
-#[doc = " reveal how many exist."]
 pub fn get_object_page<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
@@ -425,11 +364,6 @@ pub(crate) fn snapshot_moved() -> Refusal {
     refusal
 }
 
-#[doc = " One visible, unquarantined object."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " A denied collection gate (one opaque 403); an absent, invisible or"]
-#[doc = " quarantined object (one 404); or a host failure."]
 pub fn get_object<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
@@ -475,12 +409,8 @@ pub fn get_object<E: SqlEngine>(
     ))
 }
 
-#[doc = " Maximum visible rows retained for a residual sort or summary. Indexed"]
-#[doc = " pages use bounded candidate batches and a snapshot-bound continuation."]
 pub const MAX_QUERY_SCAN: usize = 10_000;
 
-#[doc = " The rows one snapshot holds after `after`, up to the visible bound, with what the"]
-#[doc = " caller may see of each."]
 pub(crate) struct Scan {
     pub(crate) listed: Vec<DisclosedListed>,
     pub(crate) quarantined: u64,
@@ -488,7 +418,6 @@ pub(crate) struct Scan {
     version: (u64, Option<(u64, u64)>),
 }
 
-#[doc = " Whether the caller holds `capability` on this exact row."]
 pub(crate) fn permitted<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -512,8 +441,6 @@ pub(crate) fn permitted<E: SqlEngine>(
     })
 }
 
-#[doc = " Quarantine, markings, and Cell-owned disclosure decisions for one batch of"]
-#[doc = " visible rows, evaluated under one pinned store lock."]
 pub(crate) struct RowDisclosures {
     pub(crate) held: Vec<bool>,
     pub(crate) catalog: privacy::MarkingCatalog,
@@ -521,8 +448,6 @@ pub(crate) struct RowDisclosures {
     pub(crate) disclosed: Vec<bool>,
 }
 
-#[doc = " Read quarantine state, effective markings, and Cell-owned IFC disclosure"]
-#[doc = " for `seen` under a single pinned store snapshot and a single authority mint."]
 pub(crate) fn held_marked_disclosed<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -567,9 +492,6 @@ pub(crate) fn rows_with_sources<E: SqlEngine>(
     Ok(rows.into_iter().zip(sources).collect())
 }
 
-#[doc = " Per-scan cache of uniform (row-independent) `(Population, Values)` read"]
-#[doc = " decisions keyed by concrete `object_type`. For uniform policies, reduces"]
-#[doc = " 10,000-row scans from 40,000 Cedar evaluations to 2."]
 pub(crate) struct RowVisibilityCache {
     uniform_mapping: bool,
     by_type: std::collections::BTreeMap<String, Option<(bool, bool)>>,
@@ -732,7 +654,6 @@ fn scan_listed_where<E: SqlEngine>(
     }
 }
 
-#[doc = " The 413 for a sort or filter over more visible rows than one scan reads."]
 pub(crate) fn scan_bound_exceeded() -> Refusal {
     Refusal::new(
         http::StatusCode::PAYLOAD_TOO_LARGE,
@@ -742,8 +663,6 @@ pub(crate) fn scan_bound_exceeded() -> Refusal {
     )
 }
 
-#[doc = " The cursor `text` decodes to, when it continues this query: the same"]
-#[doc = " type, normalized query, scope and caller (`bound`, in that order)."]
 fn continued(text: Option<&str>, bound: [&str; 3]) -> Result<Option<Cursor>, Refusal> {
     text.map(|text| {
         Cursor::decode(text)
@@ -780,12 +699,6 @@ pub fn get_object_query<E: SqlEngine>(
     )
 }
 
-#[doc = " [`get_object_query`] under a visible-row bound of `max_scan` instead of"]
-#[doc = " [`MAX_QUERY_SCAN`]: the seam lets a test cross the bound without a"]
-#[doc = " collection of ten thousand rows."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " As [`get_object_query`]."]
 #[doc(hidden)]
 pub fn get_object_query_within<E: SqlEngine>(
     host: &DevHost<E>,

@@ -1,21 +1,3 @@
-#![doc = " `Op::Tokens`: the maximal runs of ASCII letters and digits of a text."]
-#![doc = ""]
-#![doc = " Contract shared by [`analyze`] and [`evaluate`]:"]
-#![doc = " - Both literal caps lie in `0..=256`, checked even when the other is zero"]
-#![doc = "   and in dormant branches."]
-#![doc = " - The operand is `Text` and the binding is declared directly as"]
-#![doc = "   `List<Text>`."]
-#![doc = " - Runs are found in order and each is truncated once to `max_bytes`"]
-#![doc = "   bytes; every run is ASCII, so truncation never splits a scalar. Either"]
-#![doc = "   cap at zero yields an empty list."]
-#![doc = " - Fuel is precharged through the binding's static cost: one full scan of"]
-#![doc = "   the operand's weight on top of the declared output."]
-#![doc = " - Evaluation scans the operand once: it refuses the run at the declared"]
-#![doc = "   item limit with `ListTooLong`, and defers the first token past the"]
-#![doc = "   declared element byte limit to `TextTooLong` after the scan, the order"]
-#![doc = "   ordinary conformance reports them in. Nothing is kept past either"]
-#![doc = "   declared bound."]
-
 use norn_ir::v2::core::{MAX_TOKEN_BYTES, MAX_TOKEN_COUNT, TrapKind};
 use norn_ir::v2::ty::CoreType;
 

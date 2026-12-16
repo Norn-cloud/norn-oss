@@ -155,10 +155,8 @@ pub use setting::{
 };
 pub use technical_view::{LineageRelation, TECHNICAL_NAMESPACE, TechnicalType, is_technical_type};
 
-#[doc = " Representation-independent JSON numbers and deterministic per-thread work counters."]
 pub use norn_canonical::{JsonNumber, JsonNumberKind, counters, json_tree_from_value};
 
-#[doc = " Norn1 canonical JSON and hash profiles for ring-0 crates without a direct `norn-canonical` edge."]
 pub mod canonical {
     pub use norn_canonical::{
         CanonicalJsonError, HashProfile, JsonValue, canonical_json_byte_len,
@@ -243,10 +241,6 @@ impl JsonValue {
         }
     }
 
-    #[doc = " Decode definition metadata with this value's existing strict deserializer."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Returns the target type's decoding error, including unknown fields."]
     pub fn decode<T: serde::de::DeserializeOwned>(&self) -> Result<T, String> {
         T::deserialize(serde::de::IntoDeserializer::into_deserializer(self.clone()))
             .map_err(|error: serde::de::value::Error| error.to_string())
@@ -260,7 +254,6 @@ impl JsonValue {
         }
     }
 
-    #[doc = " Return `Some(&str)` if this is a `JsonValue::String`, else `None`."]
     #[must_use]
     pub fn as_string(&self) -> Option<&str> {
         self.as_str()
@@ -296,7 +289,6 @@ impl<'de> Deserialize<'de> for JsonValue {
     }
 }
 
-#[doc = " A `serde` deserializer over an owned [`JsonValue`]."]
 pub struct JsonValueDeserializer<E> {
     value: JsonValue,
     marker: std::marker::PhantomData<E>,
@@ -467,7 +459,6 @@ crate::members::ir_types! {
     }
 }
 
-#[doc = " The object an [`ActionEffectProgram`] writes."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActionEffectTarget<'a> {
     pub object_id_field: &'a str,
@@ -477,7 +468,6 @@ pub struct ActionEffectTarget<'a> {
 }
 
 impl ActionEffectProgram {
-    #[doc = " The object the program writes."]
     #[must_use]
     pub fn target(&self) -> ActionEffectTarget<'_> {
         match self {
@@ -510,7 +500,6 @@ impl ActionEffectProgram {
         }
     }
 
-    #[doc = " How the program may change its target."]
     #[must_use]
     pub const fn changes(&self) -> &'static [WriteChange] {
         match self {
@@ -584,7 +573,6 @@ impl UpsertWriteMode {
     }
 }
 
-#[doc = " Failure decoding an artifact payload that is not a JSON object."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PayloadRootDecodeError;
 
@@ -596,7 +584,6 @@ impl std::fmt::Display for PayloadRootDecodeError {
 
 impl std::error::Error for PayloadRootDecodeError {}
 
-#[doc = " Presence marker for a wire field on a payload object."]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PayloadPresence {
     present: bool,
@@ -1002,7 +989,6 @@ pub struct RefusalReason {
     pub pin: Option<DataQualityRuleRef>,
 }
 
-#[doc = " Schema for the shared refusal reason; transports do not redefine it."]
 pub fn refusal_reason_schema() -> Schema {
     schema_for!(RefusalReason)
 }

@@ -1,5 +1,3 @@
-#![doc = " Minimal mapping outcome types retained for host API compatibility."]
-
 macro_rules! outcome_types { ($($item:item)*) => {$($item)*}; }
 
 outcome_types! {

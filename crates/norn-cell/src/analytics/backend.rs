@@ -82,7 +82,6 @@ impl EngineCapabilities {
 }
 
 impl SnapshotProvenance {
-    #[doc = " QUERY-FRESH-1: verify the engine read the exact snapshot prepared by the cell."]
     pub fn verify(
         &self,
         engine: Option<AnalyticalEngineId>,

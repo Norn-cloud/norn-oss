@@ -1,5 +1,3 @@
-#![doc = " JSON ABI entry points for `LAW-HONESTY-1` and `RED-TEAM-1`."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::checker::{AbiError, TenantInput, envelopes_or_invalid, parse_array};
@@ -26,22 +24,10 @@ pub(crate) fn parse_proof_context(context_json: &str) -> Result<ProofContextInpu
         .map(Option::unwrap_or_default)
 }
 
-#[doc = " LAW-HONESTY-1: classify every law artifact in `artifacts_json` with honest"]
-#[doc = " runtime enforcement (`enforced` vs `declared-only`) and Ring-0 proof status."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Invalid JSON or undecodable artifact envelopes."]
 pub fn law_honesty_json(artifacts_json: &str) -> Result<String, AbiError> {
     law_honesty_with_context_json(artifacts_json, "null")
 }
 
-#[doc = " LAW-HONESTY-1 with full checker context (`base`, `registry`, `tenant`) and"]
-#[doc = " Ring-0 proof discharge (`prove_artifact_set_with_tenant`)."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Invalid JSON or undecodable artifact envelopes."]
 pub fn law_honesty_with_context_json(
     artifacts_json: &str,
     context_json: &str,
@@ -69,24 +55,10 @@ pub fn law_honesty_with_context_json(
     serde_json::to_string(&statuses).map_err(|error| AbiError::Receipt(error.to_string()))
 }
 
-#[doc = " RED-TEAM-1: execute terminating `norn-datalog` scope-confinement, external"]
-#[doc = " settlement receipt-binding, recursive lifecycle `SoD`, unconstrained-write,"]
-#[doc = " and rogue blast-radius checks over `artifacts_json`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Invalid JSON or undecodable artifact envelopes."]
 pub fn analyze_red_team_json(artifacts_json: &str) -> Result<String, AbiError> {
     analyze_red_team_with_context_json(artifacts_json, "null")
 }
 
-#[doc = " RED-TEAM-1: execute terminating `norn-datalog` red-team analysis over the"]
-#[doc = " effective pool (`context.base` + `artifacts_json`, with candidates shadowing"]
-#[doc = " installed base artifacts of the same `artifactId`)."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Invalid JSON or undecodable artifact envelopes."]
 pub fn analyze_red_team_with_context_json(
     artifacts_json: &str,
     context_json: &str,
@@ -96,8 +68,6 @@ pub fn analyze_red_team_with_context_json(
     Ok(crate::abi_json(report))
 }
 
-#[doc = " `context.base` plus `artifacts_json`, with candidates shadowing installed"]
-#[doc = " base artifacts of the same `artifactId`."]
 fn effective_pool(
     artifacts_json: &str,
     context_json: &str,
@@ -157,16 +127,6 @@ struct SeedInput {
     object_type: String,
 }
 
-#[doc = " Infer the operational tier (`config`, `master` or `transactional`) of every"]
-#[doc = " object type in `artifacts_json` and the optional `base` array in"]
-#[doc = " `context_json`, and check the optional `seeds` declarations there"]
-#[doc = " (`{source, pointer, objectType}`) against those tiers (`cardinality.*`)."]
-#[doc = " Optional `desired` and `live` rows (`{objectType,key,fields}`) also produce"]
-#[doc = " `valueRefusal` with a desired row index and reason on a value conflict."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Invalid JSON, undecodable artifact envelopes, or malformed seed declarations."]
 pub fn analyze_cardinality_json(
     artifacts_json: &str,
     context_json: &str,
@@ -234,12 +194,6 @@ fn parse_context_base(context_json: &str) -> Result<Vec<norn_ir::ArtifactEnvelop
     envelopes_or_invalid("context.base", base)
 }
 
-#[doc = " Compute exact transitive ripple effects between `before_json` and `after_json`"]
-#[doc = " for the root `changed_ids_json` array using `norn_checker::ripple`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Invalid JSON, non-array inputs, or undecodable artifact envelopes."]
 pub fn ripple_effects_json(
     before_json: &str,
     after_json: &str,
@@ -259,8 +213,6 @@ pub fn ripple_effects_json(
     Ok(crate::abi_json(report))
 }
 
-#[doc = " Look up a registered checker diagnostic code and return its metadata"]
-#[doc = " (`code`, `tier`, `severity`, `message`, `since`, `fix`, `no_fix`) as JSON."]
 #[must_use]
 pub fn explain_code_json(code: &str) -> String {
     let document = match norn_checker::codes::lookup(code) {
@@ -323,16 +275,10 @@ struct AnswerableContextInput {
     lcwa: norn_ir::v2::closure::LcwaPolicySpec,
     #[serde(default)]
     owa: Option<norn_ir::v2::owa::OwaClaimGraph>,
-    #[doc = " Server-filled `PRIVACY-4` marking clearance from the authenticated"]
-    #[doc = " session principal (never accepted from untrusted caller request input)."]
     #[serde(default)]
     caller_clearance: BTreeSet<String>,
-    #[doc = " Optional server-supplied evaluation timestamp (epoch milliseconds) for"]
-    #[doc = " connector watermark freshness checks."]
     #[serde(default)]
     now_ms: Option<u64>,
-    #[doc = " Optional observed connector/slice watermarks (epoch milliseconds), keyed"]
-    #[doc = " by `connector_id` first and falling back to `object_type`."]
     #[serde(default)]
     observed_watermarks_ms: BTreeMap<String, u64>,
 }
@@ -443,16 +389,6 @@ fn resolve_dominating_scope(
     }
 }
 
-#[doc = " Pre-flight epistemic answerability grader (`norn_check_answerable`) over"]
-#[doc = " `artifacts_json`, an untrusted caller `request_json` (without clearance),"]
-#[doc = " and trusted server-side `context_json` (carrying `callerClearance`, LCWA,"]
-#[doc = " OWA, registry, and metrics)."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Invalid JSON, unknown request fields (including caller-supplied clearance),"]
-#[doc = " undecodable artifact envelopes, or ambiguous/incompatible artifact scopes"]
-#[doc = " without an explicit `context.scope` or `context.tenant`."]
 pub fn check_answerable_json(
     artifacts_json: &str,
     request_json: &str,

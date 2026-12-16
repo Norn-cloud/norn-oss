@@ -1,15 +1,8 @@
-#![doc = " Pure verified core of Allen's thirteen interval relations over proper"]
-#![doc = " half-open intervals `[start, end)` (`start < end`)."]
-#![doc = ""]
-#![doc = " Verus checks the executable contracts and unbounded integer interval laws"]
-#![doc = " directly on this file (see `.github/workflows/nightly.yml`)."]
-#![doc = " `allen.rs` wraps these operations for any `T: Ord` and provides trait impls."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-#[doc = " Pairwise order outcome between two interval endpoints."]
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum EndpointOrder {
@@ -18,39 +11,22 @@ pub(crate) enum EndpointOrder {
     Greater,
 }
 
-#[doc = " One of Allen's thirteen relations between two proper half-open intervals."]
-#[doc = ""]
-#[doc = " Each variant reads \"the first interval *relation* the second\". The"]
-#[doc = " endpoint conditions are those of [`AllenRelation::holds`]."]
 #[derive(Clone, Copy)]
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq, Hash))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum AllenRelation {
-    #[doc = " The first ends before the second starts, with a gap between them."]
     Before,
-    #[doc = " The first ends exactly where the second starts."]
     Meets,
-    #[doc = " The first starts first and ends inside the second."]
     Overlaps,
-    #[doc = " Both start together and the first ends first."]
     Starts,
-    #[doc = " The first starts after and ends before the second."]
     During,
-    #[doc = " Both end together and the first starts later."]
     Finishes,
-    #[doc = " Both start together and end together."]
     Equals,
-    #[doc = " Both end together and the first starts earlier."]
     FinishedBy,
-    #[doc = " The first starts before and ends after the second."]
     Contains,
-    #[doc = " Both start together and the first ends later."]
     StartedBy,
-    #[doc = " The first starts inside the second and ends after it."]
     OverlappedBy,
-    #[doc = " The first starts exactly where the second ends."]
     MetBy,
-    #[doc = " The first starts after the second ends, with a gap between them."]
     After,
 }
 
@@ -236,8 +212,6 @@ verus! {
         if a >= b { a } else { b }
     }
 
-    #[doc = " Jointly exhaustive and classifier-consistent: for every pair of proper"]
-    #[doc = " intervals, `classify` returns `Some(r)` and `holds(s)` is true iff `s == r`."]
     proof fn exactly_one_relation_holds(
         relation: AllenRelation,
         start: int,
@@ -254,7 +228,6 @@ verus! {
                 == (spec_classify_int(start, end, other_start, other_end) == Some(relation)),
     {}
 
-    #[doc = " Pairwise disjoint across all 13 relations: two holding relations are equal."]
     proof fn pairwise_disjoint(
         first: AllenRelation,
         second: AllenRelation,
@@ -275,7 +248,6 @@ verus! {
         exactly_one_relation_holds(second, start, end, other_start, other_end);
     }
 
-    #[doc = " Converse involution and predicate symmetry on swapped intervals."]
     proof fn converse_holds_iff(
         relation: AllenRelation,
         start: int,
@@ -292,8 +264,6 @@ verus! {
                 == spec_holds_int(spec_converse(relation), other_start, other_end, start, end),
     {}
 
-    #[doc = " Converse symmetry and involution: swapping proper intervals maps the"]
-    #[doc = " classification to its converse."]
     proof fn converse_symmetry_and_involution(
         relation: AllenRelation,
         start: int,
@@ -318,9 +288,6 @@ verus! {
         exactly_one_relation_holds(spec_converse(rel), other_start, other_end, start, end);
     }
 
-    #[doc = " Boundary law: `shares_instant` equals `start < other_end && other_start < end`,"]
-    #[doc = " any shared instant implies it, the later start witnesses it iff true, and"]
-    #[doc = " adjacent `[a, b)` and `[b, c)` meet without sharing an instant."]
     proof fn sharing_an_instant_is_half_open_overlap(
         start: int,
         end: int,
@@ -346,7 +313,6 @@ verus! {
             ),
     {}
 
-    #[doc = " Fail closed: an improper interval (`start >= end`) has no relation and satisfies none."]
     proof fn improper_intervals_have_no_relation(
         relation: AllenRelation,
         start: int,
@@ -361,7 +327,6 @@ verus! {
             !spec_holds_int(relation, start, end, other_start, other_end),
     {}
 
-    #[doc = " All 9 scheduling compositions over three proper intervals."]
     proof fn scheduling_compositions(
         a_start: int,
         a_end: int,
@@ -404,7 +369,6 @@ verus! {
                 ==> spec_classify_int(a_start, a_end, c_start, c_end) == Some(AllenRelation::Before),
     {}
 
-    #[doc = " Concrete reachability witnesses for all 9 scheduling compositions (non-vacuity)."]
     proof fn scheduling_compositions_reachable()
         ensures
             spec_classify_int(0, 1, 2, 3) == Some(AllenRelation::Before)
@@ -427,11 +391,6 @@ verus! {
                 && spec_classify_int(0, 3, 4, 5) == Some(AllenRelation::Before),
     {}
 
-    #[doc = " Ordering keys: `timestamp_ordering_key` (`temporal.rs`) returns"]
-    #[doc = " `(seconds, nanos)` with `0 <= nanos < 10^9`, flooring the second before"]
-    #[doc = " 1970. Under that range, comparing keys lexicographically (the tuple"]
-    #[doc = " `Ord` the interval wrappers use) is comparing the instants counted in"]
-    #[doc = " nanoseconds, so every relation proved above applies to intervals of keys."]
     proof fn key_lt_iff_instant_lt(seconds: int, nanos: int, other_seconds: int, other_nanos: int)
         requires
             0 <= nanos < 1_000_000_000,
@@ -447,7 +406,6 @@ verus! {
         }
     }
 
-    #[doc = " Two ordering keys in range are equal exactly when they name the same instant."]
     proof fn key_eq_iff_instant_eq(seconds: int, nanos: int, other_seconds: int, other_nanos: int)
         requires
             0 <= nanos < 1_000_000_000,
@@ -463,8 +421,6 @@ verus! {
         }
     }
 
-    #[doc = " Concrete non-vacuity witness: invokes every named lemma without any"]
-    #[doc = " precondition, so Verus refuses any lemma whose `requires` is unsatisfiable."]
     proof fn lemma_preconditions_non_vacuous()
         ensures
             spec_classify_int(0, 1, 2, 3) == Some(AllenRelation::Before),
@@ -484,7 +440,6 @@ verus! {
     }
 }
 
-#[doc = " Verified converse table."]
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("converse")]
@@ -508,7 +463,6 @@ pub(crate) const fn converse(relation: AllenRelation) -> AllenRelation {
     }
 }
 
-#[doc = " Verified half-open overlap predicate over Allen relations."]
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("shares_instant")]
@@ -532,7 +486,6 @@ pub(crate) const fn shares_instant(relation: AllenRelation) -> bool {
     }
 }
 
-#[doc = " Whether an endpoint comparison outcome is strictly less."]
 #[must_use]
 #[allow(
     clippy::match_like_matches_macro,
@@ -578,7 +531,6 @@ const fn is_greater(order: EndpointOrder) -> bool {
     }
 }
 
-#[doc = " Verified endpoint-condition predicate for one Allen relation."]
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("holds")]
@@ -631,7 +583,6 @@ pub(crate) const fn holds(
     }
 }
 
-#[doc = " Verified comparison classifier for two intervals."]
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("classify")]

@@ -1,5 +1,3 @@
-#![doc = " `norn-cell-restore`: the operator path for a cell its open refuses"]
-
 use std::io::Write as _;
 use std::path::Path;
 use std::process::ExitCode;

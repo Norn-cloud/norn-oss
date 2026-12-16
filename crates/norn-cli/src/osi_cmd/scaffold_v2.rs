@@ -1,5 +1,3 @@
-#![doc = " Self-contained `@norn/authoring/v2` TypeScript draft emitter for `norn osi scaffold`."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::reader::{OsiScalar, OsiTable, snake};
@@ -294,7 +292,6 @@ fn render_object(namespace: &str, table: &PlannedTable) -> String {
     lines.join("\n")
 }
 
-#[doc = " Emit a formatted `@norn/authoring/v2` `TypeScript` draft from normalized OSI/Ossie tables."]
 pub(super) fn emit_v2_draft(namespace: &str, tables: &[OsiTable]) -> Result<String, String> {
     if !valid_namespace(namespace) {
         return Err("namespace must contain dot-separated lowercase identifier segments".into());

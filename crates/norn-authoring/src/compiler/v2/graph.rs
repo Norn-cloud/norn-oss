@@ -1,12 +1,3 @@
-#![doc = " Multi-file v2 modules. A module graph is a set of v2 files that import"]
-#![doc = " each other's `const` bindings by relative specifier"]
-#![doc = " (`import { treasury, CashDrawer } from \"./drawer\"`). Files compile in"]
-#![doc = " dependency order against one shared symbol registry, so a binding declared"]
-#![doc = " in one file is the same declaration in every file that imports it. Every"]
-#![doc = " top-level binding name is unique across the graph, every relative import"]
-#![doc = " names a file of the graph, and an import cycle is refused with the cycle"]
-#![doc = " spelled out."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use tsrs_ast::{Kind, Node, SourceFile};
@@ -16,7 +7,6 @@ use super::syntax::{Exports, is_relative, resolve};
 use crate::ProfileDiagnostic;
 use crate::compiler::types::CompileError;
 
-#[doc = " The top-level `const` bindings of `source`, by name."]
 pub(super) fn top_consts(source: P<SourceFile>) -> BTreeMap<&'static str, P<Node>> {
     let mut out = BTreeMap::new();
     for &stmt in source.as_node().statements() {
@@ -36,7 +26,6 @@ pub(super) fn top_consts(source: P<SourceFile>) -> BTreeMap<&'static str, P<Node
     out
 }
 
-#[doc = " A binding name declared by more than one file of the graph."]
 pub(super) fn duplicates(exports: &Exports) -> Vec<ProfileDiagnostic> {
     let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
     let mut out = Vec::new();
@@ -54,12 +43,6 @@ pub(super) fn duplicates(exports: &Exports) -> Vec<ProfileDiagnostic> {
     out
 }
 
-#[doc = " The files of the graph, every import before its importer."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns a diagnostic for a relative import outside the graph and for every"]
-#[doc = " import cycle."]
 pub(super) fn order(
     sources: &BTreeMap<String, P<SourceFile>>,
     tool_root: &str,
@@ -150,8 +133,6 @@ impl Walk<'_> {
     }
 }
 
-#[doc = " `sources` partitioned into the connected components of their relative"]
-#[doc = " imports: each in `sources` order, components ordered by their first file."]
 pub(super) fn groups(sources: &[(String, P<SourceFile>)]) -> Vec<Vec<String>> {
     let order: BTreeMap<&str, usize> = sources
         .iter()

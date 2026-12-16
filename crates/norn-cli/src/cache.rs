@@ -1,5 +1,3 @@
-#![doc = " Best-effort, invocation-scoped cache shared by CLI processes and worktrees."]
-
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::env;
@@ -155,8 +153,6 @@ impl Drop for Stage {
     }
 }
 
-#[doc = " Mark a timing stage as executed across parallel workers so `--timings`"]
-#[doc = " labels its cumulative worker time clearly as `(cpu-sum)` alongside wall time."]
 pub(crate) fn mark_parallel(name: &'static str) {
     stats(name, |stats| {
         stats.parallel = true;
@@ -279,7 +275,6 @@ fn find_git_dir(start: &Path) -> Option<PathBuf> {
     None
 }
 
-#[doc = " On Linux, stat the running image even when a new binary replaced its pathname."]
 fn binary_fingerprint() -> Option<String> {
     let exe = env::current_exe().ok()?;
     #[cfg(target_os = "linux")]
@@ -310,7 +305,6 @@ fn binary_fingerprint() -> Option<String> {
     Some(sha256_hex(key.as_bytes()))
 }
 
-#[doc = " Zero-`serde_json` length-prefixed binary cache key builder."]
 #[derive(Default)]
 pub(crate) struct KeyBuilder(Vec<u8>);
 
@@ -441,7 +435,6 @@ impl Entry {
         }
     }
 
-    #[doc = " Reads a raw key-bound binary record `[hash (64B)][payload]` with one SHA-256 pass."]
     pub(crate) fn read_raw(&self) -> Option<Vec<u8>> {
         let payload = self.read_raw_checked();
         self.record_stats(payload.is_some());
@@ -466,7 +459,6 @@ impl Entry {
         Some(buf.split_off(HASH_HEX_LEN))
     }
 
-    #[doc = " Writes a raw key-bound binary record `[hash (64B)][payload]` with one SHA-256 pass."]
     pub(crate) fn write_raw(&self, payload: &[u8]) {
         let Some(key) = self.key_bytes() else {
             return;
@@ -498,7 +490,6 @@ impl Entry {
         ));
     }
 
-    #[doc = " Reads a raw binary [`CommandOutput`] record `[exit_code][stderr_len][hash][stderr][stdout]`."]
     pub(crate) fn read_command_output(&self) -> Option<crate::authoring::CommandOutput> {
         let output = self.read_command_output_checked();
         self.record_stats(output.is_some());
@@ -543,7 +534,6 @@ impl Entry {
         })
     }
 
-    #[doc = " Writes a raw binary [`CommandOutput`] record `[exit_code][stderr_len][hash][stderr][stdout]`."]
     pub(crate) fn write_command_output(&self, output: &crate::authoring::CommandOutput) {
         let Some(key) = self.key_bytes() else {
             return;
@@ -604,8 +594,6 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
     builder.recursive(true).create(path)
 }
 
-#[doc = " Retain exact JSON spelling. Some checker inputs include exact numeric tokens and diagnostics"]
-#[doc = " whose output depends on the original envelope, so a lossy Value hash is insufficient."]
 pub(crate) fn json_key(text: &str) -> Option<String> {
     let size = u64::try_from(text.len()).ok()?;
     (size <= MAX_ENTRY_BYTES).then(|| sha256_hex(text.as_bytes()))

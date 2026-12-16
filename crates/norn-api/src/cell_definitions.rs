@@ -1,33 +1,3 @@
-#![doc = " HOST-INSTALL-1: change a running cell's kernel definitions, plan first."]
-#![doc = ""]
-#![doc = " `POST /v1/cell/definitions:plan` and `POST /v1/cell/definitions:apply`"]
-#![doc = " take a pack's artifacts (none in a reserved namespace) and admit them over"]
-#![doc = " the cell's active set the way an install does ([`kernel_set::admit_over`]):"]
-#![doc = " the retained artifacts, any of the same id replaced by its new version,"]
-#![doc = " re-admitted whole on the base the retained receipt records. Nothing is"]
-#![doc = " removed through this path."]
-#![doc = ""]
-#![doc = " - **Authority** is [`Operation::WriteDefinitions`](crate::authz::Operation::WriteDefinitions) (the grant table's"]
-#![doc = "   definition writers: owner and admin), decided with the explicit scope"]
-#![doc = "   before the body is read. Anyone else gets the one opaque 403."]
-#![doc = " - **A refused set** (the checker's findings, a set the cell cannot serve,"]
-#![doc = "   or live data the new laws break) answers the same refusal from plan and"]
-#![doc = "   apply, and apply writes nothing."]
-#![doc = " - **Live data** (HOST-INSTALL-LIVE-1): the store checks it on every"]
-#![doc = "   install, whatever path installs (this route, the dev host's reload,"]
-#![doc = "   source and upload packs, a seed upgrade). Every stored object whose"]
-#![doc = "   effective law dependencies the candidate changes (its declaration or"]
-#![doc = "   laws, a type it extends, a type a link its laws read reaches) is"]
-#![doc = "   evaluated under the candidate laws on the migration candidate's view"]
-#![doc = "   (materialized defaults, the stored links). A violation, or an object no"]
-#![doc = "   law could be evaluated on, is a finding naming the object, and the set"]
-#![doc = "   is held back: it is never installed over data it would refuse."]
-#![doc = " - **Apply** is compare-and-set on the planned `expectedVersion` and"]
-#![doc = "   installs atomically (`HostStore::install_definitions`: the version, its"]
-#![doc = "   receipt and the ledger event in one transaction) under the model a"]
-#![doc = "   restarted host rebuilds from the retained set (HOST-REOPEN-1). A set"]
-#![doc = "   that is already the active one installs nothing (`unchanged`)."]
-
 mod disclosure;
 mod refusals;
 
@@ -49,35 +19,20 @@ use crate::kernel_set::{self, AdmittedSet, KernelRefusal};
 use crate::refusal::{Refusal, RefusalDiagnostic};
 use crate::scope::ScopeQuery;
 
-#[doc = " The plan route."]
 pub const PLAN_PATH: &str = "/v1/cell/definitions:plan";
-#[doc = " The apply route."]
 pub const APPLY_PATH: &str = "/v1/cell/definitions:apply";
 
-#[doc = " The most stored objects one plan evaluates under the candidate laws; a"]
-#[doc = " change that would need more is refused rather than checked in part (the"]
-#[doc = " store's `MAX_LAW_CHECKED_OBJECTS`, which enforces it)."]
 pub const MAX_CHECKED_OBJECTS: usize = 50_000;
 
-#[doc = " Stable refusal and finding codes."]
 pub mod codes {
-    #[doc = " The submitted definitions are not admissible over the active set (422)."]
     pub const REFUSED: &str = "defs.refused";
-    #[doc = " A stored object the candidate laws refuse (a finding of"]
-    #[doc = " [`LIVE_DATA_REFUSED`])."]
     pub const LIVE_DATA_VIOLATION: &str = "defs.live_data_violation";
-    #[doc = " Stored objects the candidate laws refuse: the set is held back (409)."]
     pub const LIVE_DATA_REFUSED: &str = "defs.live_data_refused";
-    #[doc = " A stored object a candidate law could not be evaluated on (a finding"]
-    #[doc = " of [`LIVE_DATA_REFUSED`]): unchecked is refused, never admitted."]
     pub const LIVE_DATA_UNCHECKED: &str = "defs.live_data_unchecked";
-    #[doc = " More stored objects than one plan evaluates (409)."]
     pub const LIVE_DATA_UNBOUNDED: &str = "defs.live_data_unbounded";
-    #[doc = " The cell has no active definitions to change (409)."]
     pub const NOT_INSTALLED: &str = "defs.not_installed";
 }
 
-#[doc = " The submitted artifacts: artifact envelopes, as the IR defines them."]
 fn submitted_artifacts_schema() -> utoipa::openapi::schema::Array {
     utoipa::openapi::schema::ArrayBuilder::new()
         .items(utoipa::openapi::Ref::from_schema_name(
@@ -199,7 +154,6 @@ fn conflict(code: &str, message: &str, explanation: String) -> Refusal {
     Refusal::new(StatusCode::CONFLICT, code, message, explanation)
 }
 
-#[doc = " The refusal of a store preflight, as a definitions install words it."]
 #[allow(
     clippy::needless_pass_by_value,
     reason = "`map_err` hands the error over by value"
@@ -227,7 +181,6 @@ fn preflight_refusal(error: CellError) -> Refusal {
     unservable(error.to_string())
 }
 
-#[doc = " A checked submission: what it admits to, and its plan."]
 struct Candidate {
     disclosure_catalog: Option<norn_checker::EffectiveCatalog>,
     admitted: AdmittedSet,
@@ -256,8 +209,6 @@ fn planned(artifact: &ArtifactEnvelope, from: Option<&ArtifactEnvelope>) -> Plan
     }
 }
 
-#[doc = " The submission's request and its own artifacts: bounded, decoded, none"]
-#[doc = " reserved, none repeated, each scoped inside the cell."]
 fn submission<E: SqlEngine>(
     host: &DevHost<E>,
     body: &str,
@@ -303,7 +254,6 @@ fn submission<E: SqlEngine>(
     Ok((request, tenant))
 }
 
-#[doc = " The submitted artifacts against the active ones: added, replaced, identical."]
 #[allow(clippy::type_complexity, reason = "the three lists of a plan")]
 fn diff(
     tenant: &[ArtifactEnvelope],

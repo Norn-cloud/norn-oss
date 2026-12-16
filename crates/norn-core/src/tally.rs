@@ -1,29 +1,3 @@
-#![doc = " `Op::Tally`: count the items of a list that pass an optional single-field"]
-#![doc = " filter, or compare their exact sum with an outer scalar."]
-#![doc = ""]
-#![doc = " Contract shared by [`analyze`] and [`evaluate`]:"]
-#![doc = " - The list operand is a list of at most `hard_collection_max_items` items."]
-#![doc = "   A filter projects one non-optional scalar record member of each item by"]
-#![doc = "   reference and compares it with a non-optional outer scalar: numbers of"]
-#![doc = "   one unit, dates, instants and durations under every comparison; bools,"]
-#![doc = "   texts, enums and currencies under equality only."]
-#![doc = " - `Count` returns `Int` in `0..=max_len` into a binding declared `Int`."]
-#![doc = " - `SumCompare` returns `Bool` into a binding declared `Bool`."]
-#![doc = " - `SumCompare` sums one numeric term per passing item, a named record"]
-#![doc = "   member or the item itself, exactly at the term's fixed scale with no"]
-#![doc = "   rounding or narrowing, and compares the total with a numeric outer scalar"]
-#![doc = "   of the same unit across scales. An empty sum is exact zero."]
-#![doc = " - Every term fits: at most `10_000` terms of magnitude at most `2^96 - 1`"]
-#![doc = "   stay inside `i128`, so a tally never traps."]
-#![doc = " - Fuel is precharged once through the binding's static cost: `max_len`"]
-#![doc = "   times one unit per item, plus the filter's operand weights when present,"]
-#![doc = "   plus one unit per summed term."]
-#![doc = " - Admission refuses non-list operands, non-record items under a field"]
-#![doc = "   projection, missing members, incomparable or non-numeric operands, unit"]
-#![doc = "   mismatches and a measure operand that disagrees with its measure. The"]
-#![doc = "   evaluator treats any of these at run time as a broken admission"]
-#![doc = "   invariant."]
-
 use std::cmp::Ordering;
 
 use norn_ir::ValueLimits;
@@ -45,7 +19,6 @@ const _: () = assert!(
     "an exact tally sum must fit in i128"
 );
 
-#[doc = " The outer scalar a measure compares against, if any."]
 pub(crate) const fn measure_rhs(measure: &TallyMeasure) -> Option<ValueId> {
     match measure {
         TallyMeasure::Count {} => None,
@@ -108,7 +81,6 @@ fn member<'a>(elem: &'a Abs, field: &str) -> Result<&'a Abs, String> {
         .ok_or_else(|| format!("tally items have no member {field}"))
 }
 
-#[doc = " The abstraction of a tally and its fuel beyond the binding's own."]
 pub(crate) fn analyze(
     out: &CoreType,
     list: &Abs,
@@ -180,7 +152,6 @@ fn passes(item: &Value, filter: Option<(&CompiledTallyFilter, &Value)>) -> Resul
     Ok(holds(filter.cmp, order))
 }
 
-#[doc = " The tally of `list`, borrowing every item and projected member."]
 pub(crate) fn evaluate(
     list: &Value,
     filter: Option<(&CompiledTallyFilter, &Value)>,

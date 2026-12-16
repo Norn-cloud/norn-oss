@@ -1,6 +1,3 @@
-#![doc = " Elastic bounded fan-out coordinator and deterministic partial-aggregate merger"]
-#![doc = " with partition-ID retry deduplication and fail-closed partial failure semantics."]
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -22,27 +19,13 @@ use super::verified_store::{RemoteIoSnapshot, VerifiedRangeCache};
 
 const PARTITION_TABLE_NAME: &str = "__norn_part";
 
-#[doc = " Decomposable aggregate operation eligible for parallel partition fan-out."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum DecomposableAgg {
-    #[doc = " Total row count (`COUNT(*)`)."]
     Count,
-    #[doc = " Exact 64-bit signed integer sum (`SUM(column)`)."]
-    SumInt64 {
-        #[doc = " Target column name."]
-        column: String,
-    },
-    #[doc = " Exact 64-bit signed integer minimum (`MIN(column)`)."]
-    MinInt64 {
-        #[doc = " Target column name."]
-        column: String,
-    },
-    #[doc = " Exact 64-bit signed integer maximum (`MAX(column)`)."]
-    MaxInt64 {
-        #[doc = " Target column name."]
-        column: String,
-    },
+    SumInt64 { column: String },
+    MinInt64 { column: String },
+    MaxInt64 { column: String },
 }
 
 impl DecomposableAgg {
@@ -101,19 +84,14 @@ impl DecomposableAgg {
     }
 }
 
-#[doc = " Complete decomposable aggregate query dispatched by [`FanOutCoordinator`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FanOutAggQuery {
-    #[doc = " Decomposable aggregate operation."]
     pub agg: DecomposableAgg,
-    #[doc = " Optional grouping column name (`GROUP BY`)."]
     pub group_by: Option<String>,
-    #[doc = " Optional read-only SQL `WHERE` predicate applied per partition."]
     pub filter_sql: Option<String>,
 }
 
 impl FanOutAggQuery {
-    #[doc = " Construct an ungrouped [`FanOutAggQuery`]."]
     #[must_use]
     pub const fn new(agg: DecomposableAgg) -> Self {
         Self {
@@ -123,14 +101,12 @@ impl FanOutAggQuery {
         }
     }
 
-    #[doc = " Attach a `GROUP BY` column."]
     #[must_use]
     pub fn with_group_by(mut self, column: impl Into<String>) -> Self {
         self.group_by = Some(column.into());
         self
     }
 
-    #[doc = " Attach an optional read-only SQL `WHERE` filter."]
     #[must_use]
     pub fn with_filter_sql(mut self, predicate: impl Into<String>) -> Self {
         self.filter_sql = Some(predicate.into());
@@ -174,30 +150,13 @@ impl FanOutAggQuery {
     }
 }
 
-#[doc = " Scalar aggregate bucket value for one group key."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AggValue {
-    #[doc = " Exact unsigned row count."]
-    Count {
-        #[doc = " Row count."]
-        value: u64,
-    },
-    #[doc = " Exact signed integer sum (`None` when all values are null or empty)."]
-    SumInt64 {
-        #[doc = " Sum value."]
-        value: Option<i64>,
-    },
-    #[doc = " Exact signed integer minimum (`None` when all values are null or empty)."]
-    MinInt64 {
-        #[doc = " Minimum value."]
-        value: Option<i64>,
-    },
-    #[doc = " Exact signed integer maximum (`None` when all values are null or empty)."]
-    MaxInt64 {
-        #[doc = " Maximum value."]
-        value: Option<i64>,
-    },
+    Count { value: u64 },
+    SumInt64 { value: Option<i64> },
+    MinInt64 { value: Option<i64> },
+    MaxInt64 { value: Option<i64> },
 }
 
 impl AggValue {
@@ -244,49 +203,31 @@ impl AggValue {
     }
 }
 
-#[doc = " One deterministic work unit assigned to a fan-out worker."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartitionTask {
-    #[doc = " Stable zero-based partition identifier used to deduplicate retried executions."]
     pub partition_id: u32,
-    #[doc = " Manifest-verified segments owned exclusively by this partition."]
     pub segments: Vec<RemoteSegment>,
 }
 
-#[doc = " Partial aggregate computed by one partition worker."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartialAggregate {
-    #[doc = " Stable partition identifier."]
     pub partition_id: u32,
-    #[doc = " Aggregate operation computed by this partition."]
     pub agg: DecomposableAgg,
-    #[doc = " Optional grouping column name."]
     pub group_by: Option<String>,
-    #[doc = " Per-group partial values (`None` key for ungrouped aggregates)."]
     pub groups: BTreeMap<Option<String>, AggValue>,
-    #[doc = " Remote I/O telemetry captured while executing this partition."]
     pub telemetry: RemoteIoSnapshot,
 }
 
-#[doc = " Deterministically merged aggregate across all deduplicated partitions."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergedAggregate {
-    #[doc = " Aggregate operation."]
     pub agg: DecomposableAgg,
-    #[doc = " Optional grouping column name."]
     pub group_by: Option<String>,
-    #[doc = " Merged aggregate values per group key in canonical sorted order."]
     pub groups: BTreeMap<Option<String>, AggValue>,
-    #[doc = " Sorted list of distinct partition IDs included in this merge."]
     pub merged_partitions: Vec<u32>,
-    #[doc = " Number of duplicate retried `partition_id` partials deduplicated."]
     pub deduplicated_retries: u64,
-    #[doc = " Combined remote I/O telemetry across all merged partitions."]
     pub telemetry: RemoteIoSnapshot,
 }
 
-#[doc = " Deterministically partition `segments` across at most `max_partitions` non-empty"]
-#[doc = " [`PartitionTask`]s so each segment appears in exactly one partition."]
 #[must_use]
 pub fn partition_segments(segments: &[RemoteSegment], max_partitions: u32) -> Vec<PartitionTask> {
     if segments.is_empty() {
@@ -313,9 +254,6 @@ pub fn partition_segments(segments: &[RemoteSegment], max_partitions: u32) -> Ve
     tasks
 }
 
-#[doc = " Deterministically merge `partials`, deduplicating retried `partition_id`s so retried"]
-#[doc = " workers never double-count. Fails closed if `partials` is empty, mismatched, or if a"]
-#[doc = " retried `partition_id` reports conflicting partial values."]
 pub fn merge_partials(partials: &[PartialAggregate]) -> Result<MergedAggregate, RemoteLakeError> {
     let Some(first) = partials.first() else {
         return Err(RemoteLakeError::FanOut(
@@ -385,8 +323,6 @@ pub fn merge_partials(partials: &[PartialAggregate]) -> Result<MergedAggregate, 
     })
 }
 
-#[doc = " Bounded concurrent fan-out coordinator executing decomposable aggregates across"]
-#[doc = " manifest-partitioned [`RemoteLakeExecutor`] workers."]
 pub struct FanOutCoordinator {
     inner_store: Arc<dyn ObjectStore>,
     cache: Arc<VerifiedRangeCache>,
@@ -404,7 +340,6 @@ impl fmt::Debug for FanOutCoordinator {
 }
 
 impl FanOutCoordinator {
-    #[doc = " Construct a [`FanOutCoordinator`] backed by [`ParquetFormatAdapter`]."]
     pub fn new(
         inner_store: Arc<dyn ObjectStore>,
         cache: Arc<VerifiedRangeCache>,
@@ -418,7 +353,6 @@ impl FanOutCoordinator {
         )
     }
 
-    #[doc = " Construct a [`FanOutCoordinator`] with a custom [`FormatAdapter`]."]
     pub fn with_format_adapter(
         inner_store: Arc<dyn ObjectStore>,
         cache: Arc<VerifiedRangeCache>,
@@ -434,11 +368,6 @@ impl FanOutCoordinator {
         })
     }
 
-    #[doc = " Partition `manifest`'s segments across at most `budget.max_concurrency` concurrent"]
-    #[doc = " bounded workers, execute each partition, and deterministically merge the partials."]
-    #[doc = ""]
-    #[doc = " Fails closed if ANY partition errors, times out, or fails integrity verification —"]
-    #[doc = " never returning incomplete aggregates."]
     pub async fn execute(
         &self,
         manifest: &RemoteLakeManifest,

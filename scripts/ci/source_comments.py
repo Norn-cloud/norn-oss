@@ -1,3 +1,4 @@
+import ast
 import re
 import subprocess
 import sys
@@ -6,6 +7,14 @@ from pathlib import Path
 
 
 def python_comments(path):
+    tree = ast.parse(path.read_bytes(), filename=str(path))
+    docstrings = {node.body[0] for node in ast.walk(tree) if isinstance(
+        node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+    ) and node.body}
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Expr) and node not in docstrings
+                and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
+            yield node.lineno
     with path.open("rb") as stream:
         for token in tokenize.tokenize(stream.readline):
             if token.type != tokenize.COMMENT:

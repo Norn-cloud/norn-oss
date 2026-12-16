@@ -12,11 +12,6 @@ use crate::host::GuardView;
 use crate::store::{GuardedError, MAIN_WORLD};
 use crate::{CellError, CommitBatch, HostReader, HostStore};
 
-#[doc = " The commitment actor over an admitted, identity-bound SQLite cell."]
-#[doc = ""]
-#[doc = " The host authenticates the current owner tokens and dispatches committed messages."]
-#[doc = " A restored physical snapshot must be opened under a token from the lease authority;"]
-#[doc = " an old copy cannot determine that a newer copy has been activated elsewhere."]
 pub struct NornCell<E: SqlEngine = DefaultEngine> {
     store: HostStore<E>,
     scope: String,
@@ -25,9 +20,6 @@ pub struct NornCell<E: SqlEngine = DefaultEngine> {
 }
 
 impl<E: SqlEngine> NornCell<E> {
-    #[doc = " Open an actor on an admitted cell store. Its identity and committed fence"]
-    #[doc = " must match the owner. An export replay can reconstruct federation indexes"]
-    #[doc = " from the same ledger events as a native SQLite snapshot."]
     pub fn open(
         mut store: HostStore<E>,
         scope: String,
@@ -52,8 +44,6 @@ impl<E: SqlEngine> NornCell<E> {
         })
     }
 
-    #[doc = " Capture after the last operation the host intends to acknowledge."]
-    #[doc = " Keep this value independently of the snapshot and under the same lease."]
     pub fn recovery_checkpoint(&self) -> Result<RecoveryCheckpoint, FederationError> {
         let head = self
             .observe(|reader| reader.verify_ledger().map_err(FederationError::Store))?
@@ -66,10 +56,6 @@ impl<E: SqlEngine> NornCell<E> {
         })
     }
 
-    #[doc = " Check a restored actor before exposing it under an exclusive lease."]
-    #[doc = " Recheck the entire ledger and require the acknowledged prefix to anchor"]
-    #[doc = " that same snapshot. A newer suffix is permitted. A disconnected host"]
-    #[doc = " still needs an external lease authority to exclude other writers."]
     pub fn verify_recovery(&self, checkpoint: &RecoveryCheckpoint) -> Result<(), FederationError> {
         if checkpoint.owner != self.owner {
             return Err(FederationError::StaleOwnership);
@@ -92,11 +78,6 @@ impl<E: SqlEngine> NornCell<E> {
         Ok(())
     }
 
-    #[doc = " Restore the actor indexes under the host's exclusive lease. The ledger"]
-    #[doc = " and externally retained checkpoint are authoritative even if a snapshot"]
-    #[doc = " lost pending messages or contains stale quota and deduplication rows."]
-    #[doc = " # Errors"]
-    #[doc = " Rolls back on a disconnected prefix, invalid event, or inactive owner."]
     pub fn recover(&mut self, checkpoint: &RecoveryCheckpoint) -> Result<(), FederationError> {
         self.store.conn.transaction(|| {
             self.verify_recovery(checkpoint)?;
@@ -105,15 +86,11 @@ impl<E: SqlEngine> NornCell<E> {
         })
     }
 
-    #[doc = " The ownership token this handle was opened with. A rotation or fence"]
-    #[doc = " invalidates the handle. Reopen using the successor generation."]
     #[must_use]
     pub const fn ownership(&self) -> &CellOwnership {
         &self.owner
     }
 
-    #[doc = " Submit an authorized local actor command at trusted logical time."]
-    #[doc = " A retry with the same request key and command returns its original receipt."]
     pub fn submit(
         &mut self,
         key: u64,
@@ -129,8 +106,6 @@ impl<E: SqlEngine> NornCell<E> {
         )
     }
 
-    #[doc = " Retire exactly the durable envelope covered by a host-authenticated reply."]
-    #[doc = " The immutable outbox and the transport retry namespace survive restore."]
     pub fn acknowledge(
         &mut self,
         now: u64,
@@ -152,7 +127,6 @@ impl<E: SqlEngine> NornCell<E> {
         )
     }
 
-    #[doc = " Earliest unresolved reservation for which this actor is the deciding target."]
     pub fn next_expiry(&self) -> Result<Option<u64>, FederationError> {
         Ok(self
             .expiring(1)?
@@ -166,8 +140,6 @@ impl<E: SqlEngine> NornCell<E> {
             .value)
     }
 
-    #[doc = " Reconstruct target timers from committed reservations. Each expiry and"]
-    #[doc = " its return message are a single commit. A failed item stays due."]
     pub fn expire_due(&mut self, now: u64, limit: u32) -> Result<u32, FederationError> {
         let mut count = 0_u32;
         for message in self.expiring(limit)? {
@@ -190,8 +162,6 @@ impl<E: SqlEngine> NornCell<E> {
         Ok(count)
     }
 
-    #[doc = " Receive authenticated committed bytes from a peer's current owner. The"]
-    #[doc = " transport must bind `sender` to the sender's live lease and to these bytes."]
     pub fn receive(
         &mut self,
         now: u64,
@@ -212,7 +182,6 @@ impl<E: SqlEngine> NornCell<E> {
         self.run(now, &Request::Incoming(message))
     }
 
-    #[doc = " Read cell facts and their exact commit frontier from one SQLite snapshot."]
     pub fn read<T>(
         &self,
         query: impl FnOnce(&HostReader<'_, E>) -> Result<T, CellError>,
@@ -220,7 +189,6 @@ impl<E: SqlEngine> NornCell<E> {
         self.observe(|reader| query(reader).map_err(FederationError::Store))
     }
 
-    #[doc = " Read this cell's quota and the exact frontier of the observation."]
     pub fn allocation(
         &self,
         budget: &EscrowId,
@@ -228,7 +196,6 @@ impl<E: SqlEngine> NornCell<E> {
         self.observe(|reader| decision::quota(reader.conn, budget))
     }
 
-    #[doc = " Read this cell's known commitment state and its exact observed frontier."]
     pub fn commitment(
         &self,
         id: &CommitmentId,
@@ -236,7 +203,6 @@ impl<E: SqlEngine> NornCell<E> {
         self.observe(|reader| Ok(storage::reservation(reader.conn, id)?.map(|record| record.state)))
     }
 
-    #[doc = " Page unacknowledged committed messages in ascending sender sequence."]
     pub fn outbox(
         &self,
         after: u64,
@@ -245,7 +211,6 @@ impl<E: SqlEngine> NornCell<E> {
         self.observe(|reader| Ok(storage::pending(reader.conn, after, limit)?))
     }
 
-    #[doc = " Inspect a handoff while its source is fenced."]
     pub fn handoff(&self) -> Result<CellSplitHandoff, FederationError> {
         self.store.read().check_live()?;
         let lease = storage::lease(&self.store.conn)?;
@@ -368,8 +333,6 @@ impl<E: SqlEngine> NornCell<E> {
 
 #[cfg(feature = "native")]
 impl NornCell<crate::engine::NativeEngine> {
-    #[doc = " Copy the committed SQLite store, including ownership, quota, inbox and outbox."]
-    #[doc = " During handoff the caller copies the fenced source before marking it copied."]
     pub fn backup_to_file(&self, path: &std::path::Path) -> Result<(), FederationError> {
         if let CellSplitHandoff::HandedOff(target) = self.handoff()? {
             return Err(FederationError::Redirect(target));

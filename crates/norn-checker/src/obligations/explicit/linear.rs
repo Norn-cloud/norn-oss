@@ -1,5 +1,3 @@
-#![doc = " Linear DNF lowering and feasibility facade backed by [`crate::obligations::solver`]."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) use super::super::solver::Affine;

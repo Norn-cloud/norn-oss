@@ -1,28 +1,3 @@
-#![doc = " Partial-order reduction from ground frame independence."]
-#![doc = ""]
-#![doc = " Two steps are dependent when either writes a location the other reads or"]
-#![doc = " writes, either changes the claim (and so the existence) of an object the"]
-#![doc = " other touches, or both touch the locations of one law. The connected"]
-#![doc = " components of that relation over every ground step, enabled or not, are"]
-#![doc = " independent subsystems: a step outside a component can neither enable,"]
-#![doc = " disable nor commute badly with one inside it, so the enabled steps of one"]
-#![doc = " component form a persistent set. Each law's locations lie inside a single"]
-#![doc = " component, so a law is checked in every local state its component reaches."]
-#![doc = ""]
-#![doc = " A state explores only one component's enabled steps (its ample set) when"]
-#![doc = " no other choice is required:"]
-#![doc = ""]
-#![doc = " - C0: the set is non-empty exactly when some step is enabled;"]
-#![doc = " - C1: the set is persistent (component closure);"]
-#![doc = " - C2: no step in it changes a linear claim, the only proposition the"]
-#![doc = "   obligation checks observe;"]
-#![doc = " - C3: every successor it reaches is new to the search, so every cycle of"]
-#![doc = "   the reduced graph passes through a fully expanded state (the last state"]
-#![doc = "   of a cycle that breadth-first search expands has an already-visited"]
-#![doc = "   successor on the cycle)."]
-#![doc = ""]
-#![doc = " Object ids are never permuted: no symmetry reduction is applied."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::PropertyId;
@@ -33,7 +8,6 @@ use crate::bitset::BitSet;
 use crate::explore::Step;
 use crate::model::{ActionModel, LawSpec, McError, McModel, binding};
 
-#[doc = " What part of an object a location is."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Slot {
     Claim,
@@ -41,7 +15,6 @@ pub(crate) enum Slot {
     Field(PropertyId),
 }
 
-#[doc = " One ground location."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Loc {
     object: ClaimRef,
@@ -57,7 +30,6 @@ impl Loc {
     }
 }
 
-#[doc = " A step's frame over ground locations and the claims it changes."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct GroundFrame {
     reads: BTreeSet<Loc>,
@@ -65,7 +37,6 @@ pub(crate) struct GroundFrame {
     pub(crate) claims: BTreeSet<ClaimRef>,
 }
 
-#[doc = " Compact bitset encoding of a [`GroundFrame`] for allocation-free conflict tests."]
 #[derive(Debug, Default)]
 struct BitFrame {
     reads_or_writes: BitSet,
@@ -139,7 +110,6 @@ pub(crate) fn ground(model: &McModel, step: &Step<'_>) -> Result<GroundFrame, Mc
     }
 }
 
-#[doc = " The ground locations a law reads, including each object's existence."]
 pub(crate) fn law_locs(law: &LawSpec) -> BTreeSet<Loc> {
     match law {
         LawSpec::Invariant {
@@ -252,8 +222,6 @@ impl UnionFind {
     }
 }
 
-#[doc = " The dependence component of every step and the total number of components,"]
-#[doc = " computed via inverted location/object/law lists + Union-Find in near-linear time."]
 #[allow(
     clippy::too_many_lines,
     reason = "single-pass inverted index + union-find dependence component construction"
@@ -417,8 +385,6 @@ pub(crate) fn components(frames: &[GroundFrame], laws: &[BTreeSet<Loc>]) -> (Vec
     (map, next_id)
 }
 
-#[doc = " For each ground step, the indices of laws whose read frame intersects the"]
-#[doc = " step's write or claim frame (the only laws that step can newly violate)."]
 pub(crate) fn laws_by_step(frames: &[GroundFrame], laws: &[BTreeSet<Loc>]) -> Vec<Vec<usize>> {
     let mut loc_ids: BTreeMap<&Loc, usize> = BTreeMap::new();
     let mut obj_ids: BTreeMap<&ClaimRef, usize> = BTreeMap::new();
@@ -470,11 +436,6 @@ pub(crate) fn laws_by_step(frames: &[GroundFrame], laws: &[BTreeSet<Loc>]) -> Ve
     result
 }
 
-#[doc = " Whether two actions of `model` are independent."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " [`McError`] when either action is unknown or malformed."]
 pub fn independent(model: &McModel, a: &str, b: &str) -> Result<bool, McError> {
     let laws: Vec<_> = model.laws.iter().map(law_locs).collect();
     let left = ground_action(model, model.action(a)?)?;

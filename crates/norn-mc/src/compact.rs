@@ -1,10 +1,3 @@
-#![doc = " Bit-packed flat state representation for `norn-mc`."]
-#![doc = ""]
-#![doc = " Packs every object's presence + [`ClaimStatus`], bounded lifecycle clock, and"]
-#![doc = " bounded fields into a fixed-width `[u64; W]` slice stored contiguously in a"]
-#![doc = " single `Vec<u64>` arena. Counterexamples are decoded back to exact [`McState`]"]
-#![doc = " values and verified by replay through `norn-core`."]
-
 use std::collections::BTreeMap;
 
 use norn_ir::PropertyId;
@@ -31,14 +24,12 @@ struct PackedField {
 #[derive(Debug, Clone)]
 struct PackedObject {
     claim: ClaimRef,
-    #[doc = " 2 bits: 0 = Absent, 1 = Live, 2 = Pinned, 3 = Consumed."]
     claim_bit_offset: usize,
     clock_bit_offset: usize,
     clock_bit_width: u32,
     fields: Vec<PackedField>,
 }
 
-#[doc = " Static bit-packing schema derived once per compiled [`McModel`]."]
 #[derive(Debug, Clone)]
 pub(crate) struct CompactLayout {
     objects: Vec<PackedObject>,
@@ -194,7 +185,6 @@ impl CompactLayout {
             .all(|claim| self.object_index.contains_key(claim))
     }
 
-    #[doc = " Encode `state` into `out` (must have length `words_per_state`)."]
     pub(crate) fn encode(&self, state: &McState, out: &mut [u64]) {
         out.fill(0);
         for obj in &self.objects {
@@ -234,7 +224,6 @@ impl CompactLayout {
         }
     }
 
-    #[doc = " Decode a packed `[u64; W]` slice back into an exact [`McState`]."]
     pub(crate) fn decode(&self, words: &[u64]) -> McState {
         let mut state = McState::default();
         for obj in &self.objects {
@@ -274,7 +263,6 @@ impl CompactLayout {
         state
     }
 
-    #[doc = " O(1) check whether `obj_id` is present and not consumed, without decoding `McState`."]
     pub(crate) fn is_undischarged(&self, words: &[u64], obj_id: usize) -> bool {
         let Some(obj) = self.objects.get(obj_id) else {
             return false;
@@ -284,7 +272,6 @@ impl CompactLayout {
     }
 }
 
-#[doc = " Fast deterministic `SplitMix64` hash over a packed `&[u64]` state slice."]
 #[inline]
 pub(crate) fn hash_words(words: &[u64]) -> u64 {
     let mut hash = 0x9e37_79b9_7f4a_7c15_u64 ^ u64::try_from(words.len()).unwrap_or(0);

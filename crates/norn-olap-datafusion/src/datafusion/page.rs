@@ -99,8 +99,6 @@ impl Input {
         }
     }
 
-    #[doc = " Build the unvalidated population `DataFrame` plus optional `(scope, model, excluded)`"]
-    #[doc = " expressions so callers can validate & paginate in a single `MIRROR_INTERVALS` pass."]
     async fn population(&self, ctx: &SessionContext) -> Outcome<(DataFrame, bool)> {
         match &self.source {
             InputFiles::Dataset(files) => {

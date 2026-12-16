@@ -29,6 +29,7 @@ import {
   type StateStoreShape,
 } from "./state.ts"
 
+/** Required fields: `listKeys`, `getRecord`, `putRecord`, `deleteRecord`. */
 export interface NornCellEntityAdapter {
   readonly listKeys: (prefix: string) => Effect.Effect<readonly string[], unknown>
   readonly getRecord: (key: string) => Effect.Effect<unknown, unknown>
@@ -151,6 +152,7 @@ export function makeNornCellStateStore(adapter: NornCellEntityAdapter): {
   }
 }
 
+/** Required fields: `operationId`, `tenant`, `world`, `run`, `attempt`, `deadlineMillis`, `fencing`, `signal`. */
 export interface ReconcilePerformerContext {
   readonly operationId: string
   readonly tenant: string
@@ -164,6 +166,7 @@ export interface ReconcilePerformerContext {
 
 export type ReconcileOperation = "plan" | "apply" | "destroy" | "drift-detect" | "drift-repair"
 
+/** Required fields: `op`, `stack`, `stage`. Optional fields: `force`, `include`, `exclude`, `only`. */
 export interface ReconcilePerformerInput {
   readonly op: ReconcileOperation
   readonly stack: string
@@ -174,6 +177,7 @@ export interface ReconcilePerformerInput {
   readonly only?: readonly FQN[] | undefined
 }
 
+/** Required fields: `op`, `stack`, `stage`, `operationId`, `eventCount`. Optional fields: `plannedResources`, `plannedDeletions`, `convergedRounds`, `driftedCount`, `missingCount`, `repairedCount`, `recreatedCount`. */
 export interface ReconcilePerformerSummary {
   readonly op: ReconcileOperation
   readonly stack: string
@@ -240,6 +244,7 @@ function toTerminalPerformerError(error: unknown): ReconcilePerformerError | und
   return undefined
 }
 
+/** Required fields: `id`, `version`, `manifest`, `resolveSpec`. Optional fields: `applyOptions`. */
 export interface ReconcilePerformerConfig {
   readonly id: string
   readonly version: string
@@ -391,11 +396,13 @@ export class FencingMismatchError extends Data.TaggedError("FencingMismatchError
   readonly message: string
 }> {}
 
+/** Required fields: `epoch`, `token`. */
 export interface ActorFencing {
   readonly epoch: number
   readonly token: string
 }
 
+/** Required fields: `actorId`, `busy`, `currentOp`, `lastEpoch`, `lastToken`, `lastCompletedAtMillis`, `totalRuns`, `listenerErrors`. */
 export interface ReconcilerActorStatus {
   readonly actorId: string
   readonly busy: boolean
@@ -409,6 +416,7 @@ export interface ReconcilerActorStatus {
 
 export type ReconcileEventListener = (event: ReconcileEvent) => void
 
+/** Required fields: `actorId`, `status`, `subscribe`, `plan`, `apply`, `destroy`, `driftDetect`, `driftRepair`. */
 export interface ReconcilerActor {
   readonly actorId: string
   readonly status: Effect.Effect<ReconcilerActorStatus>

@@ -1,19 +1,3 @@
-#![doc = " Immutable trustworthy v2 creator-stamp analysis for `RED-TEAM-1` `SoD`."]
-#![doc = ""]
-#![doc = " A property `P` on object type `T` is credited as an immutable host-identity"]
-#![doc = " creator stamp only when:"]
-#![doc = ""]
-#![doc = " 1. `P` is a non-nullable stored text property on `T` with no default,"]
-#![doc = "    computed expression, key role, or lifecycle role."]
-#![doc = " 2. At least one pure v2 `produce` binding creates `T`, and every `produce`"]
-#![doc = "    binding of `T` writes `P` once from the exact verified host parameter"]
-#![doc = "    `__norn_actor_id` (declared as text in `systemParams` and absent from"]
-#![doc = "    `inputSchema`)."]
-#![doc = " 3. No other action (v1, v2 non-produce mutation, later actor stamp, constant"]
-#![doc = "    overwrite, `ownedRows`, `acceptReceipt`, `transfers`, `synchronousRule`,"]
-#![doc = "    or malformed/ambiguous producer) can produce `T` unstamped or mutate `P`"]
-#![doc = "    on `T` or its inheritance hierarchy."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, CoreEnv};
@@ -54,16 +38,9 @@ pub(super) struct ParsedBindings {
     pub(super) malformed: bool,
 }
 
-#[doc = " Summary of v2 creator-stamp trustworthiness and actor tracking across a set."]
 pub(super) struct V2CreatorAnalysis {
-    #[doc = " Per object type, properties proven to be immutable exact host-identity"]
-    #[doc = " creator stamps across every producer and writer in the artifact set."]
     pub(super) immutable_creator_props: BTreeMap<String, BTreeSet<String>>,
-    #[doc = " Object types carrying any v2 host-actor write or actor-equality guard,"]
-    #[doc = " kept in `protected_creator` so overwrites and caller-supplied stamps"]
-    #[doc = " cannot silence `self_ratifiable_transition`."]
     pub(super) actor_tracked_types: BTreeSet<String>,
-    #[doc = " Object types whose immutability is unproven due to observed/source mappings."]
     pub(super) observed_poisoned_types: BTreeSet<String>,
 }
 
@@ -439,7 +416,6 @@ impl<'a> CreatorAccumulator<'a> {
     }
 }
 
-#[doc = " Computes immutable trustworthy v2 creator stamps and actor-tracked types."]
 pub(super) fn analyze_v2_creators(
     set: &ExtractedSet,
     ambiguous: &BTreeSet<&str>,
@@ -572,8 +548,6 @@ pub(super) fn is_exact_host_actor_let(
         && matches!(entry.ty, CoreType::Text { .. })
 }
 
-#[doc = " Requires a total expression. A narrower text output can only reject the"]
-#[doc = " write with `core.out_of_range`, never truncate the committed actor ID."]
 fn is_exact_host_actor_stamp_rule(
     v2_action: &JsonValue,
     parsed: &ParsedBindings,
@@ -638,8 +612,6 @@ fn eligible_creator_props(set: &ExtractedSet, ty: &norn_ir::ObjectTypeDef) -> BT
         .collect()
 }
 
-#[doc = " Returns `true` when `rule_json` is a total direct copy of a verified host"]
-#[doc = " system audit parameter (`__norn_actor_id`, `__norn_now`, or `__norn_today`)."]
 pub(super) fn is_exact_host_audit_stamp_rule(
     v2_action: &JsonValue,
     parsed: &ParsedBindings,

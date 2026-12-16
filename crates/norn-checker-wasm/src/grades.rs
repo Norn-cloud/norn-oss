@@ -1,6 +1,3 @@
-#![doc = " JSON ABI entry points for `GRADE-1`: per-rule grades and the `norn-checker/grades@1`"]
-#![doc = " sidecar."]
-
 use crate::analysis::parse_proof_context;
 use crate::checker::{AbiError, envelopes_or_invalid, parse_array};
 use norn_checker::TenantLayer;
@@ -64,21 +61,10 @@ fn grading_with_context(
     ))
 }
 
-#[doc = " GRADE-1 per-rule grades for `artifacts_json`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Invalid JSON or undecodable artifact envelopes."]
 pub fn rule_grades_json(artifacts_json: &str) -> Result<String, AbiError> {
     rule_grades_with_context_json(artifacts_json, "null")
 }
 
-#[doc = " GRADE-1 per-rule grades for `artifacts_json` with full checker context"]
-#[doc = " (`base`, `registry`, `tenant`) and Ring-0 proof discharge."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Invalid JSON or undecodable artifact envelopes."]
 pub fn rule_grades_with_context_json(
     artifacts_json: &str,
     context_json: &str,
@@ -108,25 +94,10 @@ fn pin(value: &Value) -> Result<ArtifactRef, AbiError> {
     })
 }
 
-#[doc = " GRADE-1: the `norn-checker/grades@1` sidecar for one check report: the grades of"]
-#[doc = " `artifacts_json`, pinned to the report's `receiptSha256` and the receipt's artifact"]
-#[doc = " digests. The receipt itself is never changed."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Invalid JSON, undecodable envelopes, a report without a receipt, or a sidecar body"]
-#[doc = " outside the Norn1 canonical JSON profile."]
 pub fn grades_sidecar_json(artifacts_json: &str, report_json: &str) -> Result<String, AbiError> {
     grades_sidecar_with_context_json(artifacts_json, "null", report_json)
 }
 
-#[doc = " Context-aware `GRADE-1` sidecar builder merging `context.base` + `context.registry`"]
-#[doc = " and Ring-0 proof evidence."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Invalid JSON, undecodable envelopes, a report without a receipt, or a sidecar body"]
-#[doc = " outside the Norn1 canonical JSON profile."]
 pub fn grades_sidecar_with_context_json(
     artifacts_json: &str,
     context_json: &str,

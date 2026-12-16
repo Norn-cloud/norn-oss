@@ -1,9 +1,3 @@
-#![doc = " Read-only proof obligation summary over admitted artifact sets."]
-#![doc = ""]
-#![doc = " Reuses `norn_checker::obligations` to reconstruct the conservative goal"]
-#![doc = " inventory (`GENERATOR_PROFILE`) without claiming proof or granting"]
-#![doc = " activation authority."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::TenantLayer;
@@ -18,10 +12,8 @@ use serde_json::{Value, json};
 
 use crate::checker::TenantInput;
 
-#[doc = " Format tag of the [`analyze_obligations_json`] summary document."]
 pub const OBLIGATIONS_SUMMARY_FORMAT: &str = "norn-checker/obligations-summary@1";
 
-#[doc = " Maximum number of individual goal entries emitted inline in `goals`."]
 const MAX_SUMMARY_GOALS: usize = 64;
 
 #[derive(Debug, Default, Deserialize)]
@@ -39,17 +31,6 @@ struct ObligationsContextInput {
     flow_source_map: Value,
 }
 
-#[doc = " Generate a read-only, bounded proof obligation summary for an admitted"]
-#[doc = " artifact set and checker context."]
-#[doc = ""]
-#[doc = " Always reports honest status: `\"generated_unproved\"` when obligations were"]
-#[doc = " reconstructed, or `\"unavailable\"` with a `reason` when obligation generation"]
-#[doc = " is refused or exceeds checker budgets. Never claims a law is proved."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns an error string when `artifacts_json` is not a JSON array or"]
-#[doc = " `context_json` is not `null` or a valid checker context object."]
 pub fn analyze_obligations_json(
     artifacts_json: &str,
     context_json: &str,

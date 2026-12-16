@@ -1,6 +1,3 @@
-#![doc = " Proof certificates, outcomes, source origins and the diagnostic witnesses"]
-#![doc = " every v2 finding carries."]
-
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;

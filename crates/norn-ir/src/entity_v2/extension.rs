@@ -4,13 +4,8 @@ use serde::{Deserialize, Serialize};
 use super::link::Link;
 use super::object::{ObjectTypeName, Property};
 
-#[doc = " Grammar of an [`ExtensionNamespace`] (published as the schema `pattern`;"]
-#[doc = " `norn-checker` enforces it): one lower-case alphanumeric segment, without"]
-#[doc = " `_`, so `ns__name` splits unambiguously at its first `__`."]
 pub const EXTENSION_NAMESPACE_PATTERN: &str = r"^[a-z][a-z0-9]*$";
 
-#[doc = " Separator between an extension namespace and a member name"]
-#[doc = " (`acme__loyalty_tier`)."]
 pub const EXTENSION_MEMBER_SEPARATOR: &str = "__";
 
 #[doc = " The namespace a tenant (or a package) adds members under (`acme`)."]
@@ -22,7 +17,6 @@ pub const EXTENSION_MEMBER_SEPARATOR: &str = "__";
 pub struct ExtensionNamespace(#[schemars(regex(pattern = EXTENSION_NAMESPACE_PATTERN))] pub String);
 
 impl ExtensionNamespace {
-    #[doc = " The namespace as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

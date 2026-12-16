@@ -1,10 +1,8 @@
-#![doc = " Text-format checks for translation lowering."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-#[doc = " Text domains supported by both translation lowering and runtime validation."]
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum TextDomain {
@@ -61,7 +59,6 @@ verus! {
     }
 }
 
-#[doc = " Whether every string in the source domain is valid in the target domain."]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("domain_subset")]
     r <==> (forall |is_uuid: bool| domain_contains(source, is_uuid) ==> domain_contains(target, is_uuid)),
@@ -78,7 +75,6 @@ pub(crate) const fn text_format_subset(source: TextDomain, target: TextDomain) -
     }
 }
 
-#[doc = " Select the domain represented by the translation model, if one exists."]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("modeled_text_domain")]
     r == match format {

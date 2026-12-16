@@ -1,17 +1,8 @@
-#![doc = " Typed schedule definitions for `norn.v2/1.0.0` action timers."]
-#![doc = ""]
-#![doc = " Each timer declares either a fixed ISO 8601 duration (`after`) or a typed"]
-#![doc = " deadline (`at`) derived from a bound record (such as the first valid instant"]
-#![doc = " of the local calendar day following an inclusive `date` property in the"]
-#![doc = " declared IANA timezone). Declaring both `after` and `at`, or neither, is"]
-#![doc = " rejected fail-closed."]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::entity_v2::object::PropertyId;
 
-#[doc = " The `payload.type` of an enqueued v2 action timer."]
 pub const ACTION_TIMER_PAYLOAD_TYPE: &str = "norn.action.timer/v1";
 
 #[doc = " Typed deadline derived from a bound object at action commit time."]
@@ -56,33 +47,19 @@ pub struct ActionTimerSpec {
     pub action: String,
 }
 
-#[doc = " Resolved schedule variant after verifying exclusivity of `after` vs `at`."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionTimerSchedule<'a> {
-    #[doc = " Fixed ISO 8601 duration after the commit's logical clock."]
     After(&'a str),
-    #[doc = " Typed deadline derived from a bound object."]
     At(&'a ActionTimerDeadline),
 }
 
-#[doc = " Why an [`ActionTimerSpec`] schedule declaration is ambiguous or missing."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionTimerScheduleError {
-    #[doc = " Neither `after` nor `at` was declared."]
     MissingSchedule,
-    #[doc = " Both `after` and `at` were declared simultaneously."]
     AmbiguousSchedule,
 }
 
 impl ActionTimerSpec {
-    #[doc = " Return the single schedule declared by this timer, refusing missing or"]
-    #[doc = " ambiguous (`after` + `at`) declarations."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " Returns [`ActionTimerScheduleError::MissingSchedule`] if neither `after`"]
-    #[doc = " nor `at` is set, or [`ActionTimerScheduleError::AmbiguousSchedule`] if"]
-    #[doc = " both are set."]
     pub fn schedule(&self) -> Result<ActionTimerSchedule<'_>, ActionTimerScheduleError> {
         match (self.after.as_deref(), self.at.as_ref()) {
             (Some(after), None) => Ok(ActionTimerSchedule::After(after)),

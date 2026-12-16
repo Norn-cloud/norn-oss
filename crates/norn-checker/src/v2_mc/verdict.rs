@@ -1,5 +1,3 @@
-#![doc = " Exploring a grounded model and judging its counterexamples."]
-
 use std::collections::BTreeSet;
 
 use norn_ir::ConsumptionMode;
@@ -14,9 +12,6 @@ use crate::v2_ext::SLOT;
 use crate::v2_ext::codes::{MC_CLAIM_FAULT, MC_DEADLOCK, MC_LAW_VIOLATION, MC_STRANDED_LINEAR};
 
 impl Domain {
-    #[doc = " The first reportable counterexample from any explored initial state,"]
-    #[doc = " compiling the grounded model once and checking safety before stuck states"]
-    #[doc = " in a single BFS pass per initial state."]
     pub(super) fn explore(&self, grounded: &Grounded) -> Option<(Finding, CounterexampleTrace)> {
         let initials = self.initial_states(grounded);
         let extra_objects = initials.iter().flat_map(|state| state.keys());
@@ -87,8 +82,6 @@ impl Domain {
         }
     }
 
-    #[doc = " Report a live linear object, or else an unsettled one, that the stuck"]
-    #[doc = " state at the end of `trace` leaves where no step can ever move it."]
     fn stuck(&self, grounded: &Grounded, trace: &CounterexampleTrace) -> Option<Finding> {
         if trace.lasso_start.is_some() {
             return None;
@@ -149,8 +142,6 @@ impl Domain {
         })
     }
 
-    #[doc = " Whether no step of the domain can ever consume `object` or settle it"]
-    #[doc = " from `state`."]
     fn frozen(&self, grounded: &Grounded, object: &ClaimRef, state: &McState) -> bool {
         let binders: Vec<(&Act, &ResourceBinding)> = self
             .acts
@@ -167,8 +158,6 @@ impl Domain {
         local || !self.movable(&binders, object, state)
     }
 
-    #[doc = " Whether some binding of `binders` may consume `object`, or move its"]
-    #[doc = " lifecycle to a terminal state, ignoring every guard."]
     fn movable(
         &self,
         binders: &[(&Act, &ResourceBinding)],
@@ -230,7 +219,6 @@ impl Domain {
     }
 }
 
-#[doc = " A replayed counterexample of `prepared` from `initial` that passes through no timer."]
 fn counterexample(
     prepared: &PreparedModel<'_>,
     initial: &std::collections::BTreeMap<
@@ -249,7 +237,6 @@ fn counterexample(
     (!timed && prepared.replay_trace(&trace).is_ok()).then_some(*trace)
 }
 
-#[doc = " The lifecycle state `instance` rests in."]
 fn resting(kind: &Kind, instance: &Instance) -> Option<String> {
     let lifecycle = kind.lifecycle.as_ref()?;
     match instance.fields.get(&lifecycle.property) {
@@ -258,7 +245,6 @@ fn resting(kind: &Kind, instance: &Instance) -> Option<String> {
     }
 }
 
-#[doc = " `trace` as its initial state, then each step with the objects it changes."]
 fn render(trace: &CounterexampleTrace) -> String {
     let mut parts = vec![format!("from {}", describe(&trace.initial, None))];
     let mut before = &trace.initial;
@@ -283,7 +269,6 @@ fn render(trace: &CounterexampleTrace) -> String {
     parts.join("; ")
 }
 
-#[doc = " Every object of `state`, or only those that differ from `before`."]
 fn describe(state: &McState, before: Option<&McState>) -> String {
     let mut shown = Vec::new();
     for (object_type, instances) in &state.objects {

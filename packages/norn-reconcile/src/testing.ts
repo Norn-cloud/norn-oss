@@ -33,6 +33,7 @@ import {
   type StateStoreShape,
 } from "./state.ts"
 
+/** Optional fields: `prefix`, `worktree`, `testName`, `nonce`, `maxLength`. */
 export interface WorktreeStageNameOptions {
   readonly prefix?: string | undefined
   readonly worktree?: string | undefined
@@ -93,6 +94,7 @@ export function makeWorktreeStageName(
   })
 }
 
+/** Optional fields: `stack`, `stage`, `worktree`, `testName`, `autoDestroy`, `applyOptions`, `onTeardownError`. */
 export interface ScratchStackOptions {
   readonly stack?: string | undefined
   readonly stage?: string | undefined
@@ -103,6 +105,7 @@ export interface ScratchStackOptions {
   readonly onTeardownError?: ((cause: Cause.Cause<unknown>) => Effect.Effect<void>) | undefined
 }
 
+/** Required fields: `stack`, `stage`, `scope`, `plan`, `apply`, `applySpec`, `destroy`, `detectDrift`, `repairDrift`, `snapshot`, `destroyed`. */
 export interface ScratchStackHandle {
   readonly stack: string
   readonly stage: string
@@ -336,6 +339,7 @@ export type CheckpointTraceStatus =
   | "output"
   | "stack-deleted"
 
+/** Required fields: `seq`, `op`, `fqn`, `status`. Optional fields: `row`. */
 export interface CheckpointTraceEntry {
   readonly seq: number
   readonly op: CheckpointTraceOp
@@ -344,6 +348,7 @@ export interface CheckpointTraceEntry {
   readonly row?: StageStateRow | undefined
 }
 
+/** Optional fields: `atSeq`, `onStatus`, `fqn`, `occurrence`, `phase`. */
 export interface FaultInjectionPolicy {
   readonly atSeq?: number | undefined
   readonly onStatus?: CheckpointTraceStatus | undefined
@@ -352,6 +357,7 @@ export interface FaultInjectionPolicy {
   readonly phase?: CrashPhase | undefined
 }
 
+/** Required fields: `store`, `layer`, `trace`, `didTrip`, `setPolicy`, `resetTrace`. */
 export interface FaultInjectingStateHandle {
   readonly store: StateStoreShape
   readonly layer: Layer.Layer<StateStore>
@@ -526,6 +532,7 @@ export function makeFaultInjectingStateStore(
   })
 }
 
+/** Required fields: `seq`, `phase`, `fqn`, `status`, `crashedAsExpected`, `recovered`, `persistedStatusAtCrash`. */
 export interface CrashSimulationCaseResult {
   readonly seq: number
   readonly phase: CrashPhase
@@ -536,6 +543,7 @@ export interface CrashSimulationCaseResult {
   readonly persistedStatusAtCrash: string | undefined
 }
 
+/** Required fields: `totalCheckpoints`, `observedStatuses`, `cases`, `allRecovered`. */
 export interface CrashSimulationReport {
   readonly totalCheckpoints: number
   readonly observedStatuses: readonly string[]
@@ -543,11 +551,13 @@ export interface CrashSimulationReport {
   readonly allRecovered: boolean
 }
 
+/** Required fields: `providerLayer`. Optional fields: `encryption`. */
 export interface CrashSimulationEnvironment {
   readonly providerLayer: Layer.Layer<ProviderRegistry>
   readonly encryption?: StateEncryptionShape | undefined
 }
 
+/** Required fields: `stack`, `stage`, `createEnv`, `operation`. Optional fields: `setup`, `phases`, `verify`. */
 export interface SimulateCheckpointCrashesOptions {
   readonly stack: string
   readonly stage: string
@@ -792,6 +802,7 @@ export function simulateCheckpointCrashes(
   })
 }
 
+/** Required fields: `providers`. Optional fields: `encryption`, `worktree`, `defaultStack`, `applyOptions`. */
 export interface TestHarnessOptions {
   readonly providers: readonly ProviderInput[]
   readonly encryption?: StateEncryptionShape | undefined
@@ -800,6 +811,7 @@ export interface TestHarnessOptions {
   readonly applyOptions?: ApplyOptions | undefined
 }
 
+/** Required fields: `stateStore`, `layer`, `events`, `snapshot`, `rawSnapshot`, `withScratchStack`. */
 export interface TestHarness {
   readonly stateStore: StateStoreShape
   readonly layer: Layer.Layer<StateStore | ProviderRegistry>

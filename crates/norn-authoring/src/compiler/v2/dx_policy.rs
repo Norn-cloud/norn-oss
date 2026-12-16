@@ -1,12 +1,3 @@
-#![doc = " `Norn.setting`, `Norn.ledger` and `Norn.access`: a domain's effective-dated"]
-#![doc = " parameters, its conserved Ring-0 quantities and its access policies."]
-#![doc = ""]
-#![doc = " A ledger that may not go negative derives a non-negativity law over every"]
-#![doc = " row of its object, lowered to the same structured core program a written"]
-#![doc = " invariant lowers to. An access policy names its roles once; the policy"]
-#![doc = " rules for every action bound to it are derived when the module lowers to"]
-#![doc = " envelopes, so no action is listed twice."]
-
 use std::collections::BTreeMap;
 
 use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath};
@@ -41,7 +32,6 @@ const ACCESS_MEMBERS: [&str; 7] = [
 ];
 const ROW: &str = "row";
 
-#[doc = " Lowers one `Norn.setting(domain, spec)`."]
 pub(super) fn setting_decl(
     scope: &Scope,
     registry: &mut Registry,
@@ -63,7 +53,6 @@ pub(super) fn setting_decl(
     ))
 }
 
-#[doc = " Lowers one `Norn.ledger(domain, spec)` and its non-negativity law."]
 pub(super) fn ledger_decl(
     scope: &Scope,
     registry: &mut Registry,
@@ -82,7 +71,6 @@ pub(super) fn ledger_decl(
     Ok(out)
 }
 
-#[doc = " Lowers one `Norn.access(domain, spec)`."]
 pub(super) fn access_decl(
     scope: &Scope,
     registry: &Registry,
@@ -145,7 +133,6 @@ fn setting(
     })
 }
 
-#[doc = " The core literal of a setting's wire value, padded to a decimal's scale."]
 fn literal(ty: &CoreType, value: &Value) -> Option<Literal> {
     let text = value.as_str().map(str::to_owned);
     match ty {
@@ -174,7 +161,6 @@ fn literal(ty: &CoreType, value: &Value) -> Option<Literal> {
     }
 }
 
-#[doc = " The wire value of a setting literal, checked against its declared type."]
 fn setting_value(scope: &Scope, ty: &CoreType, node: P<Node>) -> Result<Value, CompileError> {
     let out_of_type = || {
         CompileError::new(
@@ -236,7 +222,6 @@ fn setting_value(scope: &Scope, ty: &CoreType, node: P<Node>) -> Result<Value, C
     }
 }
 
-#[doc = " An RFC 3339 UTC instant, or a `YYYY-MM-DD` date taken at its UTC midnight."]
 fn instant(scope: &Scope, node: P<Node>) -> Result<String, CompileError> {
     let text = scope.string(node)?;
     if is_iso_date(text) {
@@ -332,7 +317,6 @@ fn ledger(
     Ok((decl, Some((rule_id, core))))
 }
 
-#[doc = " `row.<quantity> >= 0` as a core program over one row of `object`."]
 fn non_negative(quantity: &str, ty: CoreType) -> CoreProgram {
     let (zero_ty, zero) = if let CoreType::Int(_) = &ty {
         (CoreType::Int(IntRange { lo: 0, hi: 0 }), Literal::Int(0))
@@ -462,7 +446,6 @@ fn role_markings(
     Ok(out)
 }
 
-#[doc = " A `Norn.action` binding declared above, or a qualified action id."]
 pub(super) fn action_ref(
     scope: &Scope,
     registry: &Registry,

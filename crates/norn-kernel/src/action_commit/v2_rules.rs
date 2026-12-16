@@ -1,5 +1,3 @@
-#![doc = " V2 action declarations, policy metadata, admitted rules, and evaluation."]
-
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,11 +43,8 @@ use norn_core::persisted::core;
 #[path = "v2_write_laws.rs"]
 mod write_laws;
 
-#[doc = " Every complete link target set the turn read from the host, by source and link."]
 pub(super) type LinkLog = RefCell<BTreeMap<(FactKey, String), Vec<LinkReadTarget>>>;
 
-#[doc = " Policy metadata a v2 commit checks beyond its action root: markings, links,"]
-#[doc = " write laws, lifecycles, settings, `noOverlap`, timezones and reveal grants."]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct V2Policy {
     pub markings: Vec<MarkingIr>,
@@ -65,8 +60,6 @@ pub struct V2Policy {
     pub timezones: BTreeMap<ObjectTypeName, String>,
 }
 
-#[doc = " `noOverlap`: no two rows of one partition hold overlapping half-open"]
-#[doc = " `[start, end)` intervals."]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct V2NoOverlap {
@@ -77,7 +70,6 @@ pub struct V2NoOverlap {
     pub end: String,
 }
 
-#[doc = " One admitted version of a setting, active on `[from, to)` calendar dates."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct V2Setting {
     pub from: Date,
@@ -85,7 +77,6 @@ pub struct V2Setting {
     pub value: SettingValue,
 }
 
-#[doc = " One lifecycle an object type declares over a property."]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct V2Lifecycle {
     pub property: String,
@@ -96,14 +87,12 @@ pub struct V2Lifecycle {
 }
 
 impl V2Lifecycle {
-    #[doc = " Whether a new row may enter this lifecycle at `state`."]
     #[must_use]
     pub fn starts_at(&self, state: &str) -> bool {
         self.initial.iter().any(|initial| initial == state)
     }
 }
 
-#[doc = " One declared transition of a lifecycle."]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct V2Transition {
     pub id: String,
@@ -177,8 +166,6 @@ fn reject_extension_invariants<'de, D: serde::Deserializer<'de>>(_: D) -> Result
 
 #[derive(Deserialize)]
 struct ObjectExt {
-    #[doc = " Reject the superseded unclassified extension form; invariants now live"]
-    #[doc = " on `EntityIR` object/interface declarations as classified wrappers."]
     #[serde(
         default,
         rename = "invariants",
@@ -207,11 +194,6 @@ struct PolicyWire {
 }
 
 impl V2Policy {
-    #[doc = " The policy of an admitted artifact set, from its entity artifacts,"]
-    #[doc = " with each subtype inheriting its supertype chain's metadata."]
-    #[doc = " # Errors"]
-    #[doc = " An entity whose markings, object type or v2 extension does not decode,"]
-    #[doc = " or a norm the definitions do not ground."]
     pub fn from_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
         crate::normative::bind_norms(artifacts)?;
         let mut policy = Self {
@@ -344,8 +326,6 @@ impl V2Policy {
         Ok(())
     }
 
-    #[doc = " Whether `access` has a `norn.reveal` rule naming some role that"]
-    #[doc = " covers `marking`."]
     fn reveal_granted(&self, access: Option<&str>, marking: &str) -> bool {
         let Some(granted) = access.and_then(|id| self.reveals.get(id)) else {
             return false;
@@ -357,7 +337,6 @@ impl V2Policy {
             .any(|prefix| granted.contains(prefix))
     }
 
-    #[doc = " The object-level markings of `object_type`."]
     pub(super) fn object_label(
         &self,
         catalog: &LabelCatalog,
@@ -369,7 +348,6 @@ impl V2Policy {
             .unwrap_or_default()
     }
 
-    #[doc = " The declared label of `object_type.property`: its own and its object's markings."]
     pub(super) fn label(
         &self,
         catalog: &LabelCatalog,
@@ -434,12 +412,9 @@ pub(super) struct RefusalDecl {
     pub(super) category: RefusalCategory,
 }
 
-#[doc = " The row a path reaches, the stored links it traversed and the row it"]
-#[doc = " stood on before each hop."]
 type Walked = Option<(FactKey, Vec<LinkKey>, Vec<FactKey>)>;
 pub(super) type WrittenLaw<'b> = (&'b Bound, String, Rule);
 pub(super) type Guard = (String, Rule, Vec<(String, Rule)>);
-#[doc = " Each `(row, law)` a commit leaves unchanged ([`law_flow::framed`])."]
 pub(super) type Framed = BTreeSet<(FactKey, String)>;
 
 pub(super) struct Rule {
@@ -447,7 +422,6 @@ pub(super) struct Rule {
     pub(super) id: String,
     pub(super) output: CoreType,
     pub(super) facts: ProgramFacts,
-    #[doc = " Every path the program reads (`Some` type) or only tests (`None`)."]
     pub(super) reads: BTreeMap<ReadPath, Option<CoreType>>,
     pub(super) declassify: BTreeSet<String>,
 }
@@ -592,9 +566,6 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         Ok(Some((at, walked, visits)))
     }
 
-    #[doc = " The stored row and links each of `paths` reaches, and every stored"]
-    #[doc = " row it passes through under [`visited`]; a path ending on an absent"]
-    #[doc = " row records only the rows before it and its links."]
     pub(super) fn snapshot<'r>(
         &self,
         paths: impl Iterator<Item = &'r ReadPath>,
@@ -624,7 +595,6 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         Ok(())
     }
 
-    #[doc = " The declared label of `path`: its property's and every object's on the way."]
     pub(super) fn path_label(&self, catalog: &LabelCatalog, path: &ReadPath) -> Option<LabelSet> {
         let mut at = (*self.types.get(path.alias.as_str())?).clone();
         let mut label = self.policy.object_label(catalog, &at);
@@ -638,10 +608,6 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         ))
     }
 
-    #[doc = " Every law of every row in `written`, admitted at its trigger alias."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " A law with no trigger object, or one core admission refuses."]
     pub(super) fn written_laws<'b>(
         &self,
         written: impl Iterator<Item = &'b Bound>,
@@ -671,14 +637,6 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         Ok(out)
     }
 
-    #[doc = " Every read of the laws of `written`, rooted at each row's binding,"]
-    #[doc = " but those of a total linear identity over `writes`, and each law of an"]
-    #[doc = " existing row every binding of that row leaves [`law_flow::framed`]:"]
-    #[doc = " its post-state value is its pre-state value, so it is neither read"]
-    #[doc = " nor observed again."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " As [`Self::written_laws`]."]
     pub(super) fn governing_paths(
         &self,
         written: &[&Bound],
@@ -806,21 +764,14 @@ fn trigger_alias(payload: &RulePayloadV3) -> Option<&str> {
         .map(|entry| entry.name.as_str())
 }
 
-#[doc = " The IFC summaries one v2 call is cleared under."]
 pub(super) struct Summaries {
-    #[doc = " Every write, guard and payload, with the governing law reads and the"]
-    #[doc = " liveness of every claimed key as implicit reads."]
     pub(super) main: IfcSummary,
-    #[doc = " Every guard condition and refusal payload, each written to a public sink."]
     pub(super) refusals: IfcSummary,
     pub(super) refusal_sinks: BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
 }
 
-#[doc = " What the summary reads beyond the programs: the governing law paths, the"]
-#[doc = " snapshot, the claim delta and the bound rows."]
 pub(super) type Facts<'a> = (&'a [ReadPath], &'a Snapshot, &'a ClaimDelta, &'a [Bound]);
 
-#[doc = " The path whose row markings label the liveness of `binding`'s row."]
 pub(super) fn liveness_path(binding: &str) -> ReadPath {
     ReadPath {
         alias: binding.to_owned(),
@@ -829,10 +780,6 @@ pub(super) fn liveness_path(binding: &str) -> ReadPath {
     }
 }
 
-#[doc = " The summaries `call` is cleared under."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " A program whose flow the static analysis already refuses."]
 pub(super) fn summarize<H: CellHost + ?Sized>(
     call: &ActionCall<'_>,
     decl: &ActionDecl,

@@ -1,4 +1,3 @@
-#![doc = " `norn-cell`: shared cell store with host-provided SQL engines."]
 #![deny(clippy::wildcard_enum_match_arm)]
 
 pub mod analytics;

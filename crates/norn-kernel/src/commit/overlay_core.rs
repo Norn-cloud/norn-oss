@@ -1,6 +1,3 @@
-#![doc = " Row and edge selection after canonical identity and CAS have been checked."]
-#![doc = " Slots identify proposed live rows. Unwritten identities retain their snapshot row."]
-#![doc = " Verus checks the laws below on this file (see `.github/workflows/nightly.yml`)."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
@@ -20,7 +17,6 @@ pub(crate) enum RowSource<'p, T> {
     Deleted { tombstone: u64 },
 }
 
-#[doc = " Whether an edge was live in the canonical before-image."]
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum EdgePresence {
@@ -34,7 +30,6 @@ impl EdgePresence {
     }
 }
 
-#[doc = " Requested membership mutation on one canonical edge."]
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum EdgeMutation {
@@ -48,7 +43,6 @@ impl EdgeMutation {
     }
 }
 
-#[doc = " Delta to a canonical before-image; a redundant add or remove is a no-op."]
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum EdgeDelta {
@@ -59,8 +53,6 @@ pub(crate) enum EdgeDelta {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    #[doc = " The row a sealed overlay reports for one canonical identity. `change` is the"]
-    #[doc = " identity's admitted write, if any; `puts` holds the proposed live rows by slot."]
     spec fn row_after<'p, T>(puts: Seq<T>, change: Option<RowChange>, r: Option<RowSource<'p, T>>) -> bool {
         match change {
             Some(RowChange::Put { slot, version }) => if slot < puts.len() {
@@ -73,7 +65,6 @@ verus! {
         }
     }
 
-    #[doc = " Canonical delta: only a change of membership is a delta."]
     spec fn delta(before: bool, add: bool) -> EdgeDelta {
         if before == add { EdgeDelta::Keep } else if add { EdgeDelta::Insert } else { EdgeDelta::Remove }
     }
@@ -86,26 +77,22 @@ verus! {
         }
     }
 
-    #[doc = " Membership of one canonical edge after folding the batch's changes in input order."]
     spec fn fold(before: bool, adds: Seq<bool>) -> bool
         decreases adds.len(),
     {
         if adds.len() == 0 { before } else { fold(apply(before, delta(before, adds[0])), adds.drop_first()) }
     }
 
-    #[doc = " An unwritten identity keeps its snapshot row (overlay frame)."]
     proof fn overlay_frame<'p, T>(puts: Seq<T>, r: Option<RowSource<'p, T>>)
         requires row_after(puts, None, r),
         ensures r == Some(RowSource::<'p, T>::Before),
     {}
 
-    #[doc = " A written slot is never answered from the pre-state (Lane 2a witness 1)."]
     proof fn written_never_before<'p, T>(puts: Seq<T>, change: RowChange, r: Option<RowSource<'p, T>>)
         requires row_after(puts, Some(change), r),
         ensures !(r matches Some(RowSource::Before)),
     {}
 
-    #[doc = " A deleted identity has no live row: its values are never read (K8, witness 2)."]
     proof fn deletion_excludes<'p, T>(puts: Seq<T>, version: u64, r: Option<RowSource<'p, T>>)
         requires row_after(puts, Some(RowChange::Delete { version }), r),
         ensures
@@ -113,7 +100,6 @@ verus! {
             !(r matches Some(RowSource::Before)),
     {}
 
-    #[doc = " Two reads of one sealed overlay agree."]
     proof fn row_after_functional<'p, T>(
         puts: Seq<T>, change: Option<RowChange>, a: Option<RowSource<'p, T>>, b: Option<RowSource<'p, T>>,
     )
@@ -121,20 +107,16 @@ verus! {
         ensures a == b,
     {}
 
-    #[doc = " Applying a delta yields exactly the requested membership."]
     proof fn edge_apply_exact(before: bool, add: bool)
         ensures apply(before, delta(before, add)) == add,
     {}
 
-    #[doc = " A delta is a no-op once applied (idempotence) and never redundant."]
     proof fn edge_idempotent(before: bool, add: bool)
         ensures
             delta(apply(before, delta(before, add)), add) == EdgeDelta::Keep,
             delta(before, add) != EdgeDelta::Keep ==> before != add,
     {}
 
-    #[doc = " Folding a nonempty change list leaves the last requested membership, whatever"]
-    #[doc = " the before-image; an empty list leaves the before-image."]
     proof fn edge_fold_exact(before: bool, adds: Seq<bool>)
         ensures fold(before, adds) == if adds.len() == 0 { before } else { adds.last() },
         decreases adds.len(),

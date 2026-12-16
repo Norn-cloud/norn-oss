@@ -1,17 +1,10 @@
-#![doc = " `norn cell plan|apply`: change a running hosted cell's definitions"]
-#![doc = " (HOST-INSTALL-1) through its governed routes. The cell decides: it admits"]
-#![doc = " the pack over its active set, refuses with the checker's findings, and"]
-#![doc = " installs only for an owner or admin. This client reads the pack, sends it,"]
-#![doc = " and prints the cell's answer."]
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[doc = " The largest pack this client sends, as the cell bounds it."]
 const MAX_BODY: usize = 1 << 20;
-#[doc = " [`MAX_BODY`] as a read budget across every file of a pack."]
 const MAX_FILE: u64 = 1 << 20;
 
 #[derive(Debug, Args)]
@@ -116,10 +109,6 @@ enum CellCommand {
 
 pub(super) type Artifact = Box<serde_json::value::RawValue>;
 
-#[doc = " The pack's artifacts, each file's exact JSON text, in path order. Read"]
-#[doc = " once per command: `apply` plans and applies this one snapshot. At most"]
-#[doc = " [`MAX_FILE`] bytes (plus one, to detect excess) are read across the"]
-#[doc = " whole pack, so many small files cannot exhaust memory either."]
 fn artifacts(paths: &[PathBuf]) -> Result<Vec<Artifact>, String> {
     let mut budget = MAX_FILE;
     let mut read = Vec::new();
@@ -132,7 +121,6 @@ fn artifacts(paths: &[PathBuf]) -> Result<Vec<Artifact>, String> {
     Ok(read)
 }
 
-#[doc = " Collect `*.json` names from an open pack directory within `name_budget` bytes."]
 #[cfg(unix)]
 fn collect_json_names(
     dir: &std::fs::File,
@@ -164,8 +152,6 @@ fn collect_json_names(
     Ok(names)
 }
 
-#[doc = " Read one named path (regular file or directory's `*.json` children) via one"]
-#[doc = " no-follow open and directory-relative child opens."]
 #[cfg(unix)]
 fn read_path(path: &Path, budget: &mut u64, read: &mut Vec<Artifact>) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt as _;
@@ -204,8 +190,6 @@ fn read_path(path: &Path, budget: &mut u64, read: &mut Vec<Artifact>) -> Result<
     Ok(())
 }
 
-#[doc = " Without a no-follow, directory-relative open this client cannot read a"]
-#[doc = " pack safely, so it refuses rather than follow links."]
 #[cfg(not(unix))]
 fn read_path(path: &Path, _budget: &mut u64, _read: &mut Vec<Artifact>) -> Result<(), String> {
     Err(format!(
@@ -214,8 +198,6 @@ fn read_path(path: &Path, _budget: &mut u64, _read: &mut Vec<Artifact>) -> Resul
     ))
 }
 
-#[doc = " Open `name` under `dir` read-only: never through a final link"]
-#[doc = " (`O_NOFOLLOW`), and never blocking on a FIFO (`O_NONBLOCK`)."]
 #[cfg(unix)]
 fn open_no_follow<P: rustix::path::Arg>(
     dir: impl std::os::fd::AsFd,
@@ -303,7 +285,6 @@ fn open_regular_file_no_follow(path: &Path) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
-#[doc = " Read one regular file's raw bytes without following final symlinks or blocking on FIFOs."]
 pub(crate) fn read_regular_file_bytes_bounded(
     path: &Path,
     limit: u64,
@@ -313,7 +294,6 @@ pub(crate) fn read_regular_file_bytes_bounded(
     read_file_bytes_bounded(path, opened, limit, label)
 }
 
-#[doc = " Read one regular file without following final symlinks or blocking on FIFOs."]
 pub(crate) fn read_regular_file_bounded(
     path: &Path,
     limit: u64,
@@ -386,7 +366,6 @@ fn read_json_dir_bounded(dir: &Path, total_limit: u64, label: &str) -> Result<Ve
     Ok(documents)
 }
 
-#[doc = " Read either a single JSON file or a directory of `*.json` files wrapped as a JSON array."]
 #[cfg(unix)]
 pub(super) fn read_file_or_json_dir_bounded(
     path: &Path,
@@ -437,7 +416,6 @@ pub(super) fn read_file_or_json_dir_bounded(
     Ok(format!("[{}]", documents.join(",")))
 }
 
-#[doc = " Read an HTTP response body up to `limit` bytes, failing explicitly if exceeded."]
 pub(super) fn read_bounded_response(
     reader: impl std::io::Read,
     limit: u64,
@@ -455,8 +433,6 @@ pub(super) fn read_bounded_response(
     Ok(text)
 }
 
-#[doc = " One artifact's exact text, charged against the pack's remaining budget"]
-#[doc = " while it is read: never more than the budget plus one byte."]
 #[cfg(unix)]
 fn artifact(path: &Path, file: std::fs::File, budget: &mut u64) -> Result<Artifact, String> {
     let shown = path.display();
@@ -471,16 +447,11 @@ fn artifact(path: &Path, file: std::fs::File, budget: &mut u64) -> Result<Artifa
     serde_json::value::RawValue::from_string(text).map_err(|e| format!("{shown}: not JSON: {e}"))
 }
 
-#[doc = " A URL parsed once: scheme, host and origin all come from this one parse,"]
-#[doc = " and it carries no userinfo, so `http://127.0.0.1@evil.example` names the"]
-#[doc = " host it actually reaches (`evil.example`) and is refused outright."]
 pub(super) struct Endpoint {
     uri: ureq::http::Uri,
 }
 
 impl Endpoint {
-    #[doc = " Parse `url`: absolute, HTTP or HTTPS, with a host and no userinfo."]
-    #[doc = " Errors never echo the URL, which may hold a secret."]
     pub(super) fn parse(url: &str) -> Result<Self, String> {
         if url.contains('#') {
             return Err("URL must not contain a fragment".into());
@@ -510,7 +481,6 @@ impl Endpoint {
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http"))
     }
 
-    #[doc = " The host, without an IPv6 literal's brackets."]
     fn host(&self) -> &str {
         let host = self.uri.host().unwrap_or_default();
         host.strip_prefix('[')
@@ -522,7 +492,6 @@ impl Endpoint {
         self.uri.query().is_some()
     }
 
-    #[doc = " Plain HTTP to a loopback address or `localhost`."]
     pub(super) fn is_loopback_http(&self) -> bool {
         let host = self.host();
         self.is_http()
@@ -532,15 +501,10 @@ impl Endpoint {
                     .is_ok_and(|ip| ip.is_loopback()))
     }
 
-    #[doc = " Whether this endpoint may carry credentials: HTTPS, or plain HTTP to"]
-    #[doc = " a loopback address or `localhost`."]
     fn carries_credentials(&self) -> bool {
         self.is_https() || self.is_loopback_http()
     }
 
-    #[doc = " The agent configuration for this endpoint: plain HTTP to loopback is"]
-    #[doc = " reached directly, never through an environment proxy (`HTTP_PROXY`),"]
-    #[doc = " which may be remote and would read its credentials in plaintext."]
     pub(super) fn configure(
         &self,
         builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
@@ -553,7 +517,6 @@ impl Endpoint {
         }
     }
 
-    #[doc = " `scheme://host[:port]`, where Studio's sign-in lives."]
     fn origin(&self) -> String {
         format!(
             "{}://{}",
@@ -575,9 +538,6 @@ struct Client {
     origin: String,
 }
 
-#[doc = " The authority's host is well formed (an IPv6 literal parses) and any"]
-#[doc = " `:port` is a decimal `u16`: a garbage port is refused, never read as the"]
-#[doc = " scheme's default. Userinfo is refused before this runs."]
 fn check_authority(authority: &ureq::http::uri::Authority) -> Result<(), String> {
     let host = authority.host();
     if host.is_empty() {
@@ -654,7 +614,6 @@ impl Client {
         Ok(client)
     }
 
-    #[doc = " Sign in to Studio with email and password; the session cookie."]
     fn sign_in(&self, email: &str, password: &str) -> Result<String, String> {
         let body = json!({ "email": email, "password": password }).to_string();
         let response = self
@@ -672,7 +631,6 @@ impl Client {
         Ok(cookie_header)
     }
 
-    #[doc = " POST `body` to `path`; the status and the JSON document answered."]
     fn post(&self, path: &str, body: &str) -> Result<(u16, Value), String> {
         let url = format!(
             "{}{path}?orgId={}&environmentId={}",
@@ -706,7 +664,6 @@ impl Client {
     }
 }
 
-#[doc = " Deduplicate `Set-Cookie` name=value pairs by cookie name (last-wins, trimmed)."]
 fn collect_cookies(headers: &ureq::http::HeaderMap) -> Option<String> {
     let mut cookies: Vec<(String, String)> = Vec::new();
     for header in headers.get_all("set-cookie") {

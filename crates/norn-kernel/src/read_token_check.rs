@@ -1,4 +1,3 @@
-#![doc = " READ-LOCAL-1: context equality is necessary even when stale reads are allowed."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]

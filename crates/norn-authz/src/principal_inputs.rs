@@ -1,27 +1,3 @@
-#![doc = " PRINCIPAL-INPUT-1: the principal attribute catalog shared with"]
-#![doc = " decisions, and the trusted resolver of a decision's declared principal"]
-#![doc = " inputs."]
-#![doc = ""]
-#![doc = " One catalog ([`principal_attribute_catalog`]): the entries `AccessIR`"]
-#![doc = " policies declare (`principalCatalog`), checked against the types"]
-#![doc = " [`crate::infer_principal_attributes`] infers from every"]
-#![doc = " `principalAttribute` use. A declared scoped attribute whose type disagrees"]
-#![doc = " with its inferred use refuses, so `AccessIR` and decisions never read one"]
-#![doc = " name at two types."]
-#![doc = ""]
-#![doc = " One decider ([`HoldsRolePolicy`]): `holdsRole { role, at }` is a boolean"]
-#![doc = " the PDP evaluates under its AND rule. Each `(role, dimensions)` pair a"]
-#![doc = " host serves compiles to one `AccessIR` rule on the synthetic resource"]
-#![doc = " [`PRINCIPAL_ROLE_RESOURCE`]: the role condition, the structural scope"]
-#![doc = " conjunct over those dimensions, and the trusted context that binds the"]
-#![doc = " rule to exactly that pair. A decision never sees a role list or a scope"]
-#![doc = " key."]
-#![doc = ""]
-#![doc = " One resolver ([`resolve_principal_inputs`]): every declared input from"]
-#![doc = " the principal the host verified for the request. It fails closed: an"]
-#![doc = " input that cannot be resolved is [`PrincipalInputUnavailable`], never a"]
-#![doc = " default, and the error names the input and carries no value."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::access::{
@@ -42,19 +18,13 @@ use crate::request::{
     AccessRequest, AttrValue, CapabilityGrant, Delegation, PrincipalInput, ResourceInput, ScopeKey,
 };
 
-#[doc = " The host action a `holdsRole` input is decided under; also the capability"]
-#[doc = " a caller's grant must carry."]
 pub const HOLDS_ROLE_ACTION: &str = "norn.holds_role";
-#[doc = " The synthetic resource of [`HOLDS_ROLE_ACTION`], identified by the role."]
 pub const PRINCIPAL_ROLE_RESOURCE: &str = "norn.PrincipalRole";
-#[doc = " The id of the compiled `holdsRole` policy."]
 pub const HOLDS_ROLE_POLICY_ID: &str = "norn.principal.holds_role";
 
 const ROLE_CONTEXT: &str = "role";
 const HELD_AT_CONTEXT: &str = "heldAt";
 
-#[doc = " The Cedar fragment of [`HOLDS_ROLE_ACTION`], composed with the base schema"]
-#[doc = " and the projected `Norn::Actor`."]
 const HOLDS_ROLE_SCHEMA: &str = "namespace norn {
   entity PrincipalRole = {
     scope: Norn::Scope
@@ -82,17 +52,6 @@ const fn cedar_type(value_type: PrincipalAttributeType) -> CedarPrincipalAttribu
     }
 }
 
-#[doc = " Build the one principal attribute catalog of `documents`. `inferred` is"]
-#[doc = " [`crate::infer_principal_attributes`] over the same documents."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " [`AuthzCode::AccessNameInvalid`] for a malformed entry or a scoped"]
-#[doc = " attribute whose name is not an identifier,"]
-#[doc = " [`AuthzCode::AccessPrincipalReserved`] for a reserved principal attribute,"]
-#[doc = " and [`AuthzCode::AccessPrincipalConflict`] for two different declarations of"]
-#[doc = " one name or a scoped attribute declared at another type than `AccessIR`"]
-#[doc = " uses it at."]
 pub fn principal_attribute_catalog(
     documents: &[AccessIr],
     inferred: &BTreeMap<String, CedarPrincipalAttribute>,
@@ -144,16 +103,6 @@ pub fn principal_attribute_catalog(
     }
 }
 
-#[doc = " The principal attribute catalog of a definition set, as admission checks"]
-#[doc = " it before install: the Cedar schema is projected from the set's own"]
-#[doc = " model and actions, [`crate::infer_principal_attributes`] reads what the"]
-#[doc = " set's access rules use each principal attribute at, and"]
-#[doc = " [`principal_attribute_catalog`] holds the declared entries to that."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " As [`crate::infer_principal_attributes`] and"]
-#[doc = " [`principal_attribute_catalog`]."]
 pub fn admit_principal_catalog(
     documents: &[AccessIr],
     object_types: &[norn_ir::ObjectTypeDef],
@@ -165,8 +114,6 @@ pub fn admit_principal_catalog(
     principal_attribute_catalog(documents, &inferred)
 }
 
-#[doc = " One `(role, dimensions)` pair a `holdsRole` decision is compiled for. The"]
-#[doc = " dimensions are distinct and ordered."]
 pub type HoldsRoleKey = (String, Vec<ScopeDimension>);
 
 fn canonical(dimensions: &[ScopeDimension]) -> Vec<ScopeDimension> {
@@ -178,7 +125,6 @@ fn canonical(dimensions: &[ScopeDimension]) -> Vec<ScopeDimension> {
         .collect()
 }
 
-#[doc = " The dimensions `scope` carries."]
 #[must_use]
 pub fn scope_dimensions(scope: &ScopeKey) -> Vec<ScopeDimension> {
     [
@@ -210,10 +156,6 @@ fn held_at(dimensions: &[ScopeDimension]) -> String {
     out
 }
 
-#[doc = " The pairs `inputs` need decided for a subject and a request that both"]
-#[doc = " live in a scope with `dimensions`: a `holdsRole` at the resource and each"]
-#[doc = " role of a role profile use those dimensions; a `holdsRole` at listed"]
-#[doc = " dimensions uses its own."]
 #[must_use]
 pub fn holds_role_keys(
     catalog: &PrincipalAttributeCatalog,
@@ -243,7 +185,6 @@ pub fn holds_role_keys(
     keys
 }
 
-#[doc = " The compiled `holdsRole` rules of one definitions revision."]
 #[derive(Debug, Clone)]
 pub struct HoldsRolePolicy {
     rules: Option<ValidatedPolicySet>,
@@ -267,12 +208,6 @@ fn holds_role_schema() -> Result<AuthzSchema, AuthzError> {
 }
 
 impl HoldsRolePolicy {
-    #[doc = " Compile one rule per key. No key compiles to no rule: nothing is held."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " The schema or a rule does not compile (an empty role, a dimension"]
-    #[doc = " list without `org`)."]
     pub fn compile(keys: &BTreeSet<HoldsRoleKey>) -> Result<Self, AuthzError> {
         let keys: BTreeSet<HoldsRoleKey> = keys
             .iter()
@@ -308,12 +243,6 @@ impl HoldsRolePolicy {
         })
     }
 
-    #[doc = " The PDP deciding for the callers `grants` name. A grant must carry"]
-    #[doc = " the capability [`HOLDS_ROLE_ACTION`] in the request scope."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " A grant does not compile."]
     pub fn pdp(&self, grants: &[CapabilityGrant]) -> Result<HoldsRolePdp, AuthzError> {
         let pdp = if let Some(rules) = &self.rules {
             Some(Pdp::new(rules.clone(), grants)?)
@@ -336,34 +265,22 @@ fn context_equals(name: &str, value: &str) -> AccessCondition {
     })
 }
 
-#[doc = " [`HoldsRolePolicy`] with one request's capability grants."]
 #[derive(Debug, Clone)]
 pub struct HoldsRolePdp {
     pdp: Option<Pdp>,
     keys: BTreeSet<HoldsRoleKey>,
 }
 
-#[doc = " The acting principal a host verified for one request, and where the"]
-#[doc = " decision's subject lives."]
 #[derive(Debug, Clone, Copy)]
 pub struct PrincipalContext<'a> {
-    #[doc = " The acting principal with the roles and attributes the trusted mapper"]
-    #[doc = " resolved in the request scope. For an agent acting on someone's"]
-    #[doc = " behalf this is the narrower delegated principal, never its delegator."]
     pub principal: &'a PrincipalInput,
-    #[doc = " The request scope."]
     pub request_scope: &'a ScopeKey,
-    #[doc = " The scope of the decision's subject (`at: resource`)."]
     pub subject_scope: &'a ScopeKey,
-    #[doc = " The delegation slot of the PDP's AND rule."]
     pub delegation: &'a Delegation,
 }
 
-#[doc = " A declared principal input could not be resolved. There is no default."]
-#[doc = " Carries the input's name only, never a value."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrincipalInputUnavailable {
-    #[doc = " The declared input's name."]
     pub input: String,
 }
 
@@ -376,9 +293,6 @@ impl std::fmt::Display for PrincipalInputUnavailable {
 impl std::error::Error for PrincipalInputUnavailable {}
 
 impl HoldsRolePdp {
-    #[doc = " Whether the PDP finds the principal holding `role` at `dimensions` of"]
-    #[doc = " `resource_scope`. `None` when the pair was not compiled or the PDP"]
-    #[doc = " could not evaluate its access conjunct."]
     fn holds(
         &self,
         context: &PrincipalContext<'_>,
@@ -428,8 +342,6 @@ impl HoldsRolePdp {
 }
 
 impl HoldsRolePdp {
-    #[doc = " The roles of `roles` the PDP finds the principal holding in the"]
-    #[doc = " request scope. `None` when any of them cannot be decided."]
     fn held_roles(
         &self,
         context: &PrincipalContext<'_>,
@@ -446,8 +358,6 @@ impl HoldsRolePdp {
     }
 }
 
-#[doc = " The value of one scoped attribute at its declared type, if the trusted"]
-#[doc = " mapper supplied one of that type."]
 fn attribute_value(value: &AttrValue, value_type: PrincipalAttributeType) -> Option<RuntimeValue> {
     match (value_type, value) {
         (PrincipalAttributeType::Bool, AttrValue::Bool(flag)) => Some(RuntimeValue::Bool(*flag)),
@@ -483,20 +393,6 @@ fn string_set(items: BTreeSet<String>) -> RuntimeValue {
     RuntimeValue::Array(items.into_iter().map(RuntimeValue::String).collect())
 }
 
-#[doc = " Resolve every declared input of one decision for the verified principal"]
-#[doc = " in `context`, by input name."]
-#[doc = ""]
-#[doc = " - `holdsRole`: the PDP's decision at the subject's scope (`\"resource\"`)"]
-#[doc = "   or at the listed dimensions of the request scope."]
-#[doc = " - `roleProfile`: the profile's roles the PDP finds the principal holding"]
-#[doc = "   in the request scope, ordered."]
-#[doc = " - `attribute`: the trusted mapper's value, at the catalog's type."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " [`PrincipalInputUnavailable`] for the first input the catalog does not"]
-#[doc = " define, the PDP cannot evaluate, or the mapper did not supply at the"]
-#[doc = " declared type."]
 pub fn resolve_principal_inputs(
     catalog: &PrincipalAttributeCatalog,
     pdp: &HoldsRolePdp,

@@ -150,6 +150,7 @@ export type PlanError =
   | LookupNotFoundError
   | unknown
 
+/** Required fields: `logicalId`, `type`, `props`. Optional fields: `namespace`, `fqn`, `bindings`, `adopt`, `removalPolicy`, `renamedFrom`, `mode`. */
 export interface ResourceDeclaration {
   readonly logicalId: string
   readonly namespace?: NamespaceNode | undefined
@@ -163,6 +164,7 @@ export interface ResourceDeclaration {
   readonly mode?: ProviderMode | undefined
 }
 
+/** Required fields: `logicalId`, `type`, `input`, `run`. Optional fields: `namespace`, `fqn`. */
 export interface ActionDeclaration {
   readonly logicalId: string
   readonly namespace?: NamespaceNode | undefined
@@ -172,6 +174,7 @@ export interface ActionDeclaration {
   readonly run: (input: unknown) => Effect.Effect<unknown, unknown>
 }
 
+/** Required fields: `stack`, `stage`, `resources`. Optional fields: `actions`, `output`. */
 export interface StackSpec {
   readonly stack: string
   readonly stage: string
@@ -180,6 +183,7 @@ export interface StackSpec {
   readonly output?: unknown | undefined
 }
 
+/** Optional fields: `force`, `include`, `exclude`, `demandRemoteCredentials`. */
 export interface PlanOptions {
   readonly force?: boolean | undefined
   readonly include?: readonly FQN[] | undefined
@@ -187,16 +191,19 @@ export interface PlanOptions {
   readonly demandRemoteCredentials?: ((fqns: readonly FQN[]) => Effect.Effect<void, unknown>) | undefined
 }
 
+/** Required fields: `adopt`. */
 export interface DeferredAdoption {
   readonly adopt: boolean
 }
 
+/** Required fields: `fqn`, `state`, `formerFqns`. */
 export interface RenameMigration {
   readonly fqn: FQN
   readonly state: ResourceState
   readonly formerFqns: readonly FQN[]
 }
 
+/** Required fields: `fqn`, `logicalId`, `resourceType`, `provider`, `props`, `bindings`, `bindingDiffs`, `downstream`. Optional fields: `namespace`, `providerMode`, `removalPolicy`, `adoptionBlocked`, `refs`, `renamedFrom`, `deferredAdoption`. */
 export interface PlanResourceNodeBase {
   readonly fqn: FQN
   readonly logicalId: string
@@ -215,11 +222,13 @@ export interface PlanResourceNodeBase {
   readonly deferredAdoption?: DeferredAdoption | undefined
 }
 
+/** Required fields: `action`, `state`. */
 export interface CreatePlanNode extends PlanResourceNodeBase {
   readonly action: "create"
   readonly state: CreatingResourceState | undefined
 }
 
+/** Required fields: `action`, `state`. Optional fields: `adopting`, `deletes`. */
 export interface UpdatePlanNode extends PlanResourceNodeBase {
   readonly action: "update" | "adopted"
   readonly adopting?: boolean | undefined
@@ -231,6 +240,7 @@ export interface UpdatePlanNode extends PlanResourceNodeBase {
     | ReplacedResourceState
 }
 
+/** Required fields: `action`, `deleteFirst`, `state`. Optional fields: `restart`. */
 export interface ReplacePlanNode extends PlanResourceNodeBase {
   readonly action: "replace"
   readonly deleteFirst: boolean
@@ -245,6 +255,7 @@ export interface ReplacePlanNode extends PlanResourceNodeBase {
     | ReplacedResourceState
 }
 
+/** Required fields: `action`, `state`. */
 export interface NoopPlanNode extends PlanResourceNodeBase {
   readonly action: "noop"
   readonly state: CreatedResourceState | UpdatedResourceState
@@ -256,6 +267,7 @@ export type PlanResourceNode =
   | ReplacePlanNode
   | NoopPlanNode
 
+/** Required fields: `action`, `fqn`, `logicalId`, `resourceType`, `provider`, `state`, `downstream`. Optional fields: `namespace`. */
 export interface PlanDeleteNode {
   readonly action: "delete" | "orphaned"
   readonly fqn: FQN
@@ -267,6 +279,7 @@ export interface PlanDeleteNode {
   readonly downstream: readonly FQN[]
 }
 
+/** Required fields: `action`, `fqn`, `logicalId`, `actionType`, `input`, `run`, `forced`, `downstream`, `state`. Optional fields: `namespace`. */
 export interface PlanActionRunNode {
   readonly action: "run"
   readonly fqn: FQN
@@ -280,6 +293,7 @@ export interface PlanActionRunNode {
   readonly state: ActionState | undefined
 }
 
+/** Required fields: `action`, `fqn`, `logicalId`, `actionType`, `input`, `downstream`, `state`. Optional fields: `namespace`. */
 export interface PlanActionNoopNode {
   readonly action: "noop"
   readonly fqn: FQN
@@ -293,6 +307,7 @@ export interface PlanActionNoopNode {
 
 export type PlanActionNode = PlanActionRunNode | PlanActionNoopNode
 
+/** Required fields: `action`, `fqn`, `actionType`, `state`. */
 export interface PlanActionDeleteNode {
   readonly action: "delete"
   readonly fqn: FQN
@@ -300,6 +315,7 @@ export interface PlanActionDeleteNode {
   readonly state: ActionState
 }
 
+/** Required fields: `stack`, `stage`, `resources`, `actions`, `deletions`, `actionDeletions`, `renameMigrations`, `cycleMembers`, `cycles`, `defaultMode`. Optional fields: `selectedFqns`, `output`, `destroy`, `artifactStore`. */
 export interface Plan {
   readonly stack: string
   readonly stage: string

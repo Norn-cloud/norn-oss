@@ -1,17 +1,3 @@
-#![doc = " Interfaces (2026-09-25 §27)."]
-#![doc = ""]
-#![doc = " An [`InterfaceDef`] is a named contract of required properties that"]
-#![doc = " several object types implement (`party.Party`, `commerce.Item`): the unit"]
-#![doc = " Norn Core maps source systems to (\"map interfaces, not systems\"). An"]
-#![doc = " implementing type declares, or inherits, a property with each required id"]
-#![doc = " whose type narrows the requirement's; the requirement's constraints then"]
-#![doc = " apply to that property too. Likewise each required link id names a link"]
-#![doc = " of the type whose target and cardinality narrow the requirement's"]
-#![doc = ""]
-#![doc = " Interfaces may extend other interfaces. Every rule"]
-#![doc = " (names, conformance, conflicting requirements) is a `norn-checker`"]
-#![doc = " diagnostic, not a decode error."]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -33,13 +19,11 @@ use crate::MarkingId;
 pub struct InterfaceName(#[schemars(regex(pattern = OBJECT_TYPE_NAME_PATTERN))] pub String);
 
 impl InterfaceName {
-    #[doc = " The name as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    #[doc = " The interface's domain namespace: every segment before the last `.`."]
     #[must_use]
     pub fn domain(&self) -> Option<&str> {
         self.0.rsplit_once('.').map(|(domain, _)| domain)
@@ -91,10 +75,6 @@ crate::members::ir_types! {
 }
 
 impl InterfaceDef {
-    #[doc = " Owners of an admitted contract, parents first, each name once."]
-    #[doc = " This is a data projection, not admission: missing definitions are"]
-    #[doc = " omitted and repeated names stop traversal. Validate the complete"]
-    #[doc = " artifact set before using the projected contract."]
     #[must_use]
     pub fn contract_owners<'a>(
         &'a self,

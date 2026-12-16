@@ -1,6 +1,3 @@
-#![doc = " Minimal JSON Schema description for `norn test --schema`."]
-
-#[doc = " Emit the scenario JSON schema document."]
 pub(super) fn scenario_json_schema() -> String {
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",

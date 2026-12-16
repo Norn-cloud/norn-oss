@@ -1,13 +1,3 @@
-#![doc = " Constant-shape opaque response projection for confidential-outcome v2 actions."]
-#![doc = ""]
-#![doc = " When a typed v2 action declares `confidentialOutcome` markings `L_out` and the"]
-#![doc = " caller does not hold `norn.reveal` clearance covering `L_out`, the API returns a"]
-#![doc = " uniform [`ActionReceipt`] (`outcome: \"accepted\"`, `version: 0`, `commitSeq: 0`,"]
-#![doc = " `recordedAtMs: 0`, and a keyed handle derived solely from `(action_id, idempotency_key)`)."]
-#![doc = " Committed calls, refused calls, and idempotent retries therefore produce byte-for-byte"]
-#![doc = " identical responses for uncleared callers, while cleared callers receive full receipts"]
-#![doc = " and typed refusals."]
-
 use norn_cell::{compute::lineage::keyed_receipt_handle, engine::SqlEngine};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::v2::label::IntegrityLevel;
@@ -18,9 +8,6 @@ use norn_kernel::action_commit::v2_exec::{V2_EXTENSION, V2Policy};
 use super::{ActionCallOutcome, ActionCommit, ActionReceipt};
 use crate::host::DevHost;
 
-#[doc = " Whether `action` declares `confidentialOutcome` markings that `actor` lacks"]
-#[doc = " `norn.reveal` clearance to observe. Fails closed (`true`) if the declaration"]
-#[doc = " is malformed or references an undeclared/untrusted marking."]
 #[must_use]
 pub fn should_redact_outcome<E: SqlEngine>(
     host: &DevHost<E>,
@@ -50,7 +37,6 @@ pub fn should_redact_outcome<E: SqlEngine>(
     !catalog.flows_to(&outcome_label, &clearance)
 }
 
-#[doc = " Build the constant-shape opaque receipt for an uncleared caller."]
 #[must_use]
 pub fn opaque_receipt(
     action_id: &str,

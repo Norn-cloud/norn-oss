@@ -1,4 +1,3 @@
-#![doc = " Native presentation of diagnostic and law-honesty explanation (`norn explain`)."]
 use clap::Args;
 use std::path::PathBuf;
 
@@ -38,7 +37,6 @@ pub(crate) struct ExplainTranslation {
     pub(crate) wording: Option<PathBuf>,
 }
 
-#[doc = " Execute `norn explain` for diagnostic codes (or report retired v1 explain kinds)."]
 pub(crate) fn execute(args: &ExplainArgs) -> Result<(String, bool), String> {
     if args.kind == "diagnostic" {
         let code = args.id.as_deref().ok_or_else(|| {

@@ -1,5 +1,3 @@
-#![doc = " Compare the generated clap snapshots across revisions. Snapshot equality"]
-#![doc = " with the executable itself is checked by norn-cli's snapshot test."]
 use crate::{Violation, violation};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};

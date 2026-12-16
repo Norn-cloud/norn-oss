@@ -1,14 +1,3 @@
-#![doc = " Local pre-dispatch cancellation analysis for `RED-TEAM-1`."]
-#![doc = ""]
-#![doc = " A typed v2 terminal transition is exempted from the inferred `acceptReceipt`"]
-#![doc = " requirement only with positive structural evidence that:"]
-#![doc = " 1. The target state is an absorbing terminal state explicitly classified as"]
-#![doc = "    `LifecycleOutcome::Cancelled` (with every terminal state classified)."]
-#![doc = " 2. The action writes only that lifecycle status property to the cancelled"]
-#![doc = "    state, with no commands, external outcome fields, or other side effects."]
-#![doc = " 3. Neither the action's guarded source states nor the cancelled target state"]
-#![doc = "    is reachable from any state produced or entered by an external command."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::core::{BinOp, Let, Literal, Op, RulePayloadV3, UnOp};

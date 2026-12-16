@@ -3,8 +3,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::members::present_non_null;
 
-#[doc = " Grammar of a [`CalendarDate`] (published as the schema `pattern`;"]
-#[doc = " `norn-checker` also checks that the date exists)."]
 pub const CALENDAR_DATE_PATTERN: &str = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$";
 
 #[doc = " An ISO 8601 calendar date `YYYY-MM-DD` with no time and no zone."]
@@ -15,7 +13,6 @@ pub const CALENDAR_DATE_PATTERN: &str = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$";
 pub struct CalendarDate(#[schemars(regex(pattern = CALENDAR_DATE_PATTERN))] pub String);
 
 impl CalendarDate {
-    #[doc = " The date as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -59,7 +56,6 @@ impl<N> Default for ResourceStatus<N> {
 }
 
 impl<N> ResourceStatus<N> {
-    #[doc = " Whether the status is `active` (the canonical form omits it)."]
     #[must_use]
     pub const fn is_active(&self) -> bool {
         matches!(self, Self::Active {})

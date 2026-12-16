@@ -1,6 +1,3 @@
-#![doc = " Exact-rational Dutertre–de Moura Simplex and provenance-tracked"]
-#![doc = " Fourier-Motzkin fallback for [`super::farkas_certificate`]."]
-
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
@@ -8,7 +5,6 @@ use crate::residual_slicer::{Certificate, LinearInequality};
 
 use super::{MAX_CERT_COMPONENT, MAX_ROWS, format_integer_multipliers, gcd_i128};
 
-#[doc = " Maximum Simplex pivots per feasibility check (Bland's rule guarantees termination)."]
 const MAX_SIMPLEX_PIVOTS: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -368,7 +364,6 @@ fn simplex_pivot(
 struct ProvenanceRow {
     coefficients: Vec<i128>,
     constant: i128,
-    #[doc = " Sparse sorted `(row_index, multiplier)` entries instead of dense `O(m)` vectors."]
     provenance: Vec<(usize, i128)>,
 }
 

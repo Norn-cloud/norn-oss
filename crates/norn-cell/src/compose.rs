@@ -1,5 +1,3 @@
-#![doc = " Governed multi-view SQL post-processing DTOs and refusal codes."]
-
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -10,7 +8,6 @@ pub const COMPOSE_SQL_NOT_READ_ONLY: &str = "compose.sql.not_read_only";
 pub const COMPOSE_SEMANTIC_UNIT_MISMATCH: &str = "compose.semantic.unit_mismatch";
 pub const COMPOSE_SEMANTIC_NON_ADDITIVE_SUM: &str = "compose.semantic.non_additive_sum";
 pub const COMPOSE_SEMANTIC_FAN_OUT_JOIN: &str = "compose.semantic.fan_out_join";
-#[doc = " Refusal code when an aggregate joins two independent `1:N` child branches onto a shared parent key (chasm trap)."]
 pub const COMPOSE_SEMANTIC_CHASM_TRAP: &str = "compose.semantic.chasm_trap";
 pub const COMPOSE_LIMITS_EXCEEDED: &str = "compose.limits.exceeded";
 pub const COMPOSE_INVALID_INPUT: &str = "compose.input.invalid";

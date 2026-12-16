@@ -1,34 +1,16 @@
-#![doc = " Typed refusals: every route answers an error as `{code, category,"]
-#![doc = " message, explanation}` with a stable machine code and the kernel"]
-#![doc = " taxonomy's category, the discriminant generated SDKs switch on."]
-
 use http::StatusCode;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-#[doc = " Stable refusal codes of the dev host's own checks. Kernel and checker"]
-#[doc = " refusals keep their own codes (`lifecycle.validation.*`, `decision.*`,"]
-#[doc = " `commit.*`)."]
 pub mod codes {
-    #[doc = " The request names no scope."]
     pub const SCOPE_MISSING: &str = "scope.missing";
-    #[doc = " The request's scope is not this cell's scope."]
     pub const SCOPE_DENIED: &str = "scope.denied";
-    #[doc = " The authorizer refused the request."]
     pub const AUTHZ_DENIED: &str = "authz.denied";
-    #[doc = " The object does not exist."]
     pub const OBJECT_NOT_FOUND: &str = "object.not_found";
-    #[doc = " The object type is not in the admitted definitions."]
     pub const UNKNOWN_TYPE: &str = "object.unknown_type";
-    #[doc = " The request body or query is malformed."]
     pub const INVALID_REQUEST: &str = "request.invalid";
-    #[doc = " The cell host failed."]
     pub const HOST_ERROR: &str = "host.error";
-    #[doc = " OPEN-CHECKPOINT-1: the cell is verifying its history after an"]
-    #[doc = " open from its checkpoint; the read or write waits for it (retryable)."]
     pub const CELL_VERIFYING: &str = "cell.verifying";
-    #[doc = " OPEN-CHECKPOINT-1: the cell's history did not verify; it is"]
-    #[doc = " fenced and serves nothing."]
     pub const CELL_FENCED: &str = "cell.fenced";
 }
 
@@ -54,7 +36,6 @@ pub enum RefusalCategory {
 }
 
 impl RefusalCategory {
-    #[doc = " Its wire name (`snake_case`), as served."]
     #[must_use]
     pub const fn wire_name(self) -> &'static str {
         match self {
@@ -68,7 +49,6 @@ impl RefusalCategory {
         }
     }
 
-    #[doc = " The category named `name` ([`Self::wire_name`])."]
     #[must_use]
     pub fn from_wire_name(name: &str) -> Option<Self> {
         [
@@ -84,10 +64,6 @@ impl RefusalCategory {
         .find(|category| category.wire_name() == name)
     }
 
-    #[doc = " The category of a host check refused with `status`. The host's own"]
-    #[doc = " `422`s are malformed content, so they are `invalid`; a precondition"]
-    #[doc = " comes only from a kernel refusal, which carries its own category"]
-    #[doc = " through [`Refusal::with_category`]."]
     #[must_use]
     pub fn of_status(status: StatusCode) -> Self {
         match status.as_u16() {
@@ -169,8 +145,6 @@ pub struct RefusalDiagnostic {
     pub witness: Option<serde_json::Value>,
 }
 
-#[doc = " JSON witnesses contain only finite JSON values (never `NaN`), so structural"]
-#[doc = " equality is reflexive."]
 impl Eq for RefusalDiagnostic {}
 
 fn witness_schema() -> utoipa::openapi::schema::Object {
@@ -181,8 +155,6 @@ fn witness_schema() -> utoipa::openapi::schema::Object {
 }
 
 impl RefusalDiagnostic {
-    #[doc = " Checker findings, each pointer prefixed by `under` (the checked"]
-    #[doc = " document's place in the submission)."]
     #[must_use]
     pub fn from_checker(findings: &[norn_checker::Diagnostic], under: &str) -> Vec<Self> {
         findings
@@ -208,7 +180,6 @@ impl RefusalDiagnostic {
             .collect()
     }
 
-    #[doc = " One error-severity finding at `pointer`."]
     #[must_use]
     pub fn error(code: &str, message: impl Into<String>, pointer: impl Into<String>) -> Self {
         Self {
@@ -270,14 +241,12 @@ pub struct RefusalExtra {
 }
 
 impl RefusalExtra {
-    #[doc = " Carry the host's restatement (`definition.signoff_mismatch`)."]
     pub fn set_restatement(&mut self, restatement: RefusalRestatement) {
         self.restatement = Some(restatement.restatement);
         self.restatement_sha256 = Some(restatement.restatement_sha256);
     }
 }
 
-#[doc = " Two refusals that differ only in their cause are the same refusal."]
 impl PartialEq for RefusalExtra {
     fn eq(&self, other: &Self) -> bool {
         self.restatement == other.restatement
@@ -298,13 +267,9 @@ pub struct RefusalSpan {
 }
 
 impl Refusal {
-    #[doc = " Opaque diagnostics have no trusted stored-value provenance. Neither an"]
-    #[doc = " ordinary read grant nor a broad marking grant proves them revealable."]
     pub const UNPROVEN_DETAIL: &str =
         "diagnostic detail is unavailable under the caller's disclosure authority";
 
-    #[doc = " Project the entire diagnostic, never fragments matched against values."]
-    #[doc = " Codes, categories and status remain usable even when detail is hidden."]
     #[must_use]
     pub fn project_detail(mut self, revealable: bool) -> Self {
         if !revealable
@@ -324,7 +289,6 @@ impl Refusal {
         self
     }
 
-    #[doc = " A refusal served with `status`."]
     #[must_use]
     pub fn new(
         status: StatusCode,
@@ -346,53 +310,39 @@ impl Refusal {
         }
     }
 
-    #[doc = " The same refusal remembering `cause` for the operator's log (an"]
-    #[doc = " internal refusal's error chain). Never served to the caller."]
     #[must_use]
     pub fn with_cause(mut self, cause: impl std::fmt::Display) -> Self {
         self.extra.get_or_insert_with(Box::default).cause = Some(cause.to_string());
         self
     }
 
-    #[doc = " Record the RFC 3339 UTC host clock instant at which this refusal was"]
-    #[doc = " decided at the server boundary."]
     pub fn set_decided_at(&mut self, decided_at: impl Into<String>) {
         self.extra.get_or_insert_with(Box::default).decided_at = Some(decided_at.into());
     }
 
-    #[doc = " The same refusal carrying the host clock instant at which it was"]
-    #[doc = " decided."]
     #[must_use]
     pub fn with_decided_at(mut self, decided_at: impl Into<String>) -> Self {
         self.set_decided_at(decided_at);
         self
     }
 
-    #[doc = " Whether this refusal is an internal failure whose cause the host logs"]
-    #[doc = " under an incident id (INCIDENT-1)."]
     #[must_use]
     pub fn is_internal(&self) -> bool {
         matches!(self.category, RefusalCategory::Internal)
     }
 
-    #[doc = " The same refusal carrying checker findings, each pointer prefixed by"]
-    #[doc = " `under` (the submitted document's place in the request body)."]
     #[must_use]
     pub fn with_diagnostics(mut self, findings: &[norn_checker::Diagnostic], under: &str) -> Self {
         self.diagnostics = RefusalDiagnostic::from_checker(findings, under);
         self
     }
 
-    #[doc = " The same refusal with the category its source declared (a kernel"]
-    #[doc = " refusal's `category()`)."]
     #[must_use]
     pub fn with_category(mut self, category: RefusalCategory) -> Self {
         self.category = category;
         self
     }
 
-    #[doc = " Project a kernel refusal under the caller's proven disclosure authority."]
-    #[doc = " DIAG-REDACT-1: codes remain usable; pins and operands are one disclosure unit."]
     #[must_use]
     pub fn from_kernel(source: norn_kernel::Refusal, revealable: bool) -> Self {
         use norn_kernel::RefusalCategory as Kernel;
@@ -440,7 +390,6 @@ impl Refusal {
         projected.project_detail(revealable)
     }
 
-    #[doc = " A malformed request."]
     #[must_use]
     pub fn invalid(detail: impl Into<String>) -> Self {
         let detail = detail.into();
@@ -452,7 +401,6 @@ impl Refusal {
         )
     }
 
-    #[doc = " Preserve stable compute refusals without exposing storage diagnostics."]
     #[must_use]
     pub fn from_compute(error: norn_cell::CellError) -> Self {
         let code = if let norn_cell::CellError::ComputeRefused(code) = error {
@@ -497,9 +445,6 @@ impl Refusal {
         .with_category(RefusalCategory::Precondition)
     }
 
-    #[doc = " Map a [`norn_cell::CellError`] directly to a [`Refusal`], preserving"]
-    #[doc = " typed `cell.verifying` (retryable 503) and `cell.fenced` (fail-closed"]
-    #[doc = " 503) even when wrapped inside [`norn_cell::CellError::ObservationCommit`]."]
     #[must_use]
     pub fn from_cell_error(error: &norn_cell::CellError) -> Self {
         if let Some(refusal) = Self::cell_availability_refusal(error) {
@@ -523,10 +468,6 @@ impl Refusal {
         None
     }
 
-    #[doc = " Map a kernel [`norn_kernel::CommitError<norn_cell::CellError>`] on a"]
-    #[doc = " host-internal commit path to a [`Refusal`], preserving typed"]
-    #[doc = " `cell.verifying` and `cell.fenced` instead of returning non-retryable"]
-    #[doc = " `500 host.error` (OPEN-CHECKPOINT-1)."]
     #[must_use]
     pub fn from_commit_host_error(error: &norn_kernel::CommitError<norn_cell::CellError>) -> Self {
         if let norn_kernel::CommitError::Host(host_error) = error {
@@ -535,8 +476,6 @@ impl Refusal {
         Self::host(format!("{error:?}"))
     }
 
-    #[doc = " Classify storage availability and quantity preconditions on an authorized action."]
-    #[doc = " Balance values and account identities stay private."]
     #[must_use]
     pub fn from_action_host_error(
         error: &norn_kernel::ActionRefusal<norn_cell::CellError>,
@@ -574,8 +513,6 @@ impl Refusal {
         Self::cell_availability_refusal(host_error)
     }
 
-    #[doc = " Whether this refusal is never recorded as a permanent approval refusal"]
-    #[doc = " (internal/visibility/permission or verifying/fenced cell)."]
     #[must_use]
     pub fn is_unrecorded_approval_refusal(&self) -> bool {
         matches!(
@@ -587,8 +524,6 @@ impl Refusal {
         )
     }
 
-    #[doc = " A host failure (the request changed nothing). A cell still"]
-    #[doc = " verifying its history, or fenced by it, answers its own refusal."]
     #[must_use]
     pub fn host(detail: impl std::fmt::Display) -> Self {
         let cause = detail.to_string();
@@ -607,9 +542,6 @@ impl Refusal {
         .with_cause(cause)
     }
 
-    #[doc = " OPEN-CHECKPOINT-1: the cell opened from its checkpoint and"]
-    #[doc = " has not finished verifying the history this request depends on."]
-    #[doc = " Nothing changed; retry."]
     #[must_use]
     pub fn verifying() -> Self {
         let mut refusal = Self::new(
@@ -623,8 +555,6 @@ impl Refusal {
         refusal
     }
 
-    #[doc = " OPEN-CHECKPOINT-1: the cell's history did not verify, so it"]
-    #[doc = " serves nothing until an operator restores it."]
     #[must_use]
     pub fn fenced(finding: impl std::fmt::Display) -> Self {
         Self::new(
@@ -636,10 +566,6 @@ impl Refusal {
         .with_cause(finding)
     }
 
-    #[doc = " Refuse if the cell's history scrub has fenced it."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " [`Self::fenced`] when `status` is [`norn_cell::ScrubStatus::Fenced`]."]
     pub fn check_scrub(status: norn_cell::ScrubStatus) -> Result<(), Self> {
         if let norn_cell::ScrubStatus::Fenced { finding } = status {
             return Err(Self::fenced(finding));
@@ -662,8 +588,6 @@ fn refusal_reason_schema() -> utoipa::openapi::schema::Schema {
     )
 }
 
-#[doc = " An error and every source under it, outermost first, as one line for the"]
-#[doc = " operator's log (INCIDENT-1)."]
 #[must_use]
 pub fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
     let mut line = error.to_string();

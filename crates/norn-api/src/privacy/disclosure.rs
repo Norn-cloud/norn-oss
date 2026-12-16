@@ -1,5 +1,3 @@
-#![doc = " Sealed, response-ready disclosure projections for object reads."]
-
 use std::collections::BTreeMap;
 use std::ops::Deref;
 
@@ -19,13 +17,8 @@ mod sealed {
     pub trait Sealed {}
 }
 
-#[doc = " A response-ready wire document produced exclusively by [`crate::privacy::disclosure`]."]
 pub trait DisclosedDocument: Serialize + sealed::Sealed {}
 
-#[doc = " Serialize a sealed [`DisclosedDocument`] into its wire JSON representation."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " A serialization failure."]
 pub fn serialize_disclosed(document: &impl DisclosedDocument) -> Result<String, Refusal> {
     serde_json::to_string(document).map_err(Refusal::host)
 }
@@ -43,7 +36,6 @@ macro_rules! sealed_projection_eq {
         }
 
         impl $name {
-            #[doc = " Read-only access to the already-projected wire document."]
             #[must_use]
             pub const fn as_inner(&self) -> &$inner {
                 &self.inner
@@ -70,24 +62,18 @@ macro_rules! sealed_projection_eq {
 }
 
 sealed_projection_eq!(
-    #[doc = " One projected object record (`GET` / page item)."]
     pub struct DisclosedObject(NornObjectRecord);
 );
 sealed_projection_eq!(
-    #[doc = " One projected page of objects."]
     pub struct DisclosedObjectPage(NornObjectPage);
 );
 sealed_projection_eq!(
-    #[doc = " One projected grid record (`GET /v1/objects/{type}/{id}` or grid item)."]
     pub struct DisclosedQueriedObject(NornQueriedRecord);
 );
 sealed_projection_eq!(
-    #[doc = " One projected page of grid query results (`GET /v1/objects/{type}`)."]
     pub struct DisclosedObjectQueryPage(NornObjectQueryPage);
 );
 
-#[doc = " A sealed grid-scan row: Population was granted, and when `readable` is true"]
-#[doc = " its values have already passed through `privacy::project`."]
 pub(crate) struct DisclosedListed {
     row: ObjectRecord,
     readable: bool,
@@ -123,7 +109,6 @@ impl DisclosedListed {
     }
 }
 
-#[doc = " Project one readable `ObjectRecord` through PRIVACY-1 masking."]
 pub(crate) fn project_object<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
@@ -137,7 +122,6 @@ pub(crate) fn project_object<E: SqlEngine>(
     }
 }
 
-#[doc = " Assemble a sealed page from already-projected [`DisclosedObject`] entries."]
 pub(crate) fn project_object_page(
     object_type: String,
     records: Vec<DisclosedObject>,
@@ -154,7 +138,6 @@ pub(crate) fn project_object_page(
     }
 }
 
-#[doc = " Project one grid-scan row under its visibility (`readable`) and effective markings."]
 pub(crate) fn project_listed_row<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
@@ -182,7 +165,6 @@ pub(crate) fn project_listed_row<E: SqlEngine>(
     }
 }
 
-#[doc = " Project one grid record (`GET /v1/objects/{type}/{id}`)."]
 pub(crate) fn project_queried_object<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
@@ -194,7 +176,6 @@ pub(crate) fn project_queried_object<E: SqlEngine>(
     project_listed_row(host, actor, readable, catalog, markings, row).to_queried()
 }
 
-#[doc = " Assemble a sealed grid query page from already-projected records."]
 pub(crate) fn project_object_query_page(
     object_type: String,
     records: Vec<DisclosedQueriedObject>,

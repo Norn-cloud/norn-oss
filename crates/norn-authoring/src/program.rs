@@ -11,30 +11,19 @@ use tsrs_parser::parse_source_file_owned;
 use crate::imports::extract_module_imports_from_sf;
 use crate::{AuthoringError, BoundedVfs, ModuleImports, normalize_virtual_path};
 
-#[doc = " Summary and remediation guidance for a `NORN-*` authoring diagnostic code."]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiagnosticDoc {
-    #[doc = " Short description of the diagnostic."]
     pub summary: String,
-    #[doc = " Remediation hint shown to authors."]
     pub fix: String,
 }
 
-#[doc = " Authoring profile metadata for `@norn/authoring/v2`."]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
-    #[doc = " Profile identifier (`@norn/authoring/v2`)."]
     pub profile: String,
-    #[doc = " Diagnostic documentation table indexed by `NORN-*` code."]
     pub diagnostics: BTreeMap<String, DiagnosticDoc>,
 }
 
 impl Profile {
-    #[doc = " Loads the `@norn/authoring/v2` profile metadata."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " Infallible in v2; returns [`AuthoringError`] for API compatibility."]
     pub fn load() -> Result<Self, AuthoringError> {
         Ok(Self {
             profile: "@norn/authoring/v2".to_owned(),
@@ -43,7 +32,6 @@ impl Profile {
     }
 }
 
-#[doc = " Returns the pinned `tsrs` [`CompilerOptions`] describing the v2 authoring syntax target."]
 #[must_use]
 pub fn default_compiler_options() -> CompilerOptions {
     CompilerOptions {
@@ -62,18 +50,12 @@ pub fn default_compiler_options() -> CompilerOptions {
     }
 }
 
-#[doc = " Parsed TypeScript authoring program backed directly by `tsrs_parser` and [`BoundedVfs`]."]
-#[doc = ""]
-#[doc = " All parsed [`SourceFile`] ASTs live in `_region` (dropped after `files`) with no"]
-#[doc = " TypeScript stdlib (`lib.*.d.ts`) or semantic type-checker overhead."]
 pub struct AuthoringProgram {
     files: BTreeMap<String, P<SourceFile>>,
     region: Region,
 }
 
 impl AuthoringProgram {
-    #[doc = " Creates an empty program with a dedicated `tsrs` arena region for incremental"]
-    #[doc = " single-pass file parsing."]
     #[must_use]
     pub fn empty() -> Self {
         Self {
@@ -82,12 +64,6 @@ impl AuthoringProgram {
         }
     }
 
-    #[doc = " Parses one file directly into this program's arena region and returns its"]
-    #[doc = " normalized virtual path and extracted static module imports in a single parse."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " Returns [`AuthoringError::InvalidPath`] if `file_name` is not a valid virtual path."]
     pub fn parse_file_extract_imports(
         &mut self,
         file_name: &str,
@@ -100,11 +76,6 @@ impl AuthoringProgram {
         Ok((normalized, imports))
     }
 
-    #[doc = " Parses one file directly into this program's arena region."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " Returns [`AuthoringError::InvalidPath`] if `file_name` is not a valid virtual path."]
     pub fn parse_file(
         &mut self,
         file_name: &str,
@@ -116,19 +87,11 @@ impl AuthoringProgram {
         Ok(normalized)
     }
 
-    #[doc = " Returns whether `file_name` has already been parsed into this program."]
     #[must_use]
     pub fn contains_file(&self, file_name: &str) -> bool {
         normalize_virtual_path(file_name).is_ok_and(|norm| self.files.contains_key(&norm))
     }
 
-    #[doc = " Builds a new parsed program over `vfs` with the given `root_files`."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " Returns [`AuthoringError::VfsQuotaExceeded`] if `vfs` has breached its"]
-    #[doc = " resource limits, or [`AuthoringError::InvalidPath`] if any root file"]
-    #[doc = " path is invalid."]
     pub fn new(
         vfs: BoundedVfs,
         root_files: &[&str],
@@ -164,11 +127,6 @@ impl AuthoringProgram {
         Ok(Self { files, region })
     }
 
-    #[doc = " Extracts static relative imports from an already-parsed file in this program."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " Returns [`AuthoringError::InvalidPath`] or [`AuthoringError::SourceFileNotFound`]."]
     pub fn extract_imports(&self, file_name: &str) -> Result<ModuleImports, AuthoringError> {
         let sf = self.source_file(file_name)?;
         Ok(extract_module_imports_from_sf(sf))

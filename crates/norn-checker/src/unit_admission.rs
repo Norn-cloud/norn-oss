@@ -1,5 +1,3 @@
-#![doc = " VAL-UNIT-1: resolve declared units against an explicitly pinned vocabulary."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, EnumValue, PropertyType, UnitSystem};

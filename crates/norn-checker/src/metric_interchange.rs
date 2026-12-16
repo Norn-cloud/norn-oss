@@ -1,6 +1,3 @@
-#![doc = " Pure OSI/`MetricFlow` interchange and ontology projection."]
-#![doc = " No SQL execution or independently authored semantic dataset is admitted."]
-
 use std::collections::BTreeMap;
 
 use norn_ir::metric::{DimensionPath, MetricDefinition, MetricType};
@@ -218,11 +215,6 @@ fn simple_expression(definition: &MetricDefinition) -> Result<String, Diagnostic
         )),
     }
 }
-#[doc = " Generate canonical semantic datasets/relationships from the admitted effective ontology."]
-#[doc = " Link datasets preserve N:M and 1:N via edge keys; x-norn retains minimum cardinality."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns precise gaps for unavailable types, ambiguous targets or reserved-field collisions."]
 #[allow(
     clippy::too_many_lines,
     reason = "one deterministic effective-ontology projection including directional link keys"
@@ -372,10 +364,6 @@ pub fn ontology_projection(
         Err(out)
     }
 }
-#[doc = " Build a Norn metric file, including its generated ontology projection."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns checker diagnostics or explicit unsupported interchange semantics."]
 #[allow(
     clippy::too_many_lines,
     reason = "one complete canonical projection of the ontology and checked metric calculations"
@@ -569,21 +557,11 @@ fn strip_norn_extensions(value: &mut Value) {
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
-#[doc = " Strip only Norn extension members; DBT data already contains only `MetricFlow` fields."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns a serialization error if the document cannot be encoded."]
 pub fn export_osi(document: &MetricIR) -> Result<Value, serde_json::Error> {
     let mut value: Value = serde_json::from_str(&serde_json::to_string(document)?)?;
     strip_norn_extensions(&mut value);
     Ok(value)
 }
-#[doc = " Project a single-model [`MetricIR`] to the flat Apache Ossie 0.2.0 format and"]
-#[doc = " strip all `x-norn` extension members."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns a gap diagnostic if the document cannot be projected to a single"]
-#[doc = " Apache Ossie 0.2.0 model or serialized."]
 pub fn export_ossie_v020(document: &MetricIR) -> Result<Value, Vec<Diagnostic>> {
     let flat = to_ossie_v020(document).map_err(|err| vec![gap(&err.pointer, err.message)])?;
     let json = serde_json::to_string(&flat)
@@ -593,11 +571,6 @@ pub fn export_ossie_v020(document: &MetricIR) -> Result<Value, Vec<Diagnostic>> 
     strip_norn_extensions(&mut value);
     Ok(value)
 }
-#[doc = " Import a native file by checking its DBT calculations and re-generating the ontology."]
-#[doc = " Independently edited datasets, relationships or expression text are rejected."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns checker findings and precise JSON-pointer gaps."]
 pub fn admit_metric_ir(
     document: &MetricIR,
     catalog: &EffectiveCatalog,
@@ -733,11 +706,6 @@ fn decode_dbt_metrics(
         Err(out)
     }
 }
-#[doc = " Import measure-based or modern `MetricFlow` samples with explicit ontology binding."]
-#[doc = " Expressions, filters and time-spine/offset semantics outside the profile produce gaps."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns exact source pointers rather than assuming SQL, keys, currencies or ownership."]
 #[allow(
     clippy::too_many_lines,
     reason = "one fail-closed import pass for measures, fields, join identities and governance"
@@ -1047,11 +1015,6 @@ pub fn import_metricflow(
     generate_metric_ir("metricflow_import", &definitions, catalog)
 }
 
-#[doc = " Import external OSI DBT definitions, or a bounded ANSI aggregate sample."]
-#[doc = " The result always regenerates datasets/relationships from the ontology."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Opaque SQL, unsupported dialects or conflicting relationship/key bindings report gaps."]
 #[allow(
     clippy::too_many_lines,
     reason = "one fail-closed import pass for the native projection and bounded external expressions"

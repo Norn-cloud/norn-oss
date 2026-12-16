@@ -1,14 +1,3 @@
-#![doc = " Shift #2 blind cashier, end to end on a `SqliteCell`: a fallible variance"]
-#![doc = " derive taints `commit_pc` and refuses; a proven-total one clears with only"]
-#![doc = " `variance` labelled treasury; the cashier still cannot read"]
-#![doc = " `expected_balance` or `variance` (the cell's whole-fact read lineage"]
-#![doc = " withholds the rest too); the record round-trips its claim-delta digest, so"]
-#![doc = " an exact retry replays before any claim check and another delta at its"]
-#![doc = " slot is refused; a second consume of the affine shift is refused at"]
-#![doc = " admission and by the claim-fence CAS when racing a stale snapshot; and a"]
-#![doc = " deleted shift keeps its high-water version, so a produce fenced at absent"]
-#![doc = " cannot resurrect the claim."]
-
 use crate::hegel_support::{assert_hegel, draw};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -76,8 +65,6 @@ fn cell() -> Result<Cell, Box<dyn std::error::Error>> {
     Ok(SqliteCell::new(store, SCOPE, |_| ())?)
 }
 
-#[doc = " `ReconcileCount`: `variance = counted - expected_balance`, typed so the"]
-#[doc = " subtraction is total (`hi`) or can leave its range and trap."]
 #[rustfmt::skip]
 fn reconcile(catalog: &LabelCatalog, sinks: &[LabelSet; 3], hi: i64) -> IfcSummary {
     let int = |lo: i64, hi: i64| json!({"kind": "int", "lo": lo, "hi": hi});
@@ -125,7 +112,6 @@ fn commit(record: &ActionCallRecord, shift: Option<FactVersion>) -> CellCommit<(
     CellCommit { writes, ..CellCommit::empty() }
 }
 
-#[doc = " Whether `result` is the claim-fence CAS refusing shift `s1`."]
 #[rustfmt::skip]
 fn conflicted<T>(result: Result<T, CommitError<CellError>>, expected: u64, current: u64) -> bool {
     matches!(result, Err(CommitError::Conflict { key, expected: e, current: c })

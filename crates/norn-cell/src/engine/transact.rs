@@ -1,11 +1,8 @@
-#![doc = " Shared transaction glue of callback-style hosts (`Transact`, TXN-ATOMIC-1)."]
-
 use crate::CellError;
 
 pub trait Transact {
     type Thrown;
 
-    #[doc = " Runs `callback` synchronously inside one transaction: commits when it"]
     fn transaction_sync<F: FnMut() -> Result<(), Self::Thrown>>(
         &self,
         callback: &mut F,
@@ -28,7 +25,6 @@ impl Drop for Active<'_> {
     }
 }
 
-#[doc = " [`SqlEngine::transaction`](super::SqlEngine::transaction) over a"]
 pub fn run_transaction<H: Transact, T, X: From<CellError>>(
     host: &H,
     active: &std::cell::Cell<bool>,

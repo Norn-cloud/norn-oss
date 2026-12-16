@@ -1,6 +1,3 @@
-#![doc = " Ascent exclusion for the whole resolved workspace graph, plus clock package"]
-#![doc = " exclusion for the checker and Datalog dependency trees."]
-
 use std::collections::BTreeSet;
 
 use cargo_metadata::Metadata;

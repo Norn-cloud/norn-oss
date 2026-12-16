@@ -1,12 +1,3 @@
-#![doc = " Localized label catalog read route (`GET /v1/labels?locale=<bcp47>`, `LEXICON-1`)."]
-#![doc = ""]
-#![doc = " Resolves layered (`base < industry < tenant`) `ArtifactKind::Labels` catalogs"]
-#![doc = " from the installed definitions at the active (or requested) version, computes"]
-#![doc = " RTL direction metadata and a deterministic `ETag` keyed by"]
-#![doc = " `(definitionsVersion, locale)` over the canonically cased locale, and enforces fail-closed"]
-#![doc = " [`Operation::ReadDefinitions`](crate::authz::Operation::ReadDefinitions)"]
-#![doc = " authorization and scope admission before store access."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use http::StatusCode;
@@ -23,7 +14,6 @@ use crate::host::DevHost;
 use crate::refusal::Refusal;
 use crate::routes::admit_definition_read;
 
-#[doc = " Canonical HTTP path for the resolved label catalog route."]
 pub const LABELS_PATH: &str = "/v1/labels";
 
 const RTL_PRIMARY_SUBTAGS: [&str; 12] = [
@@ -128,10 +118,6 @@ pub struct NornLabelsCatalog {
     pub required_locales: Vec<String>,
 }
 
-#[doc = " Compute the deterministic strong HTTP `ETag` for `(definitions_version, locale)`."]
-#[doc = ""]
-#[doc = " The locale is canonically cased first, so every spelling of one tag maps to"]
-#[doc = " one `ETag` and one response body."]
 #[must_use]
 pub fn labels_etag(definitions_version: u64, locale: &str) -> String {
     format!(
@@ -140,8 +126,6 @@ pub fn labels_etag(definitions_version: u64, locale: &str) -> String {
     )
 }
 
-#[doc = " BCP 47 canonical case: language and extensions lower case, a four-letter"]
-#[doc = " script title case, and a two-letter region upper case."]
 #[must_use]
 pub fn canonical_locale(locale: &str) -> String {
     let mut singleton_seen = false;
@@ -164,7 +148,6 @@ pub fn canonical_locale(locale: &str) -> String {
     parts.join("-")
 }
 
-#[doc = " Whether an HTTP `If-None-Match` header value matches `etag` (RFC 9110 weak comparison)."]
 #[must_use]
 pub fn etag_matches(if_none_match: Option<&str>, etag: &str) -> bool {
     let Some(header) = if_none_match else {
@@ -196,7 +179,6 @@ fn strip_weak(tag: &str) -> &str {
         .unwrap_or(tag)
 }
 
-#[doc = " Whether `locale` has a right-to-left primary language subtag."]
 #[must_use]
 pub fn is_rtl_locale(locale: &str) -> bool {
     let primary = locale.split(['-', '_']).next().unwrap_or_default();
@@ -205,8 +187,6 @@ pub fn is_rtl_locale(locale: &str) -> bool {
         .any(|rtl| primary.eq_ignore_ascii_case(rtl))
 }
 
-#[doc = " Version-independent resolved labels for one canonical BCP 47 locale,"]
-#[doc = " shared across all tenants running the same content-addressed pack."]
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedLabelsTemplate {
     pub(crate) locale: String,
@@ -234,16 +214,9 @@ impl ResolvedLabelsTemplate {
     }
 }
 
-#[doc = " Outcome of a conditional `GET /v1/labels` lookup that short-circuits"]
-#[doc = " `304 Not Modified` before reading or parsing `canonical_set`."]
 #[derive(Debug, Clone)]
 pub enum LabelsOutcome {
-    #[doc = " Request's `If-None-Match` matched the deterministic `(version, locale)` `ETag`."]
-    NotModified {
-        #[doc = " Strong HTTP `ETag` header value."]
-        etag: String,
-    },
-    #[doc = " Full resolved label catalog for a `200 OK` response."]
+    NotModified { etag: String },
     Catalog(NornLabelsCatalog),
 }
 
@@ -256,13 +229,6 @@ fn version_not_found() -> Refusal {
     )
 }
 
-#[doc = " Conditional variant of [`get_labels`] that checks `If-None-Match` against"]
-#[doc = " lightweight active-definitions metadata (`version`, `receipt_sha256`) BEFORE"]
-#[doc = " reading or parsing `canonical_set`, and reuses pack-shared per-locale label"]
-#[doc = " caches on `200 OK`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Same refusals as [`get_labels`]."]
 pub fn get_labels_conditional<E: SqlEngine>(
     host: &DevHost<E>,
     query: &LabelsQuery,
@@ -357,12 +323,6 @@ pub fn get_labels<E: SqlEngine>(
     }
 }
 
-#[doc = " Pure resolver over a retained `canonical_set` JSON array, shared by live"]
-#[doc = " routes and unit tests."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Returns a host refusal if `canonical_set` is not a JSON array of envelope"]
-#[doc = " objects, or if a `labels` envelope has a missing or malformed payload."]
 pub(crate) fn resolve_from_canonical_set(
     definitions_version: u64,
     canonical_set: &str,

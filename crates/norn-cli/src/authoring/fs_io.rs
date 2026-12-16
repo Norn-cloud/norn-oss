@@ -1,30 +1,18 @@
-#![doc = " Unified bounded, symlink-safe filesystem primitives, FD-pinned [`TrustedDir`],"]
-#![doc = " atomic file writes, [`InvocationBudget`], and `norn.json` app-root discovery."]
-
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[doc = " Maximum single authoring source file size (`4 MiB`)."]
 pub(crate) const MAX_SOURCE_FILE_BYTES: u64 = 4 * 1024 * 1024;
-#[doc = " Maximum single emitted output document size (`32 MiB`)."]
 pub(crate) const MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
-#[doc = " Maximum recursive directory walk depth."]
 pub(crate) const MAX_WALK_DEPTH: usize = 32;
-#[doc = " Maximum raw directory entries scanned across one CLI invocation."]
 pub(crate) const MAX_SCANNED_ENTRIES: usize = 16_384;
-#[doc = " Maximum accepted files read across one CLI invocation."]
 pub(crate) const MAX_TREE_FILES: usize = 1_024;
-#[doc = " Maximum cumulative source bytes read across one CLI invocation (`32 MiB`)."]
 pub(crate) const MAX_TREE_BYTES: u64 = 32 * 1024 * 1024;
-#[doc = " Maximum number of parent directory steps climbed when searching for `norn.json`."]
 const MAX_ANCESTOR_DEPTH: usize = 64;
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[doc = " Invocation-wide resource budget shared across directory walks, file reads,"]
-#[doc = " import closures, and retained outputs."]
 #[derive(Clone, Debug)]
 pub(crate) struct InvocationBudget {
     pub(super) questions: Option<Vec<norn_authoring::RetainedDefinitionDoc>>,
@@ -189,13 +177,11 @@ impl InvocationBudget {
     }
 }
 
-#[doc = " Supported native authoring languages."]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SourceLang {
     TypeScript,
 }
 
-#[doc = " Streaming [`std::io::Write`] sink that charges every slice against [`InvocationBudget`]."]
 pub(crate) struct BoundedJsonWriter<'a> {
     label: &'a str,
     out: &'a mut Vec<u8>,
@@ -226,7 +212,6 @@ impl std::io::Write for BoundedJsonWriter<'_> {
     }
 }
 
-#[doc = " Streaming JSON array accumulator backed by [`BoundedJsonWriter`]."]
 pub(crate) struct BoundedJsonArray {
     out: Vec<u8>,
     count: usize,
@@ -322,7 +307,6 @@ impl BoundedJsonArray {
     }
 }
 
-#[doc = " Streams `value` as compact canonical JSON into `writer`, enforcing [`InvocationBudget`]."]
 pub(crate) fn write_canonical_json_value(
     writer: &mut BoundedJsonWriter<'_>,
     value: &serde_json::Value,
@@ -333,7 +317,6 @@ pub(crate) fn write_canonical_json_value(
         .map_err(|err| err.to_string())
 }
 
-#[doc = " A regular file already opened and read directly from a trusted descriptor."]
 #[derive(Clone, Debug)]
 pub(crate) struct LoadedFile {
     pub(crate) display_path: PathBuf,
@@ -575,7 +558,6 @@ fn verify_no_symlink_ancestors_non_unix(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[doc = " A trusted directory handle pinned to an `OwnedFd` on Unix (or verified path on non-Unix)."]
 #[derive(Debug)]
 pub(crate) struct TrustedDir {
     #[cfg(unix)]
@@ -583,7 +565,6 @@ pub(crate) struct TrustedDir {
     display_path: PathBuf,
 }
 
-#[doc = " A regular file read from a trusted directory together with its retained parent handle."]
 pub(crate) struct PinnedLoadedFile {
     pub(crate) parent: Arc<TrustedDir>,
     pub(crate) file_name: String,
@@ -591,14 +572,12 @@ pub(crate) struct PinnedLoadedFile {
     pub(crate) content: String,
 }
 
-#[doc = " Result of a single non-recursive root scan: top-level files and pinned child subdirectories."]
 #[derive(Debug)]
 pub(crate) struct TopLevelScan {
     pub(crate) files: Vec<LoadedFile>,
     pub(crate) subdirs: Vec<(PathBuf, Arc<TrustedDir>)>,
 }
 
-#[doc = " Single-open FD-pinned CLI source target (either a directory or a pinned regular file)."]
 pub(crate) enum PinnedSourceTarget {
     Directory(TrustedDir),
     File {
@@ -1507,7 +1486,6 @@ pub(crate) fn write_bytes_atomic(path: &Path, content: &[u8]) -> Result<(), Stri
     }
 }
 
-#[doc = " Result of locating the enclosing Norn app root containing a regular `norn.json`."]
 #[derive(Debug)]
 pub(crate) enum AppRootMatch {
     SameAsStart,

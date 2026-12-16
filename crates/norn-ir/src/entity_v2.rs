@@ -1,25 +1,3 @@
-#![doc = " EntityIR v2 vocabulary (extended by 2026-09-25 §2)."]
-#![doc = ""]
-#![doc = " An `entity` artifact carries one EntityIR v2 definition: an"]
-#![doc = " [`object::ObjectTypeDef`] ([`crate::EntityRootV2`]), an"]
-#![doc = " [`interface::InterfaceDef`], an [`extension::ObjectTypeExtension`], or a"]
-#![doc = " catalog of [`property::PropertyTypeDef`]s; the v1 map-backed form"]
-#![doc = " ([`crate::EntityRootV1`]) keeps its wire bytes and hashes, and"]
-#![doc = " lowers it into these types. Validation of these types lives in"]
-#![doc = " `norn-checker`."]
-#![doc = ""]
-#![doc = " - [`property`]: shared property types."]
-#![doc = " - [`object`]: object types, properties, identity (single/composite keys"]
-#![doc = "   and identity rules), defaults, and computed properties;"]
-#![doc = "   single inheritance and implemented interfaces."]
-#![doc = " - [`interface`], [`status`], [`extension`]: interfaces, resource status,"]
-#![doc = "   and tenant/package extensions under an extension namespace."]
-#![doc = " - [`link`], [`invariant`]: links with both-end cardinality, inverse roles,"]
-#![doc = "   and link properties; required links on interfaces; extension links; and"]
-#![doc = "   declared invariants."]
-#![doc = " - [`lifecycle`]: declared lifecycles, the allowed transitions of an"]
-#![doc = "   `enum` status property."]
-
 use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize};
 
@@ -39,11 +17,8 @@ pub mod object;
 pub mod property;
 pub mod status;
 
-#[doc = " `entityVersion` of an EntityIR v2 `entity` payload."]
 pub const ENTITY_IR_V2_VERSION: &str = "2.0";
 
-#[doc = " The EntityIR v2 definition members of an `entity` payload; a v2 payload"]
-#[doc = " carries exactly one of them."]
 pub const ENTITY_IR_V2_DEFINITION_MEMBERS: [&str; 5] = [
     "objectType",
     "interface",
@@ -105,8 +80,6 @@ pub enum EntityRoot {
 }
 
 impl EntityRoot {
-    #[doc = " The object kind the artifact defines (`objectType.name`), or `None` for"]
-    #[doc = " non-object-type EntityIR v2 forms."]
     #[must_use]
     pub fn object_kind(&self) -> Option<&str> {
         match self {
@@ -118,7 +91,6 @@ impl EntityRoot {
         }
     }
 
-    #[doc = " The declared mutation authority, if any (only an object type has one)."]
     #[must_use]
     pub const fn mutation_authority(&self) -> Option<&EntityMutationAuthority> {
         match self {
@@ -198,29 +170,21 @@ crate::members::ir_types! {
     }
 }
 
-#[doc = " Emit the JSON Schema of one shared property type definition"]
-#[doc = " ([`property::PropertyTypeDef`])."]
 #[must_use]
 pub fn property_type_def_schema() -> Schema {
     schema_for!(property::PropertyTypeDef)
 }
 
-#[doc = " Emit the JSON Schema of one object type definition"]
-#[doc = " ([`object::ObjectTypeDef`])."]
 #[must_use]
 pub fn object_type_def_schema() -> Schema {
     schema_for!(object::ObjectTypeDef)
 }
 
-#[doc = " Emit the JSON Schema of one interface definition"]
-#[doc = " ([`interface::InterfaceDef`])."]
 #[must_use]
 pub fn interface_def_schema() -> Schema {
     schema_for!(interface::InterfaceDef)
 }
 
-#[doc = " Emit the JSON Schema of one object type extension"]
-#[doc = " ([`extension::ObjectTypeExtension`])."]
 #[must_use]
 pub fn object_type_extension_schema() -> Schema {
     schema_for!(extension::ObjectTypeExtension)

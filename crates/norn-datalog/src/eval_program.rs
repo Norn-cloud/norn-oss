@@ -1,5 +1,3 @@
-#![doc = " Packed stride-arity semi-naive evaluator for compiled surface Datalog programs."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::eval_join::{
@@ -13,20 +11,17 @@ use crate::program::{
 };
 use crate::storage::{InMemoryStorage, NumberedFacts, PackedRelation, ValueInterner};
 
-#[doc = " Derived relations produced by evaluating a surface Datalog program to fixpoint."]
 #[derive(Debug, Clone, Default)]
 pub struct Derived {
     relations: BTreeMap<String, Vec<Vec<SurfaceValue>>>,
 }
 
 impl Derived {
-    #[doc = " Sorted derived tuples for `predicate` (empty slice if none were derived)."]
     #[must_use]
     pub fn tuples(&self, predicate: &str) -> &[Vec<SurfaceValue>] {
         self.relations.get(predicate).map_or(&[], Vec::as_slice)
     }
 
-    #[doc = " Every derived predicate materialized in this result."]
     pub fn predicates(&self) -> impl Iterator<Item = &str> {
         self.relations.keys().map(String::as_str)
     }
@@ -42,7 +37,6 @@ impl Derived {
     }
 }
 
-#[doc = " Reusable environment for compiling and evaluating surface Datalog programs."]
 #[derive(Debug, Clone, Default)]
 pub struct Environment {
     budget: SurfaceBudget,
@@ -101,7 +95,6 @@ impl Environment {
     }
 }
 
-#[doc = " Evaluate `program` over `storage` with default fail-closed budgets."]
 pub fn evaluate(
     program: &SurfaceProgram,
     storage: &InMemoryStorage,
@@ -110,7 +103,6 @@ pub fn evaluate(
     evaluate_with_budget(program, storage, wanted, SurfaceBudget::default())
 }
 
-#[doc = " Evaluate `program` over `storage` under an explicit [`SurfaceBudget`]."]
 pub fn evaluate_with_budget(
     program: &SurfaceProgram,
     storage: &InMemoryStorage,
@@ -121,7 +113,6 @@ pub fn evaluate_with_budget(
     prepared.evaluate(storage, wanted, budget)
 }
 
-#[doc = " Evaluate `program` over pre-numbered [`NumberedFacts`] without re-interning."]
 pub fn evaluate_numbered(
     program: &SurfaceProgram,
     facts: &NumberedFacts,
@@ -133,7 +124,6 @@ pub fn evaluate_numbered(
 }
 
 impl PreparedProgram {
-    #[doc = " Evaluate the compiled program over an [`InMemoryStorage`]."]
     pub fn evaluate(
         &self,
         storage: &InMemoryStorage,
@@ -189,7 +179,6 @@ impl PreparedProgram {
         self.run_engine(&mut interner, &mut tables, needed.as_ref(), budget)
     }
 
-    #[doc = " Evaluate the compiled program over pre-numbered [`NumberedFacts`]."]
     pub fn evaluate_numbered(
         &self,
         facts: &NumberedFacts,

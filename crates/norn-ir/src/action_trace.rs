@@ -2,43 +2,28 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[doc = " Maximum UTF-8 byte length of [`TraceContext::trace_id`]."]
 pub const MAX_TRACE_ID_BYTES: usize = 256;
 
-#[doc = " Maximum UTF-8 byte length of [`TraceContext::intent_ref`]."]
 pub const MAX_INTENT_REF_BYTES: usize = 512;
 
-#[doc = " Why a caller-supplied [`TraceContext`] is refused."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TraceContextError {
-    #[doc = " `traceId` is empty or whitespace-only."]
     BlankTraceId,
-    #[doc = " `traceId` exceeds [`MAX_TRACE_ID_BYTES`]."]
     TraceIdTooLong {
-        #[doc = " Actual UTF-8 byte length."]
         actual_bytes: usize,
-        #[doc = " Permitted UTF-8 byte length."]
         max_bytes: usize,
     },
-    #[doc = " `traceId` contains control characters or leading/trailing whitespace."]
     InvalidTraceId,
-    #[doc = " `intentRef` is empty or whitespace-only."]
     BlankIntentRef,
-    #[doc = " `intentRef` exceeds [`MAX_INTENT_REF_BYTES`]."]
     IntentRefTooLong {
-        #[doc = " Actual UTF-8 byte length."]
         actual_bytes: usize,
-        #[doc = " Permitted UTF-8 byte length."]
         max_bytes: usize,
     },
-    #[doc = " `intentRef` contains control characters or leading/trailing whitespace."]
     InvalidIntentRef,
-    #[doc = " `sessionDigest` is not a canonical `sha256:<64 lower-case hex>` digest."]
     InvalidSessionDigest,
 }
 
 impl TraceContextError {
-    #[doc = " Kernel input field path naming the invalid trace member."]
     #[must_use]
     pub const fn field(&self) -> &'static str {
         match self {
@@ -52,7 +37,6 @@ impl TraceContextError {
         }
     }
 
-    #[doc = " RFC 6901 JSON pointer into an action request body for this error."]
     #[must_use]
     pub const fn pointer(&self) -> &'static str {
         match self {
@@ -137,12 +121,6 @@ fn is_forbidden_trace_char(c: char) -> bool {
 }
 
 impl TraceContext {
-    #[doc = " Validate every field fail-closed against bounded length, printable text,"]
-    #[doc = " and canonical SHA-256 digest rules."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " Returns [`TraceContextError`] on the first invalid member."]
     pub fn validate(&self) -> Result<(), TraceContextError> {
         if self.trace_id.trim().is_empty() {
             return Err(TraceContextError::BlankTraceId);
@@ -180,8 +158,6 @@ impl TraceContext {
         Ok(())
     }
 
-    #[doc = " Encode this trace context as a canonical [`crate::RuntimeValue`] object,"]
-    #[doc = " omitting absent optional members."]
     #[must_use]
     pub fn to_runtime_value(&self) -> crate::RuntimeValue {
         let mut fields = BTreeMap::from([(

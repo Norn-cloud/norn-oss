@@ -1,30 +1,16 @@
-#![doc = " K6 idempotency replay decision, the pure core of `action_commit::replay`."]
-#![doc = ""]
-#![doc = " Verus checks slot classification and disposition given an identity comparison."]
-#![doc = " Decoding, equality and the caller's early return remain outside the proof."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-#[doc = " The identity of a call that an idempotency key binds: the action, the"]
-#[doc = " target object, the call's input, the actor, and the writer-closure binding."]
 pub(crate) struct CallIdentity<A, O, I, B> {
-    #[doc = " The action."]
     pub(crate) action: A,
-    #[doc = " The target object."]
     pub(crate) object: O,
-    #[doc = " The call's input, as supplied (not the derived effective input)."]
     pub(crate) input: I,
-    #[doc = " The actor."]
     pub(crate) actor: A,
-    #[doc = " TXN-RULE-1 writer-closure binding, if any."]
     pub(crate) rule_binding: B,
 }
 
-#[doc = " Whether a recorded call and a new call are the same call: every"]
-#[doc = " component of their identity is equal. Any other difference, including a"]
-#[doc = " different input, is a different call."]
 pub(crate) fn same_call<A: PartialEq, O: PartialEq, I: PartialEq, B: PartialEq>(
     recorded: &CallIdentity<A, O, I, B>,
     call: &CallIdentity<A, O, I, B>,
@@ -36,13 +22,10 @@ pub(crate) fn same_call<A: PartialEq, O: PartialEq, I: PartialEq, B: PartialEq>(
         && recorded.rule_binding == call.rule_binding
 }
 
-#[doc = " A call record that can say whether it binds the same call as another."]
 pub(crate) trait RecordedCall {
-    #[doc = " Whether `self`, as recorded, binds the same call as `call`."]
     fn same_call(&self, call: &Self) -> bool;
 }
 
-#[doc = " Whether an idempotency slot can be used or decoded."]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum ReplaySlot {
     Empty,
@@ -82,7 +65,6 @@ verus! {
     {}
 }
 
-#[doc = " Version zero is reserved for keys that were never written."]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     replay_slot_matches(version, has_values, r),
 ))]
@@ -94,29 +76,20 @@ pub(crate) const fn classify_replay_slot(version: u64, has_values: bool) -> Repl
     }
 }
 
-#[doc = " What an idempotency key holds."]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Recorded<R> {
-    #[doc = " Nothing was committed under the key."]
     Empty,
-    #[doc = " A deleted or invalid record."]
     Unreadable,
-    #[doc = " The committed call's record."]
     Record(R),
 }
 
-#[doc = " What a repeated idempotency key decides."]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum ReplayDecision<R> {
-    #[doc = " Nothing was committed under the key: run the call."]
     Fresh,
-    #[doc = " The same call was committed: return its recorded outcome, commit nothing."]
     Replay(R),
-    #[doc = " The key was used for another call, or its record is unreadable."]
     Conflict,
 }
 
-#[doc = " Decide a call against what its idempotency key holds."]
 pub(crate) fn decide_replay<R: RecordedCall>(recorded: Recorded<R>, call: &R) -> ReplayDecision<R> {
     let same = matches!(&recorded, Recorded::Record(record) if record.same_call(call));
     disposition(recorded, same)

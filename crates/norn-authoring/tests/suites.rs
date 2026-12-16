@@ -1,5 +1,3 @@
-#![doc = " Integration tests for the `@norn/authoring/v2` compiler, formatter, and bounded VFS."]
-
 use norn_authoring::{
     BoundedVfs, EnvelopeOptions, VfsLimits, extract_relative_module_specifiers, format_source, v2,
 };

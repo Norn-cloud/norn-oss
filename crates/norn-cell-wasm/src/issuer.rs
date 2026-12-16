@@ -176,9 +176,6 @@ impl Policies {
         Ok(CapabilityToken { claims, signature })
     }
 
-    #[doc = " Evaluate action authorization under an explicit tenant `scope`, enabling"]
-    #[doc = " one compiled [`Policies`] instance to be shared across tenants running"]
-    #[doc = " the same pack."]
     pub fn authorize_in_scope(
         &self,
         defs: &Definitions,

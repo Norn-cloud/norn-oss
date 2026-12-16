@@ -1,5 +1,3 @@
-#![doc = " Disaggregated Git object-store engine with CAS ref ledger, bounded pack cache, and LSM compaction."]
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -77,14 +75,12 @@ impl CacheState {
     }
 }
 
-#[doc = " Bounded-byte disposable cache for immutable pack layers, backed by memory or local disk."]
 #[derive(Debug)]
 pub struct DisposablePackCache {
     inner: Mutex<CacheState>,
 }
 
 impl DisposablePackCache {
-    #[doc = " Create a bounded in-memory pack cache."]
     #[must_use]
     pub fn new_memory(max_bytes: u64) -> Self {
         Self {
@@ -99,7 +95,6 @@ impl DisposablePackCache {
         }
     }
 
-    #[doc = " Create a bounded disk-backed pack cache under `dir`."]
     pub fn new_disk(dir: PathBuf, max_bytes: u64) -> Result<Self, GitLakeError> {
         std::fs::create_dir_all(&dir)?;
         Ok(Self {
@@ -115,13 +110,11 @@ impl DisposablePackCache {
         })
     }
 
-    #[doc = " Return the number of bytes currently held in the cache."]
     #[must_use]
     pub fn used_bytes(&self) -> u64 {
         self.inner.lock().map_or(0, |guard| guard.used_bytes)
     }
 
-    #[doc = " Discard all cached pack layers to simulate or execute a cold restart."]
     pub fn wipe(&self) -> Result<(), GitLakeError> {
         let mut state = self.lock_state()?;
         match &mut state.backend {
@@ -149,7 +142,6 @@ impl DisposablePackCache {
         Ok(())
     }
 
-    #[doc = " Read a cached pack layer only if its `SHA-256` digest matches `expected_sha256`."]
     pub fn get_verified(
         &self,
         layer_id: &str,
@@ -190,7 +182,6 @@ impl DisposablePackCache {
         Ok(Some(bytes))
     }
 
-    #[doc = " Read an exact verified byte slice from a cached pack layer."]
     pub fn get_verified_range(
         &self,
         layer_id: &str,
@@ -214,7 +205,6 @@ impl DisposablePackCache {
         Ok(Some(slice.to_vec()))
     }
 
-    #[doc = " Insert a digest-verified pack layer into the bounded cache, evicting oldest entries as needed."]
     pub fn put_verified(
         &self,
         layer_id: &str,
@@ -275,27 +265,18 @@ fn validate_layer_id(layer_id: &str) -> Result<(), GitLakeError> {
     Ok(())
 }
 
-#[doc = " Configuration for a single disaggregated Git repository under `git/{org}/{env}/{repo}`."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitRepoConfig {
-    #[doc = " Owning organization identifier."]
     pub org_id: String,
-    #[doc = " Owning environment identifier."]
     pub environment_id: String,
-    #[doc = " Repository identifier."]
     pub repo_id: String,
-    #[doc = " Git object hash format (`sha1` or `sha256`)."]
     pub hash_format: GitHashFormat,
-    #[doc = " Symbolic `HEAD` reference advertised when present."]
     pub head_ref: String,
-    #[doc = " Safety limits enforced when unpacking client `PACK` v2 payloads."]
     pub pack_limits: PackLimits,
-    #[doc = " Default bounded-byte capacity for the disposable pack cache."]
     pub cache_max_bytes: u64,
 }
 
 impl GitRepoConfig {
-    #[doc = " Build a default repository configuration (`SHA-1`, `refs/heads/main`, 64 MiB cache)."]
     #[must_use]
     pub fn new(
         org_id: impl Into<String>,
@@ -313,21 +294,18 @@ impl GitRepoConfig {
         }
     }
 
-    #[doc = " Override the repository [`GitHashFormat`]."]
     #[must_use]
     pub const fn with_hash_format(mut self, hash_format: GitHashFormat) -> Self {
         self.hash_format = hash_format;
         self
     }
 
-    #[doc = " Override the repository's default symbolic `HEAD` ref."]
     #[must_use]
     pub fn with_head_ref(mut self, head_ref: impl Into<String>) -> Self {
         self.head_ref = head_ref.into();
         self
     }
 
-    #[doc = " Override the disposable pack cache capacity in bytes."]
     #[must_use]
     pub const fn with_cache_max_bytes(mut self, cache_max_bytes: u64) -> Self {
         self.cache_max_bytes = cache_max_bytes;
@@ -335,7 +313,6 @@ impl GitRepoConfig {
     }
 }
 
-#[doc = " Disaggregated Git Smart HTTP engine backed solely by object storage and a disposable cache."]
 #[derive(Debug)]
 pub struct DisaggregatedGitStore {
     storage: Arc<dyn ObjectStore>,
@@ -344,7 +321,6 @@ pub struct DisaggregatedGitStore {
 }
 
 impl DisaggregatedGitStore {
-    #[doc = " Create a store with a bounded in-memory [`DisposablePackCache`]."]
     #[must_use]
     pub fn new(storage: Arc<dyn ObjectStore>, config: GitRepoConfig) -> Self {
         let cache = DisposablePackCache::new_memory(config.cache_max_bytes);
@@ -355,7 +331,6 @@ impl DisaggregatedGitStore {
         }
     }
 
-    #[doc = " Create a store with an explicit caller-provided [`DisposablePackCache`]."]
     #[must_use]
     pub fn with_cache(
         storage: Arc<dyn ObjectStore>,
@@ -369,19 +344,16 @@ impl DisaggregatedGitStore {
         }
     }
 
-    #[doc = " Borrow the underlying [`DisposablePackCache`] for inspection or cold-restart wipes."]
     #[must_use]
     pub const fn cache(&self) -> &DisposablePackCache {
         &self.cache
     }
 
-    #[doc = " Borrow the repository configuration."]
     #[must_use]
     pub const fn config(&self) -> &GitRepoConfig {
         &self.config
     }
 
-    #[doc = " Canonical object-store path for `manifest.json`."]
     pub fn manifest_path(&self) -> Result<ObjectPath, GitLakeError> {
         validate_safe_path_segment("org_id", &self.config.org_id)?;
         validate_safe_path_segment("environment_id", &self.config.environment_id)?;
@@ -394,7 +366,6 @@ impl DisaggregatedGitStore {
             .map_err(|err| GitLakeError::Manifest(format!("invalid manifest path `{raw}`: {err}")))
     }
 
-    #[doc = " Canonical object-store path for an immutable pack layer."]
     pub fn layer_path(&self, level: u8, layer_id: &str) -> Result<ObjectPath, GitLakeError> {
         validate_safe_path_segment("org_id", &self.config.org_id)?;
         validate_safe_path_segment("environment_id", &self.config.environment_id)?;
@@ -422,13 +393,11 @@ impl DisaggregatedGitStore {
         Ok(expected)
     }
 
-    #[doc = " Load the current [`GitRepoManifest`], returning a genesis manifest when absent."]
     pub async fn load_manifest(&self) -> Result<GitRepoManifest, GitLakeError> {
         let (manifest, _, _) = self.load_manifest_with_version().await?;
         Ok(manifest)
     }
 
-    #[doc = " Serve Smart HTTP `/info/refs?service=...` ref advertisement bytes."]
     pub async fn info_refs(&self, service: GitService) -> Result<Vec<u8>, GitLakeError> {
         let manifest = self.load_manifest().await?;
         let mut refs = manifest.parsed_refs()?;
@@ -438,7 +407,6 @@ impl DisaggregatedGitStore {
         Ok(advertise_refs(service, manifest.hash_format, &refs))
     }
 
-    #[doc = " Handle a Smart HTTP `git-receive-pack` push atomically with policy judgment and CAS refs."]
     pub async fn receive_pack(
         &self,
         actor: &str,
@@ -494,7 +462,6 @@ impl DisaggregatedGitStore {
         })
     }
 
-    #[doc = " Serve a Smart HTTP `git-upload-pack` clone/fetch request using verified range reads."]
     pub async fn upload_pack(&self, body: &[u8]) -> Result<Vec<u8>, GitLakeError> {
         let req = parse_upload_pack_request(self.config.hash_format, body)?;
         let manifest = self.load_manifest().await?;
@@ -516,7 +483,6 @@ impl DisaggregatedGitStore {
         Ok(encode_upload_pack_response(&built.pack_bytes, use_sideband))
     }
 
-    #[doc = " Compact L0 pack layers into one deduplicated L1 layer once `min_l0_layers` accumulate."]
     pub async fn compact_layers(
         &self,
         min_l0_layers: usize,

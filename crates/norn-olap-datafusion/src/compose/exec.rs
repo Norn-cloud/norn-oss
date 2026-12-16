@@ -1,6 +1,3 @@
-#![doc = " Stage 1 (sandboxed Arrow `MemTable` loading) and Stage 3 (bounded execution"]
-#![doc = " and [`ComposeReceipt`] assembly) for governed multi-view SQL post-processing (#76)."]
-
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -32,9 +29,6 @@ use norn_cell::compose::{
 const PLAN_HASH_DOMAIN: &[u8] = b"norn.compose.plan.v1\0";
 const MAX_PLAN_CACHE_ENTRIES: usize = 128;
 
-#[doc = " Execute a governed read-only SQL query across multiple pinned"]
-#[doc = " [`ComposeInputView`]s synchronously inside an ephemeral sandboxed `DataFusion`"]
-#[doc = " context."]
 pub fn compose_views(
     inputs: &[ComposeInputView],
     sql: &str,
@@ -203,9 +197,6 @@ async fn build_and_check_plan(
     Ok((plan, plan_sha256))
 }
 
-#[doc = " Execute a governed read-only SQL query across multiple pinned"]
-#[doc = " [`ComposeInputView`]s asynchronously inside an ephemeral sandboxed `DataFusion`"]
-#[doc = " context."]
 pub async fn compose_views_async(
     inputs: &[ComposeInputView],
     sql: &str,
@@ -395,9 +386,6 @@ fn validate_and_load_inputs(
     })
 }
 
-#[doc = " Serialize a composite JSON value into `buf` while charging both text and"]
-#[doc = " Arrow copy bytes against `remaining` so oversize values fail before"]
-#[doc = " allocating past the budget."]
 struct BoundedJsonWriter<'a> {
     buf: &'a mut Vec<u8>,
     remaining: &'a mut usize,

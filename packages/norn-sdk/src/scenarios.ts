@@ -8,20 +8,27 @@ import { objectRecord, type ObjectRecord } from "./resources.ts"
 
 type Wire = components["schemas"]
 
+/** Uses `NornScenario` from `Wire`. */
 export type Scenario = Immutable<Wire["NornScenario"]>
+/** Uses `NornScenarioList` from `Wire`. */
 export type ScenarioList = Immutable<Wire["NornScenarioList"]>
+/** Uses `NornScenarioDiff` from `Wire`. */
 export type ScenarioDiff = Immutable<Wire["NornScenarioDiff"]>
+/** Uses `NornScenarioProposal` from `Wire`. */
 export type ScenarioProposal = Immutable<Wire["NornScenarioProposal"]>
+/** Uses `ScenarioVisibility` from `Wire`. */
 export type ScenarioVisibility = Wire["ScenarioVisibility"]
 
 type Answer<P extends keyof paths, M extends "get" | "post"> = Promise<RouteResult<Success<Operation<P, M>>>>
 
+/** Optional fields: `visibility`, `atCommit`, `signal`. */
 export interface ForkOptions {
   readonly visibility?: ScenarioVisibility
   readonly atCommit?: number
   readonly signal?: AbortSignal
 }
 
+/** Optional fields: `against`, `questions`, `signal`. */
 export interface DiffOptions {
   readonly against?: string
   readonly questions?: readonly string[]

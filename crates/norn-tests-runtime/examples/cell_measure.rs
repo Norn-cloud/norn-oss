@@ -1,8 +1,3 @@
-#![doc = " Reproducible, machine-readable SQLite cell measurements."]
-#![doc = ""]
-#![doc = " Run with `cargo run --release -p norn-tests-runtime --example cell_measure`."]
-#![doc = " This measures one durable FULL-sync SQLite WAL database on the current host."]
-
 use std::error::Error;
 use std::fs;
 use std::io::Write as _;

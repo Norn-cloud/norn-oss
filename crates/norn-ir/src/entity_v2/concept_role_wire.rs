@@ -1,11 +1,3 @@
-#![doc = " The wire encoding of [`Role`] (`super::concept_role::ConceptRole`)."]
-#![doc = ""]
-#![doc = " `concept_role.rs` is kept free of derive-macro crate dependencies so"]
-#![doc = " standalone verification tools can compile it directly. Its encoding is"]
-#![doc = " therefore derived here, on a private mirror with the same name and variants,"]
-#![doc = " and the role delegates to it. The exhaustive conversions below keep the two"]
-#![doc = " in step: a variant added to one without the other does not compile."]
-
 use std::borrow::Cow;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator};

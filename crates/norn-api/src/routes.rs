@@ -1,5 +1,3 @@
-#![doc = " Authorized definition reads shared by transport adapters."]
-
 use http::StatusCode;
 use norn_cell::{InstalledDefinitionSet, engine::SqlEngine};
 use serde::{Deserialize, Serialize};
@@ -75,8 +73,6 @@ pub struct DefsResponse {
     pub object_counts: BTreeMap<String, NornQueryTotal>,
 }
 
-#[doc = " Visible records the catalog counts per object type at most; past it the"]
-#[doc = " count is this bound, as a lower bound."]
 pub const CATALOG_COUNT_BOUND: usize = 500;
 
 fn layout_schema() -> utoipa::openapi::Ref {
@@ -142,8 +138,6 @@ fn artifacts_schema() -> utoipa::openapi::schema::Array {
         .build()
 }
 
-#[doc = " Acquire a definition read epoch after verifying `ReadDefinitions` authority"]
-#[doc = " and scope admission."]
 pub(crate) fn admit_definition_read<'h, E: SqlEngine>(
     host: &'h DevHost<E>,
     org_id: Option<&str>,
@@ -196,11 +190,6 @@ pub fn get_defs<E: SqlEngine>(
     defs_response(installed, host.scope())
 }
 
-#[doc = " [`get_defs`] with each object type's record count for this caller"]
-#[doc = " ([`object_counts`]), as `GET /v1/definitions` serves it."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " As [`get_defs`]; counting never refuses the catalog."]
 pub fn get_defs_counted<E: SqlEngine>(
     host: &DevHost<E>,
     query: &DefinitionsQuery,
@@ -216,12 +205,6 @@ pub fn get_defs_counted<E: SqlEngine>(
     Ok(response)
 }
 
-#[doc = " Every object type's first-page total from `GET /v1/objects/{type}` for"]
-#[doc = " this caller, under a visible-record bound of `bound`: the list's own read,"]
-#[doc = " so the same collection and row gates decide it, and rows the caller may"]
-#[doc = " not see are never counted. A type whose list refuses (no Population on"]
-#[doc = " the collection, a foreign scope, an anonymous caller, a commit during the"]
-#[doc = " scan) has no entry. Past `bound` the count is `bound`, approximate."]
 #[must_use]
 pub fn object_counts<E: SqlEngine>(
     host: &DevHost<E>,
@@ -300,9 +283,6 @@ fn defs_response(set: InstalledDefinitionSet, scope: &CellScope) -> Result<DefsR
     })
 }
 
-#[doc = " Verify the retained set against its receipt. A receipt's base must be"]
-#[doc = " retained in the same set: it is verified there, never resolved from a"]
-#[doc = " release pin. Returns the base artifact ids."]
 pub(crate) fn verify_retained(
     installed: &InstalledDefinitionSet,
     scope: &CellScope,

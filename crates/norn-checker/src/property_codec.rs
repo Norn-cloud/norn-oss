@@ -1,38 +1,21 @@
-#![doc = " Exact scalar property values at the `SQLite` storage boundary."]
-#![doc = ""]
-#![doc = " `norn-cell` adapts these portable encodings to `SQLite` values. Keeping the"]
-#![doc = " integer, decimal, boolean, text, and canonical JSON conversions here also"]
-#![doc = " lets the kernel prepare the exact values a cell will persist."]
-
 use norn_ir::{PropertyKind, RuntimeValue, RuntimeValueError};
 
-#[doc = " One value encoded for a scalar property column."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EncodedValue {
-    #[doc = " SQL `NULL`."]
     Null,
-    #[doc = " An integer or boolean (`false` is zero, `true` is one)."]
     Integer(i64),
-    #[doc = " Text, canonical decimal text, or Norn1 canonical JSON text."]
     Text(String),
 }
 
-#[doc = " Why a property value could not be encoded or decoded."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PropertyCodecError {
-    #[doc = " A runtime value does not have the kind's scalar encoding."]
     ValueType(&'static str),
-    #[doc = " A stored value does not match the kind's encoding."]
     Corrupt,
-    #[doc = " A runtime value could not be represented as exact canonical JSON."]
     Runtime(RuntimeValueError),
 }
 
-#[doc = " VAL-EXACT-1: stable diagnostic for a refused exact-number conversion."]
 pub const INEXACT: &str = "core.values.inexact";
 
-#[doc = " Canonical Core 01 code alongside an adapter's existing transport error."]
-#[doc = " Malformed JSON is distinct from a number that cannot be represented exactly."]
 #[must_use]
 pub const fn runtime_error_code(error: &RuntimeValueError) -> Option<&'static str> {
     match error {
@@ -41,7 +24,6 @@ pub const fn runtime_error_code(error: &RuntimeValueError) -> Option<&'static st
     }
 }
 
-#[doc = " Materialize the persisted representation before checking its constraints."]
 pub(crate) fn stored_value(
     kind: PropertyKind,
     value: &RuntimeValue,
@@ -49,16 +31,6 @@ pub(crate) fn stored_value(
     decode(kind, &encode(kind, value)?)
 }
 
-#[doc = " Encode one runtime value using the cell's scalar property encoding."]
-#[doc = ""]
-#[doc = " `Null` is retained for every property kind; the cell adapter applies the"]
-#[doc = " property's nullability rule."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns [`PropertyCodecError::ValueType`] when the value does not match"]
-#[doc = " the kind, or [`PropertyCodecError::Runtime`] when canonical JSON cannot be"]
-#[doc = " represented exactly."]
 pub fn encode(
     kind: PropertyKind,
     value: &RuntimeValue,
@@ -115,13 +87,6 @@ pub fn encode(
     }
 }
 
-#[doc = " Decode one stored scalar value as an exact runtime value."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " Returns [`PropertyCodecError::Corrupt`] when the stored scalar does not"]
-#[doc = " match the kind, or [`PropertyCodecError::Runtime`] for invalid or inexact"]
-#[doc = " canonical JSON."]
 pub fn decode(
     kind: PropertyKind,
     value: &EncodedValue,
@@ -164,7 +129,6 @@ pub fn decode(
     }
 }
 
-#[doc = " An integral number or exact integer string in the signed 64-bit range."]
 fn integer(value: &RuntimeValue) -> Option<i64> {
     match value {
         RuntimeValue::Number(number) => number.to_i64(),
@@ -176,7 +140,6 @@ fn integer(value: &RuntimeValue) -> Option<i64> {
     }
 }
 
-#[doc = " The exact decimal grammar: `-?(0|[1-9][0-9]*)(\\.[0-9]+)?`."]
 fn is_decimal(text: &str) -> bool {
     let unsigned = text.strip_prefix('-').unwrap_or(text);
     let (whole, fraction) = match unsigned.split_once('.') {

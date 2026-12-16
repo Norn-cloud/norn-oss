@@ -187,8 +187,6 @@ pub struct ActionDef {
 }
 
 impl ActionDef {
-    #[doc = " The first server-only clause this action declares that the local WASM"]
-    #[doc = " cell does not execute, if any."]
     #[must_use]
     pub(crate) fn unsupported_wasm_clause(&self) -> Option<&'static str> {
         [

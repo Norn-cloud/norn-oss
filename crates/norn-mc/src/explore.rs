@@ -1,9 +1,3 @@
-#![doc = " Breadth-first explicit-state exploration under explicit bounds."]
-#![doc = ""]
-#![doc = " Stores visited states in a flat bit-packed `Vec<u64>` arena (`CompactLayout`),"]
-#![doc = " evaluates POR lazily component-by-component, filters post-step law checks by"]
-#![doc = " write/claim frames, and omits edge-list allocation when no linear claims exist."]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
@@ -26,7 +20,6 @@ use crate::trace::{
     CounterexampleTrace, Property, StepLabel, TraceStep, ViolationKind, hops_trace, replay_compiled,
 };
 
-#[doc = " One ground step of the compiled model."]
 #[derive(Debug)]
 pub(crate) enum Step<'m> {
     Action(CompiledAction<'m>),
@@ -34,8 +27,6 @@ pub(crate) enum Step<'m> {
     Timer(CompiledTimer<'m>),
 }
 
-#[doc = " A model with its ground steps, bit-packed state layout, independence"]
-#[doc = " components, write-filtered law map, linear claims and default initial state."]
 #[derive(Debug)]
 pub(crate) struct Compiled<'m> {
     pub(crate) model: &'m McModel,
@@ -243,30 +234,18 @@ impl<'m> Compiled<'m> {
     }
 }
 
-#[doc = " A compiled [`McModel`] reusable across multiple initial states and replays"]
-#[doc = " without re-cloning actions, re-admitting Core programs, or re-running POR."]
 #[derive(Debug)]
 pub struct PreparedModel<'m> {
     compiled: Compiled<'m>,
 }
 
 impl<'m> PreparedModel<'m> {
-    #[doc = " Compile `model` once for repeated exploration over different initial states."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " [`McError`] when the model is malformed."]
     pub fn new(model: &'m McModel) -> Result<Self, McError> {
         Ok(Self {
             compiled: Compiled::new(model)?,
         })
     }
 
-    #[doc = " Compile `model` with additional ground objects that may appear in initial states."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " [`McError`] when the model or an extra object's type is malformed."]
     pub fn with_universe<'a>(
         model: &'m McModel,
         extra: impl IntoIterator<Item = &'a ClaimRef>,
@@ -276,12 +255,6 @@ impl<'m> PreparedModel<'m> {
         })
     }
 
-    #[doc = " Explore from `initial_overrides`. When `safety_before_stuck` is true,"]
-    #[doc = " safety violations take priority over deadlock/stuck states in a single pass."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " [`McError`] when an initial override is out of domain or model checking fails."]
     pub fn check_initial(
         &self,
         initial_overrides: &BTreeMap<ClaimRef, BTreeMap<PropertyId, FieldValue>>,
@@ -298,17 +271,11 @@ impl<'m> PreparedModel<'m> {
         run_compiled(&self.compiled, initial, config, safety_before_stuck)
     }
 
-    #[doc = " Replay `trace` step-by-step through the compiled model's `norn-core` semantics."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = ""]
-    #[doc = " [`McError::Invalid`] if any step diverges or a lasso does not close."]
     pub fn replay_trace(&self, trace: &CounterexampleTrace) -> Result<(), McError> {
         replay_compiled(&self.compiled, trace, false)
     }
 }
 
-#[doc = " One explored edge: `from --step--> to`."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Hop {
     pub(crate) from: usize,
@@ -316,7 +283,6 @@ pub(crate) struct Hop {
     pub(crate) to: usize,
 }
 
-#[doc = " The explored graph backed by a flat bit-packed `u64` state arena."]
 #[derive(Debug)]
 pub(crate) struct Graph {
     arena: Vec<u64>,
@@ -398,7 +364,6 @@ impl Graph {
         self.enabled.get(node)
     }
 
-    #[doc = " The BFS-tree path from the initial state to `node`."]
     pub(crate) fn path_to(&self, node: usize) -> Vec<Hop> {
         let mut hops = Vec::new();
         let mut at = node;
@@ -411,7 +376,6 @@ impl Graph {
     }
 }
 
-#[doc = " Deterministic open-addressed index mapping packed `[u64; W]` states to node ids."]
 struct StateIndex {
     slots: Vec<(u64, Option<NonZeroUsize>)>,
     len: usize,
@@ -491,9 +455,6 @@ impl StateIndex {
     }
 }
 
-#[doc = " The verdict of a bounded check. Only a closed state graph is"]
-#[doc = " `VerifiedBounded`; an open one is `BoundedExhausted`, and passing"]
-#[doc = " `max_states` is `BudgetExceeded`."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McOutcome {
     VerifiedBounded {
@@ -511,17 +472,14 @@ pub enum McOutcome {
     Violation(Box<CounterexampleTrace>),
 }
 
-#[doc = " What the exploration covered."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct McStats {
     pub states_explored: usize,
     pub edges_explored: usize,
     pub max_depth_reached: usize,
-    #[doc = " Whether ample sets were used; never under a fairness assumption."]
     pub por_applied: bool,
 }
 
-#[doc = " A verdict and the coverage it rests on."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McReport {
     pub outcome: McOutcome,
@@ -635,9 +593,6 @@ impl Search<'_, '_> {
         Ok(())
     }
 
-    #[doc = " Component-first lazy POR: stops as soon as the lowest-index component with"]
-    #[doc = " enabled steps satisfies C2 (invisible) and C3 (all successors fresh), avoiding"]
-    #[doc = " firing/cloning/hashing steps in all remaining components."]
     fn collect_por_successors(&mut self, state: &McState) -> Result<(), (usize, Property)> {
         self.scratch_successors.clear();
         let comp_count = self.compiled.steps_by_component.len();
@@ -886,15 +841,6 @@ fn run_compiled(
     Ok(McReport { outcome, stats })
 }
 
-#[doc = " Check `model` within `config`'s bounds."]
-#[doc = ""]
-#[doc = " Partial-order reduction applies only when `enable_por` is set and"]
-#[doc = " `fairness` is [`FairnessMode::None`]; fairness verdicts always use the"]
-#[doc = " full graph."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " [`McError`] when the model is malformed."]
 pub fn check(model: &McModel, config: &McConfig) -> Result<McReport, McError> {
     let compiled = Compiled::new(model)?;
     let initial = compiled.initial.clone();

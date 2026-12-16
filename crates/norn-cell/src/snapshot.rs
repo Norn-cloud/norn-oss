@@ -1,5 +1,3 @@
-#![doc = " P5: pinned, world-typed snapshot reads."]
-
 use std::marker::PhantomData;
 
 use norn_kernel::read_envelope::DefinitionPin;
@@ -39,7 +37,6 @@ impl<W: WorldKind, E: SqlEngine> Snapshot<'_, W, E> {
     pub const fn model(&self) -> &Model {
         self.store.model()
     }
-    #[doc = " The object `id` of `object_type` (or a subtype), as of the pin."]
     pub fn object(&self, object_type: &str, id: &str) -> Result<Option<ObjectRecord>, CellError> {
         self.store.read().object(MAIN_WORLD, object_type, id)
     }
@@ -61,11 +58,9 @@ impl<E: SqlEngine> Snapshot<'_, Fork, E> {
 }
 
 impl<E: SqlEngine> Snapshot<'_, Main, E> {
-    #[doc = " The FIFO outbox head, the next command to claim."]
     pub fn head_command(&self) -> Result<Option<PendingCommand>, CellError> {
         self.store.read().head_command()
     }
-    #[doc = " The export record of `commit_seq`, as evidence."]
     pub fn export_record(
         &self,
         commit_seq: u64,
@@ -75,7 +70,6 @@ impl<E: SqlEngine> Snapshot<'_, Main, E> {
 }
 
 impl<E: SqlEngine> HostStore<E> {
-    #[doc = " The typed world this store serves: `Main`, or `Fork`."]
     pub fn world_id(&self) -> Result<WorldId, CellError> {
         let Some(pin) = self.fork_pin() else {
             return Ok(WorldId::Main);
@@ -86,7 +80,6 @@ impl<E: SqlEngine> HostStore<E> {
             .map_err(|e| CellError::Encoding(format!("fork pin: {e}")))
     }
 
-    #[doc = " Run `read` against one pinned snapshot of world `W`."]
     pub fn snapshot<W: WorldKind, T>(
         &self,
         read: impl FnOnce(&Snapshot<'_, W, E>) -> Result<T, CellError>,

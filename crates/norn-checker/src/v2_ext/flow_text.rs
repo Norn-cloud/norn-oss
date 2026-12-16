@@ -1,14 +1,9 @@
-#![doc = " The wording of v2 information-flow findings: the read paths a label names"]
-#![doc = " and the construct that clears a flow."]
-
 use std::collections::BTreeSet;
 
 use norn_ir::v2::label::{LabelExpr, LabelSet};
 
 use crate::ifc::v2::lattice::LabelCatalog;
 
-#[doc = " The construct that clears a flow: an endorsement for an untrusted source,"]
-#[doc = " else a declassification."]
 pub(super) const fn release(untrusted: bool) -> &'static str {
     if untrusted {
         "Norn.endorse"
@@ -17,8 +12,6 @@ pub(super) const fn release(untrusted: bool) -> &'static str {
     }
 }
 
-#[doc = " [`describe`] of `expr`, naming each governing law whose marked reads"]
-#[doc = " its static part carries."]
 pub(super) fn blame(
     catalog: &LabelCatalog,
     expr: &LabelExpr,
@@ -54,7 +47,6 @@ pub(super) fn blame(
     }
 }
 
-#[doc = " The read paths a label names, as `alias.link.property`."]
 pub(super) fn describe(expr: &LabelExpr) -> String {
     fn paths(expr: &LabelExpr, out: &mut BTreeSet<String>) {
         match expr {

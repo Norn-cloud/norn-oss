@@ -1,7 +1,3 @@
-#![doc = " Usefulness over atom matrices (Maranget's algorithm with atom classes as"]
-#![doc = " constructors), and the exhaustiveness, reachability and overlap analyses"]
-#![doc = " built on it."]
-
 use std::collections::BTreeMap;
 
 use norn_ir::v2::idx::ArmId;
@@ -10,14 +6,11 @@ use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3, MatchReport, MatchTable
 use crate::MatchError;
 use crate::domain::{AtomSet, Matrix, arm_id};
 
-#[doc = " The most missing rows one report lists."]
 pub const MAX_MISSING_ROWS: usize = 16;
 
-#[doc = " The analysis step budget ran out."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Exhausted;
 
-#[doc = " Remaining analysis steps."]
 #[derive(Debug)]
 pub(crate) struct Budget(u64);
 
@@ -33,11 +26,6 @@ impl Budget {
     }
 }
 
-#[doc = " The atoms of `context` grouped by which of `sets` contain them, ordered by"]
-#[doc = " their least atom. Every set holds each class whole or not at all."]
-#[doc = ""]
-#[doc = " Uses bit-packed `u64` signatures (zero heap allocation per atom for ≤ 64"]
-#[doc = " sets, and 8× denser `Vec<u64>` words above 64 sets)."]
 pub(crate) fn classes(
     context: &AtomSet,
     sets: &[&AtomSet],
@@ -83,8 +71,6 @@ pub(crate) fn classes(
     Ok(out)
 }
 
-#[doc = " Up to `limit` atom vectors, one atom per column of `query`, that lie in"]
-#[doc = " `query` and in no row of `rows`."]
 pub(crate) fn uncovered(
     rows: &[&[AtomSet]],
     query: &[AtomSet],
@@ -225,49 +211,20 @@ fn run<T>(
         .map_err(|Exhausted| MatchError::TooLarge { bound: budget })
 }
 
-#[doc = " Whether the table's unguarded arms cover every scrutinee value, with up to"]
-#[doc = " [`MAX_MISSING_ROWS`] concrete rows they miss."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " [`MatchError::TooLarge`] when the analysis needs more than `budget` steps,"]
-#[doc = " or the [`MatchError`] that makes the table ill-typed."]
 pub fn check_exhaustiveness(table: &MatchTable, budget: u64) -> Result<Exhaustiveness, MatchError> {
     run(table, budget, missing)
 }
 
-#[doc = " Arms no value selects: under `first` and `unique`, arms the earlier"]
-#[doc = " unguarded arms cover; under `collect`, arms that match no value."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " As [`check_exhaustiveness`]."]
 pub fn find_unreachable(table: &MatchTable, budget: u64) -> Result<Vec<ArmId>, MatchError> {
     run(table, budget, |matrix, steps| {
         unreachable(matrix, table.hit_policy, steps)
     })
 }
 
-#[doc = " Every pair of arms, in source order, that match at least one common value."]
-#[doc = " Guards are ignored: a guarded arm may hold."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " As [`check_exhaustiveness`]."]
 pub fn find_overlaps(table: &MatchTable, budget: u64) -> Result<Vec<[ArmId; 2]>, MatchError> {
     run(table, budget, overlaps)
 }
 
-#[doc = " The coverage report of `table`, with every analysis under one shared"]
-#[doc = " `budget` of steps."]
-#[doc = ""]
-#[doc = " Overlaps are reported for the `unique` hit policy only. When the budget"]
-#[doc = " runs out the report is [`Exhaustiveness::TooLarge`] with no arm lists: it"]
-#[doc = " then proves nothing about reachability or overlaps."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = ""]
-#[doc = " The [`MatchError`] that makes the table ill-typed."]
 pub fn analyze_match(table: &MatchTable, budget: u64) -> Result<MatchReport, MatchError> {
     let matrix = Matrix::new(table)?;
     Ok(

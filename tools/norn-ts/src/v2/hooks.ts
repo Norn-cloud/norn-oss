@@ -3,6 +3,7 @@ import type { Proof } from "./brand.ts"
 
 export type RefusalCategory = "visibility" | "permission" | "precondition" | "conflict" | "invalid" | "limit" | "internal"
 
+/** Required fields: `law`, `subject`, `values`. Optional fields: `pin`. */
 export interface RefusalReason {
   readonly law: string
   readonly subject: string
@@ -10,6 +11,7 @@ export interface RefusalReason {
   readonly pin?: unknown
 }
 
+/** Required fields: `code`, `severity`, `message`, `span`. Optional fields: `law`, `witness`. */
 export interface RefusalDiagnostic {
   readonly code: string
   readonly severity: "error" | "warning" | "info"
@@ -19,6 +21,7 @@ export interface RefusalDiagnostic {
   readonly witness?: Readonly<Record<string, unknown>>
 }
 
+/** Required fields: `format`, `retryable`, `reason`, `code`, `category`, `message`, `explanation`. Optional fields: `diagnostics`, `decidedAt`, `incidentId`, `restatement`, `restatementSha256`. */
 export interface Refusal {
   readonly format: "norn/refusal@2"
   readonly retryable: boolean
@@ -36,6 +39,7 @@ export interface Refusal {
 
 export type MaskMode = "pseudonym" | "redacted" | "null" | "last-n" | "refuse"
 
+/** Required fields: `pointer`, `marking`, `revealable`. Optional fields: `mode`. */
 export interface MaskedField {
   readonly pointer: string
   readonly marking: string
@@ -67,12 +71,14 @@ const masked = Schema.is(Schema.Struct({ masked: Schema.Literal(true) }))
 
 export const isMasked = <T>(value: Masked<T>): value is Extract<Masked<T>, { readonly masked: true }> => masked(value)
 
+/** Required fields: `pointer`, `marking`, `purposes`. */
 export interface RevealPrompt {
   readonly pointer: string
   readonly marking: string
   readonly purposes: ReadonlyArray<string>
 }
 
+/** Required fields: `objectType`, `objectId`, `property`, `before`, `after`. */
 export interface PreviewChange {
   readonly objectType: string
   readonly objectId: string
@@ -81,6 +87,7 @@ export interface PreviewChange {
   readonly after: unknown
 }
 
+/** Required fields: `status`, `output`, `changes`, `checkerReceipt`. */
 export interface OptimisticPreview<Out> {
   readonly status: "pending"
   readonly output: Out
@@ -88,6 +95,7 @@ export interface OptimisticPreview<Out> {
   readonly checkerReceipt: string
 }
 
+/** Required fields: `id`, `expiresAtMs`. */
 export interface PendingDecision {
   readonly id: string
   readonly expiresAtMs: number
@@ -98,6 +106,7 @@ export type SubmitResult<Out> =
   | { readonly ok: false; readonly status: "pending"; readonly decision: PendingDecision; readonly refusal: Refusal }
   | { readonly ok: false; readonly status: "refused"; readonly refusal: Refusal }
 
+/** Optional fields: `idempotencyKey`. */
 export interface SubmitOptions {
   readonly idempotencyKey?: string
 }
@@ -110,6 +119,7 @@ export type Settlement<Out> =
 
 export type RunProof<Id extends string> = Proof<`run:${Id}`>
 
+/** Required fields: `actionId`. Optional fields: `io`. */
 export interface ActionRef<Id extends string, In, Out> {
   readonly actionId: Id
   readonly io?: { readonly input: In; readonly output: Out }
@@ -142,6 +152,7 @@ export type ActionMsg<In, Out, Id extends string = string> =
   | { readonly _tag: "ActionStateChanged"; readonly actionId: Id; readonly state: ActionHookState<In, Out, Id> }
   | { readonly _tag: "ActionSettled"; readonly actionId: Id; readonly result: SubmitResult<Out> }
 
+/** Required fields: `_tag`, `actionId`, `input`, `proof`. */
 export interface SubmitActionCmd<Id extends string, In> {
   readonly _tag: "SubmitAction"
   readonly actionId: Id

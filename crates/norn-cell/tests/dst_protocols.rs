@@ -1,5 +1,3 @@
-#![doc = " Seeded and Hegel-shrunk schedules over real SQLite federation actors."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::hegel_support::{TestCase, VecOf, With, assert_hegel, draw};

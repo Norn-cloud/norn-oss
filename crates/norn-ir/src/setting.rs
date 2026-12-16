@@ -1,19 +1,3 @@
-#![doc = " Typed Setting root: the payload of a `setting` artifact"]
-#![doc = " typed value)."]
-#![doc = ""]
-#![doc = " A setting is one reviewed, effective-dated configuration value under a"]
-#![doc = " stable key. The root mirrors today's validator exactly: it is closed at the"]
-#![doc = " top, and its nested objects keep the members the validator does not check"]
-#![doc = " in a flattened `additional` map (see [`crate::members`])."]
-#![doc = ""]
-#![doc = " `value` is a [`SettingValue`], a union tagged by the wire `valueType`: a"]
-#![doc = " `number` settings use the shared exact decimal-string literal on the wire."]
-#![doc = " This keeps economic values out of definition JSON's binary64 representation;"]
-#![doc = " execution decodes them to exact runtime numbers. Numeric JSON tokens refuse."]
-#![doc = " PARAM-EXACT-1: numeric settings retain their literal through admission and"]
-#![doc = " decode to the common exact runtime profile without rounding. Other value"]
-#![doc = " kinds retain their existing wire representation."]
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -21,42 +5,29 @@ use crate::members::IrVersion01;
 use crate::rule::JsonObject;
 use crate::{Decimal, DecimalLiteral, JsonValue, RuntimeValue, RuntimeValueError};
 
-#[doc = " Typed payload of a `setting` artifact."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "SettingRootWire", into = "SettingRootWire")]
 pub struct SettingRoot {
     pub setting_version: IrVersion01,
     pub setting_key: String,
-    #[doc = " The value, tagged by its wire `valueType`."]
     pub value: SettingValue,
     pub effective_from: String,
-    #[doc = " Must sort after `effectiveFrom` (checker rule)."]
     pub effective_to: Option<String>,
-    #[doc = " The setting version this one replaces."]
     pub supersedes: Option<SettingSupersedes>,
     pub review: SettingReview,
-    #[doc = " Scope dimensions the caller must supply (fail closed)."]
     pub scope_required: Vec<String>,
-    #[doc = " Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected."]
     pub extensions: Option<JsonObject>,
 }
 
-#[doc = " A setting value, tagged by its `valueType`."]
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingValue {
-    #[doc = " `valueType: \"text\"`: a string."]
     Text(String),
-    #[doc = " `valueType: \"number\"`: an exact decimal-string literal."]
     Number(DecimalLiteral),
-    #[doc = " `valueType: \"boolean\"`: a boolean."]
     Boolean(bool),
-    #[doc = " `valueType: \"json\"`: any JSON value, including `null`."]
     Json(JsonValue),
 }
 
 impl SettingValue {
-    #[doc = " Pair a wire `valueType` with its `value`, or `None` when the value's"]
-    #[doc = " JSON type disagrees with `valueType` or a decimal literal is inexact."]
     #[must_use]
     pub fn from_wire(value_type: SettingValueType, value: JsonValue) -> Option<Self> {
         match (value_type, value) {
@@ -71,10 +42,6 @@ impl SettingValue {
         }
     }
 
-    #[doc = " Decode the common decimal literal without a binary floating-point step."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Refuses non-literal syntax and the shared exact decimal range/scale overflow."]
     pub fn decimal(text: &str) -> Result<Decimal, RuntimeValueError> {
         if text
             .bytes()
@@ -87,10 +54,6 @@ impl SettingValue {
         Decimal::parse(text)
     }
 
-    #[doc = " The value supplied to the evaluator."]
-    #[doc = ""]
-    #[doc = " # Errors"]
-    #[doc = " Refuses invalid constructed decimal literals or unrepresentable JSON numbers."]
     pub fn runtime_value(&self) -> Result<RuntimeValue, RuntimeValueError> {
         match self {
             Self::Number(literal) => Self::decimal(literal.as_str()).map(RuntimeValue::Number),
@@ -100,7 +63,6 @@ impl SettingValue {
         }
     }
 
-    #[doc = " The wire `valueType` tag of this value."]
     #[must_use]
     pub const fn value_type(&self) -> SettingValueType {
         match self {
@@ -111,7 +73,6 @@ impl SettingValue {
         }
     }
 
-    #[doc = " The wire `value`."]
     #[must_use]
     pub fn to_json_value(&self) -> JsonValue {
         match self {
@@ -199,8 +160,6 @@ impl JsonSchema for SettingRoot {
         concat!(module_path!(), "::SettingRoot").into()
     }
 
-    #[doc = " The wire object, plus one `oneOf` branch per `valueType` that fixes the"]
-    #[doc = " JSON type of `value`."]
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         let mut schema = SettingRootWire::json_schema(generator);
         let [text, number, boolean, json] = [
@@ -243,7 +202,6 @@ pub enum SettingValueType {
 }
 
 impl SettingValueType {
-    #[doc = " The wire spelling (`text`, `number`, `boolean`, `json`)."]
     #[must_use]
     pub const fn as_wire_str(self) -> &'static str {
         match self {

@@ -1,14 +1,3 @@
-#![doc = " V2 action timer delivery (`norn.action.timer/v1`)."]
-#![doc = ""]
-#![doc = " An action timer runs as a dedicated service subject under the active"]
-#![doc = " definitions and ordinary action, row and marking policies. Its successful"]
-#![doc = " action commit consumes precisely the scheduling incarnation. A declared"]
-#![doc = " precondition/conflict refusal, a terminal stale-instance refusal (already"]
-#![doc = " consumed/missing claim, incompatible lifecycle transition, or superseded"]
-#![doc = " pinned deadline) consumes it with an audit event, fenced at the head the"]
-#![doc = " decision read. All other failures (including policy denials, IFC denials,"]
-#![doc = " CAS conflicts, and host errors) leave it pending for due-work backoff."]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use http::StatusCode;
@@ -35,22 +24,15 @@ use crate::host::{ActionCell, DevHost};
 use crate::principal::TIMER_KEY_PREFIX;
 use crate::refusal::Refusal;
 
-#[doc = " Internal service subject bound while dispatching validated action timers."]
 pub const TIMER_PRINCIPAL: &str = "service:norn.timer";
-#[doc = " Initial backoff (in milliseconds) after a retryable timer delivery failure."]
 pub const STUCK_RETRY_MS: u64 = 5_000;
-#[doc = " Maximum backoff (in milliseconds) for repeated retryable timer failures."]
 pub const MAX_STUCK_RETRY_MS: u64 = 60_000;
 const MAX_DUE_PER_TURN: usize = 64;
 
-#[doc = " Summary of one bounded [`run_due`] sweep over eligible action timers."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueWork {
-    #[doc = " Number of due action timers resolved (committed or terminally refused)."]
     pub timers: usize,
-    #[doc = " Retryable failures recorded for backoff, paired with their timer id."]
     pub failed: Vec<(String, Refusal)>,
-    #[doc = " Earliest next eligible timer timestamp (in epoch ms), if any remain."]
     pub next: Option<u64>,
 }
 
@@ -95,8 +77,6 @@ struct Delivery<'a> {
     instance_pin: Option<InstancePin<'a>>,
 }
 
-#[doc = " The declared v2 `action.timers` entry `(timer_id, target)` and the source"]
-#[doc = " action's optional IANA timezone, if present."]
 #[must_use]
 pub fn v2_timer_spec(
     action: &ActionRoot,
@@ -124,11 +104,6 @@ fn v2_declaration(action: &ActionRoot) -> Option<V2ActionDecl> {
         .map(|ext| ext.action)
 }
 
-#[doc = " Earliest timestamp (in epoch ms) at which any pending timer is eligible to"]
-#[doc = " fire (accounting for retry backoff), or `None` when no timer is pending."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Store or lock failure."]
 pub fn next_due<E: SqlEngine>(host: &DevHost<E>) -> Result<Option<u64>, Refusal> {
     let _epoch = host.definition_read()?;
     let cell = host.cell()?;
@@ -138,14 +113,6 @@ pub fn next_due<E: SqlEngine>(host: &DevHost<E>) -> Result<Option<u64>, Refusal>
         .map_err(Refusal::host)
 }
 
-#[doc = " Deliver up to a bounded batch of eligible due action timers at `now`."]
-#[doc = ""]
-#[doc = " Successful deliveries and terminal stale-instance refusals consume their"]
-#[doc = " timer incarnation; retryable failures (such as policy denials or CAS"]
-#[doc = " conflicts) leave the timer pending with durable backoff."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Store or lock failure outside individual timer delivery refusals."]
 pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueWork, Refusal> {
     let _epoch = host.definition_read()?;
     let mut cell = host.cell()?;
@@ -211,11 +178,6 @@ pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueW
     Ok(work)
 }
 
-#[doc = " Deliver a single due v2 action timer against `cell` at logical time `now`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " Refuses early delivery, invalid/forged timer payloads, unauthorized timer"]
-#[doc = " principals, or retryable execution failures."]
 pub(crate) fn deliver<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &mut ActionCell<E>,
@@ -240,7 +202,6 @@ fn decode_due_timer(pending: &norn_cell::PendingTimer) -> Result<DueTimer<Runtim
 }
 
 impl<'a> Delivery<'a> {
-    #[doc = " Require the scheduling transaction to have created the named v2 call record."]
     fn read<E: SqlEngine>(
         cell: &ActionCell<E>,
         due: &'a DueTimer<RuntimeObject>,
@@ -668,9 +629,6 @@ fn commit_timer_delivery<E: SqlEngine>(
     .map_err(Refusal::host)?
 }
 
-#[doc = " Authorize the timer principal against the pinned instance, then detect"]
-#[doc = " whether that instance is missing or its deadline property has been"]
-#[doc = " superseded by a newer update/replacement."]
 fn check_instance_pin<E: SqlEngine>(
     cell: &ActionCell<E>,
     (action, contract, kernel_call): (&ActionRoot, &ActionContractV2, &ActionCall<'_>),
@@ -755,9 +713,6 @@ fn check_instance_pin<E: SqlEngine>(
     Ok(None)
 }
 
-#[doc = " Whether a v2 domain refusal permanently resolves a timer delivery (as"]
-#[doc = " opposed to transient host/CAS errors, policy denials, or incomplete law"]
-#[doc = " evidence that must retry)."]
 #[must_use]
 fn is_terminal_timer_refusal(refusal: &norn_kernel::Refusal) -> bool {
     if matches!(
