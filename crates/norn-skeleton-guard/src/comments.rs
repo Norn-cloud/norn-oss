@@ -109,7 +109,54 @@ fn executable(value: &syn::Expr) -> bool {
             .is_ok_and(|block| !block.stmts.is_empty())
 }
 
-struct Documentation<'a>(&'a mut Vec<usize>);
+fn derived(attr: &syn::Attribute, value: &syn::Expr, lines: &[&str]) -> bool {
+    if let syn::Expr::Macro(expr) = value {
+        return matches!(attr.style, syn::AttrStyle::Inner(_))
+            && expr.mac.path.is_ident("module_path")
+            && expr.mac.tokens.is_empty();
+    }
+    let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(lit),
+        ..
+    }) = value
+    else {
+        return false;
+    };
+    let Some([line, rest @ ..]) = lines.get(attr.bracket_token.span.close().end().line..) else {
+        return false;
+    };
+    let first = line.trim();
+    let mut signature = first.to_owned();
+    if first.starts_with("pub ") {
+        if first.ends_with('(') && first.contains("fn ") {
+            for part in rest {
+                signature.push(' ');
+                signature.push_str(part.trim());
+                if part.contains('{') {
+                    break;
+                }
+            }
+        }
+    } else if !first.ends_with(',') || !first.starts_with(char::is_uppercase) {
+        return false;
+    }
+    let signature = signature.replace("( ", "(").replace(", )", ")");
+    let signature = signature.trim_end_matches(['{', ',', ';', ' ']);
+    let signature = signature
+        .split_once(" = ")
+        .map_or(signature, |(decl, _)| decl);
+    let mut doc = format!("`{signature}`");
+    if let Some((_, result)) = signature.rsplit_once(" -> ")
+        && (result.starts_with("Result<") || result.starts_with("std::io::Result<"))
+    {
+        doc.push_str("\n\n# Errors\n\n`");
+        doc.push_str(result);
+        doc.push('`');
+    }
+    lit.value() == doc
+}
+
+struct Documentation<'a>(&'a mut Vec<usize>, Vec<&'a str>);
 
 impl<'ast> Visit<'ast> for Documentation<'_> {
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
@@ -136,6 +183,7 @@ impl<'ast> Visit<'ast> for Documentation<'_> {
         if let syn::Meta::NameValue(meta) = &attr.meta
             && meta.path.is_ident("doc")
             && !executable(&meta.value)
+            && !derived(attr, &meta.value, &self.1)
         {
             let [pound] = attr.pound_token.spans;
             self.0.push(pound.start().line);
@@ -146,7 +194,7 @@ impl<'ast> Visit<'ast> for Documentation<'_> {
 pub(crate) fn scan(text: &str, syntax: &syn::File) -> Vec<usize> {
     let mut hits = lexical_comments(text);
     if text.contains("doc") {
-        Documentation(&mut hits).visit_file(syntax);
+        Documentation(&mut hits, text.lines().collect()).visit_file(syntax);
         hits.sort_unstable();
         hits.dedup();
     }
@@ -211,6 +259,19 @@ mod tests {
             "const S: &str = \"/// example\";\nstruct Foo;\n/*! inner */\n",
         );
         assert_eq!(lexical_comments(source), [2, 3, 4, 5, 6, 8, 9, 10, 13]);
+    }
+
+    #[test]
+    fn derived_docs_must_match_the_declaration() -> syn::Result<()> {
+        let text = r#"#![doc = module_path!()]
+#[doc = "`pub fn read() -> Result<u8, E>`\n\n# Errors\n\n`Result<u8, E>`"]
+pub fn read() -> Result<u8, E> {
+    Ok(1)
+}
+#[doc = "`pub const N: u16`"]
+pub const N: u8 = 2;"#;
+        assert_eq!(scan(text, &syn::parse_file(text)?), [6]);
+        Ok(())
     }
 
     #[test]

@@ -11,6 +11,7 @@ use serde_json::json;
 use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key};
 use crate::thread::global_ingress_budget;
 
+#[doc = "`pub struct Router`"]
 pub struct Router {
     client: Client,
     allowed_origins: Vec<String>,
@@ -24,6 +25,7 @@ impl std::fmt::Debug for Router {
 
 impl Router {
     #[must_use]
+    #[doc = "`pub const fn new(client: Client, allowed_origins: Vec<String>) -> Self`"]
     pub const fn new(client: Client, allowed_origins: Vec<String>) -> Self {
         Self {
             client,
@@ -31,6 +33,7 @@ impl Router {
         }
     }
 
+    #[doc = "`pub async fn serve(self: Arc<Self>, request: Request) -> Response`"]
     pub async fn serve(self: Arc<Self>, request: Request) -> Response {
         let cors = self.cors(request.headers());
         let mut response = self.dispatch(request).await;
@@ -253,6 +256,7 @@ fn json_refusal(status: StatusCode, code: &str, message: &str) -> Response {
     (status, [("content-type", "application/json")], body).into_response()
 }
 
+#[doc = "`pub fn app(router: Arc<Router>) -> axum::Router`"]
 pub fn app(router: Arc<Router>) -> axum::Router {
     axum::Router::new()
         .fallback(axum::routing::any(

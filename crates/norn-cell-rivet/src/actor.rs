@@ -16,16 +16,20 @@ use crate::alarm::{Alarm, WAKE_ACTION};
 use crate::config::parse_scope_pair;
 use crate::thread::{CellThread, global_ingress_budget};
 
+#[doc = "`pub const CELL_ACTOR: &str`"]
 pub const CELL_ACTOR: &str = "cell";
+#[doc = "`pub const CELL_HEADER: &str`"]
 pub const CELL_HEADER: &str = "x-norn-cell";
 
 static RESOLVER: OnceLock<Arc<PrincipalResolver>> = OnceLock::new();
 static CHECKPOINT_KEY: OnceLock<Option<norn_cell::CheckpointKey>> = OnceLock::new();
 
+#[doc = "`pub fn install_resolver(resolver: Arc<PrincipalResolver>)`"]
 pub fn install_resolver(resolver: Arc<PrincipalResolver>) {
     let _installed = RESOLVER.set(resolver);
 }
 
+#[doc = "`pub fn install_checkpoint_key(key: Option<norn_cell::CheckpointKey>)`"]
 pub fn install_checkpoint_key(key: Option<norn_cell::CheckpointKey>) {
     let _installed = CHECKPOINT_KEY.set(key);
 }
@@ -45,6 +49,7 @@ fn checkpoint_key() -> Option<norn_cell::CheckpointKey> {
 }
 
 #[must_use]
+#[doc = "`pub fn cell_key(scope: &CellScope) -> String`"]
 pub fn cell_key(scope: &CellScope) -> String {
     format!("{}/{}", scope.org_id, scope.environment_id)
 }
@@ -54,6 +59,7 @@ pub fn cell_key(scope: &CellScope) -> String {
     clippy::disallowed_methods,
     reason = "Rivet host actor supplies wall time at the host boundary"
 )]
+#[doc = "`pub fn now_ms() -> u64`"]
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -63,6 +69,7 @@ pub fn now_ms() -> u64 {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[doc = "`pub struct WakeNow`"]
 pub struct WakeNow;
 
 impl Action for WakeNow {
@@ -70,6 +77,7 @@ impl Action for WakeNow {
     type Output = ();
 }
 
+#[doc = "`pub struct CellActor`"]
 pub struct CellActor {
     cell: CellThread,
     alarm: Alarm,

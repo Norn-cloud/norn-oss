@@ -1,3 +1,5 @@
+#![doc = module_path!()]
+
 use std::collections::BTreeMap;
 
 use anyhow::Result;

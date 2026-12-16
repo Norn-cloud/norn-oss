@@ -5,18 +5,26 @@ use norn_api::uploads::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+#[doc = "`pub const LORO_WIRE_DRIVER: &str`"]
 pub const LORO_WIRE_DRIVER: &str = "loro-wire";
+#[doc = "`pub const LORO_WIRE_MAGIC: &[u8; 4]`"]
 pub const LORO_WIRE_MAGIC: &[u8; 4] = b"NLR1";
+#[doc = "`pub const CRDT_SEAL_SCHEMA: &str`"]
 pub const CRDT_SEAL_SCHEMA: &str = "norn.crdt.frontier_seal/v1";
+#[doc = "`pub const MAX_CRDT_SNAPSHOT_BYTES: usize`"]
 pub const MAX_CRDT_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+#[doc = "`pub const MAX_STATE_VECTOR_BYTES: usize`"]
 pub const MAX_STATE_VECTOR_BYTES: usize = 256 * 1024;
 
 const BASE64URL_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc = "`pub enum CrdtSealError`"]
 pub enum CrdtSealError {
+    #[doc = "`PayloadTooLarge`"]
     PayloadTooLarge,
+    #[doc = "`Malformed(String)`"]
     Malformed(String),
 }
 
@@ -32,15 +40,21 @@ impl fmt::Display for CrdtSealError {
 impl std::error::Error for CrdtSealError {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[doc = "`pub struct CoreEvidencePayload`"]
 pub struct CoreEvidencePayload {
+    #[doc = "`pub issuer: String`"]
     pub issuer: String,
+    #[doc = "`pub source_version: String`"]
     pub source_version: String,
+    #[doc = "`pub digest: String`"]
     pub digest: String,
+    #[doc = "`pub accepted_at: u64`"]
     pub accepted_at: u64,
 }
 
 impl CoreEvidencePayload {
     #[must_use]
+    #[doc = "`pub fn to_interface_json(&self) -> Value`"]
     pub fn to_interface_json(&self) -> Value {
         json!({
             "issuer": self.issuer,
@@ -51,6 +65,7 @@ impl CoreEvidencePayload {
     }
 
     #[must_use]
+    #[doc = "`pub fn to_evidence_ref_json(&self) -> Value`"]
     pub fn to_evidence_ref_json(&self) -> Value {
         json!({
             "issuer": self.issuer,
@@ -63,47 +78,77 @@ impl CoreEvidencePayload {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[doc = "`pub struct CrdtSealMetadata`"]
 pub struct CrdtSealMetadata {
+    #[doc = "`pub actor_key: String`"]
     pub actor_key: String,
+    #[doc = "`pub org_id: String`"]
     pub org_id: String,
+    #[doc = "`pub environment_id: String`"]
     pub environment_id: String,
+    #[doc = "`pub resource_key: String`"]
     pub resource_key: String,
+    #[doc = "`pub session_seq: u64`"]
     pub session_seq: u64,
+    #[doc = "`pub revision: u64`"]
     pub revision: u64,
+    #[doc = "`pub sealed_at_ms: u64`"]
     pub sealed_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[doc = "`pub principal: Option<String>`"]
     pub principal: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
+#[doc = "`pub struct CrdtFrontierInput<'a>`"]
 pub struct CrdtFrontierInput<'a> {
+    #[doc = "`pub driver: &'a str`"]
     pub driver: &'a str,
+    #[doc = "`pub projected_state: &'a Value`"]
     pub projected_state: &'a Value,
+    #[doc = "`pub snapshot_bytes: &'a [u8]`"]
     pub snapshot_bytes: &'a [u8],
+    #[doc = "`pub state_vector_bytes: &'a [u8]`"]
     pub state_vector_bytes: &'a [u8],
+    #[doc = "`pub version_vector: Option<&'a BTreeMap<u64, u64>>`"]
     pub version_vector: Option<&'a BTreeMap<u64, u64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[doc = "`pub struct CrdtFrontierSeal`"]
 pub struct CrdtFrontierSeal {
+    #[doc = "`pub schema: String`"]
     pub schema: String,
+    #[doc = "`pub driver: String`"]
     pub driver: String,
+    #[doc = "`pub seal_digest: String`"]
     pub seal_digest: String,
+    #[doc = "`pub content_digest: String`"]
     pub content_digest: String,
+    #[doc = "`pub snapshot_bytes_digest: String`"]
     pub snapshot_bytes_digest: String,
+    #[doc = "`pub text_digest: String`"]
     pub text_digest: String,
+    #[doc = "`pub frontier_digest: String`"]
     pub frontier_digest: String,
+    #[doc = "`pub frontier_b64: String`"]
     pub frontier_b64: String,
+    #[doc = "`pub version_vector: BTreeMap<u64, u64>`"]
     pub version_vector: BTreeMap<u64, u64>,
+    #[doc = "`pub snapshot_bytes_len: u64`"]
     pub snapshot_bytes_len: u64,
+    #[doc = "`pub metadata: CrdtSealMetadata`"]
     pub metadata: CrdtSealMetadata,
+    #[doc = "`pub evidence: CoreEvidencePayload`"]
     pub evidence: CoreEvidencePayload,
+    #[doc = "`pub projected_state: Value`"]
     pub projected_state: Value,
 }
 
 impl CrdtFrontierSeal {
     #[must_use]
+    #[doc = "`pub fn to_action_input(&self) -> Value`"]
     pub fn to_action_input(&self) -> Value {
         json!({
             "schema": self.schema,
@@ -127,6 +172,7 @@ impl CrdtFrontierSeal {
     }
 
     #[must_use]
+    #[doc = "`pub fn verify_integrity(&self) -> bool`"]
     pub fn verify_integrity(&self) -> bool {
         if self.schema != CRDT_SEAL_SCHEMA
             || self.driver.trim().is_empty()
@@ -199,6 +245,7 @@ struct StateVectorWire {
 }
 
 #[must_use]
+#[doc = "`pub fn encode_loro_state_vector(frontier: &BTreeMap<u64, u64>) -> Vec<u8>`"]
 pub fn encode_loro_state_vector(frontier: &BTreeMap<u64, u64>) -> Vec<u8> {
     let wire = StateVectorWire {
         version: 1,
@@ -211,6 +258,7 @@ pub fn encode_loro_state_vector(frontier: &BTreeMap<u64, u64>) -> Vec<u8> {
     out
 }
 
+#[doc = "`pub fn decode_loro_state_vector(bytes: &[u8]) -> Result<BTreeMap<u64, u64>, CrdtSealError>`\n\n# Errors\n\n`Result<BTreeMap<u64, u64>, CrdtSealError>`"]
 pub fn decode_loro_state_vector(bytes: &[u8]) -> Result<BTreeMap<u64, u64>, CrdtSealError> {
     if bytes.is_empty() {
         return Ok(BTreeMap::new());
@@ -232,6 +280,7 @@ pub fn decode_loro_state_vector(bytes: &[u8]) -> Result<BTreeMap<u64, u64>, Crdt
     Ok(wire.frontier)
 }
 
+#[doc = "`pub fn build_loro_frontier_seal(projected_state: &Value, snapshot_bytes: &[u8], version_vector: &BTreeMap<u64, u64>, metadata: CrdtSealMetadata) -> Result<CrdtFrontierSeal, CrdtSealError>`\n\n# Errors\n\n`Result<CrdtFrontierSeal, CrdtSealError>`"]
 pub fn build_loro_frontier_seal(
     projected_state: &Value,
     snapshot_bytes: &[u8],
@@ -249,6 +298,7 @@ pub fn build_loro_frontier_seal(
     build_frontier_seal(&input, metadata)
 }
 
+#[doc = "`pub fn build_frontier_seal(input: &CrdtFrontierInput<'_>, metadata: CrdtSealMetadata) -> Result<CrdtFrontierSeal, CrdtSealError>`\n\n# Errors\n\n`Result<CrdtFrontierSeal, CrdtSealError>`"]
 pub fn build_frontier_seal(
     input: &CrdtFrontierInput<'_>,
     metadata: CrdtSealMetadata,

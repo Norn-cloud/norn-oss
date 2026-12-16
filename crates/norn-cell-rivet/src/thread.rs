@@ -10,7 +10,9 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use crate::config::{DEFAULT_GLOBAL_INGRESS_BYTES, MAX_CONCURRENT_CELL_OPS, MAX_PENDING_PER_ACTOR};
 use crate::engine::RivetEngine;
 
+#[doc = "`pub struct Slot`"]
 pub struct Slot {
+    #[doc = "`pub runtime: Option<CellRuntime<RivetEngine>>`"]
     pub runtime: Option<CellRuntime<RivetEngine>>,
     db: SqliteDb,
     handle: Handle,
@@ -19,6 +21,7 @@ pub struct Slot {
 
 impl Slot {
     #[must_use]
+    #[doc = "`pub fn open_engine(&self) -> RivetEngine`"]
     pub fn open_engine(&self) -> RivetEngine {
         RivetEngine::new(self.db.clone(), self.handle.clone())
             .with_checkpoint_key(self.checkpoint_key)
@@ -30,17 +33,20 @@ fn global_workers() -> &'static Arc<Semaphore> {
     WORKERS.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_CELL_OPS)))
 }
 
+#[doc = "`pub struct IngressBudget`"]
 pub struct IngressBudget {
     permits: Arc<Semaphore>,
     capacity: usize,
 }
 
+#[doc = "`pub struct IngressPermit`"]
 pub struct IngressPermit {
     _permit: OwnedSemaphorePermit,
 }
 
 impl IngressBudget {
     #[must_use]
+    #[doc = "`pub fn new(max_bytes: usize) -> Self`"]
     pub fn new(max_bytes: usize) -> Self {
         let capped = max_bytes.min(usize::try_from(u32::MAX).unwrap_or(usize::MAX));
         Self {
@@ -50,6 +56,7 @@ impl IngressBudget {
     }
 
     #[must_use]
+    #[doc = "`pub fn try_acquire(&self, bytes: usize) -> Option<IngressPermit>`"]
     pub fn try_acquire(&self, bytes: usize) -> Option<IngressPermit> {
         let want = bytes.clamp(1, self.capacity);
         let count = u32::try_from(want).ok()?;
@@ -61,14 +68,18 @@ impl IngressBudget {
 }
 
 #[must_use]
+#[doc = "`pub fn global_ingress_budget() -> &'static IngressBudget`"]
 pub fn global_ingress_budget() -> &'static IngressBudget {
     static BUDGET: OnceLock<IngressBudget> = OnceLock::new();
     BUDGET.get_or_init(|| IngressBudget::new(DEFAULT_GLOBAL_INGRESS_BYTES))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc = "`pub enum CellGone`"]
 pub enum CellGone {
+    #[doc = "`Panicked`"]
     Panicked,
+    #[doc = "`Stopped`"]
     Stopped,
 }
 
@@ -83,12 +94,14 @@ impl std::fmt::Display for CellGone {
 
 impl std::error::Error for CellGone {}
 
+#[doc = "`pub struct CellThread`"]
 pub struct CellThread {
     slot: Arc<Mutex<Slot>>,
     pending: Arc<Semaphore>,
 }
 
 impl CellThread {
+    #[doc = "`pub fn spawn(db: SqliteDb, handle: Handle, checkpoint_key: Option<norn_cell::CheckpointKey>) -> std::io::Result<Self>`\n\n# Errors\n\n`std::io::Result<Self>`"]
     pub fn spawn(
         db: SqliteDb,
         handle: Handle,
@@ -105,6 +118,7 @@ impl CellThread {
         })
     }
 
+    #[doc = "`pub async fn call<T: Send + 'static>(&self, f: impl FnOnce(&mut Slot) -> T + Send + 'static) -> Result<T, CellGone>`\n\n# Errors\n\n`Result<T, CellGone>`"]
     pub async fn call<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Slot) -> T + Send + 'static,
@@ -128,6 +142,7 @@ impl CellThread {
         .map_err(|_join| CellGone::Stopped)?
     }
 
+    #[doc = "`pub async fn evict_and_shrink(&self)`"]
     pub async fn evict_and_shrink(&self) {
         let _ignored = self
             .call(|slot| {

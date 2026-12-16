@@ -8,8 +8,10 @@ use tokio::runtime::Handle;
 
 const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(120);
 
+#[doc = "`pub const PLATFORM_TABLE_GLOBS: &[&str]`"]
 pub const PLATFORM_TABLE_GLOBS: &[&str] = &["_rivet*", "__rivet*", "_norn_host_*"];
 
+#[doc = "`pub struct RivetEngine`"]
 pub struct RivetEngine {
     db: SqliteDb,
     runtime: Handle,
@@ -28,6 +30,7 @@ impl std::fmt::Debug for RivetEngine {
 
 impl RivetEngine {
     #[must_use]
+    #[doc = "`pub fn new(db: SqliteDb, runtime: Handle) -> Self`"]
     pub fn new(db: SqliteDb, runtime: Handle) -> Self {
         Self {
             db,
@@ -39,6 +42,7 @@ impl RivetEngine {
     }
 
     #[must_use]
+    #[doc = "`pub const fn with_checkpoint_key(mut self, key: Option<norn_cell::CheckpointKey>) -> Self`"]
     pub const fn with_checkpoint_key(mut self, key: Option<norn_cell::CheckpointKey>) -> Self {
         self.checkpoint_key = key;
         self

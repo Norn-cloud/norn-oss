@@ -1,3 +1,5 @@
+#![doc = module_path!()]
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

@@ -4,6 +4,7 @@ use rivetkit::{ActorHttpResponse, Response};
 use serde_json::{Value, json};
 
 #[must_use]
+#[doc = "`pub fn joined_if_none_match(headers: &http::HeaderMap) -> Option<String>`"]
 pub fn joined_if_none_match(headers: &http::HeaderMap) -> Option<String> {
     let value = headers
         .get_all("if-none-match")
@@ -15,6 +16,7 @@ pub fn joined_if_none_match(headers: &http::HeaderMap) -> Option<String> {
 }
 
 #[must_use]
+#[doc = "`pub fn apply_etag(path: &str, if_none_match: Option<&str>, response: ActorHttpResponse) -> ActorHttpResponse`"]
 pub fn apply_etag(
     path: &str,
     if_none_match: Option<&str>,

@@ -1,4 +1,5 @@
 import ast
+import json
 import re
 import subprocess
 import sys
@@ -55,12 +56,56 @@ def docker_comments(path):
             yield line
 
 
+def rivet_docs(path):
+    lines = path.read_text().splitlines()
+    root = path.name == "lib.rs" or path.parent.name in {"tests", "bin"}
+    output = ['#![doc = module_path!()]', ''] if root else []
+    if root and lines[:2] == output:
+        lines = lines[2:]
+    in_enum = False
+    for i, line in enumerate(lines):
+        decl = line.strip()
+        if line.startswith("pub enum "):
+            in_enum = True
+        elif line == "}":
+            in_enum = False
+        if decl.startswith('#[doc = "`') and decl.endswith('`"]'):
+            continue
+        if line.startswith(("pub ", "    pub ")) or (in_enum and re.fullmatch(r"    [A-Z]\w*(?:\(\w+\))?,", line)):
+            if decl.endswith("(") and "fn " in decl:
+                for part in lines[i + 1:]:
+                    decl += " " + part.strip()
+                    if "{" in part:
+                        break
+            decl = decl.rstrip("{,; ").partition(" = ")[0].replace("( ", "(").replace(", )", ")")
+            doc = f"`{decl}`"
+            _, arrow, result = decl.rpartition(" -> ")
+            if arrow and result.startswith(("Result<", "std::io::Result<")):
+                doc += f"\n\n# Errors\n\n`{result}`"
+            indent = line[:len(line) - len(line.lstrip())]
+            output.append(f"{indent}#[doc = {json.dumps(doc)}]")
+        output.append(line)
+    return "\n".join(output) + "\n"
+
+
 def main():
     files = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"])
     failed = False
+    write = sys.argv[1:] == ["--write"]
     for name in files.decode().split("\0"):
         path = Path(name)
-        if path.name.split(".")[0] == "Dockerfile":
+        if path.is_symlink() or not path.is_file():
+            continue
+        if path.suffix == ".rs" and path.is_relative_to("crates/norn-cell-rivet"):
+            expected = rivet_docs(path)
+            if path.read_text() != expected:
+                if write:
+                    path.write_text(expected)
+                else:
+                    print(f"{path}: regenerate API metadata with python3 scripts/ci/source_comments.py --write", file=sys.stderr)
+                    failed = True
+            continue
+        elif path.name.split(".")[0] == "Dockerfile":
             scan = docker_comments
         elif path.suffix == ".py":
             scan = python_comments
@@ -68,10 +113,9 @@ def main():
             scan = model_comments
         else:
             continue
-        if not path.is_symlink() and path.is_file():
-            for line in scan(path):
-                print(f"{path}:{line}: remove the source comment", file=sys.stderr)
-                failed = True
+        for line in scan(path):
+            print(f"{path}:{line}: remove the source comment", file=sys.stderr)
+            failed = True
     return int(failed)
 
 

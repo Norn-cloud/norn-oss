@@ -3,35 +3,53 @@ use std::path::PathBuf;
 use norn_api::http_server::{HOST_AUDIENCE, JwksVerifier, PrincipalResolver, StaticToken};
 use norn_api::scope::CellScope;
 
+#[doc = "`pub const RIVETKIT_VERSION: &str`"]
 pub const RIVETKIT_VERSION: &str = "3.1.1";
 
+#[doc = "`pub const DEFAULT_GLOBAL_INGRESS_BYTES: usize`"]
 pub const DEFAULT_GLOBAL_INGRESS_BYTES: usize = 64 * 1024 * 1024;
 
+#[doc = "`pub const MAX_CONCURRENT_CELL_OPS: usize`"]
 pub const MAX_CONCURRENT_CELL_OPS: usize = 256;
 
+#[doc = "`pub const MAX_PENDING_PER_ACTOR: usize`"]
 pub const MAX_PENDING_PER_ACTOR: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc = "`pub struct RivetkitRelease`"]
 pub struct RivetkitRelease {
+    #[doc = "`pub rivetkit: &'static str`"]
     pub rivetkit: &'static str,
+    #[doc = "`pub from_storage: u32`"]
     pub from_storage: u32,
 }
 
+#[doc = "`pub const RIVETKIT_CHANNEL: &[RivetkitRelease]`"]
 pub const RIVETKIT_CHANNEL: &[RivetkitRelease] = &[RivetkitRelease {
     rivetkit: "3.1.1",
     from_storage: 4,
 }];
 
 #[derive(Debug, Clone)]
+#[doc = "`pub struct RivetAuthConfig`"]
 pub struct RivetAuthConfig {
+    #[doc = "`pub oidc_issuer: Option<String>`"]
     pub oidc_issuer: Option<String>,
+    #[doc = "`pub jwks_url: Option<String>`"]
     pub jwks_url: Option<String>,
+    #[doc = "`pub jwt_issuer: Option<String>`"]
     pub jwt_issuer: Option<String>,
+    #[doc = "`pub jwt_audience: String`"]
     pub jwt_audience: String,
+    #[doc = "`pub require_environment_scope: bool`"]
     pub require_environment_scope: bool,
+    #[doc = "`pub token_file: Option<PathBuf>`"]
     pub token_file: Option<PathBuf>,
+    #[doc = "`pub token_scope: Option<CellScope>`"]
     pub token_scope: Option<CellScope>,
+    #[doc = "`pub allow_unscoped_static_token: bool`"]
     pub allow_unscoped_static_token: bool,
+    #[doc = "`pub dev_token: Option<String>`"]
     pub dev_token: Option<String>,
 }
 
@@ -52,6 +70,7 @@ impl Default for RivetAuthConfig {
 }
 
 impl RivetAuthConfig {
+    #[doc = "`pub fn from_lookup<F>(mut lookup: F) -> Result<Self, String>`\n\n# Errors\n\n`Result<Self, String>`"]
     pub fn from_lookup<F>(mut lookup: F) -> Result<Self, String>
     where
         F: FnMut(&str) -> Option<String>,
@@ -87,6 +106,7 @@ impl RivetAuthConfig {
         })
     }
 
+    #[doc = "`pub fn build_resolver(&self) -> Result<PrincipalResolver, String>`\n\n# Errors\n\n`Result<PrincipalResolver, String>`"]
     pub fn build_resolver(&self) -> Result<PrincipalResolver, String> {
         let jwks = if let Some(oidc_issuer) = &self.oidc_issuer {
             let verifier =
@@ -145,6 +165,7 @@ impl RivetAuthConfig {
     }
 }
 
+#[doc = "`pub fn parse_scope_pair(raw: &str) -> Result<CellScope, String>`\n\n# Errors\n\n`Result<CellScope, String>`"]
 pub fn parse_scope_pair(raw: &str) -> Result<CellScope, String> {
     let (org_id, environment_id) = raw
         .split_once('/')

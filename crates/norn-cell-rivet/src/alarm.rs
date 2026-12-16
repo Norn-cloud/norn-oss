@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result};
 use rivetkit::{Actor, BindParam, ColumnValue, Ctx, SqliteDb, SqliteTransaction};
 use tokio::sync::Mutex;
 
+#[doc = "`pub const WAKE_ACTION: &str`"]
 pub const WAKE_ACTION: &str = "norn.wake";
 const EARLY_MS: i64 = 0;
 const RETRY_FIRST_MS: i64 = 2_000;
@@ -13,7 +14,9 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS _norn_host_alarm (id INTEGER PR
 CREATE TABLE IF NOT EXISTS _norn_host_scope (id INTEGER PRIMARY KEY CHECK (id = 1), scope TEXT NOT NULL)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc = "`pub struct Delivery`"]
 pub struct Delivery {
+    #[doc = "`pub retry_count: i64`"]
     pub retry_count: i64,
 }
 
@@ -25,6 +28,7 @@ struct Row {
 }
 
 #[derive(Debug, Default)]
+#[doc = "`pub struct Alarm`"]
 pub struct Alarm {
     lock: Mutex<Option<i64>>,
     run_lock: Mutex<()>,
@@ -100,11 +104,13 @@ impl Alarm {
         integer(result.rows.first().and_then(|row| row.first())).context("the alarm generation")
     }
 
+    #[doc = "`pub async fn get<A: Actor>(&self, ctx: &Ctx<A>) -> Result<Option<i64>>`\n\n# Errors\n\n`Result<Option<i64>>`"]
     pub async fn get<A: Actor>(&self, ctx: &Ctx<A>) -> Result<Option<i64>> {
         let _held = self.lock.lock().await;
         Ok(self.row(ctx.sql()).await?.map(|row| row.at))
     }
 
+    #[doc = "`pub async fn set<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn set<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()> {
         let mut armed = self.lock.lock().await;
         self.ensure(ctx.sql()).await?;
@@ -115,6 +121,7 @@ impl Alarm {
         Ok(())
     }
 
+    #[doc = "`pub async fn set_earliest<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn set_earliest<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()> {
         let mut armed = self.lock.lock().await;
         if let Some(row) = self.row(ctx.sql()).await?
@@ -136,10 +143,12 @@ impl Alarm {
         Ok(())
     }
 
+    #[doc = "`pub async fn prepare(&self, db: &SqliteDb) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn prepare(&self, db: &SqliteDb) -> Result<()> {
         self.ensure(db).await
     }
 
+    #[doc = "`pub async fn set_in(&self, tx: &SqliteTransaction, at: i64) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn set_in(&self, tx: &SqliteTransaction, at: i64) -> Result<()> {
         tx.execute(
             "INSERT INTO _norn_host_alarm (id, at, retries, generation) VALUES (1, ?1, 0, 1)
@@ -150,6 +159,7 @@ impl Alarm {
         Ok(())
     }
 
+    #[doc = "`pub async fn delete<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn delete<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()> {
         let mut armed = self.lock.lock().await;
         if !self.exists(ctx.sql()).await? {
@@ -163,6 +173,7 @@ impl Alarm {
         disarm(ctx, None).await
     }
 
+    #[doc = "`pub async fn resync<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn resync<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()> {
         let mut armed = self.lock.lock().await;
         *armed = None;
@@ -173,6 +184,7 @@ impl Alarm {
         Ok(())
     }
 
+    #[doc = "`pub async fn fire<A: Actor, F, Fut>(&self, ctx: &Ctx<A>, now: i64, handler: F) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn fire<A: Actor, F, Fut>(&self, ctx: &Ctx<A>, now: i64, handler: F) -> Result<()>
     where
         F: FnOnce(Delivery) -> Fut,
@@ -224,6 +236,7 @@ impl Alarm {
         Ok(())
     }
 
+    #[doc = "`pub async fn scope<A: Actor>(&self, ctx: &Ctx<A>) -> Result<Option<String>>`\n\n# Errors\n\n`Result<Option<String>>`"]
     pub async fn scope<A: Actor>(&self, ctx: &Ctx<A>) -> Result<Option<String>> {
         let _held = self.lock.lock().await;
         if !self.exists(ctx.sql()).await? {
@@ -245,6 +258,7 @@ impl Alarm {
         })
     }
 
+    #[doc = "`pub async fn keep_scope<A: Actor>(&self, ctx: &Ctx<A>, scope: &str) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn keep_scope<A: Actor>(&self, ctx: &Ctx<A>, scope: &str) -> Result<()> {
         let _held = self.lock.lock().await;
         self.ensure(ctx.sql()).await?;
@@ -257,6 +271,7 @@ impl Alarm {
         Ok(())
     }
 
+    #[doc = "`pub async fn forget_scope<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn forget_scope<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()> {
         let _held = self.lock.lock().await;
         if !self.exists(ctx.sql()).await? {

@@ -1,3 +1,5 @@
+#![doc = module_path!()]
+
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
