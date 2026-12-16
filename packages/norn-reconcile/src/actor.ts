@@ -1,11 +1,3 @@
-/**
- * Native Norn runtime bridges for `@norn/reconcile`:
- * 1. `makeNornCellStateStore`: Ring-0 Norn Cell entity adapter implementing `StateStore`.
- * 2. `createReconcilePerformer`: `@norn/sdk` `Performer`-compatible outbox executor with
- *    deterministic summary receipts and domain-vs-transient error classification.
- * 3. `createReconcilerActor`: Ring-1 Rivet Actor controller with single-writer serialization,
- *    fencing token enforcement, live `ReconcileEvent` fan-out, and read-only plan/drift ops.
- */
 import { Cause, Clock, Data, Effect, Layer, Ref, Semaphore } from "effect"
 import { applyPlan, type ApplyOptions, type ApplyResult } from "./apply.ts"
 import { detectDrift, repairDrift, type DriftOptions, type DriftResult } from "./drift.ts"
@@ -37,7 +29,6 @@ import {
   type StateStoreShape,
 } from "./state.ts"
 
-/** Minimal Ring-0 Norn Cell key/entity persistence seam. */
 export interface NornCellEntityAdapter {
   readonly listKeys: (prefix: string) => Effect.Effect<readonly string[], unknown>
   readonly getRecord: (key: string) => Effect.Effect<unknown, unknown>
@@ -66,10 +57,6 @@ function mapCellError(operation: string) {
     })
 }
 
-/**
- * Wrap a Ring-0 Norn Cell entity adapter as a full `StateStore` with `StateAccess`
- * read-only enforcement and deterministic FQN-sorted listing.
- */
 export function makeNornCellStateStore(adapter: NornCellEntityAdapter): {
   readonly store: StateStoreShape
   readonly layer: Layer.Layer<StateStore>
@@ -164,7 +151,6 @@ export function makeNornCellStateStore(adapter: NornCellEntityAdapter): {
   }
 }
 
-/** Structural mirror of `@norn/sdk/performer` `PerformerContext`. */
 export interface ReconcilePerformerContext {
   readonly operationId: string
   readonly tenant: string
@@ -203,11 +189,6 @@ export interface ReconcilePerformerSummary {
   readonly eventCount: number
 }
 
-/**
- * Terminal domain refusal thrown by the reconcile performer (maps directly to
- * `@norn/sdk` `PerformerError` / `FunctionOutcome.failure`). Transient provider errors
- * are NOT wrapped so the Ring-0 cell's durable alarm retries with the same `operationId`.
- */
 export class ReconcilePerformerError extends Data.TaggedError("ReconcilePerformerError")<{
   readonly code: string
   readonly detail: Readonly<Record<string, unknown>>
@@ -267,9 +248,6 @@ export interface ReconcilePerformerConfig {
   readonly applyOptions?: ApplyOptions | undefined
 }
 
-/**
- * Create an Effect-native performer handler compatible with `@norn/sdk`'s `defineEffectPerformer`.
- */
 export function createReconcilePerformer(config: ReconcilePerformerConfig): {
   readonly id: string
   readonly version: string
@@ -462,11 +440,6 @@ export interface ReconcilerActor {
   ) => Effect.Effect<DriftResult, unknown, StateStore | ProviderRegistry>
 }
 
-/**
- * Instantiate a Ring-1 Rivet Actor reconciler controller.
- * Serializes mutating operations (`apply`, `destroy`, `driftRepair`) via a single-permit
- * semaphore, rejects stale fencing epochs, and broadcasts live `ReconcileEvent`s to subscribers.
- */
 export function createReconcilerActor(actorId: string): Effect.Effect<ReconcilerActor> {
   return Effect.gen(function* () {
     const mutex = yield* Semaphore.make(1)

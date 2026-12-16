@@ -1,15 +1,15 @@
-//! Residual slicer: which laws leave the commit hot path.
-//!
-//! A law is sliced out of the commit path only when admission holds a
-//! [`LawCertificate`]: one or more `norn-cert` [`VerifiedCertificate`]s, every
-//! one bound to the law's exact [`LawSite`] (`law_id`, admitted program digest
-//! and effective writer-set digest). Every other law stays a residual check.
-//!
-//! - [`slice_residual_plan`] builds the deterministic [`ResidualPlan`] at admission time.
-//! - [`residual_runtime_checks`] re-checks a plan against the current sites at commit
-//!   time. It runs no solver and trusts no residual list: the laws it returns
-//!   are every current law the plan does not validly slice, and any stale,
-//!   unknown, ambiguous or tampered certificate refuses the whole plan.
+#![doc = " Residual slicer: which laws leave the commit hot path."]
+#![doc = ""]
+#![doc = " A law is sliced out of the commit path only when admission holds a"]
+#![doc = " [`LawCertificate`]: one or more `norn-cert` [`VerifiedCertificate`]s, every"]
+#![doc = " one bound to the law's exact [`LawSite`] (`law_id`, admitted program digest"]
+#![doc = " and effective writer-set digest). Every other law stays a residual check."]
+#![doc = ""]
+#![doc = " - [`slice_residual_plan`] builds the deterministic [`ResidualPlan`] at admission time."]
+#![doc = " - [`residual_runtime_checks`] re-checks a plan against the current sites at commit"]
+#![doc = "   time. It runs no solver and trusts no residual list: the laws it returns"]
+#![doc = "   are every current law the plan does not validly slice, and any stale,"]
+#![doc = "   unknown, ambiguous or tampered certificate refuses the whole plan."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -23,9 +23,9 @@ use sha2::{Digest, Sha256};
 const LAW_DEFINITION_DOMAIN: &[u8] = b"norn-checker/law-definition/v1\0";
 const LAW_CERTIFICATE_DOMAIN: &[u8] = b"norn-checker/law-certificate/v1\0";
 
-/// Where one law is enforced: its id, the digest of its admitted program,
-/// the digest of its effective writer set, the checker semantics version and
-/// arithmetic scale, plus any expected obligation goal hashes.
+#[doc = " Where one law is enforced: its id, the digest of its admitted program,"]
+#[doc = " the digest of its effective writer set, the checker semantics version and"]
+#[doc = " arithmetic scale, plus any expected obligation goal hashes."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LawSite {
     pub law_id: String,
@@ -37,7 +37,7 @@ pub struct LawSite {
 }
 
 impl LawSite {
-    /// The `definition_digest` every certificate for this site is bound to.
+    #[doc = " The `definition_digest` every certificate for this site is bound to."]
     #[must_use]
     pub fn definition_digest(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
@@ -47,7 +47,7 @@ impl LawSite {
         hasher.finalize().into()
     }
 
-    /// Whether `binding` names exactly this site and its semantics/scale.
+    #[doc = " Whether `binding` names exactly this site and its semantics/scale."]
     #[must_use]
     pub fn binds(&self, binding: &CertBinding) -> bool {
         binding.definition_digest == self.definition_digest()
@@ -57,8 +57,8 @@ impl LawSite {
             && (self.expected_goals.is_empty() || self.expected_goals.contains(&binding.goal_hash))
     }
 
-    /// Whether `certificates` are non-empty, all bound to this site, and cover
-    /// every expected obligation goal hash.
+    #[doc = " Whether `certificates` are non-empty, all bound to this site, and cover"]
+    #[doc = " every expected obligation goal hash."]
     #[must_use]
     pub fn covers(&self, certificates: &[VerifiedCertificate]) -> bool {
         if certificates.is_empty()
@@ -79,9 +79,9 @@ impl LawSite {
     }
 }
 
-/// A law's admission-time proof: `norn-cert` verified certificates, all bound
-/// to one site. Only crate-internal Ring-0 discharge paths construct it via
-/// `LawCertificate::seal`.
+#[doc = " A law's admission-time proof: `norn-cert` verified certificates, all bound"]
+#[doc = " to one site. Only crate-internal Ring-0 discharge paths construct it via"]
+#[doc = " `LawCertificate::seal`."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LawCertificate {
     site: LawSite,
@@ -90,8 +90,8 @@ pub struct LawCertificate {
 }
 
 impl LawCertificate {
-    /// Seal `certificates` for `site`; `None` when there are none, any is
-    /// bound to another site/semantics/scale, or an expected goal is missing.
+    #[doc = " Seal `certificates` for `site`; `None` when there are none, any is"]
+    #[doc = " bound to another site/semantics/scale, or an expected goal is missing."]
     #[must_use]
     pub(crate) fn seal(site: LawSite, certificates: Vec<VerifiedCertificate>) -> Option<Self> {
         if !site.covers(&certificates) {
@@ -110,7 +110,7 @@ impl LawCertificate {
         &self.site
     }
 
-    /// SHA-256 identity of the site and every certificate reference.
+    #[doc = " SHA-256 identity of the site and every certificate reference."]
     #[must_use]
     pub const fn certificate_ref(&self) -> [u8; 32] {
         self.certificate_ref
@@ -150,34 +150,34 @@ fn update_text(hasher: &mut Sha256, text: &str) {
     hasher.update(text.as_bytes());
 }
 
-/// Why a law stays on the commit path.
+#[doc = " Why a law stays on the commit path."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ResidualReason {
-    /// No certificate was produced for the law.
+    #[doc = " No certificate was produced for the law."]
     Unproved,
-    /// A certificate exists for another program or writer set.
+    #[doc = " A certificate exists for another program or writer set."]
     StaleCertificate,
-    /// More than one site names the law.
+    #[doc = " More than one site names the law."]
     AmbiguousSite,
 }
 
-/// One law the commit path must still evaluate.
+#[doc = " One law the commit path must still evaluate."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ResidualCheck {
     pub law_id: String,
     pub reason: ResidualReason,
 }
 
-/// The admission-time split of laws into certified and residual, sorted by
-/// law id.
+#[doc = " The admission-time split of laws into certified and residual, sorted by"]
+#[doc = " law id."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResidualPlan {
     pub sliced: Vec<LawCertificate>,
     pub residual_checks: Vec<ResidualCheck>,
 }
 
-/// Split `sites` by `certificates`: a law with a certificate bound to its exact
-/// site is sliced; every other law is a residual check.
+#[doc = " Split `sites` by `certificates`: a law with a certificate bound to its exact"]
+#[doc = " site is sliced; every other law is a residual check."]
 #[must_use]
 pub fn slice_residual_plan(sites: &[LawSite], certificates: &[LawCertificate]) -> ResidualPlan {
     let mut by_law: BTreeMap<&str, Vec<&LawSite>> = BTreeMap::new();
@@ -215,18 +215,18 @@ pub fn slice_residual_plan(sites: &[LawSite], certificates: &[LawCertificate]) -
     plan
 }
 
-/// Why a commit refuses a [`ResidualPlan`]. The caller evaluates every law.
+#[doc = " Why a commit refuses a [`ResidualPlan`]. The caller evaluates every law."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SliceRefusal {
-    /// A sliced law has no current site.
+    #[doc = " A sliced law has no current site."]
     UnknownLaw { law_id: String },
-    /// A sliced law's program changed since its certificate.
+    #[doc = " A sliced law's program changed since its certificate."]
     StaleProgram { law_id: String },
-    /// A sliced law's effective writer set changed since its certificate.
+    #[doc = " A sliced law's effective writer set changed since its certificate."]
     StaleWriterSet { law_id: String },
-    /// A certificate reference or binding does not match its site.
+    #[doc = " A certificate reference or binding does not match its site."]
     CertificateMismatch { law_id: String },
-    /// A law is named by more than one current site or sliced twice.
+    #[doc = " A law is named by more than one current site or sliced twice."]
     AmbiguousSite { law_id: String },
 }
 
@@ -245,12 +245,12 @@ impl fmt::Display for SliceRefusal {
 
 impl std::error::Error for SliceRefusal {}
 
-/// The laws a commit must evaluate under `plan` against the current `sites`:
-/// every current law the plan does not validly slice.
-///
-/// # Errors
-///
-/// The first [`SliceRefusal`] of a sliced law; the plan is then refused whole.
+#[doc = " The laws a commit must evaluate under `plan` against the current `sites`:"]
+#[doc = " every current law the plan does not validly slice."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " The first [`SliceRefusal`] of a sliced law; the plan is then refused whole."]
 pub fn residual_runtime_checks(
     plan: &ResidualPlan,
     sites: &[LawSite],

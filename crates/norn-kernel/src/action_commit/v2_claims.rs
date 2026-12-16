@@ -1,14 +1,14 @@
-//! Ring-0 enforcement of a v2 commit's [`ClaimDelta`] over the [`ClaimView`]s
-//! its snapshot read.
-//!
-//! Claims add no storage: every admitted key becomes one version fence on the
-//! commit's existing `CellCommit` CAS. A consume fences the live version it
-//! read and moves the row to a terminal lifecycle state; a pin fences the
-//! version it read and writes nothing; a produce fences version 0 (absent), so
-//! it can never resurrect a consumed or tombstoned key. The per-key decisions
-//! are the Verus-checked core in `v2_claims_core.rs`.
-//!
-//! Inert for v1: no v1 commit path calls this module.
+#![doc = " Ring-0 enforcement of a v2 commit's [`ClaimDelta`] over the [`ClaimView`]s"]
+#![doc = " its snapshot read."]
+#![doc = ""]
+#![doc = " Claims add no storage: every admitted key becomes one version fence on the"]
+#![doc = " commit's existing `CellCommit` CAS. A consume fences the live version it"]
+#![doc = " read and moves the row to a terminal lifecycle state; a pin fences the"]
+#![doc = " version it read and writes nothing; a produce fences version 0 (absent), so"]
+#![doc = " it can never resurrect a consumed or tombstoned key. The per-key decisions"]
+#![doc = " are the Verus-checked core in `v2_claims_core.rs`."]
+#![doc = ""]
+#![doc = " Inert for v1: no v1 commit path calls this module."]
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,8 +27,8 @@ use claims_core::{KeyMode, KeyRefusal, KeyState, alias, decide};
 
 const CLAIM_DELTA_DOMAIN: &[u8] = b"norn.action.claim-delta.v2\0";
 
-/// Snapshot state of a claim key, including retained tombstones (`Absent` with
-/// `version > 0`) that must never be resurrected by `Produce`.
+#[doc = " Snapshot state of a claim key, including retained tombstones (`Absent` with"]
+#[doc = " `version > 0`) that must never be resurrected by `Produce`."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaimSnapshotState {
     Absent,
@@ -47,7 +47,7 @@ impl From<ClaimState> for ClaimSnapshotState {
     }
 }
 
-/// One claim as the commit's snapshot read it, at the version its row had.
+#[doc = " One claim as the commit's snapshot read it, at the version its row had."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimRead {
     pub claim: ClaimRef,
@@ -56,7 +56,7 @@ pub struct ClaimRead {
 }
 
 impl ClaimRead {
-    /// Construct a read from a live, pinned, or consumed [`ClaimView`].
+    #[doc = " Construct a read from a live, pinned, or consumed [`ClaimView`]."]
     #[must_use]
     pub fn from_view(view: ClaimView, version: u64) -> Self {
         Self {
@@ -66,7 +66,7 @@ impl ClaimRead {
         }
     }
 
-    /// Construct a read for a tombstoned/absent key with its retained `version`.
+    #[doc = " Construct a read for a tombstoned/absent key with its retained `version`."]
     #[must_use]
     pub const fn tombstone(claim: ClaimRef, version: u64) -> Self {
         Self {
@@ -77,21 +77,21 @@ impl ClaimRead {
     }
 }
 
-/// One admitted key: the expectation the commit adds to its `CellCommit` CAS.
+#[doc = " One admitted key: the expectation the commit adds to its `CellCommit` CAS."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimFence {
     pub claim: ClaimRef,
     pub mode: BindingMode,
-    /// `0` (absent) for a produce; the version read for a consume or pin.
+    #[doc = " `0` (absent) for a produce; the version read for a consume or pin."]
     pub expected_version: u64,
 }
 
-/// Bind concrete keys into one [`ClaimDelta`]. A key bound twice is refused
-/// unless both bindings pin it, so aliased bindings cannot spend one key twice.
-///
-/// # Errors
-///
-/// The refusal for the first key bound twice.
+#[doc = " Bind concrete keys into one [`ClaimDelta`]. A key bound twice is refused"]
+#[doc = " unless both bindings pin it, so aliased bindings cannot spend one key twice."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " The refusal for the first key bound twice."]
 pub fn bind_claims<'c>(
     bindings: impl IntoIterator<Item = (BindingMode, &'c ClaimRef)>,
 ) -> Result<ClaimDelta, ClaimRefusal> {
@@ -112,18 +112,18 @@ pub fn bind_claims<'c>(
     Ok(delta)
 }
 
-/// Verify `delta` against the claims the snapshot read and return the fences
-/// the commit's CAS must hold, in key order.
-///
-/// Taking [`ReplayChecked`] for the same snapshot makes replay-before-consume
-/// ordering a compile-time fact: a retry of a committed call replays before
-/// its claims are ever checked. A key absent from `reads` was read absent at
-/// version 0.
-///
-/// # Errors
-///
-/// The first refused key; [`replay_eligible`] says whether it may be a race
-/// lost to this call's own earlier commit.
+#[doc = " Verify `delta` against the claims the snapshot read and return the fences"]
+#[doc = " the commit's CAS must hold, in key order."]
+#[doc = ""]
+#[doc = " Taking [`ReplayChecked`] for the same snapshot makes replay-before-consume"]
+#[doc = " ordering a compile-time fact: a retry of a committed call replays before"]
+#[doc = " its claims are ever checked. A key absent from `reads` was read absent at"]
+#[doc = " version 0."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " The first refused key; [`replay_eligible`] says whether it may be a race"]
+#[doc = " lost to this call's own earlier commit."]
 pub fn verify_claim_delta(
     _replay: &ReplayChecked<'_>,
     delta: &ClaimDelta,
@@ -165,9 +165,9 @@ fn check_delta(delta: &ClaimDelta, reads: &[ClaimRead]) -> Result<Vec<ClaimFence
         .collect()
 }
 
-/// Whether a refusal may be a race lost to this call's own earlier commit, so
-/// the caller re-runs the idempotent replay lookup and answers `Replayed`
-/// instead of refusing.
+#[doc = " Whether a refusal may be a race lost to this call's own earlier commit, so"]
+#[doc = " the caller re-runs the idempotent replay lookup and answers `Replayed`"]
+#[doc = " instead of refusing."]
 #[must_use]
 pub const fn replay_eligible(refusal: &ClaimRefusal) -> bool {
     matches!(
@@ -176,18 +176,18 @@ pub const fn replay_eligible(refusal: &ClaimRefusal) -> bool {
     )
 }
 
-/// The deterministic digest of `delta` an `ActionCallRecord` binds, so a
-/// replay with a different delta is a different call.
-///
-/// # Errors
-///
-/// A canonicalization failure.
+#[doc = " The deterministic digest of `delta` an `ActionCallRecord` binds, so a"]
+#[doc = " replay with a different delta is a different call."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " A canonicalization failure."]
 pub fn claim_delta_digest(delta: &ClaimDelta) -> Result<Digest, CanonicalJsonError> {
     domain_hash_hex(CLAIM_DELTA_DOMAIN, delta).map(|hex| Digest::from_hex(&hex))
 }
 
-/// The keys whose existence or liveness the commit's outcome reveals: every
-/// consumed, produced and pinned key.
+#[doc = " The keys whose existence or liveness the commit's outcome reveals: every"]
+#[doc = " consumed, produced and pinned key."]
 #[must_use]
 pub fn claim_liveness_reads(delta: &ClaimDelta) -> BTreeSet<&ClaimRef> {
     delta
@@ -198,8 +198,8 @@ pub fn claim_liveness_reads(delta: &ClaimDelta) -> BTreeSet<&ClaimRef> {
         .collect()
 }
 
-/// `commit_pc` joined with the liveness label of every key in
-/// [`claim_liveness_reads`], closing the existence channel a refusal opens.
+#[doc = " `commit_pc` joined with the liveness label of every key in"]
+#[doc = " [`claim_liveness_reads`], closing the existence channel a refusal opens."]
 #[must_use]
 pub fn claim_commit_pc(
     commit_pc: LabelExpr,

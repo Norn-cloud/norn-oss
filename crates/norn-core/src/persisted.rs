@@ -1,5 +1,5 @@
-//! Exact persisted input decoding shared by typed programs and their callers.
-//! Validate the decoded values against the admitted read types before evaluation.
+#![doc = " Exact persisted input decoding shared by typed programs and their callers."]
+#![doc = " Validate the decoded values against the admitted read types before evaluation."]
 
 use std::collections::BTreeMap;
 
@@ -11,9 +11,9 @@ use norn_ir::v2::ty::CoreType;
 const NANOS_PER_SEC: i128 = 1_000_000_000;
 const SECS_PER_DAY: i128 = 86_400;
 
-/// Convert a persisted [`RuntimeValue`] into a [`Value`] of `ty`.
-/// Returns `None` for unsupported representations or out-of-domain enum values.
-/// Numeric range and string/collection size checks belong to [`crate::ValidatedInputs`].
+#[doc = " Convert a persisted [`RuntimeValue`] into a [`Value`] of `ty`."]
+#[doc = " Returns `None` for unsupported representations or out-of-domain enum values."]
+#[doc = " Numeric range and string/collection size checks belong to [`crate::ValidatedInputs`]."]
 #[must_use]
 pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
     match (ty, value) {
@@ -93,7 +93,7 @@ pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
     }
 }
 
-/// Rescale exactly. Return `None` on overflow or loss of precision.
+#[doc = " Rescale exactly. Return `None` on overflow or loss of precision."]
 #[must_use]
 pub fn rescale(number: Dec, scale: u8) -> Option<Dec> {
     if number.scale() == scale {
@@ -110,8 +110,8 @@ pub fn rescale(number: Dec, scale: u8) -> Option<Dec> {
     Dec::new(number.mantissa().checked_div(factor)?, scale)
 }
 
-/// Parse an RFC 3339 instant (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|±HH:MM)`) into
-/// signed nanoseconds since the Unix epoch.
+#[doc = " Parse an RFC 3339 instant (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|±HH:MM)`) into"]
+#[doc = " signed nanoseconds since the Unix epoch."]
 #[must_use]
 pub fn parse_instant_nanos(text: &str) -> Option<i128> {
     let bytes = text.as_bytes();
@@ -173,8 +173,8 @@ pub fn parse_instant_nanos(text: &str) -> Option<i128> {
     utc_secs.checked_mul(NANOS_PER_SEC)?.checked_add(frac_nanos)
 }
 
-/// Parse an ISO-8601 time duration (`[-+]?PT([0-9]+H)?([0-9]+M)?([0-9]+(\.[0-9]{1,9})?S)?`)
-/// or signed nanosecond integer string.
+#[doc = " Parse an ISO-8601 time duration (`[-+]?PT([0-9]+H)?([0-9]+M)?([0-9]+(\\.[0-9]{1,9})?S)?`)"]
+#[doc = " or signed nanosecond integer string."]
 #[must_use]
 pub fn parse_duration_nanos(text: &str) -> Option<i128> {
     if let Ok(raw) = text.parse::<i128>() {
@@ -221,7 +221,7 @@ pub fn parse_duration_nanos(text: &str) -> Option<i128> {
     sign.checked_mul(total)
 }
 
-/// An unsigned run of ASCII digits; `None` for an empty, signed or other text.
+#[doc = " An unsigned run of ASCII digits; `None` for an empty, signed or other text."]
 fn digits(text: &str) -> Option<i128> {
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;

@@ -1,4 +1,4 @@
-//! `norn-testkit`: shared property-test harness and reference cell host (dev-only).
+#![doc = " `norn-testkit`: shared property-test harness and reference cell host (dev-only)."]
 
 pub mod cell_host;
 pub mod dpor;
@@ -25,7 +25,7 @@ pub use runner::{
     effective_cases, hegel_settings,
 };
 
-/// Property and stateful tests powered by Hegel.
+#[doc = " Property and stateful tests powered by Hegel."]
 pub use hegel;
-/// Golden snapshot assertions for test suites.
+#[doc = " Golden snapshot assertions for test suites."]
 pub use insta;

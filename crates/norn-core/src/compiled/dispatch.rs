@@ -1,5 +1,5 @@
-//! Scalar match-table dispatch construction for unguarded `First`/`Unique`
-//! single-column tables.
+#![doc = " Scalar match-table dispatch construction for unguarded `First`/`Unique`"]
+#![doc = " single-column tables."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,7 +11,7 @@ use crate::compiled::{CompiledBlock, CompiledOp, CompiledTallyMeasure, CompiledT
 use crate::pat::CompiledPat;
 use crate::value::Value;
 
-/// One compiled match arm with pre-parsed patterns.
+#[doc = " One compiled match arm with pre-parsed patterns."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledArm {
     pub(crate) pats: Vec<CompiledPat>,
@@ -19,8 +19,8 @@ pub(crate) struct CompiledArm {
     pub(crate) body: CompiledBlock,
 }
 
-/// Fast O(1) / O(log A) dispatch for unguarded `First`/`Unique` match tables
-/// over a single scalar scrutinee column.
+#[doc = " Fast O(1) / O(log A) dispatch for unguarded `First`/`Unique` match tables"]
+#[doc = " over a single scalar scrutinee column."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ScalarDispatch {
     Bool([Option<usize>; 2]),
@@ -44,7 +44,7 @@ pub(crate) enum ScalarDispatch {
     },
 }
 
-/// One compiled match table.
+#[doc = " One compiled match table."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledTable {
     pub(crate) collect: bool,
@@ -52,13 +52,13 @@ pub(crate) struct CompiledTable {
     pub(crate) columns: Vec<CompiledType>,
     pub(crate) arms: Vec<CompiledArm>,
     pub(crate) fast_dispatch: Option<ScalarDispatch>,
-    /// Budgeted `norn-match` decision DAG for multi-column, guarded, optional,
-    /// and `Collect` tables when compatible with `CompiledPat::matches`.
+    #[doc = " Budgeted `norn-match` decision DAG for multi-column, guarded, optional,"]
+    #[doc = " and `Collect` tables when compatible with `CompiledPat::matches`."]
     pub(crate) dag: Option<norn_match::CompiledMatch>,
 }
 
-/// Build a `norn-match` decision DAG when `table` has patterns whose decimal
-/// bounds and scales match `CompiledPat` semantics identically.
+#[doc = " Build a `norn-match` decision DAG when `table` has patterns whose decimal"]
+#[doc = " bounds and scales match `CompiledPat` semantics identically."]
 pub(super) fn build_match_dag(
     table: &MatchTable,
     arms: &[CompiledArm],

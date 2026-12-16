@@ -1,5 +1,4 @@
-//! Scalar accounting for a single turn's fuel tank.
-
+#![doc = " Scalar accounting for a single turn's fuel tank."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]

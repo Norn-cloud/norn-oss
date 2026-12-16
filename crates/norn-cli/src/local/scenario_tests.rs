@@ -1,4 +1,4 @@
-//! `norn test --schema`, did-you-mean scenario errors, and confined (MCP) scenario runs.
+#![doc = " `norn test --schema`, did-you-mean scenario errors, and confined (MCP) scenario runs."]
 
 use crate::test_support::TempWorkspace;
 use norn_testkit::hegel::generators as gs;

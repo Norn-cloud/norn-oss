@@ -1,5 +1,5 @@
-//! Exact integer Octagon Abstract Domain (`±x ± y ≤ c`) with `0/1` Farkas
-//! certificate emission on negative DBM cycles.
+#![doc = " Exact integer Octagon Abstract Domain (`±x ± y ≤ c`) with `0/1` Farkas"]
+#![doc = " certificate emission on negative DBM cycles."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,14 +16,14 @@ pub use guard_lowering::{
     check_guard_entailment, check_guard_satisfiable, check_guards_overlap, lower_guard_conjunction,
 };
 
-/// Hard upper bound on distinct octagon variables per domain.
+#[doc = " Hard upper bound on distinct octagon variables per domain."]
 pub const MAX_OCTAGON_VARS: usize = 128;
 
-/// Zero-based variable identifier inside an [`OctagonDomain`].
+#[doc = " Zero-based variable identifier inside an [`OctagonDomain`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VarId(pub usize);
 
-/// An extended integer upper bound in `Z ∪ {+∞}`.
+#[doc = " An extended integer upper bound in `Z ∪ {+∞}`."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Bound {
     Finite(i128),
@@ -61,7 +61,7 @@ impl Bound {
     }
 }
 
-/// An octagonal integer linear constraint (`±x ± y ≤ c` or `x == y + c`).
+#[doc = " An octagonal integer linear constraint (`±x ± y ≤ c` or `x == y + c`)."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OctagonConstraint {
     UpperBound {
@@ -94,7 +94,7 @@ pub enum OctagonConstraint {
     },
 }
 
-/// Error returned when an octagon operation exceeds its budget or receives an unknown variable.
+#[doc = " Error returned when an octagon operation exceeds its budget or receives an unknown variable."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OctagonError {
     VariableBudgetExceeded { limit: usize },
@@ -102,7 +102,7 @@ pub enum OctagonError {
     IncompatibleDimensions { lhs: usize, rhs: usize },
 }
 
-/// Sentinel value representing `+∞` in the coherent half-matrix DBM.
+#[doc = " Sentinel value representing `+∞` in the coherent half-matrix DBM."]
 const INF: i128 = i128::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,8 +133,8 @@ impl ClosedRef<'_> {
     }
 }
 
-/// Canonical coherent lower-triangular half-matrix Difference-Bound Matrix octagon
-/// over integer variables (`2n(n+1)` `i128` cells with `i128::MAX` as `+∞`).
+#[doc = " Canonical coherent lower-triangular half-matrix Difference-Bound Matrix octagon"]
+#[doc = " over integer variables (`2n(n+1)` `i128` cells with `i128::MAX` as `+∞`)."]
 #[derive(Debug, Clone)]
 pub struct OctagonDomain {
     var_names: Vec<String>,
@@ -173,20 +173,20 @@ impl OctagonDomain {
         }
     }
 
-    /// Creates an empty (bottom) octagon with named variables.
-    ///
-    /// # Errors
-    /// Returns [`OctagonError::VariableBudgetExceeded`] if `names` exceeds [`MAX_OCTAGON_VARS`].
+    #[doc = " Creates an empty (bottom) octagon with named variables."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns [`OctagonError::VariableBudgetExceeded`] if `names` exceeds [`MAX_OCTAGON_VARS`]."]
     pub fn bottom_with_vars(names: &[&str]) -> Result<Self, OctagonError> {
         let mut d = Self::with_vars(names)?;
         d.mark_bottom();
         Ok(d)
     }
 
-    /// Creates a top octagon pre-populated with named variables in a single allocation.
-    ///
-    /// # Errors
-    /// Returns [`OctagonError::VariableBudgetExceeded`] if `names` exceeds [`MAX_OCTAGON_VARS`].
+    #[doc = " Creates a top octagon pre-populated with named variables in a single allocation."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns [`OctagonError::VariableBudgetExceeded`] if `names` exceeds [`MAX_OCTAGON_VARS`]."]
     pub fn with_vars(names: &[&str]) -> Result<Self, OctagonError> {
         let mut var_names = Vec::with_capacity(names.len().min(MAX_OCTAGON_VARS));
         let mut name_to_id = BTreeMap::new();
@@ -229,11 +229,11 @@ impl OctagonDomain {
         self.name_to_id.get(name).copied()
     }
 
-    /// Returns an existing variable's [`VarId`], or allocates a new one in amortized `O(n)`
-    /// by appending the new variable's lower-triangular rows without copying prior rows.
-    ///
-    /// # Errors
-    /// Returns [`OctagonError::VariableBudgetExceeded`] at [`MAX_OCTAGON_VARS`].
+    #[doc = " Returns an existing variable's [`VarId`], or allocates a new one in amortized `O(n)`"]
+    #[doc = " by appending the new variable's lower-triangular rows without copying prior rows."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns [`OctagonError::VariableBudgetExceeded`] at [`MAX_OCTAGON_VARS`]."]
     pub fn intern_var(&mut self, name: &str) -> Result<VarId, OctagonError> {
         if let Some(id) = self.name_to_id.get(name).copied() {
             return Ok(id);
@@ -255,11 +255,11 @@ impl OctagonDomain {
         Ok(id)
     }
 
-    /// Adds a single octagonal constraint and restores integer tight closure.
-    /// Uses Mine's `O(n^2)` incremental tight closure when the domain is already closed.
-    ///
-    /// # Errors
-    /// Returns [`OctagonError::UnknownVariable`] if a variable is out of range.
+    #[doc = " Adds a single octagonal constraint and restores integer tight closure."]
+    #[doc = " Uses Mine's `O(n^2)` incremental tight closure when the domain is already closed."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns [`OctagonError::UnknownVariable`] if a variable is out of range."]
     pub fn add_constraint(&mut self, constraint: OctagonConstraint) -> Result<(), OctagonError> {
         self.validate(constraint)?;
         if self.state == ClosureState::Bottom {
@@ -309,8 +309,8 @@ impl OctagonDomain {
         Ok(())
     }
 
-    /// `O(n^2)` incremental tight closure for adding one coherent edge pair `(a, b, w)` and
-    /// `(b^1, a^1, w)` to an already tightly-closed domain. Returns `false` if Bottom was reached.
+    #[doc = " `O(n^2)` incremental tight closure for adding one coherent edge pair `(a, b, w)` and"]
+    #[doc = " `(b^1, a^1, w)` to an already tightly-closed domain. Returns `false` if Bottom was reached."]
     fn incremental_add_edge(&mut self, a: usize, b: usize, w: i128, d: usize) -> bool {
         if w >= half_get(&self.matrix, a, b) {
             return true;
@@ -415,7 +415,7 @@ impl OctagonDomain {
         copy
     }
 
-    /// Sound and complete integer entailment check (zero-clone when already closed).
+    #[doc = " Sound and complete integer entailment check (zero-clone when already closed)."]
     #[must_use]
     pub fn entails(&self, constraint: OctagonConstraint) -> bool {
         if self.validate(constraint).is_err() {
@@ -567,34 +567,34 @@ impl OctagonDomain {
         Ok(out)
     }
 
-    /// Convex-hull join (`self ⊔ other`).
-    ///
-    /// # Errors
-    /// Returns [`OctagonError::IncompatibleDimensions`] if variable layouts differ.
+    #[doc = " Convex-hull join (`self ⊔ other`)."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns [`OctagonError::IncompatibleDimensions`] if variable layouts differ."]
     pub fn join(&self, other: &Self) -> Result<Self, OctagonError> {
         self.combine(other, LatticeOp::Join)
     }
 
-    /// Intersection meet (`self ⊓ other`).
-    ///
-    /// # Errors
-    /// Returns [`OctagonError::IncompatibleDimensions`] if variable layouts differ.
+    #[doc = " Intersection meet (`self ⊓ other`)."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns [`OctagonError::IncompatibleDimensions`] if variable layouts differ."]
     pub fn meet(&self, other: &Self) -> Result<Self, OctagonError> {
         self.combine(other, LatticeOp::Meet)
     }
 
-    /// Standard octagon widening (`self ∇ next`), intentionally left unclosed.
-    ///
-    /// # Errors
-    /// Returns [`OctagonError::IncompatibleDimensions`] if variable layouts differ.
+    #[doc = " Standard octagon widening (`self ∇ next`), intentionally left unclosed."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns [`OctagonError::IncompatibleDimensions`] if variable layouts differ."]
     pub fn widen(&self, next: &Self) -> Result<Self, OctagonError> {
         self.combine(next, LatticeOp::Widen)
     }
 
-    /// Compute an inductive overapproximation for repeatedly applied transitions.
-    ///
-    /// # Errors
-    /// Propagates errors from `transfer` or incompatible variable layouts.
+    #[doc = " Compute an inductive overapproximation for repeatedly applied transitions."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Propagates errors from `transfer` or incompatible variable layouts."]
     pub fn widened_fixpoint(
         &self,
         max_steps: usize,
@@ -624,7 +624,7 @@ impl OctagonDomain {
                 && l.matrix == r.matrix)
     }
 
-    /// Extracts an exact `0/1` [`Certificate::FarkasLra`] witness from a rational negative cycle.
+    #[doc = " Extracts an exact `0/1` [`Certificate::FarkasLra`] witness from a rational negative cycle."]
     #[must_use]
     pub fn farkas_certificate(&self) -> Option<(Obligation, Certificate)> {
         if self.state == ClosureState::Open {
@@ -670,7 +670,7 @@ impl OctagonDomain {
         ))
     }
 
-    /// Emits and checks a negative-cycle Farkas certificate through [`norn_cert::verify`].
+    #[doc = " Emits and checks a negative-cycle Farkas certificate through [`norn_cert::verify`]."]
     #[must_use]
     pub fn verify_farkas_certificate(
         &self,
@@ -694,7 +694,7 @@ impl OctagonDomain {
         norn_cert::verify(&goal, &bound, &CertBudget::default()).ok()
     }
 
-    /// Runs half-matrix Floyd-Warshall shortest paths + integer tight closure.
+    #[doc = " Runs half-matrix Floyd-Warshall shortest paths + integer tight closure."]
     pub fn close(&mut self) {
         if self.state != ClosureState::Open {
             return;

@@ -1,64 +1,63 @@
-//! Pure frame-preservation decision core for induction obligations.
-//!
-//! Standalone Verus-verified core with zero external crate imports. Models
-//! writer target matching across subtype/interface inheritance (`is_subtype_or_equal`)
-//! and open/unresolved write-all writers (`WriteTargetKind`), proving that
-//! whenever [`frame_preservation_holds`] returns `true`, no open writer exists
-//! and no writer matching the law's subject (or any subtype/interface
-//! implementation) can modify any field in `law_reads_mask`.
-
+#![doc = " Pure frame-preservation decision core for induction obligations."]
+#![doc = ""]
+#![doc = " Standalone Verus-verified core with zero external crate imports. Models"]
+#![doc = " writer target matching across subtype/interface inheritance (`is_subtype_or_equal`)"]
+#![doc = " and open/unresolved write-all writers (`WriteTargetKind`), proving that"]
+#![doc = " whenever [`frame_preservation_holds`] returns `true`, no open writer exists"]
+#![doc = " and no writer matching the law's subject (or any subtype/interface"]
+#![doc = " implementation) can modify any field in `law_reads_mask`."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// Inheritance/interface relation between a writer target type and a law subject.
+#[doc = " Inheritance/interface relation between a writer target type and a law subject."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum TypeRelation {
-    /// Identical object type or interface name.
+    #[doc = " Identical object type or interface name."]
     Same,
-    /// Subtype/supertype `is_a` lineage overlap.
+    #[doc = " Subtype/supertype `is_a` lineage overlap."]
     Lineage,
-    /// Shared interface implementation overlap.
+    #[doc = " Shared interface implementation overlap."]
     Interface,
-    /// Resolved types with no overlap.
+    #[doc = " Resolved types with no overlap."]
     Disjoint,
 }
 
-/// Summary of whether any open or matching writer exists for one law.
+#[doc = " Summary of whether any open or matching writer exists for one law."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum WriterCoverage {
-    /// No writer in the inventory matches the law's subject or is open.
+    #[doc = " No writer in the inventory matches the law's subject or is open."]
     NoneMatching,
-    /// At least one closed writer matches the law's subject and none are open.
+    #[doc = " At least one closed writer matches the law's subject and none are open."]
     ClosedMatching,
-    /// At least one open/unresolved or whole-object matching writer exists.
+    #[doc = " At least one open/unresolved or whole-object matching writer exists."]
     HasOpenWriter,
 }
 
-/// Classification of the object types and fields a writer may touch relative
-/// to one law's subject type.
+#[doc = " Classification of the object types and fields a writer may touch relative"]
+#[doc = " to one law's subject type."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum WriteTargetKind {
-    /// Closed writer targeting a resolved type with a known 64-bit field mask.
+    #[doc = " Closed writer targeting a resolved type with a known 64-bit field mask."]
     ClosedExact {
-        /// Whether the writer's target overlaps the law's subject via equality,
-        /// subtype lineage, or interface implementation.
+        #[doc = " Whether the writer's target overlaps the law's subject via equality,"]
+        #[doc = " subtype lineage, or interface implementation."]
         is_subtype_or_equal: bool,
-        /// Bitmask of fields modified on existing instances by this writer.
+        #[doc = " Bitmask of fields modified on existing instances by this writer."]
         writes_mask: u64,
     },
-    /// Closed writer targeting a resolved type whose effect may touch any field.
+    #[doc = " Closed writer targeting a resolved type whose effect may touch any field."]
     ClosedWholeObject {
-        /// Whether the writer's target overlaps the law's subject via equality,
-        /// subtype lineage, or interface implementation.
+        #[doc = " Whether the writer's target overlaps the law's subject via equality,"]
+        #[doc = " subtype lineage, or interface implementation."]
         is_subtype_or_equal: bool,
     },
-    /// Undecodable, unresolved, or opaque writer that may modify any field of
-    /// any object type.
+    #[doc = " Undecodable, unresolved, or opaque writer that may modify any field of"]
+    #[doc = " any object type."]
     OpenWriteAll,
 }
 
@@ -191,7 +190,7 @@ verus! {
     }
 }
 
-/// Whether `relation` denotes equality, subtype lineage, or interface overlap.
+#[doc = " Whether `relation` denotes equality, subtype lineage, or interface overlap."]
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("subtype_or_equal")]
@@ -204,7 +203,7 @@ pub(crate) const fn is_subtype_or_equal(relation: TypeRelation) -> bool {
     }
 }
 
-/// Whether `target` can affect instances of the law's subject type.
+#[doc = " Whether `target` can affect instances of the law's subject type."]
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("writer_matches_subject")]
@@ -223,7 +222,7 @@ pub(crate) const fn writer_matches_subject(target: WriteTargetKind) -> bool {
     }
 }
 
-/// Whether `target` acts as an open/unresolved writer for the law's subject.
+#[doc = " Whether `target` acts as an open/unresolved writer for the law's subject."]
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("writer_is_open")]
@@ -239,8 +238,8 @@ pub(crate) const fn writer_is_open(target: WriteTargetKind) -> bool {
     }
 }
 
-/// Effective bitmask of fields modified by `target` on instances of the law's
-/// subject type.
+#[doc = " Effective bitmask of fields modified by `target` on instances of the law's"]
+#[doc = " subject type."]
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("writer_effective_mask")]
@@ -266,8 +265,8 @@ pub(crate) const fn writer_effective_mask(target: WriteTargetKind) -> u64 {
     }
 }
 
-/// Decide whether frame preservation holds for a law with read mask
-/// `law_reads_mask` against the accumulated writer coverage and write mask.
+#[doc = " Decide whether frame preservation holds for a law with read mask"]
+#[doc = " `law_reads_mask` against the accumulated writer coverage and write mask."]
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("frame_preservation")]

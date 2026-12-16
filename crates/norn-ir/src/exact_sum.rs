@@ -1,6 +1,5 @@
-//! Exact sums of at most `u32::MAX` full-width signed coefficients. Only the final
-//! difference needs to fit in an i128. Neither subtotal depends on input order.
-
+#![doc = " Exact sums of at most `u32::MAX` full-width signed coefficients. Only the final"]
+#![doc = " difference needs to fit in an i128. Neither subtotal depends on input order."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
@@ -9,7 +8,7 @@ use vstd::prelude::*;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const MIN_MAGNITUDE: u128 = 0x8000_0000_0000_0000_0000_0000_0000_0000;
 
-/// An unsigned 160-bit integer, ordered most significant limb first.
+#[doc = " An unsigned 160-bit integer, ordered most significant limb first."]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct U160 {
@@ -38,7 +37,7 @@ const fn absolute(term: i128) -> U160 {
 }
 
 impl U160 {
-    /// Embed a single unsigned limb.
+    #[doc = " Embed a single unsigned limb."]
     #[must_use]
     pub const fn from_u128(lo: u128) -> Self {
         Self { hi: 0, lo }
@@ -76,12 +75,12 @@ impl U160 {
     }
 }
 
-/// An amount whose additive inverse fits in the same signed representation.
+#[doc = " An amount whose additive inverse fits in the same signed representation."]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Amount(i128);
 
 impl Amount {
-    /// Check reversibility.
+    #[doc = " Check reversibility."]
     #[must_use]
     pub const fn new(term: i128) -> Option<Self> {
         if term == i128::MIN {
@@ -91,14 +90,14 @@ impl Amount {
         }
     }
 
-    /// The signed coefficient.
+    #[doc = " The signed coefficient."]
     #[must_use]
     pub const fn get(self) -> i128 {
         self.0
     }
 }
 
-/// The positive and negative subtotals of at most `u32::MAX` terms.
+#[doc = " The positive and negative subtotals of at most `u32::MAX` terms."]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct ExactSum {
@@ -108,7 +107,7 @@ pub struct ExactSum {
 }
 
 impl ExactSum {
-    /// The empty sum.
+    #[doc = " The empty sum."]
     pub const ZERO: Self = Self::EMPTY;
 
     #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -118,7 +117,7 @@ impl ExactSum {
         terms: 0,
     };
 
-    /// Append any signed coefficient. Refuses only when the sum already holds `u32::MAX` terms.
+    #[doc = " Append any signed coefficient. Refuses only when the sum already holds `u32::MAX` terms."]
     #[must_use]
     #[allow(
         clippy::should_implement_trait,
@@ -165,8 +164,8 @@ impl ExactSum {
         Some(self)
     }
 
-    /// Remove a previously added coefficient. The caller owns membership.
-    /// Reject underflow and retractions that exceed the remaining capacity.
+    #[doc = " Remove a previously added coefficient. The caller owns membership."]
+    #[doc = " Reject underflow and retractions that exceed the remaining capacity."]
     #[must_use]
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.bounded(),
@@ -221,7 +220,7 @@ impl ExactSum {
         Some(self)
     }
 
-    /// The exact signed result, when representable.
+    #[doc = " The exact signed result, when representable."]
     #[must_use]
     #[allow(
         clippy::as_conversions,
@@ -253,7 +252,7 @@ impl ExactSum {
         Some(if negative { -value } else { value })
     }
 
-    /// Sum of absolute values, including contributions that cancel.
+    #[doc = " Sum of absolute values, including contributions that cancel."]
     #[must_use]
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.positives() + self.negatives() < radix() * 0x1_0000_0000,
@@ -264,7 +263,7 @@ impl ExactSum {
         self.pos.plus(self.neg)
     }
 
-    /// Whether both subtotals are equal, regardless of their width.
+    #[doc = " Whether both subtotals are equal, regardless of their width."]
     #[must_use]
     #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (self.net() == 0),
         forall|xs: Seq<int>| #[trigger] self.represents(xs) ==> r == (sum(xs) == 0)))]

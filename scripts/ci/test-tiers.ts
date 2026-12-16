@@ -113,11 +113,6 @@ function normalizeSlash(path: string): string {
   return path.replaceAll("\\", "/")
 }
 
-/**
- * Strip Rust comments and string/char literals while preserving newlines and
- * replacing string/comment interiors with spaces so brace matching and keyword
- * scans never see comments or string literals.
- */
 function stripRustCommentsAndStrings(src: string): string {
   const out: string[] = []
   let i = 0
@@ -1035,19 +1030,6 @@ function nextestKindClause(kind: RustTargetKind, targetName: string): string {
   return `kind(=test) & binary(=${targetName})`
 }
 
-/**
- * Build an exact `cargo nextest -E` filter expression for `tier` scoped to `packages`
- * (or all workspace packages when omitted).
- *
- * Parity guarantee by construction:
- * - `all`: returns `null` (no filter; executes every test across lib, bin, and test targets).
- * - `fast`: selects `fastOnly ∪ releaseEvidenceHeavy` across all targets (lib, bin, test),
- *   so every deterministic test AND every `release.rs` `runnable-status` row runs.
- * - `heavy`: selects `not(<fastOnly>)` across all targets (lib, bin, test), which is the
- *   exact logical complement of `fastOnly` — covering EVERY property, Hegel, insta snapshot,
- *   simulation, DST, DPOR, VOPR, and fuzz test in `lib`, `bin`, and `test` targets (and any
- *   newly added test automatically defaults to `heavy`).
- */
 export function buildRustNextestFilter(
   inventory: WorkspaceTestInventory,
   tier: TestTier,

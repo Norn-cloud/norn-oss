@@ -1,4 +1,4 @@
-//! Single-pass serde decode and typed-root validation for active v2/v3 payloads.
+#![doc = " Single-pass serde decode and typed-root validation for active v2/v3 payloads."]
 
 use std::collections::BTreeSet;
 
@@ -9,7 +9,7 @@ use norn_ir::{
 
 use crate::envelope::invalid_diagnostic;
 
-/// Stable diagnostic codes emitted by typed-root decode and validation.
+#[doc = " Stable diagnostic codes emitted by typed-root decode and validation."]
 pub mod codes {
     pub const RETIRED_KIND: &str = "ir.validation.retired_kind";
     pub const UNKNOWN_KIND: &str = "ir.validation.unknown_kind";
@@ -225,8 +225,8 @@ fn envelope_diagnostic(
     }
 }
 
-/// Decode an artifact envelope from its JSON value.
-///
+#[doc = " Decode an artifact envelope from its JSON value."]
+#[doc = ""]
 fn validate_artifact_kind(
     value: &serde_json::Value,
     artifact_id: Option<&str>,
@@ -265,8 +265,8 @@ fn validate_artifact_kind(
     Ok(())
 }
 
-/// # Errors
-/// Returns diagnostics when the value is not a decodable envelope.
+#[doc = " # Errors"]
+#[doc = " Returns diagnostics when the value is not a decodable envelope."]
 pub fn decode_artifact_json(
     value: &serde_json::Value,
 ) -> Result<ArtifactEnvelope, Vec<Diagnostic>> {
@@ -285,10 +285,10 @@ pub fn decode_artifact_json(
     })
 }
 
-/// Decode an owned JSON artifact envelope without cloning the payload tree.
-///
-/// # Errors
-/// Returns diagnostics when the value is not a decodable envelope.
+#[doc = " Decode an owned JSON artifact envelope without cloning the payload tree."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns diagnostics when the value is not a decodable envelope."]
 pub fn decode_artifact_json_owned(
     value: serde_json::Value,
 ) -> Result<ArtifactEnvelope, Vec<Diagnostic>> {

@@ -1,9 +1,4 @@
 import { Effect, Option, Schema } from "effect"
-/**
- * Universal governed `SessionActor` TypeScript client (`norn.session.v1`), pluggable
- * CRDT adapter (`CrdtDocAdapter` + `createLoroAdapter` + `createMemoryCrdtAdapter`),
- * ephemeral presence, offline-first op queuing, and semantic checkpointing.
- */
 
 import type { SocketLike } from "./live.ts"
 import {
@@ -51,7 +46,6 @@ export type SessionFrame =
   | { readonly type: "ack"; readonly ref_id: string; readonly seq: number; readonly accepted: boolean }
   | { readonly type: "error"; readonly code: string; readonly message: string; readonly retryable: boolean }
 
-/** Minimal duck-typed subset of `loro-crdt`'s `LoroDoc` for zero-dependency binding. */
 export interface LoroDocLike {
   import(bytes: Uint8Array): unknown
   export(mode: { readonly mode: "snapshot" } | { readonly mode: "update"; readonly from?: unknown }): Uint8Array
@@ -59,7 +53,6 @@ export interface LoroDocLike {
   toJSON(): unknown
 }
 
-/** Pluggable client-side CRDT adapter compatible with Loro, Yjs, or custom drivers. */
 export interface CrdtDocAdapter {
   readonly driverName: string
   applyUpdate(bytes: Uint8Array): void
@@ -69,7 +62,6 @@ export interface CrdtDocAdapter {
   toJSON(): unknown
 }
 
-/** Bind a `loro-crdt` `LoroDoc` instance directly to `SessionClient`. */
 export function createLoroAdapter(doc: LoroDocLike): CrdtDocAdapter {
   return {
     driverName: "loro",
@@ -111,7 +103,6 @@ const MAGIC = new Uint8Array([0x4e, 0x4c, 0x52, 0x31])
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
-/** Lightweight zero-dependency CRDT adapter wire-compatible with Rust `LoroWireDriver` (`NLR1`). */
 export function createMemoryCrdtAdapter(peerId = 1): MemoryCrdtAdapter {
   const ops = new Map<string, MemoryCrdtOp>()
   const frontier = new Map<number, number>()
@@ -235,7 +226,6 @@ export interface SessionClientOptions {
   readonly kind: SessionKind
   readonly scopeKey: string
   readonly resourceKey: string
-  /** Returns a fresh `CellActor`-minted signed session capability (`nses1...`). */
   readonly capability: () => string | Promise<string>
   readonly connect?: (url: string) => SocketLike
   readonly telemetry?: TelemetrySink
@@ -251,11 +241,6 @@ export interface SessionClientOptions {
 
 const WS_OPEN = 1
 
-/**
- * Governed WebSocket client for `SessionActor` (`norn.session.v1`):
- * handles capability auth, offline-first op queuing, presence broadcasting,
- * live revocation teardown, and pluggable IFC-safe telemetry.
- */
 export class SessionClient {
   readonly #options: SessionClientOptions
   readonly #telemetry: TelemetrySink
@@ -330,13 +315,11 @@ export class SessionClient {
     })
   }
 
-  /** Request a delta sync from `SessionActor` given a client state vector or stream sequence. */
   sync(stateVector?: Uint8Array, sinceSeq = this.#seq): void {
     const sv = stateVector !== undefined ? encodeBase64Url(stateVector) : ""
     this.#sendRaw({ type: "sync", state_vector_b64: sv, seq: sinceSeq })
   }
 
-  /** Submit a CRDT op, connector event, or stream chunk. Queues offline until `open`. */
   sendOp(payload: Uint8Array, opId?: string): string {
     const id = opId ?? `op_${++this.#opCounter}_${Date.now()}`
     const payloadB64 = encodeBase64Url(payload)
@@ -348,7 +331,6 @@ export class SessionClient {
     return id
   }
 
-  /** Broadcast ephemeral RAM-only presence, cursor, or typing state. */
   sendPresence(update: {
     readonly cursor?: PresenceCursor
     readonly typing?: boolean
@@ -366,7 +348,6 @@ export class SessionClient {
     })
   }
 
-  /** Request a semantic checkpoint from `SessionActor` to `CellActor`. */
   checkpoint(actionId: string, idempotencyKey: string): void {
     this.#sendRaw({
       type: "checkpoint",
@@ -485,7 +466,6 @@ export class SessionClient {
   }
 }
 
-/** Create a governed `SessionClient` connected to a Rivet `SessionActor`. */
 export function createSessionClient(options: SessionClientOptions): SessionClient {
   return new SessionClient(options)
 }
@@ -493,20 +473,12 @@ export function createSessionClient(options: SessionClientOptions): SessionClien
 export interface CollaborativeBinding {
   readonly client: SessionClient
   readonly doc: CrdtDocAdapter
-  /** Push a local binary CRDT update (queues offline automatically until authenticated). */
   pushUpdate(update: Uint8Array, opId?: string): string
-  /** Request delta sync using the CRDT document's current state vector. */
   requestSync(): void
-  /** Commit a semantic checkpoint to `CellActor` with a stable idempotency key. */
   checkpoint(actionId: string, idempotencyKey: string): void
-  /** Tear down the session socket cleanly. */
   close(): void
 }
 
-/**
- * Bind a `CrdtDocAdapter` (e.g. `createLoroAdapter(new LoroDoc())`) to a `SessionClient`
- * for offline-first collaborative sync + presence + semantic checkpointing.
- */
 export function createCollaborativeBinding(options: {
   readonly doc: CrdtDocAdapter
   readonly session: Omit<SessionClientOptions, "kind" | "onOp" | "onSync">

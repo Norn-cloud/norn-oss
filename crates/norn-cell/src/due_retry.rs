@@ -1,18 +1,18 @@
-//! TIMER-RETRY-1: when the host may next retry a due item it could not
-//! handle.
-//!
-//! A host runs the cell's due work from its clock (a quantity reservation's
-//! expiry, a flow timer, a decision's deadline). An item that is due but
-//! cannot be handled (a refused turn, a retired flow) stays due. Its retry
-//! eligibility is kept here, durably, per item and incarnation: the next
-//! wake, a request that re-arms the host's alarm, a cold open and the dev
-//! host's loop all read the same record, so a stuck item is retried on its
-//! backoff and never in a tight loop, and never hides the items behind it.
-//!
-//! The record is host bookkeeping, not cell history: it is written outside
-//! the ledger, and a new incarnation of the item (a timer scheduled again, a
-//! decision's next generation) starts afresh, because the record names the
-//! incarnation it was made for.
+#![doc = " TIMER-RETRY-1: when the host may next retry a due item it could not"]
+#![doc = " handle."]
+#![doc = ""]
+#![doc = " A host runs the cell's due work from its clock (a quantity reservation's"]
+#![doc = " expiry, a flow timer, a decision's deadline). An item that is due but"]
+#![doc = " cannot be handled (a refused turn, a retired flow) stays due. Its retry"]
+#![doc = " eligibility is kept here, durably, per item and incarnation: the next"]
+#![doc = " wake, a request that re-arms the host's alarm, a cold open and the dev"]
+#![doc = " host's loop all read the same record, so a stuck item is retried on its"]
+#![doc = " backoff and never in a tight loop, and never hides the items behind it."]
+#![doc = ""]
+#![doc = " The record is host bookkeeping, not cell history: it is written outside"]
+#![doc = " the ledger, and a new incarnation of the item (a timer scheduled again, a"]
+#![doc = " decision's next generation) starts afresh, because the record names the"]
+#![doc = " incarnation it was made for."]
 
 use norn_kernel::timer_schedule::{deadline, double_backoff, earliest, retry_attempt};
 use std::collections::BTreeMap;
@@ -24,7 +24,7 @@ use crate::store::{HostStore, TimerEntry};
 
 pub(crate) const DUE_RETRY: &str = "_norn_due_retry";
 
-/// The retry table's DDL, applied with the other system tables.
+#[doc = " The retry table's DDL, applied with the other system tables."]
 pub(crate) const DDL: [&str; 1] = [r#"CREATE TABLE IF NOT EXISTS "_norn_due_retry" (
   "item" TEXT NOT NULL,
   "incarnation" INTEGER NOT NULL,
@@ -33,44 +33,44 @@ pub(crate) const DDL: [&str; 1] = [r#"CREATE TABLE IF NOT EXISTS "_norn_due_retr
   PRIMARY KEY ("item")
 )"#];
 
-/// The retry key of a timer row (quantity or ordinary).
+#[doc = " The retry key of a timer row (quantity or ordinary)."]
 #[must_use]
 pub fn timer_item(timer_id: &str) -> String {
     format!("timer/{timer_id}")
 }
 
-/// The retry key of a decision.
+#[doc = " The retry key of a decision."]
 #[must_use]
 pub fn decision_item(decision_id: &str) -> String {
     format!("decision/{decision_id}")
 }
 
-/// The retry key of an approved action call (APPROVAL-RECOVERY-1).
+#[doc = " The retry key of an approved action call (APPROVAL-RECOVERY-1)."]
 #[must_use]
 pub fn approval_item(decision_id: &str) -> String {
     format!("approval/{decision_id}")
 }
 
-/// The retry key of a parked `norn.question@1` flow step (`QUESTION-STEP-1`).
+#[doc = " The retry key of a parked `norn.question@1` flow step (`QUESTION-STEP-1`)."]
 #[must_use]
 pub fn question_item(command_id: &str) -> String {
     format!("question/{command_id}")
 }
 
-/// One item's retry record.
+#[doc = " One item's retry record."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueRetry {
-    /// The item's incarnation the record was made for (a timer's scheduling
-    /// commit, a decision's generation).
+    #[doc = " The item's incarnation the record was made for (a timer's scheduling"]
+    #[doc = " commit, a decision's generation)."]
     pub incarnation: u64,
-    /// Failed attempts at this incarnation.
+    #[doc = " Failed attempts at this incarnation."]
     pub attempts: u32,
-    /// The earliest logical time the item may be tried again.
+    #[doc = " The earliest logical time the item may be tried again."]
     pub eligible_at: u64,
 }
 
-/// The backoff after `attempts` failures: `base_ms` doubled per earlier
-/// failure, at most `cap_ms`.
+#[doc = " The backoff after `attempts` failures: `base_ms` doubled per earlier"]
+#[doc = " failure, at most `cap_ms`."]
 #[must_use]
 pub fn backoff(attempts: u32, base_ms: u64, cap_ms: u64) -> u64 {
     let mut delay = base_ms.min(cap_ms);
@@ -90,13 +90,13 @@ const ORDINARY: &str =
     r#"(t."timer_id"<'norn.quantity.expiry/' OR t."timer_id">='norn.quantity.expiry0')"#;
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    /// TIMER-RETRY-1: up to `limit` timers due at `now` and eligible to be
-    /// tried (no retry record for their incarnation, or one whose backoff has
-    /// passed), earliest first, ties by id: host-owned quantity expiries when
-    /// `quantity`, else ordinary (flow) timers.
-    ///
-    /// # Errors
-    /// SQL engine or decode errors.
+    #[doc = " TIMER-RETRY-1: up to `limit` timers due at `now` and eligible to be"]
+    #[doc = " tried (no retry record for their incarnation, or one whose backoff has"]
+    #[doc = " passed), earliest first, ties by id: host-owned quantity expiries when"]
+    #[doc = " `quantity`, else ordinary (flow) timers."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " SQL engine or decode errors."]
     pub fn eligible_due_timers(
         &self,
         now: u64,
@@ -134,13 +134,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(out)
     }
 
-    /// TIMER-RETRY-1: when the earliest timer may next be tried: its due
-    /// time, or, for one that failed at its current incarnation, the later of
-    /// its due time and its retry eligibility. `None` when no timer is
-    /// pending.
-    ///
-    /// # Errors
-    /// SQL engine or decode errors.
+    #[doc = " TIMER-RETRY-1: when the earliest timer may next be tried: its due"]
+    #[doc = " time, or, for one that failed at its current incarnation, the later of"]
+    #[doc = " its due time and its retry eligibility. `None` when no timer is"]
+    #[doc = " pending."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " SQL engine or decode errors."]
     pub fn next_eligible_timer(&self) -> Result<Option<u64>, CellError> {
         self.check_live()?;
         let fresh = self.conn.query_optional(
@@ -164,11 +164,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(earliest(fresh, retried))
     }
 
-    /// TIMER-RETRY-1: the retry records whose item key starts with `prefix`
-    /// (for example every decision's), by item.
-    ///
-    /// # Errors
-    /// SQL engine or decode errors.
+    #[doc = " TIMER-RETRY-1: the retry records whose item key starts with `prefix`"]
+    #[doc = " (for example every decision's), by item."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " SQL engine or decode errors."]
     pub fn due_retries(&self, prefix: &str) -> Result<BTreeMap<String, DueRetry>, CellError> {
         self.check_live()?;
         let rows = self.conn.query(
@@ -195,13 +195,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
 }
 
 impl<E: SqlEngine> HostStore<E> {
-    /// TIMER-RETRY-1: record that `item` at `incarnation` was due at `now`
-    /// and could not be handled. It may be tried again after the backoff of
-    /// its failures at this incarnation ([`backoff`] over `base_ms` and
-    /// `cap_ms`); a record of an earlier incarnation starts afresh.
-    ///
-    /// # Errors
-    /// SQL engine or decode errors: the failure is then not recorded.
+    #[doc = " TIMER-RETRY-1: record that `item` at `incarnation` was due at `now`"]
+    #[doc = " and could not be handled. It may be tried again after the backoff of"]
+    #[doc = " its failures at this incarnation ([`backoff`] over `base_ms` and"]
+    #[doc = " `cap_ms`); a record of an earlier incarnation starts afresh."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " SQL engine or decode errors: the failure is then not recorded."]
     pub fn record_due_failure(
         &self,
         item: &str,
@@ -248,10 +248,10 @@ impl<E: SqlEngine> HostStore<E> {
         })
     }
 
-    /// TIMER-RETRY-1: forget `item`'s retry record (it was handled).
-    ///
-    /// # Errors
-    /// SQL engine errors.
+    #[doc = " TIMER-RETRY-1: forget `item`'s retry record (it was handled)."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " SQL engine errors."]
     pub fn clear_due_retry(&self, item: &str) -> Result<(), CellError> {
         self.persist_pending_fence();
         self.scrub.borrow().refuse_fenced()?;
@@ -265,12 +265,12 @@ impl<E: SqlEngine> HostStore<E> {
         })
     }
 
-    /// TIMER-RETRY-1: forget the timer retry records whose timer
-    /// incarnation is gone (consumed by any path), so the records stay as
-    /// few as the items that are still stuck.
-    ///
-    /// # Errors
-    /// SQL engine errors.
+    #[doc = " TIMER-RETRY-1: forget the timer retry records whose timer"]
+    #[doc = " incarnation is gone (consumed by any path), so the records stay as"]
+    #[doc = " few as the items that are still stuck."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " SQL engine errors."]
     pub fn prune_timer_retries(&self) -> Result<(), CellError> {
         self.persist_pending_fence();
         self.scrub.borrow().refuse_fenced()?;

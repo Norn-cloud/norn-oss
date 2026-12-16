@@ -1,5 +1,5 @@
-//! Deterministic SQLite observations for fork, worker and definition-install models.
-//! Each seed chooses concrete event values. No modeled state is loaded as input.
+#![doc = " Deterministic SQLite observations for fork, worker and definition-install models."]
+#![doc = " Each seed chooses concrete event values. No modeled state is loaded as input."]
 
 use norn_cell::{
     CellError, ForkState, HostStore, InstalledDefinitionInput, MAIN_WORLD, Model, SqliteCell,
@@ -51,8 +51,8 @@ struct Fork {
 }
 
 impl Fork {
-    /// Closed forks keep their last visible suffix in the model. The real
-    /// owner must deny access, including replay through an old handle.
+    #[doc = " Closed forks keep their last visible suffix in the model. The real"]
+    #[doc = " owner must deny access, including replay through an old handle."]
     fn record(
         &mut self,
         live: &Cell,
@@ -158,8 +158,8 @@ fn fork(seed: u8) -> Run<Vec<Value>> {
     Ok(trace.history)
 }
 
-/// Publish one more object per version so installed catalog and effective
-/// schema can be observed independently of the active-version pointer.
+#[doc = " Publish one more object per version so installed catalog and effective"]
+#[doc = " schema can be observed independently of the active-version pointer."]
 fn install(
     cell: &mut Cell,
     expected: u64,
@@ -212,8 +212,8 @@ fn version(cell: &Cell) -> Run<u64> {
 
 const KEYS: [&str; 2] = ["first", "second"];
 
-/// Resolve both idempotency keys through their own ledger positions. A
-/// refused write must leave no receipt, even if it emitted no result.
+#[doc = " Resolve both idempotency keys through their own ledger positions. A"]
+#[doc = " refused write must leave no receipt, even if it emitted no result."]
 fn publications(cell: &Cell) -> Run<(Vec<Value>, usize)> {
     let records = verified_commits(cell)?;
     let effects = records
@@ -315,8 +315,8 @@ impl Definitions {
     }
 }
 
-/// A host event is the single effect. On retry the proposed result is
-/// recomputed at the new version, so accidental replacement is observable.
+#[doc = " A host event is the single effect. On retry the proposed result is"]
+#[doc = " recomputed at the new version, so accidental replacement is observable."]
 fn publish(cell: &mut Cell, trace: &mut Definitions, v: u64, payload: u8) -> Run<()> {
     let key = *KEYS.get(trace.slot).ok_or("invalid slot")?;
     let before = cell.owner().verified_head()?;

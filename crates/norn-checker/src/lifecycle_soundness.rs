@@ -1,4 +1,4 @@
-//! Lifecycle soundness net projection and LIFE-SOUND-9 cancellation gate.
+#![doc = " Lifecycle soundness net projection and LIFE-SOUND-9 cancellation gate."]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -50,7 +50,7 @@ fn ending(machine: &Machine<'_>, state: &str) -> Option<(Ending, Option<Lifecycl
         .then_some((Ending::Good, None))
 }
 
-/// Lower an effective lifecycle [`Machine`] to a [`soundness::Net`].
+#[doc = " Lower an effective lifecycle [`Machine`] to a [`soundness::Net`]."]
 #[must_use]
 pub fn net(machine: &Machine<'_>) -> Net {
     let state_index: BTreeMap<&str, usize> = machine
@@ -138,10 +138,10 @@ fn good_outcome(outcome: Option<LifecycleOutcome>) -> bool {
     )
 }
 
-/// LIFE-SOUND-9 cancellation gate over a declared lifecycle.
-///
-/// # Errors
-/// Returns [`CancellationRefusal`] on unknown trigger or failing cancelling states.
+#[doc = " LIFE-SOUND-9 cancellation gate over a declared lifecycle."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns [`CancellationRefusal`] on unknown trigger or failing cancelling states."]
 pub fn cancellation_gate(
     lifecycle: &Lifecycle,
     states: &[String],

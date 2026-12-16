@@ -1,9 +1,3 @@
-/**
- * Client-side WebCrypto AES-256-GCM envelope encryption (`StateEncryption`,
- * `makePassphraseEncryption`), `StateStore` transparent `Redacted` codec with
- * `storedInOldForm` lazy noop migration when encryption toggles on/off or rotates keys,
- * and stage-aware composable `Secrets` Effect `ConfigProvider` helpers.
- */
 import { Config, ConfigProvider, Context, Data, Duration, Effect, Layer, Redacted } from "effect"
 import { formatFailureMessage } from "./events.ts"
 import {
@@ -118,13 +112,9 @@ export interface EncryptedEnvelope {
   readonly v: 1
   readonly alg: "AES-256-GCM"
   readonly keyId?: string | undefined
-  /** Base64-encoded 12-byte GCM IV. */
   readonly iv: string
-  /** Base64-encoded ciphertext + 16-byte GCM auth tag. */
   readonly ct: string
-  /** Base64-encoded 16-byte PBKDF2 salt (for passphrase-derived keys). */
   readonly salt?: string | undefined
-  /** PBKDF2 iteration count used to derive the key (for forward-compatible verification). */
   readonly iterations?: number | undefined
 }
 
@@ -261,7 +251,6 @@ export interface DecryptDetailedResult {
 }
 
 export interface StateEncryptionShape {
-  /** `"encrypt"` encrypts on write; `"decrypt-only"` decrypts legacy rows and writes plaintext on noop migration. */
   readonly mode: StateEncryptionMode
   readonly keyId?: string | undefined
   readonly iterations?: number | undefined
@@ -284,13 +273,9 @@ export class StateEncryption extends Context.Service<StateEncryption, StateEncry
 ) {}
 
 export interface PassphraseEncryptionOptions {
-  /** Optional key identifier stamped onto envelopes to trigger lazy re-encryption on key rotation. */
   readonly keyId?: string | undefined
-  /** PBKDF2-SHA256 iterations (default: 100_000). */
   readonly iterations?: number | undefined
-  /** Set `"decrypt-only"` when toggling encryption off to decrypt legacy rows and lazily migrate to plaintext. */
   readonly mode?: StateEncryptionMode | undefined
-  /** Previous passphrases tried during decryption to support zero-downtime key rotation. */
   readonly fallbackPassphrases?: readonly (string | Redacted.Redacted<string>)[] | undefined
 }
 
@@ -345,11 +330,6 @@ function deriveAesGcmKey(
   })
 }
 
-/**
- * Construct a WebCrypto AES-256-GCM envelope encryption codec backed by PBKDF2-SHA256.
- * Caches derived `(passphraseIndex, salt, iterations) -> CryptoKey` in memory so repeated
- * reads avoid redundant PBKDF2 derivations.
- */
 export function makePassphraseEncryption(
   passphrase: string | Redacted.Redacted<string>,
   options: PassphraseEncryptionOptions = {},
@@ -623,7 +603,6 @@ export function makePassphraseEncryption(
   })
 }
 
-/** Layer providing `StateEncryption` derived from a passphrase. */
 export function PassphraseEncryptionLayer(
   passphrase: string | Redacted.Redacted<string>,
   options: PassphraseEncryptionOptions = {},
@@ -653,11 +632,6 @@ function isPlainRecord(value: object): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null
 }
 
-/**
- * Walk `value` and encode every `Redacted` leaf either as an AES-256-GCM
- * `EncryptedEnvelope` (when `encryption.mode === "encrypt"`) or as a JSON-safe
- * `PlaintextRedactedEnvelope` (when encryption is absent or `"decrypt-only"`).
- */
 export function encodeSecretsInValue<T>(
   value: T,
   encryption: StateEncryptionShape | undefined,
@@ -710,11 +684,6 @@ export function encodeSecretsInValue<T>(
   })
 }
 
-/**
- * Walk `value` and restore every `EncryptedEnvelope` or `PlaintextRedactedEnvelope`
- * back into `Redacted.Redacted<unknown>`, tracking `storedInOldForm` when persisted
- * representation differs from the currently active encryption policy.
- */
 export function decodeSecretsInValue<T>(
   value: T,
   encryption: StateEncryptionShape | undefined,
@@ -981,7 +950,6 @@ function decodeResourceRow(
   })
 }
 
-/** Encode all `Redacted` values inside a `ResourceState` or `ActionState` row before persisting. */
 export function encodeStateRow(
   row: StageStateRow,
   encryption: StateEncryptionShape | undefined,
@@ -1005,11 +973,6 @@ export function encodeStateRow(
   return encodeResourceRow(row, encryption, context)
 }
 
-/**
- * Decode persisted secrets inside a `ResourceState` or `ActionState` row.
- * Sets `storedInOldForm: true` on the returned row whenever encryption toggled on/off
- * or rotated keys so a subsequent noop apply lazily rewrites the row without touching cloud resources.
- */
 export function decodeStateRow(
   row: StageStateRow,
   encryption: StateEncryptionShape | undefined,
@@ -1059,10 +1022,6 @@ function mapEncryptionToStoreError(operation: string) {
     })
 }
 
-/**
- * Wrap any `StateStore` with transparent client-side `Redacted` envelope encryption
- * and `storedInOldForm` lazy migration detection.
- */
 export function withStateEncryption(
   inner: StateStoreShape,
   encryption: StateEncryptionShape | undefined,
@@ -1122,9 +1081,6 @@ export function withStateEncryption(
   }
 }
 
-/**
- * Layer combinator wrapping a base `StateStore` layer with the ambient `StateEncryption` service.
- */
 export function withEncryptedStateStoreLayer<E, R>(
   base: Layer.Layer<StateStore, E, R>,
 ): Layer.Layer<StateStore, E, R | StateEncryption> {
@@ -1148,11 +1104,8 @@ export interface SecretsStageMap {
 export interface SecretsProviderOptions {
   readonly stage: string
   readonly secrets: SecretsStageMap
-  /** Optional `StateEncryption` codec used to decrypt `EncryptedEnvelope` entries on demand. */
   readonly encryption?: StateEncryptionShape | undefined
-  /** Optional fallback `ConfigProvider` consulted when a key is missing in both stage and defaults. */
   readonly fallback?: ConfigProvider.ConfigProvider | undefined
-  /** Optional namespace prefix applied via `ConfigProvider.nested`. */
   readonly prefix?: string | undefined
 }
 
@@ -1202,11 +1155,6 @@ function resolveSecretRaw(
   )
 }
 
-/**
- * Create a stage-aware Effect `ConfigProvider` resolving keys from
- * `secrets.stages[stage]` -> `secrets.defaults` -> optional `fallback` provider,
- * decrypting any `EncryptedEnvelope` values lazily on read.
- */
 export function makeSecretsConfigProvider(
   options: SecretsProviderOptions,
 ): ConfigProvider.ConfigProvider {
@@ -1291,17 +1239,14 @@ export function makeSecretsConfigProvider(
     : prefixed
 }
 
-/** Layer installing the stage-aware `Secrets` `ConfigProvider` as the active config source. */
 export function makeSecretsLayer(options: SecretsProviderOptions): Layer.Layer<never> {
   return ConfigProvider.layer(makeSecretsConfigProvider(options))
 }
 
-/** Layer adding the stage-aware `Secrets` `ConfigProvider` as a fallback behind existing providers. */
 export function makeSecretsLayerAdd(options: SecretsProviderOptions): Layer.Layer<never> {
   return ConfigProvider.layerAdd(makeSecretsConfigProvider(options))
 }
 
-/** Stage-aware composable `Secrets` namespace helper built on Effect `Config` / `ConfigProvider`. */
 export const Secrets = {
   makeProvider: makeSecretsConfigProvider,
   layer: makeSecretsLayer,
@@ -1320,7 +1265,6 @@ export const Secrets = {
   optionalRedacted: (name: string) => Config.option(Config.Redacted(name)),
 } as const
 
-/** Type guard re-export helper checking whether a row carries `storedInOldForm`. */
 export function isStoredInOldForm(row: StageStateRow | undefined): boolean {
   if (row === undefined) return false
   return isResourceState(row) || isActionState(row) ? row.storedInOldForm === true : false

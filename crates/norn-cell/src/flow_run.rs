@@ -1,4 +1,4 @@
-//! Principal metadata and indexed grid reads for governed object queries.
+#![doc = " Principal metadata and indexed grid reads for governed object queries."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -108,7 +108,7 @@ fn limit_value(limit: usize) -> i64 {
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    /// Batched object hydration grouped by physical table, preserving candidate order.
+    #[doc = " Batched object hydration grouped by physical table, preserving candidate order."]
     pub fn governed_objects(
         &self,
         world: &str,
@@ -200,7 +200,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(ids.iter().filter_map(|id| records.remove(*id)).collect())
     }
 
-    /// Primary-key scan followed by batched object hydration.
+    #[doc = " Primary-key scan followed by batched object hydration."]
     pub fn governed_objects_after(
         &self,
         world: &str,
@@ -216,7 +216,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )
     }
 
-    /// Find a compatible existing root binding index.
+    #[doc = " Find a compatible existing root binding index."]
     #[must_use]
     pub fn governed_grid_index(
         &self,
@@ -257,7 +257,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             })
     }
 
-    /// Keyset candidate range on an existing property index.
+    #[doc = " Keyset candidate range on an existing property index."]
     pub fn governed_grid_candidates(
         &self,
         world: &str,
@@ -347,7 +347,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )
     }
 
-    /// Quality-quarantine candidate identities (empty in v2/v3 runtime).
+    #[doc = " Quality-quarantine candidate identities (empty in v2/v3 runtime)."]
     pub fn grid_quality_keys_after(
         &self,
         _: &str,
@@ -358,7 +358,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(BTreeSet::new())
     }
 
-    /// Inherited question-read sources for one object (empty in v2/v3 runtime).
+    #[doc = " Inherited question-read sources for one object (empty in v2/v3 runtime)."]
     pub fn run_question_source_types(
         &self,
         _: &str,
@@ -369,7 +369,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(Vec::new())
     }
 
-    /// Inherited question-read sources for a batch of rows (empty in v2/v3 runtime).
+    #[doc = " Inherited question-read sources for a batch of rows (empty in v2/v3 runtime)."]
     pub fn run_question_sources_batch(
         &self,
         _: &str,

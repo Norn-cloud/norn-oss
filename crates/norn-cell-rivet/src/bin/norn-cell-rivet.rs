@@ -1,4 +1,4 @@
-//! `norn-cell-rivet`: ultra-thin Rivet runner process over [`norn_api::CellRuntime`].
+#![doc = " `norn-cell-rivet`: ultra-thin Rivet runner process over [`norn_api::CellRuntime`]."]
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

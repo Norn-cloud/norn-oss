@@ -1,4 +1,4 @@
-//! Closed domain enums replacing flat `Option<T>` flags on [`CommitBatch`] and [`ReceiptBody`].
+#![doc = " Closed domain enums replacing flat `Option<T>` flags on [`CommitBatch`] and [`ReceiptBody`]."]
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 

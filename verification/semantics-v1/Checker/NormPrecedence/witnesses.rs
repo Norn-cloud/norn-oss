@@ -1,8 +1,8 @@
-/// One norm: grade (0 obligation, 1 permission, 2 prohibition), layer rank
-/// (a smaller rank is a higher layer), protection, per-context activity.
+#[doc = " One norm: grade (0 obligation, 1 permission, 2 prohibition), layer rank"]
+#[doc = " (a smaller rank is a higher layer), protection, per-context activity."]
 pub(crate) type WitnessNorm = (u8, u8, bool, &'static [bool]);
 
-/// One context's claimed resolution.
+#[doc = " One context's claimed resolution."]
 pub(crate) struct WitnessResolution {
     pub(crate) context: usize,
     pub(crate) survivors: &'static [usize],
@@ -11,14 +11,14 @@ pub(crate) struct WitnessResolution {
     pub(crate) defeats: &'static [(usize, usize)],
 }
 
-/// A pinned input and the oracle's verdict on it.
+#[doc = " A pinned input and the oracle's verdict on it."]
 pub(crate) struct Witness {
-    /// The mutant this input refutes.
+    #[doc = " The mutant this input refutes."]
     pub(crate) mutant: &'static str,
     pub(crate) norms: &'static [WitnessNorm],
     pub(crate) edges: &'static [(usize, usize)],
-    /// The closure certificate handed to the core, row by row. Bogus on the
-    /// certificate mutants' witnesses, exact elsewhere.
+    #[doc = " The closure certificate handed to the core, row by row. Bogus on the"]
+    #[doc = " certificate mutants' witnesses, exact elsewhere."]
     pub(crate) reach: &'static [&'static [bool]],
     pub(crate) contexts: usize,
     pub(crate) resolution: Option<WitnessResolution>,
@@ -29,8 +29,8 @@ const ON: &[bool] = &[true];
 const T: bool = true;
 const F: bool = false;
 
-/// An admitted order: 1 (permission) over 0 (prohibition) over 2 (obligation).
-/// Its true resolution has survivors {1, 2}, obligations {2}, defeats {(1, 0)}.
+#[doc = " An admitted order: 1 (permission) over 0 (prohibition) over 2 (obligation)."]
+#[doc = " Its true resolution has survivors {1, 2}, obligations {2}, defeats {(1, 0)}."]
 const RESOLVED: &[WitnessNorm] = &[(2, 3, false, ON), (1, 3, false, ON), (0, 3, false, ON)];
 const RESOLVED_EDGES: &[(usize, usize)] = &[(1, 0), (0, 2)];
 const RESOLVED_REACH: &[&[bool]] = &[&[F, F, T], &[T, F, T], &[F, F, F]];

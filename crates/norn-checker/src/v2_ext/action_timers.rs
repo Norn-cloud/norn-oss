@@ -1,17 +1,17 @@
-//! Static validation for `extensions["norn.v2/1.0.0"].action.timers`.
-//!
-//! Enforces:
-//! - Strict `ActionTimerSpec` wire shape (`deny_unknown_fields`), unique non-empty ids,
-//!   and exclusive `after` vs `at` schedule declaration (never both, never neither).
-//! - Fixed delays (`after`) must be valid, non-overflowing ISO 8601 durations of
-//!   weeks, days, hours, minutes, and seconds (`duration_millis`).
-//! - Typed deadlines (`at: { kind: "nextLocalDayStart", ... }`) must bind a declared
-//!   produced or pinned resource whose object type declares a non-optional `date`
-//!   property (written by `decide` when the binding is produced), resolve against a
-//!   timezone present in the pinned offline IANA tzdb, refuse invalid or overflowing
-//!   constant written dates, match a live (`consume` or `pin`) binding on the target
-//!   action when present in the artifact pool, and flow only public data into timer
-//!   scheduling.
+#![doc = " Static validation for `extensions[\"norn.v2/1.0.0\"].action.timers`."]
+#![doc = ""]
+#![doc = " Enforces:"]
+#![doc = " - Strict `ActionTimerSpec` wire shape (`deny_unknown_fields`), unique non-empty ids,"]
+#![doc = "   and exclusive `after` vs `at` schedule declaration (never both, never neither)."]
+#![doc = " - Fixed delays (`after`) must be valid, non-overflowing ISO 8601 durations of"]
+#![doc = "   weeks, days, hours, minutes, and seconds (`duration_millis`)."]
+#![doc = " - Typed deadlines (`at: { kind: \"nextLocalDayStart\", ... }`) must bind a declared"]
+#![doc = "   produced or pinned resource whose object type declares a non-optional `date`"]
+#![doc = "   property (written by `decide` when the binding is produced), resolve against a"]
+#![doc = "   timezone present in the pinned offline IANA tzdb, refuse invalid or overflowing"]
+#![doc = "   constant written dates, match a live (`consume` or `pin`) binding on the target"]
+#![doc = "   action when present in the artifact pool, and flow only public data into timer"]
+#![doc = "   scheduling."]
 
 use std::collections::{BTreeMap, BTreeSet};
 

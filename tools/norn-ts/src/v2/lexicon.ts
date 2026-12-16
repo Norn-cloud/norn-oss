@@ -1,26 +1,14 @@
 import { Result } from "effect"
 import { ValidationError } from "../validation.ts"
-/**
- * `Norn.lexicon`: layered (`base | industry | tenant`) localized label catalogs (`LEXICON-1`).
- *
- * Keeps human labels, descriptions, taxonomy aliases, 6-form CLDR plurals, inline UI strings,
- * glossary locks, and review states outside every semantic identity digest. The native v2 compiler
- * (`crates/norn-authoring/src/compiler/v2/dx_lexicon.rs`) lowers `Norn.lexicon(...)` directly to
- * canonical `labels` (`labelsVersion: "0.1"`) IR envelopes checked by `norn-checker`.
- */
 import { mint } from "./brand.ts"
 import type { DomainDef, SemVer } from "./define.ts"
 
-/** BCP 47 language tag -> localized text (`{ en: "Invoice", "ar-EG": "فاتورة" }`). */
 export type LocaleText = Readonly<Record<string, string>>
 
-/** Layer precedence of a lexicon catalog (`base < industry < tenant`). */
 export type LexiconLayer = "base" | "industry" | "tenant"
 
-/** Review state of a localized entry. */
 export type LabelReviewStatus = "needs_review" | "reviewed"
 
-/** Canonical language-neutral definition target (`norn_ir::LabelTarget`). */
 export type LabelTarget =
   | { readonly kind: "objectType"; readonly objectType: string }
   | { readonly kind: "property"; readonly objectType: string; readonly property: string }
@@ -31,7 +19,6 @@ export type LabelTarget =
   | { readonly kind: "page"; readonly widgetId: string; readonly pageId: string }
   | { readonly kind: "uiString"; readonly namespace: string; readonly contentHash: string }
 
-/** 6-form CLDR cardinal plural forms per locale (`norn_ir::PluralForms`). */
 export interface PluralForms {
   readonly zero?: string
   readonly one?: string
@@ -41,19 +28,16 @@ export interface PluralForms {
   readonly other?: string
 }
 
-/** How a locked glossary term is rendered across locales (`norn_ir::GlossaryMode`). */
 export type GlossaryMode =
   | { readonly kind: "do_not_translate" | "DoNotTranslate" }
   | { readonly kind: "fixed" | "Fixed"; readonly byLocale: LocaleText }
 
-/** Locked glossary term enforced across translations (`norn_ir::GlossaryLock`). */
 export interface GlossaryLock {
   readonly term: string
   readonly mode: GlossaryMode
   readonly caseSensitive?: boolean
 }
 
-/** One localized entry targeting a canonical definition or UI string. */
 export interface LexiconEntry {
   readonly target: LabelTarget
   readonly label: LocaleText
@@ -64,7 +48,6 @@ export interface LexiconEntry {
   readonly plural?: Readonly<Record<string, PluralForms>>
 }
 
-/** Shorthand inline UI string entry lowered to `LabelTarget::UiString`. */
 export interface LexiconUiString {
   readonly namespace: string
   readonly contentHash: string
@@ -76,7 +59,6 @@ export interface LexiconUiString {
   readonly plural?: Readonly<Record<string, PluralForms>>
 }
 
-/** Spec accepted by `Norn.lexicon(spec)` or `Norn.lexicon(domain, spec)`. */
 export interface LexiconSpec<Id extends string = string> {
   readonly id: Id
   readonly title?: string
@@ -90,7 +72,6 @@ export interface LexiconSpec<Id extends string = string> {
   readonly glossary?: ReadonlyArray<GlossaryLock>
 }
 
-/** `Norn.lexicon`: inert data value lowered by the native v2 compiler to a `labels` artifact. */
 export interface LexiconDef<Id extends string = string> {
   readonly kind: "lexicon"
   readonly id: Id
@@ -113,7 +94,6 @@ function catalogId(id: string): string {
   return id.endsWith(".labels") ? id.slice(0, -7) : id
 }
 
-/** `Norn.lexicon(spec)` (standalone overlay) or `Norn.lexicon(domain, spec)` (domain-bound). */
 export function lexicon<const Id extends string>(spec: LexiconSpec<Id>): LexiconDef<CatalogId<Id>>
 export function lexicon<const NS extends string, const Id extends string>(
   domain: DomainDef<NS>,

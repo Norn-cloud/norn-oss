@@ -1,10 +1,10 @@
-//! NET-ADDR-1: the one set of address rules for every outbound call a cell
-//! makes. A source base URL is checked by its literal host (SYNC-URL-1,
-//! [`crate::sources`]); a connection's egress client, and the native host's
-//! source sync client, check every address a name resolves to, after
-//! resolution, and connect only to an address they checked
-//! (`norn_cell_do::connections::egress`, `norn_cell_rivet::egress`,
-//! EGRESS-PIN-1).
+#![doc = " NET-ADDR-1: the one set of address rules for every outbound call a cell"]
+#![doc = " makes. A source base URL is checked by its literal host (SYNC-URL-1,"]
+#![doc = " [`crate::sources`]); a connection's egress client, and the native host's"]
+#![doc = " source sync client, check every address a name resolves to, after"]
+#![doc = " resolution, and connect only to an address they checked"]
+#![doc = " (`norn_cell_do::connections::egress`, `norn_cell_rivet::egress`,"]
+#![doc = " EGRESS-PIN-1)."]
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -36,7 +36,7 @@ const SPECIAL_IPV6: [Ipv6Net; 15] = [
     Ipv6Net::new_assert(Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10),
 ];
 
-/// Whether `ip` is internal by [`internal_ipv4`] or [`internal_ipv6`].
+#[doc = " Whether `ip` is internal by [`internal_ipv4`] or [`internal_ipv6`]."]
 #[must_use]
 pub fn internal_ip(ip: IpAddr) -> bool {
     match ip {
@@ -45,8 +45,8 @@ pub fn internal_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// A host that names the cell's own machine or network rather than a public
-/// service: `localhost`, a single-label name, or an internal IP literal.
+#[doc = " A host that names the cell's own machine or network rather than a public"]
+#[doc = " service: `localhost`, a single-label name, or an internal IP literal."]
 #[must_use]
 pub fn internal_host(host: &url::Host<&str>) -> bool {
     match host {
@@ -65,9 +65,9 @@ pub fn internal_host(host: &url::Host<&str>) -> bool {
     }
 }
 
-/// An IPv4 address no outbound call may reach: unspecified, loopback,
-/// private, link-local (cloud metadata), broadcast, multicast, this-network,
-/// shared (CGNAT), protocol-assignment, benchmarking or reserved.
+#[doc = " An IPv4 address no outbound call may reach: unspecified, loopback,"]
+#[doc = " private, link-local (cloud metadata), broadcast, multicast, this-network,"]
+#[doc = " shared (CGNAT), protocol-assignment, benchmarking or reserved."]
 #[must_use]
 pub fn internal_ipv4(ip: Ipv4Addr) -> bool {
     ip.is_loopback()
@@ -77,9 +77,9 @@ pub fn internal_ipv4(ip: Ipv4Addr) -> bool {
         || SPECIAL_IPV4.iter().any(|net| net.contains(&ip))
 }
 
-/// An IPv6 address no outbound call may reach: unspecified, loopback,
-/// multicast, unique-local, link-local, site-local, or one that carries or
-/// reaches an IPv4 destination (mapped, compatible, NAT64, 6to4, Teredo).
+#[doc = " An IPv6 address no outbound call may reach: unspecified, loopback,"]
+#[doc = " multicast, unique-local, link-local, site-local, or one that carries or"]
+#[doc = " reaches an IPv4 destination (mapped, compatible, NAT64, 6to4, Teredo)."]
 #[must_use]
 pub fn internal_ipv6(ip: Ipv6Addr) -> bool {
     ip.is_multicast()

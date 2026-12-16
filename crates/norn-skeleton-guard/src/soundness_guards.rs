@@ -1,5 +1,5 @@
-//! Soundness guards: actor link reads, precondition coercion, subtype writer
-//! matching, and the 1-to-1 Verus manifest + correspondence pins.
+#![doc = " Soundness guards: actor link reads, precondition coercion, subtype writer"]
+#![doc = " matching, and the 1-to-1 Verus manifest + correspondence pins."]
 
 use std::collections::BTreeSet;
 use std::io::ErrorKind;

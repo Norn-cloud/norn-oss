@@ -1,4 +1,4 @@
-//! ID-UNIQUE-1: bounded normalized-key equality and subtype key sync in the shared store transaction.
+#![doc = " ID-UNIQUE-1: bounded normalized-key equality and subtype key sync in the shared store transaction."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -310,7 +310,7 @@ pub(crate) fn validate<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<(), C
     scan_keys(reader.conn, reader.model(), reader.model(), false)
 }
 
-/// Incremental `O(log N)` normalized-key validation & index maintenance for objects touched by `batch`.
+#[doc = " Incremental `O(log N)` normalized-key validation & index maintenance for objects touched by `batch`."]
 pub(crate) fn validate_commit<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     batch: &CommitBatch,

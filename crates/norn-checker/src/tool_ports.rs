@@ -1,4 +1,4 @@
-//! Compact JSON-Schema port lowering for `norn-checker-wasm`.
+#![doc = " Compact JSON-Schema port lowering for `norn-checker-wasm`."]
 
 use std::fmt;
 
@@ -79,8 +79,8 @@ pub struct EdgeRefusal {
     pub found: &'static str,
 }
 
-/// # Errors
-/// Returns [`Unsupported`] when the schema cannot be lowered.
+#[doc = " # Errors"]
+#[doc = " Returns [`Unsupported`] when the schema cannot be lowered."]
 pub fn ports_from_schema(schema: &Value) -> Result<PortType, Unsupported> {
     match schema.get("type").and_then(Value::as_str) {
         Some("string") => Ok(PortType::String),

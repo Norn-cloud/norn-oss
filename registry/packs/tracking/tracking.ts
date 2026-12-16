@@ -1,7 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
-/** A named group of runs. Its writer derives `experiment_id` from the name, so names are unique. */
 export const Experiment = Norn.type({
   name: "tracking.Experiment", title: "Experiment", version: "0.1.0",
   properties: Schema.Struct({
@@ -9,13 +8,11 @@ export const Experiment = Norn.type({
     name: Schema.String,
     artifact_location: Schema.String,
     creation_time: Schema.Int,
-    /** The experiment's tags as canonical JSON text: `[{"key","value"}]`. */
     tags: Schema.String,
   }),
   identity: [{ name: "primary", properties: ["experiment_id"] }],
 })
 
-/** One run. Its status changes only through the lifecycle's transitions. */
 export const Run = Norn.type({
   name: "tracking.Run", title: "Run", version: "0.1.0",
   properties: Schema.Struct({
@@ -25,7 +22,6 @@ export const Run = Norn.type({
     user_id: Schema.String,
     start_time: Schema.Int,
     artifact_uri: Schema.String,
-    /** Tags sent with `runs/create`, as canonical JSON text. Later tags are in RunLog. */
     tags: Schema.String,
     status: Schema.Literals(["RUNNING", "FINISHED", "FAILED", "KILLED"]),
   }),
@@ -44,34 +40,18 @@ export const Run = Norn.type({
   }],
 })
 
-/**
- * One logged batch of a run: the params, tags and metric points of one
- * `log-batch` (or one `log-param`, `set-tag`, `log-metric`, or the end time and
- * name of one `runs/update`), committed together. `seq` numbers a run's batches
- * without gaps, in commit order: batch `n` can only be created once batch
- * `n - 1` exists, and two writers cannot both create the same `n`.
- */
 export const RunLog = Norn.type({
   name: "tracking.RunLog", title: "Run log", version: "0.1.0",
   properties: Schema.Struct({
     log_id: Schema.String,
     run_id: Schema.String,
     seq: Schema.Int,
-    /** SHA-256 of the batch as the client sent it; a retried batch is found by it. */
     digest: Schema.String,
-    /** Canonical JSON text: `[{"key","value"}]`. */
     params: Schema.String,
-    /** Canonical JSON text: `[{"key","value"}]`. */
     tags: Schema.String,
-    /**
-     * Canonical JSON text: `[{"key","value","timestamp","step"}]`. `value` is
-     * the float64 as its shortest round-trip decimal text, or `"NaN"`,
-     * `"Infinity"`, `"-Infinity"`.
-     */
     metrics: Schema.String,
     end_time: Schema.NullOr(Schema.Int),
     run_name: Schema.NullOr(Schema.String),
-    /** The previous batch's id; null for batch 0. */
     prev_id: Schema.NullOr(Schema.String),
   }),
   identity: [

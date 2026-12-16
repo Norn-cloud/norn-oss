@@ -1,4 +1,4 @@
-//! Store-owned immutable value proofs and export replay into a fresh store.
+#![doc = " Store-owned immutable value proofs and export replay into a fresh store."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -263,7 +263,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok((snapshot, Some(receipt)))
     }
 
-    /// Return the authenticated commit receipt that emitted `(world, object_type, key, version)`.
+    #[doc = " Return the authenticated commit receipt that emitted `(world, object_type, key, version)`."]
     pub fn receipt_for_fact_version(
         &self,
         world: &str,
@@ -277,7 +277,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .ok_or_else(unproven_snapshot)
     }
 
-    /// Read the proven historical snapshot of `(world, object_type, key, version)`.
+    #[doc = " Read the proven historical snapshot of `(world, object_type, key, version)`."]
     pub fn object_at_version(
         &self,
         world: &str,
@@ -295,7 +295,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }))
     }
 
-    /// Bounded lookup of the latest authenticated fact version known at `cutoff`.
+    #[doc = " Bounded lookup of the latest authenticated fact version known at `cutoff`."]
     pub fn fact_evidence_known_at_with_budget(
         &self,
         world: &str,
@@ -669,7 +669,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(())
     }
 
-    /// Verify a ledger entry against stored commitments and return its proven event payload.
+    #[doc = " Verify a ledger entry against stored commitments and return its proven event payload."]
     pub fn verified_history_event(&self, entry: &LedgerEntry) -> Result<Option<Value>, CellError> {
         if entry.seq == 0 {
             return Ok(None);

@@ -1,4 +1,4 @@
-//! `norn serve init-systemd` unit templates and `norn serve backup`.
+#![doc = " `norn serve init-systemd` unit templates and `norn serve backup`."]
 
 use std::fmt::Write as _;
 use std::net::SocketAddr;
@@ -12,47 +12,47 @@ use crate::authoring::CommandOutput;
 use super::dev_server::{parse_bind, wall_clock_ms};
 use super::serve::{BACKUPS_DIR, CELL_DB, DEFAULT_BIND, prepare_data_dir};
 
-/// Arguments for `norn serve init-systemd`.
+#[doc = " Arguments for `norn serve init-systemd`."]
 #[derive(Debug, Args)]
 pub(super) struct InitSystemdArgs {
-    /// Organization scope the unit serves.
+    #[doc = " Organization scope the unit serves."]
     #[arg(long)]
     org: String,
-    /// Environment scope the unit serves.
+    #[doc = " Environment scope the unit serves."]
     #[arg(long)]
     env: String,
-    /// Durable state directory of the cell.
+    #[doc = " Durable state directory of the cell."]
     #[arg(long)]
     data_dir: PathBuf,
-    /// Owner-only (0600) operator token file.
+    #[doc = " Owner-only (0600) operator token file."]
     #[arg(long)]
     token_file: PathBuf,
-    /// Loopback listen address the cell and the tunnel share.
+    #[doc = " Loopback listen address the cell and the tunnel share."]
     #[arg(long, default_value = DEFAULT_BIND)]
     bind: String,
-    /// Absolute path of the `norn` binary the units run.
+    #[doc = " Absolute path of the `norn` binary the units run."]
     #[arg(long, default_value = "/usr/local/bin/norn")]
     norn_bin: PathBuf,
-    /// Named Cloudflare Tunnel the tunnel unit runs.
+    #[doc = " Named Cloudflare Tunnel the tunnel unit runs."]
     #[arg(long, default_value = "norn-cell")]
     tunnel: String,
-    /// Write the units into this directory instead of printing them.
+    #[doc = " Write the units into this directory instead of printing them."]
     #[arg(long)]
     out: Option<PathBuf>,
 }
 
-/// Arguments for `norn serve backup`.
+#[doc = " Arguments for `norn serve backup`."]
 #[derive(Debug, Args)]
 pub(super) struct BackupArgs {
-    /// Durable state directory holding `cell.db`.
+    #[doc = " Durable state directory holding `cell.db`."]
     #[arg(long)]
     data_dir: PathBuf,
-    /// Newest backups kept; older ones are deleted.
+    #[doc = " Newest backups kept; older ones are deleted."]
     #[arg(long, default_value_t = 28)]
     keep: usize,
 }
 
-/// Rendered unit parameters, each already validated for a unit file.
+#[doc = " Rendered unit parameters, each already validated for a unit file."]
 pub(super) struct Units<'a> {
     pub(super) org: &'a str,
     pub(super) env: &'a str,
@@ -63,7 +63,7 @@ pub(super) struct Units<'a> {
     pub(super) tunnel: &'a str,
 }
 
-/// Render the cell, backup service, 6-hour backup timer and loopback tunnel units.
+#[doc = " Render the cell, backup service, 6-hour backup timer and loopback tunnel units."]
 pub(super) fn render_units(units: &Units<'_>) -> [(&'static str, String); 4] {
     let Units {
         org,
@@ -140,8 +140,8 @@ pub(super) fn render_units(units: &Units<'_>) -> [(&'static str, String); 4] {
     ]
 }
 
-/// A value safe to place unquoted in a unit line: no whitespace, quotes,
-/// escapes or systemd specifier/variable characters.
+#[doc = " A value safe to place unquoted in a unit line: no whitespace, quotes,"]
+#[doc = " escapes or systemd specifier/variable characters."]
 fn unit_word<'a>(flag: &str, value: &'a str) -> Result<&'a str, String> {
     let unsafe_char = |ch: char| {
         ch.is_whitespace() || ch.is_control() || matches!(ch, '"' | '\'' | '\\' | '%' | '$' | ';')
@@ -163,7 +163,7 @@ fn absolute(flag: &str, path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("{flag} {} is not UTF-8", path.display()))
 }
 
-/// Execute `norn serve init-systemd`.
+#[doc = " Execute `norn serve init-systemd`."]
 pub(super) fn execute_init_systemd(args: &InitSystemdArgs) -> CommandOutput {
     match init_systemd(args) {
         Ok(stdout) => CommandOutput::ok(stdout),
@@ -210,7 +210,7 @@ fn init_systemd(args: &InitSystemdArgs) -> Result<String, String> {
     Ok(out)
 }
 
-/// Execute `norn serve backup`.
+#[doc = " Execute `norn serve backup`."]
 pub(super) fn execute_backup(args: &BackupArgs) -> CommandOutput {
     match backup(args) {
         Ok(stdout) => CommandOutput::ok(stdout),

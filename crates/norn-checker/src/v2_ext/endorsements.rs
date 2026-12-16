@@ -1,34 +1,34 @@
-//! Typed action boundaries shared by approval and data-path analysis.
+#![doc = " Typed action boundaries shared by approval and data-path analysis."]
 use super::{ArtifactEnvelope, BTreeMap, CoreProgram, EXT, Site, ValueId, World, at, extensions};
 
-/// One approved integrity promotion in an admitted action program.
-/// Consumers can bind approval to the same typed facts used by IFC.
+#[doc = " One approved integrity promotion in an admitted action program."]
+#[doc = " Consumers can bind approval to the same typed facts used by IFC."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionEndorsement {
-    /// Envelope containing the action.
+    #[doc = " Envelope containing the action."]
     pub artifact_id: String,
-    /// Ledger action and its effective access policy.
+    #[doc = " Ledger action and its effective access policy."]
     pub action_id: String,
-    /// Policy selected by the action, independent of its envelope name.
+    #[doc = " Policy selected by the action, independent of its envelope name."]
     pub policy_id: String,
-    /// Program location within the action.
+    #[doc = " Program location within the action."]
     pub pointer: String,
-    /// Enclosing rule.
+    #[doc = " Enclosing rule."]
     pub rule_id: String,
-    /// Write or refusal destination.
+    #[doc = " Write or refusal destination."]
     pub sink: (String, String),
-    /// Resolved slice aliases.
+    #[doc = " Resolved slice aliases."]
     pub aliases: BTreeMap<String, String>,
-    /// Admitted program including the operations defining the operand.
+    #[doc = " Admitted program including the operations defining the operand."]
     pub program: std::sync::Arc<CoreProgram>,
-    /// Value promoted by this operation.
+    #[doc = " Value promoted by this operation."]
     pub operand: ValueId,
-    /// IFC location, canonical boundary, justification and incoming label.
+    #[doc = " IFC location, canonical boundary, justification and incoming label."]
     pub site: norn_ir::v2::label::EndorseSite,
 }
 
-/// Project approved action sites from a definition set. This projection
-/// complements admission diagnostics and does not replace checking the set.
+#[doc = " Project approved action sites from a definition set. This projection"]
+#[doc = " complements admission diagnostics and does not replace checking the set."]
 #[must_use]
 pub fn action_endorsements(artifacts: &[ArtifactEnvelope]) -> Vec<ActionEndorsement> {
     let world = World::new(&artifacts.iter().collect::<Vec<_>>());
@@ -45,7 +45,7 @@ pub fn action_endorsements(artifacts: &[ArtifactEnvelope]) -> Vec<ActionEndorsem
     sites
 }
 
-/// Join the summary's approved sites to the operands in this admitted program.
+#[doc = " Join the summary's approved sites to the operands in this admitted program."]
 pub(super) fn record(
     out: &mut Vec<ActionEndorsement>,
     (artifact_id, action_id, policy_id): (&str, &str, &str),

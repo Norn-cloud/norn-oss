@@ -23,12 +23,6 @@ export const PartyRole = Norn.type({
     { id: "counterparty", target: Party, cardinality: { to: "one", from: "many" } },
   ],
 })
-/**
- * The ISO 4217 codes a canon currency admits: SIX list one (the active codes, published 2026-09-17),
- * less XTS (testing) and XXX (no currency). Every canon currency enum is this list, and every pack
- * declares its source currency fields with {@link ISO_4217_CODE_SET}, so a real source's EGP or EUR
- * maps like USD. The three-systems test holds the two lists and every use equal.
- */
 export const ISO_4217 = [
   "AED", "AFN", "ALL", "AMD", "AOA", "ARS", "AUD", "AWG", "AZN", "BAM", "BBD", "BDT", "BHD", "BIF",
   "BMD", "BND", "BOB", "BOV", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHE", "CHF",
@@ -44,7 +38,6 @@ export const ISO_4217 = [
   "WST", "XAD", "XAF", "XAG", "XAU", "XBA", "XBB", "XBC", "XBD", "XCD", "XCG", "XDR", "XOF", "XPD",
   "XPF", "XPT", "XSU", "XUA", "YER", "ZAR", "ZMW", "ZWG",
 ] as const
-/** {@link ISO_4217} as a source code set's values (`codeSets: [{ ..., values: ISO_4217_CODE_SET }]`). */
 export const ISO_4217_CODE_SET = [
   { value: "AED" }, { value: "AFN" }, { value: "ALL" }, { value: "AMD" }, { value: "AOA" },
   { value: "ARS" }, { value: "AUD" }, { value: "AWG" }, { value: "AZN" }, { value: "BAM" },

@@ -1,4 +1,4 @@
-//! `norn-api`'s integration tests, built as one test binary.
+#![doc = " `norn-api`'s integration tests, built as one test binary."]
 #![allow(
     dead_code,
     unreachable_pub,

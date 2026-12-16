@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-/** One-shot comparison of typed source spans in ExactSum's two compiler dumps. */
 import {
   type AppError,
   Effect,
@@ -56,7 +55,6 @@ function parseSpan(location: string): Effect.Effect<string, ScriptError> {
   return Effect.succeed(match[1])
 }
 
-/** Read the pinned VIR printer's S-expressions, respecting quoted spans. */
 function parseForms(text: string): Effect.Effect<readonly SExpr[], ScriptError> {
   return Effect.suspend(() => {
     const stack: SExpr[][] = [[]]

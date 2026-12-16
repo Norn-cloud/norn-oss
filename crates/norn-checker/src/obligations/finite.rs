@@ -1,4 +1,4 @@
-//! PROOF-TRANSITION-1: checker-owned, backend-neutral finite declaration relation.
+#![doc = " PROOF-TRANSITION-1: checker-owned, backend-neutral finite declaration relation."]
 mod expr;
 
 use super::transition::{
@@ -10,33 +10,33 @@ use norn_ir::{ActionRoot, ArtifactKind};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// One-create, empty-store bounds. Missing fields are explicitly absent inputs.
+#[doc = " One-create, empty-store bounds. Missing fields are explicitly absent inputs."]
 #[derive(Debug, Clone)]
 pub struct Bounds {
-    /// Selected admitted action artifact.
+    #[doc = " Selected admitted action artifact."]
     pub action: String,
-    /// Inclusive decimal-text input intervals, keyed by declared property ID.
+    #[doc = " Inclusive decimal-text input intervals, keyed by declared property ID."]
     pub inputs: BTreeMap<String, (String, String)>,
-    /// Singleton identity; arbitrary identity predicates are unsupported.
+    #[doc = " Singleton identity; arbitrary identity predicates are unsupported."]
     pub identity: String,
-    /// Reproducibility pin, never a sampling limit.
+    #[doc = " Reproducibility pin, never a sampling limit."]
     pub seed: u64,
 }
-/// Complete generated inventory, including unsupported goals.
+#[doc = " Complete generated inventory, including unsupported goals."]
 #[derive(Debug)]
 pub struct Batch {
-    /// Fresh checker-owned challenge.
+    #[doc = " Fresh checker-owned challenge."]
     pub challenge: Challenge,
-    /// Exact bounds and declaration interpretation for evidence binding.
+    #[doc = " Exact bounds and declaration interpretation for evidence binding."]
     pub bounds: Value,
-    /// One result per generated obligation, in challenge order.
+    #[doc = " One result per generated obligation, in challenge order."]
     pub goals: Vec<Result<CreateRelation, String>>,
 }
 impl ApprovedContract {
-    /// PROOF-BIND-1: reconstruct admission and challenge before lowering declarations.
-    /// Each supported goal returns a closed finite relation; errors remain visible unknowns.
-    /// # Errors
-    /// Returns the ordinary admission/challenge error, never a solver verdict.
+    #[doc = " PROOF-BIND-1: reconstruct admission and challenge before lowering declarations."]
+    #[doc = " Each supported goal returns a closed finite relation; errors remain visible unknowns."]
+    #[doc = " # Errors"]
+    #[doc = " Returns the ordinary admission/challenge error, never a solver verdict."]
     pub fn finite(
         &self,
         source: &DefinitionSource,

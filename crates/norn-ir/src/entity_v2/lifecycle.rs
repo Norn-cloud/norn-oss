@@ -1,42 +1,42 @@
-//! A lifecycle declares the allowed transitions for an object type's status
-//! property. The checker ensures rules write that property only through those
-//! transitions, making the lifecycle the single owner of the state machine.
-//!
-//! A [`Lifecycle`] is the business state machine of one `enum` property of an
-//! object type (its *lifecycle property*, such as `status`). It is unrelated
-//! to the definition's [`super::status::ResourceStatus`], which is the
-//! maturity of the *definition*, not a state of its objects.
-//!
-//! Rules that shape the wire:
-//!
-//! - **The states are the property's enum values.** A lifecycle does not
-//!   restate them: every value the property admits is a state, in the enum's
-//!   presentation order, so the enum and the state machine cannot disagree.
-//!   A subtype that narrows the enum narrows the state set with it.
-//! - **One lifecycle per property.** A type may declare several (an order's
-//!   `fulfillment_status` and `payment_status` are orthogonal machines), each
-//!   over a different property.
-//! - **A transition is named and may leave several states.** `cancel` from
-//!   `draft` and `submitted` is one transition: its [`TransitionId`] is the
-//!   stable name used by actions and transition events. The lifecycle does not
-//!   name the action that fires it: the action refers to the transition, so
-//!   the lifecycle stays the single owner of the machine.
-//! - **Inheritance only narrows.** A subtype inherits its supertype's
-//!   lifecycles. Redeclaring one (same property) may only drop transitions,
-//!   drop source states of a transition, drop initial states, and append
-//!   guards (every inherited guard is restated; guards conjoin). Immutable
-//!   states are inherited monotonically: a subtype may add restrictions but
-//!   cannot remove an inherited one.
-//!   Tenants extend through subtypes under the same rule and never widen a
-//!   base lifecycle; an [`super::extension::ObjectTypeExtension`] cannot
-//!   carry a lifecycle at all.
-//! - Optional lifecycle members may be omitted; explicit `null` values are
-//!   rejected.
-//!
-//! Every consistency rule (the property is a non-nullable, stored, local
-//! `enum`; states are enum values; reachability from an initial state; no
-//! dead ends outside the terminal states; narrowing) is a `norn-checker`
-//! `lifecycle.validation.*` diagnostic, not a decode error.
+#![doc = " A lifecycle declares the allowed transitions for an object type's status"]
+#![doc = " property. The checker ensures rules write that property only through those"]
+#![doc = " transitions, making the lifecycle the single owner of the state machine."]
+#![doc = ""]
+#![doc = " A [`Lifecycle`] is the business state machine of one `enum` property of an"]
+#![doc = " object type (its *lifecycle property*, such as `status`). It is unrelated"]
+#![doc = " to the definition's [`super::status::ResourceStatus`], which is the"]
+#![doc = " maturity of the *definition*, not a state of its objects."]
+#![doc = ""]
+#![doc = " Rules that shape the wire:"]
+#![doc = ""]
+#![doc = " - **The states are the property's enum values.** A lifecycle does not"]
+#![doc = "   restate them: every value the property admits is a state, in the enum's"]
+#![doc = "   presentation order, so the enum and the state machine cannot disagree."]
+#![doc = "   A subtype that narrows the enum narrows the state set with it."]
+#![doc = " - **One lifecycle per property.** A type may declare several (an order's"]
+#![doc = "   `fulfillment_status` and `payment_status` are orthogonal machines), each"]
+#![doc = "   over a different property."]
+#![doc = " - **A transition is named and may leave several states.** `cancel` from"]
+#![doc = "   `draft` and `submitted` is one transition: its [`TransitionId`] is the"]
+#![doc = "   stable name used by actions and transition events. The lifecycle does not"]
+#![doc = "   name the action that fires it: the action refers to the transition, so"]
+#![doc = "   the lifecycle stays the single owner of the machine."]
+#![doc = " - **Inheritance only narrows.** A subtype inherits its supertype's"]
+#![doc = "   lifecycles. Redeclaring one (same property) may only drop transitions,"]
+#![doc = "   drop source states of a transition, drop initial states, and append"]
+#![doc = "   guards (every inherited guard is restated; guards conjoin). Immutable"]
+#![doc = "   states are inherited monotonically: a subtype may add restrictions but"]
+#![doc = "   cannot remove an inherited one."]
+#![doc = "   Tenants extend through subtypes under the same rule and never widen a"]
+#![doc = "   base lifecycle; an [`super::extension::ObjectTypeExtension`] cannot"]
+#![doc = "   carry a lifecycle at all."]
+#![doc = " - Optional lifecycle members may be omitted; explicit `null` values are"]
+#![doc = "   rejected."]
+#![doc = ""]
+#![doc = " Every consistency rule (the property is a non-nullable, stored, local"]
+#![doc = " `enum`; states are enum values; reachability from an initial state; no"]
+#![doc = " dead ends outside the terminal states; narrowing) is a `norn-checker`"]
+#![doc = " `lifecycle.validation.*` diagnostic, not a decode error."]
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -52,8 +52,8 @@ use super::lifecycle_meet::{
 use super::object::{MEMBER_ID_PATTERN, ObjectTypeDef, PropertyId};
 use crate::v2::core::{CoreProgram, ReadPath};
 
-/// Id of a [`Transition`], unique within its lifecycle. Same grammar as a
-/// property id ([`MEMBER_ID_PATTERN`]).
+#[doc = " Id of a [`Transition`], unique within its lifecycle. Same grammar as a"]
+#[doc = " property id ([`MEMBER_ID_PATTERN`])."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -61,7 +61,7 @@ use crate::v2::core::{CoreProgram, ReadPath};
 pub struct TransitionId(#[schemars(regex(pattern = MEMBER_ID_PATTERN))] pub String);
 
 impl TransitionId {
-    /// The id as a string slice.
+    #[doc = " The id as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -69,183 +69,183 @@ impl TransitionId {
 }
 
 crate::members::ir_types! {
-    /// The declared state machine of one `enum` property of an object type.
+    #[doc = " The declared state machine of one `enum` property of an object type."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct Lifecycle {
-        /// The lifecycle property: a stored, non-nullable `enum` property of the
-        /// type (declared, inherited, or added by an extension). Its values are
-        /// the states.
+        #[doc = " The lifecycle property: a stored, non-nullable `enum` property of the"]
+        #[doc = " type (declared, inherited, or added by an extension). Its values are"]
+        #[doc = " the states."]
         pub property: PropertyId,
         opt pub description: String,
-        /// The states a new object may be created in; non-empty. The property's
-        /// default, if any, must be one of them.
+        #[doc = " The states a new object may be created in; non-empty. The property's"]
+        #[doc = " default, if any, must be one of them."]
         pub initial: Vec<String>,
-        /// Absorbing states: no transition leaves them. Every other state has at
-        /// least one outgoing transition. Omitted when empty.
+        #[doc = " Absorbing states: no transition leaves them. Every other state has at"]
+        #[doc = " least one outgoing transition. Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub terminal: Vec<String>,
-        /// States in which non-lifecycle properties cannot be written. Declared
-        /// transitions may still leave these states. Omitted when empty.
+        #[doc = " States in which non-lifecycle properties cannot be written. Declared"]
+        #[doc = " transitions may still leave these states. Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub immutable: Vec<String>,
-        /// The allowed transitions, in presentation order. A write that changes
-        /// the property from `a` to `b` is allowed exactly when a transition has
-        /// `a` in `from` and `to == b`. Omitted when empty.
+        #[doc = " The allowed transitions, in presentation order. A write that changes"]
+        #[doc = " the property from `a` to `b` is allowed exactly when a transition has"]
+        #[doc = " `a` in `from` and `to == b`. Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub transitions: Vec<Transition>,
-        /// Structural ordering laws, checked over every declared transition path.
-        /// Guards can remove paths but cannot introduce a path that avoids `via`.
+        #[doc = " Structural ordering laws, checked over every declared transition path."]
+        #[doc = " Guards can remove paths but cannot introduce a path that avoids `via`."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub path_properties: Vec<LifecyclePathProperty>,
-        /// LIFE-SOUND-1: the declared endings and their outcomes. A run is sound
-        /// when it can always reach one. A non-`resting` ending is a terminal
-        /// state; a `resting` ending is a non-terminal state a perpetual object
-        /// may stay in (an account, an item). A terminal state with no entry here
-        /// is an unclassified ending. Omitted when empty.
+        #[doc = " LIFE-SOUND-1: the declared endings and their outcomes. A run is sound"]
+        #[doc = " when it can always reach one. A non-`resting` ending is a terminal"]
+        #[doc = " state; a `resting` ending is a non-terminal state a perpetual object"]
+        #[doc = " may stay in (an account, an item). A terminal state with no entry here"]
+        #[doc = " is an unclassified ending. Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub endings: Vec<LifecycleEnding>,
-        /// LIFE-SOUND-6: the external event kinds an object of this lifecycle can
-        /// receive (connector observations, provider results, counterparty
-        /// cancellations). Every reachable non-terminal state handles each one by
-        /// an event-triggered transition or an explicit `ignoredIn` entry.
-        /// Omitted when empty.
+        #[doc = " LIFE-SOUND-6: the external event kinds an object of this lifecycle can"]
+        #[doc = " receive (connector observations, provider results, counterparty"]
+        #[doc = " cancellations). Every reachable non-terminal state handles each one by"]
+        #[doc = " an event-triggered transition or an explicit `ignoredIn` entry."]
+        #[doc = " Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub events: Vec<LifecycleEvent>,
     }
 }
 
-/// How a lifecycle run ended.
+#[doc = " How a lifecycle run ended."]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum LifecycleOutcome {
-    /// The run did what it was for.
+    #[doc = " The run did what it was for."]
     Completed,
-    /// The run was undone and every dispatched effect was compensated.
+    #[doc = " The run was undone and every dispatched effect was compensated."]
     Compensated,
-    /// The run was abandoned before any uncompensated effect.
+    #[doc = " The run was abandoned before any uncompensated effect."]
     Cancelled,
-    /// An obligation was breached and the breach is visible (a remedy owed).
+    #[doc = " An obligation was breached and the breach is visible (a remedy owed)."]
     BreachedVisible,
-    /// A non-terminal state a perpetual object may rest in indefinitely.
+    #[doc = " A non-terminal state a perpetual object may rest in indefinitely."]
     Resting,
 }
 
 impl LifecycleOutcome {
-    /// Whether an ending with this outcome must be a terminal state.
+    #[doc = " Whether an ending with this outcome must be a terminal state."]
     #[must_use]
     pub const fn is_final(self) -> bool {
         !matches!(self, Self::Resting)
     }
 }
 
-/// One declared ending of a lifecycle.
+#[doc = " One declared ending of a lifecycle."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LifecycleEnding {
-    /// The state; listed once.
+    #[doc = " The state; listed once."]
     pub state: String,
-    /// What ending in it means.
+    #[doc = " What ending in it means."]
     pub outcome: LifecycleOutcome,
 }
 
-/// An external event kind a lifecycle receives.
+#[doc = " An external event kind a lifecycle receives."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LifecycleEvent {
-    /// The event id, same grammar as a transition id; unique per lifecycle.
+    #[doc = " The event id, same grammar as a transition id; unique per lifecycle."]
     pub id: String,
-    /// States in which the event is deliberately ignored, each with a reason.
-    /// Omitted when empty.
+    #[doc = " States in which the event is deliberately ignored, each with a reason."]
+    #[doc = " Omitted when empty."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored_in: Vec<LifecycleIgnore>,
 }
 
-/// States in which an external event is ignored on purpose.
+#[doc = " States in which an external event is ignored on purpose."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LifecycleIgnore {
-    /// The states; non-empty.
+    #[doc = " The states; non-empty."]
     pub states: Vec<String>,
-    /// Why ignoring it there is correct; non-blank.
+    #[doc = " Why ignoring it there is correct; non-blank."]
     pub reason: String,
 }
 
-/// What fires a transition. Omitted: an action fires it.
+#[doc = " What fires a transition. Omitted: an action fires it."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TransitionTrigger {
-    /// The cell clock: the transition fires once the object has been in a
-    /// source state for `millis`. A deadline; always a fact.
+    #[doc = " The cell clock: the transition fires once the object has been in a"]
+    #[doc = " source state for `millis`. A deadline; always a fact."]
     Timer {
-        /// Positive canonical unsigned milliseconds, bounded by u64.
+        #[doc = " Positive canonical unsigned milliseconds, bounded by u64."]
         millis: String,
     },
-    /// A declared external event of the lifecycle. Always a fact.
+    #[doc = " A declared external event of the lifecycle. Always a fact."]
     Event {
-        /// The [`LifecycleEvent`] id.
+        #[doc = " The [`LifecycleEvent`] id."]
         event: String,
     },
 }
 
-/// Whether a transition records a fact or asks for a change.
+#[doc = " Whether a transition records a fact or asks for a change."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitionMode {
-    /// A request: laws and guards may refuse it. The default.
+    #[doc = " A request: laws and guards may refuse it. The default."]
     Request,
-    /// A fact (an observation, an offline sale, a count, a provider result):
-    /// never refused. It commits, commits with a variance or shortfall, or is
-    /// quarantined. A fact transition carries no guard.
+    #[doc = " A fact (an observation, an offline sale, a count, a provider result):"]
+    #[doc = " never refused. It commits, commits with a variance or shortfall, or is"]
+    #[doc = " quarantined. A fact transition carries no guard."]
     Fact,
 }
 
-/// Every path from an initial state to `target` must visit `via`, including
-/// the initial and target states. An unreachable target satisfies this law
-/// vacuously, but is independently rejected by the reachability check.
+#[doc = " Every path from an initial state to `target` must visit `via`, including"]
+#[doc = " the initial and target states. An unreachable target satisfies this law"]
+#[doc = " vacuously, but is independently rejected by the reachability check."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LifecyclePathProperty {
-    /// Destination state.
+    #[doc = " Destination state."]
     pub target: String,
-    /// Required state on every path to the destination.
+    #[doc = " Required state on every path to the destination."]
     pub via: String,
 }
 
-/// Stable codes of lifecycle refusals shared by `norn-checker` (static
-/// findings) and `norn-kernel` (commit-time refusals), so both report the
-/// same code for the same violation.
+#[doc = " Stable codes of lifecycle refusals shared by `norn-checker` (static"]
+#[doc = " findings) and `norn-kernel` (commit-time refusals), so both report the"]
+#[doc = " same code for the same violation."]
 pub mod codes {
-    /// A write of the lifecycle property that no declared transition (or, on
-    /// create, no initial state) allows; also firing a transition from a
-    /// state it does not leave, including its own target state.
+    #[doc = " A write of the lifecycle property that no declared transition (or, on"]
+    #[doc = " create, no initial state) allows; also firing a transition from a"]
+    #[doc = " state it does not leave, including its own target state."]
     pub const UNDECLARED_WRITE: &str = "lifecycle.validation.undeclared_write";
-    /// A direct (non-transition) write of a lifecycle property.
+    #[doc = " A direct (non-transition) write of a lifecycle property."]
     pub const DIRECT_WRITE: &str = "artifact_set.lifecycle.direct_write";
-    /// A transition of a property that has no declared lifecycle.
+    #[doc = " A transition of a property that has no declared lifecycle."]
     pub const NOT_A_LIFECYCLE: &str = "artifact_set.lifecycle.not_a_lifecycle";
-    /// A transition id the lifecycle does not declare.
+    #[doc = " A transition id the lifecycle does not declare."]
     pub const UNKNOWN_TRANSITION: &str = "artifact_set.lifecycle.unknown_transition";
-    /// A non-lifecycle property write while the object is in an immutable
-    /// state.
+    #[doc = " A non-lifecycle property write while the object is in an immutable"]
+    #[doc = " state."]
     pub const IMMUTABLE_STATE_WRITE: &str = "lifecycle.validation.immutable_state_write";
 }
 
-/// Why firing a transition is refused ([`Lifecycle::fire`]).
+#[doc = " Why firing a transition is refused ([`Lifecycle::fire`])."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FiringRefusal {
-    /// The lifecycle declares no transition with that id
-    /// ([`codes::UNKNOWN_TRANSITION`]).
+    #[doc = " The lifecycle declares no transition with that id"]
+    #[doc = " ([`codes::UNKNOWN_TRANSITION`])."]
     UnknownTransition,
-    /// The current state (or its absence) is not a source state of the
-    /// transition ([`codes::UNDECLARED_WRITE`]).
+    #[doc = " The current state (or its absence) is not a source state of the"]
+    #[doc = " transition ([`codes::UNDECLARED_WRITE`])."]
     NotFromState,
 }
 
 impl FiringRefusal {
-    /// The stable code of the refusal.
+    #[doc = " The stable code of the refusal."]
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
@@ -256,19 +256,19 @@ impl FiringRefusal {
 }
 
 impl Lifecycle {
-    /// The per-call semantics of firing `transition` on an object whose
-    /// lifecycle property holds `current`: allowed exactly when
-    /// the object holds a state, the lifecycle declares the transition, and
-    /// `current` is one of its source states. An object with no state is
-    /// refused as [`FiringRefusal::NotFromState`] before the transition id is
-    /// looked up (the precedence of `norn-checker`'s `check_action_firing`). A transition never leaves its own target, so a repeat
-    /// firing once the object is in the target state is refused too. Guards
-    /// are not evaluated here (they read the object; the kernel evaluates
-    /// them at commit). Pass the effective lifecycle of the object's own type.
-    ///
-    /// # Errors
-    ///
-    /// The [`FiringRefusal`].
+    #[doc = " The per-call semantics of firing `transition` on an object whose"]
+    #[doc = " lifecycle property holds `current`: allowed exactly when"]
+    #[doc = " the object holds a state, the lifecycle declares the transition, and"]
+    #[doc = " `current` is one of its source states. An object with no state is"]
+    #[doc = " refused as [`FiringRefusal::NotFromState`] before the transition id is"]
+    #[doc = " looked up (the precedence of `norn-checker`'s `check_action_firing`). A transition never leaves its own target, so a repeat"]
+    #[doc = " firing once the object is in the target state is refused too. Guards"]
+    #[doc = " are not evaluated here (they read the object; the kernel evaluates"]
+    #[doc = " them at commit). Pass the effective lifecycle of the object's own type."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " The [`FiringRefusal`]."]
     pub fn fire(
         &self,
         transition: &str,
@@ -287,10 +287,10 @@ impl Lifecycle {
         }
     }
 
-    /// This lifecycle restricted to `states` (a subtype's narrowed enum, in
-    /// presentation order): initial, terminal, and source states outside it
-    /// are dropped, as are transitions into an excluded state or left with no
-    /// source. Descriptions are dropped.
+    #[doc = " This lifecycle restricted to `states` (a subtype's narrowed enum, in"]
+    #[doc = " presentation order): initial, terminal, and source states outside it"]
+    #[doc = " are dropped, as are transitions into an excluded state or left with no"]
+    #[doc = " source. Descriptions are dropped."]
     #[must_use]
     pub fn restricted(&self, states: &[String]) -> Self {
         let ordered = |list: &[String]| -> Vec<String> {
@@ -349,7 +349,7 @@ impl Lifecycle {
         }
     }
 
-    /// Whether a declared transition moves the property from `from` to `to`.
+    #[doc = " Whether a declared transition moves the property from `from` to `to`."]
     #[must_use]
     pub fn allows(&self, from: &str, to: &str) -> bool {
         self.transitions
@@ -359,50 +359,50 @@ impl Lifecycle {
 }
 
 crate::members::ir_types! {
-    /// One named, allowed change of the lifecycle property.
+    #[doc = " One named, allowed change of the lifecycle property."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct Transition {
-        /// Unique id within the lifecycle (`submit`, `cancel`).
+        #[doc = " Unique id within the lifecycle (`submit`, `cancel`)."]
         pub id: TransitionId,
         opt pub description: String,
-        /// The source states, non-empty and distinct; none is `to`.
+        #[doc = " The source states, non-empty and distinct; none is `to`."]
         pub from: Vec<String>,
-        /// The target state.
+        #[doc = " The target state."]
         pub to: String,
-        /// Typed Boolean Core programs over the object's pre-transition state;
-        /// every program must return true for the transition to be taken. A
-        /// program reads the object through the `self` snapshot alias. A subtype
-        /// that redeclares a transition restates every inherited guard program
-        /// structurally and may append its own, so this is the full effective
-        /// guard set; dropping or replacing an inherited guard is a checker
-        /// error. Omitted when empty.
+        #[doc = " Typed Boolean Core programs over the object's pre-transition state;"]
+        #[doc = " every program must return true for the transition to be taken. A"]
+        #[doc = " program reads the object through the `self` snapshot alias. A subtype"]
+        #[doc = " that redeclares a transition restates every inherited guard program"]
+        #[doc = " structurally and may append its own, so this is the full effective"]
+        #[doc = " guard set; dropping or replacing an inherited guard is a checker"]
+        #[doc = " error. Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub guards: Vec<CoreProgram>,
-        /// GUARD-DIAGNOSTIC-1: registered T6 error code for guard refusals.
-        /// Omission inherits a parent's diagnostic; guard evidence is retained.
+        #[doc = " GUARD-DIAGNOSTIC-1: registered T6 error code for guard refusals."]
+        #[doc = " Omission inherits a parent's diagnostic; guard evidence is retained."]
         opt pub guard_refusal_code: String,
-        /// LIFE-SOUND-3: a timer or external event that fires this transition.
-        /// Omitted: an action fires it.
+        #[doc = " LIFE-SOUND-3: a timer or external event that fires this transition."]
+        #[doc = " Omitted: an action fires it."]
         opt pub trigger: TransitionTrigger,
-        /// LIFE-SOUND-5: fact or request. Omitted: a request, unless a trigger
-        /// makes it a fact.
+        #[doc = " LIFE-SOUND-5: fact or request. Omitted: a request, unless a trigger"]
+        #[doc = " makes it a fact."]
         opt pub mode: TransitionMode,
-        /// LIFE-SOUND-8: this transition dispatches an irreversible external
-        /// effect, and the named transition compensates it. A run that dispatched
-        /// it may end `cancelled`, `compensated` or `breached_visible` only after
-        /// the compensating transition. Omitted when the transition dispatches none.
+        #[doc = " LIFE-SOUND-8: this transition dispatches an irreversible external"]
+        #[doc = " effect, and the named transition compensates it. A run that dispatched"]
+        #[doc = " it may end `cancelled`, `compensated` or `breached_visible` only after"]
+        #[doc = " the compensating transition. Omitted when the transition dispatches none."]
         #[schemars(with = "String")]
         opt pub compensated_by: TransitionId,
     }
 }
 
 impl Transition {
-    /// The typed state paths named by this transition's guards.
-    ///
-    /// This deliberately reports paths rather than rendering or reparsing a
-    /// source expression. Consumers can use it for admission, IFC labels and
-    /// change-impact analysis while preserving the original typed programs.
+    #[doc = " The typed state paths named by this transition's guards."]
+    #[doc = ""]
+    #[doc = " This deliberately reports paths rather than rendering or reparsing a"]
+    #[doc = " source expression. Consumers can use it for admission, IFC labels and"]
+    #[doc = " change-impact analysis while preserving the original typed programs."]
     #[must_use]
     pub fn guard_reads(&self) -> BTreeSet<ReadPath> {
         let mut out = BTreeSet::new();
@@ -414,30 +414,30 @@ impl Transition {
 }
 
 impl Transition {
-    /// Whether the transition records a fact: a timer or event trigger, or
-    /// `mode: fact`.
+    #[doc = " Whether the transition records a fact: a timer or event trigger, or"]
+    #[doc = " `mode: fact`."]
     #[must_use]
     pub fn is_fact(&self) -> bool {
         self.trigger.is_some() || self.mode == Some(TransitionMode::Fact)
     }
 }
 
-/// The effective lifecycles of object type `name`, by lifecycle property:
-/// the supertype's, restricted to the states (local `enum` values) the type
-/// keeps, replaced by the type's own declarations restricted the same way,
-/// with guards conjoined (inherited first, then the redeclaration's own).
-///
-/// This is the effective state machine `norn-checker` validates against
-/// (its `EffectiveLifecycle`; `norn-checker/tests/shared_lifecycle_semantics.rs`
-/// pins the two equal), exposed here so `norn-kernel` enforces the same
-/// machine at commit. A property's states come from its nearest declaration
-/// along the lineage, or from an `extensions` member added to the type or a
-/// supertype. A lifecycle whose property does not resolve to an inline
-/// `enum` that way has no machine (the checker rejects or resolves it
-/// through a shared property type); callers that enforce must fail closed on
-/// such a lifecycle (see [`declared_lifecycle_properties`]).
-/// `lookup` resolves an object type by name; a cyclic `extends` chain (also
-/// a checker error) is cut.
+#[doc = " The effective lifecycles of object type `name`, by lifecycle property:"]
+#[doc = " the supertype's, restricted to the states (local `enum` values) the type"]
+#[doc = " keeps, replaced by the type's own declarations restricted the same way,"]
+#[doc = " with guards conjoined (inherited first, then the redeclaration's own)."]
+#[doc = ""]
+#[doc = " This is the effective state machine `norn-checker` validates against"]
+#[doc = " (its `EffectiveLifecycle`; `norn-checker/tests/shared_lifecycle_semantics.rs`"]
+#[doc = " pins the two equal), exposed here so `norn-kernel` enforces the same"]
+#[doc = " machine at commit. A property's states come from its nearest declaration"]
+#[doc = " along the lineage, or from an `extensions` member added to the type or a"]
+#[doc = " supertype. A lifecycle whose property does not resolve to an inline"]
+#[doc = " `enum` that way has no machine (the checker rejects or resolves it"]
+#[doc = " through a shared property type); callers that enforce must fail closed on"]
+#[doc = " such a lifecycle (see [`declared_lifecycle_properties`])."]
+#[doc = " `lookup` resolves an object type by name; a cyclic `extends` chain (also"]
+#[doc = " a checker error) is cut."]
 #[must_use]
 pub fn effective_lifecycles<'a>(
     lookup: &dyn Fn(&str) -> Option<&'a ObjectTypeDef>,
@@ -448,18 +448,18 @@ pub fn effective_lifecycles<'a>(
     effective_lifecycles_with_interfaces(lookup, &no_interfaces, extensions, name)
 }
 
-/// Like [`effective_lifecycles`], also inheriting lifecycles declared on
-/// implemented interfaces (directly, through supertype `implements`, and
-/// transitively through interface `extends`, `INTERFACE-LIFECYCLE-1`).
-///
-/// When multiple inherited interfaces or a supertype and an implemented
-/// interface govern the same property, their machines combine by
-/// non-weakening meet (intersection of initial states and transitions, union
-/// of terminal and immutable states, conjunction of guards and path
-/// properties). Conflicting definitions (different targets, fact/request
-/// modes, triggers, compensations, guard diagnostics, ending outcomes, or
-/// empty initial state intersection) omit the property so enforcers fail
-/// closed via [`declared_lifecycle_properties_with_interfaces`].
+#[doc = " Like [`effective_lifecycles`], also inheriting lifecycles declared on"]
+#[doc = " implemented interfaces (directly, through supertype `implements`, and"]
+#[doc = " transitively through interface `extends`, `INTERFACE-LIFECYCLE-1`)."]
+#[doc = ""]
+#[doc = " When multiple inherited interfaces or a supertype and an implemented"]
+#[doc = " interface govern the same property, their machines combine by"]
+#[doc = " non-weakening meet (intersection of initial states and transitions, union"]
+#[doc = " of terminal and immutable states, conjunction of guards and path"]
+#[doc = " properties). Conflicting definitions (different targets, fact/request"]
+#[doc = " modes, triggers, compensations, guard diagnostics, ending outcomes, or"]
+#[doc = " empty initial state intersection) omit the property so enforcers fail"]
+#[doc = " closed via [`declared_lifecycle_properties_with_interfaces`]."]
 #[must_use]
 pub fn effective_lifecycles_with_interfaces<'a>(
     lookup: &dyn Fn(&str) -> Option<&'a ObjectTypeDef>,
@@ -574,7 +574,7 @@ fn fold_level_interfaces<'a>(
     seen_interfaces.extend(level_owners);
 }
 
-/// `name` and then its supertypes, nearest first; a cycle is cut.
+#[doc = " `name` and then its supertypes, nearest first; a cycle is cut."]
 fn lineage<'a>(
     lookup: &dyn Fn(&str) -> Option<&'a ObjectTypeDef>,
     name: &str,
@@ -594,11 +594,11 @@ fn lineage<'a>(
     chain
 }
 
-/// Every property a lifecycle is declared over anywhere along `name`'s
-/// lineage, whether or not it resolves to an effective machine. An enforcer
-/// treats each as a lifecycle property: never written directly, and a
-/// transition or create over one without an effective machine is refused
-/// (fail closed).
+#[doc = " Every property a lifecycle is declared over anywhere along `name`'s"]
+#[doc = " lineage, whether or not it resolves to an effective machine. An enforcer"]
+#[doc = " treats each as a lifecycle property: never written directly, and a"]
+#[doc = " transition or create over one without an effective machine is refused"]
+#[doc = " (fail closed)."]
 #[must_use]
 pub fn declared_lifecycle_properties<'a>(
     lookup: &dyn Fn(&str) -> Option<&'a ObjectTypeDef>,
@@ -608,9 +608,9 @@ pub fn declared_lifecycle_properties<'a>(
     declared_lifecycle_properties_with_interfaces(lookup, &no_interfaces, name)
 }
 
-/// Like [`declared_lifecycle_properties`], also including lifecycle properties
-/// declared on implemented interfaces (directly, through supertypes, and
-/// transitively through interface `extends`, `INTERFACE-LIFECYCLE-1`).
+#[doc = " Like [`declared_lifecycle_properties`], also including lifecycle properties"]
+#[doc = " declared on implemented interfaces (directly, through supertypes, and"]
+#[doc = " transitively through interface `extends`, `INTERFACE-LIFECYCLE-1`)."]
 #[must_use]
 pub fn declared_lifecycle_properties_with_interfaces<'a>(
     lookup: &dyn Fn(&str) -> Option<&'a ObjectTypeDef>,

@@ -1,17 +1,17 @@
-//! Serverless remote object-storage analytics and elastic fan-out execution.
-//!
-//! Provides:
-//! - [`manifest`]: Canonical remote lake manifest (`norn.lake.manifest/1`), block
-//!   SHA-256 indices, and compare-and-swap publication over `object_store`.
-//! - [`verified_store`]: Read-only [`AuthenticatedLakeStore`] enforcing manifest
-//!   allowlists, per-query byte fetch budgets, disposable LRU range caching, and
-//!   per-block SHA-256 verification.
-//! - [`executor`]: Bounded stateless `DataFusion` [`RemoteLakeExecutor`] with
-//!   as-of latest-version deduplication before mutable-value filtering and a
-//!   pluggable [`FormatAdapter`] boundary.
-//! - [`fanout`]: Bounded concurrent [`FanOutCoordinator`] and deterministic
-//!   [`merge_partials`] with partition-ID retry deduplication and fail-closed
-//!   partial failure handling.
+#![doc = " Serverless remote object-storage analytics and elastic fan-out execution."]
+#![doc = ""]
+#![doc = " Provides:"]
+#![doc = " - [`manifest`]: Canonical remote lake manifest (`norn.lake.manifest/1`), block"]
+#![doc = "   SHA-256 indices, and compare-and-swap publication over `object_store`."]
+#![doc = " - [`verified_store`]: Read-only [`AuthenticatedLakeStore`] enforcing manifest"]
+#![doc = "   allowlists, per-query byte fetch budgets, disposable LRU range caching, and"]
+#![doc = "   per-block SHA-256 verification."]
+#![doc = " - [`executor`]: Bounded stateless `DataFusion` [`RemoteLakeExecutor`] with"]
+#![doc = "   as-of latest-version deduplication before mutable-value filtering and a"]
+#![doc = "   pluggable [`FormatAdapter`] boundary."]
+#![doc = " - [`fanout`]: Bounded concurrent [`FanOutCoordinator`] and deterministic"]
+#![doc = "   [`merge_partials`] with partition-ID retry deduplication and fail-closed"]
+#![doc = "   partial failure handling."]
 
 pub mod executor;
 pub mod fanout;
@@ -46,54 +46,54 @@ pub use verified_store::{
 
 const HEX_DIGITS: [u8; 16] = *b"0123456789abcdef";
 
-/// Errors produced by remote lake manifest, verified storage, query execution, and fan-out.
+#[doc = " Errors produced by remote lake manifest, verified storage, query execution, and fan-out."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteLakeError {
-    /// Invalid manifest, segment metadata, SQL identifier, or budget configuration.
+    #[doc = " Invalid manifest, segment metadata, SQL identifier, or budget configuration."]
     InvalidInput(String),
-    /// Manifest object was not found at the requested prefix.
+    #[doc = " Manifest object was not found at the requested prefix."]
     ManifestNotFound(String),
-    /// Compare-and-swap conflict while publishing an immutable segment or advancing a manifest.
+    #[doc = " Compare-and-swap conflict while publishing an immutable segment or advancing a manifest."]
     ManifestConflict {
-        /// Object-store path where the conflict occurred.
+        #[doc = " Object-store path where the conflict occurred."]
         path: String,
-        /// Conflict detail reported by the backing object store.
+        #[doc = " Conflict detail reported by the backing object store."]
         detail: String,
     },
-    /// Cryptographic SHA-256 or length mismatch while verifying a segment range or block.
+    #[doc = " Cryptographic SHA-256 or length mismatch while verifying a segment range or block."]
     DigestMismatch {
-        /// Object-store path that failed integrity verification.
+        #[doc = " Object-store path that failed integrity verification."]
         path: String,
-        /// Zero-based block index that failed verification, when block-scoped.
+        #[doc = " Zero-based block index that failed verification, when block-scoped."]
         block_index: Option<u64>,
-        /// Expected digest or length description.
+        #[doc = " Expected digest or length description."]
         expected: String,
-        /// Observed digest or length description.
+        #[doc = " Observed digest or length description."]
         actual: String,
     },
-    /// Per-query remote byte fetch budget was exceeded.
+    #[doc = " Per-query remote byte fetch budget was exceeded."]
     IoBudgetExceeded {
-        /// Cumulative bytes requested by the query.
+        #[doc = " Cumulative bytes requested by the query."]
         attempted_bytes: u64,
-        /// Configured byte fetch ceiling.
+        #[doc = " Configured byte fetch ceiling."]
         limit_bytes: u64,
     },
-    /// Query was rejected by the static read-only SQL guard.
+    #[doc = " Query was rejected by the static read-only SQL guard."]
     ReadOnlyViolation(String),
-    /// Query exceeded its configured wall-clock deadline.
+    #[doc = " Query exceeded its configured wall-clock deadline."]
     Timeout {
-        /// Configured timeout budget in milliseconds.
+        #[doc = " Configured timeout budget in milliseconds."]
         max_elapsed_ms: u64,
     },
-    /// Backing object-store failure.
+    #[doc = " Backing object-store failure."]
     ObjectStore(String),
-    /// `DataFusion` planning or execution error.
+    #[doc = " `DataFusion` planning or execution error."]
     Query(String),
-    /// JSON or UTF-8 codec failure.
+    #[doc = " JSON or UTF-8 codec failure."]
     Codec(String),
-    /// Disposable local range-cache I/O failure.
+    #[doc = " Disposable local range-cache I/O failure."]
     CacheIo(String),
-    /// Fan-out worker failure or inconsistent partial-aggregate state.
+    #[doc = " Fan-out worker failure or inconsistent partial-aggregate state."]
     FanOut(String),
 }
 
@@ -136,7 +136,7 @@ impl fmt::Display for RemoteLakeError {
 
 impl std::error::Error for RemoteLakeError {}
 
-/// Compute the lowercase 64-character hexadecimal SHA-256 digest of `bytes`.
+#[doc = " Compute the lowercase 64-character hexadecimal SHA-256 digest of `bytes`."]
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -154,7 +154,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// True when `hex` is a valid 64-character lowercase hexadecimal SHA-256 digest.
+#[doc = " True when `hex` is a valid 64-character lowercase hexadecimal SHA-256 digest."]
 pub(crate) fn is_valid_sha256_hex(hex: &str) -> bool {
     hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }

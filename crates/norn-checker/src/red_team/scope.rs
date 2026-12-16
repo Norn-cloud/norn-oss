@@ -1,4 +1,4 @@
-//! Scope-confinement Datalog check for `RED-TEAM-1`.
+#![doc = " Scope-confinement Datalog check for `RED-TEAM-1`."]
 
 use std::collections::BTreeSet;
 

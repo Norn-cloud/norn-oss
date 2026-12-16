@@ -1,7 +1,3 @@
-/**
- * Diff contracts, canonical structural equality, binding deduplication/diffing,
- * and cycle-safe unresolved/Effect leaf stripping.
- */
 import { Duration, Effect, Layer, Redacted } from "effect"
 
 export interface DeletedItem {
@@ -11,32 +7,25 @@ export interface DeletedItem {
 
 export interface NoopDiff {
   readonly action: "noop"
-  /** Attributes that remain unchanged even when `--force` re-reconciles this resource. */
   readonly stables?: readonly string[] | undefined
 }
 
 export interface UpdateDiff {
   readonly action: "update"
-  /** Attributes guaranteed stable across this update (overrides provider-level `stables`). */
   readonly stables?: readonly string[] | undefined
-  /** Sub-items removed as part of this update (informational for previews/events). */
   readonly deletes?: readonly DeletedItem[] | undefined
 }
 
 export interface ReplaceDiff {
   readonly action: "replace"
-  /** When true, delete the previous generation before creating the replacement. */
   readonly deleteFirst?: boolean | undefined
 }
 
 export type Diff = NoopDiff | UpdateDiff | ReplaceDiff
 
 export interface BindingEntry {
-  /** Stable identifier distinguishing multiple bindings attached to the same resource. */
   readonly sid: string
-  /** Resource or capability tag (e.g. `"aws:s3:bucket-read"` or `"norn:action:invoke"`). */
   readonly tag: string
-  /** Binding payload (may contain `Output` expressions before apply-time evaluation). */
   readonly data: unknown
 }
 
@@ -50,9 +39,6 @@ export interface BindingDiff {
   readonly next?: BindingEntry | undefined
 }
 
-/**
- * Deduplicate bindings by `sid` (last declaration wins) and sort deterministically by `sid`.
- */
 export function dedupeBindings(
   bindings: readonly BindingEntry[] | undefined,
 ): readonly BindingEntry[] {
@@ -64,7 +50,6 @@ export function dedupeBindings(
   return [...bySid.values()].sort((a, b) => (a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0))
 }
 
-/** Compute deterministic per-`sid` binding diffs between prior and desired binding sets. */
 export function diffBindings(
   olds: readonly BindingEntry[] | undefined,
   news: readonly BindingEntry[] | undefined,
@@ -190,20 +175,10 @@ function stripWalk(
   return out
 }
 
-/**
- * Strip unresolved Output expressions, Effect/Layer/Context leaves, functions, and non-plain
- * runtime handles while preserving shared DAG diamonds and opaque value types
- * (`Date`, `Uint8Array`, `Duration`, `Redacted`).
- */
 export function stripUnresolved<T>(value: T): T {
   return stripWalk(value, "unresolved", new Set()) as T
 }
 
-/**
- * Strip only Effect/Layer/Context leaves and functions while keeping unresolved `Output`
- * expressions intact so `isResolved(stripEffects(props))` distinguishes runtime handlers
- * from genuinely unresolved dependency outputs.
- */
 export function stripEffects<T>(value: T): T {
   return stripWalk(value, "effects", new Set()) as T
 }
@@ -277,18 +252,15 @@ function canonicalWalk(
   return out
 }
 
-/** Produce a deterministic JSON-compatible canonical form with sorted object keys. */
 export function canonicalize(value: unknown, options?: CanonicalizeOptions): unknown {
   return canonicalWalk(value, options?.stripNullish === true, new Set())
 }
 
-/** Deterministic canonical JSON string for equality comparisons and input hashing. */
 export function canonicalString(value: unknown, options?: CanonicalizeOptions): string {
   const normalized = canonicalize(value, options)
   return JSON.stringify(normalized) ?? "undefined"
 }
 
-/** Deep structural equality over canonicalized values (`Redacted` by value, `Uint8Array` by bytes). */
 export function deepEqual(
   a: unknown,
   b: unknown,
@@ -316,11 +288,6 @@ function containsExprWalk(value: unknown, ancestors: ReadonlySet<object>): boole
   return false
 }
 
-/**
- * Default property diff predicate: returns true when desired props contain any unresolved
- * Output expression (cannot prove equality at plan time) or differ from prior props after
- * stripping Effect leaves while preserving `null` vs `undefined` transitions.
- */
 export function havePropsChanged(olds: unknown, news: unknown): boolean {
   if (containsExprWalk(news, new Set())) return true
   return !deepEqual(stripUnresolved(olds), stripUnresolved(news), { stripNullish: false })
@@ -408,7 +375,6 @@ function sha256Hex(utf8: string): string {
     .join("")
 }
 
-/** Compute a deterministic, runtime-portable SHA-256 hex digest for action input caching. */
 export function hashInput(value: unknown): string {
   const encoded = canonicalString(stripUnresolved(value), { stripNullish: false })
   return `sha256:${sha256Hex(encoded)}`

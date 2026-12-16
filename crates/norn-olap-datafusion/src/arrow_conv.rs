@@ -1,5 +1,5 @@
-//! Shared single-downcast Arrow array readers and cell conversions used across
-//! compose, `v2_view`, `vortex`, `columnar`, and `parquet_text`.
+#![doc = " Shared single-downcast Arrow array readers and cell conversions used across"]
+#![doc = " compose, `v2_view`, `vortex`, `columnar`, and `parquet_text`."]
 
 use datafusion::arrow::array::{
     Array, BooleanArray, Date32Array, Decimal128Array, Float32Array, Float64Array, Int8Array,
@@ -9,7 +9,7 @@ use datafusion::arrow::array::{
 use datafusion::arrow::datatypes::DataType;
 use serde_json::{Number, Value};
 
-/// An Arrow column downcast once per batch.
+#[doc = " An Arrow column downcast once per batch."]
 #[derive(Clone, Copy)]
 pub(crate) enum TypedArray<'a> {
     Bool(&'a BooleanArray),
@@ -31,7 +31,7 @@ pub(crate) enum TypedArray<'a> {
 }
 
 impl<'a> TypedArray<'a> {
-    /// Downcast `array` once using its [`DataType`].
+    #[doc = " Downcast `array` once using its [`DataType`]."]
     pub(crate) fn from_array(array: &'a dyn Array) -> Option<Self> {
         let any = array.as_any();
         match array.data_type() {
@@ -100,7 +100,7 @@ impl<'a> TypedArray<'a> {
         }
     }
 
-    /// Convert cell `row` to JSON; returns `Err(is_f64)` on non-finite float or `Err(None)` on unsupported type.
+    #[doc = " Convert cell `row` to JSON; returns `Err(is_f64)` on non-finite float or `Err(None)` on unsupported type."]
     pub(crate) fn json_value(self, row: usize) -> Result<Value, Option<bool>> {
         if self.is_null(row) {
             return Ok(Value::Null);
@@ -129,7 +129,7 @@ impl<'a> TypedArray<'a> {
         })
     }
 
-    /// Borrow a non-null string cell from any Arrow string encoding.
+    #[doc = " Borrow a non-null string cell from any Arrow string encoding."]
     pub(crate) fn str_value(self, row: usize) -> Option<&'a str> {
         if self.is_null(row) {
             return None;
@@ -154,7 +154,7 @@ impl<'a> TypedArray<'a> {
         }
     }
 
-    /// Read an unsigned 64-bit integer from an already-downcast array.
+    #[doc = " Read an unsigned 64-bit integer from an already-downcast array."]
     pub(crate) fn u64_value(self, row: usize) -> Option<u64> {
         if self.is_null(row) {
             return None;
@@ -179,7 +179,7 @@ impl<'a> TypedArray<'a> {
         }
     }
 
-    /// Read a signed 64-bit integer from an already-downcast array.
+    #[doc = " Read a signed 64-bit integer from an already-downcast array."]
     pub(crate) fn i64_value(self, row: usize) -> Option<i64> {
         if self.is_null(row) {
             return None;
@@ -204,7 +204,7 @@ impl<'a> TypedArray<'a> {
         }
     }
 
-    /// Read a Boolean from an already-downcast array.
+    #[doc = " Read a Boolean from an already-downcast array."]
     pub(crate) fn bool_value(self, row: usize) -> Option<bool> {
         if self.is_null(row) {
             return None;
@@ -229,7 +229,7 @@ impl<'a> TypedArray<'a> {
         }
     }
 
-    /// Read an `f64` from an already-downcast float array.
+    #[doc = " Read an `f64` from an already-downcast float array."]
     pub(crate) fn f64_value(self, row: usize) -> Option<f64> {
         if self.is_null(row) {
             return None;

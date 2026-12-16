@@ -1,11 +1,11 @@
-//! Compatibility stub for `norn-kpi-bench` until `norn-kpi-bench` is removed.
+#![doc = " Compatibility stub for `norn-kpi-bench` until `norn-kpi-bench` is removed."]
 
 use std::fmt;
 
 use datafusion::arrow::record_batch::RecordBatch;
 use norn_ir::v2::label::LabelSet;
 
-/// One governed input relation for a recursive Datalog program.
+#[doc = " One governed input relation for a recursive Datalog program."]
 #[derive(Debug, Clone, Copy)]
 pub struct DatalogRelation<'a> {
     pub predicate: &'a str,
@@ -14,21 +14,21 @@ pub struct DatalogRelation<'a> {
     pub acyclic: bool,
 }
 
-/// The Arrow type of one derived column.
+#[doc = " The Arrow type of one derived column."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatalogColumnType {
     Int64,
     Text,
 }
 
-/// The derived relation to materialize and its typed column names.
+#[doc = " The derived relation to materialize and its typed column names."]
 #[derive(Debug, Clone, Copy)]
 pub struct DatalogOutput<'a> {
     pub predicate: &'a str,
     pub columns: &'a [(&'a str, DatalogColumnType)],
 }
 
-/// Fail-closed work bounds.
+#[doc = " Fail-closed work bounds."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DatalogBudget {
     pub max_input_facts: usize,
@@ -36,7 +36,7 @@ pub struct DatalogBudget {
 }
 
 impl DatalogBudget {
-    /// A budget of `max_input_facts` loaded facts and `max_output_rows` derived rows.
+    #[doc = " A budget of `max_input_facts` loaded facts and `max_output_rows` derived rows."]
     #[must_use]
     pub const fn new(max_input_facts: usize, max_output_rows: usize) -> Self {
         Self {
@@ -46,7 +46,7 @@ impl DatalogBudget {
     }
 }
 
-/// Error returned by the removed Datalog bridge stub.
+#[doc = " Error returned by the removed Datalog bridge stub."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeError(pub String);
 
@@ -58,7 +58,7 @@ impl fmt::Display for BridgeError {
 
 impl std::error::Error for BridgeError {}
 
-/// Derived tuple batch placeholder.
+#[doc = " Derived tuple batch placeholder."]
 #[derive(Debug, Clone)]
 pub struct RecursiveBatch {
     pub batch: RecordBatch,
@@ -66,7 +66,7 @@ pub struct RecursiveBatch {
     pub input_facts: usize,
 }
 
-/// Evaluate a recursive Datalog program (stub: bridge removed).
+#[doc = " Evaluate a recursive Datalog program (stub: bridge removed)."]
 pub fn evaluate_recursive(
     _source: &str,
     _inputs: &[DatalogRelation<'_>],

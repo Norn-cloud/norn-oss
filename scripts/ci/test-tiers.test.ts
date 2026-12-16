@@ -25,14 +25,6 @@ import {
   verifyInventoryAndParity,
 } from "./test-tiers.ts"
 
-/**
- * Recursive-descent evaluator for the emitted cargo-nextest filterset DSL:
- *   expr   := orExpr
- *   orExpr := andExpr ( '|' andExpr )*
- *   andExpr:= unary ( '&' unary )*
- *   unary  := 'not' '(' expr ')' | '(' expr ')' | atom
- *   atom   := 'all()' | 'none()' | 'package(=' id ')' | 'kind(=' id ')' | 'binary(=' id ')' | 'test(/' regex '/)'
- */
 function evalNextestFilter(expr: string, tc: RustTestCase): boolean {
   let pos = 0
   const len = expr.length

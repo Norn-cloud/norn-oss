@@ -1,4 +1,4 @@
-//! Rendering helpers for `norn cell plan|apply` summaries, ripples, refusals and witnesses.
+#![doc = " Rendering helpers for `norn cell plan|apply` summaries, ripples, refusals and witnesses."]
 
 use serde_json::Value;
 
@@ -8,7 +8,7 @@ pub(super) fn text(value: &Value, key: &str) -> String {
         .map_or_default(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
 }
 
-/// Append one line to `out`.
+#[doc = " Append one line to `out`."]
 fn line(out: &mut String, text: &str) {
     out.push_str(text);
     out.push('\n');

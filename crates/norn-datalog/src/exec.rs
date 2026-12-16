@@ -190,7 +190,7 @@ struct CompiledRule<'a> {
     stratum: usize,
     head: CompiledAtom,
     positive: Vec<CompiledAtom>,
-    /// Delta-first join plans: `(delta_rel, ordered_atoms)` with the delta atom at position 0.
+    #[doc = " Delta-first join plans: `(delta_rel, ordered_atoms)` with the delta atom at position 0."]
     delta_plans: Vec<(usize, Vec<CompiledAtom>)>,
     negative: Vec<CompiledAtom>,
     variables: usize,

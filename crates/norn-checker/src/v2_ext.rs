@@ -1,13 +1,13 @@
-//! Enforcement of the `norn.v2/1.0.0` extension `@norn/authoring/v2` envelopes carry.
-//!
-//! Every action program and entity law is admitted by `norn-core` ([`ProgramFacts`])
-//! and summarized by v2 IFC: writes flow to property markings, refusals and commit
-//! decisions (`commit_pc`) are public sinks unless the action declares a trusted
-//! `confidentialOutcome` label (in which case `commit_pc` may flow into it iff every
-//! dependent effect is protected at or above that label), and governing laws join
-//! `commit_pc` unless [`law_flow::framed`] or linear-identity [`law_flow::holds`].
-//! `Norn.declassify` requires a policy `reveal` or `declassify` grant on an audited
-//! action; `Norn.view` (`view`) requires `reveal` grants only.
+#![doc = " Enforcement of the `norn.v2/1.0.0` extension `@norn/authoring/v2` envelopes carry."]
+#![doc = ""]
+#![doc = " Every action program and entity law is admitted by `norn-core` ([`ProgramFacts`])"]
+#![doc = " and summarized by v2 IFC: writes flow to property markings, refusals and commit"]
+#![doc = " decisions (`commit_pc`) are public sinks unless the action declares a trusted"]
+#![doc = " `confidentialOutcome` label (in which case `commit_pc` may flow into it iff every"]
+#![doc = " dependent effect is protected at or above that label), and governing laws join"]
+#![doc = " `commit_pc` unless [`law_flow::framed`] or linear-identity [`law_flow::holds`]."]
+#![doc = " `Norn.declassify` requires a policy `reveal` or `declassify` grant on an audited"]
+#![doc = " action; `Norn.view` (`view`) requires `reveal` grants only."]
 
 mod action_timers;
 mod confidential_outcome;
@@ -45,33 +45,33 @@ use crate::ifc::v2::lattice::LabelCatalog;
 use crate::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
 use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, RemediationHint, Span};
 
-/// The extension slot every v2 envelope carries its declaration in.
+#[doc = " The extension slot every v2 envelope carries its declaration in."]
 pub const EXTENSION_KEY: &str = "norn.v2/1.0.0";
 
-/// Diagnostic codes of the v2 extension checks.
+#[doc = " Diagnostic codes of the v2 extension checks."]
 pub mod codes {
-    /// A v2 program fails core admission.
+    #[doc = " A v2 program fails core admission."]
     pub const CORE_ADMIT: &str = "v2.core.admit";
-    /// A `Norn.match` may find no arm.
+    #[doc = " A `Norn.match` may find no arm."]
     pub const MATCH_NON_EXHAUSTIVE: &str = "v2.match.non_exhaustive";
-    /// Two arms of a `unique` `Norn.match` both match some value.
+    #[doc = " Two arms of a `unique` `Norn.match` both match some value."]
     pub const MATCH_OVERLAP: &str = "v2.match.overlap";
-    /// A marked value flows to a sink its markings do not allow.
+    #[doc = " A marked value flows to a sink its markings do not allow."]
     pub const IFC_FLOW: &str = "v2.ifc.flow";
-    /// A modelled action admits a step the claim store would refuse on a
-    /// consumed object whose lifecycle still lets it act.
+    #[doc = " A modelled action admits a step the claim store would refuse on a"]
+    #[doc = " consumed object whose lifecycle still lets it act."]
     pub const MC_CLAIM_FAULT: &str = "v2.mc.claim_fault";
-    /// Modelled steps reach a state that violates a v2 invariant or law.
+    #[doc = " Modelled steps reach a state that violates a v2 invariant or law."]
     pub const MC_LAW_VIOLATION: &str = "v2.mc.law_violation";
-    /// Modelled steps leave a linear object live with no step that can ever
-    /// consume it.
+    #[doc = " Modelled steps leave a linear object live with no step that can ever"]
+    #[doc = " consume it."]
     pub const MC_STRANDED_LINEAR: &str = "v2.mc.stranded_linear";
-    /// Modelled steps leave an object in a non-terminal lifecycle state no
-    /// step can ever leave.
+    #[doc = " Modelled steps leave an object in a non-terminal lifecycle state no"]
+    #[doc = " step can ever leave."]
     pub const MC_DEADLOCK: &str = "v2.mc.deadlock";
 }
 
-/// Markings a policy lets some role reveal, each with the roles that may.
+#[doc = " Markings a policy lets some role reveal, each with the roles that may."]
 type Grants = BTreeMap<String, BTreeSet<String>>;
 
 type ProgramScope<'a> = (
@@ -81,26 +81,26 @@ type ProgramScope<'a> = (
     Option<&'a LabelSet>,
 );
 
-/// The fuel a v2 program may spend.
+#[doc = " The fuel a v2 program may spend."]
 const BUDGET: u64 = 1_000_000;
-/// The JSON pointer of the extension slot in a payload.
+#[doc = " The JSON pointer of the extension slot in a payload."]
 pub(crate) const EXT: &str = "/extensions/norn.v2~11.0.0";
-/// The JSON pointer of the extension slot in an envelope.
+#[doc = " The JSON pointer of the extension slot in an envelope."]
 pub(crate) const SLOT: &str = "/payload/extensions/norn.v2~11.0.0";
 
-/// One v2 law and whether core admission admitted it.
+#[doc = " One v2 law and whether core admission admitted it."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V2Law {
-    /// The envelope declaring the law.
+    #[doc = " The envelope declaring the law."]
     pub artifact_id: String,
-    /// The law's rule id.
+    #[doc = " The law's rule id."]
     pub law_id: String,
-    /// Why core admission refused the law, or `None` when it was admitted.
+    #[doc = " Why core admission refused the law, or `None` when it was admitted."]
     pub refusal: Option<String>,
 }
 
-/// Every v2 invariant, law and ledger law of `artifacts`, in order, with its
-/// core admission outcome.
+#[doc = " Every v2 invariant, law and ledger law of `artifacts`, in order, with its"]
+#[doc = " core admission outcome."]
 #[must_use]
 pub fn v2_laws(artifacts: &[ArtifactEnvelope]) -> Vec<V2Law> {
     let mut out = Vec::new();
@@ -129,9 +129,9 @@ fn is_v2_candidate(artifact: &ArtifactEnvelope, payload: &Value) -> bool {
             && !array(at(payload, "/objectType/invariants")).is_empty())
 }
 
-/// Admit every v2 program of `artifacts`, check each action program's
-/// information flow against the markings `base` and `artifacts` declare, and
-/// model-check the v2 domain they declare together (`v2_mc`).
+#[doc = " Admit every v2 program of `artifacts`, check each action program's"]
+#[doc = " information flow against the markings `base` and `artifacts` declare, and"]
+#[doc = " model-check the v2 domain they declare together (`v2_mc`)."]
 #[must_use]
 pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     let has_connector = artifacts
@@ -206,7 +206,7 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
     out
 }
 
-/// Pre-decoded governing law cached once per [`World`], with lazy totality admission.
+#[doc = " Pre-decoded governing law cached once per [`World`], with lazy totality admission."]
 pub(crate) struct GovernedLaw {
     pub(crate) on_unknown_require_approval: bool,
     decoded: Option<DecodedGovernedLaw>,
@@ -245,28 +245,28 @@ impl DecodedGovernedLaw {
     }
 }
 
-/// The marking catalog, v2 object declarations and policies of a pool.
+#[doc = " The marking catalog, v2 object declarations and policies of a pool."]
 struct World {
     catalog: LabelCatalog,
-    /// Every declared marking: the fail-closed label of a path no schema resolves.
+    #[doc = " Every declared marking: the fail-closed label of a path no schema resolves."]
     every: LabelSet,
     objects: BTreeMap<String, Value>,
     actions: BTreeMap<String, Value>,
-    /// Every pre-decoded v2 invariant, law and ledger law of each object type.
+    #[doc = " Every pre-decoded v2 invariant, law and ledger law of each object type."]
     governed: BTreeMap<String, Vec<GovernedLaw>>,
-    /// The markings each access policy lets some role reveal, with those roles.
+    #[doc = " The markings each access policy lets some role reveal, with those roles."]
     policies: BTreeMap<String, Grants>,
-    /// The markings each access policy lets some role reveal or declassify.
+    #[doc = " The markings each access policy lets some role reveal or declassify."]
     declassifies: BTreeMap<String, Grants>,
 }
 
-/// Where findings of one envelope go.
+#[doc = " Where findings of one envelope go."]
 struct Site<'a> {
     artifact: &'a str,
     out: &'a mut Vec<Diagnostic>,
 }
 
-/// One action program and where its value flows.
+#[doc = " One action program and where its value flows."]
 struct Program<'a> {
     pointer: String,
     rule: &'a Value,
@@ -285,8 +285,8 @@ enum Sink {
     },
 }
 
-/// Who may declassify in one action: its ledger, policy, scope and the
-/// markings that policy lets some role reveal.
+#[doc = " Who may declassify in one action: its ledger, policy, scope and the"]
+#[doc = " markings that policy lets some role reveal."]
 struct Audit<'a> {
     ledger: Option<&'a str>,
     access: Option<&'a str>,
@@ -369,13 +369,13 @@ impl World {
         }
     }
 
-    /// The reads of every law governing a row `action` consumes, produces
-    /// or writes: the commit refuses when one fails, so each bounds the
-    /// commit and every write. A read of a property the action writes on
-    /// that row carries the write's label; a total law that is a linear
-    /// identity over the action's writes, or a [`law_flow::framed`] one,
-    /// reads nothing. Each law that reads a marked value is paired with the
-    /// label its reads carry, so a flow it taints can name it.
+    #[doc = " The reads of every law governing a row `action` consumes, produces"]
+    #[doc = " or writes: the commit refuses when one fails, so each bounds the"]
+    #[doc = " commit and every write. A read of a property the action writes on"]
+    #[doc = " that row carries the write's label; a total law that is a linear"]
+    #[doc = " identity over the action's writes, or a [`law_flow::framed`] one,"]
+    #[doc = " reads nothing. Each law that reads a marked value is paired with the"]
+    #[doc = " label its reads carry, so a flow it taints can name it."]
     fn governing(
         &self,
         action: &Value,
@@ -426,9 +426,9 @@ impl World {
         (out, laws.into_iter().collect())
     }
 
-    /// The label and program of every property `action` writes, per
-    /// binding: each write program summarized alone, as the value a law
-    /// governing that row reads in the post-state.
+    #[doc = " The label and program of every property `action` writes, per"]
+    #[doc = " binding: each write program summarized alone, as the value a law"]
+    #[doc = " governing that row reads in the post-state."]
     fn writes(
         &self,
         action_programs: &[Program<'_>],
@@ -647,8 +647,8 @@ impl World {
         );
     }
 
-    /// Whether the least label `expr` carries is untrusted, so only an
-    /// endorsement can clear it.
+    #[doc = " Whether the least label `expr` carries is untrusted, so only an"]
+    #[doc = " endorsement can clear it."]
     fn untrusted(&self, expr: &LabelExpr, schema: &BTreeMap<ReadPath, LabelSet>) -> bool {
         matches!(
             self.floor(expr, schema).integrity,
@@ -656,9 +656,9 @@ impl World {
         )
     }
 
-    /// The least label `expr` carries: its static part joined with the schema
-    /// label of every row it reads, and every marking for a row the schema
-    /// does not resolve.
+    #[doc = " The least label `expr` carries: its static part joined with the schema"]
+    #[doc = " label of every row it reads, and every marking for a row the schema"]
+    #[doc = " does not resolve."]
     fn floor(&self, expr: &LabelExpr, schema: &BTreeMap<ReadPath, LabelSet>) -> LabelSet {
         match expr {
             LabelExpr::Static { label } => label.clone(),
@@ -674,8 +674,8 @@ impl World {
         }
     }
 
-    /// The declared label of `object_type.property`: its own and its row's
-    /// markings. An object type no v2 declaration declares has no sink.
+    #[doc = " The declared label of `object_type.property`: its own and its row's"]
+    #[doc = " markings. An object type no v2 declaration declares has no sink."]
     fn sink(&self, object_type: &str, property: &str) -> Result<LabelSet, String> {
         let row = self.row(object_type)?;
         let object = at(
@@ -686,7 +686,7 @@ impl World {
         Ok(self.catalog.join(&row, &own))
     }
 
-    /// The object-level markings of `object_type`.
+    #[doc = " The object-level markings of `object_type`."]
     fn row(&self, object_type: &str) -> Result<LabelSet, String> {
         let object = self
             .objects
@@ -702,8 +702,8 @@ impl World {
         })
     }
 
-    /// The declared label of `path`: the markings of every object it passes
-    /// through and of the property it reads.
+    #[doc = " The declared label of `path`: the markings of every object it passes"]
+    #[doc = " through and of the property it reads."]
     fn read(&self, aliases: &BTreeMap<String, String>, path: &ReadPath) -> Option<LabelSet> {
         let mut object_type = aliases.get(&path.alias)?.clone();
         let mut label = self.row(&object_type).ok()?;
@@ -718,8 +718,8 @@ impl World {
         Some(self.catalog.join(&label, &own))
     }
 
-    /// The declared label of every path `core` reads, through its links; every
-    /// marking for a path no declaration resolves.
+    #[doc = " The declared label of every path `core` reads, through its links; every"]
+    #[doc = " marking for a path no declaration resolves."]
     fn schema(
         &self,
         core: &CoreProgram,
@@ -757,8 +757,8 @@ impl Site<'_> {
         });
     }
 
-    /// Report an action whose commit or refusal depends on the marked values
-    /// `deciders` name: the caller observes which way it went.
+    #[doc = " Report an action whose commit or refusal depends on the marked values"]
+    #[doc = " `deciders` name: the caller observes which way it went."]
     fn commits(&mut self, action_id: &str, decider: &str, release: &str) {
         self.push(
             codes::IFC_FLOW,
@@ -769,7 +769,7 @@ impl Site<'_> {
         );
     }
 
-    /// Decode and admit one rule, reporting why it fails.
+    #[doc = " Decode and admit one rule, reporting why it fails."]
     fn admit(
         &mut self,
         pointer: &str,
@@ -785,7 +785,7 @@ impl Site<'_> {
         }
     }
 
-    /// Decode once, derive its slice environment from the decoded payload, and admit.
+    #[doc = " Decode once, derive its slice environment from the decoded payload, and admit."]
     fn admit_self_env(
         &mut self,
         pointer: &str,
@@ -814,7 +814,7 @@ impl Site<'_> {
         }
     }
 
-    /// Report every match of `facts` that may find no arm or, under `unique`, two.
+    #[doc = " Report every match of `facts` that may find no arm or, under `unique`, two."]
     fn matches(&mut self, pointer: &str, rule_id: &str, facts: &ProgramFacts) {
         let core = facts.admitted().program();
         for (table, report) in facts.admitted().match_reports() {
@@ -848,7 +848,7 @@ impl Site<'_> {
     }
 }
 
-/// The slice alias a law names its governed row by.
+#[doc = " The slice alias a law names its governed row by."]
 pub(crate) fn trigger(rule: &Value) -> String {
     array(at(rule, "/slice"))
         .iter()
@@ -858,7 +858,7 @@ pub(crate) fn trigger(rule: &Value) -> String {
         .to_owned()
 }
 
-/// The object type of every binding and slice alias of `action`.
+#[doc = " The object type of every binding and slice alias of `action`."]
 fn aliases(action: &Value) -> BTreeMap<String, String> {
     let entries = array(at(action, "/contract/bindings"))
         .iter()
@@ -874,10 +874,10 @@ fn aliases(action: &Value) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The `"<marking>/<purpose>"` declassifications of `core` whose marking a
-/// role may reveal, each approved to release into the empty label. The
-/// summary still checks that the released value carries nothing beyond
-/// `<marking>`.
+#[doc = " The `\"<marking>/<purpose>\"` declassifications of `core` whose marking a"]
+#[doc = " role may reveal, each approved to release into the empty label. The"]
+#[doc = " summary still checks that the released value carries nothing beyond"]
+#[doc = " `<marking>`."]
 fn approved(core: &CoreProgram, grants: &Grants) -> BTreeMap<String, LabelSet> {
     declassifications(core)
         .into_iter()
@@ -889,8 +889,8 @@ fn approved(core: &CoreProgram, grants: &Grants) -> BTreeMap<String, LabelSet> {
         .collect()
 }
 
-/// The markings `rules` let some role reveal, each with the roles that may; a
-/// rule naming no role reveals nothing.
+#[doc = " The markings `rules` let some role reveal, each with the roles that may; a"]
+#[doc = " rule naming no role reveals nothing."]
 fn grants(rules: &[AccessRule]) -> Grants {
     let mut out = Grants::new();
     for rule in rules {
@@ -920,8 +920,8 @@ fn grants(rules: &[AccessRule]) -> Grants {
     out
 }
 
-/// Whether `grants` reveal `marking`: a grant of a marking covers itself and
-/// its dotted descendants.
+#[doc = " Whether `grants` reveal `marking`: a grant of a marking covers itself and"]
+#[doc = " its dotted descendants."]
 fn granted(grants: &Grants, marking: &str) -> bool {
     marking
         .match_indices('.')
@@ -930,7 +930,7 @@ fn granted(grants: &Grants, marking: &str) -> bool {
         .any(|prefix| grants.contains_key(prefix))
 }
 
-/// Every write, refusal condition and refusal payload program of `action`.
+#[doc = " Every write, refusal condition and refusal payload program of `action`."]
 fn programs(action: &Value) -> Vec<Program<'_>> {
     let base = format!("{SLOT}/action");
     let mut out = Vec::new();
@@ -1014,7 +1014,7 @@ fn snapshot_env(names: impl Iterator<Item = String>) -> CoreEnv {
     }
 }
 
-/// Every envelope of `artifacts` carrying the extension, with its payload JSON.
+#[doc = " Every envelope of `artifacts` carrying the extension, with its payload JSON."]
 pub(crate) fn extensions(artifacts: &[ArtifactEnvelope]) -> Vec<(&ArtifactEnvelope, Value)> {
     artifacts
         .iter()
@@ -1031,8 +1031,8 @@ fn payload_json(artifact: &ArtifactEnvelope) -> Value {
     serde_json::to_value(artifact.payload.to_json_value()).map_or(Value::Null, exact)
 }
 
-/// `value` with every integral number an integer again: envelope payloads
-/// hold binary64 numbers, and v2 types and ids decode only from integers.
+#[doc = " `value` with every integral number an integer again: envelope payloads"]
+#[doc = " hold binary64 numbers, and v2 types and ids decode only from integers."]
 pub(crate) fn exact(value: Value) -> Value {
     match value {
         Value::Number(number) => {
@@ -1056,15 +1056,15 @@ pub(crate) fn exact(value: Value) -> Value {
     }
 }
 
-/// The JSON `null` a missing member reads as.
+#[doc = " The JSON `null` a missing member reads as."]
 static NULL: Value = Value::Null;
 
-/// `value` at JSON `pointer`, or `null`.
+#[doc = " `value` at JSON `pointer`, or `null`."]
 pub(crate) fn at<'v>(value: &'v Value, pointer: &str) -> &'v Value {
     value.pointer(pointer).unwrap_or(&NULL)
 }
 
-/// The member `name` of `value`, or `null`.
+#[doc = " The member `name` of `value`, or `null`."]
 fn member<'v>(value: &'v Value, name: &str) -> &'v Value {
     value.get(name).unwrap_or(&NULL)
 }
@@ -1080,13 +1080,13 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Visit every operation of `core`: its body, branches, fold steps and match arms.
+#[doc = " Visit every operation of `core`: its body, branches, fold steps and match arms."]
 pub(crate) fn each_op<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Op)) {
     law_flow::each_let(core, &mut |binding| visit(&binding.op));
 }
 
-/// Every outer value an [`Op::Tally`] reads: its list, then the optional
-/// filter and `SumCompare` right-hand sides.
+#[doc = " Every outer value an [`Op::Tally`] reads: its list, then the optional"]
+#[doc = " filter and `SumCompare` right-hand sides."]
 pub(crate) fn tally_operands(
     list: ValueId,
     filter: Option<&TallyFilter>,

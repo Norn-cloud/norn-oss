@@ -1,7 +1,3 @@
-/**
- * `@norn/authoring/v2`: typed v2 authoring builders (including the functional "define it once" domain builders), nominal
- * brands and the headless action hook contract.
- */
 export type {
   BindingMode,
   CalendarDate,

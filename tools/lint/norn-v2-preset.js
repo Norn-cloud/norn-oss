@@ -1,7 +1,3 @@
-/**
- * Oxlint anti-forgery and anti-slop preset for apps built on `@norn/authoring/v2`: run
- * `oxlint --config node_modules/@norn/lint/norn-v2-preset.js`, or spread it into an app config.
- */
 import { fileURLToPath } from "node:url"
 
 export default {

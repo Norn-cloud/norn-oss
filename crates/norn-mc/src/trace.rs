@@ -1,4 +1,4 @@
-//! Deterministic counterexample traces and their replay.
+#![doc = " Deterministic counterexample traces and their replay."]
 
 use std::collections::BTreeSet;
 
@@ -10,8 +10,8 @@ use crate::explore::{Compiled, Graph, Hop};
 use crate::model::{McError, McModel};
 use crate::state::McState;
 
-/// One ground step: an action, a clock tick of one object, or a timer
-/// transition of one object.
+#[doc = " One ground step: an action, a clock tick of one object, or a timer"]
+#[doc = " transition of one object."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -32,7 +32,7 @@ pub enum StepLabel {
     },
 }
 
-/// How a claim delta breaks the claim discipline.
+#[doc = " How a claim delta breaks the claim discipline."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClaimFault {
@@ -45,7 +45,7 @@ pub enum ClaimFault {
     ReleaseUnpinned,
 }
 
-/// The property a counterexample violates.
+#[doc = " The property a counterexample violates."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -74,8 +74,8 @@ pub enum Property {
     },
 }
 
-/// Safety (a bad state or step), deadlock, or liveness (an obligation left
-/// undischarged on a stuck state or a fair lasso).
+#[doc = " Safety (a bad state or step), deadlock, or liveness (an obligation left"]
+#[doc = " undischarged on a stuck state or a fair lasso)."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ViolationKind {
@@ -84,8 +84,8 @@ pub enum ViolationKind {
     Liveness,
 }
 
-/// One replayable step: its label, the claim delta it commits, the claims it
-/// releases, and the state after it (`None` for a refused step).
+#[doc = " One replayable step: its label, the claim delta it commits, the claims it"]
+#[doc = " releases, and the state after it (`None` for a refused step)."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TraceStep {
@@ -95,8 +95,8 @@ pub struct TraceStep {
     pub after: Option<McState>,
 }
 
-/// A shortest path to the violation; a lasso repeats
-/// `steps[lasso_start..]` forever.
+#[doc = " A shortest path to the violation; a lasso repeats"]
+#[doc = " `steps[lasso_start..]` forever."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CounterexampleTrace {
@@ -130,7 +130,7 @@ pub(crate) fn hops_trace(
     }
 }
 
-/// Re-fire every step of `trace` through an already-compiled model's semantics.
+#[doc = " Re-fire every step of `trace` through an already-compiled model's semantics."]
 pub(crate) fn replay_compiled(
     compiled: &Compiled<'_>,
     trace: &CounterexampleTrace,
@@ -163,12 +163,12 @@ pub(crate) fn replay_compiled(
     }
 }
 
-/// Re-fire every step of `trace` through the model's semantics.
-///
-/// # Errors
-///
-/// [`McError::Invalid`] naming the first step whose label, enabledness,
-/// state or refusal differs, or a lasso that does not close.
+#[doc = " Re-fire every step of `trace` through the model's semantics."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " [`McError::Invalid`] naming the first step whose label, enabledness,"]
+#[doc = " state or refusal differs, or a lasso that does not close."]
 pub fn replay(model: &McModel, trace: &CounterexampleTrace) -> Result<(), McError> {
     let compiled = Compiled::new(model)?;
     replay_compiled(&compiled, trace, true)

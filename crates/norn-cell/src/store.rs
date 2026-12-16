@@ -1,4 +1,4 @@
-//! The normalized SQLite-format cell store over a host-provided [`SqlEngine`].
+#![doc = " The normalized SQLite-format cell store over a host-provided [`SqlEngine`]."]
 
 mod install;
 mod optional_fields;

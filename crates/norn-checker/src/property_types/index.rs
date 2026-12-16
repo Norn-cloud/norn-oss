@@ -4,7 +4,7 @@ use norn_ir::{MarkingId, PropertyType, PropertyTypeDef, PropertyTypeName};
 
 use super::{ResolvedType, TypeResolution};
 
-/// First declaration of each type name, matching ordered catalog resolution.
+#[doc = " First declaration of each type name, matching ordered catalog resolution."]
 pub(crate) struct TypeIndex<'a>(BTreeMap<&'a PropertyTypeName, &'a PropertyTypeDef>);
 
 impl<'a> TypeIndex<'a> {

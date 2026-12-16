@@ -1,17 +1,17 @@
-//! The concrete four-axis label lattice over [`LabelSet`]: classification
-//! level, hierarchical dot-delimited marking compartments, `local_only`
-//! residency and integrity.
-//!
-//! A [`LabelCatalog`] compiles the admitted marking catalog once. A marking
-//! under the reserved [`UNTRUSTED_MARKING`] id or category stamps
-//! [`IntegrityLevel::Untrusted`] and is no compartment, but still raises the
-//! label's level and `local_only` residency. The first 64 other
-//! marking ids in id order own a bit; the rest live in the label's `overflow`
-//! set. An ancestor id sorts before its descendants, so the bitted ids are
-//! closed under ancestors and a bitted marking is only ever covered by a
-//! bitted grant. Each bit carries the precompiled closure mask of the bits it
-//! covers (itself and its descendants), which makes the common `flows_to`
-//! check two mask operations.
+#![doc = " The concrete four-axis label lattice over [`LabelSet`]: classification"]
+#![doc = " level, hierarchical dot-delimited marking compartments, `local_only`"]
+#![doc = " residency and integrity."]
+#![doc = ""]
+#![doc = " A [`LabelCatalog`] compiles the admitted marking catalog once. A marking"]
+#![doc = " under the reserved [`UNTRUSTED_MARKING`] id or category stamps"]
+#![doc = " [`IntegrityLevel::Untrusted`] and is no compartment, but still raises the"]
+#![doc = " label's level and `local_only` residency. The first 64 other"]
+#![doc = " marking ids in id order own a bit; the rest live in the label's `overflow`"]
+#![doc = " set. An ancestor id sorts before its descendants, so the bitted ids are"]
+#![doc = " closed under ancestors and a bitted marking is only ever covered by a"]
+#![doc = " bitted grant. Each bit carries the precompiled closure mask of the bits it"]
+#![doc = " covers (itself and its descendants), which makes the common `flows_to`"]
+#![doc = " check two mask operations."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,7 +23,7 @@ use crate::ifc::ClassificationLabel;
 
 const BIT_WIDTH: u32 = 64;
 
-/// A marking a label names that the catalog does not declare.
+#[doc = " A marking a label names that the catalog does not declare."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownMarking(pub MarkingId);
 
@@ -35,7 +35,7 @@ struct Entry {
     bit: Option<u32>,
 }
 
-/// The admitted marking catalog compiled for [`LabelSet`] lattice operations.
+#[doc = " The admitted marking catalog compiled for [`LabelSet`] lattice operations."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LabelCatalog {
     entries: BTreeMap<MarkingId, Entry>,
@@ -43,7 +43,7 @@ pub struct LabelCatalog {
     closure: Vec<u64>,
 }
 
-/// The [`LabelSet::level`] code of a marking severity; `0` is public.
+#[doc = " The [`LabelSet::level`] code of a marking severity; `0` is public."]
 #[must_use]
 pub const fn severity_level(severity: MarkingSeverity) -> u8 {
     match severity {
@@ -70,7 +70,7 @@ fn covers(parent: &str, child: &str) -> bool {
 }
 
 impl LabelCatalog {
-    /// Compile `markings`; a repeated id keeps its last declaration.
+    #[doc = " Compile `markings`; a repeated id keeps its last declaration."]
     #[must_use]
     pub fn new<'a>(markings: impl IntoIterator<Item = &'a MarkingIr>) -> Self {
         let mut entries: BTreeMap<MarkingId, Entry> = markings
@@ -119,11 +119,11 @@ impl LabelCatalog {
         }
     }
 
-    /// The label of a value carrying every one of `ids`.
-    ///
-    /// # Errors
-    ///
-    /// [`UnknownMarking`] for the first id the catalog does not declare.
+    #[doc = " The label of a value carrying every one of `ids`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " [`UnknownMarking`] for the first id the catalog does not declare."]
     pub fn label<'a>(
         &self,
         ids: impl IntoIterator<Item = &'a MarkingId>,
@@ -147,7 +147,7 @@ impl LabelCatalog {
         Ok(self.normalize(&label))
     }
 
-    /// The least upper bound of both labels.
+    #[doc = " The least upper bound of both labels."]
     #[must_use]
     pub fn join(&self, left: &LabelSet, right: &LabelSet) -> LabelSet {
         self.normalize(&LabelSet {
@@ -159,10 +159,10 @@ impl LabelCatalog {
         })
     }
 
-    /// Whether `from` may flow to `to` without declassification or
-    /// endorsement: no higher level, no `local_only` escape, no untrusted
-    /// value into a trusted sink, and every compartment of `from` covered by a
-    /// compartment of `to`. A bit the catalog does not own is never covered.
+    #[doc = " Whether `from` may flow to `to` without declassification or"]
+    #[doc = " endorsement: no higher level, no `local_only` escape, no untrusted"]
+    #[doc = " value into a trusted sink, and every compartment of `from` covered by a"]
+    #[doc = " compartment of `to`. A bit the catalog does not own is never covered."]
     #[must_use]
     pub fn flows_to(&self, from: &LabelSet, to: &LabelSet) -> bool {
         from.level <= to.level
@@ -175,8 +175,8 @@ impl LabelCatalog {
             })
     }
 
-    /// `label` raised to trusted by an approved endorsement; every
-    /// confidentiality axis is kept.
+    #[doc = " `label` raised to trusted by an approved endorsement; every"]
+    #[doc = " confidentiality axis is kept."]
     #[must_use]
     pub fn endorse(label: &LabelSet) -> LabelSet {
         LabelSet {
@@ -185,14 +185,14 @@ impl LabelCatalog {
         }
     }
 
-    /// The marking ids `label` names.
+    #[doc = " The marking ids `label` names."]
     pub fn ids<'a>(&'a self, label: &'a LabelSet) -> impl Iterator<Item = &'a MarkingId> + 'a {
         set_bits(label.bits)
             .filter_map(move |bit| self.by_bit.get(usize::try_from(bit).ok()?))
             .chain(&label.overflow)
     }
 
-    /// Every declared marking id in the catalog, before hierarchical normalization.
+    #[doc = " Every declared marking id in the catalog, before hierarchical normalization."]
     pub(crate) fn declared_ids(&self) -> impl Iterator<Item = &MarkingId> {
         self.entries.keys()
     }
@@ -206,8 +206,8 @@ impl LabelCatalog {
         })
     }
 
-    /// `label` with every compartment strictly covered by another dropped;
-    /// level, residency and integrity are kept.
+    #[doc = " `label` with every compartment strictly covered by another dropped;"]
+    #[doc = " level, residency and integrity are kept."]
     #[must_use]
     pub fn normalize(&self, label: &LabelSet) -> LabelSet {
         let ids: BTreeSet<&MarkingId> = self.ids(label).collect();

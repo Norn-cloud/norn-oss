@@ -1,4 +1,4 @@
-//! Shared cell-scope validation for definition install, check, migration, and restore.
+#![doc = " Shared cell-scope validation for definition install, check, migration, and restore."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -203,12 +203,12 @@ fn valid_pack_seal(v: &str) -> bool {
 }
 
 impl<E: SqlEngine> HostStore<E> {
-    /// Read the current seal fingerprint independently of historical receipts.
+    #[doc = " Read the current seal fingerprint independently of historical receipts."]
     pub fn pack_seal_binding(&self) -> Result<Option<String>, CellError> {
         Self::read_binding(&self.conn, "packSealPolicy")
     }
 
-    /// Compare live seal metadata with the hash-checked active install record.
+    #[doc = " Compare live seal metadata with the hash-checked active install record."]
     pub fn read_pack_seal(
         engine: &E,
         active: &InstalledDefinitionSet,
@@ -248,7 +248,7 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(pin)
     }
 
-    /// Check a definition candidate against the current version and live state.
+    #[doc = " Check a definition candidate against the current version and live state."]
     pub fn check_definitions(
         &self,
         candidate: &Model,
@@ -258,7 +258,7 @@ impl<E: SqlEngine> HostStore<E> {
         self.check_definitions_inner(candidate, input, expected, None)
     }
 
-    /// Check a definition candidate against the current version, live state, and explicit scope.
+    #[doc = " Check a definition candidate against the current version, live state, and explicit scope."]
     pub fn check_definitions_in_scope(
         &self,
         candidate: &Model,

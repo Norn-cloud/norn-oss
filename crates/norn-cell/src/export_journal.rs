@@ -1,10 +1,10 @@
-//! Transactional journal of cell commits for canonical export and restore.
-//!
-//! Commits are stored in a normalized form: immutable `(store_format, ddl_sql, bindings)`
-//! contexts are interned once in `_norn_export_context`, while per-commit envelopes omit
-//! redundant copies of `ddl_sql`, `bindings`, `receipt`, `entries`, `batch.events`, and
-//! installed `canonical_set` (referencing retained rows in `_norn_receipt`, `_norn_ledger`,
-//! and `_norn_definition_version`). Legacy inline JSON rows decode transparently.
+#![doc = " Transactional journal of cell commits for canonical export and restore."]
+#![doc = ""]
+#![doc = " Commits are stored in a normalized form: immutable `(store_format, ddl_sql, bindings)`"]
+#![doc = " contexts are interned once in `_norn_export_context`, while per-commit envelopes omit"]
+#![doc = " redundant copies of `ddl_sql`, `bindings`, `receipt`, `entries`, `batch.events`, and"]
+#![doc = " installed `canonical_set` (referencing retained rows in `_norn_receipt`, `_norn_ledger`,"]
+#![doc = " and `_norn_definition_version`). Legacy inline JSON rows decode transparently."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -612,13 +612,13 @@ pub(crate) fn record<E: SqlEngine>(
 }
 
 impl<E: SqlEngine> HostStore<E> {
-    /// Total commits present in the store's export journal.
+    #[doc = " Total commits present in the store's export journal."]
     pub fn export_commit_count(&self) -> Result<u64, CellError> {
         self.read().check_history("export reads")?;
         Ok(self.read().next_commit_seq()?.saturating_sub(1))
     }
 
-    /// Return a portable export record after verifying its hash, events, and cell identity.
+    #[doc = " Return a portable export record after verifying its hash, events, and cell identity."]
     pub fn export_record(&self, commit_seq: u64) -> Result<Option<ExportRecord>, CellError> {
         if self
             .fork_pin()

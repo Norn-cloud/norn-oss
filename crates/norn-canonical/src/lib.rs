@@ -1,10 +1,9 @@
-//! Versioned canonical JSON and hashing profiles for Norn artifact identities.
-//!
-//! [`HashProfile::Norn1`] is the new identity format. [`HashProfile::Legacy0`]
-//! is intentionally a compatibility adapter for the JSON hashing that existed
-//! before this crate: compact Serde JSON with recursively ordered object keys,
-//! the historical artifact null pruning, and an unprefixed SHA-256 digest.
-
+#![doc = " Versioned canonical JSON and hashing profiles for Norn artifact identities."]
+#![doc = ""]
+#![doc = " [`HashProfile::Norn1`] is the new identity format. [`HashProfile::Legacy0`]"]
+#![doc = " is intentionally a compatibility adapter for the JSON hashing that existed"]
+#![doc = " before this crate: compact Serde JSON with recursively ordered object keys,"]
+#![doc = " the historical artifact null pruning, and an unprefixed SHA-256 digest."]
 #![deny(
     clippy::float_arithmetic,
     clippy::integer_division,
@@ -30,64 +29,64 @@ pub use byte_len::{ByteCounter, CanonicalSink, byte_len_of, canonical_json_byte_
 pub use direct::Sha256Sink;
 pub use pretty::{canonical_json_pretty, canonical_json_pretty_of};
 
-/// Deterministic per-thread work counters for the commit path.
-///
-/// Counts, never timings: each counter is the number of times a piece of work
-/// ran on the current thread since the last [`counters::take`]. Without the
-/// `counters` feature every function is an empty inline body and [`counters::take`]
-/// returns zeros, so production builds pay nothing.
+#[doc = " Deterministic per-thread work counters for the commit path."]
+#[doc = ""]
+#[doc = " Counts, never timings: each counter is the number of times a piece of work"]
+#[doc = " ran on the current thread since the last [`counters::take`]. Without the"]
+#[doc = " `counters` feature every function is an empty inline body and [`counters::take`]"]
+#[doc = " returns zeros, so production builds pay nothing."]
 pub mod counters {
-    /// One counted kind of work.
+    #[doc = " One counted kind of work."]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Counter {
-        /// `norn_expr` expression or unary-test compilations.
+        #[doc = " `norn_expr` expression or unary-test compilations."]
         ExpressionCompiles,
-        /// Typed expression environments derived from a type catalog.
+        #[doc = " Typed expression environments derived from a type catalog."]
         ExpressionEnvironmentBuilds,
-        /// Governing-law payloads decoded from their artifact JSON.
+        #[doc = " Governing-law payloads decoded from their artifact JSON."]
         LawDecodes,
-        /// `TypeCatalog` constructions.
+        #[doc = " `TypeCatalog` constructions."]
         TypeCatalogBuilds,
-        /// Effective object models derived by a `TypeCatalog`.
+        #[doc = " Effective object models derived by a `TypeCatalog`."]
         EffectiveModelBuilds,
-        /// Calls into the storage engine: one per statement, and one per
-        /// `execute_batch` script (schema setup, never on the commit path).
-        /// Transaction control (`BEGIN`, `COMMIT`, `ROLLBACK`) is excluded:
-        /// it is a constant two statements per committed transaction.
+        #[doc = " Calls into the storage engine: one per statement, and one per"]
+        #[doc = " `execute_batch` script (schema setup, never on the commit path)."]
+        #[doc = " Transaction control (`BEGIN`, `COMMIT`, `ROLLBACK`) is excluded:"]
+        #[doc = " it is a constant two statements per committed transaction."]
         SqlStatements,
-        /// Rows inserted, updated or deleted by those statements.
+        #[doc = " Rows inserted, updated or deleted by those statements."]
         RowsWritten,
-        /// Parameter bytes bound to statements that write.
+        #[doc = " Parameter bytes bound to statements that write."]
         BytesWritten,
-        /// SHA-256 identities computed through this crate.
+        #[doc = " SHA-256 identities computed through this crate."]
         Hashes,
     }
 
-    /// A snapshot of every counter.
+    #[doc = " A snapshot of every counter."]
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
     pub struct Counts {
-        /// See [`Counter::ExpressionCompiles`].
+        #[doc = " See [`Counter::ExpressionCompiles`]."]
         pub expression_compiles: u64,
-        /// See [`Counter::ExpressionEnvironmentBuilds`].
+        #[doc = " See [`Counter::ExpressionEnvironmentBuilds`]."]
         pub expression_environment_builds: u64,
-        /// See [`Counter::LawDecodes`].
+        #[doc = " See [`Counter::LawDecodes`]."]
         pub law_decodes: u64,
-        /// See [`Counter::TypeCatalogBuilds`].
+        #[doc = " See [`Counter::TypeCatalogBuilds`]."]
         pub type_catalog_builds: u64,
-        /// See [`Counter::EffectiveModelBuilds`].
+        #[doc = " See [`Counter::EffectiveModelBuilds`]."]
         pub effective_model_builds: u64,
-        /// See [`Counter::SqlStatements`].
+        #[doc = " See [`Counter::SqlStatements`]."]
         pub sql_statements: u64,
-        /// See [`Counter::RowsWritten`].
+        #[doc = " See [`Counter::RowsWritten`]."]
         pub rows_written: u64,
-        /// See [`Counter::BytesWritten`].
+        #[doc = " See [`Counter::BytesWritten`]."]
         pub bytes_written: u64,
-        /// See [`Counter::Hashes`].
+        #[doc = " See [`Counter::Hashes`]."]
         pub hashes: u64,
     }
 
     impl Counts {
-        /// Every counter as a `(name, value)` pair, in declaration order.
+        #[doc = " Every counter as a `(name, value)` pair, in declaration order."]
         #[must_use]
         pub const fn entries(&self) -> [(&'static str, u64); 9] {
             [
@@ -122,7 +121,7 @@ pub mod counters {
         }
     }
 
-    /// Whether this build counts.
+    #[doc = " Whether this build counts."]
     pub const ENABLED: bool = cfg!(feature = "counters");
 
     #[cfg(feature = "counters")]
@@ -140,7 +139,7 @@ pub mod counters {
         }) };
     }
 
-    /// Add `amount` to `counter` on this thread.
+    #[doc = " Add `amount` to `counter` on this thread."]
     #[inline]
     pub fn add(counter: Counter, amount: u64) {
         #[cfg(feature = "counters")]
@@ -154,13 +153,13 @@ pub mod counters {
         let _ = (counter, amount);
     }
 
-    /// Add one to `counter` on this thread.
+    #[doc = " Add one to `counter` on this thread."]
     #[inline]
     pub fn bump(counter: Counter) {
         add(counter, 1);
     }
 
-    /// Return this thread's counts and reset them to zero.
+    #[doc = " Return this thread's counts and reset them to zero."]
     #[must_use]
     pub fn take() -> Counts {
         #[cfg(feature = "counters")]
@@ -179,47 +178,47 @@ pub use number::{
     JsonNumber, JsonNumberKind, JsonTree, deserialize_json_tree, json_tree_from_value,
 };
 
-/// The Norn1 domain separator, including a trailing NUL as part of the tag.
-///
-/// The tag is deliberately a stable, human-readable byte string with an
-/// explicit profile name and version. It is prepended verbatim to Norn1
-/// canonical bytes before SHA-256; it is not used by Legacy0.
+#[doc = " The Norn1 domain separator, including a trailing NUL as part of the tag."]
+#[doc = ""]
+#[doc = " The tag is deliberately a stable, human-readable byte string with an"]
+#[doc = " explicit profile name and version. It is prepended verbatim to Norn1"]
+#[doc = " canonical bytes before SHA-256; it is not used by Legacy0."]
 pub const NORN1_DOMAIN_TAG: &[u8] = b"norn.canonical.json/norn1\0";
 
-/// Maximum size of one normalized Norn1 number, in UTF-8 bytes.
-///
-/// This keeps an otherwise valid, adversarial exponent from forcing an
-/// unbounded allocation during exact decimal expansion. It is part of the
-/// Norn1 ingress profile; callers may impose a smaller document limit.
+#[doc = " Maximum size of one normalized Norn1 number, in UTF-8 bytes."]
+#[doc = ""]
+#[doc = " This keeps an otherwise valid, adversarial exponent from forcing an"]
+#[doc = " unbounded allocation during exact decimal expansion. It is part of the"]
+#[doc = " Norn1 ingress profile; callers may impose a smaller document limit."]
 pub const MAX_CANONICAL_NUMBER_BYTES: usize = 1_048_576;
 
-/// Maximum cumulative UTF-8 bytes of decimal expansion (`output_len - raw_len`)
-/// across Norn1 numbers in a single document, preventing many small exponential
-/// tokens from amplifying memory while allowing large documents of plain numbers.
+#[doc = " Maximum cumulative UTF-8 bytes of decimal expansion (`output_len - raw_len`)"]
+#[doc = " across Norn1 numbers in a single document, preventing many small exponential"]
+#[doc = " tokens from amplifying memory while allowing large documents of plain numbers."]
 pub const MAX_DOCUMENT_NUMBER_BYTES: usize = 4 * MAX_CANONICAL_NUMBER_BYTES;
 
-/// Maximum nesting depth for Norn1 JSON values.
-///
-/// The root value starts at depth zero. The limit is deliberately broader than
-/// the kernel's 32-level schema guards while still bounding recursive parser
-/// and serializer stack use for generic JSON.
+#[doc = " Maximum nesting depth for Norn1 JSON values."]
+#[doc = ""]
+#[doc = " The root value starts at depth zero. The limit is deliberately broader than"]
+#[doc = " the kernel's 32-level schema guards while still bounding recursive parser"]
+#[doc = " and serializer stack use for generic JSON."]
 pub const MAX_JSON_NESTING_DEPTH: usize = 256;
 
-/// The registered hash profiles, in stable identifier order.
+#[doc = " The registered hash profiles, in stable identifier order."]
 pub const HASH_PROFILE_REGISTRY: &[HashProfile] = &[HashProfile::Legacy0, HashProfile::Norn1];
 
-/// Versioned identity and canonicalization profiles.
+#[doc = " Versioned identity and canonicalization profiles."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HashProfile {
-    /// The pre-registry JSON artifact hash behavior.
+    #[doc = " The pre-registry JSON artifact hash behavior."]
     Legacy0,
-    /// The first versioned Norn canonical JSON profile.
+    #[doc = " The first versioned Norn canonical JSON profile."]
     Norn1,
 }
 
 impl HashProfile {
-    /// Return the wire identifier for this profile.
+    #[doc = " Return the wire identifier for this profile."]
     #[must_use]
     pub const fn identifier(self) -> &'static str {
         match self {
@@ -228,7 +227,7 @@ impl HashProfile {
         }
     }
 
-    /// Return the numeric profile version.
+    #[doc = " Return the numeric profile version."]
     #[must_use]
     pub const fn version(self) -> u8 {
         match self {
@@ -237,7 +236,7 @@ impl HashProfile {
         }
     }
 
-    /// Return the hash domain tag, if this profile has one.
+    #[doc = " Return the hash domain tag, if this profile has one."]
     #[must_use]
     pub const fn domain_tag(self) -> Option<&'static [u8]> {
         match self {
@@ -246,12 +245,12 @@ impl HashProfile {
         }
     }
 
-    /// Canonicalize one JSON document according to this profile.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CanonicalJsonError`] when the input is invalid for the
-    /// selected profile.
+    #[doc = " Canonicalize one JSON document according to this profile."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns [`CanonicalJsonError`] when the input is invalid for the"]
+    #[doc = " selected profile."]
     pub fn canonicalize_json(self, input: impl AsRef<[u8]>) -> Result<Vec<u8>, CanonicalJsonError> {
         match self {
             Self::Legacy0 => legacy_canonicalize_json(input.as_ref()),
@@ -259,23 +258,23 @@ impl HashProfile {
         }
     }
 
-    /// Return the lower-case hexadecimal SHA-256 identity of one JSON
-    /// document according to this profile.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CanonicalJsonError`] when the input cannot be canonicalized.
+    #[doc = " Return the lower-case hexadecimal SHA-256 identity of one JSON"]
+    #[doc = " document according to this profile."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns [`CanonicalJsonError`] when the input cannot be canonicalized."]
     pub fn hash_json(self, input: impl AsRef<[u8]>) -> Result<String, CanonicalJsonError> {
         let digest = self.digest_json(input)?;
         Ok(hex::encode(&digest))
     }
 
-    /// Return the raw SHA-256 digest of one JSON document according to this
-    /// profile.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CanonicalJsonError`] when the input cannot be canonicalized.
+    #[doc = " Return the raw SHA-256 digest of one JSON document according to this"]
+    #[doc = " profile."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns [`CanonicalJsonError`] when the input cannot be canonicalized."]
     pub fn digest_json(self, input: impl AsRef<[u8]>) -> Result<[u8; 32], CanonicalJsonError> {
         match self {
             Self::Legacy0 => {
@@ -293,19 +292,19 @@ impl HashProfile {
         }
     }
 
-    /// Hash bytes that have already been canonicalized for this profile.
-    ///
-    /// This method does not parse or validate `bytes`. Callers must obtain the
-    /// bytes from [`HashProfile::canonicalize_json`] or [`serialize`]. Norn1
-    /// hashes `NORN1_DOMAIN_TAG || bytes`; Legacy0 hashes `bytes` exactly.
+    #[doc = " Hash bytes that have already been canonicalized for this profile."]
+    #[doc = ""]
+    #[doc = " This method does not parse or validate `bytes`. Callers must obtain the"]
+    #[doc = " bytes from [`HashProfile::canonicalize_json`] or [`serialize`]. Norn1"]
+    #[doc = " hashes `NORN1_DOMAIN_TAG || bytes`; Legacy0 hashes `bytes` exactly."]
     #[must_use]
     pub fn hash_canonical_bytes(self, bytes: &[u8]) -> String {
         let digest = self.digest_canonical_bytes(bytes);
         hex::encode(&digest)
     }
 
-    /// Return the digest for bytes that have already been canonicalized for
-    /// this profile.
+    #[doc = " Return the digest for bytes that have already been canonicalized for"]
+    #[doc = " this profile."]
     #[must_use]
     pub fn digest_canonical_bytes(self, bytes: &[u8]) -> [u8; 32] {
         counters::bump(counters::Counter::Hashes);
@@ -324,19 +323,19 @@ impl Display for HashProfile {
     }
 }
 
-/// Compatibility hasher for the structured `norn-ir` Legacy0 commitments.
-///
-/// Each part is encoded as `SHA-256(label) || SHA-256(value)` and the final
-/// digest is unprefixed. This is the byte-for-byte scheme used by the private
-/// `StableHash` helper in `norn-ir`'s quantity-ledger boundary code. It is
-/// separate from Norn1 canonical JSON and exists so those existing commitments
-/// can be read without recomputation under a new profile.
+#[doc = " Compatibility hasher for the structured `norn-ir` Legacy0 commitments."]
+#[doc = ""]
+#[doc = " Each part is encoded as `SHA-256(label) || SHA-256(value)` and the final"]
+#[doc = " digest is unprefixed. This is the byte-for-byte scheme used by the private"]
+#[doc = " `StableHash` helper in `norn-ir`'s quantity-ledger boundary code. It is"]
+#[doc = " separate from Norn1 canonical JSON and exists so those existing commitments"]
+#[doc = " can be read without recomputation under a new profile."]
 pub struct LegacyStableHasher {
     hasher: Sha256,
 }
 
 impl LegacyStableHasher {
-    /// Start a Legacy0 structured commitment with its domain value.
+    #[doc = " Start a Legacy0 structured commitment with its domain value."]
     #[must_use]
     pub fn new(domain: &[u8]) -> Self {
         let mut hasher = Self {
@@ -346,27 +345,27 @@ impl LegacyStableHasher {
         hasher
     }
 
-    /// Add a marker part using the historical `marker` label.
+    #[doc = " Add a marker part using the historical `marker` label."]
     pub fn marker(&mut self, marker: &[u8]) {
         self.part(b"marker", marker);
     }
 
-    /// Add a UTF-8 text part with its caller-supplied label.
+    #[doc = " Add a UTF-8 text part with its caller-supplied label."]
     pub fn text(&mut self, label: &[u8], value: &str) {
         self.part(label, value.as_bytes());
     }
 
-    /// Add one byte with its caller-supplied label.
+    #[doc = " Add one byte with its caller-supplied label."]
     pub fn byte(&mut self, label: &[u8], value: u8) {
         self.part(label, &[value]);
     }
 
-    /// Add a big-endian `u64` with its caller-supplied label.
+    #[doc = " Add a big-endian `u64` with its caller-supplied label."]
     pub fn u64(&mut self, label: &[u8], value: u64) {
         self.part(label, value.to_be_bytes().as_slice());
     }
 
-    /// Finish the commitment as lower-case hexadecimal SHA-256.
+    #[doc = " Finish the commitment as lower-case hexadecimal SHA-256."]
     #[must_use]
     pub fn finish(self) -> String {
         counters::bump(counters::Counter::Hashes);
@@ -379,101 +378,101 @@ impl LegacyStableHasher {
     }
 }
 
-/// Return the complete profile registry.
+#[doc = " Return the complete profile registry."]
 #[must_use]
 pub const fn profile_registry() -> &'static [HashProfile] {
     HASH_PROFILE_REGISTRY
 }
 
-/// A parsed Norn1 JSON value.
-///
-/// Numbers are kept as normalized exact decimal strings rather than floating
-/// point values. Object keys and string values are NFC-normalized when a value
-/// is parsed or serialized.
+#[doc = " A parsed Norn1 JSON value."]
+#[doc = ""]
+#[doc = " Numbers are kept as normalized exact decimal strings rather than floating"]
+#[doc = " point values. Object keys and string values are NFC-normalized when a value"]
+#[doc = " is parsed or serialized."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JsonValue {
-    /// The JSON null value.
+    #[doc = " The JSON null value."]
     Null,
-    /// A JSON boolean.
+    #[doc = " A JSON boolean."]
     Bool(bool),
-    /// An exact decimal JSON number in Norn1 form ([`parse_json_tokens`]:
-    /// the number token as written).
+    #[doc = " An exact decimal JSON number in Norn1 form ([`parse_json_tokens`]:"]
+    #[doc = " the number token as written)."]
     Number(String),
-    /// A Unicode JSON string.
+    #[doc = " A Unicode JSON string."]
     String(String),
-    /// An ordered JSON array.
+    #[doc = " An ordered JSON array."]
     Array(Vec<JsonValue>),
-    /// A JSON object. Keys are unique in this representation.
+    #[doc = " A JSON object. Keys are unique in this representation."]
     Object(BTreeMap<String, JsonValue>),
 }
 
-/// Errors returned while parsing, canonicalizing, or hashing JSON.
+#[doc = " Errors returned while parsing, canonicalizing, or hashing JSON."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CanonicalJsonError {
-    /// The input was not valid UTF-8.
+    #[doc = " The input was not valid UTF-8."]
     InvalidUtf8 {
-        /// The first byte that could not be decoded.
+        #[doc = " The first byte that could not be decoded."]
         offset: usize,
     },
-    /// The input was not valid JSON.
+    #[doc = " The input was not valid JSON."]
     InvalidJson {
-        /// The byte offset at which parsing stopped.
+        #[doc = " The byte offset at which parsing stopped."]
         offset: usize,
-        /// A stable, human-readable error description.
+        #[doc = " A stable, human-readable error description."]
         message: String,
     },
-    /// An object contained duplicate keys, including keys that collide after
-    /// NFC normalization.
+    #[doc = " An object contained duplicate keys, including keys that collide after"]
+    #[doc = " NFC normalization."]
     DuplicateKey {
-        /// The normalized duplicate key.
+        #[doc = " The normalized duplicate key."]
         key: String,
-        /// The byte offset of the duplicate key.
+        #[doc = " The byte offset of the duplicate key."]
         offset: usize,
     },
-    /// A non-finite number was supplied to the Norn1 serializer.
+    #[doc = " A non-finite number was supplied to the Norn1 serializer."]
     NonFiniteNumber {
-        /// The supplied spelling.
+        #[doc = " The supplied spelling."]
         value: String,
-        /// The byte offset of the value when parsing source JSON.
+        #[doc = " The byte offset of the value when parsing source JSON."]
         offset: usize,
     },
-    /// A number did not follow the JSON decimal grammar.
+    #[doc = " A number did not follow the JSON decimal grammar."]
     InvalidDecimal {
-        /// The supplied spelling.
+        #[doc = " The supplied spelling."]
         value: String,
-        /// The byte offset of the value when parsing source JSON.
+        #[doc = " The byte offset of the value when parsing source JSON."]
         offset: usize,
     },
-    /// A decimal exponent or expansion could not be represented safely.
+    #[doc = " A decimal exponent or expansion could not be represented safely."]
     NumberTooLarge {
-        /// The supplied spelling.
+        #[doc = " The supplied spelling."]
         value: String,
-        /// The byte offset of the value when parsing source JSON.
+        #[doc = " The byte offset of the value when parsing source JSON."]
         offset: usize,
     },
-    /// A JSON value exceeded the profile's recursive nesting limit.
+    #[doc = " A JSON value exceeded the profile's recursive nesting limit."]
     NestingTooDeep {
-        /// The attempted depth, counting the root value as zero.
+        #[doc = " The attempted depth, counting the root value as zero."]
         depth: usize,
-        /// The maximum permitted depth.
+        #[doc = " The maximum permitted depth."]
         limit: usize,
-        /// The byte offset of the attempted value, or zero for programmatic values.
+        #[doc = " The byte offset of the attempted value, or zero for programmatic values."]
         offset: usize,
     },
-    /// Legacy0 could not parse its input with Serde JSON.
+    #[doc = " Legacy0 could not parse its input with Serde JSON."]
     LegacyParse {
-        /// The parser's error description.
+        #[doc = " The parser's error description."]
         message: String,
     },
-    /// Legacy0 could not serialize its normalized Serde value.
+    #[doc = " Legacy0 could not serialize its normalized Serde value."]
     LegacySerialize {
-        /// The serializer's error description.
+        #[doc = " The serializer's error description."]
         message: String,
     },
-    /// A typed value could not be serialized to JSON
-    /// ([`canonical_json_of`] or [`serialize_json_verbatim`]).
+    #[doc = " A typed value could not be serialized to JSON"]
+    #[doc = " ([`canonical_json_of`] or [`serialize_json_verbatim`])."]
     Serialize {
-        /// The serializer's error description.
+        #[doc = " The serializer's error description."]
         message: String,
     },
 }
@@ -550,63 +549,63 @@ fn parse_with(bytes: &[u8], mode: ParseMode) -> Result<JsonValue, CanonicalJsonE
     Parser::new(text, mode).parse_document()
 }
 
-/// Parse and normalize one Norn1 JSON document.
-///
-/// # Errors
-///
-/// Returns [`CanonicalJsonError`] for invalid UTF-8, invalid JSON, duplicate
-/// keys, non-finite numbers, or an unsupported exact decimal.
+#[doc = " Parse and normalize one Norn1 JSON document."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns [`CanonicalJsonError`] for invalid UTF-8, invalid JSON, duplicate"]
+#[doc = " keys, non-finite numbers, or an unsupported exact decimal."]
 pub fn parse(input: impl AsRef<[u8]>) -> Result<JsonValue, CanonicalJsonError> {
     parse_with(input.as_ref(), ParseMode::Canonical)
 }
 
-/// Parse one JSON document like [`parse`], with numbers normalized to exact
-/// Norn1 decimal strings, but strings and object keys kept verbatim (no NFC
-/// normalization): the exact ingress parse for runtime values, which
-/// must not change user text. Hash the result with [`serialize`] for Norn1,
-/// which normalizes. Exact-byte commitments instead retain the original input
-/// or [`serialize_json_verbatim`] output; this parser validates those bytes,
-/// but its normalized numbers must not replace the commitment's bytes.
-///
-/// # Errors
-///
-/// Returns the same errors as [`parse`].
+#[doc = " Parse one JSON document like [`parse`], with numbers normalized to exact"]
+#[doc = " Norn1 decimal strings, but strings and object keys kept verbatim (no NFC"]
+#[doc = " normalization): the exact ingress parse for runtime values, which"]
+#[doc = " must not change user text. Hash the result with [`serialize`] for Norn1,"]
+#[doc = " which normalizes. Exact-byte commitments instead retain the original input"]
+#[doc = " or [`serialize_json_verbatim`] output; this parser validates those bytes,"]
+#[doc = " but its normalized numbers must not replace the commitment's bytes."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns the same errors as [`parse`]."]
 pub fn parse_json_verbatim(input: impl AsRef<[u8]>) -> Result<JsonValue, CanonicalJsonError> {
     parse_with(input.as_ref(), ParseMode::VerbatimStrings)
 }
 
-/// Parse one JSON document like [`parse_json_verbatim`], but with every
-/// [`JsonValue::Number`] the validated number token exactly as written, not
-/// expanded to a Norn1 decimal: the read for a consumer that parses numbers
-/// itself (JCS's binary64 read), so an exponent such as `1e-1048576`
-/// is never expanded and so never meets [`MAX_CANONICAL_NUMBER_BYTES`].
-/// Duplicate member names are refused as by [`parse`].
-///
-/// # Errors
-///
-/// Returns the same errors as [`parse`], except a number's exact expansion.
+#[doc = " Parse one JSON document like [`parse_json_verbatim`], but with every"]
+#[doc = " [`JsonValue::Number`] the validated number token exactly as written, not"]
+#[doc = " expanded to a Norn1 decimal: the read for a consumer that parses numbers"]
+#[doc = " itself (JCS's binary64 read), so an exponent such as `1e-1048576`"]
+#[doc = " is never expanded and so never meets [`MAX_CANONICAL_NUMBER_BYTES`]."]
+#[doc = " Duplicate member names are refused as by [`parse`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns the same errors as [`parse`], except a number's exact expansion."]
 pub fn parse_json_tokens(input: impl AsRef<[u8]>) -> Result<JsonValue, CanonicalJsonError> {
     parse_with(input.as_ref(), ParseMode::RawTokens)
 }
 
-/// Encode a typed value as compact Serde JSON for an exact-byte commitment.
-///
-/// This preserves the existing `serde_json::to_vec` representation, including
-/// typed field order, the active map backend, Unicode spelling, numeric tokens
-/// and escaping. It does not apply Norn1 normalization or add a hash domain.
-/// Unlike [`canonical_json_of`], its bytes may depend on Serde JSON features.
-/// It preserves the typed serialization, not the original source document's
-/// whitespace, escape spelling or number spelling lost during deserialization.
-///
-/// Callers retain their existing byte budgets and [`parse_json_verbatim`]
-/// validation before committing these bytes: this function adds no validation,
-/// number/depth limits or refusal policy. Use [`canonical_json_of`] for ordinary
-/// Norn1 identities; use this path only when the commitment requires the exact
-/// typed representation rather than Norn1 equivalence.
-///
-/// # Errors
-///
-/// Returns [`CanonicalJsonError::Serialize`] if Serde JSON cannot encode the value.
+#[doc = " Encode a typed value as compact Serde JSON for an exact-byte commitment."]
+#[doc = ""]
+#[doc = " This preserves the existing `serde_json::to_vec` representation, including"]
+#[doc = " typed field order, the active map backend, Unicode spelling, numeric tokens"]
+#[doc = " and escaping. It does not apply Norn1 normalization or add a hash domain."]
+#[doc = " Unlike [`canonical_json_of`], its bytes may depend on Serde JSON features."]
+#[doc = " It preserves the typed serialization, not the original source document's"]
+#[doc = " whitespace, escape spelling or number spelling lost during deserialization."]
+#[doc = ""]
+#[doc = " Callers retain their existing byte budgets and [`parse_json_verbatim`]"]
+#[doc = " validation before committing these bytes: this function adds no validation,"]
+#[doc = " number/depth limits or refusal policy. Use [`canonical_json_of`] for ordinary"]
+#[doc = " Norn1 identities; use this path only when the commitment requires the exact"]
+#[doc = " typed representation rather than Norn1 equivalence."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns [`CanonicalJsonError::Serialize`] if Serde JSON cannot encode the value."]
 pub fn serialize_json_verbatim<T: Serialize + ?Sized>(
     value: &T,
 ) -> Result<Vec<u8>, CanonicalJsonError> {
@@ -615,15 +614,15 @@ pub fn serialize_json_verbatim<T: Serialize + ?Sized>(
     })
 }
 
-/// Sort generated JSON object keys without normalizing Unicode or number tokens.
-///
-/// PROOF-BIND-1: generated commitments have identical bytes under either Serde
-/// map backend. Arrays retain order; strings retain their exact Unicode spelling,
-/// and numbers retain the serialized token, without floating-point conversion.
-/// This is distinct from Norn1 equivalence and from raw source-byte commitments.
-///
-/// # Errors
-/// Returns serialization errors or the validation errors of [`parse_json_tokens`].
+#[doc = " Sort generated JSON object keys without normalizing Unicode or number tokens."]
+#[doc = ""]
+#[doc = " PROOF-BIND-1: generated commitments have identical bytes under either Serde"]
+#[doc = " map backend. Arrays retain order; strings retain their exact Unicode spelling,"]
+#[doc = " and numbers retain the serialized token, without floating-point conversion."]
+#[doc = " This is distinct from Norn1 equivalence and from raw source-byte commitments."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns serialization errors or the validation errors of [`parse_json_tokens`]."]
 pub fn canonical_json_exact_of<T: Serialize + ?Sized>(
     value: &T,
 ) -> Result<Vec<u8>, CanonicalJsonError> {
@@ -635,15 +634,15 @@ pub fn canonical_json_exact_of<T: Serialize + ?Sized>(
     Ok(output.into_bytes())
 }
 
-/// Stream the same JSON bytes as [`serialize_json_verbatim`] into a writer.
-///
-/// This preserves Serde JSON's write boundaries so budget writers can refuse
-/// oversized input without allocating the full encoded value.
-///
-/// # Errors
-///
-/// Returns the serialization or writer error, including any budget refusal.
-/// Writes completed before an error remain charged by the writer.
+#[doc = " Stream the same JSON bytes as [`serialize_json_verbatim`] into a writer."]
+#[doc = ""]
+#[doc = " This preserves Serde JSON's write boundaries so budget writers can refuse"]
+#[doc = " oversized input without allocating the full encoded value."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns the serialization or writer error, including any budget refusal."]
+#[doc = " Writes completed before an error remain charged by the writer."]
 pub fn meter_json_verbatim<W: std::io::Write, T: Serialize + ?Sized>(
     writer: W,
     value: &T,
@@ -651,21 +650,21 @@ pub fn meter_json_verbatim<W: std::io::Write, T: Serialize + ?Sized>(
     serde_json::to_writer(writer, value)
 }
 
-/// Alias for [`parse`].
-///
-/// # Errors
-///
-/// Returns the same errors as [`parse`].
+#[doc = " Alias for [`parse`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns the same errors as [`parse`]."]
 pub fn parse_json(input: impl AsRef<[u8]>) -> Result<JsonValue, CanonicalJsonError> {
     parse(input)
 }
 
-/// Serialize a parsed or programmatically constructed value using Norn1.
-///
-/// # Errors
-///
-/// Returns [`CanonicalJsonError`] when a programmatically supplied number is
-/// not a valid finite JSON decimal or when normalized object keys collide.
+#[doc = " Serialize a parsed or programmatically constructed value using Norn1."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns [`CanonicalJsonError`] when a programmatically supplied number is"]
+#[doc = " not a valid finite JSON decimal or when normalized object keys collide."]
 pub fn serialize(value: &JsonValue) -> Result<Vec<u8>, CanonicalJsonError> {
     let mut output = String::new();
     let mut number_bytes = 0;
@@ -673,20 +672,20 @@ pub fn serialize(value: &JsonValue) -> Result<Vec<u8>, CanonicalJsonError> {
     Ok(output.into_bytes())
 }
 
-/// Alias for [`serialize`].
-///
-/// # Errors
-///
-/// Returns the same errors as [`serialize`].
+#[doc = " Alias for [`serialize`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns the same errors as [`serialize`]."]
 pub fn serialize_json(value: &JsonValue) -> Result<Vec<u8>, CanonicalJsonError> {
     serialize(value)
 }
 
-/// Parse and serialize one document using Norn1.
-///
-/// # Errors
-///
-/// Returns the same errors as [`parse`] and [`serialize`].
+#[doc = " Parse and serialize one document using Norn1."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns the same errors as [`parse`] and [`serialize`]."]
 pub fn canonicalize_json(input: impl AsRef<[u8]>) -> Result<Vec<u8>, CanonicalJsonError> {
     let input = input.as_ref();
     let value = parse(input)?;
@@ -696,25 +695,25 @@ pub fn canonicalize_json(input: impl AsRef<[u8]>) -> Result<Vec<u8>, CanonicalJs
     Ok(output.into_bytes())
 }
 
-/// Norn1 canonical bytes of a typed value.
-///
-/// The value is encoded with Serde JSON and then parsed and re-serialized under
-/// Norn1 (sorted keys, NFC strings, exact numbers), so the bytes never depend
-/// on `serde_json`'s map backend. `preserve_order` (insertion order) is
-/// feature-unified into any build that links `cedar-policy`. This is
-/// the typed serialization path for Norn1 hashes. Existing exact-byte
-/// commitments instead use [`serialize_json_verbatim`], also owned by this
-/// crate; the skeleton guard rejects raw Serde JSON byte encodings elsewhere.
-///
-/// # Errors
-///
-/// [`CanonicalJsonError::Serialize`] if Serde JSON cannot encode the value,
-/// or any Norn1 canonicalization error (for example a non-finite number).
-///
-/// # Panics
-///
-/// Debug builds only: if the direct encoding and the text path ever produce
-/// different bytes (INGEST-CANONICAL-ONCE-1), which is a bug in this crate.
+#[doc = " Norn1 canonical bytes of a typed value."]
+#[doc = ""]
+#[doc = " The value is encoded with Serde JSON and then parsed and re-serialized under"]
+#[doc = " Norn1 (sorted keys, NFC strings, exact numbers), so the bytes never depend"]
+#[doc = " on `serde_json`'s map backend. `preserve_order` (insertion order) is"]
+#[doc = " feature-unified into any build that links `cedar-policy`. This is"]
+#[doc = " the typed serialization path for Norn1 hashes. Existing exact-byte"]
+#[doc = " commitments instead use [`serialize_json_verbatim`], also owned by this"]
+#[doc = " crate; the skeleton guard rejects raw Serde JSON byte encodings elsewhere."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " [`CanonicalJsonError::Serialize`] if Serde JSON cannot encode the value,"]
+#[doc = " or any Norn1 canonicalization error (for example a non-finite number)."]
+#[doc = ""]
+#[doc = " # Panics"]
+#[doc = ""]
+#[doc = " Debug builds only: if the direct encoding and the text path ever produce"]
+#[doc = " different bytes (INGEST-CANONICAL-ONCE-1), which is a bug in this crate."]
 pub fn canonical_json_of<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, CanonicalJsonError> {
     if let Some(bytes) = direct::stream_to_vec(value) {
         #[cfg(debug_assertions)]
@@ -728,7 +727,7 @@ pub fn canonical_json_of<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, Ca
     canonical_json_of_text(value)
 }
 
-/// [`canonical_json_of`] through Serde JSON text: encode, parse, re-serialize.
+#[doc = " [`canonical_json_of`] through Serde JSON text: encode, parse, re-serialize."]
 fn canonical_json_of_text<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, CanonicalJsonError> {
     let bytes = serde_json::to_vec(value).map_err(|error| CanonicalJsonError::Serialize {
         message: error.to_string(),
@@ -736,14 +735,14 @@ fn canonical_json_of_text<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, C
     canonicalize_json(bytes)
 }
 
-/// Raw SHA-256 digest of `profile`'s canonical JSON for `value`, streaming
-/// directly into a [`Sha256Sink`] without materializing canonical JSON bytes
-/// or an intermediate value tree under [`HashProfile::Norn1`].
-///
-/// # Errors
-///
-/// As [`canonical_json_of`] for [`HashProfile::Norn1`], or
-/// [`legacy_canonicalize_json`] for [`HashProfile::Legacy0`].
+#[doc = " Raw SHA-256 digest of `profile`'s canonical JSON for `value`, streaming"]
+#[doc = " directly into a [`Sha256Sink`] without materializing canonical JSON bytes"]
+#[doc = " or an intermediate value tree under [`HashProfile::Norn1`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " As [`canonical_json_of`] for [`HashProfile::Norn1`], or"]
+#[doc = " [`legacy_canonicalize_json`] for [`HashProfile::Legacy0`]."]
 pub fn digest_of<T: Serialize + ?Sized>(
     profile: HashProfile,
     value: &T,
@@ -784,12 +783,12 @@ pub fn digest_of<T: Serialize + ?Sized>(
     }
 }
 
-/// Raw SHA-256 digest of `domain || canonical_json_of(value)`, streamed
-/// directly without materializing canonical JSON bytes or an intermediate tree.
-///
-/// # Errors
-///
-/// As [`canonical_json_of`].
+#[doc = " Raw SHA-256 digest of `domain || canonical_json_of(value)`, streamed"]
+#[doc = " directly without materializing canonical JSON bytes or an intermediate tree."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " As [`canonical_json_of`]."]
 pub fn domain_digest_of<T: Serialize + ?Sized>(
     domain: &[u8],
     value: &T,
@@ -823,15 +822,15 @@ pub fn domain_digest_of<T: Serialize + ?Sized>(
     Ok(hasher.finalize().into())
 }
 
-/// Lower-case hexadecimal SHA-256 of `domain || canonical_json_of(value)`.
-///
-/// `domain` is the caller's own separator (for example
-/// `b"norn.action-effect.v1\0"`); the Norn1 profile tag is not added, so the
-/// separator alone names the commitment.
-///
-/// # Errors
-///
-/// As [`canonical_json_of`].
+#[doc = " Lower-case hexadecimal SHA-256 of `domain || canonical_json_of(value)`."]
+#[doc = ""]
+#[doc = " `domain` is the caller's own separator (for example"]
+#[doc = " `b\"norn.action-effect.v1\\0\"`); the Norn1 profile tag is not added, so the"]
+#[doc = " separator alone names the commitment."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " As [`canonical_json_of`]."]
 pub fn domain_hash_hex<T: Serialize + ?Sized>(
     domain: &[u8],
     value: &T,
@@ -840,12 +839,12 @@ pub fn domain_hash_hex<T: Serialize + ?Sized>(
     Ok(hex::encode(&digest))
 }
 
-/// Hash one JSON document using an explicit profile.
-///
-/// # Errors
-///
-/// Returns [`CanonicalJsonError`] when the selected profile cannot
-/// canonicalize the input.
+#[doc = " Hash one JSON document using an explicit profile."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns [`CanonicalJsonError`] when the selected profile cannot"]
+#[doc = " canonicalize the input."]
 pub fn hash_json(
     profile: HashProfile,
     input: impl AsRef<[u8]>,
@@ -853,14 +852,14 @@ pub fn hash_json(
     profile.hash_json(input)
 }
 
-/// Apply the historical artifact null pruning, key ordering, and compact
-/// Serde JSON serialization used by Legacy0.
-///
-/// # Errors
-///
-/// Returns [`CanonicalJsonError::LegacyParse`] or
-/// [`CanonicalJsonError::LegacySerialize`] when Serde JSON rejects the input
-/// or cannot serialize the normalized value.
+#[doc = " Apply the historical artifact null pruning, key ordering, and compact"]
+#[doc = " Serde JSON serialization used by Legacy0."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns [`CanonicalJsonError::LegacyParse`] or"]
+#[doc = " [`CanonicalJsonError::LegacySerialize`] when Serde JSON rejects the input"]
+#[doc = " or cannot serialize the normalized value."]
 pub fn legacy_canonicalize_json(input: &[u8]) -> Result<Vec<u8>, CanonicalJsonError> {
     let value = serde_json::from_slice::<serde_json::Value>(input).map_err(|error| {
         CanonicalJsonError::LegacyParse {
@@ -870,33 +869,33 @@ pub fn legacy_canonicalize_json(input: &[u8]) -> Result<Vec<u8>, CanonicalJsonEr
     number::legacy_canonicalize(value, NumberOrigin::Parsed)
 }
 
-/// Apply the historical Legacy0 transformation to an in-memory Serde JSON
-/// value.
-///
-/// Numbers keep the value they were constructed with
-/// ([`JsonNumber::from_serde`]), so a value built with `Number::from_f64`,
-/// `json!`, or `serde_json::to_value` hashes identically whether or not
-/// `serde_json/arbitrary_precision` is enabled. For JSON text use
-/// [`legacy_canonicalize_json`], which reproduces the historical parse. A
-/// value produced by `serde_json::from_slice` under `arbitrary_precision`
-/// and passed here is treated as constructed and can differ by one bit from
-/// the historical parse on near-halfway literals.
-///
-/// # Errors
-///
-/// Returns [`CanonicalJsonError::LegacyParse`] if the value contains a
-/// number that is not a finite binary64 value, or
-/// [`CanonicalJsonError::NestingTooDeep`] if nesting exceeds
-/// [`MAX_JSON_NESTING_DEPTH`].
+#[doc = " Apply the historical Legacy0 transformation to an in-memory Serde JSON"]
+#[doc = " value."]
+#[doc = ""]
+#[doc = " Numbers keep the value they were constructed with"]
+#[doc = " ([`JsonNumber::from_serde`]), so a value built with `Number::from_f64`,"]
+#[doc = " `json!`, or `serde_json::to_value` hashes identically whether or not"]
+#[doc = " `serde_json/arbitrary_precision` is enabled. For JSON text use"]
+#[doc = " [`legacy_canonicalize_json`], which reproduces the historical parse. A"]
+#[doc = " value produced by `serde_json::from_slice` under `arbitrary_precision`"]
+#[doc = " and passed here is treated as constructed and can differ by one bit from"]
+#[doc = " the historical parse on near-halfway literals."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns [`CanonicalJsonError::LegacyParse`] if the value contains a"]
+#[doc = " number that is not a finite binary64 value, or"]
+#[doc = " [`CanonicalJsonError::NestingTooDeep`] if nesting exceeds"]
+#[doc = " [`MAX_JSON_NESTING_DEPTH`]."]
 pub fn legacy_canonicalize_value(value: &serde_json::Value) -> Result<Vec<u8>, CanonicalJsonError> {
     number::legacy_canonicalize(value.clone(), NumberOrigin::Constructed)
 }
 
-/// Hash an already parsed Serde JSON value using Legacy0.
-///
-/// # Errors
-///
-/// Returns the same serialization errors as [`legacy_canonicalize_value`].
+#[doc = " Hash an already parsed Serde JSON value using Legacy0."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns the same serialization errors as [`legacy_canonicalize_value`]."]
 pub fn legacy_hash_value(value: &serde_json::Value) -> Result<String, CanonicalJsonError> {
     let bytes = legacy_canonicalize_value(value)?;
     Ok(HashProfile::Legacy0.hash_canonical_bytes(bytes.as_slice()))
@@ -907,7 +906,7 @@ struct Parser<'a> {
     input: &'a [u8],
     position: usize,
     mode: ParseMode,
-    /// Cumulative expanded decimal bytes parsed in this document.
+    #[doc = " Cumulative expanded decimal bytes parsed in this document."]
     number_bytes: usize,
 }
 
@@ -1319,8 +1318,8 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Fast NFC check with an `is_ascii` short-circuit (every ASCII string is
-/// already in Unicode NFC).
+#[doc = " Fast NFC check with an `is_ascii` short-circuit (every ASCII string is"]
+#[doc = " already in Unicode NFC)."]
 #[inline]
 pub(crate) fn is_nfc(value: &str) -> bool {
     value.is_ascii()
@@ -1328,7 +1327,7 @@ pub(crate) fn is_nfc(value: &str) -> bool {
             == unicode_normalization::IsNormalized::Yes
 }
 
-/// [`nfc`] without copying text that is already in NFC (nearly all of it).
+#[doc = " [`nfc`] without copying text that is already in NFC (nearly all of it)."]
 pub(crate) fn nfc_borrowed(value: &str) -> std::borrow::Cow<'_, str> {
     if is_nfc(value) {
         return std::borrow::Cow::Borrowed(value);
@@ -1336,44 +1335,44 @@ pub(crate) fn nfc_borrowed(value: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(value.nfc().collect())
 }
 
-/// Fast NFC check with an `is_ascii` short-circuit (every ASCII string is
-/// already in Unicode NFC).
+#[doc = " Fast NFC check with an `is_ascii` short-circuit (every ASCII string is"]
+#[doc = " already in Unicode NFC)."]
 #[inline]
 #[must_use]
 pub fn is_nfc_str(value: &str) -> bool {
     is_nfc(value)
 }
 
-/// Borrowed NFC normalization: avoids copying text that is already in NFC.
+#[doc = " Borrowed NFC normalization: avoids copying text that is already in NFC."]
 #[inline]
 #[must_use]
 pub fn nfc_cow(value: &str) -> std::borrow::Cow<'_, str> {
     nfc_borrowed(value)
 }
 
-/// Write `value`'s Norn1 canonical JSON string (NFC, quoted, escaped) into any
-/// [`CanonicalSink`].
+#[doc = " Write `value`'s Norn1 canonical JSON string (NFC, quoted, escaped) into any"]
+#[doc = " [`CanonicalSink`]."]
 #[inline]
 pub fn write_canonical_str<S: CanonicalSink>(value: &str, sink: &mut S) {
     write_string(value, sink);
 }
 
-/// Write an already-NFC string as a quoted, escaped JSON string into any
-/// [`CanonicalSink`].
+#[doc = " Write an already-NFC string as a quoted, escaped JSON string into any"]
+#[doc = " [`CanonicalSink`]."]
 #[inline]
 pub fn write_canonical_str_raw<S: CanonicalSink>(value: &str, sink: &mut S) {
     write_string_raw(value, sink);
 }
 
-/// Append `value`'s Norn1 canonical JSON string (NFC, quoted, escaped) to
-/// `output`: the bytes [`canonical_json_of`] writes for a string, for a caller
-/// that composes canonical text from parts without copying them first.
+#[doc = " Append `value`'s Norn1 canonical JSON string (NFC, quoted, escaped) to"]
+#[doc = " `output`: the bytes [`canonical_json_of`] writes for a string, for a caller"]
+#[doc = " that composes canonical text from parts without copying them first."]
 pub fn write_canonical_string(value: &str, output: &mut String) {
     write_string(value, output);
 }
 
-/// Unicode Normalization Form C of `value`: the form Norn1 canonicalizes
-/// strings to, also an `EntityIR` v2 identity-key normalization step.
+#[doc = " Unicode Normalization Form C of `value`: the form Norn1 canonicalizes"]
+#[doc = " strings to, also an `EntityIR` v2 identity-key normalization step."]
 #[must_use]
 pub fn nfc(value: &str) -> String {
     if is_nfc(value) {
@@ -1382,8 +1381,8 @@ pub fn nfc(value: &str) -> String {
     value.nfc().collect()
 }
 
-/// Unicode Normalization Form KC (compatibility composition) of `value`: an
-/// `EntityIR` v2 identity-key normalization step.
+#[doc = " Unicode Normalization Form KC (compatibility composition) of `value`: an"]
+#[doc = " `EntityIR` v2 identity-key normalization step."]
 #[must_use]
 pub fn nfkc(value: &str) -> String {
     value.nfkc().collect()
@@ -1486,9 +1485,9 @@ fn decimal_parts(raw: &str, offset: usize) -> Result<DecimalParts<'_>, Canonical
     })
 }
 
-/// Whether `raw` is already a Norn1-canonical integer or fractional decimal
-/// string (`"0"`, optional `'-'` + `[1-9][0-9]*`, or optional `'-'` +
-/// `("0" | [1-9][0-9]*)` + `'.'` + `[0-9]*[1-9]`).
+#[doc = " Whether `raw` is already a Norn1-canonical integer or fractional decimal"]
+#[doc = " string (`\"0\"`, optional `'-'` + `[1-9][0-9]*`, or optional `'-'` +"]
+#[doc = " `(\"0\" | [1-9][0-9]*)` + `'.'` + `[0-9]*[1-9]`)."]
 pub(crate) fn is_canonical_number(raw: &str) -> bool {
     if raw == "0" {
         return true;
@@ -1861,7 +1860,7 @@ pub(crate) fn write_string_raw<S: CanonicalSink>(value: &str, output: &mut S) {
     output.push_char('"');
 }
 
-/// One character [`write_string`] escapes.
+#[doc = " One character [`write_string`] escapes."]
 fn write_escaped<S: CanonicalSink>(character: char, output: &mut S) {
     match character {
         '"' => output.push_str("\\\""),
@@ -2012,9 +2011,9 @@ mod tests {
     }
 }
 
-/// INGEST-CANONICAL-ONCE-1: the direct encoding agrees with the text path on
-/// every value it accepts, and declines nothing the text path would accept
-/// differently.
+#[doc = " INGEST-CANONICAL-ONCE-1: the direct encoding agrees with the text path on"]
+#[doc = " every value it accepts, and declines nothing the text path would accept"]
+#[doc = " differently."]
 #[cfg(test)]
 mod direct_equivalence {
     #![allow(clippy::unwrap_used, clippy::expect_used, reason = "equivalence test")]
@@ -2031,8 +2030,8 @@ mod direct_equivalence {
 
     use super::{canonical_json_of, canonical_json_of_text, direct, domain_hash_hex};
 
-    /// Where the direct path answers, the text path answers the same bytes;
-    /// where the direct encoding declines, the text path decides.
+    #[doc = " Where the direct path answers, the text path answers the same bytes;"]
+    #[doc = " where the direct encoding declines, the text path decides."]
     fn agrees<T: Serialize + ?Sized>(value: &T) -> bool {
         let text = canonical_json_of_text(value);
         let Some(bytes) = direct::stream_to_vec(value) else {
@@ -2080,7 +2079,7 @@ mod direct_equivalence {
     #[derive(Serialize)]
     struct Wrapper(String);
 
-    /// A map that writes one key twice.
+    #[doc = " A map that writes one key twice."]
     struct Repeated;
 
     impl Serialize for Repeated {
@@ -2205,7 +2204,7 @@ mod direct_equivalence {
         .max_leaves(48)
     }
 
-    /// The string writer as it was: NFC, then one character at a time.
+    #[doc = " The string writer as it was: NFC, then one character at a time."]
     fn write_string_by_character(value: &str) -> String {
         let mut output = String::from("\"");
         for character in super::nfc(value).chars() {

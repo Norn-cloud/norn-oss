@@ -1,5 +1,5 @@
-//! Conversion between Ring-0 [`norn_core::Value`]s and persisted
-//! [`norn_ir::RuntimeValue`]s for v2 actions and laws, plus IR JSON decoding.
+#![doc = " Conversion between Ring-0 [`norn_core::Value`]s and persisted"]
+#![doc = " [`norn_ir::RuntimeValue`]s for v2 actions and laws, plus IR JSON decoding."]
 
 use std::collections::BTreeMap;
 
@@ -15,7 +15,7 @@ const NANOS_PER_SEC: i128 = 1_000_000_000;
 const SECS_PER_DAY: i128 = 86_400;
 const NANOS_PER_DAY: i128 = SECS_PER_DAY * NANOS_PER_SEC;
 
-/// Convert an evaluated [`Value`] into its persisted [`RuntimeValue`] form.
+#[doc = " Convert an evaluated [`Value`] into its persisted [`RuntimeValue`] form."]
 pub(super) fn runtime<X>(value: &Value, ty: &CoreType) -> Result<RuntimeValue, Refused<X>> {
     let fail = || unwired("a v2 value has no stored form");
     match (value, ty) {
@@ -73,7 +73,7 @@ pub(super) fn runtime<X>(value: &Value, ty: &CoreType) -> Result<RuntimeValue, R
     }
 }
 
-/// The type of a present value of `ty`.
+#[doc = " The type of a present value of `ty`."]
 pub(crate) fn present(ty: &CoreType) -> &CoreType {
     match ty {
         CoreType::Option { inner } => inner,
@@ -93,7 +93,7 @@ pub(crate) fn present(ty: &CoreType) -> &CoreType {
     }
 }
 
-/// Format signed Unix-epoch nanoseconds as canonical RFC 3339 UTC.
+#[doc = " Format signed Unix-epoch nanoseconds as canonical RFC 3339 UTC."]
 fn format_instant_nanos(nanos: i128) -> Option<String> {
     let days = i64::try_from(nanos.div_euclid(NANOS_PER_DAY)).ok()?;
     let rem_day = nanos.rem_euclid(NANOS_PER_DAY);
@@ -134,10 +134,10 @@ pub(in crate::action_commit) fn format_duration_nanos(nanos: i128) -> String {
     }
 }
 
-/// Decode typed data from IR JSON, keeping every exact integer an integer.
-///
-/// # Errors
-/// The value does not have the shape of `T`.
+#[doc = " Decode typed data from IR JSON, keeping every exact integer an integer."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " The value does not have the shape of `T`."]
 pub(super) fn decode<T: DeserializeOwned>(value: JsonValue) -> Result<T, String> {
     T::deserialize(value.into_deserializer()).map_err(|e: serde::de::value::Error| e.to_string())
 }

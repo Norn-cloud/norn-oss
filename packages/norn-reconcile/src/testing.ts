@@ -1,13 +1,3 @@
-/**
- * Provider integration test harness for `@norn/reconcile`:
- * - `makeWorktreeStageName`: collision-free worktree-safe stage naming
- * - `withScratchStack`: durable per-test scratch stack with per-scratch `Semaphore`
- *   preventing timeout/teardown races and guaranteed `Effect.ensuring(destroy)` cleanup
- * - `createTestHarness`: batteries-included harness wiring state store, encryption,
- *   provider registry, event collection, scratch stacks, and crash simulation
- * - `makeFaultInjectingStateStore` & `simulateCheckpointCrashes`: deterministic
- *   fault-injection crash & recovery simulator across every `ResourceState` checkpoint transition
- */
 import { Cause, Data, Effect, Exit, Layer, Random, Ref, Semaphore } from "effect"
 import { applyPlan, type ApplyOptions, type ApplyResult } from "./apply.ts"
 import type { ProviderInput } from "./builders.ts"
@@ -45,13 +35,9 @@ import {
 
 export interface WorktreeStageNameOptions {
   readonly prefix?: string | undefined
-  /** Worktree path, branch, or checkout identifier hashed into the stage name. */
   readonly worktree?: string | undefined
-  /** Test or scenario name sanitized into the stage slug. */
   readonly testName?: string | undefined
-  /** Optional explicit nonce (when omitted, generated via Effect `Random`). */
   readonly nonce?: string | undefined
-  /** Maximum total stage name length (default: 48). */
   readonly maxLength?: number | undefined
 }
 
@@ -79,10 +65,6 @@ function shortHash(value: unknown, length: number): string {
   return hex.slice(0, length)
 }
 
-/**
- * Generate a DNS/cloud-safe, worktree-isolated scratch stage name using Effect's `Random`
- * (deterministic under `Random.withSeed`) and a SHA-256 worktree hash.
- */
 export function makeWorktreeStageName(
   options: WorktreeStageNameOptions = {},
 ): Effect.Effect<string> {
@@ -113,15 +95,11 @@ export function makeWorktreeStageName(
 
 export interface ScratchStackOptions {
   readonly stack?: string | undefined
-  /** Explicit stage name; when omitted, generated via `makeWorktreeStageName`. */
   readonly stage?: string | undefined
   readonly worktree?: string | undefined
   readonly testName?: string | undefined
-  /** Automatically destroy any remaining rows on exit (default: true). */
   readonly autoDestroy?: boolean | undefined
-  /** Default `ApplyOptions` forwarded to `apply` and teardown `destroy`. */
   readonly applyOptions?: ApplyOptions | undefined
-  /** Optional observer invoked if teardown destroy encounters an error during a failing test. */
   readonly onTeardownError?: ((cause: Cause.Cause<unknown>) => Effect.Effect<void>) | undefined
 }
 
@@ -129,7 +107,6 @@ export interface ScratchStackHandle {
   readonly stack: string
   readonly stage: string
   readonly scope: StateScope
-  /** Read-only plan without acquiring the mutation semaphore. */
   readonly plan: (
     resources: readonly ResourceDeclaration[],
     options?: PlanOptions & {
@@ -137,7 +114,6 @@ export interface ScratchStackHandle {
       readonly output?: unknown | undefined
     },
   ) => Effect.Effect<Plan, PlanError, StateStore | ProviderRegistry>
-  /** Serialized `plan + apply` protected by the per-scratch semaphore. */
   readonly apply: (
     resources: readonly ResourceDeclaration[],
     options?: {
@@ -151,7 +127,6 @@ export interface ScratchStackHandle {
     unknown,
     StateStore | ProviderRegistry
   >
-  /** Serialized `apply` accepting a pre-built `StackSpec` (e.g. from `defineStack`). */
   readonly applySpec: (
     spec: Omit<StackSpec, "stack" | "stage">,
     options?: {
@@ -163,7 +138,6 @@ export interface ScratchStackHandle {
     unknown,
     StateStore | ProviderRegistry
   >
-  /** Serialized full-stack destroy protected by the per-scratch semaphore. */
   readonly destroy: (
     options?: ApplyOptions,
   ) => Effect.Effect<
@@ -171,26 +145,16 @@ export interface ScratchStackHandle {
     unknown,
     StateStore | ProviderRegistry
   >
-  /** Read-only drift detection on the scratch stack. */
   readonly detectDrift: (
     options?: Omit<DriftOptions, "stack" | "stage">,
   ) => Effect.Effect<DriftResult, unknown, StateStore | ProviderRegistry>
-  /** Serialized drift repair protected by the per-scratch semaphore. */
   readonly repairDrift: (
     options?: Omit<DriftOptions, "stack" | "stage">,
   ) => Effect.Effect<DriftResult, unknown, StateStore | ProviderRegistry>
-  /** Snapshot every persisted row currently stored in this scratch stack. */
   readonly snapshot: Effect.Effect<ReadonlyMap<FQN, StageStateRow>, StateStoreError, StateStore>
-  /** True once the teardown finalizer has run. */
   readonly destroyed: Effect.Effect<boolean>
 }
 
-/**
- * Execute `body` with an isolated, durable per-test scratch stack:
- * - Uses a per-scratch `Semaphore(1)` to serialize mutating operations and prevent
- *   timeout/interruption teardown races.
- * - Guarantees teardown `destroy` via `Effect.ensuring` whenever rows remain in state.
- */
 export function withScratchStack<A, E, R>(
   options: ScratchStackOptions,
   body: (scratch: ScratchStackHandle) => Effect.Effect<A, E, R>,
@@ -381,13 +345,10 @@ export interface CheckpointTraceEntry {
 }
 
 export interface FaultInjectionPolicy {
-  /** Inject crash at this 1-based write sequence number. */
   readonly atSeq?: number | undefined
-  /** Inject crash when a write matches this status (paired with optional `fqn` & 1-based `occurrence`). */
   readonly onStatus?: CheckpointTraceStatus | undefined
   readonly fqn?: FQN | undefined
   readonly occurrence?: number | undefined
-  /** Crash before persisting the checkpoint or immediately after persisting it (default: `"after-write"`). */
   readonly phase?: CrashPhase | undefined
 }
 
@@ -404,10 +365,6 @@ function rowStatusLabel(row: StageStateRow): ResourceStatus | "running" | "ran" 
   return isActionState(row) ? row.status : row.status
 }
 
-/**
- * Wrap a `StateStore` to trace every checkpoint write/delete and deterministically inject
- * `SimulatedCrashError` before or after any targeted checkpoint transition.
- */
 export function makeFaultInjectingStateStore(
   inner: StateStoreShape,
   initialPolicy?: FaultInjectionPolicy,
@@ -594,15 +551,10 @@ export interface CrashSimulationEnvironment {
 export interface SimulateCheckpointCrashesOptions {
   readonly stack: string
   readonly stage: string
-  /** Create a fresh isolated provider environment for each simulation run (baseline + every crash point). */
   readonly createEnv: () => Effect.Effect<CrashSimulationEnvironment>
-  /** Optional setup executed BEFORE fault injection begins (e.g. initial create before testing update/replace/destroy). */
   readonly setup?: Effect.Effect<void, unknown, StateStore | ProviderRegistry> | undefined
-  /** The target `plan + apply` (or destroy) step to crash at every checkpoint and then recover by re-running. */
   readonly operation: Effect.Effect<ApplyResult, unknown, StateStore | ProviderRegistry>
-  /** Phases to simulate at each checkpoint (default: `["after-write"]`). */
   readonly phases?: readonly CrashPhase[] | undefined
-  /** Optional custom assertion invoked after each recovery run. */
   readonly verify?: (input: {
     readonly seq: number
     readonly phase: CrashPhase
@@ -725,11 +677,6 @@ function recoveredStateMatchesBaseline(
   return true
 }
 
-/**
- * Exhaustively simulate deterministic crashes across EVERY recorded `ResourceState`
- * checkpoint transition (`creating`, `created`, `updating`, `updated`, `replacing`,
- * `replaced`, `deleting`, `deleted`) and verify crash-safe convergence on re-run.
- */
 export function simulateCheckpointCrashes(
   options: SimulateCheckpointCrashesOptions,
 ): Effect.Effect<CrashSimulationReport, unknown> {
@@ -869,11 +816,6 @@ function unwrapProvider(input: ProviderInput): AnyProviderService {
   return "provider" in input ? input.provider : input
 }
 
-/**
- * Create a self-contained provider integration test harness combining an in-memory
- * `StateStore` (optionally wrapped in `StateEncryption`), `ProviderRegistry`,
- * collecting `EventSink`, and pre-wired `withScratchStack`.
- */
 export function createTestHarness(options: TestHarnessOptions): Effect.Effect<TestHarness> {
   return Effect.gen(function* () {
     const mem = yield* makeInMemoryStateStore

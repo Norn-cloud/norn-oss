@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-/** Build the checked-in company-commerce v0 pack from pinned projections. */
 import { join, relative, resolve } from "node:path"
 import {
   type AppError,

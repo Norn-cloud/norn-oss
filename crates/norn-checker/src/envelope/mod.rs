@@ -1,6 +1,6 @@
-//! Artifact-envelope checks using compact single-pass typed-root validation.
+#![doc = " Artifact-envelope checks using compact single-pass typed-root validation."]
 
-/// Shared JSON-shape, field, and diagnostic helpers for envelope validators.
+#[doc = " Shared JSON-shape, field, and diagnostic helpers for envelope validators."]
 pub mod helpers;
 
 use norn_ir::identifier_limits::MAX_ACTION_ID_BYTES;
@@ -15,19 +15,19 @@ pub(crate) use helpers::invalid_diagnostic;
 use crate::expression_diagnostics::ExpressionLocations;
 use helpers::{identifier_too_long, require_non_empty_string, validate_optional_non_empty};
 
-/// Stable diagnostic for identifier lengths at admission boundaries.
+#[doc = " Stable diagnostic for identifier lengths at admission boundaries."]
 pub const IDENTIFIER_TOO_LONG: &str = "identifier.validation.too_long";
 
-/// Stable Ring-0 fail-closed diagnostic emitted when a `Widget` artifact is
-/// checked by Ring-0 `norn-checker` alone without Ring-1 `norn-ui-checker`.
+#[doc = " Stable Ring-0 fail-closed diagnostic emitted when a `Widget` artifact is"]
+#[doc = " checked by Ring-0 `norn-checker` alone without Ring-1 `norn-ui-checker`."]
 pub const WIDGET_RING1_REQUIRED: &str = "widget.validation.ring1_required";
 
-/// Method-call sugar for [`validate_artifact`].
+#[doc = " Method-call sugar for [`validate_artifact`]."]
 pub trait ArtifactValidation {
-    /// Validate the envelope and its kind payload.
-    ///
-    /// # Errors
-    /// Returns every diagnostic found when the envelope is invalid.
+    #[doc = " Validate the envelope and its kind payload."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns every diagnostic found when the envelope is invalid."]
     fn validate(&self) -> Result<(), Vec<Diagnostic>>;
 }
 
@@ -37,10 +37,10 @@ impl ArtifactValidation for ArtifactEnvelope {
     }
 }
 
-/// Validate one artifact envelope and its kind payload.
-///
-/// # Errors
-/// Returns every diagnostic found when the envelope is invalid.
+#[doc = " Validate one artifact envelope and its kind payload."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns every diagnostic found when the envelope is invalid."]
 pub fn validate_artifact(artifact: &ArtifactEnvelope) -> Result<(), Vec<Diagnostic>> {
     let (diagnostics, _) = collect_artifact_diagnostics(artifact);
     if diagnostics
@@ -53,7 +53,7 @@ pub fn validate_artifact(artifact: &ArtifactEnvelope) -> Result<(), Vec<Diagnost
     }
 }
 
-/// Collect legacy Ring-0 envelope and typed-root diagnostics for one artifact.
+#[doc = " Collect legacy Ring-0 envelope and typed-root diagnostics for one artifact."]
 #[must_use]
 pub(crate) fn collect_artifact_diagnostics(
     artifact: &ArtifactEnvelope,
@@ -154,7 +154,7 @@ fn validate_kind_payload(artifact: &ArtifactEnvelope, diagnostics: &mut Vec<Diag
     }
 }
 
-/// The payload object the kind validators walk without `extensions` or unknown fields.
+#[doc = " The payload object the kind validators walk without `extensions` or unknown fields."]
 #[must_use]
 pub fn validation_json_value(payload: &ArtifactPayload) -> JsonValue {
     let mut value = payload.to_json_value();

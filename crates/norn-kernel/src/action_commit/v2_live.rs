@@ -1,10 +1,10 @@
-//! The v2 commit gate on the v1 action path. On a host that enforces v2
-//! commits every v1 action turn passes [`check_v2_commit`] and commits through
-//! [`CellHost::commit_v2`]. A v1 action is the empty contract: no claim delta,
-//! a bottom program counter, no write law and no snapshot row, so it admits
-//! exactly what the v1 checks admitted and commits the same transaction. A
-//! v2 action never reaches this path: it commits through
-//! [`super::v2_exec`] under its own declared contract.
+#![doc = " The v2 commit gate on the v1 action path. On a host that enforces v2"]
+#![doc = " commits every v1 action turn passes [`check_v2_commit`] and commits through"]
+#![doc = " [`CellHost::commit_v2`]. A v1 action is the empty contract: no claim delta,"]
+#![doc = " a bottom program counter, no write law and no snapshot row, so it admits"]
+#![doc = " exactly what the v1 checks admitted and commits the same transaction. A"]
+#![doc = " v2 action never reaches this path: it commits through"]
+#![doc = " [`super::v2_exec`] under its own declared contract."]
 
 use std::collections::BTreeMap;
 
@@ -17,11 +17,11 @@ use crate::cell_host::CellHost;
 use super::types::{ActionCallRecord, ActionRefusal};
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, check_v2_commit};
 
-/// Admit one v1 action turn through every v2 check under the empty contract.
-/// `None` on a host that does not enforce v2 commits.
-///
-/// # Errors
-/// The first v2 refusal.
+#[doc = " Admit one v1 action turn through every v2 check under the empty contract."]
+#[doc = " `None` on a host that does not enforce v2 commits."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " The first v2 refusal."]
 pub(super) fn admit<H: CellHost + ?Sized>(
     host: &H,
     now_ms: u64,

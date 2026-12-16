@@ -1,4 +1,4 @@
-//! Diagnostic classification and shortest lifecycle witness extraction (`AC4`).
+#![doc = " Diagnostic classification and shortest lifecycle witness extraction (`AC4`)."]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -253,8 +253,8 @@ impl<'a> LifecyclePaths<'a> {
     }
 }
 
-/// Multi-source breadth-first search over only the edges derived by the checker.
-/// Store one step toward the nearest seed per reachable state, even in cycles.
+#[doc = " Multi-source breadth-first search over only the edges derived by the checker."]
+#[doc = " Store one step toward the nearest seed per reachable state, even in cycles."]
 pub(super) fn expand_paths<'a>(mut paths: Paths<'a>, edges: &Edges<'a>) -> Paths<'a> {
     let mut queue: VecDeque<_> = paths
         .iter()

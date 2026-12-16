@@ -1,4 +1,4 @@
-//! Explicit quantization modes shared by exact value and computation contracts.
+#![doc = " Explicit quantization modes shared by exact value and computation contracts."]
 use crate::v2::core::TrapKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ macro_rules! define_rounding {
 }
 
 define_rounding! {
-    /// FOLD-ARITHMETIC / VAL-ROUND: a rounding site declares its mode explicitly.
+    #[doc = " FOLD-ARITHMETIC / VAL-ROUND: a rounding site declares its mode explicitly."]
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub enum Rounding {
@@ -38,7 +38,7 @@ define_rounding! {
 }
 
 impl Rounding {
-    /// VAL-ROUND: omitted modes are exact/refuse before canonicalization.
+    #[doc = " VAL-ROUND: omitted modes are exact/refuse before canonicalization."]
     #[must_use]
     pub const fn effective(mode: Option<Self>) -> Self {
         match mode {
@@ -47,7 +47,7 @@ impl Rounding {
         }
     }
 
-    /// Canonical wire spelling; the default Refuse field is omitted.
+    #[doc = " Canonical wire spelling; the default Refuse field is omitted."]
     #[must_use]
     pub const fn canonical_field(self) -> Option<&'static str> {
         match self {
@@ -60,8 +60,8 @@ impl Rounding {
     }
 }
 
-/// `floor(n / d)` and `ceil(n / d)` for a non-zero `d`.
-/// Returns None for zero divisors and signed division overflow.
+#[doc = " `floor(n / d)` and `ceil(n / d)` for a non-zero `d`."]
+#[doc = " Returns None for zero divisors and signed division overflow."]
 #[must_use]
 pub fn floor_ceil(n: i128, d: i128) -> Option<(i128, i128)> {
     let q = n.checked_div(d)?;
@@ -75,11 +75,11 @@ pub fn floor_ceil(n: i128, d: i128) -> Option<(i128, i128)> {
     }
 }
 
-/// `n / d` rounded to an integer by `mode`.
-/// Shared by the Core analyzer, evaluator and persisted decimal sites.
-///
-/// # Errors
-/// Traps on division by zero, arithmetic overflow or forbidden precision loss.
+#[doc = " `n / d` rounded to an integer by `mode`."]
+#[doc = " Shared by the Core analyzer, evaluator and persisted decimal sites."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Traps on division by zero, arithmetic overflow or forbidden precision loss."]
 pub fn round_div(n: i128, d: i128, mode: Rounding) -> Result<i128, TrapKind> {
     if d == 0 {
         return Err(TrapKind::DivByZero);

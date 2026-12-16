@@ -1,4 +1,4 @@
-//! The typed Core checker ABI. Source-expression strings are not accepted.
+#![doc = " The typed Core checker ABI. Source-expression strings are not accepted."]
 
 use std::collections::BTreeMap;
 
@@ -17,15 +17,15 @@ fn invalid(argument: &'static str, detail: impl Into<String>) -> AbiError {
     }
 }
 
-/// Format of static Core admission reports.
+#[doc = " Format of static Core admission reports."]
 pub const CORE_PROGRAM_FORMAT: &str = "norn-checker-abi/core-program@1";
-/// Format of Core evaluation reports.
+#[doc = " Format of Core evaluation reports."]
 pub const CORE_EVALUATION_FORMAT: &str = "norn-checker-abi/core-evaluation@1";
 
-/// Admit one typed Core program and return its static result and cost facts.
-///
-/// # Errors
-/// Returns an error when the supplied program exceeds limits or fails admission.
+#[doc = " Admit one typed Core program and return its static result and cost facts."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns an error when the supplied program exceeds limits or fails admission."]
 pub fn check_core_program_json(program_json: &str) -> Result<String, AbiError> {
     let admitted = admit(program_json)?;
     Ok(crate::abi_json(json!({
@@ -37,13 +37,13 @@ pub fn check_core_program_json(program_json: &str) -> Result<String, AbiError> {
     })))
 }
 
-/// Evaluate a typed Core program on explicitly typed positional parameters and reads.
-/// `inputsJson` is `{ "params": [...], "reads": [{"path": ReadPath, "value": ...}] }`.
-/// A supplied `exists`-only path uses its value only as a presence marker; omit it for absence.
-/// A missing optional read is omitted. Present reads supply the inner value.
-///
-/// # Errors
-/// Returns an error for invalid programs, inputs or evaluation contracts.
+#[doc = " Evaluate a typed Core program on explicitly typed positional parameters and reads."]
+#[doc = " `inputsJson` is `{ \"params\": [...], \"reads\": [{\"path\": ReadPath, \"value\": ...}] }`."]
+#[doc = " A supplied `exists`-only path uses its value only as a presence marker; omit it for absence."]
+#[doc = " A missing optional read is omitted. Present reads supply the inner value."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns an error for invalid programs, inputs or evaluation contracts."]
 pub fn evaluate_core_program_json(
     program_json: &str,
     inputs_json: &str,

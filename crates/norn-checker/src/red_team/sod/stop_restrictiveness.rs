@@ -1,8 +1,8 @@
-//! Authority-reduction and grant-monotonicity verification for `emergencyStop` (`AC3`).
-//!
-//! Ensures entering a stop target state never widens `AccessRule` grants (across
-//! `Eq`, `Ne`, `In`, ordering, or `PrincipalAttribute` predicates) and never
-//! unlocks non-transitioning v2 actions or forward lifecycle transitions.
+#![doc = " Authority-reduction and grant-monotonicity verification for `emergencyStop` (`AC3`)."]
+#![doc = ""]
+#![doc = " Ensures entering a stop target state never widens `AccessRule` grants (across"]
+#![doc = " `Eq`, `Ne`, `In`, ordering, or `PrincipalAttribute` predicates) and never"]
+#![doc = " unlocks non-transitioning v2 actions or forward lifecycle transitions."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -252,10 +252,10 @@ pub(super) fn verify_non_terminal_stop(
     Ok(())
 }
 
-/// Checks every non-stop action touching `cand.object_type` (including
-/// non-transitioning actions that pin/write it) and rejects `cand` if entering
-/// `cand.target_state` unlocks an action that was excluded in any `from_state`
-/// or whose guard on `cand.lifecycle` cannot be proven non-widening.
+#[doc = " Checks every non-stop action touching `cand.object_type` (including"]
+#[doc = " non-transitioning actions that pin/write it) and rejects `cand` if entering"]
+#[doc = " `cand.target_state` unlocks an action that was excluded in any `from_state`"]
+#[doc = " or whose guard on `cand.lifecycle` cannot be proven non-widening."]
 pub(super) fn verify_non_stop_actions_monotonic(
     set: &ExtractedSet,
     ambiguous: &BTreeSet<&str>,

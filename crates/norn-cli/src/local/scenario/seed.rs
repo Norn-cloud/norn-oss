@@ -1,24 +1,24 @@
-//! Minimal seed step compatibility module after legacy seed synthesis removal.
+#![doc = " Minimal seed step compatibility module after legacy seed synthesis removal."]
 
 use serde::Serialize;
 use serde_json::value::RawValue;
 
 use super::ScenarioStep;
 
-/// Target object type key for a legacy `seed` scenario step.
+#[doc = " Target object type key for a legacy `seed` scenario step."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub(crate) struct SeedTargetKey(pub(crate) String);
 
-/// Legacy declarative `seed` scenario step (removed in v2).
+#[doc = " Legacy declarative `seed` scenario step (removed in v2)."]
 #[derive(Debug)]
 pub(crate) struct SeedStep;
 
-/// Collect seed targets (always empty after seed synthesis removal).
+#[doc = " Collect seed targets (always empty after seed synthesis removal)."]
 pub(crate) const fn collect_seed_targets(_steps: &[ScenarioStep]) -> Vec<SeedTargetKey> {
     Vec::new()
 }
 
-/// Synthesize seed artifacts (no-op after seed synthesis removal).
+#[doc = " Synthesize seed artifacts (no-op after seed synthesis removal)."]
 pub(crate) fn synthesize_seed_artifacts(
     _org: &str,
     _env: &str,

@@ -1,8 +1,8 @@
-//! Pack loading for local cell runtimes (`norn test` and `norn dev`).
-//!
-//! Loads compiled JSON artifact files/directories (bounded, no symlinks) or
-//! compiles `.ts` authoring sources in-process via `norn-authoring`, keeping `--base` layers strictly separate from tenant
-//! app artifacts and enforcing one aggregate byte budget across all packs.
+#![doc = " Pack loading for local cell runtimes (`norn test` and `norn dev`)."]
+#![doc = ""]
+#![doc = " Loads compiled JSON artifact files/directories (bounded, no symlinks) or"]
+#![doc = " compiles `.ts` authoring sources in-process via `norn-authoring`, keeping `--base` layers strictly separate from tenant"]
+#![doc = " app artifacts and enforcing one aggregate byte budget across all packs."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -19,8 +19,8 @@ use crate::cell::{read_file_bounded, read_open_json_dir};
 pub(super) const MAX_PACK_BYTES: u64 = 16 * 1024 * 1024;
 const AGGREGATE_BUDGET_LABEL: &str = "16 MiB aggregate pack input limit";
 
-/// Failure classifying pack loading errors between compiler diagnostics (exit `1`)
-/// and usage/IO failures (exit `2`).
+#[doc = " Failure classifying pack loading errors between compiler diagnostics (exit `1`)"]
+#[doc = " and usage/IO failures (exit `2`)."]
 pub(crate) enum PackLoadError {
     Diagnostics(String),
     Io(String),
@@ -35,18 +35,18 @@ impl From<AuthoringFailure> for PackLoadError {
     }
 }
 
-/// Selection of an app pack input: compiled authoring sources or JSON artifacts.
+#[doc = " Selection of an app pack input: compiled authoring sources or JSON artifacts."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PackInput {
     Source(PathBuf),
     Artifacts(PathBuf),
 }
 
-/// Separate loaded `--base` and tenant app artifact layers.
-///
-/// Keeping both layers distinct ensures tenant app packs always flow through
-/// `apply_definitions` and can never enter trusted base provisioning or spoof
-/// reserved `core.*`/`std.*` namespaces.
+#[doc = " Separate loaded `--base` and tenant app artifact layers."]
+#[doc = ""]
+#[doc = " Keeping both layers distinct ensures tenant app packs always flow through"]
+#[doc = " `apply_definitions` and can never enter trusted base provisioning or spoof"]
+#[doc = " reserved `core.*`/`std.*` namespaces."]
 #[derive(Debug, Default)]
 pub(crate) struct LoadedPacks {
     pub(crate) questions: Vec<norn_authoring::RetainedDefinitionDoc>,
@@ -55,16 +55,16 @@ pub(crate) struct LoadedPacks {
     pub(crate) app_artifacts: Vec<Box<RawValue>>,
 }
 
-/// The base actually installed at boot, including manifest entries. Each replacement
-/// gets the original space left after charging those entries, without re-reading them.
+#[doc = " The base actually installed at boot, including manifest entries. Each replacement"]
+#[doc = " gets the original space left after charging those entries, without re-reading them."]
 #[derive(Clone, Debug, Default)]
 pub(super) struct InstalledBase {
     pub(super) artifacts: Arc<[Box<RawValue>]>,
     remaining_budget: u64,
 }
 
-/// Loaded `--base` layers plus their remaining aggregate byte budget, reusable
-/// across scenarios that share the same scope and base pack list.
+#[doc = " Loaded `--base` layers plus their remaining aggregate byte budget, reusable"]
+#[doc = " across scenarios that share the same scope and base pack list."]
 #[derive(Debug)]
 pub(super) struct LoadedBaseLayers {
     pub(super) questions: Vec<norn_authoring::RetainedDefinitionDoc>,
@@ -149,9 +149,9 @@ fn load_auto_pack_budgeted(
     }
 }
 
-/// Load all repeatable `--base` packs and the optional app pack under one shared
-/// 16 MiB aggregate byte budget, keeping base and app layers strictly separate
-/// and refusing duplicate `artifactId`s in `--base` packs fail-closed.
+#[doc = " Load all repeatable `--base` packs and the optional app pack under one shared"]
+#[doc = " 16 MiB aggregate byte budget, keeping base and app layers strictly separate"]
+#[doc = " and refusing duplicate `artifactId`s in `--base` packs fail-closed."]
 #[cfg(test)]
 pub(crate) fn load_packs(
     base_paths: &[PathBuf],
@@ -162,8 +162,8 @@ pub(crate) fn load_packs(
     load_packs_bounded(base_paths, app_pack, org, env, None)
 }
 
-/// Load all `--base` packs and the optional app pack under one shared 16 MiB budget, keeping
-/// the layers separate; authoring sources compile confined inside `boundary_root` when set.
+#[doc = " Load all `--base` packs and the optional app pack under one shared 16 MiB budget, keeping"]
+#[doc = " the layers separate; authoring sources compile confined inside `boundary_root` when set."]
 pub(crate) fn load_packs_bounded(
     base_paths: &[PathBuf],
     app_pack: Option<&PackInput>,
@@ -179,15 +179,15 @@ pub(crate) fn load_packs_bounded(
     load_layers(base_paths, app_pack, &scope, MAX_PACK_BYTES)
 }
 
-/// Scope and confinement shared by every pack of one boot or step.
+#[doc = " Scope and confinement shared by every pack of one boot or step."]
 struct PackScope<'a> {
     org: &'a str,
     env: &'a str,
     boundary_root: Option<&'a Path>,
 }
 
-/// Load repeatable `--base` packs and the optional app pack under an explicit
-/// aggregate byte budget `total_budget`.
+#[doc = " Load repeatable `--base` packs and the optional app pack under an explicit"]
+#[doc = " aggregate byte budget `total_budget`."]
 #[cfg(test)]
 pub(super) fn load_packs_with_budget(
     base_paths: &[PathBuf],
@@ -204,8 +204,8 @@ pub(super) fn load_packs_with_budget(
     load_layers(base_paths, app_pack, &scope, total_budget)
 }
 
-/// Load only the `--base` layers under the 16 MiB aggregate budget so multiple
-/// scenarios with distinct app packs can reuse the compiled base artifacts.
+#[doc = " Load only the `--base` layers under the 16 MiB aggregate budget so multiple"]
+#[doc = " scenarios with distinct app packs can reuse the compiled base artifacts."]
 pub(super) fn load_base_layers_bounded(
     base_paths: &[PathBuf],
     org: &str,
@@ -220,8 +220,8 @@ pub(super) fn load_base_layers_bounded(
     load_base_layers_with_budget(base_paths, &scope, MAX_PACK_BYTES)
 }
 
-/// Combine an already-loaded `--base` layer set with one optional tenant app
-/// pack using the base layer's remaining aggregate byte budget.
+#[doc = " Combine an already-loaded `--base` layer set with one optional tenant app"]
+#[doc = " pack using the base layer's remaining aggregate byte budget."]
 pub(super) fn load_app_layer_bounded(
     base: &LoadedBaseLayers,
     app_pack: Option<&PackInput>,
@@ -489,9 +489,9 @@ fn load_layers(
     load_app_layer_with_base(&base, app_pack, scope)
 }
 
-/// Compile `.ts` sources through the real `norn compile` handler confined inside
-/// `boundary_root`: TypeScript imports, `tools/norn-ts` discovery and the zero-CI walk never
-/// look outside it.
+#[doc = " Compile `.ts` sources through the real `norn compile` handler confined inside"]
+#[doc = " `boundary_root`: TypeScript imports, `tools/norn-ts` discovery and the zero-CI walk never"]
+#[doc = " look outside it."]
 fn compile_source_pack(
     path: &Path,
     org: &str,
@@ -510,8 +510,8 @@ fn compile_source_pack(
     compile_local_pack(&compile_args, boundary_root).map_err(Into::into)
 }
 
-/// Build the exact JSON body for `POST /v1/cell/definitions:plan` or `:apply`
-/// without decoding or rounding numeric tokens.
+#[doc = " Build the exact JSON body for `POST /v1/cell/definitions:plan` or `:apply`"]
+#[doc = " without decoding or rounding numeric tokens."]
 pub(crate) fn encode_definitions_change_body(
     artifacts: &[Box<RawValue>],
     expected_version: Option<u64>,
@@ -526,9 +526,9 @@ pub(crate) fn encode_definitions_change_body(
     }
 }
 
-/// Read a regular file, or (`allow_dir`) a directory's `*.json` files as one JSON array, for a
-/// confined MCP call: every component opens without following links, so a parent directory
-/// swapped for a link after `confine_path` validated the path cannot redirect the read.
+#[doc = " Read a regular file, or (`allow_dir`) a directory's `*.json` files as one JSON array, for a"]
+#[doc = " confined MCP call: every component opens without following links, so a parent directory"]
+#[doc = " swapped for a link after `confine_path` validated the path cannot redirect the read."]
 #[cfg(unix)]
 fn read_confined(path: &Path, limit: u64, label: &str, allow_dir: bool) -> Result<String, String> {
     use crate::authoring::PinnedSourceTarget;
@@ -547,17 +547,17 @@ fn read_confined(path: &Path, limit: u64, label: &str, allow_dir: bool) -> Resul
     }
 }
 
-/// One confined regular file's text, read through [`read_confined`] and capped at `limit`.
+#[doc = " One confined regular file's text, read through [`read_confined`] and capped at `limit`."]
 pub(crate) fn read_confined_text(path: &Path, limit: u64, label: &str) -> Result<String, String> {
     read_confined(path, limit, label, false)
 }
 
-/// Most directory entries one confined call visits, matching or not.
+#[doc = " Most directory entries one confined call visits, matching or not."]
 pub(crate) const MAX_VISITED_ENTRIES: usize = 4096;
 
-/// The names in `path` that `keep` accepts, listed through the same per-component no-follow
-/// open as [`read_confined`]; `None` when `path` is a regular file. Every entry visited is
-/// charged to `visits` (refused once spent), and listing stops after `stop_at` matches.
+#[doc = " The names in `path` that `keep` accepts, listed through the same per-component no-follow"]
+#[doc = " open as [`read_confined`]; `None` when `path` is a regular file. Every entry visited is"]
+#[doc = " charged to `visits` (refused once spent), and listing stops after `stop_at` matches."]
 #[cfg(unix)]
 pub(crate) fn list_confined(
     path: &Path,
@@ -596,7 +596,7 @@ pub(crate) fn list_confined(
     Ok(Some(names))
 }
 
-/// Without per-component no-follow opens a confined listing cannot be made safe, so it refuses.
+#[doc = " Without per-component no-follow opens a confined listing cannot be made safe, so it refuses."]
 #[cfg(not(unix))]
 pub(crate) fn list_confined(
     path: &Path,
@@ -610,7 +610,7 @@ pub(crate) fn list_confined(
     ))
 }
 
-/// Without per-component no-follow opens a confined read cannot be made safe, so it refuses.
+#[doc = " Without per-component no-follow opens a confined read cannot be made safe, so it refuses."]
 #[cfg(not(unix))]
 fn read_confined(
     path: &Path,
@@ -827,8 +827,8 @@ fn is_authoring_name(name: &OsStr) -> bool {
     name == "norn.json" || matches!(ext, Some("ts" | "tsx" | "py"))
 }
 
-/// [`is_authoring_target`] for a confined call: the target opens and lists through
-/// [`list_confined`] instead of by pathname, stopping at the first authoring entry.
+#[doc = " [`is_authoring_target`] for a confined call: the target opens and lists through"]
+#[doc = " [`list_confined`] instead of by pathname, stopping at the first authoring entry."]
 fn is_authoring_target_confined(path: &Path) -> Result<bool, PackLoadError> {
     let mut visits = MAX_VISITED_ENTRIES;
     match list_confined(path, is_authoring_name, &mut visits, 1).map_err(PackLoadError::Io)? {

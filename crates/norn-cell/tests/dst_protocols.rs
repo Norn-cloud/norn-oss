@@ -1,4 +1,4 @@
-//! Seeded and Hegel-shrunk schedules over real SQLite federation actors.
+#![doc = " Seeded and Hegel-shrunk schedules over real SQLite federation actors."]
 
 use std::collections::{BTreeMap, BTreeSet};
 

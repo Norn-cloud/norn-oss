@@ -1,46 +1,46 @@
-//! Instance semantics of `EntityIR` v2 object types: what
-//! an authoritative object write of a type must satisfy.
-//!
-//! The engine validates objects against the **effective** object type, never
-//! against a raw definition. [`EffectiveCatalog`] builds it from a set of
-//! `entity` artifacts with the whole-model check's own tables
-//! ([`crate::check_entity_model`]): inherited and overridden properties,
-//! interface requirements (whose constraints conjoin), extension members,
-//! and `ref`s resolved through the property type catalog, with every
-//! constraint set on the chain. Nothing here re-derives inheritance.
-//!
-//! The instance rules:
-//!
-//! - **Values.** [`EffectiveProperty::check_value`] checks one present value:
-//!   `text` (with `minLength`/`maxLength`/`pattern`, and the `uuid` format),
-//!   `integer` (a JSON integer literal, with `min`/`max`), `boolean`, `enum`,
-//!   `date`, `timestamp`, and `json-ext` (any non-null value, or the one-keyword
-//!   `{ "type": "number" | "object" | "array" }` schema a lowered v1 type
-//!   carries). Patterns use `regex-lite`, the dialect the checker compiles
-//!   them in, with JSON Schema's unanchored matching.
-//! - **Defaults.** [`EffectiveProperty::default_value`] is the value a create
-//!   fills in for an absent property: the literal default the checker
-//!   type-checked at admission, in instance encoding (an `integer` default is
-//!   the decimal string `"10"` in IR and the JSON integer `10` in an object).
-//! - **Identity.** [`EffectiveKey::value`] is an object's normalized key
-//!   tuple: components in key order, each `text` component normalized by its
-//!   declared steps ([`normalize_text`]). Uniqueness of the tuples among live
-//!   objects is the store's commit-time rule.
-//!
-//! Features whose instance semantics are not implemented yet are reported by
-//! [`EffectiveObjectType::unsupported`], so callers fail closed: `decimal`
-//! (instance encoding is), the `email` and
-//! `uri` text formats, registry value types, `json-ext`
-//! schemas other than the one-keyword form, keys with a match policy
-//! links (no instance representation of a v2 link exists), and
-//! invariants (the commit path evaluates their Core programs).
+#![doc = " Instance semantics of `EntityIR` v2 object types: what"]
+#![doc = " an authoritative object write of a type must satisfy."]
+#![doc = ""]
+#![doc = " The engine validates objects against the **effective** object type, never"]
+#![doc = " against a raw definition. [`EffectiveCatalog`] builds it from a set of"]
+#![doc = " `entity` artifacts with the whole-model check's own tables"]
+#![doc = " ([`crate::check_entity_model`]): inherited and overridden properties,"]
+#![doc = " interface requirements (whose constraints conjoin), extension members,"]
+#![doc = " and `ref`s resolved through the property type catalog, with every"]
+#![doc = " constraint set on the chain. Nothing here re-derives inheritance."]
+#![doc = ""]
+#![doc = " The instance rules:"]
+#![doc = ""]
+#![doc = " - **Values.** [`EffectiveProperty::check_value`] checks one present value:"]
+#![doc = "   `text` (with `minLength`/`maxLength`/`pattern`, and the `uuid` format),"]
+#![doc = "   `integer` (a JSON integer literal, with `min`/`max`), `boolean`, `enum`,"]
+#![doc = "   `date`, `timestamp`, and `json-ext` (any non-null value, or the one-keyword"]
+#![doc = "   `{ \"type\": \"number\" | \"object\" | \"array\" }` schema a lowered v1 type"]
+#![doc = "   carries). Patterns use `regex-lite`, the dialect the checker compiles"]
+#![doc = "   them in, with JSON Schema's unanchored matching."]
+#![doc = " - **Defaults.** [`EffectiveProperty::default_value`] is the value a create"]
+#![doc = "   fills in for an absent property: the literal default the checker"]
+#![doc = "   type-checked at admission, in instance encoding (an `integer` default is"]
+#![doc = "   the decimal string `\"10\"` in IR and the JSON integer `10` in an object)."]
+#![doc = " - **Identity.** [`EffectiveKey::value`] is an object's normalized key"]
+#![doc = "   tuple: components in key order, each `text` component normalized by its"]
+#![doc = "   declared steps ([`normalize_text`]). Uniqueness of the tuples among live"]
+#![doc = "   objects is the store's commit-time rule."]
+#![doc = ""]
+#![doc = " Features whose instance semantics are not implemented yet are reported by"]
+#![doc = " [`EffectiveObjectType::unsupported`], so callers fail closed: `decimal`"]
+#![doc = " (instance encoding is), the `email` and"]
+#![doc = " `uri` text formats, registry value types, `json-ext`"]
+#![doc = " schemas other than the one-keyword form, keys with a match policy"]
+#![doc = " links (no instance representation of a v2 link exists), and"]
+#![doc = " invariants (the commit path evaluates their Core programs)."]
 
-/// ID-UNIQUE-1: one canonical key binding per declaring root, scope and world.
+#[doc = " ID-UNIQUE-1: one canonical key binding per declaring root, scope and world."]
 pub const IDENTITY_COLLISION: &str = "core.identity.collision";
 
-/// ID-STABLE-1: ordinary authoring cannot restore a deleted identity.
+#[doc = " ID-STABLE-1: ordinary authoring cannot restore a deleted identity."]
 pub const IDENTITY_REUSE: &str = "core.identity.reuse";
-/// Actionable guidance shared by every authored identity-reuse refusal.
+#[doc = " Actionable guidance shared by every authored identity-reuse refusal."]
 pub const IDENTITY_REUSE_MESSAGE: &str =
     "this identity was deleted; restore it explicitly or use a new identity";
 
@@ -66,62 +66,62 @@ pub use types::{
     LinkPresence, PostCreateMutability, PropertyKind, Unsupported, WriteAuthority,
 };
 
-/// The effective view of one object type: what an object of the type must
-/// satisfy.
+#[doc = " The effective view of one object type: what an object of the type must"]
+#[doc = " satisfy."]
 #[derive(Debug, Clone)]
 pub struct EffectiveObjectType {
-    /// The type name (the object kind).
+    #[doc = " The type name (the object kind)."]
     pub name: ObjectTypeName,
-    /// The type, then its supertypes, nearest first.
+    #[doc = " The type, then its supertypes, nearest first."]
     pub lineage: Vec<ObjectTypeName>,
-    /// Interfaces the type implements, directly or through a supertype.
+    #[doc = " Interfaces the type implements, directly or through a supertype."]
     pub interfaces: Vec<InterfaceName>,
-    /// Effective properties: declared, inherited, and added by extensions,
-    /// ordered by id.
+    #[doc = " Effective properties: declared, inherited, and added by extensions,"]
+    #[doc = " ordered by id."]
     pub properties: Vec<EffectiveProperty>,
-    /// Owned child collections declared by this type and inherited types,
-    /// nearest declaration first with unique ids.
+    #[doc = " Owned child collections declared by this type and inherited types,"]
+    #[doc = " nearest declaration first with unique ids."]
     pub owned_collections: Vec<OwnedChildCollection>,
-    /// Keys declared by the type and its supertypes.
+    #[doc = " Keys declared by the type and its supertypes."]
     pub keys: Vec<EffectiveKey>,
-    /// Whether the type or a supertype declares a link, or an extension adds
-    /// one.
+    #[doc = " Whether the type or a supertype declares a link, or an extension adds"]
+    #[doc = " one."]
     pub links: LinkPresence,
-    /// Whether the type, a supertype, or an implemented interface declares an invariant.
+    #[doc = " Whether the type, a supertype, or an implemented interface declares an invariant."]
     pub invariants: InvariantPresence,
-    /// Effective type-level markings inherited through supertypes and
-    /// implemented interfaces.
+    #[doc = " Effective type-level markings inherited through supertypes and"]
+    #[doc = " implemented interfaces."]
     pub markings: Vec<norn_ir::MarkingId>,
-    /// Every shared property type the type reads, through the whole `ref`
-    /// chain: of its effective properties, of every declaration along its
-    /// lineage and its extensions, and of its interfaces' requirements.
+    #[doc = " Every shared property type the type reads, through the whole `ref`"]
+    #[doc = " chain: of its effective properties, of every declaration along its"]
+    #[doc = " lineage and its extensions, and of its interfaces' requirements."]
     pub referenced_property_types: BTreeSet<PropertyTypeName>,
-    /// The effective lifecycles (/2): declared or inherited,
-    /// restricted to the states the type's enum keeps, one per lifecycle
-    /// property, ordered by property id.
+    #[doc = " The effective lifecycles (/2): declared or inherited,"]
+    #[doc = " restricted to the states the type's enum keeps, one per lifecycle"]
+    #[doc = " property, ordered by property id."]
     pub lifecycles: Vec<EffectiveLifecycle>,
 }
 
-/// One effective link contract, including its resolved link-property
-/// contracts.
+#[doc = " One effective link contract, including its resolved link-property"]
+#[doc = " contracts."]
 #[derive(Debug, Clone)]
 pub struct EffectiveLink {
-    /// The forward link role.
+    #[doc = " The forward link role."]
     pub id: LinkId,
-    /// The object type or interface the link targets.
+    #[doc = " The object type or interface the link targets."]
     pub target: ObjectTypeName,
-    /// Multiplicity and requiredness of both ends.
+    #[doc = " Multiplicity and requiredness of both ends."]
     pub cardinality: LinkCardinality,
-    /// Whether the forward role must remain acyclic at commit.
+    #[doc = " Whether the forward role must remain acyclic at commit."]
     pub acyclic: bool,
-    /// The inverse role, when declared.
+    #[doc = " The inverse role, when declared."]
     pub inverse: Option<LinkId>,
-    /// Effective link properties, resolved through the shared type catalog.
+    #[doc = " Effective link properties, resolved through the shared type catalog."]
     pub properties: Vec<EffectiveProperty>,
 }
 
 impl EffectiveObjectType {
-    /// The effective lifecycle of property `property`, if it has one.
+    #[doc = " The effective lifecycle of property `property`, if it has one."]
     #[must_use]
     pub fn lifecycle(&self, property: &str) -> Option<&EffectiveLifecycle> {
         self.lifecycles
@@ -131,15 +131,15 @@ impl EffectiveObjectType {
 }
 
 impl EffectiveObjectType {
-    /// The effective view of one definition on its own, with no catalog,
-    /// supertype, interface, or extension: the view of a lowered `EntityIR`
-    /// v1 root. A `ref` stays unresolved, so it is
-    /// unsupported.
-    ///
-    /// # Errors
-    ///
-    /// Returns the unsupported feature when the definition names a supertype
-    /// or an interface, which only resolve in a catalog.
+    #[doc = " The effective view of one definition on its own, with no catalog,"]
+    #[doc = " supertype, interface, or extension: the view of a lowered `EntityIR`"]
+    #[doc = " v1 root. A `ref` stays unresolved, so it is"]
+    #[doc = " unsupported."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns the unsupported feature when the definition names a supertype"]
+    #[doc = " or an interface, which only resolve in a catalog."]
     pub fn standalone(def: &ObjectTypeDef) -> Result<Self, Unsupported> {
         if def.extends.is_some() {
             return Err(Unsupported {
@@ -220,7 +220,7 @@ impl EffectiveObjectType {
         })
     }
 
-    /// The effective property with this id.
+    #[doc = " The effective property with this id."]
     #[must_use]
     pub fn property(&self, id: &str) -> Option<&EffectiveProperty> {
         self.properties
@@ -228,13 +228,13 @@ impl EffectiveObjectType {
             .find(|property| property.id.as_str() == id)
     }
 
-    /// Check a value written to a stored property of this effective type.
-    /// Unknown and computed properties are not writable in stored facts.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the property is not a writable stored property or why
-    /// its runtime value violates the effective contract.
+    #[doc = " Check a value written to a stored property of this effective type."]
+    #[doc = " Unknown and computed properties are not writable in stored facts."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns why the property is not a writable stored property or why"]
+    #[doc = " its runtime value violates the effective contract."]
     pub fn check_stored_property_value(
         &self,
         id: &str,
@@ -253,9 +253,9 @@ impl EffectiveObjectType {
         property.check_runtime_value(value)
     }
 
-    /// The first feature of the type whose instance semantics are not
-    /// implemented; `None` when every object write of the type can be
-    /// validated completely.
+    #[doc = " The first feature of the type whose instance semantics are not"]
+    #[doc = " implemented; `None` when every object write of the type can be"]
+    #[doc = " validated completely."]
     #[must_use]
     pub fn unsupported(&self) -> Option<Unsupported> {
         if self.links.is_declared() {
@@ -286,29 +286,29 @@ impl EffectiveObjectType {
     }
 }
 
-/// One effective property with every constraint set that applies to it.
+#[doc = " One effective property with every constraint set that applies to it."]
 #[derive(Debug, Clone)]
 pub struct EffectiveProperty {
     write_authority: WriteAuthority,
     origin: Option<norn_ir::PropertyOrigin>,
     post_create: PostCreateMutability,
-    /// The property id: the key in object payloads.
+    #[doc = " The property id: the key in object payloads."]
     pub id: PropertyId,
-    /// The resolved type.
+    #[doc = " The resolved type."]
     pub kind: EffectiveKind,
-    /// Closed storage/derivation kind (stored default or computed inputs).
+    #[doc = " Closed storage/derivation kind (stored default or computed inputs)."]
     pub property_kind: PropertyKind,
-    /// Effective markings from the property, its shared types, inherited
-    /// overrides, interfaces, type-level declarations, and computed inputs.
+    #[doc = " Effective markings from the property, its shared types, inherited"]
+    #[doc = " overrides, interfaces, type-level declarations, and computed inputs."]
     pub markings: Vec<norn_ir::MarkingId>,
-    /// Every constraint set that applies: the property's own, each catalog
-    /// definition's on its `ref` chain, and each one it narrows (an
-    /// overridden property, an interface requirement). They conjoin.
+    #[doc = " Every constraint set that applies: the property's own, each catalog"]
+    #[doc = " definition's on its `ref` chain, and each one it narrows (an"]
+    #[doc = " overridden property, an interface requirement). They conjoin."]
     pub constraints: Vec<PropertyConstraints>,
-    /// Whether a value may be absent.
+    #[doc = " Whether a value may be absent."]
     pub nullable: bool,
-    /// Every `pattern` of `constraints` with its compiled form (`None`
-    /// when it does not compile).
+    #[doc = " Every `pattern` of `constraints` with its compiled form (`None`"]
+    #[doc = " when it does not compile)."]
     patterns: Vec<(String, Option<regex_lite::Regex>)>,
     record_members: Vec<EffectiveProperty>,
 }
@@ -320,14 +320,14 @@ impl EffectiveProperty {
         }
     }
 
-    /// Whether the property is computed (derived and read-only).
+    #[doc = " Whether the property is computed (derived and read-only)."]
     #[must_use]
     pub const fn is_computed(&self) -> bool {
         matches!(self.property_kind, PropertyKind::Computed { .. })
     }
 
-    /// Effective-property dependencies read by a computed expression;
-    /// `None` for stored properties.
+    #[doc = " Effective-property dependencies read by a computed expression;"]
+    #[doc = " `None` for stored properties."]
     #[must_use]
     pub const fn computed_inputs(&self) -> Option<&ComputedInputs> {
         match &self.property_kind {
@@ -336,7 +336,7 @@ impl EffectiveProperty {
         }
     }
 
-    /// The effective literal default (IR encoding); `None` when absent or computed.
+    #[doc = " The effective literal default (IR encoding); `None` when absent or computed."]
     #[must_use]
     pub const fn default(&self) -> Option<&DefaultValue> {
         match &self.property_kind {
@@ -345,26 +345,26 @@ impl EffectiveProperty {
         }
     }
 
-    /// FA-PROTECT-1: only rule outputs or the ACTOR-STAMP-1 create stamp write it.
+    #[doc = " FA-PROTECT-1: only rule outputs or the ACTOR-STAMP-1 create stamp write it."]
     #[must_use]
     pub const fn protected(&self) -> bool {
         matches!(self.write_authority, WriteAuthority::RulesOnly)
     }
 
-    /// ORIGIN-DATAFLOW-1: declared write-origin constraint, if any.
+    #[doc = " ORIGIN-DATAFLOW-1: declared write-origin constraint, if any."]
     #[must_use]
     pub const fn origin(&self) -> Option<norn_ir::PropertyOrigin> {
         self.origin
     }
 
-    /// ORIGIN-DATAFLOW-1: whether writes after creation are forbidden.
+    #[doc = " ORIGIN-DATAFLOW-1: whether writes after creation are forbidden."]
     #[must_use]
     pub const fn immutable_after_create(&self) -> bool {
         matches!(self.post_create, PostCreateMutability::Immutable)
     }
 
-    /// Resolve one declared property without inheritance or interface requirements.
-    /// The complete artifact set must still pass admission before runtime use.
+    #[doc = " Resolve one declared property without inheritance or interface requirements."]
+    #[doc = " The complete artifact set must still pass admission before runtime use."]
     #[must_use]
     pub fn from_declared_property(
         property: &norn_ir::Property,
@@ -542,8 +542,8 @@ impl EffectiveProperty {
         Ok(())
     }
 
-    /// Why values of this property cannot be validated yet; `None` when they
-    /// can.
+    #[doc = " Why values of this property cannot be validated yet; `None` when they"]
+    #[doc = " can."]
     #[must_use]
     pub fn unsupported(&self) -> Option<String> {
         let id = self.id.as_str();
@@ -605,12 +605,12 @@ impl EffectiveProperty {
             .map(|(pattern, _)| format!("pattern {pattern:?} on '{id}', which does not compile"))
     }
 
-    /// Check one present value against the property's type and every
-    /// constraint set.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the value is rejected.
+    #[doc = " Check one present value against the property's type and every"]
+    #[doc = " constraint set."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns why the value is rejected."]
     pub fn check_value(&self, value: &Value) -> Result<(), InstanceError> {
         if let Some(reason) = self.unsupported() {
             return Err(InstanceError::Unsupported(reason));
@@ -660,14 +660,14 @@ impl EffectiveProperty {
         }
     }
 
-    /// Check an exact cell runtime value against this effective property.
-    /// Unlike [`Self::check_value`], this path supports exact decimal values
-    /// and honors the effective nullable contract for `null`. JSON extension
-    /// values also support the shared closed decision-schema dialect.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the value is rejected.
+    #[doc = " Check an exact cell runtime value against this effective property."]
+    #[doc = " Unlike [`Self::check_value`], this path supports exact decimal values"]
+    #[doc = " and honors the effective nullable contract for `null`. JSON extension"]
+    #[doc = " values also support the shared closed decision-schema dialect."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns why the value is rejected."]
     pub fn check_runtime_value(&self, value: &RuntimeValue) -> Result<(), InstanceError> {
         if value.is_null() {
             return if self.nullable {
@@ -788,7 +788,7 @@ impl EffectiveProperty {
         ))
     }
 
-    /// VAL-ROUND: materialize explicit Decimal rounding before checking stored bounds.
+    #[doc = " VAL-ROUND: materialize explicit Decimal rounding before checking stored bounds."]
     fn round_runtime_value<'v>(
         &self,
         value: &'v RuntimeValue,
@@ -817,9 +817,9 @@ impl EffectiveProperty {
         Ok(std::borrow::Cow::Owned(RuntimeValue::Number(decimal)))
     }
 
-    /// Canonicalize Decimal sites and valid timestamps for storage. Invalid source
-    /// values are preserved so observation admission can record them as
-    /// quality findings; strict commit admission rejects them separately.
+    #[doc = " Canonicalize Decimal sites and valid timestamps for storage. Invalid source"]
+    #[doc = " values are preserved so observation admission can record them as"]
+    #[doc = " quality findings; strict commit admission rejects them separately."]
     #[must_use]
     pub fn canonical_runtime_value(&self, value: &RuntimeValue) -> RuntimeValue {
         if matches!(self.kind, EffectiveKind::Base(PropertyType::Decimal { .. })) {
@@ -874,14 +874,14 @@ impl EffectiveProperty {
         }
     }
 
-    /// Check a value under the candidate contract while accounting for its
-    /// previous meaning. A stored decimal cannot be reinterpreted across a
-    /// unit change without an explicit conversion.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the value is rejected or why its prior meaning cannot be
-    /// preserved.
+    #[doc = " Check a value under the candidate contract while accounting for its"]
+    #[doc = " previous meaning. A stored decimal cannot be reinterpreted across a"]
+    #[doc = " unit change without an explicit conversion."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns why the value is rejected or why its prior meaning cannot be"]
+    #[doc = " preserved."]
     pub fn check_runtime_value_from(
         &self,
         previous: &Self,
@@ -926,9 +926,9 @@ impl EffectiveProperty {
         self.check_runtime_value(value)
     }
 
-    /// Whether `self` and `previous` have the same value and aggregation contracts. Exact
-    /// comparison of conjunctive constraints is conservative when equivalent
-    /// patterns have different spellings.
+    #[doc = " Whether `self` and `previous` have the same value and aggregation contracts. Exact"]
+    #[doc = " comparison of conjunctive constraints is conservative when equivalent"]
+    #[doc = " patterns have different spellings."]
     #[must_use]
     pub fn same_contract(&self, previous: &Self) -> bool {
         self.same_contract_by(previous, same_effective_kind)
@@ -951,9 +951,9 @@ impl EffectiveProperty {
             })
     }
 
-    /// Candidate-side reasons this property may admit fewer values than the
-    /// installed `previous` contract. Incomparable type/pattern changes are
-    /// conservatively reported for an explicit narrowing decision.
+    #[doc = " Candidate-side reasons this property may admit fewer values than the"]
+    #[doc = " installed `previous` contract. Incomparable type/pattern changes are"]
+    #[doc = " conservatively reported for an explicit narrowing decision."]
     #[must_use]
     pub fn narrowing_reasons_from(&self, previous: &Self) -> Vec<String> {
         let mut reasons = Vec::new();
@@ -998,11 +998,11 @@ impl EffectiveProperty {
         reasons
     }
 
-    /// Materialize an IR default without passing exact numeric literals through
-    /// binary JSON numbers. Record members use their own resolved types.
-    ///
-    /// # Errors
-    /// Returns an error for an inexact or incorrectly encoded numeric default.
+    #[doc = " Materialize an IR default without passing exact numeric literals through"]
+    #[doc = " binary JSON numbers. Record members use their own resolved types."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns an error for an inexact or incorrectly encoded numeric default."]
     pub fn runtime_default_literal(
         &self,
         literal: &JsonValue,
@@ -1039,15 +1039,15 @@ impl EffectiveProperty {
         }
     }
 
-    /// The value a create fills in when the property is absent: the effective
-    /// default in instance encoding. `None` when the property has no default
-    /// or is computed.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the default cannot be materialized (an unsupported
-    /// property, or a default that does not check against the instance rules,
-    /// which admission should have rejected).
+    #[doc = " The value a create fills in when the property is absent: the effective"]
+    #[doc = " default in instance encoding. `None` when the property has no default"]
+    #[doc = " or is computed."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns why the default cannot be materialized (an unsupported"]
+    #[doc = " property, or a default that does not check against the instance rules,"]
+    #[doc = " which admission should have rejected)."]
     pub fn default_value(&self) -> Result<Option<Value>, InstanceError> {
         let Some(default) = self.default() else {
             return Ok(None);
@@ -1128,8 +1128,8 @@ impl EffectiveProperty {
     }
 }
 
-/// METRIC-ADDITIVITY-REF-1: a `ref`'s use-site additivity is part of the
-/// effective kind, so every aggregation reader sees it as an inline one.
+#[doc = " METRIC-ADDITIVITY-REF-1: a `ref`'s use-site additivity is part of the"]
+#[doc = " effective kind, so every aggregation reader sees it as an inline one."]
 fn resolved_kind(resolved: &crate::property_types::ResolvedType<'_>) -> EffectiveKind {
     match resolved.resolution {
         TypeResolution::Base(base) => EffectiveKind::Base(
@@ -1150,7 +1150,7 @@ fn resolved_kind(resolved: &crate::property_types::ResolvedType<'_>) -> Effectiv
     }
 }
 
-/// VAL-ROUND: compare effective contracts, including the default refusal mode.
+#[doc = " VAL-ROUND: compare effective contracts, including the default refusal mode."]
 fn same_effective_kind(left: &EffectiveKind, right: &EffectiveKind) -> bool {
     if let (EffectiveKind::Base(left), EffectiveKind::Base(right)) = (left, right) {
         if matches!(
@@ -1200,7 +1200,7 @@ fn same_base_value_kind(left: &PropertyType, right: &PropertyType) -> bool {
     }
 }
 
-/// METRIC-ADDITIVITY-MIGRATION: aggregation semantics never narrow stored values.
+#[doc = " METRIC-ADDITIVITY-MIGRATION: aggregation semantics never narrow stored values."]
 fn kind_narrows(candidate: &EffectiveKind, previous: &EffectiveKind) -> Option<bool> {
     let (EffectiveKind::Base(candidate), EffectiveKind::Base(previous)) = (candidate, previous)
     else {
@@ -1396,8 +1396,8 @@ fn constraint_length_narrows(
     }
 }
 
-/// Compile every `pattern` in `constraints`, in order, with the checker's
-/// size limit.
+#[doc = " Compile every `pattern` in `constraints`, in order, with the checker's"]
+#[doc = " size limit."]
 fn compile_patterns(
     constraints: &[PropertyConstraints],
 ) -> Vec<(String, Option<regex_lite::Regex>)> {
@@ -1430,9 +1430,9 @@ fn json_ext_type(property_type: &PropertyType) -> Option<&'static str> {
     }
 }
 
-/// The value of a JSON integer literal (no fraction or exponent, in the
-/// `u64` or `i64` range); classified from the literal, so the result does not
-/// depend on `serde_json/arbitrary_precision`.
+#[doc = " The value of a JSON integer literal (no fraction or exponent, in the"]
+#[doc = " `u64` or `i64` range); classified from the literal, so the result does not"]
+#[doc = " depend on `serde_json/arbitrary_precision`."]
 fn integer_literal(value: &Value) -> Option<i128> {
     let Value::Number(number) = value else {
         return None;
@@ -1444,9 +1444,9 @@ fn integer_literal(value: &Value) -> Option<i128> {
     }
 }
 
-/// An IR literal as an instance value (shortest decimal rendering).
-/// # Errors
-/// Returns [`InstanceError::TypeMismatch`] if a number cannot be rendered.
+#[doc = " An IR literal as an instance value (shortest decimal rendering)."]
+#[doc = " # Errors"]
+#[doc = " Returns [`InstanceError::TypeMismatch`] if a number cannot be rendered."]
 pub fn instance_json(literal: &JsonValue) -> Result<Value, InstanceError> {
     Ok(match literal {
         JsonValue::Null => Value::Null,
@@ -1466,32 +1466,32 @@ pub fn instance_json(literal: &JsonValue) -> Result<Value, InstanceError> {
     })
 }
 
-/// One declared key of an effective object type.
+#[doc = " One declared key of an effective object type."]
 #[derive(Debug, Clone)]
 pub struct EffectiveKey {
-    /// The key name.
+    #[doc = " The key name."]
     pub name: KeyName,
-    /// The type that declares the key: its objects and subtypes share one key space.
+    #[doc = " The type that declares the key: its objects and subtypes share one key space."]
     pub declared_by: ObjectTypeName,
-    /// Components, in tuple order.
+    #[doc = " Components, in tuple order."]
     pub components: Vec<PropertyId>,
-    /// Normalization steps per component.
+    #[doc = " Normalization steps per component."]
     pub normalize: BTreeMap<PropertyId, Vec<Normalization>>,
-    /// The entity-resolution policy, when declared.
+    #[doc = " The entity-resolution policy, when declared."]
     pub match_policy: Option<ResolutionPolicyName>,
-    /// The business-numbering contract, when this key is generated by a
-    /// naming series.
+    #[doc = " The business-numbering contract, when this key is generated by a"]
+    #[doc = " naming series."]
     pub naming_series: Option<NamingSeriesIR>,
 }
 
-/// One normalized key component value.
+#[doc = " One normalized key component value."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum KeyComponent {
-    /// A `text` or `enum` value, after normalization.
+    #[doc = " A `text` or `enum` value, after normalization."]
     Text(String),
-    /// An `integer` value.
+    #[doc = " An `integer` value."]
     Integer(i128),
-    /// A `boolean` value.
+    #[doc = " A `boolean` value."]
     Boolean(bool),
 }
 
@@ -1513,9 +1513,9 @@ impl EffectiveKey {
         }
     }
 
-    /// The normalized key tuple of an object payload, read with the
-    /// component types of `object_type`; `None` when a component is absent
-    /// or not of its type (such an object has no value for this key).
+    #[doc = " The normalized key tuple of an object payload, read with the"]
+    #[doc = " component types of `object_type`; `None` when a component is absent"]
+    #[doc = " or not of its type (such an object has no value for this key)."]
     #[must_use]
     pub fn value(
         &self,
@@ -1551,7 +1551,7 @@ impl EffectiveKey {
     }
 }
 
-/// Apply identity-key normalization steps to `text`, in order.
+#[doc = " Apply identity-key normalization steps to `text`, in order."]
 #[must_use]
 pub fn normalize_text(text: &str, steps: &[Normalization]) -> String {
     steps.iter().fold(text.to_owned(), |text, step| match step {
@@ -1564,7 +1564,7 @@ pub fn normalize_text(text: &str, steps: &[Normalization]) -> String {
     })
 }
 
-/// Replace each run of Unicode whitespace with one space (ends included).
+#[doc = " Replace each run of Unicode whitespace with one space (ends included)."]
 fn collapse_whitespace(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_run = false;
@@ -1582,26 +1582,26 @@ fn collapse_whitespace(text: &str) -> String {
     out
 }
 
-/// The effective object types of one set of `entity` artifacts (a scope's
-/// active catalog), by the artifact that defines each.
-///
-/// `EntityIR` v2 artifacts use the whole-model checker; v1 object roots are
-/// lowered to standalone effective contracts. The set is
-/// checked as one registry layer with [`crate::check_artifact_set_entity_model`];
-/// findings that depend on the layer an artifact is installed in
-/// (`scope.tenantId`, member namespaces) are ignored, because a store scope
-/// is not a declared layer (so an extension may sit beside its target).
-/// Identifier byte-limit findings are also ignored here: this is an effective
-/// contract projection used for reads and runtime checks, and definitions
-/// already admitted under a historical profile must remain usable. Admission
-/// callers must run [`crate::check_artifact_set`] (or a receipt-bound variant)
-/// separately; that separate path continues to reject over-limit new
-/// definitions. Any other error finding on an artifact a type depends on —
-/// its defining artifact, its supertypes', its interfaces', the extensions of
-/// its lineage,
-/// and every catalog artifact defining a shared property type it reads
-/// through a `ref` chain — makes that type unavailable, so writes of it fail
-/// closed. A finding on an unrelated artifact does not.
+#[doc = " The effective object types of one set of `entity` artifacts (a scope's"]
+#[doc = " active catalog), by the artifact that defines each."]
+#[doc = ""]
+#[doc = " `EntityIR` v2 artifacts use the whole-model checker; v1 object roots are"]
+#[doc = " lowered to standalone effective contracts. The set is"]
+#[doc = " checked as one registry layer with [`crate::check_artifact_set_entity_model`];"]
+#[doc = " findings that depend on the layer an artifact is installed in"]
+#[doc = " (`scope.tenantId`, member namespaces) are ignored, because a store scope"]
+#[doc = " is not a declared layer (so an extension may sit beside its target)."]
+#[doc = " Identifier byte-limit findings are also ignored here: this is an effective"]
+#[doc = " contract projection used for reads and runtime checks, and definitions"]
+#[doc = " already admitted under a historical profile must remain usable. Admission"]
+#[doc = " callers must run [`crate::check_artifact_set`] (or a receipt-bound variant)"]
+#[doc = " separately; that separate path continues to reject over-limit new"]
+#[doc = " definitions. Any other error finding on an artifact a type depends on —"]
+#[doc = " its defining artifact, its supertypes', its interfaces', the extensions of"]
+#[doc = " its lineage,"]
+#[doc = " and every catalog artifact defining a shared property type it reads"]
+#[doc = " through a `ref` chain — makes that type unavailable, so writes of it fail"]
+#[doc = " closed. A finding on an unrelated artifact does not."]
 #[derive(Debug, Clone, Default)]
 pub struct EffectiveCatalog {
     pub(crate) by_artifact: BTreeMap<String, Result<EffectiveObjectType, Diagnostic>>,
@@ -1611,7 +1611,7 @@ pub struct EffectiveCatalog {
     pub(crate) lineages: BTreeMap<String, Vec<ObjectTypeName>>,
 }
 
-/// Codes whose findings depend on the layer an artifact is installed in.
+#[doc = " Codes whose findings depend on the layer an artifact is installed in."]
 pub(crate) const LAYER_DEPENDENT: &[&str] = &[
     set_codes::LAYER_SCOPE_MISMATCH,
     object_codes::RESERVED_MEMBER_SEPARATOR,
@@ -1734,16 +1734,16 @@ impl EffectiveCatalog {
         }
     }
 
-    /// Declared object type names, including unavailable definitions. Consumers
-    /// must resolve each with `object_type_named` before using its contract.
+    #[doc = " Declared object type names, including unavailable definitions. Consumers"]
+    #[doc = " must resolve each with `object_type_named` before using its contract."]
     pub fn object_type_names(&self) -> impl Iterator<Item = &str> {
         self.by_name.keys().map(String::as_str)
     }
 
-    /// The effective object type the artifact `artifact_id` defines: `None`
-    /// when the artifact defines no `EntityIR` v2 object type in the set,
-    /// `Some(Err(finding))` when the type is unavailable because of a finding
-    /// on an artifact it depends on.
+    #[doc = " The effective object type the artifact `artifact_id` defines: `None`"]
+    #[doc = " when the artifact defines no `EntityIR` v2 object type in the set,"]
+    #[doc = " `Some(Err(finding))` when the type is unavailable because of a finding"]
+    #[doc = " on an artifact it depends on."]
     #[must_use]
     pub fn object_type(
         &self,
@@ -1752,8 +1752,8 @@ impl EffectiveCatalog {
         self.by_artifact.get(artifact_id).map(Result::as_ref)
     }
 
-    /// The effective object type by declared object-type name: `None` when
-    /// there is no available definition with that name.
+    #[doc = " The effective object type by declared object-type name: `None` when"]
+    #[doc = " there is no available definition with that name."]
     #[must_use]
     pub fn object_type_named(
         &self,
@@ -1764,12 +1764,12 @@ impl EffectiveCatalog {
             .and_then(|artifact_id| self.object_type(artifact_id))
     }
 
-    /// Concrete object types admitted by a link target that names an object
-    /// type or interface. Object-type targets include their subtypes;
-    /// interface targets include direct and inherited implementors. `None`
-    /// means the target is unknown, ambiguous, or the effective catalog is
-    /// incomplete. A known interface with no implementors returns an empty
-    /// set.
+    #[doc = " Concrete object types admitted by a link target that names an object"]
+    #[doc = " type or interface. Object-type targets include their subtypes;"]
+    #[doc = " interface targets include direct and inherited implementors. `None`"]
+    #[doc = " means the target is unknown, ambiguous, or the effective catalog is"]
+    #[doc = " incomplete. A known interface with no implementors returns an empty"]
+    #[doc = " set."]
     #[must_use]
     pub fn target_types(&self, target: &str) -> Option<BTreeSet<String>> {
         let object_type_target = self.by_name.contains_key(target);
@@ -1801,35 +1801,35 @@ impl EffectiveCatalog {
         Some(target_types)
     }
 
-    /// The artifact that declares the object type named `object_type`.
+    #[doc = " The artifact that declares the object type named `object_type`."]
     #[must_use]
     pub fn artifact_of(&self, object_type: &str) -> Option<&str> {
         self.by_name.get(object_type).map(String::as_str)
     }
 
-    /// The effective forward links of an object type, including inherited
-    /// and extension links. `None` means the type is unavailable.
+    #[doc = " The effective forward links of an object type, including inherited"]
+    #[doc = " and extension links. `None` means the type is unavailable."]
     #[must_use]
     pub fn links_for_object_type(&self, object_type: &str) -> Option<&[EffectiveLink]> {
         self.links_by_name.get(object_type).map(Vec::as_slice)
     }
 
-    /// The lineage (the type, then its supertypes) of an available object
-    /// type by name.
+    #[doc = " The lineage (the type, then its supertypes) of an available object"]
+    #[doc = " type by name."]
     #[must_use]
     pub fn lineage(&self, object_kind: &str) -> Option<&[ObjectTypeName]> {
         self.lineages.get(object_kind).map(Vec::as_slice)
     }
 }
 
-/// The artifact that owns each definition of a layer.
+#[doc = " The artifact that owns each definition of a layer."]
 struct Owners<'s> {
     types: BTreeMap<&'s str, &'s str>,
     interfaces: BTreeMap<&'s str, &'s str>,
-    /// Extension artifacts by extended type.
+    #[doc = " Extension artifacts by extended type."]
     extensions: BTreeMap<&'s str, Vec<&'s str>>,
-    /// Catalog artifacts defining each shared property type name (a
-    /// duplicate name has several).
+    #[doc = " Catalog artifacts defining each shared property type name (a"]
+    #[doc = " duplicate name has several)."]
     property_types: BTreeMap<&'s str, Vec<&'s str>>,
 }
 
@@ -1877,11 +1877,11 @@ impl<'s> Owners<'s> {
         owners
     }
 
-    /// The artifacts `object_type` (defined by `own_id`) depends on: its own,
-    /// its supertypes', its interfaces', the extensions of its lineage, and
-    /// every catalog artifact defining a shared property type it reads
-    /// (through the whole `ref` chain; each definition of a duplicated name).
-    /// A finding in an unrelated catalog does not block the type.
+    #[doc = " The artifacts `object_type` (defined by `own_id`) depends on: its own,"]
+    #[doc = " its supertypes', its interfaces', the extensions of its lineage, and"]
+    #[doc = " every catalog artifact defining a shared property type it reads"]
+    #[doc = " (through the whole `ref` chain; each definition of a duplicated name)."]
+    #[doc = " A finding in an unrelated catalog does not block the type."]
     fn dependencies(
         &self,
         own_id: &'s str,

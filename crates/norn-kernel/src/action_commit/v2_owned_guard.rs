@@ -1,10 +1,10 @@
-//! The writes and links of an owned-row commit that the owned-row stage did
-//! not prepare. The one-use owned-row proof waives the host's owned-row and
-//! protected-write checks for the whole commit, so each of them is held here
-//! to those checks first, by its declared, live and proposed types: no write
-//! of the owned-row manifest, of an owned child type or of a type with
-//! protected properties, no deletion of a type that owns rows, and no link
-//! that touches an owned collection or a child row.
+#![doc = " The writes and links of an owned-row commit that the owned-row stage did"]
+#![doc = " not prepare. The one-use owned-row proof waives the host's owned-row and"]
+#![doc = " protected-write checks for the whole commit, so each of them is held here"]
+#![doc = " to those checks first, by its declared, live and proposed types: no write"]
+#![doc = " of the owned-row manifest, of an owned child type or of a type with"]
+#![doc = " protected properties, no deletion of a type that owns rows, and no link"]
+#![doc = " that touches an owned collection or a child row."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,14 +20,14 @@ use super::super::super::types::{ACTION_CALL_TYPE, ActionRefusal, OWNED_ROWS_TYP
 use super::super::{Refused, unwired};
 use super::{MAX_KEY_BYTES, protected};
 
-/// The types each key of a commit's writes is proposed at.
+#[doc = " The types each key of a commit's writes is proposed at."]
 type Proposed<'c> = BTreeMap<&'c str, Vec<&'c ObjectTypeName>>;
 
-/// Refuse any write or link of `commit` outside `staged` that the host's
-/// owned-row or protected-write check would refuse without the proof.
-///
-/// # Errors
-/// Such a write or link, or a host that cannot name a row's live type.
+#[doc = " Refuse any write or link of `commit` outside `staged` that the host's"]
+#[doc = " owned-row or protected-write check would refuse without the proof."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Such a write or link, or a host that cannot name a row's live type."]
 pub(super) fn foreign<H: CellHost + ?Sized>(
     host: &H,
     catalog: &TypeCatalog<'_>,
@@ -50,9 +50,9 @@ pub(super) fn foreign<H: CellHost + ?Sized>(
     Ok(())
 }
 
-/// Refuse `write`, unless staged or the call record, when any of its types
-/// is the manifest, an owned child type or protected, or it deletes a row of
-/// a type that owns rows.
+#[doc = " Refuse `write`, unless staged or the call record, when any of its types"]
+#[doc = " is the manifest, an owned child type or protected, or it deletes a row of"]
+#[doc = " a type that owns rows."]
 fn fact<H: CellHost + ?Sized>(
     host: &H,
     catalog: &TypeCatalog<'_>,
@@ -79,8 +79,8 @@ fn fact<H: CellHost + ?Sized>(
     Ok(())
 }
 
-/// Refuse `write`, unless staged, when either endpoint is a child row or its
-/// source owns a collection of its name.
+#[doc = " Refuse `write`, unless staged, when either endpoint is a child row or its"]
+#[doc = " source owns a collection of its name."]
 fn link<H: CellHost + ?Sized>(
     host: &H,
     catalog: &TypeCatalog<'_>,
@@ -102,7 +102,7 @@ fn link<H: CellHost + ?Sized>(
     Ok(())
 }
 
-/// Whether any of `tys` is an owned child type or owns `collection`.
+#[doc = " Whether any of `tys` is an owned child type or owns `collection`."]
 fn touches(catalog: &TypeCatalog<'_>, tys: &[ObjectTypeName], collection: Option<&str>) -> bool {
     tys.iter().any(|ty| {
         catalog.is_owned_child_type(ty)
@@ -113,7 +113,7 @@ fn touches(catalog: &TypeCatalog<'_>, tys: &[ObjectTypeName], collection: Option
     })
 }
 
-/// The declared type of `key` and the live type of its row, if any.
+#[doc = " The declared type of `key` and the live type of its row, if any."]
 fn types<H: CellHost + ?Sized>(
     host: &H,
     key: &FactKey,

@@ -1,9 +1,9 @@
-//! Typed, bounded exact numeric/Boolean affine lowering for [`CoreProgram`].
-//!
-//! Emits the exact internal grammar consumed by `Number`, `Predicate`,
-//! `agreement` and `values`, enforcing read scope, closed scalar types,
-//! strict SSA, exactness/bounds, and expansion budgets including nested
-//! field substitutions.
+#![doc = " Typed, bounded exact numeric/Boolean affine lowering for [`CoreProgram`]."]
+#![doc = ""]
+#![doc = " Emits the exact internal grammar consumed by `Number`, `Predicate`,"]
+#![doc = " `agreement` and `values`, enforcing read scope, closed scalar types,"]
+#![doc = " strict SSA, exactness/bounds, and expansion budgets including nested"]
+#![doc = " field substitutions."]
 
 mod normalize;
 
@@ -35,19 +35,19 @@ enum ValueType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
-    /// Identifier, unsigned integer, Boolean literal, or one balanced outer `(...)`.
+    #[doc = " Identifier, unsigned integer, Boolean literal, or one balanced outer `(...)`."]
     Atom,
-    /// Unary negation or negative integer literal (starts with `-`).
+    #[doc = " Unary negation or negative integer literal (starts with `-`)."]
     Neg,
-    /// Additive sum or difference (`a + b`, `a - b`).
+    #[doc = " Additive sum or difference (`a + b`, `a - b`)."]
     Add,
-    /// Comparison (`a == b`, `a <= b`, etc.).
+    #[doc = " Comparison (`a == b`, `a <= b`, etc.)."]
     Compare,
-    /// Logical negation (`not(...)`).
+    #[doc = " Logical negation (`not(...)`)."]
     Not,
-    /// Conjunction (`a and b`).
+    #[doc = " Conjunction (`a and b`)."]
     And,
-    /// Disjunction (`a or b`).
+    #[doc = " Disjunction (`a or b`)."]
     Or,
 }
 

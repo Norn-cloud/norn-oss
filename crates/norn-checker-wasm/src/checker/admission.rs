@@ -13,30 +13,30 @@ use super::{
     diagnostics_to_json, envelopes_or_invalid, invalid, json, parse_array, parse_context,
 };
 
-/// Check a candidate artifact set and issue its receipt
-/// (`norn_ui_checker::check_artifact_set_with_flow_source_map`).
-///
-/// `artifacts_json` is a JSON array of artifact envelopes. `context_json` is
-/// `null` or an object with the optional members `base` (the installed base
-/// layer: an array of envelopes), `registry` (registry value type names a
-/// `ref` may name), `tenant` (`{"tenantId", "namespace"}` when the artifacts
-/// are a tenant layer), `limits` (a resource-limit profile; default
-/// `norn.limits/1`), and `flowSourceMap` (an optional checked, non-executable
-/// authoring projection).
-///
-/// Returns `{"format", "admitted", "diagnostics", "receipt",
-/// "receiptSha256"}`: `diagnostics` is the `norn-checker/diagnostics@1`
-/// document, `receipt` the `norn-checker/receipt@2` document when the map is
-/// absent and `@3` when present. When an artifact is not a decodable envelope,
-/// `diagnostics` holds the decode findings and `receipt`/`receiptSha256` are
-/// `null` (fail closed). Composition refusals may carry advisory
-/// `bindingObligations` outside the receipt. Each proposal is a candidate
-/// for explicit review and conveys no execution authority.
-///
-/// # Errors
-///
-/// [`AbiError`] when an argument is not JSON of that shape, a base envelope
-/// does not decode, or the receipt cannot be issued.
+#[doc = " Check a candidate artifact set and issue its receipt"]
+#[doc = " (`norn_ui_checker::check_artifact_set_with_flow_source_map`)."]
+#[doc = ""]
+#[doc = " `artifacts_json` is a JSON array of artifact envelopes. `context_json` is"]
+#[doc = " `null` or an object with the optional members `base` (the installed base"]
+#[doc = " layer: an array of envelopes), `registry` (registry value type names a"]
+#[doc = " `ref` may name), `tenant` (`{\"tenantId\", \"namespace\"}` when the artifacts"]
+#[doc = " are a tenant layer), `limits` (a resource-limit profile; default"]
+#[doc = " `norn.limits/1`), and `flowSourceMap` (an optional checked, non-executable"]
+#[doc = " authoring projection)."]
+#[doc = ""]
+#[doc = " Returns `{\"format\", \"admitted\", \"diagnostics\", \"receipt\","]
+#[doc = " \"receiptSha256\"}`: `diagnostics` is the `norn-checker/diagnostics@1`"]
+#[doc = " document, `receipt` the `norn-checker/receipt@2` document when the map is"]
+#[doc = " absent and `@3` when present. When an artifact is not a decodable envelope,"]
+#[doc = " `diagnostics` holds the decode findings and `receipt`/`receiptSha256` are"]
+#[doc = " `null` (fail closed). Composition refusals may carry advisory"]
+#[doc = " `bindingObligations` outside the receipt. Each proposal is a candidate"]
+#[doc = " for explicit review and conveys no execution authority."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " [`AbiError`] when an argument is not JSON of that shape, a base envelope"]
+#[doc = " does not decode, or the receipt cannot be issued."]
 pub fn check_artifact_set_json(
     artifacts_json: &str,
     context_json: &str,
@@ -174,9 +174,9 @@ fn base_values(context: RuntimeValue) -> Vec<RuntimeValue> {
     }
 }
 
-/// Decode-once fast path for canonical ASCII JSON inputs: consumes `ExactJson` into
-/// `Value` without string clones or parallel `RuntimeValue` trees, then decodes
-/// envelopes directly into `ReceiptSources::from_decoded` with zero re-serialization.
+#[doc = " Decode-once fast path for canonical ASCII JSON inputs: consumes `ExactJson` into"]
+#[doc = " `Value` without string clones or parallel `RuntimeValue` trees, then decodes"]
+#[doc = " envelopes directly into `ReceiptSources::from_decoded` with zero re-serialization."]
 fn fast_request(artifacts: &str, context: &str) -> Option<FastRequest> {
     let context_value = parse_canonical_value(context)?;
     let mut context = decode_context(context_value).ok()?;
@@ -206,9 +206,9 @@ fn fast_request(artifacts: &str, context: &str) -> Option<FastRequest> {
     })
 }
 
-/// Parse JSON once via the Norn1 token parser and move directly into `serde_json::Value`
-/// when every string is ASCII and every number token is already canonical Norn1 decimal.
-/// Returns `None` on non-canonical inputs or limits so the caller falls back to `legacy_request`.
+#[doc = " Parse JSON once via the Norn1 token parser and move directly into `serde_json::Value`"]
+#[doc = " when every string is ASCII and every number token is already canonical Norn1 decimal."]
+#[doc = " Returns `None` on non-canonical inputs or limits so the caller falls back to `legacy_request`."]
 fn parse_canonical_value(text: &str) -> Option<Value> {
     if text.len() > 1024 * 1024 {
         return None;

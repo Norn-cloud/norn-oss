@@ -1,5 +1,5 @@
-//! Compile typed Rust diagnostic declarations and mandatory guidance into one
-//! diagnostic registry.
+#![doc = " Compile typed Rust diagnostic declarations and mandatory guidance into one"]
+#![doc = " diagnostic registry."]
 
 use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
 
@@ -10,11 +10,11 @@ pub use tier::Tier;
 #[path = "conformance/diagnostics/mod.rs"]
 mod declarations;
 
-/// Validate every declared entry and render the sorted static registry.
-///
-/// # Errors
-/// Refuses empty registries, malformed entries, duplicate identities, invalid metadata,
-/// and mismatched guidance.
+#[doc = " Validate every declared entry and render the sorted static registry."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Refuses empty registries, malformed entries, duplicate identities, invalid metadata,"]
+#[doc = " and mismatched guidance."]
 pub(crate) fn generate(
     groups: &[&[declarations::CodeDecl]],
     guidance_path: &Path,
@@ -51,7 +51,7 @@ pub(crate) fn generate(
         return Err("diagnostic registry is empty".to_owned());
     }
     let mut result = String::from(
-        "/// Compact sorted `(code, severity)` registry so internal severity lookups do not pin guidance text into binary `.rodata`.\npub static SEVERITY_REGISTRY: &[(&str, DiagnosticSeverity)] = &[\n",
+        "#[doc = \" Compact sorted `(code, severity)` registry so internal severity lookups do not pin guidance text into binary `.rodata`.\"]\npub static SEVERITY_REGISTRY: &[(&str, DiagnosticSeverity)] = &[\n",
     );
     for (code, entry) in &entries {
         let severity = entry.severity.as_variant();
@@ -59,7 +59,7 @@ pub(crate) fn generate(
             .map_err(|e| e.to_string())?;
     }
     result.push_str(
-        "];\n\n/// Every registered diagnostic, sorted by code.\npub static REGISTRY: &[CodeEntry] = &[\n",
+        "];\n\n#[doc = \" Every registered diagnostic, sorted by code.\"]\npub static REGISTRY: &[CodeEntry] = &[\n",
     );
     for (code, entry) in entries {
         let (fix, no_fix) = guidance

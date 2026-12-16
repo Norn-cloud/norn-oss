@@ -1,4 +1,4 @@
-//! Normalized quantity persistence inside the cell commit transaction (`KERNEL-V2-QUANTITY`).
+#![doc = " Normalized quantity persistence inside the cell commit transaction (`KERNEL-V2-QUANTITY`)."]
 
 use std::collections::{BTreeMap, BTreeSet};
 

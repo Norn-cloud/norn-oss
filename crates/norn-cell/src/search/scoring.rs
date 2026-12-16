@@ -1,8 +1,8 @@
-//! Authorized-corpus-exact BM25, Block-Max WAND, vector, trigram, and RRF scoring.
-//!
-//! Strict hidden-document non-interference: unauthorized, tombstoned, superseded,
-//! and filtered-out documents never enter `N_auth`, `avgdl_auth`, `df_auth`,
-//! scores, ranks, counts, or snippets.
+#![doc = " Authorized-corpus-exact BM25, Block-Max WAND, vector, trigram, and RRF scoring."]
+#![doc = ""]
+#![doc = " Strict hidden-document non-interference: unauthorized, tombstoned, superseded,"]
+#![doc = " and filtered-out documents never enter `N_auth`, `avgdl_auth`, `df_auth`,"]
+#![doc = " scores, ranks, counts, or snippets."]
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,20 +14,20 @@ use super::types::{
     EmbeddingPin, FilterPredicate, SearchError, SearchHit, VectorMetric, VisibilitySet,
 };
 
-/// Standard BM25 term-frequency saturation constant (`k1 = 1.2`).
+#[doc = " Standard BM25 term-frequency saturation constant (`k1 = 1.2`)."]
 pub const BM25_K1: f64 = 1.2;
 
-/// Standard BM25 length-normalization constant (`b = 0.75`).
+#[doc = " Standard BM25 length-normalization constant (`b = 0.75`)."]
 pub const BM25_B: f64 = 0.75;
 
-/// Standard Reciprocal Rank Fusion smoothing constant (`k = 60.0`).
+#[doc = " Standard Reciprocal Rank Fusion smoothing constant (`k = 60.0`)."]
 pub const RRF_K: f64 = 60.0;
 
 const MAX_SNIPPET_CHARS: usize = 160;
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0100_0000_01b3;
 
-/// Splits text into lowercase Unicode alphanumeric tokens deterministically.
+#[doc = " Splits text into lowercase Unicode alphanumeric tokens deterministically."]
 #[must_use]
 pub fn tokenize(text: &str) -> Vec<String> {
     text.split(|ch: char| !ch.is_alphanumeric())
@@ -36,7 +36,7 @@ pub fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Returns query terms deduplicated and sorted lexicographically with query frequency.
+#[doc = " Returns query terms deduplicated and sorted lexicographically with query frequency."]
 #[must_use]
 pub fn canonical_query_terms(query: &str) -> Vec<(String, u32)> {
     let mut counts: BTreeMap<String, u32> = BTreeMap::new();
@@ -47,7 +47,7 @@ pub fn canonical_query_terms(query: &str) -> Vec<(String, u32)> {
     counts.into_iter().collect()
 }
 
-/// Extracts unique 3-byte trigrams from lowercased UTF-8 text.
+#[doc = " Extracts unique 3-byte trigrams from lowercased UTF-8 text."]
 #[must_use]
 pub fn extract_trigrams(text: &str) -> BTreeSet<[u8; 3]> {
     let lower = text.to_lowercase();
@@ -61,7 +61,7 @@ pub fn extract_trigrams(text: &str) -> BTreeSet<[u8; 3]> {
     out
 }
 
-/// Maps a term or trigram key deterministically into `0..buckets`.
+#[doc = " Maps a term or trigram key deterministically into `0..buckets`."]
 #[must_use]
 pub fn term_bucket(key: &str, buckets: u32) -> u32 {
     let denom = u64::from(buckets.max(1));
@@ -74,8 +74,8 @@ pub fn term_bucket(key: &str, buckets: u32) -> u32 {
     u32::try_from(rem).unwrap_or(0)
 }
 
-/// Validates dimensionality and finiteness of `raw` against `pin`, normalizing
-/// unit length when [`VectorMetric::Cosine`] is configured.
+#[doc = " Validates dimensionality and finiteness of `raw` against `pin`, normalizing"]
+#[doc = " unit length when [`VectorMetric::Cosine`] is configured."]
 pub fn validate_and_prepare_vector(
     raw: &[f32],
     pin: &EmbeddingPin,
@@ -99,7 +99,7 @@ pub fn validate_and_prepare_vector(
     }
 }
 
-/// Computes exact `f64` dot product between two equal-length `f32` slices.
+#[doc = " Computes exact `f64` dot product between two equal-length `f32` slices."]
 #[must_use]
 pub fn dot_product_f64(lhs: &[f32], rhs: &[f32]) -> f64 {
     lhs.iter()
@@ -107,7 +107,7 @@ pub fn dot_product_f64(lhs: &[f32], rhs: &[f32]) -> f64 {
         .fold(0.0_f64, |acc, (a, b)| acc + f64::from(*a) * f64::from(*b))
 }
 
-/// Converts a `u64` to `f64` without `as` casts.
+#[doc = " Converts a `u64` to `f64` without `as` casts."]
 #[must_use]
 pub fn u64_to_f64(value: u64) -> f64 {
     let high = u32::try_from(value.checked_shr(32).unwrap_or(0)).unwrap_or(0);
@@ -115,7 +115,7 @@ pub fn u64_to_f64(value: u64) -> f64 {
     f64::from(high) * 4_294_967_296.0 + f64::from(low)
 }
 
-/// Computes Lucene-style BM25 IDF solely from authorized live corpus counts.
+#[doc = " Computes Lucene-style BM25 IDF solely from authorized live corpus counts."]
 #[must_use]
 pub fn bm25_idf(n_auth: u64, df_auth: u64) -> f64 {
     if n_auth == 0 || df_auth == 0 {
@@ -126,7 +126,7 @@ pub fn bm25_idf(n_auth: u64, df_auth: u64) -> f64 {
     (((n_f - df_f + 0.5) / (df_f + 0.5)) + 1.0).ln()
 }
 
-/// Computes a single term's BM25 score contribution.
+#[doc = " Computes a single term's BM25 score contribution."]
 #[must_use]
 pub fn bm25_term_score(idf: f64, tf: u32, doc_len: u32, avgdl: f64) -> f64 {
     if tf == 0 || idf <= 0.0 {
@@ -143,13 +143,13 @@ pub fn bm25_term_score(idf: f64, tf: u32, doc_len: u32, avgdl: f64) -> f64 {
     }
 }
 
-/// Sound BM25 upper bound for any document in a posting block with `max_tf` and `min_doc_len`.
+#[doc = " Sound BM25 upper bound for any document in a posting block with `max_tf` and `min_doc_len`."]
 #[must_use]
 pub fn bm25_block_upper_bound(idf: f64, max_tf: u32, min_doc_len: u32, avgdl: f64) -> f64 {
     bm25_term_score(idf, max_tf, min_doc_len, avgdl)
 }
 
-/// Deterministic total ordering for [`SearchHit`] (`score desc, object_type asc, object_id asc`).
+#[doc = " Deterministic total ordering for [`SearchHit`] (`score desc, object_type asc, object_id asc`)."]
 #[must_use]
 pub fn cmp_hits(lhs: &SearchHit, rhs: &SearchHit) -> Ordering {
     rhs.score
@@ -159,39 +159,39 @@ pub fn cmp_hits(lhs: &SearchHit, rhs: &SearchHit) -> Ordering {
         .then_with(|| rhs.version.cmp(&lhs.version))
 }
 
-/// Live authorized, filter-eligible document resolved across active segments.
+#[doc = " Live authorized, filter-eligible document resolved across active segments."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizedDoc {
-    /// Active segment index containing this live version.
+    #[doc = " Active segment index containing this live version."]
     pub segment_idx: usize,
-    /// Segment-local dense document identifier.
+    #[doc = " Segment-local dense document identifier."]
     pub doc_id: u32,
-    /// Ontology object type name.
+    #[doc = " Ontology object type name."]
     pub object_type: String,
-    /// Object identifier within `object_type`.
+    #[doc = " Object identifier within `object_type`."]
     pub object_id: String,
-    /// Live document version.
+    #[doc = " Live document version."]
     pub version: u64,
-    /// Commit sequence of the live version.
+    #[doc = " Commit sequence of the live version."]
     pub commit_seq: u64,
-    /// Token length of this live document.
+    #[doc = " Token length of this live document."]
     pub doc_len: u32,
 }
 
-/// Resolved live authorized filtered corpus across active segments.
+#[doc = " Resolved live authorized filtered corpus across active segments."]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AuthorizedCorpus {
-    /// Eligible live authorized docs keyed by `(segment_idx, doc_id)`.
+    #[doc = " Eligible live authorized docs keyed by `(segment_idx, doc_id)`."]
     pub by_location: BTreeMap<(usize, u32), AuthorizedDoc>,
-    /// Exact authorized live filtered document count (`N_auth`).
+    #[doc = " Exact authorized live filtered document count (`N_auth`)."]
     pub n_auth: u64,
-    /// Exact mean document token length over authorized live filtered docs (`avgdl_auth`).
+    #[doc = " Exact mean document token length over authorized live filtered docs (`avgdl_auth`)."]
     pub avgdl_auth: f64,
 }
 
 impl AuthorizedCorpus {
-    /// Resolves live authorized documents across active segments, dropping hidden,
-    /// tombstoned, and superseded versions before strictly narrowing by `filters`.
+    #[doc = " Resolves live authorized documents across active segments, dropping hidden,"]
+    #[doc = " tombstoned, and superseded versions before strictly narrowing by `filters`."]
     #[must_use]
     pub fn resolve(
         segment_metas: &[&DocMetaBlock],
@@ -226,32 +226,32 @@ impl AuthorizedCorpus {
         }
     }
 
-    /// Returns `true` when zero live authorized filtered documents exist.
+    #[doc = " Returns `true` when zero live authorized filtered documents exist."]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.by_location.is_empty()
     }
 }
 
-/// Reference to one [`super::segment::BlockKind::Posting`] block in an active segment.
+#[doc = " Reference to one [`super::segment::BlockKind::Posting`] block in an active segment."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PostingBlockRef {
-    /// Active segment index.
+    #[doc = " Active segment index."]
     pub segment_idx: usize,
-    /// Index into that segment's `SegmentToc::block_table`.
+    #[doc = " Index into that segment's `SegmentToc::block_table`."]
     pub block_idx: usize,
 }
 
-/// Result of authorized-corpus BM25 evaluation.
+#[doc = " Result of authorized-corpus BM25 evaluation."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bm25Outcome {
-    /// Ranked top-k hits.
+    #[doc = " Ranked top-k hits."]
     pub hits: Vec<SearchHit>,
-    /// Exact number of live authorized filtered docs matching at least one query term.
+    #[doc = " Exact number of live authorized filtered docs matching at least one query term."]
     pub total_hits: u64,
-    /// Number of posting blocks fetched or scanned.
+    #[doc = " Number of posting blocks fetched or scanned."]
     pub blocks_fetched: u64,
-    /// Number of candidate posting blocks pruned via Block-Max WAND upper bounds.
+    #[doc = " Number of candidate posting blocks pruned via Block-Max WAND upper bounds."]
     pub blocks_skipped_wand: u64,
 }
 
@@ -269,14 +269,14 @@ struct CandidateDocPlan {
     version: u64,
     doc_len: u32,
     upper_bound: f64,
-    /// Canonical ascending `(term_idx, block_ref)` pairs for terms matching this doc.
+    #[doc = " Canonical ascending `(term_idx, block_ref)` pairs for terms matching this doc."]
     term_blocks: Vec<(usize, PostingBlockRef)>,
 }
 
 type DocTermEntry = (usize, PostingBlockRef, f64);
 type DocTermMap = BTreeMap<(usize, u32), Vec<DocTermEntry>>;
 
-/// Portable, I/O-agnostic Block-Max WAND state machine shared by sync and async engines.
+#[doc = " Portable, I/O-agnostic Block-Max WAND state machine shared by sync and async engines."]
 #[derive(Debug, Clone)]
 pub struct Bm25WandPlanner {
     top_k: usize,
@@ -292,7 +292,7 @@ pub struct Bm25WandPlanner {
 }
 
 impl Bm25WandPlanner {
-    /// Constructs a Block-Max WAND execution plan over `corpus` using compact posting summaries.
+    #[doc = " Constructs a Block-Max WAND execution plan over `corpus` using compact posting summaries."]
     #[must_use]
     pub fn new(
         corpus: &AuthorizedCorpus,
@@ -344,8 +344,8 @@ impl Bm25WandPlanner {
         }
     }
 
-    /// Advances all ready candidates and returns the next unloaded posting blocks
-    /// required by the current frontier candidate, or an empty `Vec` when complete.
+    #[doc = " Advances all ready candidates and returns the next unloaded posting blocks"]
+    #[doc = " required by the current frontier candidate, or an empty `Vec` when complete."]
     pub fn next_needed_blocks(&mut self) -> Vec<PostingBlockRef> {
         self.advance_ready();
         if self.done {
@@ -364,7 +364,7 @@ impl Bm25WandPlanner {
         needed
     }
 
-    /// Supplies a verified, decoded [`PostingBlock`] previously requested by the planner.
+    #[doc = " Supplies a verified, decoded [`PostingBlock`] previously requested by the planner."]
     pub fn provide_block(&mut self, block_ref: PostingBlockRef, block: &PostingBlock) {
         let mut tf_map = BTreeMap::new();
         for entry in &block.postings {
@@ -373,7 +373,7 @@ impl Bm25WandPlanner {
         self.loaded_blocks.insert(block_ref, tf_map);
     }
 
-    /// Finalizes WAND evaluation and returns the exact governed top-k hits and pruning stats.
+    #[doc = " Finalizes WAND evaluation and returns the exact governed top-k hits and pruning stats."]
     #[must_use]
     pub fn finish(mut self) -> Bm25Outcome {
         self.advance_ready();
@@ -476,7 +476,7 @@ impl Bm25WandPlanner {
     }
 }
 
-/// Reference oracle computing exact BM25 by scanning every candidate posting block.
+#[doc = " Reference oracle computing exact BM25 by scanning every candidate posting block."]
 pub fn score_bm25_exhaustive<F>(
     corpus: &AuthorizedCorpus,
     query_terms: &[(String, u32)],
@@ -553,7 +553,7 @@ where
     })
 }
 
-/// Evaluates authorized-corpus BM25 using Block-Max WAND upper-bound pruning.
+#[doc = " Evaluates authorized-corpus BM25 using Block-Max WAND upper-bound pruning."]
 pub fn score_bm25_block_max_wand<F>(
     corpus: &AuthorizedCorpus,
     query_terms: &[(String, u32)],
@@ -578,16 +578,16 @@ where
     Ok(planner.finish())
 }
 
-/// Exact authorized-corpus filtered vector similarity outcome.
+#[doc = " Exact authorized-corpus filtered vector similarity outcome."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct VectorOutcome {
-    /// Ranked top-k hits.
+    #[doc = " Ranked top-k hits."]
     pub hits: Vec<SearchHit>,
-    /// Exact number of live authorized filtered docs having an embedding.
+    #[doc = " Exact number of live authorized filtered docs having an embedding."]
     pub total_hits: u64,
 }
 
-/// Evaluates exact cosine or dot-product similarity solely over authorized live documents.
+#[doc = " Evaluates exact cosine or dot-product similarity solely over authorized live documents."]
 pub fn score_vectors_exact(
     corpus: &AuthorizedCorpus,
     pin: &EmbeddingPin,
@@ -647,16 +647,16 @@ pub fn score_vectors_exact(
     })
 }
 
-/// Exact authorized-corpus trigram substring match outcome.
+#[doc = " Exact authorized-corpus trigram substring match outcome."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrigramOutcome {
-    /// Ranked top-k hits.
+    #[doc = " Ranked top-k hits."]
     pub hits: Vec<SearchHit>,
-    /// Exact number of live authorized filtered docs matching the substring in permitted fields.
+    #[doc = " Exact number of live authorized filtered docs matching the substring in permitted fields."]
     pub total_hits: u64,
 }
 
-/// Intersects sorted `doc_id` slices deterministically.
+#[doc = " Intersects sorted `doc_id` slices deterministically."]
 #[must_use]
 pub fn intersect_sorted_doc_ids(lhs: &[u32], rhs: &[u32]) -> Vec<u32> {
     let mut out = Vec::new();
@@ -676,8 +676,8 @@ pub fn intersect_sorted_doc_ids(lhs: &[u32], rhs: &[u32]) -> Vec<u32> {
     out
 }
 
-/// Generates authorized candidate `(segment_idx, doc_id)` locations for `substring`
-/// from per-segment trigram posting lists.
+#[doc = " Generates authorized candidate `(segment_idx, doc_id)` locations for `substring`"]
+#[doc = " from per-segment trigram posting lists."]
 #[must_use]
 pub fn trigram_candidates(
     corpus: &AuthorizedCorpus,
@@ -734,7 +734,7 @@ pub fn trigram_candidates(
     out
 }
 
-/// Verifies exact case-insensitive substring matches solely over permitted fields of authorized candidates.
+#[doc = " Verifies exact case-insensitive substring matches solely over permitted fields of authorized candidates."]
 #[must_use]
 pub fn verify_trigram_matches(
     corpus: &AuthorizedCorpus,
@@ -785,9 +785,9 @@ pub fn verify_trigram_matches(
     TrigramOutcome { hits, total_hits }
 }
 
-/// Deterministically fuses ranked lists with Reciprocal Rank Fusion (`1.0 / (60.0 + rank + 1.0)`).
-///
-/// Ties are broken deterministically by `(fused_score desc, object_type asc, object_id asc)`.
+#[doc = " Deterministically fuses ranked lists with Reciprocal Rank Fusion (`1.0 / (60.0 + rank + 1.0)`)."]
+#[doc = ""]
+#[doc = " Ties are broken deterministically by `(fused_score desc, object_type asc, object_id asc)`."]
 #[must_use]
 pub fn rrf_fuse(lists: &[&[SearchHit]], top_k: u32) -> Vec<SearchHit> {
     let top_k_usize = usize::try_from(top_k).unwrap_or(usize::MAX);
@@ -829,7 +829,7 @@ pub fn rrf_fuse(lists: &[&[SearchHit]], top_k: u32) -> Vec<SearchHit> {
     fused
 }
 
-/// Extracts a deterministic snippet exclusively from fields authorized by `visibility`.
+#[doc = " Extracts a deterministic snippet exclusively from fields authorized by `visibility`."]
 #[must_use]
 pub fn extract_snippet(
     stored: &StoredDocFields,

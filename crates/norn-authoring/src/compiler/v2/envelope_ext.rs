@@ -1,10 +1,10 @@
-//! Checker-native projections of the relational, effect and ABAC
-//! declarations: unique keys become `EntityIR` identity keys, link writes and
-//! receipts join the action's write set, transfers become quantity effects,
-//! and maker-checker and resource-attribute permits become `resource` access
-//! conditions. Interval exclusion, commands, timers, receipts and system
-//! parameters ride in the v2 extension: a command references `ids.<binding>`
-//! or `input.<field>`, which the native command environment reads as opaque.
+#![doc = " Checker-native projections of the relational, effect and ABAC"]
+#![doc = " declarations: unique keys become `EntityIR` identity keys, link writes and"]
+#![doc = " receipts join the action's write set, transfers become quantity effects,"]
+#![doc = " and maker-checker and resource-attribute permits become `resource` access"]
+#![doc = " conditions. Interval exclusion, commands, timers, receipts and system"]
+#![doc = " parameters ride in the v2 extension: a command references `ids.<binding>`"]
+#![doc = " or `input.<field>`, which the native command environment reads as opaque."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,10 +14,10 @@ use serde_json::{Map, Value, json};
 
 use super::model::{AccessDecl, ActionDecl, InheritedSingleton, NoOverlapDecl, ObjectDecl};
 
-/// The principal attribute holding the runner's subject id.
+#[doc = " The principal attribute holding the runner's subject id."]
 pub(super) const SUBJECT_ATTRIBUTE: &str = "subject_id";
 
-/// `EntityIR` identity keys of `object`'s own (non-inherited) unique keys.
+#[doc = " `EntityIR` identity keys of `object`'s own (non-inherited) unique keys."]
 pub(super) fn identity(object: &ObjectDecl) -> Vec<Value> {
     object
         .unique
@@ -28,7 +28,7 @@ pub(super) fn identity(object: &ObjectDecl) -> Vec<Value> {
         .collect()
 }
 
-/// The interval exclusion laws on `object`.
+#[doc = " The interval exclusion laws on `object`."]
 pub(super) fn overlaps<'a>(
     laws: &[&'a NoOverlapDecl],
     object: &ObjectDecl,
@@ -39,7 +39,7 @@ pub(super) fn overlaps<'a>(
         .collect()
 }
 
-/// The entity kinds `action` changes through links and receipts.
+#[doc = " The entity kinds `action` changes through links and receipts."]
 pub(super) fn extra_writes(action: &ActionDecl, writes: &mut BTreeSet<(String, &'static str)>) {
     let created: BTreeSet<&str> = action
         .contract
@@ -70,21 +70,21 @@ pub(super) fn extra_writes(action: &ActionDecl, writes: &mut BTreeSet<(String, &
     }
 }
 
-/// Whether `binding.property` is moved by one of `action`'s transfers.
+#[doc = " Whether `binding.property` is moved by one of `action`'s transfers."]
 pub(super) fn transferred(action: &ActionDecl, binding: &str, property: &str) -> bool {
     action.transfers.iter().any(|transfer| {
         transfer.property.0 == property && (transfer.from == binding || transfer.to == binding)
     })
 }
 
-/// One quantity effect per transfer, carrying its amount rule.
+#[doc = " One quantity effect per transfer, carrying its amount rule."]
 pub(super) fn transfer_effects(action: &ActionDecl, effects: &mut Vec<Value>) {
     for transfer in &action.transfers {
         effects.push(json!({ "ledger": transfer.ledger, "transfer": transfer }));
     }
 }
 
-/// The maker-checker conditions `access` adds to the permit rule of `action_id`.
+#[doc = " The maker-checker conditions `access` adds to the permit rule of `action_id`."]
 pub(super) fn maker_checker(access: &AccessDecl, action_id: &str) -> Vec<Value> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
@@ -105,8 +105,8 @@ pub(super) fn maker_checker(access: &AccessDecl, action_id: &str) -> Vec<Value> 
     out
 }
 
-/// Primary-binding `IndependentActor` conditions `access` adds to the permit
-/// rule of `action`, when `action` binds at most one row of its primary type.
+#[doc = " Primary-binding `IndependentActor` conditions `access` adds to the permit"]
+#[doc = " rule of `action`, when `action` binds at most one row of its primary type."]
 pub(super) fn sod_primary_conditions(access: &AccessDecl, action: &ActionDecl) -> Vec<Value> {
     let Some(primary) = BindingMode::PRIMARY_ORDER.into_iter().find_map(|mode| {
         action
@@ -158,8 +158,8 @@ pub(super) fn sod_primary_conditions(access: &AccessDecl, action: &ActionDecl) -
     out
 }
 
-/// Runtime `makerChecker` clauses derived from typed `IndependentActor`
-/// declarations across every binding (primary or non-primary) of `action`.
+#[doc = " Runtime `makerChecker` clauses derived from typed `IndependentActor`"]
+#[doc = " declarations across every binding (primary or non-primary) of `action`."]
 pub(super) fn action_sod_makers(
     access_map: &BTreeMap<&str, &AccessDecl>,
     action: &ActionDecl,
@@ -217,7 +217,7 @@ fn resolve_sod_binding<'a>(
     }
 }
 
-/// One permit rule per resource-attribute rule of `access`.
+#[doc = " One permit rule per resource-attribute rule of `access`."]
 pub(super) fn abac_rules(
     access: &AccessDecl,
     dimensions: &[&str],
@@ -257,9 +257,9 @@ pub(super) fn abac_rules(
         .collect()
 }
 
-/// The kernel scope keys and policy dimensions a domain scope requires: every
-/// commit is bound to its org and environment, plus each dimension the domain
-/// declares, in kernel order.
+#[doc = " The kernel scope keys and policy dimensions a domain scope requires: every"]
+#[doc = " commit is bound to its org and environment, plus each dimension the domain"]
+#[doc = " declares, in kernel order."]
 pub(super) fn scope_keys(scope: &[String]) -> (Vec<&'static str>, Vec<&'static str>) {
     let keys: BTreeMap<u8, (&str, &str)> = ["org", "environment"]
         .into_iter()
@@ -269,7 +269,7 @@ pub(super) fn scope_keys(scope: &[String]) -> (Vec<&'static str>, Vec<&'static s
     keys.into_values().unzip()
 }
 
-/// A scope dimension's kernel order, scope key and policy dimension.
+#[doc = " A scope dimension's kernel order, scope key and policy dimension."]
 fn scope_key(dimension: &str) -> Option<(u8, (&'static str, &'static str))> {
     match dimension {
         "org" => Some((0, ("orgId", "org"))),
@@ -281,7 +281,7 @@ fn scope_key(dimension: &str) -> Option<(u8, (&'static str, &'static str))> {
     }
 }
 
-/// The generated identity key of `object`'s own (non-inherited) naming series.
+#[doc = " The generated identity key of `object`'s own (non-inherited) naming series."]
 pub(super) fn naming_key(object: &ObjectDecl, timezone: Option<&str>) -> Option<Value> {
     if BTreeSet::contains(
         &object.inherited.singletons,
@@ -308,7 +308,7 @@ pub(super) fn naming_key(object: &ObjectDecl, timezone: Option<&str>) -> Option<
     }))
 }
 
-/// The own (non-inherited) owned child collections of `object`, each backed by its link.
+#[doc = " The own (non-inherited) owned child collections of `object`, each backed by its link."]
 pub(super) fn owned_collections(object: &ObjectDecl) -> Vec<Value> {
     object
         .owned_rows
@@ -327,8 +327,8 @@ pub(super) fn owned_collections(object: &ObjectDecl) -> Vec<Value> {
         .collect()
 }
 
-/// The entity kinds replacing owned rows changes: the parent, and its rows
-/// created, renumbered and removed.
+#[doc = " The entity kinds replacing owned rows changes: the parent, and its rows"]
+#[doc = " created, renumbered and removed."]
 pub(super) fn row_writes(action: &ActionDecl, writes: &mut BTreeSet<(String, &'static str)>) {
     let existing: BTreeMap<&str, &str> = action
         .contract
@@ -347,14 +347,14 @@ pub(super) fn row_writes(action: &ActionDecl, writes: &mut BTreeSet<(String, &'s
     }
 }
 
-/// Effective `norn.read` roles for every object type in `namespace`:
-/// - Direct readers are `access.roles`, non-empty `access.reveal` roles, and
-///   each role granted an action whose bindings or `ownedRows` name the type.
-/// - A role granted a subtype is propagated upward only to ancestors in
-///   `namespace` that already have direct readers, preventing an ungoverned
-///   base type from gaining a rule that would widen ungranted siblings.
-/// - Any ungoverned descendant of a widened ancestor receives an explicit
-///   sibling boundary holding its pre-propagation ancestor readers.
+#[doc = " Effective `norn.read` roles for every object type in `namespace`:"]
+#[doc = " - Direct readers are `access.roles`, non-empty `access.reveal` roles, and"]
+#[doc = "   each role granted an action whose bindings or `ownedRows` name the type."]
+#[doc = " - A role granted a subtype is propagated upward only to ancestors in"]
+#[doc = "   `namespace` that already have direct readers, preventing an ungoverned"]
+#[doc = "   base type from gaining a rule that would widen ungranted siblings."]
+#[doc = " - Any ungoverned descendant of a widened ancestor receives an explicit"]
+#[doc = "   sibling boundary holding its pre-propagation ancestor readers."]
 pub(super) fn read_roles_by_object<'a>(
     namespace: &str,
     access: &'a AccessDecl,
@@ -439,9 +439,9 @@ pub(super) fn read_roles_by_object<'a>(
     effective
 }
 
-/// Pre-propagation governing reader roles for an ungoverned subtype beneath a
-/// widened nearest governed ancestor, keeping sibling grants from widening
-/// ungranted branches while leaving unwidened governed parents intact.
+#[doc = " Pre-propagation governing reader roles for an ungoverned subtype beneath a"]
+#[doc = " widened nearest governed ancestor, keeping sibling grants from widening"]
+#[doc = " ungranted branches while leaving unwidened governed parents intact."]
 fn sibling_boundary<'a>(
     name: &'a str,
     parents: &BTreeMap<&'a str, &'a str>,
@@ -466,8 +466,8 @@ fn sibling_boundary<'a>(
     None
 }
 
-/// Every interface directly implemented by a local object that this module
-/// does not declare as an object type, by name.
+#[doc = " Every interface directly implemented by a local object that this module"]
+#[doc = " does not declare as an object type, by name."]
 pub(super) fn interfaces<'a>(objects: &[&'a ObjectDecl]) -> BTreeSet<&'a str> {
     let types: BTreeSet<&str> = objects
         .iter()
@@ -486,8 +486,8 @@ pub(super) fn interfaces<'a>(objects: &[&'a ObjectDecl]) -> BTreeSet<&'a str> {
     implemented.difference(&types).copied().collect()
 }
 
-/// The closed JSON Schema of one action call, `{ ids, input }`: the id of
-/// every bound object and the checked input, as the typed client sends it.
+#[doc = " The closed JSON Schema of one action call, `{ ids, input }`: the id of"]
+#[doc = " every bound object and the checked input, as the typed client sends it."]
 pub(super) fn call_schema(action: &ActionDecl) -> Value {
     let ids: Map<String, Value> = action
         .contract
@@ -520,7 +520,7 @@ pub(super) fn call_schema(action: &ActionDecl) -> Value {
     })
 }
 
-/// The closed JSON Schema of one action input.
+#[doc = " The closed JSON Schema of one action input."]
 fn input_schema(ty: &CoreType) -> Value {
     match ty {
         CoreType::Bool => json!({ "type": "boolean" }),
@@ -576,8 +576,8 @@ fn input_schema(ty: &CoreType) -> Value {
     }
 }
 
-/// Grants the dedicated timer service role (`norn.timer`) read access to every
-/// object type bound by a timer-targeted action governed by `policy_id`.
+#[doc = " Grants the dedicated timer service role (`norn.timer`) read access to every"]
+#[doc = " object type bound by a timer-targeted action governed by `policy_id`."]
 pub(super) fn add_timer_read_roles<'a>(
     policy_id: &str,
     actions: &[&'a ActionDecl],

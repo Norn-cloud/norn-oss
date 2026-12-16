@@ -1,32 +1,32 @@
-//! Presentations of the `norn check` report: concise `text` (the default), a
-//! minimal `compact` JSON object, and the lossless checker `json`.
-//!
-//! Rendering never changes admission: the exit code and the checker report are
-//! computed first, and only the printed stdout differs between formats. A
-//! document that is not a check or authoring report is printed unchanged.
+#![doc = " Presentations of the `norn check` report: concise `text` (the default), a"]
+#![doc = " minimal `compact` JSON object, and the lossless checker `json`."]
+#![doc = ""]
+#![doc = " Rendering never changes admission: the exit code and the checker report are"]
+#![doc = " computed first, and only the printed stdout differs between formats. A"]
+#![doc = " document that is not a check or authoring report is printed unchanged."]
 
 use crate::explain_support::{LawHonestyEntry, lookup_diagnostic_advice};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
-/// Characters of `receiptSha256` shown in the text header.
+#[doc = " Characters of `receiptSha256` shown in the text header."]
 const RECEIPT_PREFIX_LEN: usize = 12;
-/// Characters of a witness rendering shown before it is cut.
+#[doc = " Characters of a witness rendering shown before it is cut."]
 const WITNESS_PREVIEW_LEN: usize = 160;
 
-/// Output format of `norn check`.
+#[doc = " Output format of `norn check`."]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Serialize)]
 pub(crate) enum CheckFormat {
-    /// One status line, one block per diagnostic, and one-line analysis summaries.
+    #[doc = " One status line, one block per diagnostic, and one-line analysis summaries."]
     #[default]
     Text,
-    /// Minimal JSON: admission, receipt digest, diagnostics and summaries only.
+    #[doc = " Minimal JSON: admission, receipt digest, diagnostics and summaries only."]
     Compact,
-    /// The exact checker report, unchanged.
+    #[doc = " The exact checker report, unchanged."]
     Json,
 }
 
-/// The check report plus the candidate artifacts and context it was computed from.
+#[doc = " The check report plus the candidate artifacts and context it was computed from."]
 pub(crate) struct CheckRun {
     pub(crate) output: crate::authoring::CommandOutput,
     pub(crate) artifacts_json: Option<String>,
@@ -45,7 +45,7 @@ impl From<crate::authoring::CommandOutput> for CheckRun {
     }
 }
 
-/// Renders `run` in `format`, keeping its exit code and stderr.
+#[doc = " Renders `run` in `format`, keeping its exit code and stderr."]
 pub(crate) fn render_run(run: CheckRun, format: CheckFormat) -> crate::authoring::CommandOutput {
     let CheckRun {
         mut output,
@@ -86,8 +86,8 @@ pub(crate) fn render_run(run: CheckRun, format: CheckFormat) -> crate::authoring
     output
 }
 
-/// `render` with the `norn-checker/grades@1` sidecar: its findings join the report's,
-/// its summary joins the others, and a refusal in it refuses the check.
+#[doc = " `render` with the `norn-checker/grades@1` sidecar: its findings join the report's,"]
+#[doc = " its summary joins the others, and a refusal in it refuses the check."]
 fn render_with(
     raw: &str,
     format: CheckFormat,
@@ -119,7 +119,7 @@ fn render_with(
     }
 }
 
-/// `Some(admitted)` for a checker report (`admitted`) or an authoring refusal (`ok`).
+#[doc = " `Some(admitted)` for a checker report (`admitted`) or an authoring refusal (`ok`)."]
 fn admission(report: &Value) -> Option<bool> {
     report
         .get("admitted")
@@ -127,7 +127,7 @@ fn admission(report: &Value) -> Option<bool> {
         .or_else(|| report.get("ok").and_then(Value::as_bool))
 }
 
-/// One diagnostic reduced to the fields a reader acts on.
+#[doc = " One diagnostic reduced to the fields a reader acts on."]
 #[derive(Debug, PartialEq, Eq)]
 struct Finding {
     severity: String,
@@ -204,7 +204,7 @@ fn finding(item: &Value, default_file: Option<&str>) -> Finding {
     }
 }
 
-/// `file:line:column` for authoring diagnostics, else `artifactId pointer`.
+#[doc = " `file:line:column` for authoring diagnostics, else `artifactId pointer`."]
 fn location(item: &Value, default_file: Option<&str>) -> Option<String> {
     let file = str_field(item, "file").or_else(|| default_file.map(str::to_owned));
     let position = item.get("start").unwrap_or(item);
@@ -272,7 +272,7 @@ fn witness_summary(witness: &Value) -> String {
     }
 }
 
-/// One-line summaries of the additive analyses attached to an admitted report.
+#[doc = " One-line summaries of the additive analyses attached to an admitted report."]
 struct Summaries {
     admission: AdmissionSummaries,
     lint: LintSummaries,

@@ -1,8 +1,8 @@
-//! Local embedded cell runtime subcommands (`norn test`, `norn dev` and `norn serve`).
-//!
-//! Both commands boot the real `norn-api` [`LocalCell`] over `DevHost<NativeEngine>`
-//! with deterministic [`ManualClock`](norn_api::clock::ManualClock), fail-closed scope and
-//! `AccessIR` authorization, and real checker + kernel admission gates.
+#![doc = " Local embedded cell runtime subcommands (`norn test`, `norn dev` and `norn serve`)."]
+#![doc = ""]
+#![doc = " Both commands boot the real `norn-api` [`LocalCell`] over `DevHost<NativeEngine>`"]
+#![doc = " with deterministic [`ManualClock`](norn_api::clock::ManualClock), fail-closed scope and"]
+#![doc = " `AccessIR` authorization, and real checker + kernel admission gates."]
 
 mod dev_auth;
 mod dev_server;
@@ -51,7 +51,7 @@ pub(crate) mod explore {
     use super::scenario::TestArgs;
     use crate::authoring::CommandOutput;
 
-    /// Compatibility stub keeping `norn test` scenario arguments compiling.
+    #[doc = " Compatibility stub keeping `norn test` scenario arguments compiling."]
     #[derive(Debug, Args, Default)]
     pub(crate) struct ExploreArgs {
         #[arg(long, hide = true)]
@@ -71,7 +71,7 @@ use self::pack::{
     load_base_layers_bounded, load_packs_bounded,
 };
 
-/// Startup failure distinguishing refusal/diagnostics (exit `1`) from usage/IO (exit `2`).
+#[doc = " Startup failure distinguishing refusal/diagnostics (exit `1`) from usage/IO (exit `2`)."]
 #[derive(Clone)]
 pub(crate) enum BootFailure {
     Refused(String),
@@ -87,9 +87,9 @@ impl BootFailure {
     }
 }
 
-/// Boot a [`LocalCell`] (in-memory or `SQLite`-backed) and install any `--base`
-/// and app packs as separate layers through the real admission and
-/// `apply_definitions` gates.
+#[doc = " Boot a [`LocalCell`] (in-memory or `SQLite`-backed) and install any `--base`"]
+#[doc = " and app packs as separate layers through the real admission and"]
+#[doc = " `apply_definitions` gates."]
 pub(crate) fn boot_local_cell(
     org: &str,
     env: &str,
@@ -102,8 +102,8 @@ pub(crate) fn boot_local_cell(
     open_local_cell(org, env, clock_ms, db_path, &packs)
 }
 
-/// Boot or reopen the durable WAL-mode cell `norn serve` hosts at `db_path`,
-/// installing any `--base` and app packs through the same admission gates.
+#[doc = " Boot or reopen the durable WAL-mode cell `norn serve` hosts at `db_path`,"]
+#[doc = " installing any `--base` and app packs through the same admission gates."]
 fn boot_durable_cell(
     (org, env): (&str, &str),
     clock_ms: Option<u64>,
@@ -126,7 +126,7 @@ fn boot_durable_cell(
     .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))
 }
 
-/// Collect question ids referenced by top-level or forked `question` steps.
+#[doc = " Collect question ids referenced by top-level or forked `question` steps."]
 fn collect_referenced_questions(steps: &[scenario::ScenarioStep]) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     let record = |question: &norn_ir::RuntimeValue, out: &mut BTreeSet<String>| {
@@ -190,8 +190,8 @@ fn scenario_questions_to_install<'a>(
     out
 }
 
-/// Boot an isolated in-memory [`ScenarioCell`] with synthesized governed seed
-/// actions for any declarative `seed` scenario steps.
+#[doc = " Boot an isolated in-memory [`ScenarioCell`] with synthesized governed seed"]
+#[doc = " actions for any declarative `seed` scenario steps."]
 fn boot_local_cell_with_seeds(
     scope: (&str, &str),
     clock_ms: Option<u64>,
@@ -443,7 +443,7 @@ fn local_scope(org: &str, env: &str) -> CellScope {
     }
 }
 
-/// Render a [`Refusal`] including all diagnostics and structured counterexample witnesses.
+#[doc = " Render a [`Refusal`] including all diagnostics and structured counterexample witnesses."]
 pub(crate) fn format_refusal(refusal: &Refusal) -> String {
     let mut out = format!(
         "refused ({}) {}: {}\n  {}\n",

@@ -1,6 +1,6 @@
-//! The pure, fuel-metered evaluator over an admitted program and validated
-//! inputs. It charges each binding the same constant the analyzer bounded,
-//! so the observed fuel never exceeds the static bound.
+#![doc = " The pure, fuel-metered evaluator over an admitted program and validated"]
+#![doc = " inputs. It charges each binding the same constant the analyzer bounded,"]
+#![doc = " so the observed fuel never exceeds the static bound."]
 
 mod control;
 mod inputs;
@@ -23,19 +23,19 @@ use crate::{ops, tally, temporal, tokens, value};
 pub(crate) use control::atomize_scrutinees_for_dag;
 pub use inputs::{ContractError, ValidatedInputs};
 
-/// Inline stack slot count used when no [`EvalScratch`] is provided.
+#[doc = " Inline stack slot count used when no [`EvalScratch`] is provided."]
 const INLINE_SLOTS: usize = 32;
 
-/// How an evaluation ended.
+#[doc = " How an evaluation ended."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvalExit {
     Value(Value),
     Trap(TrapSite),
-    /// The fuel spent passed the evaluation's budget.
+    #[doc = " The fuel spent passed the evaluation's budget."]
     OutOfFuel,
 }
 
-/// One evaluation: its exit, the paths it read, and the fuel it spent.
+#[doc = " One evaluation: its exit, the paths it read, and the fuel it spent."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvalReport {
     pub exit: EvalExit,
@@ -43,10 +43,10 @@ pub struct EvalReport {
     pub fuel_used: u64,
 }
 
-/// Reusable execution frame storage across repeated evaluations.
-///
-/// Reusing one [`EvalScratch`] across calls to [`eval_with_scratch`] or
-/// [`eval_bound_with_scratch`] eliminates per-evaluation frame allocations.
+#[doc = " Reusable execution frame storage across repeated evaluations."]
+#[doc = ""]
+#[doc = " Reusing one [`EvalScratch`] across calls to [`eval_with_scratch`] or"]
+#[doc = " [`eval_bound_with_scratch`] eliminates per-evaluation frame allocations."]
 #[derive(Debug, Default)]
 pub struct EvalScratch {
     pub(crate) slots: Vec<FrameSlot>,
@@ -56,7 +56,7 @@ pub struct EvalScratch {
 }
 
 impl EvalScratch {
-    /// Create an empty reusable scratch frame.
+    #[doc = " Create an empty reusable scratch frame."]
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -74,9 +74,9 @@ impl EvalScratch {
     }
 }
 
-/// Compact bitmask tracking executed `Read` and `Exists` paths by dense
-/// `read_id`, avoiding `ReadPath` string cloning and `BTreeSet` allocation
-/// during evaluation.
+#[doc = " Compact bitmask tracking executed `Read` and `Exists` paths by dense"]
+#[doc = " `read_id`, avoiding `ReadPath` string cloning and `BTreeSet` allocation"]
+#[doc = " during evaluation."]
 #[derive(Debug, Default)]
 pub(crate) struct ExecutedMask {
     reads_lo: u64,
@@ -152,13 +152,13 @@ fn collect_mask_paths(lo: u64, hi: &[u64], read_paths: &[ReadPath], dest: &mut B
     }
 }
 
-/// Evaluate `core` on `inputs`.
-///
-/// # Errors
-///
-/// [`ContractError::ProgramMismatch`] when `inputs` were validated for
-/// another program, or [`ContractError::Internal`] when an admission
-/// invariant fails.
+#[doc = " Evaluate `core` on `inputs`."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " [`ContractError::ProgramMismatch`] when `inputs` were validated for"]
+#[doc = " another program, or [`ContractError::Internal`] when an admission"]
+#[doc = " invariant fails."]
 pub fn eval(core: &AdmittedCore, inputs: &ValidatedInputs) -> Result<EvalReport, ContractError> {
     run(
         core,
@@ -170,12 +170,12 @@ pub fn eval(core: &AdmittedCore, inputs: &ValidatedInputs) -> Result<EvalReport,
     )
 }
 
-/// Evaluate `core` on `inputs`, reusing `scratch` to avoid per-call frame
-/// allocations.
-///
-/// # Errors
-///
-/// As [`eval`].
+#[doc = " Evaluate `core` on `inputs`, reusing `scratch` to avoid per-call frame"]
+#[doc = " allocations."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " As [`eval`]."]
 pub fn eval_with_scratch(
     core: &AdmittedCore,
     inputs: &ValidatedInputs,
@@ -191,20 +191,20 @@ pub fn eval_with_scratch(
     )
 }
 
-/// Evaluate `core` on `inputs` under an effective fuel budget of
-/// `core.budget().min(limit)` and the default pinned `2025b` timezone database
-/// (initialized lazily only if a temporal timezone operation executes).
-///
-/// Every fuel charge (including fold iterations and match arms) is checked
-/// against that cap; exceeding it stops immediately with
-/// [`EvalExit::OutOfFuel`], preserving [`EvalReport::fuel_used`] (including the
-/// attempted charge) and performing no further reads or evaluation.
-///
-/// # Errors
-///
-/// [`ContractError::ProgramMismatch`] when `inputs` were validated for
-/// another program, or [`ContractError::Internal`] when an admission
-/// invariant fails.
+#[doc = " Evaluate `core` on `inputs` under an effective fuel budget of"]
+#[doc = " `core.budget().min(limit)` and the default pinned `2025b` timezone database"]
+#[doc = " (initialized lazily only if a temporal timezone operation executes)."]
+#[doc = ""]
+#[doc = " Every fuel charge (including fold iterations and match arms) is checked"]
+#[doc = " against that cap; exceeding it stops immediately with"]
+#[doc = " [`EvalExit::OutOfFuel`], preserving [`EvalReport::fuel_used`] (including the"]
+#[doc = " attempted charge) and performing no further reads or evaluation."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " [`ContractError::ProgramMismatch`] when `inputs` were validated for"]
+#[doc = " another program, or [`ContractError::Internal`] when an admission"]
+#[doc = " invariant fails."]
 pub fn eval_with_budget(
     core: &AdmittedCore,
     inputs: &ValidatedInputs,
@@ -213,19 +213,19 @@ pub fn eval_with_budget(
     eval_with_budget_in(core, inputs, limit, &LazyDefaultTzdb)
 }
 
-/// Evaluate `core` on `inputs` under an effective fuel budget of
-/// `core.budget().min(limit)`, resolving every `ResolveLocalTimestamp`
-/// operation (including nested branches, match arms, guards, and folds)
-/// strictly against `tzdb` with no fallback to [`crate::PinnedTzdb::v2025b`].
-///
-/// Callers that pin a specific timezone bundle digest verify
-/// [`TimeZoneResolver::sha256`] separately.
-///
-/// # Errors
-///
-/// [`ContractError::ProgramMismatch`] when `inputs` were validated for
-/// another program, or [`ContractError::Internal`] when an admission
-/// invariant fails.
+#[doc = " Evaluate `core` on `inputs` under an effective fuel budget of"]
+#[doc = " `core.budget().min(limit)`, resolving every `ResolveLocalTimestamp`"]
+#[doc = " operation (including nested branches, match arms, guards, and folds)"]
+#[doc = " strictly against `tzdb` with no fallback to [`crate::PinnedTzdb::v2025b`]."]
+#[doc = ""]
+#[doc = " Callers that pin a specific timezone bundle digest verify"]
+#[doc = " [`TimeZoneResolver::sha256`] separately."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " [`ContractError::ProgramMismatch`] when `inputs` were validated for"]
+#[doc = " another program, or [`ContractError::Internal`] when an admission"]
+#[doc = " invariant fails."]
 pub fn eval_with_budget_in(
     core: &AdmittedCore,
     inputs: &ValidatedInputs,
@@ -242,14 +242,14 @@ pub fn eval_with_budget_in(
     )
 }
 
-/// Evaluate `core` on `inputs`, skipping the declared-range check of each
-/// site `certificate` proves elidable. Every other check stays enforced, and
-/// the report equals [`eval`]'s on every input.
-///
-/// # Errors
-///
-/// [`ContractError::ElisionCertificate`] unless [`AdmittedCore::certifies`]
-/// the certificate, else as [`eval`].
+#[doc = " Evaluate `core` on `inputs`, skipping the declared-range check of each"]
+#[doc = " site `certificate` proves elidable. Every other check stays enforced, and"]
+#[doc = " the report equals [`eval`]'s on every input."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " [`ContractError::ElisionCertificate`] unless [`AdmittedCore::certifies`]"]
+#[doc = " the certificate, else as [`eval`]."]
 pub fn eval_elided(
     core: &AdmittedCore,
     inputs: &ValidatedInputs,
@@ -268,13 +268,13 @@ pub fn eval_elided(
     run(core, inputs, mode, core.budget(), &LazyDefaultTzdb, None)
 }
 
-/// Evaluate `core` on `inputs` using a pre-verified [`BoundElision`] capability
-/// handle (0 SHA-256 hashing and 0 certificate allocations per call).
-///
-/// # Errors
-///
-/// [`ContractError::ElisionCertificate`] if `elision` was bound to a different
-/// admitted program, else as [`eval`].
+#[doc = " Evaluate `core` on `inputs` using a pre-verified [`BoundElision`] capability"]
+#[doc = " handle (0 SHA-256 hashing and 0 certificate allocations per call)."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " [`ContractError::ElisionCertificate`] if `elision` was bound to a different"]
+#[doc = " admitted program, else as [`eval`]."]
 pub fn eval_bound(
     core: &AdmittedCore,
     inputs: &ValidatedInputs,
@@ -283,12 +283,12 @@ pub fn eval_bound(
     eval_bound_inner(core, inputs, elision, core.budget(), &LazyDefaultTzdb, None)
 }
 
-/// Evaluate `core` on `inputs` using both a pre-verified [`BoundElision`]
-/// handle and a reusable [`EvalScratch`] frame.
-///
-/// # Errors
-///
-/// As [`eval_bound`].
+#[doc = " Evaluate `core` on `inputs` using both a pre-verified [`BoundElision`]"]
+#[doc = " handle and a reusable [`EvalScratch`] frame."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " As [`eval_bound`]."]
 pub fn eval_bound_with_scratch(
     core: &AdmittedCore,
     inputs: &ValidatedInputs,
@@ -324,8 +324,8 @@ pub(crate) fn eval_bound_inner(
     run(core, inputs, mode, budget, tzdb, scratch)
 }
 
-/// Reference tree-interpreter evaluation (bypassing the flat bytecode VM),
-/// exposed for differential verification tests.
+#[doc = " Reference tree-interpreter evaluation (bypassing the flat bytecode VM),"]
+#[doc = " exposed for differential verification tests."]
 #[doc(hidden)]
 pub fn eval_reference(
     core: &AdmittedCore,
@@ -365,9 +365,9 @@ impl ElideMode<'_> {
     }
 }
 
-/// Lifetime-free execution slot enabling [`EvalScratch`] reuse with zero
-/// `unsafe` code, zero-copy borrowing of constants/parameters/reads/fold items,
-/// O(1) tuple-backed intermediate records, and O(1) append-only list builders.
+#[doc = " Lifetime-free execution slot enabling [`EvalScratch`] reuse with zero"]
+#[doc = " `unsafe` code, zero-copy borrowing of constants/parameters/reads/fold items,"]
+#[doc = " O(1) tuple-backed intermediate records, and O(1) append-only list builders."]
 #[derive(Debug, Default)]
 pub(crate) enum FrameSlot {
     #[default]
@@ -1152,9 +1152,9 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// Conform elements before retaining them. Charge brackets and separators
-    /// once, then each canonical payload. Even after overflow, later element
-    /// traps must win over the aggregate size trap, as in ordinary conformance.
+    #[doc = " Conform elements before retaining them. Charge brackets and separators"]
+    #[doc = " once, then each canonical payload. Even after overflow, later element"]
+    #[doc = " traps must win over the aggregate size trap, as in ordinary conformance."]
     fn list(&mut self, binding: &CompiledLet, items: &[usize]) -> Result<FrameSlot, Stop> {
         let CompiledType::List { elem, item_cap } = &binding.ty else {
             return Err(Stop::Internal("list type"));

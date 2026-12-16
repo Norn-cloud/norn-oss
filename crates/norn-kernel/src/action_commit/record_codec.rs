@@ -1,4 +1,4 @@
-//! Wire and cell-storage codecs for [`ActionCallRecord`].
+#![doc = " Wire and cell-storage codecs for [`ActionCallRecord`]."]
 
 use std::fmt;
 
@@ -32,8 +32,8 @@ fn required_string(values: &JsonObject, name: &str) -> Option<String> {
 }
 
 impl ActionCallRecord {
-    /// The record's stored property values, exactly as [`Self::from_values`]
-    /// decodes them for replay.
+    #[doc = " The record's stored property values, exactly as [`Self::from_values`]"]
+    #[doc = " decodes them for replay."]
     #[must_use]
     pub fn to_values(&self) -> JsonObject {
         let string = |value: &str| JsonValue::String(value.to_owned());
@@ -133,9 +133,9 @@ impl ActionCallRecord {
         values
     }
 
-    /// Decodes a stored call record, including absent or null evidence columns
-    /// on records committed before those columns were added. Malformed
-    /// identities or non-null evidence values return `None`.
+    #[doc = " Decodes a stored call record, including absent or null evidence columns"]
+    #[doc = " on records committed before those columns were added. Malformed"]
+    #[doc = " identities or non-null evidence values return `None`."]
     #[must_use]
     pub fn from_values(values: &JsonObject) -> Option<Self> {
         let Some(JsonValue::Object(object)) = values.get("object") else {

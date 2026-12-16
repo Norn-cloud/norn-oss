@@ -1,73 +1,73 @@
-//! Result reconciliation (compute
-//! boundary §4).
-//!
-//! A Function or §26 producer result is an asynchronous **proposal**, not a
-//! state transition. At dispatch the committed command pins its generation,
-//! manifest and execution profile, input identity, and a relevant-state
-//! dependency token ([`DispatchedCommand`], built from the
-//! invocation). When the result returns, [`reconcile`] decides, purely,
-//! whether it may drive a commit. Its checks run in the ruling's order, and
-//! the first failure refuses with nothing applied:
-//!
-//! 1. **Scope and world**: the receipt's command belongs to this tenant and
-//!    the `main` world ([`RefusalReason::OutOfScope`]).
-//! 2. **Command ownership**: the command is the dispatched one, and a result
-//!    of an older generation is fenced ([`RefusalReason::Fenced`], or
-//!    [`RefusalReason::Cancelled`] after a cancellation); a newer generation
-//!    was never dispatched ([`RefusalReason::NotOwned`]).
-//! 3. **Schema and dispatch binding**: the receipt names this dispatch, its
-//!    manifest, execution profile, and dependency token, and the delivery
-//!    that carried it ([`RefusalReason::BindingMismatch`]); then the full
-//!    receipt contract (attempt range, runtime, output manifest, bounds,
-//!    outcome schema) holds, by the injected [`ReceiptValidator`]
-//!    ([`RefusalReason::InvalidReceipt`]).
-//! 4. **Authenticated provenance**: the host authenticated the sender as the
-//!    executor the receipt names ([`RefusalReason::Unauthenticated`]).
-//! 5. **Artifact and input identity**: the receipt consumed exactly the
-//!    pinned inputs ([`RefusalReason::InputsDiffer`]).
-//! 6. **Terminal generation**: one accepted terminal result per command. A
-//!    redelivery of the accepted result is a [`Classification::Duplicate`];
-//!    any other result after acceptance is superseded
-//!    ([`RefusalReason::AlreadyAccepted`]).
-//! 7. **Deadline policy** ([`RefusalReason::DeadlinePassed`]).
-//! 8. **Current authorization**: the command's authority is re-checked now,
-//!    not at dispatch ([`RefusalReason::Unauthorized`]).
-//! 9. **Declared freshness policy**:
-//!    - `relevant_state`: every pinned fact version, every predicate's exact
-//!      ordered membership (so a phantom insert or delete under the
-//!      predicate invalidates it), and every collection epoch still hold.
-//!      A failure is [`Classification::Stale`] and is rescheduled at the
-//!      next generation with a fresh token, at most
-//!      [`ReconcilePolicy::max_reschedules`] times;
-//!    - `destination_cas`: the destination still has the expected owner
-//!      version (and step 5 already pinned the immutable inputs). A moved
-//!      destination is [`Classification::Superseded`]: the image-A result
-//!      for a document that now holds image B is never applied;
-//!    - `append_only`: the observation stays historically useful.
-//!
-//!    Commits that touch nothing the token pins never invalidate a result.
-//!
-//! An [`Acceptance`] carries the compare-and-swap expectations that make the fact and destination
-//! checks hold **in the commit that accepts the outcome** ([`Acceptance::commit`]): a concurrent
-//! change to a pinned object between reconciliation and commit refuses the whole commit. Predicate
-//! and collection pins have no per-object CAS, so they hold at commit time only if nothing else
-//! commits in between: when [`Acceptance::requires_cell_lane`] is set, the host must hold the
-//! cell's single-writer lane **from reconciliation through the accepting commit** (every v1 host
-//! already runs one writer per cell).
-//!
-//! A [`Refused`] result is still consumed and recorded ([`ResultRecord`], [`Refused::commit`]); it
-//! never advances the transition. Duplicate and late deliveries are absorbed by generation fencing,
-//! so repeated stale results coalesce instead of looping.
-//!
-//! Fan-in ([`FanIn`]) aggregates child results by explicit child id and
-//! generation, never arrival order, under an all/any/quorum policy: exactly
-//! one child acceptance is [`FanInStep::Complete`], the one whose commit also
-//! emits the next command.
-//!
-//! The command's state ([`CommandState`]) and the fan-in state are plain data the host persists
-//! with the command (its outbox row or a fact), and the next state must be written **in the same
-//! commit** that accepts or records the result (and, for a completed fan-in, emits the next
-//! command), or a crash could count a child twice. This module performs no IO.
+#![doc = " Result reconciliation (compute"]
+#![doc = " boundary §4)."]
+#![doc = ""]
+#![doc = " A Function or §26 producer result is an asynchronous **proposal**, not a"]
+#![doc = " state transition. At dispatch the committed command pins its generation,"]
+#![doc = " manifest and execution profile, input identity, and a relevant-state"]
+#![doc = " dependency token ([`DispatchedCommand`], built from the"]
+#![doc = " invocation). When the result returns, [`reconcile`] decides, purely,"]
+#![doc = " whether it may drive a commit. Its checks run in the ruling's order, and"]
+#![doc = " the first failure refuses with nothing applied:"]
+#![doc = ""]
+#![doc = " 1. **Scope and world**: the receipt's command belongs to this tenant and"]
+#![doc = "    the `main` world ([`RefusalReason::OutOfScope`])."]
+#![doc = " 2. **Command ownership**: the command is the dispatched one, and a result"]
+#![doc = "    of an older generation is fenced ([`RefusalReason::Fenced`], or"]
+#![doc = "    [`RefusalReason::Cancelled`] after a cancellation); a newer generation"]
+#![doc = "    was never dispatched ([`RefusalReason::NotOwned`])."]
+#![doc = " 3. **Schema and dispatch binding**: the receipt names this dispatch, its"]
+#![doc = "    manifest, execution profile, and dependency token, and the delivery"]
+#![doc = "    that carried it ([`RefusalReason::BindingMismatch`]); then the full"]
+#![doc = "    receipt contract (attempt range, runtime, output manifest, bounds,"]
+#![doc = "    outcome schema) holds, by the injected [`ReceiptValidator`]"]
+#![doc = "    ([`RefusalReason::InvalidReceipt`])."]
+#![doc = " 4. **Authenticated provenance**: the host authenticated the sender as the"]
+#![doc = "    executor the receipt names ([`RefusalReason::Unauthenticated`])."]
+#![doc = " 5. **Artifact and input identity**: the receipt consumed exactly the"]
+#![doc = "    pinned inputs ([`RefusalReason::InputsDiffer`])."]
+#![doc = " 6. **Terminal generation**: one accepted terminal result per command. A"]
+#![doc = "    redelivery of the accepted result is a [`Classification::Duplicate`];"]
+#![doc = "    any other result after acceptance is superseded"]
+#![doc = "    ([`RefusalReason::AlreadyAccepted`])."]
+#![doc = " 7. **Deadline policy** ([`RefusalReason::DeadlinePassed`])."]
+#![doc = " 8. **Current authorization**: the command's authority is re-checked now,"]
+#![doc = "    not at dispatch ([`RefusalReason::Unauthorized`])."]
+#![doc = " 9. **Declared freshness policy**:"]
+#![doc = "    - `relevant_state`: every pinned fact version, every predicate's exact"]
+#![doc = "      ordered membership (so a phantom insert or delete under the"]
+#![doc = "      predicate invalidates it), and every collection epoch still hold."]
+#![doc = "      A failure is [`Classification::Stale`] and is rescheduled at the"]
+#![doc = "      next generation with a fresh token, at most"]
+#![doc = "      [`ReconcilePolicy::max_reschedules`] times;"]
+#![doc = "    - `destination_cas`: the destination still has the expected owner"]
+#![doc = "      version (and step 5 already pinned the immutable inputs). A moved"]
+#![doc = "      destination is [`Classification::Superseded`]: the image-A result"]
+#![doc = "      for a document that now holds image B is never applied;"]
+#![doc = "    - `append_only`: the observation stays historically useful."]
+#![doc = ""]
+#![doc = "    Commits that touch nothing the token pins never invalidate a result."]
+#![doc = ""]
+#![doc = " An [`Acceptance`] carries the compare-and-swap expectations that make the fact and destination"]
+#![doc = " checks hold **in the commit that accepts the outcome** ([`Acceptance::commit`]): a concurrent"]
+#![doc = " change to a pinned object between reconciliation and commit refuses the whole commit. Predicate"]
+#![doc = " and collection pins have no per-object CAS, so they hold at commit time only if nothing else"]
+#![doc = " commits in between: when [`Acceptance::requires_cell_lane`] is set, the host must hold the"]
+#![doc = " cell's single-writer lane **from reconciliation through the accepting commit** (every v1 host"]
+#![doc = " already runs one writer per cell)."]
+#![doc = ""]
+#![doc = " A [`Refused`] result is still consumed and recorded ([`ResultRecord`], [`Refused::commit`]); it"]
+#![doc = " never advances the transition. Duplicate and late deliveries are absorbed by generation fencing,"]
+#![doc = " so repeated stale results coalesce instead of looping."]
+#![doc = ""]
+#![doc = " Fan-in ([`FanIn`]) aggregates child results by explicit child id and"]
+#![doc = " generation, never arrival order, under an all/any/quorum policy: exactly"]
+#![doc = " one child acceptance is [`FanInStep::Complete`], the one whose commit also"]
+#![doc = " emits the next command."]
+#![doc = ""]
+#![doc = " The command's state ([`CommandState`]) and the fan-in state are plain data the host persists"]
+#![doc = " with the command (its outbox row or a fact), and the next state must be written **in the same"]
+#![doc = " commit** that accepts or records the result (and, for a completed fan-in, emits the next"]
+#![doc = " command), or a crash could count a child twice. This module performs no IO."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -85,33 +85,33 @@ use crate::effect::{
 };
 use crate::observations::LogicalTime;
 
-/// Only the main world performs external commands.
+#[doc = " Only the main world performs external commands."]
 pub const MAIN_WORLD: &str = "main";
 
-/// The pins a cell commits with a Function command at dispatch.
+#[doc = " The pins a cell commits with a Function command at dispatch."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DispatchedCommand {
-    /// The admitted invocation command.
+    #[doc = " The admitted invocation command."]
     pub invocation: FunctionInvocation,
-    /// Its digest: the dispatch a receipt must name.
+    #[doc = " Its digest: the dispatch a receipt must name."]
     pub dispatch: Digest,
-    /// The admitted manifest's execution-profile digest.
+    #[doc = " The admitted manifest's execution-profile digest."]
     pub execution_profile: Digest,
-    /// The immutable-input identity.
+    #[doc = " The immutable-input identity."]
     pub input_identity: Digest,
-    /// The dependency token digest.
+    #[doc = " The dependency token digest."]
     pub dependency_token: Digest,
 }
 
 impl DispatchedCommand {
-    /// Pin an admitted invocation (`norn-checker`'s
-    /// `check_function_invocation` passed) under the admitted manifest's
-    /// execution profile.
-    ///
-    /// # Errors
-    ///
-    /// A canonicalization failure.
+    #[doc = " Pin an admitted invocation (`norn-checker`'s"]
+    #[doc = " `check_function_invocation` passed) under the admitted manifest's"]
+    #[doc = " execution profile."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " A canonicalization failure."]
     pub fn pin(
         invocation: FunctionInvocation,
         execution_profile: Digest,
@@ -125,21 +125,21 @@ impl DispatchedCommand {
         })
     }
 
-    /// The command id.
+    #[doc = " The command id."]
     #[must_use]
     pub fn command_id(&self) -> CommandId {
         CommandId(self.invocation.command_id.clone())
     }
 
-    /// The generation it was dispatched under.
+    #[doc = " The generation it was dispatched under."]
     #[must_use]
     pub const fn generation(&self) -> Generation {
         Generation(self.invocation.run.generation)
     }
 
-    /// The kernel freshness policy the command is enqueued with
-    /// ([`crate::Command::freshness`]). `None` for `destination_cas` without a
-    /// destination, which admission refuses.
+    #[doc = " The kernel freshness policy the command is enqueued with"]
+    #[doc = " ([`crate::Command::freshness`]). `None` for `destination_cas` without a"]
+    #[doc = " destination, which admission refuses."]
     #[must_use]
     pub fn freshness(&self) -> Option<FreshnessPolicy> {
         match self.invocation.freshness {
@@ -159,36 +159,36 @@ impl DispatchedCommand {
     }
 }
 
-/// The command's accepted terminal result.
+#[doc = " The command's accepted terminal result."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcceptedResult {
-    /// The generation it was accepted under.
+    #[doc = " The generation it was accepted under."]
     pub generation: Generation,
-    /// Its result identity (attempt and metrics excluded).
+    #[doc = " Its result identity (attempt and metrics excluded)."]
     pub result_identity: Digest,
-    /// Its receipt digest.
+    #[doc = " Its receipt digest."]
     pub receipt: Digest,
 }
 
-/// The reconciliation state of one command, persisted with it.
+#[doc = " The reconciliation state of one command, persisted with it."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CommandState {
-    /// The current request generation. A re-issue or cancellation bumps it,
-    /// fencing every older attempt.
+    #[doc = " The current request generation. A re-issue or cancellation bumps it,"]
+    #[doc = " fencing every older attempt."]
     pub generation: Generation,
-    /// Whether the command was cancelled (at the generation before
-    /// `generation`).
+    #[doc = " Whether the command was cancelled (at the generation before"]
+    #[doc = " `generation`)."]
     pub cancelled: bool,
-    /// The accepted terminal result, once there is one.
+    #[doc = " The accepted terminal result, once there is one."]
     pub accepted: Option<AcceptedResult>,
-    /// How many times a stale result rescheduled the command.
+    #[doc = " How many times a stale result rescheduled the command."]
     pub reschedules: u32,
 }
 
 impl CommandState {
-    /// The state of a freshly dispatched command.
+    #[doc = " The state of a freshly dispatched command."]
     #[must_use]
     pub const fn dispatched(command: &DispatchedCommand) -> Self {
         Self {
@@ -199,8 +199,8 @@ impl CommandState {
         }
     }
 
-    /// The state after cancelling the command: the generation is bumped so
-    /// every outstanding attempt is fenced. `None` on generation overflow.
+    #[doc = " The state after cancelling the command: the generation is bumped so"]
+    #[doc = " every outstanding attempt is fenced. `None` on generation overflow."]
     #[must_use]
     pub fn cancel(&self) -> Option<Self> {
         Some(Self {
@@ -211,19 +211,19 @@ impl CommandState {
     }
 }
 
-/// Reconciliation policy.
+#[doc = " Reconciliation policy."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReconcilePolicy {
-    /// How many times stale results may reschedule one command.
+    #[doc = " How many times stale results may reschedule one command."]
     pub max_reschedules: u32,
-    /// Whether a result that arrives after the command's deadline may still
-    /// be accepted.
+    #[doc = " Whether a result that arrives after the command's deadline may still"]
+    #[doc = " be accepted."]
     pub accept_late: bool,
 }
 
 impl ReconcilePolicy {
-    /// The default: three reschedules, late results refused.
+    #[doc = " The default: three reschedules, late results refused."]
     pub const DEFAULT: Self = Self {
         max_reschedules: 3,
         accept_late: false,
@@ -236,34 +236,34 @@ impl Default for ReconcilePolicy {
     }
 }
 
-/// The cell a result is reconciled in.
+#[doc = " The cell a result is reconciled in."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReconcileContext<'a> {
-    /// The cell's tenant.
+    #[doc = " The cell's tenant."]
     pub tenant: &'a str,
-    /// The world reconciling (only `main` accepts results).
+    #[doc = " The world reconciling (only `main` accepts results)."]
     pub world: &'a str,
-    /// The host's current logical time.
+    #[doc = " The host's current logical time."]
     pub now: LogicalTime,
-    /// The policy.
+    #[doc = " The policy."]
     pub policy: ReconcilePolicy,
 }
 
-/// One delivered result.
+#[doc = " One delivered result."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Completion<'a> {
-    /// The receipt.
+    #[doc = " The receipt."]
     pub receipt: &'a FunctionReceipt,
-    /// The command the host's `perform` delivery names.
+    #[doc = " The command the host's `perform` delivery names."]
     pub command: &'a CommandId,
-    /// The generation the delivery names.
+    #[doc = " The generation the delivery names."]
     pub generation: Generation,
-    /// The executor identity the host authenticated for the sender, if any.
+    #[doc = " The executor identity the host authenticated for the sender, if any."]
     pub authenticated_executor: Option<&'a str>,
 }
 
 impl Completion<'_> {
-    /// The delivery a commit consumes.
+    #[doc = " The delivery a commit consumes."]
     #[must_use]
     pub fn consumed(&self) -> Consumed {
         Consumed::Result {
@@ -273,90 +273,90 @@ impl Completion<'_> {
     }
 }
 
-/// The current state a freshness check reads, supplied by the host.
+#[doc = " The current state a freshness check reads, supplied by the host."]
 pub trait StateView {
-    /// The host's read failure.
+    #[doc = " The host's read failure."]
     type Error;
 
-    /// The current version of one object ([`FactVersion::ABSENT`] if never
-    /// written).
-    ///
-    /// # Errors
-    ///
-    /// The host's read failure.
+    #[doc = " The current version of one object ([`FactVersion::ABSENT`] if never"]
+    #[doc = " written)."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " The host's read failure."]
     fn fact_version(&self, key: &FactKey) -> Result<FactVersion, Self::Error>;
 
-    /// The current members of a declared predicate, in its declared order.
-    ///
-    /// # Errors
-    ///
-    /// The host's read failure.
+    #[doc = " The current members of a declared predicate, in its declared order."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " The host's read failure."]
     fn predicate_members(&self, predicate: &PredicatePin) -> Result<Vec<MemberPin>, Self::Error>;
 
-    /// The current epoch of one collection (object type).
-    ///
-    /// # Errors
-    ///
-    /// The host's read failure.
+    #[doc = " The current epoch of one collection (object type)."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " The host's read failure."]
     fn collection_epoch(&self, object_type: &str) -> Result<u64, Self::Error>;
 }
 
-/// What the authorizer is asked at completion.
+#[doc = " What the authorizer is asked at completion."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResultAuthzRequest<'a> {
-    /// The tenant.
+    #[doc = " The tenant."]
     pub tenant: &'a str,
-    /// The authority the command runs under.
+    #[doc = " The authority the command runs under."]
     pub authority: &'a Authority,
-    /// The command id.
+    #[doc = " The command id."]
     pub command: &'a str,
-    /// The Function manifest digest.
+    #[doc = " The Function manifest digest."]
     pub manifest: &'a Digest,
-    /// The destination the result would be written to.
+    #[doc = " The destination the result would be written to."]
     pub destination: Option<&'a Destination>,
-    /// The host's effective logical time: authority is decided now.
+    #[doc = " The host's effective logical time: authority is decided now."]
     pub now: LogicalTime,
 }
 
-/// Why the authorizer denies accepting a result now.
+#[doc = " Why the authorizer denies accepting a result now."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResultDenial {
-    /// The authorizer's stable reason code.
+    #[doc = " The authorizer's stable reason code."]
     pub reason: String,
 }
 
-/// The authorization recheck at completion. The kernel never evaluates
-/// policy itself; the shell adapts its policy decision point to this trait.
+#[doc = " The authorization recheck at completion. The kernel never evaluates"]
+#[doc = " policy itself; the shell adapts its policy decision point to this trait."]
 pub trait ResultAuthorizer {
-    /// Decides whether the command's authority may still apply a result.
-    ///
-    /// # Errors
-    ///
-    /// The [`ResultDenial`].
+    #[doc = " Decides whether the command's authority may still apply a result."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " The [`ResultDenial`]."]
     fn authorize(&self, request: &ResultAuthzRequest<'_>) -> Result<(), ResultDenial>;
 }
 
-/// Why the receipt contract does not hold.
+#[doc = " Why the receipt contract does not hold."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InvalidReceipt {
-    /// The validator's stable reason (a `norn-checker` code).
+    #[doc = " The validator's stable reason (a `norn-checker` code)."]
     pub reason: String,
 }
 
-/// The receipt contract check at completion: attempt range, runtime,
-/// output-manifest digest, bounds, summary size, cache origin, and the
-/// output and error schemas. The kernel does not re-implement admission; the
-/// shell adapts `norn-checker`'s `check_function_receipt` (and its outcome
-/// schema validation) to this trait.
+#[doc = " The receipt contract check at completion: attempt range, runtime,"]
+#[doc = " output-manifest digest, bounds, summary size, cache origin, and the"]
+#[doc = " output and error schemas. The kernel does not re-implement admission; the"]
+#[doc = " shell adapts `norn-checker`'s `check_function_receipt` (and its outcome"]
+#[doc = " schema validation) to this trait."]
 pub trait ReceiptValidator {
-    /// Validates `receipt` against the dispatched command and its admitted
-    /// manifest.
-    ///
-    /// # Errors
-    ///
-    /// The [`InvalidReceipt`].
+    #[doc = " Validates `receipt` against the dispatched command and its admitted"]
+    #[doc = " manifest."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " The [`InvalidReceipt`]."]
     fn validate(
         &self,
         dispatched: &DispatchedCommand,
@@ -364,128 +364,128 @@ pub trait ReceiptValidator {
     ) -> Result<(), InvalidReceipt>;
 }
 
-/// How a refused result is classified.
+#[doc = " How a refused result is classified."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Classification {
-    /// The relevant state changed since dispatch; the command may be
-    /// rescheduled with a fresh token.
+    #[doc = " The relevant state changed since dispatch; the command may be"]
+    #[doc = " rescheduled with a fresh token."]
     Stale,
-    /// A newer generation, a cancellation, an accepted result, a passed
-    /// deadline, or a moved destination replaced this request.
+    #[doc = " A newer generation, a cancellation, an accepted result, a passed"]
+    #[doc = " deadline, or a moved destination replaced this request."]
     Superseded,
-    /// A redelivery of the already accepted result.
+    #[doc = " A redelivery of the already accepted result."]
     Duplicate,
-    /// Not a valid result of this dispatch, or not authorized now.
+    #[doc = " Not a valid result of this dispatch, or not authorized now."]
     Rejected,
 }
 
-/// Why a result was refused.
+#[doc = " Why a result was refused."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RefusalReason {
-    /// The command belongs to another tenant, or this is not `main`.
+    #[doc = " The command belongs to another tenant, or this is not `main`."]
     OutOfScope {
-        /// What did not match.
+        #[doc = " What did not match."]
         detail: String,
     },
-    /// The command was never dispatched at this id and generation.
+    #[doc = " The command was never dispatched at this id and generation."]
     NotOwned,
-    /// The receipt is not bound to this dispatch.
+    #[doc = " The receipt is not bound to this dispatch."]
     BindingMismatch {
-        /// The receipt member that does not match.
+        #[doc = " The receipt member that does not match."]
         member: String,
     },
-    /// The receipt violates its contract.
+    #[doc = " The receipt violates its contract."]
     InvalidReceipt {
-        /// The validator's reason.
+        #[doc = " The validator's reason."]
         reason: String,
     },
-    /// The host did not authenticate the sender as the named executor.
+    #[doc = " The host did not authenticate the sender as the named executor."]
     Unauthenticated,
-    /// The receipt consumed other inputs than the dispatch pinned.
+    #[doc = " The receipt consumed other inputs than the dispatch pinned."]
     InputsDiffer,
-    /// An older generation: a re-issue fenced it.
+    #[doc = " An older generation: a re-issue fenced it."]
     Fenced {
-        /// The current generation.
+        #[doc = " The current generation."]
         current: Generation,
     },
-    /// The command was cancelled.
+    #[doc = " The command was cancelled."]
     Cancelled,
-    /// The command already has an accepted terminal result.
+    #[doc = " The command already has an accepted terminal result."]
     AlreadyAccepted,
-    /// The result arrived after the deadline.
+    #[doc = " The result arrived after the deadline."]
     DeadlinePassed {
-        /// The deadline, in logical milliseconds.
+        #[doc = " The deadline, in logical milliseconds."]
         deadline: u64,
     },
-    /// The authority may no longer apply the result.
+    #[doc = " The authority may no longer apply the result."]
     Unauthorized {
-        /// The authorizer's reason.
+        #[doc = " The authorizer's reason."]
         reason: String,
     },
-    /// Pinned relevant state changed.
+    #[doc = " Pinned relevant state changed."]
     RelevantStateChanged {
-        /// The pins that no longer hold (`type/key`, `predicate:type/name`,
-        /// `collection:type`).
+        #[doc = " The pins that no longer hold (`type/key`, `predicate:type/name`,"]
+        #[doc = " `collection:type`)."]
         changed: Vec<String>,
     },
-    /// The destination moved past the expected owner version.
+    #[doc = " The destination moved past the expected owner version."]
     DestinationMoved {
-        /// The expected owner version.
+        #[doc = " The expected owner version."]
         expected: u64,
-        /// The current version.
+        #[doc = " The current version."]
         current: u64,
     },
 }
 
-/// The ledger record of a reconciled result, accepted or not.
+#[doc = " The ledger record of a reconciled result, accepted or not."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResultRecord {
-    /// The command.
+    #[doc = " The command."]
     pub command: CommandId,
-    /// The receipt's generation.
+    #[doc = " The receipt's generation."]
     pub generation: Generation,
-    /// The receipt's attempt.
+    #[doc = " The receipt's attempt."]
     pub attempt: u32,
-    /// The receipt digest.
+    #[doc = " The receipt digest."]
     pub receipt: Digest,
-    /// The result identity.
+    #[doc = " The result identity."]
     pub result_identity: Digest,
-    /// `None` when accepted, else the classification.
+    #[doc = " `None` when accepted, else the classification."]
     pub classification: Option<Classification>,
-    /// `None` when accepted, else the reason.
+    #[doc = " `None` when accepted, else the reason."]
     pub reason: Option<RefusalReason>,
 }
 
-/// An accepted result.
+#[doc = " An accepted result."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Acceptance {
-    /// The delivery the accepting commit consumes.
+    #[doc = " The delivery the accepting commit consumes."]
     pub consumed: Consumed,
-    /// Compare-and-swap expectations on the pinned facts and predicate
-    /// members, at their pinned versions.
+    #[doc = " Compare-and-swap expectations on the pinned facts and predicate"]
+    #[doc = " members, at their pinned versions."]
     pub reads: Vec<FactExpectation>,
-    /// The destination owner-version expectation (`destination_cas`).
+    #[doc = " The destination owner-version expectation (`destination_cas`)."]
     pub destination: Option<FactExpectation>,
-    /// Whether the token pins predicates or collections, so the accepting
-    /// commit must be serialized on the cell lane.
+    #[doc = " Whether the token pins predicates or collections, so the accepting"]
+    #[doc = " commit must be serialized on the cell lane."]
     pub requires_cell_lane: bool,
-    /// The record to ledger.
+    #[doc = " The record to ledger."]
     pub record: ResultRecord,
-    /// The command's next state (the accepted result recorded).
+    #[doc = " The command's next state (the accepted result recorded)."]
     pub state: CommandState,
 }
 
-/// A write in the accepting commit expects another version than the pin.
+#[doc = " A write in the accepting commit expects another version than the pin."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcceptanceConflict {
-    /// The object.
+    #[doc = " The object."]
     pub key: FactKey,
-    /// The pinned version.
+    #[doc = " The pinned version."]
     pub pinned: FactVersion,
-    /// The version the write expects.
+    #[doc = " The version the write expects."]
     pub expected: FactVersion,
 }
 
@@ -502,15 +502,15 @@ impl fmt::Display for AcceptanceConflict {
 impl std::error::Error for AcceptanceConflict {}
 
 impl Acceptance {
-    /// The commit that accepts the result: it consumes the delivery and
-    /// carries every compare-and-swap expectation, plus the caller's writes,
-    /// events, and effects (for example the next command of a fan-in). A
-    /// write to a pinned object carries the expectation itself and must
-    /// expect the pinned version.
-    ///
-    /// # Errors
-    ///
-    /// An [`AcceptanceConflict`] when a write expects another version.
+    #[doc = " The commit that accepts the result: it consumes the delivery and"]
+    #[doc = " carries every compare-and-swap expectation, plus the caller's writes,"]
+    #[doc = " events, and effects (for example the next command of a fan-in). A"]
+    #[doc = " write to a pinned object carries the expectation itself and must"]
+    #[doc = " expect the pinned version."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " An [`AcceptanceConflict`] when a write expects another version."]
     pub fn commit<E, C, T>(
         &self,
         writes: Vec<FactWrite>,
@@ -551,28 +551,28 @@ impl Acceptance {
     }
 }
 
-/// A refused result: recorded and consumed, never applied.
+#[doc = " A refused result: recorded and consumed, never applied."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
-    /// The delivery the recording commit consumes.
+    #[doc = " The delivery the recording commit consumes."]
     pub consumed: Consumed,
-    /// The classification.
+    #[doc = " The classification."]
     pub classification: Classification,
-    /// The reason.
+    #[doc = " The reason."]
     pub reason: RefusalReason,
-    /// The record to ledger.
+    #[doc = " The record to ledger."]
     pub record: ResultRecord,
-    /// The command's next state.
+    #[doc = " The command's next state."]
     pub state: CommandState,
-    /// When `Some`, re-issue the command at this generation with a fresh
-    /// dependency token in the same commit (a bounded reschedule).
+    #[doc = " When `Some`, re-issue the command at this generation with a fresh"]
+    #[doc = " dependency token in the same commit (a bounded reschedule)."]
     pub reschedule: Option<Generation>,
 }
 
 impl Refused {
-    /// The commit that records the refused result: it consumes the delivery
-    /// and carries the caller's events (the record) and effects (a
-    /// reschedule), and no state write.
+    #[doc = " The commit that records the refused result: it consumes the delivery"]
+    #[doc = " and carries the caller's events (the record) and effects (a"]
+    #[doc = " reschedule), and no state write."]
     #[must_use]
     pub fn commit<E, C, T>(
         &self,
@@ -588,31 +588,31 @@ impl Refused {
     }
 }
 
-/// The reconciliation of one delivered result.
+#[doc = " The reconciliation of one delivered result."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reconciliation {
-    /// The result may drive the transition, under the acceptance's CAS.
+    #[doc = " The result may drive the transition, under the acceptance's CAS."]
     Accepted(Acceptance),
-    /// The result is recorded and does not advance the transition.
+    #[doc = " The result is recorded and does not advance the transition."]
     Refused(Refused),
 }
 
-/// The injected checks reconciliation delegates: the authorization recheck
-/// and the receipt contract.
+#[doc = " The injected checks reconciliation delegates: the authorization recheck"]
+#[doc = " and the receipt contract."]
 #[derive(Debug)]
 pub struct ResultChecks<'a, A: ?Sized, R: ?Sized> {
-    /// The authorization recheck.
+    #[doc = " The authorization recheck."]
     pub authorizer: &'a A,
-    /// The receipt contract.
+    #[doc = " The receipt contract."]
     pub validator: &'a R,
 }
 
-/// Why reconciliation could not decide.
+#[doc = " Why reconciliation could not decide."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReconcileError<E> {
-    /// The host's state view failed.
+    #[doc = " The host's state view failed."]
     View(E),
-    /// The receipt cannot be canonicalized, so it has no identity to record.
+    #[doc = " The receipt cannot be canonicalized, so it has no identity to record."]
     Canonical(CanonicalJsonError),
 }
 
@@ -627,15 +627,15 @@ impl<E: fmt::Display> fmt::Display for ReconcileError<E> {
 
 impl<E: fmt::Debug + fmt::Display> std::error::Error for ReconcileError<E> {}
 
-/// Reconcile one delivered result against the dispatch, the command's state,
-/// current authorization, and current state. See the module docs for the
-/// order of checks.
-///
-/// # Errors
-///
-/// [`ReconcileError::View`] when the host's view fails, or
-/// [`ReconcileError::Canonical`] when the receipt cannot be canonicalized;
-/// nothing is decided either way and the delivery stays pending.
+#[doc = " Reconcile one delivered result against the dispatch, the command's state,"]
+#[doc = " current authorization, and current state. See the module docs for the"]
+#[doc = " order of checks."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " [`ReconcileError::View`] when the host's view fails, or"]
+#[doc = " [`ReconcileError::Canonical`] when the receipt cannot be canonicalized;"]
+#[doc = " nothing is decided either way and the delivery stays pending."]
 pub fn reconcile<V, A, R>(
     context: &ReconcileContext<'_>,
     dispatched: &DispatchedCommand,
@@ -771,8 +771,8 @@ fn mismatch(member: &str) -> (Classification, RefusalReason) {
     )
 }
 
-/// Steps 1–6: scope, ownership and fencing, binding and receipt contract,
-/// provenance, inputs, terminal generation. `None` when every check passes.
+#[doc = " Steps 1–6: scope, ownership and fencing, binding and receipt contract,"]
+#[doc = " provenance, inputs, terminal generation. `None` when every check passes."]
 fn check_dispatch<R: ReceiptValidator + ?Sized>(
     context: &ReconcileContext<'_>,
     dispatched: &DispatchedCommand,
@@ -960,8 +960,8 @@ fn relevant_state<V: StateView + ?Sized>(
     }))
 }
 
-/// A stale result: recorded, and rescheduled at the next generation while
-/// the reschedule budget lasts.
+#[doc = " A stale result: recorded, and rescheduled at the next generation while"]
+#[doc = " the reschedule budget lasts."]
 fn stale(
     context: &ReconcileContext<'_>,
     completion: &Completion<'_>,
@@ -989,31 +989,31 @@ fn stale(
     refused
 }
 
-/// How many children a fan-in needs.
+#[doc = " How many children a fan-in needs."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum FanInPolicy {
-    /// Every child.
+    #[doc = " Every child."]
     All,
-    /// Any one child.
+    #[doc = " Any one child."]
     Any,
-    /// At least `required` children.
+    #[doc = " At least `required` children."]
     Quorum {
-        /// The quorum.
+        #[doc = " The quorum."]
         required: u32,
     },
 }
 
-/// Why a fan-in cannot be declared.
+#[doc = " Why a fan-in cannot be declared."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FanInError {
-    /// No children.
+    #[doc = " No children."]
     NoChildren,
-    /// A quorum of zero, or larger than the children.
+    #[doc = " A quorum of zero, or larger than the children."]
     Quorum {
-        /// The quorum.
+        #[doc = " The quorum."]
         required: u32,
-        /// The number of children.
+        #[doc = " The number of children."]
         children: usize,
     },
 }
@@ -1032,8 +1032,8 @@ impl fmt::Display for FanInError {
 
 impl std::error::Error for FanInError {}
 
-/// A fan-in over explicit child commands and generations. Built only by
-/// [`FanIn::new`], which validates the policy against the children.
+#[doc = " A fan-in over explicit child commands and generations. Built only by"]
+#[doc = " [`FanIn::new`], which validates the policy against the children."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FanIn {
     children: BTreeMap<CommandId, Generation>,
@@ -1041,57 +1041,57 @@ pub struct FanIn {
     required: usize,
 }
 
-/// The persisted progress of a fan-in.
+#[doc = " The persisted progress of a fan-in."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FanInState {
-    /// The children whose results were accepted.
+    #[doc = " The children whose results were accepted."]
     pub accepted: BTreeSet<CommandId>,
-    /// Whether the fan-in completed (its next command was emitted).
+    #[doc = " Whether the fan-in completed (its next command was emitted)."]
     pub complete: bool,
 }
 
-/// Why a child result does not count.
+#[doc = " Why a child result does not count."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FanInIgnored {
-    /// Not a child of this fan-in.
+    #[doc = " Not a child of this fan-in."]
     UnknownChild,
-    /// A generation other than the child's pinned one.
+    #[doc = " A generation other than the child's pinned one."]
     OtherGeneration,
-    /// The child was already counted.
+    #[doc = " The child was already counted."]
     Duplicate,
-    /// The fan-in already completed.
+    #[doc = " The fan-in already completed."]
     AlreadyComplete,
 }
 
-/// The effect of one accepted child result on a fan-in.
+#[doc = " The effect of one accepted child result on a fan-in."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FanInStep {
-    /// Counted; more children are required.
+    #[doc = " Counted; more children are required."]
     Counted {
-        /// The next state.
+        #[doc = " The next state."]
         state: FanInState,
     },
-    /// The last required child: accept it and emit the next command in the
-    /// same commit. Happens exactly once per fan-in.
+    #[doc = " The last required child: accept it and emit the next command in the"]
+    #[doc = " same commit. Happens exactly once per fan-in."]
     Complete {
-        /// The next state.
+        #[doc = " The next state."]
         state: FanInState,
     },
-    /// Not counted.
+    #[doc = " Not counted."]
     Ignored {
-        /// Why.
+        #[doc = " Why."]
         reason: FanInIgnored,
     },
 }
 
 impl FanIn {
-    /// Declare a fan-in.
-    ///
-    /// # Errors
-    ///
-    /// A [`FanInError`] for no children or an impossible quorum.
+    #[doc = " Declare a fan-in."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " A [`FanInError`] for no children or an impossible quorum."]
     pub fn new(
         children: BTreeMap<CommandId, Generation>,
         policy: FanInPolicy,
@@ -1120,26 +1120,26 @@ impl FanIn {
         })
     }
 
-    /// The children and their pinned generations.
+    #[doc = " The children and their pinned generations."]
     #[must_use]
     pub const fn children(&self) -> &BTreeMap<CommandId, Generation> {
         &self.children
     }
 
-    /// The policy.
+    #[doc = " The policy."]
     #[must_use]
     pub const fn policy(&self) -> FanInPolicy {
         self.policy
     }
 
-    /// How many children complete the fan-in.
+    #[doc = " How many children complete the fan-in."]
     #[must_use]
     pub const fn required(&self) -> usize {
         self.required
     }
 
-    /// Count one accepted child result. Arrival order never matters: the
-    /// child id and generation decide, and completion happens once.
+    #[doc = " Count one accepted child result. Arrival order never matters: the"]
+    #[doc = " child id and generation decide, and completion happens once."]
     #[must_use]
     pub fn count(
         &self,

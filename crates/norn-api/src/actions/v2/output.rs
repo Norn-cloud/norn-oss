@@ -33,8 +33,8 @@ struct Write {
     property: String,
 }
 
-/// Older series records identify only the primary binding. Never infer
-/// secondary bindings by type or receipt position.
+#[doc = " Older series records identify only the primary binding. Never infer"]
+#[doc = " secondary bindings by type or receipt position."]
 fn ids(record: &ActionCallRecord, contract: &ActionContractV2) -> Option<BTreeMap<String, String>> {
     let input = record.effective_input.as_ref().unwrap_or(&record.input);
     let RuntimeValue::Object(ids) = input.get("ids")? else {
@@ -93,9 +93,9 @@ fn write_properties(declaration: &Declaration) -> BTreeMap<String, BTreeSet<Stri
     properties
 }
 
-/// Project committed action output from the exact authenticated versions in its receipt.
-/// Values are withheld unless both the committed snapshot and current row are readable,
-/// and both marking snapshots prove the property unmarked.
+#[doc = " Project committed action output from the exact authenticated versions in its receipt."]
+#[doc = " Values are withheld unless both the committed snapshot and current row are readable,"]
+#[doc = " and both marking snapshots prove the property unmarked."]
 pub(super) fn project<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &ActionCell<E>,

@@ -1,4 +1,4 @@
-//! VAL-UNIT-1: resolve declared units against an explicitly pinned vocabulary.
+#![doc = " VAL-UNIT-1: resolve declared units against an explicitly pinned vocabulary."]
 
 use std::collections::{BTreeMap, BTreeSet};
 

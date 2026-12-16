@@ -1,4 +1,4 @@
-//! Compiled declared `AccessIR` action policies for [`super::PolicyEngine`].
+#![doc = " Compiled declared `AccessIR` action policies for [`super::PolicyEngine`]."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,7 +24,7 @@ struct CompiledActionPolicy {
     action_ids: BTreeSet<String>,
 }
 
-/// Compiled `AccessIR` action rules indexed by policy artifact id and action id.
+#[doc = " Compiled `AccessIR` action rules indexed by policy artifact id and action id."]
 #[derive(Default)]
 pub(super) struct DeclaredActions {
     by_artifact: BTreeMap<String, CompiledActionPolicy>,
@@ -32,10 +32,10 @@ pub(super) struct DeclaredActions {
 }
 
 impl DeclaredActions {
-    /// Compile all declared `AccessIR` action rules from `artifacts` against `model`.
-    ///
-    /// Policies that fail to compile are omitted so evaluation fails closed for
-    /// actions governed by them.
+    #[doc = " Compile all declared `AccessIR` action rules from `artifacts` against `model`."]
+    #[doc = ""]
+    #[doc = " Policies that fail to compile are omitted so evaluation fails closed for"]
+    #[doc = " actions governed by them."]
     pub(super) fn compile_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Self {
         let types: Vec<ObjectTypeDef> = model.object_types().cloned().collect();
         let interfaces: Vec<InterfaceDef> = model.interfaces().cloned().collect();
@@ -86,7 +86,7 @@ impl DeclaredActions {
         }
     }
 
-    /// Whether `action_id` has a compiled action policy declaring rules for it.
+    #[doc = " Whether `action_id` has a compiled action policy declaring rules for it."]
     pub(super) fn has_policy_for(&self, action_id: &str) -> bool {
         let Some(policy_id) = self.by_action.get(action_id) else {
             return false;
@@ -96,7 +96,7 @@ impl DeclaredActions {
             .is_some_and(|compiled| compiled.action_ids.contains(action_id))
     }
 
-    /// Evaluate the action's declared `AccessIR` policy for `caller` and `request`.
+    #[doc = " Evaluate the action's declared `AccessIR` policy for `caller` and `request`."]
     pub(super) fn permits(
         &self,
         caller: &ReadCaller<'_>,

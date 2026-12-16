@@ -1,30 +1,30 @@
-//! Minimal partition topology types retained for `norn-cell` federation.
+#![doc = " Minimal partition topology types retained for `norn-cell` federation."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::cell_id::CellId;
 
-/// Kind of real-world authority that can own a partition.
+#[doc = " Kind of real-world authority that can own a partition."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AuthorityKind {
-    /// Retail location.
+    #[doc = " Retail location."]
     Store,
-    /// Operating branch.
+    #[doc = " Operating branch."]
     Branch,
-    /// Stock or fulfillment location.
+    #[doc = " Stock or fulfillment location."]
     Warehouse,
-    /// Organization unit.
+    #[doc = " Organization unit."]
     OrgUnit,
-    /// Legal entity.
+    #[doc = " Legal entity."]
     LegalEntity,
 }
 
-/// A named instance of an organizational authority.
+#[doc = " A named instance of an organizational authority."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AuthorityBoundary {
-    /// The kind of organizational scope.
+    #[doc = " The kind of organizational scope."]
     pub kind: AuthorityKind,
-    /// Stable scope key, qualified by its organization where necessary.
+    #[doc = " Stable scope key, qualified by its organization where necessary."]
     pub scope: String,
 }
 
@@ -41,18 +41,18 @@ impl AuthorityBoundary {
     }
 }
 
-/// One placement and its hard constraints.
+#[doc = " One placement and its hard constraints."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PartitionPlacement {
-    /// The cell hosting the entire authority boundary.
+    #[doc = " The cell hosting the entire authority boundary."]
     pub cell: CellId,
-    /// The boundary must remain on this cell and support disconnected writes.
+    #[doc = " The boundary must remain on this cell and support disconnected writes."]
     pub offline_pinned: Option<CellId>,
-    /// The boundary cannot participate in cross-cell exchanges.
+    #[doc = " The boundary cannot participate in cross-cell exchanges."]
     pub local_only: bool,
 }
 
-/// A complete candidate assignment of authority boundaries to cells.
+#[doc = " A complete candidate assignment of authority boundaries to cells."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PartitionTopology {
     placements: BTreeMap<AuthorityBoundary, PartitionPlacement>,
@@ -60,7 +60,7 @@ pub struct PartitionTopology {
 }
 
 impl PartitionTopology {
-    /// Declare an assignment. Return the first empty or wrongly pinned boundary.
+    #[doc = " Declare an assignment. Return the first empty or wrongly pinned boundary."]
     pub fn new(
         placements: BTreeMap<AuthorityBoundary, PartitionPlacement>,
     ) -> Result<Self, AuthorityBoundary> {
@@ -85,14 +85,14 @@ impl PartitionTopology {
         })
     }
 
-    /// The declared boundary assignment.
+    #[doc = " The declared boundary assignment."]
     #[must_use]
     pub const fn placements(&self) -> &BTreeMap<AuthorityBoundary, PartitionPlacement> {
         &self.placements
     }
 
-    /// Stable content digest used to bind a reviewed placement to its exact
-    /// candidate.
+    #[doc = " Stable content digest used to bind a reviewed placement to its exact"]
+    #[doc = " candidate."]
     pub fn digest(&self) -> Result<String, String> {
         let placements: Vec<_> = self
             .placements
@@ -110,7 +110,7 @@ impl PartitionTopology {
             .map_err(|error| error.to_string())
     }
 
-    /// Resolve a declared logical authority to its host-independent cell.
+    #[doc = " Resolve a declared logical authority to its host-independent cell."]
     #[must_use]
     pub fn cell_for(&self, boundary: &AuthorityBoundary) -> Option<&CellId> {
         self.placements
@@ -118,7 +118,7 @@ impl PartitionTopology {
             .map(|placement| &placement.cell)
     }
 
-    /// Logical cells present in the assignment.
+    #[doc = " Logical cells present in the assignment."]
     #[must_use]
     pub fn cells(&self) -> BTreeSet<&CellId> {
         self.exchange_allowed.keys().collect()
@@ -128,8 +128,8 @@ impl PartitionTopology {
         self.exchange_allowed.get(cell) == Some(&true)
     }
 
-    /// A cell-wide message requires both endpoints to be declared and free of
-    /// local-only boundaries.
+    #[doc = " A cell-wide message requires both endpoints to be declared and free of"]
+    #[doc = " local-only boundaries."]
     #[must_use]
     pub fn permits_exchange(&self, left: &CellId, right: &CellId) -> bool {
         left != right && self.permits_endpoint(left) && self.permits_endpoint(right)

@@ -1,4 +1,4 @@
-//! Parsed representation of a stored checker receipt.
+#![doc = " Parsed representation of a stored checker receipt."]
 
 use super::ArtifactSetRef;
 

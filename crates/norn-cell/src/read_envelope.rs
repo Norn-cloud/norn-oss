@@ -1,4 +1,4 @@
-//! READ-LOCAL-1: native point reads capture value and frontier in one local snapshot.
+#![doc = " READ-LOCAL-1: native point reads capture value and frontier in one local snapshot."]
 
 use crate::snapshot::Main;
 use crate::{CellError, SqliteCell, engine::SqlEngine};
@@ -16,7 +16,7 @@ where
     C: Serialize + DeserializeOwned,
     I: Serialize + DeserializeOwned,
 {
-    /// Wrap an already authorized local point read in snapshot evidence.
+    #[doc = " Wrap an already authorized local point read in snapshot evidence."]
     pub fn read_envelope(
         &self,
         key: &FactKey,

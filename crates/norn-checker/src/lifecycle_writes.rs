@@ -1,4 +1,4 @@
-//! Minimal compatibility shim for legacy v1 fact-decision inspection.
+#![doc = " Minimal compatibility shim for legacy v1 fact-decision inspection."]
 
 use norn_ir::{FactChangeOp, JsonValue};
 
@@ -6,7 +6,7 @@ pub mod codes {
     pub const UNKNOWN_TRANSITION: &str = "artifact_set.lifecycle.unknown_transition";
 }
 
-/// Compatibility wrapper over legacy fact-change output schemas.
+#[doc = " Compatibility wrapper over legacy fact-change output schemas."]
 pub struct FactSchema<'a>(std::marker::PhantomData<&'a JsonValue>);
 
 impl<'a> FactSchema<'a> {

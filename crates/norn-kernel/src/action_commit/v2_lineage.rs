@@ -1,14 +1,14 @@
-//! The reads a v2 commit fences and the write lineage it proves.
-//!
-//! Every row and complete link set the decision read becomes a version
-//! expectation of the commit's own compare-and-swap, so no read can go stale
-//! between the snapshot and the write. The cleared summary then names, per
-//! written property, the snapshot rows its value reads and the rows every
-//! write inherits through the program counter, governing law reads and claim
-//! liveness included: the host stamps exactly those markings, so a
-//! declassified write never inherits the secret it lowered. Links follow the
-//! program counter alone; the host labels them from it and their endpoints,
-//! and clears none of them on the kernel's word.
+#![doc = " The reads a v2 commit fences and the write lineage it proves."]
+#![doc = ""]
+#![doc = " Every row and complete link set the decision read becomes a version"]
+#![doc = " expectation of the commit's own compare-and-swap, so no read can go stale"]
+#![doc = " between the snapshot and the write. The cleared summary then names, per"]
+#![doc = " written property, the snapshot rows its value reads and the rows every"]
+#![doc = " write inherits through the program counter, governing law reads and claim"]
+#![doc = " liveness included: the host stamps exactly those markings, so a"]
+#![doc = " declassified write never inherits the secret it lowered. Links follow the"]
+#![doc = " program counter alone; the host labels them from it and their endpoints,"]
+#![doc = " and clears none of them on the kernel's word."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,8 +23,8 @@ use super::super::types::ACTION_CALL_TYPE;
 use super::Bound;
 use super::rules::{LinkLog, Snapshot};
 
-/// Fence every bound row and snapshot row the commit does not write, and
-/// every complete link target set read from the host.
+#[doc = " Fence every bound row and snapshot row the commit does not write, and"]
+#[doc = " every complete link target set read from the host."]
 pub(super) fn fence<E, C, I>(
     commit: &mut CellCommit<E, C, I>,
     (rows, _): &Snapshot,
@@ -66,9 +66,9 @@ fn paths<'e>(expr: &'e LabelExpr, out: &mut Vec<&'e ReadPath>) {
     }
 }
 
-/// The exact row properties `expr` reads in `rows`, grouped by row version.
-/// An occurrence read names no property: every fenced row's occurrence
-/// markings already label the whole commit.
+#[doc = " The exact row properties `expr` reads in `rows`, grouped by row version."]
+#[doc = " An occurrence read names no property: every fenced row's occurrence"]
+#[doc = " markings already label the whole commit."]
 fn operands(
     expr: &LabelExpr,
     rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>,
@@ -98,10 +98,10 @@ fn operands(
         .collect()
 }
 
-/// The lineage proof of `commit`: each `summary` write's own operands at
-/// `targets` (one per write, in order) and the operands every write
-/// inherits: `write_set_pc` and every implicit read. `None`, and so
-/// whole-commit lineage, when they disagree.
+#[doc = " The lineage proof of `commit`: each `summary` write's own operands at"]
+#[doc = " `targets` (one per write, in order) and the operands every write"]
+#[doc = " inherits: `write_set_pc` and every implicit read. `None`, and so"]
+#[doc = " whole-commit lineage, when they disagree."]
 pub(super) fn proof<E, C, I>(
     catalog: &TypeCatalog<'_>,
     commit: &CellCommit<E, C, I>,

@@ -1,4 +1,4 @@
-//! Outbox-generation lifecycle orchestration on [`HostStore`] and [`Writer`].
+#![doc = " Outbox-generation lifecycle orchestration on [`HostStore`] and [`Writer`]."]
 
 use norn_ir::RuntimeValue as Value;
 use norn_kernel::world::outbox::Queue;
@@ -200,7 +200,7 @@ pub(crate) fn restore_consumed_result<E: SqlEngine>(
 }
 
 impl<E: SqlEngine> HostStore<E> {
-    /// Durably attach an external outcome verified by `proof` (`D1`).
+    #[doc = " Durably attach an external outcome verified by `proof` (`D1`)."]
     pub fn record_late_outcome(
         &mut self,
         scope: &str,
@@ -225,7 +225,7 @@ impl<E: SqlEngine> HostStore<E> {
         )
     }
 
-    /// Durably record an outbox reconciliation decision (`D1`).
+    #[doc = " Durably record an outbox reconciliation decision (`D1`)."]
     pub fn reconcile_outbox(
         &mut self,
         scope: &str,
@@ -261,7 +261,7 @@ impl<E: SqlEngine> HostStore<E> {
         )
     }
 
-    /// Durably record a compensation attempt outcome (`D1`).
+    #[doc = " Durably record a compensation attempt outcome (`D1`)."]
     pub fn record_outbox_compensation(
         &mut self,
         scope: &str,

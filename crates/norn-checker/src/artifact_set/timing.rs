@@ -1,86 +1,86 @@
-/// One phase of Ring-0 artifact-set admission.
+#[doc = " One phase of Ring-0 artifact-set admission."]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[non_exhaustive]
 pub enum CheckPhase {
-    /// Normalize candidate envelopes.
+    #[doc = " Normalize candidate envelopes."]
     NormalizeCandidates,
-    /// Normalize installed envelopes.
+    #[doc = " Normalize installed envelopes."]
     NormalizeBase,
-    /// Check individual candidate envelopes.
+    #[doc = " Check individual candidate envelopes."]
     PerArtifact,
-    /// Resolve exact artifact dependencies and installation order.
+    #[doc = " Resolve exact artifact dependencies and installation order."]
     Resolve,
-    /// Check the entity model, slice access, and path equations.
+    #[doc = " Check the entity model, slice access, and path equations."]
     EntityModel,
-    /// Check visibility of resolved references.
+    #[doc = " Check visibility of resolved references."]
     ReferenceScopes,
-    /// Check pack instances.
+    #[doc = " Check pack instances."]
     PackInstances,
-    /// Check quantity ledger bindings.
+    #[doc = " Check quantity ledger bindings."]
     QuantityLedger,
-    /// Check sub-decision closures.
+    #[doc = " Check sub-decision closures."]
     DecisionClosure,
-    /// Check action effects, inputs, and writes.
+    #[doc = " Check action effects, inputs, and writes."]
     Actions,
-    /// Check decision lifecycle writes.
+    #[doc = " Check decision lifecycle writes."]
     LifecycleWrites,
-    /// Check affine and linear consumption.
+    #[doc = " Check affine and linear consumption."]
     Consumption,
-    /// Check decision link targets.
+    #[doc = " Check decision link targets."]
     DecisionLinks,
-    /// Check trigger and slice bindings.
+    #[doc = " Check trigger and slice bindings."]
     RuleBindings,
-    /// Check declared source commands.
+    #[doc = " Check declared source commands."]
     SourceCommands,
-    /// Check principal input declarations.
+    #[doc = " Check principal input declarations."]
     PrincipalInputs,
-    /// Check source schemas and mappings, including generated action admission.
+    #[doc = " Check source schemas and mappings, including generated action admission."]
     Mappings,
-    /// Check classification markings.
+    #[doc = " Check classification markings."]
     Markings,
-    /// Analyze declared normative order.
+    #[doc = " Analyze declared normative order."]
     DeonticOrder,
-    /// Check law declarations and their closure.
+    #[doc = " Check law declarations and their closure."]
     Laws,
-    /// Check core preservation across candidate and installed writers.
+    #[doc = " Check core preservation across candidate and installed writers."]
     CorePreservation,
-    /// Check label catalogs and requirements.
+    #[doc = " Check label catalogs and requirements."]
     Labels,
-    /// Check relational transforms.
+    #[doc = " Check relational transforms."]
     Transforms,
-    /// Check model declarations.
+    #[doc = " Check model declarations."]
     Models,
-    /// Check formal verification obligations.
+    #[doc = " Check formal verification obligations."]
     Formal,
-    /// Check unit vocabulary admission.
+    #[doc = " Check unit vocabulary admission."]
     Units,
-    /// Check classification cycles.
+    #[doc = " Check classification cycles."]
     ConceptCycles,
-    /// Check classification declarations.
+    #[doc = " Check classification declarations."]
     Concepts,
-    /// Admit `norn.v2/1.0.0` programs and check their information flow.
+    #[doc = " Admit `norn.v2/1.0.0` programs and check their information flow."]
     V2Programs,
-    /// Check declared connector tool effect and reconcile contracts.
+    #[doc = " Check declared connector tool effect and reconcile contracts."]
     ToolEffects,
-    /// Run compulsory `RED-TEAM-1` security checks over effective scoped pools.
+    #[doc = " Run compulsory `RED-TEAM-1` security checks over effective scoped pools."]
     RedTeam,
-    /// Merge findings in admission order and deduplicate them.
+    #[doc = " Merge findings in admission order and deduplicate them."]
     Deduplicate,
 }
 
-/// An observation at the boundary of a checker phase.
+#[doc = " An observation at the boundary of a checker phase."]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckPhaseEvent {
-    /// The phase is about to run.
+    #[doc = " The phase is about to run."]
     Started,
-    /// The phase has returned.
+    #[doc = " The phase has returned."]
     Finished,
 }
 
-/// Receives phase boundaries for one check. The caller supplies its clock and
-/// can measure each phase independently. Native worker threads can call the
-/// observer concurrently. Skipped phases emit no events, and nested checks
-/// are included in the containing phase's duration.
+#[doc = " Receives phase boundaries for one check. The caller supplies its clock and"]
+#[doc = " can measure each phase independently. Native worker threads can call the"]
+#[doc = " observer concurrently. Skipped phases emit no events, and nested checks"]
+#[doc = " are included in the containing phase's duration."]
 pub type CheckObserver<'a> = dyn Fn(CheckPhase, CheckPhaseEvent) + Sync + 'a;
 
 #[derive(Clone, Copy)]

@@ -1,4 +1,4 @@
-//! Raw, unchecked store commits and batch-budget hooks for in-crate tests.
+#![doc = " Raw, unchecked store commits and batch-budget hooks for in-crate tests."]
 
 use std::cell::Cell;
 

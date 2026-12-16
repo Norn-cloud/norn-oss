@@ -1,44 +1,44 @@
-//! Exact runtime values.
-//!
-//! Definition IR keeps [`crate::JsonValue`] (an `f64` number) and its
-//! historical hashes, which stay stable. Values that flow through a running cell (fact
-//! values, decision outputs, command and timer records, the store, the ABI,
-//! and the API) are [`RuntimeValue`]s instead, whose numbers are exact
-//! [`Decimal`]s: money and quantities never pass through `f64`.
-//!
-//! # Numbers
-//!
-//! A [`Decimal`] is the expression engine's decimal (`rust_decimal`): a 96-bit
-//! integer mantissa with a scale of at most 28 fractional digits, the
-//! `norn-zen/6` profile's number (`crates/norn-expr/README.md`). A value
-//! outside that range is refused, never rounded. There is one numeric kind:
-//! an integer is a decimal of scale 0.
-//!
-//! The canonical text of a decimal is its Norn1 number form: plain digits, no
-//! exponent, no trailing fractional zeros, no negative zero (`1.50` and
-//! `1.5e0` are both `1.5`; `-0.0` is `0`). Equality, ordering, hashing, and
-//! serialization use that value, so `1.50 == 1.5`.
-//!
-//! # JSON
-//!
-//! With `serde_json` a decimal is written as a JSON number token with its
-//! exact canonical text, and read back from the exact token text, through
-//! `serde_json`'s raw-value support (not `arbitrary_precision`, which stays
-//! out of the kernel). Parsing JSON text with
-//! [`RuntimeValue::from_json_text`] or `serde_json::from_str`/`from_slice`
-//! is exact. Converting an in-memory `serde_json::Value` (for example from the
-//! `json!` macro) reads each number from `serde_json`'s own rendering, which is
-//! exact for integers and the shortest round-trip text for a float: that is a
-//! construction convenience, not an ingress path. The other way round,
-//! `serde_json::to_value` of a decimal that a binary `serde_json` number cannot
-//! hold is an error, never a silent rounding.
-//!
-//! # Hashing
-//!
-//! [`RuntimeValue::canonical_json`] is Norn1 canonical JSON (strings and keys
-//! NFC-normalized, keys sorted, numbers in canonical decimal form), so a
-//! runtime value hashes like the same document parsed from text by
-//! `norn_canonical`, natively and on `wasm32`.
+#![doc = " Exact runtime values."]
+#![doc = ""]
+#![doc = " Definition IR keeps [`crate::JsonValue`] (an `f64` number) and its"]
+#![doc = " historical hashes, which stay stable. Values that flow through a running cell (fact"]
+#![doc = " values, decision outputs, command and timer records, the store, the ABI,"]
+#![doc = " and the API) are [`RuntimeValue`]s instead, whose numbers are exact"]
+#![doc = " [`Decimal`]s: money and quantities never pass through `f64`."]
+#![doc = ""]
+#![doc = " # Numbers"]
+#![doc = ""]
+#![doc = " A [`Decimal`] is the expression engine's decimal (`rust_decimal`): a 96-bit"]
+#![doc = " integer mantissa with a scale of at most 28 fractional digits, the"]
+#![doc = " `norn-zen/6` profile's number (`crates/norn-expr/README.md`). A value"]
+#![doc = " outside that range is refused, never rounded. There is one numeric kind:"]
+#![doc = " an integer is a decimal of scale 0."]
+#![doc = ""]
+#![doc = " The canonical text of a decimal is its Norn1 number form: plain digits, no"]
+#![doc = " exponent, no trailing fractional zeros, no negative zero (`1.50` and"]
+#![doc = " `1.5e0` are both `1.5`; `-0.0` is `0`). Equality, ordering, hashing, and"]
+#![doc = " serialization use that value, so `1.50 == 1.5`."]
+#![doc = ""]
+#![doc = " # JSON"]
+#![doc = ""]
+#![doc = " With `serde_json` a decimal is written as a JSON number token with its"]
+#![doc = " exact canonical text, and read back from the exact token text, through"]
+#![doc = " `serde_json`'s raw-value support (not `arbitrary_precision`, which stays"]
+#![doc = " out of the kernel). Parsing JSON text with"]
+#![doc = " [`RuntimeValue::from_json_text`] or `serde_json::from_str`/`from_slice`"]
+#![doc = " is exact. Converting an in-memory `serde_json::Value` (for example from the"]
+#![doc = " `json!` macro) reads each number from `serde_json`'s own rendering, which is"]
+#![doc = " exact for integers and the shortest round-trip text for a float: that is a"]
+#![doc = " construction convenience, not an ingress path. The other way round,"]
+#![doc = " `serde_json::to_value` of a decimal that a binary `serde_json` number cannot"]
+#![doc = " hold is an error, never a silent rounding."]
+#![doc = ""]
+#![doc = " # Hashing"]
+#![doc = ""]
+#![doc = " [`RuntimeValue::canonical_json`] is Norn1 canonical JSON (strings and keys"]
+#![doc = " NFC-normalized, keys sorted, numbers in canonical decimal form), so a"]
+#![doc = " runtime value hashes like the same document parsed from text by"]
+#![doc = " `norn_canonical`, natively and on `wasm32`."]
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -59,35 +59,35 @@ use serde_json::value::RawValue;
 
 use crate::JsonValue;
 
-/// Canonical lowercase hexadecimal encoding for byte strings on the wire.
+#[doc = " Canonical lowercase hexadecimal encoding for byte strings on the wire."]
 pub use norn_canonical::hex;
 
-/// An exact decimal: the engine's 96-bit decimal, scale at most 28.
+#[doc = " An exact decimal: the engine's 96-bit decimal, scale at most 28."]
 #[derive(Clone, Copy)]
 pub struct Decimal(rust_decimal::Decimal);
 
-/// The wire decimal grammar, in words ([`Decimal::parse_wire`]).
+#[doc = " The wire decimal grammar, in words ([`Decimal::parse_wire`])."]
 pub const WIRE_DECIMAL_GRAMMAR: &str =
     "a JSON decimal `-?(0|[1-9][0-9]*)(.[0-9]+)?` without exponent, `+` or whitespace";
 
-/// A runtime object: properties in key order.
+#[doc = " A runtime object: properties in key order."]
 pub type RuntimeObject = BTreeMap<String, RuntimeValue>;
 
-/// A JSON-shaped runtime value whose numbers are exact [`Decimal`]s.
+#[doc = " A JSON-shaped runtime value whose numbers are exact [`Decimal`]s."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum RuntimeValue {
-    /// `null`.
+    #[doc = " `null`."]
     #[default]
     Null,
-    /// A boolean.
+    #[doc = " A boolean."]
     Bool(bool),
-    /// An exact decimal number.
+    #[doc = " An exact decimal number."]
     Number(Decimal),
-    /// A string, kept as given (hashing NFC-normalizes it).
+    #[doc = " A string, kept as given (hashing NFC-normalizes it)."]
     String(String),
-    /// An ordered array.
+    #[doc = " An ordered array."]
     Array(Vec<RuntimeValue>),
-    /// An object with unique keys, in key order.
+    #[doc = " An object with unique keys, in key order."]
     Object(RuntimeObject),
 }
 
@@ -120,28 +120,28 @@ macro_rules! define_runtime_value_error {
         }
 
         impl RuntimeValueError {
-            /// Total number of declared [`RuntimeValueError`] variants.
+            #[doc = " Total number of declared [`RuntimeValueError`] variants."]
             pub const VARIANT_COUNT: usize = [$(stringify!($variant)),+].len();
         }
     };
 }
 
 define_runtime_value_error! {
-    /// Why a value is not an exact runtime value.
+    #[doc = " Why a value is not an exact runtime value."]
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum RuntimeValueError {
-        /// The text is not valid JSON (or not a JSON number, for a decimal).
+        #[doc = " The text is not valid JSON (or not a JSON number, for a decimal)."]
         InvalidJson {
-            /// What was wrong.
+            #[doc = " What was wrong."]
             message: String,
         },
-        /// A number is outside the exact decimal range (96-bit mantissa, scale
-        /// at most 28); it would have to be rounded.
+        #[doc = " A number is outside the exact decimal range (96-bit mantissa, scale"]
+        #[doc = " at most 28); it would have to be rounded."]
         Inexact {
-            /// The number as given.
+            #[doc = " The number as given."]
             number: String,
         },
-        /// An `f64` that is not finite.
+        #[doc = " An `f64` that is not finite."]
         NonFinite,
     }
 }
@@ -172,17 +172,17 @@ impl From<CanonicalJsonError> for RuntimeValueError {
 #[path = "decimal_sum.rs"]
 mod decimal_sum;
 
-/// Exact unordered aggregation of runtime decimal values.
+#[doc = " Exact unordered aggregation of runtime decimal values."]
 #[derive(Default)]
 pub struct DecimalSum(decimal_sum::DecimalSum);
 
 impl DecimalSum {
-    /// Include an exact decimal within the term-count bound.
+    #[doc = " Include an exact decimal within the term-count bound."]
     pub fn push(&mut self, value: Decimal) -> Option<()> {
         self.0.push(value.0)
     }
 
-    /// The normalized sum, when representable.
+    #[doc = " The normalized sum, when representable."]
     #[must_use]
     pub fn total(&self) -> Option<Decimal> {
         self.0.total().map(Decimal)
@@ -190,15 +190,15 @@ impl DecimalSum {
 }
 
 impl Decimal {
-    /// Zero.
+    #[doc = " Zero."]
     pub const ZERO: Self = Self(rust_decimal::Decimal::ZERO);
 
-    /// The decimal of a JSON number token (`12.50`, `-3`, `1.5e2`), exactly.
-    ///
-    /// # Errors
-    ///
-    /// [`RuntimeValueError::InvalidJson`] if `text` is not one JSON number;
-    /// [`RuntimeValueError::Inexact`] if it is outside the decimal range.
+    #[doc = " The decimal of a JSON number token (`12.50`, `-3`, `1.5e2`), exactly."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " [`RuntimeValueError::InvalidJson`] if `text` is not one JSON number;"]
+    #[doc = " [`RuntimeValueError::Inexact`] if it is outside the decimal range."]
     pub fn parse(text: &str) -> Result<Self, RuntimeValueError> {
         match norn_canonical::parse_json(text)? {
             CanonicalJson::Number(canonical) => Self::from_canonical_text(&canonical, text),
@@ -212,16 +212,16 @@ impl Decimal {
         }
     }
 
-    /// VAL-EXACT-1 / MAP-DECIMAL-TEXT-1: the one strict decoder for decimal
-    /// text on the wire, shared by the action boundary and source mappings:
-    /// the JSON decimal grammar `-?(0|[1-9][0-9]*)(.[0-9]+)?` exactly (no
-    /// exponent, `+`, leading zero or whitespace), then [`Self::parse`]'s
-    /// precision bound (96-bit mantissa, at most 28 fractional digits).
-    ///
-    /// # Errors
-    ///
-    /// [`RuntimeValueError::InvalidJson`] for text outside the grammar;
-    /// [`RuntimeValueError::Inexact`] for a value outside the decimal range.
+    #[doc = " VAL-EXACT-1 / MAP-DECIMAL-TEXT-1: the one strict decoder for decimal"]
+    #[doc = " text on the wire, shared by the action boundary and source mappings:"]
+    #[doc = " the JSON decimal grammar `-?(0|[1-9][0-9]*)(.[0-9]+)?` exactly (no"]
+    #[doc = " exponent, `+`, leading zero or whitespace), then [`Self::parse`]'s"]
+    #[doc = " precision bound (96-bit mantissa, at most 28 fractional digits)."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " [`RuntimeValueError::InvalidJson`] for text outside the grammar;"]
+    #[doc = " [`RuntimeValueError::Inexact`] for a value outside the decimal range."]
     pub fn parse_wire(text: &str) -> Result<Self, RuntimeValueError> {
         if !Self::is_wire_decimal(text) {
             return Err(RuntimeValueError::InvalidJson {
@@ -231,8 +231,8 @@ impl Decimal {
         Self::parse(text)
     }
 
-    /// Whether `text` is in the strict wire decimal grammar
-    /// ([`Self::parse_wire`]), before any precision bound.
+    #[doc = " Whether `text` is in the strict wire decimal grammar"]
+    #[doc = " ([`Self::parse_wire`]), before any precision bound."]
     #[must_use]
     pub fn is_wire_decimal(text: &str) -> bool {
         let unsigned = text.strip_prefix('-').unwrap_or(text);
@@ -245,8 +245,8 @@ impl Decimal {
         int_ok && frac.is_none_or(digits)
     }
 
-    /// The decimal of a Norn1 canonical number string (already normalized:
-    /// plain digits, no exponent). `original` names the input in errors.
+    #[doc = " The decimal of a Norn1 canonical number string (already normalized:"]
+    #[doc = " plain digits, no exponent). `original` names the input in errors."]
     fn from_canonical_text(canonical: &str, original: &str) -> Result<Self, RuntimeValueError> {
         let inexact = || RuntimeValueError::Inexact {
             number: original.to_owned(),
@@ -260,37 +260,37 @@ impl Decimal {
         Ok(Self(value))
     }
 
-    /// Format this decimal's canonical Norn1 text into a stack `[u8; 40]`
-    /// buffer with zero heap allocation.
+    #[doc = " Format this decimal's canonical Norn1 text into a stack `[u8; 40]`"]
+    #[doc = " buffer with zero heap allocation."]
     #[must_use]
     pub fn format_to_buf<'a>(&self, buf: &'a mut [u8; 40]) -> &'a str {
         format_decimal_parts(self.0.mantissa(), self.0.scale(), buf)
     }
 
-    /// The canonical decimal text, for example `-12.5`.
+    #[doc = " The canonical decimal text, for example `-12.5`."]
     #[must_use]
     pub fn canonical(&self) -> String {
         let mut buf = [0_u8; 40];
         self.format_to_buf(&mut buf).to_owned()
     }
 
-    /// The signed 96-bit integer mantissa of the canonical form (`value * 10^scale`).
+    #[doc = " The signed 96-bit integer mantissa of the canonical form (`value * 10^scale`)."]
     #[must_use]
     pub const fn mantissa(&self) -> i128 {
         self.0.mantissa()
     }
 
-    /// The number of fractional digits of the canonical form.
+    #[doc = " The number of fractional digits of the canonical form."]
     #[must_use]
     pub const fn scale(&self) -> u32 {
         self.0.scale()
     }
 
-    /// Quantize once at a declared property site. A wider target must still
-    /// fit the 96-bit coefficient *before* removing insignificant zeros.
-    ///
-    /// # Errors
-    /// Refuses site scales above 18, overflow and unapproved rounding.
+    #[doc = " Quantize once at a declared property site. A wider target must still"]
+    #[doc = " fit the 96-bit coefficient *before* removing insignificant zeros."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Refuses site scales above 18, overflow and unapproved rounding."]
     pub fn quantize(self, scale: u64, mode: crate::Rounding) -> Result<Self, String> {
         let scale = u32::try_from(scale).map_err(|error| {
             format!("expression evaluation failed: unsupported exact-site scale: {error}")
@@ -330,38 +330,38 @@ impl Decimal {
             })
     }
 
-    /// Whether the value is an integer.
+    #[doc = " Whether the value is an integer."]
     #[must_use]
     pub fn is_integer(&self) -> bool {
         self.0.is_integer()
     }
 
-    /// The exact sum, normalized, or `None` when it cannot be held without
-    /// rounding (and, at the 96-bit limit, when the exact sum would need its
-    /// trailing zeros dropped to fit).
+    #[doc = " The exact sum, normalized, or `None` when it cannot be held without"]
+    #[doc = " rounding (and, at the 96-bit limit, when the exact sum would need its"]
+    #[doc = " trailing zeros dropped to fit)."]
     #[must_use]
     pub fn checked_add(self, other: Self) -> Option<Self> {
         self.exact(other, self.0.checked_add(other.0)?)
     }
 
-    /// The exact difference, normalized, or `None` as for [`Self::checked_add`].
+    #[doc = " The exact difference, normalized, or `None` as for [`Self::checked_add`]."]
     #[must_use]
     pub fn checked_sub(self, other: Self) -> Option<Self> {
         self.exact(other, self.0.checked_sub(other.0)?)
     }
 
-    /// `result` of a sum or difference of `self` and `other`, normalized, or
-    /// `None` when it was rounded. The exact result has the operands' larger
-    /// scale; when its 96-bit mantissa overflows, the engine rescales to fewer
-    /// digits, rounding (dectest `dqadd75034`: a back-subtraction rounds too,
-    /// so it cannot detect this). A result that lost only trailing zeros to
-    /// that rescale is refused as well: near the 96-bit limit the scale is
-    /// the only exact witness.
+    #[doc = " `result` of a sum or difference of `self` and `other`, normalized, or"]
+    #[doc = " `None` when it was rounded. The exact result has the operands' larger"]
+    #[doc = " scale; when its 96-bit mantissa overflows, the engine rescales to fewer"]
+    #[doc = " digits, rounding (dectest `dqadd75034`: a back-subtraction rounds too,"]
+    #[doc = " so it cannot detect this). A result that lost only trailing zeros to"]
+    #[doc = " that rescale is refused as well: near the 96-bit limit the scale is"]
+    #[doc = " the only exact witness."]
     fn exact(self, other: Self, result: rust_decimal::Decimal) -> Option<Self> {
         (result.scale() == self.0.scale().max(other.0.scale())).then(|| Self(result.normalize()))
     }
 
-    /// The value as an `i64`, when it is an integer in range.
+    #[doc = " The value as an `i64`, when it is an integer in range."]
     #[must_use]
     pub fn to_i64(&self) -> Option<i64> {
         if self.0.scale() == 0 {
@@ -373,13 +373,13 @@ impl Decimal {
         i64::try_from(self.0.normalize().mantissa()).ok()
     }
 
-    /// The exact decimal of a finite `f64`, read from its shortest
-    /// round-trip text (`0.1` is `0.1`, not the binary expansion). For
-    /// in-memory construction only; ingress parses text.
-    ///
-    /// # Errors
-    ///
-    /// [`RuntimeValueError::NonFinite`] or [`RuntimeValueError::Inexact`].
+    #[doc = " The exact decimal of a finite `f64`, read from its shortest"]
+    #[doc = " round-trip text (`0.1` is `0.1`, not the binary expansion). For"]
+    #[doc = " in-memory construction only; ingress parses text."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " [`RuntimeValueError::NonFinite`] or [`RuntimeValueError::Inexact`]."]
     pub fn from_f64_shortest(value: f64) -> Result<Self, RuntimeValueError> {
         if !value.is_finite() {
             return Err(RuntimeValueError::NonFinite);
@@ -465,10 +465,10 @@ impl Hash for Decimal {
 }
 
 impl Decimal {
-    /// Serialize into an in-memory `serde_json::Value`, whose numbers are
-    /// binary: an integer in `u64`/`i64` range, or the `f64` whose shortest
-    /// round-trip text is this decimal, directly (never through
-    /// `serde_json`'s own text parser); anything else is an error.
+    #[doc = " Serialize into an in-memory `serde_json::Value`, whose numbers are"]
+    #[doc = " binary: an integer in `u64`/`i64` range, or the `f64` whose shortest"]
+    #[doc = " round-trip text is this decimal, directly (never through"]
+    #[doc = " `serde_json`'s own text parser); anything else is an error."]
     fn serialize_binary<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if self.0.is_integer() {
             let mantissa = if self.0.scale() == 0 {
@@ -499,14 +499,14 @@ impl Decimal {
     }
 }
 
-/// Whether `S` builds an in-memory `serde_json::Value` (`serde_json::to_value`
-/// and nested or wrapper serializers such as `FlatMapSerializer` around it),
-/// whose numbers are binary.
+#[doc = " Whether `S` builds an in-memory `serde_json::Value` (`serde_json::to_value`"]
+#[doc = " and nested or wrapper serializers such as `FlatMapSerializer` around it),"]
+#[doc = " whose numbers are binary."]
 fn builds_serde_json_value<S>() -> bool {
     std::any::type_name::<S>().contains("serde_json::value::")
 }
 
-/// `serde_json`'s raw-value token (`serde_json::raw::TOKEN`).
+#[doc = " `serde_json`'s raw-value token (`serde_json::raw::TOKEN`)."]
 const SERDE_JSON_RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
 
 impl Serialize for Decimal {
@@ -531,8 +531,8 @@ impl Serialize for Decimal {
     }
 }
 
-/// Format a signed 96-bit decimal `(mantissa, scale)` in canonical Norn1 form
-/// into a stack `[u8; 40]` buffer with zero heap allocation.
+#[doc = " Format a signed 96-bit decimal `(mantissa, scale)` in canonical Norn1 form"]
+#[doc = " into a stack `[u8; 40]` buffer with zero heap allocation."]
 fn format_decimal_parts(mantissa: i128, scale: u32, buf: &mut [u8; 40]) -> &str {
     let negative = mantissa < 0;
     let mut mag = mantissa.unsigned_abs();
@@ -623,22 +623,22 @@ impl<'de> Deserialize<'de> for Decimal {
 }
 
 impl RuntimeValue {
-    /// Parse one JSON document exactly: numbers become [`Decimal`]s from their
-    /// token text; strings and keys are kept as given.
-    ///
-    /// # Errors
-    ///
-    /// Invalid JSON (including duplicate keys) or an inexact number.
+    #[doc = " Parse one JSON document exactly: numbers become [`Decimal`]s from their"]
+    #[doc = " token text; strings and keys are kept as given."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Invalid JSON (including duplicate keys) or an inexact number."]
     pub fn from_json_text(text: impl AsRef<[u8]>) -> Result<Self, RuntimeValueError> {
         Self::from_canonical_owned(norn_canonical::parse_json_verbatim(text)?)
     }
 
-    /// Consuming equivalent of [`Self::from_canonical`]: moves keys and string
-    /// values out of `value` without cloning.
-    ///
-    /// # Errors
-    ///
-    /// A number outside the decimal range.
+    #[doc = " Consuming equivalent of [`Self::from_canonical`]: moves keys and string"]
+    #[doc = " values out of `value` without cloning."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " A number outside the decimal range."]
     pub fn from_canonical_owned(value: CanonicalJson) -> Result<Self, RuntimeValueError> {
         Ok(match value {
             CanonicalJson::Null => Self::Null,
@@ -664,12 +664,12 @@ impl RuntimeValue {
         })
     }
 
-    /// The runtime value of a parsed Norn1 value (whose numbers are exact
-    /// decimal strings).
-    ///
-    /// # Errors
-    ///
-    /// A number outside the decimal range.
+    #[doc = " The runtime value of a parsed Norn1 value (whose numbers are exact"]
+    #[doc = " decimal strings)."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " A number outside the decimal range."]
     pub fn from_canonical(value: &CanonicalJson) -> Result<Self, RuntimeValueError> {
         Ok(match value {
             CanonicalJson::Null => Self::Null,
@@ -691,7 +691,7 @@ impl RuntimeValue {
         })
     }
 
-    /// The value as a Norn1 value (numbers as canonical decimal strings).
+    #[doc = " The value as a Norn1 value (numbers as canonical decimal strings)."]
     #[must_use]
     pub fn to_canonical(&self) -> CanonicalJson {
         match self {
@@ -711,15 +711,15 @@ impl RuntimeValue {
         }
     }
 
-    /// Stream this value's Norn1 canonical JSON directly into any
-    /// [`CanonicalSink`] without constructing an intermediate [`CanonicalJson`]
-    /// tree.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CanonicalJsonError::NestingTooDeep`] or
-    /// [`CanonicalJsonError::DuplicateKey`] when keys collide after NFC
-    /// normalization.
+    #[doc = " Stream this value's Norn1 canonical JSON directly into any"]
+    #[doc = " [`CanonicalSink`] without constructing an intermediate [`CanonicalJson`]"]
+    #[doc = " tree."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns [`CanonicalJsonError::NestingTooDeep`] or"]
+    #[doc = " [`CanonicalJsonError::DuplicateKey`] when keys collide after NFC"]
+    #[doc = " normalization."]
     pub fn write_canonical<S: CanonicalSink>(
         &self,
         sink: &mut S,
@@ -846,38 +846,38 @@ impl RuntimeValue {
         Ok(())
     }
 
-    /// Exact UTF-8 byte length of [`Self::canonical_json`], counted directly
-    /// with zero intermediate tree or output buffer allocation.
-    ///
-    /// # Errors
-    ///
-    /// Keys that collide after NFC normalization or nesting depth overflow.
+    #[doc = " Exact UTF-8 byte length of [`Self::canonical_json`], counted directly"]
+    #[doc = " with zero intermediate tree or output buffer allocation."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Keys that collide after NFC normalization or nesting depth overflow."]
     pub fn canonical_byte_len(&self) -> Result<usize, RuntimeValueError> {
         let mut counter = ByteCounter::new();
         self.write_canonical(&mut counter)?;
         Ok(counter.finish()?)
     }
 
-    /// Norn1 canonical JSON bytes of the value: the bytes a runtime value is
-    /// hashed over.
-    ///
-    /// # Errors
-    ///
-    /// Keys that collide after NFC normalization.
+    #[doc = " Norn1 canonical JSON bytes of the value: the bytes a runtime value is"]
+    #[doc = " hashed over."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Keys that collide after NFC normalization."]
     pub fn canonical_json(&self) -> Result<Vec<u8>, RuntimeValueError> {
         let mut output = String::new();
         self.write_canonical(&mut output)?;
         Ok(output.into_bytes())
     }
 
-    /// The runtime value of a definition-IR value. IR numbers are `f64`;
-    /// each is read from its shortest round-trip text. Definition defaults
-    /// that must be exact are parsed from their source text at admission
-    /// instead.
-    ///
-    /// # Errors
-    ///
-    /// A non-finite or out-of-range number.
+    #[doc = " The runtime value of a definition-IR value. IR numbers are `f64`;"]
+    #[doc = " each is read from its shortest round-trip text. Definition defaults"]
+    #[doc = " that must be exact are parsed from their source text at admission"]
+    #[doc = " instead."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " A non-finite or out-of-range number."]
     pub fn from_ir(value: &JsonValue) -> Result<Self, RuntimeValueError> {
         Ok(match value {
             JsonValue::Null => Self::Null,
@@ -896,7 +896,7 @@ impl RuntimeValue {
         })
     }
 
-    /// The decimal, if this is a number.
+    #[doc = " The decimal, if this is a number."]
     #[must_use]
     pub const fn as_decimal(&self) -> Option<&Decimal> {
         match self {
@@ -905,7 +905,7 @@ impl RuntimeValue {
         }
     }
 
-    /// The text, if this is a string.
+    #[doc = " The text, if this is a string."]
     #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         match self {
@@ -914,13 +914,13 @@ impl RuntimeValue {
         }
     }
 
-    /// Whether this is `null`.
+    #[doc = " Whether this is `null`."]
     #[must_use]
     pub const fn is_null(&self) -> bool {
         matches!(self, Self::Null)
     }
 
-    /// The flag, if this is a boolean.
+    #[doc = " The flag, if this is a boolean."]
     #[must_use]
     pub const fn as_bool(&self) -> Option<bool> {
         match self {
@@ -931,13 +931,13 @@ impl RuntimeValue {
         }
     }
 
-    /// The integer, if this is a number that is an integer in `i64` range.
+    #[doc = " The integer, if this is a number that is an integer in `i64` range."]
     #[must_use]
     pub fn as_i64(&self) -> Option<i64> {
         self.as_decimal().and_then(Decimal::to_i64)
     }
 
-    /// The entries, if this is an object.
+    #[doc = " The entries, if this is an object."]
     #[must_use]
     pub const fn as_object(&self) -> Option<&RuntimeObject> {
         match self {
@@ -946,7 +946,7 @@ impl RuntimeValue {
         }
     }
 
-    /// The entries, mutably, if this is an object.
+    #[doc = " The entries, mutably, if this is an object."]
     pub const fn as_object_mut(&mut self) -> Option<&mut RuntimeObject> {
         match self {
             Self::Object(entries) => Some(entries),
@@ -954,7 +954,7 @@ impl RuntimeValue {
         }
     }
 
-    /// The items, if this is an array.
+    #[doc = " The items, if this is an array."]
     #[must_use]
     pub const fn as_array(&self) -> Option<&Vec<Self>> {
         match self {
@@ -965,14 +965,14 @@ impl RuntimeValue {
         }
     }
 
-    /// Member `key`, if this is an object that has it.
+    #[doc = " Member `key`, if this is an object that has it."]
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&Self> {
         self.as_object().and_then(|entries| entries.get(key))
     }
 
-    /// The value at a JSON Pointer (RFC 6901: `/a/0/b`, `~1` for `/`, `~0`
-    /// for `~`); `""` is the value itself.
+    #[doc = " The value at a JSON Pointer (RFC 6901: `/a/0/b`, `~1` for `/`, `~0`"]
+    #[doc = " for `~`); `\"\"` is the value itself."]
     #[must_use]
     pub fn pointer(&self, pointer: &str) -> Option<&Self> {
         if pointer.is_empty() {
@@ -995,13 +995,13 @@ impl RuntimeValue {
         })
     }
 
-    /// The runtime value of an in-memory `serde_json::Value` (for example a
-    /// `json!` literal): integers exactly, other numbers by `serde_json`'s
-    /// own text. A construction convenience, not an ingress path.
-    ///
-    /// # Errors
-    ///
-    /// A number outside the decimal range.
+    #[doc = " The runtime value of an in-memory `serde_json::Value` (for example a"]
+    #[doc = " `json!` literal): integers exactly, other numbers by `serde_json`'s"]
+    #[doc = " own text. A construction convenience, not an ingress path."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " A number outside the decimal range."]
     pub fn from_json(value: serde_json::Value) -> Result<Self, RuntimeValueError> {
         serde_json::from_value(value).map_err(|error| RuntimeValueError::InvalidJson {
             message: error.to_string(),
@@ -1009,8 +1009,8 @@ impl RuntimeValue {
     }
 }
 
-/// An RFC 6901 array index: `0` or ASCII digits without a leading zero, so
-/// `01`, `+1` and `-1` select nothing (they still name object members).
+#[doc = " An RFC 6901 array index: `0` or ASCII digits without a leading zero, so"]
+#[doc = " `01`, `+1` and `-1` select nothing (they still name object members)."]
 fn array_index(token: &str) -> Option<usize> {
     let canonical = token.bytes().all(|byte| byte.is_ascii_digit())
         && (token == "0" || !token.starts_with('0'));
@@ -1081,9 +1081,9 @@ impl JsonSchema for Decimal {
     }
 }
 
-/// Runtime JSON preserves exact numeric tokens. A binary-number schema would
-/// invite a lossy SDK conversion, so clients must decode this opaque JSON value
-/// from retained source text with an exact-number parser.
+#[doc = " Runtime JSON preserves exact numeric tokens. A binary-number schema would"]
+#[doc = " invite a lossy SDK conversion, so clients must decode this opaque JSON value"]
+#[doc = " from retained source text with an exact-number parser."]
 impl JsonSchema for RuntimeValue {
     fn schema_name() -> Cow<'static, str> {
         "RuntimeValue".into()
@@ -1100,37 +1100,37 @@ impl JsonSchema for RuntimeValue {
     }
 }
 
-/// Decode typed data from a runtime value, exactly: through the value's
-/// exact JSON text, so decimals reach the typed data's own decoders (and the
-/// exact [`RuntimeValue`] fields inside it) without passing through `f64`.
-///
-/// # Errors
-///
-/// The data does not decode (the message names the reason).
+#[doc = " Decode typed data from a runtime value, exactly: through the value's"]
+#[doc = " exact JSON text, so decimals reach the typed data's own decoders (and the"]
+#[doc = " exact [`RuntimeValue`] fields inside it) without passing through `f64`."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " The data does not decode (the message names the reason)."]
 pub fn decode<T: DeserializeOwned>(value: &RuntimeValue) -> Result<T, String> {
     let text = serde_json::to_string(value).map_err(|error| error.to_string())?;
     serde_json::from_str(&text).map_err(|error| error.to_string())
 }
 
-/// Encode typed data as a runtime value, exactly (the inverse of [`decode`]).
-///
-/// # Errors
-///
-/// The data does not serialize, or holds a number outside the decimal range.
+#[doc = " Encode typed data as a runtime value, exactly (the inverse of [`decode`])."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " The data does not serialize, or holds a number outside the decimal range."]
 pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<RuntimeValue, String> {
     let text = serde_json::to_string(value).map_err(|error| error.to_string())?;
     RuntimeValue::from_json_text(text).map_err(|error| error.to_string())
 }
 
-/// A member of a decoded record that may be absent or present (including
-/// present as `null`): `#[serde(default)]` gives [`Self::Absent`] for a
-/// missing member, and a present one decodes as a [`RuntimeValue`].
+#[doc = " A member of a decoded record that may be absent or present (including"]
+#[doc = " present as `null`): `#[serde(default)]` gives [`Self::Absent`] for a"]
+#[doc = " missing member, and a present one decodes as a [`RuntimeValue`]."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Member {
-    /// The member is not in the record.
+    #[doc = " The member is not in the record."]
     #[default]
     Absent,
-    /// The member's value.
+    #[doc = " The member's value."]
     Present(RuntimeValue),
 }
 
@@ -1140,11 +1140,11 @@ impl<'de> Deserialize<'de> for Member {
     }
 }
 
-/// Exact conversion of plain data to a [`RuntimeValue`], for building runtime
-/// records in code ([`crate::runtime_object!`]) without going through
-/// `serde_json`'s binary numbers.
+#[doc = " Exact conversion of plain data to a [`RuntimeValue`], for building runtime"]
+#[doc = " records in code ([`crate::runtime_object!`]) without going through"]
+#[doc = " `serde_json`'s binary numbers."]
 pub trait ToRuntime {
-    /// The value as an exact runtime value.
+    #[doc = " The value as an exact runtime value."]
     fn to_runtime(&self) -> RuntimeValue;
 }
 
@@ -1233,16 +1233,16 @@ impl<T: ToRuntime> ToRuntime for Vec<T> {
     }
 }
 
-/// A runtime object from `key => value` pairs, each value converted exactly
-/// with [`runtime::ToRuntime`](crate::runtime::ToRuntime): the exact
-/// counterpart of `serde_json::json!({...})` for runtime records.
-///
-/// ```
-/// use norn_ir::runtime_object;
-/// let seq: u64 = 7;
-/// let record = runtime_object! { "type" => "timer.fired", "seq" => seq };
-/// assert_eq!(record.get("seq").and_then(norn_ir::RuntimeValue::as_i64), Some(7));
-/// ```
+#[doc = " A runtime object from `key => value` pairs, each value converted exactly"]
+#[doc = " with [`runtime::ToRuntime`](crate::runtime::ToRuntime): the exact"]
+#[doc = " counterpart of `serde_json::json!({...})` for runtime records."]
+#[doc = ""]
+#[doc = " ```"]
+#[doc = " use norn_ir::runtime_object;"]
+#[doc = " let seq: u64 = 7;"]
+#[doc = " let record = runtime_object! { \"type\" => \"timer.fired\", \"seq\" => seq };"]
+#[doc = " assert_eq!(record.get(\"seq\").and_then(norn_ir::RuntimeValue::as_i64), Some(7));"]
+#[doc = " ```"]
 #[macro_export]
 macro_rules! runtime_object {
     ($($key:expr => $value:expr),* $(,)?) => {

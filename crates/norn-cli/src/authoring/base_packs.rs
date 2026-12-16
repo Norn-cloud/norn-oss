@@ -1,11 +1,11 @@
-//! Automatic base-pack loading for `norn check` (`--base` and `norn.json` `basePacks`).
-//!
-//! Each base pack entry may be a `.json` artifact file (single envelope or JSON
-//! array of envelopes), a directory of `*.json` artifacts (recursive, bounded,
-//! symlink-free), or a `.ts` authoring file or pack directory compiled
-//! in-process. All resolved base artifacts are merged into `context.base`
-//! before calling the checker so cross-pack `core_preservation`, `core.laws.*`,
-//! and canon->`core` link completeness run automatically.
+#![doc = " Automatic base-pack loading for `norn check` (`--base` and `norn.json` `basePacks`)."]
+#![doc = ""]
+#![doc = " Each base pack entry may be a `.json` artifact file (single envelope or JSON"]
+#![doc = " array of envelopes), a directory of `*.json` artifacts (recursive, bounded,"]
+#![doc = " symlink-free), or a `.ts` authoring file or pack directory compiled"]
+#![doc = " in-process. All resolved base artifacts are merged into `context.base`"]
+#![doc = " before calling the checker so cross-pack `core_preservation`, `core.laws.*`,"]
+#![doc = " and canon->`core` link completeness run automatically."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -25,10 +25,10 @@ use super::{
     compile_single_file_pinned, read_norn_manifest_from_dir,
 };
 
-/// Reusable `--foundation` CLI flag flattened onto commands that accept `--base`.
+#[doc = " Reusable `--foundation` CLI flag flattened onto commands that accept `--base`."]
 #[derive(Debug, clap::Args, Default)]
 pub(crate) struct FoundationArgs {
-    /// Load all canonical foundation packs (`core`, `rea`, `org`, `place`, `time`, `governance`, `agreements`, `goals`, `data`, `quantity-units`, `canon`, `analytics`, `sources`) plus canonical `privacy` marking declarations.
+    #[doc = " Load all canonical foundation packs (`core`, `rea`, `org`, `place`, `time`, `governance`, `agreements`, `goals`, `data`, `quantity-units`, `canon`, `analytics`, `sources`) plus canonical `privacy` marking declarations."]
     #[arg(long)]
     pub(crate) foundation: bool,
 }
@@ -36,8 +36,8 @@ pub(crate) struct FoundationArgs {
 const FOUNDATION_ARTIFACTS_ZST: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/foundation_artifacts.json.zst"));
 
-/// Lazily decompresses the build-time zstd-compressed canonical foundation pack
-/// artifacts once per process.
+#[doc = " Lazily decompresses the build-time zstd-compressed canonical foundation pack"]
+#[doc = " artifacts once per process."]
 #[expect(
     clippy::expect_used,
     reason = "build.rs validates and compresses UTF-8 JSON bytes embedded at compile time"
@@ -51,12 +51,12 @@ pub(crate) fn foundation_artifacts_json() -> &'static str {
     })
 }
 
-/// Returns `true` when `path` is the built-in foundation shorthand (`std` or `foundation`).
+#[doc = " Returns `true` when `path` is the built-in foundation shorthand (`std` or `foundation`)."]
 pub(crate) fn is_foundation_alias(path: &Path) -> bool {
     matches!(path.to_str(), Some("std" | "foundation"))
 }
 
-/// Prepend `"std"` to `base` when `--foundation` is active and no foundation alias is already present.
+#[doc = " Prepend `\"std\"` to `base` when `--foundation` is active and no foundation alias is already present."]
 pub(crate) fn expand_foundation_base(foundation: bool, base: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::with_capacity(base.len().saturating_add(usize::from(foundation)));
     if foundation && !base.iter().any(|path| is_foundation_alias(path)) {
@@ -122,9 +122,9 @@ fn collect_base_type_names_typed(entries: Vec<BaseEnvelopeNameOnly>) -> BTreeSet
     base_names
 }
 
-/// Drops v2-synthesized empty interface stub envelopes from `artifacts_json`
-/// whenever `context_json`'s `base` layer already provides an interface or
-/// object type with the same name. Hand-authored interfaces are never touched.
+#[doc = " Drops v2-synthesized empty interface stub envelopes from `artifacts_json`"]
+#[doc = " whenever `context_json`'s `base` layer already provides an interface or"]
+#[doc = " object type with the same name. Hand-authored interfaces are never touched."]
 pub(crate) fn strip_shadowed_v2_interface_stubs(
     artifacts_json: &str,
     context_json: &str,
@@ -154,9 +154,9 @@ pub(crate) fn strip_shadowed_v2_interface_stubs(
     serde_json::to_string(&artifacts).map_err(|err| format!("serialize filtered artifacts: {err}"))
 }
 
-/// Drops v2-synthesized empty interface stub envelopes from raw `app_artifacts`
-/// whenever `base_artifacts` already provides an interface or object type with
-/// the same name.
+#[doc = " Drops v2-synthesized empty interface stub envelopes from raw `app_artifacts`"]
+#[doc = " whenever `base_artifacts` already provides an interface or object type with"]
+#[doc = " the same name."]
 pub(crate) fn strip_shadowed_v2_stubs_raw(
     mut app_artifacts: Vec<Box<RawValue>>,
     base_artifacts: &[Box<RawValue>],
@@ -189,9 +189,9 @@ pub(crate) fn strip_shadowed_v2_stubs_raw(
     app_artifacts
 }
 
-/// Filter shadowed v2 interface stubs against `context_json` and execute
-/// `policy.check`, returning a [`crate::check_render::CheckRun`] carrying the
-/// filtered candidate artifacts.
+#[doc = " Filter shadowed v2 interface stubs against `context_json` and execute"]
+#[doc = " `policy.check`, returning a [`crate::check_render::CheckRun`] carrying the"]
+#[doc = " filtered candidate artifacts."]
 pub(crate) fn run_checked_with_context(
     policy: &crate::red_team::CheckPolicy,
     artifacts: &str,
@@ -215,7 +215,7 @@ pub(crate) fn run_checked_with_context(
     }
 }
 
-/// Scope and tool options used when compiling `.ts` base packs.
+#[doc = " Scope and tool options used when compiling `.ts` base packs."]
 pub(crate) struct BasePackScope<'a> {
     pub(crate) scope: super::ExplicitScope<'a>,
     pub(crate) forbid_unsafe_zen: bool,
@@ -223,8 +223,8 @@ pub(crate) struct BasePackScope<'a> {
     pub(crate) boundary_root: Option<&'a Path>,
 }
 
-/// Parses the optional `"basePacks"` array from a `norn.json` object, validating
-/// every entry as a safe project-relative path (no absolute paths or `..`).
+#[doc = " Parses the optional `\"basePacks\"` array from a `norn.json` object, validating"]
+#[doc = " every entry as a safe project-relative path (no absolute paths or `..`)."]
 pub(super) fn parse_manifest_base_packs(
     parsed: &Value,
     manifest_display: &Path,
@@ -255,7 +255,7 @@ pub(super) fn parse_manifest_base_packs(
     Ok(base_packs)
 }
 
-/// Parses the optional `"strictAnchoring"` boolean from a `norn.json` object.
+#[doc = " Parses the optional `\"strictAnchoring\"` boolean from a `norn.json` object."]
 pub(super) fn parse_manifest_strict_anchoring(
     parsed: &Value,
     manifest_display: &Path,
@@ -274,7 +274,7 @@ pub(super) fn parse_manifest_strict_anchoring(
     })
 }
 
-/// Parses the optional `"foundation"` boolean from a `norn.json` object.
+#[doc = " Parses the optional `\"foundation\"` boolean from a `norn.json` object."]
 pub(super) fn parse_manifest_foundation(
     parsed: &Value,
     manifest_display: &Path,
@@ -293,8 +293,8 @@ pub(super) fn parse_manifest_foundation(
     })
 }
 
-/// Reads the optional `"basePacks"`, `"strictAnchoring"`, and `"foundation"` check options from
-/// `norn.json` inside `app_root`.
+#[doc = " Reads the optional `\"basePacks\"`, `\"strictAnchoring\"`, and `\"foundation\"` check options from"]
+#[doc = " `norn.json` inside `app_root`."]
 pub(crate) fn read_manifest_check_options_from_dir(
     app_root: &TrustedDir,
     budget: &mut InvocationBudget,
@@ -314,8 +314,8 @@ pub(crate) fn read_manifest_check_options_from_dir(
     ))
 }
 
-/// Resolves `norn.json` `basePacks` (strictly inside `app_root`) plus explicit
-/// CLI `--base` paths and merges all base artifacts into `context_json`.
+#[doc = " Resolves `norn.json` `basePacks` (strictly inside `app_root`) plus explicit"]
+#[doc = " CLI `--base` paths and merges all base artifacts into `context_json`."]
 pub(crate) fn merge_base_packs_into_context(
     context_json: &str,
     app_root: Option<&TrustedDir>,
@@ -519,7 +519,7 @@ fn require_base_files(path: &Path, before: usize, after: usize) -> Result<(), St
     Ok(())
 }
 
-/// A base pack read from pinned descriptors, ready to hash or merge.
+#[doc = " A base pack read from pinned descriptors, ready to hash or merge."]
 pub(super) struct JsonBasePack {
     pub(super) path: PathBuf,
     pub(super) directory: bool,
@@ -527,7 +527,7 @@ pub(super) struct JsonBasePack {
 }
 
 impl JsonBasePack {
-    /// Authoring inputs use the compiler's own dependency cache.
+    #[doc = " Authoring inputs use the compiler's own dependency cache."]
     pub(super) fn read(path: &Path, budget: &mut InvocationBudget) -> Result<Option<Self>, String> {
         if is_foundation_alias(path) {
             return Ok(Some(Self {

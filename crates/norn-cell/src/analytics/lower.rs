@@ -1,4 +1,4 @@
-//! Table schema lowering for `HostStore::analytics_tables`.
+#![doc = " Table schema lowering for `HostStore::analytics_tables`."]
 
 use norn_checker::entity_instance::{EffectiveKind, EffectiveProperty};
 use norn_ir::PropertyType;
@@ -62,7 +62,7 @@ fn point_laws(property: &EffectiveProperty) -> Vec<PointLaw> {
     laws
 }
 
-/// Analytical table schema for `name` with its stored properties and pin.
+#[doc = " Analytical table schema for `name` with its stored properties and pin."]
 pub fn table_schema(
     name: &str,
     properties: &[EffectiveProperty],

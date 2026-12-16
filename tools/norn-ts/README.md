@@ -1,5 +1,7 @@
 # Typed authoring (`@norn/authoring/v2`, `norn-ts`)
 
+[Norn TypeScript authoring and client reference](API.md)
+
 Norn compiles `@norn/authoring/v2` (typed Core / `norn-core/1`: `RuleIR v3`,
 `ActionContract v2`, `EntityIR v2`) to canonical JSON IR without executing user code.
 The Rust checker decides admission.
@@ -41,3 +43,7 @@ Run `bunx norn-ts seed` with the same flags against local dev governed actions t
 
 Set `NORN_BIN` to the `norn` binary, then run `bun test test/domain-examples.test.ts` to exercise
 the [v2 domain examples](../../fixtures/authoring_v2/domain_examples) (inferred inputs, guard revisions, schema upgrades).
+
+## Generated API help
+
+Generated TypeScript exports two types with no runtime code. `$NornGenerated` identifies the generator. The native client's `$NornDocs` maps exported names and marked row fields to their descriptions, for example `$NornDocs["CashDrawerRow"]`. In types-only declarations, `$NornDocs` maps each documented declaration's one-based line number to its description, including nested input fields and exact decimal scales. Regenerate the module whenever definitions change.

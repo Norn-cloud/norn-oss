@@ -1,4 +1,4 @@
-//! Operator input only. Never accept a baseline or verification key from the app.
+#![doc = " Operator input only. Never accept a baseline or verification key from the app."]
 use std::collections::BTreeSet;
 use std::path::Path;
 

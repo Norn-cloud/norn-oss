@@ -64,7 +64,7 @@ impl DependencySet {
     pub const MAX_ENTRIES: usize = 4_096;
     pub const MAX_BYTES: usize = 256 * 1024;
 
-    /// Record one dependency, deduplicating before charging.
+    #[doc = " Record one dependency, deduplicating before charging."]
     pub fn record(&mut self, dependency: Dependency) -> Result<(), CellError> {
         if self.exhausted {
             return Err(CellError::DependencyBudgetExceeded);
@@ -121,7 +121,7 @@ impl DecodeBudget {
         self.dependencies = Some(DependencySet::default());
     }
 
-    /// Record a dependency when query capture is active.
+    #[doc = " Record a dependency when query capture is active."]
     pub fn depend(&mut self, dependency: Dependency) -> Result<(), CellError> {
         if let Some(deps) = &mut self.dependencies {
             deps.record(dependency)?;
@@ -129,7 +129,7 @@ impl DecodeBudget {
         Ok(())
     }
 
-    /// Verify capture completeness.
+    #[doc = " Verify capture completeness."]
     pub fn check_dependencies(&self) -> Result<(), CellError> {
         if self.dependencies.as_ref().is_some_and(|d| d.exhausted) {
             return Err(CellError::DependencyBudgetExceeded);
@@ -230,12 +230,12 @@ impl Registry {
         &self.limits
     }
 
-    /// Canonical key of `query`.
+    #[doc = " Canonical key of `query`."]
     pub fn key_of(query: &SliceQuery) -> Result<QueryKey, CellError> {
         Ok(QueryKey(canonical_json(query)?))
     }
 
-    /// Declare a subscription to `query`.
+    #[doc = " Declare a subscription to `query`."]
     pub fn subscribe(
         &mut self,
         model: &Model,
@@ -354,7 +354,7 @@ fn same_root(model: &Model, left: &str, right: &str) -> bool {
     }
 }
 
-/// Evaluate `query` in `world` against the committed state at `commit_seq`.
+#[doc = " Evaluate `query` in `world` against the committed state at `commit_seq`."]
 pub fn evaluate<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     world: &str,
@@ -372,7 +372,7 @@ pub fn evaluate<E: SqlEngine>(
     )
 }
 
-/// Evaluate a slice while charging the committing turn's shared decode budget.
+#[doc = " Evaluate a slice while charging the committing turn's shared decode budget."]
 pub fn evaluate_with_budget<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     world: &str,

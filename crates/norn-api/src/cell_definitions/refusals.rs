@@ -8,14 +8,14 @@ fn conflict(code: &str, message: &str, explanation: String) -> Refusal {
     Refusal::new(StatusCode::CONFLICT, code, message, explanation)
 }
 
-/// HOST-INSTALL-LIVE-1: the definitions refusal of a store's live-law
-/// check, which every install runs at the shared install boundary
-/// (`norn_cell`'s migration preflight, over the migration candidate's view):
-/// a violation is an error finding naming the object and the law; an object
-/// no candidate law could be evaluated on is a `defs.live_data_unchecked`
-/// finding (published as a warning) that holds the set back by its code; too
-/// many objects to check is `defs.live_data_unbounded`. `None` for any other
-/// error.
+#[doc = " HOST-INSTALL-LIVE-1: the definitions refusal of a store's live-law"]
+#[doc = " check, which every install runs at the shared install boundary"]
+#[doc = " (`norn_cell`'s migration preflight, over the migration candidate's view):"]
+#[doc = " a violation is an error finding naming the object and the law; an object"]
+#[doc = " no candidate law could be evaluated on is a `defs.live_data_unchecked`"]
+#[doc = " finding (published as a warning) that holds the set back by its code; too"]
+#[doc = " many objects to check is `defs.live_data_unbounded`. `None` for any other"]
+#[doc = " error."]
 #[must_use]
 pub fn live_law_refusal(error: &CellError) -> Option<Refusal> {
     if let CellError::DefinitionLawUnbounded { object_type, limit } = error {

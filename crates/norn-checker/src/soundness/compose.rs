@@ -1,41 +1,41 @@
-//! A UI machine composed with a backend lifecycle (UI-MACHINE-1 × LIFE-SOUND).
-//!
-//! [`compose`] builds the reachable product of two [`Net`]s. A UI edge either fires together
-//! with a backend transition (the UI's `accepted` edge from a state awaiting action A fires
-//! with A's transition) or alone while the backend stays put (refused, timeout, network failure,
-//! cancelled, plain user edges). Backend transitions that no UI edge is synchronised with (other
-//! actors, timers) interleave freely. A product edge is may when either side's edge is may, so
-//! the product never proves more than its parts. The product is an ordinary [`Net`]: `analyse`,
-//! `witness` and `input_free_cycles` apply unchanged, and witnesses are edge-index paths that
-//! [`Product::origins`] maps back to each side.
+#![doc = " A UI machine composed with a backend lifecycle (UI-MACHINE-1 × LIFE-SOUND)."]
+#![doc = ""]
+#![doc = " [`compose`] builds the reachable product of two [`Net`]s. A UI edge either fires together"]
+#![doc = " with a backend transition (the UI's `accepted` edge from a state awaiting action A fires"]
+#![doc = " with A's transition) or alone while the backend stays put (refused, timeout, network failure,"]
+#![doc = " cancelled, plain user edges). Backend transitions that no UI edge is synchronised with (other"]
+#![doc = " actors, timers) interleave freely. A product edge is may when either side's edge is may, so"]
+#![doc = " the product never proves more than its parts. The product is an ordinary [`Net`]: `analyse`,"]
+#![doc = " `witness` and `input_free_cycles` apply unchanged, and witnesses are edge-index paths that"]
+#![doc = " [`Product::origins`] maps back to each side."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Ending, Modality, Net, NetEdge};
 
-/// Stable codes of composition refusals (registered, en and ar).
+#[doc = " Stable codes of composition refusals (registered, en and ar)."]
 pub mod codes {
-    /// A sync table names one UI edge label twice.
+    #[doc = " A sync table names one UI edge label twice."]
     pub const SYNC_CONFLICT: &str = "lifecycle.soundness.sync_conflict";
-    /// The composed machine exceeds [`super::MAX_PRODUCT_STATES`].
+    #[doc = " The composed machine exceeds [`super::MAX_PRODUCT_STATES`]."]
     pub const PRODUCT_LIMIT: &str = "lifecycle.soundness.product_limit";
-    /// A generated model module name is not a plain identifier.
+    #[doc = " A generated model module name is not a plain identifier."]
     pub const INVALID_MODULE_NAME: &str = "lifecycle.soundness.invalid_module_name";
 }
 
-/// Why a composition or its model export is refused.
+#[doc = " Why a composition or its model export is refused."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeError {
-    /// [`codes::SYNC_CONFLICT`]: the UI edge label named twice.
+    #[doc = " [`codes::SYNC_CONFLICT`]: the UI edge label named twice."]
     SyncConflict(usize),
-    /// [`codes::PRODUCT_LIMIT`].
+    #[doc = " [`codes::PRODUCT_LIMIT`]."]
     ProductLimit,
-    /// [`codes::INVALID_MODULE_NAME`].
+    #[doc = " [`codes::INVALID_MODULE_NAME`]."]
     InvalidModuleName,
 }
 
 impl ComposeError {
-    /// The registered diagnostic code.
+    #[doc = " The registered diagnostic code."]
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
@@ -46,10 +46,10 @@ impl ComposeError {
     }
 }
 
-/// The ending of a product state. Both sides must have ended or
-/// be resting; otherwise the pair has no ending, so "the UI shows Done while the backend is still
-/// pending or stuck" is never Good. A breached, cancelled or compensated side makes the pair that
-/// outcome, worst first; the pair is Good only when the UI is Good, and Resting when the UI rests.
+#[doc = " The ending of a product state. Both sides must have ended or"]
+#[doc = " be resting; otherwise the pair has no ending, so \"the UI shows Done while the backend is still"]
+#[doc = " pending or stuck\" is never Good. A breached, cancelled or compensated side makes the pair that"]
+#[doc = " outcome, worst first; the pair is Good only when the UI is Good, and Resting when the UI rests."]
 #[must_use]
 pub const fn product_ending(ui: Option<Ending>, backend: Option<Ending>) -> Option<Ending> {
     match (ui, backend) {
@@ -66,59 +66,59 @@ pub const fn product_ending(ui: Option<Ending>, backend: Option<Ending>) -> Opti
     }
 }
 
-/// Largest product the composition builds; UI machines are tens of states, lifecycles under 20.
+#[doc = " Largest product the composition builds; UI machines are tens of states, lifecycles under 20."]
 pub const MAX_PRODUCT_STATES: usize = 65_536;
 
-/// How one UI edge label moves the backend. A UI label that no entry names fires alone.
+#[doc = " How one UI edge label moves the backend. A UI label that no entry names fires alone."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sync {
-    /// UI edges labelled `ui` fire only together with a backend edge labelled `backend`
-    /// enabled in the current backend state. A backend label named here never fires alone.
+    #[doc = " UI edges labelled `ui` fire only together with a backend edge labelled `backend`"]
+    #[doc = " enabled in the current backend state. A backend label named here never fires alone."]
     Together {
-        /// The UI edge label.
+        #[doc = " The UI edge label."]
         ui: usize,
-        /// The backend edge label (a lifecycle transition).
+        #[doc = " The backend edge label (a lifecycle transition)."]
         backend: usize,
     },
-    /// UI edges labelled `ui` fire while the backend stays in its state.
+    #[doc = " UI edges labelled `ui` fire while the backend stays in its state."]
     Alone {
-        /// The UI edge label.
+        #[doc = " The UI edge label."]
         ui: usize,
     },
 }
 
-/// Which side's edges one product edge took: indices into `ui.edges` and `backend.edges`.
+#[doc = " Which side's edges one product edge took: indices into `ui.edges` and `backend.edges`."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Origin {
-    /// The UI edge, unless the backend moved alone.
+    #[doc = " The UI edge, unless the backend moved alone."]
     pub ui: Option<usize>,
-    /// The backend edge, unless the UI moved alone.
+    #[doc = " The backend edge, unless the UI moved alone."]
     pub backend: Option<usize>,
 }
 
-/// The reachable product of a UI net and a backend net.
+#[doc = " The reachable product of a UI net and a backend net."]
 #[derive(Debug, Clone)]
 pub struct Product {
-    /// The product as a net, read through [`Product::net`]. Each edge's `label` is its own index
-    /// into [`Product::origins`]. Endings follow [`product_ending`]; a caller can only remove one
-    /// ([`Product::narrow_endings`]), never add or upgrade one.
+    #[doc = " The product as a net, read through [`Product::net`]. Each edge's `label` is its own index"]
+    #[doc = " into [`Product::origins`]. Endings follow [`product_ending`]; a caller can only remove one"]
+    #[doc = " ([`Product::narrow_endings`]), never add or upgrade one."]
     net: Net,
-    /// The (UI state, backend state) pair of each product state.
+    #[doc = " The (UI state, backend state) pair of each product state."]
     pub pairs: Vec<(usize, usize)>,
-    /// The side edges of each product edge.
+    #[doc = " The side edges of each product edge."]
     pub origins: Vec<Origin>,
     index: BTreeMap<(usize, usize), usize>,
 }
 
 impl Product {
-    /// The product as a net, for `analyse`, `witness` and `input_free_cycles`.
+    #[doc = " The product as a net, for `analyse`, `witness` and `input_free_cycles`."]
     #[must_use]
     pub const fn net(&self) -> &Net {
         &self.net
     }
 
-    /// Remove the ending of every product state for which `keep(state, (ui, backend), ending)`
-    /// is false. Endings can only narrow: no state gains or changes an ending.
+    #[doc = " Remove the ending of every product state for which `keep(state, (ui, backend), ending)`"]
+    #[doc = " is false. Endings can only narrow: no state gains or changes an ending."]
     pub fn narrow_endings(&mut self, keep: impl Fn(usize, (usize, usize), Ending) -> bool) {
         for (state, slot) in self.net.endings.iter_mut().enumerate() {
             if let (Some(ending), Some(pair)) = (*slot, self.pairs.get(state))
@@ -129,14 +129,14 @@ impl Product {
         }
     }
 
-    /// The product state of a pair, when that pair is reachable.
+    #[doc = " The product state of a pair, when that pair is reachable."]
     #[must_use]
     pub fn state(&self, ui: usize, backend: usize) -> Option<usize> {
         self.index.get(&(ui, backend)).copied()
     }
 
-    /// LIFE-SOUND coverage for 's `uncovered_transition`: the labels of the backend edges
-    /// some reachable product state takes.
+    #[doc = " LIFE-SOUND coverage for 's `uncovered_transition`: the labels of the backend edges"]
+    #[doc = " some reachable product state takes."]
     #[must_use]
     pub fn backend_labels(&self, backend: &Net) -> BTreeSet<usize> {
         self.origins
@@ -147,9 +147,9 @@ impl Product {
             .collect()
     }
 
-    /// Every reachable product state whose pair breaks the UI's backend assumption
-    /// (`assumes(ui_state, backend_state)` is false), with a shortest witness run (product
-    /// edge indices from an initial state).
+    #[doc = " Every reachable product state whose pair breaks the UI's backend assumption"]
+    #[doc = " (`assumes(ui_state, backend_state)` is false), with a shortest witness run (product"]
+    #[doc = " edge indices from an initial state)."]
     #[must_use]
     pub fn assumption_violations(
         &self,
@@ -183,10 +183,10 @@ fn combine(first: Modality, second: Modality) -> Modality {
     }
 }
 
-/// The reachable product of `ui` and `backend` under `sync`, from every pair of initial states.
-///
-/// # Errors
-/// The product exceeds [`MAX_PRODUCT_STATES`], or a sync entry names one UI label twice.
+#[doc = " The reachable product of `ui` and `backend` under `sync`, from every pair of initial states."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " The product exceeds [`MAX_PRODUCT_STATES`], or a sync entry names one UI label twice."]
 #[allow(
     clippy::too_many_lines,
     reason = "one breadth-first product construction"

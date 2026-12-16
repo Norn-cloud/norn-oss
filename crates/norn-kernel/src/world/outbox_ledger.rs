@@ -1,36 +1,35 @@
-//! Immutable per-generation outbox ledger and replay contract (Wave 1).
-//!
-//! [`super::outbox::step`] defines the single-row lifecycle. This module
-//! lifts that lifecycle onto an append-only, immutable per-generation log keyed
-//! by `(operation, generation)` ([`GenerationKey`]) whose mutable queue head is
-//! purely a derived [`HeadProjection`]:
-//!
-//! - **Immutable per-generation history:** `Requested`, `Dispatched`,
-//!   `Outcome`, and `Reconciliation` records attach to their own
-//!   `(operation, generation)` and are never overwritten by a later generation.
-//!   Once set on a generation, `dispatch`, `outcome`, and `consumed_commit_seq`
-//!   are strictly write-once.
-//! - **Old results never settle new generations:** a late provider outcome
-//!   carries the [`DispatchProof`] of the generation that claimed it and
-//!   attaches only to that original generation without mutating any newer
-//!   active generation or its [`HeadProjection`].
-//! - **Same-generation payload divergence fails closed:** re-recording
-//!   `Requested` at the same `(operation, generation)` with a different
-//!   [`OutboxDigest`] or [`ProviderDedupContract`] refuses with
-//!   [`OutboxLedgerRefusal::PayloadDiverged`]; an identical replay is an
-//!   idempotent no-op.
-//! - **Ambiguous dispatches gate reissue:** an active generation that was
-//!   claimed (`Dispatched` / `OutcomeUnknown`) with no recorded outcome refuses
-//!   reissue with [`OutboxLedgerRefusal::AmbiguousDispatchRequiresReconciliation`]
-//!   unless either durable [`ReconciliationDecision::AuthorizeReissue`] was
-//!   recorded or both generations declare
-//!   [`ProviderDedupContract::OperationKeyIdempotent`] with the exact same
-//!   payload digest (and no restore fence is active).
-//! - **Pure replay equivalence:** replaying a record sequence through
-//!   [`OperationLedger::replay`] yields the exact same ledger and
-//!   [`HeadProjection`] as incremental [`OperationLedger::apply`], and any
-//!   refused [`OperationLedger::apply`] leaves the ledger unchanged.
-
+#![doc = " Immutable per-generation outbox ledger and replay contract (Wave 1)."]
+#![doc = ""]
+#![doc = " [`super::outbox::step`] defines the single-row lifecycle. This module"]
+#![doc = " lifts that lifecycle onto an append-only, immutable per-generation log keyed"]
+#![doc = " by `(operation, generation)` ([`GenerationKey`]) whose mutable queue head is"]
+#![doc = " purely a derived [`HeadProjection`]:"]
+#![doc = ""]
+#![doc = " - **Immutable per-generation history:** `Requested`, `Dispatched`,"]
+#![doc = "   `Outcome`, and `Reconciliation` records attach to their own"]
+#![doc = "   `(operation, generation)` and are never overwritten by a later generation."]
+#![doc = "   Once set on a generation, `dispatch`, `outcome`, and `consumed_commit_seq`"]
+#![doc = "   are strictly write-once."]
+#![doc = " - **Old results never settle new generations:** a late provider outcome"]
+#![doc = "   carries the [`DispatchProof`] of the generation that claimed it and"]
+#![doc = "   attaches only to that original generation without mutating any newer"]
+#![doc = "   active generation or its [`HeadProjection`]."]
+#![doc = " - **Same-generation payload divergence fails closed:** re-recording"]
+#![doc = "   `Requested` at the same `(operation, generation)` with a different"]
+#![doc = "   [`OutboxDigest`] or [`ProviderDedupContract`] refuses with"]
+#![doc = "   [`OutboxLedgerRefusal::PayloadDiverged`]; an identical replay is an"]
+#![doc = "   idempotent no-op."]
+#![doc = " - **Ambiguous dispatches gate reissue:** an active generation that was"]
+#![doc = "   claimed (`Dispatched` / `OutcomeUnknown`) with no recorded outcome refuses"]
+#![doc = "   reissue with [`OutboxLedgerRefusal::AmbiguousDispatchRequiresReconciliation`]"]
+#![doc = "   unless either durable [`ReconciliationDecision::AuthorizeReissue`] was"]
+#![doc = "   recorded or both generations declare"]
+#![doc = "   [`ProviderDedupContract::OperationKeyIdempotent`] with the exact same"]
+#![doc = "   payload digest (and no restore fence is active)."]
+#![doc = " - **Pure replay equivalence:** replaying a record sequence through"]
+#![doc = "   [`OperationLedger::replay`] yields the exact same ledger and"]
+#![doc = "   [`HeadProjection`] as incremental [`OperationLedger::apply`], and any"]
+#![doc = "   refused [`OperationLedger::apply`] leaves the ledger unchanged."]
 #![deny(clippy::wildcard_enum_match_arm)]
 
 mod types;
@@ -47,11 +46,11 @@ pub use types::{
     ReconciliationDecision, ReconciliationEntry, RecordedOutcome, ReissueAuthorization,
 };
 
-/// Immutable per-generation ledger for one business operation (`OperationKey`).
-///
-/// Always constructed through [`Self::start`] or [`Self::replay`] from
-/// immutable [`OutboxRecord`]s so every state invariant holds by construction
-/// (never directly deserialized from unvalidated snapshot state).
+#[doc = " Immutable per-generation ledger for one business operation (`OperationKey`)."]
+#[doc = ""]
+#[doc = " Always constructed through [`Self::start`] or [`Self::replay`] from"]
+#[doc = " immutable [`OutboxRecord`]s so every state invariant holds by construction"]
+#[doc = " (never directly deserialized from unvalidated snapshot state)."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OperationLedger {
@@ -65,12 +64,12 @@ pub struct OperationLedger {
 }
 
 impl OperationLedger {
-    /// Initialize a ledger from its first [`OutboxRecordKind::Requested`] record.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`OutboxLedgerRefusal::NotInitialized`] if `record.kind` is not
-    /// [`OutboxRecordKind::Requested`].
+    #[doc = " Initialize a ledger from its first [`OutboxRecordKind::Requested`] record."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns [`OutboxLedgerRefusal::NotInitialized`] if `record.kind` is not"]
+    #[doc = " [`OutboxRecordKind::Requested`]."]
     pub const fn start(record: &OutboxRecord) -> Result<Self, OutboxLedgerRefusal> {
         let OutboxRecordKind::Requested {
             queue,
@@ -101,13 +100,13 @@ impl OperationLedger {
         })
     }
 
-    /// Deterministically rebuild an [`OperationLedger`] by replaying an ordered
-    /// slice of [`OutboxRecord`]s from its first `Requested` record.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`OutboxLedgerRefusal::EmptyLog`] when `records` is empty, or
-    /// the first [`OutboxLedgerRefusal`] encountered during replay.
+    #[doc = " Deterministically rebuild an [`OperationLedger`] by replaying an ordered"]
+    #[doc = " slice of [`OutboxRecord`]s from its first `Requested` record."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns [`OutboxLedgerRefusal::EmptyLog`] when `records` is empty, or"]
+    #[doc = " the first [`OutboxLedgerRefusal`] encountered during replay."]
     pub fn replay(records: &[OutboxRecord]) -> Result<Self, OutboxLedgerRefusal> {
         let Some((first, rest)) = records.split_first() else {
             return Err(OutboxLedgerRefusal::EmptyLog);
@@ -119,55 +118,55 @@ impl OperationLedger {
         Ok(ledger)
     }
 
-    /// The business operation identity.
+    #[doc = " The business operation identity."]
     #[must_use]
     pub const fn operation(&self) -> OperationKey {
         self.operation
     }
 
-    /// The fixed queue assigned at first enqueue.
+    #[doc = " The fixed queue assigned at first enqueue."]
     #[must_use]
     pub const fn queue(&self) -> Queue {
         self.queue
     }
 
-    /// The current active (highest requested) generation.
+    #[doc = " The current active (highest requested) generation."]
     #[must_use]
     pub const fn active_generation(&self) -> u64 {
         self.active.generation
     }
 
-    /// The active generation's record.
+    #[doc = " The active generation's record."]
     #[must_use]
     pub const fn active(&self) -> &GenerationRecord {
         &self.active
     }
 
-    /// Immutable map of all superseded prior generations (`< active_generation`).
+    #[doc = " Immutable map of all superseded prior generations (`< active_generation`)."]
     #[must_use]
     pub const fn prior_generations(&self) -> &BTreeMap<u64, GenerationRecord> {
         &self.prior_generations
     }
 
-    /// The highest restore fence generation recorded, if any.
+    #[doc = " The highest restore fence generation recorded, if any."]
     #[must_use]
     pub const fn fence(&self) -> Option<u64> {
         self.fence
     }
 
-    /// The currently authorized reissue, bound to the active generation, if any.
+    #[doc = " The currently authorized reissue, bound to the active generation, if any."]
     #[must_use]
     pub const fn authorized_reissue(&self) -> Option<ReissueAuthorization> {
         self.authorized_reissue
     }
 
-    /// Current compensation status, if any.
+    #[doc = " Current compensation status, if any."]
     #[must_use]
     pub const fn compensation(&self) -> Option<CompensationStatus> {
         self.compensation
     }
 
-    /// Look up one generation's immutable record (active or prior).
+    #[doc = " Look up one generation's immutable record (active or prior)."]
     #[must_use]
     pub fn generation(&self, generation: u64) -> Option<&GenerationRecord> {
         if generation == self.active.generation {
@@ -177,8 +176,8 @@ impl OperationLedger {
         }
     }
 
-    /// Generations strictly older than [`Self::active_generation`] that have a
-    /// recorded successful outcome (`ok == true`).
+    #[doc = " Generations strictly older than [`Self::active_generation`] that have a"]
+    #[doc = " recorded successful outcome (`ok == true`)."]
     #[must_use]
     pub fn prior_confirmed_successes(&self) -> Vec<u64> {
         self.prior_generations
@@ -188,7 +187,7 @@ impl OperationLedger {
             .collect()
     }
 
-    /// Whether the active head is terminal (`Consumed` or `Compensated`).
+    #[doc = " Whether the active head is terminal (`Consumed` or `Compensated`)."]
     #[must_use]
     pub const fn is_terminal(&self) -> bool {
         matches!(
@@ -197,7 +196,7 @@ impl OperationLedger {
         ) || self.active.consumed_commit_seq().is_some()
     }
 
-    /// Derive the mutable queue head purely from the immutable ledger.
+    #[doc = " Derive the mutable queue head purely from the immutable ledger."]
     #[must_use]
     pub fn head_projection(&self) -> HeadProjection {
         let active_fence = self.active_fence();
@@ -269,14 +268,14 @@ impl OperationLedger {
         }
     }
 
-    /// Validate and apply one immutable [`OutboxRecord`] to this ledger.
-    ///
-    /// On refusal (`Err`), `self` is left completely unchanged.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed [`OutboxLedgerRefusal`] explaining why `record` cannot
-    /// be admitted.
+    #[doc = " Validate and apply one immutable [`OutboxRecord`] to this ledger."]
+    #[doc = ""]
+    #[doc = " On refusal (`Err`), `self` is left completely unchanged."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns a typed [`OutboxLedgerRefusal`] explaining why `record` cannot"]
+    #[doc = " be admitted."]
     pub fn apply(&mut self, record: &OutboxRecord) -> Result<ApplyStatus, OutboxLedgerRefusal> {
         if record.operation != self.operation {
             return Err(OutboxLedgerRefusal::OperationMismatch);

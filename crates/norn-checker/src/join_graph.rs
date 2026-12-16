@@ -1,21 +1,21 @@
-//! Multi-hop join-path synthesizer over [`EffectiveCatalog`] and brownfield link graphs.
-//!
-//! Synthesizes shortest, fan-out-safe join paths between object types or tables
-//! while enforcing three soundness invariants:
-//!
-//! 1. **Forward-only many-to-one traversal.** Standard path synthesis follows only
-//!    forward fan-out-free edges (`ManyToOne` / `OneToOne`), refusing `OneToMany`,
-//!    `ManyToMany`, and reverse hops that would multiply rows across unrelated
-//!    foreign-key roles.
-//! 2. **PK-anchored shared-hub bridge detection.** When two fact or entity types
-//!    have no direct fan-out-free path between them, the synthesizer can discover
-//!    a shared hub reachable by both sides via forward fan-out-free paths, but
-//!    only when the hub declares a primary key so callers can pre-aggregate at
-//!    the hub grain before joining.
-//! 3. **Explicit multi-role disambiguation.** Whenever multiple links connect the
-//!    same `(from, to)` pair without a declared default role or caller-provided
-//!    role override (or when multiple distinct shortest paths tie), synthesis
-//!    fails closed with a structured ambiguity error.
+#![doc = " Multi-hop join-path synthesizer over [`EffectiveCatalog`] and brownfield link graphs."]
+#![doc = ""]
+#![doc = " Synthesizes shortest, fan-out-safe join paths between object types or tables"]
+#![doc = " while enforcing three soundness invariants:"]
+#![doc = ""]
+#![doc = " 1. **Forward-only many-to-one traversal.** Standard path synthesis follows only"]
+#![doc = "    forward fan-out-free edges (`ManyToOne` / `OneToOne`), refusing `OneToMany`,"]
+#![doc = "    `ManyToMany`, and reverse hops that would multiply rows across unrelated"]
+#![doc = "    foreign-key roles."]
+#![doc = " 2. **PK-anchored shared-hub bridge detection.** When two fact or entity types"]
+#![doc = "    have no direct fan-out-free path between them, the synthesizer can discover"]
+#![doc = "    a shared hub reachable by both sides via forward fan-out-free paths, but"]
+#![doc = "    only when the hub declares a primary key so callers can pre-aggregate at"]
+#![doc = "    the hub grain before joining."]
+#![doc = " 3. **Explicit multi-role disambiguation.** Whenever multiple links connect the"]
+#![doc = "    same `(from, to)` pair without a declared default role or caller-provided"]
+#![doc = "    role override (or when multiple distinct shortest paths tie), synthesis"]
+#![doc = "    fails closed with a structured ambiguity error."]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -24,25 +24,25 @@ use norn_ir::{LinkCardinality, Multiplicity};
 
 use crate::entity_instance::EffectiveCatalog;
 
-/// Default maximum hop depth for shortest-path synthesis.
+#[doc = " Default maximum hop depth for shortest-path synthesis."]
 pub const DEFAULT_MAX_JOIN_HOPS: usize = 16;
 
-/// Directional cardinality of a directed link or foreign-key edge.
+#[doc = " Directional cardinality of a directed link or foreign-key edge."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JoinEdgeCardinality {
-    /// Many source rows map to at most one target row (safe forward FK -> PK hop).
+    #[doc = " Many source rows map to at most one target row (safe forward FK -> PK hop)."]
     ManyToOne,
-    /// At most one source row maps to at most one target row (safe forward hop).
+    #[doc = " At most one source row maps to at most one target row (safe forward hop)."]
     OneToOne,
-    /// One source row maps to many target rows (fan-out hop).
+    #[doc = " One source row maps to many target rows (fan-out hop)."]
     OneToMany,
-    /// Many source rows map to many target rows (fan-out hop).
+    #[doc = " Many source rows map to many target rows (fan-out hop)."]
     ManyToMany,
 }
 
 impl JoinEdgeCardinality {
-    /// Convert a declared `EntityIR` v2 [`LinkCardinality`] into a join-edge
-    /// cardinality for the forward link direction.
+    #[doc = " Convert a declared `EntityIR` v2 [`LinkCardinality`] into a join-edge"]
+    #[doc = " cardinality for the forward link direction."]
     #[must_use]
     pub const fn from_link_cardinality(cardinality: LinkCardinality) -> Self {
         match (cardinality.from, cardinality.to) {
@@ -53,14 +53,14 @@ impl JoinEdgeCardinality {
         }
     }
 
-    /// Whether traversing this edge in the forward direction preserves row grain
-    /// without multiplying source rows.
+    #[doc = " Whether traversing this edge in the forward direction preserves row grain"]
+    #[doc = " without multiplying source rows."]
     #[must_use]
     pub const fn is_fan_out_free(self) -> bool {
         matches!(self, Self::ManyToOne | Self::OneToOne)
     }
 
-    /// Human-readable cardinality label.
+    #[doc = " Human-readable cardinality label."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -72,17 +72,17 @@ impl JoinEdgeCardinality {
     }
 }
 
-/// One node (object type or brownfield table) in a [`JoinGraph`].
+#[doc = " One node (object type or brownfield table) in a [`JoinGraph`]."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinNode {
-    /// Canonical object-type or table name.
+    #[doc = " Canonical object-type or table name."]
     pub name: String,
-    /// Declared primary-key properties or columns, in tuple order.
+    #[doc = " Declared primary-key properties or columns, in tuple order."]
     pub primary_key: Vec<String>,
 }
 
 impl JoinNode {
-    /// Create a node with a declared primary key.
+    #[doc = " Create a node with a declared primary key."]
     #[must_use]
     pub fn new(name: impl Into<String>, primary_key: Vec<String>) -> Self {
         Self {
@@ -91,37 +91,37 @@ impl JoinNode {
         }
     }
 
-    /// Whether this node declares a non-empty primary key that can anchor a
-    /// shared-hub bridge.
+    #[doc = " Whether this node declares a non-empty primary key that can anchor a"]
+    #[doc = " shared-hub bridge."]
     #[must_use]
     pub fn has_declared_pk(&self) -> bool {
         !self.primary_key.is_empty()
     }
 }
 
-/// One directed link or foreign-key edge in a [`JoinGraph`].
+#[doc = " One directed link or foreign-key edge in a [`JoinGraph`]."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinEdge {
-    /// Source object type or table.
+    #[doc = " Source object type or table."]
     pub from: String,
-    /// Target object type or table.
+    #[doc = " Target object type or table."]
     pub to: String,
-    /// Forward role identifier (link id or FK role name).
+    #[doc = " Forward role identifier (link id or FK role name)."]
     pub role: String,
-    /// Multiplicity in the forward `from -> to` direction.
+    #[doc = " Multiplicity in the forward `from -> to` direction."]
     pub cardinality: JoinEdgeCardinality,
-    /// Whether every source instance is required to have a target (inner-join safe).
+    #[doc = " Whether every source instance is required to have a target (inner-join safe)."]
     pub required: bool,
-    /// Optional local FK column names on `from` (for brownfield SQL synthesis).
+    #[doc = " Optional local FK column names on `from` (for brownfield SQL synthesis)."]
     pub from_columns: Vec<String>,
-    /// Optional referenced PK column names on `to` (for brownfield SQL synthesis).
+    #[doc = " Optional referenced PK column names on `to` (for brownfield SQL synthesis)."]
     pub to_columns: Vec<String>,
-    /// Whether this edge is the declared default role between `(from, to)`.
+    #[doc = " Whether this edge is the declared default role between `(from, to)`."]
     pub is_default_role: bool,
 }
 
 impl JoinEdge {
-    /// Construct a forward many-to-one edge with no explicit column metadata.
+    #[doc = " Construct a forward many-to-one edge with no explicit column metadata."]
     #[must_use]
     pub fn many_to_one(
         from: impl Into<String>,
@@ -140,7 +140,7 @@ impl JoinEdge {
         }
     }
 
-    /// Attach local and target join columns (brownfield FK -> PK metadata).
+    #[doc = " Attach local and target join columns (brownfield FK -> PK metadata)."]
     #[must_use]
     pub fn with_columns(mut self, from_columns: Vec<String>, to_columns: Vec<String>) -> Self {
         self.from_columns = from_columns;
@@ -148,21 +148,21 @@ impl JoinEdge {
         self
     }
 
-    /// Override the edge cardinality.
+    #[doc = " Override the edge cardinality."]
     #[must_use]
     pub const fn with_cardinality(mut self, cardinality: JoinEdgeCardinality) -> Self {
         self.cardinality = cardinality;
         self
     }
 
-    /// Mark whether this edge is required (non-null / total).
+    #[doc = " Mark whether this edge is required (non-null / total)."]
     #[must_use]
     pub const fn with_required(mut self, required: bool) -> Self {
         self.required = required;
         self
     }
 
-    /// Mark this edge as the declared default role for its `(from, to)` pair.
+    #[doc = " Mark this edge as the declared default role for its `(from, to)` pair."]
     #[must_use]
     pub const fn with_default_role(mut self, is_default: bool) -> Self {
         self.is_default_role = is_default;
@@ -170,22 +170,22 @@ impl JoinEdge {
     }
 }
 
-/// One resolved forward hop in a synthesized [`JoinPath`].
+#[doc = " One resolved forward hop in a synthesized [`JoinPath`]."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct JoinStep {
-    /// Source node for this hop.
+    #[doc = " Source node for this hop."]
     pub from: String,
-    /// Target node for this hop.
+    #[doc = " Target node for this hop."]
     pub to: String,
-    /// Forward role traversed.
+    #[doc = " Forward role traversed."]
     pub role: String,
-    /// Cardinality of this hop (always fan-out-free in direct paths).
+    #[doc = " Cardinality of this hop (always fan-out-free in direct paths)."]
     pub cardinality: JoinEdgeCardinality,
-    /// Whether this hop is required (`INNER JOIN` eligible when true, `LEFT JOIN` otherwise).
+    #[doc = " Whether this hop is required (`INNER JOIN` eligible when true, `LEFT JOIN` otherwise)."]
     pub required: bool,
-    /// Local FK columns when supplied.
+    #[doc = " Local FK columns when supplied."]
     pub from_columns: Vec<String>,
-    /// Target PK columns when supplied.
+    #[doc = " Target PK columns when supplied."]
     pub to_columns: Vec<String>,
 }
 
@@ -203,70 +203,70 @@ impl JoinStep {
     }
 }
 
-/// A shortest, forward-only, fan-out-free join path from `source` to `target`.
+#[doc = " A shortest, forward-only, fan-out-free join path from `source` to `target`."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinPath {
-    /// Starting object type or table.
+    #[doc = " Starting object type or table."]
     pub source: String,
-    /// Destination object type or table.
+    #[doc = " Destination object type or table."]
     pub target: String,
-    /// Ordered forward fan-out-free hops from `source` to `target`.
+    #[doc = " Ordered forward fan-out-free hops from `source` to `target`."]
     pub steps: Vec<JoinStep>,
-    /// True when every hop along the path is required (no silent row drops on inner join).
+    #[doc = " True when every hop along the path is required (no silent row drops on inner join)."]
     pub all_required: bool,
 }
 
 impl JoinPath {
-    /// Number of hops in this join path.
+    #[doc = " Number of hops in this join path."]
     #[must_use]
     pub fn hop_count(&self) -> usize {
         self.steps.len()
     }
 
-    /// Ordered role names along this path.
+    #[doc = " Ordered role names along this path."]
     #[must_use]
     pub fn roles(&self) -> Vec<&str> {
         self.steps.iter().map(|step| step.role.as_str()).collect()
     }
 }
 
-/// A PK-anchored shared-hub bridge connecting two entities that have no direct
-/// forward fan-out-free path between them (`left ->* hub <-* right`).
+#[doc = " A PK-anchored shared-hub bridge connecting two entities that have no direct"]
+#[doc = " forward fan-out-free path between them (`left ->* hub <-* right`)."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedHubBridge {
-    /// The shared hub node reachable by both `left` and `right`.
+    #[doc = " The shared hub node reachable by both `left` and `right`."]
     pub hub: String,
-    /// The hub's declared primary key anchoring the bridge grain.
+    #[doc = " The hub's declared primary key anchoring the bridge grain."]
     pub hub_primary_key: Vec<String>,
-    /// Forward fan-out-free path from `left` to `hub`.
+    #[doc = " Forward fan-out-free path from `left` to `hub`."]
     pub left_path: JoinPath,
-    /// Forward fan-out-free path from `right` to `hub`.
+    #[doc = " Forward fan-out-free path from `right` to `hub`."]
     pub right_path: JoinPath,
-    /// Sum of hops on `left_path` and `right_path`.
+    #[doc = " Sum of hops on `left_path` and `right_path`."]
     pub total_hops: usize,
-    /// Always true when bridging two N-sides: both legs must pre-aggregate at
-    /// `hub_primary_key` before joining to avoid a chasm trap.
+    #[doc = " Always true when bridging two N-sides: both legs must pre-aggregate at"]
+    #[doc = " `hub_primary_key` before joining to avoid a chasm trap."]
     pub requires_pre_aggregation: bool,
 }
 
-/// Outcome of [`JoinGraph::synthesize_or_bridge`].
+#[doc = " Outcome of [`JoinGraph::synthesize_or_bridge`]."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JoinResolution {
-    /// Direct forward fan-out-free path `source ->* target`.
+    #[doc = " Direct forward fan-out-free path `source ->* target`."]
     Direct(JoinPath),
-    /// Two-leg PK-anchored bridge `source ->* hub <-* target`.
+    #[doc = " Two-leg PK-anchored bridge `source ->* hub <-* target`."]
     SharedHubBridge(Box<SharedHubBridge>),
 }
 
-/// Controls path synthesis, role disambiguation, and shared-hub bridging.
+#[doc = " Controls path synthesis, role disambiguation, and shared-hub bridging."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinPathOptions {
-    /// Maximum hop depth per forward path search.
+    #[doc = " Maximum hop depth per forward path search."]
     pub max_hops: usize,
-    /// Explicit `(from, to) -> role` overrides that disambiguate multi-role links.
+    #[doc = " Explicit `(from, to) -> role` overrides that disambiguate multi-role links."]
     pub role_overrides: BTreeMap<(String, String), String>,
-    /// Whether [`JoinGraph::synthesize_or_bridge`] may fall back to a PK-anchored
-    /// shared-hub bridge when no direct forward path exists.
+    #[doc = " Whether [`JoinGraph::synthesize_or_bridge`] may fall back to a PK-anchored"]
+    #[doc = " shared-hub bridge when no direct forward path exists."]
     pub allow_shared_hub_bridge: bool,
 }
 
@@ -281,7 +281,7 @@ impl Default for JoinPathOptions {
 }
 
 impl JoinPathOptions {
-    /// Add an explicit role disambiguation override for the `(from, to)` node pair.
+    #[doc = " Add an explicit role disambiguation override for the `(from, to)` node pair."]
     #[must_use]
     pub fn with_role_override(
         mut self,
@@ -294,14 +294,14 @@ impl JoinPathOptions {
         self
     }
 
-    /// Set the maximum hop count allowed per forward traversal.
+    #[doc = " Set the maximum hop count allowed per forward traversal."]
     #[must_use]
     pub const fn with_max_hops(mut self, max_hops: usize) -> Self {
         self.max_hops = max_hops;
         self
     }
 
-    /// Configure whether shared-hub bridge fallback is permitted.
+    #[doc = " Configure whether shared-hub bridge fallback is permitted."]
     #[must_use]
     pub const fn with_shared_hub_bridge(mut self, allow: bool) -> Self {
         self.allow_shared_hub_bridge = allow;
@@ -309,79 +309,79 @@ impl JoinPathOptions {
     }
 }
 
-/// Structured fail-closed diagnostics for join-path synthesis.
+#[doc = " Structured fail-closed diagnostics for join-path synthesis."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JoinPathError {
-    /// Either the source or target node is absent from the join graph.
+    #[doc = " Either the source or target node is absent from the join graph."]
     UnknownNode {
-        /// Missing node name.
+        #[doc = " Missing node name."]
         node: String,
     },
-    /// A caller-supplied role override does not match any fan-out-free edge
-    /// between `(from, to)`.
+    #[doc = " A caller-supplied role override does not match any fan-out-free edge"]
+    #[doc = " between `(from, to)`."]
     UnknownRoleOverride {
-        /// Source node.
+        #[doc = " Source node."]
         from: String,
-        /// Target node.
+        #[doc = " Target node."]
         to: String,
-        /// Requested role name.
+        #[doc = " Requested role name."]
         role: String,
-        /// Valid fan-out-free roles between `(from, to)`.
+        #[doc = " Valid fan-out-free roles between `(from, to)`."]
         available_roles: Vec<String>,
     },
-    /// Multiple fan-out-free links connect `(from, to)` with no declared default
-    /// role and no caller-supplied override.
+    #[doc = " Multiple fan-out-free links connect `(from, to)` with no declared default"]
+    #[doc = " role and no caller-supplied override."]
     AmbiguousMultiRole {
-        /// Source node.
+        #[doc = " Source node."]
         from: String,
-        /// Target node.
+        #[doc = " Target node."]
         to: String,
-        /// Candidate roles that require explicit disambiguation.
+        #[doc = " Candidate roles that require explicit disambiguation."]
         candidate_roles: Vec<String>,
     },
-    /// Multiple distinct shortest paths of equal hop count connect `source` to `target`.
+    #[doc = " Multiple distinct shortest paths of equal hop count connect `source` to `target`."]
     AmbiguousPaths {
-        /// Source node.
+        #[doc = " Source node."]
         source: String,
-        /// Target node.
+        #[doc = " Target node."]
         target: String,
-        /// Human-readable role-chain descriptions of the tied shortest paths.
+        #[doc = " Human-readable role-chain descriptions of the tied shortest paths."]
         candidate_paths: Vec<String>,
     },
-    /// A connection exists only by traversing a `OneToMany`/`ManyToMany` or
-    /// reverse edge, which would cause fan-out row multiplication.
+    #[doc = " A connection exists only by traversing a `OneToMany`/`ManyToMany` or"]
+    #[doc = " reverse edge, which would cause fan-out row multiplication."]
     FanOutBlocked {
-        /// Source node.
+        #[doc = " Source node."]
         source: String,
-        /// Target node.
+        #[doc = " Target node."]
         target: String,
-        /// Roles or reverse edges that were blocked to prevent fan-out.
+        #[doc = " Roles or reverse edges that were blocked to prevent fan-out."]
         blocked_edges: Vec<String>,
     },
-    /// Candidate shared hubs connect `left` and `right`, but none declare a
-    /// primary key to anchor pre-aggregation grain.
+    #[doc = " Candidate shared hubs connect `left` and `right`, but none declare a"]
+    #[doc = " primary key to anchor pre-aggregation grain."]
     UnanchoredSharedHub {
-        /// Left node.
+        #[doc = " Left node."]
         left: String,
-        /// Right node.
+        #[doc = " Right node."]
         right: String,
-        /// Shared hubs lacking a declared primary key.
+        #[doc = " Shared hubs lacking a declared primary key."]
         hubs_without_pk: Vec<String>,
     },
-    /// Multiple PK-anchored shared hubs tie at the same minimal total hop count.
+    #[doc = " Multiple PK-anchored shared hubs tie at the same minimal total hop count."]
     AmbiguousSharedHub {
-        /// Left node.
+        #[doc = " Left node."]
         left: String,
-        /// Right node.
+        #[doc = " Right node."]
         right: String,
-        /// Tied hub names.
+        #[doc = " Tied hub names."]
         candidate_hubs: Vec<String>,
     },
-    /// No path exists within the configured hop bound.
+    #[doc = " No path exists within the configured hop bound."]
     Unreachable {
-        /// Source node.
+        #[doc = " Source node."]
         source: String,
-        /// Target node.
+        #[doc = " Target node."]
         target: String,
     },
 }
@@ -482,7 +482,7 @@ impl JoinPathError {
     }
 }
 
-/// Directed entity/table link graph used for fan-out-safe join synthesis.
+#[doc = " Directed entity/table link graph used for fan-out-safe join synthesis."]
 #[derive(Debug, Clone, Default)]
 pub struct JoinGraph {
     nodes: BTreeMap<String, JoinNode>,
@@ -497,17 +497,17 @@ struct ForwardSafeDag<'a> {
 }
 
 impl JoinGraph {
-    /// Create an empty join graph.
+    #[doc = " Create an empty join graph."]
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Build a join graph from an admitted [`EffectiveCatalog`].
-    ///
-    /// Extracts each available object type, its primary key (first declared
-    /// identity key, if any), and its forward effective links (expanding
-    /// interface or supertype targets to concrete admitted types).
+    #[doc = " Build a join graph from an admitted [`EffectiveCatalog`]."]
+    #[doc = ""]
+    #[doc = " Extracts each available object type, its primary key (first declared"]
+    #[doc = " identity key, if any), and its forward effective links (expanding"]
+    #[doc = " interface or supertype targets to concrete admitted types)."]
     #[must_use]
     pub fn from_effective_catalog(catalog: &EffectiveCatalog) -> Self {
         let mut graph = Self::new();
@@ -550,13 +550,13 @@ impl JoinGraph {
         graph
     }
 
-    /// Insert or replace a node in the join graph.
+    #[doc = " Insert or replace a node in the join graph."]
     pub fn add_node(&mut self, node: JoinNode) {
         self.nodes.insert(node.name.clone(), node);
     }
 
-    /// Add a directed edge to the join graph, creating placeholder nodes (with
-    /// empty PKs) if either endpoint is not yet registered.
+    #[doc = " Add a directed edge to the join graph, creating placeholder nodes (with"]
+    #[doc = " empty PKs) if either endpoint is not yet registered."]
     pub fn add_edge(&mut self, edge: JoinEdge) {
         if !self.nodes.contains_key(&edge.from) {
             self.nodes.insert(
@@ -577,9 +577,9 @@ impl JoinGraph {
         self.edges.push(edge);
     }
 
-    /// Declare one role as the default between `(from, to)`, clearing any
-    /// previous default flag on edges connecting the same pair. Returns `true`
-    /// if a matching edge was found.
+    #[doc = " Declare one role as the default between `(from, to)`, clearing any"]
+    #[doc = " previous default flag on edges connecting the same pair. Returns `true`"]
+    #[doc = " if a matching edge was found."]
     pub fn set_default_role(&mut self, from: &str, to: &str, role: &str) -> bool {
         let mut matched = false;
         for edge in &mut self.edges {
@@ -595,24 +595,24 @@ impl JoinGraph {
         matched
     }
 
-    /// Look up a node by name.
+    #[doc = " Look up a node by name."]
     #[must_use]
     pub fn node(&self, name: &str) -> Option<&JoinNode> {
         self.nodes.get(name)
     }
 
-    /// All registered edges in insertion order.
+    #[doc = " All registered edges in insertion order."]
     #[must_use]
     pub fn edges(&self) -> &[JoinEdge] {
         &self.edges
     }
 
-    /// Synthesize the unique shortest forward-only fan-out-free path from
-    /// `source` to `target`.
-    ///
-    /// Fails closed on unknown nodes, multi-role ambiguity without a default
-    /// role or override, tied shortest paths, or paths that require fan-out /
-    /// reverse hops.
+    #[doc = " Synthesize the unique shortest forward-only fan-out-free path from"]
+    #[doc = " `source` to `target`."]
+    #[doc = ""]
+    #[doc = " Fails closed on unknown nodes, multi-role ambiguity without a default"]
+    #[doc = " role or override, tied shortest paths, or paths that require fan-out /"]
+    #[doc = " reverse hops."]
     pub fn synthesize_join_path(
         &self,
         source: &str,
@@ -718,13 +718,13 @@ impl JoinGraph {
         Ok(next_frontier)
     }
 
-    /// Detect all PK-anchored shared-hub bridges (`left ->* hub <-* right`)
-    /// where both `left` and `right` reach `hub` via forward fan-out-free paths
-    /// and `hub` declares a primary key.
-    ///
-    /// Bridges are sorted deterministically by `(total_hops, hub)`. If candidate
-    /// hubs exist but none declare a primary key, returns
-    /// [`JoinPathError::UnanchoredSharedHub`].
+    #[doc = " Detect all PK-anchored shared-hub bridges (`left ->* hub <-* right`)"]
+    #[doc = " where both `left` and `right` reach `hub` via forward fan-out-free paths"]
+    #[doc = " and `hub` declares a primary key."]
+    #[doc = ""]
+    #[doc = " Bridges are sorted deterministically by `(total_hops, hub)`. If candidate"]
+    #[doc = " hubs exist but none declare a primary key, returns"]
+    #[doc = " [`JoinPathError::UnanchoredSharedHub`]."]
     pub fn detect_shared_hub_bridges(
         &self,
         left: &str,
@@ -811,9 +811,9 @@ impl JoinGraph {
         Ok(bridges)
     }
 
-    /// Resolve a join between `source` and `target` by preferring a direct
-    /// forward fan-out-free path and, when allowed, falling back to a unique
-    /// minimal-hop PK-anchored [`SharedHubBridge`].
+    #[doc = " Resolve a join between `source` and `target` by preferring a direct"]
+    #[doc = " forward fan-out-free path and, when allowed, falling back to a unique"]
+    #[doc = " minimal-hop PK-anchored [`SharedHubBridge`]."]
     pub fn synthesize_or_bridge(
         &self,
         source: &str,
@@ -1003,8 +1003,8 @@ impl JoinGraph {
         dist_to_target
     }
 
-    /// Detect whether `target` is reachable from `source` only by crossing a
-    /// fan-out (`1:N` / `M:N`) or reverse edge, returning the blocked hop labels.
+    #[doc = " Detect whether `target` is reachable from `source` only by crossing a"]
+    #[doc = " fan-out (`1:N` / `M:N`) or reverse edge, returning the blocked hop labels."]
     fn find_blocked_fan_out_path(
         &self,
         source: &str,

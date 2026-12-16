@@ -1,8 +1,8 @@
-//! Compulsory `RED-TEAM-1` admission checks and auditable IR waiver validation.
-//!
-//! Runs inside shared Ring-0 admission over each candidate scope's effective
-//! pool (installed base + candidates) so `norn check` and hosted admission
-//! enforce the exact same security bar with zero divergence.
+#![doc = " Compulsory `RED-TEAM-1` admission checks and auditable IR waiver validation."]
+#![doc = ""]
+#![doc = " Runs inside shared Ring-0 admission over each candidate scope's effective"]
+#![doc = " pool (installed base + candidates) so `norn check` and hosted admission"]
+#![doc = " enforce the exact same security bar with zero divergence."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,25 +19,25 @@ use super::{
     SelfRatifiableFinding, SodClassification, UnauthenticatedSettlementFinding, analyze_red_team,
 };
 
-/// Extension slot carrying auditable `RED-TEAM-1` admission waivers on an
-/// entity, action, or policy artifact (`{ "acknowledge": [{ "rule", "subject", "reason" }] }`).
+#[doc = " Extension slot carrying auditable `RED-TEAM-1` admission waivers on an"]
+#[doc = " entity, action, or policy artifact (`{ \"acknowledge\": [{ \"rule\", \"subject\", \"reason\" }] }`)."]
 pub const RED_TEAM_EXTENSION: &str = "norn.red_team/1";
 const RED_TEAM_POINTER_BASE: &str = "/payload/extensions/norn.red_team~11";
 
-/// Fail-closed diagnostic when `RED-TEAM-1` Datalog evaluation or envelope decoding fails.
+#[doc = " Fail-closed diagnostic when `RED-TEAM-1` Datalog evaluation or envelope decoding fails."]
 pub const RED_TEAM_ANALYSIS_INCOMPLETE: &str = "red_team.admission.analysis_incomplete";
-/// Malformed or non-waivable `norn.red_team/1` `acknowledge` waiver declaration.
+#[doc = " Malformed or non-waivable `norn.red_team/1` `acknowledge` waiver declaration."]
 pub const RED_TEAM_INVALID_WAIVER: &str = "red_team.admission.invalid_waiver";
-/// Governed or sensitive object type lacks an explicit `norn.read` policy rule.
+#[doc = " Governed or sensitive object type lacks an explicit `norn.read` policy rule."]
 pub const RED_TEAM_MISSING_READ_POLICY: &str = "red_team.admission.missing_read_policy";
-/// Action mutating a governed, protected, or marked object type lacks access coverage.
+#[doc = " Action mutating a governed, protected, or marked object type lacks access coverage."]
 pub const RED_TEAM_MISSING_WRITE_POLICY: &str = "red_team.admission.missing_write_policy";
-/// Scoped role holds an unwaived unscoped grant on a resource carrying the scope property.
+#[doc = " Scoped role holds an unwaived unscoped grant on a resource carrying the scope property."]
 pub const RED_TEAM_SCOPE_CONFINEMENT: &str = "red_team.admission.scope_confinement";
-/// Creator role can fire a sensitive transition without `SoD` or an explicit waiver.
+#[doc = " Creator role can fire a sensitive transition without `SoD` or an explicit waiver."]
 pub const RED_TEAM_SELF_RATIFIABLE_TRANSITION: &str =
     "red_team.admission.self_ratifiable_transition";
-/// External settlement transition lacks an `acceptReceipt` evidence contract.
+#[doc = " External settlement transition lacks an `acceptReceipt` evidence contract."]
 pub const RED_TEAM_UNAUTHENTICATED_SETTLEMENT: &str =
     "red_team.admission.unauthenticated_settlement";
 
@@ -443,8 +443,8 @@ fn emit_self_ratifiable(finding: &SelfRatifiableFinding, index: &ArtifactIndex) 
     diag
 }
 
-/// Run compulsory `RED-TEAM-1` admission checks over every candidate scope's
-/// effective pool (installed base + candidates).
+#[doc = " Run compulsory `RED-TEAM-1` admission checks over every candidate scope's"]
+#[doc = " effective pool (installed base + candidates)."]
 pub(crate) fn check_admission(
     artifacts: &[ArtifactEnvelope],
     views: &ScopedViews<'_>,

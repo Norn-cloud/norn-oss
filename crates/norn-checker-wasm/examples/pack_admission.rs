@@ -1,4 +1,4 @@
-//! One native checker ABI request for the scoped pack replay.
+#![doc = " One native checker ABI request for the scoped pack replay."]
 use std::io::{self, Write};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

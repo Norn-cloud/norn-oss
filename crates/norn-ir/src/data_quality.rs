@@ -1,23 +1,23 @@
-//! Minimal invariant-owner and refusal-outcome types shared with `norn-kernel`.
+#![doc = " Minimal invariant-owner and refusal-outcome types shared with `norn-kernel`."]
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{InterfaceName, InvariantId, ObjectTypeName};
 
-/// Which declaration owns an invariant.
+#[doc = " Which declaration owns an invariant."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(tag = "kind", content = "name", rename_all = "snake_case")]
 pub enum InvariantOwner {
-    /// An object type or one of its supertypes.
+    #[doc = " An object type or one of its supertypes."]
     Object(ObjectTypeName),
-    /// An interface implemented by the object type or one of its supertypes.
+    #[doc = " An interface implemented by the object type or one of its supertypes."]
     Interface(InterfaceName),
 }
 
-/// A stable reference to the constraint or rule that produced a refusal or finding.
+#[doc = " A stable reference to the constraint or rule that produced a refusal or finding."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -28,23 +28,23 @@ pub enum InvariantOwner {
     deny_unknown_fields
 )]
 pub enum DataQualityRuleRef {
-    /// A governing law declaration pinned by canonical content digest.
+    #[doc = " A governing law declaration pinned by canonical content digest."]
     Law {
         artifact_id: String,
         law_id: String,
         version: String,
     },
-    /// An EntityIR invariant pinned by artifact version or declaration digest.
+    #[doc = " An EntityIR invariant pinned by artifact version or declaration digest."]
     Invariant {
         owner: InvariantOwner,
         invariant_id: InvariantId,
         version: String,
     },
-    /// A built-in rule, whose version identifies its predicate semantics.
+    #[doc = " A built-in rule, whose version identifies its predicate semantics."]
     Builtin { id: String, version: String },
 }
 
-/// The result of evaluating an invariant or rule against data.
+#[doc = " The result of evaluating an invariant or rule against data."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -55,10 +55,10 @@ pub enum DataQualityRuleRef {
     deny_unknown_fields
 )]
 pub enum DataQualityOutcome {
-    /// An invariant expression evaluated to `false`.
+    #[doc = " An invariant expression evaluated to `false`."]
     NotSatisfied,
-    /// The expression produced a non-boolean value.
+    #[doc = " The expression produced a non-boolean value."]
     NonBoolean { actual: String },
-    /// The expression could not be evaluated under the admitted runtime.
+    #[doc = " The expression could not be evaluated under the admitted runtime."]
     EvaluationFailed { reason: String },
 }

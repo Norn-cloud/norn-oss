@@ -1,8 +1,8 @@
-//! Trusted matching for Core entitlement rows.
-//!
-//! Source rows are data, not policy. The matcher validates and compares each
-//! row against one trusted principal/resource/scope snapshot, then returns only
-//! the closed relationship kind that generic `AccessIR` rules understand.
+#![doc = " Trusted matching for Core entitlement rows."]
+#![doc = ""]
+#![doc = " Source rows are data, not policy. The matcher validates and compares each"]
+#![doc = " row against one trusted principal/resource/scope snapshot, then returns only"]
+#![doc = " the closed relationship kind that generic `AccessIR` rules understand."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,27 +14,27 @@ use crate::request::{
     AccessRequest, AttrValue, EntitlementInput, PrincipalInput, ScopeKey, is_exact_value,
 };
 
-/// Stable validation error for an imported entitlement row.
+#[doc = " Stable validation error for an imported entitlement row."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EntitlementValidationError {
-    /// A required identity or provenance field is empty or wildcarded.
+    #[doc = " A required identity or provenance field is empty or wildcarded."]
     ValueInvalid,
-    /// A Norn object type or action id has invalid shape.
+    #[doc = " A Norn object type or action id has invalid shape."]
     IdentifierInvalid,
-    /// The grantee reference does not agree with its closed kind.
+    #[doc = " The grantee reference does not agree with its closed kind."]
     GranteeTypeInvalid,
-    /// The action list is empty or duplicated.
+    #[doc = " The action list is empty or duplicated."]
     ActionsInvalid,
-    /// An entitlement scope attribute is not an exact scalar binding.
+    #[doc = " An entitlement scope attribute is not an exact scalar binding."]
     ScopeAttributeInvalid,
-    /// The entitlement's physical scope is empty or wildcarded.
+    #[doc = " The entitlement's physical scope is empty or wildcarded."]
     ScopeInvalid,
-    /// A relationship link id is invalid.
+    #[doc = " A relationship link id is invalid."]
     LinkInvalid,
 }
 
 impl EntitlementValidationError {
-    /// Stable machine-readable code.
+    #[doc = " Stable machine-readable code."]
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
@@ -49,13 +49,13 @@ impl EntitlementValidationError {
     }
 }
 
-/// Validate the canonical row and its physical scope before admitting it to a
-/// trusted entitlement snapshot.
-///
-/// # Errors
-///
-/// Returns a stable validation error for malformed identities, provenance,
-/// actions, scope attributes, physical scope, or relationship references.
+#[doc = " Validate the canonical row and its physical scope before admitting it to a"]
+#[doc = " trusted entitlement snapshot."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns a stable validation error for malformed identities, provenance,"]
+#[doc = " actions, scope attributes, physical scope, or relationship references."]
 pub fn validate_entitlement(input: &EntitlementInput) -> Result<(), EntitlementValidationError> {
     let row = &input.entitlement;
     if !evidence_value(&row.id)
@@ -122,53 +122,53 @@ pub fn validate_entitlement(input: &EntitlementInput) -> Result<(), EntitlementV
     Ok(())
 }
 
-/// Stable, bounded per-row outcome included by the explain path.
+#[doc = " Stable, bounded per-row outcome included by the explain path."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntitlementRowEvaluation {
-    /// Canonical `core.Entitlement` key.
+    #[doc = " Canonical `core.Entitlement` key."]
     pub id: String,
-    /// Provenance system.
+    #[doc = " Provenance system."]
     pub source_system: String,
-    /// Source record id.
+    #[doc = " Source record id."]
     pub source_record_id: String,
-    /// Source record version.
+    #[doc = " Source record version."]
     pub source_version: String,
-    /// Imported status.
+    #[doc = " Imported status."]
     pub status: EntitlementStatus,
-    /// Result after comparing the row with this request.
+    #[doc = " Result after comparing the row with this request."]
     pub outcome: EntitlementRowOutcome,
 }
 
-/// Why one relevant row did or did not match.
+#[doc = " Why one relevant row did or did not match."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntitlementRowOutcome {
-    /// An enforced row matched every predicate and can contribute a grant.
+    #[doc = " An enforced row matched every predicate and can contribute a grant."]
     EnforcedMatch,
-    /// A matching shadow row is visible in explain but cannot grant in production.
+    #[doc = " A matching shadow row is visible in explain but cannot grant in production."]
     ShadowMatch,
-    /// A candidate row did not match one of the request predicates.
+    #[doc = " A candidate row did not match one of the request predicates."]
     Mismatch(EntitlementDenialReason),
-    /// The row unexpectedly failed validation and was excluded defensively.
+    #[doc = " The row unexpectedly failed validation and was excluded defensively."]
     Invalid(EntitlementValidationError),
 }
 
-/// Stable reason that a related entitlement row did not match.
+#[doc = " Stable reason that a related entitlement row did not match."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EntitlementDenialReason {
-    /// The row targets another Norn type.
+    #[doc = " The row targets another Norn type."]
     TargetTypeMismatch,
-    /// The row grants another action.
+    #[doc = " The row grants another action."]
     ActionMismatch,
-    /// A target scope attribute is absent or has another exact value.
+    #[doc = " A target scope attribute is absent or has another exact value."]
     ScopeAttributeMismatch,
-    /// The owner link does not resolve to the acting principal's represented identity.
+    #[doc = " The owner link does not resolve to the acting principal's represented identity."]
     OwnerMismatch,
-    /// The configured link does not resolve to the row's exact linked object.
+    #[doc = " The configured link does not resolve to the row's exact linked object."]
     LinkedRecordMismatch,
 }
 
 impl EntitlementDenialReason {
-    /// Stable machine-readable code.
+    #[doc = " Stable machine-readable code."]
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
@@ -181,34 +181,34 @@ impl EntitlementDenialReason {
     }
 }
 
-/// Exact provenance for one row that matched in either mode.
+#[doc = " Exact provenance for one row that matched in either mode."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntitlementMatch {
-    /// Canonical `core.Entitlement` key.
+    #[doc = " Canonical `core.Entitlement` key."]
     pub id: String,
-    /// Provenance system.
+    #[doc = " Provenance system."]
     pub source_system: String,
-    /// Source record id.
+    #[doc = " Source record id."]
     pub source_record_id: String,
-    /// Source record version.
+    #[doc = " Source record version."]
     pub source_version: String,
 }
 
-/// Entitlement-specific result attached to every PDP explanation.
+#[doc = " Entitlement-specific result attached to every PDP explanation."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntitlementEvaluation {
-    /// Whether an enforced row matched; `notEvaluated` when an outer gate stops access.
+    #[doc = " Whether an enforced row matched; `notEvaluated` when an outer gate stops access."]
     pub outcome: ConjunctOutcome,
-    /// Enforced rows that matched all predicates.
+    #[doc = " Enforced rows that matched all predicates."]
     pub enforced_matches: Vec<EntitlementMatch>,
-    /// Matching shadow rows; they never grant in production.
+    #[doc = " Matching shadow rows; they never grant in production."]
     pub shadow_matches: Vec<EntitlementMatch>,
-    /// Bounded diagnostics for rows related to this principal and physical scope.
+    #[doc = " Bounded diagnostics for rows related to this principal and physical scope."]
     pub rows: Vec<EntitlementRowEvaluation>,
-    /// Relevant row diagnostics omitted by the fixed output bound.
+    #[doc = " Relevant row diagnostics omitted by the fixed output bound."]
     pub omitted_rows: usize,
-    /// Final PDP result after promoting matching shadow rows. Absent when none
-    /// match; outer capability, delegation, and request gates still apply.
+    #[doc = " Final PDP result after promoting matching shadow rows. Absent when none"]
+    #[doc = " match; outer capability, delegation, and request gates still apply."]
     pub would_allow_if_enforced: Option<bool>,
 }
 
@@ -236,8 +236,8 @@ pub(crate) struct EntitlementMatches {
     pub(crate) has_relevant_shadow: bool,
 }
 
-/// Fast path for [`crate::Pdp::decide`]: collects only the matched enforced
-/// condition kinds without allocating row diagnostics or sorting.
+#[doc = " Fast path for [`crate::Pdp::decide`]: collects only the matched enforced"]
+#[doc = " condition kinds without allocating row diagnostics or sorting."]
 pub(crate) fn evaluate_enforced_kinds(
     request: &AccessRequest,
     scope: &ScopeKey,

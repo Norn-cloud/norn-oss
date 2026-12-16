@@ -1,19 +1,19 @@
-//! Reviewed, effective-dated settings an evaluation reads through
-//! [`Op::ReadSetting`](norn_ir::v2::core::Op::ReadSetting).
-//!
-//! Each key holds versions active on half-open `[from, to)` date ranges. The
-//! ranges of one key never overlap, so at most one version is active on any
-//! date and every read is deterministic.
+#![doc = " Reviewed, effective-dated settings an evaluation reads through"]
+#![doc = " [`Op::ReadSetting`](norn_ir::v2::core::Op::ReadSetting)."]
+#![doc = ""]
+#![doc = " Each key holds versions active on half-open `[from, to)` date ranges. The"]
+#![doc = " ranges of one key never overlap, so at most one version is active on any"]
+#![doc = " date and every read is deterministic."]
 
 use std::collections::BTreeMap;
 
 use crate::value::{Date, Value};
 
-/// One version of a setting, active from `from` until the day before `to`.
+#[doc = " One version of a setting, active from `from` until the day before `to`."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingVersion {
     pub from: Date,
-    /// The first date it is no longer active; `None` when open-ended.
+    #[doc = " The first date it is no longer active; `None` when open-ended."]
     pub to: Option<Date>,
     pub value: Value,
 }
@@ -29,7 +29,7 @@ impl SettingVersion {
     }
 }
 
-/// The settings one evaluation reads and the date an `as_of`-less read uses.
+#[doc = " The settings one evaluation reads and the date an `as_of`-less read uses."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub today: Date,
@@ -37,7 +37,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// No setting, read on `today`: every non-optional read traps.
+    #[doc = " No setting, read on `today`: every non-optional read traps."]
     #[must_use]
     pub const fn none(today: Date) -> Self {
         Self {
@@ -46,7 +46,7 @@ impl Settings {
         }
     }
 
-    /// The first key with an empty range or two overlapping versions.
+    #[doc = " The first key with an empty range or two overlapping versions."]
     pub(crate) fn ambiguous(&self) -> Option<&str> {
         self.versions.iter().find_map(|(key, versions)| {
             let empty = versions
@@ -74,7 +74,7 @@ impl Settings {
         })
     }
 
-    /// The version of `key` active on `on` (or on `today`).
+    #[doc = " The version of `key` active on `on` (or on `today`)."]
     pub(crate) fn active(&self, key: &str, on: Option<Date>) -> Option<&Value> {
         let on = on.unwrap_or(self.today);
         self.versions

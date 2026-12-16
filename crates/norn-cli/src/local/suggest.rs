@@ -1,7 +1,7 @@
-//! Did-you-mean suggestions for actionable CLI and MCP argument errors.
+#![doc = " Did-you-mean suggestions for actionable CLI and MCP argument errors."]
 
-/// The closest candidate to `unknown` by case-insensitive edit distance, when it is close enough
-/// to be a plausible typo (1 edit for names up to 3 bytes, 2 up to 6, 3 beyond).
+#[doc = " The closest candidate to `unknown` by case-insensitive edit distance, when it is close enough"]
+#[doc = " to be a plausible typo (1 edit for names up to 3 bytes, 2 up to 6, 3 beyond)."]
 pub(crate) fn closest<'a>(unknown: &str, candidates: &[&'a str]) -> Option<&'a str> {
     let max_dist = match unknown.len() {
         0..=3 => 1_usize,
@@ -18,13 +18,13 @@ pub(crate) fn closest<'a>(unknown: &str, candidates: &[&'a str]) -> Option<&'a s
     best.map(|(cand, _)| cand)
 }
 
-/// ` (did you mean `x`?)` for the closest candidate, or an empty string.
+#[doc = " ` (did you mean `x`?)` for the closest candidate, or an empty string."]
 pub(crate) fn did_you_mean(unknown: &str, candidates: &[&str]) -> String {
     closest(unknown, candidates)
         .map_or_else(String::new, |cand| format!(" (did you mean `{cand}`?)"))
 }
 
-/// Case-insensitive Levenshtein distance over ASCII-lowered bytes.
+#[doc = " Case-insensitive Levenshtein distance over ASCII-lowered bytes."]
 fn edit_distance(left: &str, right: &str) -> usize {
     let left_bytes: Vec<u8> = left.as_bytes().iter().map(u8::to_ascii_lowercase).collect();
     let right_bytes: Vec<u8> = right

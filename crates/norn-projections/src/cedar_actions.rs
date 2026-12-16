@@ -1,4 +1,4 @@
-//! Cedar action applicability for effect programs and command-only actions.
+#![doc = " Cedar action applicability for effect programs and command-only actions."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

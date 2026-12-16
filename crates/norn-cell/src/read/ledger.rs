@@ -1,4 +1,4 @@
-//! Ledger, receipt, definition-version, and verification reads.
+#![doc = " Ledger, receipt, definition-version, and verification reads."]
 
 use std::collections::BTreeSet;
 
@@ -124,13 +124,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }
     }
 
-    /// Ledger entries with `seq >= from`, in order.
+    #[doc = " Ledger entries with `seq >= from`, in order."]
     pub fn ledger(&self, from: u64) -> Result<Vec<LedgerEntry>, CellError> {
         self.check_ledger(from.saturating_sub(1))?;
         self.ledger_range_with(from, None, true)
     }
 
-    /// At most `limit` ledger entries with `seq > after`, in order.
+    #[doc = " At most `limit` ledger entries with `seq > after`, in order."]
     pub fn ledger_page(&self, after: u64, limit: usize) -> Result<Vec<LedgerEntry>, CellError> {
         self.check_ledger(after)?;
         if !matches!(i64::try_from(after), Ok(v) if v < MAX_SAFE_INTEGER) {
@@ -160,7 +160,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(any.then_some(labels))
     }
 
-    /// Immutable source classifications of a ledger event's receipt.
+    #[doc = " Immutable source classifications of a ledger event's receipt."]
     pub fn fact_event_markings(
         &self,
         entry: &LedgerEntry,
@@ -369,7 +369,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }
     }
 
-    /// Every receipt, in commit order.
+    #[doc = " Every receipt, in commit order."]
     pub fn receipts(&self) -> Result<Vec<Receipt>, CellError> {
         self.check_live()?;
         decode_receipts(
@@ -381,7 +381,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )
     }
 
-    /// Find one commit receipt by its world-scoped idempotency key.
+    #[doc = " Find one commit receipt by its world-scoped idempotency key."]
     pub fn receipt_by_idempotency_key(
         &self,
         world: &str,
@@ -395,7 +395,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(found)
     }
 
-    /// At most `limit` receipts with `commit_seq > after`, in commit order.
+    #[doc = " At most `limit` receipts with `commit_seq > after`, in commit order."]
     pub fn receipts_after(&self, after: u64, limit: usize) -> Result<Vec<Receipt>, CellError> {
         self.check_live()?;
         let limit = i64::try_from(limit)
@@ -440,7 +440,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         })
     }
 
-    /// The receipt of commit `commit_seq`, when it is still in the log.
+    #[doc = " The receipt of commit `commit_seq`, when it is still in the log."]
     pub fn receipt_at(&self, commit_seq: u64) -> Result<Option<Receipt>, CellError> {
         self.check_live()?;
         if commit_seq == 0 {
@@ -452,12 +452,12 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .find(|r| r.body.commit_seq == commit_seq))
     }
 
-    /// Recompute the ledger hash chain and every receipt hash.
+    #[doc = " Recompute the ledger hash chain and every receipt hash."]
     pub fn verify_ledger(&self) -> Result<LedgerHead, CellError> {
         self.verify_ledger_from(&LedgerHead::genesis())
     }
 
-    /// [`Self::verify_ledger`] for the suffix after `checkpoint`.
+    #[doc = " [`Self::verify_ledger`] for the suffix after `checkpoint`."]
     pub fn verify_ledger_from(&self, checkpoint: &LedgerHead) -> Result<LedgerHead, CellError> {
         self.verify_ledger_with_boundary(checkpoint).map(|(h, _)| h)
     }

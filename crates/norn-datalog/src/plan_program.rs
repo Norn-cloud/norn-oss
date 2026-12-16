@@ -1,4 +1,4 @@
-//! Rule compiler, stratification planner, and join-order optimizer for surface Datalog.
+#![doc = " Rule compiler, stratification planner, and join-order optimizer for surface Datalog."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -105,7 +105,7 @@ pub(crate) enum CompiledHeadTerm {
     },
 }
 
-/// Worst-case optimal Leapfrog Triejoin plan for a 3-way cyclic binary join over `(var_x, var_y, var_z)`.
+#[doc = " Worst-case optimal Leapfrog Triejoin plan for a 3-way cyclic binary join over `(var_x, var_y, var_z)`."]
 #[derive(Debug, Clone)]
 pub(crate) struct TrianglePlan {
     pub(crate) var_x: usize,
@@ -122,7 +122,7 @@ pub(crate) struct TrianglePlan {
     pub(crate) yz_col_z: usize,
 }
 
-/// Ordered positive join plan with pushed-down per-step filters and anti-joins.
+#[doc = " Ordered positive join plan with pushed-down per-step filters and anti-joins."]
 #[derive(Debug, Clone)]
 pub(crate) struct JoinPlan {
     pub(crate) atoms: Vec<CompiledAtom>,
@@ -159,7 +159,7 @@ pub(crate) struct InlineFact {
     pub(crate) values: Vec<SurfaceValue>,
 }
 
-/// A validated, stratified, and join-planned surface Datalog program ready for evaluation.
+#[doc = " A validated, stratified, and join-planned surface Datalog program ready for evaluation."]
 #[derive(Debug, Clone)]
 pub struct PreparedProgram {
     pub(crate) predicates: Vec<String>,
@@ -190,7 +190,7 @@ impl ConstantPool {
 }
 
 impl PreparedProgram {
-    /// Validate, stratify, and compile `program` into a reusable execution plan.
+    #[doc = " Validate, stratify, and compile `program` into a reusable execution plan."]
     pub fn compile(program: &SurfaceProgram) -> SurfaceResult<Self> {
         let arities_map = program.arities()?;
         let strata_names = program.strata()?;
@@ -275,7 +275,7 @@ impl PreparedProgram {
         })
     }
 
-    /// Return the underlying validated [`SurfaceProgram`].
+    #[doc = " Return the underlying validated [`SurfaceProgram`]."]
     #[must_use]
     pub const fn program(&self) -> &SurfaceProgram {
         &self.program_snapshot
@@ -584,8 +584,8 @@ fn probe_priority(probe: &ProbeKind) -> (u8, usize) {
     }
 }
 
-/// Greedy boundness- and selectivity-aware join ordering.
-/// When `pin_first` is true (semi-naive delta plans), atom 0 stays pinned at position 0.
+#[doc = " Greedy boundness- and selectivity-aware join ordering."]
+#[doc = " When `pin_first` is true (semi-naive delta plans), atom 0 stays pinned at position 0."]
 fn plan_join_order(
     atoms: &[CompiledAtom],
     bound: &mut BTreeSet<usize>,
@@ -999,7 +999,7 @@ fn sort_component(component: &mut [usize]) {
     component.sort_unstable();
 }
 
-/// Tarjan's strongly connected components, emitting every dependency before its dependents.
+#[doc = " Tarjan's strongly connected components, emitting every dependency before its dependents."]
 fn tarjan_scc(edges: &[Vec<(usize, DepKind)>]) -> Vec<Vec<usize>> {
     struct State<'a> {
         edges: &'a [Vec<(usize, DepKind)>],

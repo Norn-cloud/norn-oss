@@ -3,7 +3,6 @@ import { Schema } from "effect"
 
 const Currency = Schema.Literals(["EGP", "USD"])
 
-/** What a supplier and a request share: the currency they deal in. */
 export const Priced = Norn.interfaceType({
   name: "purchasing.Priced", title: "Priced", version: "0.1.0",
   properties: Schema.Struct({ currency: Currency }),

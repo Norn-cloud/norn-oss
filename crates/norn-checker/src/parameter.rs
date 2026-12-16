@@ -1,10 +1,10 @@
-//! Scoped parameter selection; values are borrowed without numeric conversion.
+#![doc = " Scoped parameter selection; values are borrowed without numeric conversion."]
 
 use crate::artifact_set::scope_conflict;
 use norn_expr::temporal::timestamp_ordering_key;
 use norn_ir::{ScopeRef, SettingReviewState, SettingRoot};
 
-/// A normalized interval; instants retain seconds and nanoseconds.
+#[doc = " A normalized interval; instants retain seconds and nanoseconds."]
 #[derive(Debug, Clone, Copy)]
 pub struct ParameterWindow {
     pub from: (i64, u32),
@@ -12,7 +12,7 @@ pub struct ParameterWindow {
     pub revision: u64,
 }
 
-/// Parameter resolution refuses instead of guessing a value.
+#[doc = " Parameter resolution refuses instead of guessing a value."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParameterError {
     Ambiguous,
@@ -31,10 +31,10 @@ impl ParameterError {
     }
 }
 
-/// PARAM-EXACT-1: `[from,to)` has at most one winner at a recorded revision.
-///
-/// # Errors
-/// Refuses invalid intervals and equal-precedence overlap.
+#[doc = " PARAM-EXACT-1: `[from,to)` has at most one winner at a recorded revision."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Refuses invalid intervals and equal-precedence overlap."]
 pub fn unique_active(
     windows: &[ParameterWindow],
     at: (i64, u32),
@@ -55,28 +55,28 @@ pub fn unique_active(
     Ok(winner)
 }
 
-/// One setting in the caller's recorded snapshot; identity/pins stay with its owner.
+#[doc = " One setting in the caller's recorded snapshot; identity/pins stay with its owner."]
 #[derive(Debug)]
 pub struct ParameterCandidate<'a> {
-    /// Existing typed setting, including its exact value and review.
+    #[doc = " Existing typed setting, including its exact value and review."]
     pub setting: &'a SettingRoot,
-    /// Explicit declaration scope.
+    #[doc = " Explicit declaration scope."]
     pub scope: &'a ScopeRef,
-    /// Committed revision at which this version was recorded.
+    #[doc = " Committed revision at which this version was recorded."]
     pub revision: u64,
 }
 
-/// Explicit temporal and scope basis; authorization is checked by the caller.
+#[doc = " Explicit temporal and scope basis; authorization is checked by the caller."]
 pub struct ParameterContext<'a> {
-    /// Stable parameter key.
+    #[doc = " Stable parameter key."]
     pub key: &'a str,
-    /// Authorized caller scope, including required dimensions.
+    #[doc = " Authorized caller scope, including required dimensions."]
     pub scope: &'a ScopeRef,
-    /// Highest precedence first; no inferred scope ranking.
+    #[doc = " Highest precedence first; no inferred scope ranking."]
     pub precedence: &'a [ScopeRef],
-    /// Declared RFC 3339 effective instant.
+    #[doc = " Declared RFC 3339 effective instant."]
     pub effective_at: &'a str,
-    /// Recorded snapshot frontier.
+    #[doc = " Recorded snapshot frontier."]
     pub revision: u64,
 }
 
@@ -119,11 +119,11 @@ fn eligible(candidate: &ParameterCandidate<'_>, context: &ParameterContext<'_>) 
         )
 }
 
-/// PARAM-BOUND-1: fall through empty scopes; use only an explicit active default.
-/// PARAM-EXACT-1: any equal-precedence active overlap refuses, including shadowed scopes.
-///
-/// # Errors
-/// Refuses ambiguity, invalid/inaccessible context, or a missing value without a default.
+#[doc = " PARAM-BOUND-1: fall through empty scopes; use only an explicit active default."]
+#[doc = " PARAM-EXACT-1: any equal-precedence active overlap refuses, including shadowed scopes."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Refuses ambiguity, invalid/inaccessible context, or a missing value without a default."]
 pub fn resolve_parameter<'a>(
     candidates: &'a [ParameterCandidate<'a>],
     context: &ParameterContext<'_>,

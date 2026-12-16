@@ -1,13 +1,12 @@
-//! Pure direct-write lifecycle admission guard for canonical IR artifacts.
-//!
-//! Authority-bearing definitions may be drafted or proposed directly, but the
-//! `Approved` and `Active` states are reserved for the governed validation,
-//! review, and apply state machine. `SourceSchema` is evidence-only and remains
-//! directly writable in every lifecycle state.
-//!
-//! Verus verifies the exhaustive 17-kind x 7-lifecycle truth table directly on
-//! this file (see `.github/workflows/nightly.yml`).
-
+#![doc = " Pure direct-write lifecycle admission guard for canonical IR artifacts."]
+#![doc = ""]
+#![doc = " Authority-bearing definitions may be drafted or proposed directly, but the"]
+#![doc = " `Approved` and `Active` states are reserved for the governed validation,"]
+#![doc = " review, and apply state machine. `SourceSchema` is evidence-only and remains"]
+#![doc = " directly writable in every lifecycle state."]
+#![doc = ""]
+#![doc = " Verus verifies the exhaustive 17-kind x 7-lifecycle truth table directly on"]
+#![doc = " this file (see `.github/workflows/nightly.yml`)."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(not(verus_keep_ghost))]
@@ -45,25 +44,25 @@ pub enum ArtifactKind {
     Setting,
     BusinessPack,
     Policy,
-    /// ViewIR v0 — pure, deterministic, recompute-on-read computed view.
-    /// Declared over Source-bearing entity/relation facts and other Derived views.
-    /// No IO, no nondeterminism, no side effects.
+    #[doc = " ViewIR v0 — pure, deterministic, recompute-on-read computed view."]
+    #[doc = " Declared over Source-bearing entity/relation facts and other Derived views."]
+    #[doc = " No IO, no nondeterminism, no side effects."]
     Derived,
-    /// SourceSchemaIR: what discovery found in a source system.
-    /// Evidence, never mapped directly to the ontology.
+    #[doc = " SourceSchemaIR: what discovery found in a source system."]
+    #[doc = " Evidence, never mapped directly to the ontology."]
     SourceSchema,
-    /// MappingIR: an interface-scoped mapping from one source
-    /// schema to EntityIR objects.
+    #[doc = " MappingIR: an interface-scoped mapping from one source"]
+    #[doc = " schema to EntityIR objects."]
     Mapping,
-    /// Scoped temporal laws over ZEN predicates.
+    #[doc = " Scoped temporal laws over ZEN predicates."]
     Law,
-    /// Pure classification over existing base identities.
+    #[doc = " Pure classification over existing base identities."]
     DefinedConcept,
-    /// Localized labels for definitions; never part of a definition's
-    /// identity ([`crate::labels`]).
+    #[doc = " Localized labels for definitions; never part of a definition's"]
+    #[doc = " identity ([`crate::labels`])."]
     Labels,
-    /// `ModelIR`: a typed predictive model with opaque internals
-    /// ([`crate::model`]).
+    #[doc = " `ModelIR`: a typed predictive model with opaque internals"]
+    #[doc = " ([`crate::model`])."]
     Model,
 }
 
@@ -85,10 +84,10 @@ pub enum ArtifactLifecycle {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    /// Closed classification of all 17 `ArtifactKind` variants. `SourceSchema`
-    /// is evidence-only and is not authority-bearing; every other variant
-    /// (including `Mapping`, `DefinedConcept`, `Labels`, `Model`, and `Law`) is
-    /// authority-bearing.
+    #[doc = " Closed classification of all 17 `ArtifactKind` variants. `SourceSchema`"]
+    #[doc = " is evidence-only and is not authority-bearing; every other variant"]
+    #[doc = " (including `Mapping`, `DefinedConcept`, `Labels`, `Model`, and `Law`) is"]
+    #[doc = " authority-bearing."]
     pub open spec fn authority_bearing(kind: ArtifactKind) -> bool {
         match kind {
             ArtifactKind::Entity
@@ -111,8 +110,8 @@ verus! {
         }
     }
 
-    /// Closed classification of all 7 `ArtifactLifecycle` variants. Only
-    /// `Approved` and `Active` grant runtime authority.
+    #[doc = " Closed classification of all 7 `ArtifactLifecycle` variants. Only"]
+    #[doc = " `Approved` and `Active` grant runtime authority."]
     pub open spec fn grants_runtime_authority(lifecycle: ArtifactLifecycle) -> bool {
         match lifecycle {
             ArtifactLifecycle::Approved | ArtifactLifecycle::Active => true,
@@ -124,8 +123,8 @@ verus! {
         }
     }
 
-    /// Exact total specification for direct catalog-write admission over all
-    /// 17 `ArtifactKind` x 7 `ArtifactLifecycle` combinations (119 cases).
+    #[doc = " Exact total specification for direct catalog-write admission over all"]
+    #[doc = " 17 `ArtifactKind` x 7 `ArtifactLifecycle` combinations (119 cases)."]
     pub open spec fn expected_direct_write(
         kind: ArtifactKind,
         lifecycle: ArtifactLifecycle,
@@ -169,12 +168,12 @@ verus! {
     {}
 }
 
-/// Returns whether the direct authoring/catalog path may persist this lifecycle.
-///
-/// Authority-bearing definitions may be drafted or proposed directly, but the
-/// Approved/Active states are reserved for the governed validation, review, and
-/// apply state machine. This function is deliberately pure so Verus verifies
-/// the exact production guard directly on this source file.
+#[doc = " Returns whether the direct authoring/catalog path may persist this lifecycle."]
+#[doc = ""]
+#[doc = " Authority-bearing definitions may be drafted or proposed directly, but the"]
+#[doc = " Approved/Active states are reserved for the governed validation, review, and"]
+#[doc = " apply state machine. This function is deliberately pure so Verus verifies"]
+#[doc = " the exact production guard directly on this source file."]
 #[must_use]
 #[allow(
     clippy::match_like_matches_macro,

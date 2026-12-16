@@ -1,10 +1,10 @@
-//! Auto-wired `RED-TEAM-1` advisory analysis and read-only obligation summary
-//! for `norn check`.
-//!
-//! Enrich admitted sets with the scoped analyses used by hosted definition
-//! planning. The top-level reports preserve the CLI output contract and the
-//! verification array retains each candidate scope. Obligation inventories
-//! come from the checker ABI.
+#![doc = " Auto-wired `RED-TEAM-1` advisory analysis and read-only obligation summary"]
+#![doc = " for `norn check`."]
+#![doc = ""]
+#![doc = " Enrich admitted sets with the scoped analyses used by hosted definition"]
+#![doc = " planning. The top-level reports preserve the CLI output contract and the"]
+#![doc = " verification array retains each candidate scope. Obligation inventories"]
+#![doc = " come from the checker ABI."]
 
 use std::collections::BTreeSet;
 
@@ -117,13 +117,13 @@ struct AdvisoryContext {
     registry: BTreeSet<norn_ir::PropertyTypeName>,
 }
 
-/// Check `artifacts_json` against `context_json` through the shared checker
-/// ABI and, when admitted, attach the `RED-TEAM-1` advisory report under
-/// `"redTeam"` and the read-only obligation summary under `"obligations"`.
-///
-/// Refused artifact sets are returned verbatim without running red-team or
-/// obligation analysis so invalid envelopes and zero-CI refusals keep their
-/// exact shape.
+#[doc = " Check `artifacts_json` against `context_json` through the shared checker"]
+#[doc = " ABI and, when admitted, attach the `RED-TEAM-1` advisory report under"]
+#[doc = " `\"redTeam\"` and the read-only obligation summary under `\"obligations\"`."]
+#[doc = ""]
+#[doc = " Refused artifact sets are returned verbatim without running red-team or"]
+#[doc = " obligation analysis so invalid envelopes and zero-CI refusals keep their"]
+#[doc = " exact shape."]
 fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(String, bool), String> {
     let report = {
         let _stage = crate::cache::stage("checker_admit");
@@ -223,8 +223,8 @@ fn attach_scope_checks(
     Ok(())
 }
 
-/// Scope reports contain result arrays, additive counts, truncation flags and
-/// fixed format tags. Never compare objects from disjoint scopes to each other.
+#[doc = " Scope reports contain result arrays, additive counts, truncation flags and"]
+#[doc = " fixed format tags. Never compare objects from disjoint scopes to each other."]
 fn merge_scope_report(total: &mut Value, next: &Value) -> Result<(), String> {
     match (total, next) {
         (slot @ Value::Null, value) => slot.clone_from(value),
@@ -249,7 +249,7 @@ fn merge_scope_report(total: &mut Value, next: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Mark `report` refused, drop its receipt and append `added` diagnostics.
+#[doc = " Mark `report` refused, drop its receipt and append `added` diagnostics."]
 pub(crate) fn refuse_report(report: &mut Value, added: Vec<Value>) {
     if let Some(object) = report.as_object_mut() {
         object.insert("admitted".to_owned(), Value::Bool(false));
@@ -270,9 +270,9 @@ pub(crate) fn refuse_report(report: &mut Value, added: Vec<Value>) {
     }
 }
 
-/// Promote `anchoring` capability and domain-anchoring findings to hard check
-/// refusals when `--strict-anchoring` (or `norn.json` `strictAnchoring: true`)
-/// is active.
+#[doc = " Promote `anchoring` capability and domain-anchoring findings to hard check"]
+#[doc = " refusals when `--strict-anchoring` (or `norn.json` `strictAnchoring: true`)"]
+#[doc = " is active."]
 fn enforce_strict_anchoring(mut output: CommandOutput) -> CommandOutput {
     if output.stdout.is_empty() {
         return output;
@@ -377,9 +377,9 @@ fn structural_duplicate_diagnostic(item: &Value) -> Value {
     })
 }
 
-/// Promote unwaived `structural.nonTrivialDuplicates` entries to hard check
-/// refusals when `--forbid-structural-duplicates` or `--strict-anchoring`
-/// (including `norn.json` `strictAnchoring: true`) is active.
+#[doc = " Promote unwaived `structural.nonTrivialDuplicates` entries to hard check"]
+#[doc = " refusals when `--forbid-structural-duplicates` or `--strict-anchoring`"]
+#[doc = " (including `norn.json` `strictAnchoring: true`) is active."]
 fn enforce_structural_duplicates(mut output: CommandOutput) -> CommandOutput {
     if output.stdout.is_empty() {
         return output;

@@ -1,18 +1,18 @@
-//! GRADE-1 in `norn check`: the `norn-checker/grades@1` sidecar beside the check report.
-//!
-//! The sidecar pins the report's receipt and is never part of it. `json` gains a
-//! top-level `grades` member, `compact` a `gradesSummary`, and `text` one summary line
-//! plus any grading finding. A finding of error severity, a protected rule whose model
-//! disagrees with the evaluator, refuses the check.
+#![doc = " GRADE-1 in `norn check`: the `norn-checker/grades@1` sidecar beside the check report."]
+#![doc = ""]
+#![doc = " The sidecar pins the report's receipt and is never part of it. `json` gains a"]
+#![doc = " top-level `grades` member, `compact` a `gradesSummary`, and `text` one summary line"]
+#![doc = " plus any grading finding. A finding of error severity, a protected rule whose model"]
+#![doc = " disagrees with the evaluator, refuses the check."]
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// Characters of the sidecar digest shown in text.
+#[doc = " Characters of the sidecar digest shown in text."]
 const DIGEST_PREFIX_LEN: usize = 12;
 
-/// The sidecar for `raw`, a check report computed from `artifacts_json` and
-/// `context_json`; `None` for a document without a receipt.
+#[doc = " The sidecar for `raw`, a check report computed from `artifacts_json` and"]
+#[doc = " `context_json`; `None` for a document without a receipt."]
 pub(crate) fn load_with_context(
     artifacts_json: &str,
     context_json: &str,
@@ -24,7 +24,7 @@ pub(crate) fn load_with_context(
     serde_json::from_str(&text).ok()
 }
 
-/// Whether the sidecar refuses the check.
+#[doc = " Whether the sidecar refuses the check."]
 pub(crate) fn refused(sidecar: &Value) -> bool {
     sidecar.get("refused").and_then(Value::as_bool) == Some(true)
 }
@@ -139,8 +139,8 @@ pub(crate) fn summary_line(summary: &Value) -> String {
     line
 }
 
-/// `raw` with the sidecar as its last top-level member, `grades`; every other byte of the
-/// report is kept.
+#[doc = " `raw` with the sidecar as its last top-level member, `grades`; every other byte of the"]
+#[doc = " report is kept."]
 pub(crate) fn with_member(raw: &str, sidecar: &Value) -> String {
     let trimmed = raw.trim_end();
     let tail = raw.get(trimmed.len()..).unwrap_or_default();

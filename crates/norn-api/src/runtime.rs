@@ -1,5 +1,5 @@
-//! Unified portable transport-free [`CellRuntime`] shared by every Norn host
-//! (`norn dev`, `norn serve`, `norn test`, and `norn-cell-rivet`).
+#![doc = " Unified portable transport-free [`CellRuntime`] shared by every Norn host"]
+#![doc = " (`norn dev`, `norn serve`, `norn test`, and `norn-cell-rivet`)."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
@@ -40,38 +40,38 @@ use crate::routes::{DefinitionsQuery, DefsResponse, get_defs};
 use crate::scope::{CellScope, ScopeQuery};
 use crate::view_routes::{NornViewRows, VIEW_PREFIX, query_view};
 
-/// Deterministic default starting timestamp (`2026-01-01T00:00:00Z`).
+#[doc = " Deterministic default starting timestamp (`2026-01-01T00:00:00Z`)."]
 pub const DEFAULT_LOCAL_CLOCK_MS: u64 = 1_767_225_600_000;
 
 const LOCAL_OWNER_ACTOR: &str = "local:owner";
 const PROVISIONED_DEFINITIONS_VERSION: u64 = 1;
 
-/// Separate startup pack layers for [`CellRuntime`].
+#[doc = " Separate startup pack layers for [`CellRuntime`]."]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LocalCellPacks<'a> {
-    /// Trusted base artifacts (`--base`) provisioned into the initial revision.
+    #[doc = " Trusted base artifacts (`--base`) provisioned into the initial revision."]
     pub base_artifacts: &'a [Box<RawValue>],
-    /// Tenant app artifacts installed via `apply_definitions`.
+    #[doc = " Tenant app artifacts installed via `apply_definitions`."]
     pub app_artifacts: &'a [Box<RawValue>],
 }
 
-/// Transport-free HTTP request passed into [`CellRuntime::dispatch`].
+#[doc = " Transport-free HTTP request passed into [`CellRuntime::dispatch`]."]
 #[derive(Debug, Clone, Default)]
 pub struct HttpRequest {
-    /// Uppercase HTTP method (`GET`, `POST`, ...).
+    #[doc = " Uppercase HTTP method (`GET`, `POST`, ...)."]
     pub method: String,
-    /// Request path without query string.
+    #[doc = " Request path without query string."]
     pub path: String,
-    /// Raw query string (without leading `?`).
+    #[doc = " Raw query string (without leading `?`)."]
     pub query: String,
-    /// Lowercase header names mapped to all values.
+    #[doc = " Lowercase header names mapped to all values."]
     pub headers: BTreeMap<String, Vec<String>>,
-    /// UTF-8 request body.
+    #[doc = " UTF-8 request body."]
     pub body: String,
 }
 
 impl HttpRequest {
-    /// First value of lowercase header `name`.
+    #[doc = " First value of lowercase header `name`."]
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
@@ -80,7 +80,7 @@ impl HttpRequest {
             .map(String::as_str)
     }
 
-    /// Join all values of lowercase header `name` with `", "` (RFC 9110).
+    #[doc = " Join all values of lowercase header `name` with `\", \"` (RFC 9110)."]
     #[must_use]
     pub fn joined_header(&self, name: &str) -> Option<String> {
         let values = self.headers.get(&name.to_ascii_lowercase())?;
@@ -94,19 +94,19 @@ impl HttpRequest {
     }
 }
 
-/// Transport-free HTTP response returned by [`CellRuntime::dispatch`].
+#[doc = " Transport-free HTTP response returned by [`CellRuntime::dispatch`]."]
 #[derive(Debug, Clone)]
 pub struct HttpResponse {
-    /// HTTP status code.
+    #[doc = " HTTP status code."]
     pub status: u16,
-    /// Response headers.
+    #[doc = " Response headers."]
     pub headers: Vec<(String, String)>,
-    /// Response body text.
+    #[doc = " Response body text."]
     pub body: String,
 }
 
 impl HttpResponse {
-    /// First value of response header `name` (case-insensitive).
+    #[doc = " First value of response header `name` (case-insensitive)."]
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
@@ -114,7 +114,7 @@ impl HttpResponse {
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
     }
-    /// Construct a JSON response with `status` and serialized `body`.
+    #[doc = " Construct a JSON response with `status` and serialized `body`."]
     #[must_use]
     pub fn json(status: u16, body: String) -> Self {
         Self {
@@ -124,7 +124,7 @@ impl HttpResponse {
         }
     }
 
-    /// Construct a JSON response from a [`Refusal`].
+    #[doc = " Construct a JSON response from a [`Refusal`]."]
     #[must_use]
     pub fn refusal(refusal: &Refusal) -> Self {
         let body = serde_json::to_string(refusal).unwrap_or_else(|_| {
@@ -133,7 +133,7 @@ impl HttpResponse {
         Self::json(refusal.status, body)
     }
 
-    /// Construct a JSON response from a sealed [`DisclosedDocument`].
+    #[doc = " Construct a JSON response from a sealed [`DisclosedDocument`]."]
     #[must_use]
     pub fn disclosed(document: &impl DisclosedDocument) -> Self {
         match serialize_disclosed(document) {
@@ -142,7 +142,7 @@ impl HttpResponse {
         }
     }
 
-    /// Construct a 405 Method Not Allowed response.
+    #[doc = " Construct a 405 Method Not Allowed response."]
     #[must_use]
     pub fn method_not_allowed(allowed: &str) -> Self {
         let refusal = Refusal::new(
@@ -157,7 +157,7 @@ impl HttpResponse {
     }
 }
 
-/// Portable, transport-free Norn cell runtime over any [`SqlEngine`].
+#[doc = " Portable, transport-free Norn cell runtime over any [`SqlEngine`]."]
 pub struct CellRuntime<E: SqlEngine> {
     host: DevHost<E>,
     clock: ManualClock,
@@ -262,9 +262,9 @@ fn provision_fresh_store<E: SqlEngine>(
     HostStore::provision_definitions(engine, model, &input, &scope.key()).map_err(Refusal::host)
 }
 
-/// Lightweight active-pack metadata (~200 B SQLite row) read before touching
-/// the 321 KB `canonical_set`, enabling O(1) cold-wake hits against
-/// [`CompiledPackRegistry`](crate::pack_registry::CompiledPackRegistry).
+#[doc = " Lightweight active-pack metadata (~200 B SQLite row) read before touching"]
+#[doc = " the 321 KB `canonical_set`, enabling O(1) cold-wake hits against"]
+#[doc = " [`CompiledPackRegistry`](crate::pack_registry::CompiledPackRegistry)."]
 fn sql_text(value: Option<&norn_cell::engine::SqlValue>) -> Option<String> {
     match value {
         Some(norn_cell::engine::SqlValue::Text(s)) => Some(s.clone()),
@@ -360,11 +360,11 @@ fn encode_apply_body(artifacts: &[Box<RawValue>], expected_version: u64) -> Stri
 }
 
 impl<E: SqlEngine> CellRuntime<E> {
-    /// Open or provision a [`CellRuntime`] over `engine` for `scope`.
-    ///
-    /// # Errors
-    /// Returns a [`Refusal`] when scope admission, store opening, pack seal,
-    /// or initial definition installation fails.
+    #[doc = " Open or provision a [`CellRuntime`] over `engine` for `scope`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns a [`Refusal`] when scope admission, store opening, pack seal,"]
+    #[doc = " or initial definition installation fails."]
     pub fn open_engine(
         engine: E,
         scope: CellScope,
@@ -411,40 +411,40 @@ impl<E: SqlEngine> CellRuntime<E> {
         Ok(runtime)
     }
 
-    /// Attach a compiled-in [`TrustedBase`] used by `POST /v1/cell:provision`.
+    #[doc = " Attach a compiled-in [`TrustedBase`] used by `POST /v1/cell:provision`."]
     #[must_use]
     pub fn with_trusted_base(mut self, base: TrustedBase) -> Self {
         self.trusted_base = Some(base);
         self
     }
 
-    /// Attach an [`IssueDisclosure`] adapter for keyed receipt handles on
-    /// Agent Self-Reporting routes (`/v1/issues*` and MCP `report_issue`).
+    #[doc = " Attach an [`IssueDisclosure`] adapter for keyed receipt handles on"]
+    #[doc = " Agent Self-Reporting routes (`/v1/issues*` and MCP `report_issue`)."]
     #[must_use]
     pub fn with_issue_disclosure(mut self, disclosure: Arc<dyn IssueDisclosure>) -> Self {
         self.issue_disclosure = Some(disclosure);
         self
     }
 
-    /// Physical scope of this cell.
+    #[doc = " Physical scope of this cell."]
     #[must_use]
     pub const fn scope(&self) -> &CellScope {
         self.host.scope()
     }
 
-    /// Underlying [`DevHost`].
+    #[doc = " Underlying [`DevHost`]."]
     #[must_use]
     pub const fn host(&self) -> &DevHost<E> {
         &self.host
     }
 
-    /// Current logical clock timestamp in epoch milliseconds.
+    #[doc = " Current logical clock timestamp in epoch milliseconds."]
     #[must_use]
     pub fn clock_ms(&self) -> u64 {
         self.clock.now().as_millis()
     }
 
-    /// Advance the logical clock by `delta_ms` milliseconds.
+    #[doc = " Advance the logical clock by `delta_ms` milliseconds."]
     #[must_use]
     pub fn advance_clock(&self, delta_ms: u64) -> u64 {
         let next = self.clock.now().as_millis().saturating_add(delta_ms);
@@ -452,42 +452,42 @@ impl<E: SqlEngine> CellRuntime<E> {
         self.clock.now().as_millis()
     }
 
-    /// Advance the logical clock monotonically to at least `target_ms`.
+    #[doc = " Advance the logical clock monotonically to at least `target_ms`."]
     #[must_use]
     pub fn advance_clock_to(&self, target_ms: u64) -> u64 {
         self.clock.advance_to(target_ms);
         self.clock.now().as_millis()
     }
 
-    /// Earliest timestamp (in epoch ms) at which any pending v2 action timer is
-    /// eligible to fire, or `None` when none is pending.
-    ///
-    /// # Errors
-    /// Store or lock failure.
+    #[doc = " Earliest timestamp (in epoch ms) at which any pending v2 action timer is"]
+    #[doc = " eligible to fire, or `None` when none is pending."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Store or lock failure."]
     pub fn next_due_timer(&self) -> Result<Option<u64>, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         crate::actions::timers::next_due(&self.host)
     }
 
-    /// Deliver up to a bounded batch of eligible due v2 action timers at the
-    /// runtime's current logical clock.
-    ///
-    /// # Errors
-    /// Store or lock failure outside individual timer delivery refusals.
+    #[doc = " Deliver up to a bounded batch of eligible due v2 action timers at the"]
+    #[doc = " runtime's current logical clock."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Store or lock failure outside individual timer delivery refusals."]
     pub fn run_due_timers(&self) -> Result<crate::actions::timers::DueWork, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         crate::actions::timers::run_due(&self.host, self.clock.now())
     }
 
-    /// Active installed definitions version, if any.
-    ///
-    /// # Errors
-    /// Store or lock failure.
+    #[doc = " Active installed definitions version, if any."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Store or lock failure."]
     pub fn active_definitions_version(&self) -> Result<Option<u64>, Refusal> {
         self.host.active_definitions_version()
     }
 
-    /// Current committed ledger head sequence number, if readable.
+    #[doc = " Current committed ledger head sequence number, if readable."]
     #[must_use]
     pub fn head_commit_seq(&self) -> Option<u64> {
         self.host
@@ -496,21 +496,21 @@ impl<E: SqlEngine> CellRuntime<E> {
             .and_then(|cell| cell.owner().read().head_commit_seq().ok())
     }
 
-    /// Active definitions version once anything beyond boot provisioning is installed.
-    ///
-    /// # Errors
-    /// Store or lock failure.
+    #[doc = " Active definitions version once anything beyond boot provisioning is installed."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Store or lock failure."]
     pub fn installed_app_definitions_version(&self) -> Result<Option<u64>, Refusal> {
         Ok(self
             .active_definitions_version()?
             .filter(|version| *version > PROVISIONED_DEFINITIONS_VERSION))
     }
 
-    /// Refresh compiled policy rules from the active definitions in the store,
-    /// reusing or interning the process-wide content-addressed [`CompiledPack`].
-    ///
-    /// # Errors
-    /// Store or lock failure.
+    #[doc = " Refresh compiled policy rules from the active definitions in the store,"]
+    #[doc = " reusing or interning the process-wide content-addressed [`CompiledPack`]."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Store or lock failure."]
     pub fn refresh_policies(&self) -> Result<(), Refusal> {
         let cell = self.host.cell()?;
         if let Some(pack) = intern_active_pack(cell.owner()) {
@@ -522,16 +522,16 @@ impl<E: SqlEngine> CellRuntime<E> {
         self.policy.refresh(cell.owner())
     }
 
-    /// Release tenant-private transient caches and shrink SQLite memory
-    /// (`PRAGMA shrink_memory`) on idle or actor sleep transitions.
+    #[doc = " Release tenant-private transient caches and shrink SQLite memory"]
+    #[doc = " (`PRAGMA shrink_memory`) on idle or actor sleep transitions."]
     pub fn shrink_memory(&self) {
         self.host.shrink_memory();
     }
 
-    /// `GET /v1/defs` / `GET /v1/definitions`.
-    ///
-    /// # Errors
-    /// Scope, authorization, or store refusal.
+    #[doc = " `GET /v1/defs` / `GET /v1/definitions`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, authorization, or store refusal."]
     pub fn get_defs(
         &self,
         query: &DefinitionsQuery,
@@ -542,10 +542,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         with_actor(actor, || get_defs(&self.host, query, actor_id))
     }
 
-    /// `POST /v1/cell/definitions:plan`.
-    ///
-    /// # Errors
-    /// Scope, authorization, checker, or live-law refusal.
+    #[doc = " `POST /v1/cell/definitions:plan`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, authorization, checker, or live-law refusal."]
     pub fn plan_definitions(
         &self,
         scope: &ScopeQuery,
@@ -559,10 +559,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
-    /// `POST /v1/cell/definitions:apply`.
-    ///
-    /// # Errors
-    /// Scope, authorization, checker, version conflict, or live-law refusal.
+    #[doc = " `POST /v1/cell/definitions:apply`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, authorization, checker, version conflict, or live-law refusal."]
     pub fn apply_definitions(
         &self,
         scope: &ScopeQuery,
@@ -579,10 +579,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         Ok(applied)
     }
 
-    /// `GET /v1/objects/{type}/{id}`.
-    ///
-    /// # Errors
-    /// Scope, authorization, or not-found refusal.
+    #[doc = " `GET /v1/objects/{type}/{id}`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, authorization, or not-found refusal."]
     pub fn get_object(
         &self,
         scope: &ScopeQuery,
@@ -598,10 +598,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
-    /// `GET /v1/objects/{type}`.
-    ///
-    /// # Errors
-    /// Scope, authorization, or invalid-query refusal.
+    #[doc = " `GET /v1/objects/{type}`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, authorization, or invalid-query refusal."]
     pub fn query_objects(
         &self,
         scope: &ScopeQuery,
@@ -617,10 +617,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
-    /// `GET /v1/views/{viewId}`.
-    ///
-    /// # Errors
-    /// Scope, authorization, or view execution refusal.
+    #[doc = " `GET /v1/views/{viewId}`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, authorization, or view execution refusal."]
     pub fn query_view(
         &self,
         scope: &ScopeQuery,
@@ -636,10 +636,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
-    /// `GET /v1/labels`.
-    ///
-    /// # Errors
-    /// Scope, authorization, or store refusal.
+    #[doc = " `GET /v1/labels`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, authorization, or store refusal."]
     pub fn get_labels(
         &self,
         query: &LabelsQuery,
@@ -650,10 +650,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         with_actor(actor, || get_labels(&self.host, query, actor_id))
     }
 
-    /// `POST /v1/issues/report`.
-    ///
-    /// # Errors
-    /// Scope, authorization, validation, receipt-binding, rate-limit, or store refusal.
+    #[doc = " `POST /v1/issues/report`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, authorization, validation, receipt-binding, rate-limit, or store refusal."]
     pub fn report_issue(
         &self,
         scope: &ScopeQuery,
@@ -675,10 +675,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
-    /// `GET /v1/issues`.
-    ///
-    /// # Errors
-    /// Scope, authorization, query-validation, or store refusal.
+    #[doc = " `GET /v1/issues`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, authorization, query-validation, or store refusal."]
     pub fn list_issues(
         &self,
         query: &ListIssuesQuery,
@@ -696,10 +696,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
-    /// `GET /v1/issues/{id}`.
-    ///
-    /// # Errors
-    /// Scope, authorization, not-found, or store refusal.
+    #[doc = " `GET /v1/issues/{id}`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, authorization, not-found, or store refusal."]
     pub fn get_issue(
         &self,
         scope: &ScopeQuery,
@@ -719,10 +719,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
-    /// `POST /v1/objects/{type}/{id}:reveal`.
-    ///
-    /// # Errors
-    /// Scope, authorization, or reveal refusal.
+    #[doc = " `POST /v1/objects/{type}/{id}:reveal`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, authorization, or reveal refusal."]
     pub fn reveal(
         &self,
         scope: &ScopeQuery,
@@ -746,7 +746,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
-    /// Dispatch a v2 action request (`/v2/actions/{id}[/capability|preflight|definitions|snapshot]`).
+    #[doc = " Dispatch a v2 action request (`/v2/actions/{id}[/capability|preflight|definitions|snapshot]`)."]
     #[cfg(not(target_arch = "wasm32"))]
     pub fn serve_v2_action(
         &self,
@@ -764,10 +764,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
-    /// Execute the same installed action as HTTP and return its typed receipt.
-    ///
-    /// # Errors
-    /// Returns the original scoped authorization, input or kernel refusal.
+    #[doc = " Execute the same installed action as HTTP and return its typed receipt."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns the original scoped authorization, input or kernel refusal."]
     pub fn call_action(
         &self,
         query: &ActionQuery,
@@ -815,7 +815,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
     }
 
-    /// Dispatch a transport-free HTTP request through the unified v2 host router.
+    #[doc = " Dispatch a transport-free HTTP request through the unified v2 host router."]
     #[must_use]
     pub fn dispatch(&self, req: &HttpRequest, actor: Option<&LocalActor>) -> HttpResponse {
         let method = req.method.as_str();
@@ -1367,10 +1367,10 @@ impl<E: SqlEngine> crate::mcp::Backend for RuntimeMcpBackend<'_, E> {
 
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 impl CellRuntime<norn_cell::engine::NativeEngine> {
-    /// Boot an in-memory native cell runtime.
-    ///
-    /// # Errors
-    /// Scope, store, or definition admission failure.
+    #[doc = " Boot an in-memory native cell runtime."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, store, or definition admission failure."]
     pub fn open_in_memory(
         scope: CellScope,
         clock_ms: u64,
@@ -1380,10 +1380,10 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
         Self::open_engine(engine, scope, clock_ms, packs, None)
     }
 
-    /// Boot or reopen a file-backed native cell runtime.
-    ///
-    /// # Errors
-    /// Scope, store, or definition admission failure.
+    #[doc = " Boot or reopen a file-backed native cell runtime."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, store, or definition admission failure."]
     pub fn open_file(
         db_path: &std::path::Path,
         scope: CellScope,
@@ -1396,10 +1396,10 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
         Self::open_engine(engine, scope, clock_ms, packs, None)
     }
 
-    /// Boot or reopen a WAL-mode durable native cell runtime.
-    ///
-    /// # Errors
-    /// Scope, store, or definition admission failure.
+    #[doc = " Boot or reopen a WAL-mode durable native cell runtime."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, store, or definition admission failure."]
     pub fn open_wal_file(
         db_path: &std::path::Path,
         scope: CellScope,
@@ -1415,10 +1415,10 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
         Self::open_engine(engine, scope, clock_ms, packs, None)
     }
 
-    /// Boot or reopen a sealed WAL-mode durable native cell runtime.
-    ///
-    /// # Errors
-    /// Scope, seal, store, or definition admission failure.
+    #[doc = " Boot or reopen a sealed WAL-mode durable native cell runtime."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Scope, seal, store, or definition admission failure."]
     pub fn open_sealed_wal_file(
         db_path: &std::path::Path,
         scope: CellScope,
@@ -1435,41 +1435,41 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
         Self::open_engine(engine, scope, clock_ms, packs, Some(policy))
     }
 
-    /// Perform an online SQLite backup from `source` to `target`.
-    ///
-    /// # Errors
-    /// Returns a host refusal if the SQLite backup fails.
+    #[doc = " Perform an online SQLite backup from `source` to `target`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns a host refusal if the SQLite backup fails."]
     pub fn backup_file(source: &std::path::Path, target: &std::path::Path) -> Result<(), Refusal> {
         let engine =
             norn_cell::engine::NativeEngine::open_read_only(source).map_err(Refusal::host)?;
         engine.backup_to_file(target).map_err(Refusal::host)
     }
 
-    /// Fold the WAL into the main database file and truncate it.
-    ///
-    /// # Errors
-    /// Returns a host refusal on checkpoint failure.
+    #[doc = " Fold the WAL into the main database file and truncate it."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns a host refusal on checkpoint failure."]
     pub fn checkpoint_wal(&self) -> Result<(), Refusal> {
         self.checkpoint_wal_truncate().map(|_stats| ())
     }
 
-    /// Run a non-blocking `PASSIVE` WAL checkpoint while the server is live,
-    /// holding only a shared definitions-epoch read lock so concurrent readers
-    /// and writers are not stalled by an exclusive epoch barrier.
-    ///
-    /// # Errors
-    /// Returns a host refusal on open transaction or `SQLite` failure.
+    #[doc = " Run a non-blocking `PASSIVE` WAL checkpoint while the server is live,"]
+    #[doc = " holding only a shared definitions-epoch read lock so concurrent readers"]
+    #[doc = " and writers are not stalled by an exclusive epoch barrier."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns a host refusal on open transaction or `SQLite` failure."]
     pub fn checkpoint_wal_passive(&self) -> Result<norn_cell::WalCheckpoint, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let cell = self.host.cell()?;
         cell.owner().checkpoint_wal_passive().map_err(Refusal::host)
     }
 
-    /// Fold the write-ahead log into the main database file and truncate it,
-    /// returning the post-checkpoint WAL frame counts.
-    ///
-    /// # Errors
-    /// Returns a host refusal on open transaction, blocking reader, or `SQLite` failure.
+    #[doc = " Fold the write-ahead log into the main database file and truncate it,"]
+    #[doc = " returning the post-checkpoint WAL frame counts."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns a host refusal on open transaction, blocking reader, or `SQLite` failure."]
     pub fn checkpoint_wal_truncate(&self) -> Result<norn_cell::WalCheckpoint, Refusal> {
         let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
         let cell = self.host.cell()?;
@@ -1489,18 +1489,18 @@ fn encode_json_result<T: serde::Serialize>(result: Result<T, Refusal>) -> HttpRe
     }
 }
 
-/// Percent-decode a URL path segment without converting `+` into space.
-///
-/// # Errors
-/// Invalid percent escape or non-UTF-8 byte sequence.
+#[doc = " Percent-decode a URL path segment without converting `+` into space."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Invalid percent escape or non-UTF-8 byte sequence."]
 pub fn percent_decode_path(raw: &str) -> Result<String, String> {
     percent_decode(raw, false)
 }
 
-/// Percent-decode a URL query component (converting `+` to space).
-///
-/// # Errors
-/// Invalid percent escape or non-UTF-8 byte sequence.
+#[doc = " Percent-decode a URL query component (converting `+` to space)."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Invalid percent escape or non-UTF-8 byte sequence."]
 pub fn percent_decode_query(raw: &str) -> Result<String, String> {
     percent_decode(raw, true)
 }
@@ -1541,7 +1541,7 @@ fn has_valid_percent_escapes(bytes: &[u8]) -> bool {
     true
 }
 
-/// Parse an HTTP query string into a key-value map.
+#[doc = " Parse an HTTP query string into a key-value map."]
 #[must_use]
 pub fn parse_query(query: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();

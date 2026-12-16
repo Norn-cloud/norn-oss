@@ -1,6 +1,6 @@
-//! `norn compile` without `--pack-json`: tenant scope from `--org`/`--env`, else
-//! from the enclosing `norn.json` `scope`, and `provenance.sourcePath` values
-//! that never carry the host's absolute filesystem prefix.
+#![doc = " `norn compile` without `--pack-json`: tenant scope from `--org`/`--env`, else"]
+#![doc = " from the enclosing `norn.json` `scope`, and `provenance.sourcePath` values"]
+#![doc = " that never carry the host's absolute filesystem prefix."]
 
 use std::path::{Component, Path, PathBuf};
 
@@ -16,7 +16,7 @@ use super::{
 
 const MISSING_SCOPE: &str = "missing --org and --env: compiled artifacts need an explicit tenant scope; pass --org <ID> --env <ID> or add scope.{orgId,environmentId} to norn.json (for example: norn compile src --org org_demo --env dev)";
 
-/// Compiles `args.path` with explicit or `norn.json` scope and returns the canonical artifact array.
+#[doc = " Compiles `args.path` with explicit or `norn.json` scope and returns the canonical artifact array."]
 pub(super) fn compile_with_project_scope(
     args: &CompileArgs,
     boundary_root: Option<&Path>,
@@ -89,7 +89,7 @@ pub(super) fn compile_with_budget(
     }
 }
 
-/// Explicit `--org`/`--env`, else the enclosing project's `norn.json` scope.
+#[doc = " Explicit `--org`/`--env`, else the enclosing project's `norn.json` scope."]
 fn resolve_scope(
     args: &CompileArgs,
     in_project: bool,
@@ -109,7 +109,7 @@ fn resolve_scope(
     }
 }
 
-/// The `provenance.sourcePath` for a POSIX display path: relative to an absolute `root` when both are absolute.
+#[doc = " The `provenance.sourcePath` for a POSIX display path: relative to an absolute `root` when both are absolute."]
 pub(super) fn provenance_source_path(display: &str, root: Option<&Path>) -> String {
     match root {
         Some(root) if root.is_absolute() && Path::new(display).is_absolute() => {
@@ -142,7 +142,7 @@ fn normalized(path: &Path) -> Vec<Component<'_>> {
     parts
 }
 
-/// `path` relative to `root` using only lexical components, as a POSIX path.
+#[doc = " `path` relative to `root` using only lexical components, as a POSIX path."]
 fn lexical_relative(path: &Path, root: &Path) -> String {
     let path_parts = normalized(path);
     let root_parts = normalized(root);

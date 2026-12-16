@@ -24,17 +24,10 @@ const OrgProps = Schema.Struct({
   display_name: Schema.String,
   plan: Schema.Literals(["free", "pro", "enterprise"]),
   status: Schema.Literals(["active", "suspended", "closed"]),
-  /** The most cells this organization may hold in `active` at once. */
   max_cells: Schema.Int,
-  /**
-   * Cells holding a quota slot (every state but `deleted`), as last recounted by
-   * `cloud.org.recount_cells`; the kernel refuses a recount that differs from the
-   * stored cells.
-   */
   active_cells: Schema.Int,
 })
 
-/** A customer organization: its plan, lifecycle and cell quota. */
 export const Organization = Norn.type({
   name: "cloud.Organization", title: "Organization", version: "0.1.0",
   properties: OrgProps,
@@ -61,7 +54,6 @@ export const Organization = Norn.type({
 
 const CellProps = Schema.Struct({
   cell_id: Schema.String,
-  /** The owning organization's `org_id` (also linked as `organization`); aggregates filter on it. */
   org_id: Schema.String,
   environment_id: Schema.String,
   region: Schema.String,
@@ -70,15 +62,9 @@ const CellProps = Schema.Struct({
   rivet_actor_id: Schema.NullOr(Schema.String),
   last_error: Schema.NullOr(Schema.String),
   provision_idempotency_key: Schema.String,
-  /**
-   * The `org_id` whose quota this cell holds, from the request until
-   * `mark_deleted` releases it (null). Kernel-derived, never the caller's; the
-   * quota aggregates count cells by it.
-   */
   quota_holder: Schema.NullOr(Schema.String),
 })
 
-/** One hosted cell of an organization, provisioned on Rivet by the reconciler. */
 export const CellInstance = Norn.type({
   name: "cloud.CellInstance", title: "Cell instance", version: "0.1.0",
   properties: CellProps,
@@ -109,14 +95,11 @@ export const CellInstance = Norn.type({
 const ApiKeyProps = Schema.Struct({
   key_id: Schema.String,
   org_id: Schema.String,
-  /** The public prefix shown to people; the secret is never stored here. */
   key_prefix: Schema.String,
-  /** Granted scopes, space-separated (`cells:read cells:write`). */
   scopes: Schema.String,
   status: Schema.Literals(["active", "revoked"]),
 })
 
-/** An organization API key, by its public prefix and scopes. */
 export const ApiKey = Norn.type({
   name: "cloud.ApiKey", title: "API key", version: "0.1.0",
   properties: ApiKeyProps,

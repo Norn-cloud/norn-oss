@@ -1,4 +1,4 @@
-//! Guard-conjunction lowering, overlap/entailment checks, and Allen interval helpers.
+#![doc = " Guard-conjunction lowering, overlap/entailment checks, and Allen interval helpers."]
 
 use std::collections::BTreeMap;
 
@@ -34,10 +34,10 @@ pub enum AllenRelation {
     Equals,
 }
 
-/// Lowers a conjunction of linear/relational integer guard atoms (`&&`) into an [`OctagonDomain`].
-///
-/// # Errors
-/// Propagates [`OctagonError`] when variable limits are exceeded.
+#[doc = " Lowers a conjunction of linear/relational integer guard atoms (`&&`) into an [`OctagonDomain`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Propagates [`OctagonError`] when variable limits are exceeded."]
 pub fn lower_guard_conjunction(expr: &str) -> Result<GuardLoweringResult, OctagonError> {
     let (mut domain, mut lowered_atoms) = (OctagonDomain::new(), 0_usize);
     let (mut unsupported_atoms, mut deferred) = (Vec::new(), Vec::new());
@@ -72,10 +72,10 @@ fn has_pinned_var(domain: &OctagonDomain, terms: &BTreeMap<String, i128>) -> boo
     })
 }
 
-/// Checks whether a guard conjunction is satisfiable over integers.
-///
-/// # Errors
-/// Propagates [`OctagonError`] when variable limits are exceeded.
+#[doc = " Checks whether a guard conjunction is satisfiable over integers."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Propagates [`OctagonError`] when variable limits are exceeded."]
 pub fn check_guard_satisfiable(expr: &str) -> Result<GuardSatResult, OctagonError> {
     let lowered = lower_guard_conjunction(expr)?;
     Ok(if !lowered.domain.is_satisfiable() {
@@ -89,18 +89,18 @@ pub fn check_guard_satisfiable(expr: &str) -> Result<GuardSatResult, OctagonErro
     })
 }
 
-/// Checks whether two decision-table guards overlap (`guard_a && guard_b` is satisfiable).
-///
-/// # Errors
-/// Propagates [`OctagonError`] when variable limits are exceeded.
+#[doc = " Checks whether two decision-table guards overlap (`guard_a && guard_b` is satisfiable)."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Propagates [`OctagonError`] when variable limits are exceeded."]
 pub fn check_guards_overlap(guard_a: &str, guard_b: &str) -> Result<GuardSatResult, OctagonError> {
     check_guard_satisfiable(&format!("{guard_a} && {guard_b}"))
 }
 
-/// Checks whether `premise` entails `conclusion` over integers.
-///
-/// # Errors
-/// Propagates [`OctagonError`] when variable limits are exceeded.
+#[doc = " Checks whether `premise` entails `conclusion` over integers."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Propagates [`OctagonError`] when variable limits are exceeded."]
 pub fn check_guard_entailment(
     premise: &str,
     conclusion: &str,
@@ -135,10 +135,10 @@ pub fn check_guard_entailment(
     })
 }
 
-/// Adds an Allen interval relation between `[a_start, a_end]` and `[b_start, b_end]`.
-///
-/// # Errors
-/// Propagates [`OctagonError`] for unknown variables.
+#[doc = " Adds an Allen interval relation between `[a_start, a_end]` and `[b_start, b_end]`."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Propagates [`OctagonError`] for unknown variables."]
 pub fn add_allen_relation(
     domain: &mut OctagonDomain,
     a_start: VarId,

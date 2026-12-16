@@ -1,4 +1,4 @@
-//! Symbolic information-flow labels and the per-program IFC summary.
+#![doc = " Symbolic information-flow labels and the per-program IFC summary."]
 
 use std::collections::BTreeSet;
 
@@ -11,13 +11,13 @@ pub use super::integrity::IntegrityLevel;
 use crate::entity_v2::object::{ObjectTypeName, PropertyId};
 use crate::marking::MarkingId;
 
-/// The reserved marking id and category: a marking under it stamps
-/// [`IntegrityLevel::Untrusted`] on every value it labels instead of adding a
-/// compartment, as `local_only` stamps residency.
+#[doc = " The reserved marking id and category: a marking under it stamps"]
+#[doc = " [`IntegrityLevel::Untrusted`] on every value it labels instead of adding a"]
+#[doc = " compartment, as `local_only` stamps residency."]
 pub const UNTRUSTED_MARKING: &str = "untrusted";
 
-/// Whether a `norn.reveal` or `norn.declassify` grant on `marking` authorizes
-/// a `Norn.endorse`: `marking` is [`UNTRUSTED_MARKING`] or a descendant.
+#[doc = " Whether a `norn.reveal` or `norn.declassify` grant on `marking` authorizes"]
+#[doc = " a `Norn.endorse`: `marking` is [`UNTRUSTED_MARKING`] or a descendant."]
 #[must_use]
 pub fn grants_endorse(marking: &str) -> bool {
     marking
@@ -25,9 +25,9 @@ pub fn grants_endorse(marking: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
-/// A concrete label on four axes: classification level, markings (the first
-/// 64 interned as `bits`, the rest by id in `overflow`), whether the value
-/// may leave its cell, and its integrity.
+#[doc = " A concrete label on four axes: classification level, markings (the first"]
+#[doc = " 64 interned as `bits`, the rest by id in `overflow`), whether the value"]
+#[doc = " may leave its cell, and its integrity."]
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -50,7 +50,7 @@ const fn trusted(level: &IntegrityLevel) -> bool {
     matches!(level, IntegrityLevel::Trusted)
 }
 
-/// A label resolved at commit time, tagged by `kind`.
+#[doc = " A label resolved at commit time, tagged by `kind`."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
@@ -62,26 +62,26 @@ pub enum LabelExpr {
     Static {
         label: LabelSet,
     },
-    /// The markings of the row `path` reads.
+    #[doc = " The markings of the row `path` reads."]
     RowMarkings {
         path: ReadPath,
     },
-    /// The markings of the links `path` traverses.
+    #[doc = " The markings of the links `path` traverses."]
     LinkMarkings {
         path: ReadPath,
     },
-    /// The least upper bound of `parts`.
+    #[doc = " The least upper bound of `parts`."]
     Join {
         parts: Vec<LabelExpr>,
     },
-    /// `label` with its integrity raised to trusted by an approved
-    /// [`super::core::Op::Endorse`]; every other axis is kept.
+    #[doc = " `label` with its integrity raised to trusted by an approved"]
+    #[doc = " [`super::core::Op::Endorse`]; every other axis is kept."]
     Endorsed {
         label: Box<LabelExpr>,
     },
 }
 
-/// A read that steers control flow at `guard`, so it taints every later write.
+#[doc = " A read that steers control flow at `guard`, so it taints every later write."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImplicitRead {
@@ -89,7 +89,7 @@ pub struct ImplicitRead {
     pub label: LabelExpr,
 }
 
-/// A [`super::core::Op::Declassify`] and the labels it lowers between.
+#[doc = " A [`super::core::Op::Declassify`] and the labels it lowers between."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeclassifySite {
@@ -99,25 +99,25 @@ pub struct DeclassifySite {
     pub to: LabelSet,
 }
 
-/// The boundary an endorsement rule names: the dual of a declassification
-/// rule. The checker and kernel verify the rule's canonical name and the
-/// action's endorse grant, not the boundary's evidence itself.
+#[doc = " The boundary an endorsement rule names: the dual of a declassification"]
+#[doc = " rule. The checker and kernel verify the rule's canonical name and the"]
+#[doc = " action's endorse grant, not the boundary's evidence itself."]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum EndorsementBoundary {
-    /// The author vouches that a schema or law validation ran on the value.
+    #[doc = " The author vouches that a schema or law validation ran on the value."]
     Schema,
-    /// The author vouches that a signature check ran over the value.
+    #[doc = " The author vouches that a signature check ran over the value."]
     Signature,
-    /// The author vouches that a human approved the value; no approval record
-    /// is read or checked.
+    #[doc = " The author vouches that a human approved the value; no approval record"]
+    #[doc = " is read or checked."]
     Approval,
 }
 
-/// A [`super::core::Op::Endorse`], the boundary that vouches for it and the
-/// label it raises to trusted.
+#[doc = " A [`super::core::Op::Endorse`], the boundary that vouches for it and the"]
+#[doc = " label it raises to trusted."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EndorseSite {
@@ -127,7 +127,7 @@ pub struct EndorseSite {
     pub from: LabelExpr,
 }
 
-/// One written property and the label of the value written.
+#[doc = " One written property and the label of the value written."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WriteSite {
@@ -137,9 +137,9 @@ pub struct WriteSite {
     pub label: LabelExpr,
 }
 
-/// The IFC summary of one program: the commit's program-counter label, the
-/// label of the write set's shape, and every write, implicit read,
-/// declassification and endorsement.
+#[doc = " The IFC summary of one program: the commit's program-counter label, the"]
+#[doc = " label of the write set's shape, and every write, implicit read,"]
+#[doc = " declassification and endorsement."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IfcSummary {
@@ -155,7 +155,7 @@ pub struct IfcSummary {
     pub endorse: Vec<EndorseSite>,
 }
 
-/// Whether a per-row result depends only on its own row.
+#[doc = " Whether a per-row result depends only on its own row."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum RowIndependence {
@@ -164,12 +164,12 @@ pub enum RowIndependence {
     Unknown,
 }
 
-/// Confidential atomic outcome markings for a typed v2 action.
-///
-/// When empty (the default), the action's commit-versus-refusal outcome is a
-/// public sink. When non-empty, the listed markings protect the commit/refusal
-/// bit: uncleared callers receive a uniform opaque acknowledgement while
-/// cleared principals observe the true outcome and affected state.
+#[doc = " Confidential atomic outcome markings for a typed v2 action."]
+#[doc = ""]
+#[doc = " When empty (the default), the action's commit-versus-refusal outcome is a"]
+#[doc = " public sink. When non-empty, the listed markings protect the commit/refusal"]
+#[doc = " bit: uncleared callers receive a uniform opaque acknowledgement while"]
+#[doc = " cleared principals observe the true outcome and affected state."]
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -177,13 +177,13 @@ pub enum RowIndependence {
 pub struct ConfidentialOutcome(pub Vec<MarkingId>);
 
 impl ConfidentialOutcome {
-    /// Whether this action declares a confidential outcome sink.
+    #[doc = " Whether this action declares a confidential outcome sink."]
     #[must_use]
     pub const fn is_confidential(&self) -> bool {
         !self.0.is_empty()
     }
 
-    /// The markings protecting the commit-versus-refusal bit.
+    #[doc = " The markings protecting the commit-versus-refusal bit."]
     #[must_use]
     pub fn markings(&self) -> &[MarkingId] {
         &self.0

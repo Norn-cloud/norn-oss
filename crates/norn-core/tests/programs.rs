@@ -1,5 +1,5 @@
-//! Seeded well-typed program generator, Core IR builders, and the typed vectors of
-//! `core-vectors.json` (`@name` programs, `$key` case bindings, shorthand ops).
+#![doc = " Seeded well-typed program generator, Core IR builders, and the typed vectors of"]
+#![doc = " `core-vectors.json` (`@name` programs, `$key` case bindings, shorthand ops)."]
 use norn_core::{CoreEnv, Dec as CoreDec, Value};
 use norn_ir::v2::core::{
     BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, Param, ReadPath, ReadSource,
@@ -447,7 +447,7 @@ fn pick_i128(src: &mut Src, lo: i128, hi: i128, with_zero: bool) -> i128 {
         _ => lo + (u128::from(src.next()) % (hi - lo + 1) as u128) as i128,
     }
 }
-/// A value of `ty`, biased to its bounds.
+#[doc = " A value of `ty`, biased to its bounds."]
 pub fn value_of(src: &mut Src, ty: &CoreType) -> Value {
     match ty {
         CoreType::Bool => Value::Bool(src.flip()),
@@ -484,7 +484,7 @@ pub fn rows(raw: &Json) -> &[Json] {
 pub fn text(raw: &Json) -> &str {
     raw.as_str().unwrap()
 }
-/// A JSON number, or a decimal string for values past `f64`/`i64` precision.
+#[doc = " A JSON number, or a decimal string for values past `f64`/`i64` precision."]
 pub fn number<T: FromStr>(raw: &Json) -> T
 where
     T::Err: Debug,
@@ -492,7 +492,7 @@ where
     let digits = raw.as_str().map_or_else(|| raw.to_string(), str::to_owned);
     digits.parse().unwrap()
 }
-/// A decimal string, or a `[mantissa, scale]` pair.
+#[doc = " A decimal string, or a `[mantissa, scale]` pair."]
 pub fn dec_of(raw: &Json) -> CoreDec {
     raw.as_str().map_or_else(
         || CoreDec::new(number(&raw[0]), number(&raw[1])).unwrap(),

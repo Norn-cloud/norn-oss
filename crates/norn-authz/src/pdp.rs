@@ -1,18 +1,18 @@
-//! The Cedar PDP and the AND rule.
-//!
-//! A request is allowed only when **all** of these hold:
-//!
-//! 1. the request is well formed and carries an explicit scope;
-//! 2. **capability**: some scoped capability grant matches exactly
-//!    ([`crate::CapabilityGrant`], evaluated by Cedar over the grant set);
-//! 3. **delegation (Biscuit slot)**: the principal acts directly; any
-//!    presented token denies until Biscuit verification lands;
-//! 4. **access**: the admitted `AccessIR` policy set permits the request.
-//!
-//! Every error (malformed input, schema mismatch, evaluation error) denies.
-//! Cedar itself is default-deny with forbid-overrides-permit. The kernel calls
-//! this PDP on every request (`norn_kernel::authz`); the gateway is never the
-//! trust boundary.
+#![doc = " The Cedar PDP and the AND rule."]
+#![doc = ""]
+#![doc = " A request is allowed only when **all** of these hold:"]
+#![doc = ""]
+#![doc = " 1. the request is well formed and carries an explicit scope;"]
+#![doc = " 2. **capability**: some scoped capability grant matches exactly"]
+#![doc = "    ([`crate::CapabilityGrant`], evaluated by Cedar over the grant set);"]
+#![doc = " 3. **delegation (Biscuit slot)**: the principal acts directly; any"]
+#![doc = "    presented token denies until Biscuit verification lands;"]
+#![doc = " 4. **access**: the admitted `AccessIR` policy set permits the request."]
+#![doc = ""]
+#![doc = " Every error (malformed input, schema mismatch, evaluation error) denies."]
+#![doc = " Cedar itself is default-deny with forbid-overrides-permit. The kernel calls"]
+#![doc = " this PDP on every request (`norn_kernel::authz`); the gateway is never the"]
+#![doc = " trust boundary."]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
@@ -44,27 +44,27 @@ static ACTOR_NAME: OnceLock<Option<EntityTypeName>> = OnceLock::new();
 static ROLE_NAME: OnceLock<Option<EntityTypeName>> = OnceLock::new();
 static ACTION_NAME: OnceLock<Option<EntityTypeName>> = OnceLock::new();
 
-/// Why the PDP denied. The decision is the contract; the reason is for audit.
+#[doc = " Why the PDP denied. The decision is the contract; the reason is for audit."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DenyReason {
-    /// Malformed request (empty or wildcard identity, reserved attribute).
+    #[doc = " Malformed request (empty or wildcard identity, reserved attribute)."]
     InvalidRequest,
-    /// No request scope.
+    #[doc = " No request scope."]
     AbsentScope,
-    /// No capability grant matches.
+    #[doc = " No capability grant matches."]
     Capability,
-    /// A delegated token was presented (unsupported until Biscuit lands).
+    #[doc = " A delegated token was presented (unsupported until Biscuit lands)."]
     Delegation,
-    /// The `AccessIR` policies do not permit the request.
+    #[doc = " The `AccessIR` policies do not permit the request."]
     Access,
-    /// The request could not be evaluated against the access schema (for
-    /// example an entity that does not conform), or evaluation errored.
+    #[doc = " The request could not be evaluated against the access schema (for"]
+    #[doc = " example an entity that does not conform), or evaluation errored."]
     AccessError,
 }
 
 impl DenyReason {
-    /// Stable code.
+    #[doc = " Stable code."]
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
@@ -78,70 +78,70 @@ impl DenyReason {
     }
 }
 
-/// The PDP's decision.
+#[doc = " The PDP's decision."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PdpDecision {
-    /// Every conjunct of the AND rule holds.
+    #[doc = " Every conjunct of the AND rule holds."]
     Allow,
-    /// At least one conjunct fails (the first failing one is named).
+    #[doc = " At least one conjunct fails (the first failing one is named)."]
     Deny(DenyReason),
 }
 
 impl PdpDecision {
-    /// Whether the request is allowed.
+    #[doc = " Whether the request is allowed."]
     #[must_use]
     pub const fn is_allow(self) -> bool {
         matches!(self, Self::Allow)
     }
 }
 
-/// Outcome of one conjunct in the PDP's ordered authorization path.
+#[doc = " Outcome of one conjunct in the PDP's ordered authorization path."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConjunctOutcome {
-    /// The conjunct passed.
+    #[doc = " The conjunct passed."]
     Allow,
-    /// The conjunct denied the request.
+    #[doc = " The conjunct denied the request."]
     Deny,
-    /// The conjunct could not be evaluated safely.
+    #[doc = " The conjunct could not be evaluated safely."]
     Error,
-    /// The production path stopped before evaluating this conjunct.
+    #[doc = " The production path stopped before evaluating this conjunct."]
     NotEvaluated,
 }
 
-/// An `AccessIR` policy that Cedar reports as contributing to its decision.
+#[doc = " An `AccessIR` policy that Cedar reports as contributing to its decision."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeterminingPolicy {
-    /// Exact Cedar policy id used by the admitted policy set.
+    #[doc = " Exact Cedar policy id used by the admitted policy set."]
     pub cedar_policy_id: String,
-    /// Source `AccessIR` policy id, when the Cedar id maps to a compiled rule.
+    #[doc = " Source `AccessIR` policy id, when the Cedar id maps to a compiled rule."]
     pub policy_id: Option<String>,
-    /// Source `AccessIR` rule id, when the Cedar id maps to a compiled rule.
+    #[doc = " Source `AccessIR` rule id, when the Cedar id maps to a compiled rule."]
     pub rule_id: Option<String>,
 }
 
-/// Decision and diagnostics from one evaluation of the production PDP path.
+#[doc = " Decision and diagnostics from one evaluation of the production PDP path."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PdpExplanation {
-    /// The same fail-closed decision returned by [`Pdp::decide`].
+    #[doc = " The same fail-closed decision returned by [`Pdp::decide`]."]
     pub decision: PdpDecision,
-    /// Request shape and explicit-scope admission.
+    #[doc = " Request shape and explicit-scope admission."]
     pub scope: ConjunctOutcome,
-    /// Scoped capability-grant conjunct.
+    #[doc = " Scoped capability-grant conjunct."]
     pub capability: ConjunctOutcome,
-    /// Direct/delegated-principal envelope.
+    #[doc = " Direct/delegated-principal envelope."]
     pub delegation: ConjunctOutcome,
-    /// Admitted AccessIR/Cedar conjunct.
+    #[doc = " Admitted AccessIR/Cedar conjunct."]
     pub access: ConjunctOutcome,
-    /// Cedar policies that contributed to the access decision.
+    #[doc = " Cedar policies that contributed to the access decision."]
     pub determining_policies: Vec<DeterminingPolicy>,
-    /// Cedar evaluation errors or request-lowering diagnostics.
+    #[doc = " Cedar evaluation errors or request-lowering diagnostics."]
     pub diagnostics: Vec<String>,
-    /// Typed entitlement evidence and shadow-mode comparison.
+    #[doc = " Typed entitlement evidence and shadow-mode comparison."]
     pub entitlement_evaluation: EntitlementEvaluation,
 }
 
-/// The policy decision point: admitted `AccessIR` policies plus the
-/// compiled capability grants of one authorization epoch.
+#[doc = " The policy decision point: admitted `AccessIR` policies plus the"]
+#[doc = " compiled capability grants of one authorization epoch."]
 #[derive(Debug, Clone)]
 pub struct Pdp {
     access: ValidatedPolicySet,
@@ -150,14 +150,14 @@ pub struct Pdp {
 }
 
 impl Pdp {
-    /// Build a PDP from an admitted policy set and the current grants.
-    ///
-    /// # Errors
-    ///
-    /// `authz.grant.invalid` for a malformed grant (empty or wildcard
-    /// subject, scope dimension, session, or capability), or a schema or
-    /// policy code if a grant cannot be compiled. The caller must deny while
-    /// it has no PDP.
+    #[doc = " Build a PDP from an admitted policy set and the current grants."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " `authz.grant.invalid` for a malformed grant (empty or wildcard"]
+    #[doc = " subject, scope dimension, session, or capability), or a schema or"]
+    #[doc = " policy code if a grant cannot be compiled. The caller must deny while"]
+    #[doc = " it has no PDP."]
     pub fn new(access: ValidatedPolicySet, grants: &[CapabilityGrant]) -> Result<Self, AuthzError> {
         Ok(Self {
             access,
@@ -166,29 +166,29 @@ impl Pdp {
         })
     }
 
-    /// The admitted policy set, retained when refreshing capability grants.
+    #[doc = " The admitted policy set, retained when refreshing capability grants."]
     #[must_use]
     pub const fn policy_set(&self) -> &ValidatedPolicySet {
         &self.access
     }
 
-    /// Attach a trusted immutable entitlement snapshot to this PDP. A later
-    /// per-call snapshot passed to `decide_with_entitlements` or
-    /// `explain_with_entitlements` replaces these rows for that evaluation.
+    #[doc = " Attach a trusted immutable entitlement snapshot to this PDP. A later"]
+    #[doc = " per-call snapshot passed to `decide_with_entitlements` or"]
+    #[doc = " `explain_with_entitlements` replaces these rows for that evaluation."]
     #[must_use]
     pub fn with_entitlements(mut self, entitlements: Vec<EntitlementInput>) -> Self {
         self.entitlements = entitlements;
         self
     }
 
-    /// Decide one request under the AND rule. Never errors: anything that
-    /// cannot be evaluated is a denial.
+    #[doc = " Decide one request under the AND rule. Never errors: anything that"]
+    #[doc = " cannot be evaluated is a denial."]
     #[must_use]
     pub fn decide(&self, request: &AccessRequest) -> PdpDecision {
         self.decide_with_entitlements(request, &self.entitlements)
     }
 
-    /// Decide with one trusted immutable entitlement snapshot.
+    #[doc = " Decide with one trusted immutable entitlement snapshot."]
     #[must_use]
     pub fn decide_with_entitlements(
         &self,
@@ -200,9 +200,9 @@ impl Pdp {
         })
     }
 
-    /// Decide one request against explicit `grants` (replacing this PDP's
-    /// compiled grants for this evaluation), using the exact same fail-closed
-    /// grant validation and AND rule as [`Pdp::new`] + [`Pdp::decide`].
+    #[doc = " Decide one request against explicit `grants` (replacing this PDP's"]
+    #[doc = " compiled grants for this evaluation), using the exact same fail-closed"]
+    #[doc = " grant validation and AND rule as [`Pdp::new`] + [`Pdp::decide`]."]
     #[must_use]
     pub fn decide_with_grants(
         &self,
@@ -214,8 +214,8 @@ impl Pdp {
         })
     }
 
-    /// Decide one request against a single unbound, session-less scoped grant
-    /// without allocating a [`CapabilityGrant`] or [`Pdp`].
+    #[doc = " Decide one request against a single unbound, session-less scoped grant"]
+    #[doc = " without allocating a [`CapabilityGrant`] or [`Pdp`]."]
     #[must_use]
     pub fn decide_with_direct_grant(
         &self,
@@ -268,16 +268,16 @@ impl Pdp {
         )
     }
 
-    /// Explain one request using the same ordered, fail-closed path as
-    /// [`Pdp::decide`]. Later conjuncts remain [`ConjunctOutcome::NotEvaluated`]
-    /// after an earlier conjunct denies, matching production short-circuiting.
+    #[doc = " Explain one request using the same ordered, fail-closed path as"]
+    #[doc = " [`Pdp::decide`]. Later conjuncts remain [`ConjunctOutcome::NotEvaluated`]"]
+    #[doc = " after an earlier conjunct denies, matching production short-circuiting."]
     #[must_use]
     pub fn explain(&self, request: &AccessRequest) -> PdpExplanation {
         self.explain_with_entitlements(request, &self.entitlements)
     }
 
-    /// Explain one request against a trusted immutable entitlement snapshot.
-    /// The supplied snapshot replaces the optional builder snapshot.
+    #[doc = " Explain one request against a trusted immutable entitlement snapshot."]
+    #[doc = " The supplied snapshot replaces the optional builder snapshot."]
     #[must_use]
     pub fn explain_with_entitlements(
         &self,
@@ -356,10 +356,10 @@ impl Pdp {
         explanation
     }
 
-    /// Explain whether `request`'s principal may use a marking action for one
-    /// exact marking id. The ordinary PDP path evaluates the same scoped
-    /// capability and `AccessIR` conjuncts against a synthetic `norn.Marking`
-    /// resource, so marking checks retain the production fail-closed behavior.
+    #[doc = " Explain whether `request`'s principal may use a marking action for one"]
+    #[doc = " exact marking id. The ordinary PDP path evaluates the same scoped"]
+    #[doc = " capability and `AccessIR` conjuncts against a synthetic `norn.Marking`"]
+    #[doc = " resource, so marking checks retain the production fail-closed behavior."]
     #[must_use]
     pub fn explain_marking(
         &self,
@@ -371,8 +371,8 @@ impl Pdp {
         self.explain(&request)
     }
 
-    /// Decide one exact marking action using the same scoped PDP path as
-    /// [`Self::explain_marking`].
+    #[doc = " Decide one exact marking action using the same scoped PDP path as"]
+    #[doc = " [`Self::explain_marking`]."]
     #[must_use]
     pub fn decide_marking(
         &self,
@@ -628,10 +628,10 @@ enum AttributeMode<'a> {
     Resource,
 }
 
-/// Pre-decision checks, the reserved `scope`
-/// attribute, and target consistency: a commit binding must name the same
-/// action and resource the access conjunct evaluates, so a grant bound to one
-/// target can never authorize another.
+#[doc = " Pre-decision checks, the reserved `scope`"]
+#[doc = " attribute, and target consistency: a commit binding must name the same"]
+#[doc = " action and resource the access conjunct evaluates, so a grant bound to one"]
+#[doc = " target can never authorize another."]
 fn is_well_formed(request: &AccessRequest) -> bool {
     let principal = &request.principal;
     is_exact_value(&principal.subject_id)

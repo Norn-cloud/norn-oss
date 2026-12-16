@@ -1,64 +1,64 @@
-//! Source-hash proof manifest and trusted-base log.
-//!
-//! Each [`ProofManifestEntry`] records one verified proof root: the SHA-256 of
-//! its source when it was proved, the tool that proved it, the axioms the
-//! verdict trusts and any unstable flags it ran with. [`TrustedBaseLog::audit`]
-//! fails closed when a root's source changed without re-proving, a flag taints
-//! a verdict, or a root is unrecorded.
+#![doc = " Source-hash proof manifest and trusted-base log."]
+#![doc = ""]
+#![doc = " Each [`ProofManifestEntry`] records one verified proof root: the SHA-256 of"]
+#![doc = " its source when it was proved, the tool that proved it, the axioms the"]
+#![doc = " verdict trusts and any unstable flags it ran with. [`TrustedBaseLog::audit`]"]
+#![doc = " fails closed when a root's source changed without re-proving, a flag taints"]
+#![doc = " a verdict, or a root is unrecorded."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// One verified proof root and the trusted base its verdict rests on.
+#[doc = " One verified proof root and the trusted base its verdict rests on."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProofManifestEntry {
-    /// Repository-relative path of the proof root.
+    #[doc = " Repository-relative path of the proof root."]
     pub module: String,
-    /// Lower-case hex SHA-256 of the root's bytes when it was proved.
+    #[doc = " Lower-case hex SHA-256 of the root's bytes when it was proved."]
     pub source_sha256: String,
     pub tool: String,
     pub tool_version: String,
-    /// Axioms and trusted external items the verdict assumes.
+    #[doc = " Axioms and trusted external items the verdict assumes."]
     pub axioms: Vec<String>,
-    /// Unstable or unsound-by-default flags the proof ran with.
+    #[doc = " Unstable or unsound-by-default flags the proof ran with."]
     pub unstable_flags: Vec<String>,
 }
 
-/// The proof roots a set of verdicts rests on, sorted by module.
+#[doc = " The proof roots a set of verdicts rests on, sorted by module."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrustedBaseLog {
     pub entries: Vec<ProofManifestEntry>,
 }
 
-/// One reason a [`TrustedBaseLog`] does not match the current sources.
+#[doc = " One reason a [`TrustedBaseLog`] does not match the current sources."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManifestFinding {
-    /// Entries are not strictly sorted by module (or repeat one).
+    #[doc = " Entries are not strictly sorted by module (or repeat one)."]
     Unsorted { module: String },
-    /// The recorded hash is not 64 lower-case hex digits.
+    #[doc = " The recorded hash is not 64 lower-case hex digits."]
     MalformedHash { module: String },
-    /// The root's current source differs from the proved source, or is gone.
+    #[doc = " The root's current source differs from the proved source, or is gone."]
     StaleSource { module: String },
-    /// The proof ran with unstable flags.
+    #[doc = " The proof ran with unstable flags."]
     Tainted { module: String },
-    /// A current proof root has no entry.
+    #[doc = " A current proof root has no entry."]
     Unrecorded { module: String },
 }
 
-/// Lower-case hex SHA-256 of `bytes`.
+#[doc = " Lower-case hex SHA-256 of `bytes`."]
 #[must_use]
 pub fn source_sha256(bytes: &[u8]) -> String {
     norn_canonical::hex::encode(&Sha256::digest(bytes))
 }
 
 impl TrustedBaseLog {
-    /// Compare the log with `current`, the lower-case hex SHA-256 of every
-    /// current proof root keyed by module. An empty result means every root
-    /// is recorded, unchanged since it was proved, and untainted.
+    #[doc = " Compare the log with `current`, the lower-case hex SHA-256 of every"]
+    #[doc = " current proof root keyed by module. An empty result means every root"]
+    #[doc = " is recorded, unchanged since it was proved, and untainted."]
     #[must_use]
     pub fn audit(&self, current: &BTreeMap<String, String>) -> Vec<ManifestFinding> {
         let mut findings = Vec::new();

@@ -1,4 +1,4 @@
-//! Generic MCP boundary; catalogs are IR and execution remains backend-owned.
+#![doc = " Generic MCP boundary; catalogs are IR and execution remains backend-owned."]
 use crate::refusal::Refusal;
 use norn_ir::{McpTool, RuntimeObject, RuntimeValue};
 use serde::{Deserialize, Serialize};
@@ -7,26 +7,26 @@ use utoipa::ToSchema;
 use utoipa::openapi::Type;
 use utoipa::openapi::schema::{Object, ObjectBuilder, SchemaType};
 
-/// The backend's unchanged payload and failure classification.
+#[doc = " The backend's unchanged payload and failure classification."]
 pub struct CallOutput {
-    /// Shared checker report, action receipt, or other existing backend output.
+    #[doc = " Shared checker report, action receipt, or other existing backend output."]
     pub value: RuntimeValue,
-    /// Whether the backend refused the task.
+    #[doc = " Whether the backend refused the task."]
     pub is_error: bool,
 }
-/// Implemented by the human operation's service, never by a permission evaluator in a client.
+#[doc = " Implemented by the human operation's service, never by a permission evaluator in a client."]
 pub trait Backend {
-    /// Accept an authorized call for asynchronous completion on the host.
-    /// Returning true transfers responsibility for the reply to the backend.
+    #[doc = " Accept an authorized call for asynchronous completion on the host."]
+    #[doc = " Returning true transfers responsibility for the reply to the backend."]
     fn defer(&mut self, _id: &RuntimeValue, _name: &str, _arguments: &RuntimeObject) -> bool {
         false
     }
 
-    /// Dispatch through the same authorized implementation used by human callers.
-    ///
-    /// # Errors
-    /// The backend's already-projected shared refusal. Metadata is untrusted
-    /// request context (for example retry identity), never a disclosure grant.
+    #[doc = " Dispatch through the same authorized implementation used by human callers."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " The backend's already-projected shared refusal. Metadata is untrusted"]
+    #[doc = " request context (for example retry identity), never a disclosure grant."]
     fn call(
         &mut self,
         name: &str,
@@ -34,11 +34,11 @@ pub trait Backend {
         metadata: RuntimeObject,
     ) -> Result<CallOutput, Refusal>;
 }
-/// MCP revisions this boundary speaks, newest first. `initialize` answers
-/// with the client's revision when it is listed here, else the newest.
+#[doc = " MCP revisions this boundary speaks, newest first. `initialize` answers"]
+#[doc = " with the client's revision when it is listed here, else the newest."]
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
-/// One connection over a fixed, authorized catalog snapshot.
+#[doc = " One connection over a fixed, authorized catalog snapshot."]
 pub struct Session {
     tools: Vec<McpTool>,
     digest: String,
@@ -49,8 +49,8 @@ pub struct Session {
 #[derive(Deserialize)]
 struct Request {
     jsonrpc: String,
-    /// Absent for notifications (`None`); present `"id": null` decodes as `Some(RuntimeValue::Null)`
-    /// so `Session::handle` rejects it with `-32600` instead of silently treating it as a notification.
+    #[doc = " Absent for notifications (`None`); present `\"id\": null` decodes as `Some(RuntimeValue::Null)`"]
+    #[doc = " so `Session::handle` rejects it with `-32600` instead of silently treating it as a notification."]
     #[serde(default, deserialize_with = "deserialize_present_id")]
     id: Option<RuntimeValue>,
     method: String,
@@ -253,11 +253,11 @@ fn protocol_error(id: RuntimeValue, code: i32, refusal: Refusal) -> Result<Strin
     )
 }
 impl Session {
-    /// Bind generated tool IR to the server's scope, actor and definition revision.
-    /// MCP-CATALOG-1: cursor reuse requires this entire binding and catalog to agree.
-    ///
-    /// # Errors
-    /// Duplicate/empty names, absent descriptions, or non-object input schemas.
+    #[doc = " Bind generated tool IR to the server's scope, actor and definition revision."]
+    #[doc = " MCP-CATALOG-1: cursor reuse requires this entire binding and catalog to agree."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Duplicate/empty names, absent descriptions, or non-object input schemas."]
     pub fn new(mut tools: Vec<McpTool>, binding: &str) -> Result<Self, Refusal> {
         if binding.trim().is_empty() {
             return Err(Refusal::invalid(
@@ -300,43 +300,43 @@ impl Session {
             instructions: None,
         })
     }
-    /// The catalog's tools, in name order.
+    #[doc = " The catalog's tools, in name order."]
     #[must_use]
     pub fn tools(&self) -> &[McpTool] {
         &self.tools
     }
-    /// MCP-CATALOG-1's digest of the binding and the catalog.
+    #[doc = " MCP-CATALOG-1's digest of the binding and the catalog."]
     #[must_use]
     pub fn digest(&self) -> &str {
         &self.digest
     }
-    /// A stateless Streamable HTTP request: each POST is answered on its own
-    /// over the catalog the server rebuilt for it, so no handshake state is
-    /// carried between requests. The transport checks `MCP-Protocol-Version`.
+    #[doc = " A stateless Streamable HTTP request: each POST is answered on its own"]
+    #[doc = " over the catalog the server rebuilt for it, so no handshake state is"]
+    #[doc = " carried between requests. The transport checks `MCP-Protocol-Version`."]
     #[must_use]
     pub fn stateless(mut self) -> Self {
         self.initialized = true;
         self
     }
-    /// Capabilities the server declares beside `tools` (for example
-    /// `resources`, or an `extensions` map); `tools` itself stays the catalog's.
+    #[doc = " Capabilities the server declares beside `tools` (for example"]
+    #[doc = " `resources`, or an `extensions` map); `tools` itself stays the catalog's."]
     #[must_use]
     pub fn with_capabilities(mut self, capabilities: RuntimeObject) -> Self {
         self.capabilities = capabilities;
         self.capabilities.remove("tools");
         self
     }
-    /// Plain-language guidance `initialize` returns for the model.
+    #[doc = " Plain-language guidance `initialize` returns for the model."]
     #[must_use]
     pub fn with_instructions(mut self, instructions: impl Into<String>) -> Self {
         self.instructions = Some(instructions.into());
         self
     }
-    /// Handle one bounded JSON-RPC message without converting exact arguments through floats.
-    /// Notifications never execute a tool. No transport-side authorization is inferred.
-    ///
-    /// # Errors
-    /// Serialization failure; protocol and backend refusals otherwise stay on the wire.
+    #[doc = " Handle one bounded JSON-RPC message without converting exact arguments through floats."]
+    #[doc = " Notifications never execute a tool. No transport-side authorization is inferred."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Serialization failure; protocol and backend refusals otherwise stay on the wire."]
     pub fn handle(
         &mut self,
         source: &str,
@@ -498,11 +498,11 @@ impl Session {
         }
         response(id, "result", RuntimeValue::Object(result))
     }
-    /// Read the same bounded catalog snapshot used by MCP discovery.
-    /// MCP-CATALOG-1: human services and MCP share tool IR, digests and cursors.
-    ///
-    /// # Errors
-    /// Invalid page bounds, malformed cursors, or a changed authority/revision binding.
+    #[doc = " Read the same bounded catalog snapshot used by MCP discovery."]
+    #[doc = " MCP-CATALOG-1: human services and MCP share tool IR, digests and cursors."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Invalid page bounds, malformed cursors, or a changed authority/revision binding."]
     pub fn catalog(
         &self,
         cursor: Option<&str>,
@@ -538,19 +538,19 @@ impl Session {
     }
 }
 
-/// `POST /v1/mcp`: one JSON-RPC 2.0 message of the Model Context Protocol,
-/// over its stateless Streamable HTTP transport. The tool catalog is not
-/// listed here: `tools/list` returns it, projected from what the cell declares.
+#[doc = " `POST /v1/mcp`: one JSON-RPC 2.0 message of the Model Context Protocol,"]
+#[doc = " over its stateless Streamable HTTP transport. The tool catalog is not"]
+#[doc = " listed here: `tools/list` returns it, projected from what the cell declares."]
 #[derive(Debug, ToSchema)]
 pub struct McpMessage {
-    /// Always `2.0`.
+    #[doc = " Always `2.0`."]
     pub jsonrpc: String,
-    /// A string or number; absent for a notification, which is answered 202.
+    #[doc = " A string or number; absent for a notification, which is answered 202."]
     #[schema(schema_with = request_id_schema, required = false)]
     pub id: Option<RuntimeValue>,
-    /// `initialize`, `ping`, `tools/list`, `tools/call` or a notification.
+    #[doc = " `initialize`, `ping`, `tools/list`, `tools/call` or a notification."]
     pub method: String,
-    /// The method's parameters; `tools/call` takes `name`, `arguments` and `_meta`.
+    #[doc = " The method's parameters; `tools/call` takes `name`, `arguments` and `_meta`."]
     #[schema(schema_with = params_schema, required = false)]
     pub params: Option<RuntimeValue>,
 }
@@ -577,39 +577,39 @@ fn result_schema() -> Object {
     )
 }
 
-/// The JSON-RPC 2.0 reply to one [`McpMessage`] that carried an id.
+#[doc = " The JSON-RPC 2.0 reply to one [`McpMessage`] that carried an id."]
 #[derive(Debug, ToSchema)]
 pub struct McpReply {
-    /// Always `2.0`.
+    #[doc = " Always `2.0`."]
     pub jsonrpc: String,
-    /// The request's id.
+    #[doc = " The request's id."]
     #[schema(schema_with = request_id_schema)]
     pub id: RuntimeValue,
-    /// The method's result. A tool's refusal is a result with `isError: true`
-    /// whose `structuredContent` is the route's own refusal.
+    #[doc = " The method's result. A tool's refusal is a result with `isError: true`"]
+    #[doc = " whose `structuredContent` is the route's own refusal."]
     #[schema(schema_with = result_schema, required = false)]
     pub result: Option<RuntimeValue>,
-    /// A protocol error: malformed message, unknown method or tool.
+    #[doc = " A protocol error: malformed message, unknown method or tool."]
     #[schema(required = false)]
     pub error: Option<McpError>,
 }
 
-/// A JSON-RPC protocol error, carrying the shared refusal as its data.
+#[doc = " A JSON-RPC protocol error, carrying the shared refusal as its data."]
 #[derive(Debug, ToSchema)]
 pub struct McpError {
-    /// The JSON-RPC error code.
+    #[doc = " The JSON-RPC error code."]
     pub code: i32,
-    /// The refusal's message.
+    #[doc = " The refusal's message."]
     pub message: String,
-    /// The refusal.
+    #[doc = " The refusal."]
     pub data: Refusal,
 }
 
-/// `POST /v1/mcp`: one Model Context Protocol message (JSON-RPC 2.0) over
-/// stateless Streamable HTTP; `tools/list` is the caller's tool catalog.
-///
-/// # Errors
-/// Serialization failure; protocol and backend refusals stay on the wire.
+#[doc = " `POST /v1/mcp`: one Model Context Protocol message (JSON-RPC 2.0) over"]
+#[doc = " stateless Streamable HTTP; `tools/list` is the caller's tool catalog."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Serialization failure; protocol and backend refusals stay on the wire."]
 #[utoipa::path(post, path = "/v1/mcp", params(crate::scope::ScopeQuery), request_body = McpMessage, responses((status = 200, description = "The JSON-RPC reply. `tools/list` is the catalog of the caller's tools; a tool call answers with the route's own document or refusal.", body = McpReply), (status = 202, description = "A notification was accepted; there is no body."), (status = 400, description = "The request was refused as invalid.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied.", body = Refusal), (status = 405, description = "The request was refused: the route takes POST.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
 pub fn post_message(
     session: &mut Session,
@@ -619,10 +619,10 @@ pub fn post_message(
     session.handle(message, backend)
 }
 
-/// Concise MCP session guidance advertising structured agent self-reporting.
+#[doc = " Concise MCP session guidance advertising structured agent self-reporting."]
 pub const ISSUE_MCP_INSTRUCTIONS: &str = "Use report_issue with a prior receiptId to flag silent tool breakage or dead-end refusals without free text.";
 
-/// Structured runtime guidance entries for Agent Self-Reporting refusal codes.
+#[doc = " Structured runtime guidance entries for Agent Self-Reporting refusal codes."]
 pub const ISSUE_RUNTIME_GUIDANCE: &[(&str, &str, &str)] = &[
     (
         crate::issue_routes::codes::RECEIPT_UNKNOWN,
@@ -641,13 +641,13 @@ pub const ISSUE_RUNTIME_GUIDANCE: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Project the Agent Self-Reporting V1 `report_issue` MCP tool schema.
-///
-/// Strictly structured: `additionalProperties: false`, zero free-text fields,
-/// server-side receipt binding over `POST /v1/issues/report`.
-///
-/// # Errors
-/// Host serialization error if the static tool schema fails to decode.
+#[doc = " Project the Agent Self-Reporting V1 `report_issue` MCP tool schema."]
+#[doc = ""]
+#[doc = " Strictly structured: `additionalProperties: false`, zero free-text fields,"]
+#[doc = " server-side receipt binding over `POST /v1/issues/report`."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Host serialization error if the static tool schema fails to decode."]
 pub fn report_issue_tool() -> Result<McpTool, Refusal> {
     use crate::issue_routes::{
         MAX_ARTIFACT_ID_BYTES, MAX_CALLER_MODEL_BYTES, MAX_RECEIPT_ID_BYTES, MAX_TOOL_BYTES,

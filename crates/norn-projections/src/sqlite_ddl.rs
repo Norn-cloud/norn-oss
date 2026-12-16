@@ -83,7 +83,7 @@ pub struct ObjectTable {
     pub parent: Option<ObjectTypeName>,
     pub columns: Vec<PropertyColumn>,
     pub has_overflow: bool,
-    /// Key tables owned by this subtype for keys with inherited components.
+    #[doc = " Key tables owned by this subtype for keys with inherited components."]
     pub subtype_keys: Vec<SubtypeKeyTable>,
     pub statements: Vec<String>,
 }
@@ -95,7 +95,7 @@ impl ObjectTable {
     }
 }
 
-/// A subtype's scoped identity key spanning its physical inheritance tables.
+#[doc = " A subtype's scoped identity key spanning its physical inheritance tables."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubtypeKeyTable {
     pub key: KeyName,

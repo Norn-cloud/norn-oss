@@ -1,8 +1,8 @@
-//! Process-local memoisation of structural admission, with explicit global checks.
-//!
-//! Local jobs read one complete normalized envelope. Every set check retains a
-//! whole-set closure: name lookup, absent references and new writers are inputs.
-//! This cache does not discharge Challenge goals or create solver evidence.
+#![doc = " Process-local memoisation of structural admission, with explicit global checks."]
+#![doc = ""]
+#![doc = " Local jobs read one complete normalized envelope. Every set check retains a"]
+#![doc = " whole-set closure: name lookup, absent references and new writers are inputs."]
+#![doc = " This cache does not discharge Challenge goals or create solver evidence."]
 use std::collections::BTreeMap;
 
 use norn_ir::ArtifactEnvelope;
@@ -11,32 +11,32 @@ use serde_json::json;
 use crate::obligations::{ChallengeError, exact_artifact_digest, exact_commitment};
 use crate::{Diagnostic, EntityArtifactSetContext};
 
-/// Why a job's unchanged structural evidence is available in this run.
+#[doc = " Why a job's unchanged structural evidence is available in this run."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvidenceOrigin {
-    /// The checker executed this job, including on extraction failure.
+    #[doc = " The checker executed this job, including on extraction failure."]
     Rechecked,
-    /// Exact closure identity of evidence retained from an earlier admission.
+    #[doc = " Exact closure identity of evidence retained from an earlier admission."]
     ReusedFromDigest(String),
 }
 
-/// Structural evidence provenance; never a proof or an assurance promotion.
+#[doc = " Structural evidence provenance; never a proof or an assurance promotion."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobEvidence {
-    /// Artifact id for a local job, or `None` for all global set checks.
+    #[doc = " Artifact id for a local job, or `None` for all global set checks."]
     pub artifact_id: Option<String>,
-    /// Exact closure digest; absent when extraction failed.
+    #[doc = " Exact closure digest; absent when extraction failed."]
     pub closure_digest: Option<String>,
-    /// Reuse versus execution in this admission.
+    #[doc = " Reuse versus execution in this admission."]
     pub origin: EvidenceOrigin,
 }
 
-/// Ordinary findings and a separate audit of job execution/reuse.
+#[doc = " Ordinary findings and a separate audit of job execution/reuse."]
 #[derive(Debug, Clone)]
 pub struct Admission {
-    /// Identical findings, in identical order, to the full structural checker.
+    #[doc = " Identical findings, in identical order, to the full structural checker."]
     pub findings: Vec<Diagnostic>,
-    /// Only jobs actually consumed by this admission; removed jobs disappear.
+    #[doc = " Only jobs actually consumed by this admission; removed jobs disappear."]
     pub evidence: Vec<JobEvidence>,
 }
 
@@ -46,11 +46,11 @@ struct Entry {
     findings: Vec<Diagnostic>,
 }
 
-/// A trusted controller's structural evidence cache, limited to the current set.
-///
-/// Tool digest must identify the complete executing checker/solver build. Policy
-/// and assumptions are immutable for this cache; create a new cache on change.
-/// Stored diagnostics are private and cannot be supplied by an untrusted worker.
+#[doc = " A trusted controller's structural evidence cache, limited to the current set."]
+#[doc = ""]
+#[doc = " Tool digest must identify the complete executing checker/solver build. Policy"]
+#[doc = " and assumptions are immutable for this cache; create a new cache on change."]
+#[doc = " Stored diagnostics are private and cannot be supplied by an untrusted worker."]
 pub struct AdmissionCache {
     profile: String,
     local: BTreeMap<String, Entry>,
@@ -59,8 +59,8 @@ pub struct AdmissionCache {
 }
 
 impl AdmissionCache {
-    /// Bind the executing implementation, policy and assumptions. These are exact
-    /// bytes, not display labels; no portable proof identity is minted here.
+    #[doc = " Bind the executing implementation, policy and assumptions. These are exact"]
+    #[doc = " bytes, not display labels; no portable proof identity is minted here."]
     #[must_use]
     pub fn new(tool_sha256: &[u8; 32], policy: &str, assumptions: &str) -> Self {
         Self {
@@ -73,9 +73,9 @@ impl AdmissionCache {
         }
     }
 
-    /// Execute exactly the changed/new local jobs and all affected global jobs.
-    /// Input digests are reconstructed, so callers cannot under-report edits.
-    /// Extraction failure discards prior evidence and runs the full checker.
+    #[doc = " Execute exactly the changed/new local jobs and all affected global jobs."]
+    #[doc = " Input digests are reconstructed, so callers cannot under-report edits."]
+    #[doc = " Extraction failure discards prior evidence and runs the full checker."]
     pub fn check(
         &mut self,
         artifacts: &[ArtifactEnvelope],

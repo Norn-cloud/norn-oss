@@ -1,4 +1,4 @@
-//! `RivetEngine`: [`SqlEngine`] over one Rivet actor's embedded `SQLite`.
+#![doc = " `RivetEngine`: [`SqlEngine`] over one Rivet actor's embedded `SQLite`."]
 
 use std::cell::RefCell;
 use std::time::Duration;
@@ -10,10 +10,10 @@ use tokio::runtime::Handle;
 
 const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Tables the host platform keeps in the actor's own database.
+#[doc = " Tables the host platform keeps in the actor's own database."]
 pub const PLATFORM_TABLE_GLOBS: &[&str] = &["_rivet*", "__rivet*", "_norn_host_*"];
 
-/// One actor's `SQLite`, driven synchronously from its dedicated cell thread.
+#[doc = " One actor's `SQLite`, driven synchronously from its dedicated cell thread."]
 pub struct RivetEngine {
     db: SqliteDb,
     runtime: Handle,
@@ -31,7 +31,7 @@ impl std::fmt::Debug for RivetEngine {
 }
 
 impl RivetEngine {
-    /// Construct an engine over `db` blocking on `runtime` (called from the cell thread).
+    #[doc = " Construct an engine over `db` blocking on `runtime` (called from the cell thread)."]
     #[must_use]
     pub fn new(db: SqliteDb, runtime: Handle) -> Self {
         Self {
@@ -43,7 +43,7 @@ impl RivetEngine {
         }
     }
 
-    /// Attach an optional checkpoint key (`NORN_CHECKPOINT_KEY`).
+    #[doc = " Attach an optional checkpoint key (`NORN_CHECKPOINT_KEY`)."]
     #[must_use]
     pub const fn with_checkpoint_key(mut self, key: Option<norn_cell::CheckpointKey>) -> Self {
         self.checkpoint_key = key;

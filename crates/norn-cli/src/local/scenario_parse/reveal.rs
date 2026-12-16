@@ -1,4 +1,4 @@
-//! Strict parser for declarative `"op": "reveal"` scenario steps.
+#![doc = " Strict parser for declarative `\"op\": \"reveal\"` scenario steps."]
 
 use norn_ir::RuntimeObject;
 

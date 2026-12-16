@@ -6,17 +6,11 @@ from pathlib import Path
 
 
 def python_comments(path):
-    markdown = False
     with path.open("rb") as stream:
         for token in tokenize.tokenize(stream.readline):
             if token.type != tokenize.COMMENT:
-                if token.type not in {tokenize.NL, tokenize.NEWLINE}:
-                    markdown = False
                 continue
-            text = token.string
-            if text in {"# %%", "# %% [markdown]"}:
-                markdown = text.endswith("[markdown]")
-            elif not markdown and not re.fullmatch(r"# noqa: [A-Z]+[0-9]+(?:, [A-Z]+[0-9]+)*", text):
+            if token.string != "# %%" and not re.fullmatch(r"# noqa: [A-Z]+[0-9]+(?:, [A-Z]+[0-9]+)*", token.string):
                 yield token.start[0]
 
 
@@ -31,8 +25,7 @@ def model_comments(path):
         pos = match.end()
         if match[0].startswith('"'):
             continue
-        if not (lean and match[0] == block and text.startswith(("!", "-"), pos)):
-            yield text.count("\n", 0, match.start()) + 1
+        yield text.count("\n", 0, match.start()) + 1
         if match[0] == line:
             pos = text.find("\n", pos)
             if pos < 0:
@@ -68,7 +61,7 @@ def main():
             continue
         if not path.is_symlink() and path.is_file():
             for line in scan(path):
-                print(f"{path}:{line}: remove the non-doc comment", file=sys.stderr)
+                print(f"{path}:{line}: remove the source comment", file=sys.stderr)
                 failed = True
     return int(failed)
 

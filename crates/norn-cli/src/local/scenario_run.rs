@@ -1,5 +1,5 @@
-//! Invocation-local boot inputs, raw-input fast-path cache (`test_inputs`), and
-//! parallel preparation/execution for the unconfined `norn test` CLI.
+#![doc = " Invocation-local boot inputs, raw-input fast-path cache (`test_inputs`), and"]
+#![doc = " parallel preparation/execution for the unconfined `norn test` CLI."]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -80,8 +80,8 @@ fn scenario_has_external_step_io(scenario: &Scenario) -> bool {
         .any(|step| matches!(step, ScenarioStep::Plan(_) | ScenarioStep::Apply(_)))
 }
 
-/// A scenario's boot key includes scope, start time, and the compiled base/app/retained
-/// digests. Steps that can read additional files execute normally.
+#[doc = " A scenario's boot key includes scope, start time, and the compiled base/app/retained"]
+#[doc = " digests. Steps that can read additional files execute normally."]
 fn outcome_key<'a>(
     scenario: &'a Scenario,
     boot: &'a BootPlan,
@@ -343,7 +343,7 @@ fn run_parallel(scenarios: &[Scenario], plans: &mut [BootPlan], outcomes: &mut [
     });
 }
 
-/// Unconfined `norn test` entry point with raw-input fast-path cache (`test_inputs`).
+#[doc = " Unconfined `norn test` entry point with raw-input fast-path cache (`test_inputs`)."]
 pub(super) fn run_unconfined_test(args: &TestArgs, files: &[PathBuf]) -> CommandOutput {
     let mut raw_files: Vec<(&Path, String)> = Vec::with_capacity(files.len());
     for file in files {

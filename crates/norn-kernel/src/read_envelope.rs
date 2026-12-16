@@ -1,5 +1,5 @@
-//! READ-LOCAL-1: a frontier belongs to one cell/world and one pinned context.
-//! Tokens describe read evidence; they are not authorization grants or global snapshots.
+#![doc = " READ-LOCAL-1: a frontier belongs to one cell/world and one pinned context."]
+#![doc = " Tokens describe read evidence; they are not authorization grants or global snapshots."]
 
 use crate::authz::CommitBinding;
 use crate::read_token_check::{
@@ -8,51 +8,51 @@ use crate::read_token_check::{
 use norn_ir::cell_id::CellId;
 use serde::{Deserialize, Serialize};
 
-/// One cell's local frontier, never a network snapshot vector.
+#[doc = " One cell's local frontier, never a network snapshot vector."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalFrontier {
-    /// Durable logical cell identity.
+    #[doc = " Durable logical cell identity."]
     pub cell: CellId,
-    /// Bound execution world.
+    #[doc = " Bound execution world."]
     pub world: String,
-    /// Revision in this cell's commit order.
+    #[doc = " Revision in this cell's commit order."]
     pub revision: u64,
 }
 
-/// Retained definitions used to interpret the answer.
+#[doc = " Retained definitions used to interpret the answer."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DefinitionPin {
-    /// Local installed-definition generation, zero for the initial model.
+    #[doc = " Local installed-definition generation, zero for the initial model."]
     pub version: u64,
-    /// Semantic model digest.
+    #[doc = " Semantic model digest."]
     pub model_hash: String,
-    /// Checker admission receipt, when installed definitions retain one.
+    #[doc = " Checker admission receipt, when installed definitions retain one."]
     pub admission_receipt: Option<String>,
 }
 
-/// Existing [`CommitBinding`] pins, copied without creating another authority model.
+#[doc = " Existing [`CommitBinding`] pins, copied without creating another authority model."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuthorityPin {
-    /// Authorized action.
+    #[doc = " Authorized action."]
     pub action_id: String,
-    /// Resource type.
+    #[doc = " Resource type."]
     pub resource_kind: String,
-    /// Resource identity.
+    #[doc = " Resource identity."]
     pub resource_id: String,
-    /// Resource artifact version.
+    #[doc = " Resource artifact version."]
     pub artifact_version: Option<String>,
-    /// Policy identity.
+    #[doc = " Policy identity."]
     pub policy_id: String,
-    /// Policy generation.
+    #[doc = " Policy generation."]
     pub policy_version: String,
-    /// Resource generation.
+    #[doc = " Resource generation."]
     pub resource_version: String,
-    /// Existing authorization epoch.
+    #[doc = " Existing authorization epoch."]
     pub authorization_epoch: String,
-    /// Policy evaluation time.
+    #[doc = " Policy evaluation time."]
     pub evaluated_at_logical_time: String,
 }
 
@@ -72,79 +72,79 @@ impl From<&CommitBinding> for AuthorityPin {
     }
 }
 
-/// Whole context compared when reusing an answer or token.
+#[doc = " Whole context compared when reusing an answer or token."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReadContext {
-    /// Single-entry local frontier.
+    #[doc = " Single-entry local frontier."]
     pub frontier: LocalFrontier,
-    /// Exact interpretation pins.
+    #[doc = " Exact interpretation pins."]
     pub definition_pin: DefinitionPin,
-    /// Existing policy/resource/epoch binding.
+    #[doc = " Existing policy/resource/epoch binding."]
     pub authority_pin: AuthorityPin,
 }
 
-/// Whether the declared local question was fully answered.
+#[doc = " Whether the declared local question was fully answered."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Completeness {
-    /// Complete for this local question and authorized projection.
+    #[doc = " Complete for this local question and authorized projection."]
     Complete,
-    /// Some requested local coverage is missing.
+    #[doc = " Some requested local coverage is missing."]
     Partial,
 }
 
-/// Freshness relative to the declared local context.
+#[doc = " Freshness relative to the declared local context."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReadSemantics {
-    /// Exact at the envelope's local frontier.
+    #[doc = " Exact at the envelope's local frontier."]
     Exact,
-    /// Retained answer at its stated frontier; no currentness claim.
+    #[doc = " Retained answer at its stated frontier; no currentness claim."]
     Stale,
 }
 
-/// Consumer's required semantics.
+#[doc = " Consumer's required semantics."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadRequirement {
-    /// Require complete, exact local evidence.
+    #[doc = " Require complete, exact local evidence."]
     Exact,
-    /// Permit explicitly stale or partial evidence at its stated context.
+    #[doc = " Permit explicitly stale or partial evidence at its stated context."]
     AllowStale,
 }
 
-/// Explicit read-envelope version.
+#[doc = " Explicit read-envelope version."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadFormat {
-    /// First single-cell read envelope.
+    #[doc = " First single-cell read envelope."]
     #[serde(rename = "norn.cell.read/v1")]
     V1,
 }
 
-/// Descriptive read token; possession grants no access.
+#[doc = " Descriptive read token; possession grants no access."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReadToken {
-    /// Wire contract version.
+    #[doc = " Wire contract version."]
     pub format: ReadFormat,
-    /// Whole local context, also retained for stale answers.
+    #[doc = " Whole local context, also retained for stale answers."]
     pub context: ReadContext,
-    /// Coverage of the declared question.
+    #[doc = " Coverage of the declared question."]
     pub completeness: Completeness,
-    /// Exact versus explicitly stale semantics.
+    #[doc = " Exact versus explicitly stale semantics."]
     pub semantics: ReadSemantics,
 }
 
-/// The token cannot satisfy the requested context or semantics.
+#[doc = " The token cannot satisfy the requested context or semantics."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("read token context or exactness requirement does not match")]
 pub struct ReadTokenMismatch;
 
 impl ReadToken {
-    /// Compare every context pin against trusted expected server context.
-    ///
-    /// # Errors
-    /// Any context mismatch, or stale/incomplete evidence where exact is required.
+    #[doc = " Compare every context pin against trusted expected server context."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Any context mismatch, or stale/incomplete evidence where exact is required."]
     pub fn validate(
         &self,
         expected: &ReadContext,
@@ -175,12 +175,12 @@ impl ReadToken {
     }
 }
 
-/// A result with one explicitly local frontier and its interpretation/authority pins.
+#[doc = " A result with one explicitly local frontier and its interpretation/authority pins."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReadEnvelope<T> {
-    /// Versioned local evidence and semantics.
+    #[doc = " Versioned local evidence and semantics."]
     pub token: ReadToken,
-    /// Authorized answer to the declared local question.
+    #[doc = " Authorized answer to the declared local question."]
     pub value: T,
 }

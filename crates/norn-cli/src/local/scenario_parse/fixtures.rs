@@ -1,4 +1,4 @@
-//! Parsing of question steps and principal attributes for `norn test` scenarios.
+#![doc = " Parsing of question steps and principal attributes for `norn test` scenarios."]
 
 use norn_ir::RuntimeValue;
 

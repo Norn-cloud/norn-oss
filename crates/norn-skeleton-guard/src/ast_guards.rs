@@ -1,5 +1,5 @@
-//! Single-pass production AST guard covering security, determinism, wire, money,
-//! raw JSON bytes, kernel system record sync, and config syntax lints.
+#![doc = " Single-pass production AST guard covering security, determinism, wire, money,"]
+#![doc = " raw JSON bytes, kernel system record sync, and config syntax lints."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};

@@ -1,4 +1,4 @@
-//! Minimal helper retained for `red_team::sod::v2_creators`.
+#![doc = " Minimal helper retained for `red_team::sod::v2_creators`."]
 
 use std::collections::BTreeSet;
 

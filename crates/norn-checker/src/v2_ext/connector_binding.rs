@@ -1,11 +1,11 @@
-//! Static admission of v2 connector-to-Function bindings
-//! (`extensions["norn.v2/1.0.0"].action.commands[].functionBinding`).
-//!
-//! Verifies that every bound connector command pins a well-formed manifest,
-//! execution profile, dispatch authority, positive deadline, supported
-//! freshness policy, declared bindings, a matching receiving action declaring
-//! `acceptReceipt`, and (when claiming `operationKeyIdempotent` or naming a
-//! `toolBinding`) a qualified provider deduplication contract.
+#![doc = " Static admission of v2 connector-to-Function bindings"]
+#![doc = " (`extensions[\"norn.v2/1.0.0\"].action.commands[].functionBinding`)."]
+#![doc = ""]
+#![doc = " Verifies that every bound connector command pins a well-formed manifest,"]
+#![doc = " execution profile, dispatch authority, positive deadline, supported"]
+#![doc = " freshness policy, declared bindings, a matching receiving action declaring"]
+#![doc = " `acceptReceipt`, and (when claiming `operationKeyIdempotent` or naming a"]
+#![doc = " `toolBinding`) a qualified provider deduplication contract."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,8 +35,8 @@ struct ConnectorInfo {
     has_command_idempotency: bool,
 }
 
-/// Check every v2 `action.commands[].functionBinding` in `candidates` against
-/// the full artifact `pool` (`base ∪ candidates`).
+#[doc = " Check every v2 `action.commands[].functionBinding` in `candidates` against"]
+#[doc = " the full artifact `pool` (`base ∪ candidates`)."]
 pub(super) fn check(
     candidates: &[(&ArtifactEnvelope, Value)],
     pool: &[&ArtifactEnvelope],

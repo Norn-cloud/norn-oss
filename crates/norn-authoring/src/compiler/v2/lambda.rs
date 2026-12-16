@@ -1,9 +1,9 @@
-//! Pure lambdas: one parameter and either an expression body or a block of
-//! `const` bindings ending in one `return`. The parameter is a plain
-//! identifier (`ctx`, a row alias) or, for `decide`, a destructured context
-//! (`({ input, vault, today }) => ...`) whose names resolve exactly as
-//! `ctx.<name>` does. Anything else (async, defaults, rest parameters, nested
-//! patterns, statements with effects) is refused.
+#![doc = " Pure lambdas: one parameter and either an expression body or a block of"]
+#![doc = " `const` bindings ending in one `return`. The parameter is a plain"]
+#![doc = " identifier (`ctx`, a row alias) or, for `decide`, a destructured context"]
+#![doc = " (`({ input, vault, today }) => ...`) whose names resolve exactly as"]
+#![doc = " `ctx.<name>` does. Anything else (async, defaults, rest parameters, nested"]
+#![doc = " patterns, statements with effects) is refused."]
 
 use std::collections::BTreeMap;
 
@@ -14,34 +14,34 @@ use super::anf::flatten;
 use super::syntax::Scope;
 use crate::compiler::types::CompileError;
 
-/// The parameter name of a destructured context: never a source identifier.
+#[doc = " The parameter name of a destructured context: never a source identifier."]
 pub(super) const DESTRUCTURED: &str = "{ctx}";
 
-/// One parsed lambda.
+#[doc = " One parsed lambda."]
 pub(super) struct Lambda {
-    /// The arrow function node.
+    #[doc = " The arrow function node."]
     pub(super) node: P<Node>,
-    /// The parameter name (`ctx`, or the row alias), or [`DESTRUCTURED`].
+    #[doc = " The parameter name (`ctx`, or the row alias), or [`DESTRUCTURED`]."]
     pub(super) param: &'static str,
-    /// Destructured context names: local name to `ctx` member.
+    #[doc = " Destructured context names: local name to `ctx` member."]
     pub(super) members: BTreeMap<&'static str, &'static str>,
-    /// Block-local `const` initializers by name.
+    #[doc = " Block-local `const` initializers by name."]
     pub(super) locals: BTreeMap<&'static str, P<Node>>,
-    /// The returned expression.
+    #[doc = " The returned expression."]
     pub(super) result: P<Node>,
 }
 
-/// A pure two-parameter `(acc, elem) => expression` fold step.
+#[doc = " A pure two-parameter `(acc, elem) => expression` fold step."]
 pub(super) struct Step {
-    /// The arrow function node.
+    #[doc = " The arrow function node."]
     pub(super) node: P<Node>,
-    /// The accumulator and element parameter names.
+    #[doc = " The accumulator and element parameter names."]
     pub(super) params: [&'static str; 2],
-    /// The step expression.
+    #[doc = " The step expression."]
     pub(super) result: P<Node>,
 }
 
-/// Parses `input` as a pure single-parameter arrow function.
+#[doc = " Parses `input` as a pure single-parameter arrow function."]
 pub(super) fn lambda(scope: &Scope, input: P<Node>) -> Result<Lambda, CompileError> {
     let (node, params, body) = arrow(scope, input, 1)?;
     let [param] = params.as_slice() else {
@@ -67,7 +67,7 @@ pub(super) fn lambda(scope: &Scope, input: P<Node>) -> Result<Lambda, CompileErr
     })
 }
 
-/// Parses `input` as a pure `(acc, elem) => expression` fold step.
+#[doc = " Parses `input` as a pure `(acc, elem) => expression` fold step."]
 pub(super) fn step(scope: &Scope, input: P<Node>) -> Result<Step, CompileError> {
     let (node, params, body) = arrow(scope, input, 2)?;
     let [acc, elem] = params.as_slice() else {
@@ -132,7 +132,7 @@ fn arrow(scope: &Scope, input: P<Node>, arity: usize) -> Result<Arrow, CompileEr
     Ok((node, params, body))
 }
 
-/// `{ input, vault: v }`: each local name and the context member it binds.
+#[doc = " `{ input, vault: v }`: each local name and the context member it binds."]
 fn destructured(pattern: P<Node>) -> Result<BTreeMap<&'static str, &'static str>, CompileError> {
     let mut out = BTreeMap::new();
     for &element in pattern.as_binding_pattern().elements().nodes() {
@@ -210,8 +210,8 @@ fn block(
         .ok_or_else(|| refused(*last, "return the decided value"))
 }
 
-/// The `ctx`-relative members `node` reads: `ctx.a.b`, or `a.b` and bare `a`
-/// for a destructured member `a`.
+#[doc = " The `ctx`-relative members `node` reads: `ctx.a.b`, or `a.b` and bare `a`"]
+#[doc = " for a destructured member `a`."]
 pub(super) fn ctx_path(
     param: &str,
     members: &BTreeMap<&'static str, &'static str>,
@@ -230,12 +230,12 @@ pub(super) fn ctx_path(
 }
 
 impl Lambda {
-    /// The `ctx`-relative members `node` reads, if it is a context path.
+    #[doc = " The `ctx`-relative members `node` reads, if it is a context path."]
     pub(super) fn ctx_path(&self, node: P<Node>) -> Option<Vec<&'static str>> {
         ctx_path(self.param, &self.members, node)
     }
 
-    /// Every context path the body reads in value position, with its node.
+    #[doc = " Every context path the body reads in value position, with its node."]
     pub(super) fn ctx_paths(&self) -> Vec<(Vec<&'static str>, P<Node>)> {
         let mut out = Vec::new();
         let mut pending: Vec<P<Node>> = self.locals.values().copied().collect();
@@ -265,7 +265,7 @@ impl Lambda {
     }
 }
 
-/// Every `<ctx>.input.<name>` the lambda reads, first use per name.
+#[doc = " Every `<ctx>.input.<name>` the lambda reads, first use per name."]
 pub(super) fn input_uses(lambda: &Lambda) -> BTreeMap<&'static str, P<Node>> {
     let mut out = BTreeMap::new();
     for (path, node) in lambda.ctx_paths() {

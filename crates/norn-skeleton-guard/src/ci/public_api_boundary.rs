@@ -1,7 +1,7 @@
-//! Public API boundary checks for the expression engine.
-//!
-//! No `zen-*` type may appear in the public API of `norn-expr`;
-//! any external `pub use` in these crates also fails.
+#![doc = " Public API boundary checks for the expression engine."]
+#![doc = ""]
+#![doc = " No `zen-*` type may appear in the public API of `norn-expr`;"]
+#![doc = " any external `pub use` in these crates also fails."]
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -40,7 +40,7 @@ fn exposes_zen(line: &str) -> bool {
     false
 }
 
-/// Returns the offending lines in `cargo public-api --simplified` output.
+#[doc = " Returns the offending lines in `cargo public-api --simplified` output."]
 pub fn find_violations(api: &str) -> Result<Vec<&str>, String> {
     Ok(api.lines().filter(|line| exposes_zen(line)).collect())
 }
@@ -66,7 +66,7 @@ fn run_public_api(root: &Path, toolchain: &str, krate: &str) -> Result<String, S
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Runs `norn-gate public-api-boundary [--toolchain NAME]`.
+#[doc = " Runs `norn-gate public-api-boundary [--toolchain NAME]`."]
 pub fn run(root: &Path, toolchain: Option<&str>) -> Result<bool, String> {
     let toolchain = toolchain.unwrap_or(DEFAULT_TOOLCHAIN);
     let mut stdout = io::stdout().lock();

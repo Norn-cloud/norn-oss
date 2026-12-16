@@ -1,31 +1,30 @@
-//! K6 idempotency replay decision, the pure core of `action_commit::replay`.
-//!
-//! Verus checks slot classification and disposition given an identity comparison.
-//! Decoding, equality and the caller's early return remain outside the proof.
-
+#![doc = " K6 idempotency replay decision, the pure core of `action_commit::replay`."]
+#![doc = ""]
+#![doc = " Verus checks slot classification and disposition given an identity comparison."]
+#![doc = " Decoding, equality and the caller's early return remain outside the proof."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// The identity of a call that an idempotency key binds: the action, the
-/// target object, the call's input, the actor, and the writer-closure binding.
+#[doc = " The identity of a call that an idempotency key binds: the action, the"]
+#[doc = " target object, the call's input, the actor, and the writer-closure binding."]
 pub(crate) struct CallIdentity<A, O, I, B> {
-    /// The action.
+    #[doc = " The action."]
     pub(crate) action: A,
-    /// The target object.
+    #[doc = " The target object."]
     pub(crate) object: O,
-    /// The call's input, as supplied (not the derived effective input).
+    #[doc = " The call's input, as supplied (not the derived effective input)."]
     pub(crate) input: I,
-    /// The actor.
+    #[doc = " The actor."]
     pub(crate) actor: A,
-    /// TXN-RULE-1 writer-closure binding, if any.
+    #[doc = " TXN-RULE-1 writer-closure binding, if any."]
     pub(crate) rule_binding: B,
 }
 
-/// Whether a recorded call and a new call are the same call: every
-/// component of their identity is equal. Any other difference, including a
-/// different input, is a different call.
+#[doc = " Whether a recorded call and a new call are the same call: every"]
+#[doc = " component of their identity is equal. Any other difference, including a"]
+#[doc = " different input, is a different call."]
 pub(crate) fn same_call<A: PartialEq, O: PartialEq, I: PartialEq, B: PartialEq>(
     recorded: &CallIdentity<A, O, I, B>,
     call: &CallIdentity<A, O, I, B>,
@@ -37,13 +36,13 @@ pub(crate) fn same_call<A: PartialEq, O: PartialEq, I: PartialEq, B: PartialEq>(
         && recorded.rule_binding == call.rule_binding
 }
 
-/// A call record that can say whether it binds the same call as another.
+#[doc = " A call record that can say whether it binds the same call as another."]
 pub(crate) trait RecordedCall {
-    /// Whether `self`, as recorded, binds the same call as `call`.
+    #[doc = " Whether `self`, as recorded, binds the same call as `call`."]
     fn same_call(&self, call: &Self) -> bool;
 }
 
-/// Whether an idempotency slot can be used or decoded.
+#[doc = " Whether an idempotency slot can be used or decoded."]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum ReplaySlot {
     Empty,
@@ -83,7 +82,7 @@ verus! {
     {}
 }
 
-/// Version zero is reserved for keys that were never written.
+#[doc = " Version zero is reserved for keys that were never written."]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     replay_slot_matches(version, has_values, r),
 ))]
@@ -95,29 +94,29 @@ pub(crate) const fn classify_replay_slot(version: u64, has_values: bool) -> Repl
     }
 }
 
-/// What an idempotency key holds.
+#[doc = " What an idempotency key holds."]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Recorded<R> {
-    /// Nothing was committed under the key.
+    #[doc = " Nothing was committed under the key."]
     Empty,
-    /// A deleted or invalid record.
+    #[doc = " A deleted or invalid record."]
     Unreadable,
-    /// The committed call's record.
+    #[doc = " The committed call's record."]
     Record(R),
 }
 
-/// What a repeated idempotency key decides.
+#[doc = " What a repeated idempotency key decides."]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum ReplayDecision<R> {
-    /// Nothing was committed under the key: run the call.
+    #[doc = " Nothing was committed under the key: run the call."]
     Fresh,
-    /// The same call was committed: return its recorded outcome, commit nothing.
+    #[doc = " The same call was committed: return its recorded outcome, commit nothing."]
     Replay(R),
-    /// The key was used for another call, or its record is unreadable.
+    #[doc = " The key was used for another call, or its record is unreadable."]
     Conflict,
 }
 
-/// Decide a call against what its idempotency key holds.
+#[doc = " Decide a call against what its idempotency key holds."]
 pub(crate) fn decide_replay<R: RecordedCall>(recorded: Recorded<R>, call: &R) -> ReplayDecision<R> {
     let same = matches!(&recorded, Recorded::Record(record) if record.same_call(call));
     disposition(recorded, same)

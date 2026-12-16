@@ -1,9 +1,9 @@
-//! Collision-safe allocation for declared business naming series.
-//!
-//! A generated identifier and its counter are prepared together and written
-//! through one [`CellHost::commit`]. Counter reads are guarded by the same
-//! compare-and-swap as the created object and action receipt, so a refused or
-//! losing concurrent create consumes no number.
+#![doc = " Collision-safe allocation for declared business naming series."]
+#![doc = ""]
+#![doc = " A generated identifier and its counter are prepared together and written"]
+#![doc = " through one [`CellHost::commit`]. Counter reads are guarded by the same"]
+#![doc = " compare-and-swap as the created object and action receipt, so a refused or"]
+#![doc = " losing concurrent create consumes no number."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -21,27 +21,27 @@ use crate::cell_host::{
 };
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 
-/// The kernel-owned store type for one committed naming-series counter.
-///
-/// This type is part of the persistent host model, but is intentionally not
-/// exposed in the tenant's action catalog. Only the action allocator and the
-/// validated seed primitive below write it.
+#[doc = " The kernel-owned store type for one committed naming-series counter."]
+#[doc = ""]
+#[doc = " This type is part of the persistent host model, but is intentionally not"]
+#[doc = " exposed in the tenant's action catalog. Only the action allocator and the"]
+#[doc = " validated seed primitive below write it."]
 pub const NAMING_SERIES_COUNTER_TYPE: &str = "norn.NamingSeriesCounter";
 
 const MAX_NAMING_COUNTER_WIDTH: u8 = 18;
 const MAX_COLLISION_PROBES: usize = 128;
 
-/// Atomically install imported naming-series counter snapshots.
-///
-/// The type catalog must contain the admitted business declarations, not the
-/// host's private system types. Every seed is validated against the declared
-/// key, scope, period policy, timezone, and counter width. Existing counters
-/// cannot be lowered or rebound to a different declaration. Equal seeds are
-/// idempotent. All changed counters are committed in one host transaction.
-///
-/// # Errors
-/// Returns a typed decision refusal when a seed does not match its declaration,
-/// would lower/rebind a counter, exceeds the counter width, or loses its CAS.
+#[doc = " Atomically install imported naming-series counter snapshots."]
+#[doc = ""]
+#[doc = " The type catalog must contain the admitted business declarations, not the"]
+#[doc = " host's private system types. Every seed is validated against the declared"]
+#[doc = " key, scope, period policy, timezone, and counter width. Existing counters"]
+#[doc = " cannot be lowered or rebound to a different declaration. Equal seeds are"]
+#[doc = " idempotent. All changed counters are committed in one host transaction."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns a typed decision refusal when a seed does not match its declaration,"]
+#[doc = " would lower/rebind a counter, exceeds the counter width, or loses its CAS."]
 pub fn install_naming_counter_seeds<H>(
     host: &mut H,
     catalog: &TypeCatalog<'_>,
@@ -144,7 +144,7 @@ where
         .map_err(DecisionRefusal::from_commit)
 }
 
-/// The sole series attached to an entity key, if the type declares one.
+#[doc = " The sole series attached to an entity key, if the type declares one."]
 fn declared_key<'a>(
     catalog: &TypeCatalog<'a>,
     object_type: &ObjectTypeName,
@@ -162,19 +162,19 @@ fn declared_key<'a>(
         })
 }
 
-/// A resolved series declaration and its owning entity key.
+#[doc = " A resolved series declaration and its owning entity key."]
 pub(crate) struct ResolvedNamingSeries<'a> {
-    /// Type that owns the key declaration and its counter partitions.
+    #[doc = " Type that owns the key declaration and its counter partitions."]
     pub(crate) owner: &'a ObjectTypeName,
-    /// Name of the declaring entity key.
+    #[doc = " Name of the declaring entity key."]
     pub(crate) key_name: &'a KeyName,
-    /// Properties that form the declared key.
+    #[doc = " Properties that form the declared key."]
     pub(crate) key_properties: &'a [PropertyId],
-    /// Naming policy attached to the key.
+    #[doc = " Naming policy attached to the key."]
     pub(crate) declaration: &'a NamingSeriesIR,
 }
 
-/// Locate the nearest naming-series key and retain its declaring type.
+#[doc = " Locate the nearest naming-series key and retain its declaring type."]
 pub(crate) fn type_series<'a>(
     catalog: &TypeCatalog<'a>,
     object_type: &ObjectTypeName,
@@ -196,8 +196,8 @@ pub(crate) fn type_series<'a>(
         })
 }
 
-/// A fully checked allocation candidate. The returned counter write must be
-/// included in the caller's single action commit with its target and receipt.
+#[doc = " A fully checked allocation candidate. The returned counter write must be"]
+#[doc = " included in the caller's single action commit with its target and receipt."]
 pub(crate) struct SeriesCandidate {
     pub(crate) target: FactKey,
     pub(crate) target_state: FactState,
@@ -206,7 +206,7 @@ pub(crate) struct SeriesCandidate {
     pub(crate) event: FactEvent,
 }
 
-/// Derive the exact declared scope tuple from effective proposed object values.
+#[doc = " Derive the exact declared scope tuple from effective proposed object values."]
 pub(crate) fn scope_from_values(
     declaration: &NamingSeriesIR,
     values: &JsonObject,
@@ -225,8 +225,8 @@ pub(crate) fn scope_from_values(
     Ok(scope)
 }
 
-/// Read the current counter and resolve one available key without reserving it.
-/// The caller commits the returned counter CAS together with the create.
+#[doc = " Read the current counter and resolve one available key without reserving it."]
+#[doc = " The caller commits the returned counter CAS together with the create."]
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,

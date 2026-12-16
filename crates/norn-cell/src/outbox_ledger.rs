@@ -1,4 +1,4 @@
-//! D1: immutable per-generation outbox ledger and reconciliation store.
+#![doc = " D1: immutable per-generation outbox ledger and reconciliation store."]
 
 use norn_ir::RuntimeValue as Value;
 use norn_ir::canonical::HashProfile;

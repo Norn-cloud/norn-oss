@@ -1,5 +1,5 @@
-//! Bounded v2 brownfield schema profiler, FK coincidence guard, steward ledger,
-//! and deterministic `@norn/authoring/v2` draft emitter.
+#![doc = " Bounded v2 brownfield schema profiler, FK coincidence guard, steward ledger,"]
+#![doc = " and deterministic `@norn/authoring/v2` draft emitter."]
 
 mod command;
 mod csv;

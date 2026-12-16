@@ -19,7 +19,7 @@ pub use exec::{Evaluation, ExecBudget, Facts, Relation, Tuple, Usage, evaluate};
 use serde::{Deserialize, Serialize};
 pub use validate::{Budget, Code, Diagnostic, Group, Plan, validate};
 
-/// Finite constants shared with the Datalog AST. No executable expressions.
+#[doc = " Finite constants shared with the Datalog AST. No executable expressions."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -28,11 +28,11 @@ pub use validate::{Budget, Code, Diagnostic, Group, Plan, validate};
     deny_unknown_fields
 )]
 pub enum Value {
-    /// Verbatim declared identifier or metadata text.
+    #[doc = " Verbatim declared identifier or metadata text."]
     Text(String),
-    /// A declared Boolean flag.
+    #[doc = " A declared Boolean flag."]
     Bool(bool),
-    /// Exact envelope scope; absent dimensions remain absent, never wildcards.
+    #[doc = " Exact envelope scope; absent dimensions remain absent, never wildcards."]
     Scope(norn_ir::ScopeRef),
 }
 

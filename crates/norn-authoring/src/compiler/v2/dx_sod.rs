@@ -1,5 +1,5 @@
-//! `separationOfDuties` of `Norn.access`: typed actor independence,
-//! all-path prior-approval continuations, and restrictive emergency stops.
+#![doc = " `separationOfDuties` of `Norn.access`: typed actor independence,"]
+#![doc = " all-path prior-approval continuations, and restrictive emergency stops."]
 
 use norn_ir::access::SeparationOfDutiesDecl;
 use norn_ir::v2::claims::{BindingMode, ResourceBinding};
@@ -38,7 +38,7 @@ const PRIOR_APPROVAL_MEMBERS: [&str; 13] = [
 ];
 const EMERGENCY_STOP_MEMBERS: [&str; 5] = ["kind", "action", "resource", "binding", "lifecycle"];
 
-/// Lowers the `separationOfDuties` array of one `Norn.access` spec.
+#[doc = " Lowers the `separationOfDuties` array of one `Norn.access` spec."]
 pub(super) fn separation_of_duties(
     scope: &Scope,
     registry: &Registry,

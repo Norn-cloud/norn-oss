@@ -1,4 +1,4 @@
-//! Versioned, content-addressed commit export over host-provided object storage.
+#![doc = " Versioned, content-addressed commit export over host-provided object storage."]
 
 use std::collections::BTreeMap;
 #[cfg(feature = "native")]
@@ -56,12 +56,12 @@ export_dto! {
 }
 
 impl ExportRecord {
-    /// Norn1 hash of the complete envelope.
+    #[doc = " Norn1 hash of the complete envelope."]
     pub fn hash(&self) -> Result<String, CellError> {
         hash_json(self)
     }
 
-    /// Canonical bytes used by immutable-object publishers.
+    #[doc = " Canonical bytes used by immutable-object publishers."]
     pub fn bytes(&self) -> Result<Vec<u8>, CellError> {
         Ok(canonical_json(self)?.into_bytes())
     }
@@ -77,7 +77,7 @@ impl ExportRecord {
         Ok(())
     }
 
-    /// Validate this committed envelope and derive the next manifest without IO.
+    #[doc = " Validate this committed envelope and derive the next manifest without IO."]
     pub fn advance(&self, head: &ExportManifest) -> Result<ExportManifest, ExportError> {
         self.reject_fork_evidence()?;
         let body = &self.receipt.body;
@@ -152,7 +152,7 @@ impl ExportRecord {
         self.manifest_at(seq)
     }
 
-    /// Match a recovered manifest to its exact originating journal envelope.
+    #[doc = " Match a recovered manifest to its exact originating journal envelope."]
     pub fn validate_manifest(&self, manifest: &ExportManifest) -> Result<(), ExportError> {
         self.reject_fork_evidence()?;
         if self.receipt.body.is_incomplete_atomic_frontier() {
@@ -325,12 +325,12 @@ impl Default for ExportManifest {
 }
 
 impl ExportManifest {
-    /// Canonical bytes for the manifest object.
+    #[doc = " Canonical bytes for the manifest object."]
     pub fn bytes(&self) -> Result<Vec<u8>, CellError> {
         Ok(canonical_json(self)?.into_bytes())
     }
 
-    /// Decode a remote manifest, treating an absent object as genesis.
+    #[doc = " Decode a remote manifest, treating an absent object as genesis."]
     pub fn from_bytes(bytes: Option<&[u8]>) -> Result<Self, ExportError> {
         let manifest = bytes
             .map(serde_json::from_slice::<Self>)
@@ -376,19 +376,19 @@ export_errors! {
     reason = "wasm futures are isolate-local; native retains Send"
 )]
 pub trait ExportStorage {
-    /// Read an object, returning `None` when absent.
+    #[doc = " Read an object, returning `None` when absent."]
     #[cfg(target_arch = "wasm32")]
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, String>;
-    /// Read an object, returning `None` when absent.
+    #[doc = " Read an object, returning `None` when absent."]
     #[cfg(not(target_arch = "wasm32"))]
     fn get(
         &self,
         key: &str,
     ) -> impl std::future::Future<Output = Result<Option<Vec<u8>>, String>> + Send;
-    /// Publish bytes, optionally requiring that the key does not exist.
+    #[doc = " Publish bytes, optionally requiring that the key does not exist."]
     #[cfg(target_arch = "wasm32")]
     async fn put(&self, key: &str, bytes: Vec<u8>, create_only: bool) -> Result<bool, String>;
-    /// Publish bytes, optionally requiring that the key does not exist.
+    #[doc = " Publish bytes, optionally requiring that the key does not exist."]
     #[cfg(not(target_arch = "wasm32"))]
     fn put(
         &self,
@@ -439,7 +439,7 @@ impl<S: ExportStorage> StorageExporter<S> {
         )
     }
 
-    /// Resume publication against the originating cell's trusted commit journal.
+    #[doc = " Resume publication against the originating cell's trusted commit journal."]
     pub async fn resume_from_journal(
         &mut self,
         record_at: impl FnOnce(u64) -> Result<Option<ExportRecord>, CellError>,
@@ -458,7 +458,7 @@ impl<S: ExportStorage> StorageExporter<S> {
         Ok(manifest)
     }
 
-    /// Verify an export without access to the originating cell file.
+    #[doc = " Verify an export without access to the originating cell file."]
     pub async fn verify(&mut self) -> Result<ExportManifest, ExportError> {
         self.verify_records().await.map(|(m, _)| m)
     }
@@ -505,7 +505,7 @@ impl<S: ExportStorage> StorageExporter<S> {
         Ok((verified, records))
     }
 
-    /// The active retained set from an independently verified export prefix.
+    #[doc = " The active retained set from an independently verified export prefix."]
     pub async fn active_definitions(
         &mut self,
     ) -> Result<Option<InstalledDefinitionSet>, ExportError> {
@@ -543,7 +543,7 @@ impl<S: ExportStorage> StorageExporter<S> {
         Ok(record)
     }
 
-    /// Publish one batch, then advance the manifest.
+    #[doc = " Publish one batch, then advance the manifest."]
     pub async fn append(&mut self, record: &ExportRecord) -> Result<ExportManifest, ExportError> {
         let published_head = match &self.head {
             Some(head) => head.clone(),
@@ -658,7 +658,7 @@ impl StorageExporter<NativeExportStorage> {
     pub fn new(storage: Arc<dyn ObjectStore>) -> Self {
         Self::from_storage(NativeExportStorage { storage })
     }
-    /// Local-filesystem backend with atomic publication and fsync enabled.
+    #[doc = " Local-filesystem backend with atomic publication and fsync enabled."]
     pub fn local(path: &Path) -> Result<Self, ExportError> {
         std::fs::create_dir_all(path)?;
         let storage = LocalFileSystem::new_with_prefix(path)
@@ -668,7 +668,7 @@ impl StorageExporter<NativeExportStorage> {
     }
 }
 
-/// Object key for a validated lower-case Norn1 SHA-256 content address.
+#[doc = " Object key for a validated lower-case Norn1 SHA-256 content address."]
 pub fn object_key(hash: &str) -> Result<String, ExportError> {
     if hash.len() != 64
         || !hash
@@ -680,7 +680,7 @@ pub fn object_key(hash: &str) -> Result<String, ExportError> {
     Ok(format!("commits/{hash}.json"))
 }
 
-/// Native `object_store` path compatibility helper.
+#[doc = " Native `object_store` path compatibility helper."]
 #[cfg(feature = "native")]
 pub fn object_path(hash: &str) -> Result<ObjectPath, ExportError> {
     object_key(hash).map(ObjectPath::from)

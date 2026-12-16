@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-/** Acquire checksum-pinned interoperability test schemas outside the source tree. */
 import { homedir } from "node:os"
 import { basename, join, relative, resolve } from "node:path"
 import { inflateRawSync } from "node:zlib"
@@ -222,7 +221,6 @@ function readZipMembers(raw: Uint8Array): Effect.Effect<Map<string, Uint8Array>,
   })
 }
 
-/** An archive pin lists the members tests read, each with its own digest; only those members are written, under plain names. */
 export function extract(
   raw: Uint8Array,
   pin: InteropPin,

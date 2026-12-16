@@ -1,13 +1,13 @@
-//! Static local closed-world assumption (LCWA) checks over an
-//! [`LcwaPolicySpec`], bridged with an optional [`OwaClaimGraph`].
-//!
-//! An object type no connector covers is native and closed by construction.
-//! A federated type is open when any connector covers it as `open` or
-//! `partial`; a property is open when its [`PropertyClosure`] says so. Over an
-//! open slice one witness still proves `exists`, but `not exists`, `forall`,
-//! `count` and `sum` can only answer `Unknown`. A question must either handle
-//! that `Unknown` or answer `known_only`, and a write law must declare its
-//! [`UnknownPolicy`]; otherwise the read silently assumes a closed world.
+#![doc = " Static local closed-world assumption (LCWA) checks over an"]
+#![doc = " [`LcwaPolicySpec`], bridged with an optional [`OwaClaimGraph`]."]
+#![doc = ""]
+#![doc = " An object type no connector covers is native and closed by construction."]
+#![doc = " A federated type is open when any connector covers it as `open` or"]
+#![doc = " `partial`; a property is open when its [`PropertyClosure`] says so. Over an"]
+#![doc = " open slice one witness still proves `exists`, but `not exists`, `forall`,"]
+#![doc = " `count` and `sum` can only answer `Unknown`. A question must either handle"]
+#![doc = " that `Unknown` or answer `known_only`, and a write law must declare its"]
+#![doc = " [`UnknownPolicy`]; otherwise the read silently assumes a closed world."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,20 +17,20 @@ pub use norn_ir::v2::closure::{
 };
 pub use norn_ir::v2::owa::OwaClaimGraph;
 
-/// A federated connector without the envelope its mode needs.
+#[doc = " A federated connector without the envelope its mode needs."]
 pub const MISSING_ENVELOPE: &str = "lcwa.connector.missing_envelope";
-/// A completeness envelope that is stale the moment it is read.
+#[doc = " A completeness envelope that is stale the moment it is read."]
 pub const ZERO_MAX_LAG: &str = "lcwa.connector.zero_max_lag";
-/// The same connector coverage or property closure declared twice.
+#[doc = " The same connector coverage or property closure declared twice."]
 pub const DUPLICATE_CLOSURE: &str = "lcwa.declaration.duplicate_closure";
-/// A strict question folds an open slice without handling `Unknown`.
+#[doc = " A strict question folds an open slice without handling `Unknown`."]
 pub const SILENT_CWA_OVER_OPEN: &str = "lcwa.query.silent_cwa_over_open";
-/// A `known_only` question over an open slice; its answers carry their scope.
+#[doc = " A `known_only` question over an open slice; its answers carry their scope."]
 pub const KNOWN_ONLY_SCOPE: &str = "lcwa.query.known_only_scope";
-/// A write law folds an open slice without an [`UnknownPolicy`].
+#[doc = " A write law folds an open slice without an [`UnknownPolicy`]."]
 pub const UNHANDLED_UNKNOWN: &str = "lcwa.law.unhandled_unknown";
 
-/// How a consumer reads a slice.
+#[doc = " How a consumer reads a slice."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LcwaQueryOp {
     Exists,
@@ -42,7 +42,7 @@ pub enum LcwaQueryOp {
 }
 
 impl LcwaQueryOp {
-    /// Whether the answer depends on every row being observed.
+    #[doc = " Whether the answer depends on every row being observed."]
     #[must_use]
     pub const fn needs_closure(self) -> bool {
         match self {
@@ -52,7 +52,7 @@ impl LcwaQueryOp {
     }
 }
 
-/// One read of an object type, or of one of its properties.
+#[doc = " One read of an object type, or of one of its properties."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LcwaRead {
     pub op: LcwaQueryOp,
@@ -60,16 +60,16 @@ pub struct LcwaRead {
     pub property: Option<String>,
 }
 
-/// What reads a slice.
+#[doc = " What reads a slice."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LcwaConsumerKind {
-    /// A question; `handles_unknown` when its answer type admits `Unknown`.
+    #[doc = " A question; `handles_unknown` when its answer type admits `Unknown`."]
     Question { handles_unknown: bool },
-    /// A write law guarding commits.
+    #[doc = " A write law guarding commits."]
     WriteLaw,
 }
 
-/// One question or write law and the reads it makes.
+#[doc = " One question or write law and the reads it makes."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LcwaConsumer {
     pub id: String,
@@ -77,15 +77,15 @@ pub struct LcwaConsumer {
     pub reads: Vec<LcwaRead>,
 }
 
-/// A closure policy and the consumers checked against it.
+#[doc = " A closure policy and the consumers checked against it."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LcwaCheckInput {
     pub policy: LcwaPolicySpec,
     pub consumers: Vec<LcwaConsumer>,
 }
 
-/// One LCWA finding: a registered code, the connector, question or law it
-/// concerns, the slice, and why that slice can be `Unknown`.
+#[doc = " One LCWA finding: a registered code, the connector, question or law it"]
+#[doc = " concerns, the slice, and why that slice can be `Unknown`."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LcwaFinding {
     pub code: &'static str,
@@ -107,13 +107,13 @@ impl LcwaFinding {
     }
 }
 
-/// Lower a slice's declared [`ClosureMode`] when an [`OwaClaimGraph`] holds
-/// any unresolved `Contradicts` edge touching `subject_type`.
-///
-/// An unresolved contradiction invalidates closed-world completeness on that
-/// slice, downgrading [`ClosureMode::Closed`] to [`ClosureMode::Partial`] so
-/// write laws and aggregates must handle `Unknown` under [`UnknownPolicy`]
-/// instead of silently assuming a closed world.
+#[doc = " Lower a slice's declared [`ClosureMode`] when an [`OwaClaimGraph`] holds"]
+#[doc = " any unresolved `Contradicts` edge touching `subject_type`."]
+#[doc = ""]
+#[doc = " An unresolved contradiction invalidates closed-world completeness on that"]
+#[doc = " slice, downgrading [`ClosureMode::Closed`] to [`ClosureMode::Partial`] so"]
+#[doc = " write laws and aggregates must handle `Unknown` under [`UnknownPolicy`]"]
+#[doc = " instead of silently assuming a closed world."]
 #[must_use]
 pub fn effective_closure_with_owa(
     declared: ClosureMode,
@@ -130,8 +130,8 @@ pub fn effective_closure_with_owa(
     }
 }
 
-/// Compute the effective [`ClosureMode`] and optional [`UnknownReason`] for
-/// `object_type` under `policy` and an optional [`OwaClaimGraph`].
+#[doc = " Compute the effective [`ClosureMode`] and optional [`UnknownReason`] for"]
+#[doc = " `object_type` under `policy` and an optional [`OwaClaimGraph`]."]
 #[must_use]
 pub fn slice_closure_status(
     policy: &LcwaPolicySpec,
@@ -191,16 +191,16 @@ fn check_closed_connector_envelope(
     }
 }
 
-/// Compute the effective [`ClosureMode`] and optional [`UnknownReason`] for
-/// `object_type` under `policy`, an optional [`OwaClaimGraph`], and optional
-/// watermark freshness inputs (`now_ms` and `observed_watermarks_ms`, keyed by
-/// `connector_id` first and falling back to `object_type`).
-///
-/// When `now_ms` is provided and a `Closed` connector declares
-/// `max_lag_ms > 0`, a verified watermark must exist and satisfy
-/// `now_ms.saturating_sub(watermark) <= max_lag_ms`; stale or missing
-/// watermarks downgrade [`ClosureMode::Closed`] to [`ClosureMode::Partial`]
-/// with [`UnknownReason::StaleWatermark`].
+#[doc = " Compute the effective [`ClosureMode`] and optional [`UnknownReason`] for"]
+#[doc = " `object_type` under `policy`, an optional [`OwaClaimGraph`], and optional"]
+#[doc = " watermark freshness inputs (`now_ms` and `observed_watermarks_ms`, keyed by"]
+#[doc = " `connector_id` first and falling back to `object_type`)."]
+#[doc = ""]
+#[doc = " When `now_ms` is provided and a `Closed` connector declares"]
+#[doc = " `max_lag_ms > 0`, a verified watermark must exist and satisfy"]
+#[doc = " `now_ms.saturating_sub(watermark) <= max_lag_ms`; stale or missing"]
+#[doc = " watermarks downgrade [`ClosureMode::Closed`] to [`ClosureMode::Partial`]"]
+#[doc = " with [`UnknownReason::StaleWatermark`]."]
 #[must_use]
 pub fn slice_closure_status_at(
     policy: &LcwaPolicySpec,
@@ -258,15 +258,15 @@ pub fn slice_closure_status_at(
     (mode, reason)
 }
 
-/// Check every connector, property closure and consumer read; findings are
-/// sorted and deduplicated.
+#[doc = " Check every connector, property closure and consumer read; findings are"]
+#[doc = " sorted and deduplicated."]
 #[must_use]
 pub fn check_lcwa(input: &LcwaCheckInput) -> Vec<LcwaFinding> {
     check_lcwa_inner(input, None)
 }
 
-/// Check every connector, property closure, and consumer read while bridging
-/// unresolved OWA `Contradicts` edges from `graph` into LCWA closure modes.
+#[doc = " Check every connector, property closure, and consumer read while bridging"]
+#[doc = " unresolved OWA `Contradicts` edges from `graph` into LCWA closure modes."]
 #[must_use]
 pub fn check_lcwa_with_owa(input: &LcwaCheckInput, graph: &OwaClaimGraph) -> Vec<LcwaFinding> {
     check_lcwa_inner(input, Some(graph))

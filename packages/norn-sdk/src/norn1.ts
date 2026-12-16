@@ -20,7 +20,6 @@ function scalarOrder(left: string, right: string): number {
   return left.length - right.length
 }
 
-/** Norn1 canonical JSON, as used by norn-canonical for the output-manifest commitment. */
 export function canonicalJson(value: unknown): string {
   let expansionBytes = 0
 

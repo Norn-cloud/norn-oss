@@ -1,4 +1,4 @@
-//! Additive model migration and v2 live-data law checks (`migration/v2_laws.rs`).
+#![doc = " Additive model migration and v2 live-data law checks (`migration/v2_laws.rs`)."]
 
 pub(crate) mod v2_laws;
 

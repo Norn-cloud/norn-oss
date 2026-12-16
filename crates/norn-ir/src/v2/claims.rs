@@ -1,4 +1,4 @@
-//! Durable resource claims and the v2 action contract that binds them.
+#![doc = " Durable resource claims and the v2 action contract that binds them."]
 
 use std::collections::BTreeSet;
 
@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::entity_v2::object::ObjectTypeName;
 
-/// `actionVersion` of a v2 action contract.
+#[doc = " `actionVersion` of a v2 action contract."]
 pub const ACTION_V2_VERSION: &str = "2";
 
-/// The only `actionVersion` literal of an [`ActionContractV2`].
+#[doc = " The only `actionVersion` literal of an [`ActionContractV2`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub enum ActionVersionV2 {
     #[default]
@@ -18,41 +18,41 @@ pub enum ActionVersionV2 {
     V2,
 }
 
-/// How an action uses a bound resource.
+#[doc = " How an action uses a bound resource."]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum BindingMode {
-    /// Ends the claim; no later commit may use it.
+    #[doc = " Ends the claim; no later commit may use it."]
     Consume,
-    /// Creates a claim.
+    #[doc = " Creates a claim."]
     Produce,
-    /// Requires the claim to stay live, without ending it.
+    #[doc = " Requires the claim to stay live, without ending it."]
     Pin,
 }
 
 impl BindingMode {
-    /// The primary resource is the first declared binding of the first
-    /// available mode in this order. Only that row receives the action permit.
+    #[doc = " The primary resource is the first declared binding of the first"]
+    #[doc = " available mode in this order. Only that row receives the action permit."]
     pub const PRIMARY_ORDER: [Self; 3] = [Self::Consume, Self::Pin, Self::Produce];
 }
 
-/// One named resource an action binds.
+#[doc = " One named resource an action binds."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResourceBinding {
     pub name: String,
     pub object_type: ObjectTypeName,
     pub mode: BindingMode,
-    /// The input field naming the bound object's id. When absent the
-    /// action's effect target `objectIdField` is used; a contract binding
-    /// several resources of one effect must name it on every other binding.
+    #[doc = " The input field naming the bound object's id. When absent the"]
+    #[doc = " action's effect target `objectIdField` is used; a contract binding"]
+    #[doc = " several resources of one effect must name it on every other binding."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object_id_field: Option<String>,
 }
 
-/// The v2 claim contract of one action.
+#[doc = " The v2 claim contract of one action."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionContractV2 {
@@ -62,7 +62,7 @@ pub struct ActionContractV2 {
     pub bindings: Vec<ResourceBinding>,
 }
 
-/// One claimed object.
+#[doc = " One claimed object."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -72,7 +72,7 @@ pub struct ClaimRef {
     pub object_id: String,
 }
 
-/// The claims one commit consumes, produces and pins.
+#[doc = " The claims one commit consumes, produces and pins."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClaimDelta {
@@ -84,7 +84,7 @@ pub struct ClaimDelta {
     pub pin: BTreeSet<ClaimRef>,
 }
 
-/// The durable state of one claim.
+#[doc = " The durable state of one claim."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClaimState {
@@ -93,7 +93,7 @@ pub enum ClaimState {
     Consumed,
 }
 
-/// One claim and its state, as a commit reads it.
+#[doc = " One claim and its state, as a commit reads it."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClaimView {
@@ -101,7 +101,7 @@ pub struct ClaimView {
     pub state: ClaimState,
 }
 
-/// Why a commit's [`ClaimDelta`] is refused, tagged by `kind`.
+#[doc = " Why a commit's [`ClaimDelta`] is refused, tagged by `kind`."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
@@ -110,24 +110,24 @@ pub struct ClaimView {
     deny_unknown_fields
 )]
 pub enum ClaimRefusal {
-    /// The claim was already consumed.
+    #[doc = " The claim was already consumed."]
     AlreadyConsumed { claim: ClaimRef },
-    /// The claim to consume or pin does not exist.
+    #[doc = " The claim to consume or pin does not exist."]
     Missing { claim: ClaimRef },
-    /// The claim to produce already exists.
+    #[doc = " The claim to produce already exists."]
     AlreadyProduced { claim: ClaimRef },
-    /// A pinned claim would be consumed by another commit.
+    #[doc = " A pinned claim would be consumed by another commit."]
     PinnedElsewhere { claim: ClaimRef },
 }
 
-/// The argument that an obligation to consume a claim is eventually met.
+#[doc = " The argument that an obligation to consume a claim is eventually met."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum DischargeProofKind {
-    /// A consuming action is reachable from every live state.
+    #[doc = " A consuming action is reachable from every live state."]
     StructuralReachability,
-    /// That action's guard is satisfiable in every such state.
+    #[doc = " That action's guard is satisfiable in every such state."]
     GuardFeasible,
-    /// Every path consumes within a bounded number of steps.
+    #[doc = " Every path consumes within a bounded number of steps."]
     BoundedLiveness,
 }

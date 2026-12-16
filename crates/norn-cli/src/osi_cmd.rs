@@ -1,5 +1,5 @@
-//! `norn osi export|import|scaffold`: OSI 0.1.1 and Apache Ossie 0.2.0
-//! YAML/JSON interchange CLI commands.
+#![doc = " `norn osi export|import|scaffold`: OSI 0.1.1 and Apache Ossie 0.2.0"]
+#![doc = " YAML/JSON interchange CLI commands."]
 
 use std::fmt::Write as _;
 use std::fs;
@@ -20,27 +20,27 @@ use crate::cell::{read_file_or_json_dir_bounded, read_regular_file_bounded};
 
 const MAX_OSI_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Target specification layout for `norn osi export`.
+#[doc = " Target specification layout for `norn osi export`."]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum OsiSpec {
-    /// OSI 0.1.1 (`version: "0.1.1"`, `semantic_model: [...]`).
+    #[doc = " OSI 0.1.1 (`version: \"0.1.1\"`, `semantic_model: [...]`)."]
     #[value(name = "osi-0.1.1")]
     Osi011,
-    /// Apache Ossie 0.2.0 flat format (`version: "0.2.0"`, root `name` and `datasets`).
+    #[doc = " Apache Ossie 0.2.0 flat format (`version: \"0.2.0\"`, root `name` and `datasets`)."]
     #[value(name = "ossie-0.2.0")]
     Ossie020,
 }
 
-/// Output serialization format for `norn osi export`.
+#[doc = " Output serialization format for `norn osi export`."]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum OsiOutputFormat {
-    /// YAML serialization.
+    #[doc = " YAML serialization."]
     Yaml,
-    /// JSON serialization.
+    #[doc = " JSON serialization."]
     Json,
 }
 
-/// Top-level `norn osi` command arguments.
+#[doc = " Top-level `norn osi` command arguments."]
 #[derive(Debug, Args)]
 pub(crate) struct OsiArgs {
     #[command(subcommand)]
@@ -59,133 +59,133 @@ impl OsiArgs {
     }
 }
 
-/// Subcommands under `norn osi`.
+#[doc = " Subcommands under `norn osi`."]
 #[derive(Debug, Subcommand)]
 pub(crate) enum OsiCommand {
-    /// Compile/check Norn source or IR artifacts and export OSI 0.1.1 or Apache Ossie 0.2.0 YAML/JSON.
+    #[doc = " Compile/check Norn source or IR artifacts and export OSI 0.1.1 or Apache Ossie 0.2.0 YAML/JSON."]
     Export(OsiExportArgs),
-    /// Ingest an Ossie/OSI YAML or JSON document with an explicit `OntologyBinding` JSON and emit checked `MetricIR`.
+    #[doc = " Ingest an Ossie/OSI YAML or JSON document with an explicit `OntologyBinding` JSON and emit checked `MetricIR`."]
     Import(OsiImportArgs),
-    /// Scaffold a `SuggestedNotAdmitted` `OntologyBinding` JSON and `@norn/authoring/v2` draft from an Ossie/OSI model.
+    #[doc = " Scaffold a `SuggestedNotAdmitted` `OntologyBinding` JSON and `@norn/authoring/v2` draft from an Ossie/OSI model."]
     Scaffold(OsiScaffoldArgs),
 }
 
-/// Arguments for `norn osi export`.
+#[doc = " Arguments for `norn osi export`."]
 #[derive(Debug, Args)]
 pub(crate) struct OsiExportArgs {
-    /// `TypeScript` (`.ts`, `.tsx`) authoring file or directory to compile and check.
+    #[doc = " `TypeScript` (`.ts`, `.tsx`) authoring file or directory to compile and check."]
     #[arg(
         long,
         conflicts_with = "artifacts",
         required_unless_present = "artifacts"
     )]
     pub(crate) source: Option<PathBuf>,
-    /// JSON artifact file or directory of `*.json` artifact envelopes.
+    #[doc = " JSON artifact file or directory of `*.json` artifact envelopes."]
     #[arg(long, conflicts_with = "source", required_unless_present = "source")]
     pub(crate) artifacts: Option<PathBuf>,
-    /// Optional JSON file containing one `MetricDefinition` or an array of `MetricDefinition`s.
+    #[doc = " Optional JSON file containing one `MetricDefinition` or an array of `MetricDefinition`s."]
     #[arg(long)]
     pub(crate) metrics: Option<PathBuf>,
-    /// Semantic model name for the exported document.
+    #[doc = " Semantic model name for the exported document."]
     #[arg(long, default_value = "norn_model")]
     pub(crate) name: String,
-    /// Target specification layout (`ossie-0.2.0` or `osi-0.1.1`).
+    #[doc = " Target specification layout (`ossie-0.2.0` or `osi-0.1.1`)."]
     #[arg(long, value_enum, default_value = "ossie-0.2.0")]
     pub(crate) spec: OsiSpec,
-    /// Serialization format (`yaml` or `json`).
+    #[doc = " Serialization format (`yaml` or `json`)."]
     #[arg(long, value_enum, default_value = "yaml")]
     pub(crate) format: OsiOutputFormat,
-    /// Write the exported document to this file instead of stdout.
+    #[doc = " Write the exported document to this file instead of stdout."]
     #[arg(long)]
     pub(crate) out: Option<PathBuf>,
-    /// Repeatable base pack path merged into `context.base`.
+    #[doc = " Repeatable base pack path merged into `context.base`."]
     #[arg(long)]
     pub(crate) base: Vec<PathBuf>,
     #[command(flatten)]
     pub(crate) foundation: FoundationArgs,
-    /// Optional checker context JSON file.
+    #[doc = " Optional checker context JSON file."]
     #[arg(long)]
     pub(crate) context: Option<PathBuf>,
-    /// Explicit organization scope (`scope.orgId`; pair with `--env`).
+    #[doc = " Explicit organization scope (`scope.orgId`; pair with `--env`)."]
     #[arg(long, requires = "env")]
     pub(crate) org: Option<String>,
-    /// Explicit environment scope (`scope.environmentId`; pair with `--org`).
+    #[doc = " Explicit environment scope (`scope.environmentId`; pair with `--org`)."]
     #[arg(long, requires = "org")]
     pub(crate) env: Option<String>,
 }
 
-/// Arguments for `norn osi import`.
+#[doc = " Arguments for `norn osi import`."]
 #[derive(Debug, Args)]
 pub(crate) struct OsiImportArgs {
-    /// External OSI 0.1.1 or Apache Ossie 0.2.0 YAML/JSON file, or 3-file Ossie bundle directory.
+    #[doc = " External OSI 0.1.1 or Apache Ossie 0.2.0 YAML/JSON file, or 3-file Ossie bundle directory."]
     pub(crate) input: PathBuf,
-    /// Explicit `OntologyBinding` JSON file.
+    #[doc = " Explicit `OntologyBinding` JSON file."]
     #[arg(long)]
     pub(crate) binding: PathBuf,
-    /// `TypeScript` (`.ts`, `.tsx`) authoring file or directory providing the target ontology.
+    #[doc = " `TypeScript` (`.ts`, `.tsx`) authoring file or directory providing the target ontology."]
     #[arg(
         long,
         conflicts_with = "artifacts",
         required_unless_present = "artifacts"
     )]
     pub(crate) source: Option<PathBuf>,
-    /// JSON artifact file or directory providing the target ontology.
+    #[doc = " JSON artifact file or directory providing the target ontology."]
     #[arg(long, conflicts_with = "source", required_unless_present = "source")]
     pub(crate) artifacts: Option<PathBuf>,
-    /// Repeatable base pack path merged into `context.base`.
+    #[doc = " Repeatable base pack path merged into `context.base`."]
     #[arg(long)]
     pub(crate) base: Vec<PathBuf>,
     #[command(flatten)]
     pub(crate) foundation: FoundationArgs,
-    /// Optional checker context JSON file.
+    #[doc = " Optional checker context JSON file."]
     #[arg(long)]
     pub(crate) context: Option<PathBuf>,
-    /// Explicit organization scope (`scope.orgId`; pair with `--env`).
+    #[doc = " Explicit organization scope (`scope.orgId`; pair with `--env`)."]
     #[arg(long, requires = "env")]
     pub(crate) org: Option<String>,
-    /// Explicit environment scope (`scope.environmentId`; pair with `--org`).
+    #[doc = " Explicit environment scope (`scope.environmentId`; pair with `--org`)."]
     #[arg(long, requires = "org")]
     pub(crate) env: Option<String>,
-    /// Write the checked `MetricIR` JSON to this file instead of stdout.
+    #[doc = " Write the checked `MetricIR` JSON to this file instead of stdout."]
     #[arg(long)]
     pub(crate) out: Option<PathBuf>,
-    /// Print the full structured import report envelope.
+    #[doc = " Print the full structured import report envelope."]
     #[arg(long)]
     pub(crate) json: bool,
 }
 
-/// Arguments for `norn osi scaffold`.
+#[doc = " Arguments for `norn osi scaffold`."]
 #[derive(Debug, Args)]
 pub(crate) struct OsiScaffoldArgs {
-    /// External OSI 0.1.1 or Apache Ossie 0.2.0 YAML/JSON file, or 3-file Ossie bundle directory.
+    #[doc = " External OSI 0.1.1 or Apache Ossie 0.2.0 YAML/JSON file, or 3-file Ossie bundle directory."]
     pub(crate) input: PathBuf,
-    /// Target Norn namespace for lifted `@norn/authoring/v2` entity drafts.
+    #[doc = " Target Norn namespace for lifted `@norn/authoring/v2` entity drafts."]
     #[arg(long, default_value = "imported")]
     pub(crate) namespace: String,
-    /// Optional existing Norn ontology (`.ts` source or JSON artifacts) to match against.
+    #[doc = " Optional existing Norn ontology (`.ts` source or JSON artifacts) to match against."]
     #[arg(long)]
     pub(crate) target: Option<PathBuf>,
-    /// Repeatable base pack path merged into the target ontology for matching.
+    #[doc = " Repeatable base pack path merged into the target ontology for matching."]
     #[arg(long)]
     pub(crate) base: Vec<PathBuf>,
     #[command(flatten)]
     pub(crate) foundation: FoundationArgs,
-    /// Explicit organization scope (`scope.orgId`; pair with `--env`) for compiling `.ts` targets.
+    #[doc = " Explicit organization scope (`scope.orgId`; pair with `--env`) for compiling `.ts` targets."]
     #[arg(long, requires = "env")]
     pub(crate) org: Option<String>,
-    /// Explicit environment scope (`scope.environmentId`; pair with `--org`) for compiling `.ts` targets.
+    #[doc = " Explicit environment scope (`scope.environmentId`; pair with `--org`) for compiling `.ts` targets."]
     #[arg(long, requires = "org")]
     pub(crate) env: Option<String>,
-    /// Minimum brownfield ontology auto-match proposal score in `[0.0, 1.0]`.
+    #[doc = " Minimum brownfield ontology auto-match proposal score in `[0.0, 1.0]`."]
     #[arg(long, default_value = "0.4")]
     pub(crate) min_score: f64,
-    /// Write the `SuggestedNotAdmitted` `OntologyBinding` JSON draft to this file.
+    #[doc = " Write the `SuggestedNotAdmitted` `OntologyBinding` JSON draft to this file."]
     #[arg(long)]
     pub(crate) binding_out: Option<PathBuf>,
-    /// Write the `@norn/authoring/v2` `TypeScript` draft to this file.
+    #[doc = " Write the `@norn/authoring/v2` `TypeScript` draft to this file."]
     #[arg(long)]
     pub(crate) draft_out: Option<PathBuf>,
-    /// Print the full structured scaffold JSON report.
+    #[doc = " Print the full structured scaffold JSON report."]
     #[arg(long)]
     pub(crate) json: bool,
 }
@@ -648,7 +648,7 @@ fn execute_scaffold(args: &OsiScaffoldArgs) -> CommandOutput {
     }
 }
 
-/// Dispatch `norn osi export|import|scaffold`.
+#[doc = " Dispatch `norn osi export|import|scaffold`."]
 pub(crate) fn execute(args: &OsiArgs) -> CommandOutput {
     match &args.command {
         OsiCommand::Export(export_args) => execute_export(export_args),

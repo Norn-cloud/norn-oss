@@ -4,12 +4,7 @@ import { ApiKey, CellInstance, Organization } from "./cloud.ts"
 
 const Scope = ["orgId", "environmentId"] as const
 const Access = { artifactId: "cloud.access.policy", version: "0.1.0" } as const
-/** The largest quota; with `cloud.cell.request`'s one-row scope read it stays within the profile's 1000-record slice cap. */
 const MAX_ORG_CELLS = 999
-/**
- * Cell Zero's own organization. No tenant cell is ever requested in its scope:
- * the reconciler must never provision, drain or delete the control plane itself.
- */
 const CELL_ZERO_ORG = "norn_cloud"
 
 const OrgRef = Schema.Struct({ org_id: Schema.String })
@@ -17,7 +12,6 @@ const CellRef = Schema.Struct({ cell_id: Schema.String })
 const KeyRef = Schema.Struct({ key_id: Schema.String })
 const OrgStatus = Schema.Struct({ status: Schema.String, max_cells: Schema.Int })
 
-/** The cells holding a quota slot of the input's `org_id` (every state but `deleted`), in one fenced read. */
 const HeldCells = {
   name: "held_cells", type: CellInstance,
   filter: { quota_holder: "org_id" },
@@ -32,7 +26,6 @@ const CreateOrgInput = Schema.Struct({
   max_cells: Schema.Int,
 })
 
-/** Create an organization: `active`, with no cells; the quota is the caller's, within bounds. */
 export const CreateOrganization = Norn.action({
   id: "cloud.org.create", title: "Create an organization", version: "0.1.0",
   input: CreateOrgInput, output: OrgRef,
@@ -45,11 +38,6 @@ export const CreateOrganization = Norn.action({
 
 const QuotaInput = Schema.Struct({ org_id: Schema.String, max_cells: Schema.Int })
 
-/**
- * Change an organization's cell quota. The new quota is checked against the
- * cells holding a slot in the same fenced read `cloud.cell.request` uses, so
- * it can never drop below outstanding claims, however stale `active_cells` is.
- */
 export const SetOrganizationQuota = Norn.action({
   id: "cloud.org.set_quota", title: "Set an organization's cell quota", version: "0.1.0",
   input: QuotaInput, output: OrgRef,
@@ -66,10 +54,6 @@ export const SetOrganizationQuota = Norn.action({
 
 const RecountInput = Schema.Struct({ org_id: Schema.String, active_cells: Schema.Int })
 
-/**
- * Record how many cells hold a quota slot. The caller states the count; the
- * kernel counts the stored cells itself and refuses any other number.
- */
 export const RecountOrganizationCells = Norn.action({
   id: "cloud.org.recount_cells", title: "Recount an organization's cells", version: "0.1.0",
   input: RecountInput, output: OrgRef,
@@ -100,11 +84,6 @@ export const ResumeOrganization = Norn.action({
   effect: { kind: "fire_transition", type: Organization, objectIdField: "org_id", lifecycle: "status", transition: "resume" },
 })
 
-/**
- * Close an organization. Refused while any cell still holds a quota slot,
- * counted in the same fenced read `cloud.cell.request` uses (the `close` guard
- * on the stored `active_cells` alone could be stale).
- */
 export const CloseOrganization = Norn.action({
   id: "cloud.org.close", title: "Close an organization", version: "0.1.0",
   input: OrgRef, output: OrgRef,
@@ -129,12 +108,6 @@ const RequestCellInput = Schema.Struct({
   quota_holder: Schema.NullOr(Schema.String),
 })
 
-/**
- * Request a cell for an active organization with a free quota slot; it starts
- * `requested`. One live (not `deleted`) cell per `(org_id, environment_id)`
- * router scope, counted in the same fenced read; Cell Zero's own organization
- * is reserved.
- */
 export const RequestCell = Norn.action({
   id: "cloud.cell.request", title: "Request a cell", version: "0.1.0",
   input: RequestCellInput, output: CellRef,
@@ -165,7 +138,6 @@ export const RequestCell = Norn.action({
   effect: { kind: "upsert_input_object", type: CellInstance, objectIdField: "cell_id", writeMode: { kind: "create_only" } },
 })
 
-/** Reconciler: start (or retry) provisioning a requested or failed cell of an active organization. */
 export const BeginProvisioning = Norn.action({
   id: "cloud.cell.begin_provisioning", title: "Begin provisioning a cell", version: "0.1.0",
   input: CellRef, output: CellRef,
@@ -185,7 +157,6 @@ export const BeginProvisioning = Norn.action({
 
 const MarkActiveInput = Schema.Struct({ cell_id: Schema.String, rivet_actor_id: Schema.String })
 
-/** Reconciler: Rivet hosts the cell of an active organization; record its actor id. */
 export const MarkCellActive = Norn.action({
   id: "cloud.cell.mark_active", title: "Mark a cell active", version: "0.1.0",
   input: MarkActiveInput, output: CellRef,
@@ -206,12 +177,6 @@ export const MarkCellActive = Norn.action({
   },
 })
 
-/**
- * Reconciler: claim a provisioning cell whose organization is no longer active,
- * before destroying anything. Once this commits `mark_active` is refused (it
- * leaves `provisioning` only); the reconciler then destroys the actor and
- * records the cell failed with `finish_compensation`.
- */
 export const BeginCompensation = Norn.action({
   id: "cloud.cell.begin_compensation", title: "Begin compensating a cell", version: "0.1.0",
   input: CellRef, output: CellRef,
@@ -231,7 +196,6 @@ export const BeginCompensation = Norn.action({
 
 const MarkFailedInput = Schema.Struct({ cell_id: Schema.String, last_error: Schema.String })
 
-/** Reconciler: provisioning was refused; record the fixed reason. Legal from `provisioning` only. */
 export const MarkCellFailed = Norn.action({
   id: "cloud.cell.mark_failed", title: "Mark a cell failed", version: "0.1.0",
   input: MarkFailedInput, output: CellRef,
@@ -244,7 +208,6 @@ export const MarkCellFailed = Norn.action({
   },
 })
 
-/** Reconciler: compensation destroyed the actor; the only exit from `compensating` (to `failed`). */
 export const FinishCompensation = Norn.action({
   id: "cloud.cell.finish_compensation", title: "Finish compensating a cell", version: "0.1.0",
   input: MarkFailedInput, output: CellRef,
@@ -260,13 +223,6 @@ export const FinishCompensation = Norn.action({
 const RecordActorInput = Schema.Struct({ cell_id: Schema.String, rivet_actor_id: Schema.String })
 const CellActor = Schema.Struct({ status: Schema.String, rivet_actor_id: Schema.NullOr(Schema.String) })
 
-/**
- * Reconciler: before destroying an actor it found by the scope's key, record
- * it on the cell being torn down. Refused unless that cell is still
- * `draining` or `compensating` with no recorded actor, so a stale pass whose
- * cell was meanwhile deleted (and whose scope a replacement now holds) can
- * never claim, and so never destroy, the replacement's actor.
- */
 export const RecordCellActor = Norn.action({
   id: "cloud.cell.record_actor", title: "Record a torn-down cell's actor", version: "0.1.0",
   input: RecordActorInput, output: CellRef,
@@ -283,11 +239,6 @@ export const RecordCellActor = Norn.action({
   effect: { kind: "upsert_input_object", type: CellInstance, objectIdField: "cell_id", writeMode: { kind: "update_only" } },
 })
 
-/**
- * Operator: ask the reconciler to drain an active or failed cell and delete it.
- * Only the reconciler then writes `deleted` (`mark_deleted`), after Rivet
- * confirms the actor is gone, and that releases the quota slot.
- */
 export const RequestCellDrain = Norn.action({
   id: "cloud.cell.request_drain", title: "Drain a cell", version: "0.1.0",
   input: CellRef, output: CellRef,
@@ -298,7 +249,6 @@ export const RequestCellDrain = Norn.action({
 
 const MarkDeletedInput = Schema.Struct({ cell_id: Schema.String, quota_holder: Schema.NullOr(Schema.String) })
 
-/** Reconciler: Rivet destroyed the drained cell; its quota slot is released. */
 export const MarkCellDeleted = Norn.action({
   id: "cloud.cell.mark_deleted", title: "Mark a cell deleted", version: "0.1.0",
   input: MarkDeletedInput, output: CellRef,
@@ -318,7 +268,6 @@ const IssueKeyInput = Schema.Struct({
   scopes: Schema.String,
 })
 
-/** Issue an API key of an active organization, by its public prefix; the secret never reaches the cell. */
 export const IssueApiKey = Norn.action({
   id: "cloud.api_key.issue", title: "Issue an API key", version: "0.1.0",
   input: IssueKeyInput, output: KeyRef,

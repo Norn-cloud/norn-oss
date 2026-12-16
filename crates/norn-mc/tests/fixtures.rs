@@ -1,5 +1,5 @@
-//! Model builders for the suites: escrows, payouts, a switch-gated job and
-//! stock-backed orders, with core-program helpers.
+#![doc = " Model builders for the suites: escrows, payouts, a switch-gated job and"]
+#![doc = " stock-backed orders, with core-program helpers."]
 
 use std::collections::{BTreeMap, BTreeSet};
 

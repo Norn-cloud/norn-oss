@@ -1,4 +1,4 @@
-//! Runtime values: exact decimals, civil dates and the closed value tree.
+#![doc = " Runtime values: exact decimals, civil dates and the closed value tree."]
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -8,12 +8,12 @@ use norn_ir::v2::core::{DateOverflowMode, TrapKind};
 
 use crate::num::{self, MAX_MANTISSA, MAX_SCALE, Num};
 
-/// An exact decimal: a mantissa of at most 96 bits at a scale of at most 28.
-///
-/// Packed into 16 bytes (`[u32; 4]`, align 4): 96-bit unsigned magnitude in
-/// `words[0..3]` (little-endian), sign in bit 31 of `words[3]`, and scale
-/// (`0..=28`) in bits `0..8` of `words[3]`. Zero always has sign bit `0`, so
-/// derived `PartialEq`/`Eq`/`Hash` match exact `(mantissa, scale)` identity.
+#[doc = " An exact decimal: a mantissa of at most 96 bits at a scale of at most 28."]
+#[doc = ""]
+#[doc = " Packed into 16 bytes (`[u32; 4]`, align 4): 96-bit unsigned magnitude in"]
+#[doc = " `words[0..3]` (little-endian), sign in bit 31 of `words[3]`, and scale"]
+#[doc = " (`0..=28`) in bits `0..8` of `words[3]`. Zero always has sign bit `0`, so"]
+#[doc = " derived `PartialEq`/`Eq`/`Hash` match exact `(mantissa, scale)` identity."]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Dec {
     words: [u32; 4],
@@ -33,7 +33,7 @@ impl fmt::Debug for Dec {
 }
 
 impl Dec {
-    /// The decimal `mantissa / 10^scale`, if it is within the 96-bit bound.
+    #[doc = " The decimal `mantissa / 10^scale`, if it is within the 96-bit bound."]
     #[must_use]
     pub fn new(mantissa: i128, scale: u8) -> Option<Self> {
         if !((-MAX_MANTISSA..=MAX_MANTISSA).contains(&mantissa) && scale <= MAX_SCALE) {
@@ -52,7 +52,7 @@ impl Dec {
         })
     }
 
-    /// Parse canonical decimal text, keeping its fraction digits as the scale.
+    #[doc = " Parse canonical decimal text, keeping its fraction digits as the scale."]
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let frac = text.split_once('.').map_or(0, |(_, frac)| frac.len());
@@ -60,7 +60,7 @@ impl Dec {
         Self::new(num::parse_at(text, scale)?, scale)
     }
 
-    /// The mantissa.
+    #[doc = " The mantissa."]
     #[inline]
     #[must_use]
     pub const fn mantissa(self) -> i128 {
@@ -77,7 +77,7 @@ impl Dec {
         }
     }
 
-    /// The fraction-digit count.
+    #[doc = " The fraction-digit count."]
     #[inline]
     #[must_use]
     pub const fn scale(self) -> u8 {
@@ -106,7 +106,7 @@ impl fmt::Display for Dec {
     }
 }
 
-/// A proleptic Gregorian calendar date in years `1..=9999`.
+#[doc = " A proleptic Gregorian calendar date in years `1..=9999`."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Date {
     year: u16,
@@ -114,14 +114,14 @@ pub struct Date {
     day: u8,
 }
 
-/// The first representable date.
+#[doc = " The first representable date."]
 pub(crate) const DATE_MIN: Date = Date {
     year: 1,
     month: 1,
     day: 1,
 };
 
-/// The last representable date.
+#[doc = " The last representable date."]
 pub(crate) const DATE_MAX: Date = Date {
     year: 9999,
     month: 12,
@@ -142,7 +142,7 @@ pub(crate) fn days_in_month(year: u16, month: u8) -> u8 {
 }
 
 impl Date {
-    /// The date, if it exists.
+    #[doc = " The date, if it exists."]
     #[must_use]
     pub fn new(year: u16, month: u8, day: u8) -> Option<Self> {
         ((1..=9999).contains(&year)
@@ -151,7 +151,7 @@ impl Date {
         .then_some(Self { year, month, day })
     }
 
-    /// Parse an ISO 8601 calendar date `YYYY-MM-DD`.
+    #[doc = " Parse an ISO 8601 calendar date `YYYY-MM-DD`."]
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let mut parts = text.split('-');
@@ -170,25 +170,25 @@ impl Date {
         Self::new(year, month, day)
     }
 
-    /// The calendar year.
+    #[doc = " The calendar year."]
     #[must_use]
     pub const fn year(self) -> u16 {
         self.year
     }
 
-    /// The month of the year, `1..=12`.
+    #[doc = " The month of the year, `1..=12`."]
     #[must_use]
     pub const fn month(self) -> u8 {
         self.month
     }
 
-    /// The day of the month.
+    #[doc = " The day of the month."]
     #[must_use]
     pub const fn day(self) -> u8 {
         self.day
     }
 
-    /// Whether `self` and `other` fall in one calendar month.
+    #[doc = " Whether `self` and `other` fall in one calendar month."]
     pub(crate) fn same_month(self, other: Self) -> bool {
         self.year == other.year && self.month == other.month
     }
@@ -211,13 +211,13 @@ impl fmt::Display for Date {
     }
 }
 
-/// `date` plus `months` calendar months. A day past the target month's end is
-/// clamped to its last day under [`DateOverflowMode::Clamp`] and traps under
-/// [`DateOverflowMode::Reject`]; a year outside `1..=9999` always traps.
-///
-/// # Errors
-///
-/// [`TrapKind::DateOverflow`].
+#[doc = " `date` plus `months` calendar months. A day past the target month's end is"]
+#[doc = " clamped to its last day under [`DateOverflowMode::Clamp`] and traps under"]
+#[doc = " [`DateOverflowMode::Reject`]; a year outside `1..=9999` always traps."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " [`TrapKind::DateOverflow`]."]
 pub fn add_months(date: Date, months: i64, mode: DateOverflowMode) -> Result<Date, TrapKind> {
     let index = date
         .month_index()
@@ -244,7 +244,7 @@ pub fn add_months(date: Date, months: i64, mode: DateOverflowMode) -> Result<Dat
     Date::new(year, month, day).ok_or(TrapKind::DateOverflow)
 }
 
-/// A runtime value. `Enum` and `Currency` values are [`Value::Text`].
+#[doc = " A runtime value. `Enum` and `Currency` values are [`Value::Text`]."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Bool(bool),
@@ -252,24 +252,24 @@ pub enum Value {
     Dec(Dec),
     Text(String),
     Date(Date),
-    /// Nanoseconds since the Unix epoch.
+    #[doc = " Nanoseconds since the Unix epoch."]
     Instant(i128),
-    /// Elapsed nanoseconds.
+    #[doc = " Elapsed nanoseconds."]
     Duration(i128),
     None,
     Some(Box<Value>),
     List(Vec<Value>),
     Record(BTreeMap<String, Value>),
-    /// Canonical JSON text the checker does not interpret.
+    #[doc = " Canonical JSON text the checker does not interpret."]
     Json(String),
 }
 
 const _: () = assert!(std::mem::size_of::<Value>() <= 32);
 
 impl Value {
-    /// Turn a decoded row field into an entry for the Core read map.
-    /// Optional reads are wrapped by the evaluator. A nullable field stored as
-    /// null has no entry, so use this only where presence probes are forbidden.
+    #[doc = " Turn a decoded row field into an entry for the Core read map."]
+    #[doc = " Optional reads are wrapped by the evaluator. A nullable field stored as"]
+    #[doc = " null has no entry, so use this only where presence probes are forbidden."]
     #[must_use]
     pub fn into_snapshot_read(self) -> Option<Self> {
         match self {
@@ -308,7 +308,7 @@ impl Value {
         }
     }
 
-    /// The exact order of two values of one shape; `None` across shapes.
+    #[doc = " The exact order of two values of one shape; `None` across shapes."]
     #[must_use]
     pub fn compare(&self, other: &Self) -> Option<Ordering> {
         if let (Self::Int(a), Self::Int(b)) = (self, other) {

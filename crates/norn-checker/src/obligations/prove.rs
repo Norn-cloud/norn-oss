@@ -1,7 +1,7 @@
-//! Ring-0 pure-Rust proof discharge orchestrator for admitted artifact sets.
-//!
-//! Certificate-producing provers, every result admitted through `norn-cert`:
-//! [`smt2`], [`congruence`], [`farkas`], [`inductive`], [`oracle`], and [`LinearSolver`].
+#![doc = " Ring-0 pure-Rust proof discharge orchestrator for admitted artifact sets."]
+#![doc = ""]
+#![doc = " Certificate-producing provers, every result admitted through `norn-cert`:"]
+#![doc = " [`smt2`], [`congruence`], [`farkas`], [`inductive`], [`oracle`], and [`LinearSolver`]."]
 
 pub mod congruence;
 pub mod farkas;
@@ -24,16 +24,16 @@ use super::agreement::Solver;
 use super::evidence::EvidenceIdentity;
 use super::exact_artifact_digest;
 
-/// Summary of pure-Rust Ring-0 proof discharge for one artifact set.
+#[doc = " Summary of pure-Rust Ring-0 proof discharge for one artifact set."]
 #[derive(Debug, Clone, Default)]
 pub struct ProofReport {
-    /// Highest discharged proof status and evidence digest per `(artifact_id, law_id)`.
+    #[doc = " Highest discharged proof status and evidence digest per `(artifact_id, law_id)`."]
     pub laws: BTreeMap<(String, String), (LawProofStatus, Option<String>)>,
-    /// Current `GRADE-1` evidence records ready for [`crate::grades::grade_rules_with_solver`].
+    #[doc = " Current `GRADE-1` evidence records ready for [`crate::grades::grade_rules_with_solver`]."]
     pub evidence: Vec<Evidence>,
-    /// Ledger pack identifiers certified by conservation checking.
+    #[doc = " Ledger pack identifiers certified by conservation checking."]
     pub certified_ledgers: Vec<String>,
-    /// Number of quantity-effect actions certified.
+    #[doc = " Number of quantity-effect actions certified."]
     pub certified_quantity_actions: usize,
     evidence_index: BTreeMap<(String, String), usize>,
 }
@@ -50,7 +50,7 @@ impl PartialEq for ProofReport {
 impl Eq for ProofReport {}
 
 impl ProofReport {
-    /// Attach or upgrade one law/rule's proof status and `GRADE-1` evidence.
+    #[doc = " Attach or upgrade one law/rule's proof status and `GRADE-1` evidence."]
     pub fn record_law_proof(
         &mut self,
         artifact_id: &str,
@@ -84,7 +84,7 @@ impl ProofReport {
         }
     }
 
-    /// Insert or upgrade one `GRADE-1` evidence record by `(artifact_id, member)`.
+    #[doc = " Insert or upgrade one `GRADE-1` evidence record by `(artifact_id, member)`."]
     pub fn upsert_evidence(&mut self, next: Evidence) {
         let key = (next.artifact_id.clone(), next.member.clone());
         if let Some(&idx) = self.evidence_index.get(&key)
@@ -125,7 +125,7 @@ const fn proof_rank(status: LawProofStatus) -> u8 {
     }
 }
 
-/// Construct current bounded-check evidence.
+#[doc = " Construct current bounded-check evidence."]
 #[must_use]
 pub fn bounded_evidence(artifact_id: String, member: String, digest: String) -> Evidence {
     Evidence {
@@ -137,7 +137,7 @@ pub fn bounded_evidence(artifact_id: String, member: String, digest: String) -> 
     }
 }
 
-/// Run structural admission check followed by Ring-0 proof discharge.
+#[doc = " Run structural admission check followed by Ring-0 proof discharge."]
 #[must_use]
 pub fn prove_artifact_set(
     artifacts: &[ArtifactEnvelope],
@@ -148,7 +148,7 @@ pub fn prove_artifact_set(
     prove_artifact_set_with_tenant(artifacts, base, registry, None, solver)
 }
 
-/// Tenant-aware variant of [`prove_artifact_set`].
+#[doc = " Tenant-aware variant of [`prove_artifact_set`]."]
 #[must_use]
 pub fn prove_artifact_set_with_tenant(
     artifacts: &[ArtifactEnvelope],
@@ -171,7 +171,7 @@ pub fn prove_artifact_set_with_tenant(
     prove_admitted_artifact_set(artifacts, base, registry, solver)
 }
 
-/// Run Ring-0 proof discharge over an artifact set already known to be admitted.
+#[doc = " Run Ring-0 proof discharge over an artifact set already known to be admitted."]
 #[must_use]
 pub fn prove_admitted_artifact_set(
     artifacts: &[ArtifactEnvelope],

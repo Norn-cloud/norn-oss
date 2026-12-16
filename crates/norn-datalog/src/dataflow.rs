@@ -1,5 +1,5 @@
-//! Least fixed point of finite label sets propagated along directed edges.
-//! A node receives the union of its seeds and every predecessor's labels.
+#![doc = " Least fixed point of finite label sets propagated along directed edges."]
+#![doc = " A node receives the union of its seeds and every predecessor's labels."]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -125,11 +125,11 @@ fn sort_dedup_u32(adj: &mut Vec<u32>) {
     }
 }
 
-/// Compute each reachable node's labels. Input, derived facts and join work share
-/// the caller's execution budget. A refused evaluation returns no partial result.
-///
-/// # Errors
-/// Returns the evaluator's diagnostic for malformed input or resource exhaustion.
+#[doc = " Compute each reachable node's labels. Input, derived facts and join work share"]
+#[doc = " the caller's execution budget. A refused evaluation returns no partial result."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns the evaluator's diagnostic for malformed input or resource exhaustion."]
 pub fn propagate<'a>(
     seeds: impl IntoIterator<Item = (&'a str, &'a str)>,
     edges: impl IntoIterator<Item = (&'a str, &'a str)>,

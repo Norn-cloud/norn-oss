@@ -1,4 +1,4 @@
-//! Surface Datalog AST, stratification, safety checks, and fail-closed budgets.
+#![doc = " Surface Datalog AST, stratification, safety checks, and fail-closed budgets."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-/// A concrete constant value in surface Datalog facts, rules, and queries.
+#[doc = " A concrete constant value in surface Datalog facts, rules, and queries."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum SurfaceValue {
     Integer(i64),
@@ -100,7 +100,7 @@ impl fmt::Display for SurfaceValue {
     }
 }
 
-/// Binary integer arithmetic operator inside parenthesized terms.
+#[doc = " Binary integer arithmetic operator inside parenthesized terms."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ArithOp {
     Add,
@@ -121,7 +121,7 @@ impl ArithOp {
     }
 }
 
-/// One term in an atom, comparison, or expression.
+#[doc = " One term in an atom, comparison, or expression."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum SurfaceTerm {
     Var(String),
@@ -215,7 +215,7 @@ impl fmt::Display for SurfaceTerm {
     }
 }
 
-/// A predicate applied to a sequence of terms.
+#[doc = " A predicate applied to a sequence of terms."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SurfaceAtom {
     pub predicate: String,
@@ -259,7 +259,7 @@ impl fmt::Display for SurfaceAtom {
     }
 }
 
-/// Comparison operator in a rule or query body.
+#[doc = " Comparison operator in a rule or query body."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CompareOp {
     Eq,
@@ -284,7 +284,7 @@ impl CompareOp {
     }
 }
 
-/// One clause in a rule or query body.
+#[doc = " One clause in a rule or query body."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Clause {
     Atom(SurfaceAtom),
@@ -347,7 +347,7 @@ impl Clause {
     }
 }
 
-/// Aggregation operator allowed in a rule head.
+#[doc = " Aggregation operator allowed in a rule head."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum HeadAggregate {
     Count,
@@ -379,7 +379,7 @@ impl HeadAggregate {
     }
 }
 
-/// A term in a rule head: either a plain term or an aggregate over a body variable.
+#[doc = " A term in a rule head: either a plain term or an aggregate over a body variable."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum HeadTerm {
     Term(SurfaceTerm),
@@ -389,7 +389,7 @@ pub enum HeadTerm {
     },
 }
 
-/// A rule head: predicate name and head terms.
+#[doc = " A rule head: predicate name and head terms."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Head {
     pub predicate: String,
@@ -421,14 +421,14 @@ impl Head {
     }
 }
 
-/// A Datalog rule `head :- body.`
+#[doc = " A Datalog rule `head :- body.`"]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SurfaceRule {
     pub head: Head,
     pub body: Vec<Clause>,
 }
 
-/// Dependency polarity from a rule head to a body predicate.
+#[doc = " Dependency polarity from a rule head to a body predicate."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DepKind {
     Positive,
@@ -452,7 +452,7 @@ impl SurfaceRule {
     }
 }
 
-/// A read-only Datalog query.
+#[doc = " A read-only Datalog query."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum SurfaceQuery {
     Single(SurfaceAtom),
@@ -481,7 +481,7 @@ impl SurfaceQuery {
     }
 }
 
-/// A parsed surface Datalog program: inline facts, rules, and optional queries.
+#[doc = " A parsed surface Datalog program: inline facts, rules, and optional queries."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SurfaceProgram {
     pub facts: Vec<SurfaceAtom>,
@@ -489,7 +489,7 @@ pub struct SurfaceProgram {
     pub queries: Vec<SurfaceQuery>,
 }
 
-/// Which evaluation budget was exceeded.
+#[doc = " Which evaluation budget was exceeded."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BudgetResource {
     InputFacts,
@@ -498,7 +498,7 @@ pub enum BudgetResource {
     Steps,
 }
 
-/// Fail-closed execution bounds for surface Datalog evaluation.
+#[doc = " Fail-closed execution bounds for surface Datalog evaluation."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SurfaceBudget {
     pub max_input_facts: usize,
@@ -535,7 +535,7 @@ impl SurfaceBudget {
     }
 }
 
-/// Errors produced while parsing, validating, stratifying, or evaluating a surface program.
+#[doc = " Errors produced while parsing, validating, stratifying, or evaluating a surface program."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SurfaceError {
     Parse {
@@ -610,7 +610,7 @@ impl std::error::Error for SurfaceError {}
 pub type SurfaceResult<T> = Result<T, SurfaceError>;
 
 impl SurfaceProgram {
-    /// Every predicate defined by the program's inline facts or rule heads.
+    #[doc = " Every predicate defined by the program's inline facts or rule heads."]
     #[must_use]
     pub fn defined(&self) -> BTreeSet<&str> {
         self.facts
@@ -620,7 +620,7 @@ impl SurfaceProgram {
             .collect()
     }
 
-    /// Every predicate read by the program's rules or queries.
+    #[doc = " Every predicate read by the program's rules or queries."]
     #[must_use]
     pub fn used(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
@@ -642,14 +642,14 @@ impl SurfaceProgram {
         out
     }
 
-    /// Appends `other`'s facts, rules, and queries to this program.
+    #[doc = " Appends `other`'s facts, rules, and queries to this program."]
     pub fn extend(&mut self, other: Self) {
         self.facts.extend(other.facts);
         self.rules.extend(other.rules);
         self.queries.extend(other.queries);
     }
 
-    /// The consistent arity of every predicate referenced by the program.
+    #[doc = " The consistent arity of every predicate referenced by the program."]
     pub fn arities(&self) -> SurfaceResult<BTreeMap<String, usize>> {
         let mut arities = BTreeMap::new();
         for fact in &self.facts {
@@ -673,7 +673,7 @@ impl SurfaceProgram {
         Ok(arities)
     }
 
-    /// Every predicate `wanted` transitively depends on, including `wanted` itself.
+    #[doc = " Every predicate `wanted` transitively depends on, including `wanted` itself."]
     #[must_use]
     pub fn needed<'a>(&self, wanted: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
         let mut by_head: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -700,8 +700,8 @@ impl SurfaceProgram {
         needed
     }
 
-    /// Validates arities, rule safety, and stratification, returning strongly
-    /// connected predicate groups ordered so every dependency precedes its dependents.
+    #[doc = " Validates arities, rule safety, and stratification, returning strongly"]
+    #[doc = " connected predicate groups ordered so every dependency precedes its dependents."]
     pub fn strata(&self) -> SurfaceResult<Vec<Vec<String>>> {
         crate::plan_program::compute_strata(self)
     }

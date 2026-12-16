@@ -1,15 +1,15 @@
-//! HOST-READ-2: authorized typed object pages and objects.
-//!
-//! Every read passes the shared HOST-READ-1 gate for the collection, then each
-//! row is decided on its own: a record appears only when the principal holds
-//! both Population and Values for that exact row. Visibility is applied
-//! before data quality, so quarantine counts and cursors describe only rows
-//! the principal may see. A cursor always names a visible row, and a page
-//! fills from visible rows only: every response is the one the principal would
-//! get if the unreadable rows did not exist. The work behind a page is bounded
-//! by the collection, which only the server can grow; its latency is the one
-//! remaining channel. An absent, an invisible and a quarantined object refuse
-//! the same way. No table, column, row locator or SQL crosses this boundary
+#![doc = " HOST-READ-2: authorized typed object pages and objects."]
+#![doc = ""]
+#![doc = " Every read passes the shared HOST-READ-1 gate for the collection, then each"]
+#![doc = " row is decided on its own: a record appears only when the principal holds"]
+#![doc = " both Population and Values for that exact row. Visibility is applied"]
+#![doc = " before data quality, so quarantine counts and cursors describe only rows"]
+#![doc = " the principal may see. A cursor always names a visible row, and a page"]
+#![doc = " fills from visible rows only: every response is the one the principal would"]
+#![doc = " get if the unreadable rows did not exist. The work behind a page is bounded"]
+#![doc = " by the collection, which only the server can grow; its latency is the one"]
+#![doc = " remaining channel. An absent, an invisible and a quarantined object refuse"]
+#![doc = " the same way. No table, column, row locator or SQL crosses this boundary"]
 
 mod indexed_grid;
 mod snapshot;
@@ -38,19 +38,19 @@ use crate::{
 };
 use norn_cell::{HostReader, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
 
-/// Largest page a caller may ask for.
+#[doc = " Largest page a caller may ask for."]
 pub const MAX_PAGE: usize = 100;
-/// Rows read per store call, whatever the page size: a small page over many
-/// unreadable rows costs batches, not one store read per row.
+#[doc = " Rows read per store call, whatever the page size: a small page over many"]
+#[doc = " unreadable rows costs batches, not one store read per row."]
 pub const SCAN_BATCH: usize = 256;
 
-/// Server-owned mapping from principal and resource to the kernel PDP input.
-/// No client role, grant or scope enters here.
+#[doc = " Server-owned mapping from principal and resource to the kernel PDP input."]
+#[doc = " No client role, grant or scope enters here."]
 pub trait ObjectAccess: Send + Sync {
-    /// The PDP request for `capability` on a collection (`row` is `None`; the
-    /// resource id is the object type) or on one row (its actual id and type).
-    /// # Errors
-    /// An unavailable mapping denies the read.
+    #[doc = " The PDP request for `capability` on a collection (`row` is `None`; the"]
+    #[doc = " resource id is the object type) or on one row (its actual id and type)."]
+    #[doc = " # Errors"]
+    #[doc = " An unavailable mapping denies the read."]
     fn access(
         &self,
         scope: &CellScope,
@@ -60,24 +60,24 @@ pub trait ObjectAccess: Send + Sync {
         row: Option<&ObjectRecord>,
     ) -> Result<norn_kernel::authz::AccessRequest, Refusal>;
 
-    /// Whether [`Self::access`] maps every row of one `object_type` to the same
-    /// principal, request scope, and resource scope (varying only `resource.id`
-    /// and `resource.attributes`), allowing scans to cache uniform type-level
-    /// policy decisions across rows. Defaults to `false` (fail-closed).
+    #[doc = " Whether [`Self::access`] maps every row of one `object_type` to the same"]
+    #[doc = " principal, request scope, and resource scope (varying only `resource.id`"]
+    #[doc = " and `resource.attributes`), allowing scans to cache uniform type-level"]
+    #[doc = " policy decisions across rows. Defaults to `false` (fail-closed)."]
     fn is_row_independent_mapping(&self) -> bool {
         false
     }
 
-    /// A local read's policy and data revision, captured before authorization.
-    /// Every read section must agree with this fence.
+    #[doc = " A local read's policy and data revision, captured before authorization."]
+    #[doc = " Every read section must agree with this fence."]
     #[doc(hidden)]
     fn read_version(&self) -> Option<(u64, Option<(u64, u64)>)> {
         None
     }
 
-    /// Fault-injection seam for tests: called inside each locked read section
-    /// of a page, after its opening head check and before its reads. A host
-    /// mapping does nothing here.
+    #[doc = " Fault-injection seam for tests: called inside each locked read section"]
+    #[doc = " of a page, after its opening head check and before its reads. A host"]
+    #[doc = " mapping does nothing here."]
     #[doc(hidden)]
     fn within_snapshot(&self) {}
 }
@@ -115,7 +115,7 @@ pub(crate) fn mapped(
     Ok(request)
 }
 
-/// Whether the caller holds both Population and Values on this exact row.
+#[doc = " Whether the caller holds both Population and Values on this exact row."]
 pub(crate) fn row_readable<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -127,8 +127,8 @@ pub(crate) fn row_readable<E: SqlEngine>(
         .all(|capability| permitted(host, access, actor, row, capability))
 }
 
-/// Whether the caller holds Population and Values on `row` and on every
-/// inherited `RunQuestionRead` source recorded on it.
+#[doc = " Whether the caller holds Population and Values on `row` and on every"]
+#[doc = " inherited `RunQuestionRead` source recorded on it."]
 pub(crate) fn row_and_sources_readable<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -141,11 +141,11 @@ pub(crate) fn row_and_sources_readable<E: SqlEngine>(
         && question_sources_permitted(host, access, actor, sources, Values)
 }
 
-/// QUESTION-STEP-1 / PRIVACY-3: a Run object that persisted settled
-/// `norn.question@1` outputs or `StaleSource` source identifiers inherits the
-/// read gate of every source object type those questions read, so an ordinary
-/// Run reader without source clearance cannot read restricted question data via
-/// Run bindings.
+#[doc = " QUESTION-STEP-1 / PRIVACY-3: a Run object that persisted settled"]
+#[doc = " `norn.question@1` outputs or `StaleSource` source identifiers inherits the"]
+#[doc = " read gate of every source object type those questions read, so an ordinary"]
+#[doc = " Run reader without source clearance cannot read restricted question data via"]
+#[doc = " Run bindings."]
 pub(crate) fn question_sources_permitted<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -184,11 +184,11 @@ pub(crate) fn question_sources_permitted<E: SqlEngine>(
     })
 }
 
-/// Declared property names and resolved base types of an object type.
+#[doc = " Declared property names and resolved base types of an object type."]
 pub(crate) type EffectiveProperties = Vec<(String, Option<norn_ir::PropertyType>)>;
 
-/// The effective property types of `object_type`, or `None` when the model
-/// does not declare `object_type`.
+#[doc = " The effective property types of `object_type`, or `None` when the model"]
+#[doc = " does not declare `object_type`."]
 pub(crate) fn effective_properties<E: SqlEngine>(
     host: &DevHost<E>,
     object_type: &str,
@@ -205,7 +205,7 @@ pub(crate) fn effective_properties<E: SqlEngine>(
         .map_err(Refusal::host)
 }
 
-/// The collection gate: scope and Population on the collection, under the epoch.
+#[doc = " The collection gate: scope and Population on the collection, under the epoch."]
 pub(crate) fn collection<'h, E: SqlEngine>(
     host: &'h DevHost<E>,
     scope: &ScopeQuery,
@@ -243,13 +243,13 @@ fn uniform_row<'h, E: SqlEngine>(
     Ok((epoch, actor, every))
 }
 
-/// The collection gate, then the row gate asked once for every row of
-/// `object_type`, for a host whose read policy decides rows by their type
-/// alone (it is asked for [`norn_cell::compute::ALL_MEMBERS`]). The answer is
-/// whether the caller may also read the rows' values.
-///
-/// # Errors
-/// A denied collection or population gate (one opaque 403).
+#[doc = " The collection gate, then the row gate asked once for every row of"]
+#[doc = " `object_type`, for a host whose read policy decides rows by their type"]
+#[doc = " alone (it is asked for [`norn_cell::compute::ALL_MEMBERS`]). The answer is"]
+#[doc = " whether the caller may also read the rows' values."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " A denied collection or population gate (one opaque 403)."]
 pub fn uniform_gate<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
@@ -264,8 +264,8 @@ pub fn uniform_gate<E: SqlEngine>(
     Ok(permitted(host, access, &actor, &every, Values))
 }
 
-/// For each listed row: whether it is held back, and (for a visible one)
-/// its effective markings; with the cell's marking catalog.
+#[doc = " For each listed row: whether it is held back, and (for a visible one)"]
+#[doc = " its effective markings; with the cell's marking catalog."]
 pub(crate) type HeldAndMarked = (
     Vec<bool>,
     privacy::MarkingCatalog,
@@ -309,15 +309,15 @@ pub(crate) fn held_and_marked<E: SqlEngine>(
     Ok((held, catalog, marked))
 }
 
-/// One page of a concept's visible, unquarantined objects after `after`.
-///
-/// # Errors
-/// A denied gate (one opaque 403), an undeclared type (404), an oversized
-/// page (400), an engine that cannot prove one snapshot (503
-/// `object.snapshot_unavailable`), a commit while the page was read (409 `object.snapshot_moved`,
-/// `retryable`: the client repeats the read with bounded backoff; the host
-/// never retries internally) or a host failure. Unreadable rows never refuse a page: a bound on raw rows would
-/// reveal how many exist.
+#[doc = " One page of a concept's visible, unquarantined objects after `after`."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " A denied gate (one opaque 403), an undeclared type (404), an oversized"]
+#[doc = " page (400), an engine that cannot prove one snapshot (503"]
+#[doc = " `object.snapshot_unavailable`), a commit while the page was read (409 `object.snapshot_moved`,"]
+#[doc = " `retryable`: the client repeats the read with bounded backoff; the host"]
+#[doc = " never retries internally) or a host failure. Unreadable rows never refuse a page: a bound on raw rows would"]
+#[doc = " reveal how many exist."]
 pub fn get_object_page<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
@@ -425,11 +425,11 @@ pub(crate) fn snapshot_moved() -> Refusal {
     refusal
 }
 
-/// One visible, unquarantined object.
-///
-/// # Errors
-/// A denied collection gate (one opaque 403); an absent, invisible or
-/// quarantined object (one 404); or a host failure.
+#[doc = " One visible, unquarantined object."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " A denied collection gate (one opaque 403); an absent, invisible or"]
+#[doc = " quarantined object (one 404); or a host failure."]
 pub fn get_object<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
@@ -475,12 +475,12 @@ pub fn get_object<E: SqlEngine>(
     ))
 }
 
-/// Maximum visible rows retained for a residual sort or summary. Indexed
-/// pages use bounded candidate batches and a snapshot-bound continuation.
+#[doc = " Maximum visible rows retained for a residual sort or summary. Indexed"]
+#[doc = " pages use bounded candidate batches and a snapshot-bound continuation."]
 pub const MAX_QUERY_SCAN: usize = 10_000;
 
-/// The rows one snapshot holds after `after`, up to the visible bound, with what the
-/// caller may see of each.
+#[doc = " The rows one snapshot holds after `after`, up to the visible bound, with what the"]
+#[doc = " caller may see of each."]
 pub(crate) struct Scan {
     pub(crate) listed: Vec<DisclosedListed>,
     pub(crate) quarantined: u64,
@@ -488,7 +488,7 @@ pub(crate) struct Scan {
     version: (u64, Option<(u64, u64)>),
 }
 
-/// Whether the caller holds `capability` on this exact row.
+#[doc = " Whether the caller holds `capability` on this exact row."]
 pub(crate) fn permitted<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -512,8 +512,8 @@ pub(crate) fn permitted<E: SqlEngine>(
     })
 }
 
-/// Quarantine, markings, and Cell-owned disclosure decisions for one batch of
-/// visible rows, evaluated under one pinned store lock.
+#[doc = " Quarantine, markings, and Cell-owned disclosure decisions for one batch of"]
+#[doc = " visible rows, evaluated under one pinned store lock."]
 pub(crate) struct RowDisclosures {
     pub(crate) held: Vec<bool>,
     pub(crate) catalog: privacy::MarkingCatalog,
@@ -521,8 +521,8 @@ pub(crate) struct RowDisclosures {
     pub(crate) disclosed: Vec<bool>,
 }
 
-/// Read quarantine state, effective markings, and Cell-owned IFC disclosure
-/// for `seen` under a single pinned store snapshot and a single authority mint.
+#[doc = " Read quarantine state, effective markings, and Cell-owned IFC disclosure"]
+#[doc = " for `seen` under a single pinned store snapshot and a single authority mint."]
 pub(crate) fn held_marked_disclosed<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -567,9 +567,9 @@ pub(crate) fn rows_with_sources<E: SqlEngine>(
     Ok(rows.into_iter().zip(sources).collect())
 }
 
-/// Per-scan cache of uniform (row-independent) `(Population, Values)` read
-/// decisions keyed by concrete `object_type`. For uniform policies, reduces
-/// 10,000-row scans from 40,000 Cedar evaluations to 2.
+#[doc = " Per-scan cache of uniform (row-independent) `(Population, Values)` read"]
+#[doc = " decisions keyed by concrete `object_type`. For uniform policies, reduces"]
+#[doc = " 10,000-row scans from 40,000 Cedar evaluations to 2."]
 pub(crate) struct RowVisibilityCache {
     uniform_mapping: bool,
     by_type: std::collections::BTreeMap<String, Option<(bool, bool)>>,
@@ -732,7 +732,7 @@ fn scan_listed_where<E: SqlEngine>(
     }
 }
 
-/// The 413 for a sort or filter over more visible rows than one scan reads.
+#[doc = " The 413 for a sort or filter over more visible rows than one scan reads."]
 pub(crate) fn scan_bound_exceeded() -> Refusal {
     Refusal::new(
         http::StatusCode::PAYLOAD_TOO_LARGE,
@@ -742,8 +742,8 @@ pub(crate) fn scan_bound_exceeded() -> Refusal {
     )
 }
 
-/// The cursor `text` decodes to, when it continues this query: the same
-/// type, normalized query, scope and caller (`bound`, in that order).
+#[doc = " The cursor `text` decodes to, when it continues this query: the same"]
+#[doc = " type, normalized query, scope and caller (`bound`, in that order)."]
 fn continued(text: Option<&str>, bound: [&str; 3]) -> Result<Option<Cursor>, Refusal> {
     text.map(|text| {
         Cursor::decode(text)
@@ -753,14 +753,14 @@ fn continued(text: Option<&str>, bound: [&str; 3]) -> Result<Option<Cursor>, Ref
     .transpose()
 }
 
-/// HOST-READ-3: one page of a grid query over a concept's objects.
-///
-/// # Errors
-/// A denied gate (the opaque 403), an undeclared type (404), an invalid query
-/// (400 with every violation), a cursor that does not continue it (400
-/// `query.cursor_invalid`), a commit since the cursor (409
-/// `object.snapshot_moved`), a residual sort over more matches than one scan
-/// (413), or a host failure.
+#[doc = " HOST-READ-3: one page of a grid query over a concept's objects."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " A denied gate (the opaque 403), an undeclared type (404), an invalid query"]
+#[doc = " (400 with every violation), a cursor that does not continue it (400"]
+#[doc = " `query.cursor_invalid`), a commit since the cursor (409"]
+#[doc = " `object.snapshot_moved`), a residual sort over more matches than one scan"]
+#[doc = " (413), or a host failure."]
 #[utoipa::path(get, path = "/v1/objects/{type}", operation_id = "query_objects", params(ScopeQuery, ObjectQueryParams, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded.")), responses((status = 200, description = "One page of the concept's objects in the applied order, under the caller's visibility: a row it may count but not read is listed as withheld, with nothing value-derived.", body = crate::objects::NornObjectQueryPage), (status = 400, description = "The request was refused as invalid. `request.invalid`: an unknown or repeated query parameter, a query over the host bound, or a path segment that is not UTF-8 once decoded. `query.invalid`: the limit, sort, filter or cursor does not hold, with every violation as a diagnostic and a pointer into the request; a cursor that does not continue this query for this caller is the diagnostic `query.cursor_invalid`.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 404, description = "The request was refused: the type is not declared in this cell.", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable from the first page): the cell committed while the page was read, between two scan batches of a first page or since the cursor was issued; a page is never assembled from two snapshots.", body = Refusal), (status = 413, description = "The request was refused (`object.scan_bound_exceeded`): a residual sort would retain more than 10,000 matching rows in one scan; a query without a sort streams by id.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`object.snapshot_unavailable`): the engine cannot pin one snapshot for the read. The shipped engines do not return it.", body = Refusal)))]
 pub fn get_object_query<E: SqlEngine>(
     host: &DevHost<E>,
@@ -780,12 +780,12 @@ pub fn get_object_query<E: SqlEngine>(
     )
 }
 
-/// [`get_object_query`] under a visible-row bound of `max_scan` instead of
-/// [`MAX_QUERY_SCAN`]: the seam lets a test cross the bound without a
-/// collection of ten thousand rows.
-///
-/// # Errors
-/// As [`get_object_query`].
+#[doc = " [`get_object_query`] under a visible-row bound of `max_scan` instead of"]
+#[doc = " [`MAX_QUERY_SCAN`]: the seam lets a test cross the bound without a"]
+#[doc = " collection of ten thousand rows."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " As [`get_object_query`]."]
 #[doc(hidden)]
 pub fn get_object_query_within<E: SqlEngine>(
     host: &DevHost<E>,
@@ -889,14 +889,14 @@ pub fn get_object_query_within<E: SqlEngine>(
     ))
 }
 
-/// HOST-READ-3: one object as a grid shows it: withheld under
-/// Population alone; absent, invisible and quarantined objects refuse alike.
-/// Row authorization runs outside the cell lock; the row and its quarantine
-/// are read under one snapshot.
-///
-/// # Errors
-/// As [`get_object`], and a commit between the row read and the closing
-/// snapshot check, withheld or not (409 `object.snapshot_moved`, `retryable`).
+#[doc = " HOST-READ-3: one object as a grid shows it: withheld under"]
+#[doc = " Population alone; absent, invisible and quarantined objects refuse alike."]
+#[doc = " Row authorization runs outside the cell lock; the row and its quarantine"]
+#[doc = " are read under one snapshot."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " As [`get_object`], and a commit between the row read and the closing"]
+#[doc = " snapshot check, withheld or not (409 `object.snapshot_moved`, `retryable`)."]
 #[utoipa::path(get, path = "/v1/objects/{type}/{id}", operation_id = "get_object", params(ScopeQuery, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded."), ("id" = String, Path, description = "The object identity; percent-escapes are decoded.")), responses((status = 200, description = "The object as a grid shows it; withheld, with no values or version, when the caller may count but not read it.", body = crate::objects::NornQueriedRecord), (status = 400, description = "The request was refused as invalid (`request.invalid`): an unknown or repeated query parameter, a query over the host bound, or a path segment that is not UTF-8 once decoded.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 404, description = "The request was refused (`object.not_found`): the object is absent, quarantined or not readable by this principal; these are not told apart.", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable): the cell committed while the read ran; a response is never assembled from two snapshots.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`object.snapshot_unavailable`): the engine cannot pin one snapshot for the read. The shipped engines do not return it.", body = Refusal)))]
 pub fn get_queried_object<E: SqlEngine>(
     host: &DevHost<E>,

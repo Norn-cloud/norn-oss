@@ -1,4 +1,4 @@
-//! Classification lattice and typed Core v2 information-flow analysis.
+#![doc = " Classification lattice and typed Core v2 information-flow analysis."]
 
 pub mod v2;
 
@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 
 use norn_ir::{MarkingIr, MarkingSeverity};
 
-/// Reserved extension slot carrying policy declassification rules.
+#[doc = " Reserved extension slot carrying policy declassification rules."]
 pub const DECLASSIFICATION_SLOT: &str = "norn.declassify/1";
 
-/// Sensitivity order, from public through the strongest declared marking.
+#[doc = " Sensitivity order, from public through the strongest declared marking."]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ClassificationLevel {
     #[default]
@@ -20,7 +20,7 @@ pub enum ClassificationLevel {
     Critical,
 }
 
-/// A label ordered by sensitivity, marking compartments and Cell residency.
+#[doc = " A label ordered by sensitivity, marking compartments and Cell residency."]
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ClassificationLabel {
     level: ClassificationLevel,
@@ -104,7 +104,7 @@ fn covers(parent: &str, child: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('.'))
 }
 
-/// Fail-closed compatibility shim for v1 action derive totality used by `norn-kernel` until Wave C2b.
+#[doc = " Fail-closed compatibility shim for v1 action derive totality used by `norn-kernel` until Wave C2b."]
 pub mod totality {
     use std::collections::BTreeSet;
 

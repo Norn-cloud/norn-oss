@@ -1,4 +1,4 @@
-//! Synchronous SQLite execution supplied by the cell's host.
+#![doc = " Synchronous SQLite execution supplied by the cell's host."]
 
 use crate::CellError;
 
@@ -57,7 +57,7 @@ pub enum SqlValue {
     Blob(Vec<u8>),
 }
 
-/// Borrowed SQL parameter value for zero-copy native statement binding.
+#[doc = " Borrowed SQL parameter value for zero-copy native statement binding."]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SqlValueRef<'a> {
     Null,
@@ -80,7 +80,7 @@ impl SqlValueRef<'_> {
     }
 }
 
-/// Convert a reference to a borrowed [`SqlValueRef`].
+#[doc = " Convert a reference to a borrowed [`SqlValueRef`]."]
 pub trait ToSqlValueRef {
     fn to_sql_value_ref(&self) -> SqlValueRef<'_>;
 }
@@ -176,7 +176,7 @@ where
     }
 }
 
-/// Validate SQL statement size and binding bounds.
+#[doc = " Validate SQL statement size and binding bounds."]
 pub fn validate_bindings(sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
     if sql.len() > MAX_STATEMENT_BYTES {
         return Err(CellError::OutOfRange("SQL statement bytes"));
@@ -190,7 +190,7 @@ pub fn validate_bindings(sql: &str, params: &[SqlValue]) -> Result<(), CellError
     Ok(())
 }
 
-/// Validate one SQL parameter value.
+#[doc = " Validate one SQL parameter value."]
 pub fn validate_value(value: &SqlValue) -> Result<(), CellError> {
     if let SqlValue::Integer(n) = value
         && !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(n)
@@ -200,7 +200,7 @@ pub fn validate_value(value: &SqlValue) -> Result<(), CellError> {
     Ok(())
 }
 
-/// Validate SQL statement size and borrowed binding bounds.
+#[doc = " Validate SQL statement size and borrowed binding bounds."]
 pub fn validate_bindings_ref(sql: &str, params: &[SqlValueRef<'_>]) -> Result<(), CellError> {
     if sql.len() > MAX_STATEMENT_BYTES {
         return Err(CellError::OutOfRange("SQL statement bytes"));
@@ -462,14 +462,14 @@ mod native {
     };
     use crate::CellError;
 
-    /// Outcome of one `SQLite` `PRAGMA wal_checkpoint(...)` call.
+    #[doc = " Outcome of one `SQLite` `PRAGMA wal_checkpoint(...)` call."]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct WalCheckpoint {
-        /// Whether a busy lock prevented checkpointing every WAL frame.
+        #[doc = " Whether a busy lock prevented checkpointing every WAL frame."]
         pub busy: bool,
-        /// Total frames remaining in the WAL after the call (`0` after a clean truncate).
+        #[doc = " Total frames remaining in the WAL after the call (`0` after a clean truncate)."]
         pub log_frames: u64,
-        /// Number of WAL frames checkpointed into the main database file.
+        #[doc = " Number of WAL frames checkpointed into the main database file."]
         pub checkpointed_frames: u64,
     }
 
@@ -574,7 +574,7 @@ mod native {
             Ok(())
         }
 
-        /// Open a file with the existing native journal and cache options.
+        #[doc = " Open a file with the existing native journal and cache options."]
         pub fn open(path: &Path, options: crate::store::StoreOptions) -> Result<Self, CellError> {
             let mut engine = Self::configured(Connection::open(path)?)?;
             engine.checkpoint_key = options.checkpoint_key;
@@ -596,7 +596,7 @@ mod native {
             Ok(engine)
         }
 
-        /// Copy this committed database to a standalone SQLite file at `dest`.
+        #[doc = " Copy this committed database to a standalone SQLite file at `dest`."]
         pub fn backup_to_file(&self, dest: &Path) -> Result<(), CellError> {
             let mut file = Connection::open_with_flags(
                 dest,
@@ -607,22 +607,22 @@ mod native {
             self.backup_into(&mut file, "backup")
         }
 
-        /// Fold the write-ahead log into the main file and truncate it.
+        #[doc = " Fold the write-ahead log into the main file and truncate it."]
         pub fn checkpoint_wal(&self) -> Result<(), CellError> {
             self.checkpoint_wal_truncate().map(|_stats| ())
         }
 
-        /// Run a non-blocking `PRAGMA wal_checkpoint(PASSIVE)`; outside WAL mode
-        /// it changes nothing. Returns `busy = true` rather than failing if a
-        /// reader holds an older snapshot, so periodic maintenance never stalls
-        /// writers.
+        #[doc = " Run a non-blocking `PRAGMA wal_checkpoint(PASSIVE)`; outside WAL mode"]
+        #[doc = " it changes nothing. Returns `busy = true` rather than failing if a"]
+        #[doc = " reader holds an older snapshot, so periodic maintenance never stalls"]
+        #[doc = " writers."]
         pub fn checkpoint_wal_passive(&self) -> Result<WalCheckpoint, CellError> {
             self.run_wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)")
         }
 
-        /// Fold the write-ahead log into the main file and truncate it
-        /// (`PRAGMA wal_checkpoint(TRUNCATE)`), returning the post-checkpoint
-        /// frame counts.
+        #[doc = " Fold the write-ahead log into the main file and truncate it"]
+        #[doc = " (`PRAGMA wal_checkpoint(TRUNCATE)`), returning the post-checkpoint"]
+        #[doc = " frame counts."]
         pub fn checkpoint_wal_truncate(&self) -> Result<WalCheckpoint, CellError> {
             let stats = self.run_wal_checkpoint("PRAGMA wal_checkpoint(TRUNCATE)")?;
             if stats.busy {
@@ -649,7 +649,7 @@ mod native {
             })
         }
 
-        /// Open an existing file read-only.
+        #[doc = " Open an existing file read-only."]
         pub fn open_read_only(path: &Path) -> Result<Self, CellError> {
             Self::configured(Connection::open_with_flags(
                 path,
@@ -657,7 +657,7 @@ mod native {
             )?)
         }
 
-        /// Open an in-memory database with foreign keys enforced.
+        #[doc = " Open an in-memory database with foreign keys enforced."]
         pub fn open_in_memory() -> Result<Self, CellError> {
             let conn = Connection::open_in_memory()?;
             conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY")?;
@@ -673,7 +673,7 @@ mod native {
             self
         }
 
-        /// Close the native file.
+        #[doc = " Close the native file."]
         pub fn close(self) -> Result<(), CellError> {
             self.conn.close().map_err(|(_conn, error)| error.into())
         }

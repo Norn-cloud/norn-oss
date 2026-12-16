@@ -1,8 +1,8 @@
-//! `OpenAPI` projections of canonical IR and checker wire contracts.
-//!
-//! Definition artifacts stay as raw JSON at runtime so exact numeric literals
-//! survive reads. This module only supplies schemas for those bytes and typed
-//! DTOs for the checker's stable JSON documents.
+#![doc = " `OpenAPI` projections of canonical IR and checker wire contracts."]
+#![doc = ""]
+#![doc = " Definition artifacts stay as raw JSON at runtime so exact numeric literals"]
+#![doc = " survive reads. This module only supplies schemas for those bytes and typed"]
+#![doc = " DTOs for the checker's stable JSON documents."]
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -12,8 +12,8 @@ use utoipa::openapi::schema::{
 };
 use utoipa::{Modify, ToSchema};
 
-/// The schemas that are not expressible by `ToSchema` alone: canonical Norn IR
-/// definitions and the install response unions.
+#[doc = " The schemas that are not expressible by `ToSchema` alone: canonical Norn IR"]
+#[doc = " definitions and the install response unions."]
 pub(crate) struct ContractSchemas;
 
 impl Modify for ContractSchemas {
@@ -92,56 +92,56 @@ impl Modify for ContractSchemas {
     }
 }
 
-/// The versioned explain ABI response shared with CLI and editor consumers.
+#[doc = " The versioned explain ABI response shared with CLI and editor consumers."]
 #[derive(Debug, Clone, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornExplainResponse {
-    /// Explicit projection version; independent of historical receipt formats.
+    #[doc = " Explicit projection version; independent of historical receipt formats."]
     pub format: NornExplainFormat,
-    /// Whether the definitions and selector admitted an explanation.
+    #[doc = " Whether the definitions and selector admitted an explanation."]
     pub admitted: bool,
-    /// Pinned read-only report, absent on a diagnostic response.
+    #[doc = " Pinned read-only report, absent on a diagnostic response."]
     #[schema(required = true, schema_with = explain_report_schema)]
     pub report: Option<Value>,
-    /// Existing checker findings with v2 projection metadata.
+    #[doc = " Existing checker findings with v2 projection metadata."]
     pub diagnostics: Vec<NornCheckerDiagnosticV2>,
 }
 
-/// Explain projection version.
+#[doc = " Explain projection version."]
 #[derive(Debug, Clone, Copy, ToSchema)]
 pub enum NornExplainFormat {
-    /// `norn/explain@2`.
+    #[doc = " `norn/explain@2`."]
     #[serde(rename = "norn/explain@2")]
     V2,
 }
 
-/// Additive projection of the existing diagnostic, never a receipt wire replacement.
+#[doc = " Additive projection of the existing diagnostic, never a receipt wire replacement."]
 #[derive(Debug, Clone, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornCheckerDiagnosticV2 {
-    /// All fields of the historical diagnostic model.
+    #[doc = " All fields of the historical diagnostic model."]
     #[serde(flatten)]
     pub finding: NornCheckerDiagnostic,
-    /// Explicit diagnostic projection version.
+    #[doc = " Explicit diagnostic projection version."]
     pub format: NornDiagnosticFormat,
-    /// Existing registry tier identifying the producing phase.
+    #[doc = " Existing registry tier identifying the producing phase."]
     #[schema(required = true, nullable = true)]
     pub phase: Option<NornCheckerTier>,
-    /// Source-only checker findings are not automatically retryable.
+    #[doc = " Source-only checker findings are not automatically retryable."]
     pub retryable: bool,
-    /// Supported author action, when derivable.
+    #[doc = " Supported author action, when derivable."]
     #[schema(required = true, nullable = true)]
     pub fix: Option<String>,
-    /// Why a supported repair cannot be inferred safely.
+    #[doc = " Why a supported repair cannot be inferred safely."]
     #[serde(rename = "no_fix")]
     #[schema(required = true, nullable = true)]
     pub no_fix: Option<String>,
 }
 
-/// Diagnostic projection version.
+#[doc = " Diagnostic projection version."]
 #[derive(Debug, Clone, Copy, ToSchema)]
 pub enum NornDiagnosticFormat {
-    /// `norn/diagnostic@2`.
+    #[doc = " `norn/diagnostic@2`."]
     #[serde(rename = "norn/diagnostic@2")]
     V2,
 }
@@ -159,264 +159,264 @@ fn action_call_record_schema() -> Value {
         .expect("generated kernel receipt schema")
 }
 
-/// The checker's stable diagnostics JSON document (`norn-checker/diagnostics@1`).
+#[doc = " The checker's stable diagnostics JSON document (`norn-checker/diagnostics@1`)."]
 #[derive(Debug, Clone, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornCheckerDiagnostics {
-    /// Versioned diagnostics document format.
+    #[doc = " Versioned diagnostics document format."]
     pub format: NornCheckerDiagnosticsFormat,
-    /// The checker version that produced these findings.
+    #[doc = " The checker version that produced these findings."]
     pub checker_version: String,
-    /// Findings, in checker-reported order.
+    #[doc = " Findings, in checker-reported order."]
     pub diagnostics: Vec<NornCheckerDiagnostic>,
 }
 
-/// The current stable checker diagnostics format.
+#[doc = " The current stable checker diagnostics format."]
 #[derive(Debug, Clone, Copy, ToSchema)]
 pub enum NornCheckerDiagnosticsFormat {
-    /// `norn-checker/diagnostics@1`.
+    #[doc = " `norn-checker/diagnostics@1`."]
     #[serde(rename = "norn-checker/diagnostics@1")]
     V1,
 }
 
-/// One finding in the checker's stable diagnostics document.
+#[doc = " One finding in the checker's stable diagnostics document."]
 #[derive(Debug, Clone, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornCheckerDiagnostic {
-    /// Stable machine-readable checker code.
+    #[doc = " Stable machine-readable checker code."]
     pub code: String,
-    /// The checker tier that emitted this finding, when its code is registered.
+    #[doc = " The checker tier that emitted this finding, when its code is registered."]
     #[schema(required = true, nullable = true)]
     pub tier: Option<NornCheckerTier>,
-    /// Severity, using the canonical Norn IR enum schema.
+    #[doc = " Severity, using the canonical Norn IR enum schema."]
     #[schema(schema_with = diagnostic_severity_schema)]
     pub severity: String,
-    /// Human-readable explanation.
+    #[doc = " Human-readable explanation."]
     pub message: String,
-    /// Source location in the artifact JSON, when known.
+    #[doc = " Source location in the artifact JSON, when known."]
     #[schema(required = true, nullable = true)]
     pub span: Option<NornCheckerDiagnosticSpan>,
-    /// The artifact that owns this finding, when known.
+    #[doc = " The artifact that owns this finding, when known."]
     #[schema(required = true, nullable = true)]
     pub artifact_id: Option<String>,
-    /// Suggested remediation, using the canonical Norn IR enum schema.
+    #[doc = " Suggested remediation, using the canonical Norn IR enum schema."]
     #[schema(required = true, nullable = true, schema_with = diagnostic_remediation_schema)]
     pub remediation: Option<String>,
-    /// A run that shows the finding, when the check found one; absent otherwise (additive).
+    #[doc = " A run that shows the finding, when the check found one; absent otherwise (additive)."]
     #[schema(required = false, nullable = false)]
     pub witness: Option<NornCheckerWitness>,
 }
 
-/// A shortest run that shows a checker finding: the edge path, and at each step which machine
-/// moved and by which transition.
+#[doc = " A shortest run that shows a checker finding: the edge path, and at each step which machine"]
+#[doc = " moved and by which transition."]
 #[derive(Debug, Clone, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornCheckerWitness {
-    /// The steps, from an initial state.
+    #[doc = " The steps, from an initial state."]
     pub steps: Vec<NornCheckerWitnessStep>,
 }
 
-/// One step of a checker witness.
+#[doc = " One step of a checker witness."]
 #[derive(Debug, Clone, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornCheckerWitnessStep {
-    /// The edge of the checked (composed) machine this step took.
+    #[doc = " The edge of the checked (composed) machine this step took."]
     pub edge: u64,
-    /// The sides that moved, each by its own transition.
+    #[doc = " The sides that moved, each by its own transition."]
     pub moves: Vec<NornCheckerWitnessMove>,
 }
 
-/// One side's move in a checker witness step.
+#[doc = " One side's move in a checker witness step."]
 #[derive(Debug, Clone, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornCheckerWitnessMove {
-    /// Which machine moved.
+    #[doc = " Which machine moved."]
     pub side: NornCheckerWitnessSide,
-    /// The transition id it took.
+    #[doc = " The transition id it took."]
     pub label: String,
 }
 
-/// The machine a witness move belongs to.
+#[doc = " The machine a witness move belongs to."]
 #[derive(Debug, Clone, Copy, ToSchema)]
 pub enum NornCheckerWitnessSide {
-    /// The page's interaction machine.
+    #[doc = " The page's interaction machine."]
     #[serde(rename = "ui")]
     Ui,
-    /// The backend lifecycle.
+    #[doc = " The backend lifecycle."]
     #[serde(rename = "backend")]
     Backend,
 }
 
-/// Checker tier labels are wire strings such as `T2` and `T3`.
+#[doc = " Checker tier labels are wire strings such as `T2` and `T3`."]
 #[derive(Debug, Clone, Copy, ToSchema)]
 pub enum NornCheckerTier {
-    /// Authoring syntax and module resolution.
+    #[doc = " Authoring syntax and module resolution."]
     #[serde(rename = "T0")]
     T0,
-    /// Builder construction.
+    #[doc = " Builder construction."]
     #[serde(rename = "T1")]
     T1,
-    /// Per-artifact IR validation.
+    #[doc = " Per-artifact IR validation."]
     #[serde(rename = "T2")]
     T2,
-    /// Artifact-set and graph semantics.
+    #[doc = " Artifact-set and graph semantics."]
     #[serde(rename = "T3")]
     T3,
-    /// Compatibility planning.
+    #[doc = " Compatibility planning."]
     #[serde(rename = "T4")]
     T4,
-    /// Activation checks.
+    #[doc = " Activation checks."]
     #[serde(rename = "T5")]
     T5,
-    /// Runtime and commit checks.
+    #[doc = " Runtime and commit checks."]
     #[serde(rename = "T6")]
     T6,
-    /// Gateway and edge checks.
+    #[doc = " Gateway and edge checks."]
     #[serde(rename = "T7")]
     T7,
 }
 
-/// A JSON pointer and optional source-text range for a checker finding.
+#[doc = " A JSON pointer and optional source-text range for a checker finding."]
 #[derive(Debug, Clone, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornCheckerDiagnosticSpan {
-    /// RFC 6901 JSON pointer into the artifact.
+    #[doc = " RFC 6901 JSON pointer into the artifact."]
     pub pointer: String,
-    /// Byte range in the original source text, when available.
+    #[doc = " Byte range in the original source text, when available."]
     #[schema(required = true, nullable = true)]
     pub source: Option<NornCheckerSourceSpan>,
 }
 
-/// Start-inclusive, end-exclusive byte offsets in the original source text.
+#[doc = " Start-inclusive, end-exclusive byte offsets in the original source text."]
 #[derive(Debug, Clone, ToSchema)]
 pub struct NornCheckerSourceSpan {
-    /// First byte of the source span.
+    #[doc = " First byte of the source span."]
     pub start: u64,
-    /// Byte immediately after the source span.
+    #[doc = " Byte immediately after the source span."]
     pub end: u64,
 }
 
-/// A current checker admission receipt.
+#[doc = " A current checker admission receipt."]
 #[derive(Debug, Clone, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornCheckReceipt {
-    /// Versioned receipt format.
+    #[doc = " Versioned receipt format."]
     pub format: NornCheckReceiptFormat,
-    /// Checker identity.
+    #[doc = " Checker identity."]
     pub checker: NornCheckReceiptChecker,
-    /// Candidate and installed-base artifact identities.
+    #[doc = " Candidate and installed-base artifact identities."]
     pub artifact_set: NornCheckReceiptArtifactSet,
-    /// Canonical resource-limit profile reference.
+    #[doc = " Canonical resource-limit profile reference."]
     #[schema(schema_with = receipt_profile_schema)]
     pub limit_profile: Value,
-    /// ZEN expression profile used by the checker.
+    #[doc = " ZEN expression profile used by the checker."]
     pub expr_profile: String,
-    /// Digest of all findings in this check.
+    #[doc = " Digest of all findings in this check."]
     pub diagnostics: NornCheckReceiptDiagnosticsDigest,
-    /// Whether the candidate set passed admission.
+    #[doc = " Whether the candidate set passed admission."]
     pub admitted: bool,
-    /// Identifier admission profile applied to the set.
+    #[doc = " Identifier admission profile applied to the set."]
     pub identifier_profile: String,
-    /// Derived ZEN type environment, omitted when no environment was produced.
+    #[doc = " Derived ZEN type environment, omitted when no environment was produced."]
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(schema_with = type_env_ref_schema)]
     pub type_env: Option<Value>,
-    /// Non-executable authoring projection bound to the admitted artifacts.
+    #[doc = " Non-executable authoring projection bound to the admitted artifacts."]
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(schema_with = flow_source_map_schema)]
     pub flow_source_map: Option<Value>,
-    /// Origins of laws inherited from installed versioned composition packs.
+    #[doc = " Origins of laws inherited from installed versioned composition packs."]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub law_enrollment: Option<Vec<NornLawEnrollment>>,
 }
 
-/// One receipt-bound inherited law; this conveys provenance, not proof status.
+#[doc = " One receipt-bound inherited law; this conveys provenance, not proof status."]
 #[derive(Debug, Clone, ToSchema)]
 pub struct NornLawEnrollment {
-    /// Pack, artifact digest and stable law member identity.
+    #[doc = " Pack, artifact digest and stable law member identity."]
     pub inherited_from: NornInheritedLawOrigin,
 }
 
-/// Exact origin of a law inherited from an installed composition pack.
+#[doc = " Exact origin of a law inherited from an installed composition pack."]
 #[derive(Debug, Clone, ToSchema)]
 pub struct NornInheritedLawOrigin {
-    /// Pack identity.
+    #[doc = " Pack identity."]
     pub pack_id: String,
-    /// Pack version.
+    #[doc = " Pack version."]
     pub pack_version: String,
-    /// Artifact envelope identity.
+    #[doc = " Artifact envelope identity."]
     pub artifact_id: String,
-    /// Norn1 semantic artifact digest.
+    #[doc = " Norn1 semantic artifact digest."]
     pub artifact_digest: String,
-    /// Stable law member identity.
+    #[doc = " Stable law member identity."]
     pub law_id: String,
 }
 
-/// Receipt format for a newly issued checker receipt.
+#[doc = " Receipt format for a newly issued checker receipt."]
 #[derive(Debug, Clone, Copy, ToSchema)]
 pub enum NornCheckReceiptFormat {
-    /// `norn-checker/receipt@2`.
+    #[doc = " `norn-checker/receipt@2`."]
     #[serde(rename = "norn-checker/receipt@2")]
     V2,
-    /// `norn-checker/receipt@3`.
+    #[doc = " `norn-checker/receipt@3`."]
     #[serde(rename = "norn-checker/receipt@3")]
     V3,
-    /// `norn-checker/receipt@4`, with inherited-law origins.
+    #[doc = " `norn-checker/receipt@4`, with inherited-law origins."]
     #[serde(rename = "norn-checker/receipt@4")]
     V4,
-    /// Exact-source receipt, mapless.
+    #[doc = " Exact-source receipt, mapless."]
     #[serde(rename = "norn-checker/receipt@5")]
     V5,
-    /// Exact-source receipt with a flow map.
+    #[doc = " Exact-source receipt with a flow map."]
     #[serde(rename = "norn-checker/receipt@6")]
     V6,
-    /// Exact-source receipt with inherited-law origins.
+    #[doc = " Exact-source receipt with inherited-law origins."]
     #[serde(rename = "norn-checker/receipt@7")]
     V7,
 }
 
-/// Checker name and package version in a receipt.
+#[doc = " Checker name and package version in a receipt."]
 #[derive(Debug, Clone, ToSchema)]
 pub struct NornCheckReceiptChecker {
-    /// Checker name.
+    #[doc = " Checker name."]
     pub name: String,
-    /// Checker package version.
+    #[doc = " Checker package version."]
     pub version: String,
 }
 
-/// The candidate and registry-base identities attested by a receipt.
+#[doc = " The candidate and registry-base identities attested by a receipt."]
 #[derive(Debug, Clone, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornCheckReceiptArtifactSet {
-    /// Candidate artifact identities.
+    #[doc = " Candidate artifact identities."]
     pub artifacts: Vec<NornCheckReceiptArtifactRef>,
-    /// Registry-base artifact identities.
+    #[doc = " Registry-base artifact identities."]
     pub base: Vec<NornCheckReceiptArtifactRef>,
-    /// Norn1 hash of both ordered identity lists.
+    #[doc = " Norn1 hash of both ordered identity lists."]
     pub sha256: String,
 }
 
-/// One artifact identity in a checker receipt.
+#[doc = " One artifact identity in a checker receipt."]
 #[derive(Debug, Clone, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornCheckReceiptArtifactRef {
-    /// Canonical artifact id.
+    #[doc = " Canonical artifact id."]
     #[schema(rename = "artifactId")]
     pub artifact_id: String,
-    /// Artifact version.
+    #[doc = " Artifact version."]
     pub version: String,
-    /// Lower-case hexadecimal Norn1 content hash.
+    #[doc = " Lower-case hexadecimal Norn1 content hash."]
     pub sha256: String,
 }
 
-/// The finding count, error count, and content hash attested by a receipt.
+#[doc = " The finding count, error count, and content hash attested by a receipt."]
 #[derive(Debug, Clone, ToSchema)]
 pub struct NornCheckReceiptDiagnosticsDigest {
-    /// Number of findings.
+    #[doc = " Number of findings."]
     pub count: u64,
-    /// Number of error findings.
+    #[doc = " Number of error findings."]
     pub errors: u64,
-    /// Lower-case hexadecimal Norn1 hash of the diagnostics document.
+    #[doc = " Lower-case hexadecimal Norn1 hash of the diagnostics document."]
     pub sha256: String,
 }
 
@@ -559,8 +559,8 @@ fn artifact_envelope_schemas() -> Vec<(String, Schema)> {
     schemas
 }
 
-/// The action input object, with the action boundary's decimal wire rule:
-/// the generic exact value schema alone does not say that decimals are text.
+#[doc = " The action input object, with the action boundary's decimal wire rule:"]
+#[doc = " the generic exact value schema alone does not say that decimals are text."]
 #[allow(
     clippy::expect_used,
     reason = "the runtime object schema is a static schemars schema"
@@ -583,9 +583,9 @@ fn action_input_component() -> Value {
     schema
 }
 
-/// Project a canonical Schemars root and its `$defs` into `OpenAPI` components.
-/// Callers choose stable root and nested names so they can compose definitions
-/// from multiple canonical sources without collisions.
+#[doc = " Project a canonical Schemars root and its `$defs` into `OpenAPI` components."]
+#[doc = " Callers choose stable root and nested names so they can compose definitions"]
+#[doc = " from multiple canonical sources without collisions."]
 #[allow(
     clippy::expect_used,
     reason = "canonical IR schemas are projected during OpenAPI document generation"

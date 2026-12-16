@@ -6,7 +6,7 @@ use crate::ci::cache::Summaries;
 use crate::violation;
 use crate::workspace_policy::{FileEntry, Findings, read};
 
-pub(crate) const GUARD: &str = "non-doc-comments";
+pub(crate) const GUARD: &str = "source-comments";
 
 pub(crate) fn scan(text: &str) -> Vec<usize> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -20,10 +20,7 @@ pub(crate) fn scan(text: &str) -> Vec<usize> {
     loop {
         let remaining = cursor.as_str();
         match cursor.advance_token().kind {
-            TokenKind::LineComment { doc_style: None }
-            | TokenKind::BlockComment {
-                doc_style: None, ..
-            } => {}
+            TokenKind::LineComment { .. } | TokenKind::BlockComment { .. } => {}
             TokenKind::Eof => return hits,
             _ => continue,
         }
@@ -56,8 +53,8 @@ pub(crate) fn check(root: &Path, files: &[FileEntry], summaries: &Summaries) -> 
         };
         for line in lines {
             findings.push(violation(
-                "non-doc-comment",
-                format!("{}:{line}: remove the non-doc comment", file.path),
+                "source-comment",
+                format!("{}:{line}: remove the source comment", file.path),
             ));
         }
     }
@@ -69,14 +66,15 @@ mod tests {
     use super::scan;
 
     #[test]
-    fn distinguishes_documentation_and_literals_from_comments() {
+    fn rejects_all_comments_but_accepts_literals_and_doc_attributes() {
         let source = concat!(
             "\u{feff}#!/usr/bin/env rust-script\n",
             "//! Module\n/// Item\n/** Item */\n",
             "fn f<'a>(s: &'a str) { let _ = (r#\"//\"#, \"/*\", b'/'); } // trailing\n",
             "/* outer\n /* inner */ */\n",
             "//// banner\n/***/\n// norn-guard: allow-float\n",
+            "#[doc = \"/// example\"]\nstruct Foo;\n/*! inner */\n",
         );
-        assert_eq!(scan(source), [5, 6, 8, 9, 10]);
+        assert_eq!(scan(source), [2, 3, 4, 5, 6, 8, 9, 10, 13]);
     }
 }

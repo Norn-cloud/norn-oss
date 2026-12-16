@@ -1,4 +1,4 @@
-//! Per-subject sealed fields for crypto-shredding on immutable commit logs.
+#![doc = " Per-subject sealed fields for crypto-shredding on immutable commit logs."]
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -56,7 +56,7 @@ sealed_types! {
 }
 
 impl SubjectKey {
-    /// Construct a per-subject key from a non-blank `key_id` and 32 secret bytes.
+    #[doc = " Construct a per-subject key from a non-blank `key_id` and 32 secret bytes."]
     pub fn new(key_id: impl Into<String>, material: [u8; 32]) -> Result<Self, SealedFieldError> {
         let key_id = key_id.into();
         if key_id.trim().is_empty() {
@@ -111,7 +111,7 @@ impl ShredReceipt {
     }
 }
 
-/// Seal a canonical JSON field payload under `key` and `nonce`.
+#[doc = " Seal a canonical JSON field payload under `key` and `nonce`."]
 pub fn seal_field(
     subject_id: &str,
     field_path: &str,
@@ -151,7 +151,7 @@ pub fn seal_field(
     Ok(env)
 }
 
-/// Authenticate and decrypt a [`SealedFieldEnvelope`] under `key`.
+#[doc = " Authenticate and decrypt a [`SealedFieldEnvelope`] under `key`."]
 pub fn unseal_field(
     env: &SealedFieldEnvelope,
     field_path: &str,

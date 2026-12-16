@@ -1,6 +1,6 @@
-//! Native operator backup, restore, diagnosis, and RFC 6962 transparency proof
-//! verification over [`norn_cell::export`], [`norn_cell::restore`], and
-//! [`norn_cell::transparency`].
+#![doc = " Native operator backup, restore, diagnosis, and RFC 6962 transparency proof"]
+#![doc = " verification over [`norn_cell::export`], [`norn_cell::restore`], and"]
+#![doc = " [`norn_cell::transparency`]."]
 
 use std::path::Path;
 
@@ -26,10 +26,10 @@ fn diagnosis_json(found: &HistoryDiagnosis) -> Value {
     })
 }
 
-/// Diagnose how far a SQLite cell's history is proven without modifying it.
-///
-/// # Errors
-/// Returns an error string if the cell file cannot be read or fails admission.
+#[doc = " Diagnose how far a SQLite cell's history is proven without modifying it."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns an error string if the cell file cannot be read or fails admission."]
 pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
     HostStore::diagnose_history(source)
         .map(|found| {
@@ -42,12 +42,12 @@ pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
         .map_err(|error| error.to_string())
 }
 
-/// Export a cell's proven commit journal into a content-addressed, fsynced
-/// backup directory (`manifest.json` + `commits/<hash>.json`).
-///
-/// # Errors
-/// Returns an error string if the source cell has no proven commits or export
-/// verification fails.
+#[doc = " Export a cell's proven commit journal into a content-addressed, fsynced"]
+#[doc = " backup directory (`manifest.json` + `commits/<hash>.json`)."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns an error string if the source cell has no proven commits or export"]
+#[doc = " verification fails."]
 pub fn backup_cell(source: &Path, out_dir: &Path) -> Result<Value, String> {
     let (diagnosis, manifest) =
         HostStore::backup_proven_prefix_sync(source, out_dir).map_err(|error| error.to_string())?;
@@ -90,12 +90,12 @@ pub fn backup_cell(source: &Path, out_dir: &Path) -> Result<Value, String> {
     }))
 }
 
-/// Rebuild the proven prefix of a cell's export journal into an absent target
-/// SQLite file via typed replay.
-///
-/// # Errors
-/// Returns an error string if the target exists, the cut is unacknowledged, or
-/// replay verification fails.
+#[doc = " Rebuild the proven prefix of a cell's export journal into an absent target"]
+#[doc = " SQLite file via typed replay."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns an error string if the target exists, the cut is unacknowledged, or"]
+#[doc = " replay verification fails."]
 pub fn restore_cell(
     source: &Path,
     target: &Path,
@@ -132,10 +132,10 @@ fn decode_root_hash(encoded: &str) -> Result<[u8; 32], String> {
         .map_err(|_len| format!("root hash must be 32 bytes, found {}", bytes.len()))
 }
 
-/// Verify an RFC 6962 receipt inclusion proof against a retained checkpoint.
-///
-/// # Errors
-/// Returns an error string on malformed base64/bytes or cryptographic mismatch.
+#[doc = " Verify an RFC 6962 receipt inclusion proof against a retained checkpoint."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns an error string on malformed base64/bytes or cryptographic mismatch."]
 pub fn verify_inclusion_proof(
     root_hash_b64: &str,
     tree_size: u64,
@@ -163,10 +163,10 @@ pub fn verify_inclusion_proof(
     }))
 }
 
-/// Verify an RFC 6962 append-only consistency proof between two checkpoints.
-///
-/// # Errors
-/// Returns an error string on malformed base64/bytes or fork/truncation mismatch.
+#[doc = " Verify an RFC 6962 append-only consistency proof between two checkpoints."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns an error string on malformed base64/bytes or fork/truncation mismatch."]
 pub fn verify_consistency_proof(
     old_root_b64: &str,
     old_size: u64,

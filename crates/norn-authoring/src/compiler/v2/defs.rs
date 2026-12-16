@@ -1,5 +1,5 @@
-//! `Norn.rule`, `Norn.law` and `Norn.affine` lowered to [`RulePayloadV3`] and
-//! [`ActionContractV2`], recording each member's source span out of band.
+#![doc = " `Norn.rule`, `Norn.law` and `Norn.affine` lowered to [`RulePayloadV3`] and"]
+#![doc = " [`ActionContractV2`], recording each member's source span out of band."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,7 +30,7 @@ const BINDING_MODES: [(&str, BindingMode); 3] = [
     ("pins", BindingMode::Pin),
 ];
 
-/// Lowers one definition call bound to `binding`.
+#[doc = " Lowers one definition call bound to `binding`."]
 pub(super) fn lower(
     scope: &Scope,
     registry: &Registry,
@@ -177,7 +177,7 @@ fn rule(
     Ok((rule_id, payload))
 }
 
-/// `Norn.bounded(lo, hi)` or `Norn.nonNegative()` on a rule with an integer output.
+#[doc = " `Norn.bounded(lo, hi)` or `Norn.nonNegative()` on a rule with an integer output."]
 fn derivation_bound(
     scope: &Scope,
     node: P<Node>,

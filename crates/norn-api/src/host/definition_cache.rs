@@ -1,4 +1,4 @@
-//! Verified definitions work shared by hosts and their committed copies.
+#![doc = " Verified definitions work shared by hosts and their committed copies."]
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use std::collections::VecDeque;
@@ -28,8 +28,8 @@ pub(super) struct CachedViews {
 const MAX_CACHED_VIEW_RESULTS: usize = 32;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 const MAX_CACHED_VIEW_ROWS: usize = 256;
-/// Byte ceiling per tenant for cached `Norn.view` results (256 KiB), replacing
-/// the uncapped 32 x 256 row FIFO that could retain 24+ MiB per tenant.
+#[doc = " Byte ceiling per tenant for cached `Norn.view` results (256 KiB), replacing"]
+#[doc = " the uncapped 32 x 256 row FIFO that could retain 24+ MiB per tenant."]
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 const MAX_CACHED_VIEW_BYTES: usize = 256 * 1024;
 
@@ -137,10 +137,10 @@ fn estimate_rows_bytes(rows: &[serde_json::Map<String, serde_json::Value>]) -> u
 }
 
 impl<E: SqlEngine> DevHost<E> {
-    /// The marking catalog of the active definitions `reader` sees.
-    ///
-    /// # Errors
-    /// A store failure.
+    #[doc = " The marking catalog of the active definitions `reader` sees."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A store failure."]
     pub(crate) fn marking_catalog(
         &self,
         reader: &HostReader<'_, E>,
@@ -191,21 +191,21 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(catalog)
     }
 
-    /// Cached `Norn.view` index for the active definitions, read under a fresh
-    /// definition read epoch.
-    ///
-    /// # Errors
-    /// Poisoned synchronization, invalid JSON, or a store failure.
+    #[doc = " Cached `Norn.view` index for the active definitions, read under a fresh"]
+    #[doc = " definition read epoch."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Poisoned synchronization, invalid JSON, or a store failure."]
     pub(crate) fn view_index(&self) -> Result<Option<Arc<crate::view_routes::ViewIndex>>, Refusal> {
         let _epoch = self.definition_read()?;
         Ok(self.view_index_under_epoch()?.map(|(_, _, index)| index))
     }
 
-    /// Cached `Norn.view` index and observed foreign-write revision when the
-    /// caller already holds a definition read epoch.
-    ///
-    /// # Errors
-    /// Poisoned synchronization, invalid JSON, or a store failure.
+    #[doc = " Cached `Norn.view` index and observed foreign-write revision when the"]
+    #[doc = " caller already holds a definition read epoch."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Poisoned synchronization, invalid JSON, or a store failure."]
     pub(crate) fn view_index_under_epoch(&self) -> Result<Option<LoadedViewIndex>, Refusal> {
         let cell = self.cell()?;
         let reader = cell.owner().read();
@@ -255,10 +255,10 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(Some((identity.0, foreign, index)))
     }
 
-    /// Look up previously answered `Norn.view` rows by exact snapshot/clearance digest.
-    ///
-    /// # Errors
-    /// Poisoned cache lock.
+    #[doc = " Look up previously answered `Norn.view` rows by exact snapshot/clearance digest."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Poisoned cache lock."]
     #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     pub(crate) fn cached_view_rows(
         &self,
@@ -268,11 +268,11 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(cache.get_lru(key))
     }
 
-    /// Store answered `Norn.view` rows in the byte-capped LRU cache unless the
-    /// result exceeds [`MAX_CACHED_VIEW_ROWS`] or [`MAX_CACHED_VIEW_BYTES`].
-    ///
-    /// # Errors
-    /// Poisoned cache lock.
+    #[doc = " Store answered `Norn.view` rows in the byte-capped LRU cache unless the"]
+    #[doc = " result exceeds [`MAX_CACHED_VIEW_ROWS`] or [`MAX_CACHED_VIEW_BYTES`]."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Poisoned cache lock."]
     #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     pub(crate) fn cache_view_rows(
         &self,

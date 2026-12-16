@@ -1,28 +1,28 @@
-//! Honest per-law enforcement and proof classification (`LAW-HONESTY-1`).
-//!
-//! Delegates to [`crate::law_support::classify_law_support`] (shared 1:1 with
-//! `norn-kernel/src/governing_laws.rs` and `norn-cell/src/migration.rs`) so
-//! `norn check`, WASM consumers, and `CheckReceipt` projections never conflate
-//! "structurally admitted" with "enforced at commit" or "formally proved".
+#![doc = " Honest per-law enforcement and proof classification (`LAW-HONESTY-1`)."]
+#![doc = ""]
+#![doc = " Delegates to [`crate::law_support::classify_law_support`] (shared 1:1 with"]
+#![doc = " `norn-kernel/src/governing_laws.rs` and `norn-cell/src/migration.rs`) so"]
+#![doc = " `norn check`, WASM consumers, and `CheckReceipt` projections never conflate"]
+#![doc = " \"structurally admitted\" with \"enforced at commit\" or \"formally proved\"."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::{Map, Value, json};
 
-/// Whether `norn-kernel` enforces this law on every commit.
+#[doc = " Whether `norn-kernel` enforces this law on every commit."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LawEnforcementStatus {
-    /// Checked on every native commit by `norn-kernel::governing_laws`, or, for
-    /// a v2 law, over the post-state of every v2 action commit writing its object.
+    #[doc = " Checked on every native commit by `norn-kernel::governing_laws`, or, for"]
+    #[doc = " a v2 law, over the post-state of every v2 action commit writing its object."]
     Enforced,
-    /// Structurally admitted (or undecodable), but not enforced on commits yet
-    /// (refused with `core.laws.unsupported_semantics` if installed as a governing law).
+    #[doc = " Structurally admitted (or undecodable), but not enforced on commits yet"]
+    #[doc = " (refused with `core.laws.unsupported_semantics` if installed as a governing law)."]
     DeclaredOnly,
 }
 
 impl LawEnforcementStatus {
-    /// Wire kebab-case token for JSON projections.
+    #[doc = " Wire kebab-case token for JSON projections."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -32,25 +32,25 @@ impl LawEnforcementStatus {
     }
 }
 
-/// Honest verification/proof evidence level for one law (`AGENTS.md`).
+#[doc = " Honest verification/proof evidence level for one law (`AGENTS.md`)."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LawProofStatus {
-    /// No static discharge or admission check has been recorded for this law.
+    #[doc = " No static discharge or admission check has been recorded for this law."]
     Unknown,
-    /// Structurally admitted (well-typed predicate, valid bindings, closure).
+    #[doc = " Structurally admitted (well-typed predicate, valid bindings, closure)."]
     Structural,
-    /// Discharged by `obligations::induction::transition_frame`.
+    #[doc = " Discharged by `obligations::induction::transition_frame`."]
     FrameProved,
-    /// Discharged by exhaustive finite-state checking (`LIFE-SOUND` / `finite.rs`).
+    #[doc = " Discharged by exhaustive finite-state checking (`LIFE-SOUND` / `finite.rs`)."]
     ExhaustiveFinite,
-    /// Discharged by bounded model checking (`norn-mc` / Spock).
+    #[doc = " Discharged by bounded model checking (`norn-mc` / Spock)."]
     BoundedChecked,
-    /// Discharged by a checked proof (`CONS-LINEAR-1` / Aeneas / Lean).
+    #[doc = " Discharged by a checked proof (`CONS-LINEAR-1` / Aeneas / Lean)."]
     CheckedProof,
 }
 
 impl LawProofStatus {
-    /// Wire kebab-case token for JSON projections.
+    #[doc = " Wire kebab-case token for JSON projections."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -64,25 +64,25 @@ impl LawProofStatus {
     }
 }
 
-/// One law's honest enforcement and proof record.
+#[doc = " One law's honest enforcement and proof record."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LawReceiptEntry {
-    /// Artifact envelope id (e.g. `example.Payslip.zero_break_and_exact_net.law`).
+    #[doc = " Artifact envelope id (e.g. `example.Payslip.zero_break_and_exact_net.law`)."]
     pub artifact_id: String,
-    /// Stable law identity inside the artifact.
+    #[doc = " Stable law identity inside the artifact."]
     pub law_id: String,
-    /// Runtime commit-path enforcement status.
+    #[doc = " Runtime commit-path enforcement status."]
     pub enforcement: LawEnforcementStatus,
-    /// Static proof/evidence level.
+    #[doc = " Static proof/evidence level."]
     pub proof: LawProofStatus,
-    /// Optional content digest of the attached proof/certificate evidence.
+    #[doc = " Optional content digest of the attached proof/certificate evidence."]
     pub evidence_digest: Option<String>,
-    /// Human-readable explanation when `DeclaredOnly` or partially discharged.
+    #[doc = " Human-readable explanation when `DeclaredOnly` or partially discharged."]
     pub reason: Option<String>,
 }
 
 impl LawReceiptEntry {
-    /// Canonical `camelCase` JSON representation for CLI/WASM projections.
+    #[doc = " Canonical `camelCase` JSON representation for CLI/WASM projections."]
     #[must_use]
     pub fn to_json_value(&self) -> Value {
         let mut map = Map::new();
@@ -100,18 +100,18 @@ impl LawReceiptEntry {
     }
 }
 
-/// Classifies every `norn.v2/1.0.0` law, invariant and ledger law in
-/// `artifacts` in deterministic order by `(artifact_id, law_id)`.
+#[doc = " Classifies every `norn.v2/1.0.0` law, invariant and ledger law in"]
+#[doc = " `artifacts` in deterministic order by `(artifact_id, law_id)`."]
 #[must_use]
 pub fn classify_law_honesty(artifacts: &[ArtifactEnvelope]) -> Vec<LawReceiptEntry> {
     classify_law_honesty_with_evidence(artifacts, &BTreeMap::new())
 }
 
-/// Classifies every `norn.v2/1.0.0` law, invariant and ledger law in
-/// `artifacts` in deterministic order by `(artifact_id, law_id)`, attaching
-/// verified proof statuses and evidence digests from `proofs`. A v2 law is
-/// structural once `norn-core` admits it, and enforced when the v2 commit path
-/// evaluates it (see `v2_commit_checked`).
+#[doc = " Classifies every `norn.v2/1.0.0` law, invariant and ledger law in"]
+#[doc = " `artifacts` in deterministic order by `(artifact_id, law_id)`, attaching"]
+#[doc = " verified proof statuses and evidence digests from `proofs`. A v2 law is"]
+#[doc = " structural once `norn-core` admits it, and enforced when the v2 commit path"]
+#[doc = " evaluates it (see `v2_commit_checked`)."]
 #[must_use]
 pub fn classify_law_honesty_with_evidence(
     artifacts: &[ArtifactEnvelope],
@@ -158,15 +158,15 @@ pub fn classify_law_honesty_with_evidence(
     entries
 }
 
-/// Why an admitted v2 law the commit path evaluates is enforced but not proved.
+#[doc = " Why an admitted v2 law the commit path evaluates is enforced but not proved."]
 pub(crate) const V2_ENFORCED: &str = "v2 core program admitted by norn-core; runtime-enforced over the post-state of every v2 action commit writing its object, not proved";
-/// Why an admitted v2 law no commit path evaluates is declared-only.
+#[doc = " Why an admitted v2 law no commit path evaluates is declared-only."]
 pub(crate) const V2_UNREACHED: &str = "v2 core program admitted by norn-core, but it is not an entity law with a trigger-object slice, so no v2 commit evaluates it";
 
-/// The `(artifact id, rule id)` of every v2 law, ledger law and invariant the
-/// v2 action commit path evaluates: the kernel collects them from each entity
-/// declaring an object type and checks each one whose slice binds the trigger
-/// object; it skips any other.
+#[doc = " The `(artifact id, rule id)` of every v2 law, ledger law and invariant the"]
+#[doc = " v2 action commit path evaluates: the kernel collects them from each entity"]
+#[doc = " declaring an object type and checks each one whose slice binds the trigger"]
+#[doc = " object; it skips any other."]
 pub(crate) fn v2_commit_checked(artifacts: &[ArtifactEnvelope]) -> BTreeSet<(String, String)> {
     let mut checked = BTreeSet::new();
     for (artifact, payload) in crate::v2_ext::extensions(artifacts) {

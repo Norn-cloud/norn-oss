@@ -1,4 +1,4 @@
-//! Link endpoint occurrence/identity lineage and newly-created occurrence propagation.
+#![doc = " Link endpoint occurrence/identity lineage and newly-created occurrence propagation."]
 
 use std::collections::BTreeSet;
 
@@ -297,7 +297,7 @@ pub(crate) fn link_markings_for_key<E: SqlEngine>(
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    /// Classification markings persisted on one live link edge.
+    #[doc = " Classification markings persisted on one live link edge."]
     pub fn link_markings(
         &self,
         world: &str,

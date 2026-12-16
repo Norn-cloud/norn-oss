@@ -1,4 +1,4 @@
-//! MANIFEST-LAWS-1: how a [`RowPredicate`] types over a table.
+#![doc = " MANIFEST-LAWS-1: how a [`RowPredicate`] types over a table."]
 
 use super::{ColumnKind, MAX_PREDICATE_SCALE, PredicateKind, RowPredicate, TableSchema};
 
@@ -95,7 +95,7 @@ impl RowPredicate {
         }
     }
 
-    /// Every column the predicate reads, in order of first read.
+    #[doc = " Every column the predicate reads, in order of first read."]
     #[must_use]
     pub fn reads(&self) -> Vec<String> {
         let mut out = Vec::new();

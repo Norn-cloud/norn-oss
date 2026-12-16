@@ -1,5 +1,5 @@
-//! AUTH-INDEPENDENT-PERSON: accountable-person identity and the exact
-//! prepared intent an approval binds to.
+#![doc = " AUTH-INDEPENDENT-PERSON: accountable-person identity and the exact"]
+#![doc = " prepared intent an approval binds to."]
 
 use std::collections::BTreeMap;
 
@@ -17,7 +17,7 @@ use crate::observations::World;
 
 use super::types::{ActionCall, ActionOutcome, ActionParameterPin, ActionRefusal};
 
-/// Maximum UTF-8 byte length of an accountable-person identifier.
+#[doc = " Maximum UTF-8 byte length of an accountable-person identifier."]
 const MAX_ACCOUNTABLE_PERSON_BYTES: usize = 256;
 
 const PREPARED_INTENT_DOMAIN: &[u8] = b"norn.action.prepared-intent.v2\0";
@@ -30,7 +30,7 @@ fn is_forbidden_identity_char(c: char) -> bool {
         )
 }
 
-/// Validate an authenticated accountable-person identifier fail-closed.
+#[doc = " Validate an authenticated accountable-person identifier fail-closed."]
 #[must_use]
 pub fn validate_accountable_person(person: Option<&str>) -> Option<&str> {
     person.filter(|value| {
@@ -42,8 +42,8 @@ pub fn validate_accountable_person(person: Option<&str>) -> Option<&str> {
     })
 }
 
-/// Return `true` iff both inputs are valid, canonical, authenticated accountable-person
-/// identifiers and refer to two distinct people (`AUTH-INDEPENDENT-PERSON`).
+#[doc = " Return `true` iff both inputs are valid, canonical, authenticated accountable-person"]
+#[doc = " identifiers and refer to two distinct people (`AUTH-INDEPENDENT-PERSON`)."]
 #[must_use]
 pub fn independent_accountable_people(first: Option<&str>, second: Option<&str>) -> bool {
     validate_accountable_person(first)
@@ -51,14 +51,14 @@ pub fn independent_accountable_people(first: Option<&str>, second: Option<&str>)
         .is_some_and(|(left, right)| left != right)
 }
 
-/// Whether a call by `current` matches a record retained for `recorded`.
+#[doc = " Whether a call by `current` matches a record retained for `recorded`."]
 #[must_use]
 pub fn retained_person_matches(recorded: Option<&str>, current: Option<&str>) -> bool {
     recorded.is_none_or(|person| current == Some(person))
 }
 
-/// The commit an action call is about to hand to its host, as its approval
-/// digest binds it.
+#[doc = " The commit an action call is about to hand to its host, as its approval"]
+#[doc = " digest binds it."]
 pub(super) struct PreparedCommit<'a> {
     pub(super) target: &'a FactKey,
     pub(super) effective_input: &'a JsonObject,
@@ -142,29 +142,29 @@ fn prepared_intent_digest<X>(
     Ok(format!("sha256:{hex}"))
 }
 
-/// What preparing a call without committing it found.
+#[doc = " What preparing a call without committing it found."]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Prepared {
-    /// The call reaches its commit point: the commit it would make.
+    #[doc = " The call reaches its commit point: the commit it would make."]
     Commit(PreparedIntent),
-    /// The same call already committed: its replay, which commits nothing.
+    #[doc = " The same call already committed: its replay, which commits nothing."]
     Replayed(Box<ActionOutcome>),
 }
 
-/// The commit a call would make now, as an approval of it is granted for.
+#[doc = " The commit a call would make now, as an approval of it is granted for."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedIntent {
-    /// Its prepared-intent digest, which the approved commit must match.
+    #[doc = " Its prepared-intent digest, which the approved commit must match."]
     pub digest: String,
-    /// Its fact writes, the call's own record included.
+    #[doc = " Its fact writes, the call's own record included."]
     pub writes: Vec<FactWrite>,
 }
 
-/// Bind `commit` to the call's approval, or capture its digest.
-///
-/// # Errors
-/// [`ActionRefusal::ApprovedIntentChanged`] when the commit is not the one
-/// the call's approval was granted for.
+#[doc = " Bind `commit` to the call's approval, or capture its digest."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " [`ActionRefusal::ApprovedIntentChanged`] when the commit is not the one"]
+#[doc = " the call's approval was granted for."]
 pub(super) fn bind_approved_intent<X>(
     call: &ActionCall<'_>,
     commit: &PreparedCommit<'_>,

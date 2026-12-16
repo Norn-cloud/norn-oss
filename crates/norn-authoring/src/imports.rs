@@ -1,4 +1,4 @@
-//! Static `TypeScript` module and JSX message extraction backed by `tsrs_parser`.
+#![doc = " Static `TypeScript` module and JSX message extraction backed by `tsrs_parser`."]
 
 use tsrs_ast::{ExternalModuleIndicatorOptions, Kind, Node, SourceFile, SourceFileParseOptions};
 use tsrs_core::arena::Region;
@@ -71,17 +71,17 @@ fn synthetic_virtual_file_name(file_name: &str) -> &'static str {
     }
 }
 
-/// Top-level static module import metadata extracted from one `TypeScript` file.
+#[doc = " Top-level static module import metadata extracted from one `TypeScript` file."]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleImports {
-    /// Relative (`./` and `../`) module specifiers in source order.
+    #[doc = " Relative (`./` and `../`) module specifiers in source order."]
     pub relative: Vec<String>,
-    /// Legacy flag retained for CLI cache compatibility; always `false` in v2.
+    #[doc = " Legacy flag retained for CLI cache compatibility; always `false` in v2."]
     pub needs_full_effect: bool,
 }
 
-/// Extracts static relative (`./` and `../`) module specifiers from an already-parsed
-/// `tsrs_ast::SourceFile`.
+#[doc = " Extracts static relative (`./` and `../`) module specifiers from an already-parsed"]
+#[doc = " `tsrs_ast::SourceFile`."]
 #[must_use]
 pub(crate) fn extract_module_imports_from_sf(source_file: P<SourceFile>) -> ModuleImports {
     let mut relative = Vec::new();
@@ -112,7 +112,7 @@ pub(crate) fn extract_module_imports_from_sf(source_file: P<SourceFile>) -> Modu
     }
 }
 
-/// Extracts static relative (`./` and `../`) module specifiers from one `TypeScript` file.
+#[doc = " Extracts static relative (`./` and `../`) module specifiers from one `TypeScript` file."]
 #[must_use]
 pub fn extract_module_imports(source: &str, file_name: &str) -> ModuleImports {
     let effective_name = synthetic_virtual_file_name(file_name);
@@ -131,32 +131,32 @@ pub fn extract_module_imports(source: &str, file_name: &str) -> ModuleImports {
     }
 }
 
-/// Extracts static relative (`./` and `../`) module specifiers from top-level
-/// `TypeScript` `import` and `export ... from` declarations using `tsrs_parser`.
-///
-/// Parses `source` with the `ScriptKind` inferred from `file_name` (such as
-/// `.ts` versus `.tsx`), walks top-level `ImportDeclaration` and
-/// `ExportDeclaration` statements, skips missing, unterminated, or malformed
-/// string literals, and returns the AST-decoded `UTF-8` specifiers (with
-/// `ECMA-262` escapes such as `\x..`, `\uXXXX`, and `\u{...}` decoded) in
-/// source order.
+#[doc = " Extracts static relative (`./` and `../`) module specifiers from top-level"]
+#[doc = " `TypeScript` `import` and `export ... from` declarations using `tsrs_parser`."]
+#[doc = ""]
+#[doc = " Parses `source` with the `ScriptKind` inferred from `file_name` (such as"]
+#[doc = " `.ts` versus `.tsx`), walks top-level `ImportDeclaration` and"]
+#[doc = " `ExportDeclaration` statements, skips missing, unterminated, or malformed"]
+#[doc = " string literals, and returns the AST-decoded `UTF-8` specifiers (with"]
+#[doc = " `ECMA-262` escapes such as `\\x..`, `\\uXXXX`, and `\\u{...}` decoded) in"]
+#[doc = " source order."]
 #[must_use]
 pub fn extract_relative_module_specifiers(source: &str, file_name: &str) -> Vec<String> {
     extract_module_imports(source, file_name).relative
 }
 
-/// A scanned `<T>` UI string call site from `.tsx` / `.ts` source.
+#[doc = " A scanned `<T>` UI string call site from `.tsx` / `.ts` source."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedUiString {
-    /// UI namespace (from `ns="..."` / `namespace="..."`, else `default_namespace`).
+    #[doc = " UI namespace (from `ns=\"...\"` / `namespace=\"...\"`, else `default_namespace`)."]
     pub namespace: String,
-    /// Deterministic GT-compatible message id (`norn_ir::widget_message_id`).
+    #[doc = " Deterministic GT-compatible message id (`norn_ir::widget_message_id`)."]
     pub content_hash: String,
-    /// Trimmed source text inside `<T>...</T>`.
+    #[doc = " Trimmed source text inside `<T>...</T>`."]
     pub text: String,
 }
 
-/// Extract paired JSX `<T>` messages in source order, including literal expression attributes.
+#[doc = " Extract paired JSX `<T>` messages in source order, including literal expression attributes."]
 #[must_use]
 pub fn scan_t_call_sites(source: &str, default_namespace: &str) -> Vec<ExtractedUiString> {
     let effective_name = "/input.tsx";

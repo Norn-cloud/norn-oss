@@ -1,7 +1,7 @@
-//! Native SQLite evidence for the committed query-slice invalidation registry.
-//!
-//! This exercises the shipped invalidation and evaluation APIs. Push transport
-//! and its in-flight frame state are outside this module's runtime boundary.
+#![doc = " Native SQLite evidence for the committed query-slice invalidation registry."]
+#![doc = ""]
+#![doc = " This exercises the shipped invalidation and evaluation APIs. Push transport"]
+#![doc = " and its in-flight frame state are outside this module's runtime boundary."]
 
 use super::Run;
 use norn_cell::reactive::{Change, ReactiveLimits, Registry, SliceQuery, evaluate};
@@ -64,8 +64,8 @@ fn write(cell: &mut super::Cell, journal: &mut Vec<u8>, key: u8, bucket: u8) -> 
     Ok(())
 }
 
-/// Two registrations for a single bucket. A key enters and then leaves
-/// the slice. An unrelated commit between these must leave its cursor intact.
+#[doc = " Two registrations for a single bucket. A key enters and then leaves"]
+#[doc = " the slice. An unrelated commit between these must leave its cursor intact."]
 pub(super) fn capture(seed: u8) -> Run<Vec<Value>> {
     let object: ObjectTypeDef = serde_json::from_value(json!({"name":ITEM,"properties":[
         {"id":"bucket","type":{"kind":"integer"}},
@@ -195,7 +195,7 @@ fn refresh(
     Ok(cached.commit_seq)
 }
 
-/// A delayed cancellation for the old registration cannot remove the new one.
+#[doc = " A delayed cancellation for the old registration cannot remove the new one."]
 fn reconnect(
     model: &Model,
     registry: &mut Registry,

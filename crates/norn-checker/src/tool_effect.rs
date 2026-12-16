@@ -1,4 +1,4 @@
-//! Compact connector tool-binding effect declarations (`norn.tool_effect/1`).
+#![doc = " Compact connector tool-binding effect declarations (`norn.tool_effect/1`)."]
 
 use std::collections::BTreeMap;
 
@@ -68,8 +68,8 @@ fn name_field(
     }
 }
 
-/// # Errors
-/// Returns refusals when the declared effect is invalid.
+#[doc = " # Errors"]
+#[doc = " Returns refusals when the declared effect is invalid."]
 pub fn check_effect(
     effect: &Value,
     input_schema: &Value,
@@ -148,8 +148,8 @@ pub fn check_effect(
     }
 }
 
-/// # Errors
-/// Returns [`EFFECT_RECONCILE_NOT_QUERY`] when `target` is absent or not a query.
+#[doc = " # Errors"]
+#[doc = " Returns [`EFFECT_RECONCILE_NOT_QUERY`] when `target` is absent or not a query."]
 pub fn check_reconcile(reconcile: &str, target: Option<&Effect>) -> Result<(), EffectRefusal> {
     match target {
         Some(Effect::Query) => Ok(()),

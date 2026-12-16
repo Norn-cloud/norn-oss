@@ -1,5 +1,5 @@
-//! Authorized [`DevHost`] definition installation with atomic governed
-//! backfill actions (`HOST-INSTALL-LIVE-1`).
+#![doc = " Authorized [`DevHost`] definition installation with atomic governed"]
+#![doc = " backfill actions (`HOST-INSTALL-LIVE-1`)."]
 
 use http::StatusCode;
 use norn_cell::{
@@ -14,21 +14,21 @@ use crate::{
 };
 
 impl<E: SqlEngine> DevHost<E> {
-    /// Install a checker-admitted definition set together with an ordered
-    /// sequence of governed backfill actions in one atomic cell transaction
-    /// (`HOST-INSTALL-LIVE-1`).
-    ///
-    /// Holds the exclusive definition write epoch, checks `DEFS-REOPEN-1` and
-    /// `authorizer.admits_model`, validates every backfill call's explicit
-    /// scope against this cell and authorizes `Operation::CallAction` before
-    /// executing the batch through `SqliteCell::install_definitions_with_backfill`
-    /// under [`KernelAuthorizer`]. Notifies `model_changed` only after commit.
-    ///
-    /// # Errors
-    ///
-    /// Scope or authorization refusal, `defs.stale` (409),
-    /// `defs.migration_refused` (409), live-data law refusal (409), or
-    /// `host.error`; nothing is installed on error.
+    #[doc = " Install a checker-admitted definition set together with an ordered"]
+    #[doc = " sequence of governed backfill actions in one atomic cell transaction"]
+    #[doc = " (`HOST-INSTALL-LIVE-1`)."]
+    #[doc = ""]
+    #[doc = " Holds the exclusive definition write epoch, checks `DEFS-REOPEN-1` and"]
+    #[doc = " `authorizer.admits_model`, validates every backfill call's explicit"]
+    #[doc = " scope against this cell and authorizes `Operation::CallAction` before"]
+    #[doc = " executing the batch through `SqliteCell::install_definitions_with_backfill`"]
+    #[doc = " under [`KernelAuthorizer`]. Notifies `model_changed` only after commit."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Scope or authorization refusal, `defs.stale` (409),"]
+    #[doc = " `defs.migration_refused` (409), live-data law refusal (409), or"]
+    #[doc = " `host.error`; nothing is installed on error."]
     pub fn install_definitions_with_backfill(
         &self,
         candidate_model: Model,
@@ -81,8 +81,8 @@ impl<E: SqlEngine> DevHost<E> {
     }
 }
 
-/// Shared [`CellError`] -> [`Refusal`] mapping for all [`DevHost`] definition
-/// installation paths (`HOST-INSTALL-LIVE-1`).
+#[doc = " Shared [`CellError`] -> [`Refusal`] mapping for all [`DevHost`] definition"]
+#[doc = " installation paths (`HOST-INSTALL-LIVE-1`)."]
 pub(super) fn map_install_error(error: CellError) -> Refusal {
     if let Some(refusal) = crate::cell_definitions::live_law_refusal(&error) {
         return refusal;

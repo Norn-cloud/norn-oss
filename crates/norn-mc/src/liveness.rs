@@ -1,8 +1,8 @@
-//! Bounded liveness: every linear claim, once live, is eventually consumed.
-//!
-//! Uses flat `u32` SCC membership labels and generation-stamped traversal
-//! scratch arrays instead of per-SCC global `BitSet`s, keeping SCC storage
-//! strictly `O(V)` even when all states are singleton SCCs.
+#![doc = " Bounded liveness: every linear claim, once live, is eventually consumed."]
+#![doc = ""]
+#![doc = " Uses flat `u32` SCC membership labels and generation-stamped traversal"]
+#![doc = " scratch arrays instead of per-SCC global `BitSet`s, keeping SCC storage"]
+#![doc = " strictly `O(V)` even when all states are singleton SCCs."]
 
 use std::collections::VecDeque;
 
@@ -18,7 +18,7 @@ struct Scc {
     members: Vec<usize>,
 }
 
-/// Reusable Tarjan scratch state using flat `u32` / `usize` arrays (`O(V)` total RAM).
+#[doc = " Reusable Tarjan scratch state using flat `u32` / `usize` arrays (`O(V)` total RAM)."]
 struct TarjanScratch {
     index: Vec<usize>,
     low: Vec<usize>,
@@ -161,7 +161,7 @@ fn open_node(
     stack.push(node);
 }
 
-/// Generation-stamped flat membership table + BFS predecessor scratch.
+#[doc = " Generation-stamped flat membership table + BFS predecessor scratch."]
 struct RouteScratch {
     member_gen: Vec<u32>,
     cur_member: u32,
@@ -349,8 +349,8 @@ fn fair(
     None
 }
 
-/// A cycle from `entry` inside `members`: the shortest one without fairness,
-/// else one taking every inner step label and visiting every state.
+#[doc = " A cycle from `entry` inside `members`: the shortest one without fairness,"]
+#[doc = " else one taking every inner step label and visiting every state."]
 fn cycle(
     graph: &Graph,
     members: &[usize],
@@ -443,7 +443,7 @@ fn lasso(
     Some(trace)
 }
 
-/// The first linear claim, in claim order, with a fair starvation lasso.
+#[doc = " The first linear claim, in claim order, with a fair starvation lasso."]
 pub(crate) fn starvation(
     compiled: &Compiled<'_>,
     initial: &crate::state::McState,

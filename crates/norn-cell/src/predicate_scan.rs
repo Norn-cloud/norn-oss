@@ -1,4 +1,4 @@
-//! Predicate reads over the normalized store (split from `host`): the
+#![doc = " Predicate reads over the normalized store (split from `host`): the"]
 
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{FactKey, FactVersion, PredicateObject, PredicateQuery};

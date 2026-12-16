@@ -1,8 +1,4 @@
 import { Data, Result } from "effect"
-/**
- * The legacy structural adapter and the shared implementation behind
- * the native Effect v4 entry point.
- */
 import {
   NornUnavailable,
   type ActionId, type ActionInput, type ActionMapShape, type ActionReceipt, type ActionSummary,
@@ -13,7 +9,6 @@ import {
 import type { EffectLike } from "./perform.ts"
 import type { DiffOptions, ForkOptions } from "./scenarios.ts"
 
-/** Tagged error raised in the Effect failure channel when the cell returns a `Refusal@2`. */
 export class NornRefusalError extends Data.TaggedError("NornRefusal")<{ message: string }> {
   readonly refusal: Refusal
 
@@ -24,7 +19,6 @@ export class NornRefusalError extends Data.TaggedError("NornRefusal")<{ message:
   }
 }
 
-/** Tagged error raised by `callReceipt` when an approval gate parks the call as `pending`. */
 export class NornPendingError extends Data.TaggedError("NornPending")<{ message: string }> {
   readonly decision: PendingDecision
 
@@ -47,7 +41,6 @@ interface StructuralEffect extends EffectFamily {
 
 type Kind<F extends EffectFamily, A, E> = (F & { readonly success: A; readonly error: E })["effect"]
 
-/** The operations shared by the structural adapter and the native Effect entry point. */
 export interface EffectAdapter<F extends EffectFamily = StructuralEffect> {
   readonly tryPromise: <A, E>(opts: {
     readonly try: (signal: AbortSignal) => Promise<A>

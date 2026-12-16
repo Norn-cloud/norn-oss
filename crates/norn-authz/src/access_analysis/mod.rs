@@ -1,28 +1,28 @@
-//! Row-independence analysis of normalized [`AccessIr`] for one
-//! `(capability, request stage, policy pin)`.
-//!
-//! A decision is row-independent when, for every principal, request scope and
-//! context, the PDP returns the same answer for every row of one concrete
-//! type in that scope. Delegation, capability-grant, scope and context denies
-//! read no row, so only the `AccessIR` conjunct can make a decision depend on
-//! one. That conjunct permits when some governing rule holds: a rule names the
-//! requested action and a type in the row's lineage (its concrete type, every
-//! supertype and every interface, so rules inherited from a supertype or an
-//! interface govern too).
-//!
-//! A governing rule reads the row through `rel`, `resource` and owner or
-//! linked-record entitlement conditions. Such a rule is harmless when
-//! row-independent rules subsume it: one of its role conditions names only
-//! roles each of which a row-independent governing rule already permits,
-//! under a scope conjunct over a subset of its dimensions and conditions it
-//! implies. Otherwise the rule is the witness of a [`RowIndependence::Dependent`]
-//! decision. `cedar-policy` stays the production PDP; this analysis never
-//! decides a request.
-//!
-//! The analysis answers [`RowIndependence::Unknown`] rather than guess when the
-//! pinned policy set is not the one the query names, when an entitlement
-//! condition matches on entitlement data the policy does not carry, or when a
-//! row-reading generic rule's applicability depends on the admitted catalog.
+#![doc = " Row-independence analysis of normalized [`AccessIr`] for one"]
+#![doc = " `(capability, request stage, policy pin)`."]
+#![doc = ""]
+#![doc = " A decision is row-independent when, for every principal, request scope and"]
+#![doc = " context, the PDP returns the same answer for every row of one concrete"]
+#![doc = " type in that scope. Delegation, capability-grant, scope and context denies"]
+#![doc = " read no row, so only the `AccessIR` conjunct can make a decision depend on"]
+#![doc = " one. That conjunct permits when some governing rule holds: a rule names the"]
+#![doc = " requested action and a type in the row's lineage (its concrete type, every"]
+#![doc = " supertype and every interface, so rules inherited from a supertype or an"]
+#![doc = " interface govern too)."]
+#![doc = ""]
+#![doc = " A governing rule reads the row through `rel`, `resource` and owner or"]
+#![doc = " linked-record entitlement conditions. Such a rule is harmless when"]
+#![doc = " row-independent rules subsume it: one of its role conditions names only"]
+#![doc = " roles each of which a row-independent governing rule already permits,"]
+#![doc = " under a scope conjunct over a subset of its dimensions and conditions it"]
+#![doc = " implies. Otherwise the rule is the witness of a [`RowIndependence::Dependent`]"]
+#![doc = " decision. `cedar-policy` stays the production PDP; this analysis never"]
+#![doc = " decides a request."]
+#![doc = ""]
+#![doc = " The analysis answers [`RowIndependence::Unknown`] rather than guess when the"]
+#![doc = " pinned policy set is not the one the query names, when an entitlement"]
+#![doc = " condition matches on entitlement data the policy does not carry, or when a"]
+#![doc = " row-reading generic rule's applicability depends on the admitted catalog."]
 
 use std::collections::BTreeSet;
 
@@ -32,49 +32,49 @@ use norn_ir::access::{
 };
 use norn_ir::v2::label::RowIndependence;
 
-/// Which read authority a request is decided under.
+#[doc = " Which read authority a request is decided under."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestStage {
-    /// A direct object or collection read: only rules naming the capability.
+    #[doc = " A direct object or collection read: only rules naming the capability."]
     Direct,
-    /// An action slice or aggregate read: a `norn.read` request also honors
-    /// `norn.read.slice` rules.
+    #[doc = " An action slice or aggregate read: a `norn.read` request also honors"]
+    #[doc = " `norn.read.slice` rules."]
     Slice,
-    /// Local reference lineage requires role-only grants. Each alternative
-    /// of one role clause must be covered without combining role clauses.
+    #[doc = " Local reference lineage requires role-only grants. Each alternative"]
+    #[doc = " of one role clause must be covered without combining role clauses."]
     ReferenceSlice,
 }
 
-/// The policy set one analysis is pinned to.
+#[doc = " The policy set one analysis is pinned to."]
 #[derive(Debug, Clone, Copy)]
 pub struct PolicyPin<'a> {
-    /// Identity of the pinned, admitted policy set.
+    #[doc = " Identity of the pinned, admitted policy set."]
     pub pin: &'a str,
     pub policies: &'a [AccessIr],
 }
 
-/// What one analysis is asked about.
+#[doc = " What one analysis is asked about."]
 #[derive(Debug, Clone, Copy)]
 pub struct AnalysisQuery<'a> {
-    /// The `ActionIR` id the request is decided for.
+    #[doc = " The `ActionIR` id the request is decided for."]
     pub capability: &'a str,
     pub stage: RequestStage,
-    /// The policy pin the caller's lineage was computed under.
+    #[doc = " The policy pin the caller's lineage was computed under."]
     pub policy_pin: &'a str,
-    /// The row's concrete type and its full supertype and interface lineage.
+    #[doc = " The row's concrete type and its full supertype and interface lineage."]
     pub lineage: &'a BTreeSet<String>,
 }
 
-/// The governing rule, and its condition, a decision depends on.
+#[doc = " The governing rule, and its condition, a decision depends on."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyWitness {
     pub policy_id: String,
     pub rule_id: String,
-    /// The condition index in `allOf`; `None` when the rule as a whole is to blame.
+    #[doc = " The condition index in `allOf`; `None` when the rule as a whole is to blame."]
     pub condition: Option<usize>,
 }
 
-/// The analysis result and the rule behind a non-proven answer.
+#[doc = " The analysis result and the rule behind a non-proven answer."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessAnalysis {
     pub independence: RowIndependence,
@@ -83,7 +83,7 @@ pub struct AccessAnalysis {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RuleClass {
-    /// Never permits: admission rejects it on a row type.
+    #[doc = " Never permits: admission rejects it on a row type."]
     Dead,
     Independent,
     Dependent(usize),
@@ -99,9 +99,9 @@ const fn severity(class: RuleClass) -> u8 {
     }
 }
 
-/// The most severe class of `conditions`; the first condition wins a tie.
-/// A reference read cannot rely on context or discard a mixed rule
-/// merely because one of its predicates is statically dead.
+#[doc = " The most severe class of `conditions`; the first condition wins a tie."]
+#[doc = " A reference read cannot rely on context or discard a mixed rule"]
+#[doc = " merely because one of its predicates is statically dead."]
 fn classify(stage: RequestStage, conditions: &[AccessCondition]) -> RuleClass {
     let mut class = RuleClass::Independent;
     for (index, condition) in conditions.iter().enumerate() {
@@ -206,8 +206,8 @@ fn governing<'a>(policies: &'a [AccessIr], query: &AnalysisQuery<'_>) -> Vec<Gov
     rules
 }
 
-/// Whether `grant`, a row-independent rule, permits whenever `role` and every
-/// other condition of `rule` hold.
+#[doc = " Whether `grant`, a row-independent rule, permits whenever `role` and every"]
+#[doc = " other condition of `rule` hold."]
 fn grant_covers(
     stage: RequestStage,
     grant: &Governing<'_>,
@@ -253,7 +253,7 @@ fn subsumed(stage: RequestStage, rule: &Governing<'_>, grants: &[&Governing<'_>]
     })
 }
 
-/// Whether the pinned policies decide `query` independently of row values.
+#[doc = " Whether the pinned policies decide `query` independently of row values."]
 #[must_use]
 pub fn analyze(pinned: &PolicyPin<'_>, query: &AnalysisQuery<'_>) -> AccessAnalysis {
     let unknown = |witness| AccessAnalysis {

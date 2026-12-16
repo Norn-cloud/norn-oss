@@ -1,13 +1,13 @@
-//! Deterministic pre-flight epistemic answerability and coverage grader
-//! (`norn_check_answerable`).
-//!
-//! Grades requested object types, metrics, and dimensions against:
-//! - the admitted [`EffectiveCatalog`],
-//! - declared [`MetricDefinition`]s,
-//! - LCWA closure modes bridged with an optional [`OwaClaimGraph`] (unresolved
-//!   `Contradicts` edges automatically downgrade `Closed` slices to `Partial`),
-//! - `PRIVACY-4` classification markings against `caller_clearance`, and
-//! - `METRIC-UNIT-PARTITION-1` currency and dynamic-unit partitioning rules.
+#![doc = " Deterministic pre-flight epistemic answerability and coverage grader"]
+#![doc = " (`norn_check_answerable`)."]
+#![doc = ""]
+#![doc = " Grades requested object types, metrics, and dimensions against:"]
+#![doc = " - the admitted [`EffectiveCatalog`],"]
+#![doc = " - declared [`MetricDefinition`]s,"]
+#![doc = " - LCWA closure modes bridged with an optional [`OwaClaimGraph`] (unresolved"]
+#![doc = "   `Contradicts` edges automatically downgrade `Closed` slices to `Partial`),"]
+#![doc = " - `PRIVACY-4` classification markings against `caller_clearance`, and"]
+#![doc = " - `METRIC-UNIT-PARTITION-1` currency and dynamic-unit partitioning rules."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,7 +25,7 @@ use crate::entity_instance::{
 };
 use crate::lcwa::slice_closure_status_at;
 
-/// Format tag of [`AnswerabilityReport::to_json_value`].
+#[doc = " Format tag of [`AnswerabilityReport::to_json_value`]."]
 pub const ANSWERABLE_FORMAT: &str = "norn-checker/answerable@1";
 
 const MAX_LINK_DEPTH: usize = 64;
@@ -34,67 +34,67 @@ const MAX_METRIC_VISITS: usize = 4_096;
 const MAX_UNIT_EXPR_DEPTH: usize = 16;
 const MAX_UNIT_PARSE_DEPTH: usize = 64;
 
-/// Pre-flight request asking whether a set of object types, metrics, and
-/// grouping/filter dimensions can be answered truthfully.
+#[doc = " Pre-flight request asking whether a set of object types, metrics, and"]
+#[doc = " grouping/filter dimensions can be answered truthfully."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AnswerabilityRequest {
-    /// Requested object type names (e.g. `commerce.SalesOrder`).
+    #[doc = " Requested object type names (e.g. `commerce.SalesOrder`)."]
     pub object_types: Vec<String>,
-    /// Requested metric identifiers from declared [`MetricDefinition`]s.
+    #[doc = " Requested metric identifiers from declared [`MetricDefinition`]s."]
     pub metrics: Vec<String>,
-    /// Requested **grouping** dimensions (`property`, `link.property`, or
-    /// `ObjectType.property`). Grouping by a currency or unit source satisfies
-    /// `METRIC-UNIT-PARTITION-1`.
+    #[doc = " Requested **grouping** dimensions (`property`, `link.property`, or"]
+    #[doc = " `ObjectType.property`). Grouping by a currency or unit source satisfies"]
+    #[doc = " `METRIC-UNIT-PARTITION-1`."]
     pub dimensions: Vec<String>,
-    /// Dimensions pinned to a single exact value via equality (`Eq`). Like
-    /// grouping dimensions, equality-pinned filters satisfy
-    /// `METRIC-UNIT-PARTITION-1` and are checked for existence, privacy
-    /// markings, and closure.
+    #[doc = " Dimensions pinned to a single exact value via equality (`Eq`). Like"]
+    #[doc = " grouping dimensions, equality-pinned filters satisfy"]
+    #[doc = " `METRIC-UNIT-PARTITION-1` and are checked for existence, privacy"]
+    #[doc = " markings, and closure."]
     pub equality_filters: Vec<String>,
-    /// Dimensions referenced by non-equality filters (e.g. `!=`, `IN`,
-    /// ranges). Checked for existence, privacy markings, and closure, but do
-    /// **not** satisfy `METRIC-UNIT-PARTITION-1` currency/unit partitioning.
+    #[doc = " Dimensions referenced by non-equality filters (e.g. `!=`, `IN`,"]
+    #[doc = " ranges). Checked for existence, privacy markings, and closure, but do"]
+    #[doc = " **not** satisfy `METRIC-UNIT-PARTITION-1` currency/unit partitioning."]
     pub filter_dimensions: Vec<String>,
-    /// When `true`, open/partial/stale LCWA slices and unresolved OWA
-    /// contradictions block answerability with [`AnswerabilityBlocker::EpistemicIncomplete`].
+    #[doc = " When `true`, open/partial/stale LCWA slices and unresolved OWA"]
+    #[doc = " contradictions block answerability with [`AnswerabilityBlocker::EpistemicIncomplete`]."]
     pub require_closed_world: bool,
-    /// Classification marking ids the caller is cleared to reveal.
+    #[doc = " Classification marking ids the caller is cleared to reveal."]
     pub caller_clearance: BTreeSet<String>,
 }
 
-/// Governed workspace context against which an [`AnswerabilityRequest`] is graded.
+#[doc = " Governed workspace context against which an [`AnswerabilityRequest`] is graded."]
 #[derive(Debug, Clone)]
 pub struct AnswerabilityContext<'a> {
-    /// Admitted effective ontology catalog.
+    #[doc = " Admitted effective ontology catalog."]
     pub catalog: &'a EffectiveCatalog,
-    /// Declared standalone metric definitions.
+    #[doc = " Declared standalone metric definitions."]
     pub metrics: &'a [MetricDefinition],
-    /// Local closed-world assumption policy for connectors, properties, and queries.
+    #[doc = " Local closed-world assumption policy for connectors, properties, and queries."]
     pub lcwa: &'a LcwaPolicySpec,
-    /// Optional open-world claim graph; unresolved `Contradicts` edges lower
-    /// `ClosureMode::Closed` to `ClosureMode::Partial`.
+    #[doc = " Optional open-world claim graph; unresolved `Contradicts` edges lower"]
+    #[doc = " `ClosureMode::Closed` to `ClosureMode::Partial`."]
     pub owa: Option<&'a OwaClaimGraph>,
-    /// Optional evaluation timestamp (epoch milliseconds) used to verify
-    /// connector watermark freshness against `max_lag_ms`.
+    #[doc = " Optional evaluation timestamp (epoch milliseconds) used to verify"]
+    #[doc = " connector watermark freshness against `max_lag_ms`."]
     pub now_ms: Option<u64>,
-    /// Observed connector or slice watermarks (epoch milliseconds), looked up
-    /// by `connector_id` first and falling back to `object_type`.
+    #[doc = " Observed connector or slice watermarks (epoch milliseconds), looked up"]
+    #[doc = " by `connector_id` first and falling back to `object_type`."]
     pub observed_watermarks_ms: BTreeMap<String, u64>,
 }
 
-/// Classification of one resolved item in an [`AnswerabilityReport`].
+#[doc = " Classification of one resolved item in an [`AnswerabilityReport`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ResolvedItemKind {
-    /// An admitted object type in [`EffectiveCatalog`].
+    #[doc = " An admitted object type in [`EffectiveCatalog`]."]
     ObjectType,
-    /// A declared metric in `metrics`.
+    #[doc = " A declared metric in `metrics`."]
     Metric,
-    /// A resolved grouping or filter dimension.
+    #[doc = " A resolved grouping or filter dimension."]
     Dimension,
 }
 
 impl ResolvedItemKind {
-    /// Stable wire tag for this resolved item kind.
+    #[doc = " Stable wire tag for this resolved item kind."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -105,93 +105,93 @@ impl ResolvedItemKind {
     }
 }
 
-/// One requested object type, metric, or dimension that resolved with zero blockers.
+#[doc = " One requested object type, metric, or dimension that resolved with zero blockers."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ResolvedItem {
-    /// Kind of resolved concept.
+    #[doc = " Kind of resolved concept."]
     pub kind: ResolvedItemKind,
-    /// Requested name of the resolved concept.
+    #[doc = " Requested name of the resolved concept."]
     pub name: String,
-    /// Backing concrete object type.
+    #[doc = " Backing concrete object type."]
     pub object_type: String,
-    /// Effective closure mode after applying LCWA policy and OWA contradictions.
+    #[doc = " Effective closure mode after applying LCWA policy and OWA contradictions."]
     pub effective_closure: ClosureMode,
 }
 
-/// A deterministic blocker preventing a truthful answer.
+#[doc = " A deterministic blocker preventing a truthful answer."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AnswerabilityBlocker {
-    /// A requested object type is absent or unavailable in [`EffectiveCatalog`].
+    #[doc = " A requested object type is absent or unavailable in [`EffectiveCatalog`]."]
     MissingObjectType {
-        /// Missing object type name.
+        #[doc = " Missing object type name."]
         object_type: String,
     },
-    /// A requested metric is not declared in `metrics`.
+    #[doc = " A requested metric is not declared in `metrics`."]
     MissingMetric {
-        /// Missing metric name.
+        #[doc = " Missing metric name."]
         metric: String,
     },
-    /// A requested dimension could not be resolved on the touched object types.
+    #[doc = " A requested dimension could not be resolved on the touched object types."]
     MissingDimension {
-        /// Missing dimension specification.
+        #[doc = " Missing dimension specification."]
         dimension: String,
-        /// Target object type when uniquely identified.
+        #[doc = " Target object type when uniquely identified."]
         object_type: Option<String>,
     },
-    /// An open/partial/stale LCWA slice or unresolved OWA contradiction prevents
-    /// closed-world completeness.
+    #[doc = " An open/partial/stale LCWA slice or unresolved OWA contradiction prevents"]
+    #[doc = " closed-world completeness."]
     EpistemicIncomplete {
-        /// Affected object type.
+        #[doc = " Affected object type."]
         object_type: String,
-        /// Affected property, when scoped to a property or dimension.
+        #[doc = " Affected property, when scoped to a property or dimension."]
         property: Option<String>,
-        /// Effective closure mode after OWA bridging.
+        #[doc = " Effective closure mode after OWA bridging."]
         effective_closure: ClosureMode,
-        /// Underlying LCWA unknown reason.
+        #[doc = " Underlying LCWA unknown reason."]
         reason: UnknownReason,
-        /// Count of unresolved OWA `Contradicts` edges touching `object_type`.
+        #[doc = " Count of unresolved OWA `Contradicts` edges touching `object_type`."]
         unresolved_contradictions: u64,
     },
-    /// `PRIVACY-4`: a requested concept, metric measure, or dimension reads a
-    /// property carrying markings not present in `caller_clearance`.
+    #[doc = " `PRIVACY-4`: a requested concept, metric measure, or dimension reads a"]
+    #[doc = " property carrying markings not present in `caller_clearance`."]
     PolicyMarkedField {
-        /// Affected object type.
+        #[doc = " Affected object type."]
         object_type: String,
-        /// Affected property, or `None` for type-level markings.
+        #[doc = " Affected property, or `None` for type-level markings."]
         property: Option<String>,
-        /// Sorted marking ids missing from `caller_clearance`.
+        #[doc = " Sorted marking ids missing from `caller_clearance`."]
         markings: Vec<String>,
     },
-    /// `METRIC-UNIT-PARTITION-1`: an aggregated metric would mix currencies or
-    /// units without partitioning, fixing, or converting them, or a ratio mixes
-    /// incompatible operand units/currencies.
+    #[doc = " `METRIC-UNIT-PARTITION-1`: an aggregated metric would mix currencies or"]
+    #[doc = " units without partitioning, fixing, or converting them, or a ratio mixes"]
+    #[doc = " incompatible operand units/currencies."]
     UnitConflict {
-        /// Affected metric name.
+        #[doc = " Affected metric name."]
         metric: String,
-        /// Backing object type.
+        #[doc = " Backing object type."]
         object_type: String,
-        /// Required currency/unit partition paths not present in the request.
+        #[doc = " Required currency/unit partition paths not present in the request."]
         required_partition_paths: Vec<String>,
-        /// Human-readable explanation of the conflict.
+        #[doc = " Human-readable explanation of the conflict."]
         detail: String,
     },
 }
 
-/// Deterministic pre-flight answerability and epistemic coverage grade.
+#[doc = " Deterministic pre-flight answerability and epistemic coverage grade."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnswerabilityReport {
-    /// `true` iff zero blockers were emitted.
+    #[doc = " `true` iff zero blockers were emitted."]
     pub answerable: bool,
-    /// Exact coverage score in basis points (`0..=10_000`).
+    #[doc = " Exact coverage score in basis points (`0..=10_000`)."]
     pub coverage_bps: u16,
-    /// Requested items that resolved cleanly without blockers.
+    #[doc = " Requested items that resolved cleanly without blockers."]
     pub resolved: Vec<ResolvedItem>,
-    /// Sorted, deduplicated blockers preventing a truthful answer.
+    #[doc = " Sorted, deduplicated blockers preventing a truthful answer."]
     pub blockers: Vec<AnswerabilityBlocker>,
 }
 
 impl AnswerabilityReport {
-    /// Render the report in the stable `norn-checker/answerable@1` JSON shape.
+    #[doc = " Render the report in the stable `norn-checker/answerable@1` JSON shape."]
     #[must_use]
     pub fn to_json_value(&self) -> Value {
         let resolved: Vec<Value> = self
@@ -217,7 +217,7 @@ impl AnswerabilityReport {
     }
 }
 
-/// Grade `request` deterministically against `ctx`.
+#[doc = " Grade `request` deterministically against `ctx`."]
 #[must_use]
 pub fn check_answerable(
     request: &AnswerabilityRequest,

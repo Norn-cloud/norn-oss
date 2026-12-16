@@ -1,4 +1,4 @@
-//! Term immutability and link immutability helpers for `AC2`.
+#![doc = " Term immutability and link immutability helpers for `AC2`."]
 
 use std::collections::{BTreeMap, BTreeSet};
 

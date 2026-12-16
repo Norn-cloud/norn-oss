@@ -1,4 +1,4 @@
-//! Perform claims, durable reconciliation, and late-outcome recording.
+#![doc = " Perform claims, durable reconciliation, and late-outcome recording."]
 
 use norn_kernel::world::outbox::{OutboxEvent, OutboxRefusal, OutboxState, Queue, step};
 use norn_kernel::world::outbox_ledger::{
@@ -31,7 +31,7 @@ pub enum ClaimOutcome<C, I> {
 }
 
 impl<E, C: DeserializeOwned, I: DeserializeOwned, S: SqlEngine> SqliteCell<E, C, I, S> {
-    /// Inspect and durably claim the FIFO outbox head before external execution.
+    #[doc = " Inspect and durably claim the FIFO outbox head before external execution."]
     pub fn claim_perform(&mut self) -> Result<ClaimOutcome<C, I>, CellError> {
         let Some(row) = self.store.read().head_command()? else {
             return Ok(ClaimOutcome::Empty);
@@ -102,7 +102,7 @@ impl<E, C: DeserializeOwned, I: DeserializeOwned, S: SqlEngine> SqliteCell<E, C,
 }
 
 impl<E, C, I: Serialize, S: SqlEngine> SqliteCell<E, C, I, S> {
-    /// Durably record an outbox reconciliation decision.
+    #[doc = " Durably record an outbox reconciliation decision."]
     pub fn reconcile_outbox(
         &mut self,
         command: &CommandId,
@@ -121,7 +121,7 @@ impl<E, C, I: Serialize, S: SqlEngine> SqliteCell<E, C, I, S> {
         )
     }
 
-    /// Durably attach a late or active outcome carrying `proof`.
+    #[doc = " Durably attach a late or active outcome carrying `proof`."]
     pub fn record_late_outcome(
         &mut self,
         command: &CommandId,
@@ -141,7 +141,7 @@ impl<E, C, I: Serialize, S: SqlEngine> SqliteCell<E, C, I, S> {
 }
 
 impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
-    /// Durably record a compensation attempt outcome.
+    #[doc = " Durably record a compensation attempt outcome."]
     pub fn record_outbox_compensation(
         &mut self,
         command: &CommandId,
@@ -165,7 +165,7 @@ impl<
     S: SqlEngine,
 > SqliteCell<E, C, I, S>
 {
-    /// Reissue an ambiguous FIFO connector command (`OutcomeUnknown`).
+    #[doc = " Reissue an ambiguous FIFO connector command (`OutcomeUnknown`)."]
     pub fn reissue_idempotent_connector_command(
         &mut self,
         target: &CommandId,

@@ -274,11 +274,6 @@ export const AcceptModelEvaluation = Norn.action({
   },
 })
 
-/**
- * Approval-gated (APPROVAL-1): `promote.approval.json` beside this file installs
- * the gate, so an admin or owner decides each call; the promotion law still
- * decides the committed call.
- */
 export const PromoteModelVersion = Norn.action({
   id: "ml.modelversion.promote", title: "Promote a model version to production", version: "0.1.0",
   input: Schema.Struct({ version_id: Schema.String }), output: Schema.Struct({ version_id: Schema.String }),
@@ -318,7 +313,6 @@ export const PredictionBatch = Norn.type({
   ],
 })
 
-/** Create-only, and only for a version in production: a candidate or retired version is never applied. */
 export const RecordPredictionBatch = Norn.action({
   id: "ml.predictionbatch.record", title: "Record a prediction batch", version: "0.1.0",
   input: Schema.Struct({

@@ -1,12 +1,12 @@
-//! Kosha-style block-addressed immutable search segment (`norn.search.segment/2`).
-//!
-//! Layout:
-//! - Bytes `0..4`: ASCII magic `b"NSG2"`
-//! - Bytes `4..8`: big-endian `header_len: u32`
-//! - Bytes `8..(8 + header_len)`: canonical JSON [`SegmentToc`]
-//! - Bytes `(8 + header_len)..`: concatenated independently range-addressable,
-//!   SHA-256-verified block payloads (`DocMeta`, `FilterCol`, `PostingDir`,
-//!   `Posting`, `DocStore`, `Trigram`, `Vector`).
+#![doc = " Kosha-style block-addressed immutable search segment (`norn.search.segment/2`)."]
+#![doc = ""]
+#![doc = " Layout:"]
+#![doc = " - Bytes `0..4`: ASCII magic `b\"NSG2\"`"]
+#![doc = " - Bytes `4..8`: big-endian `header_len: u32`"]
+#![doc = " - Bytes `8..(8 + header_len)`: canonical JSON [`SegmentToc`]"]
+#![doc = " - Bytes `(8 + header_len)..`: concatenated independently range-addressable,"]
+#![doc = "   SHA-256-verified block payloads (`DocMeta`, `FilterCol`, `PostingDir`,"]
+#![doc = "   `Posting`, `DocStore`, `Trigram`, `Vector`)."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,27 +19,27 @@ use crate::codec::canonical_json;
 use super::scoring::{extract_trigrams, term_bucket, tokenize, validate_and_prepare_vector};
 use super::types::{AnalyzerPin, EmbeddingPin, SearchDocument, SearchError, VectorMetric};
 
-/// Canonical format identifier for [`SegmentToc`].
+#[doc = " Canonical format identifier for [`SegmentToc`]."]
 pub const SEGMENT_FORMAT: &str = "norn.search.segment/2";
 
-/// Four-byte framing magic prefix for encoded segments.
+#[doc = " Four-byte framing magic prefix for encoded segments."]
 pub const SEGMENT_MAGIC: &[u8; 4] = b"NSG2";
 
-/// Fixed framing prefix length (`4` bytes magic + `4` bytes `header_len`).
+#[doc = " Fixed framing prefix length (`4` bytes magic + `4` bytes `header_len`)."]
 pub const SEGMENT_PREFIX_LEN: u64 = 8;
 
-/// Block chunking configuration for [`SegmentBuilder`].
+#[doc = " Block chunking configuration for [`SegmentBuilder`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SegmentBuildConfig {
-    /// Maximum postings per [`BlockKind::Posting`] block for Block-Max WAND.
+    #[doc = " Maximum postings per [`BlockKind::Posting`] block for Block-Max WAND."]
     pub posting_block_size: u32,
-    /// Maximum documents per [`BlockKind::DocStore`] chunk.
+    #[doc = " Maximum documents per [`BlockKind::DocStore`] chunk."]
     pub doc_store_block_size: u32,
-    /// Maximum vectors per [`BlockKind::Vector`] chunk.
+    #[doc = " Maximum vectors per [`BlockKind::Vector`] chunk."]
     pub vector_block_size: u32,
-    /// Number of deterministic buckets for [`BlockKind::PostingDir`] blocks.
+    #[doc = " Number of deterministic buckets for [`BlockKind::PostingDir`] blocks."]
     pub term_buckets: u32,
-    /// Number of deterministic buckets for [`BlockKind::Trigram`] blocks.
+    #[doc = " Number of deterministic buckets for [`BlockKind::Trigram`] blocks."]
     pub trigram_buckets: u32,
 }
 
@@ -55,89 +55,89 @@ impl Default for SegmentBuildConfig {
     }
 }
 
-/// Kind of independently range-addressable block inside a segment.
+#[doc = " Kind of independently range-addressable block inside a segment."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockKind {
-    /// Compact document metadata (`doc_id -> object_type, object_id, version, commit_seq, doc_len`).
+    #[doc = " Compact document metadata (`doc_id -> object_type, object_id, version, commit_seq, doc_len`)."]
     DocMeta,
-    /// Per-filter-field inverted column (`value -> sorted doc_ids`).
+    #[doc = " Per-filter-field inverted column (`value -> sorted doc_ids`)."]
     FilterCol,
-    /// Bucketed lightweight posting directory for exact `df_auth` and WAND upper bounds.
+    #[doc = " Bucketed lightweight posting directory for exact `df_auth` and WAND upper bounds."]
     PostingDir,
-    /// Chunked posting list payload with per-block `max_tf` and `min_doc_len`.
+    #[doc = " Chunked posting list payload with per-block `max_tf` and `min_doc_len`."]
     Posting,
-    /// Chunked stored text and filter fields for authorized snippet extraction and compaction.
+    #[doc = " Chunked stored text and filter fields for authorized snippet extraction and compaction."]
     DocStore,
-    /// Bucketed trigram inverted lists for substring candidate generation.
+    #[doc = " Bucketed trigram inverted lists for substring candidate generation."]
     Trigram,
-    /// Chunked normalized embeddings with optional coarse partition metadata.
+    #[doc = " Chunked normalized embeddings with optional coarse partition metadata."]
     Vector,
 }
 
-/// Per-posting-block upper-bound metadata for Block-Max WAND pruning.
+#[doc = " Per-posting-block upper-bound metadata for Block-Max WAND pruning."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostingBlockMeta {
-    /// Indexed term covered by this posting block.
+    #[doc = " Indexed term covered by this posting block."]
     pub term: String,
-    /// Zero-based chunk ordinal for `term`.
+    #[doc = " Zero-based chunk ordinal for `term`."]
     pub chunk_index: u32,
-    /// Minimum segment-local `doc_id` in this block.
+    #[doc = " Minimum segment-local `doc_id` in this block."]
     pub min_doc_id: u32,
-    /// Maximum segment-local `doc_id` in this block.
+    #[doc = " Maximum segment-local `doc_id` in this block."]
     pub max_doc_id: u32,
-    /// Maximum term frequency in this block.
+    #[doc = " Maximum term frequency in this block."]
     pub max_tf: u32,
-    /// Minimum document token length among documents in this block.
+    #[doc = " Minimum document token length among documents in this block."]
     pub min_doc_len: u32,
-    /// Number of posting entries stored in this block.
+    #[doc = " Number of posting entries stored in this block."]
     pub posting_count: u32,
 }
 
-/// Descriptor for one range-addressable, SHA-256-verified block.
+#[doc = " Descriptor for one range-addressable, SHA-256-verified block."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockEntry {
-    /// Semantic kind of block.
+    #[doc = " Semantic kind of block."]
     pub kind: BlockKind,
-    /// Unique deterministic label within this segment.
+    #[doc = " Unique deterministic label within this segment."]
     pub label: String,
-    /// Absolute byte offset from the start of the encoded segment.
+    #[doc = " Absolute byte offset from the start of the encoded segment."]
     pub offset: u64,
-    /// Exact byte length of the block payload.
+    #[doc = " Exact byte length of the block payload."]
     pub len: u64,
-    /// Lower-case hexadecimal SHA-256 digest of the block payload bytes.
+    #[doc = " Lower-case hexadecimal SHA-256 digest of the block payload bytes."]
     pub sha256: String,
-    /// Optional Block-Max WAND metadata present on [`BlockKind::Posting`] blocks.
+    #[doc = " Optional Block-Max WAND metadata present on [`BlockKind::Posting`] blocks."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posting_meta: Option<PostingBlockMeta>,
 }
 
-/// Segment table of contents stored in the header block.
+#[doc = " Segment table of contents stored in the header block."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SegmentToc {
-    /// Format version tag (`"norn.search.segment/2"`).
+    #[doc = " Format version tag (`\"norn.search.segment/2\"`)."]
     pub format: String,
-    /// Unique immutable segment identifier.
+    #[doc = " Unique immutable segment identifier."]
     pub segment_id: String,
-    /// Pinned lexical analyzer configuration.
+    #[doc = " Pinned lexical analyzer configuration."]
     pub analyzer: AnalyzerPin,
-    /// Optional pinned embedding model configuration.
+    #[doc = " Optional pinned embedding model configuration."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding: Option<EmbeddingPin>,
-    /// Number of documents indexed in this segment.
+    #[doc = " Number of documents indexed in this segment."]
     pub doc_count: u32,
-    /// Chunk size used for [`BlockKind::DocStore`] blocks.
+    #[doc = " Chunk size used for [`BlockKind::DocStore`] blocks."]
     pub doc_store_block_size: u32,
-    /// Bucket count used for [`BlockKind::PostingDir`] blocks.
+    #[doc = " Bucket count used for [`BlockKind::PostingDir`] blocks."]
     pub term_buckets: u32,
-    /// Bucket count used for [`BlockKind::Trigram`] blocks.
+    #[doc = " Bucket count used for [`BlockKind::Trigram`] blocks."]
     pub trigram_buckets: u32,
-    /// Ordered table of range-addressable blocks.
+    #[doc = " Ordered table of range-addressable blocks."]
     pub block_table: Vec<BlockEntry>,
 }
 
 impl SegmentToc {
-    /// Verifies that `bytes` matches the expected length and SHA-256 digest for `block_idx`.
+    #[doc = " Verifies that `bytes` matches the expected length and SHA-256 digest for `block_idx`."]
     pub fn verify_block(&self, block_idx: usize, bytes: &[u8]) -> Result<(), SearchError> {
         let entry = self
             .block_table
@@ -162,7 +162,7 @@ impl SegmentToc {
         Ok(())
     }
 
-    /// Finds the index and descriptor of a block by `(kind, label)`.
+    #[doc = " Finds the index and descriptor of a block by `(kind, label)`."]
     #[must_use]
     pub fn find_block(&self, kind: BlockKind, label: &str) -> Option<(usize, &BlockEntry)> {
         self.block_table
@@ -171,7 +171,7 @@ impl SegmentToc {
             .find(|(_idx, entry)| entry.kind == kind && entry.label == label)
     }
 
-    /// Returns all `(block_idx, &BlockEntry)` entries matching `kind`.
+    #[doc = " Returns all `(block_idx, &BlockEntry)` entries matching `kind`."]
     #[must_use]
     pub fn blocks_of_kind(&self, kind: BlockKind) -> Vec<(usize, &BlockEntry)> {
         self.block_table
@@ -181,7 +181,7 @@ impl SegmentToc {
             .collect()
     }
 
-    /// Decodes and validates a segment header prefix (`NSG2` + `header_len` + `SegmentToc`).
+    #[doc = " Decodes and validates a segment header prefix (`NSG2` + `header_len` + `SegmentToc`)."]
     pub fn decode_header(header_bytes: &[u8]) -> Result<(Self, u32), SearchError> {
         let prefix_len = usize::try_from(SEGMENT_PREFIX_LEN)
             .map_err(|_err| SearchError::InvalidSegment("prefix length overflow".to_owned()))?;
@@ -225,160 +225,160 @@ impl SegmentToc {
     }
 }
 
-/// Per-document metadata stored inside [`DocMetaBlock`].
+#[doc = " Per-document metadata stored inside [`DocMetaBlock`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocMetaEntry {
-    /// Segment-local dense document identifier.
+    #[doc = " Segment-local dense document identifier."]
     pub doc_id: u32,
-    /// Ontology object type name.
+    #[doc = " Ontology object type name."]
     pub object_type: String,
-    /// Object identifier within `object_type`.
+    #[doc = " Object identifier within `object_type`."]
     pub object_id: String,
-    /// Monotonic document version.
+    #[doc = " Monotonic document version."]
     pub version: u64,
-    /// Commit sequence at which this version was observed.
+    #[doc = " Commit sequence at which this version was observed."]
     pub commit_seq: u64,
-    /// Total lexical token count across all text fields of this document.
+    #[doc = " Total lexical token count across all text fields of this document."]
     pub doc_len: u32,
 }
 
-/// Payload of a [`BlockKind::DocMeta`] block.
+#[doc = " Payload of a [`BlockKind::DocMeta`] block."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocMetaBlock {
-    /// Document metadata sorted by `doc_id` ascending.
+    #[doc = " Document metadata sorted by `doc_id` ascending."]
     pub docs: Vec<DocMetaEntry>,
 }
 
-/// Payload of a [`BlockKind::FilterCol`] block.
+#[doc = " Payload of a [`BlockKind::FilterCol`] block."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilterColBlock {
-    /// Filter column field name.
+    #[doc = " Filter column field name."]
     pub field: String,
-    /// Exact filter value -> sorted segment-local `doc_id`s.
+    #[doc = " Exact filter value -> sorted segment-local `doc_id`s."]
     pub values: BTreeMap<String, Vec<u32>>,
 }
 
-/// Lightweight per-block summary stored inside [`PostingDirBlock`].
+#[doc = " Lightweight per-block summary stored inside [`PostingDirBlock`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostingBlockSummary {
-    /// Index into [`SegmentToc::block_table`] of the corresponding [`BlockKind::Posting`] block.
+    #[doc = " Index into [`SegmentToc::block_table`] of the corresponding [`BlockKind::Posting`] block."]
     pub block_index: u32,
-    /// Maximum term frequency inside that posting block.
+    #[doc = " Maximum term frequency inside that posting block."]
     pub max_tf: u32,
-    /// Minimum document token length among docs in that posting block.
+    #[doc = " Minimum document token length among docs in that posting block."]
     pub min_doc_len: u32,
-    /// Sorted segment-local `doc_id`s appearing in that posting block.
+    #[doc = " Sorted segment-local `doc_id`s appearing in that posting block."]
     pub doc_ids: Vec<u32>,
 }
 
-/// Payload of a [`BlockKind::PostingDir`] block.
+#[doc = " Payload of a [`BlockKind::PostingDir`] block."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostingDirBlock {
-    /// Deterministic bucket ordinal.
+    #[doc = " Deterministic bucket ordinal."]
     pub bucket: u32,
-    /// Term -> ordered list of posting block summaries.
+    #[doc = " Term -> ordered list of posting block summaries."]
     pub terms: BTreeMap<String, Vec<PostingBlockSummary>>,
 }
 
-/// Single `(doc_id, tf)` posting inside [`PostingBlock`].
+#[doc = " Single `(doc_id, tf)` posting inside [`PostingBlock`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostingEntry {
-    /// Segment-local document identifier.
+    #[doc = " Segment-local document identifier."]
     pub doc_id: u32,
-    /// Term frequency within `doc_id`.
+    #[doc = " Term frequency within `doc_id`."]
     pub tf: u32,
 }
 
-/// Payload of a [`BlockKind::Posting`] block.
+#[doc = " Payload of a [`BlockKind::Posting`] block."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostingBlock {
-    /// Indexed term.
+    #[doc = " Indexed term."]
     pub term: String,
-    /// Zero-based chunk ordinal for `term`.
+    #[doc = " Zero-based chunk ordinal for `term`."]
     pub chunk_index: u32,
-    /// Maximum term frequency in `postings`.
+    #[doc = " Maximum term frequency in `postings`."]
     pub max_tf: u32,
-    /// Minimum document token length among docs in `postings`.
+    #[doc = " Minimum document token length among docs in `postings`."]
     pub min_doc_len: u32,
-    /// Postings sorted by `doc_id` ascending.
+    #[doc = " Postings sorted by `doc_id` ascending."]
     pub postings: Vec<PostingEntry>,
 }
 
-/// Stored fields for one document inside [`DocStoreBlock`].
+#[doc = " Stored fields for one document inside [`DocStoreBlock`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredDocFields {
-    /// Segment-local document identifier.
+    #[doc = " Segment-local document identifier."]
     pub doc_id: u32,
-    /// Original searchable text fields.
+    #[doc = " Original searchable text fields."]
     pub text_fields: BTreeMap<String, String>,
-    /// Original exact-match filter fields.
+    #[doc = " Original exact-match filter fields."]
     pub filter_fields: BTreeMap<String, String>,
 }
 
-/// Payload of a [`BlockKind::DocStore`] block.
+#[doc = " Payload of a [`BlockKind::DocStore`] block."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocStoreBlock {
-    /// Zero-based chunk ordinal (`doc_id / doc_store_block_size`).
+    #[doc = " Zero-based chunk ordinal (`doc_id / doc_store_block_size`)."]
     pub chunk_index: u32,
-    /// Minimum `doc_id` stored in this chunk.
+    #[doc = " Minimum `doc_id` stored in this chunk."]
     pub min_doc_id: u32,
-    /// Maximum `doc_id` stored in this chunk.
+    #[doc = " Maximum `doc_id` stored in this chunk."]
     pub max_doc_id: u32,
-    /// Stored document fields sorted by `doc_id` ascending.
+    #[doc = " Stored document fields sorted by `doc_id` ascending."]
     pub docs: Vec<StoredDocFields>,
 }
 
-/// Payload of a [`BlockKind::Trigram`] block.
+#[doc = " Payload of a [`BlockKind::Trigram`] block."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrigramBlock {
-    /// Deterministic trigram bucket ordinal.
+    #[doc = " Deterministic trigram bucket ordinal."]
     pub bucket: u32,
-    /// Hex-encoded 3-byte lowercase trigram -> sorted `doc_id`s.
+    #[doc = " Hex-encoded 3-byte lowercase trigram -> sorted `doc_id`s."]
     pub postings: BTreeMap<String, Vec<u32>>,
 }
 
-/// Stored normalized embedding entry inside [`VectorBlock`].
+#[doc = " Stored normalized embedding entry inside [`VectorBlock`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredVectorEntry {
-    /// Segment-local document identifier.
+    #[doc = " Segment-local document identifier."]
     pub doc_id: u32,
-    /// IEEE-754 `f32::to_bits()` representation of the prepared vector.
+    #[doc = " IEEE-754 `f32::to_bits()` representation of the prepared vector."]
     pub vector_bits: Vec<u32>,
-    /// Optional deterministic per-document coarse partition identifier.
+    #[doc = " Optional deterministic per-document coarse partition identifier."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partition_id: Option<u32>,
 }
 
-/// Payload of a [`BlockKind::Vector`] block.
+#[doc = " Payload of a [`BlockKind::Vector`] block."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VectorBlock {
-    /// Zero-based chunk ordinal.
+    #[doc = " Zero-based chunk ordinal."]
     pub chunk_index: u32,
-    /// Embedding dimensionality.
+    #[doc = " Embedding dimensionality."]
     pub dims: u32,
-    /// Similarity metric pinned for this vector block.
+    #[doc = " Similarity metric pinned for this vector block."]
     pub metric: VectorMetric,
-    /// Stored vector entries sorted by `doc_id` ascending.
+    #[doc = " Stored vector entries sorted by `doc_id` ascending."]
     pub entries: Vec<StoredVectorEntry>,
 }
 
-/// Complete encoded immutable search segment.
+#[doc = " Complete encoded immutable search segment."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedSegment {
-    /// Full framed segment bytes (`NSG2` + `header_len` + TOC JSON + block payloads).
+    #[doc = " Full framed segment bytes (`NSG2` + `header_len` + TOC JSON + block payloads)."]
     pub bytes: Vec<u8>,
-    /// Parsed table of contents with exact absolute block offsets and SHA-256 digests.
+    #[doc = " Parsed table of contents with exact absolute block offsets and SHA-256 digests."]
     pub toc: SegmentToc,
-    /// Byte length of the canonical TOC JSON.
+    #[doc = " Byte length of the canonical TOC JSON."]
     pub header_len: u32,
-    /// Lower-case hex SHA-256 of the header slice (`0..(8 + header_len)`).
+    #[doc = " Lower-case hex SHA-256 of the header slice (`0..(8 + header_len)`)."]
     pub toc_sha256: String,
-    /// Lower-case hex SHA-256 of the entire segment payload.
+    #[doc = " Lower-case hex SHA-256 of the entire segment payload."]
     pub whole_sha256: String,
 }
 
 impl EncodedSegment {
-    /// Decodes a complete segment from raw bytes, verifying the header and every block's SHA-256.
+    #[doc = " Decodes a complete segment from raw bytes, verifying the header and every block's SHA-256."]
     pub fn decode_from_bytes(bytes: Vec<u8>) -> Result<Self, SearchError> {
         let (toc, header_len) = SegmentToc::decode_header(&bytes)?;
         let header_end_u64 = SEGMENT_PREFIX_LEN
@@ -405,7 +405,7 @@ impl EncodedSegment {
         Ok(segment)
     }
 
-    /// Reads and SHA-256-verifies block `block_idx` directly from `self.bytes`.
+    #[doc = " Reads and SHA-256-verifies block `block_idx` directly from `self.bytes`."]
     pub fn read_verified_block(&self, block_idx: usize) -> Result<&[u8], SearchError> {
         let entry = self
             .toc
@@ -428,7 +428,7 @@ impl EncodedSegment {
         Ok(slice)
     }
 
-    /// Reads, verifies, and JSON-decodes block `block_idx`.
+    #[doc = " Reads, verifies, and JSON-decodes block `block_idx`."]
     pub fn decode_block_json<T: DeserializeOwned>(
         &self,
         block_idx: usize,
@@ -438,11 +438,11 @@ impl EncodedSegment {
     }
 }
 
-/// Deterministic builder for [`EncodedSegment`].
+#[doc = " Deterministic builder for [`EncodedSegment`]."]
 pub struct SegmentBuilder;
 
 impl SegmentBuilder {
-    /// Builds an immutable block-addressed segment using default chunking parameters.
+    #[doc = " Builds an immutable block-addressed segment using default chunking parameters."]
     pub fn build(
         segment_id: impl Into<String>,
         analyzer: AnalyzerPin,
@@ -458,7 +458,7 @@ impl SegmentBuilder {
         )
     }
 
-    /// Builds an immutable block-addressed segment with explicit [`SegmentBuildConfig`].
+    #[doc = " Builds an immutable block-addressed segment with explicit [`SegmentBuildConfig`]."]
     pub fn build_with_config(
         segment_id: impl Into<String>,
         analyzer: AnalyzerPin,
@@ -504,49 +504,49 @@ impl SegmentBuilder {
     }
 }
 
-/// Deterministic label for a [`BlockKind::DocMeta`] block.
+#[doc = " Deterministic label for a [`BlockKind::DocMeta`] block."]
 #[must_use]
 pub const fn doc_meta_label() -> &'static str {
     "doc_meta"
 }
 
-/// Deterministic label for a [`BlockKind::FilterCol`] block.
+#[doc = " Deterministic label for a [`BlockKind::FilterCol`] block."]
 #[must_use]
 pub fn filter_col_label(field: &str) -> String {
     format!("filter:{field}")
 }
 
-/// Deterministic label for a [`BlockKind::PostingDir`] bucket block.
+#[doc = " Deterministic label for a [`BlockKind::PostingDir`] bucket block."]
 #[must_use]
 pub fn posting_dir_label(bucket: u32) -> String {
     format!("posting_dir:{bucket}")
 }
 
-/// Deterministic label for a [`BlockKind::Posting`] block.
+#[doc = " Deterministic label for a [`BlockKind::Posting`] block."]
 #[must_use]
 pub fn posting_label(term: &str, chunk_index: u32) -> String {
     format!("posting:{term}#{chunk_index}")
 }
 
-/// Deterministic label for a [`BlockKind::DocStore`] chunk block.
+#[doc = " Deterministic label for a [`BlockKind::DocStore`] chunk block."]
 #[must_use]
 pub fn doc_store_label(chunk_index: u32) -> String {
     format!("doc_store#{chunk_index}")
 }
 
-/// Deterministic label for a [`BlockKind::Trigram`] bucket block.
+#[doc = " Deterministic label for a [`BlockKind::Trigram`] bucket block."]
 #[must_use]
 pub fn trigram_label(bucket: u32) -> String {
     format!("trigram:{bucket}")
 }
 
-/// Deterministic label for a [`BlockKind::Vector`] chunk block.
+#[doc = " Deterministic label for a [`BlockKind::Vector`] chunk block."]
 #[must_use]
 pub fn vector_label(chunk_index: u32) -> String {
     format!("vector#{chunk_index}")
 }
 
-/// Computes lower-case hex SHA-256 of arbitrary bytes.
+#[doc = " Computes lower-case hex SHA-256 of arbitrary bytes."]
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))

@@ -1,7 +1,7 @@
-//! Self-contained deterministic table-to-ontology matcher for OSI/Ossie scaffolding.
-//!
-//! Pure, deterministic, zero-IO, `wasm32-unknown-unknown` compatible. Every
-//! emitted proposal carries [`ProposalStatus::SuggestedNotAdmitted`].
+#![doc = " Self-contained deterministic table-to-ontology matcher for OSI/Ossie scaffolding."]
+#![doc = ""]
+#![doc = " Pure, deterministic, zero-IO, `wasm32-unknown-unknown` compatible. Every"]
+#![doc = " emitted proposal carries [`ProposalStatus::SuggestedNotAdmitted`]."]
 
 use std::collections::BTreeSet;
 

@@ -1,4 +1,4 @@
-//! `RivetKit` channel gate: a `RivetKit` change ships only with a Norn storage version bump.
+#![doc = " `RivetKit` channel gate: a `RivetKit` change ships only with a Norn storage version bump."]
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};

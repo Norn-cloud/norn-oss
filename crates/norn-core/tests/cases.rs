@@ -1,5 +1,5 @@
-//! Edge cases over the shared typed vectors; each case's keys (`admitError`,
-//! `exactTraps`, `exit`, `exactFuel`, `costBound`, ..) name the checks `conformance` runs.
+#![doc = " Edge cases over the shared typed vectors; each case's keys (`admitError`,"]
+#![doc = " `exactTraps`, `exit`, `exactFuel`, `costBound`, ..) name the checks `conformance` runs."]
 use super::programs::{env, list_of, number, program, root, rows, text, v};
 use norn_core::persisted::parse_instant_nanos;
 use norn_core::{

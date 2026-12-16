@@ -1,4 +1,4 @@
-//! Main-world receipt and export-record verification helpers.
+#![doc = " Main-world receipt and export-record verification helpers."]
 
 use norn_ir::RuntimeValue;
 
@@ -8,7 +8,7 @@ use crate::export::ExportRecord;
 use crate::read::entry_hash_with_pin;
 use crate::store::{MAIN_WORLD, Receipt, ReceiptBody};
 
-/// Verify that a receipt belongs to `main` and matches its body hash.
+#[doc = " Verify that a receipt belongs to `main` and matches its body hash."]
 pub fn verify_main_receipt(receipt: &Receipt) -> Result<(), CellError> {
     if receipt.body.fork_pin.is_some() || receipt.body.world != MAIN_WORLD {
         return Err(CellError::ForkEvidenceForbidden);
@@ -23,7 +23,7 @@ pub fn verify_main_receipt(receipt: &Receipt) -> Result<(), CellError> {
     Ok(())
 }
 
-/// Refuse any export record bound to a non-main fork.
+#[doc = " Refuse any export record bound to a non-main fork."]
 pub fn refuse_fork_bound_export_record(record: &ExportRecord) -> Result<(), CellError> {
     if record.receipt.body.fork_pin.is_some() || record.receipt.body.world != MAIN_WORLD {
         return Err(CellError::ForkEvidenceForbidden);
@@ -31,7 +31,7 @@ pub fn refuse_fork_bound_export_record(record: &ExportRecord) -> Result<(), Cell
     Ok(())
 }
 
-/// Verify that an export record belongs to `main` and has a valid receipt.
+#[doc = " Verify that an export record belongs to `main` and has a valid receipt."]
 pub fn verify_main_export_record(record: &ExportRecord) -> Result<(), CellError> {
     refuse_fork_bound_export_record(record)?;
     verify_main_receipt(&record.receipt)

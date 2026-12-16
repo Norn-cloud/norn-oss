@@ -1,16 +1,16 @@
-//! Local closed-world assumption (LCWA) over typed slices.
-//!
-//! Native Norn-owned slices are closed by construction. A federated slice is
-//! closed only inside its declared filter and while its watermark is fresher
-//! than its declared lag; otherwise absence is `Unknown` with a reason, never
-//! `false` or `0`. Every truth and gate decision is made by the verified
-//! `v2_lcwa_core`; this module only carries reasons and values.
+#![doc = " Local closed-world assumption (LCWA) over typed slices."]
+#![doc = ""]
+#![doc = " Native Norn-owned slices are closed by construction. A federated slice is"]
+#![doc = " closed only inside its declared filter and while its watermark is fresher"]
+#![doc = " than its declared lag; otherwise absence is `Unknown` with a reason, never"]
+#![doc = " `false` or `0`. Every truth and gate decision is made by the verified"]
+#![doc = " `v2_lcwa_core`; this module only carries reasons and values."]
 
 pub use norn_ir::v2::closure::{KleeneVal, QueryClosurePolicy, UnknownPolicy, UnknownReason};
 
 use super::v2_lcwa_core::{self as lcwa, ClosureState, LawGate, TriVal, UnknownGate};
 
-/// An aggregate (`COUNT`, `SUM`) over a slice.
+#[doc = " An aggregate (`COUNT`, `SUM`) over a slice."]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AggregateResult {
     Exact(i128),
@@ -18,7 +18,7 @@ pub enum AggregateResult {
     Unknown(UnknownReason),
 }
 
-/// A write law's fail-closed admission.
+#[doc = " A write law's fail-closed admission."]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LawAdmission {
     Admit,
@@ -27,26 +27,26 @@ pub enum LawAdmission {
     NeedsApproval(UnknownReason),
 }
 
-/// The declared completeness of the rows a question or law reads.
+#[doc = " The declared completeness of the rows a question or law reads."]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SliceCoverage {
-    /// Norn-owned rows whose sole writer is the cell.
+    #[doc = " Norn-owned rows whose sole writer is the cell."]
     Native,
-    /// A connector's `completeFor` envelope.
+    #[doc = " A connector's `completeFor` envelope."]
     Declared {
         watermark_ms: u64,
         max_lag_ms: u64,
         filter_matches: bool,
     },
-    /// A connector declared `coverage: "partial"` or no envelope.
+    #[doc = " A connector declared `coverage: \"partial\"` or no envelope."]
     Partial,
-    /// An `open` property or link.
+    #[doc = " An `open` property or link."]
     OpenProperty,
-    /// A slice with redacted rows.
+    #[doc = " A slice with redacted rows."]
     Redacted,
 }
 
-/// Whether a slice decides absence, and why not.
+#[doc = " Whether a slice decides absence, and why not."]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SliceClosure {
     Closed,
@@ -100,16 +100,16 @@ const fn lift(value: TriVal, reason: UnknownReason) -> KleeneVal {
     }
 }
 
-/// Strong Kleene connectives over [`KleeneVal`], decided by the verified
-/// core; an unknown result keeps the first operand's reason.
+#[doc = " Strong Kleene connectives over [`KleeneVal`], decided by the verified"]
+#[doc = " core; an unknown result keeps the first operand's reason."]
 pub trait Kleene: Sized {
-    /// Strong Kleene negation.
+    #[doc = " Strong Kleene negation."]
     #[must_use]
     fn kleene_not(self) -> Self;
-    /// Strong Kleene conjunction.
+    #[doc = " Strong Kleene conjunction."]
     #[must_use]
     fn kleene_and(self, other: Self) -> Self;
-    /// Strong Kleene disjunction.
+    #[doc = " Strong Kleene disjunction."]
     #[must_use]
     fn kleene_or(self, other: Self) -> Self;
 }
@@ -134,7 +134,7 @@ impl Kleene for KleeneVal {
     }
 }
 
-/// The closure of a slice with `coverage` at the explicit instant `now_ms`.
+#[doc = " The closure of a slice with `coverage` at the explicit instant `now_ms`."]
 #[must_use]
 pub const fn evaluate_slice_closure(coverage: SliceCoverage, now_ms: u64) -> SliceClosure {
     match coverage {
@@ -155,7 +155,7 @@ pub const fn evaluate_slice_closure(coverage: SliceCoverage, now_ms: u64) -> Sli
     }
 }
 
-/// `exists x: P(x)` over a slice in which a witness was or was not observed.
+#[doc = " `exists x: P(x)` over a slice in which a witness was or was not observed."]
 #[must_use]
 pub const fn eval_exists_slice(has_witness: bool, closure: SliceClosure) -> KleeneVal {
     lift(
@@ -164,7 +164,7 @@ pub const fn eval_exists_slice(has_witness: bool, closure: SliceClosure) -> Klee
     )
 }
 
-/// `forall x: P(x)` over a slice in which a counterexample was or was not observed.
+#[doc = " `forall x: P(x)` over a slice in which a counterexample was or was not observed."]
 #[must_use]
 pub const fn eval_forall_slice(has_counterexample: bool, closure: SliceClosure) -> KleeneVal {
     lift(
@@ -173,7 +173,7 @@ pub const fn eval_forall_slice(has_counterexample: bool, closure: SliceClosure) 
     )
 }
 
-/// An aggregate whose value over the observed rows is `observed`.
+#[doc = " An aggregate whose value over the observed rows is `observed`."]
 #[must_use]
 pub const fn eval_aggregate_slice(
     observed: i128,
@@ -192,7 +192,7 @@ pub const fn eval_aggregate_slice(
     }
 }
 
-/// Admit a write law's `verdict`: only `KnownTrue` admits.
+#[doc = " Admit a write law's `verdict`: only `KnownTrue` admits."]
 #[must_use]
 pub const fn admit_write_law(verdict: KleeneVal, policy: UnknownPolicy) -> LawAdmission {
     let gate = match policy {

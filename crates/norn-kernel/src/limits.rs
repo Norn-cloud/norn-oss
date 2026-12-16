@@ -1,23 +1,23 @@
-//! Ingress limits at the kernel boundary.
-//!
-//! The limit values are one versioned [`ResourceLimitProfile`] (defined and
-//! content-hashed in `norn-ir`; the shipped default is `norn.limits/1`). This
-//! module holds the pure, cheap checks the kernel can apply today:
-//!
-//! - envelope counts (events, commands, timers) — enforced by
-//!   [`step`](crate::step) against [`EnvelopeLimits`];
-//! - envelope bytes — [`check_envelope_bytes`], called by the host on the bytes
-//!   it serializes (the kernel is generic over event/command types and does
-//!   not serialize them);
-//! - the declared input slice — [`SliceMeter`], which a slice reader charges
-//!   per record **while reading**, so an oversized slice is refused before it
-//!   is assembled and before any `decide` runs.
-//!
-//! A host can enforce caller-configured aggregate event/command/timer counts
-//! with [`crate::TurnEnvelopeMeter`]. The limit profile does not define those
-//! aggregate counts yet. Fuel calibration, whole-host turn budgeting, and
-//! allocation metering remain qualification targets. Every number in the
-//! shipped profile is a v1 target pending measurement.
+#![doc = " Ingress limits at the kernel boundary."]
+#![doc = ""]
+#![doc = " The limit values are one versioned [`ResourceLimitProfile`] (defined and"]
+#![doc = " content-hashed in `norn-ir`; the shipped default is `norn.limits/1`). This"]
+#![doc = " module holds the pure, cheap checks the kernel can apply today:"]
+#![doc = ""]
+#![doc = " - envelope counts (events, commands, timers) — enforced by"]
+#![doc = "   [`step`](crate::step) against [`EnvelopeLimits`];"]
+#![doc = " - envelope bytes — [`check_envelope_bytes`], called by the host on the bytes"]
+#![doc = "   it serializes (the kernel is generic over event/command types and does"]
+#![doc = "   not serialize them);"]
+#![doc = " - the declared input slice — [`SliceMeter`], which a slice reader charges"]
+#![doc = "   per record **while reading**, so an oversized slice is refused before it"]
+#![doc = "   is assembled and before any `decide` runs."]
+#![doc = ""]
+#![doc = " A host can enforce caller-configured aggregate event/command/timer counts"]
+#![doc = " with [`crate::TurnEnvelopeMeter`]. The limit profile does not define those"]
+#![doc = " aggregate counts yet. Fuel calibration, whole-host turn budgeting, and"]
+#![doc = " allocation metering remain qualification targets. Every number in the"]
+#![doc = " shipped profile is a v1 target pending measurement."]
 
 use std::fmt;
 
@@ -31,17 +31,17 @@ pub use norn_ir::limit_profile::{
     ResourceLimitProfile, SliceLimits, TurnBudget, ValueBoundViolation, ValueLimits,
 };
 
-/// Which ingress limit was exceeded.
+#[doc = " Which ingress limit was exceeded."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IngressLimit {
-    /// [`SliceLimits::max_canonical_bytes`].
+    #[doc = " [`SliceLimits::max_canonical_bytes`]."]
     SliceBytes,
-    /// [`SliceLimits::max_records`].
+    #[doc = " [`SliceLimits::max_records`]."]
     SliceRecords,
-    /// [`SliceLimits::max_relation_depth`].
+    #[doc = " [`SliceLimits::max_relation_depth`]."]
     SliceRelationDepth,
-    /// [`EnvelopeLimits::max_output_bytes`].
+    #[doc = " [`EnvelopeLimits::max_output_bytes`]."]
     EnvelopeBytes,
 }
 
@@ -56,26 +56,26 @@ impl fmt::Display for IngressLimit {
     }
 }
 
-/// An input refused at the boundary: no decision ran, so there are no events
-/// and no effects.
+#[doc = " An input refused at the boundary: no decision ran, so there are no events"]
+#[doc = " and no effects."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
 #[serde(deny_unknown_fields)]
 #[error("{kind} limit exceeded: {actual} > {limit}")]
 pub struct IngressLimitExceeded {
-    /// Which limit.
+    #[doc = " Which limit."]
     pub kind: IngressLimit,
-    /// The limit.
+    #[doc = " The limit."]
     pub limit: u64,
-    /// The value that would have been admitted (saturating).
+    #[doc = " The value that would have been admitted (saturating)."]
     pub actual: u64,
 }
 
-/// Checks the serialized size of one decision envelope.
-///
-/// # Errors
-///
-/// Returns [`IngressLimitExceeded`] with [`IngressLimit::EnvelopeBytes`] when
-/// `serialized_bytes` exceeds [`EnvelopeLimits::max_output_bytes`].
+#[doc = " Checks the serialized size of one decision envelope."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns [`IngressLimitExceeded`] with [`IngressLimit::EnvelopeBytes`] when"]
+#[doc = " `serialized_bytes` exceeds [`EnvelopeLimits::max_output_bytes`]."]
 pub const fn check_envelope_bytes(
     limits: &EnvelopeLimits,
     serialized_bytes: u64,
@@ -90,12 +90,12 @@ pub const fn check_envelope_bytes(
     Ok(())
 }
 
-/// Charges a declared input slice against [`SliceLimits`] while it is read.
-///
-/// The reader calls [`SliceMeter::admit_record`] **before** appending each
-/// selected record. The first refusal is sticky: every later call returns the
-/// same error, so a reader cannot resume past a limit. A refused slice must
-/// not reach `decide`.
+#[doc = " Charges a declared input slice against [`SliceLimits`] while it is read."]
+#[doc = ""]
+#[doc = " The reader calls [`SliceMeter::admit_record`] **before** appending each"]
+#[doc = " selected record. The first refusal is sticky: every later call returns the"]
+#[doc = " same error, so a reader cannot resume past a limit. A refused slice must"]
+#[doc = " not reach `decide`."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SliceMeter {
     core: SliceMeterCore,
@@ -103,7 +103,7 @@ pub struct SliceMeter {
 }
 
 impl SliceMeter {
-    /// A meter for `limits` with nothing admitted.
+    #[doc = " A meter for `limits` with nothing admitted."]
     #[must_use]
     pub const fn new(limits: SliceLimits) -> Self {
         Self {
@@ -116,20 +116,20 @@ impl SliceMeter {
         }
     }
 
-    /// A meter for the slice limits of `profile`.
+    #[doc = " A meter for the slice limits of `profile`."]
     #[must_use]
     pub const fn for_profile(profile: &ResourceLimitProfile) -> Self {
         Self::new(profile.slice)
     }
 
-    /// Admits one record of `canonical_bytes` canonical input bytes reached at
-    /// `relation_depth` (0 for a root record). Checks, in order: relation
-    /// depth, record count, cumulative bytes. On refusal nothing is charged.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first exceeded limit, or the earlier refusal if the meter
-    /// has already refused.
+    #[doc = " Admits one record of `canonical_bytes` canonical input bytes reached at"]
+    #[doc = " `relation_depth` (0 for a root record). Checks, in order: relation"]
+    #[doc = " depth, record count, cumulative bytes. On refusal nothing is charged."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns the first exceeded limit, or the earlier refusal if the meter"]
+    #[doc = " has already refused."]
     pub fn admit_record(
         &mut self,
         canonical_bytes: u64,
@@ -140,19 +140,19 @@ impl SliceMeter {
             .map_err(slice_refusal)
     }
 
-    /// Canonical bytes admitted so far.
+    #[doc = " Canonical bytes admitted so far."]
     #[must_use]
     pub const fn bytes(&self) -> u64 {
         self.core.bytes
     }
 
-    /// Records admitted so far.
+    #[doc = " Records admitted so far."]
     #[must_use]
     pub const fn records(&self) -> u32 {
         self.core.records
     }
 
-    /// The refusal, if the meter has refused.
+    #[doc = " The refusal, if the meter has refused."]
     #[must_use]
     pub const fn refused(&self) -> Option<IngressLimitExceeded> {
         match self.core.refused {

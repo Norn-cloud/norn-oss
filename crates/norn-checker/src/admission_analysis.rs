@@ -1,4 +1,4 @@
-//! Advisory evidence produced by native definition planning and the CLI.
+#![doc = " Advisory evidence produced by native definition planning and the CLI."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,7 +21,7 @@ fn analyze(
     })
 }
 
-/// Produce one deterministic report per candidate scope using its visible base.
+#[doc = " Produce one deterministic report per candidate scope using its visible base."]
 #[must_use]
 pub fn scope_reports(
     artifacts: &[ArtifactEnvelope],

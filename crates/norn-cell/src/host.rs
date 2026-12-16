@@ -1,4 +1,4 @@
-//! The [`CellHost`] driver over the normalized SQLite store.
+#![doc = " The [`CellHost`] driver over the normalized SQLite store."]
 
 mod claim;
 mod helpers;
@@ -80,7 +80,7 @@ impl<E, C, I, S: SqlEngine + std::fmt::Debug> std::fmt::Debug for SqliteCell<E, 
 }
 
 impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
-    /// Create a driver over `store` bound to `scope`.
+    #[doc = " Create a driver over `store` bound to `scope`."]
     pub fn new(
         mut store: HostStore<S>,
         scope: impl Into<String>,
@@ -138,20 +138,20 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         }
     }
 
-    /// Durable lifecycle state of this cell's fork (`None` on `main`).
+    #[doc = " Durable lifecycle state of this cell's fork (`None` on `main`)."]
     pub fn fork_state(&self) -> Result<Option<crate::fork::ForkState>, CellError> {
         self.store.fork_state()
     }
-    /// Close an open fork as `discarded`.
+    #[doc = " Close an open fork as `discarded`."]
     pub fn discard_fork(&mut self) -> Result<(), CellError> {
         self.store.discard_fork()
     }
-    /// Close an open fork as `expired`.
+    #[doc = " Close an open fork as `expired`."]
     pub fn expire_fork(&mut self) -> Result<(), CellError> {
         self.store.expire_fork()
     }
 
-    /// Legacy v1 mapping ingestion stubs (removed in v2).
+    #[doc = " Legacy v1 mapping ingestion stubs (removed in v2)."]
     pub fn inject_mapping_page(
         &mut self,
         _: &[Observed<Value>],
@@ -180,7 +180,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             .map_or(self.now.as_millis(), |r| r.body.logical_time))
     }
 
-    /// Atomically append host-owned events under a durable idempotency key.
+    #[doc = " Atomically append host-owned events under a durable idempotency key."]
     pub fn commit_host_events_idempotently(
         &mut self,
         idempotency_key: &str,
@@ -211,7 +211,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         Ok(())
     }
 
-    /// Append the receipt of one reveal to the ledger.
+    #[doc = " Append the receipt of one reveal to the ledger."]
     pub fn record_reveal(
         &mut self,
         idempotency_key: &str,
@@ -228,7 +228,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         )
     }
 
-    /// Append a host-owned privacy or governance event to the ledger under `idempotency_key`.
+    #[doc = " Append a host-owned privacy or governance event to the ledger under `idempotency_key`."]
     pub fn record_privacy_event(
         &mut self,
         idempotency_key: &str,
@@ -245,7 +245,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         )
     }
 
-    /// Commit a standalone quantity request under `idempotency_key`.
+    #[doc = " Commit a standalone quantity request under `idempotency_key`."]
     pub fn commit_quantity(
         &mut self,
         request: &norn_ir::quantity_ledger::QuantityRequest,
@@ -265,7 +265,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         )
     }
 
-    /// Submit one due quantity Expire through the ordinary atomic commit path.
+    #[doc = " Submit one due quantity Expire through the ordinary atomic commit path."]
     pub fn expire_quantity_due(&mut self) -> Result<bool, CellError> {
         let Some(pending) = self.store.read().due_quantity_timer(self.now.as_millis())? else {
             return Ok(false);
@@ -274,7 +274,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         Ok(true)
     }
 
-    /// Submit the quantity Expire of `pending`.
+    #[doc = " Submit the quantity Expire of `pending`."]
     pub fn expire_quantity(&mut self, pending: &PendingTimer) -> Result<(), CellError> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -321,12 +321,12 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         Ok(())
     }
 
-    /// How many times the outside world executed a command.
+    #[doc = " How many times the outside world executed a command."]
     pub fn executions(&self) -> Result<u64, CellError> {
         self.store.read().executions()
     }
 
-    /// Install a checker-admitted definition set into this cell.
+    #[doc = " Install a checker-admitted definition set into this cell."]
     pub fn install_definitions(
         &mut self,
         candidate: Model,
@@ -340,7 +340,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         Ok(installed)
     }
 
-    /// Install a checker-admitted definition set with riding retained revisions.
+    #[doc = " Install a checker-admitted definition set with riding retained revisions."]
     pub fn install_definitions_riding(
         &mut self,
         candidate: Model,
@@ -359,7 +359,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         Ok(installed)
     }
 
-    /// Preflight a version-bound definition candidate against this cell.
+    #[doc = " Preflight a version-bound definition candidate against this cell."]
     pub fn check_definitions(
         &self,
         candidate: &Model,
@@ -373,7 +373,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
 
 #[cfg(feature = "native")]
 impl<E, C, I> SqliteCell<E, C, I, NativeEngine> {
-    /// Open a driver over the store file at `path`.
+    #[doc = " Open a driver over the store file at `path`."]
     pub fn open(
         path: &Path,
         model: Model,
@@ -383,7 +383,7 @@ impl<E, C, I> SqliteCell<E, C, I, NativeEngine> {
     ) -> Result<Self, CellError> {
         Self::new(HostStore::open(path, model, options)?, scope, responder)
     }
-    /// Open a driver over an in-memory store.
+    #[doc = " Open a driver over an in-memory store."]
     pub fn open_in_memory(
         model: Model,
         scope: impl Into<String>,
@@ -394,7 +394,7 @@ impl<E, C, I> SqliteCell<E, C, I, NativeEngine> {
 }
 
 impl<E, C, I: Serialize, S: SqlEngine> SqliteCell<E, C, I, S> {
-    /// Ingest one external observation idempotently.
+    #[doc = " Ingest one external observation idempotently."]
     pub fn inject(&mut self, observed: &Observed<I>) -> Result<bool, CellError> {
         self.store.inject(&observed.id.0, &to_runtime(observed)?)
     }
@@ -834,7 +834,7 @@ impl<E: Serialize, C: Serialize, I: Serialize, S: SqlEngine> SqliteCell<E, C, I,
 }
 
 impl<E, C, I: Serialize, S: SqlEngine> SqliteCell<E, C, I, S> {
-    /// Record the result of a previously claimed command generation.
+    #[doc = " Record the result of a previously claimed command generation."]
     pub fn complete_perform(
         &mut self,
         command: &Command<C>,
@@ -874,7 +874,7 @@ where
     C: Serialize + DeserializeOwned,
     I: Serialize + DeserializeOwned,
 {
-    /// Admit one domain-neutral proposal and its ordered partition postings.
+    #[doc = " Admit one domain-neutral proposal and its ordered partition postings."]
     pub fn commit_with_partition_postings(
         &mut self,
         commit: CellCommit<E, C, I>,

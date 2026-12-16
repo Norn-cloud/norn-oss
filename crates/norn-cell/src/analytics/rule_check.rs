@@ -1,4 +1,4 @@
-//! MANIFEST-LAWS-1 rule-check definitions and bool-compatible wire codecs.
+#![doc = " MANIFEST-LAWS-1 rule-check definitions and bool-compatible wire codecs."]
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 

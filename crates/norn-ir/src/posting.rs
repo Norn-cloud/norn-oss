@@ -1,11 +1,11 @@
-//! Exact posting-leg contracts used by generic cell admission.
-//! This module contains no accounting calendar, journal state or inventory authority.
+#![doc = " Exact posting-leg contracts used by generic cell admission."]
+#![doc = " This module contains no accounting calendar, journal state or inventory authority."]
 
 use crate::PropertyId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Exact authority pins repeated by every account reference.
+#[doc = " Exact authority pins repeated by every account reference."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountingAccountRef {
@@ -16,7 +16,7 @@ pub struct AccountingAccountRef {
     pub account_id: String,
 }
 
-/// One exact signed accounting leg.
+#[doc = " One exact signed accounting leg."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountingLegIr {
@@ -25,26 +25,26 @@ pub struct AccountingLegIr {
     pub unit_id: String,
     pub unit_precision: u8,
     pub layer_id: String,
-    /// Canonical signed decimal `i128` at `unit_precision`.
+    #[doc = " Canonical signed decimal `i128` at `unit_precision`."]
     pub amount_unscaled: String,
 }
 
-/// How an object type declares a stored exact GL leg and its journal identity.
-///
-/// `journal_id_property` groups each committed leg into the journal identified
-/// by its journal identity; `leg_property` stores the complete
-/// exact [`AccountingLegIr`] value. The type-level declaration makes every
-/// write to that object type discoverable by the shared kernel commit check.
+#[doc = " How an object type declares a stored exact GL leg and its journal identity."]
+#[doc = ""]
+#[doc = " `journal_id_property` groups each committed leg into the journal identified"]
+#[doc = " by its journal identity; `leg_property` stores the complete"]
+#[doc = " exact [`AccountingLegIr`] value. The type-level declaration makes every"]
+#[doc = " write to that object type discoverable by the shared kernel commit check."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountingLegDeclaration {
-    /// Property whose non-empty text value is the posting's journal id.
+    #[doc = " Property whose non-empty text value is the posting's journal id."]
     pub journal_id_property: PropertyId,
-    /// Property whose JSON value is a serialized accounting leg.
+    #[doc = " Property whose JSON value is a serialized accounting leg."]
     pub leg_property: PropertyId,
 }
 
-/// Closed error vocabulary for the bounded pack.
+#[doc = " Closed error vocabulary for the bounded pack."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountingError {
@@ -104,7 +104,7 @@ pub enum AccountingError {
 }
 
 impl AccountingError {
-    /// Stable machine-readable result code.
+    #[doc = " Stable machine-readable result code."]
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {

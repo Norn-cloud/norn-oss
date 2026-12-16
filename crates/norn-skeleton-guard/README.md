@@ -20,10 +20,12 @@ Verus, Spock, and cargo; pass `--no-proofs` or `--no-cargo` to opt out). Use
 
 ## Source comments
 
-`non-doc-comments` runs in `norn-gate check`, `local` and `lint`. It lexes Rust
+`source-comments` runs in `norn-gate check`, `local` and `lint`. It lexes Rust
 sources across the checkout, including tests, examples and the guard itself.
-Remove ordinary line and block comments, including trailing comments and
-suppression markers. Keep Rustdoc for contracts and executable examples.
+Remove all line and block comments, including documentation comments and
+suppression markers. Use `#[doc = "..."]` or `#![doc = "..."]` for Rustdoc
+and doctests. Keep TypeScript and Lean references in Markdown. The scripts
+guard checks JavaScript, TypeScript, Python, Dockerfiles, Lean, Spock and Quint.
 Quoted text and raw strings remain data. The production AST guard checks
 floating-point types in monetary modules without inline overrides.
 

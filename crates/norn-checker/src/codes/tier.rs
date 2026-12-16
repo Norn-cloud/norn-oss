@@ -1,26 +1,26 @@
-/// The checker tier a code belongs to (2026-08-27 ruling, "Tiers").
+#[doc = " The checker tier a code belongs to (2026-08-27 ruling, \"Tiers\")."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tier {
-    /// Authoring syntax, names, advisory types, module resolution, limits.
+    #[doc = " Authoring syntax, names, advisory types, module resolution, limits."]
     T0,
-    /// Builder construction (arguments, enums, ranges, local ids, ZEN parse).
+    #[doc = " Builder construction (arguments, enums, ranges, local ids, ZEN parse)."]
     T1,
-    /// Per-artifact IR validation.
+    #[doc = " Per-artifact IR validation."]
     T2,
-    /// Artifact-set and graph semantics.
+    #[doc = " Artifact-set and graph semantics."]
     T3,
-    /// BAC plan (compatibility diff, monotonicity, approvals).
+    #[doc = " BAC plan (compatibility diff, monotonicity, approvals)."]
     T4,
-    /// Activation (re-run T2–T4 on exact bytes, verify plan and evidence).
+    #[doc = " Activation (re-run T2–T4 on exact bytes, verify plan and evidence)."]
     T5,
-    /// Runtime/commit (input validation, scope, CAS, idempotency, receipts).
+    #[doc = " Runtime/commit (input validation, scope, CAS, idempotency, receipts)."]
     T6,
-    /// Gateway/edge.
+    #[doc = " Gateway/edge."]
     T7,
 }
 
 impl Tier {
-    /// The tier label (`"T2"`).
+    #[doc = " The tier label (`\"T2\"`)."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

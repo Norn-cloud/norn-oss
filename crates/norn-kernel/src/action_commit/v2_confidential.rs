@@ -1,20 +1,20 @@
-//! Runtime enforcement of confidential atomic outcome semantics for typed v2 actions.
-//!
-//! When a v2 action declares `confidentialOutcome` markings `L_out`:
-//! - `resolve_outcome_label` validates that `L_out` is trusted, non-public, non-empty,
-//!   and declared (rejecting explicit empty `confidentialOutcome: []`).
-//! - `check_runtime_effects` provides defense-in-depth fail-closed enforcement that only
-//!   `pin` bindings on existing rows are used (preventing claim/existence oracles), no
-//!   external command, timer, receipt consumption, naming series, link write, owned-row
-//!   mutation, unmarked write, unmarked transfer, approval-requiring write law, or public
-//!   lifecycle transition can observe the commit-versus-refusal bit.
-//! - For every post-guard refusal (whether triggered by an uncleared or a cleared caller),
-//!   `commit_confidential_refusal` persists an atomic no-op refusal record (re-writing
-//!   existing written rows with unchanged values and identical split lineage, and stamping
-//!   `norn.ActionCall` with `>= L_out`) so object versions, `commit_seq`, markings, and
-//!   idempotency slots advance identically across commit and refusal.
-//! - Uncleared callers receive an opaque constant-shape `Accepted` receipt, while cleared
-//!   callers observe the true committed receipt or typed refusal directly.
+#![doc = " Runtime enforcement of confidential atomic outcome semantics for typed v2 actions."]
+#![doc = ""]
+#![doc = " When a v2 action declares `confidentialOutcome` markings `L_out`:"]
+#![doc = " - `resolve_outcome_label` validates that `L_out` is trusted, non-public, non-empty,"]
+#![doc = "   and declared (rejecting explicit empty `confidentialOutcome: []`)."]
+#![doc = " - `check_runtime_effects` provides defense-in-depth fail-closed enforcement that only"]
+#![doc = "   `pin` bindings on existing rows are used (preventing claim/existence oracles), no"]
+#![doc = "   external command, timer, receipt consumption, naming series, link write, owned-row"]
+#![doc = "   mutation, unmarked write, unmarked transfer, approval-requiring write law, or public"]
+#![doc = "   lifecycle transition can observe the commit-versus-refusal bit."]
+#![doc = " - For every post-guard refusal (whether triggered by an uncleared or a cleared caller),"]
+#![doc = "   `commit_confidential_refusal` persists an atomic no-op refusal record (re-writing"]
+#![doc = "   existing written rows with unchanged values and identical split lineage, and stamping"]
+#![doc = "   `norn.ActionCall` with `>= L_out`) so object versions, `commit_seq`, markings, and"]
+#![doc = "   idempotency slots advance identically across commit and refusal."]
+#![doc = " - Uncleared callers receive an opaque constant-shape `Accepted` receipt, while cleared"]
+#![doc = "   callers observe the true committed receipt or typed refusal directly."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,15 +42,15 @@ use super::lineage;
 use super::rules::{ActionDecl, LinkLog, RefusalDecl, Snapshot, V2Policy};
 use super::{Bound, Refused, invalid, typed, unwired};
 
-/// Whether the caller holds `norn.reveal` clearance covering the action's `confidentialOutcome`.
+#[doc = " Whether the caller holds `norn.reveal` clearance covering the action's `confidentialOutcome`."]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum OutcomeClearance {
     Cleared,
     Uncleared,
 }
 
-/// Validate and resolve `confidentialOutcome` markings into a trusted, non-public `LabelSet`.
-/// Omitted (`None`) means a public outcome; an explicit empty array (`Some([])`) fails closed.
+#[doc = " Validate and resolve `confidentialOutcome` markings into a trusted, non-public `LabelSet`."]
+#[doc = " Omitted (`None`) means a public outcome; an explicit empty array (`Some([])`) fails closed."]
 pub(super) fn resolve_outcome_label<X>(
     labels: &LabelCatalog,
     markings: Option<&[MarkingId]>,
@@ -85,7 +85,7 @@ pub(super) fn resolve_outcome_label<X>(
     Ok(Some(label))
 }
 
-/// Declared `confidentialOutcome` marking identifiers to stamp onto `norn.ActionCall`.
+#[doc = " Declared `confidentialOutcome` marking identifiers to stamp onto `norn.ActionCall`."]
 pub(super) fn outcome_marking_ids(decl: &ActionDecl) -> BTreeSet<String> {
     decl.confidential_outcome
         .iter()
@@ -94,8 +94,8 @@ pub(super) fn outcome_marking_ids(decl: &ActionDecl) -> BTreeSet<String> {
         .collect()
 }
 
-/// Attach `confidentialOutcome` markings onto a write-lineage proof so `norn.ActionCall`
-/// always carries `>= L_out` regardless of `trigger_row`'s markings.
+#[doc = " Attach `confidentialOutcome` markings onto a write-lineage proof so `norn.ActionCall`"]
+#[doc = " always carries `>= L_out` regardless of `trigger_row`'s markings."]
 pub(super) fn attach_outcome_markings<X>(
     decl: &ActionDecl,
     outcome_label: Option<&LabelSet>,
@@ -120,7 +120,7 @@ fn has_owned_rows_decl(raw: &JsonValue) -> bool {
     matches!(action.get("ownedRows"), Some(JsonValue::Array(items)) if !items.is_empty())
 }
 
-/// Defense-in-depth fail-closed checks on every effect of a confidential-outcome action.
+#[doc = " Defense-in-depth fail-closed checks on every effect of a confidential-outcome action."]
 pub(super) fn check_runtime_effects<X>(
     (decl, raw): (&ActionDecl, &JsonValue),
     clauses: &Clauses,
@@ -188,7 +188,7 @@ pub(super) fn check_runtime_effects<X>(
     Ok(())
 }
 
-/// Pre-guard check that no two aliased bindings resolving to the same row write the same property.
+#[doc = " Pre-guard check that no two aliased bindings resolving to the same row write the same property."]
 pub(super) fn check_alias_write_conflicts<X>(
     decl: &ActionDecl,
     written: &[&Bound],
@@ -214,9 +214,9 @@ pub(super) fn check_alias_write_conflicts<X>(
     Ok(())
 }
 
-/// Project an idempotent replay for the caller: uncleared callers always receive
-/// `Replayed` (which the API renders identically to a committed call), while cleared
-/// callers retrying a recorded confidential refusal observe the recorded refusal.
+#[doc = " Project an idempotent replay for the caller: uncleared callers always receive"]
+#[doc = " `Replayed` (which the API renders identically to a committed call), while cleared"]
+#[doc = " callers retrying a recorded confidential refusal observe the recorded refusal."]
 fn replay_for_caller<X>(
     outcome: ActionOutcome,
     clearance: OutcomeClearance,
@@ -254,9 +254,9 @@ fn replay_for_caller<X>(
     Ok(outcome)
 }
 
-/// Apply replay confidentiality uniformly. Successful replays are checked by the API
-/// projection path; only recorded confidential refusals need a kernel-side marking read
-/// before deciding whether their typed refusal may be returned.
+#[doc = " Apply replay confidentiality uniformly. Successful replays are checked by the API"]
+#[doc = " projection path; only recorded confidential refusals need a kernel-side marking read"]
+#[doc = " before deciding whether their typed refusal may be returned."]
 pub(super) fn project_replay<H: CellHost + ?Sized>(
     host: &H,
     record_key: &FactKey,
@@ -293,10 +293,10 @@ fn same_outcome_markings(current: &BTreeSet<String>, recorded: Option<&BTreeSet<
     !current.is_empty() && recorded == Some(current)
 }
 
-/// Classify any post-guard refusal arising inside `staged_turn` for a
-/// `confidentialOutcome` action so it folds into `commit_confidential_refusal`
-/// rather than escaping as a distinct HTTP status oracle. Only host and
-/// optimistic-concurrency errors bypass refusal folding.
+#[doc = " Classify any post-guard refusal arising inside `staged_turn` for a"]
+#[doc = " `confidentialOutcome` action so it folds into `commit_confidential_refusal`"]
+#[doc = " rather than escaping as a distinct HTTP status oracle. Only host and"]
+#[doc = " optimistic-concurrency errors bypass refusal folding."]
 pub(super) fn confidential_refusal_code<X>(error: &Refused<X>) -> Option<&str> {
     match error {
         ActionRefusal::V2Domain { refusal, .. } => Some(refusal.code.as_str()),
@@ -315,7 +315,7 @@ pub(super) fn confidential_refusal_code<X>(error: &Refused<X>) -> Option<&str> {
     }
 }
 
-/// Pre-evaluated snapshot references needed to commit a confidential refusal.
+#[doc = " Pre-evaluated snapshot references needed to commit a confidential refusal."]
 pub(super) struct RefusalCommit<'a> {
     pub(super) decl: &'a ActionDecl,
     pub(super) bound: &'a [Bound],
@@ -329,10 +329,10 @@ pub(super) struct RefusalCommit<'a> {
     pub(super) summary: &'a IfcSummary,
 }
 
-/// Handle a post-guard refusal on a `confidentialOutcome` action: ALWAYS persist
-/// the identical no-op write footprint (advancing versions, `commit_seq`, and
-/// the marked `norn.ActionCall` slot identically to commit), then return the
-/// opaque outcome for uncleared callers or the exact typed refusal for cleared callers.
+#[doc = " Handle a post-guard refusal on a `confidentialOutcome` action: ALWAYS persist"]
+#[doc = " the identical no-op write footprint (advancing versions, `commit_seq`, and"]
+#[doc = " the marked `norn.ActionCall` slot identically to commit), then return the"]
+#[doc = " opaque outcome for uncleared callers or the exact typed refusal for cleared callers."]
 pub(super) fn handle_staged_refusal<H>(
     (host, catalog, call, authorizer): (
         &mut H,
@@ -381,10 +381,10 @@ where
     }
 }
 
-/// Commit an atomic no-op confidential refusal: re-write existing written rows with
-/// unchanged values and split lineage, stamp `norn.ActionCall` with `L_out`, record
-/// the idempotency slot with [`CONFIDENTIAL_REFUSED_EFFECT`], and fence every read
-/// and claim.
+#[doc = " Commit an atomic no-op confidential refusal: re-write existing written rows with"]
+#[doc = " unchanged values and split lineage, stamp `norn.ActionCall` with `L_out`, record"]
+#[doc = " the idempotency slot with [`CONFIDENTIAL_REFUSED_EFFECT`], and fence every read"]
+#[doc = " and claim."]
 fn commit_confidential_refusal<H>(
     (host, catalog, call, authorizer): (
         &mut H,

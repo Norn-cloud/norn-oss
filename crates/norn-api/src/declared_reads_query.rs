@@ -1,4 +1,4 @@
-//! Concrete read-decision query helpers over [`super::DeclaredReads`].
+#![doc = " Concrete read-decision query helpers over [`super::DeclaredReads`]."]
 
 use std::collections::BTreeMap;
 
@@ -15,43 +15,43 @@ use super::{
     read_capability_name, row_attributes,
 };
 
-/// Input for evaluating one concrete read decision via [`DeclaredReads`].
+#[doc = " Input for evaluating one concrete read decision via [`DeclaredReads`]."]
 #[derive(Debug, Clone)]
 pub struct ConcreteReadQuery<'a> {
-    /// Subject id of the principal.
+    #[doc = " Subject id of the principal."]
     pub principal: &'a str,
-    /// Roles held by the principal.
+    #[doc = " Roles held by the principal."]
     pub roles: &'a [String],
-    /// Concrete object type to evaluate.
+    #[doc = " Concrete object type to evaluate."]
     pub object_type: &'a str,
-    /// Optional resource id (`None` evaluates the collection gate).
+    #[doc = " Optional resource id (`None` evaluates the collection gate)."]
     pub resource_id: Option<&'a str>,
-    /// Optional row values (`Some` evaluates the row stage with [`row_attributes`]).
+    #[doc = " Optional row values (`Some` evaluates the row stage with [`row_attributes`])."]
     pub resource_values: Option<&'a RuntimeObject>,
-    /// Optional scope dimensions (`org`/`orgId`, `environment`/`environmentId`, etc.).
+    #[doc = " Optional scope dimensions (`org`/`orgId`, `environment`/`environmentId`, etc.)."]
     pub scope: Option<&'a BTreeMap<String, String>>,
 }
 
-/// Whether declared read policies govern a type and whether they depend on row values.
+#[doc = " Whether declared read policies govern a type and whether they depend on row values."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyGovernance {
-    /// Governed by declared `norn.read` / `norn.read.slice` rules.
+    #[doc = " Governed by declared `norn.read` / `norn.read.slice` rules."]
     Governed {
-        /// Whether reads of this type are independent of row values.
+        #[doc = " Whether reads of this type are independent of row values."]
         row_independent: bool,
     },
-    /// No declared read policy governs this type.
+    #[doc = " No declared read policy governs this type."]
     Ungoverned,
 }
 
 impl PolicyGovernance {
-    /// Whether declared read policies govern this type.
+    #[doc = " Whether declared read policies govern this type."]
     #[must_use]
     pub const fn is_governed(self) -> bool {
         matches!(self, Self::Governed { .. })
     }
 
-    /// Whether reads of this type are independent of stored row values.
+    #[doc = " Whether reads of this type are independent of stored row values."]
     #[must_use]
     pub const fn is_row_independent(self) -> bool {
         match self {
@@ -61,48 +61,48 @@ impl PolicyGovernance {
     }
 }
 
-/// Binary verdict of one read-policy gate.
+#[doc = " Binary verdict of one read-policy gate."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadVerdict {
-    /// Permitted by the compiled read policy.
+    #[doc = " Permitted by the compiled read policy."]
     Allowed,
-    /// Denied by the compiled read policy.
+    #[doc = " Denied by the compiled read policy."]
     Denied,
 }
 
 impl ReadVerdict {
-    /// Convert a boolean permit result into a [`ReadVerdict`].
+    #[doc = " Convert a boolean permit result into a [`ReadVerdict`]."]
     #[must_use]
     pub const fn from_allowed(allowed: bool) -> Self {
         if allowed { Self::Allowed } else { Self::Denied }
     }
 
-    /// Whether the verdict permits the read.
+    #[doc = " Whether the verdict permits the read."]
     #[must_use]
     pub const fn is_allowed(self) -> bool {
         matches!(self, Self::Allowed)
     }
 }
 
-/// Runtime read decision produced by the shared [`DeclaredReads`] evaluator.
+#[doc = " Runtime read decision produced by the shared [`DeclaredReads`] evaluator."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConcreteReadDecision {
-    /// Governance status of the queried object type.
+    #[doc = " Governance status of the queried object type."]
     pub governance: PolicyGovernance,
-    /// Direct read decision (`DeclaredReads::permits_request`).
+    #[doc = " Direct read decision (`DeclaredReads::permits_request`)."]
     pub direct_read: ReadVerdict,
-    /// Action slice read decision (`DeclaredReads::permits_slice_request`).
+    #[doc = " Action slice read decision (`DeclaredReads::permits_slice_request`)."]
     pub slice_read: ReadVerdict,
-    /// Unconditional whole-type read decision (`DeclaredReads::unconditional`).
+    #[doc = " Unconditional whole-type read decision (`DeclaredReads::unconditional`)."]
     pub unconditional: ReadVerdict,
-    /// Evaluation stage (`"row"` or `"collection"`).
+    #[doc = " Evaluation stage (`\"row\"` or `\"collection\"`)."]
     pub stage: &'static str,
 }
 
 impl DeclaredReads {
-    /// Evaluate a concrete principal + resource query through the exact
-    /// runtime read-decision path ([`Self::permits_request`],
-    /// [`Self::permits_slice_request`], and [`Self::unconditional`]).
+    #[doc = " Evaluate a concrete principal + resource query through the exact"]
+    #[doc = " runtime read-decision path ([`Self::permits_request`],"]
+    #[doc = " [`Self::permits_slice_request`], and [`Self::unconditional`])."]
     #[must_use]
     pub fn evaluate_query(&self, query: &ConcreteReadQuery<'_>) -> ConcreteReadDecision {
         let empty_attrs = BTreeMap::new();
@@ -190,11 +190,11 @@ impl DeclaredReads {
     }
 }
 
-/// Compile [`DeclaredReads`] and extract each object type's resolved lineage
-/// (`self`, supertypes, implemented interfaces) from `artifacts`.
-///
-/// # Errors
-/// Returns why the served model or declared read rules could not compile.
+#[doc = " Compile [`DeclaredReads`] and extract each object type's resolved lineage"]
+#[doc = " (`self`, supertypes, implemented interfaces) from `artifacts`."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns why the served model or declared read rules could not compile."]
 pub fn compile_and_lineage(
     artifacts: &[ArtifactEnvelope],
 ) -> Result<(DeclaredReads, BTreeMap<String, Vec<String>>), String> {

@@ -1,4 +1,4 @@
-//! Integration tests for native Rust authoring subcommands in `norn-cli`.
+#![doc = " Integration tests for native Rust authoring subcommands in `norn-cli`."]
 
 use super::{CheckSourceRequest, CommandOutput, FmtArgs, execute_check_source, execute_fmt};
 use crate::test_support::{TempWorkspace, rx};

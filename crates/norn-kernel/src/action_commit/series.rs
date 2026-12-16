@@ -1,4 +1,4 @@
-//! V2 naming-series allocation and replay support.
+#![doc = " V2 naming-series allocation and replay support."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,8 +20,8 @@ use super::{host_failure, recorded_call};
 
 pub(super) const MAX_NAMING_SERIES_RETRIES: usize = 128;
 
-/// Reject caller-supplied ids or writes to a naming-series generated key on v2
-/// `produces` bindings, and return whether any `produces` binding uses a series.
+#[doc = " Reject caller-supplied ids or writes to a naming-series generated key on v2"]
+#[doc = " `produces` bindings, and return whether any `produces` binding uses a series."]
 pub(super) fn validate_v2_series_bindings<X>(
     catalog: &TypeCatalog<'_>,
     bindings: &[norn_ir::v2::claims::ResourceBinding],
@@ -53,7 +53,7 @@ pub(super) fn validate_v2_series_bindings<X>(
     Ok(has_series)
 }
 
-/// One naming-series allocation bound to a v2 `produces` row.
+#[doc = " One naming-series allocation bound to a v2 `produces` row."]
 pub(super) struct V2SeriesAllocation {
     pub(super) binding: String,
     pub(super) property: PropertyId,
@@ -62,8 +62,8 @@ pub(super) struct V2SeriesAllocation {
     pub(super) scope_paths: Vec<norn_ir::v2::core::ReadPath>,
 }
 
-/// Allocate the next naming-series identifier for one v2 `produces` binding
-/// without persisting the counter yet.
+#[doc = " Allocate the next naming-series identifier for one v2 `produces` binding"]
+#[doc = " without persisting the counter yet."]
 pub(super) fn allocate_v2_candidate<H: CellHost + ?Sized>(
     host: &H,
     catalog: &TypeCatalog<'_>,
@@ -109,7 +109,7 @@ pub(super) fn allocate_v2_candidate<H: CellHost + ?Sized>(
     })
 }
 
-/// Match a recorded v2 call that generated one or more naming-series keys.
+#[doc = " Match a recorded v2 call that generated one or more naming-series keys."]
 pub(super) fn recorded_v2_generated_call<X>(
     recorded: &FactState,
     call: &ActionCall<'_>,
@@ -137,7 +137,7 @@ pub(super) fn recorded_v2_generated_call<X>(
     }
 }
 
-/// Authorize a replayed v2 naming-series call against its committed trigger row.
+#[doc = " Authorize a replayed v2 naming-series call against its committed trigger row."]
 pub(super) fn authorize_v2_generated_replay<H: CellHost + ?Sized>(
     host: &H,
     call: &ActionCall<'_>,
@@ -160,8 +160,8 @@ pub(super) fn authorize_v2_generated_replay<H: CellHost + ?Sized>(
         })
 }
 
-/// Register each allocated naming-series property's sink, write site, and
-/// scope-derived `commit_pc` / `write_set_pc` labels.
+#[doc = " Register each allocated naming-series property's sink, write site, and"]
+#[doc = " scope-derived `commit_pc` / `write_set_pc` labels."]
 pub(super) fn summarize_v2_series(
     allocations: &[V2SeriesAllocation],
     sink_label: impl Fn(&ObjectTypeName, &str) -> norn_ir::v2::label::LabelSet,
@@ -215,7 +215,7 @@ pub(super) fn summarize_v2_series(
     }
 }
 
-/// Insert each allocated naming-series property into `changed`.
+#[doc = " Insert each allocated naming-series property into `changed`."]
 pub(super) fn apply_v2_series_writes<X>(
     allocations: &[V2SeriesAllocation],
     changed: &mut BTreeMap<String, JsonObject>,
@@ -235,7 +235,7 @@ pub(super) fn apply_v2_series_writes<X>(
     Ok(())
 }
 
-/// Stage counter writes and allocation events into the commit.
+#[doc = " Stage counter writes and allocation events into the commit."]
 pub(super) fn stage_v2_series_commit(
     allocations: Vec<V2SeriesAllocation>,
     events: &mut Vec<FactEvent>,
@@ -259,14 +259,14 @@ pub(super) fn stage_v2_series_commit(
     (skipped_reads, conflict_keys, targets)
 }
 
-/// Resolution of a failed v2 commit attempt.
+#[doc = " Resolution of a failed v2 commit attempt."]
 pub(super) enum V2CommitRetry {
     Replayed(Box<ActionCallRecord>),
     Retry,
     Refuse,
 }
 
-/// Classify a v2 commit error for idempotent replay or naming-series CAS retry.
+#[doc = " Classify a v2 commit error for idempotent replay or naming-series CAS retry."]
 pub(super) fn classify_v2_commit_error<H: CellHost + ?Sized>(
     host: &H,
     call: &ActionCall<'_>,

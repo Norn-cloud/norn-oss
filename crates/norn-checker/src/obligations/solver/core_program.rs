@@ -1,4 +1,4 @@
-//! Direct-on-`CoreProgram` Octagon + Simplex/Farkas certified law prover.
+#![doc = " Direct-on-`CoreProgram` Octagon + Simplex/Farkas certified law prover."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,16 +15,16 @@ use super::{
     Affine, FarkasFailure, GoalContext, certify_infeasible, extract_integer_witness, overflow,
 };
 
-/// Certified proof outcome for a boolean [`AdmittedCore`] law program.
+#[doc = " Certified proof outcome for a boolean [`AdmittedCore`] law program."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreProofOutcome {
-    /// Every negated-law branch was refuted and verified by `norn-cert`.
+    #[doc = " Every negated-law branch was refuted and verified by `norn-cert`."]
     Proved {
         certificates: Vec<VerifiedCertificate>,
     },
-    /// A counterexample assignment replayed through `norn_core::eval` to `false` or trap.
+    #[doc = " A counterexample assignment replayed through `norn_core::eval` to `false` or trap."]
     Refuted { model: Vec<Value> },
-    /// Outside the linear fragment, arithmetic overflow, or certificate/budget limit.
+    #[doc = " Outside the linear fragment, arithmetic overflow, or certificate/budget limit."]
     Unknown(String),
 }
 
@@ -92,7 +92,7 @@ fn param_domain(ty: &CoreType) -> Option<ParamDomain> {
     }
 }
 
-/// Immutable Boolean DAG node in the `CoreProgram` lowering arena.
+#[doc = " Immutable Boolean DAG node in the `CoreProgram` lowering arena."]
 enum BoolExpr {
     Const(bool),
     Not(usize),
@@ -393,10 +393,10 @@ fn model_values(raw: &[i128], domains: &[ParamDomain]) -> Option<Vec<Value>> {
         .collect()
 }
 
-/// Directly prove or refute an [`AdmittedCore`] boolean law program over its
-/// declared parameter ranges using the unified Octagon + Simplex/Farkas solver,
-/// admitting proofs exclusively through `norn_cert::verify` and counterexamples
-/// exclusively through `norn_core::eval` replay.
+#[doc = " Directly prove or refute an [`AdmittedCore`] boolean law program over its"]
+#[doc = " declared parameter ranges using the unified Octagon + Simplex/Farkas solver,"]
+#[doc = " admitting proofs exclusively through `norn_cert::verify` and counterexamples"]
+#[doc = " exclusively through `norn_core::eval` replay."]
 #[must_use]
 pub fn prove_core_program(
     core: &AdmittedCore,

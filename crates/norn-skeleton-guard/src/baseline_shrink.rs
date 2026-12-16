@@ -1,4 +1,4 @@
-//! Shrink-only comparisons for CLI compatibility, Verus manifest, laws, and size budgets.
+#![doc = " Shrink-only comparisons for CLI compatibility, Verus manifest, laws, and size budgets."]
 
 use std::collections::BTreeSet;
 use std::path::Path;

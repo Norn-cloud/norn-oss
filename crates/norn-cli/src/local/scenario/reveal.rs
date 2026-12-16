@@ -1,4 +1,4 @@
-//! Declarative `reveal` scenario step routed through `LocalCell::reveal_object_property`.
+#![doc = " Declarative `reveal` scenario step routed through `LocalCell::reveal_object_property`."]
 
 use norn_api::local_cell::{LocalActor, LocalCell};
 use norn_api::privacy::NornRevealRequest;
@@ -8,7 +8,7 @@ use super::{Scenario, StepScope, step_scope_query};
 use crate::local::format_refusal;
 use crate::local::scenario_assert::{StepExpect, values_match};
 
-/// Expected outcome of a declarative `"op": "reveal"` step.
+#[doc = " Expected outcome of a declarative `\"op\": \"reveal\"` step."]
 #[derive(Debug, Default)]
 pub(crate) struct RevealExpect {
     pub(crate) status: Option<u16>,
@@ -17,7 +17,7 @@ pub(crate) struct RevealExpect {
     pub(crate) step: StepExpect,
 }
 
-/// Payload for a declarative `"op": "reveal"` scenario step.
+#[doc = " Payload for a declarative `\"op\": \"reveal\"` scenario step."]
 #[derive(Debug)]
 pub(crate) struct RevealStep {
     pub(crate) object_type: String,
@@ -30,7 +30,7 @@ pub(crate) struct RevealStep {
     pub(crate) expect: RevealExpect,
 }
 
-/// Execute one `"op": "reveal"` step through `LocalCell::reveal_object_property`.
+#[doc = " Execute one `\"op\": \"reveal\"` step through `LocalCell::reveal_object_property`."]
 pub(super) fn run_reveal_step(
     cell: &LocalCell,
     scenario: &Scenario,

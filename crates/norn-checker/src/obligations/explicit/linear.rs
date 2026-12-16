@@ -1,4 +1,4 @@
-//! Linear DNF lowering and feasibility facade backed by [`crate::obligations::solver`].
+#![doc = " Linear DNF lowering and feasibility facade backed by [`crate::obligations::solver`]."]
 
 use std::collections::{BTreeMap, BTreeSet};
 

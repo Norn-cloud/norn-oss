@@ -1,5 +1,5 @@
-//! Ascent exclusion for the whole resolved workspace graph, plus clock package
-//! exclusion for the checker and Datalog dependency trees.
+#![doc = " Ascent exclusion for the whole resolved workspace graph, plus clock package"]
+#![doc = " exclusion for the checker and Datalog dependency trees."]
 
 use std::collections::BTreeSet;
 

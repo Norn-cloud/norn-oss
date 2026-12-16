@@ -1,10 +1,10 @@
-//! Offline IANA timezone resolver contract and pinned `2025b` default database
-//! for deterministic Ring-0 evaluation (`norn-core`).
-//!
-//! [`PinnedTzdb::v2025b`] reads only the compiled-in `NTZDB01\0` bundle bytes
-//! verified against the pinned SHA-256 digest and pre-parses every distinct
-//! `TZif` blob once via [`OnceLock`]. Never consults ZEN, host zoneinfo, `TZ`,
-//! clocks, or IO, and stays `wasm32`-clean.
+#![doc = " Offline IANA timezone resolver contract and pinned `2025b` default database"]
+#![doc = " for deterministic Ring-0 evaluation (`norn-core`)."]
+#![doc = ""]
+#![doc = " [`PinnedTzdb::v2025b`] reads only the compiled-in `NTZDB01\\0` bundle bytes"]
+#![doc = " verified against the pinned SHA-256 digest and pre-parses every distinct"]
+#![doc = " `TZif` blob once via [`OnceLock`]. Never consults ZEN, host zoneinfo, `TZ`,"]
+#![doc = " clocks, or IO, and stays `wasm32`-clean."]
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -12,10 +12,10 @@ use std::sync::OnceLock;
 use jiff::tz::TimeZone;
 use norn_canonical::HashProfile;
 
-/// Built-in IANA tzdb `2025b` release identifier.
+#[doc = " Built-in IANA tzdb `2025b` release identifier."]
 pub const TZDB_RELEASE_2025B: &str = "2025b";
 
-/// Exact SHA-256 digest of the compiled-in `2025b` bundle bytes.
+#[doc = " Exact SHA-256 digest of the compiled-in `2025b` bundle bytes."]
 pub const TZDB_SHA256_2025B: &str =
     "6b6514f7fed817ad3cf616de4532c6ec7da85929336b7a2956b8f9f40f5fbf59";
 
@@ -32,21 +32,21 @@ pub(crate) const FORBIDDEN_FACTORY_ZONE: &str = "Factory";
 
 const BUILTIN_2025B_BYTES: &[u8] = include_bytes!("../../norn-expr/data/tzdb/2025b.tzdb");
 
-/// Verified offline IANA timezone lookup bound to a bundle SHA-256 digest.
-///
-/// [`crate::eval_with_budget_in`] queries [`Self::timezone`] for every
-/// `ResolveLocalTimestamp` operation (including nested branches, match arms,
-/// guards, and folds) with no fallback to [`PinnedTzdb::v2025b`] or any host
-/// timezone source. Callers that pin a specific bundle (for example decision
-/// replay) check [`Self::sha256`] separately.
+#[doc = " Verified offline IANA timezone lookup bound to a bundle SHA-256 digest."]
+#[doc = ""]
+#[doc = " [`crate::eval_with_budget_in`] queries [`Self::timezone`] for every"]
+#[doc = " `ResolveLocalTimestamp` operation (including nested branches, match arms,"]
+#[doc = " guards, and folds) with no fallback to [`PinnedTzdb::v2025b`] or any host"]
+#[doc = " timezone source. Callers that pin a specific bundle (for example decision"]
+#[doc = " replay) check [`Self::sha256`] separately."]
 pub trait TimeZoneResolver {
-    /// Looks up a pre-parsed timezone by exact case-sensitive IANA identifier.
-    ///
-    /// Returns `None` for unknown names, case mismatches, and forbidden
-    /// non-IANA zones such as `Factory`.
+    #[doc = " Looks up a pre-parsed timezone by exact case-sensitive IANA identifier."]
+    #[doc = ""]
+    #[doc = " Returns `None` for unknown names, case mismatches, and forbidden"]
+    #[doc = " non-IANA zones such as `Factory`."]
     fn timezone(&self, name: &str) -> Option<&TimeZone>;
 
-    /// Returns the lowercase hexadecimal SHA-256 digest of the backing bundle.
+    #[doc = " Returns the lowercase hexadecimal SHA-256 digest of the backing bundle."]
     fn sha256(&self) -> &str;
 }
 
@@ -56,7 +56,7 @@ struct ZoneEntry {
     blob_index: usize,
 }
 
-/// Immutable, pre-parsed offline IANA timezone database pinned to `2025b`.
+#[doc = " Immutable, pre-parsed offline IANA timezone database pinned to `2025b`."]
 #[derive(Debug)]
 pub struct PinnedTzdb {
     release: String,
@@ -66,7 +66,7 @@ pub struct PinnedTzdb {
 }
 
 impl PinnedTzdb {
-    /// Returns the compiled-in, digest-verified IANA tzdb `2025b` database.
+    #[doc = " Returns the compiled-in, digest-verified IANA tzdb `2025b` database."]
     #[must_use]
     pub fn v2025b() -> &'static Self {
         static BUNDLE: OnceLock<PinnedTzdb> = OnceLock::new();
@@ -76,13 +76,13 @@ impl PinnedTzdb {
         })
     }
 
-    /// Returns the embedded IANA release identifier (`"2025b"`).
+    #[doc = " Returns the embedded IANA release identifier (`\"2025b\"`)."]
     #[must_use]
     pub fn release(&self) -> &str {
         &self.release
     }
 
-    /// Returns the lowercase hexadecimal SHA-256 digest of the bundle bytes.
+    #[doc = " Returns the lowercase hexadecimal SHA-256 digest of the bundle bytes."]
     #[must_use]
     #[allow(
         clippy::same_name_method,
@@ -92,13 +92,13 @@ impl PinnedTzdb {
         &self.sha256
     }
 
-    /// Returns the number of admitted IANA zone identifiers.
+    #[doc = " Returns the number of admitted IANA zone identifiers."]
     #[must_use]
     pub fn zone_count(&self) -> usize {
         self.zones.len()
     }
 
-    /// Returns whether `name` is an exact case-sensitive admitted IANA zone.
+    #[doc = " Returns whether `name` is an exact case-sensitive admitted IANA zone."]
     #[must_use]
     pub fn contains_zone(&self, name: &str) -> bool {
         self.zone_entry(name).is_some()
@@ -161,10 +161,10 @@ impl TimeZoneResolver for PinnedTzdb {
     }
 }
 
-/// Zero-sized lazy proxy for [`PinnedTzdb::v2025b`]: avoids hashing 221 KB and
-/// parsing 340 `TZif` blobs during cold non-temporal evaluations, initializing
-/// the pinned `OnceLock` bundle only when a temporal op actually resolves a
-/// timezone.
+#[doc = " Zero-sized lazy proxy for [`PinnedTzdb::v2025b`]: avoids hashing 221 KB and"]
+#[doc = " parsing 340 `TZif` blobs during cold non-temporal evaluations, initializing"]
+#[doc = " the pinned `OnceLock` bundle only when a temporal op actually resolves a"]
+#[doc = " timezone."]
 pub(crate) struct LazyDefaultTzdb;
 
 impl TimeZoneResolver for LazyDefaultTzdb {

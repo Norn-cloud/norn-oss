@@ -1,20 +1,20 @@
-//! The cooperative v2 admission context.
-//!
-//! Each rule or action core program is admitted exactly once by `norn-core`
-//! ([`admit_core`]), which delegates its match tables to the single match
-//! authority (`norn-match`) over the scrutinee ranges it infers. The
-//! resulting [`ProgramFacts`] are the one source every v2 check reads: the
-//! totality report and match reports feed [`summarize`] directly, so a
-//! derive admission proved total never joins `commit_pc`, a match that may
-//! find no arm does, and a program whose static fuel bound exceeds its
-//! budget joins every value it reaches.
-//!
-//! A `RuleIR` v3 payload is admitted from its mandatory typed `program`.
-//! Raw ZEN text cannot enter this boundary. When the
-//! inferred result range is not within the payload's declared `output`, the
-//! commit refuses `core.out_of_range` after clearance on some input, so the
-//! result's observed label joins `commit_pc` like a precondition: a marked
-//! value can never be binary-searched through that refusal.
+#![doc = " The cooperative v2 admission context."]
+#![doc = ""]
+#![doc = " Each rule or action core program is admitted exactly once by `norn-core`"]
+#![doc = " ([`admit_core`]), which delegates its match tables to the single match"]
+#![doc = " authority (`norn-match`) over the scrutinee ranges it infers. The"]
+#![doc = " resulting [`ProgramFacts`] are the one source every v2 check reads: the"]
+#![doc = " totality report and match reports feed [`summarize`] directly, so a"]
+#![doc = " derive admission proved total never joins `commit_pc`, a match that may"]
+#![doc = " find no arm does, and a program whose static fuel bound exceeds its"]
+#![doc = " budget joins every value it reaches."]
+#![doc = ""]
+#![doc = " A `RuleIR` v3 payload is admitted from its mandatory typed `program`."]
+#![doc = " Raw ZEN text cannot enter this boundary. When the"]
+#![doc = " inferred result range is not within the payload's declared `output`, the"]
+#![doc = " commit refuses `core.out_of_range` after clearance on some input, so the"]
+#![doc = " result's observed label joins `commit_pc` like a precondition: a marked"]
+#![doc = " value can never be binary-searched through that refusal."]
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -28,10 +28,10 @@ use norn_ir::v2::ty::CoreType;
 use super::lattice::LabelCatalog;
 use super::summary::{DeclassifyGuard, SummaryInput, SummaryReport, WriteTarget, summarize};
 
-/// Why a v2 program has no admitted facts.
+#[doc = " Why a v2 program has no admitted facts."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmissionRefusal {
-    /// Core admission refused the typed program.
+    #[doc = " Core admission refused the typed program."]
     Core(CheckError),
 }
 
@@ -45,9 +45,9 @@ impl fmt::Display for AdmissionRefusal {
 
 impl std::error::Error for AdmissionRefusal {}
 
-/// What an action adds to its program's summary: the values it refuses on
-/// and that fix its write set, its writes, the kernel reads that govern it,
-/// its declassification guard and the schema labels of its reads.
+#[doc = " What an action adds to its program's summary: the values it refuses on"]
+#[doc = " and that fix its write set, its writes, the kernel reads that govern it,"]
+#[doc = " its declassification guard and the schema labels of its reads."]
 #[derive(Debug, Clone, Copy)]
 pub struct ActionFlows<'a> {
     pub preconditions: &'a [ValueId],
@@ -58,7 +58,7 @@ pub struct ActionFlows<'a> {
     pub schema: &'a BTreeMap<ReadPath, LabelSet>,
 }
 
-/// One admitted v2 program and the facts its checks share.
+#[doc = " One admitted v2 program and the facts its checks share."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramFacts {
     admitted: AdmittedCore,
@@ -67,11 +67,11 @@ pub struct ProgramFacts {
 }
 
 impl ProgramFacts {
-    /// Admit `program` once under `env`.
-    ///
-    /// # Errors
-    ///
-    /// [`AdmissionRefusal::Core`] when admission refuses it.
+    #[doc = " Admit `program` once under `env`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " [`AdmissionRefusal::Core`] when admission refuses it."]
     pub fn admit(program: CoreProgram, env: &CoreEnv) -> Result<Self, AdmissionRefusal> {
         admit_core(program, env)
             .map(|admitted| Self {
@@ -82,12 +82,12 @@ impl ProgramFacts {
             .map_err(AdmissionRefusal::Core)
     }
 
-    /// Bind the program slots to their declared parameters before admission.
-    /// A result outside the declared output remains a possible trap.
-    ///
-    /// # Errors
-    ///
-    /// [`AdmissionRefusal::Core`] for mismatched inputs or a refused program.
+    #[doc = " Bind the program slots to their declared parameters before admission."]
+    #[doc = " A result outside the declared output remains a possible trap."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " [`AdmissionRefusal::Core`] for mismatched inputs or a refused program."]
     pub fn admit_rule(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Self, AdmissionRefusal> {
         payload.check_params().map_err(|error| {
             AdmissionRefusal::Core(CheckError {
@@ -111,27 +111,27 @@ impl ProgramFacts {
         Ok(facts)
     }
 
-    /// Whether some value of the inferred result range is outside the
-    /// payload's declared `output`, so the commit may refuse `core.out_of_range`.
+    #[doc = " Whether some value of the inferred result range is outside the"]
+    #[doc = " payload's declared `output`, so the commit may refuse `core.out_of_range`."]
     #[must_use]
     pub const fn escapes_output(&self) -> bool {
         self.escapes_output
     }
 
-    /// The admitted program and its analysis.
+    #[doc = " The admitted program and its analysis."]
     #[must_use]
     pub const fn admitted(&self) -> &AdmittedCore {
         &self.admitted
     }
 
-    /// Whether the program can neither trap, leave its declared output nor
-    /// run out of fuel, so it yields a value on every admitted input.
+    #[doc = " Whether the program can neither trap, leave its declared output nor"]
+    #[doc = " run out of fuel, so it yields a value on every admitted input."]
     #[must_use]
     pub fn total(&self) -> bool {
         self.totality.traps.is_empty() && !self.escapes_output && !self.over_budget()
     }
 
-    /// Whether the static fuel bound exceeds the budget.
+    #[doc = " Whether the static fuel bound exceeds the budget."]
     #[must_use]
     pub fn over_budget(&self) -> bool {
         match self.admitted.totality() {
@@ -140,8 +140,8 @@ impl ProgramFacts {
         }
     }
 
-    /// The information-flow summary of this program with `flows`, read
-    /// from the shared admission facts.
+    #[doc = " The information-flow summary of this program with `flows`, read"]
+    #[doc = " from the shared admission facts."]
     #[must_use]
     pub fn summarize(&self, catalog: &LabelCatalog, flows: &ActionFlows<'_>) -> SummaryReport {
         let mut preconditions = flows.preconditions.to_vec();
@@ -176,7 +176,7 @@ fn is_untyped_empty_list_for(range: &Abs, output: &CoreType) -> bool {
     }
 }
 
-/// Whether every value `range` admits is one `target` admits, per [`Abs::contains`].
+#[doc = " Whether every value `range` admits is one `target` admits, per [`Abs::contains`]."]
 fn within(range: &Abs, target: &Abs) -> bool {
     match (range, target) {
         (Abs::Bool, Abs::Bool)

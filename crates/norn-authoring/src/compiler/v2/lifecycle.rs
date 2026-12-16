@@ -1,5 +1,5 @@
-//! Lifecycle parsing, transition derivation, ending validation (`LIFE-SOUND-1`)
-//! and `EntityIR` v2 lowering for v2 objects.
+#![doc = " Lifecycle parsing, transition derivation, ending validation (`LIFE-SOUND-1`)"]
+#![doc = " and `EntityIR` v2 lowering for v2 objects."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,17 +16,17 @@ use super::model::{ActionDecl, GuardDecl, InheritedSingleton, LifecycleDecl, Obj
 use super::syntax::Scope;
 use crate::compiler::types::CompileError;
 
-/// The property every v2 object lifecycle governs.
+#[doc = " The property every v2 object lifecycle governs."]
 pub(super) const STATUS: &str = "status";
 
-/// Derived transitions, outgoing source states and terminal states of a lifecycle.
+#[doc = " Derived transitions, outgoing source states and terminal states of a lifecycle."]
 struct DerivedLifecycle {
     transitions: BTreeMap<String, (Vec<String>, String)>,
     sources: BTreeSet<String>,
     terminal: Vec<String>,
 }
 
-/// Parses a `lifecycle: { states, initial, endings? }` record from TS AST.
+#[doc = " Parses a `lifecycle: { states, initial, endings? }` record from TS AST."]
 pub(super) fn parse_decl(scope: &Scope, node: P<Node>) -> Result<LifecycleDecl, CompileError> {
     let record = scope.record(
         node,
@@ -95,7 +95,7 @@ fn parse_endings(
     Ok(out)
 }
 
-/// Parses canonical JSON `endings` entries from a base entity envelope or v2 extension.
+#[doc = " Parses canonical JSON `endings` entries from a base entity envelope or v2 extension."]
 pub(super) fn parse_json_endings(
     raw: Option<&Value>,
     allowed: Option<&BTreeSet<&str>>,
@@ -119,8 +119,8 @@ pub(super) fn parse_json_endings(
     Some(out)
 }
 
-/// Copies inherited parent endings for states present on `child` that `child`
-/// does not already classify.
+#[doc = " Copies inherited parent endings for states present on `child` that `child`"]
+#[doc = " does not already classify."]
 pub(super) fn merge_inherited_endings(child: &mut LifecycleDecl, parent: &LifecycleDecl) {
     if parent.endings.is_empty() {
         return;
@@ -138,7 +138,7 @@ pub(super) fn merge_inherited_endings(child: &mut LifecycleDecl, parent: &Lifecy
     }
 }
 
-/// Validates declared or inherited lifecycle endings of `object` against `actions`.
+#[doc = " Validates declared or inherited lifecycle endings of `object` against `actions`."]
 pub(super) fn validate_object(object: &ObjectDecl, actions: &[&ActionDecl]) -> Result<(), String> {
     let Some(lifecycle) = object.lifecycle.as_ref() else {
         return Ok(());
@@ -150,7 +150,7 @@ pub(super) fn validate_object(object: &ObjectDecl, actions: &[&ActionDecl]) -> R
     validate_endings(object, lifecycle, &derived)
 }
 
-/// Lowers `object`'s own `status` lifecycle to an `EntityIR` v2 lifecycle JSON object.
+#[doc = " Lowers `object`'s own `status` lifecycle to an `EntityIR` v2 lifecycle JSON object."]
 pub(super) fn lower_json(
     object: &ObjectDecl,
     lifecycle: &LifecycleDecl,
@@ -178,9 +178,9 @@ pub(super) fn lower_json(
     Ok(out)
 }
 
-/// Derives transitions, outgoing source states and terminal states for `object`'s
-/// `status` lifecycle from `actions`. A produced row is born, never moved, so
-/// its write adds no transition. States nothing leaves are terminal.
+#[doc = " Derives transitions, outgoing source states and terminal states for `object`'s"]
+#[doc = " `status` lifecycle from `actions`. A produced row is born, never moved, so"]
+#[doc = " its write adds no transition. States nothing leaves are terminal."]
 fn derive(
     object: &ObjectDecl,
     lifecycle: &LifecycleDecl,
@@ -246,14 +246,14 @@ fn derive(
     }
 }
 
-/// Validates declared `endings` deterministically against `lifecycle.states`
-/// and derived transitions/terminal states.
-///
-/// For an own lifecycle, final outcomes must align with terminal states,
-/// `resting` must name a non-terminal state, and every terminal state must
-/// declare an outcome when `endings` is supplied. For an inherited lifecycle,
-/// subtype actions in this module may not transition out of an inherited final
-/// ending.
+#[doc = " Validates declared `endings` deterministically against `lifecycle.states`"]
+#[doc = " and derived transitions/terminal states."]
+#[doc = ""]
+#[doc = " For an own lifecycle, final outcomes must align with terminal states,"]
+#[doc = " `resting` must name a non-terminal state, and every terminal state must"]
+#[doc = " declare an outcome when `endings` is supplied. For an inherited lifecycle,"]
+#[doc = " subtype actions in this module may not transition out of an inherited final"]
+#[doc = " ending."]
 fn validate_endings(
     object: &ObjectDecl,
     lifecycle: &LifecycleDecl,
@@ -335,7 +335,7 @@ const fn outcome_name(outcome: LifecycleOutcome) -> &'static str {
     }
 }
 
-/// The enum constant a program returns, if it returns one.
+#[doc = " The enum constant a program returns, if it returns one."]
 fn constant_enum(core: &CoreProgram) -> Option<String> {
     let result = core.body.lets.iter().find(|op| op.id == core.body.result)?;
     enum_constant(Some(&result.op))
@@ -352,7 +352,7 @@ fn enum_constant(op: Option<&Op>) -> Option<String> {
     }
 }
 
-/// Keep the legacy projection for lifecycles without explicit endings.
+#[doc = " Keep the legacy projection for lifecycles without explicit endings."]
 fn required_states(core: &CoreProgram, binding: &str) -> Option<Vec<String>> {
     let ops: BTreeMap<_, _> = core.body.lets.iter().map(|b| (b.id, &b.op)).collect();
     let is_status = |op: &Op| {
@@ -548,8 +548,8 @@ fn guard_admitted_states(
     Some(admitted)
 }
 
-/// Intersects all pure-status refusal preconditions on `binding` for lifecycles
-/// declaring explicit `endings`, dropping `to` so transitions stay non-reflexive.
+#[doc = " Intersects all pure-status refusal preconditions on `binding` for lifecycles"]
+#[doc = " declaring explicit `endings`, dropping `to` so transitions stay non-reflexive."]
 fn admitted_from_states(
     guards: &[GuardDecl],
     binding: &str,

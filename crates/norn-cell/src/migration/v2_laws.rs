@@ -1,4 +1,4 @@
-//! HOST-INSTALL-LIVE-V2-1: an install rechecks the live main-world objects
+#![doc = " HOST-INSTALL-LIVE-V2-1: an install rechecks the live main-world objects"]
 
 use norn_ir::RuntimeValue;
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};

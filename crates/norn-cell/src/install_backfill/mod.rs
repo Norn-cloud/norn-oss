@@ -1,4 +1,4 @@
-//! Backfill action call type for definition installation compatibility.
+#![doc = " Backfill action call type for definition installation compatibility."]
 
 use std::collections::BTreeMap;
 

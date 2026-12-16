@@ -1,5 +1,5 @@
-//! Shared compiler diagnostics, source positions, resource limits, and canonical
-//! `irVersion: "0.1"` artifact envelopes used by the v2 authoring compiler.
+#![doc = " Shared compiler diagnostics, source positions, resource limits, and canonical"]
+#![doc = " `irVersion: \"0.1\"` artifact envelopes used by the v2 authoring compiler."]
 
 use std::collections::BTreeMap;
 
@@ -11,70 +11,70 @@ use tsrs_scanner::{get_ecma_line_and_utf16_character_of_position, get_token_pos_
 
 use super::canonical::{CanonicalError, to_canonical_json};
 
-/// 1-based line and UTF-16 column source position. Columns count UTF-16 code
-/// units so positions line up with editors and the TypeScript language service.
+#[doc = " 1-based line and UTF-16 column source position. Columns count UTF-16 code"]
+#[doc = " units so positions line up with editors and the TypeScript language service."]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Position {
-    /// 1-based line number.
+    #[doc = " 1-based line number."]
     pub line: u32,
-    /// 1-based UTF-16 code-unit column number.
+    #[doc = " 1-based UTF-16 code-unit column number."]
     pub column: u32,
 }
 
-/// A structured authoring diagnostic anchored at a TypeScript source span.
+#[doc = " A structured authoring diagnostic anchored at a TypeScript source span."]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProfileDiagnostic {
-    /// Stable diagnostic code (for example `NORN-V2-SYNTAX`).
+    #[doc = " Stable diagnostic code (for example `NORN-V2-SYNTAX`)."]
     pub code: String,
-    /// Inclusive 1-based start position.
+    #[doc = " Inclusive 1-based start position."]
     pub start: Position,
-    /// Exclusive 1-based end position.
+    #[doc = " Exclusive 1-based end position."]
     pub end: Position,
-    /// Single-line whitespace-collapsed source excerpt (max 80 characters).
+    #[doc = " Single-line whitespace-collapsed source excerpt (max 80 characters)."]
     pub construct: String,
-    /// Human-readable message with remediation guidance.
+    #[doc = " Human-readable message with remediation guidance."]
     pub message: String,
 }
 
-/// 1-based source location recorded on builder definitions.
+#[doc = " 1-based source location recorded on builder definitions."]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceLocation {
-    /// Relative path to the authoring file.
+    #[doc = " Relative path to the authoring file."]
     pub file: String,
-    /// 1-based line number.
+    #[doc = " 1-based line number."]
     pub line: u32,
-    /// Optional 1-based UTF-16 column number.
+    #[doc = " Optional 1-based UTF-16 column number."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column: Option<u32>,
 }
 
-/// Retained JSON definition document admitted beside artifacts.
+#[doc = " Retained JSON definition document admitted beside artifacts."]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RetainedDefinitionDoc {
-    /// Retained definition kind (for example `"question"`).
+    #[doc = " Retained definition kind (for example `\"question\"`)."]
     pub kind: String,
-    /// Retained definition identifier.
+    #[doc = " Retained definition identifier."]
     pub id: String,
-    /// Canonical JSON payload.
+    #[doc = " Canonical JSON payload."]
     pub payload: Value,
 }
 
-/// Resource ceilings enforced during syntax compilation (`COMPILER_LIMITS`).
+#[doc = " Resource ceilings enforced during syntax compilation (`COMPILER_LIMITS`)."]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompilerLimits {
-    /// Maximum cumulative UTF-8 source bytes across the local import closure.
+    #[doc = " Maximum cumulative UTF-8 source bytes across the local import closure."]
     pub max_source_bytes: usize,
-    /// Maximum AST node/token count across the local import closure.
+    #[doc = " Maximum AST node/token count across the local import closure."]
     pub max_nodes: usize,
-    /// Maximum expansion work units per module.
+    #[doc = " Maximum expansion work units per module."]
     pub max_expansion_work: usize,
-    /// Maximum local source modules in the closure.
+    #[doc = " Maximum local source modules in the closure."]
     pub max_modules: usize,
-    /// Maximum AST nesting depth.
+    #[doc = " Maximum AST nesting depth."]
     pub max_depth: usize,
-    /// Maximum accumulated output bytes.
+    #[doc = " Maximum accumulated output bytes."]
     pub max_output_bytes: usize,
-    /// Cooperative wall-clock time bound in milliseconds.
+    #[doc = " Cooperative wall-clock time bound in milliseconds."]
     pub max_millis: u64,
 }
 
@@ -93,7 +93,7 @@ impl Default for CompilerLimits {
 }
 
 impl CompilerLimits {
-    /// Clamps `self` so no field exceeds the default hard ceilings.
+    #[doc = " Clamps `self` so no field exceeds the default hard ceilings."]
     #[must_use]
     pub fn clamped(self) -> Self {
         let max = Self::default();
@@ -109,7 +109,7 @@ impl CompilerLimits {
     }
 }
 
-/// Internal compiler error carrying a diagnostic code, message, and source node.
+#[doc = " Internal compiler error carrying a diagnostic code, message, and source node."]
 #[derive(Clone, Debug)]
 pub(crate) struct CompileError {
     pub(crate) code: String,
@@ -185,7 +185,7 @@ pub(crate) fn format_construct(raw: &str) -> String {
     }
 }
 
-/// Builds a [`ProfileDiagnostic`] anchored at `node`.
+#[doc = " Builds a [`ProfileDiagnostic`] anchored at `node`."]
 #[must_use]
 pub(crate) fn diagnostic_for_node(node: P<Node>, code: &str, message: &str) -> ProfileDiagnostic {
     let Some(sf) = get_source_file_of_node(node) else {
@@ -208,7 +208,7 @@ pub(crate) fn diagnostic_for_node(node: P<Node>, code: &str, message: &str) -> P
     }
 }
 
-/// Computes a POSIX relative path from `base` to `target` (matching Node `path.relative`).
+#[doc = " Computes a POSIX relative path from `base` to `target` (matching Node `path.relative`)."]
 #[must_use]
 pub(crate) fn relative_virtual_path(base: &str, target: &str) -> String {
     let base_parts: Vec<&str> = base.split('/').filter(|s| !s.is_empty()).collect();
@@ -225,7 +225,7 @@ pub(crate) fn relative_virtual_path(base: &str, target: &str) -> String {
     out.join("/")
 }
 
-/// Computes a [`SourceLocation`] for `node` relative to `root`.
+#[doc = " Computes a [`SourceLocation`] for `node` relative to `root`."]
 #[must_use]
 pub(crate) fn source_location_of(node: P<Node>, root: &str) -> SourceLocation {
     let Some(sf) = get_source_file_of_node(node) else {
@@ -243,18 +243,18 @@ pub(crate) fn source_location_of(node: P<Node>, root: &str) -> SourceLocation {
     }
 }
 
-/// Install-time envelope options.
+#[doc = " Install-time envelope options."]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvelopeOptions {
-    /// Envelope scope dimensions (`orgId`, `environmentId`, etc.).
+    #[doc = " Envelope scope dimensions (`orgId`, `environmentId`, etc.)."]
     pub scope: BTreeMap<String, String>,
-    /// Repo-relative path of the authoring module.
+    #[doc = " Repo-relative path of the authoring module."]
     pub source_path: String,
-    /// Optional repo-relative registry package path; when set, emits a registry envelope.
+    #[doc = " Optional repo-relative registry package path; when set, emits a registry envelope."]
     pub registry_package_path: Option<String>,
 }
 
-/// Metadata required to emit an `irVersion: "0.1"` artifact envelope.
+#[doc = " Metadata required to emit an `irVersion: \"0.1\"` artifact envelope."]
 #[derive(Clone, Debug)]
 pub(crate) struct EnvelopeMeta {
     pub(crate) kind: String,
@@ -265,7 +265,7 @@ pub(crate) struct EnvelopeMeta {
     pub(crate) dependencies: Vec<Value>,
 }
 
-/// Builds a canonical `irVersion: "0.1"` artifact envelope.
+#[doc = " Builds a canonical `irVersion: \"0.1\"` artifact envelope."]
 pub(crate) fn build_envelope(
     meta: EnvelopeMeta,
     payload: Value,
@@ -311,7 +311,7 @@ pub(crate) fn build_envelope(
     to_canonical_json(&Value::Object(env))
 }
 
-/// Checks whether a `Node` is a `StringLiteral` or `NoSubstitutionTemplateLiteral`.
+#[doc = " Checks whether a `Node` is a `StringLiteral` or `NoSubstitutionTemplateLiteral`."]
 #[must_use]
 pub(crate) fn is_string_literal_like(node: P<Node>) -> bool {
     let kind = node.kind();

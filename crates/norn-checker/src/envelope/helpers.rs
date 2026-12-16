@@ -1,4 +1,4 @@
-//! Shared JSON-shape, field, and diagnostic helpers for envelope validators.
+#![doc = " Shared JSON-shape, field, and diagnostic helpers for envelope validators."]
 
 use std::collections::BTreeMap;
 
@@ -21,7 +21,7 @@ pub(super) fn identifier_too_long(
     )
 }
 
-/// Validate an optional `proposal` metadata object on an artifact payload.
+#[doc = " Validate an optional `proposal` metadata object on an artifact payload."]
 pub fn validate_proposal_metadata(
     value: &JsonValue,
     path: impl Into<String>,
@@ -63,7 +63,7 @@ pub fn validate_proposal_metadata(
     }
 }
 
-/// Require `value` to be a JSON object map, recording a diagnostic otherwise.
+#[doc = " Require `value` to be a JSON object map, recording a diagnostic otherwise."]
 pub fn expect_object<'a>(
     value: &'a JsonValue,
     path: impl Into<String>,
@@ -84,7 +84,7 @@ pub fn expect_object<'a>(
     }
 }
 
-/// Require `field` to be a string matching one of `allowed`.
+#[doc = " Require `field` to be a string matching one of `allowed`."]
 pub fn require_literal_field(
     object: &BTreeMap<String, JsonValue>,
     field: &str,
@@ -105,7 +105,7 @@ pub fn require_literal_field(
     }
 }
 
-/// Require `field` to be a non-empty string.
+#[doc = " Require `field` to be a non-empty string."]
 pub fn require_non_empty_field(
     object: &BTreeMap<String, JsonValue>,
     field: &str,
@@ -125,7 +125,7 @@ pub fn require_non_empty_field(
     }
 }
 
-/// Validate an optional string field is non-empty when present.
+#[doc = " Validate an optional string field is non-empty when present."]
 pub fn validate_optional_non_empty_json_field(
     object: &BTreeMap<String, JsonValue>,
     field: &str,
@@ -146,7 +146,7 @@ pub fn validate_optional_non_empty_json_field(
     }
 }
 
-/// Validate a required array of non-empty strings.
+#[doc = " Validate a required array of non-empty strings."]
 pub fn validate_string_array_field(
     object: &BTreeMap<String, JsonValue>,
     field: &str,
@@ -212,7 +212,7 @@ pub(super) fn validate_optional_non_empty(
     }
 }
 
-/// Construct a standard error diagnostic.
+#[doc = " Construct a standard error diagnostic."]
 #[must_use]
 pub fn invalid_diagnostic(
     code: &str,

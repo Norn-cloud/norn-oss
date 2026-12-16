@@ -208,7 +208,7 @@ fn validate_decision(
     Ok(())
 }
 
-/// Bind the rebuilt inbox to the same canonical bytes as a live retry.
+#[doc = " Bind the rebuilt inbox to the same canonical bytes as a live retry."]
 fn validate_incoming(
     decision: &Decision,
     sender: &super::CellId,

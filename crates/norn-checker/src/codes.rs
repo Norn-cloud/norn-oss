@@ -1,57 +1,57 @@
 use norn_ir::DiagnosticSeverity;
 
-/// The envelope declares an IR version this checker does not support.
+#[doc = " The envelope declares an IR version this checker does not support."]
 pub const IR_UNSUPPORTED_VERSION: &str = "ir.validation.unsupported_version";
-/// A required envelope field is missing or blank.
+#[doc = " A required envelope field is missing or blank."]
 pub const IR_REQUIRED_FIELD: &str = "ir.validation.required_field";
-/// The envelope (scope, provenance, or JSON values) is malformed.
+#[doc = " The envelope (scope, provenance, or JSON values) is malformed."]
 pub const IR_INVALID_ARTIFACT: &str = "ir.validation.invalid_artifact";
-/// A declared dependency is malformed or self-referential.
+#[doc = " A declared dependency is malformed or self-referential."]
 pub const IR_INVALID_DEPENDENCY: &str = "ir.validation.invalid_dependency";
-/// An explicit layout entry took precedence over extracted legacy geometry.
+#[doc = " An explicit layout entry took precedence over extracted legacy geometry."]
 pub const LAYOUT_MERGE_CONFLICT: &str = "layout.validation.merge_conflict";
-/// A definition identifier exceeds the admission profile's byte budget.
+#[doc = " A definition identifier exceeds the admission profile's byte budget."]
 pub use crate::envelope::IDENTIFIER_TOO_LONG;
-/// A widget artifact was passed to Ring-0 `norn-checker` without Ring-1 `norn-ui-checker`.
+#[doc = " A widget artifact was passed to Ring-0 `norn-checker` without Ring-1 `norn-ui-checker`."]
 pub use crate::envelope::WIDGET_RING1_REQUIRED;
 
-/// The checker version that introduced every code registered before the
-/// registry existed.
+#[doc = " The checker version that introduced every code registered before the"]
+#[doc = " registry existed."]
 pub const INITIAL_SINCE: &str = "0.1.0";
 
-/// Format tag of the [`conformance_manifest`] document.
+#[doc = " Format tag of the [`conformance_manifest`] document."]
 pub const MANIFEST_FORMAT: &str = "norn-checker/diagnostic-codes@1";
 
 mod tier;
 pub use tier::Tier;
 
-/// One registered diagnostic code.
+#[doc = " One registered diagnostic code."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeEntry {
-    /// The stable dotted code.
+    #[doc = " The stable dotted code."]
     pub code: &'static str,
-    /// The checker tier that emits it.
+    #[doc = " The checker tier that emits it."]
     pub tier: Tier,
-    /// The severity every emission carries.
+    #[doc = " The severity every emission carries."]
     pub severity: DiagnosticSeverity,
-    /// The message shape: the emitted text with `{placeholders}` for the
-    /// values each finding interpolates. Emitted messages are human-readable
-    /// and may be refined; the code is the contract.
+    #[doc = " The message shape: the emitted text with `{placeholders}` for the"]
+    #[doc = " values each finding interpolates. Emitted messages are human-readable"]
+    #[doc = " and may be refined; the code is the contract."]
     pub message: &'static str,
-    /// The checker version that introduced the code.
+    #[doc = " The checker version that introduced the code."]
     pub since: &'static str,
-    /// Supported author action, mutually exclusive with `no_fix`.
+    #[doc = " Supported author action, mutually exclusive with `no_fix`."]
     pub fix: Option<&'static str>,
-    /// Why an automatic supported repair cannot be offered.
+    #[doc = " Why an automatic supported repair cannot be offered."]
     pub no_fix: Option<&'static str>,
 }
 
 include!(concat!(env!("OUT_DIR"), "/diagnostic_registry.rs"));
 
-/// The registered severity for `code`, if it is registered.
-///
-/// Reads [`SEVERITY_REGISTRY`] directly so internal `.severity` lookups do not
-/// retain full message templates and guidance strings in binary `.rodata`.
+#[doc = " The registered severity for `code`, if it is registered."]
+#[doc = ""]
+#[doc = " Reads [`SEVERITY_REGISTRY`] directly so internal `.severity` lookups do not"]
+#[doc = " retain full message templates and guidance strings in binary `.rodata`."]
 #[must_use]
 pub fn severity_of(code: &str) -> Option<DiagnosticSeverity> {
     SEVERITY_REGISTRY
@@ -61,7 +61,7 @@ pub fn severity_of(code: &str) -> Option<DiagnosticSeverity> {
         .map(|(_, severity)| severity.clone())
 }
 
-/// The registry entry for `code`, if it is registered.
+#[doc = " The registry entry for `code`, if it is registered."]
 #[must_use]
 pub fn lookup(code: &str) -> Option<&'static CodeEntry> {
     REGISTRY
@@ -70,7 +70,7 @@ pub fn lookup(code: &str) -> Option<&'static CodeEntry> {
         .and_then(|index| REGISTRY.get(index))
 }
 
-/// The serialized severity label (`"error"`), matching the IR wire form.
+#[doc = " The serialized severity label (`\"error\"`), matching the IR wire form."]
 #[must_use]
 pub const fn severity_str(severity: &DiagnosticSeverity) -> &'static str {
     match severity {
@@ -80,12 +80,12 @@ pub const fn severity_str(severity: &DiagnosticSeverity) -> &'static str {
     }
 }
 
-/// The conformance manifest: every registered code with its tier, severity,
-/// message template, and `since` version, in registry order. Declared in
-/// `crates/norn-checker/conformance/diagnostics/`.
-///
-/// The format stays `diagnostic-codes@1`: each code gains one optional member,
-/// `fix` or `no_fix`, which is an additive change to an open object.
+#[doc = " The conformance manifest: every registered code with its tier, severity,"]
+#[doc = " message template, and `since` version, in registry order. Declared in"]
+#[doc = " `crates/norn-checker/conformance/diagnostics/`."]
+#[doc = ""]
+#[doc = " The format stays `diagnostic-codes@1`: each code gains one optional member,"]
+#[doc = " `fix` or `no_fix`, which is an additive change to an open object."]
 #[must_use]
 pub fn conformance_manifest() -> serde_json::Value {
     let codes: Vec<serde_json::Value> = REGISTRY

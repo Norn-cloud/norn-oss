@@ -1,8 +1,8 @@
-//! Strict fail-closed parser for `norn test` declarative JSON scenarios.
-//!
-//! Decodes scenario files through [`norn_ir::RuntimeValue::from_json_text`] so
-//! exact numeric/decimal tokens are preserved without `f64` rounding and
-//! duplicate JSON keys are refused fail-closed.
+#![doc = " Strict fail-closed parser for `norn test` declarative JSON scenarios."]
+#![doc = ""]
+#![doc = " Decodes scenario files through [`norn_ir::RuntimeValue::from_json_text`] so"]
+#![doc = " exact numeric/decimal tokens are preserved without `f64` rounding and"]
+#![doc = " duplicate JSON keys are refused fail-closed."]
 
 use std::path::{Path, PathBuf};
 
@@ -45,7 +45,7 @@ const VALID_STEP_OPS: &[&str] = &[
     "assert_invariant",
 ];
 
-/// Strictly validate one already-read scenario JSON file and record its cache digest.
+#[doc = " Strictly validate one already-read scenario JSON file and record its cache digest."]
 pub(super) fn parse_loaded_scenario(
     path: &Path,
     text: &str,
@@ -60,7 +60,7 @@ pub(super) fn parse_loaded_scenario(
     Ok(scenario)
 }
 
-/// Strictly validate one scenario already read from `path` as exact JSON.
+#[doc = " Strictly validate one scenario already read from `path` as exact JSON."]
 pub(super) fn parse_scenario(
     path: &Path,
     raw: &RuntimeValue,

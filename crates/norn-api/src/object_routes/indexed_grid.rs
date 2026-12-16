@@ -1,6 +1,6 @@
-//! Indexed grid pages preserve row disclosure and use only visible ids on
-//! the wire. An indexed sort reads visible values first, then merges withheld
-//! and missing values into an identity-ordered tail.
+#![doc = " Indexed grid pages preserve row disclosure and use only visible ids on"]
+#![doc = " the wire. An indexed sort reads visible values first, then merges withheld"]
+#![doc = " and missing values into an identity-ordered tail."]
 
 use norn_cell::engine::SqlEngine;
 use norn_cell::flow_run::{GridIndex, GridIndexPage, GridKey, GridSeek};

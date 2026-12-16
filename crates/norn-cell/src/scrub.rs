@@ -1,8 +1,8 @@
-//! Minimal scrub status type and no-op handle gate retained for host/due-retry compatibility.
+#![doc = " Minimal scrub status type and no-op handle gate retained for host/due-retry compatibility."]
 
 use crate::error::CellError;
 
-/// Handle-level status of history verification.
+#[doc = " Handle-level status of history verification."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScrubStatus {
     Idle,

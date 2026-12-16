@@ -1,64 +1,64 @@
-//! Pure row operations shared by typed lowering and relational engines.
-//! Exact numeric literals retain decimal precision without a host VM.
+#![doc = " Pure row operations shared by typed lowering and relational engines."]
+#![doc = " Exact numeric literals retain decimal precision without a host VM."]
 
-/// An arithmetic operator another engine computes exactly.
+#[doc = " An arithmetic operator another engine computes exactly."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowArithmetic {
-    /// `+`.
+    #[doc = " `+`."]
     Add,
-    /// `-`.
+    #[doc = " `-`."]
     Subtract,
-    /// `*`.
+    #[doc = " `*`."]
     Multiply,
 }
 
-/// A comparison operator.
+#[doc = " A comparison operator."]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum RowComparison {
-    /// `==`.
+    #[doc = " `==`."]
     Equal,
-    /// `!=`.
+    #[doc = " `!=`."]
     NotEqual,
-    /// `<`.
+    #[doc = " `<`."]
     Less,
-    /// `<=`.
+    #[doc = " `<=`."]
     LessOrEqual,
-    /// `>`.
+    #[doc = " `>`."]
     Greater,
-    /// `>=`.
+    #[doc = " `>=`."]
     GreaterOrEqual,
 }
 
-/// One node of the lowerable row-expression subset.
+#[doc = " One node of the lowerable row-expression subset."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowExpr {
-    /// `null`.
+    #[doc = " `null`."]
     Null,
-    /// A Boolean literal.
+    #[doc = " A Boolean literal."]
     Bool(bool),
-    /// An exact number literal.
+    #[doc = " An exact number literal."]
     Number(crate::Decimal),
-    /// A string literal.
+    #[doc = " A string literal."]
     Text(String),
-    /// `root.<column>`.
+    #[doc = " `root.<column>`."]
     Column(String),
-    /// `not x`.
+    #[doc = " `not x`."]
     Not(Box<RowExpr>),
-    /// `-x`.
+    #[doc = " `-x`."]
     Negate(Box<RowExpr>),
-    /// `x op y`.
+    #[doc = " `x op y`."]
     Arithmetic(RowArithmetic, Box<RowExpr>, Box<RowExpr>),
-    /// `x op y`.
+    #[doc = " `x op y`."]
     Compare(RowComparison, Box<RowExpr>, Box<RowExpr>),
-    /// `x and y`.
+    #[doc = " `x and y`."]
     And(Box<RowExpr>, Box<RowExpr>),
-    /// `x or y`.
+    #[doc = " `x or y`."]
     Or(Box<RowExpr>, Box<RowExpr>),
-    /// `x ?? y`.
+    #[doc = " `x ?? y`."]
     Coalesce(Box<RowExpr>, Box<RowExpr>),
-    /// `c ? x : y`.
+    #[doc = " `c ? x : y`."]
     Conditional(Box<RowExpr>, Box<RowExpr>, Box<RowExpr>),
 }

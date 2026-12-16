@@ -1,5 +1,4 @@
-//! Security, parity, cache, compaction, and integrity tests for governed hybrid search.
-
+#![doc = " Security, parity, cache, compaction, and integrity tests for governed hybrid search."]
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,

@@ -1,4 +1,4 @@
-//! Fast consistency checks for checker diagnostic records and CLI snapshots.
+#![doc = " Fast consistency checks for checker diagnostic records and CLI snapshots."]
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fs;

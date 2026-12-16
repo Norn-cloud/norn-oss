@@ -1,4 +1,4 @@
-//! Cached facts used by the production source and syntactic guards.
+#![doc = " Cached facts used by the production source and syntactic guards."]
 
 use std::path::Path;
 

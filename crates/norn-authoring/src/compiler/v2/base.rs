@@ -1,6 +1,6 @@
-//! External base object schemas extracted from `--base` / `--foundation`
-//! entity envelopes so v2 modules can `extends` base objects and read typed
-//! properties and links on cross-pack `pins`.
+#![doc = " External base object schemas extracted from `--base` / `--foundation`"]
+#![doc = " entity envelopes so v2 modules can `extends` base objects and read typed"]
+#![doc = " properties and links on cross-pack `pins`."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,43 +23,43 @@ const DEFAULT_INT_LO: i64 = -9_007_199_254_740_991;
 const DEFAULT_INT_HI: i64 = 9_007_199_254_740_991;
 const MAX_REF_DEPTH: usize = 16;
 
-/// External base object schema from `--base` / `--foundation` entity artifacts.
+#[doc = " External base object schema from `--base` / `--foundation` entity artifacts."]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BaseObjectSchema {
-    /// Qualified object type name (`namespace.Type`).
+    #[doc = " Qualified object type name (`namespace.Type`)."]
     pub name: ObjectTypeName,
-    /// Direct supertype name, if any.
+    #[doc = " Direct supertype name, if any."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extends: Option<ObjectTypeName>,
-    /// Implemented interfaces.
+    #[doc = " Implemented interfaces."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub implements: Vec<InterfaceName>,
-    /// Consumption mode (`unrestricted`, `affine`, `linear`).
+    #[doc = " Consumption mode (`unrestricted`, `affine`, `linear`)."]
     #[serde(default)]
     pub consumption: ConsumptionMode,
-    /// Stored properties keyed by property id.
+    #[doc = " Stored properties keyed by property id."]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, PropertyDecl>,
-    /// Links keyed by link id.
+    #[doc = " Links keyed by link id."]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, LinkDecl>,
-    /// Markings declared on the object type.
+    #[doc = " Markings declared on the object type."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markings: Vec<MarkingId>,
-    /// Lifecycle on `status`, if declared.
+    #[doc = " Lifecycle on `status`, if declared."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<LifecycleDecl>,
-    /// Unique keys declared on the base object.
+    #[doc = " Unique keys declared on the base object."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unique: Vec<Vec<PropertyId>>,
-    /// Naming series declared on the base object.
+    #[doc = " Naming series declared on the base object."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub naming_series: Option<NamingSeriesDecl>,
-    /// Owned row collections declared on the base object.
+    #[doc = " Owned row collections declared on the base object."]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub owned_rows: BTreeMap<String, OwnedRowsDecl>,
-    /// Invariants declared on the base v2 object.
+    #[doc = " Invariants declared on the base v2 object."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invariants: Vec<RulePayloadV3>,
 }
@@ -88,8 +88,8 @@ impl BaseObjectSchema {
     }
 }
 
-/// Extracts [`BaseObjectSchema`] entries from canonical artifact envelope JSON
-/// values, resolving `propertyTypes` refs and transitive base `extends` chains.
+#[doc = " Extracts [`BaseObjectSchema`] entries from canonical artifact envelope JSON"]
+#[doc = " values, resolving `propertyTypes` refs and transitive base `extends` chains."]
 #[must_use]
 pub fn base_objects_from_envelopes(
     envelopes: &[Value],

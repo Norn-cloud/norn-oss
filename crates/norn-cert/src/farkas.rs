@@ -1,10 +1,10 @@
-//! Exact Farkas certificate evidence: canonical multiplier parsing and the
-//! integer combination the verified core decides on.
+#![doc = " Exact Farkas certificate evidence: canonical multiplier parsing and the"]
+#![doc = " integer combination the verified core decides on."]
 
 use crate::cert_core::{self, Evidence};
 use crate::{CertError, LinearInequality, count};
 
-/// A canonical multiplier `numerator / denominator`, both within 63 bits.
+#[doc = " A canonical multiplier `numerator / denominator`, both within 63 bits."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Multiplier {
     numerator: i128,
@@ -13,9 +13,9 @@ pub(crate) struct Multiplier {
 
 const MAX_COMPONENT: i128 = 0x7fff_ffff_ffff_ffff;
 
-/// Parse a canonical reduced rational: `-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?`,
-/// with no `/1`, no `-0`, coprime components and each component within 63
-/// bits. Anything else is `None`.
+#[doc = " Parse a canonical reduced rational: `-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?`,"]
+#[doc = " with no `/1`, no `-0`, coprime components and each component within 63"]
+#[doc = " bits. Anything else is `None`."]
 pub(crate) fn parse_multiplier(text: &str) -> Option<Multiplier> {
     if text == "0" {
         return Some(Multiplier {
@@ -95,9 +95,9 @@ fn lcm(a: i128, b: i128) -> Result<i128, CertError> {
         .ok_or(CertError::ArithmeticOverflow)
 }
 
-/// Check parsed multipliers against `inequalities` (each `coefficients · x +
-/// constant >= 0` over `variables` columns) by exact integer combination over
-/// the common denominator. The caller has already checked the shape.
+#[doc = " Check parsed multipliers against `inequalities` (each `coefficients · x +"]
+#[doc = " constant >= 0` over `variables` columns) by exact integer combination over"]
+#[doc = " the common denominator. The caller has already checked the shape."]
 pub(crate) fn check(
     multipliers: &[String],
     inequalities: &[LinearInequality],

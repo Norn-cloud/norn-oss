@@ -1,35 +1,35 @@
-//! v2 durable-claim obligation checks over [`ActionContractV2`] bindings.
-//!
-//! Pure and deterministic over the effective consumption and lifecycles of
-//! [`super::ConsumptionIndex`]; inheritance monotonicity and terminal
-//! non-resurrection stay `super`'s checks, and these build on them.
-//!
-//! 1. **Claim-bearing types (`consumption.claim.unknown_type`,
-//!    `consumption.claim.unrestricted_binding`)**: every bound type exists and is
-//!    effectively `affine` or `linear`; an unrestricted object carries no claim.
-//! 2. **No static aliasing (`consumption.claim.aliased_binding`)**: a binding name
-//!    is bound once per contract, unless every use of it pins the same type.
-//! 3. **Consumes end the claim; pins do not (`consumption.claim.non_terminal_consume`,
-//!    `consumption.claim.pin_ends_claim`)**: every `Consume` binding must be backed
-//!    by a `FireTransition` into a terminal state of the bound type (never merely a
-//!    declared `writes` entry), and at most one `Consume` binding per lineage may be
-//!    backed by a single `FireTransition`; a `Pin` binding must not terminate or
-//!    delete the bound claim.
-//! 4. **Append-only compensation (`consumption.claim.compensation_resurrects`,
-//!    `consumption.claim.compensation_not_append_only`)**: a compensation never
-//!    fires a transition out of a terminal state, never mutates/consumes/pins any
-//!    lineage overlapping a consumed type (only `CreateOnly` upserts are allowed),
-//!    and must produce at least one fresh claim-bearing replacement key.
-//! 5. **Linear discharge (`consumption.claim.linear_*`)**: every lifecycle of a
-//!    bound `linear` type must have terminal states and, from every reachable
-//!    non-terminal state, a path to a terminal state
-//!    ([`DischargeProofKind::StructuralReachability`]), an event-triggered or
-//!    policy-permitted path (joining `action.access` and `generic_rules`, excluding
-//!    unsatisfiable empty role clauses; a timer transition never counts here), and
-//!    an acyclic timer-only path to a terminal state
-//!    ([`DischargeProofKind::BoundedLiveness`]).
-//!
-//! Every finding carries a [`DiagnosticWitness::ClaimViolation`].
+#![doc = " v2 durable-claim obligation checks over [`ActionContractV2`] bindings."]
+#![doc = ""]
+#![doc = " Pure and deterministic over the effective consumption and lifecycles of"]
+#![doc = " [`super::ConsumptionIndex`]; inheritance monotonicity and terminal"]
+#![doc = " non-resurrection stay `super`'s checks, and these build on them."]
+#![doc = ""]
+#![doc = " 1. **Claim-bearing types (`consumption.claim.unknown_type`,"]
+#![doc = "    `consumption.claim.unrestricted_binding`)**: every bound type exists and is"]
+#![doc = "    effectively `affine` or `linear`; an unrestricted object carries no claim."]
+#![doc = " 2. **No static aliasing (`consumption.claim.aliased_binding`)**: a binding name"]
+#![doc = "    is bound once per contract, unless every use of it pins the same type."]
+#![doc = " 3. **Consumes end the claim; pins do not (`consumption.claim.non_terminal_consume`,"]
+#![doc = "    `consumption.claim.pin_ends_claim`)**: every `Consume` binding must be backed"]
+#![doc = "    by a `FireTransition` into a terminal state of the bound type (never merely a"]
+#![doc = "    declared `writes` entry), and at most one `Consume` binding per lineage may be"]
+#![doc = "    backed by a single `FireTransition`; a `Pin` binding must not terminate or"]
+#![doc = "    delete the bound claim."]
+#![doc = " 4. **Append-only compensation (`consumption.claim.compensation_resurrects`,"]
+#![doc = "    `consumption.claim.compensation_not_append_only`)**: a compensation never"]
+#![doc = "    fires a transition out of a terminal state, never mutates/consumes/pins any"]
+#![doc = "    lineage overlapping a consumed type (only `CreateOnly` upserts are allowed),"]
+#![doc = "    and must produce at least one fresh claim-bearing replacement key."]
+#![doc = " 5. **Linear discharge (`consumption.claim.linear_*`)**: every lifecycle of a"]
+#![doc = "    bound `linear` type must have terminal states and, from every reachable"]
+#![doc = "    non-terminal state, a path to a terminal state"]
+#![doc = "    ([`DischargeProofKind::StructuralReachability`]), an event-triggered or"]
+#![doc = "    policy-permitted path (joining `action.access` and `generic_rules`, excluding"]
+#![doc = "    unsatisfiable empty role clauses; a timer transition never counts here), and"]
+#![doc = "    an acyclic timer-only path to a terminal state"]
+#![doc = "    ([`DischargeProofKind::BoundedLiveness`])."]
+#![doc = ""]
+#![doc = " Every finding carries a [`DiagnosticWitness::ClaimViolation`]."]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -49,63 +49,63 @@ pub use norn_ir::v2::claims::{
 };
 pub use norn_ir::v2::proof::DiagnosticWitness;
 
-/// Stable `consumption.claim.*` diagnostic codes.
+#[doc = " Stable `consumption.claim.*` diagnostic codes."]
 pub mod codes {
-    /// A binding names an object type the index does not define.
+    #[doc = " A binding names an object type the index does not define."]
     pub const UNKNOWN_TYPE: &str = "consumption.claim.unknown_type";
-    /// A binding names an effectively `unrestricted` object type.
+    #[doc = " A binding names an effectively `unrestricted` object type."]
     pub const UNRESTRICTED_BINDING: &str = "consumption.claim.unrestricted_binding";
-    /// A binding name is bound twice in one contract, not only as same-type pins.
+    #[doc = " A binding name is bound twice in one contract, not only as same-type pins."]
     pub const ALIASED_BINDING: &str = "consumption.claim.aliased_binding";
-    /// A consuming action leaves its bound object in a non-terminal state.
+    #[doc = " A consuming action leaves its bound object in a non-terminal state."]
     pub const NON_TERMINAL_CONSUME: &str = "consumption.claim.non_terminal_consume";
-    /// A pinning action terminates or deletes its bound claim.
+    #[doc = " A pinning action terminates or deletes its bound claim."]
     pub const PIN_ENDS_CLAIM: &str = "consumption.claim.pin_ends_claim";
-    /// A compensation leaves a terminal state or re-spends/mutates a consumed lineage.
+    #[doc = " A compensation leaves a terminal state or re-spends/mutates a consumed lineage."]
     pub const COMPENSATION_RESURRECTS: &str = "consumption.claim.compensation_resurrects";
-    /// A compensation produces no fresh claim-bearing replacement key.
+    #[doc = " A compensation produces no fresh claim-bearing replacement key."]
     pub const COMPENSATION_NOT_APPEND_ONLY: &str = "consumption.claim.compensation_not_append_only";
-    /// A reachable non-terminal state (or terminal-less linear type) has no path to a terminal state.
+    #[doc = " A reachable non-terminal state (or terminal-less linear type) has no path to a terminal state."]
     pub const LINEAR_UNDISCHARGEABLE: &str = "consumption.claim.linear_undischargeable";
-    /// A reachable non-terminal state of a `linear` type has no event-triggered or role-invocable
-    /// path to a terminal state; timer escalation never counts as discharge by a role.
+    #[doc = " A reachable non-terminal state of a `linear` type has no event-triggered or role-invocable"]
+    #[doc = " path to a terminal state; timer escalation never counts as discharge by a role."]
     pub const LINEAR_NO_ROLE_DISCHARGE: &str = "consumption.claim.linear_no_role_discharge";
-    /// A reachable non-terminal state of a `linear` type has no timer-only path to a terminal state.
+    #[doc = " A reachable non-terminal state of a `linear` type has no timer-only path to a terminal state."]
     pub const LINEAR_NO_ESCALATION: &str = "consumption.claim.linear_no_escalation";
 }
 
-/// What the v2 claim checks read.
+#[doc = " What the v2 claim checks read."]
 pub struct ClaimContracts<'a> {
-    /// Effective consumption and lifecycles of every object type.
+    #[doc = " Effective consumption and lifecycles of every object type."]
     pub index: &'a ConsumptionIndex,
-    /// The scope the lifecycles are resolved from.
+    #[doc = " The scope the lifecycles are resolved from."]
     pub scope: &'a ScopeRef,
-    /// The v2 claim contracts to check.
+    #[doc = " The v2 claim contracts to check."]
     pub contracts: &'a [ActionContractV2],
-    /// Every action, keyed by `actionId`: effects, writes and compensations.
+    #[doc = " Every action, keyed by `actionId`: effects, writes and compensations."]
     pub actions: &'a [ActionRoot],
-    /// Access policies whose rules make an action role-invocable.
+    #[doc = " Access policies whose rules make an action role-invocable."]
     pub access: &'a [AccessIr],
 }
 
-/// One v2 claim finding.
+#[doc = " One v2 claim finding."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimFinding {
-    /// One of [`codes`].
+    #[doc = " One of [`codes`]."]
     pub code: &'static str,
-    /// The action whose contract the finding is about.
+    #[doc = " The action whose contract the finding is about."]
     pub action_id: String,
-    /// What is wrong, for people.
+    #[doc = " What is wrong, for people."]
     pub message: String,
-    /// The discharge argument a `linear` finding refutes.
+    #[doc = " The discharge argument a `linear` finding refutes."]
     pub proof: Option<DischargeProofKind>,
-    /// Always a [`DiagnosticWitness::ClaimViolation`].
+    #[doc = " Always a [`DiagnosticWitness::ClaimViolation`]."]
     pub witness: DiagnosticWitness,
 }
 
 impl ClaimFinding {
-    /// The finding as an error [`Diagnostic`]. Note: v1 [`Diagnostic`] omits
-    /// `self.proof` and v2 [`DiagnosticWitness`].
+    #[doc = " The finding as an error [`Diagnostic`]. Note: v1 [`Diagnostic`] omits"]
+    #[doc = " `self.proof` and v2 [`DiagnosticWitness`]."]
     #[must_use]
     pub fn diagnostic(&self) -> Diagnostic {
         Diagnostic {
@@ -120,8 +120,8 @@ impl ClaimFinding {
     }
 }
 
-/// Check every v2 claim contract against the effective consumption,
-/// lifecycles, actions and access policies of `input`.
+#[doc = " Check every v2 claim contract against the effective consumption,"]
+#[doc = " lifecycles, actions and access policies of `input`."]
 #[must_use]
 pub fn check_claim_contracts(input: &ClaimContracts<'_>) -> Vec<ClaimFinding> {
     let checks = Checks::new(input);
@@ -139,31 +139,31 @@ pub fn check_claim_contracts(input: &ClaimContracts<'_>) -> Vec<ClaimFinding> {
     findings
 }
 
-/// Structural progress of one linear object along maximal action sequences.
-/// No scheduling, authorization, elapsed-time or commit guarantee is implied.
+#[doc = " Structural progress of one linear object along maximal action sequences."]
+#[doc = " No scheduling, authorization, elapsed-time or commit guarantee is implied."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimProgress {
-    /// Every maximal path consumes the claim.
+    #[doc = " Every maximal path consumes the claim."]
     AlwaysDischarged,
-    /// A shortest trace ends at a dead end or repeats a live state.
+    #[doc = " A shortest trace ends at a dead end or repeats a live state."]
     CanRemainLive {
-        /// Some initial state also has a path to consumption.
+        #[doc = " Some initial state also has a path to consumption."]
         exit_possible: bool,
-        /// Starting state, including for a zero-step dead end.
+        #[doc = " Starting state, including for a zero-step dead end."]
         initial: String,
-        /// Action id and lifecycle transition identity in execution order.
+        #[doc = " Action id and lifecycle transition identity in execution order."]
         steps: Vec<(String, String)>,
     },
-    /// A missing or opaque edge prevents classification.
+    #[doc = " A missing or opaque edge prevents classification."]
     Unknown(String),
 }
 
-/// Analyze one linear lifecycle. The caller supplies the complete admitted
-/// action set. Every binding, target, write or link referencing the object
-/// or its ancestors must be accounted for by a modeled transition.
-/// Each step targets the same object, pins it while live and consumes it on
-/// entry to a terminal state. All declared choices are treated as available.
-/// Check access and timer coverage separately with [`check_claim_contracts`].
+#[doc = " Analyze one linear lifecycle. The caller supplies the complete admitted"]
+#[doc = " action set. Every binding, target, write or link referencing the object"]
+#[doc = " or its ancestors must be accounted for by a modeled transition."]
+#[doc = " Each step targets the same object, pins it while live and consumes it on"]
+#[doc = " entry to a terminal state. All declared choices are treated as available."]
+#[doc = " Check access and timer coverage separately with [`check_claim_contracts`]."]
 #[must_use]
 pub fn claim_progress(input: &ClaimContracts<'_>, kind: &str, property: &str) -> ClaimProgress {
     let checks = Checks::new(input);
@@ -226,9 +226,9 @@ pub fn claim_progress(input: &ClaimContracts<'_>, kind: &str, property: &str) ->
 type Edges<'a> = BTreeMap<&'a str, BTreeMap<&'a str, &'a Transition>>;
 type Step<'a> = (&'a str, &'a Transition);
 
-/// Multi-source BFS. Retain one predecessor per state and reconstruct
-/// only the shortest path to the target. An edge must be taken even if
-/// the target itself is a start, so this also finds shortest cycles.
+#[doc = " Multi-source BFS. Retain one predecessor per state and reconstruct"]
+#[doc = " only the shortest path to the target. An edge must be taken even if"]
+#[doc = " the target itself is a start, so this also finds shortest cycles."]
 fn shortest_path<'a>(
     starts: impl IntoIterator<Item = &'a str>,
     target: &str,
@@ -309,7 +309,7 @@ fn progress<'a>(
     }
 }
 
-/// The actions firing each `(objectKind, lifecycle, transition)`.
+#[doc = " The actions firing each `(objectKind, lifecycle, transition)`."]
 type FiredBy<'a> = BTreeMap<(&'a str, &'a str, &'a str), BTreeSet<&'a str>>;
 
 struct Checks<'a> {
@@ -357,8 +357,8 @@ impl<'a> Checks<'a> {
         }
     }
 
-    /// Inventory independently of transition wiring. A binding can pin a claim
-    /// even when the action targets another object or has no effect program.
+    #[doc = " Inventory independently of transition wiring. A binding can pin a claim"]
+    #[doc = " even when the action targets another object or has no effect program."]
     fn claim_actions(&self, kind: &str) -> BTreeSet<&'a str> {
         let lineage: BTreeSet<_> = self
             .input
@@ -395,7 +395,7 @@ impl<'a> Checks<'a> {
         ids
     }
 
-    /// The graph models only one unconditional transition on the bound target.
+    #[doc = " The graph models only one unconditional transition on the bound target."]
     fn direct_step(&self, action: &str, kind: &str, expected: BindingMode) -> bool {
         let (Some(root), Some(contract)) = (self.actions.get(action), self.contracts.get(action))
         else {
@@ -788,7 +788,7 @@ impl<'a> Checks<'a> {
         })
     }
 
-    /// Whether `action` fires a transition of `type_name` that `(leaves, enters)` a terminal state.
+    #[doc = " Whether `action` fires a transition of `type_name` that `(leaves, enters)` a terminal state."]
     fn fired(&self, action: &ActionRoot, type_name: &str) -> Option<(bool, bool)> {
         let Some(ActionEffectProgram::FireTransition {
             object_kind,
@@ -860,8 +860,8 @@ fn binding_claim(binding: &ResourceBinding) -> ClaimRef {
     }
 }
 
-/// The refusal for a name bound as `first` and again as `second`: only two
-/// pins share a name.
+#[doc = " The refusal for a name bound as `first` and again as `second`: only two"]
+#[doc = " pins share a name."]
 fn alias(first: BindingMode, second: BindingMode, claim: ClaimRef) -> Option<ClaimRefusal> {
     match (first, second) {
         (BindingMode::Pin, BindingMode::Pin) => None,
@@ -878,7 +878,7 @@ fn alias(first: BindingMode, second: BindingMode, claim: ClaimRef) -> Option<Cla
     }
 }
 
-/// Whether a declared lifecycle event, not the cell clock, fires `transition`.
+#[doc = " Whether a declared lifecycle event, not the cell clock, fires `transition`."]
 fn event_triggered(transition: &Transition) -> bool {
     match &transition.trigger {
         Some(TransitionTrigger::Event { .. }) => true,

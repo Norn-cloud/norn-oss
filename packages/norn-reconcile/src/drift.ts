@@ -1,8 +1,3 @@
-/**
- * Live drift detection (`detectDrift`), read-only drift preview (`planDrift`), and
- * two-phase dependency-ordered drift repair (`repairDrift`) with recreated-resource
- * reference re-resolution.
- */
 import { Cause, Data, Deferred, Effect, Option } from "effect"
 import { deepEqual, type BindingEntry } from "./diff.ts"
 import { emitEvent, formatFailureMessage } from "./events.ts"
@@ -89,9 +84,7 @@ export interface DriftPreviewPlan {
 export interface DriftOptions {
   readonly stack: string
   readonly stage: string
-  /** Optional subset of FQNs to inspect or repair. */
   readonly only?: readonly FQN[] | undefined
-  /** Retry policy for transient provider calls. */
   readonly retry?: DeployRetryOptions | false | undefined
 }
 
@@ -99,7 +92,6 @@ interface PendingRepair {
   readonly fqn: FQN
   readonly state: CreatedResourceState | UpdatedResourceState
   readonly provider: AnyProviderService
-  /** `undefined` means missing in cloud (needs Phase 2a bare recreate). */
   readonly live: Record<string, unknown> | undefined
 }
 
@@ -751,14 +743,12 @@ function runDrift(
   })
 }
 
-/** Strictly read-only drift detection; never mutates cloud resources or persisted state. */
 export function detectDrift(
   options: DriftOptions,
 ): Effect.Effect<DriftResult, unknown, StateStore | ProviderRegistry> {
   return runDrift(options, true).pipe(Effect.provide(StateAccessLayer("read-only")))
 }
 
-/** Observe live cloud state and project drift onto a preview plan (strictly read-only). */
 export function planDrift(
   options: DriftOptions,
 ): Effect.Effect<DriftPreviewPlan, unknown, StateStore | ProviderRegistry> {
@@ -793,10 +783,6 @@ export function planDrift(
   )
 }
 
-/**
- * Observe live cloud state and reconcile drifted or missing resources back to their
- * last-deployed desired state using two-phase recreate/rebind and reference patching.
- */
 export function repairDrift(
   options: DriftOptions,
 ): Effect.Effect<DriftResult, unknown, StateStore | ProviderRegistry> {

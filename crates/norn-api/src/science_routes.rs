@@ -1,26 +1,26 @@
-//! Science operation name parser retained for CLI compatibility.
+#![doc = " Science operation name parser retained for CLI compatibility."]
 
-/// Data-science operation identifier.
+#[doc = " Data-science operation identifier."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScienceOp {
-    /// Forecast operation.
+    #[doc = " Forecast operation."]
     Forecast,
-    /// Survival operation.
+    #[doc = " Survival operation."]
     Survival,
-    /// Conformal prediction operation.
+    #[doc = " Conformal prediction operation."]
     Conformal,
-    /// Drift detection operation.
+    #[doc = " Drift detection operation."]
     Drift,
-    /// Audit operation.
+    #[doc = " Audit operation."]
     Audit,
-    /// Lifecycle operation.
+    #[doc = " Lifecycle operation."]
     Lifecycle,
-    /// Lineage operation.
+    #[doc = " Lineage operation."]
     Lineage,
 }
 
 impl ScienceOp {
-    /// Parse a science operation name.
+    #[doc = " Parse a science operation name."]
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
@@ -35,7 +35,7 @@ impl ScienceOp {
         }
     }
 
-    /// Wire name of this operation.
+    #[doc = " Wire name of this operation."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

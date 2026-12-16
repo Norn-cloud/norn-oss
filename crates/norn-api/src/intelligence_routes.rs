@@ -1,36 +1,36 @@
-//! Compiler name parser retained for CLI compatibility.
+#![doc = " Compiler name parser retained for CLI compatibility."]
 
-/// Deterministic ontology intelligence compiler identifier.
+#[doc = " Deterministic ontology intelligence compiler identifier."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntelligenceCompiler {
-    /// Optimization compiler.
+    #[doc = " Optimization compiler."]
     Optimize,
-    /// Hierarchical reconciliation compiler.
+    #[doc = " Hierarchical reconciliation compiler."]
     Hierarchical,
-    /// Survival analysis compiler.
+    #[doc = " Survival analysis compiler."]
     Survival,
-    /// Reconciliation compiler.
+    #[doc = " Reconciliation compiler."]
     Reconcile,
-    /// Stochastic simulation compiler.
+    #[doc = " Stochastic simulation compiler."]
     Stochastic,
-    /// Digital twin compiler.
+    #[doc = " Digital twin compiler."]
     DigitalTwin,
-    /// OCEL process compiler.
+    #[doc = " OCEL process compiler."]
     Ocel,
-    /// Anomaly detection compiler.
+    #[doc = " Anomaly detection compiler."]
     Anomaly,
-    /// Blast-radius compiler.
+    #[doc = " Blast-radius compiler."]
     BlastRadius,
-    /// Causal analysis compiler.
+    #[doc = " Causal analysis compiler."]
     Causal,
-    /// Compliance compiler.
+    #[doc = " Compliance compiler."]
     Compliance,
-    /// Variance compiler.
+    #[doc = " Variance compiler."]
     Variance,
 }
 
 impl IntelligenceCompiler {
-    /// Parse a compiler identifier.
+    #[doc = " Parse a compiler identifier."]
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
@@ -50,7 +50,7 @@ impl IntelligenceCompiler {
         }
     }
 
-    /// Wire name of this compiler.
+    #[doc = " Wire name of this compiler."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

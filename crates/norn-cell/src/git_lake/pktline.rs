@@ -1,14 +1,14 @@
-//! Git Smart HTTP `pkt-line` codec and `upload-pack` / `receive-pack` wire messages.
+#![doc = " Git Smart HTTP `pkt-line` codec and `upload-pack` / `receive-pack` wire messages."]
 
 use std::collections::BTreeMap;
 
 use super::GitLakeError;
 use super::hash::{GitHashFormat, GitOid};
 
-/// Maximum wire length of a single Git `pkt-line` including its 4-byte hex prefix.
+#[doc = " Maximum wire length of a single Git `pkt-line` including its 4-byte hex prefix."]
 pub const MAX_PKT_LINE_LEN: usize = 65_520;
 
-/// Maximum payload bytes in a single Git `pkt-line` (`65520 - 4`).
+#[doc = " Maximum payload bytes in a single Git `pkt-line` (`65520 - 4`)."]
 pub const MAX_PKT_PAYLOAD_LEN: usize = 65_516;
 
 const MAX_SIDEBAND_CHUNK_LEN: usize = 65_515;
@@ -19,17 +19,17 @@ fn proto_err(message: impl Into<String>) -> GitLakeError {
     GitLakeError::Protocol(message.into())
 }
 
-/// Git Smart HTTP service endpoints.
+#[doc = " Git Smart HTTP service endpoints."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GitService {
-    /// Clone / fetch service (`git-upload-pack`).
+    #[doc = " Clone / fetch service (`git-upload-pack`)."]
     UploadPack,
-    /// Push service (`git-receive-pack`).
+    #[doc = " Push service (`git-receive-pack`)."]
     ReceivePack,
 }
 
 impl GitService {
-    /// Canonical Smart HTTP `service=` query value.
+    #[doc = " Canonical Smart HTTP `service=` query value."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -38,7 +38,7 @@ impl GitService {
         }
     }
 
-    /// HTTP `Content-Type` header for `/info/refs?service=...` responses.
+    #[doc = " HTTP `Content-Type` header for `/info/refs?service=...` responses."]
     #[must_use]
     pub const fn advertisement_content_type(self) -> &'static str {
         match self {
@@ -47,7 +47,7 @@ impl GitService {
         }
     }
 
-    /// HTTP `Content-Type` header for service POST responses.
+    #[doc = " HTTP `Content-Type` header for service POST responses."]
     #[must_use]
     pub const fn result_content_type(self) -> &'static str {
         match self {
@@ -57,25 +57,25 @@ impl GitService {
     }
 }
 
-/// Decoded Git `pkt-line` frame.
+#[doc = " Decoded Git `pkt-line` frame."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PktLine {
-    /// Flush packet (`0000`).
+    #[doc = " Flush packet (`0000`)."]
     Flush,
-    /// Delimiter packet (`0001`).
+    #[doc = " Delimiter packet (`0001`)."]
     Delim,
-    /// Payload data packet (`0004`..=`fff0`).
+    #[doc = " Payload data packet (`0004`..=`fff0`)."]
     Data(Vec<u8>),
 }
 
-/// Encode a single payload into a Git `pkt-line` frame.
+#[doc = " Encode a single payload into a Git `pkt-line` frame."]
 pub fn encode_pkt_line(payload: &[u8]) -> Result<Vec<u8>, GitLakeError> {
     let mut out = Vec::with_capacity(payload.len().saturating_add(4));
     append_pkt_line(&mut out, payload)?;
     Ok(out)
 }
 
-/// Append a single payload as a Git `pkt-line` frame into `out`.
+#[doc = " Append a single payload as a Git `pkt-line` frame into `out`."]
 pub fn append_pkt_line(out: &mut Vec<u8>, payload: &[u8]) -> Result<(), GitLakeError> {
     if payload.len() > MAX_PKT_PAYLOAD_LEN {
         return Err(proto_err(format!(
@@ -93,7 +93,7 @@ pub fn append_pkt_line(out: &mut Vec<u8>, payload: &[u8]) -> Result<(), GitLakeE
     Ok(())
 }
 
-/// Decode one Git `pkt-line` from the prefix of `input`, returning `(frame, bytes_consumed)`.
+#[doc = " Decode one Git `pkt-line` from the prefix of `input`, returning `(frame, bytes_consumed)`."]
 pub fn read_pkt_line(input: &[u8]) -> Result<(PktLine, usize), GitLakeError> {
     let prefix = input
         .get(..4)
@@ -127,7 +127,7 @@ pub fn read_pkt_line(input: &[u8]) -> Result<(PktLine, usize), GitLakeError> {
     }
 }
 
-/// Format an exact Git Smart HTTP `/info/refs?service=...` advertisement body.
+#[doc = " Format an exact Git Smart HTTP `/info/refs?service=...` advertisement body."]
 #[must_use]
 pub fn advertise_refs(
     service: GitService,
@@ -180,29 +180,29 @@ pub fn advertise_refs(
     out
 }
 
-/// A single ref update command parsed from a `git-receive-pack` request.
+#[doc = " A single ref update command parsed from a `git-receive-pack` request."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivePackCommand {
-    /// Expected current OID (all zeros when creating a new ref).
+    #[doc = " Expected current OID (all zeros when creating a new ref)."]
     pub old_oid: GitOid,
-    /// Target OID (all zeros when deleting a ref).
+    #[doc = " Target OID (all zeros when deleting a ref)."]
     pub new_oid: GitOid,
-    /// Full Git reference name (for example `refs/heads/main`).
+    #[doc = " Full Git reference name (for example `refs/heads/main`)."]
     pub ref_name: String,
 }
 
-/// Parsed Smart HTTP `git-receive-pack` push request.
+#[doc = " Parsed Smart HTTP `git-receive-pack` push request."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivePackRequest {
-    /// Ordered ref update commands sent before the flush packet.
+    #[doc = " Ordered ref update commands sent before the flush packet."]
     pub commands: Vec<ReceivePackCommand>,
-    /// Capabilities advertised by the pushing client on the first command line.
+    #[doc = " Capabilities advertised by the pushing client on the first command line."]
     pub capabilities: Vec<String>,
-    /// Optional trailing `PACK` v2 bytes following the flush packet.
+    #[doc = " Optional trailing `PACK` v2 bytes following the flush packet."]
     pub pack_bytes: Vec<u8>,
 }
 
-/// Parse a Smart HTTP `git-receive-pack` request body.
+#[doc = " Parse a Smart HTTP `git-receive-pack` request body."]
 pub fn parse_receive_pack_request(
     format: GitHashFormat,
     body: &[u8],
@@ -323,7 +323,7 @@ fn parse_receive_command(
     ))
 }
 
-/// Encode a Git `report-status` `pkt-line` response for `git-receive-pack`.
+#[doc = " Encode a Git `report-status` `pkt-line` response for `git-receive-pack`."]
 #[must_use]
 pub fn encode_receive_pack_response(
     unpack_ok: Result<(), &str>,
@@ -348,20 +348,20 @@ pub fn encode_receive_pack_response(
     out
 }
 
-/// Parsed Smart HTTP `git-upload-pack` clone/fetch request.
+#[doc = " Parsed Smart HTTP `git-upload-pack` clone/fetch request."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UploadPackRequest {
-    /// Requested tip OIDs (`want <oid>`).
+    #[doc = " Requested tip OIDs (`want <oid>`)."]
     pub wants: Vec<GitOid>,
-    /// OIDs the client already possesses (`have <oid>`).
+    #[doc = " OIDs the client already possesses (`have <oid>`)."]
     pub haves: Vec<GitOid>,
-    /// Capabilities negotiated on the first `want` line.
+    #[doc = " Capabilities negotiated on the first `want` line."]
     pub capabilities: Vec<String>,
-    /// Whether the client terminated negotiation with `done`.
+    #[doc = " Whether the client terminated negotiation with `done`."]
     pub done: bool,
 }
 
-/// Parse a Smart HTTP `git-upload-pack` request body.
+#[doc = " Parse a Smart HTTP `git-upload-pack` request body."]
 pub fn parse_upload_pack_request(
     format: GitHashFormat,
     body: &[u8],
@@ -416,7 +416,7 @@ pub fn parse_upload_pack_request(
     })
 }
 
-/// Encode a Smart HTTP `git-upload-pack` response (`NAK` + raw pack or `side-band-64k`).
+#[doc = " Encode a Smart HTTP `git-upload-pack` response (`NAK` + raw pack or `side-band-64k`)."]
 #[must_use]
 pub fn encode_upload_pack_response(pack_bytes: &[u8], use_sideband: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(pack_bytes.len().saturating_add(64));
@@ -444,7 +444,7 @@ fn has_lock_extension(value: &str) -> bool {
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("lock"))
 }
 
-/// Validate a Git reference name according to `git-check-ref-format` safety rules.
+#[doc = " Validate a Git reference name according to `git-check-ref-format` safety rules."]
 pub fn validate_ref_name(name: &str) -> Result<(), GitLakeError> {
     if !name.starts_with("refs/") || name.len() <= 5 {
         return Err(proto_err(format!(

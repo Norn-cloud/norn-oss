@@ -1,9 +1,9 @@
-//! Exact fixed-point decimals: a decimal literal as signed `i128` units of
-//! `10^-scale`.
+#![doc = " Exact fixed-point decimals: a decimal literal as signed `i128` units of"]
+#![doc = " `10^-scale`."]
 
 use norn_ir::entity_v2::property::DecimalLiteral;
 
-/// Precomputed powers of 10 from `10^0` through `10^38` (all powers fitting in `i128`).
+#[doc = " Precomputed powers of 10 from `10^0` through `10^38` (all powers fitting in `i128`)."]
 const POW10: [i128; 39] = [
     1,
     10,
@@ -46,7 +46,7 @@ const POW10: [i128; 39] = [
     100_000_000_000_000_000_000_000_000_000_000_000_000,
 ];
 
-/// Return `10^exp` when it fits in `i128`.
+#[doc = " Return `10^exp` when it fits in `i128`."]
 #[inline]
 #[must_use]
 pub(crate) fn pow10(exp: u32) -> Option<i128> {
@@ -55,12 +55,12 @@ pub(crate) fn pow10(exp: u32) -> Option<i128> {
         .and_then(|idx| POW10.get(idx).copied())
 }
 
-/// Which way a literal with more fraction digits than the scale goes.
+#[doc = " Which way a literal with more fraction digits than the scale goes."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Round {
-    /// The greatest unit at or below the literal.
+    #[doc = " The greatest unit at or below the literal."]
     Floor,
-    /// The least unit at or above the literal.
+    #[doc = " The least unit at or above the literal."]
     Ceil,
 }
 
@@ -110,11 +110,11 @@ fn parse_units(literal: &str, scale: u8, mode: ParseRound) -> Option<i128> {
     }
 }
 
-/// `literal` (an optional `-`, digits, and an optional `.` fraction) as units
-/// of `10^-scale`, rounded by `round` when it has more fraction digits than
-/// `scale`.
-///
-/// `None` when the literal is malformed or its units do not fit an `i128`.
+#[doc = " `literal` (an optional `-`, digits, and an optional `.` fraction) as units"]
+#[doc = " of `10^-scale`, rounded by `round` when it has more fraction digits than"]
+#[doc = " `scale`."]
+#[doc = ""]
+#[doc = " `None` when the literal is malformed or its units do not fit an `i128`."]
 #[must_use]
 pub fn to_units(literal: &str, scale: u8, round: Round) -> Option<i128> {
     let mode = match round {
@@ -124,16 +124,16 @@ pub fn to_units(literal: &str, scale: u8, round: Round) -> Option<i128> {
     parse_units(literal, scale, mode)
 }
 
-/// `literal` as units of `10^-scale` when it is exactly representable there.
-/// Parses in a single pass without double-parsing.
+#[doc = " `literal` as units of `10^-scale` when it is exactly representable there."]
+#[doc = " Parses in a single pass without double-parsing."]
 #[must_use]
 pub fn to_units_exact(literal: &str, scale: u8) -> Option<i128> {
     parse_units(literal, scale, ParseRound::Exact)
 }
 
-/// Rescale an exact `(mantissa, from_scale)` decimal into units of `10^-to_scale`
-/// without any string formatting or parsing. Returns `None` if rescaling would
-/// lose fractional precision or overflow `i128`.
+#[doc = " Rescale an exact `(mantissa, from_scale)` decimal into units of `10^-to_scale`"]
+#[doc = " without any string formatting or parsing. Returns `None` if rescaling would"]
+#[doc = " lose fractional precision or overflow `i128`."]
 #[inline]
 #[must_use]
 pub fn rescale_exact(mantissa: i128, from_scale: u8, to_scale: u8) -> Option<i128> {
@@ -154,7 +154,7 @@ pub fn rescale_exact(mantissa: i128, from_scale: u8, to_scale: u8) -> Option<i12
     mantissa.checked_div(divisor)
 }
 
-/// `units` of `10^-scale` as a literal with exactly `scale` fraction digits.
+#[doc = " `units` of `10^-scale` as a literal with exactly `scale` fraction digits."]
 #[must_use]
 pub fn format_units(units: i128, scale: u8) -> DecimalLiteral {
     let digits = units.unsigned_abs().to_string();
@@ -172,7 +172,7 @@ pub fn format_units(units: i128, scale: u8) -> DecimalLiteral {
     }
 }
 
-/// A point inside `[lo, hi]`: the midpoint, rounded toward `lo`.
+#[doc = " A point inside `[lo, hi]`: the midpoint, rounded toward `lo`."]
 #[must_use]
 pub(crate) fn midpoint(lo: i128, hi: i128) -> i128 {
     hi.checked_sub(lo)

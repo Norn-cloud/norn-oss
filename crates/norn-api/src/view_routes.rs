@@ -1,20 +1,20 @@
-//! `GET /v1/views/{viewId}`: one `Norn.view` of the active definitions,
-//! executed live over the rows of its object type the caller may read.
-//!
-//! The caller needs Population on the view's object type; every row it may
-//! not read is dropped before the view sees it, and every column and row is
-//! labelled with both its declared static markings and its dynamic effective
-//! markings, so a view reading data the caller's reveal clearance does not
-//! cover is refused (`view.withheld`) instead of answering over masked or
-//! fewer columns. Execution is the governed Arrow snapshot bus
-//! (`norn_olap_datafusion::v2_view`); a host built without it refuses
-//! `view.unavailable`.
-//!
-//! An answer also carries the store version it was read at and, for each
-//! selected column, only declared metadata: the markings of the row and of
-//! every property the column reads, and the purposes its program
-//! declassifies under. A withheld view is refused whole, so this metadata
-//! never accompanies withheld values.
+#![doc = " `GET /v1/views/{viewId}`: one `Norn.view` of the active definitions,"]
+#![doc = " executed live over the rows of its object type the caller may read."]
+#![doc = ""]
+#![doc = " The caller needs Population on the view's object type; every row it may"]
+#![doc = " not read is dropped before the view sees it, and every column and row is"]
+#![doc = " labelled with both its declared static markings and its dynamic effective"]
+#![doc = " markings, so a view reading data the caller's reveal clearance does not"]
+#![doc = " cover is refused (`view.withheld`) instead of answering over masked or"]
+#![doc = " fewer columns. Execution is the governed Arrow snapshot bus"]
+#![doc = " (`norn_olap_datafusion::v2_view`); a host built without it refuses"]
+#![doc = " `view.unavailable`."]
+#![doc = ""]
+#![doc = " An answer also carries the store version it was read at and, for each"]
+#![doc = " selected column, only declared metadata: the markings of the row and of"]
+#![doc = " every property the column reads, and the purposes its program"]
+#![doc = " declassifies under. A withheld view is refused whole, so this metadata"]
+#![doc = " never accompanies withheld values."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,29 +44,29 @@ use crate::object_routes::{
 use crate::refusal::{Refusal, RefusalCategory};
 use crate::scope::ScopeQuery;
 
-/// The route prefix; the rest of the path is the percent-encoded view id.
+#[doc = " The route prefix; the rest of the path is the percent-encoded view id."]
 pub const VIEW_PREFIX: &str = "/v1/views/";
 
-/// The extension slot v2 envelopes carry their declarations in.
+#[doc = " The extension slot v2 envelopes carry their declarations in."]
 const EXT: &str = "norn.v2/1.0.0";
 
-/// The rows one view answered.
+#[doc = " The rows one view answered."]
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornViewRows {
-    /// The view that answered.
+    #[doc = " The view that answered."]
     pub view_id: String,
-    /// The limit applied: the caller's, or the view's default.
+    #[doc = " The limit applied: the caller's, or the view's default."]
     pub limit: u32,
-    /// The answered rows, each mapping a selected column to its value.
+    #[doc = " The answered rows, each mapping a selected column to its value."]
     #[schema(schema_with = view_rows_schema)]
     pub rows: Vec<serde_json::Map<String, Value>>,
-    /// The store version every row was read at.
+    #[doc = " The store version every row was read at."]
     pub snapshot_version: u64,
-    /// The declared markings of each selected column that carries any.
+    #[doc = " The declared markings of each selected column that carries any."]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub field_markings: BTreeMap<String, Vec<String>>,
-    /// The purposes each selected column's program declassifies under.
+    #[doc = " The purposes each selected column's program declassifies under."]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub reveal_purposes: BTreeMap<String, Vec<String>>,
 }
@@ -93,18 +93,18 @@ struct ViewScan {
     revision: Option<(u64, u64)>,
 }
 
-/// Compact typed descriptor replacing the raw `serde_json::Value` object DOM
-/// previously retained in [`ViewIndex`].
+#[doc = " Compact typed descriptor replacing the raw `serde_json::Value` object DOM"]
+#[doc = " previously retained in [`ViewIndex`]."]
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 struct ViewPropertyDescriptor {
     ty: Option<norn_ir::v2::ty::CoreType>,
-    /// `Some(ids)` when valid (empty if omitted), `None` when malformed/unrevealable.
+    #[doc = " `Some(ids)` when valid (empty if omitted), `None` when malformed/unrevealable."]
     markings: Option<Vec<norn_ir::MarkingId>>,
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 struct ViewObjectDescriptor {
-    /// `Some(ids)` when valid (empty if omitted), `None` when malformed/unrevealable.
+    #[doc = " `Some(ids)` when valid (empty if omitted), `None` when malformed/unrevealable."]
     markings: Option<Vec<norn_ir::MarkingId>>,
     properties: BTreeMap<String, ViewPropertyDescriptor>,
 }
@@ -149,8 +149,8 @@ const fn build_object_descriptor(_obj: &Value) -> ViewObjectDescriptor {
     ViewObjectDescriptor
 }
 
-/// Parsed `Norn.view` declarations, object type names, and marking catalog
-/// extracted once per content-addressed definitions pack.
+#[doc = " Parsed `Norn.view` declarations, object type names, and marking catalog"]
+#[doc = " extracted once per content-addressed definitions pack."]
 pub(crate) struct ViewIndex {
     #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     receipt: String,
@@ -294,16 +294,16 @@ impl ViewIndex {
     }
 }
 
-/// Execute view `view_id` for `actor` with at most `limit` rows.
-///
-/// # Errors
-///
-/// `request.invalid` for a limit that is not a number, the opaque read
-/// denial without a verified caller or Population on the view's type,
-/// `view.not_found` for a view the active definitions do not declare,
-/// `view.limit` for a limit outside `1..=maxLimit`, `view.withheld` for a
-/// column the caller's clearance does not reveal, and `view.refused` for a
-/// program that traps or a value outside its column's type.
+#[doc = " Execute view `view_id` for `actor` with at most `limit` rows."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " `request.invalid` for a limit that is not a number, the opaque read"]
+#[doc = " denial without a verified caller or Population on the view's type,"]
+#[doc = " `view.not_found` for a view the active definitions do not declare,"]
+#[doc = " `view.limit` for a limit outside `1..=maxLimit`, `view.withheld` for a"]
+#[doc = " column the caller's clearance does not reveal, and `view.refused` for a"]
+#[doc = " program that traps or a value outside its column's type."]
 #[utoipa::path(get, path = "/v1/views/{viewId}", operation_id = "query_view", params(("viewId" = String, Path, description = "The percent-encoded view id."), ScopeQuery, ("limit" = Option<u32>, Query, description = "At most this many rows, within the view's maxLimit; the view's default when absent.")), responses((status = 200, description = "The view's rows over the caller's readable rows and reveal clearance.", body = NornViewRows), (status = 400, description = "The request was refused as invalid: a malformed limit or path, or a limit outside the view's bounds (`view.limit`).", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied (one opaque document), or a column the caller's clearance does not reveal (`view.withheld`).", body = Refusal), (status = 404, description = "The request was refused: the active definitions declare no such view (`view.not_found`).", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable): the definitions changed between the reads.", body = Refusal), (status = 413, description = "The request was refused: the view's object type exceeds the scan bound.", body = Refusal), (status = 422, description = "The request was refused: the view's program trapped or produced a value outside its column's type (`view.refused`).", body = Refusal), (status = 501, description = "The request was refused: this host executes no views (`view.unavailable`).", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
 pub fn query_view<E: SqlEngine>(
     host: &DevHost<E>,
@@ -609,9 +609,9 @@ fn not_found(view_id: &str) -> Refusal {
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 type ColumnLabels = BTreeMap<String, Vec<String>>;
 
-/// Each selected column's declared markings (the row's and those of every
-/// property it reads) and the purposes its program declassifies under;
-/// columns with none are left out.
+#[doc = " Each selected column's declared markings (the row's and those of every"]
+#[doc = " property it reads) and the purposes its program declassifies under;"]
+#[doc = " columns with none are left out."]
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn column_metadata(view: &ViewIrV2, object: &ViewObjectDescriptor) -> (ColumnLabels, ColumnLabels) {
     let mut markings = BTreeMap::new();
@@ -651,8 +651,8 @@ fn column_metadata(view: &ViewIrV2, object: &ViewObjectDescriptor) -> (ColumnLab
     (markings, purposes)
 }
 
-/// The properties `program` reads into `reads` and the purposes of the
-/// `marking/purpose` rules it declassifies under into `reveals`.
+#[doc = " The properties `program` reads into `reads` and the purposes of the"]
+#[doc = " `marking/purpose` rules it declassifies under into `reveals`."]
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn scan_program(
     program: &CoreProgram,
@@ -719,8 +719,8 @@ fn scan_block(block: &Block, reads: &mut BTreeSet<String>, reveals: &mut BTreeSe
     }
 }
 
-/// Every full `Op::Declassify` rule (`"<marking>/<purpose>"`) referenced by
-/// `view`'s filter or computed columns.
+#[doc = " Every full `Op::Declassify` rule (`\"<marking>/<purpose>\"`) referenced by"]
+#[doc = " `view`'s filter or computed columns."]
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn collect_declassify_rules(view: &ViewIrV2) -> BTreeSet<String> {
     fn walk_block(block: &Block, out: &mut BTreeSet<String>) {

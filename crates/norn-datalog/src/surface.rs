@@ -1,4 +1,4 @@
-//! Ergonomic surface Datalog facade (parser, stratified planner, packed dense evaluator).
+#![doc = " Ergonomic surface Datalog facade (parser, stratified planner, packed dense evaluator)."]
 
 pub use crate::eval_program::{
     Derived, Environment, PreparedProgram, evaluate, evaluate_numbered, evaluate_with_budget,

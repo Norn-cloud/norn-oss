@@ -1,16 +1,16 @@
-//! Interfaces (2026-09-25 §27).
-//!
-//! An [`InterfaceDef`] is a named contract of required properties that
-//! several object types implement (`party.Party`, `commerce.Item`): the unit
-//! Norn Core maps source systems to ("map interfaces, not systems"). An
-//! implementing type declares, or inherits, a property with each required id
-//! whose type narrows the requirement's; the requirement's constraints then
-//! apply to that property too. Likewise each required link id names a link
-//! of the type whose target and cardinality narrow the requirement's
-//!
-//! Interfaces may extend other interfaces. Every rule
-//! (names, conformance, conflicting requirements) is a `norn-checker`
-//! diagnostic, not a decode error.
+#![doc = " Interfaces (2026-09-25 §27)."]
+#![doc = ""]
+#![doc = " An [`InterfaceDef`] is a named contract of required properties that"]
+#![doc = " several object types implement (`party.Party`, `commerce.Item`): the unit"]
+#![doc = " Norn Core maps source systems to (\"map interfaces, not systems\"). An"]
+#![doc = " implementing type declares, or inherits, a property with each required id"]
+#![doc = " whose type narrows the requirement's; the requirement's constraints then"]
+#![doc = " apply to that property too. Likewise each required link id names a link"]
+#![doc = " of the type whose target and cardinality narrow the requirement's"]
+#![doc = ""]
+#![doc = " Interfaces may extend other interfaces. Every rule"]
+#![doc = " (names, conformance, conflicting requirements) is a `norn-checker`"]
+#![doc = " diagnostic, not a decode error."]
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -23,9 +23,9 @@ use super::property::{PropertyConstraints, PropertyType};
 use super::status::ResourceStatus;
 use crate::MarkingId;
 
-/// Qualified name of an interface: the object type name grammar
-/// ([`OBJECT_TYPE_NAME_PATTERN`], `party.Party`). Interfaces and object types
-/// share one name space.
+#[doc = " Qualified name of an interface: the object type name grammar"]
+#[doc = " ([`OBJECT_TYPE_NAME_PATTERN`], `party.Party`). Interfaces and object types"]
+#[doc = " share one name space."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -33,13 +33,13 @@ use crate::MarkingId;
 pub struct InterfaceName(#[schemars(regex(pattern = OBJECT_TYPE_NAME_PATTERN))] pub String);
 
 impl InterfaceName {
-    /// The name as a string slice.
+    #[doc = " The name as a string slice."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// The interface's domain namespace: every segment before the last `.`.
+    #[doc = " The interface's domain namespace: every segment before the last `.`."]
     #[must_use]
     pub fn domain(&self) -> Option<&str> {
         self.0.rsplit_once('.').map(|(domain, _)| domain)
@@ -47,54 +47,54 @@ impl InterfaceName {
 }
 
 crate::members::ir_types! {
-    /// An interface: the properties and links every implementing object type
-    /// has, and the invariants every such object satisfies.
+    #[doc = " An interface: the properties and links every implementing object type"]
+    #[doc = " has, and the invariants every such object satisfies."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct InterfaceDef {
-        /// Unique name, across interfaces and object types.
+        #[doc = " Unique name, across interfaces and object types."]
         pub name: InterfaceName,
-        /// Declared concept role; omission inherits, then defaults to `thing`.
+        #[doc = " Declared concept role; omission inherits, then defaults to `thing`."]
         opt pub role: crate::ConceptRole,
-        /// Parent contracts. All members, constraints, markings and invariants apply.
+        #[doc = " Parent contracts. All members, constraints, markings and invariants apply."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub extends: Vec<InterfaceName>,
-        /// Interfaces mutually exclusive with this one; no interface or object type may inherit both. Omitted when empty.
+        #[doc = " Interfaces mutually exclusive with this one; no interface or object type may inherit both. Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub disjoint_with: Vec<InterfaceName>,
         opt pub description: String,
-        /// The definition's resource status. Omitted means `active`.
+        #[doc = " The definition's resource status. Omitted means `active`."]
         #[serde(default, skip_serializing_if = "ResourceStatus::is_active")]
         pub status: ResourceStatus<InterfaceName>,
-        /// Required properties, in presentation order. Omitted when empty.
+        #[doc = " Required properties, in presentation order. Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub properties: Vec<InterfaceProperty>,
-        /// Required links, in presentation order; their ids are distinct from
-        /// the required property ids. Omitted when empty.
+        #[doc = " Required links, in presentation order; their ids are distinct from"]
+        #[doc = " the required property ids. Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub links: Vec<InterfaceLink>,
-        /// Classification markings inherited by every implementing property.
-        /// Omitted when empty.
+        #[doc = " Classification markings inherited by every implementing property."]
+        #[doc = " Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub markings: Vec<MarkingId>,
-        /// Invariants every implementing object type satisfies, in addition to
-        /// its own and inherited invariants. Omitted when empty.
+        #[doc = " Invariants every implementing object type satisfies, in addition to"]
+        #[doc = " its own and inherited invariants. Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub invariants: Vec<Invariant>,
-        /// Lifecycles every implementing object type and child interface inherits with non-weakening narrowing. Omitted when empty.
+        #[doc = " Lifecycles every implementing object type and child interface inherits with non-weakening narrowing. Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub lifecycles: Vec<Lifecycle>,
-        /// Substructural consumption discipline inherited monotonically by child interfaces and implementers. Omitted when `unrestricted`.
+        #[doc = " Substructural consumption discipline inherited monotonically by child interfaces and implementers. Omitted when `unrestricted`."]
         #[serde(default, skip_serializing_if = "ConsumptionMode::is_unrestricted")]
         pub consumption: ConsumptionMode,
     }
 }
 
 impl InterfaceDef {
-    /// Owners of an admitted contract, parents first, each name once.
-    /// This is a data projection, not admission: missing definitions are
-    /// omitted and repeated names stop traversal. Validate the complete
-    /// artifact set before using the projected contract.
+    #[doc = " Owners of an admitted contract, parents first, each name once."]
+    #[doc = " This is a data projection, not admission: missing definitions are"]
+    #[doc = " omitted and repeated names stop traversal. Validate the complete"]
+    #[doc = " artifact set before using the projected contract."]
     #[must_use]
     pub fn contract_owners<'a>(
         &'a self,
@@ -122,28 +122,28 @@ impl InterfaceDef {
 }
 
 crate::members::ir_types! {
-    /// One required property of an interface: an id, a type an implementing
-    /// property must narrow, and constraints that apply to it.
-    ///
-    /// A requirement has no default and is never `computed`: an interface is a
-    /// read contract, and an implementing type may satisfy it with a stored or a
-    /// computed property.
+    #[doc = " One required property of an interface: an id, a type an implementing"]
+    #[doc = " property must narrow, and constraints that apply to it."]
+    #[doc = ""]
+    #[doc = " A requirement has no default and is never `computed`: an interface is a"]
+    #[doc = " read contract, and an implementing type may satisfy it with a stored or a"]
+    #[doc = " computed property."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct InterfaceProperty {
-        /// Unique id within the interface; never contains `__`.
+        #[doc = " Unique id within the interface; never contains `__`."]
         pub id: PropertyId,
         opt pub description: String,
-        /// The widest type an implementing property may have.
+        #[doc = " The widest type an implementing property may have."]
         #[serde(rename = "type")]
         pub property_type: PropertyType,
-        /// Classification markings required of every implementing property.
-        /// Implementations may add markings but cannot remove these. Omitted when
-        /// empty.
+        #[doc = " Classification markings required of every implementing property."]
+        #[doc = " Implementations may add markings but cannot remove these. Omitted when"]
+        #[doc = " empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub markings: Vec<MarkingId>,
-        /// Constraints every implementing property is held to. Omitted when
-        /// empty.
+        #[doc = " Constraints every implementing property is held to. Omitted when"]
+        #[doc = " empty."]
         #[serde(default, skip_serializing_if = "PropertyConstraints::is_empty")]
         pub constraints: PropertyConstraints,
     }

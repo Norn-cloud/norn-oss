@@ -1,8 +1,8 @@
-//! Native Rust `@norn/authoring/v2` `TypeScript` authoring compilation
-//! backed by `norn-authoring` (`tsrs`, zero Node/Bun/`tsc`).
-//!
-//! All source and relative-import reads run through FD-pinned [`TrustedDir`] handles
-//! under an invocation-wide [`InvocationBudget`] without reopening pathnames.
+#![doc = " Native Rust `@norn/authoring/v2` `TypeScript` authoring compilation"]
+#![doc = " backed by `norn-authoring` (`tsrs`, zero Node/Bun/`tsc`)."]
+#![doc = ""]
+#![doc = " All source and relative-import reads run through FD-pinned [`TrustedDir`] handles"]
+#![doc = " under an invocation-wide [`InvocationBudget`] without reopening pathnames."]
 
 mod output;
 pub(crate) mod v2;
@@ -110,16 +110,16 @@ fn extract_imports_cached(
     relative
 }
 
-/// Shared compilation options for `TypeScript` authoring modules.
+#[doc = " Shared compilation options for `TypeScript` authoring modules."]
 pub(crate) struct TsCompileOptions<'a> {
     pub(crate) org: &'a str,
     pub(crate) env: &'a str,
     pub(crate) boundary_root: Option<&'a Path>,
-    /// Absolute root that absolute source paths are made relative to in `provenance.sourcePath`.
+    #[doc = " Absolute root that absolute source paths are made relative to in `provenance.sourcePath`."]
     pub(crate) provenance_root: Option<&'a Path>,
 }
 
-/// FD-pinned target passed to [`compile_ts_targets`].
+#[doc = " FD-pinned target passed to [`compile_ts_targets`]."]
 pub(crate) enum TsCompileTarget<'a> {
     SingleFile {
         parent_dir: &'a TrustedDir,
@@ -598,7 +598,7 @@ fn run_ts_program_compilation_into(
     Ok(())
 }
 
-/// Compiles `TypeScript` targets and streams each emitted artifact directly into `out` under `budget`.
+#[doc = " Compiles `TypeScript` targets and streams each emitted artifact directly into `out` under `budget`."]
 pub(crate) fn compile_ts_targets_into(
     target: TsCompileTarget<'_>,
     opts: &TsCompileOptions<'_>,
@@ -682,7 +682,7 @@ pub(crate) fn compile_ts_targets_into(
     Ok(())
 }
 
-/// Compiles one `TypeScript` target into a bounded JSON artifact array.
+#[doc = " Compiles one `TypeScript` target into a bounded JSON artifact array."]
 pub(crate) fn compile_ts_targets(
     target: TsCompileTarget<'_>,
     opts: &TsCompileOptions<'_>,

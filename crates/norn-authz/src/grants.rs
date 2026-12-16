@@ -1,12 +1,12 @@
-//! The capability conjunct of the AND rule, evaluated via direct O(1) exact
-//! structural matching in Rust (proven differentially equivalent to lowering
-//! each [`CapabilityGrant`] into Cedar over [`CAPABILITY_SCHEMA`]).
-//!
-//! Every field compares strictly by exact equality: subject, actor kind,
-//! optional agent session (`None` matches only `None`), all five scope
-//! dimensions (`None` matches only `None`), optional commit binding, and
-//! capability membership. Grants are data; they never reach the `AccessIR`
-//! policy set.
+#![doc = " The capability conjunct of the AND rule, evaluated via direct O(1) exact"]
+#![doc = " structural matching in Rust (proven differentially equivalent to lowering"]
+#![doc = " each [`CapabilityGrant`] into Cedar over [`CAPABILITY_SCHEMA`])."]
+#![doc = ""]
+#![doc = " Every field compares strictly by exact equality: subject, actor kind,"]
+#![doc = " optional agent session (`None` matches only `None`), all five scope"]
+#![doc = " dimensions (`None` matches only `None`), optional commit binding, and"]
+#![doc = " capability membership. Grants are data; they never reach the `AccessIR`"]
+#![doc = " policy set."]
 
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -17,8 +17,8 @@ use cedar_policy::{EntityId, EntityTypeName, EntityUid, RestrictedExpression};
 use crate::diag::{AuthzCode, AuthzDiagnostic, AuthzError};
 use crate::request::{ActorKind, CapabilityGrant, CommitBinding, ScopeKey, is_exact_value};
 
-/// The capability schema (Cedar schema syntax). Retained for schema
-/// documentation and differential equivalence verification against Cedar.
+#[doc = " The capability schema (Cedar schema syntax). Retained for schema"]
+#[doc = " documentation and differential equivalence verification against Cedar."]
 pub const CAPABILITY_SCHEMA: &str = "namespace NornCap {
   type Scope = {
     org: String,
@@ -55,8 +55,8 @@ pub const CAPABILITY_SCHEMA: &str = "namespace NornCap {
 }
 ";
 
-/// Index threshold above which [`CompiledGrants`] builds a `(subject, kind)`
-/// hash index for O(1) lookup.
+#[doc = " Index threshold above which [`CompiledGrants`] builds a `(subject, kind)`"]
+#[doc = " hash index for O(1) lookup."]
 const INDEX_THRESHOLD: usize = 4;
 
 #[derive(Debug, Clone)]
@@ -83,15 +83,15 @@ impl ValidatedGrant {
     }
 }
 
-/// A validated, compiled grant set evaluated directly in Rust (~50 ns, zero
-/// per-evaluation allocations).
+#[doc = " A validated, compiled grant set evaluated directly in Rust (~50 ns, zero"]
+#[doc = " per-evaluation allocations)."]
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledGrants {
     grants: Vec<ValidatedGrant>,
     by_subject: Option<HashMap<String, Vec<usize>>>,
 }
 
-/// The capability stage's view of one request.
+#[doc = " The capability stage's view of one request."]
 pub(crate) struct CapabilityQuery<'a> {
     pub(crate) subject_id: &'a str,
     pub(crate) actor_kind: ActorKind,
@@ -101,7 +101,7 @@ pub(crate) struct CapabilityQuery<'a> {
 }
 
 impl CompiledGrants {
-    /// Validate and compile `grants` into a direct O(1) matcher.
+    #[doc = " Validate and compile `grants` into a direct O(1) matcher."]
     pub(crate) fn compile(grants: &[CapabilityGrant]) -> Result<Self, AuthzError> {
         let mut diagnostics = Vec::new();
         let mut validated = Vec::with_capacity(grants.len());
@@ -145,7 +145,7 @@ impl CompiledGrants {
         })
     }
 
-    /// Whether some validated grant matches `(query, scope)` exactly.
+    #[doc = " Whether some validated grant matches `(query, scope)` exactly."]
     pub(crate) fn allows(&self, query: &CapabilityQuery<'_>, scope: &ScopeKey) -> bool {
         if self.grants.is_empty() {
             return false;
@@ -165,8 +165,8 @@ impl CompiledGrants {
     }
 }
 
-/// Evaluate `grants` directly against `(query, scope)` with fail-closed grant
-/// validation matching [`CompiledGrants::compile`] + [`CompiledGrants::allows`].
+#[doc = " Evaluate `grants` directly against `(query, scope)` with fail-closed grant"]
+#[doc = " validation matching [`CompiledGrants::compile`] + [`CompiledGrants::allows`]."]
 pub(crate) fn allows_grants(
     grants: &[CapabilityGrant],
     query: &CapabilityQuery<'_>,
@@ -188,8 +188,8 @@ pub(crate) fn allows_grants(
     })
 }
 
-/// Zero-allocation direct capability grant check for a single unbound,
-/// session-less scoped grant.
+#[doc = " Zero-allocation direct capability grant check for a single unbound,"]
+#[doc = " session-less scoped grant."]
 pub(crate) fn allows_direct_grant(
     subject_id: &str,
     actor_kind: ActorKind,
@@ -227,7 +227,7 @@ pub(crate) fn cached_uid(
     ))
 }
 
-/// A `Norn::Scope`-shaped record of the present dimensions.
+#[doc = " A `Norn::Scope`-shaped record of the present dimensions."]
 pub(crate) fn scope_record(scope: &ScopeKey) -> Option<RestrictedExpression> {
     RestrictedExpression::new_record(scope.dimensions().map(|(name, value)| {
         (

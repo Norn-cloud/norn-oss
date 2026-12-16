@@ -145,8 +145,8 @@ pub fn project_cedar_schema_with_catalog_and_principal_attributes(
     )
 }
 
-/// Project the hosted action policy, including command-only actions whose
-/// resource types come from the rules narrowed to their declared policy.
+#[doc = " Project the hosted action policy, including command-only actions whose"]
+#[doc = " resource types come from the rules narrowed to their declared policy."]
 #[must_use]
 pub fn project_action_policy_schema(
     object_types: &[ObjectTypeDef],

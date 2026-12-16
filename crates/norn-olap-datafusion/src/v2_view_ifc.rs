@@ -1,9 +1,9 @@
-//! Sound information-flow checking for `Op::Declassify` in Tier-2 views.
-//!
-//! A marked input column above raw `clearance` may be read strictly when every
-//! reference to it across the view's projections, aggregates, group-bys,
-//! filter, control flow, and trap sites flows through an authorized
-//! `Op::Declassify` whose rule covers the column's markings.
+#![doc = " Sound information-flow checking for `Op::Declassify` in Tier-2 views."]
+#![doc = ""]
+#![doc = " A marked input column above raw `clearance` may be read strictly when every"]
+#![doc = " reference to it across the view's projections, aggregates, group-bys,"]
+#![doc = " filter, control flow, and trap sites flows through an authorized"]
+#![doc = " `Op::Declassify` whose rule covers the column's markings."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -23,8 +23,8 @@ use crate::snapshot_bus::{
 
 use super::{Program, ViewError};
 
-/// Admit a slice whose columns exceed raw `clearance` strictly when every
-/// reference to those columns flows through an authorized `Op::Declassify`.
+#[doc = " Admit a slice whose columns exceed raw `clearance` strictly when every"]
+#[doc = " reference to those columns flows through an authorized `Op::Declassify`."]
 pub(super) fn resolve_declassified_slice(
     bus: &ArrowSnapshotBus,
     (scope_key, table, view, footprint): (&str, &str, &ViewIrV2, &Footprint),

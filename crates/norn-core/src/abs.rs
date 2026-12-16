@@ -1,8 +1,8 @@
-//! The abstract domain: every value a [`CoreType`] admits, narrowed to the
-//! intervals, lengths and enum members the analyzer can prove. Conformance to a
-//! declared type is defined twice over one table, on abstractions ([`fit`]) and
-//! on values ([`conform`]), so the analyzer predicts every trap the evaluator
-//! raises.
+#![doc = " The abstract domain: every value a [`CoreType`] admits, narrowed to the"]
+#![doc = " intervals, lengths and enum members the analyzer can prove. Conformance to a"]
+#![doc = " declared type is defined twice over one table, on abstractions ([`fit`]) and"]
+#![doc = " on values ([`conform`]), so the analyzer predicts every trap the evaluator"]
+#![doc = " raises."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +14,7 @@ use crate::compiled::CompiledType;
 use crate::num::{self, MAX_MANTISSA, MAX_SCALE, Num};
 use crate::value::{DATE_MAX, DATE_MIN, Date, Dec, Value};
 
-/// An over-approximation of the values one program point can hold.
+#[doc = " An over-approximation of the values one program point can hold."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Abs {
     Bool,
@@ -22,7 +22,7 @@ pub enum Abs {
         lo: i64,
         hi: i64,
     },
-    /// Mantissas in `lo..=hi` at `scale`, of `unit` when it is a quantity.
+    #[doc = " Mantissas in `lo..=hi` at `scale`, of `unit` when it is a quantity."]
     Dec {
         scale: u8,
         lo: i128,
@@ -52,7 +52,7 @@ pub enum Abs {
     Json,
 }
 
-/// A runtime conformance failure: a trap, or a value of the wrong shape.
+#[doc = " A runtime conformance failure: a trap, or a value of the wrong shape."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fault {
     Trap(TrapKind),
@@ -106,12 +106,12 @@ pub(crate) fn dec_target(ty: &CoreType) -> Option<(&DecimalTy, Option<&UnitRef>)
 }
 
 impl Abs {
-    /// Every value `ty` admits.
-    ///
-    /// # Errors
-    ///
-    /// A message when `ty` is ill-formed: an empty range or enum, or a
-    /// decimal bound that is malformed or finer than its scale.
+    #[doc = " Every value `ty` admits."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " A message when `ty` is ill-formed: an empty range or enum, or a"]
+    #[doc = " decimal bound that is malformed or finer than its scale."]
     pub fn of(ty: &CoreType) -> Result<Self, String> {
         Ok(match ty {
             CoreType::Bool => Self::Bool,
@@ -168,7 +168,7 @@ impl Abs {
         })
     }
 
-    /// Whether `value` is one of the values this abstraction admits.
+    #[doc = " Whether `value` is one of the values this abstraction admits."]
     #[must_use]
     pub fn contains(&self, value: &Value) -> bool {
         let limits = norn_ir::ValueLimits::DEFAULT;
@@ -220,19 +220,19 @@ impl Abs {
         traps
     }
 
-    /// The fuel one structural walk of a value of this shape costs.
+    #[doc = " The fuel one structural walk of a value of this shape costs."]
     #[must_use]
     pub fn weight(&self) -> u64 {
         let (nodes, text) = self.walk_cost();
         nodes.saturating_add(text)
     }
 
-    /// Keep structural work separate from the extra unit per 64 text bytes.
-    /// A list shares one canonical byte limit across all of its descendants.
-    /// NFC can shrink the original text. Each normalized UTF-8 byte accounts
-    /// for at most two decomposed scalars (ASCII is stable, other scalars
-    /// occupy at least two bytes and decompose to at most four). Each original
-    /// scalar contributes at least one of those and occupies at most four bytes.
+    #[doc = " Keep structural work separate from the extra unit per 64 text bytes."]
+    #[doc = " A list shares one canonical byte limit across all of its descendants."]
+    #[doc = " NFC can shrink the original text. Each normalized UTF-8 byte accounts"]
+    #[doc = " for at most two decomposed scalars (ASCII is stable, other scalars"]
+    #[doc = " occupy at least two bytes and decompose to at most four). Each original"]
+    #[doc = " scalar contributes at least one of those and occupies at most four bytes."]
     fn walk_cost(&self) -> (u64, u64) {
         match self {
             Self::Text { max_bytes } => (1, u64::from(*max_bytes).checked_div(64).unwrap_or(0)),
@@ -273,7 +273,7 @@ impl Abs {
         }
     }
 
-    /// The numeric interval as mantissas at a scale, if numeric.
+    #[doc = " The numeric interval as mantissas at a scale, if numeric."]
     pub(crate) fn interval(&self) -> Option<(Num, Num)> {
         match self {
             Self::Int { lo, hi } => Some((
@@ -321,7 +321,7 @@ impl Abs {
         }
     }
 
-    /// The least abstraction over both, when they share a shape.
+    #[doc = " The least abstraction over both, when they share a shape."]
     pub(crate) fn join(&self, other: &Self) -> Option<Self> {
         Some(match (self, other) {
             (Self::Int { lo, hi }, Self::Int { lo: lo2, hi: hi2 }) => Self::Int {
@@ -392,8 +392,8 @@ impl Abs {
     }
 }
 
-/// The interval `[lo, hi]` of a numeric fit, recording an overflow and
-/// clamping when it leaves `[min, max]`.
+#[doc = " The interval `[lo, hi]` of a numeric fit, recording an overflow and"]
+#[doc = " clamping when it leaves `[min, max]`."]
 fn clamp(
     (lo, hi): (i128, i128),
     (min, max): (i128, i128),
@@ -435,8 +435,8 @@ pub(crate) fn clamp_dec(
     }
 }
 
-/// Narrow `[lo, hi]` to the declared `[min, max]`, recording `kind` when some
-/// value falls outside it.
+#[doc = " Narrow `[lo, hi]` to the declared `[min, max]`, recording `kind` when some"]
+#[doc = " value falls outside it."]
 fn within<T: Ord + Copy>(
     (lo, hi): (T, T),
     (min, max): (T, T),
@@ -498,12 +498,12 @@ fn fit_dec(
     })
 }
 
-/// The abstraction of `inferred` after conforming to the declared `ty`, with
-/// every trap conformance may raise.
-///
-/// # Errors
-///
-/// A message when `inferred` cannot have type `ty`.
+#[doc = " The abstraction of `inferred` after conforming to the declared `ty`, with"]
+#[doc = " every trap conformance may raise."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " A message when `inferred` cannot have type `ty`."]
 pub(crate) fn fit(
     inferred: &Abs,
     ty: &CoreType,
@@ -594,7 +594,7 @@ pub(crate) fn fit(
     })
 }
 
-/// Check text byte and scalar limits against a pre-computed `byte_cap`.
+#[doc = " Check text byte and scalar limits against a pre-computed `byte_cap`."]
 #[inline]
 pub(crate) fn check_text_limits(text: &str, byte_cap: u64) -> bool {
     let limits = norn_ir::ValueLimits::DEFAULT;
@@ -606,7 +606,7 @@ pub(crate) fn check_text_limits(text: &str, byte_cap: u64) -> bool {
     })
 }
 
-/// `value` conformed to the compiled `ty`: rescaled, wrapped, or trapped.
+#[doc = " `value` conformed to the compiled `ty`: rescaled, wrapped, or trapped."]
 pub(crate) fn conform(value: Value, ty: &CompiledType) -> Result<Value, Fault> {
     if let CompiledType::Dec {
         scale,
@@ -719,8 +719,8 @@ fn i128_canonical_bytes(value: i128) -> u64 {
     u64::from(value < 0).saturating_add(u128_digits(value.unsigned_abs()))
 }
 
-/// Exact Norn1 canonical byte length of a [`Dec`], matching
-/// `norn_canonical::serialize_json` without allocating any strings.
+#[doc = " Exact Norn1 canonical byte length of a [`Dec`], matching"]
+#[doc = " `norn_canonical::serialize_json` without allocating any strings."]
 fn dec_canonical_bytes(dec: Dec) -> u64 {
     let mantissa = dec.mantissa();
     if mantissa == 0 {
@@ -744,7 +744,7 @@ fn dec_canonical_bytes(dec: Dec) -> u64 {
     sign_len.saturating_add(body)
 }
 
-/// Exact Norn1 JSON-quoted byte length of an already-NFC UTF-8 string.
+#[doc = " Exact Norn1 JSON-quoted byte length of an already-NFC UTF-8 string."]
 fn escaped_string_bytes(text: &str) -> u64 {
     let mut len = u64::try_from(text.len())
         .unwrap_or(u64::MAX)
@@ -877,21 +877,21 @@ pub(crate) fn core_list_bytes_within(items: &[Value], max_bytes: u64) -> bool {
     core_list_bytes_acc(items, 0, &mut acc, Some(max_bytes)).is_some()
 }
 
-/// Measure one list element at depth 1 (inside its enclosing list) and deduct
-/// its exact Norn1 canonical byte length from `remaining`.
+#[doc = " Measure one list element at depth 1 (inside its enclosing list) and deduct"]
+#[doc = " its exact Norn1 canonical byte length from `remaining`."]
 pub(crate) fn core_item_bytes_within(item: &Value, remaining: u64) -> Option<u64> {
     let mut acc = 0_u64;
     core_value_bytes_acc(item, 1, &mut acc, Some(remaining))?;
     remaining.checked_sub(acc)
 }
 
-/// Whether conforming a value in `inferred` to `ty` can produce a larger
-/// canonical JSON encoding than the input value already has.
-///
-/// Every value already contained in an `Abs::List` satisfies
-/// `hard_collection_max_canonical_bytes`, so re-conforming an existing list
-/// cannot overflow the canonical byte cap unless element conformance can
-/// expand an element (such as decimal rescaling).
+#[doc = " Whether conforming a value in `inferred` to `ty` can produce a larger"]
+#[doc = " canonical JSON encoding than the input value already has."]
+#[doc = ""]
+#[doc = " Every value already contained in an `Abs::List` satisfies"]
+#[doc = " `hard_collection_max_canonical_bytes`, so re-conforming an existing list"]
+#[doc = " cannot overflow the canonical byte cap unless element conformance can"]
+#[doc = " expand an element (such as decimal rescaling)."]
 fn conform_may_grow_canonical_bytes(inferred: &Abs, ty: &CoreType) -> bool {
     if let Some((target, _)) = dec_target(ty) {
         return !matches!(inferred, Abs::Dec { scale, .. } if *scale == target.scale);

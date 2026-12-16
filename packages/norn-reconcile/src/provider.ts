@@ -1,17 +1,9 @@
-/**
- * Resource provider contract, dual-mode (`local` / `live`) routing, legacy alias resolution,
- * and `ProviderRegistry` Effect service.
- */
 import { Context, Data, Effect, Layer, Option } from "effect"
 import type { BindingEntry, Diff } from "./diff.ts"
 import type { FQN } from "./fqn.ts"
 import type { UnownedValue, UnresolvedMarker } from "./policies.ts"
 import type { ProviderMode } from "./state.ts"
 
-/**
- * Raised at plan time when a persisted state row references a resource type with no
- * registered provider (or alias). Refuses to proceed so physical resources are never stranded.
- */
 export class MissingProviderError extends Data.TaggedError("MissingProviderError")<{
   readonly resourceType: string
   readonly fqn: FQN
@@ -28,17 +20,11 @@ export function missingProviderError(resourceType: string, fqn: FQN): MissingPro
   })
 }
 
-/**
- * A started deletion that the external provider cannot finish synchronously.
- * During replacement GC, the old generation stays in state and is retried on the next apply;
- * during explicit destroy or orphan delete, this fails the operation.
- */
 export class DeleteInProgress extends Data.TaggedError("DeleteInProgress")<{
   readonly fqn?: FQN | undefined
   readonly message: string
 }> {}
 
-/** Raised when a read-only `lookup` targets a resource already managed by this stack. */
 export class LookupOfManagedResourceError extends Data.TaggedError("LookupOfManagedResourceError")<{
   readonly fqn: FQN
   readonly resourceType: string
@@ -60,19 +46,15 @@ export interface DiffInput<P = Record<string, unknown>, A = Record<string, unkno
   readonly output: A
   readonly oldBindings: readonly BindingEntry[]
   readonly newBindings: readonly BindingEntry[]
-  /** True when `--force` is active so providers can still emit stable attributes on NoopDiff. */
   readonly force?: boolean | undefined
 }
 
 export interface ReconcileInput<P = Record<string, unknown>, A = Record<string, unknown>>
   extends ProviderCallMeta {
   readonly news: P
-  /** `undefined` on initial create, post-adoption reconcile, and replacement create. */
   readonly olds: P | undefined
-  /** Prior live attributes (`undefined` on fresh create; precreate stub or observed attr otherwise). */
   readonly output: A | undefined
   readonly bindings: readonly BindingEntry[]
-  /** True when the resource carries `RemovalPolicy: "protect"`. */
   readonly protected: boolean
   readonly op: "create" | "update"
 }
@@ -117,15 +99,10 @@ export interface ProviderService<
   A extends Record<string, unknown> = Record<string, unknown>,
   E = unknown,
 > {
-  /** Canonical resource type string (e.g. `"polar:product"`, `"cloudflare:r2-bucket"`). */
   readonly type: string
-  /** Legacy type names migrated seamlessly to this provider without replacing physical resources. */
   readonly aliases?: readonly string[] | undefined
-  /** Schema/provider version stamped onto persisted state rows. */
   readonly version?: number | undefined
-  /** Attribute keys guaranteed stable across updates unless overridden by `diff.stables`. */
   readonly stables?: readonly string[] | undefined
-  /** Dual-mode variants (`local` emulator vs `live` cloud); omitted for mode-agnostic providers. */
   readonly modes?: {
     readonly local: Effect.Effect<ProviderService<P, A, E>>
     readonly live: Effect.Effect<ProviderService<P, A, E>>
@@ -169,7 +146,6 @@ export class ProviderRegistry extends Context.Service<
   ProviderRegistryShape
 >()("@norn/reconcile/ProviderRegistry") {}
 
-/** Resolve a concrete provider variant for `mode` (or the registration itself if mode-agnostic). */
 export function resolveProviderForMode(
   service: AnyProviderService,
   mode: ProviderMode | undefined,
@@ -180,7 +156,6 @@ export function resolveProviderForMode(
   return Effect.succeed(service)
 }
 
-/** Build a `ProviderRegistry` from a list of providers (supporting canonical types and `aliases`). */
 export function makeProviderRegistry(
   providers: readonly AnyProviderService[],
 ): ProviderRegistryShape {
@@ -220,14 +195,12 @@ export function makeProviderRegistry(
   }
 }
 
-/** Provide a `ProviderRegistry` Layer from a list of typed providers. */
 export function ProviderRegistryLayer(
   providers: readonly AnyProviderService[],
 ): Layer.Layer<ProviderRegistry> {
   return Layer.succeed(ProviderRegistry, makeProviderRegistry(providers))
 }
 
-/** Helper to define a strongly-typed `ProviderService` widened cleanly to `AnyProviderService`. */
 export function defineProvider<
   P,
   A extends Record<string, unknown>,

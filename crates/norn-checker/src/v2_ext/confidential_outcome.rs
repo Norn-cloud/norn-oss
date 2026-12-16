@@ -1,15 +1,15 @@
-//! Static non-interference checks for confidential atomic action outcomes.
-//!
-//! When a typed v2 action declares `confidentialOutcome`, its commit-versus-refusal
-//! bit (`commit_pc`) may flow into that declared trusted label `L_out` instead of
-//! being forced public — provided:
-//! 1. `L_out` is non-public, trusted, and declares only known catalog markings.
-//! 2. `commit_pc <= L_out` (so untrusted sources still require `Norn.endorse`, and
-//!    no marking outside `L_out` may decide commit vs refusal).
-//! 3. Every observable effect whose execution depends on commit vs refusal (state
-//!    writes, lifecycle transitions, claim consumption/creation, links, owned rows,
-//!    transfers) is protected at `>= L_out`, and no external command, timer, receipt
-//!    consumption, or naming-series counter depends on the marked branch.
+#![doc = " Static non-interference checks for confidential atomic action outcomes."]
+#![doc = ""]
+#![doc = " When a typed v2 action declares `confidentialOutcome`, its commit-versus-refusal"]
+#![doc = " bit (`commit_pc`) may flow into that declared trusted label `L_out` instead of"]
+#![doc = " being forced public — provided:"]
+#![doc = " 1. `L_out` is non-public, trusted, and declares only known catalog markings."]
+#![doc = " 2. `commit_pc <= L_out` (so untrusted sources still require `Norn.endorse`, and"]
+#![doc = "    no marking outside `L_out` may decide commit vs refusal)."]
+#![doc = " 3. Every observable effect whose execution depends on commit vs refusal (state"]
+#![doc = "    writes, lifecycle transitions, claim consumption/creation, links, owned rows,"]
+#![doc = "    transfers) is protected at `>= L_out`, and no external command, timer, receipt"]
+#![doc = "    consumption, or naming-series counter depends on the marked branch."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,7 +21,7 @@ use serde_json::Value;
 use super::flow_text::{blame, release};
 use super::{Program, SLOT, Sink, Site, World, array, at, codes};
 
-/// Accumulated commit-PC state across all programs of one action.
+#[doc = " Accumulated commit-PC state across all programs of one action."]
 #[derive(Default)]
 pub(super) struct ActionIfc {
     pub(super) deciders: Vec<LabelExpr>,
@@ -99,9 +99,9 @@ pub(super) fn report_findings(
     }
 }
 
-/// Resolve and validate `action.confidentialOutcome`, returning `Ok(None)` when
-/// absent/empty (public outcome), `Ok(Some(label))` when valid, or `Err(())`
-/// after recording a `v2.ifc.flow` diagnostic (fail-closed).
+#[doc = " Resolve and validate `action.confidentialOutcome`, returning `Ok(None)` when"]
+#[doc = " absent/empty (public outcome), `Ok(Some(label))` when valid, or `Err(())`"]
+#[doc = " after recording a `v2.ifc.flow` diagnostic (fail-closed)."]
 pub(super) fn resolve(
     world: &World,
     site: &mut Site<'_>,
@@ -176,7 +176,7 @@ pub(super) fn resolve(
     Ok(Some(label))
 }
 
-/// Aggregated commit-PC decision facts across every program of an action.
+#[doc = " Aggregated commit-PC decision facts across every program of an action."]
 pub(super) struct CommitDecision<'a> {
     pub(super) action_id: &'a str,
     pub(super) ext: &'a Value,
@@ -189,8 +189,8 @@ pub(super) struct CommitDecision<'a> {
     pub(super) laws: &'a [(String, LabelSet)],
 }
 
-/// Verify that `commit_pc` flows into `l_out` and that every effect of `action`
-/// is protected at `>= l_out`.
+#[doc = " Verify that `commit_pc` flows into `l_out` and that every effect of `action`"]
+#[doc = " is protected at `>= l_out`."]
 pub(super) fn check_action(world: &World, site: &mut Site<'_>, decision: CommitDecision<'_>) {
     let CommitDecision {
         action_id,

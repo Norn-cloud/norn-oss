@@ -1,4 +1,4 @@
-//! Portable repository manifest, pack-layer metadata, and push policy judge contracts.
+#![doc = " Portable repository manifest, pack-layer metadata, and push policy judge contracts."]
 
 use std::collections::BTreeMap;
 
@@ -9,61 +9,61 @@ use super::hash::{GitHashFormat, GitOid, sha256_hex};
 use super::pack::{PackLayerIndex, PackObjectEntry};
 use super::pktline::validate_ref_name;
 
-/// Canonical format identifier for [`GitRepoManifest`].
+#[doc = " Canonical format identifier for [`GitRepoManifest`]."]
 pub const GIT_MANIFEST_FORMAT: &str = "norn.git.manifest/1";
 
-/// Default symbolic `HEAD` target for newly initialized repositories.
+#[doc = " Default symbolic `HEAD` target for newly initialized repositories."]
 pub const DEFAULT_HEAD_REF: &str = "refs/heads/main";
 
-/// Metadata and byte-range index for one immutable pack layer in object storage.
+#[doc = " Metadata and byte-range index for one immutable pack layer in object storage."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PackLayerMeta {
-    /// Deterministic content-derived layer identifier.
+    #[doc = " Deterministic content-derived layer identifier."]
     pub layer_id: String,
-    /// LSM tier (`0` for fresh push layers, `1` for compacted layers).
+    #[doc = " LSM tier (`0` for fresh push layers, `1` for compacted layers)."]
     pub level: u8,
-    /// Full object-store key pointing to the immutable `.pack` blob.
+    #[doc = " Full object-store key pointing to the immutable `.pack` blob."]
     pub object_path: String,
-    /// Expected lowercase `SHA-256` hex digest of the complete `.pack` blob.
+    #[doc = " Expected lowercase `SHA-256` hex digest of the complete `.pack` blob."]
     pub whole_sha256: String,
-    /// Total byte length of the immutable `.pack` blob.
+    #[doc = " Total byte length of the immutable `.pack` blob."]
     pub total_bytes: u64,
-    /// Number of unique Git objects contained in this pack layer.
+    #[doc = " Number of unique Git objects contained in this pack layer."]
     pub object_count: u64,
-    /// Byte-range object index enabling `O(1)` verified range reads.
+    #[doc = " Byte-range object index enabling `O(1)` verified range reads."]
     pub index: PackLayerIndex,
 }
 
-/// CAS-versioned repository manifest uniting refs and immutable LSM pack layers.
+#[doc = " CAS-versioned repository manifest uniting refs and immutable LSM pack layers."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GitRepoManifest {
-    /// Format identifier (`norn.git.manifest/1`).
+    #[doc = " Format identifier (`norn.git.manifest/1`)."]
     pub format: String,
-    /// Monotonically increasing manifest generation (`0` before first commit).
+    #[doc = " Monotonically increasing manifest generation (`0` before first commit)."]
     pub generation: u64,
-    /// `SHA-256` hex digest of the immediately preceding manifest bytes, if any.
+    #[doc = " `SHA-256` hex digest of the immediately preceding manifest bytes, if any."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_manifest_sha256: Option<String>,
-    /// Owning organization identifier.
+    #[doc = " Owning organization identifier."]
     pub org_id: String,
-    /// Owning environment identifier.
+    #[doc = " Owning environment identifier."]
     pub environment_id: String,
-    /// Repository identifier.
+    #[doc = " Repository identifier."]
     pub repo_id: String,
-    /// Git object digest format (`sha1` or `sha256`).
+    #[doc = " Git object digest format (`sha1` or `sha256`)."]
     pub hash_format: GitHashFormat,
-    /// Default branch reference advertised as `HEAD` when present.
+    #[doc = " Default branch reference advertised as `HEAD` when present."]
     pub head_ref: String,
-    /// Current ref table mapping ref names to lowercase hex OIDs.
+    #[doc = " Current ref table mapping ref names to lowercase hex OIDs."]
     pub refs: BTreeMap<String, String>,
-    /// Active immutable pack layers ordered from oldest to newest.
+    #[doc = " Active immutable pack layers ordered from oldest to newest."]
     pub layers: Vec<PackLayerMeta>,
 }
 
 impl GitRepoManifest {
-    /// Create an empty genesis manifest (`generation == 0`) for a repository.
+    #[doc = " Create an empty genesis manifest (`generation == 0`) for a repository."]
     #[must_use]
     pub fn empty(
         org_id: impl Into<String>,
@@ -86,26 +86,26 @@ impl GitRepoManifest {
         }
     }
 
-    /// Encode this manifest into canonical JSON bytes.
+    #[doc = " Encode this manifest into canonical JSON bytes."]
     pub fn canonical_bytes(&self) -> Result<Vec<u8>, GitLakeError> {
         let json = crate::codec::canonical_json(self)
             .map_err(|err| GitLakeError::Manifest(err.to_string()))?;
         Ok(json.into_bytes())
     }
 
-    /// Compute the `SHA-256` hex digest of this manifest's canonical JSON bytes.
+    #[doc = " Compute the `SHA-256` hex digest of this manifest's canonical JSON bytes."]
     pub fn sha256(&self) -> Result<String, GitLakeError> {
         Ok(sha256_hex(&self.canonical_bytes()?))
     }
 
-    /// Parse and validate a [`GitRepoManifest`] from raw JSON bytes.
+    #[doc = " Parse and validate a [`GitRepoManifest`] from raw JSON bytes."]
     pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, GitLakeError> {
         let manifest: Self = serde_json::from_slice(bytes)?;
         manifest.validate()?;
         Ok(manifest)
     }
 
-    /// Validate structural invariants, tenant/repo path segments, refs, and pack layer paths.
+    #[doc = " Validate structural invariants, tenant/repo path segments, refs, and pack layer paths."]
     pub fn validate(&self) -> Result<(), GitLakeError> {
         if self.format != GIT_MANIFEST_FORMAT {
             return Err(GitLakeError::Manifest(format!(
@@ -148,7 +148,7 @@ impl GitRepoManifest {
         Ok(())
     }
 
-    /// Locate an object's layer metadata and byte-range index entry, searching newest layers first.
+    #[doc = " Locate an object's layer metadata and byte-range index entry, searching newest layers first."]
     #[must_use]
     pub fn find_object(&self, oid: &GitOid) -> Option<(&PackLayerMeta, &PackObjectEntry)> {
         let key = oid.as_str();
@@ -160,13 +160,13 @@ impl GitRepoManifest {
         None
     }
 
-    /// Returns `true` if any active pack layer indexes `oid`.
+    #[doc = " Returns `true` if any active pack layer indexes `oid`."]
     #[must_use]
     pub fn contains_object(&self, oid: &GitOid) -> bool {
         self.find_object(oid).is_some()
     }
 
-    /// Parse all stored ref entries into validated [`GitOid`] values.
+    #[doc = " Parse all stored ref entries into validated [`GitOid`] values."]
     pub fn parsed_refs(&self) -> Result<BTreeMap<String, GitOid>, GitLakeError> {
         let mut out = BTreeMap::new();
         for (name, oid_hex) in &self.refs {
@@ -176,53 +176,53 @@ impl GitRepoManifest {
     }
 }
 
-/// A single requested ref transition submitted to [`PushPolicyJudge`].
+#[doc = " A single requested ref transition submitted to [`PushPolicyJudge`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RefUpdateIntent {
-    /// Target reference name (for example `refs/heads/main`).
+    #[doc = " Target reference name (for example `refs/heads/main`)."]
     pub ref_name: String,
-    /// Previous OID expected by the client (zero OID for creation).
+    #[doc = " Previous OID expected by the client (zero OID for creation)."]
     pub old_oid: GitOid,
-    /// Proposed new OID (zero OID for deletion).
+    #[doc = " Proposed new OID (zero OID for deletion)."]
     pub new_oid: GitOid,
 }
 
-/// Policy evaluation request constructed prior to writing pack layers or advancing refs.
+#[doc = " Policy evaluation request constructed prior to writing pack layers or advancing refs."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PushJudgmentRequest {
-    /// Owning organization identifier.
+    #[doc = " Owning organization identifier."]
     pub org_id: String,
-    /// Owning environment identifier.
+    #[doc = " Owning environment identifier."]
     pub environment_id: String,
-    /// Repository identifier.
+    #[doc = " Repository identifier."]
     pub repo_id: String,
-    /// Authenticated principal attempting the push.
+    #[doc = " Authenticated principal attempting the push."]
     pub actor: String,
-    /// Atomic list of requested ref updates in this push.
+    #[doc = " Atomic list of requested ref updates in this push."]
     pub updates: Vec<RefUpdateIntent>,
 }
 
-/// Decision returned by [`PushPolicyJudge`] for a push batch.
+#[doc = " Decision returned by [`PushPolicyJudge`] for a push batch."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PushPolicyDecision {
-    /// Whether the push is permitted to mutate repository refs.
+    #[doc = " Whether the push is permitted to mutate repository refs."]
     pub allowed: bool,
-    /// Optional structured refusal code when `allowed` is `false`.
+    #[doc = " Optional structured refusal code when `allowed` is `false`."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal_code: Option<String>,
-    /// Optional human-readable refusal explanation returned in Git `report-status`.
+    #[doc = " Optional human-readable refusal explanation returned in Git `report-status`."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Optional governance receipt hash recording the policy decision.
+    #[doc = " Optional governance receipt hash recording the policy decision."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt_hash: Option<String>,
 }
 
 impl PushPolicyDecision {
-    /// Construct an allow verdict with an optional governance receipt digest.
+    #[doc = " Construct an allow verdict with an optional governance receipt digest."]
     #[must_use]
     pub const fn allow(receipt_hash: Option<String>) -> Self {
         Self {
@@ -233,7 +233,7 @@ impl PushPolicyDecision {
         }
     }
 
-    /// Construct a denial verdict carrying a refusal code and explanation.
+    #[doc = " Construct a denial verdict carrying a refusal code and explanation."]
     #[must_use]
     pub fn deny(refusal_code: impl Into<String>, reason: impl Into<String>) -> Self {
         Self {
@@ -245,13 +245,13 @@ impl PushPolicyDecision {
     }
 }
 
-/// Governance hook evaluated before a `receive-pack` mutates refs or publishes pack layers.
+#[doc = " Governance hook evaluated before a `receive-pack` mutates refs or publishes pack layers."]
 pub trait PushPolicyJudge: Send + Sync {
-    /// Evaluate whether `req` is permitted to proceed atomically.
+    #[doc = " Evaluate whether `req` is permitted to proceed atomically."]
     fn judge_push(&self, req: &PushJudgmentRequest) -> Result<PushPolicyDecision, GitLakeError>;
 }
 
-/// Permissive [`PushPolicyJudge`] allowing every push without restriction.
+#[doc = " Permissive [`PushPolicyJudge`] allowing every push without restriction."]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AllowAllPushPolicy;
 
@@ -261,36 +261,36 @@ impl PushPolicyJudge for AllowAllPushPolicy {
     }
 }
 
-/// Result of handling a Smart HTTP `git-receive-pack` request.
+#[doc = " Result of handling a Smart HTTP `git-receive-pack` request."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivePackOutcome {
-    /// Whether the ref updates were committed to the CAS manifest.
+    #[doc = " Whether the ref updates were committed to the CAS manifest."]
     pub applied: bool,
-    /// Repository manifest generation after processing the push.
+    #[doc = " Repository manifest generation after processing the push."]
     pub generation: u64,
-    /// Newly published L0 pack layer identifier, if any new objects were uploaded.
+    #[doc = " Newly published L0 pack layer identifier, if any new objects were uploaded."]
     pub layer_id: Option<String>,
-    /// Ref names updated when `applied` is `true`.
+    #[doc = " Ref names updated when `applied` is `true`."]
     pub updated_refs: Vec<String>,
-    /// Verdict produced by [`PushPolicyJudge`].
+    #[doc = " Verdict produced by [`PushPolicyJudge`]."]
     pub decision: PushPolicyDecision,
-    /// Wire-ready Git `report-status` `pkt-line` response body.
+    #[doc = " Wire-ready Git `report-status` `pkt-line` response body."]
     pub response_bytes: Vec<u8>,
 }
 
-/// Summary of an LSM compaction merging L0 pack layers into a single deduplicated L1 layer.
+#[doc = " Summary of an LSM compaction merging L0 pack layers into a single deduplicated L1 layer."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompactionOutcome {
-    /// Number of L0 layers merged and retired from the manifest.
+    #[doc = " Number of L0 layers merged and retired from the manifest."]
     pub compacted_layer_count: u64,
-    /// Layer identifier of the newly published L1 pack layer.
+    #[doc = " Layer identifier of the newly published L1 pack layer."]
     pub new_layer_id: String,
-    /// Number of unique objects written to the L1 pack layer.
+    #[doc = " Number of unique objects written to the L1 pack layer."]
     pub object_count: u64,
-    /// Total byte length of the new L1 pack layer.
+    #[doc = " Total byte length of the new L1 pack layer."]
     pub total_bytes: u64,
-    /// New CAS manifest generation after compaction.
+    #[doc = " New CAS manifest generation after compaction."]
     pub generation: u64,
 }
 

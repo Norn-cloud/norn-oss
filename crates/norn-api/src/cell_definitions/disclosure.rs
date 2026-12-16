@@ -1,4 +1,4 @@
-//! Retained question and dashboard disclosure checks for definitions changes.
+#![doc = " Retained question and dashboard disclosure checks for definitions changes."]
 
 use norn_cell::{HostStore, engine::SqlEngine};
 use norn_ir::ArtifactEnvelope;

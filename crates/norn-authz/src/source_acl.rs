@@ -1,14 +1,14 @@
-//! Strictest-wins source-ACL intersection:
-//! `EffectiveAccess(p, r) = MappedSourceACL(p, r) ∩ NornOntologyAuthz(p, r)`.
-//!
-//! A [`SourceAclDirectory`] is one tenant's admitted
-//! [`SourceAclMapping`]: exact `(connectorId, externalId)` bindings to Norn
-//! principals and groups, the current Norn group memberships, and ACL
-//! invalidations received from delta sync or webhooks. [`SourceAclDirectory::decide`]
-//! evaluates one mirrored [`SourceAclEnvelope`] and fails closed on every
-//! unknown, malformed, unmapped, stale, or revoked input; [`effective_access`]
-//! then intersects that verdict with Norn's own decision and the markings the
-//! principal has cleared, so ingest can never widen access beyond either side.
+#![doc = " Strictest-wins source-ACL intersection:"]
+#![doc = " `EffectiveAccess(p, r) = MappedSourceACL(p, r) ∩ NornOntologyAuthz(p, r)`."]
+#![doc = ""]
+#![doc = " A [`SourceAclDirectory`] is one tenant's admitted"]
+#![doc = " [`SourceAclMapping`]: exact `(connectorId, externalId)` bindings to Norn"]
+#![doc = " principals and groups, the current Norn group memberships, and ACL"]
+#![doc = " invalidations received from delta sync or webhooks. [`SourceAclDirectory::decide`]"]
+#![doc = " evaluates one mirrored [`SourceAclEnvelope`] and fails closed on every"]
+#![doc = " unknown, malformed, unmapped, stale, or revoked input; [`effective_access`]"]
+#![doc = " then intersects that verdict with Norn's own decision and the markings the"]
+#![doc = " principal has cleared, so ingest can never widen access beyond either side."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,63 +18,63 @@ use norn_ir::mapping::source_acl::{
     valid_external_id, valid_sensitivity_label,
 };
 
-/// The access a principal requests on a mirrored record.
+#[doc = " The access a principal requests on a mirrored record."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceAclAccess {
-    /// Granted to owners, writers, and readers.
+    #[doc = " Granted to owners, writers, and readers."]
     Read,
-    /// Granted to owners and writers.
+    #[doc = " Granted to owners and writers."]
     Write,
-    /// Granted to owners only.
+    #[doc = " Granted to owners only."]
     Own,
 }
 
-/// Why the mirrored source ACL denies. Every variant is a fail-closed deny.
+#[doc = " Why the mirrored source ACL denies. Every variant is a fail-closed deny."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceAclDenyReason {
-    /// The mapping itself is not admissible (invalid or duplicate binding,
-    /// out-of-bounds TTL).
+    #[doc = " The mapping itself is not admissible (invalid or duplicate binding,"]
+    #[doc = " out-of-bounds TTL)."]
     InvalidMapping,
-    /// The envelope was synced through another connector or source system.
+    #[doc = " The envelope was synced through another connector or source system."]
     ConnectorMismatch,
-    /// The envelope is malformed: empty object id or version, a public or
-    /// invalid entry, an out-of-bounds TTL, or a sync time in the future.
+    #[doc = " The envelope is malformed: empty object id or version, a public or"]
+    #[doc = " invalid entry, an out-of-bounds TTL, or a sync time in the future."]
     Malformed,
-    /// The envelope names no owner, reader, or writer.
+    #[doc = " The envelope names no owner, reader, or writer."]
     MissingAcl,
-    /// An entry has no reviewed binding, or a containing group binds to a
-    /// principal.
+    #[doc = " An entry has no reviewed binding, or a containing group binds to a"]
+    #[doc = " principal."]
     UnmappedSubject,
-    /// A sensitivity label has no reviewed marking binding.
+    #[doc = " A sensitivity label has no reviewed marking binding."]
     UnmappedLabel,
-    /// The ACL is older than the strictest freshness TTL.
+    #[doc = " The ACL is older than the strictest freshness TTL."]
     Stale,
-    /// The object's ACL was invalidated at or after this sync.
+    #[doc = " The object's ACL was invalidated at or after this sync."]
     Revoked,
-    /// The principal holds no grant for the requested access.
+    #[doc = " The principal holds no grant for the requested access."]
     NotGranted,
-    /// The principal is not a current member of any containing group.
+    #[doc = " The principal is not a current member of any containing group."]
     OutsideGroups,
 }
 
-/// The mirrored source ACL's verdict for one principal and access.
+#[doc = " The mirrored source ACL's verdict for one principal and access."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceAclDecision {
-    /// The source grants access, subject to clearing every listed marking.
+    #[doc = " The source grants access, subject to clearing every listed marking."]
     Allow {
-        /// Markings mapped from the record's sensitivity labels.
+        #[doc = " Markings mapped from the record's sensitivity labels."]
         required_markings: BTreeSet<MarkingId>,
     },
-    /// The source denies.
+    #[doc = " The source denies."]
     Deny(SourceAclDenyReason),
 }
 
-/// Norn's own ontology, field, and policy decision for the same request.
+#[doc = " Norn's own ontology, field, and policy decision for the same request."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NornAuthz {
-    /// Norn's authorization allows.
+    #[doc = " Norn's authorization allows."]
     Allow,
-    /// Norn's authorization denies.
+    #[doc = " Norn's authorization denies."]
     Deny,
 }
 
@@ -89,29 +89,29 @@ impl From<crate::PdpDecision> for NornAuthz {
     }
 }
 
-/// The intersected verdict.
+#[doc = " The intersected verdict."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EffectiveAccess {
-    /// Both the source ACL and Norn allow, and every mapped marking is cleared.
+    #[doc = " Both the source ACL and Norn allow, and every mapped marking is cleared."]
     Allow,
-    /// The source ACL denies.
+    #[doc = " The source ACL denies."]
     SourceDenied(SourceAclDenyReason),
-    /// Norn's authorization denies.
+    #[doc = " Norn's authorization denies."]
     NornDenied,
-    /// A marking mapped from the source is not cleared by the principal.
+    #[doc = " A marking mapped from the source is not cleared by the principal."]
     MarkingNotCleared(MarkingId),
 }
 
 impl EffectiveAccess {
-    /// Whether access is allowed.
+    #[doc = " Whether access is allowed."]
     #[must_use]
     pub const fn is_allow(&self) -> bool {
         matches!(self, Self::Allow)
     }
 }
 
-/// Intersect a source verdict with Norn's: allow only when the source allows,
-/// Norn allows, and `cleared` holds every marking the source requires.
+#[doc = " Intersect a source verdict with Norn's: allow only when the source allows,"]
+#[doc = " Norn allows, and `cleared` holds every marking the source requires."]
 #[must_use]
 pub fn effective_access(
     source: &SourceAclDecision,
@@ -132,14 +132,14 @@ pub fn effective_access(
     }
 }
 
-/// A Norn subject an external id resolves to.
+#[doc = " A Norn subject an external id resolves to."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Subject {
     kind: ExternalSubjectKind,
     key: String,
 }
 
-/// One tenant's admitted source-ACL directory. See the module docs.
+#[doc = " One tenant's admitted source-ACL directory. See the module docs."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceAclDirectory {
     connector_id: String,
@@ -152,13 +152,13 @@ pub struct SourceAclDirectory {
 }
 
 impl SourceAclDirectory {
-    /// Admit a declared mapping.
-    ///
-    /// # Errors
-    ///
-    /// [`SourceAclDenyReason::InvalidMapping`] when the TTL is out of bounds,
-    /// a binding is invalid, public, or duplicated, or a label is inexact or
-    /// duplicated.
+    #[doc = " Admit a declared mapping."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " [`SourceAclDenyReason::InvalidMapping`] when the TTL is out of bounds,"]
+    #[doc = " a binding is invalid, public, or duplicated, or a label is inexact or"]
+    #[doc = " duplicated."]
     pub fn from_mapping(mapping: &SourceAclMapping) -> Result<Self, SourceAclDenyReason> {
         let mut subjects = BTreeMap::new();
         let mut markings = BTreeMap::new();
@@ -199,21 +199,21 @@ impl SourceAclDirectory {
         })
     }
 
-    /// Replace a Norn group's current membership snapshot.
+    #[doc = " Replace a Norn group's current membership snapshot."]
     pub fn set_group_members(&mut self, group: &str, members: BTreeSet<String>) {
         self.members.insert(group.to_owned(), members);
     }
 
-    /// Remove one principal from a Norn group; its grants through that group
-    /// stop at once. Returns whether the principal was a member.
+    #[doc = " Remove one principal from a Norn group; its grants through that group"]
+    #[doc = " stop at once. Returns whether the principal was a member."]
     pub fn revoke_membership(&mut self, group: &str, principal: &str) -> bool {
         self.members
             .get_mut(group)
             .is_some_and(|members| members.remove(principal))
     }
 
-    /// Record that the object's source ACL changed at `at_ms`: every envelope
-    /// synced at or before then is quarantined until re-synced.
+    #[doc = " Record that the object's source ACL changed at `at_ms`: every envelope"]
+    #[doc = " synced at or before then is quarantined until re-synced."]
     pub fn invalidate(&mut self, source_object_id: &str, at_ms: u64) {
         let entry = self
             .invalidated
@@ -222,7 +222,7 @@ impl SourceAclDirectory {
         *entry = (*entry).max(at_ms);
     }
 
-    /// Evaluate the mirrored source ACL for `principal` at `now_ms`.
+    #[doc = " Evaluate the mirrored source ACL for `principal` at `now_ms`."]
     #[must_use]
     pub fn decide(
         &self,

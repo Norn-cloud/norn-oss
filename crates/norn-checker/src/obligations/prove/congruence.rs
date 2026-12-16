@@ -1,17 +1,17 @@
-//! Checked congruence closure over core-program values.
-//!
-//! Hash-consing in A-normal form: two bindings of one block share a class iff
-//! they apply the same operator, at the same declared type, to operands of
-//! the same classes (commutative operators compare their operands as a set).
-//! That relation is exactly congruence, so equal classes evaluate to the same
-//! value and trap at the same inputs.
-//!
-//! There are no rewrite rules. `x - x` is never `0`, `x + 0` never `x`, and
-//! nothing distributes: on checked, range-refined scaled decimals each such
-//! rewrite can remove a trap (`Overflow`, `OutOfRange`, `RoundingRequired`)
-//! and so change which commits are refused. Classes never cross blocks: a
-//! branch-local binding is never merged with a binding of another block, so
-//! no trapping operation can be hoisted out of the branch that guards it.
+#![doc = " Checked congruence closure over core-program values."]
+#![doc = ""]
+#![doc = " Hash-consing in A-normal form: two bindings of one block share a class iff"]
+#![doc = " they apply the same operator, at the same declared type, to operands of"]
+#![doc = " the same classes (commutative operators compare their operands as a set)."]
+#![doc = " That relation is exactly congruence, so equal classes evaluate to the same"]
+#![doc = " value and trap at the same inputs."]
+#![doc = ""]
+#![doc = " There are no rewrite rules. `x - x` is never `0`, `x + 0` never `x`, and"]
+#![doc = " nothing distributes: on checked, range-refined scaled decimals each such"]
+#![doc = " rewrite can remove a trap (`Overflow`, `OutOfRange`, `RoundingRequired`)"]
+#![doc = " and so change which commits are refused. Classes never cross blocks: a"]
+#![doc = " branch-local binding is never merged with a binding of another block, so"]
+#![doc = " no trapping operation can be hoisted out of the branch that guards it."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -46,7 +46,7 @@ impl DecimalKey {
     }
 }
 
-/// Structural ordering key for [`CoreType`], avoiding `serde_json::to_string` per binding.
+#[doc = " Structural ordering key for [`CoreType`], avoiding `serde_json::to_string` per binding."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum TypeKey {
     Bool,
@@ -95,7 +95,7 @@ impl TypeKey {
     }
 }
 
-/// Structural ordering key for [`Literal`], avoiding `serde_json::to_string`.
+#[doc = " Structural ordering key for [`Literal`], avoiding `serde_json::to_string`."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum LiteralKey {
     Bool(bool),
@@ -130,7 +130,7 @@ enum Node {
     Opaque(u32),
 }
 
-/// The congruence classes of every binding of one program.
+#[doc = " The congruence classes of every binding of one program."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CongruenceClosure {
     classes: BTreeMap<ValueId, u32>,
@@ -140,7 +140,7 @@ pub struct CongruenceClosure {
 }
 
 impl CongruenceClosure {
-    /// Close `program` under congruence.
+    #[doc = " Close `program` under congruence."]
     #[must_use]
     pub fn close(program: &CoreProgram) -> Self {
         let mut closure = Self::default();
@@ -156,7 +156,7 @@ impl CongruenceClosure {
         closure
     }
 
-    /// Whether `left` and `right` are bound and congruent.
+    #[doc = " Whether `left` and `right` are bound and congruent."]
     #[must_use]
     pub fn congruent(&self, left: ValueId, right: ValueId) -> bool {
         matches!(
@@ -165,7 +165,7 @@ impl CongruenceClosure {
         )
     }
 
-    /// The number of distinct classes.
+    #[doc = " The number of distinct classes."]
     #[must_use]
     pub fn class_count(&self) -> usize {
         self.table.len()
@@ -295,8 +295,8 @@ const fn un_code(fun: UnOp) -> u8 {
     }
 }
 
-/// A stable code per operator and whether swapping its operands keeps both
-/// its value and its traps.
+#[doc = " A stable code per operator and whether swapping its operands keeps both"]
+#[doc = " its value and its traps."]
 const fn bin_code(fun: BinOp) -> (u8, bool) {
     match fun {
         BinOp::Add => (0, true),

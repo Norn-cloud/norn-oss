@@ -1,4 +1,4 @@
-//! Batched current effective-marking reads for collection grids.
+#![doc = " Batched current effective-marking reads for collection grids."]
 
 use std::collections::BTreeMap;
 
@@ -12,7 +12,7 @@ use crate::error::CellError;
 use crate::system::{FACT_VALUES, MARKING_CURRENT, MARKING_SNAPSHOT, MARKING_SUBJECT, VERSIONS};
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    /// Current effective markings for concrete records in input order. The
+    #[doc = " Current effective markings for concrete records in input order. The"]
     pub fn effective_markings_batch(
         &self,
         world: &str,

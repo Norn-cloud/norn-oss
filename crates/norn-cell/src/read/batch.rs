@@ -1,4 +1,4 @@
-//! Batched record reads for collection grids: chunking, the JSON key
+#![doc = " Batched record reads for collection grids: chunking, the JSON key"]
 
 use super::objects::ObjectRecord;
 use crate::error::CellError;

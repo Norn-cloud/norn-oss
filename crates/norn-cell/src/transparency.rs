@@ -1,8 +1,8 @@
-//! RFC 6962 commitments to canonical committed receipt digests.
-//!
-//! Uses a <= 2 KiB 64-level complete-subtree Merkle frontier in RAM (`O(1)` memory)
-//! paired with persisted subtree nodes in `_norn_merkle_node` for `O(log N)` root,
-//! inclusion proof, and consistency proof computation.
+#![doc = " RFC 6962 commitments to canonical committed receipt digests."]
+#![doc = ""]
+#![doc = " Uses a <= 2 KiB 64-level complete-subtree Merkle frontier in RAM (`O(1)` memory)"]
+#![doc = " paired with persisted subtree nodes in `_norn_merkle_node` for `O(log N)` root,"]
+#![doc = " inclusion proof, and consistency proof computation."]
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
@@ -17,7 +17,7 @@ use crate::{
 
 const MAX_TREE_SIZE: u64 = 1_u64 << 63;
 
-/// Invalid checkpoint, proof encoding, or proof verification.
+#[doc = " Invalid checkpoint, proof encoding, or proof verification."]
 #[derive(Debug, thiserror::Error)]
 #[error("invalid transparency proof or checkpoint")]
 pub struct ProofError;
@@ -28,7 +28,7 @@ macro_rules! proof_wrapper {
         pub struct $name(ct_merkle::$inner<Sha256>);
 
         impl $name {
-            /// Decode concatenated SHA-256 hashes.
+            #[doc = " Decode concatenated SHA-256 hashes."]
             pub fn try_from_bytes(bytes: Vec<u8>) -> Result<Self, ProofError> {
                 if bytes.len() > $max_hashes * 32 {
                     return Err(ProofError);
@@ -49,7 +49,7 @@ macro_rules! proof_wrapper {
 proof_wrapper!(InclusionProof, InclusionProof, 63);
 proof_wrapper!(ConsistencyProof, ConsistencyProof, 64);
 
-/// RFC 6962 tree root and size with checked proof verification.
+#[doc = " RFC 6962 tree root and size with checked proof verification."]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checkpoint(ct_merkle::RootHash<Sha256>);
 
@@ -69,7 +69,7 @@ impl Checkpoint {
         self.0.as_bytes()
     }
 
-    /// Verify inclusion of a canonical receipt digest at a zero-based index.
+    #[doc = " Verify inclusion of a canonical receipt digest at a zero-based index."]
     pub fn verify_inclusion<T: AsRef<[u8]>>(
         &self,
         value: &T,
@@ -89,7 +89,7 @@ impl Checkpoint {
             .map_err(|_err| ProofError)
     }
 
-    /// Verify that this tree extends a retained nonempty checkpoint.
+    #[doc = " Verify that this tree extends a retained nonempty checkpoint."]
     pub fn verify_consistency(
         &self,
         old: &Self,
@@ -148,7 +148,7 @@ fn decode_digest(bytes: &[u8]) -> Result<[u8; 32], CellError> {
     Ok(out)
 }
 
-/// Compact `O(log N)` RFC 6962 Merkle frontier (at most 64 subtree peaks = <= 2 KiB RAM).
+#[doc = " Compact `O(log N)` RFC 6962 Merkle frontier (at most 64 subtree peaks = <= 2 KiB RAM)."]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ReceiptLog {
     num_leaves: u64,
@@ -241,8 +241,8 @@ fn insert_node<E: SqlEngine>(
     )
 }
 
-/// Persist the new leaf and any newly completed parent subtree nodes for `commit_seq`
-/// inside the commit transaction (`O(1)` amortized SQLite writes).
+#[doc = " Persist the new leaf and any newly completed parent subtree nodes for `commit_seq`"]
+#[doc = " inside the commit transaction (`O(1)` amortized SQLite writes)."]
 pub(crate) fn persist_leaf_nodes<E: SqlEngine>(
     conn: &E,
     commit_seq: u64,
@@ -267,7 +267,7 @@ pub(crate) fn persist_leaf_nodes<E: SqlEngine>(
     Ok(())
 }
 
-/// Ensure `_norn_merkle_node` has all nodes through `num_leaves` (backfills legacy stores).
+#[doc = " Ensure `_norn_merkle_node` has all nodes through `num_leaves` (backfills legacy stores)."]
 fn ensure_merkle_nodes<E: SqlEngine>(conn: &E, num_leaves: u64) -> Result<(), CellError> {
     if num_leaves == 0 {
         return Ok(());
@@ -312,7 +312,7 @@ fn ensure_merkle_nodes<E: SqlEngine>(conn: &E, num_leaves: u64) -> Result<(), Ce
     Ok(())
 }
 
-/// Compute RFC 6962 `MTH(leaves[start..end])` in `O(log N)` node lookups from `_norn_merkle_node`.
+#[doc = " Compute RFC 6962 `MTH(leaves[start..end])` in `O(log N)` node lookups from `_norn_merkle_node`."]
 fn range_hash_from_nodes<E: SqlEngine>(
     conn: &E,
     start: u64,
@@ -397,7 +397,7 @@ fn rfc6962_path_from_nodes<E: SqlEngine>(
     Ok(())
 }
 
-/// Try loading the `O(log N)` frontier directly from `_norn_merkle_node` without scanning `_norn_receipt`.
+#[doc = " Try loading the `O(log N)` frontier directly from `_norn_merkle_node` without scanning `_norn_receipt`."]
 pub(crate) fn load_frontier_fast<E: SqlEngine>(
     conn: &E,
     num_leaves: u64,
@@ -452,7 +452,7 @@ pub(crate) fn load<E: SqlEngine>(conn: &E) -> Result<ReceiptLog, CellError> {
     Ok(log)
 }
 
-/// Canonical JSON representation of a transparency checkpoint.
+#[doc = " Canonical JSON representation of a transparency checkpoint."]
 pub fn checkpoint_json(checkpoint: &Checkpoint) -> Result<String, CellError> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -472,7 +472,7 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(())
     }
 
-    /// Current RFC 6962 checkpoint over all committed receipt hashes.
+    #[doc = " Current RFC 6962 checkpoint over all committed receipt hashes."]
     pub fn transparency_checkpoint(&self) -> Result<Checkpoint, CellError> {
         self.read().check_history("transparency checkpoint")?;
         if self.transparency.borrow().len() != self.read().head_commit_seq()? {
@@ -481,7 +481,7 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(Checkpoint(self.transparency.borrow().root()))
     }
 
-    /// Inclusion proof for the 0-based receipt index, or `None` if absent.
+    #[doc = " Inclusion proof for the 0-based receipt index, or `None` if absent."]
     pub fn transparency_inclusion(&self, index: u64) -> Result<Option<InclusionProof>, CellError> {
         let cp = self.transparency_checkpoint()?;
         let size = cp.num_leaves();
@@ -496,7 +496,7 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(Some(proof))
     }
 
-    /// Consistency proof from `old_size` to the current tree size.
+    #[doc = " Consistency proof from `old_size` to the current tree size."]
     pub fn transparency_consistency(
         &self,
         old_size: u64,

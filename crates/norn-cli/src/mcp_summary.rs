@@ -1,24 +1,24 @@
-//! Bounded `detail: "summary"` projections of MCP tool outputs.
-//!
-//! Summaries only drop or count bulk (receipt hash trees, obligation goal lists, raw IR); every
-//! verdict, code and identifier an agent acts on is kept, and `detail: "full"` returns the
-//! command's output unchanged.
+#![doc = " Bounded `detail: \"summary\"` projections of MCP tool outputs."]
+#![doc = ""]
+#![doc = " Summaries only drop or count bulk (receipt hash trees, obligation goal lists, raw IR); every"]
+#![doc = " verdict, code and identifier an agent acts on is kept, and `detail: \"full\"` returns the"]
+#![doc = " command's output unchanged."]
 
 use std::collections::BTreeMap;
 
 use norn_api::mcp::CallOutput;
 use norn_ir::{RuntimeObject, RuntimeValue};
 
-/// Most diagnostics, artifact ids or explanation lines a summary carries.
+#[doc = " Most diagnostics, artifact ids or explanation lines a summary carries."]
 const SUMMARY_ITEM_CAP: usize = 50;
-/// Most lines of text-format `norn.explain` output a summary carries.
+#[doc = " Most lines of text-format `norn.explain` output a summary carries."]
 const SUMMARY_LINE_CAP: usize = 80;
-/// Entries a `norn.explain` summary keeps at each end of every long list.
+#[doc = " Entries a `norn.explain` summary keeps at each end of every long list."]
 const CLOSURE_EDGE: usize = 5;
-/// Nesting kept when compacting an analysis report; deeper objects become key counts.
+#[doc = " Nesting kept when compacting an analysis report; deeper objects become key counts."]
 const COMPACT_DEPTH: usize = 2;
 
-/// MCP output size selector shared by `norn.check`, `norn.compile` and `norn.explain`.
+#[doc = " MCP output size selector shared by `norn.check`, `norn.compile` and `norn.explain`."]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Detail {
     Summary,
@@ -29,7 +29,7 @@ fn count(n: usize) -> RuntimeValue {
     RuntimeValue::from(i64::try_from(n).unwrap_or(i64::MAX))
 }
 
-/// Drops null object entries recursively so summary responses omit absent optional fields.
+#[doc = " Drops null object entries recursively so summary responses omit absent optional fields."]
 fn prune_nulls(value: RuntimeValue) -> RuntimeValue {
     match value {
         RuntimeValue::Object(obj) => RuntimeValue::Object(
@@ -49,7 +49,7 @@ fn prune_nulls(value: RuntimeValue) -> RuntimeValue {
     }
 }
 
-/// Arrays become their length and objects past [`COMPACT_DEPTH`] their key count; scalars stay.
+#[doc = " Arrays become their length and objects past [`COMPACT_DEPTH`] their key count; scalars stay."]
 fn compact(value: RuntimeValue, depth: usize) -> RuntimeValue {
     match value {
         RuntimeValue::Array(items) => count(items.len()),
@@ -74,8 +74,8 @@ fn mark_summary(obj: &mut RuntimeObject, hint: &str) {
     obj.insert("fullHint".into(), RuntimeValue::String(hint.into()));
 }
 
-/// Caps a diagnostics list at [`SUMMARY_ITEM_CAP`], errors first, whether it is a flat array or
-/// the checker's `{ "format", "diagnostics": [...] }` document; returns how many were dropped.
+#[doc = " Caps a diagnostics list at [`SUMMARY_ITEM_CAP`], errors first, whether it is a flat array or"]
+#[doc = " the checker's `{ \"format\", \"diagnostics\": [...] }` document; returns how many were dropped."]
 fn cap_diagnostics(value: RuntimeValue) -> (RuntimeValue, usize) {
     let cap = |items: Vec<RuntimeValue>| {
         if items.len() <= SUMMARY_ITEM_CAP {
@@ -114,8 +114,8 @@ fn cap_diagnostics(value: RuntimeValue) -> (RuntimeValue, usize) {
     }
 }
 
-/// `norn.check`: drops the raw `receipt` (keeps `receiptSha256`), compacts the obligation and
-/// red-team reports to counts, and caps `diagnostics`.
+#[doc = " `norn.check`: drops the raw `receipt` (keeps `receiptSha256`), compacts the obligation and"]
+#[doc = " red-team reports to counts, and caps `diagnostics`."]
 pub(crate) fn summarize_check(call: CallOutput, detail: Detail) -> CallOutput {
     let CallOutput { value, is_error } = call;
     let RuntimeValue::Object(report) = value else {
@@ -161,8 +161,8 @@ pub(crate) fn summarize_check(call: CallOutput, detail: Detail) -> CallOutput {
     }
 }
 
-/// `norn.compile`: replaces the raw IR array with its count, per-kind counts and the first
-/// artifact ids.
+#[doc = " `norn.compile`: replaces the raw IR array with its count, per-kind counts and the first"]
+#[doc = " artifact ids."]
 pub(crate) fn summarize_compile(call: CallOutput, detail: Detail) -> CallOutput {
     let CallOutput { value, is_error } = call;
     if detail == Detail::Full {
@@ -211,9 +211,9 @@ pub(crate) fn summarize_compile(call: CallOutput, detail: Detail) -> CallOutput 
     }
 }
 
-/// `norn.explain`: keeps the first and last [`CLOSURE_EDGE`] entries of every closure array
-/// (JSON) and of every long closure, writer, read or effect list (text) so subject, verdict,
-/// scope, effects and laws survive, then caps text at [`SUMMARY_LINE_CAP`] lines.
+#[doc = " `norn.explain`: keeps the first and last [`CLOSURE_EDGE`] entries of every closure array"]
+#[doc = " (JSON) and of every long closure, writer, read or effect list (text) so subject, verdict,"]
+#[doc = " scope, effects and laws survive, then caps text at [`SUMMARY_LINE_CAP`] lines."]
 pub(crate) fn summarize_explain(call: CallOutput, detail: Detail) -> CallOutput {
     let CallOutput { value, is_error } = call;
     if detail == Detail::Full {
@@ -251,7 +251,7 @@ pub(crate) fn summarize_explain(call: CallOutput, detail: Detail) -> CallOutput 
     }
 }
 
-/// Keeps the ends of every array under `report.closure`; returns how many entries were dropped.
+#[doc = " Keeps the ends of every array under `report.closure`; returns how many entries were dropped."]
 fn elide_json_closure(obj: &mut RuntimeObject) -> usize {
     let Some(RuntimeValue::Object(report)) = obj.get_mut("report") else {
         return 0;
@@ -274,16 +274,16 @@ fn elide_json_closure(obj: &mut RuntimeObject) -> usize {
     omitted
 }
 
-/// The list a text-explain line belongs to: indented entries (closure, effects, edges) or one
-/// line per writer or read; `None` for a heading.
+#[doc = " The list a text-explain line belongs to: indented entries (closure, effects, edges) or one"]
+#[doc = " line per writer or read; `None` for a heading."]
 fn run_kind(line: &str) -> Option<&'static str> {
     ["  ", "Writer: ", "Read: "]
         .into_iter()
         .find(|prefix| line.starts_with(prefix))
 }
 
-/// Keeps the first and last [`CLOSURE_EDGE`] lines of every long run of one list kind, so a
-/// long closure, writer or read list cannot push scope, effects or laws past the line cap.
+#[doc = " Keeps the first and last [`CLOSURE_EDGE`] lines of every long run of one list kind, so a"]
+#[doc = " long closure, writer or read list cannot push scope, effects or laws past the line cap."]
 fn elide_long_runs(text: &str) -> (String, usize) {
     let lines: Vec<&str> = text.lines().collect();
     let mut kept: Vec<String> = Vec::with_capacity(lines.len());

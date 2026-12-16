@@ -1,19 +1,19 @@
-//! Zero-allocation UTF-8 byte-length counting and streaming sink abstraction
-//! for Norn1 canonical JSON.
+#![doc = " Zero-allocation UTF-8 byte-length counting and streaming sink abstraction"]
+#![doc = " for Norn1 canonical JSON."]
 
 use serde::Serialize;
 
 use crate::direct;
 use crate::{CanonicalJsonError, canonical_json_of_text, parse, write_value};
 
-/// Destination for Norn1 canonical JSON output: a materialized [`String`], a
-/// streaming [`crate::Sha256Sink`], or a zero-allocation [`ByteCounter`].
+#[doc = " Destination for Norn1 canonical JSON output: a materialized [`String`], a"]
+#[doc = " streaming [`crate::Sha256Sink`], or a zero-allocation [`ByteCounter`]."]
 pub trait CanonicalSink {
-    /// Append one Unicode scalar value.
+    #[doc = " Append one Unicode scalar value."]
     fn push_char(&mut self, ch: char);
-    /// Append a UTF-8 string slice.
+    #[doc = " Append a UTF-8 string slice."]
     fn push_str(&mut self, text: &str);
-    /// Append a `\uXXXX` escape for a control character (`ch < '\u{20}'`).
+    #[doc = " Append a `\\uXXXX` escape for a control character (`ch < '\\u{20}'`)."]
     fn push_unicode_escape(&mut self, ch: char);
 }
 
@@ -37,7 +37,7 @@ impl CanonicalSink for String {
     }
 }
 
-/// Zero-allocation [`CanonicalSink`] that counts exact UTF-8 byte length.
+#[doc = " Zero-allocation [`CanonicalSink`] that counts exact UTF-8 byte length."]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ByteCounter {
     count: usize,
@@ -45,7 +45,7 @@ pub struct ByteCounter {
 }
 
 impl ByteCounter {
-    /// Create a counter starting at zero bytes.
+    #[doc = " Create a counter starting at zero bytes."]
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -54,7 +54,7 @@ impl ByteCounter {
         }
     }
 
-    /// Return the current byte count (or `usize::MAX` if overflowed).
+    #[doc = " Return the current byte count (or `usize::MAX` if overflowed)."]
     #[must_use]
     pub const fn len(&self) -> usize {
         if self.overflowed {
@@ -64,7 +64,7 @@ impl ByteCounter {
         }
     }
 
-    /// Return whether zero bytes have been written.
+    #[doc = " Return whether zero bytes have been written."]
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         !self.overflowed && self.count == 0
@@ -79,11 +79,11 @@ impl ByteCounter {
         }
     }
 
-    /// Finish counting and return the exact UTF-8 byte length.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CanonicalJsonError::Serialize`] if the byte count overflowed `usize`.
+    #[doc = " Finish counting and return the exact UTF-8 byte length."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns [`CanonicalJsonError::Serialize`] if the byte count overflowed `usize`."]
     pub fn finish(self) -> Result<usize, CanonicalJsonError> {
         if self.overflowed {
             return Err(CanonicalJsonError::Serialize {
@@ -111,22 +111,22 @@ impl CanonicalSink for ByteCounter {
     }
 }
 
-/// Exact UTF-8 byte length of [`crate::canonical_json_of`] for `value`, counted
-/// without allocating the final canonical output buffer or intermediate AST.
-///
-/// Enforces every validation and canonicalization rule of
-/// [`crate::canonical_json_of`] (nesting depth, NFC duplicate-key checks,
-/// number validation and expansion budgets), returning the exact same length
-/// and errors as `canonical_json_of(value).map(|bytes| bytes.len())`.
-///
-/// # Errors
-///
-/// As [`crate::canonical_json_of`].
-///
-/// # Panics
-///
-/// Debug builds only: if the direct byte count and the text path ever produce
-/// different lengths, which is a bug in this crate.
+#[doc = " Exact UTF-8 byte length of [`crate::canonical_json_of`] for `value`, counted"]
+#[doc = " without allocating the final canonical output buffer or intermediate AST."]
+#[doc = ""]
+#[doc = " Enforces every validation and canonicalization rule of"]
+#[doc = " [`crate::canonical_json_of`] (nesting depth, NFC duplicate-key checks,"]
+#[doc = " number validation and expansion budgets), returning the exact same length"]
+#[doc = " and errors as `canonical_json_of(value).map(|bytes| bytes.len())`."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " As [`crate::canonical_json_of`]."]
+#[doc = ""]
+#[doc = " # Panics"]
+#[doc = ""]
+#[doc = " Debug builds only: if the direct byte count and the text path ever produce"]
+#[doc = " different lengths, which is a bug in this crate."]
 pub fn canonical_json_byte_len<T: Serialize + ?Sized>(
     value: &T,
 ) -> Result<usize, CanonicalJsonError> {
@@ -145,12 +145,12 @@ pub fn canonical_json_byte_len<T: Serialize + ?Sized>(
     canonical_json_byte_len_text(value)
 }
 
-/// Alias for [`canonical_json_byte_len`]: exact Norn1 UTF-8 byte length of
-/// `value` streamed directly into a [`ByteCounter`].
-///
-/// # Errors
-///
-/// As [`canonical_json_byte_len`].
+#[doc = " Alias for [`canonical_json_byte_len`]: exact Norn1 UTF-8 byte length of"]
+#[doc = " `value` streamed directly into a [`ByteCounter`]."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " As [`canonical_json_byte_len`]."]
 pub fn byte_len_of<T: Serialize + ?Sized>(value: &T) -> Result<usize, CanonicalJsonError> {
     canonical_json_byte_len(value)
 }

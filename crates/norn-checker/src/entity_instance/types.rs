@@ -1,145 +1,145 @@
-//! Value types and closed property-kind enums for effective entity contracts.
+#![doc = " Value types and closed property-kind enums for effective entity contracts."]
 
 use norn_ir::{DefaultValue, Lifecycle, PropertyId, PropertyType, PropertyTypeName};
 
-/// One effective lifecycle of an object type: the machine the checker
-/// enforces and the diagram renders ("this one list").
+#[doc = " One effective lifecycle of an object type: the machine the checker"]
+#[doc = " enforces and the diagram renders (\"this one list\")."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectiveLifecycle {
-    /// The lifecycle property's effective enum values (the states), in
-    /// presentation order.
+    #[doc = " The lifecycle property's effective enum values (the states), in"]
+    #[doc = " presentation order."]
     pub states: Vec<String>,
-    /// The effective machine as a lifecycle: inherited guards first, states
-    /// in presentation order.
+    #[doc = " The effective machine as a lifecycle: inherited guards first, states"]
+    #[doc = " in presentation order."]
     pub lifecycle: Lifecycle,
 }
 
-/// A feature of an object type whose instance semantics are not implemented,
-/// so writes of the type fail closed.
+#[doc = " A feature of an object type whose instance semantics are not implemented,"]
+#[doc = " so writes of the type fail closed."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsupported {
-    /// What the type uses, for a message (`links`, `property kind 'decimal'
-    /// on 'price'`).
+    #[doc = " What the type uses, for a message (`links`, `property kind 'decimal'"]
+    #[doc = " on 'price'`)."]
     pub feature: String,
-    /// Dotted path of the member in the artifact.
+    #[doc = " Dotted path of the member in the artifact."]
     pub path: &'static str,
 }
 
-/// What a property's type resolves to.
+#[doc = " What a property's type resolves to."]
 #[derive(Debug, Clone, PartialEq)]
 pub enum EffectiveKind {
-    /// A local, non-`ref` type.
+    #[doc = " A local, non-`ref` type."]
     Base(PropertyType),
-    /// A registry value type, whose definition is not available.
+    #[doc = " A registry value type, whose definition is not available."]
     Registry(PropertyTypeName),
-    /// A `ref` that does not resolve.
+    #[doc = " A `ref` that does not resolve."]
     Unresolved,
 }
 
-/// Who may write a property.
+#[doc = " Who may write a property."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteAuthority {
-    /// FA-PROTECT-1: only rule outputs or the ACTOR-STAMP-1 create stamp write it.
+    #[doc = " FA-PROTECT-1: only rule outputs or the ACTOR-STAMP-1 create stamp write it."]
     RulesOnly,
-    /// Callers and rules may write it.
+    #[doc = " Callers and rules may write it."]
     CallersAndRules,
 }
 
-/// Whether a property may be mutated after object creation.
+#[doc = " Whether a property may be mutated after object creation."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PostCreateMutability {
-    /// Updates after creation are permitted.
+    #[doc = " Updates after creation are permitted."]
     Mutable,
-    /// ORIGIN-DATAFLOW-1: writes after creation are forbidden.
+    #[doc = " ORIGIN-DATAFLOW-1: writes after creation are forbidden."]
     Immutable,
 }
 
-/// Effective-property dependencies read by a computed property's expression.
+#[doc = " Effective-property dependencies read by a computed property's expression."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComputedInputs {
-    /// Direct effective-property dependencies read by the computed expression.
+    #[doc = " Direct effective-property dependencies read by the computed expression."]
     Named(Vec<PropertyId>),
 }
 
-/// Closed storage/derivation kind of an [`super::EffectiveProperty`].
-///
-/// Eliminates impossible states such as a computed property carrying a stored
-/// default or a stored property carrying computed input dependencies.
+#[doc = " Closed storage/derivation kind of an [`super::EffectiveProperty`]."]
+#[doc = ""]
+#[doc = " Eliminates impossible states such as a computed property carrying a stored"]
+#[doc = " default or a stored property carrying computed input dependencies."]
 #[derive(Debug, Clone, PartialEq)]
 pub enum PropertyKind {
-    /// Stored property persisted in cell facts.
+    #[doc = " Stored property persisted in cell facts."]
     Stored {
-        /// The effective literal default (IR encoding), if declared.
+        #[doc = " The effective literal default (IR encoding), if declared."]
         default: Option<DefaultValue>,
     },
-    /// Derived, read-only property evaluated from a declarative expression.
+    #[doc = " Derived, read-only property evaluated from a declarative expression."]
     Computed {
-        /// Effective-property dependencies read by the computed expression.
+        #[doc = " Effective-property dependencies read by the computed expression."]
         inputs: ComputedInputs,
     },
 }
 
-/// Whether an effective object type declares or inherits any links.
+#[doc = " Whether an effective object type declares or inherits any links."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkPresence {
-    /// No link is declared on the type, its supertypes, or extensions.
+    #[doc = " No link is declared on the type, its supertypes, or extensions."]
     None,
-    /// At least one link is declared on the type, a supertype, or an extension.
+    #[doc = " At least one link is declared on the type, a supertype, or an extension."]
     Declared,
 }
 
 impl LinkPresence {
-    /// Classify link presence from a boolean predicate.
+    #[doc = " Classify link presence from a boolean predicate."]
     #[must_use]
     pub const fn from_present(present: bool) -> Self {
         if present { Self::Declared } else { Self::None }
     }
 
-    /// Whether at least one link is declared.
+    #[doc = " Whether at least one link is declared."]
     #[must_use]
     pub const fn is_declared(self) -> bool {
         matches!(self, Self::Declared)
     }
 }
 
-/// Whether an effective object type declares or inherits any invariants.
+#[doc = " Whether an effective object type declares or inherits any invariants."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvariantPresence {
-    /// No invariant is declared on the type, supertypes, or implemented interfaces.
+    #[doc = " No invariant is declared on the type, supertypes, or implemented interfaces."]
     None,
-    /// At least one invariant applies to the type.
+    #[doc = " At least one invariant applies to the type."]
     Declared,
 }
 
 impl InvariantPresence {
-    /// Classify invariant presence from a boolean predicate.
+    #[doc = " Classify invariant presence from a boolean predicate."]
     #[must_use]
     pub const fn from_present(present: bool) -> Self {
         if present { Self::Declared } else { Self::None }
     }
 
-    /// Whether at least one invariant applies.
+    #[doc = " Whether at least one invariant applies."]
     #[must_use]
     pub const fn is_declared(self) -> bool {
         matches!(self, Self::Declared)
     }
 }
 
-/// Why an instance value is rejected.
+#[doc = " Why an instance value is rejected."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstanceError {
-    /// The property uses a feature whose instance semantics are not
-    /// implemented (see [`super::EffectiveObjectType::unsupported`]).
+    #[doc = " The property uses a feature whose instance semantics are not"]
+    #[doc = " implemented (see [`super::EffectiveObjectType::unsupported`])."]
     Unsupported(String),
-    /// The value is not of the property's type; holds the type's label.
+    #[doc = " The value is not of the property's type; holds the type's label."]
     TypeMismatch(&'static str),
-    /// The value is of the type but violates a constraint; holds why.
+    #[doc = " The value is of the type but violates a constraint; holds why."]
     ConstraintViolation(String),
 }
 
 impl super::EffectiveProperty {
-    /// Tightest explicitly declared `maxLength` across this property's
-    /// effective constraint chain, if any.
+    #[doc = " Tightest explicitly declared `maxLength` across this property's"]
+    #[doc = " effective constraint chain, if any."]
     #[must_use]
     pub(super) fn explicit_max_length(&self) -> Option<u64> {
         self.constraints
@@ -148,14 +148,14 @@ impl super::EffectiveProperty {
             .min()
     }
 
-    /// Enforce versioned [`norn_ir::ValueLimits`] string and collection bounds
-    /// (`min(explicit, hard_ceiling)` when annotated, else `profile_default`)
-    /// without silent truncation.
-    ///
-    /// # Errors
-    /// Returns [`norn_ir::ValueBoundViolation`] when a string or
-    /// collection/JSON value exceeds its effective character, UTF-8 byte, item
-    /// count, or canonical byte limit.
+    #[doc = " Enforce versioned [`norn_ir::ValueLimits`] string and collection bounds"]
+    #[doc = " (`min(explicit, hard_ceiling)` when annotated, else `profile_default`)"]
+    #[doc = " without silent truncation."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns [`norn_ir::ValueBoundViolation`] when a string or"]
+    #[doc = " collection/JSON value exceeds its effective character, UTF-8 byte, item"]
+    #[doc = " count, or canonical byte limit."]
     pub fn check_value_bounds(
         &self,
         value: &norn_ir::RuntimeValue,

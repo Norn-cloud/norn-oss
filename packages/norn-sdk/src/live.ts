@@ -5,18 +5,14 @@ import { parseExactJson, type ExactJson } from "./exact-json.ts"
 
 export const LIVE_PROTOCOL = "norn.live.v1"
 
-/** A frame a client sends: `subscribe` or `unsubscribe`. */
 export type LiveClientMessage = components["schemas"]["LiveClientMessage"]
-/** A frame the cell sends: `snapshot` or `refused`. */
 export type LiveServerMessage = components["schemas"]["LiveServerMessage"]
 
 export interface LiveSnapshot {
   readonly status: number
   readonly digest: string
   readonly body: unknown
-  /** `body` with every number as its JSON source text, as `parseExactJson` reads it. */
   readonly exact: ExactJson
-  /** When `status` is no success and `body` is the route's Refusal@2: that refusal, checked as a route's HTTP answer is (`routeRefusalOf`). */
   readonly refusal?: Refusal
 }
 
@@ -35,11 +31,9 @@ export type LiveState = "idle" | "connecting" | "open" | "unavailable"
 export type LiveListener = (snapshot: LiveSnapshot) => void
 
 export interface LiveSubscribeOptions {
-  /** Called when the cell refuses this subscription (`{"type":"refused",...}`). */
   readonly onRefused?: (refusal: LiveRefusal) => void
 }
 
-/** The slice of the browser WebSocket the client uses (tests pass their own). */
 export interface SocketLike {
   readonly readyState: number
   send(data: string): void
@@ -48,14 +42,12 @@ export interface SocketLike {
 }
 
 export interface LiveOptions {
-  /** The socket URL, read at every (re)connect. */
   readonly url: () => string | Promise<string>
   readonly connect?: (url: string) => SocketLike
   readonly maxFailures?: number
   readonly delay?: (attempt: number) => number
   readonly schedule?: (callback: () => void, ms: number) => unknown
   readonly onState?: (state: LiveState) => void
-  /** Called on any protocol `refused` frame, including frames with `id: null`. */
   readonly onRefused?: (refusal: LiveClientRefusal) => void
 }
 
@@ -74,15 +66,9 @@ interface Entry {
   refused: LiveRefusal | undefined
 }
 
-/**
- * Told to every subscriber once the client gives up reconnecting (and to any that subscribes after):
- * the cell's answers are no longer followed, so a view must say its numbers are the last read and
- * offer to read again, never keep showing them as live.
- */
 export const LIVE_UNAVAILABLE: LiveRefusal = { code: "live.unavailable", message: "the live connection was lost; answers are no longer followed" }
 
 const OPEN = 1
-/** The cell closes a socket with 1009 on any client frame larger than 4096 bytes. */
 const MAX_MESSAGE = 4096
 const utf8 = new TextEncoder()
 
@@ -107,17 +93,14 @@ export class LiveClient {
     return this.#state
   }
 
-  /** The cell's last answer for `path`, if one arrived. */
   snapshot(path: string): LiveSnapshot | undefined {
     return this.#entries.get(path)?.last
   }
 
-  /** The cell's refusal for `path`, if this subscription was refused. */
   refusal(path: string): LiveRefusal | undefined {
     return this.#entries.get(path)?.refused
   }
 
-  /** Listen to `path`; the last answer or refusal, if any, is delivered at once. Returns the unsubscribe. */
   subscribe(path: string, listener: LiveListener, options?: LiveSubscribeOptions): () => void {
     let entry = this.#entries.get(path)
     const isNew = entry === undefined
@@ -295,11 +278,6 @@ export type LiveStreamItem =
   | { readonly kind: "snapshot"; readonly snapshot: LiveSnapshot }
   | { readonly kind: "refused"; readonly refusal: LiveRefusal }
 
-/**
- * Turns a `LiveClient` subscription into an `AsyncIterable<LiveStreamItem>` with
- * clean unsubscribe on `return()` / abort — directly consumable by `for await`
- * or `Stream.fromAsyncIterable(...)` in Effect v4.
- */
 export function liveSubscriptionIterable(
   live: LiveClient,
   path: string,

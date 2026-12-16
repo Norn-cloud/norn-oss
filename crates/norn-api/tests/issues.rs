@@ -1,12 +1,11 @@
-//! End-to-end HTTP and MCP integration tests for Agent Self-Reporting V1 (#407)
-//! over post-Wave-C [`norn_api::CellRuntime`]:
-//! - Governed `POST /v1/issues/report` and MCP `report_issue` projection
-//! - Fail-closed server-side receipt binding (unknown, cross-principal, cross-tenant)
-//! - Strict schema enforcement (zero free-text body, zero untrusted metadata)
-//! - Retry-inflation deduplication & deterministic root-cause Issue clustering/ranking
-//! - Authenticated `GET /v1/issues` & `GET /v1/issues/{id}` isolation and filtering
-//! - Keyed receipt handle disclosure and fail-closed short-key handling
-
+#![doc = " End-to-end HTTP and MCP integration tests for Agent Self-Reporting V1 (#407)"]
+#![doc = " over post-Wave-C [`norn_api::CellRuntime`]:"]
+#![doc = " - Governed `POST /v1/issues/report` and MCP `report_issue` projection"]
+#![doc = " - Fail-closed server-side receipt binding (unknown, cross-principal, cross-tenant)"]
+#![doc = " - Strict schema enforcement (zero free-text body, zero untrusted metadata)"]
+#![doc = " - Retry-inflation deduplication & deterministic root-cause Issue clustering/ranking"]
+#![doc = " - Authenticated `GET /v1/issues` & `GET /v1/issues/{id}` isolation and filtering"]
+#![doc = " - Keyed receipt handle disclosure and fail-closed short-key handling"]
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
     clippy::unwrap_used,

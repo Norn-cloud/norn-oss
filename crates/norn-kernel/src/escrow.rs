@@ -1,22 +1,22 @@
-//! Bounded-counter rights. Spends consume local slack and transfers move only unused rights.
-//!
-//! Genesis allocates at most the cap, and usage never exceeds a cell's held rights.
-//! Reserving removes the rights before delivery. Only the target may decide whether
-//! to take them or authorize their return, and settlement is applied once. Thus
-//! held rights plus rights still in transit never exceed genesis allocation.
+#![doc = " Bounded-counter rights. Spends consume local slack and transfers move only unused rights."]
+#![doc = ""]
+#![doc = " Genesis allocates at most the cap, and usage never exceeds a cell's held rights."]
+#![doc = " Reserving removes the rights before delivery. Only the target may decide whether"]
+#![doc = " to take them or authorize their return, and settlement is applied once. Thus"]
+#![doc = " held rights plus rights still in transit never exceed genesis allocation."]
 
 use std::collections::BTreeMap;
 
 use norn_ir::cell_id::CellId;
 use serde::{Deserialize, Serialize};
 
-/// Content identity of an immutable quota genesis, including a deployment-assigned name.
+#[doc = " Content identity of an immutable quota genesis, including a deployment-assigned name."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct EscrowId(String);
 
 impl EscrowId {
-    /// Lowercase hex SHA-256 of the genesis plan.
+    #[doc = " Lowercase hex SHA-256 of the genesis plan."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -45,7 +45,7 @@ impl From<EscrowId> for String {
     }
 }
 
-/// The genesis allocation for one quota. Install the same budget at every participant.
+#[doc = " The genesis allocation for one quota. Install the same budget at every participant."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EscrowBudget {
@@ -54,7 +54,7 @@ pub struct EscrowBudget {
     allocations: BTreeMap<CellId, u64>,
 }
 
-/// The rights and cumulative usage of one participant.
+#[doc = " The rights and cumulative usage of one participant."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "AllocationWire")]
 pub struct EscrowAllocation {
@@ -83,25 +83,25 @@ impl TryFrom<AllocationWire> for EscrowAllocation {
     }
 }
 
-/// A quota operation failed without changing the allocation.
+#[doc = " A quota operation failed without changing the allocation."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EscrowError {
-    /// Initial allocations would exceed the cap, or the budget has no participants.
+    #[doc = " Initial allocations would exceed the cap, or the budget has no participants."]
     #[error("invalid initial quota allocations")]
     InvalidBudget,
-    /// The requested amount exceeds the unused local quota.
+    #[doc = " The requested amount exceeds the unused local quota."]
     #[error("insufficient local escrow slack")]
     InsufficientSlack,
-    /// A zero spend or transfer was requested.
+    #[doc = " A zero spend or transfer was requested."]
     #[error("escrow amount must be positive")]
     ZeroAmount,
-    /// An allocation addition overflowed.
+    #[doc = " An allocation addition overflowed."]
     #[error("escrow allocation overflow")]
     Overflow,
 }
 
 impl EscrowBudget {
-    /// Admit genesis only if its allocations sum to at most the cap.
+    #[doc = " Admit genesis only if its allocations sum to at most the cap."]
     pub fn new(
         name: String,
         global_cap: u64,
@@ -125,26 +125,26 @@ impl EscrowBudget {
         })
     }
 
-    /// The immutable common cap.
+    #[doc = " The immutable common cap."]
     #[must_use]
     pub const fn global_cap(&self) -> u64 {
         self.global_cap
     }
 
-    /// The participant roster and its initial distribution of rights.
+    #[doc = " The participant roster and its initial distribution of rights."]
     #[must_use]
     pub const fn allocations(&self) -> &BTreeMap<CellId, u64> {
         &self.allocations
     }
 
-    /// Content address used in storage and transfer messages.
+    #[doc = " Content address used in storage and transfer messages."]
     pub fn id(&self) -> Result<EscrowId, norn_ir::canonical::CanonicalJsonError> {
         norn_ir::canonical::domain_hash_hex(b"norn.escrow.budget.v1\0", self).map(EscrowId)
     }
 
-    /// Verify conservation across observed allocations and in-flight reservations:
-    /// `sum(allocated) + in_flight <= global_cap`, `sum(used) <= global_cap`, and
-    /// `used <= allocated` for every participant.
+    #[doc = " Verify conservation across observed allocations and in-flight reservations:"]
+    #[doc = " `sum(allocated) + in_flight <= global_cap`, `sum(used) <= global_cap`, and"]
+    #[doc = " `used <= allocated` for every participant."]
     #[must_use]
     pub fn conserves<'a>(
         &self,
@@ -174,39 +174,39 @@ impl EscrowBudget {
 }
 
 impl EscrowAllocation {
-    /// Start with the participant's admitted genesis allocation and zero usage.
+    #[doc = " Start with the participant's admitted genesis allocation and zero usage."]
     #[must_use]
     pub const fn new(allocated: u64) -> Self {
         Self { allocated, used: 0 }
     }
 
-    /// Rights currently held by this cell, including the rights it has used.
+    #[doc = " Rights currently held by this cell, including the rights it has used."]
     #[must_use]
     pub const fn allocated(self) -> u64 {
         self.allocated
     }
 
-    /// Rights used by local committed spends.
+    #[doc = " Rights used by local committed spends."]
     #[must_use]
     pub const fn used(self) -> u64 {
         self.used
     }
 
-    /// Rights available for a local spend or outbound reservation.
+    #[doc = " Rights available for a local spend or outbound reservation."]
     #[must_use]
     pub const fn local_slack(self) -> u64 {
         self.allocated.saturating_sub(self.used)
     }
 
-    /// Consume rights using only local state.
+    #[doc = " Consume rights using only local state."]
     pub fn spend(&mut self, amount: u64) -> Result<(), EscrowError> {
         self.require_slack(amount)?;
         self.used = self.used.checked_add(amount).ok_or(EscrowError::Overflow)?;
         Ok(())
     }
 
-    /// Remove idle rights before publishing a reservation. The in-flight rights
-    /// are unavailable to both cells until one destination decision settles them.
+    #[doc = " Remove idle rights before publishing a reservation. The in-flight rights"]
+    #[doc = " are unavailable to both cells until one destination decision settles them."]
     pub fn transfer_escrow(&mut self, amount: u64) -> Result<(), EscrowError> {
         self.require_slack(amount)?;
         self.allocated = self
@@ -216,8 +216,8 @@ impl EscrowAllocation {
         Ok(())
     }
 
-    /// Apply a unique accepted inbound transfer or return uniquely released outbound
-    /// rights. The commitment state and inbox dedupe must be committed with this credit.
+    #[doc = " Apply a unique accepted inbound transfer or return uniquely released outbound"]
+    #[doc = " rights. The commitment state and inbox dedupe must be committed with this credit."]
     pub fn settle_transfer(&mut self, amount: u64) -> Result<(), EscrowError> {
         if amount == 0 {
             return Err(EscrowError::ZeroAmount);

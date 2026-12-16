@@ -1,4 +1,4 @@
-//! Commit identity checks, canonical key model, typed commit stages, and Verus-verified overlay core.
+#![doc = " Commit identity checks, canonical key model, typed commit stages, and Verus-verified overlay core."]
 
 #[allow(
     dead_code,
@@ -18,20 +18,20 @@ use crate::cell_host::{
 };
 use crate::decision_commit::TypeCatalog;
 
-/// Minimal canonical identity model over a [`TypeCatalog`].
+#[doc = " Minimal canonical identity model over a [`TypeCatalog`]."]
 #[derive(Debug, Clone, Copy)]
 pub struct CommitModel<'m, 'a> {
     catalog: &'m TypeCatalog<'a>,
 }
 
 impl<'m, 'a> CommitModel<'m, 'a> {
-    /// Construct a commit model over `catalog`.
+    #[doc = " Construct a commit model over `catalog`."]
     #[must_use]
     pub const fn new(catalog: &'m TypeCatalog<'a>) -> Self {
         Self { catalog }
     }
 
-    /// Canonical identity of `key`: its hierarchy root type and key.
+    #[doc = " Canonical identity of `key`: its hierarchy root type and key."]
     #[must_use]
     pub fn canonical(&self, key: &FactKey) -> FactKey {
         let root = self
@@ -45,7 +45,7 @@ impl<'m, 'a> CommitModel<'m, 'a> {
         }
     }
 
-    /// Canonical identity of `key`: canonical source and target endpoints with the same link id.
+    #[doc = " Canonical identity of `key`: canonical source and target endpoints with the same link id."]
     #[must_use]
     pub fn canonical_link(&self, key: &LinkKey) -> LinkKey {
         LinkKey {
@@ -55,7 +55,7 @@ impl<'m, 'a> CommitModel<'m, 'a> {
         }
     }
 
-    /// Whether `concrete` is `expected` or a subtype of `expected`.
+    #[doc = " Whether `concrete` is `expected` or a subtype of `expected`."]
     #[must_use]
     pub fn is_a(&self, concrete: &ObjectTypeName, expected: &ObjectTypeName) -> bool {
         concrete == expected
@@ -66,7 +66,7 @@ impl<'m, 'a> CommitModel<'m, 'a> {
                 .any(|def| def.name == *expected)
     }
 
-    /// First declared link named `link` along `object_type`'s inheritance chain.
+    #[doc = " First declared link named `link` along `object_type`'s inheritance chain."]
     #[must_use]
     pub fn link(&self, object_type: &ObjectTypeName, link: &str) -> Option<&'a norn_ir::Link> {
         self.catalog
@@ -75,7 +75,7 @@ impl<'m, 'a> CommitModel<'m, 'a> {
             .find_map(|def| def.links.iter().find(|entry| entry.id.as_str() == link))
     }
 
-    /// The object type along `object_type`'s ancestry that declares `link`.
+    #[doc = " The object type along `object_type`'s ancestry that declares `link`."]
     #[must_use]
     pub fn link_owner(&self, object_type: &ObjectTypeName, link: &str) -> Option<ObjectTypeName> {
         self.catalog
@@ -86,33 +86,33 @@ impl<'m, 'a> CommitModel<'m, 'a> {
     }
 }
 
-/// Host read view queried inside the commit transaction.
+#[doc = " Host read view queried inside the commit transaction."]
 pub trait CommitView {
-    /// Host storage error.
+    #[doc = " Host storage error."]
     type Error;
 
-    /// Whether `consumed` is still pending delivery.
+    #[doc = " Whether `consumed` is still pending delivery."]
     fn pending(&self, consumed: &Consumed) -> Result<bool, Self::Error>;
 
-    /// Current high-water version of `key` (`FactVersion::ABSENT` if absent).
+    #[doc = " Current high-water version of `key` (`FactVersion::ABSENT` if absent)."]
     fn version(&self, key: &FactKey) -> Result<FactVersion, Self::Error>;
 
-    /// Concrete type of a live object, if present.
+    #[doc = " Concrete type of a live object, if present."]
     fn concrete(&self, _key: &FactKey) -> Result<Option<ObjectTypeName>, Self::Error> {
         Ok(None)
     }
 
-    /// Current version of `key` (`FactVersion::ABSENT` if absent).
+    #[doc = " Current version of `key` (`FactVersion::ABSENT` if absent)."]
     fn link_version(&self, _key: &LinkKey) -> Result<FactVersion, Self::Error> {
         Ok(FactVersion::ABSENT)
     }
 
-    /// Current values of a live object, if present.
+    #[doc = " Current values of a live object, if present."]
     fn object_values(&self, _key: &FactKey) -> Result<Option<norn_ir::RuntimeObject>, Self::Error> {
         Ok(None)
     }
 
-    /// Bounded links attached to `key`.
+    #[doc = " Bounded links attached to `key`."]
     fn bounded_links_of(
         &self,
         _key: &FactKey,
@@ -122,12 +122,12 @@ pub trait CommitView {
         Ok(Some(Vec::new()))
     }
 
-    /// Links attached to `key`.
+    #[doc = " Links attached to `key`."]
     fn links_of(&self, _key: &FactKey) -> Result<Vec<LinkKey>, Self::Error> {
         Ok(Vec::new())
     }
 
-    /// Members currently matching `predicate`, up to `limit`.
+    #[doc = " Members currently matching `predicate`, up to `limit`."]
     fn predicate_members(
         &self,
         _predicate: &PredicateQuery,
@@ -136,7 +136,7 @@ pub trait CommitView {
         Ok(None)
     }
 
-    /// Whether `source` has another link target for `link`.
+    #[doc = " Whether `source` has another link target for `link`."]
     fn has_link_target(
         &self,
         _source: &FactKey,
@@ -146,7 +146,7 @@ pub trait CommitView {
         Ok(Some(false))
     }
 
-    /// Whether `target` has another link source for `link`.
+    #[doc = " Whether `target` has another link source for `link`."]
     fn has_link_source(
         &self,
         _source_type: &ObjectTypeName,
@@ -157,7 +157,7 @@ pub trait CommitView {
         Ok(Some(false))
     }
 
-    /// Targets currently linked from `source` along `link`.
+    #[doc = " Targets currently linked from `source` along `link`."]
     fn link_targets(
         &self,
         _source: &FactKey,
@@ -167,50 +167,50 @@ pub trait CommitView {
     }
 }
 
-/// K3: typed commit pipeline `Proposed -> Authorized -> Checked -> Committed`.
+#[doc = " K3: typed commit pipeline `Proposed -> Authorized -> Checked -> Committed`."]
 #[derive(Debug)]
 pub struct Proposed<'c, E, C, T> {
     commit: &'c CellCommit<E, C, T>,
 }
 
-/// A proposed commit paired with its selected admission mode.
+#[doc = " A proposed commit paired with its selected admission mode."]
 pub struct Authorized<'c, E, C, T> {
     commit: &'c CellCommit<E, C, T>,
     _owned_rows: Option<Box<OwnedRowsCommitProof>>,
     _stamp: Option<Box<crate::CreatorStampProof>>,
 }
 
-/// A commit that passed CAS and identity checks, carrying its assigned versions.
+#[doc = " A commit that passed CAS and identity checks, carrying its assigned versions."]
 #[derive(Debug)]
 pub struct Checked<'c, E, C, T> {
     commit: &'c CellCommit<E, C, T>,
     versions: CommitVersions,
 }
 
-/// Proof minted by [`Checked::seal`] and consumed by the host write door.
+#[doc = " Proof minted by [`Checked::seal`] and consumed by the host write door."]
 #[derive(Debug)]
 #[must_use = "a seal is the proof the write door consumes"]
 pub struct CommitSeal {
     _admitted: (),
 }
 
-/// A checked commit applied by the host, with its receipt.
+#[doc = " A checked commit applied by the host, with its receipt."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Committed {
     receipt: CommitReceipt,
 }
 
 impl<'c, E, C, T> Proposed<'c, E, C, T> {
-    /// Propose `commit`.
+    #[doc = " Propose `commit`."]
     #[must_use]
     pub const fn new(commit: &'c CellCommit<E, C, T>) -> Self {
         Self { commit }
     }
 
-    /// Select the commit's admission proofs.
-    ///
-    /// # Errors
-    /// Returns [`CommitError::InvalidCommit`] if mutually incompatible proofs are supplied.
+    #[doc = " Select the commit's admission proofs."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns [`CommitError::InvalidCommit`] if mutually incompatible proofs are supplied."]
     pub fn authorize<X>(
         self,
         owned_rows: Option<OwnedRowsCommitProof>,
@@ -225,10 +225,10 @@ impl<'c, E, C, T> Proposed<'c, E, C, T> {
 }
 
 impl<'c, E: 'static, C, T: Serialize> Authorized<'c, E, C, T> {
-    /// Run CAS, delivery consumption, identifier, link, and predicate checks against `view`.
-    ///
-    /// # Errors
-    /// Returns the first failed check or [`CommitError::Host`].
+    #[doc = " Run CAS, delivery consumption, identifier, link, and predicate checks against `view`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns the first failed check or [`CommitError::Host`]."]
     pub fn check<V: CommitView + ?Sized>(
         self,
         model: &CommitModel<'_, '_>,
@@ -243,30 +243,30 @@ impl<'c, E: 'static, C, T: Serialize> Authorized<'c, E, C, T> {
 }
 
 impl<'c, E, C, T> Checked<'c, E, C, T> {
-    /// The checked commit.
+    #[doc = " The checked commit."]
     #[must_use]
     pub const fn commit(&self) -> &'c CellCommit<E, C, T> {
         self.commit
     }
 
-    /// The versions assigned by this commit.
+    #[doc = " The versions assigned by this commit."]
     #[must_use]
     pub const fn versions(&self) -> &CommitVersions {
         &self.versions
     }
 
-    /// Consume this stage into its assigned versions.
+    #[doc = " Consume this stage into its assigned versions."]
     #[must_use]
     pub fn into_versions(self) -> CommitVersions {
         self.versions
     }
 
-    /// Consume this stage into the [`CommitSeal`] and assigned versions.
+    #[doc = " Consume this stage into the [`CommitSeal`] and assigned versions."]
     pub fn seal(self) -> (CommitSeal, CommitVersions) {
         (CommitSeal { _admitted: () }, self.versions)
     }
 
-    /// Record that the host applied this commit with `receipt`.
+    #[doc = " Record that the host applied this commit with `receipt`."]
     #[must_use]
     pub fn committed(self, receipt: CommitReceipt) -> Committed {
         Committed { receipt }
@@ -274,13 +274,13 @@ impl<'c, E, C, T> Checked<'c, E, C, T> {
 }
 
 impl Committed {
-    /// The commit's receipt.
+    #[doc = " The commit's receipt."]
     #[must_use]
     pub const fn receipt(&self) -> &CommitReceipt {
         &self.receipt
     }
 
-    /// The commit's receipt, by value.
+    #[doc = " The commit's receipt, by value."]
     #[must_use]
     pub fn into_receipt(self) -> CommitReceipt {
         self.receipt
@@ -663,10 +663,10 @@ fn check_object_invariants<E, C, T, X>(
     Ok(())
 }
 
-/// Enforce declared UTF-8 byte limits on every fact key and link key in `commit`.
-///
-/// # Errors
-/// Returns [`CommitError::IdentifierTooLong`] if any key exceeds its limit.
+#[doc = " Enforce declared UTF-8 byte limits on every fact key and link key in `commit`."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns [`CommitError::IdentifierTooLong`] if any key exceeds its limit."]
 pub fn check_commit_identifiers<E, C, T, X>(
     commit: &CellCommit<E, C, T>,
 ) -> Result<(), CommitError<X>> {
@@ -686,11 +686,11 @@ pub fn check_commit_identifiers<E, C, T, X>(
     Ok(())
 }
 
-/// Enforce declared UTF-8 byte limits on a fact key's object type and key.
-///
-/// # Errors
-///
-/// Returns [`CommitError::IdentifierTooLong`] if either field exceeds its limit.
+#[doc = " Enforce declared UTF-8 byte limits on a fact key's object type and key."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns [`CommitError::IdentifierTooLong`] if either field exceeds its limit."]
 pub fn check_fact_key_identity<X>(key: &FactKey) -> Result<(), CommitError<X>> {
     use norn_ir::identifier_limits::{MAX_OBJECT_KEY_BYTES, MAX_OBJECT_TYPE_NAME_BYTES};
     let object_type_bytes = key.object_type.as_str().len();

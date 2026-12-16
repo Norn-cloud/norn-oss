@@ -1,17 +1,17 @@
-//! Single typed ingress decoder for executable action specifications.
-//!
-//! Every [`ActionRoot`] decodes once into [`ActionSpec`], separating v1
-//! synchronous rules, v1 whitelisted effect programs, v2 extension
-//! declarations (`norn.v2/1.0.0`), and purely declarative actions while
-//! rejecting mixed v1+v2 actions, malformed v2 slots, and unknown executable
-//! versions fail-closed.
+#![doc = " Single typed ingress decoder for executable action specifications."]
+#![doc = ""]
+#![doc = " Every [`ActionRoot`] decodes once into [`ActionSpec`], separating v1"]
+#![doc = " synchronous rules, v1 whitelisted effect programs, v2 extension"]
+#![doc = " declarations (`norn.v2/1.0.0`), and purely declarative actions while"]
+#![doc = " rejecting mixed v1+v2 actions, malformed v2 slots, and unknown executable"]
+#![doc = " versions fail-closed."]
 
 use crate::action::{ActionRoot, ActionRuleRef};
 use crate::rule::JsonObject;
 use crate::v2::claims::ACTION_V2_VERSION;
 use crate::{ActionEffectProgram, JsonValue};
 
-/// The canonical versioned extension slot for v2 declarations.
+#[doc = " The canonical versioned extension slot for v2 declarations."]
 pub const V2_EXTENSION_SLOT: &str = "norn.v2/1.0.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,10 +32,10 @@ impl ReceiptRole {
     }
 }
 
-/// Typed view of an action's `extensions["norn.v2/1.0.0"]` declaration.
-///
-/// Decoded once by [`ActionRoot::decode_spec`] so callers do not re-parse
-/// `extensions["norn.v2/1.0.0"]` JSON maps ad-hoc.
+#[doc = " Typed view of an action's `extensions[\"norn.v2/1.0.0\"]` declaration."]
+#[doc = ""]
+#[doc = " Decoded once by [`ActionRoot::decode_spec`] so callers do not re-parse"]
+#[doc = " `extensions[\"norn.v2/1.0.0\"]` JSON maps ad-hoc."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct V2ActionEnvelope<'a> {
     extension: &'a JsonObject,
@@ -44,31 +44,31 @@ pub struct V2ActionEnvelope<'a> {
 }
 
 impl<'a> V2ActionEnvelope<'a> {
-    /// Full `norn.v2/1.0.0` extension object.
+    #[doc = " Full `norn.v2/1.0.0` extension object."]
     #[must_use]
     pub const fn extension(&self) -> &'a JsonObject {
         self.extension
     }
 
-    /// Inner `norn.v2/1.0.0.action` declaration object.
+    #[doc = " Inner `norn.v2/1.0.0.action` declaration object."]
     #[must_use]
     pub const fn action(&self) -> &'a JsonObject {
         self.action
     }
 
-    /// Whether the v2 action declaration includes an `acceptReceipt` object.
+    #[doc = " Whether the v2 action declaration includes an `acceptReceipt` object."]
     #[must_use]
     pub const fn accepts_receipt(&self) -> bool {
         self.receipt_role.accepts_receipt()
     }
 
-    /// Whether any outbound v2 connector command binds a Function receipt.
+    #[doc = " Whether any outbound v2 connector command binds a Function receipt."]
     #[must_use]
     pub const fn binds_connector_function(&self) -> bool {
         self.receipt_role.binds_connector_function()
     }
 
-    /// The `acceptReceipt` declaration object, if present.
+    #[doc = " The `acceptReceipt` declaration object, if present."]
     #[must_use]
     pub fn accept_receipt(&self) -> Option<&'a JsonObject> {
         self.action
@@ -77,31 +77,31 @@ impl<'a> V2ActionEnvelope<'a> {
     }
 }
 
-/// Exhaustive execution kind of an [`ActionRoot`], decoded once at ingress.
-///
-/// Intentionally exhaustive (no `#[non_exhaustive]`): adding a new executable
-/// action form must update every consumer in lockstep.
+#[doc = " Exhaustive execution kind of an [`ActionRoot`], decoded once at ingress."]
+#[doc = ""]
+#[doc = " Intentionally exhaustive (no `#[non_exhaustive]`): adding a new executable"]
+#[doc = " action form must update every consumer in lockstep."]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActionSpec<'a> {
-    /// V1 synchronous `RuleIR` writer (`synchronousRule`).
+    #[doc = " V1 synchronous `RuleIR` writer (`synchronousRule`)."]
     V1Synchronous(&'a ActionRuleRef),
-    /// V1 whitelisted effect program (`effectProgram`).
+    #[doc = " V1 whitelisted effect program (`effectProgram`)."]
     V1Effect(&'a ActionEffectProgram),
-    /// V2 action declaration in `extensions["norn.v2/1.0.0"].action`.
+    #[doc = " V2 action declaration in `extensions[\"norn.v2/1.0.0\"].action`."]
     V2(V2ActionEnvelope<'a>),
-    /// Purely declarative action with neither a v1 nor v2 executable body.
+    #[doc = " Purely declarative action with neither a v1 nor v2 executable body."]
     Declarative,
 }
 
 impl ActionSpec<'_> {
-    /// Whether this action declares a v2 executable specification.
+    #[doc = " Whether this action declares a v2 executable specification."]
     #[must_use]
     pub const fn is_v2(&self) -> bool {
         matches!(self, Self::V2(_))
     }
 
-    /// Whether this action declares a v2 connector command bound to a Function
-    /// receipt (`commands[].functionBinding`).
+    #[doc = " Whether this action declares a v2 connector command bound to a Function"]
+    #[doc = " receipt (`commands[].functionBinding`)."]
     #[must_use]
     pub const fn binds_connector_function(&self) -> bool {
         match self {
@@ -110,9 +110,9 @@ impl ActionSpec<'_> {
         }
     }
 
-    /// Whether this action accepts a host-authenticated Function receipt
-    /// (either v1 `fire_transition` with `acceptReceipt` or v2 with
-    /// `acceptReceipt`).
+    #[doc = " Whether this action accepts a host-authenticated Function receipt"]
+    #[doc = " (either v1 `fire_transition` with `acceptReceipt` or v2 with"]
+    #[doc = " `acceptReceipt`)."]
     #[must_use]
     pub const fn accepts_function_receipt(&self) -> bool {
         match self {
@@ -129,23 +129,23 @@ impl ActionSpec<'_> {
     }
 }
 
-/// Fail-closed ingress error returned by [`ActionRoot::decode_spec`].
+#[doc = " Fail-closed ingress error returned by [`ActionRoot::decode_spec`]."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionSpecError {
-    /// An action declares more than one executable mode (such as both
-    /// `synchronousRule` and `effectProgram`, or v1 combined with v2).
+    #[doc = " An action declares more than one executable mode (such as both"]
+    #[doc = " `synchronousRule` and `effectProgram`, or v1 combined with v2)."]
     MixedExecutionModes {
-        /// Description of the conflicting execution modes.
+        #[doc = " Description of the conflicting execution modes."]
         detail: &'static str,
     },
-    /// The `norn.v2/1.0.0` extension slot or its `action` member is malformed.
+    #[doc = " The `norn.v2/1.0.0` extension slot or its `action` member is malformed."]
     MalformedV2Slot {
-        /// Description of the malformed slot.
+        #[doc = " Description of the malformed slot."]
         detail: &'static str,
     },
-    /// An unrecognized executable version was declared.
+    #[doc = " An unrecognized executable version was declared."]
     UnknownExecutableVersion {
-        /// The unrecognized extension slot or contract version.
+        #[doc = " The unrecognized extension slot or contract version."]
         slot: String,
     },
 }
@@ -280,15 +280,15 @@ fn decode_v2_envelope(
 }
 
 impl ActionRoot {
-    /// Decode this action's executable specification once into the exhaustive
-    /// [`ActionSpec`] enum, failing closed on mixed v1+v2 declarations,
-    /// malformed v2 extension slots, or unknown executable versions.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ActionSpecError`] when execution modes conflict, the v2
-    /// extension slot is malformed, or an unknown executable version is
-    /// declared.
+    #[doc = " Decode this action's executable specification once into the exhaustive"]
+    #[doc = " [`ActionSpec`] enum, failing closed on mixed v1+v2 declarations,"]
+    #[doc = " malformed v2 extension slots, or unknown executable versions."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns [`ActionSpecError`] when execution modes conflict, the v2"]
+    #[doc = " extension slot is malformed, or an unknown executable version is"]
+    #[doc = " declared."]
     pub fn decode_spec(&self) -> Result<ActionSpec<'_>, ActionSpecError> {
         let v2 = self
             .extensions

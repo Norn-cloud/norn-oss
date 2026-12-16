@@ -1,50 +1,50 @@
-//! Canonical registry of kernel-owned `norn.*` record types.
-//!
-//! Every kernel record type lives in [`KernelRecordKind`]. Exhaustive matching
-//! keeps governing-law resolution, reserved-name enforcement, and cell model
-//! projection in lockstep whenever a kernel record type is added.
+#![doc = " Canonical registry of kernel-owned `norn.*` record types."]
+#![doc = ""]
+#![doc = " Every kernel record type lives in [`KernelRecordKind`]. Exhaustive matching"]
+#![doc = " keeps governing-law resolution, reserved-name enforcement, and cell model"]
+#![doc = " projection in lockstep whenever a kernel record type is added."]
 
 use crate::action_commit::{ACTION_CALL_TYPE, OWNED_ROWS_TYPE};
 use crate::naming_series::NAMING_SERIES_COUNTER_TYPE;
 
-/// Observed source-delete tombstone record type.
+#[doc = " Observed source-delete tombstone record type."]
 pub const OBSERVED_TOMBSTONE_TYPE: &str = "norn.ObservedTombstone";
 
-/// Observed source ownership marker record type.
+#[doc = " Observed source ownership marker record type."]
 pub const SOURCE_OWNERSHIP_TYPE: &str = "norn.ObservedSource";
 
-/// The object type whose `state` property holds a Function command's
-/// reconciliation state, written with its enqueue.
+#[doc = " The object type whose `state` property holds a Function command's"]
+#[doc = " reconciliation state, written with its enqueue."]
 pub const FUNCTION_COMMAND_TYPE: &str = "norn.FunctionCommand";
 
-/// The object type holding unresolved cross-bundle links deferred until their
-/// target appears.
+#[doc = " The object type holding unresolved cross-bundle links deferred until their"]
+#[doc = " target appears."]
 pub const PENDING_LINKS_TYPE: &str = "norn.PendingLinks";
 
-/// Exhaustive set of kernel-owned `norn.*` record types.
-///
-/// Intentionally exhaustive (no `#[non_exhaustive]`): adding a new kernel
-/// record type must update every consumer in lockstep.
+#[doc = " Exhaustive set of kernel-owned `norn.*` record types."]
+#[doc = ""]
+#[doc = " Intentionally exhaustive (no `#[non_exhaustive]`): adding a new kernel"]
+#[doc = " record type must update every consumer in lockstep."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum KernelRecordKind {
-    /// Action-call idempotency and audit receipt (`norn.ActionCall`).
+    #[doc = " Action-call idempotency and audit receipt (`norn.ActionCall`)."]
     ActionCall,
-    /// Per-parent ordered child-row manifest (`norn.OwnedRows`).
+    #[doc = " Per-parent ordered child-row manifest (`norn.OwnedRows`)."]
     OwnedRows,
-    /// Function command reconciliation state (`norn.FunctionCommand`).
+    #[doc = " Function command reconciliation state (`norn.FunctionCommand`)."]
     FunctionCommand,
-    /// Observed source-delete tombstone (`norn.ObservedTombstone`).
+    #[doc = " Observed source-delete tombstone (`norn.ObservedTombstone`)."]
     ObservedTombstone,
-    /// Observed source ownership marker (`norn.ObservedSource`).
+    #[doc = " Observed source ownership marker (`norn.ObservedSource`)."]
     ObservedSource,
-    /// Monotonic naming-series counter (`norn.NamingSeriesCounter`).
+    #[doc = " Monotonic naming-series counter (`norn.NamingSeriesCounter`)."]
     NamingSeriesCounter,
-    /// Deferred cross-bundle pending links (`norn.PendingLinks`).
+    #[doc = " Deferred cross-bundle pending links (`norn.PendingLinks`)."]
     PendingLinks,
 }
 
 impl KernelRecordKind {
-    /// Every kernel record kind, in canonical declaration order.
+    #[doc = " Every kernel record kind, in canonical declaration order."]
     pub const ALL: &[Self] = &[
         Self::ActionCall,
         Self::OwnedRows,
@@ -55,7 +55,7 @@ impl KernelRecordKind {
         Self::PendingLinks,
     ];
 
-    /// Canonical `norn.<Name>` object type name.
+    #[doc = " Canonical `norn.<Name>` object type name."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -69,8 +69,8 @@ impl KernelRecordKind {
         }
     }
 
-    /// Resolve a `norn.*` type name case-insensitively, matching `SQLite`'s
-    /// ASCII table-name comparison.
+    #[doc = " Resolve a `norn.*` type name case-insensitively, matching `SQLite`'s"]
+    #[doc = " ASCII table-name comparison."]
     #[must_use]
     pub fn from_name_ignore_ascii_case(name: &str) -> Option<Self> {
         Self::ALL
@@ -79,7 +79,7 @@ impl KernelRecordKind {
             .find(|kind| kind.as_str().eq_ignore_ascii_case(name))
     }
 
-    /// Resolve an exact canonical `norn.*` type name.
+    #[doc = " Resolve an exact canonical `norn.*` type name."]
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|k| k.as_str() == name)

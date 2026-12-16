@@ -1,4 +1,4 @@
-//! Native, read-only catalog access for brownfield introspection.
+#![doc = " Native, read-only catalog access for brownfield introspection."]
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -57,12 +57,12 @@ fn with_snapshot<T>(
     Ok(out)
 }
 
-/// Inspect a checkpointed SQLite snapshot without writing database sidecars.
+#[doc = " Inspect a checkpointed SQLite snapshot without writing database sidecars."]
 pub fn inspect_sqlite(path: &Path) -> Result<Vec<SqliteTable>, String> {
     with_snapshot(path, |_, tables| Ok(tables))
 }
 
-/// Read the catalog and up to `limit` rows per table (at most 4096).
+#[doc = " Read the catalog and up to `limit` rows per table (at most 4096)."]
 pub fn sample_sqlite(path: &Path, limit: u32) -> Result<Vec<SqliteSample>, String> {
     with_snapshot(path, |tx, tables| {
         let mut budget = MAX_SAMPLE_BYTES;

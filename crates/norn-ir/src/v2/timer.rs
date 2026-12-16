@@ -1,20 +1,20 @@
-//! Typed schedule definitions for `norn.v2/1.0.0` action timers.
-//!
-//! Each timer declares either a fixed ISO 8601 duration (`after`) or a typed
-//! deadline (`at`) derived from a bound record (such as the first valid instant
-//! of the local calendar day following an inclusive `date` property in the
-//! declared IANA timezone). Declaring both `after` and `at`, or neither, is
-//! rejected fail-closed.
+#![doc = " Typed schedule definitions for `norn.v2/1.0.0` action timers."]
+#![doc = ""]
+#![doc = " Each timer declares either a fixed ISO 8601 duration (`after`) or a typed"]
+#![doc = " deadline (`at`) derived from a bound record (such as the first valid instant"]
+#![doc = " of the local calendar day following an inclusive `date` property in the"]
+#![doc = " declared IANA timezone). Declaring both `after` and `at`, or neither, is"]
+#![doc = " rejected fail-closed."]
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::entity_v2::object::PropertyId;
 
-/// The `payload.type` of an enqueued v2 action timer.
+#[doc = " The `payload.type` of an enqueued v2 action timer."]
 pub const ACTION_TIMER_PAYLOAD_TYPE: &str = "norn.action.timer/v1";
 
-/// Typed deadline derived from a bound object at action commit time.
+#[doc = " Typed deadline derived from a bound object at action commit time."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
@@ -23,66 +23,66 @@ pub const ACTION_TIMER_PAYLOAD_TYPE: &str = "norn.action.timer/v1";
     deny_unknown_fields
 )]
 pub enum ActionTimerDeadline {
-    /// First valid instant of the local calendar day strictly following the
-    /// inclusive `YYYY-MM-DD` calendar date stored in `binding.property`,
-    /// resolved against the pinned offline IANA timezone database.
+    #[doc = " First valid instant of the local calendar day strictly following the"]
+    #[doc = " inclusive `YYYY-MM-DD` calendar date stored in `binding.property`,"]
+    #[doc = " resolved against the pinned offline IANA timezone database."]
     NextLocalDayStart {
-        /// Bound action resource carrying the inclusive end date.
+        #[doc = " Bound action resource carrying the inclusive end date."]
         binding: String,
-        /// Calendar-date (`date`) property on `binding` naming the inclusive last valid day.
+        #[doc = " Calendar-date (`date`) property on `binding` naming the inclusive last valid day."]
         property: PropertyId,
-        /// Optional IANA timezone overriding the action/domain timezone.
+        #[doc = " Optional IANA timezone overriding the action/domain timezone."]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timezone: Option<String>,
     },
 }
 
-/// Wire declaration of one v2 `action.timers` entry.
-///
-/// Exactly one of `after` (fixed ISO 8601 duration) or `at` (typed deadline)
-/// must be present; declaring both or neither fails validation.
+#[doc = " Wire declaration of one v2 `action.timers` entry."]
+#[doc = ""]
+#[doc = " Exactly one of `after` (fixed ISO 8601 duration) or `at` (typed deadline)"]
+#[doc = " must be present; declaring both or neither fails validation."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionTimerSpec {
-    /// Unique snake_case timer id within the declaring action.
+    #[doc = " Unique snake_case timer id within the declaring action."]
     pub id: String,
-    /// Fixed ISO 8601 duration (`P[nW][nD][T[nH][nM][nS]]`) added to turn time.
+    #[doc = " Fixed ISO 8601 duration (`P[nW][nD][T[nH][nM][nS]]`) added to turn time."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
-    /// Typed deadline derived from a bound object and resolved atomically with commit.
+    #[doc = " Typed deadline derived from a bound object and resolved atomically with commit."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<ActionTimerDeadline>,
-    /// Target v2 action id invoked when the timer falls due.
+    #[doc = " Target v2 action id invoked when the timer falls due."]
     pub action: String,
 }
 
-/// Resolved schedule variant after verifying exclusivity of `after` vs `at`.
+#[doc = " Resolved schedule variant after verifying exclusivity of `after` vs `at`."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionTimerSchedule<'a> {
-    /// Fixed ISO 8601 duration after the commit's logical clock.
+    #[doc = " Fixed ISO 8601 duration after the commit's logical clock."]
     After(&'a str),
-    /// Typed deadline derived from a bound object.
+    #[doc = " Typed deadline derived from a bound object."]
     At(&'a ActionTimerDeadline),
 }
 
-/// Why an [`ActionTimerSpec`] schedule declaration is ambiguous or missing.
+#[doc = " Why an [`ActionTimerSpec`] schedule declaration is ambiguous or missing."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionTimerScheduleError {
-    /// Neither `after` nor `at` was declared.
+    #[doc = " Neither `after` nor `at` was declared."]
     MissingSchedule,
-    /// Both `after` and `at` were declared simultaneously.
+    #[doc = " Both `after` and `at` were declared simultaneously."]
     AmbiguousSchedule,
 }
 
 impl ActionTimerSpec {
-    /// Return the single schedule declared by this timer, refusing missing or
-    /// ambiguous (`after` + `at`) declarations.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ActionTimerScheduleError::MissingSchedule`] if neither `after`
-    /// nor `at` is set, or [`ActionTimerScheduleError::AmbiguousSchedule`] if
-    /// both are set.
+    #[doc = " Return the single schedule declared by this timer, refusing missing or"]
+    #[doc = " ambiguous (`after` + `at`) declarations."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " Returns [`ActionTimerScheduleError::MissingSchedule`] if neither `after`"]
+    #[doc = " nor `at` is set, or [`ActionTimerScheduleError::AmbiguousSchedule`] if"]
+    #[doc = " both are set."]
     pub fn schedule(&self) -> Result<ActionTimerSchedule<'_>, ActionTimerScheduleError> {
         match (self.after.as_deref(), self.at.as_ref()) {
             (Some(after), None) => Ok(ActionTimerSchedule::After(after)),

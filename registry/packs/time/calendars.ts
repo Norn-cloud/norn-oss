@@ -77,14 +77,6 @@ export const WorkingWindow = Norn.type({
   ],
 })
 
-/**
- * Local shape of a WorkingWindow, checked without a date or timezone. `end_local` is read
- * on the start date plus `end_day_offset` civil days, so on a fixed UTC reference day the
- * window is non-empty iff `start < end + (offset = 1 ? 86400 s : 0)`: offset 0 keeps the same-day
- * `start_local < end_local` rule, offset 1 admits every pair of valid wall times (equal
- * endpoints span one civil day). Elapsed UTC length, including 23 h and 25 h civil days
- * across DST, is checked when a window is materialized under its calendar.
- */
 export const workingWindowValidLocalTimes = Norn.law("valid_local_window", {
   on: WorkingWindow,
   must: (self) =>

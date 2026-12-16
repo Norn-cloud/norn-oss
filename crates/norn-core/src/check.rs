@@ -1,5 +1,5 @@
-//! Admission: scoping, dominance, typing, range refinement, totality and the
-//! static worst-case fuel bound of a [`CoreProgram`].
+#![doc = " Admission: scoping, dominance, typing, range refinement, totality and the"]
+#![doc = " static worst-case fuel bound of a [`CoreProgram`]."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -23,42 +23,42 @@ mod ops_ext;
 
 use ops_ext::{join, unique};
 
-/// The step budget of one match table's coverage and disjointness analysis.
+#[doc = " The step budget of one match table's coverage and disjointness analysis."]
 const MATCH_BUDGET: u64 = norn_match::DEFAULT_BUDGET;
 
-/// What admission checks a program against.
+#[doc = " What admission checks a program against."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CoreEnv {
-    /// The source of every slice alias a read may name; a read through any
-    /// other alias fails closed to a whole-alias footprint.
+    #[doc = " The source of every slice alias a read may name; a read through any"]
+    #[doc = " other alias fails closed to a whole-alias footprint."]
     pub aliases: BTreeMap<String, ReadSource>,
-    /// The fuel a total program may spend.
+    #[doc = " The fuel a total program may spend."]
     pub budget: u64,
 }
 
-/// Why admission refused a program.
+#[doc = " Why admission refused a program."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ErrorCode {
-    /// A value used outside the scope that defines it.
+    #[doc = " A value used outside the scope that defines it."]
     Unbound,
-    /// A value id bound twice.
+    #[doc = " A value id bound twice."]
     Redefined,
     UnknownParam,
     UnknownTable,
-    /// A match table used by more than one `Match`.
+    #[doc = " A match table used by more than one `Match`."]
     TableReused,
-    /// An operand or binding of the wrong type.
+    #[doc = " An operand or binding of the wrong type."]
     Type,
-    /// An ill-formed declared type.
+    #[doc = " An ill-formed declared type."]
     Schema,
-    /// Two arms of a `unique` table that one value matches, or a `unique`
-    /// table whose disjointness the match budget cannot prove.
+    #[doc = " Two arms of a `unique` table that one value matches, or a `unique`"]
+    #[doc = " table whose disjointness the match budget cannot prove."]
     Overlap,
-    /// One read path bound at two types.
+    #[doc = " One read path bound at two types."]
     ReadConflict,
 }
 
-/// An admission refusal at a binding.
+#[doc = " An admission refusal at a binding."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckError {
     pub at: Option<ValueId>,
@@ -86,10 +86,10 @@ fn err(at: Option<ValueId>, code: ErrorCode, detail: impl Into<String>) -> Check
     }
 }
 
-/// Whether every evaluation on validated inputs returns a value.
+#[doc = " Whether every evaluation on validated inputs returns a value."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Totality {
-    /// No reachable trap, and the fuel bound is within budget.
+    #[doc = " No reachable trap, and the fuel bound is within budget."]
     Total,
     Fallible {
         kinds: BTreeSet<TrapKind>,
@@ -97,13 +97,13 @@ pub enum Totality {
     },
 }
 
-/// A cryptographically verified elision capability handle bound to one
-/// [`AdmittedCore`].
-///
-/// Construct once via [`AdmittedCore::bind_elision`] (verifying the
-/// [`ElisionCertificate`] SHA-256 seal and subset check once) or
-/// [`AdmittedCore::bind_proven_elision`], then pass to [`crate::eval_bound`]
-/// with zero SHA-256 hashing or heap allocation per evaluation.
+#[doc = " A cryptographically verified elision capability handle bound to one"]
+#[doc = " [`AdmittedCore`]."]
+#[doc = ""]
+#[doc = " Construct once via [`AdmittedCore::bind_elision`] (verifying the"]
+#[doc = " [`ElisionCertificate`] SHA-256 seal and subset check once) or"]
+#[doc = " [`AdmittedCore::bind_proven_elision`], then pass to [`crate::eval_bound`]"]
+#[doc = " with zero SHA-256 hashing or heap allocation per evaluation."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundElision {
     core_digest: [u8; 32],
@@ -129,7 +129,7 @@ impl BoundElision {
     }
 }
 
-/// A program that passed admission, with its analysis.
+#[doc = " A program that passed admission, with its analysis."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedCore {
     program: CoreProgram,
@@ -155,8 +155,8 @@ impl AdmittedCore {
         &self.program
     }
 
-    /// The Norn1 canonical-JSON digest of the admitted program; inputs
-    /// validated for it bind to it.
+    #[doc = " The Norn1 canonical-JSON digest of the admitted program; inputs"]
+    #[doc = " validated for it bind to it."]
     #[must_use]
     pub const fn digest(&self) -> &[u8; 32] {
         &self.digest
@@ -167,13 +167,13 @@ impl AdmittedCore {
         self.budget
     }
 
-    /// Every reachable trap site and the static worst-case fuel bound.
+    #[doc = " Every reachable trap site and the static worst-case fuel bound."]
     #[must_use]
     pub const fn report(&self) -> &TotalityReport {
         &self.report
     }
 
-    /// `Total` iff the report has no trap and its bound is within budget.
+    #[doc = " `Total` iff the report has no trap and its bound is within budget."]
     #[must_use]
     pub fn totality(&self) -> Totality {
         let over_budget = self.report.cost_bound > self.budget;
@@ -186,14 +186,14 @@ impl AdmittedCore {
         }
     }
 
-    /// An over-approximation of every value the program returns.
+    #[doc = " An over-approximation of every value the program returns."]
     #[must_use]
     pub const fn range(&self) -> &Abs {
         &self.range
     }
 
-    /// The match authority's report of each table, over the scrutinee
-    /// ranges admission inferred.
+    #[doc = " The match authority's report of each table, over the scrutinee"]
+    #[doc = " ranges admission inferred."]
     #[must_use]
     pub const fn match_reports(&self) -> &BTreeMap<TableId, MatchReport> {
         &self.matches
@@ -204,9 +204,9 @@ impl AdmittedCore {
         &self.footprints
     }
 
-    /// Single-row evaluators supply typed values for direct reads. They
-    /// cannot answer presence probes: an absent optional field and an
-    /// explicit null both materialize as a typed None.
+    #[doc = " Single-row evaluators supply typed values for direct reads. They"]
+    #[doc = " cannot answer presence probes: an absent optional field and an"]
+    #[doc = " explicit null both materialize as a typed None."]
     #[must_use]
     pub fn has_only_direct_snapshot_reads(&self) -> bool {
         let paths = &self.footprints.prefetch;
@@ -229,28 +229,28 @@ impl AdmittedCore {
         &self.reads
     }
 
-    /// Every setting key the program reads, at the type its binding declares.
+    #[doc = " Every setting key the program reads, at the type its binding declares."]
     #[must_use]
     pub const fn settings(&self) -> &BTreeMap<String, CoreType> {
         &self.settings
     }
 
-    /// The integer bindings whose declared-range check admission proved can
-    /// never fail: no operation, branch or conformance at the binding traps.
+    #[doc = " The integer bindings whose declared-range check admission proved can"]
+    #[doc = " never fail: no operation, branch or conformance at the binding traps."]
     #[must_use]
     pub const fn proven_elidable(&self) -> &BTreeSet<ValueId> {
         &self.elidable
     }
 
-    /// The [`ElisionCertificate`] sealing [`Self::proven_elidable`] to this
-    /// program's digest.
+    #[doc = " The [`ElisionCertificate`] sealing [`Self::proven_elidable`] to this"]
+    #[doc = " program's digest."]
     #[must_use]
     pub fn elision_certificate(&self) -> ElisionCertificate {
         ElisionCertificate::seal(&self.digest, self.elidable.clone())
     }
 
-    /// Whether `certificate` is sealed for this program and names only sites
-    /// admission proved; any other certificate keeps every check enforced.
+    #[doc = " Whether `certificate` is sealed for this program and names only sites"]
+    #[doc = " admission proved; any other certificate keeps every check enforced."]
     #[must_use]
     pub fn certifies(&self, certificate: &ElisionCertificate) -> bool {
         certificate.sealed()
@@ -258,13 +258,13 @@ impl AdmittedCore {
             && certificate.proven_elidable.is_subset(&self.elidable)
     }
 
-    /// Verify `certificate` once against this admitted program and return a
-    /// reusable [`BoundElision`] capability handle for [`crate::eval_bound`].
-    ///
-    /// # Errors
-    ///
-    /// [`crate::ContractError::ElisionCertificate`] unless [`Self::certifies`]
-    /// holds.
+    #[doc = " Verify `certificate` once against this admitted program and return a"]
+    #[doc = " reusable [`BoundElision`] capability handle for [`crate::eval_bound`]."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " [`crate::ContractError::ElisionCertificate`] unless [`Self::certifies`]"]
+    #[doc = " holds."]
     pub fn bind_elision(
         &self,
         certificate: &ElisionCertificate,
@@ -285,9 +285,9 @@ impl AdmittedCore {
         })
     }
 
-    /// Directly bind this program's own [`Self::proven_elidable`] set into a
-    /// reusable [`BoundElision`] handle without constructing or re-hashing an
-    /// [`ElisionCertificate`].
+    #[doc = " Directly bind this program's own [`Self::proven_elidable`] set into a"]
+    #[doc = " reusable [`BoundElision`] handle without constructing or re-hashing an"]
+    #[doc = " [`ElisionCertificate`]."]
     #[must_use]
     pub fn bind_proven_elision(&self) -> BoundElision {
         let kind = if self.elidable.is_empty() {
@@ -318,11 +318,11 @@ impl AdmittedCore {
     }
 }
 
-/// Admit `program` under `env`.
-///
-/// # Errors
-///
-/// The first scoping, typing or schema violation.
+#[doc = " Admit `program` under `env`."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " The first scoping, typing or schema violation."]
 pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, CheckError> {
     let schema = |detail: String| err(None, ErrorCode::Schema, detail);
     let digest = norn_canonical::digest_of(norn_canonical::HashProfile::Norn1, &program)
@@ -414,8 +414,8 @@ struct Analyzer<'p> {
     elidable: BTreeSet<ValueId>,
 }
 
-/// An operation's inferred abstraction, its fuel beyond the binding's own,
-/// and the worst-case fuel of its nested blocks.
+#[doc = " An operation's inferred abstraction, its fuel beyond the binding's own,"]
+#[doc = " and the worst-case fuel of its nested blocks."]
 type Inferred = (Abs, u64, u64);
 
 fn lookup(env: &Env, at: Option<ValueId>, id: ValueId) -> Result<&Abs, CheckError> {
@@ -494,8 +494,8 @@ impl<'p> Analyzer<'p> {
         Ok((abs, own.saturating_add(nested)))
     }
 
-    /// Charge each copied operand as well as the declared output. A narrow
-    /// destination cannot make repeated copies of wide values cheap.
+    #[doc = " Charge each copied operand as well as the declared output. A narrow"]
+    #[doc = " destination cannot make repeated copies of wide values cheap."]
     fn record(
         binding: &Let,
         fields: &BTreeMap<String, ValueId>,
@@ -519,8 +519,8 @@ impl<'p> Analyzer<'p> {
         }
         Ok((Abs::Record(out), cost, 0))
     }
-    /// Charge each copied operand as well as the declared output. A narrow
-    /// destination cannot make repeated copies of wide values cheap.
+    #[doc = " Charge each copied operand as well as the declared output. A narrow"]
+    #[doc = " destination cannot make repeated copies of wide values cheap."]
     fn list(
         binding: &Let,
         items: &[ValueId],
@@ -913,8 +913,8 @@ impl<'p> Analyzer<'p> {
         }
     }
 
-    /// A setting read at a date (or the evaluation's own), typed once per
-    /// key; a non-optional read may find no active version and trap.
+    #[doc = " A setting read at a date (or the evaluation's own), typed once per"]
+    #[doc = " key; a non-optional read may find no active version and trap."]
     fn setting(
         &mut self,
         binding: &Let,

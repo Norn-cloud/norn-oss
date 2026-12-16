@@ -1,14 +1,14 @@
-//! Consumer-scoped entity resolution and cross-scope entity reference checks.
-//!
-//! Every `EntityIR` v2 definition (object type, supertype, interface,
-//! extension, shared property type catalog) carries its enclosing
-//! [`ArtifactEnvelope::scope`]. A consumer in scope `S` may observe only
-//! definitions whose scope satisfies [`scope_visible`] — i.e.
-//! [`crate::artifact_set::scope_conflict`] returns `None` across every scope
-//! dimension (`orgId`, `tenantId`, `workspaceId`, `environmentId`,
-//! `businessUnitId`). Admission resolves names only through a [`ScopedView`];
-//! the whole-set catalog and environment builders are crate-private
-//! inventory and historical receipt verification.
+#![doc = " Consumer-scoped entity resolution and cross-scope entity reference checks."]
+#![doc = ""]
+#![doc = " Every `EntityIR` v2 definition (object type, supertype, interface,"]
+#![doc = " extension, shared property type catalog) carries its enclosing"]
+#![doc = " [`ArtifactEnvelope::scope`]. A consumer in scope `S` may observe only"]
+#![doc = " definitions whose scope satisfies [`scope_visible`] — i.e."]
+#![doc = " [`crate::artifact_set::scope_conflict`] returns `None` across every scope"]
+#![doc = " dimension (`orgId`, `tenantId`, `workspaceId`, `environmentId`,"]
+#![doc = " `businessUnitId`). Admission resolves names only through a [`ScopedView`];"]
+#![doc = " the whole-set catalog and environment builders are crate-private"]
+#![doc = " inventory and historical receipt verification."]
 
 mod refs;
 mod view;
@@ -39,15 +39,15 @@ pub(crate) fn scope_key(scope: &ScopeRef) -> ScopeKey {
     ]
 }
 
-/// Whether a consumer in `consumer` may observe an artifact in `target`
-/// across all five scope dimensions.
+#[doc = " Whether a consumer in `consumer` may observe an artifact in `target`"]
+#[doc = " across all five scope dimensions."]
 #[must_use]
 pub fn scope_visible(consumer: &ScopeRef, target: &ScopeRef) -> bool {
     scope_conflict(consumer, target).is_none()
 }
 
 impl EffectiveCatalog {
-    /// The inventory catalog of `artifacts` against the registry value type names `registry`.
+    #[doc = " The inventory catalog of `artifacts` against the registry value type names `registry`."]
     #[must_use]
     pub(crate) fn from_artifacts_with_registry(
         artifacts: &[ArtifactEnvelope],
@@ -77,8 +77,8 @@ impl EffectiveCatalog {
     }
 }
 
-/// Build an [`EffectiveCatalog`] where each `EntityIR` v2 object type is
-/// resolved strictly against artifacts visible from its own declaring scope.
+#[doc = " Build an [`EffectiveCatalog`] where each `EntityIR` v2 object type is"]
+#[doc = " resolved strictly against artifacts visible from its own declaring scope."]
 fn catalog_by_declaring_scope(
     artifacts: &[&ArtifactEnvelope],
     registry: &BTreeSet<PropertyTypeName>,
@@ -164,8 +164,8 @@ fn catalog_by_declaring_scope(
     out
 }
 
-/// Whether `artifacts` contains any `EntityIR` v2 extension whose scope is
-/// strictly narrower than (or not visible from) its target object type's scope.
+#[doc = " Whether `artifacts` contains any `EntityIR` v2 extension whose scope is"]
+#[doc = " strictly narrower than (or not visible from) its target object type's scope."]
 #[must_use]
 pub(crate) fn has_narrower_extension(pool: &[&ArtifactEnvelope], layer: &Layer) -> bool {
     if layer.extensions.is_empty() {
@@ -192,16 +192,16 @@ pub(crate) fn has_narrower_extension(pool: &[&ArtifactEnvelope], layer: &Layer) 
         })
 }
 
-/// The current scoped checks of every executable definition of a retained
-/// set, whichever receipt partition holds it: actions, the facts and links
-/// their decide-graph writers emit, and rule bindings, each read under its
-/// own declaring scope. Returns the error findings.
+#[doc = " The current scoped checks of every executable definition of a retained"]
+#[doc = " set, whichever receipt partition holds it: actions, the facts and links"]
+#[doc = " their decide-graph writers emit, and rule bindings, each read under its"]
+#[doc = " own declaring scope. Returns the error findings."]
 #[must_use]
 pub const fn check_executables(_artifacts: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     Vec::new()
 }
 
-/// Path-equation chase admission has been removed.
+#[doc = " Path-equation chase admission has been removed."]
 pub(crate) fn scoped_path_equation_findings(
     _artifacts: &[ArtifactEnvelope],
     _base: &[ArtifactEnvelope],
@@ -211,8 +211,8 @@ pub(crate) fn scoped_path_equation_findings(
     Vec::new()
 }
 
-/// Ensure name uniqueness across scope boundaries when candidates are checked
-/// in separate scope groups (preserving `DUPLICATE_NAME` / `SHADOWS_BASE`).
+#[doc = " Ensure name uniqueness across scope boundaries when candidates are checked"]
+#[doc = " in separate scope groups (preserving `DUPLICATE_NAME` / `SHADOWS_BASE`)."]
 pub(crate) fn check_cross_scope_duplicates<'a>(
     artifacts: impl IntoIterator<Item = (&'a ArtifactEnvelope, &'a EntityRoot)>,
     base: impl IntoIterator<Item = (&'a ArtifactEnvelope, &'a EntityRoot)>,
@@ -355,8 +355,8 @@ fn dup_finding(
     }
 }
 
-/// Index every entity object type (v1 or v2) across `artifacts` and `base` by
-/// its object type name to its defining [`ArtifactEnvelope`].
+#[doc = " Index every entity object type (v1 or v2) across `artifacts` and `base` by"]
+#[doc = " its object type name to its defining [`ArtifactEnvelope`]."]
 pub(crate) fn entity_object_type_owners<'a>(
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
@@ -381,8 +381,8 @@ pub(crate) fn entity_object_type_owners<'a>(
     owners
 }
 
-/// Whether `diagnostic` is a redundant `unknown_*` refusal at an exact
-/// `(artifact_id, pointer)` already reported as `INCOMPATIBLE_SCOPE`.
+#[doc = " Whether `diagnostic` is a redundant `unknown_*` refusal at an exact"]
+#[doc = " `(artifact_id, pointer)` already reported as `INCOMPATIBLE_SCOPE`."]
 pub(crate) fn is_redundant_unknown_after_scope(
     diagnostic: &Diagnostic,
     scope_sites: &BTreeSet<(String, String)>,

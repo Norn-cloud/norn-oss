@@ -1,13 +1,13 @@
-//! Local closed-world assumption policies: how complete each source and
-//! property is, and how questions and write laws treat what was not observed.
+#![doc = " Local closed-world assumption policies: how complete each source and"]
+#![doc = " property is, and how questions and write laws treat what was not observed."]
 
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// How complete a source or property is. Absence means `false` or `0` only
-/// under [`ClosureMode::Closed`].
+#[doc = " How complete a source or property is. Absence means `false` or `0` only"]
+#[doc = " under [`ClosureMode::Closed`]."]
 #[derive(
     Debug,
     Clone,
@@ -24,16 +24,16 @@ use serde::{Deserialize, Serialize};
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ClosureMode {
-    /// Every fact is observed: absence is false.
+    #[doc = " Every fact is observed: absence is false."]
     #[default]
     Closed,
-    /// Absence is unobserved.
+    #[doc = " Absence is unobserved."]
     Open,
-    /// Complete only inside a declared envelope.
+    #[doc = " Complete only inside a declared envelope."]
     Partial,
 }
 
-/// An unfiltered source assertion. Freshness is checked at commit time.
+#[doc = " An unfiltered source assertion. Freshness is checked at commit time."]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Watermark {
@@ -41,7 +41,7 @@ pub struct Watermark {
     pub max_lag_ms: u64,
 }
 
-/// The slice a federated source is complete for, and how stale it may get.
+#[doc = " The slice a federated source is complete for, and how stale it may get."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompletenessEnvelope {
@@ -50,7 +50,7 @@ pub struct CompletenessEnvelope {
     pub max_lag_ms: u64,
 }
 
-/// What one connector covers of one object type.
+#[doc = " What one connector covers of one object type."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConnectorCoverage {
@@ -62,7 +62,7 @@ pub struct ConnectorCoverage {
     pub envelope: Option<CompletenessEnvelope>,
 }
 
-/// The closure of one property or link.
+#[doc = " The closure of one property or link."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PropertyClosure {
@@ -72,7 +72,7 @@ pub struct PropertyClosure {
     pub mode: ClosureMode,
 }
 
-/// How a question answers over an open slice.
+#[doc = " How a question answers over an open slice."]
 #[derive(
     Debug,
     Clone,
@@ -89,14 +89,14 @@ pub struct PropertyClosure {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum QueryClosurePolicy {
-    /// Answers `Unknown` when the slice is open.
+    #[doc = " Answers `Unknown` when the slice is open."]
     #[default]
     Strict,
-    /// Answers over the observed rows, stamped with their scope and watermark.
+    #[doc = " Answers over the observed rows, stamped with their scope and watermark."]
     KnownOnly,
 }
 
-/// What a write law does when its guard is `Unknown`.
+#[doc = " What a write law does when its guard is `Unknown`."]
 #[derive(
     Debug,
     Clone,
@@ -118,8 +118,8 @@ pub enum UnknownPolicy {
     RequireApproval,
 }
 
-/// A default refusal is safe at runtime, but only an explicit choice
-/// acknowledges an open slice during admission.
+#[doc = " A default refusal is safe at runtime, but only an explicit choice"]
+#[doc = " acknowledges an open slice during admission."]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum LawPolicy {
@@ -144,7 +144,7 @@ impl LawPolicy {
     }
 }
 
-/// Why a value is `Unknown`.
+#[doc = " Why a value is `Unknown`."]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -156,7 +156,7 @@ pub enum UnknownReason {
     RedactedSlice,
 }
 
-/// A three-valued (Kleene) truth value, tagged by `kind`.
+#[doc = " A three-valued (Kleene) truth value, tagged by `kind`."]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -172,32 +172,32 @@ pub enum KleeneVal {
     Unknown(UnknownReason),
 }
 
-/// Explicitly unsupported semantic coverage. Never interpret these as success.
+#[doc = " Explicitly unsupported semantic coverage. Never interpret these as success."]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum CoverageGap {
-    /// No base registry, extensions, interfaces, or inherited effective closure.
+    #[doc = " No base registry, extensions, interfaces, or inherited effective closure."]
     EffectiveDefinitions,
-    /// No record counts or record graph edges, so no record cardinality checks.
+    #[doc = " No record counts or record graph edges, so no record cardinality checks."]
     RecordCardinality,
-    /// Typed IR has no general disjoint-type declaration in this projection.
+    #[doc = " Typed IR has no general disjoint-type declaration in this projection."]
     TypeDisjointness,
-    /// `role_can` cannot be inferred from roles without all policy conjuncts.
+    #[doc = " `role_can` cannot be inferred from roles without all policy conjuncts."]
     RoleCan,
-    /// `law_forbids` requires scoped temporal/predicate interpretation.
+    #[doc = " `law_forbids` requires scoped temporal/predicate interpretation."]
     LawForbids,
-    /// Guards and expression satisfiability are not interpreted.
+    #[doc = " Guards and expression satisfiability are not interpreted."]
     Expressions,
-    /// Field write inventories are incomplete for general effects/commands.
+    #[doc = " Field write inventories are incomplete for general effects/commands."]
     FieldWrites,
-    /// Mapping conditions, transforms, joins, and exact/lossless claims.
+    #[doc = " Mapping conditions, transforms, joins, and exact/lossless claims."]
     MappingSemantics,
 }
 
-/// The closure policy of one program: source coverage, property closure,
-/// and the unknown handling of questions and write laws by id.
+#[doc = " The closure policy of one program: source coverage, property closure,"]
+#[doc = " and the unknown handling of questions and write laws by id."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LcwaPolicySpec {

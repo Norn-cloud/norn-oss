@@ -1,6 +1,6 @@
-//! Pure-Rust Apache `DataFusion` OLAP engine, governed multi-view SQL
-//! composition, the governed Arrow snapshot bus, Ring-1 `Parquet` telemetry
-//! views, and live Tier-2 view execution over the snapshot bus.
+#![doc = " Pure-Rust Apache `DataFusion` OLAP engine, governed multi-view SQL"]
+#![doc = " composition, the governed Arrow snapshot bus, Ring-1 `Parquet` telemetry"]
+#![doc = " views, and live Tier-2 view execution over the snapshot bus."]
 
 pub(crate) mod arrow_conv;
 pub mod compose;

@@ -1,5 +1,5 @@
-//! Installed actions use the host's projected policy and the same kernel as timer delivery.
-//! Browser capabilities and snapshots stay on the restricted local evaluator.
+#![doc = " Installed actions use the host's projected policy and the same kernel as timer delivery."]
+#![doc = " Browser capabilities and snapshots stay on the restricted local evaluator."]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -115,7 +115,7 @@ fn installed<E: SqlEngine>(
     Ok(retained)
 }
 
-/// Explicit pins use the same hosted decision and receipt as the HTTP route.
+#[doc = " Explicit pins use the same hosted decision and receipt as the HTTP route."]
 pub(crate) fn call_pinned<E: SqlEngine>(
     host: &DevHost<E>,
     hosted: &super::HostedCell,
@@ -315,8 +315,8 @@ pub(crate) fn run<E: SqlEngine>(
     receipt(host, &cell, &retained, &call, outcome, key.as_slice()).map(Some)
 }
 
-/// A replay must also satisfy the original outcome policy. Withhold the
-/// result if the recorded labels changed or their provenance is unavailable.
+#[doc = " A replay must also satisfy the original outcome policy. Withhold the"]
+#[doc = " result if the recorded labels changed or their provenance is unavailable."]
 fn same_outcome_policy<E: SqlEngine>(cell: &ActionCell<E>, call: &ActionCall<'_>) -> bool {
     let key = format!("{}/{}", call.action.action_id, call.idempotency_key);
     let read = cell.owner().read();
@@ -336,7 +336,7 @@ fn same_outcome_policy<E: SqlEngine>(cell: &ActionCell<E>, call: &ActionCall<'_>
     recorded == current
 }
 
-/// The decision is durable. A retry must reuse the original key.
+#[doc = " The decision is durable. A retry must reuse the original key."]
 pub(super) fn receipt_unavailable() -> Refusal {
     let mut refusal = Refusal::new(
         StatusCode::SERVICE_UNAVAILABLE,

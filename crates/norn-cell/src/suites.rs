@@ -1,4 +1,4 @@
-//! `norn-cell`'s own suites that commit raw.
+#![doc = " `norn-cell`'s own suites that commit raw."]
 
 #[path = "../tests/builders.rs"]
 mod builders;

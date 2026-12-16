@@ -1,4 +1,4 @@
-//! Compact deterministic transitive ripple-effect computation via `norn-datalog`.
+#![doc = " Compact deterministic transitive ripple-effect computation via `norn-datalog`."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,27 +6,27 @@ use norn_datalog::graph::{Budget, Error as GraphError, Limit, upstream_explanati
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::{Map, Value, json};
 
-/// Format tag of [`RippleReport::to_json_value`].
+#[doc = " Format tag of [`RippleReport::to_json_value`]."]
 pub const RIPPLE_FORMAT: &str = "norn-checker/ripple@1";
 
-/// Default graph resource ceiling for ripple-effect computation.
+#[doc = " Default graph resource ceiling for ripple-effect computation."]
 pub const DEFAULT_RIPPLE_BUDGET: Budget = Budget {
     max_nodes: 16_384,
     max_edges: 131_072,
     max_steps: 1_048_576,
 };
 
-/// Completeness status of a [`RippleReport`].
+#[doc = " Completeness status of a [`RippleReport`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RippleStatus {
-    /// Exact transitive closure completed within the graph budget.
+    #[doc = " Exact transitive closure completed within the graph budget."]
     Exact,
-    /// Graph budget was exhausted or projection failed.
+    #[doc = " Graph budget was exhausted or projection failed."]
     Unknown,
 }
 
 impl RippleStatus {
-    /// Stable wire string for this status.
+    #[doc = " Stable wire string for this status."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -36,7 +36,7 @@ impl RippleStatus {
     }
 }
 
-/// Classification of how a root change ripples into an impacted artifact.
+#[doc = " Classification of how a root change ripples into an impacted artifact."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ImpactKind {
     DirectChange,
@@ -50,7 +50,7 @@ pub enum ImpactKind {
 }
 
 impl ImpactKind {
-    /// Stable snake-case wire string for this impact kind.
+    #[doc = " Stable snake-case wire string for this impact kind."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -66,7 +66,7 @@ impl ImpactKind {
     }
 }
 
-/// One artifact impacted directly or transitively by a planned definition change.
+#[doc = " One artifact impacted directly or transitively by a planned definition change."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RippleEntry {
     pub artifact_id: String,
@@ -77,7 +77,7 @@ pub struct RippleEntry {
 }
 
 impl RippleEntry {
-    /// Canonical `camelCase` JSON representation.
+    #[doc = " Canonical `camelCase` JSON representation."]
     #[must_use]
     pub fn to_json_value(&self) -> Value {
         json!({
@@ -90,7 +90,7 @@ impl RippleEntry {
     }
 }
 
-/// Explicit budget refusal metadata when [`RippleReport::status`] is [`RippleStatus::Unknown`].
+#[doc = " Explicit budget refusal metadata when [`RippleReport::status`] is [`RippleStatus::Unknown`]."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BudgetRefusal {
     pub resource: String,
@@ -112,7 +112,7 @@ impl BudgetRefusal {
         }
     }
 
-    /// Canonical `camelCase` JSON representation.
+    #[doc = " Canonical `camelCase` JSON representation."]
     #[must_use]
     pub fn to_json_value(&self) -> Value {
         json!({
@@ -123,7 +123,7 @@ impl BudgetRefusal {
     }
 }
 
-/// Deterministic transitive ripple-effect report for a definition change.
+#[doc = " Deterministic transitive ripple-effect report for a definition change."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RippleReport {
     pub status: RippleStatus,
@@ -145,7 +145,7 @@ impl RippleReport {
         }
     }
 
-    /// Canonical `camelCase` JSON representation.
+    #[doc = " Canonical `camelCase` JSON representation."]
     #[must_use]
     pub fn to_json_value(&self) -> Value {
         let mut map = Map::new();
@@ -171,7 +171,7 @@ impl RippleReport {
     }
 }
 
-/// Compute exact transitive ripple effects under [`DEFAULT_RIPPLE_BUDGET`].
+#[doc = " Compute exact transitive ripple effects under [`DEFAULT_RIPPLE_BUDGET`]."]
 #[must_use]
 pub fn compute_ripple_effects(
     before_artifacts: &[ArtifactEnvelope],
@@ -186,7 +186,7 @@ pub fn compute_ripple_effects(
     )
 }
 
-/// Compute exact transitive ripple effects under an explicit metered [`Budget`].
+#[doc = " Compute exact transitive ripple effects under an explicit metered [`Budget`]."]
 #[must_use]
 #[allow(
     clippy::too_many_lines,

@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-/** Run the closed registry, structural, OWL, and SHACL v0 checks. */
 import { join, relative } from "node:path"
 import {
   type AppError,

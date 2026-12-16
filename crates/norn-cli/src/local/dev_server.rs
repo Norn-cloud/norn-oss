@@ -1,4 +1,4 @@
-//! `norn dev` and shared HTTP/1.1 + `norn.live.v1` WebSocket server loop over `LocalCell`.
+#![doc = " `norn dev` and shared HTTP/1.1 + `norn.live.v1` WebSocket server loop over `LocalCell`."]
 
 use std::io::{BufReader, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -32,45 +32,45 @@ const MAINT_POLL_CAP: Duration = Duration::from_secs(1);
 const DEV_WORKERS: usize = 8;
 const MAX_PENDING_CONNECTIONS: usize = 128;
 
-/// Optional app pack source/artifacts for `norn dev`.
+#[doc = " Optional app pack source/artifacts for `norn dev`."]
 #[derive(Debug, Args)]
 pub(crate) struct DevPackArgs {
-    /// Authoring source (`.ts` file or directory) to compile and install on startup.
+    #[doc = " Authoring source (`.ts` file or directory) to compile and install on startup."]
     #[arg(long, conflicts_with = "artifacts")]
     pub(crate) source: Option<PathBuf>,
-    /// Compiled JSON artifact file or directory to install on startup.
+    #[doc = " Compiled JSON artifact file or directory to install on startup."]
     #[arg(long, conflicts_with = "source")]
     pub(crate) artifacts: Option<PathBuf>,
 }
 
-/// Arguments for `norn dev`.
+#[doc = " Arguments for `norn dev`."]
 #[derive(Debug, Args)]
 pub(crate) struct DevArgs {
     #[command(flatten)]
     pub(crate) pack: DevPackArgs,
-    /// Base pack(s) (JSON, `TypeScript`, or `std`/`foundation`) installed before the app pack.
+    #[doc = " Base pack(s) (JSON, `TypeScript`, or `std`/`foundation`) installed before the app pack."]
     #[arg(long = "base")]
     pub(crate) base: Vec<PathBuf>,
     #[command(flatten)]
     pub(crate) foundation: crate::authoring::base_packs::FoundationArgs,
-    /// Explicit organization scope (`scope.orgId`).
+    #[doc = " Explicit organization scope (`scope.orgId`)."]
     #[arg(long)]
     pub(crate) org: String,
-    /// Explicit environment scope (`scope.environmentId`).
+    #[doc = " Explicit environment scope (`scope.environmentId`)."]
     #[arg(long)]
     pub(crate) env: String,
-    /// Optional `SQLite` database file path (in-memory when omitted).
+    #[doc = " Optional `SQLite` database file path (in-memory when omitted)."]
     #[arg(long)]
     pub(crate) db: Option<PathBuf>,
-    /// Loopback bind address (`127.0.0.1:<port>` or `[::1]:<port>`).
+    #[doc = " Loopback bind address (`127.0.0.1:<port>` or `[::1]:<port>`)."]
     #[arg(long, default_value = "127.0.0.1:4040")]
     pub(crate) bind: String,
-    /// Optional fixed initial clock timestamp in epoch milliseconds.
+    #[doc = " Optional fixed initial clock timestamp in epoch milliseconds."]
     #[arg(long)]
     pub(crate) clock_ms: Option<u64>,
 }
 
-/// Parse `--bind`, refusing non-loopback addresses unless `allow_non_loopback` is set.
+#[doc = " Parse `--bind`, refusing non-loopback addresses unless `allow_non_loopback` is set."]
 pub(super) fn parse_bind(bind: &str, allow_non_loopback: bool) -> Result<SocketAddr, String> {
     let addr: SocketAddr = bind
         .parse()
@@ -83,8 +83,8 @@ pub(super) fn parse_bind(bind: &str, allow_non_loopback: bool) -> Result<SocketA
     Ok(addr)
 }
 
-/// The app pack `norn dev` installs: `--source` or `--artifacts`, else the app
-/// rooted at `dir` when it holds a `norn.json` manifest.
+#[doc = " The app pack `norn dev` installs: `--source` or `--artifacts`, else the app"]
+#[doc = " rooted at `dir` when it holds a `norn.json` manifest."]
 pub(super) fn dev_app_pack(pack: &DevPackArgs, dir: &Path) -> Option<PackInput> {
     if let Some(source) = &pack.source {
         return Some(PackInput::Source(source.clone()));
@@ -97,8 +97,8 @@ pub(super) fn dev_app_pack(pack: &DevPackArgs, dir: &Path) -> Option<PackInput> 
         .then(|| PackInput::Source(dir.to_path_buf()))
 }
 
-/// Result of routing one HTTP request, including whether any cell commit landed
-/// (independently of the final HTTP status code).
+#[doc = " Result of routing one HTTP request, including whether any cell commit landed"]
+#[doc = " (independently of the final HTTP status code)."]
 pub(super) struct RoutedResponse {
     pub(super) response: HttpResponse,
     pub(super) committed: bool,
@@ -113,8 +113,8 @@ impl RoutedResponse {
     }
 }
 
-/// Dispatch, live-WebSocket authentication, and optional periodic WAL
-/// maintenance hooks shared by `norn dev` and `norn serve`.
+#[doc = " Dispatch, live-WebSocket authentication, and optional periodic WAL"]
+#[doc = " maintenance hooks shared by `norn dev` and `norn serve`."]
 pub(super) struct ServeHooks<'a> {
     pub(super) dispatch: &'a (dyn Fn(&HttpRequest) -> RoutedResponse + Sync),
     pub(super) live_auth: &'a (dyn Fn(&HttpRequest) -> Result<LiveCaller, HttpResponse> + Sync),
@@ -169,11 +169,11 @@ fn run_maintenance_loop(
     }
 }
 
-/// Serve `listener` on a bounded worker pool with a WAL-maintenance thread and
-/// scoped `norn.live.v1` WebSocket threads until `stop` is set (and a connection
-/// wakes the accept loop); queued, in-flight, and live connections drain before
-/// this returns. Fails closed before serving if WAL maintenance is configured
-/// and its background thread cannot start.
+#[doc = " Serve `listener` on a bounded worker pool with a WAL-maintenance thread and"]
+#[doc = " scoped `norn.live.v1` WebSocket threads until `stop` is set (and a connection"]
+#[doc = " wakes the accept loop); queued, in-flight, and live connections drain before"]
+#[doc = " this returns. Fails closed before serving if WAL maintenance is configured"]
+#[doc = " and its background thread cannot start."]
 pub(super) fn serve_listener(
     listener: &TcpListener,
     cell: &LocalCell,
@@ -331,12 +331,12 @@ fn handle_live_upgrade(
     Ok(())
 }
 
-/// Determine whether a routed request committed durable cell state.
-///
-/// Observes `head_commit_seq` and `active_definitions_version` advancement
-/// independently of HTTP response status so that an action or definition commit
-/// still advances live subscribers and WAL checkpoint accounting even if a
-/// subsequent receipt/read step fails.
+#[doc = " Determine whether a routed request committed durable cell state."]
+#[doc = ""]
+#[doc = " Observes `head_commit_seq` and `active_definitions_version` advancement"]
+#[doc = " independently of HTTP response status so that an action or definition commit"]
+#[doc = " still advances live subscribers and WAL checkpoint accounting even if a"]
+#[doc = " subsequent receipt/read step fails."]
 pub(super) fn commit_observed(
     before_commit: Option<u64>,
     after_commit: Option<u64>,
@@ -363,9 +363,9 @@ fn route_may_commit(req: &HttpRequest) -> bool {
         || !matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS")
 }
 
-/// Route one validated, authenticated request against `cell` as `actor`
-/// (shared by `norn dev`, `norn serve`, and `norn.live.v1`), reporting whether
-/// any durable commit landed independently of HTTP response status.
+#[doc = " Route one validated, authenticated request against `cell` as `actor`"]
+#[doc = " (shared by `norn dev`, `norn serve`, and `norn.live.v1`), reporting whether"]
+#[doc = " any durable commit landed independently of HTTP response status."]
 pub(super) fn route_request_outcome(
     cell: &LocalCell,
     req: &HttpRequest,
@@ -409,7 +409,7 @@ pub(super) fn route_request_outcome(
     }
 }
 
-/// Execute `norn dev` over the local HTTP/1.1 + `norn.live.v1` WebSocket server.
+#[doc = " Execute `norn dev` over the local HTTP/1.1 + `norn.live.v1` WebSocket server."]
 pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
     let addr = match parse_bind(&args.bind, false) {
         Ok(addr) => addr,

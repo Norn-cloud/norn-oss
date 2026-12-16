@@ -1,4 +1,4 @@
-//! Expression-level semantic checking for governed multi-view SQL composition (#76).
+#![doc = " Expression-level semantic checking for governed multi-view SQL composition (#76)."]
 
 use std::collections::BTreeMap;
 

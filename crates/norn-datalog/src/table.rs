@@ -270,7 +270,7 @@ impl PackedTable {
         Ok(())
     }
 
-    /// Linear `O(|R| + |Δ|)` sorted merge of already-sorted `incoming` rows into `self`.
+    #[doc = " Linear `O(|R| + |Δ|)` sorted merge of already-sorted `incoming` rows into `self`."]
     pub(crate) fn merge(&mut self, incoming: &PackedRows) -> Result<(), Diagnostic> {
         if incoming.count == 0 {
             return Ok(());

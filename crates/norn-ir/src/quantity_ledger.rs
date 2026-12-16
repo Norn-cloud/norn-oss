@@ -1,15 +1,15 @@
-//! Conserved-quantity ledger pack IR types.
-//!
-//! The pure seal-time checker, evaluator, and posting boundary that consume
-//! these types live in `norn_checker::quantity_ledger`.
-//!
-//! This module is intentionally independent of CALA, Turso, CEL, and the
-//! runtime engine. The closed authoring-expression module lowers a deliberately
-//! small affine language into [`LinearAmountIr`]. The seal checker then
-//! validates that exact scaled-integer representation and checks that every
-//! template has a zero constant and zero coefficient for every `(unit, layer)`
-//! partition. It is executable code and testable evidence, but it is not a
-//! Lean or other proof-assistant correspondence claim.
+#![doc = " Conserved-quantity ledger pack IR types."]
+#![doc = ""]
+#![doc = " The pure seal-time checker, evaluator, and posting boundary that consume"]
+#![doc = " these types live in `norn_checker::quantity_ledger`."]
+#![doc = ""]
+#![doc = " This module is intentionally independent of CALA, Turso, CEL, and the"]
+#![doc = " runtime engine. The closed authoring-expression module lowers a deliberately"]
+#![doc = " small affine language into [`LinearAmountIr`]. The seal checker then"]
+#![doc = " validates that exact scaled-integer representation and checks that every"]
+#![doc = " template has a zero constant and zero coefficient for every `(unit, layer)`"]
+#![doc = " partition. It is executable code and testable evidence, but it is not a"]
+#![doc = " Lean or other proof-assistant correspondence claim."]
 
 use std::collections::BTreeMap;
 
@@ -24,7 +24,7 @@ pub use cell::{
     QuantityResolution, QuantitySlice,
 };
 
-/// VAL-EXACT-1: remove only representational zeros; retain the exact value.
+#[doc = " VAL-EXACT-1: remove only representational zeros; retain the exact value."]
 #[must_use]
 pub fn canonical_parts(mut unscaled: i128, mut scale: u8) -> (i128, u8) {
     if unscaled == 0 {
@@ -43,7 +43,7 @@ pub fn canonical_parts(mut unscaled: i128, mut scale: u8) -> (i128, u8) {
     (unscaled, scale)
 }
 
-/// VAL-EXACT-1: exact decimal alignment multiplier, or overflow refusal.
+#[doc = " VAL-EXACT-1: exact decimal alignment multiplier, or overflow refusal."]
 #[must_use]
 pub fn checked_pow10(exponent: u8) -> Option<i128> {
     let mut value = 1_i128;
@@ -55,28 +55,28 @@ pub fn checked_pow10(exponent: u8) -> Option<i128> {
     Some(value)
 }
 
-/// Wire version of the narrow v1 quantity-ledger checker input.
+#[doc = " Wire version of the narrow v1 quantity-ledger checker input."]
 pub const LEDGER_PACK_IR_VERSION: &str = "1.2";
 
-/// Version of the executable normalization and conservation algorithm.
+#[doc = " Version of the executable normalization and conservation algorithm."]
 pub const LEDGER_PACK_CHECKER_VERSION: &str = "0.3.0";
 
-/// Wire version of a conservation certificate and its hash preimage.
+#[doc = " Wire version of a conservation certificate and its hash preimage."]
 pub const CONSERVATION_CERTIFICATE_VERSION: &str = "1.1";
 
-/// Wire version of the proof-to-authority posting boundary.
+#[doc = " Wire version of the proof-to-authority posting boundary."]
 pub const QUANTITY_POSTING_CONTRACT_VERSION: &str = "1.1";
 
-/// Highest scale admitted by the downstream decimal boundary.
+#[doc = " Highest scale admitted by the downstream decimal boundary."]
 pub const MAX_LEDGER_SCALE: u8 = 28;
 
-/// Minimal declarative input required to check quantity conservation.
+#[doc = " Minimal declarative input required to check quantity conservation."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LedgerPackIr {
     pub ir_version: String,
     pub pack_id: String,
-    /// Exact promoted ontology artifact whose term identities this pack uses.
+    #[doc = " Exact promoted ontology artifact whose term identities this pack uses."]
     pub ontology_artifact: LedgerOntologyArtifactPin,
     pub units: Vec<LedgerUnitIr>,
     pub accounts: Vec<LedgerAccountIr>,
@@ -84,12 +84,12 @@ pub struct LedgerPackIr {
     pub templates: Vec<LedgerTemplateIr>,
 }
 
-/// Exact immutable ontology artifact identity admitted by this ledger pack.
-///
-/// The ledger checker does not interpret OWL, follow mappings, or infer a
-/// conversion. An outer promotion boundary must establish that this pin names
-/// an admitted ontology artifact; this checker only makes the pin mandatory
-/// and binds it into every downstream digest and certificate.
+#[doc = " Exact immutable ontology artifact identity admitted by this ledger pack."]
+#[doc = ""]
+#[doc = " The ledger checker does not interpret OWL, follow mappings, or infer a"]
+#[doc = " conversion. An outer promotion boundary must establish that this pin names"]
+#[doc = " an admitted ontology artifact; this checker only makes the pin mandatory"]
+#[doc = " and binds it into every downstream digest and certificate."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LedgerOntologyArtifactPin {
@@ -98,55 +98,55 @@ pub struct LedgerOntologyArtifactPin {
     pub artifact_sha256: String,
 }
 
-/// One pack-local conserved base unit.
+#[doc = " One pack-local conserved base unit."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LedgerUnitIr {
     pub unit_id: String,
-    /// Exact ontology term identifying the representation unit.
+    #[doc = " Exact ontology term identifying the representation unit."]
     pub unit_term_id: String,
-    /// Exact ontology term identifying the conserved quantity kind/dimension.
+    #[doc = " Exact ontology term identifying the conserved quantity kind/dimension."]
     pub quantity_kind_term_id: String,
-    /// Number of base-10 fractional digits in the canonical stored amount.
+    #[doc = " Number of base-10 fractional digits in the canonical stored amount."]
     #[serde(deserialize_with = "crate::members::deserialize_u8")]
     #[schemars(with = "u8")]
     pub precision: u8,
 }
 
-/// One pack-local posting account and the open unit identifiers it admits.
-///
-/// Accounts do not encode monetary debit/credit assumptions. The same closed
-/// machinery can conserve currency, mass, energy, inventory, carbon, or any
-/// other declared unit.
+#[doc = " One pack-local posting account and the open unit identifiers it admits."]
+#[doc = ""]
+#[doc = " Accounts do not encode monetary debit/credit assumptions. The same closed"]
+#[doc = " machinery can conserve currency, mass, energy, inventory, carbon, or any"]
+#[doc = " other declared unit."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LedgerAccountIr {
     pub account_id: String,
     pub allowed_unit_ids: Vec<String>,
-    /// Explicit funding semantics; omitted authoring values mean gross.
+    #[doc = " Explicit funding semantics; omitted authoring values mean gross."]
     #[serde(default)]
     pub funding: LedgerFundingPolicy,
 }
 
-/// Closed, checker-admitted funding semantics within one conserved partition.
+#[doc = " Closed, checker-admitted funding semantics within one conserved partition."]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LedgerFundingPolicy {
-    /// Every outgoing leg must be independently funded before this vector.
+    #[doc = " Every outgoing leg must be independently funded before this vector."]
     #[default]
     Gross,
-    /// Only this vector's incoming legs in the same partition may fund outgoing.
+    #[doc = " Only this vector's incoming legs in the same partition may fund outgoing."]
     Net,
 }
 
-/// One closed pack-local balance layer, such as posted or pending.
+#[doc = " One closed pack-local balance layer, such as posted or pending."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LedgerLayerIr {
     pub layer_id: String,
 }
 
-/// A fixed-arity transaction template and its typed parameters.
+#[doc = " A fixed-arity transaction template and its typed parameters."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LedgerTemplateIr {
@@ -155,8 +155,8 @@ pub struct LedgerTemplateIr {
     pub legs: Vec<LedgerLegIr>,
 }
 
-/// Declared exact input range. Bounds are canonical signed decimal strings
-/// containing the unscaled integer at `scale`.
+#[doc = " Declared exact input range. Bounds are canonical signed decimal strings"]
+#[doc = " containing the unscaled integer at `scale`."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LedgerParameterIr {
@@ -168,8 +168,8 @@ pub struct LedgerParameterIr {
     pub max_unscaled: String,
 }
 
-/// One signed leg. Positive and negative coefficients encode the two sides of
-/// a conservation equation; no implicit debit/credit sign is introduced.
+#[doc = " One signed leg. Positive and negative coefficients encode the two sides of"]
+#[doc = " a conservation equation; no implicit debit/credit sign is introduced."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LedgerLegIr {
@@ -180,12 +180,12 @@ pub struct LedgerLegIr {
     pub amount: LinearAmountIr,
 }
 
-/// A normalized-source linear expression before scale alignment.
-///
-/// Its real value is `constant + sum(coefficient_i * parameter_i)`. Each
-/// integer field is encoded as a canonical decimal string and interpreted at
-/// its adjacent scale. Only exact power-of-ten upscaling is admitted in v1;
-/// division and rounding never occur.
+#[doc = " A normalized-source linear expression before scale alignment."]
+#[doc = ""]
+#[doc = " Its real value is `constant + sum(coefficient_i * parameter_i)`. Each"]
+#[doc = " integer field is encoded as a canonical decimal string and interpreted at"]
+#[doc = " its adjacent scale. Only exact power-of-ten upscaling is admitted in v1;"]
+#[doc = " division and rounding never occur."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LinearAmountIr {
@@ -199,7 +199,7 @@ pub struct LinearAmountIr {
     pub terms: Vec<LinearTermIr>,
 }
 
-/// One exact linear coefficient applied to a declared template parameter.
+#[doc = " One exact linear coefficient applied to a declared template parameter."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LinearTermIr {
@@ -210,7 +210,7 @@ pub struct LinearTermIr {
     pub coefficient_scale: u8,
 }
 
-/// Auditable zero-residual evidence produced for one template partition.
+#[doc = " Auditable zero-residual evidence produced for one template partition."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConservationCertificate {
@@ -231,8 +231,8 @@ pub struct ConservationCertificate {
     pub parameter_residuals_unscaled: BTreeMap<String, String>,
 }
 
-/// Complete deterministic checker result. Certificates are emitted only when
-/// the entire pack validates; partial certificates cannot activate a pack.
+#[doc = " Complete deterministic checker result. Certificates are emitted only when"]
+#[doc = " the entire pack validates; partial certificates cannot activate a pack."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LedgerPackValidation {
@@ -241,7 +241,7 @@ pub struct LedgerPackValidation {
     pub certificates: Vec<ConservationCertificate>,
 }
 
-/// A runtime parameter at an explicit exact scale.
+#[doc = " A runtime parameter at an explicit exact scale."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LedgerParameterValue {
@@ -250,7 +250,7 @@ pub struct LedgerParameterValue {
     pub unscaled: String,
 }
 
-/// Exact evaluated leg amount at the unit's canonical precision.
+#[doc = " Exact evaluated leg amount at the unit's canonical precision."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EvaluatedLedgerLeg {
@@ -262,8 +262,8 @@ pub struct EvaluatedLedgerLeg {
     pub amount_unscaled: String,
 }
 
-/// Runtime evaluation output after bounds, scale, arithmetic, and conservation
-/// checks have all succeeded.
+#[doc = " Runtime evaluation output after bounds, scale, arithmetic, and conservation"]
+#[doc = " checks have all succeeded."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LedgerTemplateEvaluation {

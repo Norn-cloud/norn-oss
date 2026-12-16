@@ -1,5 +1,5 @@
-//! Integration tests for deterministic Ring-1 CRDT frontier sealing into
-//! immutable `core.Evidence` attestation payloads in `norn-cell-rivet`.
+#![doc = " Integration tests for deterministic Ring-1 CRDT frontier sealing into"]
+#![doc = " immutable `core.Evidence` attestation payloads in `norn-cell-rivet`."]
 
 use std::collections::BTreeMap;
 

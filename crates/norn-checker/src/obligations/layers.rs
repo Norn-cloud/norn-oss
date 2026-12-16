@@ -1,4 +1,4 @@
-//! Minimal compatibility shim for obligation layer helpers (`norn-api`, `norn-checker-wasm`).
+#![doc = " Minimal compatibility shim for obligation layer helpers (`norn-api`, `norn-checker-wasm`)."]
 
 use std::collections::BTreeSet;
 
@@ -10,8 +10,8 @@ use crate::TenantLayer;
 
 use super::{Challenge, ChallengeError, DefinitionSource, GENERATOR_PROFILE, translation};
 
-/// # Errors
-/// Returns [`ChallengeError`] if the summary cannot be constructed.
+#[doc = " # Errors"]
+#[doc = " Returns [`ChallengeError`] if the summary cannot be constructed."]
 pub fn build_summary_challenge_for_context(
     _source: &DefinitionSource,
     _registry: &BTreeSet<PropertyTypeName>,
@@ -35,8 +35,8 @@ pub fn build_summary_challenge_for_context(
     })
 }
 
-/// # Errors
-/// Returns [`ChallengeError::Closure`] because legacy SMT translation batches are retired.
+#[doc = " # Errors"]
+#[doc = " Returns [`ChallengeError::Closure`] because legacy SMT translation batches are retired."]
 #[allow(
     clippy::needless_pass_by_value,
     reason = "public compatibility signature"

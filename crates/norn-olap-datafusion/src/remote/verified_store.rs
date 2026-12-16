@@ -1,5 +1,5 @@
-//! Authenticated read-only [`ObjectStore`] adapter, disposable bounded LRU
-//! range-block cache, and atomic remote I/O telemetry counters.
+#![doc = " Authenticated read-only [`ObjectStore`] adapter, disposable bounded LRU"]
+#![doc = " range-block cache, and atomic remote I/O telemetry counters."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -21,32 +21,32 @@ use serde::{Deserialize, Serialize};
 use super::manifest::{RemoteBlockIndex, RemoteLakeManifest, RemoteSegment};
 use super::{RemoteLakeError, sha256_hex};
 
-/// `bytes::Bytes` type re-exported indirectly through `object_store::PutPayload`.
+#[doc = " `bytes::Bytes` type re-exported indirectly through `object_store::PutPayload`."]
 pub(crate) type StoreBytes = <PutPayload as IntoIterator>::Item;
 
 type CachedBlockScan = (BTreeMap<u64, Vec<u8>>, Vec<u64>);
 
-/// Point-in-time snapshot of remote I/O, cache, and integrity-verification counters.
+#[doc = " Point-in-time snapshot of remote I/O, cache, and integrity-verification counters."]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteIoSnapshot {
-    /// Total remote `GET` range requests issued to the backing object store.
+    #[doc = " Total remote `GET` range requests issued to the backing object store."]
     pub get_requests: u64,
-    /// Total bytes fetched from the backing object store.
+    #[doc = " Total bytes fetched from the backing object store."]
     pub bytes_fetched: u64,
-    /// Total verified block bytes served directly from [`VerifiedRangeCache`].
+    #[doc = " Total verified block bytes served directly from [`VerifiedRangeCache`]."]
     pub bytes_from_cache: u64,
-    /// Total block cache hits.
+    #[doc = " Total block cache hits."]
     pub cache_hits: u64,
-    /// Total block cache misses.
+    #[doc = " Total block cache misses."]
     pub cache_misses: u64,
-    /// Total cache entries evicted to enforce the cache byte bound.
+    #[doc = " Total cache entries evicted to enforce the cache byte bound."]
     pub cache_evictions: u64,
-    /// Total blocks or ranges rejected due to SHA-256 or length mismatch.
+    #[doc = " Total blocks or ranges rejected due to SHA-256 or length mismatch."]
     pub corrupt_rejections: u64,
 }
 
 impl RemoteIoSnapshot {
-    /// Combine two snapshots by saturating addition across all counters.
+    #[doc = " Combine two snapshots by saturating addition across all counters."]
     #[must_use]
     pub const fn saturating_add(self, other: Self) -> Self {
         Self {
@@ -63,7 +63,7 @@ impl RemoteIoSnapshot {
     }
 }
 
-/// Thread-safe atomic counters tracking remote object-store reads and integrity checks.
+#[doc = " Thread-safe atomic counters tracking remote object-store reads and integrity checks."]
 #[derive(Debug, Default)]
 pub struct RemoteIoTelemetry {
     get_requests: AtomicU64,
@@ -76,7 +76,7 @@ pub struct RemoteIoTelemetry {
 }
 
 impl RemoteIoTelemetry {
-    /// Construct a zeroed [`RemoteIoTelemetry`] counter set.
+    #[doc = " Construct a zeroed [`RemoteIoTelemetry`] counter set."]
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -90,7 +90,7 @@ impl RemoteIoTelemetry {
         }
     }
 
-    /// Capture an immutable [`RemoteIoSnapshot`] of all counters.
+    #[doc = " Capture an immutable [`RemoteIoSnapshot`] of all counters."]
     #[must_use]
     pub fn snapshot(&self) -> RemoteIoSnapshot {
         RemoteIoSnapshot {
@@ -104,7 +104,7 @@ impl RemoteIoTelemetry {
         }
     }
 
-    /// Accumulate a [`RemoteIoSnapshot`] into this telemetry instance.
+    #[doc = " Accumulate a [`RemoteIoSnapshot`] into this telemetry instance."]
     pub fn merge_snapshot(&self, delta: RemoteIoSnapshot) {
         self.get_requests
             .fetch_add(delta.get_requests, Ordering::Relaxed);
@@ -187,7 +187,7 @@ enum CacheBackend {
     LocalDir(PathBuf),
 }
 
-/// Bounded-byte LRU disposable block cache that verifies SHA-256 digests on every read.
+#[doc = " Bounded-byte LRU disposable block cache that verifies SHA-256 digests on every read."]
 #[derive(Debug)]
 pub struct VerifiedRangeCache {
     max_bytes: u64,
@@ -196,7 +196,7 @@ pub struct VerifiedRangeCache {
 }
 
 impl VerifiedRangeCache {
-    /// Create an in-memory bounded LRU block cache holding at most `max_bytes`.
+    #[doc = " Create an in-memory bounded LRU block cache holding at most `max_bytes`."]
     #[must_use]
     pub fn new_in_memory(max_bytes: u64) -> Self {
         Self {
@@ -206,7 +206,7 @@ impl VerifiedRangeCache {
         }
     }
 
-    /// Create a disposable local-directory LRU block cache rooted at `dir`.
+    #[doc = " Create a disposable local-directory LRU block cache rooted at `dir`."]
     pub fn new_local_dir(dir: PathBuf, max_bytes: u64) -> Result<Self, RemoteLakeError> {
         std::fs::create_dir_all(&dir)
             .map_err(|err| RemoteLakeError::CacheIo(format!("create cache dir: {err}")))?;
@@ -217,13 +217,13 @@ impl VerifiedRangeCache {
         })
     }
 
-    /// Configured maximum cached bytes.
+    #[doc = " Configured maximum cached bytes."]
     #[must_use]
     pub const fn max_bytes(&self) -> u64 {
         self.max_bytes
     }
 
-    /// Current total bytes retained in the cache.
+    #[doc = " Current total bytes retained in the cache."]
     #[must_use]
     pub fn cached_bytes(&self) -> u64 {
         self.state
@@ -232,7 +232,7 @@ impl VerifiedRangeCache {
             .total_bytes
     }
 
-    /// Current number of cached blocks.
+    #[doc = " Current number of cached blocks."]
     #[must_use]
     pub fn entry_count(&self) -> u64 {
         let len = self
@@ -244,8 +244,8 @@ impl VerifiedRangeCache {
         u64::try_from(len).unwrap_or(u64::MAX)
     }
 
-    /// Read a cached block if present, verifying its SHA-256 against `expected_sha256` on
-    /// every hit. Corrupt or missing disposable entries are evicted and reported as a miss.
+    #[doc = " Read a cached block if present, verifying its SHA-256 against `expected_sha256` on"]
+    #[doc = " every hit. Corrupt or missing disposable entries are evicted and reported as a miss."]
     #[must_use]
     pub fn get(&self, path: &str, block_index: u64, expected_sha256: &str) -> Option<Vec<u8>> {
         let key = CacheKey {
@@ -271,8 +271,8 @@ impl VerifiedRangeCache {
         Some(bytes)
     }
 
-    /// Insert a verified block into the cache, evicting oldest LRU entries as needed.
-    /// Returns the number of evicted entries.
+    #[doc = " Insert a verified block into the cache, evicting oldest LRU entries as needed."]
+    #[doc = " Returns the number of evicted entries."]
     pub fn insert(
         &self,
         path: &str,
@@ -336,7 +336,7 @@ impl VerifiedRangeCache {
         Ok(evictions)
     }
 
-    /// Clear all cached blocks from memory and disk (used for cold-restart verification).
+    #[doc = " Clear all cached blocks from memory and disk (used for cold-restart verification)."]
     pub fn wipe(&self) -> Result<(), RemoteLakeError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.entries.clear();
@@ -403,8 +403,8 @@ fn touch_entry(state: &mut CacheState, key: &CacheKey) {
     }
 }
 
-/// Read-only [`ObjectStore`] adapter that enforces a manifest allowlist, per-query byte
-/// fetch budget, bounded verified block caching, and mandatory SHA-256 block verification.
+#[doc = " Read-only [`ObjectStore`] adapter that enforces a manifest allowlist, per-query byte"]
+#[doc = " fetch budget, bounded verified block caching, and mandatory SHA-256 block verification."]
 pub struct AuthenticatedLakeStore {
     inner: Arc<dyn ObjectStore>,
     trusted_segments: Arc<BTreeMap<ObjectPath, RemoteBlockIndex>>,
@@ -434,7 +434,7 @@ impl fmt::Display for AuthenticatedLakeStore {
 }
 
 impl AuthenticatedLakeStore {
-    /// Construct an [`AuthenticatedLakeStore`] trusting only the segments in `manifest`.
+    #[doc = " Construct an [`AuthenticatedLakeStore`] trusting only the segments in `manifest`."]
     pub fn from_manifest(
         inner: Arc<dyn ObjectStore>,
         manifest: &RemoteLakeManifest,
@@ -452,7 +452,7 @@ impl AuthenticatedLakeStore {
         )
     }
 
-    /// Construct an [`AuthenticatedLakeStore`] trusting only the explicitly listed `segments`.
+    #[doc = " Construct an [`AuthenticatedLakeStore`] trusting only the explicitly listed `segments`."]
     pub fn from_segments(
         inner: Arc<dyn ObjectStore>,
         segments: &[RemoteSegment],
@@ -490,13 +490,13 @@ impl AuthenticatedLakeStore {
         })
     }
 
-    /// Borrow the telemetry handle attached to this store.
+    #[doc = " Borrow the telemetry handle attached to this store."]
     #[must_use]
     pub fn telemetry(&self) -> &Arc<RemoteIoTelemetry> {
         &self.telemetry
     }
 
-    /// Borrow the disposable range cache attached to this store.
+    #[doc = " Borrow the disposable range cache attached to this store."]
     #[must_use]
     pub fn cache(&self) -> &Arc<VerifiedRangeCache> {
         &self.cache

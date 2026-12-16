@@ -1,5 +1,4 @@
-//! Scalar admission and accounting for a declared input slice.
-
+#![doc = " Scalar admission and accounting for a declared input slice."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]

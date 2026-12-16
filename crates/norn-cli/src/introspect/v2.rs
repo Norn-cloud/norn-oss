@@ -230,20 +230,20 @@ fn analyze_inner(
     })
 }
 
-/// Build an evidence-backed v2 authoring draft from sampled datasets.
-///
-/// # Errors
-/// Returns an error for an invalid namespace, absent or ambiguous datasets, or an oversized draft.
+#[doc = " Build an evidence-backed v2 authoring draft from sampled datasets."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns an error for an invalid namespace, absent or ambiguous datasets, or an oversized draft."]
 pub(super) fn analyze(namespace: &str, samples: Vec<SampleTable>) -> Result<V2Report, String> {
     analyze_inner(namespace, samples, None, false)
 }
 
-/// Build an evidence-backed v2 authoring draft reconciled against a persistent fail-closed
-/// steward certification ledger.
-///
-/// # Errors
-/// Returns an error for an invalid namespace, invalid ledger, absent or ambiguous datasets,
-/// or an oversized draft.
+#[doc = " Build an evidence-backed v2 authoring draft reconciled against a persistent fail-closed"]
+#[doc = " steward certification ledger."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns an error for an invalid namespace, invalid ledger, absent or ambiguous datasets,"]
+#[doc = " or an oversized draft."]
 pub(super) fn analyze_with_steward(
     namespace: &str,
     samples: Vec<SampleTable>,

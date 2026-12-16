@@ -1,18 +1,18 @@
-//! Ring-1 IFC-safe product and operational telemetry on embedded Apache `DataFusion`.
-//!
-//! Captures structural workspace telemetry events (`view_open`, `filter_applied`,
-//! `record_viewed`, `action_attempt`, `kernel_refusal`, `approval_resolved`,
-//! `ui_error`) through a non-blocking bounded `tokio::sync::mpsc` ring buffer
-//! ([`TelemetryParquetSink`]) that drops or samples on backpressure without ever
-//! stalling Ring-0 commits, flushes columnar micro-batches to atomic Zstd
-//! `Parquet` files, and exposes workspace-scoped (`org_id` + `env_id` filtered)
-//! built-in `DataFusion` SQL views for DAU/WAU, approval/refusal latency
-//! quantiles, and funnel drop-off / dead-view detection.
-//!
-//! Hard IFC invariant: [`TelemetryRecord`] holds only workspace scope keys,
-//! opaque/hashed session identifiers, structural view/action/refusal labels,
-//! and numeric timestamps/latencies. Free-form property maps, marked field
-//! values, and document contents are unrepresentable in the schema.
+#![doc = " Ring-1 IFC-safe product and operational telemetry on embedded Apache `DataFusion`."]
+#![doc = ""]
+#![doc = " Captures structural workspace telemetry events (`view_open`, `filter_applied`,"]
+#![doc = " `record_viewed`, `action_attempt`, `kernel_refusal`, `approval_resolved`,"]
+#![doc = " `ui_error`) through a non-blocking bounded `tokio::sync::mpsc` ring buffer"]
+#![doc = " ([`TelemetryParquetSink`]) that drops or samples on backpressure without ever"]
+#![doc = " stalling Ring-0 commits, flushes columnar micro-batches to atomic Zstd"]
+#![doc = " `Parquet` files, and exposes workspace-scoped (`org_id` + `env_id` filtered)"]
+#![doc = " built-in `DataFusion` SQL views for DAU/WAU, approval/refusal latency"]
+#![doc = " quantiles, and funnel drop-off / dead-view detection."]
+#![doc = ""]
+#![doc = " Hard IFC invariant: [`TelemetryRecord`] holds only workspace scope keys,"]
+#![doc = " opaque/hashed session identifiers, structural view/action/refusal labels,"]
+#![doc = " and numeric timestamps/latencies. Free-form property maps, marked field"]
+#![doc = " values, and document contents are unrepresentable in the schema."]
 
 pub mod sink;
 pub mod views;
@@ -48,33 +48,33 @@ pub use views::{
     register_workspace_telemetry_views_from_batches,
 };
 
-/// Maximum UTF-8 byte length of a sanitized identifier or refusal code stored in telemetry.
+#[doc = " Maximum UTF-8 byte length of a sanitized identifier or refusal code stored in telemetry."]
 pub const MAX_TELEMETRY_LABEL_BYTES: usize = 128;
-/// Maximum UTF-8 byte length of a sanitized refusal code stored in telemetry.
+#[doc = " Maximum UTF-8 byte length of a sanitized refusal code stored in telemetry."]
 pub const MAX_REFUSAL_CODE_BYTES: usize = 96;
 
-/// Canonical product and operational telemetry event kinds.
+#[doc = " Canonical product and operational telemetry event kinds."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TelemetryKind {
-    /// A user or session opened a workspace view.
+    #[doc = " A user or session opened a workspace view."]
     ViewOpen,
-    /// A filter or lens facet was applied to a view.
+    #[doc = " A filter or lens facet was applied to a view."]
     FilterApplied,
-    /// A record detail or drawer was inspected.
+    #[doc = " A record detail or drawer was inspected."]
     RecordViewed,
-    /// A governed action execution was attempted from a view or session.
+    #[doc = " A governed action execution was attempted from a view or session."]
     ActionAttempt,
-    /// The Ring-0 kernel refused an attempted action or transition.
+    #[doc = " The Ring-0 kernel refused an attempted action or transition."]
     KernelRefusal,
-    /// A parked approval request reached a terminal resolution.
+    #[doc = " A parked approval request reached a terminal resolution."]
     ApprovalResolved,
-    /// A client UI shell or view renderer reported a structural error.
+    #[doc = " A client UI shell or view renderer reported a structural error."]
     UiError,
 }
 
 impl TelemetryKind {
-    /// Canonical `snake_case` event name written to `Parquet` and queried by built-in views.
+    #[doc = " Canonical `snake_case` event name written to `Parquet` and queried by built-in views."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -88,7 +88,7 @@ impl TelemetryKind {
         }
     }
 
-    /// Parse a canonical `snake_case` event name.
+    #[doc = " Parse a canonical `snake_case` event name."]
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
@@ -104,36 +104,36 @@ impl TelemetryKind {
     }
 }
 
-/// Strictly IFC-safe telemetry record flushed to `Parquet` micro-batches.
+#[doc = " Strictly IFC-safe telemetry record flushed to `Parquet` micro-batches."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct TelemetryRecord {
-    /// Event timestamp in Unix milliseconds.
+    #[doc = " Event timestamp in Unix milliseconds."]
     pub timestamp_ms: u64,
-    /// Structural product/operational event kind.
+    #[doc = " Structural product/operational event kind."]
     pub event_kind: TelemetryKind,
-    /// Owning organization identifier (workspace tenant boundary).
+    #[doc = " Owning organization identifier (workspace tenant boundary)."]
     pub org_id: String,
-    /// Owning environment identifier (workspace environment boundary).
+    #[doc = " Owning environment identifier (workspace environment boundary)."]
     pub env_id: String,
-    /// Opaque or hashed session identifier used for DAU/WAU and funnel correlation.
+    #[doc = " Opaque or hashed session identifier used for DAU/WAU and funnel correlation."]
     pub session_id: String,
-    /// Optional structural view identifier (e.g. `invoices.list`).
+    #[doc = " Optional structural view identifier (e.g. `invoices.list`)."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_id: Option<String>,
-    /// Optional governed action identifier (e.g. `invoice.approve`).
+    #[doc = " Optional governed action identifier (e.g. `invoice.approve`)."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_id: Option<String>,
-    /// Optional sanitized kernel or UI refusal code (e.g. `authz.denied`).
+    #[doc = " Optional sanitized kernel or UI refusal code (e.g. `authz.denied`)."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal_code: Option<String>,
-    /// Optional observed latency in milliseconds.
+    #[doc = " Optional observed latency in milliseconds."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latency_ms: Option<u64>,
 }
 
 impl TelemetryRecord {
-    /// Construct a new structural [`TelemetryRecord`] for a workspace session.
+    #[doc = " Construct a new structural [`TelemetryRecord`] for a workspace session."]
     #[must_use]
     pub fn new(
         timestamp_ms: u64,
@@ -155,7 +155,7 @@ impl TelemetryRecord {
         }
     }
 
-    /// Attach a sanitized structural view identifier.
+    #[doc = " Attach a sanitized structural view identifier."]
     #[must_use]
     pub fn with_view(mut self, view_id: &str) -> Self {
         let cleaned = sanitize_label(view_id, MAX_TELEMETRY_LABEL_BYTES);
@@ -165,7 +165,7 @@ impl TelemetryRecord {
         self
     }
 
-    /// Attach a sanitized governed action identifier.
+    #[doc = " Attach a sanitized governed action identifier."]
     #[must_use]
     pub fn with_action(mut self, action_id: &str) -> Self {
         let cleaned = sanitize_label(action_id, MAX_TELEMETRY_LABEL_BYTES);
@@ -175,7 +175,7 @@ impl TelemetryRecord {
         self
     }
 
-    /// Attach a bounded sanitized refusal code (`[A-Za-z0-9._:-]`).
+    #[doc = " Attach a bounded sanitized refusal code (`[A-Za-z0-9._:-]`)."]
     #[must_use]
     pub fn with_refusal_code(mut self, code: &str) -> Self {
         let cleaned = sanitize_label(code, MAX_REFUSAL_CODE_BYTES);
@@ -185,7 +185,7 @@ impl TelemetryRecord {
         self
     }
 
-    /// Attach an observed processing, approval, or refusal latency in milliseconds.
+    #[doc = " Attach an observed processing, approval, or refusal latency in milliseconds."]
     #[must_use]
     pub const fn with_latency_ms(mut self, latency_ms: u64) -> Self {
         self.latency_ms = Some(latency_ms);
@@ -193,7 +193,7 @@ impl TelemetryRecord {
     }
 }
 
-/// Sanitize a structural identifier to bounded safe ASCII characters (`[A-Za-z0-9._:/-]`).
+#[doc = " Sanitize a structural identifier to bounded safe ASCII characters (`[A-Za-z0-9._:/-]`)."]
 #[must_use]
 pub fn sanitize_label(raw: &str, max_bytes: usize) -> String {
     raw.chars()
@@ -202,18 +202,18 @@ pub fn sanitize_label(raw: &str, max_bytes: usize) -> String {
         .collect()
 }
 
-/// Errors produced by the `Parquet` telemetry sink or built-in `DataFusion` views.
+#[doc = " Errors produced by the `Parquet` telemetry sink or built-in `DataFusion` views."]
 #[derive(Debug)]
 pub enum TelemetryError {
-    /// Underlying filesystem I/O failure while creating or renaming `Parquet` micro-batches.
+    #[doc = " Underlying filesystem I/O failure while creating or renaming `Parquet` micro-batches."]
     Io(std::io::Error),
-    /// Arrow `RecordBatch` construction or column decoding error.
+    #[doc = " Arrow `RecordBatch` construction or column decoding error."]
     Arrow(String),
-    /// `Parquet` writer error.
+    #[doc = " `Parquet` writer error."]
     Parquet(String),
-    /// Embedded `DataFusion` planning or query execution error.
+    #[doc = " Embedded `DataFusion` planning or query execution error."]
     DataFusion(String),
-    /// Workspace scope (`org_id` / `env_id`) was empty or invalid.
+    #[doc = " Workspace scope (`org_id` / `env_id`) was empty or invalid."]
     InvalidScope(String),
 }
 
@@ -244,7 +244,7 @@ impl From<std::io::Error> for TelemetryError {
     }
 }
 
-/// Canonical Arrow schema shared by `Parquet` micro-batches and `DataFusion` views.
+#[doc = " Canonical Arrow schema shared by `Parquet` micro-batches and `DataFusion` views."]
 #[must_use]
 pub fn telemetry_schema() -> SchemaRef {
     Arc::new(Schema::new(vec![
@@ -260,10 +260,10 @@ pub fn telemetry_schema() -> SchemaRef {
     ]))
 }
 
-/// Encode a slice of [`TelemetryRecord`] values into an Arrow `RecordBatch`.
-///
-/// # Errors
-/// Returns [`TelemetryError::Arrow`] if Arrow array validation fails.
+#[doc = " Encode a slice of [`TelemetryRecord`] values into an Arrow `RecordBatch`."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns [`TelemetryError::Arrow`] if Arrow array validation fails."]
 pub fn records_to_record_batch(records: &[TelemetryRecord]) -> Result<RecordBatch, TelemetryError> {
     let schema = telemetry_schema();
     if records.is_empty() {
@@ -307,14 +307,14 @@ pub fn records_to_record_batch(records: &[TelemetryRecord]) -> Result<RecordBatc
     RecordBatch::try_new(schema, columns).map_err(|err| TelemetryError::Arrow(err.to_string()))
 }
 
-/// Write `records` atomically to a Zstd-compressed `Parquet` file at `path`.
-///
-/// The batch is written to a sibling `.tmp` file, synced, and renamed into place so
-/// concurrent `DataFusion` readers never observe a partial `Parquet` footer.
-/// Returns the number of rows written (`0` if `records` is empty, creating no file).
-///
-/// # Errors
-/// Returns [`TelemetryError`] on Arrow encoding, `Parquet` serialization, or filesystem errors.
+#[doc = " Write `records` atomically to a Zstd-compressed `Parquet` file at `path`."]
+#[doc = ""]
+#[doc = " The batch is written to a sibling `.tmp` file, synced, and renamed into place so"]
+#[doc = " concurrent `DataFusion` readers never observe a partial `Parquet` footer."]
+#[doc = " Returns the number of rows written (`0` if `records` is empty, creating no file)."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns [`TelemetryError`] on Arrow encoding, `Parquet` serialization, or filesystem errors."]
 pub fn write_records_parquet(
     path: &Path,
     records: &[TelemetryRecord],

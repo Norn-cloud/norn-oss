@@ -1,7 +1,7 @@
-//! `norn test`: declarative scenario runner over isolated `LocalCell`s.
-//!
-//! Each scenario runs against a fresh `DevHost<NativeEngine>` with a deterministic
-//! `ManualClock` (never wall-clock time) and fail-closed authorization.
+#![doc = " `norn test`: declarative scenario runner over isolated `LocalCell`s."]
+#![doc = ""]
+#![doc = " Each scenario runs against a fresh `DevHost<NativeEngine>` with a deterministic"]
+#![doc = " `ManualClock` (never wall-clock time) and fail-closed authorization."]
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -36,14 +36,14 @@ use super::scenario_parse::parse_scenario;
 use super::scenario_schema::scenario_json_schema;
 use super::{BootFailure, boot_local_cell_with_seeds, collect_referenced_questions};
 
-/// Scenario input identity for diagnostics and cached outcomes.
+#[doc = " Scenario input identity for diagnostics and cached outcomes."]
 #[derive(Debug)]
 pub(super) struct ScenarioSource {
     pub(super) path: PathBuf,
     pub(super) digest: Option<String>,
 }
 
-/// One parsed, validated scenario ready to execute on an isolated `LocalCell`.
+#[doc = " One parsed, validated scenario ready to execute on an isolated `LocalCell`."]
 #[derive(Debug)]
 pub(super) struct Scenario {
     pub(super) name: String,
@@ -54,18 +54,18 @@ pub(super) struct Scenario {
     pub(super) pack: Option<PackInput>,
     pub(super) base_packs: Vec<PathBuf>,
     pub(super) steps: Vec<ScenarioStep>,
-    /// When set (MCP `norn.test`), every pack compiles confined inside this directory.
+    #[doc = " When set (MCP `norn.test`), every pack compiles confined inside this directory."]
     pub(super) boundary_root: Option<PathBuf>,
 }
 
-/// Optional per-step scope override (defaults to the scenario's org/env).
+#[doc = " Optional per-step scope override (defaults to the scenario's org/env)."]
 #[derive(Debug, Default)]
 pub(super) struct StepScope {
     pub(super) org: Option<String>,
     pub(super) env: Option<String>,
 }
 
-/// Payload for a `defs` scenario step.
+#[doc = " Payload for a `defs` scenario step."]
 #[derive(Debug)]
 pub(super) struct DefsStep {
     pub(super) actor: Option<LocalActor>,
@@ -74,7 +74,7 @@ pub(super) struct DefsStep {
     pub(super) expect: StepExpect,
 }
 
-/// Payload for a `plan` scenario step.
+#[doc = " Payload for a `plan` scenario step."]
 #[derive(Debug)]
 pub(super) struct PlanStep {
     pub(super) actor: Option<LocalActor>,
@@ -83,7 +83,7 @@ pub(super) struct PlanStep {
     pub(super) expect: StepExpect,
 }
 
-/// Payload for an `apply` scenario step.
+#[doc = " Payload for an `apply` scenario step."]
 #[derive(Debug)]
 pub(super) struct ApplyStep {
     pub(super) actor: Option<LocalActor>,
@@ -93,7 +93,7 @@ pub(super) struct ApplyStep {
     pub(super) expect: StepExpect,
 }
 
-/// Payload for an `action` scenario step.
+#[doc = " Payload for an `action` scenario step."]
 #[derive(Debug)]
 pub(super) struct ActionStep {
     pub(super) action_id: String,
@@ -130,7 +130,7 @@ pub(super) enum ForkStep {
     Question(Box<QuestionStep>),
 }
 
-/// Payload for a `get_object` scenario step.
+#[doc = " Payload for a `get_object` scenario step."]
 #[derive(Debug)]
 pub(super) struct GetObjectStep {
     pub(super) object_type: String,
@@ -140,7 +140,7 @@ pub(super) struct GetObjectStep {
     pub(super) expect: StepExpect,
 }
 
-/// Payload for a `list_objects` scenario step.
+#[doc = " Payload for a `list_objects` scenario step."]
 #[derive(Debug)]
 pub(super) struct ListObjectsStep {
     pub(super) object_type: String,
@@ -150,7 +150,7 @@ pub(super) struct ListObjectsStep {
     pub(super) expect: StepExpect,
 }
 
-/// Payload for an `assert_quarantine` scenario step: a reviewed read as `actor`.
+#[doc = " Payload for an `assert_quarantine` scenario step: a reviewed read as `actor`."]
 #[derive(Debug)]
 #[allow(
     dead_code,
@@ -165,7 +165,7 @@ pub(super) struct AssertQuarantineStep {
     pub(super) finding_count: usize,
 }
 
-/// One validated scenario step (boxed payloads keep every variant uniform in size).
+#[doc = " One validated scenario step (boxed payloads keep every variant uniform in size)."]
 #[derive(Debug)]
 #[allow(
     dead_code,
@@ -192,13 +192,13 @@ pub(super) enum ScenarioStep {
     RetainFunctionReceipt(Box<RetainReceiptStep>),
     ConnectorFault(Box<ConnectorFaultStep>),
     Upload(Box<UploadStep>),
-    /// Trusted fixture input; facts are always derived by the retained mapping.
+    #[doc = " Trusted fixture input; facts are always derived by the retained mapping."]
     Observation {
         observed: RuntimeValue,
         mapping: RuntimeValue,
         replayed: Option<bool>,
     },
-    /// Reviewed quarantine assertion as the step's actor, never a business write.
+    #[doc = " Reviewed quarantine assertion as the step's actor, never a business write."]
     AssertQuarantine(Box<AssertQuarantineStep>),
     AssertInvariant {
         program: Box<norn_ir::v2::core::CoreProgram>,
@@ -240,7 +240,7 @@ const SCENARIO_AFTER_HELP: &str = concat!(
     "  with the retained digest. A full example lives in crates/norn-cli/examples/shift-roster.",
 );
 
-/// Arguments for `norn test`.
+#[doc = " Arguments for `norn test`."]
 #[derive(Debug, Args)]
 #[command(after_help = SCENARIO_AFTER_HELP)]
 pub(crate) struct TestArgs {
@@ -252,40 +252,40 @@ pub(crate) struct TestArgs {
     pub(crate) pack: TestPack,
     #[command(flatten)]
     pub(crate) scope: ScenarioScope,
-    /// Emit structured JSON summary instead of human-readable output.
+    #[doc = " Emit structured JSON summary instead of human-readable output."]
     #[arg(long)]
     pub(crate) json: bool,
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct ScenarioSelection {
-    /// One or more scenario JSON files or directories of `*.json` scenarios.
+    #[doc = " One or more scenario JSON files or directories of `*.json` scenarios."]
     #[arg(required_unless_present_any = ["schema", "explore"])]
     pub(crate) scenarios: Vec<PathBuf>,
-    /// Print the canonical JSON Schema for `norn test` scenario files and exit.
+    #[doc = " Print the canonical JSON Schema for `norn test` scenario files and exit."]
     #[arg(long)]
     pub(crate) schema: bool,
 }
 
 #[derive(Debug, Args, Default)]
 pub(crate) struct ScenarioScope {
-    /// Default organization scope when a scenario omits `org`.
+    #[doc = " Default organization scope when a scenario omits `org`."]
     #[arg(long)]
     pub(crate) org: Option<String>,
-    /// Default environment scope when a scenario omits `env`.
+    #[doc = " Default environment scope when a scenario omits `env`."]
     #[arg(long)]
     pub(crate) env: Option<String>,
 }
 
 #[derive(Debug, Args, Default)]
 pub(crate) struct TestPack {
-    /// Default authoring source (`.ts` file or directory) when a scenario omits `pack`.
+    #[doc = " Default authoring source (`.ts` file or directory) when a scenario omits `pack`."]
     #[arg(long, conflicts_with = "artifacts")]
     pub(crate) source: Option<PathBuf>,
-    /// Default compiled JSON artifact file or directory when a scenario omits `pack`.
+    #[doc = " Default compiled JSON artifact file or directory when a scenario omits `pack`."]
     #[arg(long, conflicts_with = "source")]
     pub(crate) artifacts: Option<PathBuf>,
-    /// Base pack(s) (JSON, `TypeScript`, or `std`/`foundation`) installed before the app pack.
+    #[doc = " Base pack(s) (JSON, `TypeScript`, or `std`/`foundation`) installed before the app pack."]
     #[arg(long = "base")]
     pub(crate) base: Vec<PathBuf>,
     #[command(flatten)]
@@ -301,13 +301,13 @@ pub(super) struct ScenarioOutcome {
     pub(super) steps: Vec<Value>,
 }
 
-/// Execute `norn test` across all specified scenario files.
+#[doc = " Execute `norn test` across all specified scenario files."]
 pub(crate) fn execute_test(args: &TestArgs) -> CommandOutput {
     execute_test_with_boundary(args, None)
 }
 
-/// Execute `norn test` with every scenario and pack path confined strictly inside `workspace_root`;
-/// every exit path, refusals included, stays within the call's output budget.
+#[doc = " Execute `norn test` with every scenario and pack path confined strictly inside `workspace_root`;"]
+#[doc = " every exit path, refusals included, stays within the call's output budget."]
 pub(crate) fn execute_test_confined(args: &TestArgs, workspace_root: &Path) -> CommandOutput {
     let output = execute_test_with_boundary(args, Some(workspace_root));
     let size = output.stdout.len().saturating_add(output.stderr.len());
@@ -389,9 +389,9 @@ pub(super) fn render_test_outcomes(json: bool, outcomes: &[ScenarioOutcome]) -> 
     }
 }
 
-/// Budget of one confined (MCP) `norn.test` call: scenario files are charged by the bytes
-/// actually read (each read capped at what is left), pack loads are counted (each pack read
-/// keeps its own 16 MiB cap), and the output is capped on every exit path.
+#[doc = " Budget of one confined (MCP) `norn.test` call: scenario files are charged by the bytes"]
+#[doc = " actually read (each read capped at what is left), pack loads are counted (each pack read"]
+#[doc = " keeps its own 16 MiB cap), and the output is capped on every exit path."]
 const CALL_MAX_FILES: usize = 64;
 const CALL_MAX_SCENARIO_BYTES: u64 = 8 << 20;
 const CALL_MAX_STEPS: usize = 1024;
@@ -400,9 +400,9 @@ const CALL_MAX_OUTPUT_BYTES: usize = 1 << 20;
 const CALL_SCENARIO_BYTES_LABEL: &str = "8 MiB norn.test scenario budget";
 const CALL_BUDGET_HINT: &str = "split the scenarios across several norn.test calls";
 
-/// [`collect_scenario_files`] for a confined call: each input opens and lists through the
-/// pinned no-follow helpers, enumeration stops at [`CALL_MAX_FILES`], and a file named twice
-/// is refused.
+#[doc = " [`collect_scenario_files`] for a confined call: each input opens and lists through the"]
+#[doc = " pinned no-follow helpers, enumeration stops at [`CALL_MAX_FILES`], and a file named twice"]
+#[doc = " is refused."]
 fn collect_scenario_files_confined(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let is_json =
         |name: &std::ffi::OsStr| Path::new(name).extension() == Some(std::ffi::OsStr::new("json"));
@@ -435,7 +435,7 @@ fn collect_scenario_files_confined(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, S
     Ok(files)
 }
 
-/// Refuse calls whose scenarios together run too many steps or load too many packs.
+#[doc = " Refuse calls whose scenarios together run too many steps or load too many packs."]
 fn check_call_work(scenarios: &[Scenario]) -> Result<(), String> {
     let (mut steps, mut pack_loads) = (0usize, 0usize);
     for scenario in scenarios {
@@ -468,8 +468,8 @@ fn check_call_work(scenarios: &[Scenario]) -> Result<(), String> {
     Ok(())
 }
 
-/// Load one confined scenario; the file and every path it names must stay inside `root`,
-/// and its packs compile with the same boundary.
+#[doc = " Load one confined scenario; the file and every path it names must stay inside `root`,"]
+#[doc = " and its packs compile with the same boundary."]
 fn load_bounded_scenario(
     file: &Path,
     args: &TestArgs,
@@ -633,7 +633,7 @@ pub(super) fn step_scope_query(scenario: &Scenario, override_scope: &StepScope) 
     }
 }
 
-/// Outer `Result` is IO/usage error (exit 2); inner `Result` is assertion failure (exit 1).
+#[doc = " Outer `Result` is IO/usage error (exit 2); inner `Result` is assertion failure (exit 1)."]
 fn execute_step(
     cell: &ScenarioCell,
     base: &InstalledBase,

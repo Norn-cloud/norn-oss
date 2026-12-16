@@ -1,10 +1,3 @@
-/**
- * Concurrent crash-safe DAG executor (`applyPlan`):
- * - Phase 0: FQN rename migrations (write-before-delete for shifts & crash safety)
- * - Phase 1: Dual-deferred concurrent execution (`ready` for same-SCC peers, `readyStable` otherwise)
- * - Phase 2: Iterative reverse-topological garbage collection & deletion (`.old` chains, `DeleteInProgress`)
- * - Phase 3: Fixed-point convergence loop + destroy verification / stack output commit
- */
 import { Cause, Data, Deferred, Effect, Option } from "effect"
 import {
   deepEqual,
@@ -105,9 +98,7 @@ export class NonConvergentApplyError extends Data.TaggedError("NonConvergentAppl
 }> {}
 
 export interface ApplyOptions {
-  /** Retry policy for transient provider errors (default enabled with standard backoff). */
   readonly retry?: DeployRetryOptions | false | undefined
-  /** Maximum convergence loop rounds in Phase 3 (default: 16). */
   readonly maxConvergeRounds?: number | undefined
 }
 
@@ -190,10 +181,6 @@ function observeResolved(
   return Effect.succeed(undefined)
 }
 
-/**
- * Execute a computed `Plan` with crash-safe checkpoints, concurrent DAG scheduling,
- * reverse-topological GC/deletion, and fixed-point convergence.
- */
 export function applyPlan(
   plan: Plan,
   options: ApplyOptions = {},

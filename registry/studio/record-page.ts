@@ -5,7 +5,6 @@ const { msg } = W
 export const RECORD_PAGE_ID = "norn.studio.record.widget"
 export const RECORD_PAGE_VERSION = "0.1.0"
 
-/** The record read's outcomes, each to the state it leaves the page in. */
 const outcomes = [
   ["accepted", "showing"],
   ["hidden", "absent"],
@@ -19,13 +18,11 @@ const outcomes = [
 const read = { kind: "start", call: { kind: "read", bindingId: "record" } } as const
 const cancel = { kind: "cancel" } as const
 
-/** A Tier 2 island held in `states`: what the page shows there. */
 const island = (nodeId: string, heldIn: ReadonlyArray<string>): W.WidgetNode => ({
   nodeId,
   component: { kind: "catalog", entry: { entryId: nodeId }, heldIn },
 })
 
-/** A catalog entry for a Studio island that draws the page's server states. */
 const entry = (entryId: string, label: W.Message, events: ReadonlyArray<string> = []): W.CatalogEntry => ({
   entryId,
   label,
@@ -107,5 +104,4 @@ export const recordPage: W.WidgetDef = W.widget({
   ],
 })
 
-/** The page's admitted artifact, as the demo workspace's definitions carry it. */
 export const recordPageArtifact = () => W.lowerWidget(recordPage, { scope: {}, sourcePath: "registry/studio/record-page.ts", registryPackagePath: "registry/studio" })

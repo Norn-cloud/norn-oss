@@ -81,6 +81,9 @@ test("v2 codegen is order-independent, omits actor-derived fields, and refuses E
     const first = generateTypes([invoice, approve], { base: [catalog] })
     const permuted = generateTypes(order, { base: [catalog] })
     assert.equal(permuted, first)
+    assert(!first.includes("/**") && !first.startsWith("//"))
+    const amount = first.split("\n").findIndex(line => line.includes('readonly "amount": string')) + 1
+    assert(amount > 0 && first.includes(`readonly ${amount}: "Exact decimal text, scale 2."`))
     assert(first.includes('readonly "billing.Invoice":'))
     assert(first.includes('readonly "amount": string'))
     assert(first.includes('readonly "note": string | null'))

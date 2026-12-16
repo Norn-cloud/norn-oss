@@ -1,9 +1,3 @@
-/**
- * Declarative planner (`makePlan` and `makeDestroyPlan`):
- * resolves same-stack refs, FQN renames/shifts, dependency graphs, cycle settlement,
- * stable-attribute propagation, cold/interrupted adoption probes, provider-mode switches,
- * orphan detection, and pre-apply `RemovalPolicy.protect` enforcement — strictly read-only.
- */
 import { Cause, Data, Deferred, Effect, Exit, Option } from "effect"
 import {
   dedupeBindings,
@@ -187,13 +181,9 @@ export interface StackSpec {
 }
 
 export interface PlanOptions {
-  /** Force re-reconciliation of all resources & actions even when diff is noop. */
   readonly force?: boolean | undefined
-  /** Filtered selection: include only these FQNs (plus transitive dependencies). */
   readonly include?: readonly FQN[] | undefined
-  /** Filtered selection: exclude these FQNs (unless pulled in as a transitive dependency). */
   readonly exclude?: readonly FQN[] | undefined
-  /** Optional credential pre-flight check invoked for live resources during local dev runs. */
   readonly demandRemoteCredentials?: ((fqns: readonly FQN[]) => Effect.Effect<void, unknown>) | undefined
 }
 
@@ -324,7 +314,6 @@ export interface Plan {
   readonly cycles: ReadonlyMap<FQN, ReadonlySet<FQN>>
   readonly defaultMode: ProviderMode
   readonly destroy?: boolean | undefined
-  /** Per-deploy memo store shared between `makePlan` and `applyPlan` for `EffectExpr` and `LookupExpr`. */
   readonly artifactStore?: ArtifactStoreShape | undefined
 }
 
@@ -573,9 +562,6 @@ function resolveExprWithExposures(
   }
 }
 
-/**
- * Compute an execution plan without mutating external infrastructure or persisted state.
- */
 export function makePlan(
   spec: StackSpec,
   options: PlanOptions = {},
@@ -2308,9 +2294,6 @@ export function makePlan(
   }).pipe(Effect.provide(StateAccessLayer("read-only")))
 }
 
-/**
- * Compute a full-stack destroy plan. Filtered destroy (`include`/`exclude`) is always rejected.
- */
 export function makeDestroyPlan(
   spec: { readonly stack: string; readonly stage: string },
   options?: { readonly include?: readonly FQN[] | undefined; readonly exclude?: readonly FQN[] | undefined },

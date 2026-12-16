@@ -1,19 +1,19 @@
-//! PRINCIPAL-INPUT-1: a request never supplies the principal.
-//!
-//! A decision reads the acting principal only through the inputs it declares,
-//! and the host resolves those from the verified principal and the PDP. The
-//! decide input member that carries them is `principal`, so a body that
-//! submits a member of that name (at its top level, or at the top level of
-//! an action's `input`) is refused with a 400 at the member's JSON pointer,
-//! before anything is decoded or read. A deeper business field of the same
-//! name is not the reserved member and is left alone.
+#![doc = " PRINCIPAL-INPUT-1: a request never supplies the principal."]
+#![doc = ""]
+#![doc = " A decision reads the acting principal only through the inputs it declares,"]
+#![doc = " and the host resolves those from the verified principal and the PDP. The"]
+#![doc = " decide input member that carries them is `principal`, so a body that"]
+#![doc = " submits a member of that name (at its top level, or at the top level of"]
+#![doc = " an action's `input`) is refused with a 400 at the member's JSON pointer,"]
+#![doc = " before anything is decoded or read. A deeper business field of the same"]
+#![doc = " name is not the reserved member and is left alone."]
 
 const DECIDE_PRINCIPAL_MEMBER: &str = "principal";
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::refusal::{Refusal, RefusalDiagnostic, codes};
 
-/// The refusal of a submitted `principal` member at `pointer`.
+#[doc = " The refusal of a submitted `principal` member at `pointer`."]
 #[must_use]
 pub fn principal_member_refused(pointer: &str) -> Refusal {
     let message = "the principal is resolved by the host and is never accepted from a request";
@@ -26,14 +26,14 @@ pub fn principal_member_refused(pointer: &str) -> Refusal {
     refusal
 }
 
-/// Refuse a JSON object `body` that submits `principal` at its top level
-/// or, when `nested` names a member that is itself an object (an action's
-/// `input`), at that member's top level. A body that is not a JSON object is
-/// left to the caller's own decoder.
-///
-/// # Errors
-///
-/// `request.invalid` (400) with the member's pointer.
+#[doc = " Refuse a JSON object `body` that submits `principal` at its top level"]
+#[doc = " or, when `nested` names a member that is itself an object (an action's"]
+#[doc = " `input`), at that member's top level. A body that is not a JSON object is"]
+#[doc = " left to the caller's own decoder."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " `request.invalid` (400) with the member's pointer."]
 pub fn refuse_principal_member(body: &str, nested: Option<&str>) -> Result<(), Refusal> {
     let mut deserializer = serde_json::Deserializer::from_str(body);
     let Ok((top_found, nested_found)) = TopPrincipalSeed { nested }.deserialize(&mut deserializer)

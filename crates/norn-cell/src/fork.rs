@@ -1,4 +1,4 @@
-//! FORK-PIN-1 and WORLD-ISOLATE-1: the store fork contract.
+#![doc = " FORK-PIN-1 and WORLD-ISOLATE-1: the store fork contract."]
 
 use std::collections::BTreeMap;
 
@@ -172,12 +172,12 @@ pub(crate) fn write_pin<E: SqlEngine>(conn: &E, pin: &ForkPin) -> Result<(), Cel
 }
 
 impl<E: ForkEngine> HostStore<E> {
-    /// Current byte size of this fork store.
+    #[doc = " Current byte size of this fork store."]
     pub fn fork_bytes(&self) -> Result<u64, CellError> {
         self.conn.fork_bytes()
     }
 
-    /// FORK-PIN-1: fork this store as world `world`, pinned at `base`.
+    #[doc = " FORK-PIN-1: fork this store as world `world`, pinned at `base`."]
     pub fn fork(&self, world: &str, base: &LedgerHead) -> Result<Self, CellError> {
         let pin = self.fork_pin_for(world, base)?;
         let engine = self.conn.fork_engine()?;
@@ -193,14 +193,14 @@ impl<E: ForkEngine> HostStore<E> {
 
 #[cfg(feature = "native")]
 impl HostStore<crate::engine::NativeEngine> {
-    /// Copy this committed store to a standalone SQLite snapshot file at `dest`.
+    #[doc = " Copy this committed store to a standalone SQLite snapshot file at `dest`."]
     pub fn backup_to_file(&self, dest: &std::path::Path) -> Result<(), CellError> {
         self.conn.backup_to_file(dest)
     }
 }
 
 impl<E: SqlEngine> HostStore<E> {
-    /// Compute the fork pin for a new fork world pinned at `base`.
+    #[doc = " Compute the fork pin for a new fork world pinned at `base`."]
     pub fn fork_pin_for(&self, world: &str, base: &LedgerHead) -> Result<ForkPin, CellError> {
         self.check_writable()?;
         self.scrub.borrow().refuse_fork()?;
@@ -232,7 +232,7 @@ impl<E: SqlEngine> HostStore<E> {
         self.fork.as_ref()
     }
 
-    /// FORK-LIFE-1: durable lifecycle state of a forked store, or `None` on main.
+    #[doc = " FORK-LIFE-1: durable lifecycle state of a forked store, or `None` on main."]
     pub fn fork_state(&self) -> Result<Option<ForkState>, CellError> {
         if self.fork.is_none() {
             return Ok(None);
@@ -273,11 +273,11 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(())
     }
 
-    /// FORK-LIFE-1: transition an open fork to `discarded`.
+    #[doc = " FORK-LIFE-1: transition an open fork to `discarded`."]
     pub fn discard_fork(&mut self) -> Result<(), CellError> {
         self.close_fork(ForkState::Discarded)
     }
-    /// FORK-LIFE-1: transition an open fork to `expired`.
+    #[doc = " FORK-LIFE-1: transition an open fork to `expired`."]
     pub fn expire_fork(&mut self) -> Result<(), CellError> {
         self.close_fork(ForkState::Expired)
     }
@@ -317,7 +317,7 @@ impl<E: SqlEngine> HostStore<E> {
         }
     }
 
-    /// The store's complete committed contents ([`StoreImage`]).
+    #[doc = " The store's complete committed contents ([`StoreImage`])."]
     pub fn image(&self) -> Result<StoreImage, CellError> {
         self.persist_pending_fence();
         self.read().check_history("store image")?;
@@ -338,7 +338,7 @@ impl<E: SqlEngine> HostStore<E> {
     }
 }
 
-/// Adopt a copied engine image as a fork pinned at `pin`.
+#[doc = " Adopt a copied engine image as a fork pinned at `pin`."]
 pub fn adopt_fork<E: SqlEngine>(engine: &E, pin: &ForkPin) -> Result<(), CellError> {
     if pin.world.is_empty()
         || pin.world == MAIN_WORLD

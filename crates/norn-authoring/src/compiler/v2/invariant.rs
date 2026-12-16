@@ -1,10 +1,10 @@
-//! Classified `EntityIR` invariant construction from typed authoring rules.
+#![doc = " Classified `EntityIR` invariant construction from typed authoring rules."]
 
 use norn_ir::v2::core::{Block, CoreProgram, Op, RulePayloadV3};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{ConstraintClass, Invariant, InvariantId};
 
-/// Store the typed rule once on the object, bound to its final snapshot.
+#[doc = " Store the typed rule once on the object, bound to its final snapshot."]
 pub(super) fn classify_invariant(source: &RulePayloadV3) -> Invariant {
     let id = source
         .rule_id
@@ -27,9 +27,9 @@ pub(super) fn classify_invariant(source: &RulePayloadV3) -> Invariant {
     }
 }
 
-/// Projected `EntityIR` text has no scalar limit. Its snapshot reader must
-/// accept the default UTF-8 envelope, even when the v2 field is narrower.
-/// Keep the original write contract and all non-read bindings unchanged.
+#[doc = " Projected `EntityIR` text has no scalar limit. Its snapshot reader must"]
+#[doc = " accept the default UTF-8 envelope, even when the v2 field is narrower."]
+#[doc = " Keep the original write contract and all non-read bindings unchanged."]
 fn rewrite_snapshot_reads(program: &mut CoreProgram, alias: &str) {
     fn visit(current: &mut Block, alias: &str) {
         for binding in &mut current.lets {

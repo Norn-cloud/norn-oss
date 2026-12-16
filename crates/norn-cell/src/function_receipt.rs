@@ -1,4 +1,4 @@
-//! RECEIPT-STORE-1 and the durable host's side of RECEIPT-CONSUME-1 (Core 07).
+#![doc = " RECEIPT-STORE-1 and the durable host's side of RECEIPT-CONSUME-1 (Core 07)."]
 
 use norn_ir::RuntimeValue as Value;
 use norn_ir::canonical::CanonicalJsonError;
@@ -151,7 +151,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         self.receipts.authorizer = authorizer;
     }
 
-    /// RECEIPT-STORE-1: reconcile an authenticated completion of a pending command.
+    #[doc = " RECEIPT-STORE-1: reconcile an authenticated completion of a pending command."]
     pub fn retain_function_receipt<A: ResultAuthorizer + ?Sized, R: ReceiptValidator + ?Sized>(
         &mut self,
         dispatched: &DispatchedCommand,

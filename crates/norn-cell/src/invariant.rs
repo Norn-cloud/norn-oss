@@ -1,4 +1,4 @@
-//! Always-on cell-scoped invariant enforcement.
+#![doc = " Always-on cell-scoped invariant enforcement."]
 
 use crate::engine::{SqlEngine, params};
 use crate::read::to_u64;

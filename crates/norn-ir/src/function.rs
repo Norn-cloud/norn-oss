@@ -1,4 +1,4 @@
-//! The Function invocation, receipt, and relevant-state dependency contracts.
+#![doc = " The Function invocation, receipt, and relevant-state dependency contracts."]
 
 use std::collections::BTreeMap;
 
@@ -8,26 +8,26 @@ use serde::{Deserialize, Serialize};
 
 use crate::runtime::{RuntimeObject, RuntimeValue};
 
-/// Domain separator of [`FunctionInvocation::content_digest`].
+#[doc = " Domain separator of [`FunctionInvocation::content_digest`]."]
 pub const INVOCATION_DOMAIN: &[u8] = b"norn.function/invocation/v1\0";
-/// Domain separator of [`FunctionInvocation::input_identity`].
+#[doc = " Domain separator of [`FunctionInvocation::input_identity`]."]
 pub const INPUT_IDENTITY_DOMAIN: &[u8] = b"norn.function/inputs/v1\0";
-/// Domain separator of [`RelevantStateToken::digest`].
+#[doc = " Domain separator of [`RelevantStateToken::digest`]."]
 pub const DEPENDENCY_TOKEN_DOMAIN: &[u8] = b"norn.function/dependency-token/v1\0";
-/// Domain separator of [`output_manifest_digest`].
+#[doc = " Domain separator of [`output_manifest_digest`]."]
 pub const OUTPUT_MANIFEST_DOMAIN: &[u8] = b"norn.function/output-manifest/v1\0";
-/// Domain separator of [`FunctionReceipt::result_identity`].
+#[doc = " Domain separator of [`FunctionReceipt::result_identity`]."]
 pub const RESULT_IDENTITY_DOMAIN: &[u8] = b"norn.function/result/v1\0";
-/// Domain separator of [`FunctionReceipt::content_digest`].
+#[doc = " Domain separator of [`FunctionReceipt::content_digest`]."]
 pub const RECEIPT_DOMAIN: &[u8] = b"norn.function/receipt/v1\0";
 
-/// The pattern every [`Digest`] matches.
+#[doc = " The pattern every [`Digest`] matches."]
 pub const DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
 
-/// The most canonical bytes a receipt's bounded summary may hold (32 KiB).
+#[doc = " The most canonical bytes a receipt's bounded summary may hold (32 KiB)."]
 pub const MAX_RECEIPT_SUMMARY_BYTES: u64 = 32 * 1024;
 
-/// A content digest, `sha256:<64 lower-case hex>`.
+#[doc = " A content digest, `sha256:<64 lower-case hex>`."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -35,13 +35,13 @@ pub const MAX_RECEIPT_SUMMARY_BYTES: u64 = 32 * 1024;
 pub struct Digest(#[schemars(regex(pattern = DIGEST_PATTERN))] pub String);
 
 impl Digest {
-    /// The digest of lower-case hex `hex`.
+    #[doc = " The digest of lower-case hex `hex`."]
     #[must_use]
     pub fn from_hex(hex: &str) -> Self {
         Self(format!("sha256:{hex}"))
     }
 
-    /// Whether this is `sha256:` followed by exactly 64 lower-case hex digits.
+    #[doc = " Whether this is `sha256:` followed by exactly 64 lower-case hex digits."]
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
         self.0.strip_prefix("sha256:").is_some_and(|hex| {
@@ -52,17 +52,17 @@ impl Digest {
         })
     }
 
-    /// The content digest of a JSON document.
-    ///
-    /// # Errors
-    /// The text is not a Norn1 JSON document.
+    #[doc = " The content digest of a JSON document."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " The text is not a Norn1 JSON document."]
     pub fn of_json_document(text: impl AsRef<[u8]>) -> Result<Self, CanonicalJsonError> {
         norn_canonical::HashProfile::Norn1
             .hash_json(text)
             .map(|hex| Self::from_hex(&hex))
     }
 
-    /// The digest text.
+    #[doc = " The digest text."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -82,7 +82,7 @@ fn digest_of<T: Serialize + ?Sized>(
     norn_canonical::domain_hash_hex(domain, value).map(|hex| Digest::from_hex(&hex))
 }
 
-/// One object pinned at an exact version (`0` pins absence: never written).
+#[doc = " One object pinned at an exact version (`0` pins absence: never written)."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -93,7 +93,7 @@ pub struct FactPin {
     pub version: u64,
 }
 
-/// One member of a predicate's result set, with the version read.
+#[doc = " One member of a predicate's result set, with the version read."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -103,7 +103,7 @@ pub struct MemberPin {
     pub version: u64,
 }
 
-/// A versioned predicate token: the exact ordered membership of a declared predicate.
+#[doc = " A versioned predicate token: the exact ordered membership of a declared predicate."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -114,7 +114,7 @@ pub struct PredicatePin {
     pub members: Vec<MemberPin>,
 }
 
-/// A conservative relevant-collection epoch.
+#[doc = " A conservative relevant-collection epoch."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -124,7 +124,7 @@ pub struct CollectionPin {
     pub epoch: u64,
 }
 
-/// The relevant-state dependency token a command pins at dispatch.
+#[doc = " The relevant-state dependency token a command pins at dispatch."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RelevantStateToken {
@@ -134,22 +134,22 @@ pub struct RelevantStateToken {
 }
 
 impl RelevantStateToken {
-    /// Whether the token pins nothing.
+    #[doc = " Whether the token pins nothing."]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.facts.is_empty() && self.predicates.is_empty() && self.collections.is_empty()
     }
 
-    /// The token digest.
-    ///
-    /// # Errors
-    /// A canonicalization failure.
+    #[doc = " The token digest."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A canonicalization failure."]
     pub fn digest(&self) -> Result<Digest, CanonicalJsonError> {
         digest_of(DEPENDENCY_TOKEN_DOMAIN, self)
     }
 }
 
-/// Whose authority the command runs under.
+#[doc = " Whose authority the command runs under."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthorityKind {
@@ -157,7 +157,7 @@ pub enum AuthorityKind {
     Service,
 }
 
-/// The authority a command runs under.
+#[doc = " The authority a command runs under."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Authority {
@@ -165,7 +165,7 @@ pub struct Authority {
     pub id: String,
 }
 
-/// The `Run` and request generation the command belongs to.
+#[doc = " The `Run` and request generation the command belongs to."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunRef {
@@ -173,7 +173,7 @@ pub struct RunRef {
     pub generation: u64,
 }
 
-/// One immutable input blob, by content.
+#[doc = " One immutable input blob, by content."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BlobRef {
@@ -182,7 +182,7 @@ pub struct BlobRef {
     pub size_bytes: u64,
 }
 
-/// Where an accepted result is written, and the owner version expected.
+#[doc = " Where an accepted result is written, and the owner version expected."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Destination {
@@ -191,7 +191,7 @@ pub struct Destination {
     pub expected_owner_version: u64,
 }
 
-/// Retry and cost ceilings.
+#[doc = " Retry and cost ceilings."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RetryCeiling {
@@ -199,7 +199,7 @@ pub struct RetryCeiling {
     pub max_cost_units: u64,
 }
 
-/// The cancellation/fencing identity.
+#[doc = " The cancellation/fencing identity."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Fencing {
@@ -207,7 +207,7 @@ pub struct Fencing {
     pub cancellation_generation: u64,
 }
 
-/// The command's declared freshness policy.
+#[doc = " The command's declared freshness policy."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FreshnessMode {
@@ -216,7 +216,7 @@ pub enum FreshnessMode {
     AppendOnly,
 }
 
-/// The invocation command.
+#[doc = " The invocation command."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FunctionInvocation {
@@ -245,10 +245,10 @@ struct InputIdentityDoc<'a> {
 }
 
 impl FunctionInvocation {
-    /// The command digest: the identity a receipt binds to (its dispatch).
-    ///
-    /// # Errors
-    /// A canonicalization failure.
+    #[doc = " The command digest: the identity a receipt binds to (its dispatch)."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A canonicalization failure."]
     pub fn content_digest(&self) -> Result<Digest, CanonicalJsonError> {
         digest_of(INVOCATION_DOMAIN, self)
     }
@@ -260,10 +260,10 @@ impl FunctionInvocation {
             .collect()
     }
 
-    /// The immutable-input identity: scalar inputs and blob content digests.
-    ///
-    /// # Errors
-    /// A canonicalization failure.
+    #[doc = " The immutable-input identity: scalar inputs and blob content digests."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A canonicalization failure."]
     pub fn input_identity(&self) -> Result<Digest, CanonicalJsonError> {
         digest_of(
             INPUT_IDENTITY_DOMAIN,
@@ -275,7 +275,7 @@ impl FunctionInvocation {
     }
 }
 
-/// One output object, by content.
+#[doc = " One output object, by content."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OutputRef {
@@ -284,7 +284,7 @@ pub struct OutputRef {
     pub size_bytes: u64,
 }
 
-/// A successful result.
+#[doc = " A successful result."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SuccessOutcome {
@@ -293,7 +293,7 @@ pub struct SuccessOutcome {
     pub summary: RuntimeObject,
 }
 
-/// A typed failure, by the error schema.
+#[doc = " A typed failure, by the error schema."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FailureOutcome {
@@ -301,7 +301,7 @@ pub struct FailureOutcome {
     pub detail: RuntimeObject,
 }
 
-/// Which bound stopped the attempt.
+#[doc = " Which bound stopped the attempt."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ExhaustedResource {
@@ -311,7 +311,7 @@ pub enum ExhaustedResource {
     Wall,
 }
 
-/// The typed outcome of one attempt.
+#[doc = " The typed outcome of one attempt."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum FunctionOutcome {
@@ -322,7 +322,7 @@ pub enum FunctionOutcome {
     Cancelled {},
 }
 
-/// Where and how the attempt ran.
+#[doc = " Where and how the attempt ran."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExecutionProvenance {
@@ -331,7 +331,7 @@ pub struct ExecutionProvenance {
     pub runtime: Digest,
 }
 
-/// Measured resource use. Metrics, never part of the result identity.
+#[doc = " Measured resource use. Metrics, never part of the result identity."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResourceUse {
@@ -342,7 +342,7 @@ pub struct ResourceUse {
     pub fuel: Option<u64>,
 }
 
-/// Whether the result came from the action cache.
+#[doc = " Whether the result came from the action cache."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum CacheOrigin {
@@ -350,7 +350,7 @@ pub enum CacheOrigin {
     Hit { action_key: Digest },
 }
 
-/// The result receipt.
+#[doc = " The result receipt."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FunctionReceipt {
@@ -375,10 +375,10 @@ struct OutputManifestDoc<'a> {
     summary: &'a RuntimeObject,
 }
 
-/// The output-manifest digest of a success: its outputs and summary.
-///
-/// # Errors
-/// A canonicalization failure.
+#[doc = " The output-manifest digest of a success: its outputs and summary."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " A canonicalization failure."]
 pub fn output_manifest_digest(
     outputs: &[OutputRef],
     summary: &RuntimeObject,
@@ -402,18 +402,18 @@ struct ResultIdentityDoc<'a> {
 }
 
 impl FunctionReceipt {
-    /// The whole receipt's digest, as ledgered.
-    ///
-    /// # Errors
-    /// A canonicalization failure.
+    #[doc = " The whole receipt's digest, as ledgered."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A canonicalization failure."]
     pub fn content_digest(&self) -> Result<Digest, CanonicalJsonError> {
         digest_of(RECEIPT_DOMAIN, self)
     }
 
-    /// The deterministic result identity.
-    ///
-    /// # Errors
-    /// A canonicalization failure.
+    #[doc = " The deterministic result identity."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A canonicalization failure."]
     pub fn result_identity(&self) -> Result<Digest, CanonicalJsonError> {
         digest_of(
             RESULT_IDENTITY_DOMAIN,
@@ -430,13 +430,13 @@ impl FunctionReceipt {
     }
 }
 
-/// The published JSON Schema of [`FunctionInvocation`].
+#[doc = " The published JSON Schema of [`FunctionInvocation`]."]
 #[must_use]
 pub fn function_invocation_schema() -> Schema {
     schema_for!(FunctionInvocation)
 }
 
-/// The published JSON Schema of [`FunctionReceipt`].
+#[doc = " The published JSON Schema of [`FunctionReceipt`]."]
 #[must_use]
 pub fn function_receipt_schema() -> Schema {
     schema_for!(FunctionReceipt)

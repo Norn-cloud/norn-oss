@@ -1,9 +1,9 @@
-//! CELL-ID-1: logical cell identity is independent of business scope and host.
+#![doc = " CELL-ID-1: logical cell identity is independent of business scope and host."]
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// An opaque 128-bit cell identity, encoded as exactly 32 lowercase hex digits.
+#[doc = " An opaque 128-bit cell identity, encoded as exactly 32 lowercase hex digits."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct CellId(String);
@@ -41,7 +41,7 @@ impl From<CellId> for String {
 }
 
 impl CellId {
-    /// Canonical persisted representation.
+    #[doc = " Canonical persisted representation."]
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

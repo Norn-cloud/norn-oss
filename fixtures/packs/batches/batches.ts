@@ -73,7 +73,6 @@ export const RecordBatch = Norn.action({
   access: { artifactId: "lab.batch.access.policy", version: "0.1.0" },
 })
 
-/** Who records a batch on a hosted cell: its members, admins and owner. */
 export const BatchAccess = Norn.access({
   id: "lab.batch.access", title: "Batch recorders", version: "0.1.0",
   rules: [

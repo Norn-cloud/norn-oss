@@ -1,6 +1,6 @@
-//! Soundness of admission against evaluation on generated programs
-//! (`sampled`): totality, trap sites, fuel, ranges, footprints, determinism
-//! and canonical JSON round-trip.
+#![doc = " Soundness of admission against evaluation on generated programs"]
+#![doc = " (`sampled`): totality, trap sites, fuel, ranges, footprints, determinism"]
+#![doc = " and canonical JSON round-trip."]
 use super::programs::{Gen, env, value_of};
 use norn_core::{
     AdmittedCore, EvalExit, EvalReport, EvalScratch, ReadSet, Totality, ValidatedInputs, Value,

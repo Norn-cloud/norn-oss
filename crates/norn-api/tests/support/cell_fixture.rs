@@ -3,7 +3,7 @@ use norn_cell::engine::SqlEngine;
 use norn_cell::{CellError, HostStore, Model};
 use norn_cell::{CommitBatch, FactWriteRow, InstalledDefinitionInput, MAIN_WORLD};
 
-/// A test-only retained set with a synthetic receipt pin.
+#[doc = " A test-only retained set with a synthetic receipt pin."]
 pub(crate) fn retained(
     canonical_set: String,
     receipt_sha256: impl Into<String>,
@@ -21,7 +21,7 @@ pub(crate) fn retained(
     }
 }
 
-/// A main-world fixture turn with explicit scope and clock.
+#[doc = " A main-world fixture turn with explicit scope and clock."]
 pub(crate) fn main_batch(scope: String, logical_time: u64) -> CommitBatch {
     CommitBatch {
         world: MAIN_WORLD.into(),

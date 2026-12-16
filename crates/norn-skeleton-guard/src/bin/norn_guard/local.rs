@@ -1,4 +1,4 @@
-//! Cargo-free local stages (`local` and `lint`) and optional Cargo checks.
+#![doc = " Cargo-free local stages (`local` and `lint`) and optional Cargo checks."]
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -169,7 +169,7 @@ pub(super) fn run(
     let only: &[&str] = if is_local {
         &[]
     } else {
-        &["production-ast", "non-doc-comments"]
+        &["production-ast", "source-comments"]
     };
     let guards = workspace::run(
         root,

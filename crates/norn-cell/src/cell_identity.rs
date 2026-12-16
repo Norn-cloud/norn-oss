@@ -1,4 +1,4 @@
-//! CELL-ID-1: fresh stores bind once; existing stores cannot adopt a new identity.
+#![doc = " CELL-ID-1: fresh stores bind once; existing stores cannot adopt a new identity."]
 
 use crate as norn_cell;
 use crate::engine::{SqlEngine, params};
@@ -115,7 +115,7 @@ pub(crate) fn generate(engine: &impl SqlEngine) -> Result<CellId, CellError> {
 }
 
 impl<E: SqlEngine> HostStore<E> {
-    /// Open an engine under an explicit expected identity.
+    #[doc = " Open an engine under an explicit expected identity."]
     pub fn from_engine_bound(
         engine: E,
         model: crate::Model,
@@ -124,13 +124,13 @@ impl<E: SqlEngine> HostStore<E> {
         Self::open_admitted(engine, model, &mut |_| Ok(expected.clone()), Some(expected))
     }
 
-    /// Persisted logical identity.
+    #[doc = " Persisted logical identity."]
     pub fn cell_id(&self) -> Result<Option<CellId>, CellError> {
         self.read().check_live()?;
         read(&self.conn)
     }
 
-    /// Validate an explicitly expected identity; never adopt an old file.
+    #[doc = " Validate an explicitly expected identity; never adopt an old file."]
     pub fn require_cell_id(&self, expected: &CellId) -> Result<(), CellError> {
         let found = self.cell_id()?;
         if found.as_ref() == Some(expected) {
@@ -147,7 +147,7 @@ impl<E: SqlEngine> HostStore<E> {
 
 #[cfg(feature = "native")]
 impl HostStore<crate::engine::NativeEngine> {
-    /// Open or create a file under an explicitly supplied logical identity.
+    #[doc = " Open or create a file under an explicitly supplied logical identity."]
     pub fn open_bound(
         path: &std::path::Path,
         model: crate::Model,

@@ -1,4 +1,4 @@
-//! Compatibility shim for CLI `norn test --explore` and `norn mcp --explore`.
+#![doc = " Compatibility shim for CLI `norn test --explore` and `norn mcp --explore`."]
 
 use std::collections::BTreeMap;
 
@@ -9,24 +9,24 @@ use serde_json::{Value, value::RawValue};
 use crate::local_cell::ScenarioCell;
 use crate::refusal::Refusal;
 
-/// Identifier for an explored world node.
+#[doc = " Identifier for an explored world node."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct WorldId(pub u64);
 
-/// Export polarity for explored scenarios.
+#[doc = " Export polarity for explored scenarios."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportMode {
-    /// Reproduce the observed behavior.
+    #[doc = " Reproduce the observed behavior."]
     Repro,
-    /// Assert post-fix behavior.
+    #[doc = " Assert post-fix behavior."]
     Regression,
 }
 
 impl ExportMode {
-    /// Parse an export mode name.
-    ///
-    /// # Errors
-    /// Refuses unknown mode names.
+    #[doc = " Parse an export mode name."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Refuses unknown mode names."]
     pub fn parse(raw: &str) -> Result<Self, Refusal> {
         match raw {
             "repro" => Ok(Self::Repro),
@@ -36,35 +36,35 @@ impl ExportMode {
     }
 }
 
-/// Result of executing one exploration step.
+#[doc = " Result of executing one exploration step."]
 #[derive(Debug, Clone)]
 pub struct StepOutcome {
-    /// Encoded step value.
+    #[doc = " Encoded step value."]
     pub value: RuntimeValue,
-    /// Refusal code if the step refused.
+    #[doc = " Refusal code if the step refused."]
     pub refusal_code: Option<String>,
-    /// Explain-allow trace object.
+    #[doc = " Explain-allow trace object."]
     pub explain_allow: Value,
 }
 
-/// Host callback trait for executing exploration steps.
+#[doc = " Host callback trait for executing exploration steps."]
 pub trait ExploreRunner: Send + Sync {
-    /// Boot an isolated cell for exploration.
-    ///
-    /// # Errors
-    /// Returns a refusal if the cell cannot boot.
+    #[doc = " Boot an isolated cell for exploration."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns a refusal if the cell cannot boot."]
     fn boot(&self) -> Result<ScenarioCell, Refusal>;
 
-    /// Normalize a step and load any pack artifacts it needs.
-    ///
-    /// # Errors
-    /// Returns a refusal on invalid step payloads.
+    #[doc = " Normalize a step and load any pack artifacts it needs."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns a refusal on invalid step payloads."]
     fn prepare(&self, step: &mut RuntimeValue) -> Result<Vec<Box<RawValue>>, Refusal>;
 
-    /// Run one prepared step against `cell`.
-    ///
-    /// # Errors
-    /// Returns a refusal on execution failure.
+    #[doc = " Run one prepared step against `cell`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns a refusal on execution failure."]
     fn run(
         &self,
         cell: &ScenarioCell,
@@ -73,26 +73,26 @@ pub trait ExploreRunner: Send + Sync {
     ) -> Result<StepOutcome, Refusal>;
 }
 
-/// Metadata returned when opening an exploration session.
+#[doc = " Metadata returned when opening an exploration session."]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RootInfo {
-    /// Session identifier.
+    #[doc = " Session identifier."]
     pub session_id: u64,
-    /// Root world identifier.
+    #[doc = " Root world identifier."]
     pub world_id: WorldId,
 }
 
-/// Active exploration session handle.
+#[doc = " Active exploration session handle."]
 pub struct ExploreSession {
     _runner: Box<dyn ExploreRunner>,
 }
 
 impl ExploreSession {
-    /// Open a new exploration session (disabled in v2 host collapse).
-    ///
-    /// # Errors
-    /// Always refuses because speculative exploration was removed.
+    #[doc = " Open a new exploration session (disabled in v2 host collapse)."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Always refuses because speculative exploration was removed."]
     pub fn new(
         runner: Box<dyn ExploreRunner>,
         _fixture: Value,
@@ -102,10 +102,10 @@ impl ExploreSession {
         Err(Refusal::invalid("explore has been removed in v2"))
     }
 
-    /// Describe the root world of this session.
-    ///
-    /// # Errors
-    /// Never fails in compatibility mode.
+    #[doc = " Describe the root world of this session."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Never fails in compatibility mode."]
     pub const fn root_info(&self, session_id: u64) -> Result<RootInfo, Refusal> {
         Ok(RootInfo {
             session_id,
@@ -113,10 +113,10 @@ impl ExploreSession {
         })
     }
 
-    /// Execute one exploration step.
-    ///
-    /// # Errors
-    /// Always refuses because speculative exploration was removed.
+    #[doc = " Execute one exploration step."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Always refuses because speculative exploration was removed."]
     pub fn step(
         &mut self,
         _world_id: Option<WorldId>,
@@ -125,10 +125,10 @@ impl ExploreSession {
         Err(Refusal::invalid("explore has been removed in v2"))
     }
 
-    /// Inspect an exploration world.
-    ///
-    /// # Errors
-    /// Always refuses because speculative exploration was removed.
+    #[doc = " Inspect an exploration world."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Always refuses because speculative exploration was removed."]
     pub fn inspect_with_mode(
         &mut self,
         _world_id: Option<WorldId>,
@@ -139,10 +139,10 @@ impl ExploreSession {
         Err(Refusal::invalid("explore has been removed in v2"))
     }
 
-    /// Run a bounded search or minimization request.
-    ///
-    /// # Errors
-    /// Always refuses because speculative exploration was removed.
+    #[doc = " Run a bounded search or minimization request."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Always refuses because speculative exploration was removed."]
     pub fn search(
         &mut self,
         _world_id: Option<WorldId>,
@@ -152,7 +152,7 @@ impl ExploreSession {
     }
 }
 
-/// Registry of active exploration sessions.
+#[doc = " Registry of active exploration sessions."]
 #[derive(Default)]
 pub struct ExploreManager {
     next_id: u64,
@@ -160,10 +160,10 @@ pub struct ExploreManager {
 }
 
 impl ExploreManager {
-    /// Register a newly opened session.
-    ///
-    /// # Errors
-    /// Never fails in compatibility mode.
+    #[doc = " Register a newly opened session."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Never fails in compatibility mode."]
     pub fn open(&mut self, session: ExploreSession) -> Result<u64, Refusal> {
         self.next_id = self.next_id.saturating_add(1);
         let id = self.next_id;
@@ -171,10 +171,10 @@ impl ExploreManager {
         Ok(id)
     }
 
-    /// Look up an existing session by id.
-    ///
-    /// # Errors
-    /// Refuses unknown session identifiers.
+    #[doc = " Look up an existing session by id."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Refuses unknown session identifiers."]
     pub fn session(&mut self, id: u64) -> Result<&mut ExploreSession, Refusal> {
         self.sessions
             .get_mut(&id)

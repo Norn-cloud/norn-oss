@@ -1,4 +1,4 @@
-//! A `store` body, current or from a cell replaying a pre-law store.
+#![doc = " A `store` body, current or from a cell replaying a pre-law store."]
 
 use std::collections::BTreeMap;
 
@@ -81,12 +81,12 @@ impl From<LegacyLandingAnswer> for LandResponse {
     }
 }
 
-/// Decode a legacy landing answer payload into a [`LandResponse`].
+#[doc = " Decode a legacy landing answer payload into a [`LandResponse`]."]
 pub fn legacy_land_response(raw: &RawValue) -> serde_json::Result<LandResponse> {
     serde_json::from_str::<LegacyLandingAnswer>(raw.get()).map(Into::into)
 }
 
-/// Decode a legacy store request payload into a [`StoreRequest`].
+#[doc = " Decode a legacy store request payload into a [`StoreRequest`]."]
 pub fn legacy_store_request(raw: &RawValue) -> serde_json::Result<StoreRequest> {
     let old: LegacyStore = serde_json::from_str(raw.get())?;
     Ok(StoreRequest {

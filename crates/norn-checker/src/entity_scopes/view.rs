@@ -1,4 +1,4 @@
-//! Scope-bound view through which admission resolves entity names.
+#![doc = " Scope-bound view through which admission resolves entity names."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -9,11 +9,11 @@ use super::{ScopeKey, entity_object_type_owners, scope_key, scope_visible};
 use crate::entity_artifacts::Layer;
 use crate::entity_instance::EffectiveCatalog;
 
-/// Object-type lookup model marker retained for `ScopedView::model` / `installed_model`.
+#[doc = " Object-type lookup model marker retained for `ScopedView::model` / `installed_model`."]
 #[derive(Debug, Default)]
 pub struct Model<'a>(std::marker::PhantomData<&'a ArtifactEnvelope>);
 
-/// The definitions visible from one consumer's scope, with memoized catalog and layer.
+#[doc = " The definitions visible from one consumer's scope, with memoized catalog and layer."]
 pub struct ScopedView<'a> {
     artifacts: Vec<&'a ArtifactEnvelope>,
     base: Vec<&'a ArtifactEnvelope>,
@@ -26,7 +26,7 @@ pub struct ScopedView<'a> {
 }
 
 impl<'a> ScopedView<'a> {
-    /// The view of `consumer` over candidates `artifacts` and installed `base`.
+    #[doc = " The view of `consumer` over candidates `artifacts` and installed `base`."]
     #[must_use]
     pub fn of(
         consumer: &ArtifactEnvelope,
@@ -37,7 +37,7 @@ impl<'a> ScopedView<'a> {
         Self::bound(&consumer.scope, artifacts, base, registry)
     }
 
-    /// The view of a consumer bound to `scope`.
+    #[doc = " The view of a consumer bound to `scope`."]
     #[must_use]
     pub fn bound(
         scope: &ScopeRef,
@@ -70,7 +70,7 @@ impl<'a> ScopedView<'a> {
         }
     }
 
-    /// The view of the artifact declaring object type `name`, or the shared/global scope.
+    #[doc = " The view of the artifact declaring object type `name`, or the shared/global scope."]
     #[must_use]
     pub fn declaring(
         name: &str,
@@ -85,7 +85,7 @@ impl<'a> ScopedView<'a> {
         Self::bound(&scope, artifacts, &[], registry)
     }
 
-    /// The view of the shared scope across `artifacts`, or the global scope if mixed.
+    #[doc = " The view of the shared scope across `artifacts`, or the global scope if mixed."]
     #[must_use]
     pub fn uniform(
         artifacts: &'a [ArtifactEnvelope],
@@ -99,7 +99,7 @@ impl<'a> ScopedView<'a> {
         )
     }
 
-    /// Visible installed base followed by visible candidates.
+    #[doc = " Visible installed base followed by visible candidates."]
     #[must_use]
     pub fn pool(&self) -> &[&'a ArtifactEnvelope] {
         &self.pool
@@ -113,7 +113,7 @@ impl<'a> ScopedView<'a> {
         &self.base
     }
 
-    /// Effective catalog of the visible definitions.
+    #[doc = " Effective catalog of the visible definitions."]
     #[must_use]
     pub fn catalog(&self) -> &EffectiveCatalog {
         self.catalog.get_or_init(|| {
@@ -121,7 +121,7 @@ impl<'a> ScopedView<'a> {
         })
     }
 
-    /// [`Self::catalog`], owned.
+    #[doc = " [`Self::catalog`], owned."]
     #[must_use]
     pub fn into_catalog(self) -> EffectiveCatalog {
         if let Some(catalog) = self.catalog.into_inner() {
@@ -150,7 +150,7 @@ impl<'a> ScopedView<'a> {
     }
 }
 
-/// Memoized [`ScopedView`]s across distinct consumer scopes in a set.
+#[doc = " Memoized [`ScopedView`]s across distinct consumer scopes in a set."]
 pub struct ScopedViews<'a> {
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
@@ -205,7 +205,7 @@ impl<'a> ScopedViews<'a> {
     }
 }
 
-/// Shared admission views under the active registry and the empty registry.
+#[doc = " Shared admission views under the active registry and the empty registry."]
 pub(crate) struct AdmissionViews<'a> {
     registered: ScopedViews<'a>,
     plain: Option<ScopedViews<'a>>,

@@ -1,4 +1,4 @@
-//! Cross-scope `EntityIR` v2 reference checks across candidates and installed base.
+#![doc = " Cross-scope `EntityIR` v2 reference checks across candidates and installed base."]
 
 use std::collections::BTreeMap;
 

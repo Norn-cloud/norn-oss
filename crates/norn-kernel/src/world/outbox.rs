@@ -1,36 +1,36 @@
-//! The outbox command lifecycle as one total, pure transition.
-//!
-//! Names the lifecycle requested → dispatched → succeeded / failed /
-//! outcome-unknown → reconciliation-required → compensation-pending →
-//! compensated, ending when a commit consumes a recorded result. Every state
-//! is one [`OutboxState`] variant and every change one [`OutboxEvent`]; a
-//! host applies a change only through [`step`], which either returns the next
-//! state and generation or refuses with a typed [`OutboxRefusal`]. A new
-//! lifecycle condition is a new variant, so every `match` over the lifecycle
-//! breaks until it handles it.
-//!
-//! Laws (exhaustive-finite evidence in this module's tests, over every
-//! `(state, event)` pair and a bounded breadth-first exploration):
-//!
-//! - **Total:** [`step`] returns for every input and never panics.
-//! - **Terminal absorbs:** [`OutboxState::Compensated`] and
-//!   [`OutboxState::Consumed`] refuse every event with
-//!   [`OutboxRefusal::Terminal`].
-//! - **Monotone generation:** an accepted event never lowers the generation.
-//! - **Fenced never claimed:** a row in
-//!   [`OutboxState::ReconciliationRequired`] refuses every
-//!   [`OutboxEvent::Claim`]; only [`OutboxEvent::Reconciled`] at a generation
-//!   above the fence returns it to [`OutboxState::Requested`].
-//! - **One claim per generation:** [`OutboxEvent::Claim`] succeeds only from
-//!   [`OutboxState::Requested`] at the row's generation, and no sequence of
-//!   events returns a claimed generation to `Requested`.
-//! - **No silent divergence:** a reissue at the row's generation with a
-//!   different payload is [`OutboxRefusal::PayloadDiverged`], never a no-op.
-//!
-//! [`Queue`] is the queue a command waits in, set once when it is first
-//! enqueued and stored with it, never re-derived from its mutable payload.
-//! [`OperationKey`] is the identity of the business operation: it takes no
-//! generation, so a reissue cannot change it.
+#![doc = " The outbox command lifecycle as one total, pure transition."]
+#![doc = ""]
+#![doc = " Names the lifecycle requested → dispatched → succeeded / failed /"]
+#![doc = " outcome-unknown → reconciliation-required → compensation-pending →"]
+#![doc = " compensated, ending when a commit consumes a recorded result. Every state"]
+#![doc = " is one [`OutboxState`] variant and every change one [`OutboxEvent`]; a"]
+#![doc = " host applies a change only through [`step`], which either returns the next"]
+#![doc = " state and generation or refuses with a typed [`OutboxRefusal`]. A new"]
+#![doc = " lifecycle condition is a new variant, so every `match` over the lifecycle"]
+#![doc = " breaks until it handles it."]
+#![doc = ""]
+#![doc = " Laws (exhaustive-finite evidence in this module's tests, over every"]
+#![doc = " `(state, event)` pair and a bounded breadth-first exploration):"]
+#![doc = ""]
+#![doc = " - **Total:** [`step`] returns for every input and never panics."]
+#![doc = " - **Terminal absorbs:** [`OutboxState::Compensated`] and"]
+#![doc = "   [`OutboxState::Consumed`] refuse every event with"]
+#![doc = "   [`OutboxRefusal::Terminal`]."]
+#![doc = " - **Monotone generation:** an accepted event never lowers the generation."]
+#![doc = " - **Fenced never claimed:** a row in"]
+#![doc = "   [`OutboxState::ReconciliationRequired`] refuses every"]
+#![doc = "   [`OutboxEvent::Claim`]; only [`OutboxEvent::Reconciled`] at a generation"]
+#![doc = "   above the fence returns it to [`OutboxState::Requested`]."]
+#![doc = " - **One claim per generation:** [`OutboxEvent::Claim`] succeeds only from"]
+#![doc = "   [`OutboxState::Requested`] at the row's generation, and no sequence of"]
+#![doc = "   events returns a claimed generation to `Requested`."]
+#![doc = " - **No silent divergence:** a reissue at the row's generation with a"]
+#![doc = "   different payload is [`OutboxRefusal::PayloadDiverged`], never a no-op."]
+#![doc = ""]
+#![doc = " [`Queue`] is the queue a command waits in, set once when it is first"]
+#![doc = " enqueued and stored with it, never re-derived from its mutable payload."]
+#![doc = " [`OperationKey`] is the identity of the business operation: it takes no"]
+#![doc = " generation, so a reissue cannot change it."]
 
 use norn_ir::cell_id::CellId;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -39,20 +39,20 @@ use crate::CommandId;
 
 pub use super::outbox_ledger as ledger;
 
-/// The queue a pending command waits in, fixed at its first enqueue.
+#[doc = " The queue a pending command waits in, fixed at its first enqueue."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Queue {
-    /// Performed in strict enqueue order: the head blocks the commands behind
-    /// it until a commit consumes its result.
+    #[doc = " Performed in strict enqueue order: the head blocks the commands behind"]
+    #[doc = " it until a commit consumes its result."]
     Fifo,
-    /// Waits outside the FIFO until the cell resolves it (PARKED-1); never
-    /// claimed or performed against the outside world.
+    #[doc = " Waits outside the FIFO until the cell resolves it (PARKED-1); never"]
+    #[doc = " claimed or performed against the outside world."]
     Parked,
 }
 
 impl Queue {
-    /// The stored column value.
+    #[doc = " The stored column value."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -61,8 +61,8 @@ impl Queue {
         }
     }
 
-    /// The queue a stored column value names; `None` for any other text, so
-    /// an unreadable row fails closed rather than defaulting to a queue.
+    #[doc = " The queue a stored column value names; `None` for any other text, so"]
+    #[doc = " an unreadable row fails closed rather than defaulting to a queue."]
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         match text {
@@ -73,49 +73,49 @@ impl Queue {
     }
 }
 
-/// One outbox row's lifecycle state.
+#[doc = " One outbox row's lifecycle state."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum OutboxState {
-    /// Enqueued and not yet claimed at its generation.
+    #[doc = " Enqueued and not yet claimed at its generation."]
     Requested,
-    /// Claimed for external dispatch at `generation`.
+    #[doc = " Claimed for external dispatch at `generation`."]
     Dispatched {
-        /// The claimed generation.
+        #[doc = " The claimed generation."]
         generation: u64,
     },
-    /// A successful result is recorded and waits for a consuming commit.
+    #[doc = " A successful result is recorded and waits for a consuming commit."]
     Succeeded,
-    /// A failed result is recorded and waits for a consuming commit.
+    #[doc = " A failed result is recorded and waits for a consuming commit."]
     Failed,
-    /// Claimed at `generation` with no recorded result: the external outcome
-    /// is not known to this process.
+    #[doc = " Claimed at `generation` with no recorded result: the external outcome"]
+    #[doc = " is not known to this process."]
     OutcomeUnknown {
-        /// The claimed generation.
+        #[doc = " The claimed generation."]
         generation: u64,
     },
-    /// A restore fenced the row at `fenced_at`; nothing is claimed until a
-    /// reconciliation authorizes a later generation.
+    #[doc = " A restore fenced the row at `fenced_at`; nothing is claimed until a"]
+    #[doc = " reconciliation authorizes a later generation."]
     ReconciliationRequired {
-        /// The generation the restore fenced.
+        #[doc = " The generation the restore fenced."]
         fenced_at: u64,
     },
-    /// Reconciliation chose compensation, which has failed `attempts` times.
+    #[doc = " Reconciliation chose compensation, which has failed `attempts` times."]
     CompensationPending {
-        /// Failed compensation attempts so far.
+        #[doc = " Failed compensation attempts so far."]
         attempts: u32,
     },
-    /// Compensation completed. Terminal.
+    #[doc = " Compensation completed. Terminal."]
     Compensated,
-    /// Commit `commit_seq` consumed the recorded result. Terminal.
+    #[doc = " Commit `commit_seq` consumed the recorded result. Terminal."]
     Consumed {
-        /// The consuming commit.
+        #[doc = " The consuming commit."]
         commit_seq: u64,
     },
 }
 
 impl OutboxState {
-    /// Whether the state absorbs every event.
+    #[doc = " Whether the state absorbs every event."]
     #[must_use]
     pub const fn is_terminal(self) -> bool {
         match self {
@@ -130,7 +130,7 @@ impl OutboxState {
         }
     }
 
-    /// Whether a result is recorded and waits for a consuming commit.
+    #[doc = " Whether a result is recorded and waits for a consuming commit."]
     #[must_use]
     pub const fn has_result(self) -> bool {
         match self {
@@ -146,102 +146,102 @@ impl OutboxState {
     }
 }
 
-/// One change a host applies to an outbox row.
+#[doc = " One change a host applies to an outbox row."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum OutboxEvent {
-    /// The command is enqueued again at `generation`; `same_payload` says
-    /// whether its canonical payload equals the stored one.
+    #[doc = " The command is enqueued again at `generation`; `same_payload` says"]
+    #[doc = " whether its canonical payload equals the stored one."]
     Reissue {
-        /// The reissued generation.
+        #[doc = " The reissued generation."]
         generation: u64,
-        /// Whether the payload is byte-identical to the stored one.
+        #[doc = " Whether the payload is byte-identical to the stored one."]
         same_payload: bool,
     },
-    /// A durable claim for external dispatch at `generation`.
+    #[doc = " A durable claim for external dispatch at `generation`."]
     Claim {
-        /// The generation being claimed.
+        #[doc = " The generation being claimed."]
         generation: u64,
     },
-    /// The dispatched generation's result is recorded.
+    #[doc = " The dispatched generation's result is recorded."]
     Result {
-        /// The generation the result belongs to.
+        #[doc = " The generation the result belongs to."]
         generation: u64,
-        /// Whether the result is a success.
+        #[doc = " Whether the result is a success."]
         ok: bool,
     },
-    /// A result recorded without a dispatch: a parked command the cell
-    /// resolved, or a fork's simulated result.
+    #[doc = " A result recorded without a dispatch: a parked command the cell"]
+    #[doc = " resolved, or a fork's simulated result."]
     Resolved {
-        /// The generation the result belongs to.
+        #[doc = " The generation the result belongs to."]
         generation: u64,
-        /// Whether the result is a success.
+        #[doc = " Whether the result is a success."]
         ok: bool,
     },
-    /// The host restarted: a dispatch it did not see complete is unknown.
+    #[doc = " The host restarted: a dispatch it did not see complete is unknown."]
     CrashSeen,
-    /// A restore fenced the row at the generation it held then.
+    #[doc = " A restore fenced the row at the generation it held then."]
     Restored {
-        /// The row's generation when it was restored.
+        #[doc = " The row's generation when it was restored."]
         generation_at_restore: u64,
     },
-    /// Ledgered reconciliation authorizes `generation` after a fence.
+    #[doc = " Ledgered reconciliation authorizes `generation` after a fence."]
     Reconciled {
-        /// The authorized generation.
+        #[doc = " The authorized generation."]
         generation: u64,
     },
-    /// A compensation attempt ended.
+    #[doc = " A compensation attempt ended."]
     Compensation {
-        /// Whether it completed.
+        #[doc = " Whether it completed."]
         ok: bool,
     },
-    /// Commit `commit_seq` consumes the recorded result.
+    #[doc = " Commit `commit_seq` consumes the recorded result."]
     Consume {
-        /// The consuming commit.
+        #[doc = " The consuming commit."]
         commit_seq: u64,
     },
 }
 
-/// Why [`step`] refused an event. Nothing changes on a refusal.
+#[doc = " Why [`step`] refused an event. Nothing changes on a refusal."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, thiserror::Error)]
 pub enum OutboxRefusal {
-    /// The event names a generation other than the row's (older, or for a
-    /// claim or result, not the current one).
+    #[doc = " The event names a generation other than the row's (older, or for a"]
+    #[doc = " claim or result, not the current one)."]
     #[error("the event names a generation other than the outbox row's")]
     StaleGeneration,
-    /// A reissue at the row's own generation carries a different payload.
+    #[doc = " A reissue at the row's own generation carries a different payload."]
     #[error("a reissue at the outbox row's generation carries a different payload")]
     PayloadDiverged,
-    /// The row is fenced at `fenced_at` pending reconciliation.
+    #[doc = " The row is fenced at `fenced_at` pending reconciliation."]
     #[error("the outbox row is fenced at generation {fenced_at} pending reconciliation")]
     Fenced {
-        /// The fenced generation.
+        #[doc = " The fenced generation."]
         fenced_at: u64,
     },
-    /// The event does not apply to the row's current state.
+    #[doc = " The event does not apply to the row's current state."]
     #[error("the event does not apply to the outbox row's state")]
     NotPending,
-    /// The row is terminal and absorbs every event.
+    #[doc = " The row is terminal and absorbs every event."]
     #[error("the outbox row is terminal")]
     Terminal,
 }
 
-/// The state and generation of a row a first enqueue creates at
-/// `generation`.
+#[doc = " The state and generation of a row a first enqueue creates at"]
+#[doc = " `generation`."]
 #[must_use]
 pub const fn enqueued(generation: u64) -> (OutboxState, u64) {
     (OutboxState::Requested, generation)
 }
 
-/// Apply `event` to a row in `state` at `generation`.
-///
-/// Total and pure: the result depends only on the arguments, and every input
-/// either yields the next `(state, generation)` or a typed refusal. See the
-/// module documentation for the laws it keeps.
-///
-/// # Errors
-///
-/// An [`OutboxRefusal`] naming why the event does not apply; the row is then
-/// unchanged.
+#[doc = " Apply `event` to a row in `state` at `generation`."]
+#[doc = ""]
+#[doc = " Total and pure: the result depends only on the arguments, and every input"]
+#[doc = " either yields the next `(state, generation)` or a typed refusal. See the"]
+#[doc = " module documentation for the laws it keeps."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " An [`OutboxRefusal`] naming why the event does not apply; the row is then"]
+#[doc = " unchanged."]
 #[must_use = "a refused event leaves the row unchanged; the caller must not write"]
 pub const fn step(
     state: OutboxState,
@@ -516,23 +516,23 @@ const fn consume(
     }
 }
 
-/// The identity of one business operation: what a deduplicating provider
-/// keys an external effect by. It is derived from the cell and the command
-/// alone and takes no generation, so reissuing a command at a newer
-/// generation can never change it.
+#[doc = " The identity of one business operation: what a deduplicating provider"]
+#[doc = " keys an external effect by. It is derived from the cell and the command"]
+#[doc = " alone and takes no generation, so reissuing a command at a newer"]
+#[doc = " generation can never change it."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OperationKey([u8; 32]);
 
-/// The domain separator of [`OperationKey::derive`].
+#[doc = " The domain separator of [`OperationKey::derive`]."]
 const OPERATION_KEY_DOMAIN: &[u8] = b"norn.operation-key.v1\0";
 
 impl OperationKey {
-    /// The operation key of `command` in `cell`: SHA-256 over a domain
-    /// separator and the canonical JSON of `[cell, command]`.
-    ///
-    /// # Errors
-    ///
-    /// A canonical JSON encoding failure, as a message.
+    #[doc = " The operation key of `command` in `cell`: SHA-256 over a domain"]
+    #[doc = " separator and the canonical JSON of `[cell, command]`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " A canonical JSON encoding failure, as a message."]
     pub fn derive(cell: &CellId, command: &CommandId) -> Result<Self, String> {
         let hex = norn_ir::canonical::domain_hash_hex(
             OPERATION_KEY_DOMAIN,
@@ -543,19 +543,19 @@ impl OperationKey {
             .ok_or_else(|| format!("operation key digest is not 64 hex digits: {hex}"))
     }
 
-    /// The key a 64-digit lowercase hex text names.
+    #[doc = " The key a 64-digit lowercase hex text names."]
     #[must_use]
     pub fn from_hex(hex: &str) -> Option<Self> {
         norn_ir::runtime::hex::decode(hex).map(Self)
     }
 
-    /// The key's 32 bytes.
+    #[doc = " The key's 32 bytes."]
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 
-    /// The key as 64 lowercase hex digits.
+    #[doc = " The key as 64 lowercase hex digits."]
     #[must_use]
     pub fn to_hex(&self) -> String {
         norn_ir::runtime::hex::encode(&self.0)

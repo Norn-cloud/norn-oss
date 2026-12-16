@@ -1,11 +1,11 @@
-//! The v2 anti-forgery pass, enforced on the `tsrs` AST before lowering: no
-//! `as` or `<T>` cast onto a Norn brand or witness type (or onto a local type
-//! that contains one), no `any`, and no lint or type-check suppression
-//! directive. A linter rule can be disabled in place; this pass cannot.
-//!
-//! The same pass keeps authoring functional and law-first: no `class` or
-//! `extends`, and no `Story` API (exploratory replay belongs in the CLI and
-//! runtime, universal laws in `Norn.law`).
+#![doc = " The v2 anti-forgery pass, enforced on the `tsrs` AST before lowering: no"]
+#![doc = " `as` or `<T>` cast onto a Norn brand or witness type (or onto a local type"]
+#![doc = " that contains one), no `any`, and no lint or type-check suppression"]
+#![doc = " directive. A linter rule can be disabled in place; this pass cannot."]
+#![doc = ""]
+#![doc = " The same pass keeps authoring functional and law-first: no `class` or"]
+#![doc = " `extends`, and no `Story` API (exploratory replay belongs in the CLI and"]
+#![doc = " runtime, universal laws in `Norn.law`)."]
 
 use std::collections::BTreeSet;
 
@@ -36,12 +36,12 @@ const SUPPRESSIONS: [&str; 6] = [
     "biome-ignore",
 ];
 
-/// Whether `name` is an SDK brand or witness type name.
+#[doc = " Whether `name` is an SDK brand or witness type name."]
 fn is_brand_name(name: &str) -> bool {
     BRAND_TYPES.contains(&name) || name.ends_with("Proof") || name.ends_with("Witness")
 }
 
-/// Every forgery finding of `source`, in source order.
+#[doc = " Every forgery finding of `source`, in source order."]
 pub(super) fn check(source: P<SourceFile>, limits: CompilerLimits) -> Vec<ProfileDiagnostic> {
     let mut out = suppressions(source);
     let banned = brand_aliases(source);
@@ -147,7 +147,7 @@ fn chain_brand_reference(
     None
 }
 
-/// The first brand (or brand-carrying local type) a type node mentions.
+#[doc = " The first brand (or brand-carrying local type) a type node mentions."]
 fn brand_reference(ty: P<Node>, banned: &BTreeSet<&'static str>) -> Option<&'static str> {
     let mut pending = vec![ty];
     while let Some(node) = pending.pop() {
@@ -188,8 +188,8 @@ fn rightmost_name(node: P<Node>) -> Option<&'static str> {
     }
 }
 
-/// Local names that denote a brand: renamed SDK imports, and type aliases or
-/// interfaces whose structure carries a brand.
+#[doc = " Local names that denote a brand: renamed SDK imports, and type aliases or"]
+#[doc = " interfaces whose structure carries a brand."]
 fn brand_aliases(source: P<SourceFile>) -> BTreeSet<&'static str> {
     let statements = source.as_node().statements();
     let mut banned = BTreeSet::new();
@@ -239,7 +239,7 @@ fn brand_aliases(source: P<SourceFile>) -> BTreeSet<&'static str> {
     banned
 }
 
-/// Suppression directives inside line and block comments (skipping strings and template literals).
+#[doc = " Suppression directives inside line and block comments (skipping strings and template literals)."]
 fn suppressions(source: P<SourceFile>) -> Vec<ProfileDiagnostic> {
     let text = source.get().text();
     let mut out = Vec::new();

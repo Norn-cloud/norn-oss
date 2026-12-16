@@ -1,10 +1,10 @@
-//! Direct `norn.read` vs. write access-policy scope comparison (`RED-TEAM-1`).
-//!
-//! Compares only structural scope dimensions and principal/resource scope
-//! predicates across direct `norn.read` rules and write access rules for the
-//! same resource type and role. Internal `norn.read.slice` rules, action
-//! business/input/slice preconditions, and literal resource state guards are
-//! excluded.
+#![doc = " Direct `norn.read` vs. write access-policy scope comparison (`RED-TEAM-1`)."]
+#![doc = ""]
+#![doc = " Compares only structural scope dimensions and principal/resource scope"]
+#![doc = " predicates across direct `norn.read` rules and write access rules for the"]
+#![doc = " same resource type and role. Internal `norn.read.slice` rules, action"]
+#![doc = " business/input/slice preconditions, and literal resource state guards are"]
+#![doc = " excluded."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use super::ExtractedSet;
 
-/// A direct `norn.read` grant that omits structural scope dimensions or
-/// principal/resource scope predicates shared by every matching write grant.
+#[doc = " A direct `norn.read` grant that omits structural scope dimensions or"]
+#[doc = " principal/resource scope predicates shared by every matching write grant."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ReadScopeBroaderThanWriteFinding {
     pub object_type: String,
@@ -25,7 +25,7 @@ pub struct ReadScopeBroaderThanWriteFinding {
     pub read_policy_id: String,
     pub read_rule_id: String,
     pub write_rule_ids: Vec<String>,
-    /// Omitted scope dimensions and principal/resource scope conjuncts.
+    #[doc = " Omitted scope dimensions and principal/resource scope conjuncts."]
     pub missing_constraints: Vec<String>,
 }
 
@@ -133,10 +133,10 @@ fn could_grant_to_role(rule: &AccessRule, target_role: &str) -> bool {
     role_conditions(rule).all(|condition| condition.any_of.iter().any(|id| id == target_role))
 }
 
-/// Returns `true` only for principal/resource scope predicates (relations,
-/// principal-attribute resource filters, and owner/linked-record entitlements).
-/// Literal resource state checks, role selectors, context checks, and markings
-/// are excluded so business guards on writes do not cause false positives.
+#[doc = " Returns `true` only for principal/resource scope predicates (relations,"]
+#[doc = " principal-attribute resource filters, and owner/linked-record entitlements)."]
+#[doc = " Literal resource state checks, role selectors, context checks, and markings"]
+#[doc = " are excluded so business guards on writes do not cause false positives."]
 const fn is_scope_predicate(condition: &AccessCondition) -> bool {
     match condition {
         AccessCondition::Rel(_)

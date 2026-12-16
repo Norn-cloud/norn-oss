@@ -1,17 +1,17 @@
-//! Business numbering and variable-length child rows of `Norn.object` and
-//! `Norn.action`.
-//!
-//! - `namingSeries: { prefix, pad?, reset?, property? }` generates one text
-//!   property (`number` unless named) of every new row inside its create
-//!   commit: `prefix`, a `{YYYY}` or `{YYYY}{MM}` part when the counter resets
-//!   yearly or monthly, then a `pad`-digit counter.
-//! - `ownedRows: { lines: { of: InvoiceLine, max?, rowId?, order?, cascade? } }`
-//!   declares an ordered collection of child rows held through a many/from-one
-//!   link `lines`; the child keeps its row key in a text property (`row_id`)
-//!   and its dense 1-based position in an integer one (`position`).
-//! - `ownedRows: { invoice: { lines: "lines" } }` on an action replaces the rows
-//!   of `invoice.lines` with the list in input field `lines`, whose element is
-//!   the child's stored properties less its row key and position.
+#![doc = " Business numbering and variable-length child rows of `Norn.object` and"]
+#![doc = " `Norn.action`."]
+#![doc = ""]
+#![doc = " - `namingSeries: { prefix, pad?, reset?, property? }` generates one text"]
+#![doc = "   property (`number` unless named) of every new row inside its create"]
+#![doc = "   commit: `prefix`, a `{YYYY}` or `{YYYY}{MM}` part when the counter resets"]
+#![doc = "   yearly or monthly, then a `pad`-digit counter."]
+#![doc = " - `ownedRows: { lines: { of: InvoiceLine, max?, rowId?, order?, cascade? } }`"]
+#![doc = "   declares an ordered collection of child rows held through a many/from-one"]
+#![doc = "   link `lines`; the child keeps its row key in a text property (`row_id`)"]
+#![doc = "   and its dense 1-based position in an integer one (`position`)."]
+#![doc = " - `ownedRows: { invoice: { lines: \"lines\" } }` on an action replaces the rows"]
+#![doc = "   of `invoice.lines` with the list in input field `lines`, whose element is"]
+#![doc = "   the child's stored properties less its row key and position."]
 
 use std::collections::BTreeMap;
 
@@ -36,10 +36,10 @@ const SERIES_BYTES: u32 = 64;
 const MAX_PREFIX_BYTES: usize = 32;
 const MAX_ROWS: u32 = 100;
 
-/// The series and row collections a supertype declared.
+#[doc = " The series and row collections a supertype declared."]
 pub(super) type InheritedRows = (Option<NamingSeriesDecl>, BTreeMap<String, OwnedRowsDecl>);
 
-/// Lowers `namingSeries` and `ownedRows` of one `Norn.object` onto `decl`.
+#[doc = " Lowers `namingSeries` and `ownedRows` of one `Norn.object` onto `decl`."]
 pub(super) fn object_rows(
     scope: &Scope,
     registry: &Registry,
@@ -268,7 +268,7 @@ fn member(scope: &Scope, node: P<Node>) -> Result<&'static str, CompileError> {
     }
 }
 
-/// Lowers `ownedRows` of one `Norn.action`, adding each row list to `inputs`.
+#[doc = " Lowers `ownedRows` of one `Norn.action`, adding each row list to `inputs`."]
 pub(super) fn action_rows(
     scope: &Scope,
     registry: &Registry,
@@ -318,7 +318,7 @@ pub(super) fn action_rows(
     Ok(out)
 }
 
-/// The list of child records a call supplies: every stored property but the row key and position.
+#[doc = " The list of child records a call supplies: every stored property but the row key and position."]
 fn row_list(registry: &Registry, rows: &OwnedRowsDecl) -> CoreType {
     let child = registry.objects.get(&rows.child_type.0);
     let members: BTreeMap<String, CoreType> = child

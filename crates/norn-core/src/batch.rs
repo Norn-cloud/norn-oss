@@ -1,10 +1,10 @@
-//! Columnar 64-lane batch evaluator (`eval_batch` / `eval_batch_bound`) over
-//! the compact flat typed register bytecode VM, with automatic fallback to
-//! single-scratch sequential evaluation for complex or tight-budget programs.
-//!
-//! Ring 0: `#![forbid(unsafe_code)]`, `wasm32`-clean, deterministic, no
-//! `HashMap`/`HashSet`. Produces bit-exact identical [`EvalReport`]s in input
-//! order to calling [`crate::eval`] / [`crate::eval_bound`] per row.
+#![doc = " Columnar 64-lane batch evaluator (`eval_batch` / `eval_batch_bound`) over"]
+#![doc = " the compact flat typed register bytecode VM, with automatic fallback to"]
+#![doc = " single-scratch sequential evaluation for complex or tight-budget programs."]
+#![doc = ""]
+#![doc = " Ring 0: `#![forbid(unsafe_code)]`, `wasm32`-clean, deterministic, no"]
+#![doc = " `HashMap`/`HashSet`. Produces bit-exact identical [`EvalReport`]s in input"]
+#![doc = " order to calling [`crate::eval`] / [`crate::eval_bound`] per row."]
 
 use norn_ir::v2::core::{Footprint, ReadPath, TrapKind, TrapSite};
 
@@ -27,21 +27,21 @@ use crate::vm::{
     RegBank, conform_dec_value, eval_cmp_ord,
 };
 
-/// Chunk width (64 rows fit in one `u64` active-lane bitmask and in L1 cache).
+#[doc = " Chunk width (64 rows fit in one `u64` active-lane bitmask and in L1 cache)."]
 const CHUNK: usize = 64;
 
-/// Minimum batch length before switching from single-row scratch reuse to the
-/// 64-lane columnar transpose engine.
+#[doc = " Minimum batch length before switching from single-row scratch reuse to the"]
+#[doc = " 64-lane columnar transpose engine."]
 const COLUMNAR_MIN_ROWS: usize = 4;
 
-/// Evaluate `core` over a slice of validated input rows, using the 64-lane `SoA`
-/// columnar batch engine when `core` is columnar-eligible and `budget >=
-/// cost_bound`, or reusing a single [`EvalScratch`] across all rows otherwise.
-///
-/// # Errors
-///
-/// [`ContractError::ProgramMismatch`] if any row was validated for a different
-/// program, or [`ContractError::Internal`] on an admission invariant failure.
+#[doc = " Evaluate `core` over a slice of validated input rows, using the 64-lane `SoA`"]
+#[doc = " columnar batch engine when `core` is columnar-eligible and `budget >="]
+#[doc = " cost_bound`, or reusing a single [`EvalScratch`] across all rows otherwise."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " [`ContractError::ProgramMismatch`] if any row was validated for a different"]
+#[doc = " program, or [`ContractError::Internal`] on an admission invariant failure."]
 pub fn eval_batch(
     core: &AdmittedCore,
     inputs: &[ValidatedInputs],
@@ -49,13 +49,13 @@ pub fn eval_batch(
     eval_batch_inner(core, inputs, ElideMode::None)
 }
 
-/// Evaluate `core` over a slice of validated input rows using a pre-verified
-/// [`BoundElision`] capability handle (0 SHA-256 hashing per call).
-///
-/// # Errors
-///
-/// [`ContractError::ElisionCertificate`] if `elision` does not match `core`,
-/// else as [`eval_batch`].
+#[doc = " Evaluate `core` over a slice of validated input rows using a pre-verified"]
+#[doc = " [`BoundElision`] capability handle (0 SHA-256 hashing per call)."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " [`ContractError::ElisionCertificate`] if `elision` does not match `core`,"]
+#[doc = " else as [`eval_batch`]."]
 pub fn eval_batch_bound(
     core: &AdmittedCore,
     inputs: &[ValidatedInputs],

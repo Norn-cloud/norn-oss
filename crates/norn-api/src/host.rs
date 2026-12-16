@@ -1,4 +1,4 @@
-//! One already-opened tenant cell shared by authorized transport adapters.
+#![doc = " One already-opened tenant cell shared by authorized transport adapters."]
 mod definition_cache;
 use definition_cache::{CachedCatalog, CachedViewResults, CachedViews};
 mod install_backfill;
@@ -23,41 +23,41 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, atomic::Ordering},
 };
 pub(crate) type ActionCell<E> = norn_cell::SqliteCell<FactEvent, RuntimeObject, RuntimeObject, E>;
-/// A single tenant's cell and definition epoch. Unconfigured authorization denies.
+#[doc = " A single tenant's cell and definition epoch. Unconfigured authorization denies."]
 pub struct DevHost<E: SqlEngine> {
     pub(crate) scope: CellScope,
     pub(crate) authorizer: Arc<dyn Authorizer>,
     pack_seal: Option<PackSeal>,
     definitions: RwLock<()>,
     pub(crate) cell: Mutex<Option<ActionCell<E>>>,
-    /// Requests waiting for [`Self::cell`]; a load yields to them between
-    /// its commits (INGEST-YIELD-1).
+    #[doc = " Requests waiting for [`Self::cell`]; a load yields to them between"]
+    #[doc = " its commits (INGEST-YIELD-1)."]
     waiting: std::sync::atomic::AtomicUsize,
     reads: RwLock<()>,
     pseudonyms: Option<crate::privacy::PseudonymKey>,
-    /// Catalog of declared markings, keyed by receipt and foreign-write revision.
+    #[doc = " Catalog of declared markings, keyed by receipt and foreign-write revision."]
     markings: Mutex<Option<CachedCatalog>>,
-    /// Parsed `Norn.view` index keyed by active definitions identity and
-    /// foreign-write revision. A model install clears the cache.
+    #[doc = " Parsed `Norn.view` index keyed by active definitions identity and"]
+    #[doc = " foreign-write revision. A model install clears the cache."]
     views: Mutex<Option<CachedViews>>,
-    /// Bounded cache of answered `Norn.view` rows keyed by definitions
-    /// identity, database revision, clearance, limit, and visible row keys.
+    #[doc = " Bounded cache of answered `Norn.view` rows keyed by definitions"]
+    #[doc = " identity, database revision, clearance, limit, and visible row keys."]
     view_results: Mutex<CachedViewResults>,
-    /// Shared immutable compiled pack attached for the cell's active revision.
+    #[doc = " Shared immutable compiled pack attached for the cell's active revision."]
     compiled_pack: RwLock<Option<Arc<crate::pack_registry::CompiledPack>>>,
     scenario: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) hosted_v2: std::sync::Mutex<crate::actions::v2::Mount>,
 }
 
-/// A read in progress ([`DevHost::reading`]): no load commits until it ends.
+#[doc = " A read in progress ([`DevHost::reading`]): no load commits until it ends."]
 pub struct Reading<'a> {
     _pinned: Option<std::sync::RwLockReadGuard<'a, ()>>,
 }
 
 std::thread_local! {
-    /// Reads in progress on this thread. A load the same request starts (a
-    /// read-triggered sync) never waits for its own read.
+    #[doc = " Reads in progress on this thread. A load the same request starts (a"]
+    #[doc = " read-triggered sync) never waits for its own read."]
     static READING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -67,7 +67,7 @@ impl Drop for Reading<'_> {
     }
 }
 
-/// The locked cell, present whenever a guard exists.
+#[doc = " The locked cell, present whenever a guard exists."]
 pub(crate) struct CellGuard<'a, E: SqlEngine>(MutexGuard<'a, Option<ActionCell<E>>>);
 
 impl<E: SqlEngine> Deref for CellGuard<'_, E> {
@@ -87,19 +87,19 @@ impl<E: SqlEngine> DerefMut for CellGuard<'_, E> {
     }
 }
 
-/// Whether a cell's model declares the kernel's action types: a provisioned
-/// tenant cell (and `norn dev`) serves governed actions and reopens under
-/// [`crate::kernel_set::serving_model`]; a cell this build seeds itself
-/// reopens under the bare [`crate::kernel_set::kernel_model`].
+#[doc = " Whether a cell's model declares the kernel's action types: a provisioned"]
+#[doc = " tenant cell (and `norn dev`) serves governed actions and reopens under"]
+#[doc = " [`crate::kernel_set::serving_model`]; a cell this build seeds itself"]
+#[doc = " reopens under the bare [`crate::kernel_set::kernel_model`]."]
 #[must_use]
 pub fn serves_actions(model: &Model) -> Serving {
     Serving::of(model)
 }
 
-/// The model a restarted host rebuilds for `canonical_set` (HOST-REOPEN-1):
-/// the serving model for a cell that serves actions, else the bare model.
-/// # Errors
-/// `host.error` when the set cannot be read or projected.
+#[doc = " The model a restarted host rebuilds for `canonical_set` (HOST-REOPEN-1):"]
+#[doc = " the serving model for a cell that serves actions, else the bare model."]
+#[doc = " # Errors"]
+#[doc = " `host.error` when the set cannot be read or projected."]
 pub fn reopen_model(canonical_set: &str, serving: Serving) -> Result<Model, Refusal> {
     let artifacts = crate::kernel_set::retained_artifacts(canonical_set).map_err(Refusal::host)?;
     if serving.serves_actions() {
@@ -110,14 +110,14 @@ pub fn reopen_model(canonical_set: &str, serving: Serving) -> Result<Model, Refu
     }
 }
 
-/// DEFS-REOPEN-1: a revision installs only under the model a restarted host
-/// rebuilds from its retained set ([`reopen_model`]); anything else would
-/// commit a layout the next open refuses. Every path that installs a model
-/// (definitions, flows, uploads, provisioning) checks it here, before
-/// anything is written.
-/// # Errors
-/// `host.error` when the candidate's model or layout differs from the
-/// reopen model of `canonical_set`, or the set cannot be read.
+#[doc = " DEFS-REOPEN-1: a revision installs only under the model a restarted host"]
+#[doc = " rebuilds from its retained set ([`reopen_model`]); anything else would"]
+#[doc = " commit a layout the next open refuses. Every path that installs a model"]
+#[doc = " (definitions, flows, uploads, provisioning) checks it here, before"]
+#[doc = " anything is written."]
+#[doc = " # Errors"]
+#[doc = " `host.error` when the candidate's model or layout differs from the"]
+#[doc = " reopen model of `canonical_set`, or the set cannot be read."]
 pub fn check_reopens(
     candidate_model: &Model,
     canonical_set: &str,
@@ -138,32 +138,32 @@ pub fn check_reopens(
     Ok(())
 }
 
-/// A load's work budget (INGEST-BATCH-1), in milliseconds of this host's
-/// measured cost: a captured row, and a commit the cell attempts.
+#[doc = " A load's work budget (INGEST-BATCH-1), in milliseconds of this host's"]
+#[doc = " measured cost: a captured row, and a commit the cell attempts."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkBudget {
-    /// The cost of capturing one row.
+    #[doc = " The cost of capturing one row."]
     pub row_ms: u64,
-    /// The cost of one commit attempt.
+    #[doc = " The cost of one commit attempt."]
     pub commit_ms: u64,
-    /// The most work one load may take.
+    #[doc = " The most work one load may take."]
     pub total_ms: u64,
 }
 
-/// What a load within a budget did ([`DevHost::ingest_within`]).
+#[doc = " What a load within a budget did ([`DevHost::ingest_within`])."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IngestReport {
-    /// One outcome per reported row (`rows[..next]`, or every row), in row
-    /// order.
+    #[doc = " One outcome per reported row (`rows[..next]`, or every row), in row"]
+    #[doc = " order."]
     pub outcomes: Vec<Ingested>,
-    /// Where the caller resumes (`rows[next..]`), when the budget stopped
-    /// the load; `None` when every row is reported.
+    #[doc = " Where the caller resumes (`rows[next..]`), when the budget stopped"]
+    #[doc = " the load; `None` when every row is reported."]
     pub next: Option<usize>,
-    /// The OBS-PAGE-1 pages completed.
+    #[doc = " The OBS-PAGE-1 pages completed."]
     pub pages: usize,
-    /// The commits the cell attempted.
+    #[doc = " The commits the cell attempted."]
     pub commits: usize,
-    /// The work charged, in the budget's milliseconds.
+    #[doc = " The work charged, in the budget's milliseconds."]
     pub work_ms: u64,
 }
 
@@ -184,19 +184,19 @@ impl IngestReport {
     }
 }
 
-/// What one captured source row came to.
+#[doc = " What one captured source row came to."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ingested {
-    /// The inbox id the cell captured the row under.
+    #[doc = " The inbox id the cell captured the row under."]
     pub observation_id: String,
-    /// What processing did.
+    #[doc = " What processing did."]
     pub outcome: norn_cell::MappingOutcome,
 }
 impl<E: SqlEngine> DevHost<E> {
-    /// Bind an opened store before publishing any read service.
-    /// The outside-world responder belongs to trusted bootstrap, never a read request.
-    /// # Errors
-    /// Blank scope or a store bound to a different tenant refuses.
+    #[doc = " Bind an opened store before publishing any read service."]
+    #[doc = " The outside-world responder belongs to trusted bootstrap, never a read request."]
+    #[doc = " # Errors"]
+    #[doc = " Blank scope or a store bound to a different tenant refuses."]
     pub fn from_store(
         store: HostStore<E>,
         scope: CellScope,
@@ -239,8 +239,8 @@ impl<E: SqlEngine> DevHost<E> {
         self.scenario
     }
 
-    /// Attach a shared content-addressed [`CompiledPack`](crate::pack_registry::CompiledPack)
-    /// for the cell's active definitions revision.
+    #[doc = " Attach a shared content-addressed [`CompiledPack`](crate::pack_registry::CompiledPack)"]
+    #[doc = " for the cell's active definitions revision."]
     #[must_use]
     pub(crate) fn with_compiled_pack(self, pack: Arc<crate::pack_registry::CompiledPack>) -> Self {
         self.set_compiled_pack(Some(pack));
@@ -265,8 +265,8 @@ impl<E: SqlEngine> DevHost<E> {
             .map(Arc::clone)
     }
 
-    /// Clear tenant-private transient caches and ask the underlying SQLite
-    /// engine to release free pages (`PRAGMA shrink_memory`).
+    #[doc = " Clear tenant-private transient caches and ask the underlying SQLite"]
+    #[doc = " engine to release free pages (`PRAGMA shrink_memory`)."]
     pub(crate) fn shrink_memory(&self) {
         match self.markings.lock() {
             Ok(mut cached) => *cached = None,
@@ -290,35 +290,35 @@ impl<E: SqlEngine> DevHost<E> {
         }
     }
 
-    /// Supply the trusted server policy before sharing this host.
+    #[doc = " Supply the trusted server policy before sharing this host."]
     #[must_use]
     pub fn with_authorizer(mut self, authorizer: impl Authorizer + 'static) -> Self {
         self.rebind_authorizer(Arc::new(authorizer));
         self
     }
 
-    /// What this host's open cell serves.
-    ///
-    /// # Errors
-    /// The cell is fenced or its lock is poisoned.
+    #[doc = " What this host's open cell serves."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " The cell is fenced or its lock is poisoned."]
     pub fn serving(&self) -> Result<Serving, Refusal> {
         Ok(Serving::of(self.cell()?.owner().model()))
     }
-    /// Key this cell's pseudonyms with `secret` (the host's lineage key);
-    /// a secret shorter than 32 bytes keys none, and pseudonyms redact.
+    #[doc = " Key this cell's pseudonyms with `secret` (the host's lineage key);"]
+    #[doc = " a secret shorter than 32 bytes keys none, and pseudonyms redact."]
     #[must_use]
     pub fn with_pseudonym_secret(mut self, secret: Option<&[u8]>) -> Self {
         self.pseudonyms =
             secret.and_then(|secret| crate::privacy::PseudonymKey::derive(secret, &self.scope));
         self
     }
-    /// Key this cell's pseudonyms with `secret` in place; see
-    /// [`Self::with_pseudonym_secret`].
+    #[doc = " Key this cell's pseudonyms with `secret` in place; see"]
+    #[doc = " [`Self::with_pseudonym_secret`]."]
     pub fn set_pseudonym_secret(&mut self, secret: Option<&[u8]>) {
         self.pseudonyms =
             secret.and_then(|secret| crate::privacy::PseudonymKey::derive(secret, &self.scope));
     }
-    /// Whether this cell's pseudonyms are keyed.
+    #[doc = " Whether this cell's pseudonyms are keyed."]
     #[must_use]
     pub const fn has_pseudonym_key(&self) -> bool {
         self.pseudonyms.is_some()
@@ -326,37 +326,37 @@ impl<E: SqlEngine> DevHost<E> {
     pub(crate) const fn pseudonym_key(&self) -> Option<&crate::privacy::PseudonymKey> {
         self.pseudonyms.as_ref()
     }
-    /// PRIVACY-2: the trusted policy's `norn.reveal` decision.
+    #[doc = " PRIVACY-2: the trusted policy's `norn.reveal` decision."]
     pub(crate) fn reveals(&self, actor: &str, marking_id: &str) -> bool {
         self.authorizer.reveal(actor, marking_id)
     }
-    /// Physical scope, never taken from client claims.
+    #[doc = " Physical scope, never taken from client claims."]
     #[must_use]
     pub const fn scope(&self) -> &CellScope {
         &self.scope
     }
-    /// The cell's verified ledger head: what a host conformance run compares
-    /// across runtimes. Never a request route; the trusted host asks it.
-    /// # Errors
-    /// The cell is unavailable or its ledger does not verify.
+    #[doc = " The cell's verified ledger head: what a host conformance run compares"]
+    #[doc = " across runtimes. Never a request route; the trusted host asks it."]
+    #[doc = " # Errors"]
+    #[doc = " The cell is unavailable or its ledger does not verify."]
     pub fn verified_head(&self) -> Result<norn_cell::LedgerHead, Refusal> {
         self.cell()?.owner().verified_head().map_err(Refusal::host)
     }
-    /// Hold the epoch through authorization and projection.
-    /// # Errors
-    /// Poisoned synchronization refuses closed.
+    #[doc = " Hold the epoch through authorization and projection."]
+    #[doc = " # Errors"]
+    #[doc = " Poisoned synchronization refuses closed."]
     pub fn definition_read(&self) -> Result<RwLockReadGuard<'_, ()>, Refusal> {
         self.definitions.read().map_err(Refusal::host)
     }
-    /// Hold the epoch exclusively while a definition install commits.
-    /// # Errors
-    /// Poisoned synchronization refuses closed.
+    #[doc = " Hold the epoch exclusively while a definition install commits."]
+    #[doc = " # Errors"]
+    #[doc = " Poisoned synchronization refuses closed."]
     pub fn definition_write(&self) -> Result<std::sync::RwLockWriteGuard<'_, ()>, Refusal> {
         self.definitions.write().map_err(Refusal::host)
     }
-    /// HOST-READ-1: authorize and check explicit scope before opening storage.
-    /// # Errors
-    /// Every policy or scope failure has the same opaque 403 document.
+    #[doc = " HOST-READ-1: authorize and check explicit scope before opening storage."]
+    #[doc = " # Errors"]
+    #[doc = " Every policy or scope failure has the same opaque 403 document."]
     pub fn read_access(
         &self,
         scope: &ScopeQuery,
@@ -401,27 +401,27 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(CellGuard(guard))
     }
 
-    /// Capture source rows and map them through the cell's own mapping path,
-    /// under the definition epoch, in OBS-PAGE-1 pages ([`page_count`]): rows with
-    /// the same [`MappingInput`](norn_cell::mapping_bundle::MappingInput),
-    /// split at [`PAGE_ROWS`] and before a repeated source record, are
-    /// captured by `inject_mapping_page` and committed by
-    /// `process_mapping_page`. A page over the cell's byte bound is delivered
-    /// as two halves, and a page the cell refuses because it would capture a
-    /// dispute after a record it commits (OBS-LINK-DISPUTE-1) as one page per
-    /// record; each smaller page is captured and committed before the next
-    /// is captured. The trusted host's sync calls this; no caller
-    /// supplies facts, and a refused row stays in the inbox as quarantined
-    /// evidence with its reasons. Rows already captured are captured once.
-    /// Returns one outcome per row, in row order.
-    ///
-    /// INGEST-YIELD-1: the cell is locked one commit at a time (a page's
-    /// capture, each run's commit, each per-record fallback commit), never for
-    /// a whole page or batch, and each commit waits for reads in flight, so a
-    /// read waits for at most one commit and sees one snapshot.
-    /// # Errors
-    /// A page the cell cannot capture (framing or pins it refuses), or a
-    /// store failure; pages before it stay captured and processed.
+    #[doc = " Capture source rows and map them through the cell's own mapping path,"]
+    #[doc = " under the definition epoch, in OBS-PAGE-1 pages ([`page_count`]): rows with"]
+    #[doc = " the same [`MappingInput`](norn_cell::mapping_bundle::MappingInput),"]
+    #[doc = " split at [`PAGE_ROWS`] and before a repeated source record, are"]
+    #[doc = " captured by `inject_mapping_page` and committed by"]
+    #[doc = " `process_mapping_page`. A page over the cell's byte bound is delivered"]
+    #[doc = " as two halves, and a page the cell refuses because it would capture a"]
+    #[doc = " dispute after a record it commits (OBS-LINK-DISPUTE-1) as one page per"]
+    #[doc = " record; each smaller page is captured and committed before the next"]
+    #[doc = " is captured. The trusted host's sync calls this; no caller"]
+    #[doc = " supplies facts, and a refused row stays in the inbox as quarantined"]
+    #[doc = " evidence with its reasons. Rows already captured are captured once."]
+    #[doc = " Returns one outcome per row, in row order."]
+    #[doc = ""]
+    #[doc = " INGEST-YIELD-1: the cell is locked one commit at a time (a page's"]
+    #[doc = " capture, each run's commit, each per-record fallback commit), never for"]
+    #[doc = " a whole page or batch, and each commit waits for reads in flight, so a"]
+    #[doc = " read waits for at most one commit and sees one snapshot."]
+    #[doc = " # Errors"]
+    #[doc = " A page the cell cannot capture (framing or pins it refuses), or a"]
+    #[doc = " store failure; pages before it stay captured and processed."]
     pub fn ingest(
         &self,
         rows: &[(
@@ -432,23 +432,23 @@ impl<E: SqlEngine> DevHost<E> {
         self.ingest_within(rows, None).map(|report| report.outcomes)
     }
 
-    /// [`Self::ingest`] within a work `budget` (INGEST-BATCH-1): every row
-    /// captured and every commit the cell actually attempts (a page run, a
-    /// per-record fallback, a page's own consumption) is charged. When the
-    /// next commit would pass the budget the load stops, after at least one
-    /// commit, at the first row of its page that no run it attempted holds
-    /// (the page's start when it attempted none there), and reports only the
-    /// rows before that point; [`IngestReport::next`] is where the caller
-    /// resumes. Resuming with `rows[next..]` frames the rest in batch order,
-    /// so runs this load already refused are not attempted again (their
-    /// quarantined members stay pending as evidence) and every continuation
-    /// makes progress; captured runs are found again, runs that
-    /// committed are consumed and commit nothing, and no row is lost or
-    /// reported twice. A run whose own consumption commit does not fit
-    /// resumes from its first member, and a row of it that landed before the
-    /// stop answers `AlreadyLanded` in the resumed call.
-    /// # Errors
-    /// As [`Self::ingest`].
+    #[doc = " [`Self::ingest`] within a work `budget` (INGEST-BATCH-1): every row"]
+    #[doc = " captured and every commit the cell actually attempts (a page run, a"]
+    #[doc = " per-record fallback, a page's own consumption) is charged. When the"]
+    #[doc = " next commit would pass the budget the load stops, after at least one"]
+    #[doc = " commit, at the first row of its page that no run it attempted holds"]
+    #[doc = " (the page's start when it attempted none there), and reports only the"]
+    #[doc = " rows before that point; [`IngestReport::next`] is where the caller"]
+    #[doc = " resumes. Resuming with `rows[next..]` frames the rest in batch order,"]
+    #[doc = " so runs this load already refused are not attempted again (their"]
+    #[doc = " quarantined members stay pending as evidence) and every continuation"]
+    #[doc = " makes progress; captured runs are found again, runs that"]
+    #[doc = " committed are consumed and commit nothing, and no row is lost or"]
+    #[doc = " reported twice. A run whose own consumption commit does not fit"]
+    #[doc = " resumes from its first member, and a row of it that landed before the"]
+    #[doc = " stop answers `AlreadyLanded` in the resumed call."]
+    #[doc = " # Errors"]
+    #[doc = " As [`Self::ingest`]."]
     pub fn ingest_within(
         &self,
         rows: &[(
@@ -550,10 +550,10 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(report)
     }
 
-    /// The answers of a page's reported rows, at their batch positions: each
-    /// member this load consumed has its outcome; any other record (refused
-    /// by the mapping, a conflict or identity finding, or a row consumed
-    /// before) answers as it does one by one.
+    #[doc = " The answers of a page's reported rows, at their batch positions: each"]
+    #[doc = " member this load consumed has its outcome; any other record (refused"]
+    #[doc = " by the mapping, a conflict or identity finding, or a row consumed"]
+    #[doc = " before) answers as it does one by one."]
     fn answer_page(
         &self,
         rows: impl Iterator<Item = (usize, String)>,
@@ -583,12 +583,12 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(answers)
     }
 
-    /// Capture one framed page; `None` when the cell captured nothing and
-    /// the page went back to the front of `framed` as smaller pages, each
-    /// captured and committed before the next is captured: two halves of a
-    /// page over the cell's byte bound, or one page per record of a page
-    /// that would capture a dispute after a record it commits
-    /// (OBS-LINK-DISPUTE-1), which is the one-by-one path itself.
+    #[doc = " Capture one framed page; `None` when the cell captured nothing and"]
+    #[doc = " the page went back to the front of `framed` as smaller pages, each"]
+    #[doc = " captured and committed before the next is captured: two halves of a"]
+    #[doc = " page over the cell's byte bound, or one page per record of a page"]
+    #[doc = " that would capture a dispute after a record it commits"]
+    #[doc = " (OBS-LINK-DISPUTE-1), which is the one-by-one path itself."]
     fn capture_page<'a>(
         &self,
         input: &'a norn_cell::mapping_bundle::MappingInput,
@@ -615,9 +615,9 @@ impl<E: SqlEngine> DevHost<E> {
         }
     }
 
-    /// INGEST-GROUP-1: whether every two mapping inputs of the batch are
-    /// independent ([`norn_cell::mapping_bundle::MappingFootprint`]); `false`
-    /// when any footprint cannot be proven.
+    #[doc = " INGEST-GROUP-1: whether every two mapping inputs of the batch are"]
+    #[doc = " independent ([`norn_cell::mapping_bundle::MappingFootprint`]); `false`"]
+    #[doc = " when any footprint cannot be proven."]
     fn independent_inputs(
         &self,
         rows: &[(
@@ -651,10 +651,10 @@ impl<E: SqlEngine> DevHost<E> {
         }))
     }
 
-    /// One step of a load under the observation profile, holding the cell
-    /// for exactly that step (INGEST-YIELD-1): requests already waiting for
-    /// the cell go first (for at most [`YIELD_BOUND`]), and the step waits
-    /// for reads in flight.
+    #[doc = " One step of a load under the observation profile, holding the cell"]
+    #[doc = " for exactly that step (INGEST-YIELD-1): requests already waiting for"]
+    #[doc = " the cell go first (for at most [`YIELD_BOUND`]), and the step waits"]
+    #[doc = " for reads in flight."]
     fn observing<T>(
         &self,
         step: impl FnOnce(&mut ActionCell<E>) -> Result<T, CellError>,
@@ -676,10 +676,10 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(step(cell))
     }
 
-    /// Pin a read to one snapshot until the guard drops (INGEST-YIELD-1): a
-    /// read takes the cell more than once (a page assembled in batches, its
-    /// markings, its findings), and no load commit lands between those steps,
-    /// so the read never refuses `object.snapshot_moved` because of a load.
+    #[doc = " Pin a read to one snapshot until the guard drops (INGEST-YIELD-1): a"]
+    #[doc = " read takes the cell more than once (a page assembled in batches, its"]
+    #[doc = " markings, its findings), and no load commit lands between those steps,"]
+    #[doc = " so the read never refuses `object.snapshot_moved` because of a load."]
     #[must_use]
     pub fn reading(&self) -> Reading<'_> {
         let pinned = if READING.with(std::cell::Cell::get) > 0 {
@@ -691,9 +691,9 @@ impl<E: SqlEngine> DevHost<E> {
         Reading { _pinned: pinned }
     }
 
-    /// Yield the cell to requests already waiting for it (INGEST-YIELD-1),
-    /// for at most [`YIELD_BOUND`], so a load never starves them and they
-    /// never stall it.
+    #[doc = " Yield the cell to requests already waiting for it (INGEST-YIELD-1),"]
+    #[doc = " for at most [`YIELD_BOUND`], so a load never starves them and they"]
+    #[doc = " never stall it."]
     fn let_waiting_requests_in(&self) {
         let started = std::time::Instant::now();
         while self.waiting.load(std::sync::atomic::Ordering::Acquire) > 0
@@ -703,15 +703,15 @@ impl<E: SqlEngine> DevHost<E> {
         }
     }
 
-    /// Install `added` over the active definitions as the next governed
-    /// version: an artifact of the same id is replaced, the whole set is
-    /// re-admitted on the cell's own base, and the model is the one the cell
-    /// reopens under (HOST-REOPEN-1, checked by [`Self::install_definitions`]).
-    /// The trusted host calls this (generated upload types, the cell's own
-    /// packs); no route supplies artifacts to it.
-    /// # Errors
-    /// No active definitions, the checker's refusal (its findings), or the
-    /// install's refusal.
+    #[doc = " Install `added` over the active definitions as the next governed"]
+    #[doc = " version: an artifact of the same id is replaced, the whole set is"]
+    #[doc = " re-admitted on the cell's own base, and the model is the one the cell"]
+    #[doc = " reopens under (HOST-REOPEN-1, checked by [`Self::install_definitions`])."]
+    #[doc = " The trusted host calls this (generated upload types, the cell's own"]
+    #[doc = " packs); no route supplies artifacts to it."]
+    #[doc = " # Errors"]
+    #[doc = " No active definitions, the checker's refusal (its findings), or the"]
+    #[doc = " install's refusal."]
     pub fn install_artifacts(
         &self,
         added: &[norn_ir::ArtifactEnvelope],
@@ -755,9 +755,9 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(installed.version)
     }
 
-    /// Whether the cell's active model declares the object type `name`.
-    /// # Errors
-    /// Poisoned synchronization refuses closed.
+    #[doc = " Whether the cell's active model declares the object type `name`."]
+    #[doc = " # Errors"]
+    #[doc = " Poisoned synchronization refuses closed."]
     pub fn serves_object_type(&self, name: &str) -> Result<bool, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
@@ -768,11 +768,11 @@ impl<E: SqlEngine> DevHost<E> {
             .any(|declared| declared.name.as_str() == name))
     }
 
-    /// One artifact of the active definitions, as its JSON envelope. For the
-    /// trusted host process (a source sync reading its connector); no route
-    /// reaches it.
-    /// # Errors
-    /// Poisoned synchronization or a store failure refuses closed.
+    #[doc = " One artifact of the active definitions, as its JSON envelope. For the"]
+    #[doc = " trusted host process (a source sync reading its connector); no route"]
+    #[doc = " reaches it."]
+    #[doc = " # Errors"]
+    #[doc = " Poisoned synchronization or a store failure refuses closed."]
     pub fn installed_artifact(
         &self,
         artifact_id: &str,
@@ -790,11 +790,11 @@ impl<E: SqlEngine> DevHost<E> {
         }))
     }
 
-    /// One object's current values in the main world. For the trusted host
-    /// process (a source sync reading its own connection state); no route
-    /// reaches it, and it grants no read to anyone.
-    /// # Errors
-    /// Poisoned synchronization or a store failure refuses closed.
+    #[doc = " One object's current values in the main world. For the trusted host"]
+    #[doc = " process (a source sync reading its own connection state); no route"]
+    #[doc = " reaches it, and it grants no read to anyone."]
+    #[doc = " # Errors"]
+    #[doc = " Poisoned synchronization or a store failure refuses closed."]
     pub fn host_object(
         &self,
         object_type: &str,
@@ -809,11 +809,11 @@ impl<E: SqlEngine> DevHost<E> {
             .map_err(Refusal::host)
     }
 
-    /// The cell model's object type names, in model order: the types a catalog
-    /// (an agent's tool schema) may offer. Naming a type grants nothing; every
-    /// read of it is still authorized.
-    /// # Errors
-    /// Poisoned synchronization refuses closed.
+    #[doc = " The cell model's object type names, in model order: the types a catalog"]
+    #[doc = " (an agent's tool schema) may offer. Naming a type grants nothing; every"]
+    #[doc = " read of it is still authorized."]
+    #[doc = " # Errors"]
+    #[doc = " Poisoned synchronization refuses closed."]
     pub fn object_type_names(&self) -> Result<Vec<String>, Refusal> {
         let cell = self.cell()?;
         Ok(cell
@@ -824,11 +824,11 @@ impl<E: SqlEngine> DevHost<E> {
             .collect())
     }
 
-    /// The engine table schema of every object type the model holds, as a
-    /// dataset load of it is typed by (MANIFEST-LAND-1). A schema is the
-    /// model's, not data: no row is read, and every read is still authorized.
-    /// # Errors
-    /// Poisoned synchronization or a type the engine cannot lower refuses.
+    #[doc = " The engine table schema of every object type the model holds, as a"]
+    #[doc = " dataset load of it is typed by (MANIFEST-LAND-1). A schema is the"]
+    #[doc = " model's, not data: no row is read, and every read is still authorized."]
+    #[doc = " # Errors"]
+    #[doc = " Poisoned synchronization or a type the engine cannot lower refuses."]
     pub fn analytics_tables(&self) -> Result<Vec<norn_cell::analytics::TableSchema>, Refusal> {
         self.cell()?
             .owner()
@@ -836,12 +836,12 @@ impl<E: SqlEngine> DevHost<E> {
             .map_err(Refusal::host)
     }
 
-    /// The current revision of the retained definition `id`, if any, read
-    /// under the definitions read epoch. The host's own authority checks
-    /// (`/v1/access:decide` reads a binding's `runRole`) read it here; no
-    /// network caller does.
-    /// # Errors
-    /// A store failure.
+    #[doc = " The current revision of the retained definition `id`, if any, read"]
+    #[doc = " under the definitions read epoch. The host's own authority checks"]
+    #[doc = " (`/v1/access:decide` reads a binding's `runRole`) read it here; no"]
+    #[doc = " network caller does."]
+    #[doc = " # Errors"]
+    #[doc = " A store failure."]
     pub fn retained_definition(
         &self,
         id: &str,
@@ -854,10 +854,10 @@ impl<E: SqlEngine> DevHost<E> {
             .map_err(Refusal::host)
     }
 
-    /// The active definitions version alone (no set is read), or `None` for
-    /// a cell with nothing installed: cheap enough to check per request.
-    /// # Errors
-    /// Poisoned synchronization or a store failure refuses closed.
+    #[doc = " The active definitions version alone (no set is read), or `None` for"]
+    #[doc = " a cell with nothing installed: cheap enough to check per request."]
+    #[doc = " # Errors"]
+    #[doc = " Poisoned synchronization or a store failure refuses closed."]
     pub fn active_definitions_version(&self) -> Result<Option<u64>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
@@ -867,10 +867,10 @@ impl<E: SqlEngine> DevHost<E> {
             .map_err(Refusal::host)
     }
 
-    /// The active definitions revision, read under the definition epoch, or
-    /// `None` for a cell with nothing installed. Never writes.
-    /// # Errors
-    /// Poisoned synchronization or a store failure refuses closed.
+    #[doc = " The active definitions revision, read under the definition epoch, or"]
+    #[doc = " `None` for a cell with nothing installed. Never writes."]
+    #[doc = " # Errors"]
+    #[doc = " Poisoned synchronization or a store failure refuses closed."]
     pub fn active_definitions(&self) -> Result<Option<InstalledDefinitionSet>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
@@ -880,17 +880,17 @@ impl<E: SqlEngine> DevHost<E> {
             .map_err(Refusal::host)
     }
 
-    /// Install a checker-admitted definition set as the next revision, only
-    /// if the active revision is still `expected_version`. The trusted host
-    /// process calls this (`norn dev`); no network route reaches it.
-    ///
-    /// The definition epoch is held exclusively, so no read or action sees a
-    /// half-installed revision. A refusal leaves the active revision, its
-    /// ledger and every object exactly as they were.
-    /// # Errors
-    /// `defs.stale` (409) when another revision was installed since the
-    /// caller planned; `defs.migration_refused` (409) when the candidate
-    /// cannot carry the cell's live data; `host.error` otherwise.
+    #[doc = " Install a checker-admitted definition set as the next revision, only"]
+    #[doc = " if the active revision is still `expected_version`. The trusted host"]
+    #[doc = " process calls this (`norn dev`); no network route reaches it."]
+    #[doc = ""]
+    #[doc = " The definition epoch is held exclusively, so no read or action sees a"]
+    #[doc = " half-installed revision. A refusal leaves the active revision, its"]
+    #[doc = " ledger and every object exactly as they were."]
+    #[doc = " # Errors"]
+    #[doc = " `defs.stale` (409) when another revision was installed since the"]
+    #[doc = " caller planned; `defs.migration_refused` (409) when the candidate"]
+    #[doc = " cannot carry the cell's live data; `host.error` otherwise."]
     pub fn install_definitions(
         &self,
         candidate_model: Model,
@@ -900,12 +900,12 @@ impl<E: SqlEngine> DevHost<E> {
         self.install_definitions_checked(candidate_model, input, expected_version, |_| Ok(()))
     }
 
-    /// [`Self::install_definitions`], with `check` run on the cell's store
-    /// under the same exclusive epoch, before anything is written: what it
-    /// reads cannot change before the install commits, and its refusal
-    /// installs nothing.
-    /// # Errors
-    /// `check`'s refusal, or as [`Self::install_definitions`].
+    #[doc = " [`Self::install_definitions`], with `check` run on the cell's store"]
+    #[doc = " under the same exclusive epoch, before anything is written: what it"]
+    #[doc = " reads cannot change before the install commits, and its refusal"]
+    #[doc = " installs nothing."]
+    #[doc = " # Errors"]
+    #[doc = " `check`'s refusal, or as [`Self::install_definitions`]."]
     pub fn install_definitions_checked(
         &self,
         candidate_model: Model,
@@ -916,12 +916,12 @@ impl<E: SqlEngine> DevHost<E> {
         self.install_definitions_with(Some(candidate_model), input, expected_version, check, &[])
     }
 
-    /// [`Self::install_definitions`], with every `riding` retained revision
-    /// (a pack's approvals) appended in the same store transaction: the set
-    /// and its approvals are published together or not at all.
-    /// # Errors
-    /// As [`Self::install_definitions`]; a retained revision that is not the
-    /// next one of its id refuses with `defs.stale`, and installs nothing.
+    #[doc = " [`Self::install_definitions`], with every `riding` retained revision"]
+    #[doc = " (a pack's approvals) appended in the same store transaction: the set"]
+    #[doc = " and its approvals are published together or not at all."]
+    #[doc = " # Errors"]
+    #[doc = " As [`Self::install_definitions`]; a retained revision that is not the"]
+    #[doc = " next one of its id refuses with `defs.stale`, and installs nothing."]
     pub fn install_definitions_riding(
         &self,
         candidate_model: Model,
@@ -962,7 +962,7 @@ impl<E: SqlEngine> DevHost<E> {
         )
     }
 
-    /// Install a model already rebuilt from these canonical bytes during preflight.
+    #[doc = " Install a model already rebuilt from these canonical bytes during preflight."]
     pub(crate) fn install_reopened_definitions(
         &self,
         model: Model,
@@ -1000,8 +1000,8 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(installed)
     }
 
-    /// Tell the authorizer the model changed, under the write epoch the
-    /// caller holds, with the cell it just installed into.
+    #[doc = " Tell the authorizer the model changed, under the write epoch the"]
+    #[doc = " caller holds, with the cell it just installed into."]
     pub(crate) fn model_changed(&self, cell: &ActionCell<E>) {
         match self.markings.lock() {
             Ok(mut cached) => *cached = None,
@@ -1027,20 +1027,20 @@ impl<E: SqlEngine> DevHost<E> {
     }
 }
 
-/// The most rows one OBS-PAGE-1 page carries; the cell's own bound is higher.
-/// A page is one commit, and the cell is held for it (INGEST-YIELD-1), so a
-/// read during a load waits for at most one page. A page commit costs about
-/// 7 to 9 ms a row on a 4-vCPU host, flat in the page size (the `ERPNext`
-/// mapping, 50 to 1,000 rows a page), so 100 rows keep that wait under a
-/// second at no cost in rows per second.
+#[doc = " The most rows one OBS-PAGE-1 page carries; the cell's own bound is higher."]
+#[doc = " A page is one commit, and the cell is held for it (INGEST-YIELD-1), so a"]
+#[doc = " read during a load waits for at most one page. A page commit costs about"]
+#[doc = " 7 to 9 ms a row on a 4-vCPU host, flat in the page size (the `ERPNext`"]
+#[doc = " mapping, 50 to 1,000 rows a page), so 100 rows keep that wait under a"]
+#[doc = " second at no cost in rows per second."]
 pub const PAGE_ROWS: usize = 100;
 
-/// How long a load yields the cell to waiting requests before a commit.
+#[doc = " How long a load yields the cell to waiting requests before a commit."]
 const YIELD_BOUND: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// How many OBS-PAGE-1 pages [`DevHost::ingest`] frames `rows` into in
-/// batch order (each at least one commit; the cell splits a page into more
-/// at overlapping keys or refused rows).
+#[doc = " How many OBS-PAGE-1 pages [`DevHost::ingest`] frames `rows` into in"]
+#[doc = " batch order (each at least one commit; the cell splits a page into more"]
+#[doc = " at overlapping keys or refused rows)."]
 #[must_use]
 pub fn page_count(
     rows: &[(
@@ -1051,26 +1051,26 @@ pub fn page_count(
     pages(rows, false).len()
 }
 
-/// One OBS-PAGE-1 page: its mapping input and its rows, each with its index
-/// in the batch.
+#[doc = " One OBS-PAGE-1 page: its mapping input and its rows, each with its index"]
+#[doc = " in the batch."]
 type Page<'a> = (
     &'a norn_cell::mapping_bundle::MappingInput,
     Vec<(usize, &'a Observed<RuntimeValue>)>,
 );
 
-/// OBS-PAGE-1 framing: rows with the same mapping input, in batch order,
-/// split at [`PAGE_ROWS`] and before a source record the page already
-/// carries.
-///
-/// INGEST-GROUP-1: when the caller has proven the batch's inputs
-/// `independent` (no canonical root both write, no link from one into the
-/// other's writes or to a target both name), a batch that interleaves them is
-/// grouped by mapping input first, keeping each input's rows in batch order,
-/// so it is a few pages rather than one per run. Rows of independent inputs
-/// commit the same way in either relative order. Grouping also needs that
-/// no source record identity appears under two inputs ([`groupable`]).
-/// Otherwise the batch is framed in its own order, so overlapping writes
-/// apply in batch order and the last row wins, as one by one.
+#[doc = " OBS-PAGE-1 framing: rows with the same mapping input, in batch order,"]
+#[doc = " split at [`PAGE_ROWS`] and before a source record the page already"]
+#[doc = " carries."]
+#[doc = ""]
+#[doc = " INGEST-GROUP-1: when the caller has proven the batch's inputs"]
+#[doc = " `independent` (no canonical root both write, no link from one into the"]
+#[doc = " other's writes or to a target both name), a batch that interleaves them is"]
+#[doc = " grouped by mapping input first, keeping each input's rows in batch order,"]
+#[doc = " so it is a few pages rather than one per run. Rows of independent inputs"]
+#[doc = " commit the same way in either relative order. Grouping also needs that"]
+#[doc = " no source record identity appears under two inputs ([`groupable`])."]
+#[doc = " Otherwise the batch is framed in its own order, so overlapping writes"]
+#[doc = " apply in batch order and the last row wins, as one by one."]
 fn pages(
     rows: &[(
         Observed<RuntimeValue>,
@@ -1113,10 +1113,10 @@ fn pages(
     pages
 }
 
-/// A run member's own position among a page's `records`: runs and their
-/// members come in page order, so it is the first record with its id at or
-/// after `cursor` (just past the previous member), never an earlier row that
-/// repeats the id. Advances `cursor` past it.
+#[doc = " A run member's own position among a page's `records`: runs and their"]
+#[doc = " members come in page order, so it is the first record with its id at or"]
+#[doc = " after `cursor` (just past the previous member), never an earlier row that"]
+#[doc = " repeats the id. Advances `cursor` past it."]
 fn member_position(records: &[String], cursor: &mut usize, id: &str) -> Option<usize> {
     let at = records
         .get(*cursor..)?
@@ -1127,9 +1127,9 @@ fn member_position(records: &[String], cursor: &mut usize, id: &str) -> Option<u
     Some(at)
 }
 
-/// Whether no source record identity appears under two mapping inputs of
-/// the batch (INGEST-GROUP-1), so grouping by input keeps every record's
-/// rows in batch order.
+#[doc = " Whether no source record identity appears under two mapping inputs of"]
+#[doc = " the batch (INGEST-GROUP-1), so grouping by input keeps every record's"]
+#[doc = " rows in batch order."]
 fn groupable(
     rows: &[(
         Observed<RuntimeValue>,

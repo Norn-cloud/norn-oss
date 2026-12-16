@@ -1,4 +1,4 @@
-//! Minimal label catalog checks and target extraction.
+#![doc = " Minimal label catalog checks and target extraction."]
 
 use std::collections::BTreeSet;
 
@@ -16,7 +16,7 @@ pub(crate) const fn check_label_set(
     Vec::new()
 }
 
-/// Extract declared entity/property label targets from an artifact stream.
+#[doc = " Extract declared entity/property label targets from an artifact stream."]
 #[must_use]
 pub fn declared_targets<'a>(
     artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>,

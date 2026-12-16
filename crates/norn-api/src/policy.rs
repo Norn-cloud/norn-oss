@@ -1,5 +1,5 @@
-//! Unified fail-closed `PolicyEngine` combining Cedar/`AccessIR` (`declared_reads`),
-//! host operation roles, and `norn.reveal` privacy rules across all transports.
+#![doc = " Unified fail-closed `PolicyEngine` combining Cedar/`AccessIR` (`declared_reads`),"]
+#![doc = " host operation roles, and `norn.reveal` privacy rules across all transports."]
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -32,29 +32,29 @@ use crate::principal::{
 use crate::refusal::{Refusal, codes};
 use crate::scope::CellScope;
 
-/// Authentication method tag for legacy static operator bearer keys (`--token-file`).
-/// Legacy static keys are strictly non-approving (refused on [`Operation::Decide`]).
+#[doc = " Authentication method tag for legacy static operator bearer keys (`--token-file`)."]
+#[doc = " Legacy static keys are strictly non-approving (refused on [`Operation::Decide`])."]
 pub const LEGACY_STATIC_KEY_AUTH_METHOD: &str = "legacy_static_key";
 
-/// Verified caller identity and explicit roles for one cell operation.
+#[doc = " Verified caller identity and explicit roles for one cell operation."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalActor {
-    /// Non-blank subject identifier.
+    #[doc = " Non-blank subject identifier."]
     pub user_id: String,
-    /// Kind of verified principal. Service callers stay service principals in Cedar.
+    #[doc = " Kind of verified principal. Service callers stay service principals in Cedar."]
     pub actor_kind: ActorKind,
-    /// Explicit roles conferred on this caller (empty roles fail closed).
+    #[doc = " Explicit roles conferred on this caller (empty roles fail closed)."]
     pub roles: Vec<String>,
-    /// Optional ontology identity established by the trusted transport.
+    #[doc = " Optional ontology identity established by the trusted transport."]
     pub represents: Option<norn_ir::entitlement::ObjectRef>,
-    /// Verified custom caller attributes.
+    #[doc = " Verified custom caller attributes."]
     pub attributes: BTreeMap<String, AttrValue>,
-    /// Optional authentication method (e.g. `"oauth"`, `"password"`, `"legacy_static_key"`).
+    #[doc = " Optional authentication method (e.g. `\"oauth\"`, `\"password\"`, `\"legacy_static_key\"`)."]
     pub auth_method: Option<String>,
 }
 
 impl LocalActor {
-    /// Construct a caller with explicit `user_id` and `roles`.
+    #[doc = " Construct a caller with explicit `user_id` and `roles`."]
     #[must_use]
     pub fn new(user_id: impl Into<String>, roles: Vec<String>) -> Self {
         Self {
@@ -67,7 +67,7 @@ impl LocalActor {
         }
     }
 
-    /// Construct a local owner caller used for trusted initial pack install.
+    #[doc = " Construct a local owner caller used for trusted initial pack install."]
     #[must_use]
     pub fn owner(user_id: impl Into<String>) -> Self {
         Self {
@@ -80,34 +80,34 @@ impl LocalActor {
         }
     }
 
-    /// Bind an ontology identity established by the authentication boundary.
+    #[doc = " Bind an ontology identity established by the authentication boundary."]
     #[must_use]
     pub fn representing(mut self, resource: norn_ir::entitlement::ObjectRef) -> Self {
         self.represents = Some(resource);
         self
     }
 
-    /// Attach verified custom caller attributes.
+    #[doc = " Attach verified custom caller attributes."]
     #[must_use]
     pub fn with_attributes(mut self, attributes: BTreeMap<String, AttrValue>) -> Self {
         self.attributes = attributes;
         self
     }
 
-    /// Tag the authentication method that established this caller.
+    #[doc = " Tag the authentication method that established this caller."]
     #[must_use]
     pub fn with_auth_method(mut self, auth_method: impl Into<String>) -> Self {
         self.auth_method = Some(auth_method.into());
         self
     }
 
-    /// Whether this caller was authenticated via a deprecated static bearer key.
+    #[doc = " Whether this caller was authenticated via a deprecated static bearer key."]
     #[must_use]
     pub fn is_legacy_static_key(&self) -> bool {
         self.auth_method.as_deref() == Some(LEGACY_STATIC_KEY_AUTH_METHOD)
     }
 
-    /// Convert a verified JWT host [`Principal`] into a [`LocalActor`].
+    #[doc = " Convert a verified JWT host [`Principal`] into a [`LocalActor`]."]
     #[must_use]
     pub fn from_principal(principal: &Principal) -> Self {
         Self {
@@ -120,7 +120,7 @@ impl LocalActor {
         }
     }
 
-    /// Whether this actor satisfies fail-closed syntactic and attribute bounds.
+    #[doc = " Whether this actor satisfies fail-closed syntactic and attribute bounds."]
     #[must_use]
     pub fn is_valid(&self) -> bool {
         !matches!(self.user_id.trim(), "" | "*")
@@ -148,7 +148,7 @@ impl LocalActor {
             })
     }
 
-    /// Whether this actor holds any of `allowed` roles.
+    #[doc = " Whether this actor holds any of `allowed` roles."]
     #[must_use]
     pub fn has_any(&self, allowed: &[&str]) -> bool {
         self.roles
@@ -175,7 +175,7 @@ impl Drop for ActorGuard {
     }
 }
 
-/// Bind `actor` as the active caller for the duration of `run`.
+#[doc = " Bind `actor` as the active caller for the duration of `run`."]
 pub fn with_actor<T>(actor: Option<&LocalActor>, run: impl FnOnce() -> T) -> T {
     let next = actor.map(|caller| ActiveCaller {
         actor: caller.clone(),
@@ -277,15 +277,15 @@ fn action_slice_read(
     }
 }
 
-/// Compiled policy state for one definitions revision.
+#[doc = " Compiled policy state for one definitions revision."]
 pub struct PolicySnapshot {
-    /// Compiled Cedar/`AccessIR` read policy evaluator.
+    #[doc = " Compiled Cedar/`AccessIR` read policy evaluator."]
     pub declared_reads: DeclaredReads,
-    /// Compiled Cedar/`AccessIR` action policy evaluator.
+    #[doc = " Compiled Cedar/`AccessIR` action policy evaluator."]
     declared_actions: actions::DeclaredActions,
-    /// Explicit `norn.reveal` permit rules from installed `AccessIR` policies.
+    #[doc = " Explicit `norn.reveal` permit rules from installed `AccessIR` policies."]
     pub reveal_rules: Vec<AccessRule>,
-    /// Whether policy compilation failed (always denies when `true`).
+    #[doc = " Whether policy compilation failed (always denies when `true`)."]
     pub fail_closed: bool,
 }
 
@@ -301,7 +301,7 @@ impl Default for PolicySnapshot {
 }
 
 impl PolicySnapshot {
-    /// Compile a policy snapshot from a prepared `model` and decoded `artifacts`.
+    #[doc = " Compile a policy snapshot from a prepared `model` and decoded `artifacts`."]
     #[must_use]
     pub(crate) fn from_artifacts(
         model: &norn_cell::Model,
@@ -334,7 +334,7 @@ impl PolicySnapshot {
         }
     }
 
-    /// Compile a policy snapshot from the active store definitions.
+    #[doc = " Compile a policy snapshot from the active store definitions."]
     pub fn from_store<E: SqlEngine>(store: &HostStore<E>) -> Self {
         let Ok(active) = store.read().installed_definitions(None) else {
             return Self::failed();
@@ -358,7 +358,7 @@ impl PolicySnapshot {
     }
 }
 
-/// Shared, thread-safe single `PolicyEngine` for a cell runtime.
+#[doc = " Shared, thread-safe single `PolicyEngine` for a cell runtime."]
 #[derive(Clone)]
 pub struct PolicyEngine {
     slot: Arc<RwLock<Arc<PolicySnapshot>>>,
@@ -371,7 +371,7 @@ impl Default for PolicyEngine {
 }
 
 impl PolicyEngine {
-    /// Construct an empty policy engine.
+    #[doc = " Construct an empty policy engine."]
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -379,21 +379,21 @@ impl PolicyEngine {
         }
     }
 
-    /// Install a precompiled shared [`PolicySnapshot`] (from the content-addressed
-    /// pack registry) without recompiling Cedar schemas or policies.
-    ///
-    /// # Errors
-    /// Returns a host refusal if the policy lock is poisoned.
+    #[doc = " Install a precompiled shared [`PolicySnapshot`] (from the content-addressed"]
+    #[doc = " pack registry) without recompiling Cedar schemas or policies."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns a host refusal if the policy lock is poisoned."]
     pub(crate) fn set_snapshot(&self, next: Arc<PolicySnapshot>) -> Result<(), Refusal> {
         let mut guard = self.slot.write().map_err(Refusal::host)?;
         *guard = next;
         Ok(())
     }
 
-    /// Recompile the policy snapshot from `store`.
-    ///
-    /// # Errors
-    /// Returns a host refusal if the policy lock is poisoned.
+    #[doc = " Recompile the policy snapshot from `store`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns a host refusal if the policy lock is poisoned."]
     pub fn refresh<E: SqlEngine>(&self, store: &HostStore<E>) -> Result<(), Refusal> {
         let next = Arc::new(PolicySnapshot::from_store(store));
         self.set_snapshot(next)
@@ -655,7 +655,7 @@ impl Authorizer for PolicyEngine {
     }
 }
 
-/// Default [`ObjectAccess`] implementation backed by the active [`LocalActor`].
+#[doc = " Default [`ObjectAccess`] implementation backed by the active [`LocalActor`]."]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PolicyObjectAccess;
 

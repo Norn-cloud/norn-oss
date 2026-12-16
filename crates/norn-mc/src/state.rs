@@ -1,5 +1,5 @@
-//! Canonical states and the step semantics: enabledness, firing, laws and
-//! obligations. Guards, effects and invariants run through `norn-core`.
+#![doc = " Canonical states and the step semantics: enabledness, firing, laws and"]
+#![doc = " obligations. Guards, effects and invariants run through `norn-core`."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +15,7 @@ use crate::model::{
 };
 use crate::trace::{ClaimFault, Property};
 
-/// The durable state of one object's claim.
+#[doc = " The durable state of one object's claim."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClaimStatus {
@@ -34,8 +34,8 @@ impl From<ClaimStatus> for ClaimState {
     }
 }
 
-/// One object: its claim, its clock in the current lifecycle state, and its
-/// fields.
+#[doc = " One object: its claim, its clock in the current lifecycle state, and its"]
+#[doc = " fields."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Instance {
@@ -44,8 +44,8 @@ pub struct Instance {
     pub fields: BTreeMap<PropertyId, FieldValue>,
 }
 
-/// A canonical state: objects keyed by type then id, so equal states have
-/// one representation and one order.
+#[doc = " A canonical state: objects keyed by type then id, so equal states have"]
+#[doc = " one representation and one order."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct McState {
@@ -53,7 +53,7 @@ pub struct McState {
 }
 
 impl McState {
-    /// The object `object`, if present.
+    #[doc = " The object `object`, if present."]
     #[must_use]
     pub fn instance(&self, object: &ClaimRef) -> Option<&Instance> {
         self.objects
@@ -61,7 +61,7 @@ impl McState {
             .get(&object.object_id)
     }
 
-    /// One field of `object`, if present.
+    #[doc = " One field of `object`, if present."]
     #[must_use]
     pub fn field(&self, object: &ClaimRef, property: &PropertyId) -> Option<&FieldValue> {
         self.instance(object)?.fields.get(property)
@@ -81,7 +81,7 @@ impl McState {
     }
 }
 
-/// Pre-resolved core program over fixed alias bindings.
+#[doc = " Pre-resolved core program over fixed alias bindings."]
 #[derive(Debug)]
 pub(crate) struct CompiledProgram<'m> {
     core: &'m AdmittedCore,
@@ -105,7 +105,7 @@ impl<'m> CompiledProgram<'m> {
     }
 }
 
-/// Pre-resolved store-gate role of one action binding.
+#[doc = " Pre-resolved store-gate role of one action binding."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StoreBindingKind {
     Produce,
@@ -142,7 +142,7 @@ pub(crate) struct CompiledWrite<'m> {
     update: CompiledUpdate<'m>,
 }
 
-/// Pre-resolved action avoiding repeated binding, lifecycle and domain lookups.
+#[doc = " Pre-resolved action avoiding repeated binding, lifecycle and domain lookups."]
 #[derive(Debug)]
 pub(crate) struct CompiledAction<'m> {
     pub(crate) action: &'m ActionModel,
@@ -255,7 +255,7 @@ impl<'m> CompiledAction<'m> {
     }
 }
 
-/// Pre-resolved tick step with per-state timer upper bounds.
+#[doc = " Pre-resolved tick step with per-state timer upper bounds."]
 #[derive(Debug)]
 pub(crate) struct CompiledTick<'m> {
     pub(crate) object: ClaimRef,
@@ -285,7 +285,7 @@ impl<'m> CompiledTick<'m> {
     }
 }
 
-/// Pre-resolved timer step with direct lifecycle and threshold references.
+#[doc = " Pre-resolved timer step with direct lifecycle and threshold references."]
 #[derive(Debug)]
 pub(crate) struct CompiledTimer<'m> {
     pub(crate) object: ClaimRef,
@@ -310,7 +310,7 @@ impl<'m> CompiledTimer<'m> {
     }
 }
 
-/// Pre-resolved global law.
+#[doc = " Pre-resolved global law."]
 #[derive(Debug)]
 pub(crate) enum CompiledLaw<'m> {
     Invariant {
@@ -410,8 +410,8 @@ fn from_value(value: Value) -> Result<FieldValue, Property> {
     }
 }
 
-/// Evaluate pre-resolved `program` against `state`; absent objects contribute
-/// no reads.
+#[doc = " Evaluate pre-resolved `program` against `state`; absent objects contribute"]
+#[doc = " no reads."]
 fn run_compiled(program: &CompiledProgram<'_>, state: &McState) -> Result<FieldValue, Property> {
     let fault = |detail: String| Property::Eval { detail };
     let mut reads = BTreeMap::new();
@@ -438,8 +438,8 @@ fn current<'s>(instance: &'s Instance, lifecycle: &LifecycleModel) -> Option<&'s
     }
 }
 
-/// Whether the claim store lets a `store_gated` `action` reach its guard in
-/// `state`, with the bound consumed object of a lifecycle type it would fault on.
+#[doc = " Whether the claim store lets a `store_gated` `action` reach its guard in"]
+#[doc = " `state`, with the bound consumed object of a lifecycle type it would fault on."]
 fn store_open<'a>(
     bindings: &'a [StoreBinding<'a>],
     state: &McState,
@@ -480,8 +480,8 @@ fn boolean(action: &ActionModel, value: &FieldValue) -> Result<bool, Property> {
     }
 }
 
-/// Whether `action`'s claim gate, transition source state, guard and
-/// refusals let it fire in `state`.
+#[doc = " Whether `action`'s claim gate, transition source state, guard and"]
+#[doc = " refusals let it fire in `state`."]
 pub(crate) fn action_enabled(
     action: &CompiledAction<'_>,
     state: &McState,
@@ -532,7 +532,7 @@ fn status(state: &McState, claim: &ClaimRef) -> Option<ClaimStatus> {
     state.instance(claim).map(|instance| instance.claim)
 }
 
-/// The claim checks of `action` against `state`, before any effect.
+#[doc = " The claim checks of `action` against `state`, before any effect."]
 fn check_claims(action: &CompiledAction<'_>, state: &McState) -> Result<(), Property> {
     for &(claim, _) in &action.produce {
         match status(state, claim) {
@@ -577,7 +577,7 @@ fn check_claims(action: &CompiledAction<'_>, state: &McState) -> Result<(), Prop
     Ok(())
 }
 
-/// `object` exists in `next` and was not consumed before the step.
+#[doc = " `object` exists in `next` and was not consumed before the step."]
 fn writable(before: &McState, next: &McState, object: &ClaimRef) -> Result<(), Property> {
     if next.instance(object).is_none() {
         return Err(claim_fault(ClaimFault::Missing, object));
@@ -611,9 +611,9 @@ fn compute(
     }
 }
 
-/// Fire `action` on `state`: create produced objects, compute every write on
-/// that state, take the transition, apply the writes, then end, pin and
-/// release claims.
+#[doc = " Fire `action` on `state`: create produced objects, compute every write on"]
+#[doc = " that state, take the transition, apply the writes, then end, pin and"]
+#[doc = " release claims."]
 pub(crate) fn fire_action(
     action: &CompiledAction<'_>,
     state: &McState,
@@ -684,8 +684,8 @@ fn move_to(
     }
 }
 
-/// Whether `tick.object`'s clock may advance: a timer leaves its state and has
-/// not yet fired.
+#[doc = " Whether `tick.object`'s clock may advance: a timer leaves its state and has"]
+#[doc = " not yet fired."]
 pub(crate) fn tick_enabled(tick: &CompiledTick<'_>, state: &McState) -> bool {
     let Some(instance) = state.instance(&tick.object) else {
         return false;
@@ -727,7 +727,7 @@ fn all_present(state: &McState, required: &[&ClaimRef]) -> bool {
         .all(|object| state.instance(object).is_some())
 }
 
-/// Check one compiled law against `state`.
+#[doc = " Check one compiled law against `state`."]
 fn check_one_law(law: &CompiledLaw<'_>, state: &McState) -> Option<Property> {
     match law {
         CompiledLaw::WhilePresent { required, .. } if !all_present(state, required) => None,
@@ -760,7 +760,7 @@ fn check_one_law(law: &CompiledLaw<'_>, state: &McState) -> Option<Property> {
     }
 }
 
-/// The first law `state` violates.
+#[doc = " The first law `state` violates."]
 pub(crate) fn law_violation(laws: &[CompiledLaw<'_>], state: &McState) -> Option<Property> {
     for law in laws {
         if let Some(violation) = check_one_law(law, state) {
@@ -770,7 +770,7 @@ pub(crate) fn law_violation(laws: &[CompiledLaw<'_>], state: &McState) -> Option
     None
 }
 
-/// The first law among `subset` that `state` violates (used for write-frame-filtered checks).
+#[doc = " The first law among `subset` that `state` violates (used for write-frame-filtered checks)."]
 pub(crate) fn law_violation_subset(
     laws: &[CompiledLaw<'_>],
     subset: &[usize],
@@ -786,12 +786,12 @@ pub(crate) fn law_violation_subset(
     None
 }
 
-/// Whether `claim` exists and has not been consumed.
+#[doc = " Whether `claim` exists and has not been consumed."]
 pub(crate) fn undischarged(state: &McState, claim: &ClaimRef) -> bool {
     status(state, claim).is_some_and(|found| found != ClaimStatus::Consumed)
 }
 
-/// Whether every unconsumed object with a lifecycle rests in a terminal state.
+#[doc = " Whether every unconsumed object with a lifecycle rests in a terminal state."]
 pub(crate) fn settled(model: &McModel, state: &McState) -> bool {
     state.objects.iter().all(|(name, instances)| {
         let Some(lifecycle) = model.types.get(name).and_then(|ty| ty.lifecycle.as_ref()) else {

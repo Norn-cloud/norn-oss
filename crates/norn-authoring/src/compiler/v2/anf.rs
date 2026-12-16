@@ -1,15 +1,15 @@
-//! Pure `decide`, invariant and law lambdas lowered to a typed A-normal-form
-//! [`CoreProgram`]: `ctx.input.<name>` becomes [`Op::Param`], every
-//! `ctx.<binding>.<link>*.<property>` path becomes [`Op::Read`] with its
-//! [`ReadPath`], `Norn.match` becomes [`Op::Match`] over a [`MatchTable`], and
-//! division, month shifts and declassification keep their stated modes.
-//! Native operators (`+ - * === !== < <= > >= && || ! -` and `c ? a : b`)
-//! lower to the same operations as their `E.*` spellings.
-//!
-//! Bare string literals are enum constants (`E.text` spells text), so a
-//! lifecycle state or a band label compares and stores as its enum; a bare
-//! literal compared with or stored as text is text, and `null` takes the
-//! option type it is compared with or stored as.
+#![doc = " Pure `decide`, invariant and law lambdas lowered to a typed A-normal-form"]
+#![doc = " [`CoreProgram`]: `ctx.input.<name>` becomes [`Op::Param`], every"]
+#![doc = " `ctx.<binding>.<link>*.<property>` path becomes [`Op::Read`] with its"]
+#![doc = " [`ReadPath`], `Norn.match` becomes [`Op::Match`] over a [`MatchTable`], and"]
+#![doc = " division, month shifts and declassification keep their stated modes."]
+#![doc = " Native operators (`+ - * === !== < <= > >= && || ! -` and `c ? a : b`)"]
+#![doc = " lower to the same operations as their `E.*` spellings."]
+#![doc = ""]
+#![doc = " Bare string literals are enum constants (`E.text` spells text), so a"]
+#![doc = " lifecycle state or a band label compares and stores as its enum; a bare"]
+#![doc = " literal compared with or stored as text is text, and `null` takes the"]
+#![doc = " option type it is compared with or stored as."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,39 +38,39 @@ mod lit;
 
 const MAX_DEPTH: usize = 64;
 
-/// What the names of one lambda body resolve to.
+#[doc = " What the names of one lambda body resolve to."]
 pub(super) struct Env<'a> {
-    /// The action context parameter (`ctx.input.<name>`, `ctx.<binding>.<path>`).
+    #[doc = " The action context parameter (`ctx.input.<name>`, `ctx.<binding>.<path>`)."]
     pub(super) ctx: Option<&'static str>,
-    /// Destructured context names: local name to `ctx` member.
+    #[doc = " Destructured context names: local name to `ctx` member."]
     pub(super) members: &'a BTreeMap<&'static str, &'static str>,
-    /// Readable aliases (read bindings, or the row parameter) and their types.
+    #[doc = " Readable aliases (read bindings, or the row parameter) and their types."]
     pub(super) aliases: &'a BTreeMap<String, ObjectTypeName>,
-    /// Block-local `const` bindings of the lambda.
+    #[doc = " Block-local `const` bindings of the lambda."]
     pub(super) locals: &'a BTreeMap<&'static str, P<Node>>,
-    /// Typed inputs; each is one program parameter.
+    #[doc = " Typed inputs; each is one program parameter."]
     pub(super) inputs: &'a BTreeMap<String, CoreType>,
-    /// Object declarations by qualified type name.
+    #[doc = " Object declarations by qualified type name."]
     pub(super) objects: &'a BTreeMap<String, ObjectDecl>,
-    /// External base object schemas (from `--base` / `--foundation`) by qualified type name.
+    #[doc = " External base object schemas (from `--base` / `--foundation`) by qualified type name."]
     pub(super) base_objects: &'a BTreeMap<String, ObjectDecl>,
-    /// `Norn.setting` bindings declared above the lambda.
+    #[doc = " `Norn.setting` bindings declared above the lambda."]
     pub(super) settings: &'a BTreeMap<String, SettingConst>,
 }
 
-/// A `Norn.setting` a lambda reads as one exact constant.
+#[doc = " A `Norn.setting` a lambda reads as one exact constant."]
 pub(super) struct SettingConst {
-    /// `namespace.key`.
+    #[doc = " `namespace.key`."]
     pub(super) key: String,
-    /// The declared type of the setting.
+    #[doc = " The declared type of the setting."]
     pub(super) ty: CoreType,
-    /// The value as a core literal, or `None` for kinds no lambda computes with.
+    #[doc = " The value as a core literal, or `None` for kinds no lambda computes with."]
     pub(super) value: Option<Literal>,
 }
 
 type Lowered = (ValueId, CoreType);
 
-/// Builds one [`CoreProgram`].
+#[doc = " Builds one [`CoreProgram`]."]
 pub(super) struct Core<'a> {
     scope: &'a Scope,
     env: &'a Env<'a>,
@@ -84,7 +84,7 @@ pub(super) struct Core<'a> {
 }
 
 impl<'a> Core<'a> {
-    /// Lowers `node` to a program over every input of `env`, and its result type.
+    #[doc = " Lowers `node` to a program over every input of `env`, and its result type."]
     pub(super) fn program(
         scope: &'a Scope,
         env: &'a Env<'a>,
@@ -93,7 +93,7 @@ impl<'a> Core<'a> {
         Self::program_with(scope, env, node, |core| core.lower(node, 0))
     }
 
-    /// Lowers the value `build` binds to a program over every input of `env`.
+    #[doc = " Lowers the value `build` binds to a program over every input of `env`."]
     fn program_with(
         scope: &'a Scope,
         env: &'a Env<'a>,
@@ -322,13 +322,13 @@ impl<'a> Core<'a> {
         ))
     }
 
-    /// The `ctx`-relative members `node` reads, if it is a context path.
+    #[doc = " The `ctx`-relative members `node` reads, if it is a context path."]
     fn ctx_segments(&self, node: P<Node>) -> Option<Vec<&'static str>> {
         let param = self.env.ctx?;
         super::lambda::ctx_path(param, self.env.members, node)
     }
 
-    /// `ctx.input.<name>`, a reserved runtime parameter, or `ctx.<binding>.<path>`.
+    #[doc = " `ctx.input.<name>`, a reserved runtime parameter, or `ctx.<binding>.<path>`."]
     fn ctx_read(&mut self, segments: &[&str], node: P<Node>) -> Result<Lowered, CompileError> {
         if let Some(name) = super::dx_effects::system_param(segments) {
             return self.input(name, node);
@@ -517,7 +517,7 @@ impl<'a> Core<'a> {
         }
     }
 
-    /// `lhs <op> rhs` written with a native JavaScript operator.
+    #[doc = " `lhs <op> rhs` written with a native JavaScript operator."]
     fn native_binary(&mut self, node: P<Node>, depth: usize) -> Result<Lowered, CompileError> {
         let binary = node.as_binary_expression();
         let operator = binary.operator_token().kind();
@@ -534,7 +534,7 @@ impl<'a> Core<'a> {
         self.binary(fun, binary.left(), binary.right(), node, depth)
     }
 
-    /// `!value` or `-value` written with a native JavaScript operator.
+    #[doc = " `!value` or `-value` written with a native JavaScript operator."]
     fn native_unary(&mut self, node: P<Node>, depth: usize) -> Result<Lowered, CompileError> {
         let prefix = node.as_prefix_unary_expression();
         let fun = if prefix.operator == Kind::ExclamationToken {
@@ -551,7 +551,7 @@ impl<'a> Core<'a> {
         self.unary(fun, prefix.operand, node, depth)
     }
 
-    /// `cond ? then : otherwise`, or `E.if(cond, then, otherwise)`.
+    #[doc = " `cond ? then : otherwise`, or `E.if(cond, then, otherwise)`."]
     fn conditional(
         &mut self,
         cond: P<Node>,
@@ -744,7 +744,7 @@ impl<'a> Core<'a> {
         self.bind(ty, op, at)
     }
 
-    /// `E.round(value, scale, mode)`: `value / 1` at `scale`, rounded by `mode`.
+    #[doc = " `E.round(value, scale, mode)`: `value / 1` at `scale`, rounded by `mode`."]
     fn round(
         &mut self,
         value: P<Node>,
@@ -929,7 +929,7 @@ fn hit_policy(scope: &Scope, options: Option<P<Node>>) -> Result<HitPolicyV3, Co
     }
 }
 
-/// The root identifier and member names of a plain `a.b.c` chain.
+#[doc = " The root identifier and member names of a plain `a.b.c` chain."]
 pub(super) fn flatten(node: P<Node>) -> Option<(P<Node>, Vec<&'static str>)> {
     let mut segments = Vec::new();
     let mut current = Scope::unwrap(node);
@@ -948,7 +948,7 @@ pub(super) fn flatten(node: P<Node>) -> Option<(P<Node>, Vec<&'static str>)> {
     Some((current, segments))
 }
 
-/// The native JavaScript binary operators a lambda may use, and their core operation.
+#[doc = " The native JavaScript binary operators a lambda may use, and their core operation."]
 const NATIVE_BINARY: [(Kind, BinOp); 11] = [
     (Kind::PlusToken, BinOp::Add),
     (Kind::MinusToken, BinOp::Sub),

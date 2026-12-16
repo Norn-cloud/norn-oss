@@ -1,4 +1,4 @@
-//! Minimal `EntityIR` v2 object-type reader (v1 lowering retired).
+#![doc = " Minimal `EntityIR` v2 object-type reader (v1 lowering retired)."]
 
 use norn_ir::{ENTITY_IR_V2_VERSION, EntityRoot, EntityRootV2, JsonValue, OpaquePayload};
 
@@ -14,11 +14,11 @@ pub struct EntityObjectType {
     pub root: EntityRootV2,
 }
 
-/// Read an `EntityIR` v2 object type payload; returns `Ok(None)` for interfaces,
-/// extensions, property type catalogs, and markings.
-///
-/// # Errors
-/// Returns a decode error if the payload is malformed or uses retired v1 `EntityIR`.
+#[doc = " Read an `EntityIR` v2 object type payload; returns `Ok(None)` for interfaces,"]
+#[doc = " extensions, property type catalogs, and markings."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns a decode error if the payload is malformed or uses retired v1 `EntityIR`."]
 pub fn entity_object_type(payload: &OpaquePayload) -> Result<Option<EntityObjectType>, String> {
     if payload
         .0

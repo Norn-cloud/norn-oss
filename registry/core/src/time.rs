@@ -1,4 +1,4 @@
-//! Norn-authored core temporal value types (`core.time`).
+#![doc = " Norn-authored core temporal value types (`core.time`)."]
 
 use norn_ir::{
     ArtifactEnvelope, ArtifactLifecycle, ArtifactPayload, ArtifactProvenance, EntityIrVersion,
@@ -7,13 +7,13 @@ use norn_ir::{
     WholeNumber,
 };
 
-/// Explicit DST fall-back disambiguation policies (`TIME-DST`).
-/// Nonexistent spring-forward gaps are always refused regardless of policy.
+#[doc = " Explicit DST fall-back disambiguation policies (`TIME-DST`)."]
+#[doc = " Nonexistent spring-forward gaps are always refused regardless of policy."]
 pub(super) const DST_POLICIES: [&str; 3] = ["reject", "earlier", "later"];
 
-/// Lexical pattern covering all 597 canonical IANA tzdb zone identifiers.
-/// Semantic membership against pinned IANA tzdb `2025b` is enforced by
-/// `norn_expr::temporal::validate_timezone` and `resolve_local_timestamp`.
+#[doc = " Lexical pattern covering all 597 canonical IANA tzdb zone identifiers."]
+#[doc = " Semantic membership against pinned IANA tzdb `2025b` is enforced by"]
+#[doc = " `norn_expr::temporal::validate_timezone` and `resolve_local_timestamp`."]
 pub(super) const IANA_TIMEZONE_PATTERN: &str = "^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$";
 
 fn definition(
@@ -126,8 +126,8 @@ fn interval_types() -> Vec<PropertyTypeDef> {
     ]
 }
 
-/// Core temporal value types: instant, date, duration, IANA timezone, DST
-/// policy, proper timestamp interval, and calendar date interval.
+#[doc = " Core temporal value types: instant, date, duration, IANA timezone, DST"]
+#[doc = " policy, proper timestamp interval, and calendar date interval."]
 pub(super) fn pack() -> Result<ArtifactEnvelope, serde_json::Error> {
     let mut property_types = scalar_types();
     property_types.extend(interval_types());

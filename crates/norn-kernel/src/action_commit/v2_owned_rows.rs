@@ -1,29 +1,29 @@
-//! `action.ownedRows`: replace the rows of `binding.collection` with the list
-//! in input field `input`, inside the action's one commit.
-//!
-//! - The live rows linked to `(parent, collection)`, in `(order, key)` order,
-//!   take the list's items in place: row `n` (1-based) holds item `n` alone
-//!   (its lifecycle states kept), its key in its row-id property and `n` in
-//!   its order property. Items past the live rows go to fresh rows keyed by a
-//!   digest of the parent's type and key, the collection, the call and `n`,
-//!   so no deleted or unlinked key is ever reused and a retry replays the
-//!   recorded call. Live rows past the list are deleted when the collection
-//!   cascades, unlinked otherwise.
-//! - The caller is cleared for the collection link before its set is read.
-//!   The set is fenced; its link markings, each existing row's occurrence and
-//!   lifecycle markings, and every read of the child's write laws join
-//!   `commit_pc`. Row refusals wait until the labels clear.
-//! - Every child post-state joins the summary as a public write under its
-//!   declared sink label, takes its lifecycle's initial state or a declared
-//!   transition, is authorized on its post-state and is checked by its type's
-//!   write laws and `noOverlap` laws in the same commit.
-//! - Refused: a list longer than the collection's `max`, or more than
-//!   [`MAX_ROWS`] rows across clauses; a collection the catalog does not
-//!   declare; a child type with a consumption discipline or protected
-//!   properties; a law of any type that reads a child row through a link; and,
-//!   since the owned-row proof waives the host's owned-row and protected-write
-//!   checks for the whole commit, any other write or link those checks refuse
-//!   ([`guard`]).
+#![doc = " `action.ownedRows`: replace the rows of `binding.collection` with the list"]
+#![doc = " in input field `input`, inside the action's one commit."]
+#![doc = ""]
+#![doc = " - The live rows linked to `(parent, collection)`, in `(order, key)` order,"]
+#![doc = "   take the list's items in place: row `n` (1-based) holds item `n` alone"]
+#![doc = "   (its lifecycle states kept), its key in its row-id property and `n` in"]
+#![doc = "   its order property. Items past the live rows go to fresh rows keyed by a"]
+#![doc = "   digest of the parent's type and key, the collection, the call and `n`,"]
+#![doc = "   so no deleted or unlinked key is ever reused and a retry replays the"]
+#![doc = "   recorded call. Live rows past the list are deleted when the collection"]
+#![doc = "   cascades, unlinked otherwise."]
+#![doc = " - The caller is cleared for the collection link before its set is read."]
+#![doc = "   The set is fenced; its link markings, each existing row's occurrence and"]
+#![doc = "   lifecycle markings, and every read of the child's write laws join"]
+#![doc = "   `commit_pc`. Row refusals wait until the labels clear."]
+#![doc = " - Every child post-state joins the summary as a public write under its"]
+#![doc = "   declared sink label, takes its lifecycle's initial state or a declared"]
+#![doc = "   transition, is authorized on its post-state and is checked by its type's"]
+#![doc = "   write laws and `noOverlap` laws in the same commit."]
+#![doc = " - Refused: a list longer than the collection's `max`, or more than"]
+#![doc = "   [`MAX_ROWS`] rows across clauses; a collection the catalog does not"]
+#![doc = "   declare; a child type with a consumption discipline or protected"]
+#![doc = "   properties; a law of any type that reads a child row through a link; and,"]
+#![doc = "   since the owned-row proof waives the host's owned-row and protected-write"]
+#![doc = "   checks for the whole commit, any other write or link those checks refuse"]
+#![doc = "   ([`guard`])."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,10 +62,10 @@ use super::{Bound, Refused, authorized, invalid, transitions, typed, unwired};
 #[path = "v2_owned_guard.rs"]
 mod guard;
 
-/// The platform bound on the rows of one collection, and of one call.
+#[doc = " The platform bound on the rows of one collection, and of one call."]
 const MAX_ROWS: usize = 100;
 const MAX_KEY_BYTES: u64 = 65_536;
-/// The hex digits of a fresh row's key.
+#[doc = " The hex digits of a fresh row's key."]
 const ROW_KEY_HEX: usize = 32;
 const ROW_KEY_DOMAIN: &[u8] = b"norn.v2-owned-row-key.v1\0";
 
@@ -89,7 +89,7 @@ struct Decls {
     input_schema: BTreeMap<String, CoreType>,
 }
 
-/// One owned row collection a call replaces.
+#[doc = " One owned row collection a call replaces."]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Decl {
@@ -99,31 +99,31 @@ struct Decl {
     input: String,
 }
 
-/// The owned rows one call replaces, loaded and authorized before any write.
+#[doc = " The owned rows one call replaces, loaded and authorized before any write."]
 pub(super) struct Owned {
-    /// Every child row the call writes, as its write laws observe it.
+    #[doc = " Every child row the call writes, as its write laws observe it."]
     pub(super) rows: Vec<Bound>,
-    /// Each written row's post-state and the link that adds it, if unlinked.
+    #[doc = " Each written row's post-state and the link that adds it, if unlinked."]
     posts: Vec<(JsonObject, Option<LinkWrite>)>,
-    /// Each removed row, the link removing it, and whether it is deleted.
+    #[doc = " Each removed row, the link removing it, and whether it is deleted."]
     removed: Vec<(Bound, LinkWrite, bool)>,
-    /// Each existing child row's alias and ordering property read for sorting.
+    #[doc = " Each existing child row's alias and ordering property read for sorting."]
     ordered: Vec<(String, PropertyId)>,
-    /// What the replacement reads: collection links, existing rows' lifecycle
-    /// and ordering markings, and the child laws' reads.
+    #[doc = " What the replacement reads: collection links, existing rows' lifecycle"]
+    #[doc = " and ordering markings, and the child laws' reads."]
     implicit: Vec<LabelExpr>,
-    /// Every write and link change [`Self::stage`] prepared.
+    #[doc = " Every write and link change [`Self::stage`] prepared."]
     staged: (Vec<FactWrite>, Vec<LinkWrite>),
 }
 
 impl Owned {
-    /// Load every row each `ownedRows` clause of `raw` replaces, recording
-    /// what it reads in `snapshot`, and the refusal a missing, unauthorized
-    /// or reused row defers until the labels clear.
-    ///
-    /// # Errors
-    /// An undeclared binding or collection, a malformed or over-long row
-    /// list, a restricted child type, an uncleared caller, or a host failure.
+    #[doc = " Load every row each `ownedRows` clause of `raw` replaces, recording"]
+    #[doc = " what it reads in `snapshot`, and the refusal a missing, unauthorized"]
+    #[doc = " or reused row defers until the labels clear."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " An undeclared binding or collection, a malformed or over-long row"]
+    #[doc = " list, a restricted child type, an uncleared caller, or a host failure."]
     pub(super) fn load<H: CellHost + ?Sized>(
         raw: &JsonValue,
         (catalog, call): (&TypeCatalog<'_>, &ActionCall<'_>),
@@ -172,7 +172,7 @@ impl Owned {
         Ok((owned, deferred))
     }
 
-    /// Replace one collection; returns how many rows the call now writes.
+    #[doc = " Replace one collection; returns how many rows the call now writes."]
     fn collection<H: CellHost + ?Sized>(
         &mut self,
         (decl, row, parent): (&Decl, &CoreType, &Bound),
@@ -248,8 +248,8 @@ impl Owned {
         Ok(self.rows.len())
     }
 
-    /// The live rows of `(parent, collection)` in `(order, key)` order, read
-    /// once the caller is cleared for the link, each loaded and authorized.
+    #[doc = " The live rows of `(parent, collection)` in `(order, key)` order, read"]
+    #[doc = " once the caller is cleared for the link, each loaded and authorized."]
     fn linked<H: CellHost + ?Sized>(
         &mut self,
         (decl, parent): (&Decl, &Bound),
@@ -311,8 +311,8 @@ impl Owned {
             .collect())
     }
 
-    /// Snapshot the reads of the written rows' write laws and each existing
-    /// row's lifecycle states, and label each as an implicit read.
+    #[doc = " Snapshot the reads of the written rows' write laws and each existing"]
+    #[doc = " row's lifecycle states, and label each as an implicit read."]
     fn govern<H: CellHost + ?Sized>(
         &mut self,
         view: &View<'_, H>,
@@ -377,10 +377,10 @@ impl Owned {
         Ok(())
     }
 
-    /// Join every row written or removed into `summary`: a public write of
-    /// each property under its declared sink, and each existing row's
-    /// occurrence markings and everything the replacement reads as implicit
-    /// reads.
+    #[doc = " Join every row written or removed into `summary`: a public write of"]
+    #[doc = " each property under its declared sink, and each existing row's"]
+    #[doc = " occurrence markings and everything the replacement reads as implicit"]
+    #[doc = " reads."]
     pub(super) fn summarize(
         &self,
         policy: &V2Policy,
@@ -442,11 +442,11 @@ impl Owned {
             }));
     }
 
-    /// Stage every row write, deletion and link change, each row's lifecycle
-    /// events, and each post-state into `pending`.
-    ///
-    /// # Errors
-    /// An undeclared lifecycle move; a post-state the caller may not hold.
+    #[doc = " Stage every row write, deletion and link change, each row's lifecycle"]
+    #[doc = " events, and each post-state into `pending`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " An undeclared lifecycle move; a post-state the caller may not hold."]
     pub(super) fn stage<X>(
         &mut self,
         (policy, call, gate): (&V2Policy, &ActionCall<'_>, &Gate<'_>),
@@ -489,11 +489,11 @@ impl Owned {
         Ok(())
     }
 
-    /// Commit through `host`: under a one-use owned-row proof when the call
-    /// writes or removes a row, else as any v2 commit.
-    ///
-    /// # Errors
-    /// Another write or link of the commit the proof would admit unchecked.
+    #[doc = " Commit through `host`: under a one-use owned-row proof when the call"]
+    #[doc = " writes or removes a row, else as any v2 commit."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Another write or link of the commit the proof would admit unchecked."]
     pub(super) fn commit<H: CellHost + ?Sized>(
         &self,
         host: &mut H,
@@ -512,7 +512,7 @@ impl Owned {
     }
 }
 
-/// The collection `decl` replaces on a `parent_type` row.
+#[doc = " The collection `decl` replaces on a `parent_type` row."]
 fn declared<'c, X>(
     catalog: &TypeCatalog<'c>,
     parent_type: &ObjectTypeName,
@@ -532,9 +532,9 @@ fn declared<'c, X>(
         })
 }
 
-/// Refuse a child type with protected properties, and any law that reads
-/// a child row, or a row of a supertype, through a link: neither is checked
-/// on an owned row.
+#[doc = " Refuse a child type with protected properties, and any law that reads"]
+#[doc = " a child row, or a row of a supertype, through a link: neither is checked"]
+#[doc = " on an owned row."]
 fn unguarded<X>(
     policy: &V2Policy,
     catalog: &TypeCatalog<'_>,
@@ -569,7 +569,7 @@ fn unguarded<X>(
     Ok(())
 }
 
-/// The row `decl` binds as the parent of its collection.
+#[doc = " The row `decl` binds as the parent of its collection."]
 fn parent<'b, X>(bound: &'b [Bound], decl: &Decl) -> Result<&'b Bound, Refused<X>> {
     bound
         .iter()
@@ -577,7 +577,7 @@ fn parent<'b, X>(bound: &'b [Bound], decl: &Decl) -> Result<&'b Bound, Refused<X
         .ok_or_else(|| unwired(&format!("undeclared binding {}", decl.binding)))
 }
 
-/// The record type of one row of `decl`'s input list.
+#[doc = " The record type of one row of `decl`'s input list."]
 fn row_type<'s, X>(
     schema: &'s BTreeMap<String, CoreType>,
     decl: &Decl,
@@ -594,9 +594,9 @@ fn row_type<'s, X>(
     }
 }
 
-/// A fresh row `position` of `parent`'s collection for this call, and the
-/// link that adds it: its key digests the parent's type and key, the
-/// collection, the call and `position`, and must never have been written.
+#[doc = " A fresh row `position` of `parent`'s collection for this call, and the"]
+#[doc = " link that adds it: its key digests the parent's type and key, the"]
+#[doc = " collection, the call and `position`, and must never have been written."]
 fn fresh<H: CellHost + ?Sized>(
     host: &H,
     gate: &Gate<'_>,
@@ -641,9 +641,9 @@ fn fresh<H: CellHost + ?Sized>(
     Ok((child, Some(link)))
 }
 
-/// The post-state of `child` holding `values` alone at `position`: the
-/// item, the child's lifecycle states unless the item sets them, its key and
-/// its position.
+#[doc = " The post-state of `child` holding `values` alone at `position`: the"]
+#[doc = " item, the child's lifecycle states unless the item sets them, its key and"]
+#[doc = " its position."]
 fn post(
     child: &Bound,
     mut values: JsonObject,
@@ -666,8 +666,8 @@ fn post(
     Some(values)
 }
 
-/// Load the child row at `key`, deferring the refusal of an unauthorized
-/// existing one, and recording its liveness in `snapshot`.
+#[doc = " Load the child row at `key`, deferring the refusal of an unauthorized"]
+#[doc = " existing one, and recording its liveness in `snapshot`."]
 fn load<H: CellHost + ?Sized>(
     host: &H,
     gate: &Gate<'_>,
@@ -707,7 +707,7 @@ fn detached<X>(key: &FactKey, decl: &Decl) -> Refused<X> {
     )
 }
 
-/// Refuse `object_type` when it has protected properties or no effective view.
+#[doc = " Refuse `object_type` when it has protected properties or no effective view."]
 fn protected<X>(catalog: &TypeCatalog<'_>, object_type: &ObjectTypeName) -> Result<(), Refused<X>> {
     let guarded = catalog
         .effective_type(object_type)

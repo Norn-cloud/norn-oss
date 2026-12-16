@@ -1,10 +1,10 @@
-//! `Norn.action`: the claim contract comes from `consumes`, `pins` and
-//! `produces`; the input schema, slice, writes and refusal preconditions all
-//! come from the pure `decide` lambda, so nothing is declared twice.
-//!
-//! `decide` returns `{ refuse?: [Norn.refuseIf(...)], write?: { binding: { property: value } } }`.
-//! An input's type is the type of the property it is written to, unless
-//! `input` names it (`input: { amount: Object.properties.amount }`).
+#![doc = " `Norn.action`: the claim contract comes from `consumes`, `pins` and"]
+#![doc = " `produces`; the input schema, slice, writes and refusal preconditions all"]
+#![doc = " come from the pure `decide` lambda, so nothing is declared twice."]
+#![doc = ""]
+#![doc = " `decide` returns `{ refuse?: [Norn.refuseIf(...)], write?: { binding: { property: value } } }`."]
+#![doc = " An input's type is the type of the property it is written to, unless"]
+#![doc = " `input` names it (`input: { amount: Object.properties.amount }`)."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,25 +49,25 @@ const MODES: [(&str, BindingMode); 3] = [
     ("produces", BindingMode::Produce),
 ];
 
-/// One property `decide` writes.
+#[doc = " One property `decide` writes."]
 struct Target {
     binding: String,
     object_type: ObjectTypeName,
     property: String,
     ty: CoreType,
     value: P<Node>,
-    /// The target type when `property` is a link written by id.
+    #[doc = " The target type when `property` is a link written by id."]
     link: Option<ObjectTypeName>,
 }
 
-/// One `Norn.refuseIf(when, refusal, payload?)`.
+#[doc = " One `Norn.refuseIf(when, refusal, payload?)`."]
 struct Refuse {
     code: String,
     when: P<Node>,
     payload: Vec<(String, CoreType, P<Node>)>,
 }
 
-/// A lowered program waiting for the derived slice.
+#[doc = " A lowered program waiting for the derived slice."]
 struct Pending {
     rule_id: String,
     output: CoreType,
@@ -77,7 +77,7 @@ struct Pending {
 type PendingGuard = (String, Pending, Vec<(String, Pending)>);
 pub(super) type LoweredAction = (String, ActionDecl, Vec<(String, CoreProgram)>);
 
-/// Everything `decide` lowers to, before payloads are printed.
+#[doc = " Everything `decide` lowers to, before payloads are printed."]
 struct Lowered {
     writes: Vec<(Target, Pending)>,
     guards: Vec<PendingGuard>,
@@ -85,7 +85,7 @@ struct Lowered {
     moves: Vec<(Transfer, Pending)>,
 }
 
-/// Lowers one `Norn.action(domain, spec)` to its declaration and core programs.
+#[doc = " Lowers one `Norn.action(domain, spec)` to its declaration and core programs."]
 pub(super) fn action(
     scope: &Scope,
     registry: &Registry,
@@ -226,7 +226,7 @@ fn parse_confidential_outcome(
     Ok(ids)
 }
 
-/// Every payload of one action, bound over its parameters and slice.
+#[doc = " Every payload of one action, bound over its parameters and slice."]
 struct Finished {
     writes: Vec<WriteDecl>,
     preconditions: Vec<GuardDecl>,
@@ -235,7 +235,7 @@ struct Finished {
     cores: Vec<(String, CoreProgram)>,
 }
 
-/// Binds every pending program as a payload over the derived inputs and slice.
+#[doc = " Binds every pending program as a payload over the derived inputs and slice."]
 fn finish(
     lowered: Lowered,
     inputs: &BTreeMap<String, CoreType>,
@@ -394,7 +394,7 @@ fn lower(
     lower_guards(action_id, writes, links, transfers, refuses, program)
 }
 
-/// The declared type a value of type `ty` is stored as, or why it does not fit.
+#[doc = " The declared type a value of type `ty` is stored as, or why it does not fit."]
 pub(super) fn fit(
     ty: &CoreType,
     output: Option<CoreType>,
@@ -520,7 +520,7 @@ fn bindings(
     Ok(out)
 }
 
-/// The scalar targets of a `write` shape, and the links it points at other bindings.
+#[doc = " The scalar targets of a `write` shape, and the links it points at other bindings."]
 fn targets(
     scope: &Scope,
     registry: &Registry,
@@ -765,7 +765,7 @@ fn refusal_codes(
     Ok(declared)
 }
 
-/// Visit every path `block` reads or tests, through branches and fold steps.
+#[doc = " Visit every path `block` reads or tests, through branches and fold steps."]
 pub(super) fn reads(block: &Block, visit: &mut impl FnMut(&ReadPath)) {
     for binding in &block.lets {
         match &binding.op {
@@ -807,8 +807,8 @@ pub(super) fn reads(block: &Block, visit: &mut impl FnMut(&ReadPath)) {
     }
 }
 
-/// The trigger binding (first consumed, else first pinned) and every other
-/// read binding, each loaded through a link of the trigger's type.
+#[doc = " The trigger binding (first consumed, else first pinned) and every other"]
+#[doc = " read binding, each loaded through a link of the trigger's type."]
 fn slice(
     registry: &Registry,
     bindings: &[ResourceBinding],

@@ -36,7 +36,6 @@ const PredictionProperties = Schema.Struct({
   risk_band: Schema.Literals(["low", "medium", "high"]),
 })
 
-/** One customer's churn prediction from one applied model version. */
 export const ChurnPrediction = Norn.type({
   name: "sales.ChurnPrediction", title: "Churn prediction", version: "0.1.0",
   properties: PredictionProperties,
@@ -47,11 +46,6 @@ export const ChurnPrediction = Norn.type({
   ],
 })
 
-/**
- * Create-only, by the convention `norn_models.apply_model` follows
- * (`<namespace>.<lowercased type>.record`). The scored customer and a
- * production model version must exist; both are linked.
- */
 export const RecordChurnPrediction = Norn.action({
   id: "sales.churnprediction.record", title: "Record a churn prediction", version: "0.1.0",
   input: PredictionProperties, output: Schema.Struct({ prediction_id: Schema.String }),
@@ -70,7 +64,6 @@ export const RecordChurnPrediction = Norn.action({
   effect: { kind: "upsert_input_object", type: ChurnPrediction, objectIdField: "prediction_id", writeMode: { kind: "create_only" } },
 })
 
-/** Churn risk from tenure, spend and plan. Its internals stay opaque: the caller's `predict` computes it. */
 export const ChurnModel = Norn.model({
   id: "sales.churn_model", title: "Churn risk", version: "0.1.0",
   input: Customer,

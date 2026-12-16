@@ -1,4 +1,4 @@
-//! Declaration-level verification for typed Core invariants and lifecycle guards.
+#![doc = " Declaration-level verification for typed Core invariants and lifecycle guards."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,10 +36,10 @@ fn typed_always_false(program: &CoreProgram) -> bool {
     crate::lifecycle_guard::predicate(program).is_some_and(|p| false_fact(&p))
 }
 
-/// Pre-admitted boolean truth table over up to 8 boolean fields for one transition's guards.
+#[doc = " Pre-admitted boolean truth table over up to 8 boolean fields for one transition's guards."]
 struct GuardTruthTable {
     fields: Vec<String>,
-    /// Bit `mask` is set iff all guards in the transition evaluate to `true` on `mask`.
+    #[doc = " Bit `mask` is set iff all guards in the transition evaluate to `true` on `mask`."]
     bits: [u64; 4],
 }
 

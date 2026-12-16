@@ -1,12 +1,12 @@
-//! Proleptic Gregorian civil calendar conversions (Howard Hinnant's algorithm).
-//!
-//! Uses `div_euclid`/`rem_euclid` and checked arithmetic exclusively (no `/`
-//! or `%` operators, no silent overflow).
+#![doc = " Proleptic Gregorian civil calendar conversions (Howard Hinnant's algorithm)."]
+#![doc = ""]
+#![doc = " Uses `div_euclid`/`rem_euclid` and checked arithmetic exclusively (no `/`"]
+#![doc = " or `%` operators, no silent overflow)."]
 
-/// Convert a proleptic Gregorian `(year, month, day)` date to signed days
-/// since `1970-01-01` using Howard Hinnant's algorithm with checked arithmetic.
-///
-/// Returns `None` if any intermediate computation overflows `i64`.
+#[doc = " Convert a proleptic Gregorian `(year, month, day)` date to signed days"]
+#[doc = " since `1970-01-01` using Howard Hinnant's algorithm with checked arithmetic."]
+#[doc = ""]
+#[doc = " Returns `None` if any intermediate computation overflows `i64`."]
 #[must_use]
 pub fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     let y = if month <= 2 {
@@ -38,11 +38,11 @@ pub fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
         .checked_sub(719_468)
 }
 
-/// Convert signed days since `1970-01-01` to a proleptic Gregorian
-/// `(year, month, day)` tuple using Howard Hinnant's algorithm with checked
-/// arithmetic.
-///
-/// Returns `None` if any intermediate computation overflows `i64`.
+#[doc = " Convert signed days since `1970-01-01` to a proleptic Gregorian"]
+#[doc = " `(year, month, day)` tuple using Howard Hinnant's algorithm with checked"]
+#[doc = " arithmetic."]
+#[doc = ""]
+#[doc = " Returns `None` if any intermediate computation overflows `i64`."]
 #[must_use]
 pub fn civil_from_days(days: i64) -> Option<(i64, u32, u32)> {
     let z = days.checked_add(719_468)?;

@@ -1,21 +1,21 @@
-//! HOST-READ-3: the object grid query grammar (v1) and its evaluation.
-//!
-//! The grammar is parsed and validated against the type's effective
-//! properties, every violation reported at once with a pointer into the
-//! request. Filtering and sorting run over the rows the caller may see,
-//! never over values it may not:
-//!
-//! - a withheld row matches no filter clause, not even `empty`, `present` or
-//!   `ne`; a missing value matches only `empty`;
-//! - missing and withheld values sort last in both directions, as one tail
-//!   group in id order;
-//! - nothing value-derived reaches a withheld row's record, the cursor or the
-//!   counts.
-//!
-//! The cursor carries no value: a digest of the type and normalized query,
-//! digests of the scope and the caller, the snapshot, and the resume position
-//! (a plain listing's last row id, or a digest of it under a sort or filter),
-//! within `MAX_CURSOR_BYTES` whatever the id's length.
+#![doc = " HOST-READ-3: the object grid query grammar (v1) and its evaluation."]
+#![doc = ""]
+#![doc = " The grammar is parsed and validated against the type's effective"]
+#![doc = " properties, every violation reported at once with a pointer into the"]
+#![doc = " request. Filtering and sorting run over the rows the caller may see,"]
+#![doc = " never over values it may not:"]
+#![doc = ""]
+#![doc = " - a withheld row matches no filter clause, not even `empty`, `present` or"]
+#![doc = "   `ne`; a missing value matches only `empty`;"]
+#![doc = " - missing and withheld values sort last in both directions, as one tail"]
+#![doc = "   group in id order;"]
+#![doc = " - nothing value-derived reaches a withheld row's record, the cursor or the"]
+#![doc = "   counts."]
+#![doc = ""]
+#![doc = " The cursor carries no value: a digest of the type and normalized query,"]
+#![doc = " digests of the scope and the caller, the snapshot, and the resume position"]
+#![doc = " (a plain listing's last row id, or a digest of it under a sort or filter),"]
+#![doc = " within `MAX_CURSOR_BYTES` whatever the id's length."]
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -27,46 +27,46 @@ use serde_json::Value;
 
 use crate::refusal::{Refusal, RefusalDiagnostic};
 
-/// Default and largest page.
+#[doc = " Default and largest page."]
 pub const DEFAULT_LIMIT: usize = 50;
-/// Largest page a caller may ask for.
+#[doc = " Largest page a caller may ask for."]
 pub const MAX_LIMIT: usize = 200;
 const MAX_SORT_KEYS: usize = 3;
 const MAX_CLAUSES: usize = 8;
 const MAX_IN_VALUES: usize = 50;
 pub(crate) const CURSOR_KEY: &[u8] = b"norn.object-cursor/1";
 
-/// The raw query string fields of `GET /v1/objects/{type}`.
+#[doc = " The raw query string fields of `GET /v1/objects/{type}`."]
 #[derive(Debug, Default, Clone, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ObjectQueryParams {
-    /// Page size, 1 to 200; 50 when absent.
+    #[doc = " Page size, 1 to 200; 50 when absent."]
     #[param(value_type = Option<u32>, minimum = 1, maximum = 200, nullable = false)]
     pub limit: Option<String>,
-    /// Up to three sort keys, `property:asc` or `property:desc`, comma separated.
-    /// A property sorts only when it has a comparable type; missing and
-    /// withheld values sort last in both directions.
+    #[doc = " Up to three sort keys, `property:asc` or `property:desc`, comma separated."]
+    #[doc = " A property sorts only when it has a comparable type; missing and"]
+    #[doc = " withheld values sort last in both directions."]
     #[param(nullable = false, example = "name:asc")]
     pub sort: Option<String>,
-    /// A JSON document `{"all":[clause, ...]}` of at most eight clauses, each
-    /// `{"property", "op", "value"}`. Operators by property type: text `eq`,
-    /// `ne`, `in`, `contains`, `prefix`; integer and decimal `eq`, `ne`, `in`,
-    /// `lt`, `lte`, `gt`, `gte`, `between`; date, timestamp and duration the
-    /// same without `in`; boolean `eq`; enum `eq`, `ne`, `in`; `empty` and
-    /// `present` on any comparable type. `in` takes at most 50 values. A
-    /// withheld row matches no clause.
+    #[doc = " A JSON document `{\"all\":[clause, ...]}` of at most eight clauses, each"]
+    #[doc = " `{\"property\", \"op\", \"value\"}`. Operators by property type: text `eq`,"]
+    #[doc = " `ne`, `in`, `contains`, `prefix`; integer and decimal `eq`, `ne`, `in`,"]
+    #[doc = " `lt`, `lte`, `gt`, `gte`, `between`; date, timestamp and duration the"]
+    #[doc = " same without `in`; boolean `eq`; enum `eq`, `ne`, `in`; `empty` and"]
+    #[doc = " `present` on any comparable type. `in` takes at most 50 values. A"]
+    #[doc = " withheld row matches no clause."]
     #[param(
         nullable = false,
         example = r#"{"all":[{"property":"name","op":"prefix","value":"A"}]}"#
     )]
     pub filter: Option<String>,
-    /// An opaque cursor from a previous page's `next`, valid only for the same
-    /// type, query, scope and caller, and only until the cell next commits.
+    #[doc = " An opaque cursor from a previous page's `next`, valid only for the same"]
+    #[doc = " type, query, scope and caller, and only until the cell next commits."]
     #[param(nullable = false)]
     pub after: Option<String>,
 }
 
-/// What a property's values are compared as.
+#[doc = " What a property's values are compared as."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Kind {
     Text,
@@ -77,7 +77,7 @@ pub(crate) enum Kind {
     Duration,
     Boolean,
     Enum(Vec<String>),
-    /// `record`, `json-ext`, `ref`, a decimal binding (an interface slot with no stored value) or a type this cell cannot resolve.
+    #[doc = " `record`, `json-ext`, `ref`, a decimal binding (an interface slot with no stored value) or a type this cell cannot resolve."]
     Opaque,
 }
 
@@ -128,7 +128,7 @@ impl Kind {
     }
 }
 
-/// One comparison operator of the grammar.
+#[doc = " One comparison operator of the grammar."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Op {
@@ -146,21 +146,21 @@ pub(crate) enum Op {
     Present,
 }
 
-/// A comparable value of one kind.
+#[doc = " A comparable value of one kind."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Scalar {
     Text(String),
     Number(Decimal),
     Bool(bool),
-    /// Days since 1970-01-01.
+    #[doc = " Days since 1970-01-01."]
     Date(i64),
-    /// Nanoseconds since 1970-01-01T00:00:00Z.
+    #[doc = " Nanoseconds since 1970-01-01T00:00:00Z."]
     Instant(i128),
-    /// Nanoseconds.
+    #[doc = " Nanoseconds."]
     Span(i128),
 }
 
-/// A clause's operand, already typed.
+#[doc = " A clause's operand, already typed."]
 #[derive(Debug, Clone)]
 pub(crate) enum Operand {
     None,
@@ -169,18 +169,18 @@ pub(crate) enum Operand {
     Range(Scalar, Scalar),
 }
 
-/// One parsed filter clause.
+#[doc = " One parsed filter clause."]
 #[derive(Debug, Clone)]
 pub(crate) struct Clause {
     pub(crate) property: String,
     pub(crate) kind: Kind,
     pub(crate) op: Op,
     pub(crate) operand: Operand,
-    /// The clause as applied, echoed in `query.filter`.
+    #[doc = " The clause as applied, echoed in `query.filter`."]
     pub(crate) normalized: Value,
 }
 
-/// One sort key.
+#[doc = " One sort key."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SortKey {
     pub(crate) property: String,
@@ -188,7 +188,7 @@ pub(crate) struct SortKey {
     pub(crate) descending: bool,
 }
 
-/// A validated query.
+#[doc = " A validated query."]
 #[derive(Debug, Clone)]
 pub(crate) struct ObjectQuery {
     pub(crate) limit: usize,
@@ -198,7 +198,7 @@ pub(crate) struct ObjectQuery {
 }
 
 impl ObjectQuery {
-    /// The applied sort, as echoed.
+    #[doc = " The applied sort, as echoed."]
     pub(crate) fn sort_document(&self) -> Vec<crate::objects::NornSortKey> {
         self.sort
             .iter()
@@ -213,19 +213,19 @@ impl ObjectQuery {
             .collect()
     }
 
-    /// The applied filter, as echoed; `None` without one.
+    #[doc = " The applied filter, as echoed; `None` without one."]
     pub(crate) fn filter_document(&self) -> Option<Value> {
         (!self.filter.is_empty()).then(|| {
             serde_json::json!({ "all": self.filter.iter().map(|clause| clause.normalized.clone()).collect::<Vec<_>>() })
         })
     }
 
-    /// Whether the query needs every row before the first page.
+    #[doc = " Whether the query needs every row before the first page."]
     pub(crate) fn needs_full_scan(&self) -> bool {
         !self.sort.is_empty() || !self.filter.is_empty()
     }
 
-    /// A digest of the type and the normalized query, bound into cursors.
+    #[doc = " A digest of the type and the normalized query, bound into cursors."]
     pub(crate) fn digest(&self, object_type: &str) -> String {
         let normalized = serde_json::json!({
             "type": object_type,
@@ -239,14 +239,14 @@ impl ObjectQuery {
 struct Findings(Vec<RefusalDiagnostic>);
 
 impl Findings {
-    /// Record one violation at `pointer`.
+    #[doc = " Record one violation at `pointer`."]
     fn push(&mut self, code: &str, message: impl Into<String>, pointer: impl Into<String>) {
         self.0
             .push(RefusalDiagnostic::error(code, message, pointer));
     }
 }
 
-/// A 400 carrying every violation.
+#[doc = " A 400 carrying every violation."]
 fn invalid(findings: Vec<RefusalDiagnostic>) -> Refusal {
     let mut refusal = Refusal::new(
         http::StatusCode::BAD_REQUEST,
@@ -258,7 +258,7 @@ fn invalid(findings: Vec<RefusalDiagnostic>) -> Refusal {
     refusal
 }
 
-/// A 400 for a cursor this query cannot continue from.
+#[doc = " A 400 for a cursor this query cannot continue from."]
 pub(crate) fn cursor_invalid() -> Refusal {
     invalid(vec![RefusalDiagnostic::error(
         "query.cursor_invalid",
@@ -267,18 +267,18 @@ pub(crate) fn cursor_invalid() -> Refusal {
     )])
 }
 
-/// Whether `text` is a property name, `[a-z][a-z0-9_]*`.
+#[doc = " Whether `text` is a property name, `[a-z][a-z0-9_]*`."]
 fn is_name(text: &str) -> bool {
     let mut chars = text.chars();
     chars.next().is_some_and(|first| first.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// Parse and validate `params` against `properties`, the type's effective
-/// properties. Every violation is reported, each at its pointer.
-///
-/// # Errors
-/// 400 `query.invalid` with one diagnostic per violation.
+#[doc = " Parse and validate `params` against `properties`, the type's effective"]
+#[doc = " properties. Every violation is reported, each at its pointer."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " 400 `query.invalid` with one diagnostic per violation."]
 pub(crate) fn parse(
     params: &ObjectQueryParams,
     properties: &[(String, Option<PropertyType>)],
@@ -329,7 +329,7 @@ pub(crate) fn parse(
     }
 }
 
-/// The sort keys of `sort=prop:dir[,…]`, each violation recorded at its pointer.
+#[doc = " The sort keys of `sort=prop:dir[,…]`, each violation recorded at its pointer."]
 fn parse_sort(
     text: Option<&str>,
     kinds: &BTreeMap<&str, Kind>,
@@ -404,7 +404,7 @@ fn parse_sort(
     keys
 }
 
-/// The clauses of `filter={"all":[…]}`, each violation recorded at its pointer.
+#[doc = " The clauses of `filter={\"all\":[…]}`, each violation recorded at its pointer."]
 fn parse_filter(
     text: Option<&str>,
     kinds: &BTreeMap<&str, Kind>,
@@ -457,7 +457,7 @@ fn parse_filter(
         .collect()
 }
 
-/// One clause at `at`, typed against its property's kind.
+#[doc = " One clause at `at`, typed against its property's kind."]
 fn parse_clause(
     clause: &Value,
     at: &str,
@@ -557,7 +557,7 @@ fn parse_clause(
     })
 }
 
-/// The typed operand `op` takes, from the clause's `value`.
+#[doc = " The typed operand `op` takes, from the clause's `value`."]
 fn operand(
     op: Op,
     value: Option<&Value>,
@@ -645,7 +645,7 @@ fn operand(
     }
 }
 
-/// Parse a filter value of `kind`; values are JSON strings except booleans.
+#[doc = " Parse a filter value of `kind`; values are JSON strings except booleans."]
 fn scalar(value: &Value, kind: &Kind, pointer: &str, findings: &mut Findings) -> Option<Scalar> {
     let bad = |findings: &mut Findings, message: &str| {
         findings.push(
@@ -679,7 +679,7 @@ fn scalar(value: &Value, kind: &Kind, pointer: &str, findings: &mut Findings) ->
     }
 }
 
-/// Parse `text` as `kind`: the filter value grammar, and how stored values are read.
+#[doc = " Parse `text` as `kind`: the filter value grammar, and how stored values are read."]
 pub(crate) fn parse_text(kind: &Kind, text: &str) -> Option<Scalar> {
     match kind {
         Kind::Text => Some(Scalar::Text(text.to_owned())),
@@ -714,7 +714,7 @@ pub(crate) fn parse_text(kind: &Kind, text: &str) -> Option<Scalar> {
     }
 }
 
-/// A stored value as the property's kind: `None` when missing or not readable as it.
+#[doc = " A stored value as the property's kind: `None` when missing or not readable as it."]
 pub(crate) fn stored(value: Option<&RuntimeValue>, kind: &Kind) -> Option<Scalar> {
     match (kind, value?) {
         (Kind::Boolean, RuntimeValue::Bool(flag)) => Some(Scalar::Bool(*flag)),
@@ -726,7 +726,7 @@ pub(crate) fn stored(value: Option<&RuntimeValue>, kind: &Kind) -> Option<Scalar
     }
 }
 
-/// Days from 1970-01-01 for a proleptic Gregorian `YYYY-MM-DD`.
+#[doc = " Days from 1970-01-01 for a proleptic Gregorian `YYYY-MM-DD`."]
 pub(crate) fn date_days(text: &str) -> Option<i64> {
     if text.len() != 10 || text.get(4..5) != Some("-") || text.get(7..8) != Some("-") {
         return None;
@@ -753,7 +753,7 @@ const fn days_in_month(year: i64, month: u32) -> u32 {
     }
 }
 
-/// Nanoseconds since the epoch for RFC 3339 with an explicit offset (`Z` or `±HH:MM`).
+#[doc = " Nanoseconds since the epoch for RFC 3339 with an explicit offset (`Z` or `±HH:MM`)."]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "two-digit clock fields and a four-digit year: every term is far inside i128"
@@ -806,8 +806,8 @@ fn instant_nanos(text: &str) -> Option<i128> {
     Some(seconds * 1_000_000_000 + nanos)
 }
 
-/// Nanoseconds of an ISO 8601 duration `P[nW|nD][T[nH][nM][n[.n]S]]`; years
-/// and months have no fixed length and refuse.
+#[doc = " Nanoseconds of an ISO 8601 duration `P[nW|nD][T[nH][nM][n[.n]S]]`; years"]
+#[doc = " and months have no fixed length and refuse."]
 fn duration_nanos(text: &str) -> Option<i128> {
     let rest = text.strip_prefix('P')?;
     if rest.is_empty() {
@@ -871,10 +871,10 @@ fn duration_nanos(text: &str) -> Option<i128> {
     number.is_empty().then_some(total)
 }
 
-/// One row as the query sees it: `None` when its values are withheld.
+#[doc = " One row as the query sees it: `None` when its values are withheld."]
 pub(crate) type RowValues<'a> = Option<&'a BTreeMap<String, RuntimeValue>>;
 
-/// Whether a row matches every clause (a withheld row matches none).
+#[doc = " Whether a row matches every clause (a withheld row matches none)."]
 pub(crate) fn matches(filter: &[Clause], values: RowValues<'_>) -> bool {
     filter.iter().all(|clause| {
         let Some(values) = values else { return false };
@@ -901,8 +901,8 @@ pub(crate) fn matches(filter: &[Clause], values: RowValues<'_>) -> bool {
     })
 }
 
-/// A sort column fixes its direction for every row. Missing and withheld
-/// values share the last position in either direction.
+#[doc = " A sort column fixes its direction for every row. Missing and withheld"]
+#[doc = " values share the last position in either direction."]
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum SortValue {
     Ascending(Scalar),
@@ -910,8 +910,8 @@ pub(crate) enum SortValue {
     Missing,
 }
 
-/// Parse each sort column once per matched row. Unused positions are equal
-/// across rows, so the caller can append the canonical id as the tiebreak.
+#[doc = " Parse each sort column once per matched row. Unused positions are equal"]
+#[doc = " across rows, so the caller can append the canonical id as the tiebreak."]
 pub(crate) fn sort_values(sort: &[SortKey], values: RowValues<'_>) -> [SortValue; MAX_SORT_KEYS] {
     std::array::from_fn(|position| {
         let value = values.and_then(|values| {
@@ -928,17 +928,17 @@ pub(crate) fn sort_values(sort: &[SortKey], values: RowValues<'_>) -> [SortValue
     })
 }
 
-/// Longest `after` the host accepts. It covers the largest cursor the host
-/// issues: the fixed-size header (digests and the snapshot, at most a few
-/// hundred bytes) and a plain listing's resume id of up to
-/// [`norn_ir::identifier_limits::MAX_OBJECT_KEY_BYTES`] bytes, base64url.
+#[doc = " Longest `after` the host accepts. It covers the largest cursor the host"]
+#[doc = " issues: the fixed-size header (digests and the snapshot, at most a few"]
+#[doc = " hundred bytes) and a plain listing's resume id of up to"]
+#[doc = " [`norn_ir::identifier_limits::MAX_OBJECT_KEY_BYTES`] bytes, base64url."]
 pub const MAX_CURSOR_BYTES: usize = 6_144;
 
-/// What a cursor binds: no value of any row. The header is fixed-size: the
-/// type and query bind through `q`, the scope and the caller through digests.
-/// The resume position `p` travels outside the JSON, so it is never escaped.
-/// A plain listing resumes by the last row's id, and a sort or filter by a
-/// digest of it, which keeps that cursor small beside a large filter.
+#[doc = " What a cursor binds: no value of any row. The header is fixed-size: the"]
+#[doc = " type and query bind through `q`, the scope and the caller through digests."]
+#[doc = " The resume position `p` travels outside the JSON, so it is never escaped."]
+#[doc = " A plain listing resumes by the last row's id, and a sort or filter by a"]
+#[doc = " digest of it, which keeps that cursor small beside a large filter."]
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Cursor {
     pub(crate) v: u8,
@@ -952,8 +952,8 @@ pub(crate) struct Cursor {
 }
 
 impl Cursor {
-    /// The opaque wire form: base64url of the header's JSON, `.`, and
-    /// base64url of the position's UTF-8.
+    #[doc = " The opaque wire form: base64url of the header's JSON, `.`, and"]
+    #[doc = " base64url of the position's UTF-8."]
     pub(crate) fn encode(&self) -> String {
         format!(
             "{}.{}",
@@ -962,7 +962,7 @@ impl Cursor {
         )
     }
 
-    /// The cursor `text` encodes, if it is a version-2 cursor.
+    #[doc = " The cursor `text` encodes, if it is a version-2 cursor."]
     pub(crate) fn decode(text: &str) -> Option<Self> {
         let (header, position) = text.split_once('.')?;
         let mut cursor = serde_json::from_slice::<Self>(&URL_SAFE_NO_PAD.decode(header).ok()?)
@@ -972,17 +972,17 @@ impl Cursor {
         Some(cursor)
     }
 
-    /// The digest a cursor binds the caller by.
+    #[doc = " The digest a cursor binds the caller by."]
     pub(crate) fn actor_digest(actor: &str) -> String {
         norn_cell::compute::lineage::keyed_lineage_handle(CURSOR_KEY, &format!("actor:{actor}"))
     }
 
-    /// The digest a cursor binds the scope by.
+    #[doc = " The digest a cursor binds the scope by."]
     pub(crate) fn scope_digest(scope: &str) -> String {
         norn_cell::compute::lineage::keyed_lineage_handle(CURSOR_KEY, &format!("scope:{scope}"))
     }
 
-    /// The position a sort or filter resumes after: a digest of the row id.
+    #[doc = " The position a sort or filter resumes after: a digest of the row id."]
     pub(crate) fn row_digest(id: &str) -> String {
         norn_cell::compute::lineage::keyed_lineage_handle(CURSOR_KEY, &format!("row:{id}"))
     }

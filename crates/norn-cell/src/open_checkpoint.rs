@@ -1,5 +1,5 @@
-//! Checkpoint HMAC-SHA256 authentication, incremental reopen resume, and fence hook
-//! (called by `due_retry` and hosted adapters).
+#![doc = " Checkpoint HMAC-SHA256 authentication, incremental reopen resume, and fence hook"]
+#![doc = " (called by `due_retry` and hosted adapters)."]
 
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
@@ -17,7 +17,7 @@ const CHECKPOINT_META_KEY: &str = "open:checkpoint";
 const CHECKPOINT_FORMAT: &str = "norn.open.checkpoint/1";
 const HMAC_DOMAIN: &[u8] = b"norn.open.checkpoint.hmac/v1\0";
 
-/// 32-byte host secret key for checkpoint authentication.
+#[doc = " 32-byte host secret key for checkpoint authentication."]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CheckpointKey([u8; 32]);
 
@@ -28,13 +28,13 @@ impl std::fmt::Debug for CheckpointKey {
 }
 
 impl CheckpointKey {
-    /// A key of 32 secret bytes.
+    #[doc = " A key of 32 secret bytes."]
     #[must_use]
     pub const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
-    /// A key given as 64 hexadecimal digits.
+    #[doc = " A key given as 64 hexadecimal digits."]
     pub fn from_hex(text: &str) -> Result<Self, CellError> {
         let bytes = decode_hex_bytes(text.trim())
             .filter(|bytes| bytes.len() == 32)
@@ -135,7 +135,7 @@ fn decode_peaks(raw: &[(u8, String)]) -> Option<Vec<(u8, [u8; 32])>> {
     Some(out)
 }
 
-/// Persist an HMAC-SHA256 authenticated open checkpoint for fast incremental reopen.
+#[doc = " Persist an HMAC-SHA256 authenticated open checkpoint for fast incremental reopen."]
 pub(crate) fn persist<E: SqlEngine>(
     conn: &E,
     model: &Model,
@@ -172,8 +172,8 @@ pub(crate) fn persist<E: SqlEngine>(
     )
 }
 
-/// Attempt to validate an authenticated checkpoint. Returns `Ok(None)` on any
-/// authentication failure or state mismatch so callers fail closed to full genesis replay.
+#[doc = " Attempt to validate an authenticated checkpoint. Returns `Ok(None)` on any"]
+#[doc = " authentication failure or state mismatch so callers fail closed to full genesis replay."]
 pub(crate) fn try_load_verified<E: SqlEngine>(
     conn: &E,
     model: &Model,

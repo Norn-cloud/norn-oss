@@ -1,124 +1,124 @@
-//! Host authorization; absent configuration always denies.
+#![doc = " Host authorization; absent configuration always denies."]
 
 use crate::{
     refusal::{Refusal, codes},
     scope::CellScope,
 };
 
-/// Host operation subject to trusted server authorization.
+#[doc = " Host operation subject to trusted server authorization."]
 pub enum Operation {
-    /// Read the admitted definitions.
+    #[doc = " Read the admitted definitions."]
     ReadDefinitions,
-    /// Invoke the named admitted action.
+    #[doc = " Invoke the named admitted action."]
     CallAction(String),
-    /// Admit, install or retire a retained (non-kernel) definition.
+    #[doc = " Admit, install or retire a retained (non-kernel) definition."]
     WriteDefinitions,
-    /// Start a run of the named installed flow (RUN-ROUTES-1). A run holds no
-    /// grants of its own: this decides only who may start one.
+    #[doc = " Start a run of the named installed flow (RUN-ROUTES-1). A run holds no"]
+    #[doc = " grants of its own: this decides only who may start one."]
     StartRun(String),
-    /// Create the cell for the request's scope from a submitted definition
-    /// set (HOST-PROVISION-1). Decided before the cell exists, so never by
-    /// the cell's own policy.
+    #[doc = " Create the cell for the request's scope from a submitted definition"]
+    #[doc = " set (HOST-PROVISION-1). Decided before the cell exists, so never by"]
+    #[doc = " the cell's own policy."]
     ProvisionCell,
-    /// Start a sync of the named source connection, or sign, complete, load
-    /// or read an upload (`upload`): a write of the cell's sources, decided
-    /// like a definitions write.
+    #[doc = " Start a sync of the named source connection, or sign, complete, load"]
+    #[doc = " or read an upload (`upload`): a write of the cell's sources, decided"]
+    #[doc = " like a definitions write."]
     SyncSource(String),
-    /// Set, read the status of, connect (OAuth) or revoke the named
-    /// connection's credentials (CONN-AUTHZ-1). Decided by the host's policy
-    /// before any body is read; credentials are never returned to anyone.
+    #[doc = " Set, read the status of, connect (OAuth) or revoke the named"]
+    #[doc = " connection's credentials (CONN-AUTHZ-1). Decided by the host's policy"]
+    #[doc = " before any body is read; credentials are never returned to anyone."]
     ManageConnection(String),
-    /// Revoke at the provider the grant the named connection holds
-    /// (GRANT-REVOKE-1). The grant can back sibling connections, so this is
-    /// cell-wide authority: a policy grants it only to a principal who
-    /// manages every connection of the cell (its owners and admins), never
-    /// for holding [`Operation::ManageConnection`] on the one connection.
+    #[doc = " Revoke at the provider the grant the named connection holds"]
+    #[doc = " (GRANT-REVOKE-1). The grant can back sibling connections, so this is"]
+    #[doc = " cell-wide authority: a policy grants it only to a principal who"]
+    #[doc = " manages every connection of the cell (its owners and admins), never"]
+    #[doc = " for holding [`Operation::ManageConnection`] on the one connection."]
     RevokeConnectionGrant(String),
-    /// Decide a decision a flow run waits on, whose request declares these
-    /// decider roles and law (DECISIONS-1). Deciding adds a condition to the
-    /// run; it grants the run nothing.
+    #[doc = " Decide a decision a flow run waits on, whose request declares these"]
+    #[doc = " decider roles and law (DECISIONS-1). Deciding adds a condition to the"]
+    #[doc = " run; it grants the run nothing."]
     Decide {
-        /// The roles the request declares; the caller must hold one.
+        #[doc = " The roles the request declares; the caller must hold one."]
         roles: Vec<String>,
-        /// The law the request names, if any.
+        #[doc = " The law the request names, if any."]
         law: Option<String>,
     },
 }
 
-/// A scoped host request. The actor is supplied by the trusted transport.
+#[doc = " A scoped host request. The actor is supplied by the trusted transport."]
 pub struct AccessRequest<'a> {
-    /// Already admitted cell scope.
+    #[doc = " Already admitted cell scope."]
     pub scope: &'a CellScope,
-    /// Authenticated principal, if available.
+    #[doc = " Authenticated principal, if available."]
     pub actor: Option<&'a str>,
-    /// Requested operation.
+    #[doc = " Requested operation."]
     pub operation: Operation,
 }
 
-/// Independent disclosure decisions; none implies either other capability.
+#[doc = " Independent disclosure decisions; none implies either other capability."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadCapability {
-    /// Membership in an authorized numeric or object population.
+    #[doc = " Membership in an authorized numeric or object population."]
     Population,
-    /// All canonical property values of a member.
+    #[doc = " All canonical property values of a member."]
     Values,
-    /// Authenticated source row/document provenance.
+    #[doc = " Authenticated source row/document provenance."]
     Sources,
 }
 
-/// A PDP request assembled by trusted server identity/resource mapping.
+#[doc = " A PDP request assembled by trusted server identity/resource mapping."]
 pub struct ReadRequest<'a> {
-    /// The disclosure being decided.
+    #[doc = " The disclosure being decided."]
     pub capability: ReadCapability,
-    /// Existing kernel PDP input, never client claims.
+    #[doc = " Existing kernel PDP input, never client claims."]
     pub access: &'a norn_kernel::authz::AccessRequest,
 }
 
-/// Trusted principal and admitted action whose complete diagnostic is requested.
+#[doc = " Trusted principal and admitted action whose complete diagnostic is requested."]
 pub struct RefusalDetailRequest<'a> {
-    /// Physical cell scope.
+    #[doc = " Physical cell scope."]
     pub scope: &'a CellScope,
-    /// Actor resolved by the trusted transport.
+    #[doc = " Actor resolved by the trusted transport."]
     pub actor: &'a str,
-    /// Admitted action identity; never an operand interpreted as a resource.
+    #[doc = " Admitted action identity; never an operand interpreted as a resource."]
     pub action_id: &'a str,
 }
 
-/// Verified parent Cedar grant identities backing a newly bound automation
-/// delegation (Core 05 `AUTH-ATTENUATE-1`).
+#[doc = " Verified parent Cedar grant identities backing a newly bound automation"]
+#[doc = " delegation (Core 05 `AUTH-ATTENUATE-1`)."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedAutomationGrant {
-    /// Sorted, deduplicated, non-empty Cedar/AccessIR policy rule ids whose
-    /// explicit `Allow` decision authorized the installing author across every
-    /// type in [`AutomationGrantRequest::matched_types`].
+    #[doc = " Sorted, deduplicated, non-empty Cedar/AccessIR policy rule ids whose"]
+    #[doc = " explicit `Allow` decision authorized the installing author across every"]
+    #[doc = " type in [`AutomationGrantRequest::matched_types`]."]
     pub parent_grant_ids: Vec<String>,
 }
 
-/// Trusted author and target action checked when admitting or installing an
-/// automation definition (Core 05 `AUTH-ATTENUATE-1`).
+#[doc = " Trusted author and target action checked when admitting or installing an"]
+#[doc = " automation definition (Core 05 `AUTH-ATTENUATE-1`)."]
 #[derive(Debug, Clone, Copy)]
 pub struct AutomationGrantRequest<'a> {
-    /// Physical cell scope.
+    #[doc = " Physical cell scope."]
     pub scope: &'a CellScope,
-    /// Authenticated author resolved by the trusted transport.
+    #[doc = " Authenticated author resolved by the trusted transport."]
     pub actor: &'a str,
-    /// Admitted action the automation would invoke.
+    #[doc = " Admitted action the automation would invoke."]
     pub action: &'a norn_ir::ActionRoot,
-    /// Declared object type the automation watches.
+    #[doc = " Declared object type the automation watches."]
     pub object_type: &'a str,
-    /// Every concrete object type the automation rule can match (the declared
-    /// `object_type` and every subtype extending it). The host policy must
-    /// obtain an explicit PDP `Allow` for every entry.
+    #[doc = " Every concrete object type the automation rule can match (the declared"]
+    #[doc = " `object_type` and every subtype extending it). The host policy must"]
+    #[doc = " obtain an explicit PDP `Allow` for every entry."]
     pub matched_types: &'a [String],
 }
 
-/// HOST-AUTH-1: trusted server policy; every kernel callback denies by default.
+#[doc = " HOST-AUTH-1: trusted server policy; every kernel callback denies by default."]
 pub trait Authorizer: Send + Sync {
-    /// Bind the host's timer principal while dispatching a validated action timer.
-    /// Policies keyed directly by subject can evaluate the call as supplied.
-    ///
-    /// # Errors
-    /// The delivery's refusal or a failure to establish its authority.
+    #[doc = " Bind the host's timer principal while dispatching a validated action timer."]
+    #[doc = " Policies keyed directly by subject can evaluate the call as supplied."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " The delivery's refusal or a failure to establish its authority."]
     fn with_timer_principal(
         &self,
         deliver: &mut dyn FnMut() -> Result<(), Refusal>,
@@ -126,37 +126,37 @@ pub trait Authorizer: Send + Sync {
         deliver()
     }
 
-    /// HOST-READ-1: metadata/action authority supplies no data disclosure grant.
-    /// # Errors
-    /// Denies unless a trusted policy explicitly supplies this capability.
+    #[doc = " HOST-READ-1: metadata/action authority supplies no data disclosure grant."]
+    #[doc = " # Errors"]
+    #[doc = " Denies unless a trusted policy explicitly supplies this capability."]
     fn read(&self, _request: &ReadRequest<'_>) -> Result<(), Refusal> {
         Err(read_denied())
     }
-    /// Whether a read grant for `request` is policy-backed and unconditional
-    /// across every concrete instance of `request.access.resource().object_type`
-    /// (uniform type-level policy with no row-level predicates).
-    ///
-    /// Defaults to `false` (fail-closed) so row-conditional policies cannot
-    /// satisfy synthetic `ALL_MEMBERS` probes on compact sidecar answers
-    /// without concrete per-row verification.
+    #[doc = " Whether a read grant for `request` is policy-backed and unconditional"]
+    #[doc = " across every concrete instance of `request.access.resource().object_type`"]
+    #[doc = " (uniform type-level policy with no row-level predicates)."]
+    #[doc = ""]
+    #[doc = " Defaults to `false` (fail-closed) so row-conditional policies cannot"]
+    #[doc = " satisfy synthetic `ALL_MEMBERS` probes on compact sidecar answers"]
+    #[doc = " without concrete per-row verification."]
     fn read_unconditional(&self, _request: &ReadRequest<'_>) -> bool {
         false
     }
-    /// Whether read decisions for `object_type` depend solely on the caller,
-    /// scope, and capability (independent of individual row ids or attribute
-    /// values). Defaults to `false` (fail-closed) so custom authorizers always
-    /// evaluate every row.
+    #[doc = " Whether read decisions for `object_type` depend solely on the caller,"]
+    #[doc = " scope, and capability (independent of individual row ids or attribute"]
+    #[doc = " values). Defaults to `false` (fail-closed) so custom authorizers always"]
+    #[doc = " evaluate every row."]
     fn read_is_row_independent(&self, _object_type: &str) -> bool {
         false
     }
-    /// Whether this action’s authorization checks are independent of stored row values.
+    #[doc = " Whether this action’s authorization checks are independent of stored row values."]
     fn supports_action_reference_lineage(&self, _action: &norn_ir::ActionRoot) -> bool {
         false
     }
-    /// Current and proposed state authorization, delegated by the kernel.
-    ///
-    /// # Errors
-    /// A denied call returns the server policy denial.
+    #[doc = " Current and proposed state authorization, delegated by the kernel."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A denied call returns the server policy denial."]
     fn action(
         &self,
         _request: &norn_kernel::ActionAuthzRequest<'_>,
@@ -165,20 +165,20 @@ pub trait Authorizer: Send + Sync {
             reason: codes::AUTHZ_DENIED.into(),
         })
     }
-    /// Object disclosure for declared action reads.
-    ///
-    /// # Errors
-    /// An invisible object refuses the action read.
+    #[doc = " Object disclosure for declared action reads."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " An invisible object refuses the action read."]
     fn action_read(
         &self,
         _request: &norn_kernel::ActionReadAuthzRequest<'_>,
     ) -> Result<(), norn_kernel::ActionDenial> {
         Err(norn_kernel::ActionDenial::Invisible)
     }
-    /// Collection disclosure before loading declared reads.
-    ///
-    /// # Errors
-    /// An inaccessible collection refuses before loading rows.
+    #[doc = " Collection disclosure before loading declared reads."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " An inaccessible collection refuses before loading rows."]
     fn action_read_type(
         &self,
         _request: &norn_kernel::ActionReadTypeAuthzRequest<'_>,
@@ -186,79 +186,79 @@ pub trait Authorizer: Send + Sync {
         Err(norn_kernel::ActionDenial::Invisible)
     }
 
-    /// PRINCIPAL-INPUT-1: the declared principal inputs of a pinned
-    /// decision, resolved from this request's verified principal and the
-    /// PDP. Never read from anything the request carries.
-    /// The cell's model changed: an install committed new object types (a
-    /// flow's Run type, for one). Called under the definitions write epoch,
-    /// before any request sees the new model, so a policy compiled over the
-    /// model's types recompiles here and decides the new types like the
-    /// others. A policy that cannot recompile keeps its rules, so the new
-    /// types stay denied.
+    #[doc = " PRINCIPAL-INPUT-1: the declared principal inputs of a pinned"]
+    #[doc = " decision, resolved from this request's verified principal and the"]
+    #[doc = " PDP. Never read from anything the request carries."]
+    #[doc = " The cell's model changed: an install committed new object types (a"]
+    #[doc = " flow's Run type, for one). Called under the definitions write epoch,"]
+    #[doc = " before any request sees the new model, so a policy compiled over the"]
+    #[doc = " model's types recompiles here and decides the new types like the"]
+    #[doc = " others. A policy that cannot recompile keeps its rules, so the new"]
+    #[doc = " types stay denied."]
     fn model_changed(&self, _object_types: &[norn_ir::ObjectTypeDef]) {}
 
-    /// The principal this host verified for `actor` in the current request:
-    /// who a call of an approval-gated action parks for, and under whose
-    /// authority it commits once approved (APPROVAL-1). Never rebuilt from
-    /// anything the request carries. `None`, the default, for a host without
-    /// one: its gated calls are denied.
+    #[doc = " The principal this host verified for `actor` in the current request:"]
+    #[doc = " who a call of an approval-gated action parks for, and under whose"]
+    #[doc = " authority it commits once approved (APPROVAL-1). Never rebuilt from"]
+    #[doc = " anything the request carries. `None`, the default, for a host without"]
+    #[doc = " one: its gated calls are denied."]
     fn verified_principal(&self, _actor: &str) -> Option<norn_cell::flow_run::RunStarter> {
         None
     }
 
-    /// The committed definitions version whose policy decides the current
-    /// request, when this policy pins one. A governed action then runs and
-    /// commits only at exactly that version: a call whose authority came
-    /// from another version refuses before it writes. `None`, the default,
-    /// for a policy that is not versioned with the definitions.
+    #[doc = " The committed definitions version whose policy decides the current"]
+    #[doc = " request, when this policy pins one. A governed action then runs and"]
+    #[doc = " commits only at exactly that version: a call whose authority came"]
+    #[doc = " from another version refuses before it writes. `None`, the default,"]
+    #[doc = " for a policy that is not versioned with the definitions."]
     fn authority_version(&self) -> Option<u64> {
         None
     }
 
-    /// The definitions version and admission receipt digest whose policy
-    /// authorizes this request. A mismatch refuses before action lookup.
+    #[doc = " The definitions version and admission receipt digest whose policy"]
+    #[doc = " authorizes this request. A mismatch refuses before action lookup."]
     fn authority_identity(&self) -> Option<(u64, String)> {
         None
     }
 
-    /// DEFS-REOPEN-1: whether this policy can serve a cell whose model has
-    /// `object_types`, checked before an install writes it. A model the
-    /// policy cannot serve would leave the cell unopenable after a restart.
-    ///
-    /// # Errors
-    /// The policy does not compile for the candidate model.
+    #[doc = " DEFS-REOPEN-1: whether this policy can serve a cell whose model has"]
+    #[doc = " `object_types`, checked before an install writes it. A model the"]
+    #[doc = " policy cannot serve would leave the cell unopenable after a restart."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " The policy does not compile for the candidate model."]
     fn admits_model(&self, _object_types: &[norn_ir::ObjectTypeDef]) -> Result<(), Refusal> {
         Ok(())
     }
 
-    /// PRIVACY-2: whether the PDP allows `actor` `norn.reveal` on the marking
-    /// `marking_id` in this cell. Absent policy denies; a document then shows
-    /// the marking's projection and never offers a reveal.
+    #[doc = " PRIVACY-2: whether the PDP allows `actor` `norn.reveal` on the marking"]
+    #[doc = " `marking_id` in this cell. Absent policy denies; a document then shows"]
+    #[doc = " the marking's projection and never offers a reveal."]
     fn reveal(&self, _actor: &str, _marking_id: &str) -> bool {
         false
     }
 
-    /// Whether the PDP allows `actor` `norn.declassify` (or `norn.reveal`) on
-    /// `marking_id` in this cell. Defaults to [`Self::reveal`].
+    #[doc = " Whether the PDP allows `actor` `norn.declassify` (or `norn.reveal`) on"]
+    #[doc = " `marking_id` in this cell. Defaults to [`Self::reveal`]."]
     fn declassify(&self, actor: &str, marking_id: &str) -> bool {
         self.reveal(actor, marking_id)
     }
 
-    /// DIAG-DISCLOSE-1: only an explicit scoped PDP grant discloses a diagnostic.
-    /// Action/read grants do not imply this decision; absent policy denies.
+    #[doc = " DIAG-DISCLOSE-1: only an explicit scoped PDP grant discloses a diagnostic."]
+    #[doc = " Action/read grants do not imply this decision; absent policy denies."]
     fn disclose_refusal_detail(&self, _request: &RefusalDetailRequest<'_>) -> bool {
         false
     }
 
-    /// Core 05 `AUTH-ATTENUATE-1`: whether `request.actor` holds an explicit
-    /// scoped PDP grant for `request.action` on every concrete type in
-    /// `request.matched_types`, permitting them to bind an attenuated,
-    /// revocable automation delegation for it. Defaults to deny; never borrowed
-    /// from a later triggering actor and never satisfied by a non-PDP fallback.
-    ///
-    /// # Errors
-    /// Denies unless the host policy explicitly verifies the author's grant
-    /// through the PDP and returns non-empty parent grant identities.
+    #[doc = " Core 05 `AUTH-ATTENUATE-1`: whether `request.actor` holds an explicit"]
+    #[doc = " scoped PDP grant for `request.action` on every concrete type in"]
+    #[doc = " `request.matched_types`, permitting them to bind an attenuated,"]
+    #[doc = " revocable automation delegation for it. Defaults to deny; never borrowed"]
+    #[doc = " from a later triggering actor and never satisfied by a non-PDP fallback."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Denies unless the host policy explicitly verifies the author's grant"]
+    #[doc = " through the PDP and returns non-empty parent grant identities."]
     fn authorize_automation_grant(
         &self,
         _request: &AutomationGrantRequest<'_>,
@@ -266,17 +266,17 @@ pub trait Authorizer: Send + Sync {
         Err(read_denied())
     }
 
-    /// RECEIPT-CONSUME-1 (step 8): recheck whether a Function
-    /// command's authority may still apply a retained receipt or consume its
-    /// pending `norn.function/v1` delivery at `request.now`.
-    ///
-    /// Defaults to deny: production hosts fail closed until a per-function
-    /// service-authority / Ed25519 executor key policy explicitly admits the
-    /// command's authority.
-    ///
-    /// # Errors
-    /// Denies with `authz.denied` unless the trusted host policy explicitly
-    /// authorizes `request`.
+    #[doc = " RECEIPT-CONSUME-1 (step 8): recheck whether a Function"]
+    #[doc = " command's authority may still apply a retained receipt or consume its"]
+    #[doc = " pending `norn.function/v1` delivery at `request.now`."]
+    #[doc = ""]
+    #[doc = " Defaults to deny: production hosts fail closed until a per-function"]
+    #[doc = " service-authority / Ed25519 executor key policy explicitly admits the"]
+    #[doc = " command's authority."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Denies with `authz.denied` unless the trusted host policy explicitly"]
+    #[doc = " authorizes `request`."]
     fn result(
         &self,
         _request: &norn_kernel::result_reconciliation::ResultAuthzRequest<'_>,
@@ -286,15 +286,15 @@ pub trait Authorizer: Send + Sync {
         })
     }
 
-    /// Decide before any target is loaded.
-    ///
-    /// # Errors
-    /// A denied request returns the original stable refusal.
+    #[doc = " Decide before any target is loaded."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A denied request returns the original stable refusal."]
     fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal>;
 }
 
-/// The one opaque read denial: the same document whatever was denied, so a
-/// refusal never tells an ungranted resource from an absent one.
+#[doc = " The one opaque read denial: the same document whatever was denied, so a"]
+#[doc = " refusal never tells an ungranted resource from an absent one."]
 #[must_use]
 pub fn read_denied() -> Refusal {
     Refusal::new(
@@ -305,14 +305,12 @@ pub fn read_denied() -> Refusal {
     )
 }
 
-/// The server policy adapted to the kernel action boundary.
+#[doc = " The server policy adapted to the kernel action boundary."]
 pub struct KernelAuthorizer<'a>(
-    /// The same trusted policy used for host operations.
-    pub &'a dyn Authorizer,
-    /// The physical cell scope the call runs in.
-    pub &'a CellScope,
-    /// The retained definitions v2 actions commit under.
-    pub Option<&'a norn_kernel::action_commit::v2_exec::V2Policy>,
+    #[doc = " The same trusted policy used for host operations."] pub &'a dyn Authorizer,
+    #[doc = " The physical cell scope the call runs in."] pub &'a CellScope,
+    #[doc = " The retained definitions v2 actions commit under."]
+    pub  Option<&'a norn_kernel::action_commit::v2_exec::V2Policy>,
 );
 
 impl norn_kernel::ActionAuthorizer for KernelAuthorizer<'_> {
@@ -373,23 +371,23 @@ fn enforce_result_scope_and_identity(
     Ok(())
 }
 
-/// Production [`norn_kernel::result_reconciliation::ResultAuthorizer`]
-/// installed on every [`crate::host::DevHost`] cell (`RECEIPT-CONSUME-1`).
-///
-/// Enforces tenant-scope confinement (`request.tenant == scope_key`) and
-/// non-empty authority/command identity before delegating to the host's
-/// [`Authorizer::result`], which fails closed by default. Follow-up per-function
-/// Ed25519 key distribution and revocation checks plug in either by implementing
-/// [`Authorizer::result`] or by overriding via
-/// [`crate::host::DevHost::with_result_authorizer`] /
-/// [`crate::host::DevHost::set_result_authorizer`].
+#[doc = " Production [`norn_kernel::result_reconciliation::ResultAuthorizer`]"]
+#[doc = " installed on every [`crate::host::DevHost`] cell (`RECEIPT-CONSUME-1`)."]
+#[doc = ""]
+#[doc = " Enforces tenant-scope confinement (`request.tenant == scope_key`) and"]
+#[doc = " non-empty authority/command identity before delegating to the host's"]
+#[doc = " [`Authorizer::result`], which fails closed by default. Follow-up per-function"]
+#[doc = " Ed25519 key distribution and revocation checks plug in either by implementing"]
+#[doc = " [`Authorizer::result`] or by overriding via"]
+#[doc = " [`crate::host::DevHost::with_result_authorizer`] /"]
+#[doc = " [`crate::host::DevHost::set_result_authorizer`]."]
 pub struct HostResultAuthorizer {
     scope_key: String,
     authorizer: std::sync::Arc<dyn Authorizer>,
 }
 
 impl HostResultAuthorizer {
-    /// Bind `authorizer` to the cell's physical `scope_key`.
+    #[doc = " Bind `authorizer` to the cell's physical `scope_key`."]
     #[must_use]
     pub fn new(scope_key: impl Into<String>, authorizer: std::sync::Arc<dyn Authorizer>) -> Self {
         Self {
@@ -416,8 +414,8 @@ impl norn_kernel::result_reconciliation::ResultAuthorizer for HostResultAuthoriz
     }
 }
 
-/// Scope- and identity-enforcing wrapper around any custom
-/// [`norn_cell::ResultAuthority`] installed on a [`crate::host::DevHost`].
+#[doc = " Scope- and identity-enforcing wrapper around any custom"]
+#[doc = " [`norn_cell::ResultAuthority`] installed on a [`crate::host::DevHost`]."]
 struct ScopedResultAuthorizer {
     scope_key: String,
     inner: norn_cell::ResultAuthority,
@@ -483,10 +481,10 @@ impl<E: norn_cell::engine::SqlEngine> crate::host::DevHost<E> {
         self.authorizer = authorizer;
     }
 
-    /// RECEIPT-CONSUME-1: install a custom Function command-authority recheck
-    /// on this host's underlying cell, always wrapped with tenant-scope and
-    /// non-blank authority/command identity enforcement. Call after
-    /// [`Self::with_authorizer`] when supplying both.
+    #[doc = " RECEIPT-CONSUME-1: install a custom Function command-authority recheck"]
+    #[doc = " on this host's underlying cell, always wrapped with tenant-scope and"]
+    #[doc = " non-blank authority/command identity enforcement. Call after"]
+    #[doc = " [`Self::with_authorizer`] when supplying both."]
     #[must_use]
     pub fn with_result_authorizer(self, authorizer: norn_cell::ResultAuthority) -> Self {
         if let Ok(mut slot) = self.cell.lock()
@@ -500,12 +498,12 @@ impl<E: norn_cell::engine::SqlEngine> crate::host::DevHost<E> {
         self
     }
 
-    /// RECEIPT-CONSUME-1: replace the underlying cell's Function
-    /// command-authority recheck in place, always wrapped with tenant-scope and
-    /// non-blank authority/command identity enforcement.
-    ///
-    /// # Errors
-    /// `host.error` if the cell lock is poisoned or the cell is unavailable.
+    #[doc = " RECEIPT-CONSUME-1: replace the underlying cell's Function"]
+    #[doc = " command-authority recheck in place, always wrapped with tenant-scope and"]
+    #[doc = " non-blank authority/command identity enforcement."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " `host.error` if the cell lock is poisoned or the cell is unavailable."]
     pub fn set_result_authorizer(
         &self,
         authorizer: norn_cell::ResultAuthority,
@@ -519,7 +517,7 @@ impl<E: norn_cell::engine::SqlEngine> crate::host::DevHost<E> {
     }
 }
 
-/// Default policy: every request refuses.
+#[doc = " Default policy: every request refuses."]
 pub struct DenyAll;
 
 impl Authorizer for DenyAll {

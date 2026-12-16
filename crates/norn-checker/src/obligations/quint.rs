@@ -1,4 +1,4 @@
-//! Minimal compatibility shim for retired Quint obligation lowering (`norn-api`).
+#![doc = " Minimal compatibility shim for retired Quint obligation lowering (`norn-api`)."]
 
 use std::collections::BTreeMap;
 

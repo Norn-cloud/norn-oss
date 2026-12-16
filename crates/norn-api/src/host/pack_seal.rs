@@ -1,8 +1,8 @@
-//! Operator-pinned artifacts for one cell. Mount the same trusted baseline and
-//! root key on every writer, including after restart. An override authorizes one
-//! exact transition and never changes the trusted baseline or grants write access.
-//! Pack members and declared dependencies follow their protected roots. Pin
-//! other semantic inputs explicitly when the artifact graph omits those edges.
+#![doc = " Operator-pinned artifacts for one cell. Mount the same trusted baseline and"]
+#![doc = " root key on every writer, including after restart. An override authorizes one"]
+#![doc = " exact transition and never changes the trusted baseline or grants write access."]
+#![doc = " Pack members and declared dependencies follow their protected roots. Pin"]
+#![doc = " other semantic inputs explicitly when the artifact graph omits those edges."]
 
 use super::DevHost;
 use crate::{refusal::Refusal, scope::CellScope, uploads::sha256_hex};
@@ -17,11 +17,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Pins = BTreeMap<String, String>;
 
-/// Byte length of an encoded FIPS 204 ML-DSA-65 public (verifying) key.
+#[doc = " Byte length of an encoded FIPS 204 ML-DSA-65 public (verifying) key."]
 pub const ML_DSA_65_PUBLIC_KEY_BYTES: usize = 1952;
-/// Byte length of an encoded FIPS 204 ML-DSA-65 signature.
+#[doc = " Byte length of an encoded FIPS 204 ML-DSA-65 signature."]
 pub const ML_DSA_65_SIGNATURE_BYTES: usize = 3309;
-/// Format tag emitted in override receipts for hybrid Ed25519 + ML-DSA-65 pack seals.
+#[doc = " Format tag emitted in override receipts for hybrid Ed25519 + ML-DSA-65 pack seals."]
 pub const HYBRID_SEAL_FORMAT: &str = "norn.seal/2";
 
 struct MlDsaRoot {
@@ -35,7 +35,7 @@ pub(super) struct PackSealApproval {
     ml_dsa_65_sig: Option<Vec<u8>>,
 }
 
-/// Trusted host configuration. Never deserialize the root key from a change request.
+#[doc = " Trusted host configuration. Never deserialize the root key from a change request."]
 pub struct PackSeal {
     root: VerifyingKey,
     ml_dsa_65_root: Option<MlDsaRoot>,
@@ -77,9 +77,9 @@ fn pins(set: &str, protected: &BTreeSet<String>) -> Result<Pins, Refusal> {
 }
 
 impl PackSeal {
-    /// Pin protected IDs from an independently trusted, admitted release.
-    /// # Errors
-    /// Invalid root, malformed set, duplicate, empty or missing protected IDs.
+    #[doc = " Pin protected IDs from an independently trusted, admitted release."]
+    #[doc = " # Errors"]
+    #[doc = " Invalid root, malformed set, duplicate, empty or missing protected IDs."]
     pub fn new(
         root: [u8; 32],
         trusted_set: &str,
@@ -102,14 +102,14 @@ impl PackSeal {
         })
     }
 
-    /// Pin protected IDs under a hybrid `Ed25519 + ML-DSA-65` (`norn.seal/2`) root policy.
-    ///
-    /// Both the Ed25519 and FIPS 204 ML-DSA-65 root keys are bound into the
-    /// domain-separated v2 policy fingerprint, and any protected change requires
-    /// valid signatures from both keys.
-    ///
-    /// # Errors
-    /// Invalid Ed25519 or ML-DSA-65 root key, malformed set, duplicate, empty, or missing protected IDs.
+    #[doc = " Pin protected IDs under a hybrid `Ed25519 + ML-DSA-65` (`norn.seal/2`) root policy."]
+    #[doc = ""]
+    #[doc = " Both the Ed25519 and FIPS 204 ML-DSA-65 root keys are bound into the"]
+    #[doc = " domain-separated v2 policy fingerprint, and any protected change requires"]
+    #[doc = " valid signatures from both keys."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Invalid Ed25519 or ML-DSA-65 root key, malformed set, duplicate, empty, or missing protected IDs."]
     pub fn new_hybrid(
         ed25519_root: [u8; 32],
         ml_dsa_65_root: &[u8],
@@ -130,7 +130,7 @@ impl PackSeal {
         Ok(seal)
     }
 
-    /// Approvals rotate independently of the protected baseline and root.
+    #[doc = " Approvals rotate independently of the protected baseline and root."]
     pub(crate) fn fingerprint(&self) -> Result<String, Refusal> {
         if let Some(ml_dsa) = &self.ml_dsa_65_root {
             return norn_ir::canonical::domain_hash_hex(
@@ -158,12 +158,12 @@ impl PackSeal {
         Ok(())
     }
 
-    /// Build the exact scope, cell, version, and set bytes for offline root
-    /// review. Sign only after reviewing both admitted sets. The host needs no
-    /// signing secret. Version 2 binds raw UTF-8 digests alongside the NFC
-    /// display text. Earlier approvals must be signed again.
-    /// # Errors
-    /// Missing scope, empty or oversized rationale, or encoding failure.
+    #[doc = " Build the exact scope, cell, version, and set bytes for offline root"]
+    #[doc = " review. Sign only after reviewing both admitted sets. The host needs no"]
+    #[doc = " signing secret. Version 2 binds raw UTF-8 digests alongside the NFC"]
+    #[doc = " display text. Earlier approvals must be signed again."]
+    #[doc = " # Errors"]
+    #[doc = " Missing scope, empty or oversized rationale, or encoding failure."]
     pub fn review_bytes(
         &self,
         scope: &CellScope,
@@ -197,7 +197,7 @@ impl PackSeal {
         .map_err(Refusal::host)
     }
 
-    /// Supply an offline v1 `Ed25519` signature. Each install rechecks it against the live version.
+    #[doc = " Supply an offline v1 `Ed25519` signature. Each install rechecks it against the live version."]
     #[must_use]
     pub fn with_approval(mut self, reason: String, signature: [u8; 64]) -> Self {
         self.approval = Some(PackSealApproval {
@@ -208,8 +208,8 @@ impl PackSeal {
         self
     }
 
-    /// Supply offline hybrid `Ed25519 + ML-DSA-65` (`norn.seal/2`) signatures.
-    /// Both signatures must verify over [`Self::review_bytes`].
+    #[doc = " Supply offline hybrid `Ed25519 + ML-DSA-65` (`norn.seal/2`) signatures."]
+    #[doc = " Both signatures must verify over [`Self::review_bytes`]."]
     #[must_use]
     pub fn with_hybrid_approval(
         mut self,
@@ -311,7 +311,7 @@ fn verify_ml_dsa_65(
         .map_err(|_error| denied())
 }
 
-/// Journal encoding normalizes text, while the signature binds the original bytes.
+#[doc = " Journal encoding normalizes text, while the signature binds the original bytes."]
 fn stored_approval(receipt: &serde_json::Value) -> Result<PackSealApproval, Refusal> {
     let decode = |key: &str| {
         let encoded = receipt
@@ -513,17 +513,17 @@ fn verify_audited_install<'a, E: SqlEngine>(
 }
 
 impl<E: SqlEngine> DevHost<E> {
-    /// Attach operator policy before exposing this host to writers.
+    #[doc = " Attach operator policy before exposing this host to writers."]
     #[must_use]
     pub fn with_pack_seal(mut self, policy: PackSeal) -> Self {
         self.pack_seal = Some(policy);
         self
     }
 
-    /// Recompute deviations from the trusted release, including after restart
-    /// or later unrelated installs. Missing policy conveys no guarantee.
-    /// # Errors
-    /// Missing or unverifiable install history, or unreadable artifacts.
+    #[doc = " Recompute deviations from the trusted release, including after restart"]
+    #[doc = " or later unrelated installs. Missing policy conveys no guarantee."]
+    #[doc = " # Errors"]
+    #[doc = " Missing or unverifiable install history, or unreadable artifacts."]
     pub fn pack_seal_deviations(&self) -> Result<Option<Vec<String>>, Refusal> {
         let Some(policy) = &self.pack_seal else {
             return Ok(None);
@@ -543,11 +543,11 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(Some(changed.into_iter().collect()))
     }
 
-    /// Replay the retained history through this install against the mounted baseline and key.
-    /// Returns the original signed rationale for a waiver and none for an
-    /// unchanged protected set. Never uses the pending operator approval.
-    /// # Errors
-    /// Refuses unsealed hosts, missing history, and unverifiable receipts.
+    #[doc = " Replay the retained history through this install against the mounted baseline and key."]
+    #[doc = " Returns the original signed rationale for a waiver and none for an"]
+    #[doc = " unchanged protected set. Never uses the pending operator approval."]
+    #[doc = " # Errors"]
+    #[doc = " Refuses unsealed hosts, missing history, and unverifiable receipts."]
     pub fn audit_pack_seal(&self, version: u64) -> Result<Option<String>, Refusal> {
         self.audited_definitions(Some(version))
             .map(|(_, reason)| reason)
@@ -689,12 +689,12 @@ impl<E: SqlEngine> DevHost<E> {
         Ok((set, reason, id))
     }
 
-    /// Prepare an offline review of an independently admitted canonical set.
-    /// The caller must inspect both sets before signing. Installation still
-    /// checks authority, the live version and the exact proposed bytes.
-    /// # Errors
-    /// Refuses unsealed or unauditable history, a stale base, an invalid
-    /// rationale, or a proposal without a protected change.
+    #[doc = " Prepare an offline review of an independently admitted canonical set."]
+    #[doc = " The caller must inspect both sets before signing. Installation still"]
+    #[doc = " checks authority, the live version and the exact proposed bytes."]
+    #[doc = " # Errors"]
+    #[doc = " Refuses unsealed or unauditable history, a stale base, an invalid"]
+    #[doc = " rationale, or a proposal without a protected change."]
     pub fn pack_seal_review_bytes(
         &self,
         expected_version: u64,

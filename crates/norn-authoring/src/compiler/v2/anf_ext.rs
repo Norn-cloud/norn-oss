@@ -1,11 +1,11 @@
-//! Bounded folds, record member projection and ledger-transfer programs of
-//! the core lowering.
-//!
-//! `E.fold(list, init, (acc, elem) => step)` lowers to [`Op::Fold`]: the
-//! accumulator takes the widest type of its kind that both `init` and the step
-//! result fit, re-lowering the step once per widening, and `elem.member`
-//! projects a record element with [`Op::Field`]. A fold has no ZEN form, so
-//! its rule carries only the structured program.
+#![doc = " Bounded folds, record member projection and ledger-transfer programs of"]
+#![doc = " the core lowering."]
+#![doc = ""]
+#![doc = " `E.fold(list, init, (acc, elem) => step)` lowers to [`Op::Fold`]: the"]
+#![doc = " accumulator takes the widest type of its kind that both `init` and the step"]
+#![doc = " result fit, re-lowering the step once per widening, and `elem.member`"]
+#![doc = " projects a record element with [`Op::Field`]. A fold has no ZEN form, so"]
+#![doc = " its rule carries only the structured program."]
 
 use std::collections::BTreeMap;
 
@@ -25,8 +25,8 @@ use crate::compiler::v2::types::rounding;
 const MAX_WIDENINGS: usize = 4;
 
 impl<'a> Core<'a> {
-    /// Lower in source order. The record's canonical key order must not
-    /// rearrange the evaluation of its members.
+    #[doc = " Lower in source order. The record's canonical key order must not"]
+    #[doc = " rearrange the evaluation of its members."]
     pub(super) fn construct(
         &mut self,
         name: &str,
@@ -88,7 +88,7 @@ impl<'a> Core<'a> {
         Ok(id)
     }
 
-    /// The value and type of the innermost fold parameter named `name`.
+    #[doc = " The value and type of the innermost fold parameter named `name`."]
     pub(super) fn fold_param(&self, name: &str) -> Option<Lowered> {
         self.folds
             .iter()
@@ -97,7 +97,7 @@ impl<'a> Core<'a> {
             .map(|(_, id, ty)| (*id, ty.clone()))
     }
 
-    /// `value.a.b`: one [`Op::Field`] per member of a record value.
+    #[doc = " `value.a.b`: one [`Op::Field`] per member of a record value."]
     pub(super) fn fields(
         &mut self,
         (mut id, mut ty): Lowered,
@@ -123,7 +123,7 @@ impl<'a> Core<'a> {
         Ok((id, ty))
     }
 
-    /// `E.fold(list, init, (acc, elem) => step)`.
+    #[doc = " `E.fold(list, init, (acc, elem) => step)`."]
     pub(super) fn fold(
         &mut self,
         list: P<Node>,
@@ -192,7 +192,7 @@ impl<'a> Core<'a> {
         Ok(id)
     }
 
-    /// `E.listConcat(lhs, rhs)` lowered to [`Op::ListConcat`].
+    #[doc = " `E.listConcat(lhs, rhs)` lowered to [`Op::ListConcat`]."]
     pub(super) fn list_concat(
         &mut self,
         lhs: P<Node>,
@@ -237,7 +237,7 @@ impl<'a> Core<'a> {
         )
     }
 
-    /// `E.scaledBinary(fun, lhs, rhs, { scale, rounding })` lowered to [`Op::ScaledBinary`].
+    #[doc = " `E.scaledBinary(fun, lhs, rhs, { scale, rounding })` lowered to [`Op::ScaledBinary`]."]
     pub(super) fn scaled_binary(
         &mut self,
         fun_node: P<Node>,
@@ -301,7 +301,7 @@ impl<'a> Core<'a> {
         )
     }
 
-    /// `<alias>.<property> <fun> amount`: one side of a ledger transfer.
+    #[doc = " `<alias>.<property> <fun> amount`: one side of a ledger transfer."]
     pub(in crate::compiler::v2) fn transfer(
         scope: &'a Scope,
         env: &'a Env<'a>,

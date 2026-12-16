@@ -1,4 +1,4 @@
-//! Zero-allocation join probes, index caches, WCOJ triangle join, streaming aggregates, and expression filters.
+#![doc = " Zero-allocation join probes, index caches, WCOJ triangle join, streaming aggregates, and expression filters."]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -427,7 +427,7 @@ impl JoinRead<'_> {
         self.join_step(rule, plan, 0, delta_first, write)
     }
 
-    /// Worst-case optimal Leapfrog Triejoin for cyclic 3-way binary triangle joins.
+    #[doc = " Worst-case optimal Leapfrog Triejoin for cyclic 3-way binary triangle joins."]
     #[allow(
         clippy::too_many_lines,
         clippy::similar_names,
@@ -1056,7 +1056,7 @@ fn col_at(table: &PackedRelation, row_ids: &[u32], col: usize, pos: usize) -> Op
     table.row(row_index)?.get(col).copied()
 }
 
-/// Galloping lower-bound over a sorted `u32` slice starting at `start`.
+#[doc = " Galloping lower-bound over a sorted `u32` slice starting at `start`."]
 fn gallop_u32(slice: &[u32], start: usize, target: u32) -> usize {
     let len = slice.len();
     if start >= len {
@@ -1077,7 +1077,7 @@ fn gallop_u32(slice: &[u32], start: usize, target: u32) -> usize {
     lo.saturating_add(rel)
 }
 
-/// Galloping lower-bound over a virtual sorted column slice `(table, row_ids, col)`.
+#[doc = " Galloping lower-bound over a virtual sorted column slice `(table, row_ids, col)`."]
 fn gallop_col(
     table: &PackedRelation,
     row_ids: &[u32],

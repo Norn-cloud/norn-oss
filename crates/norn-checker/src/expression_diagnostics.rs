@@ -64,8 +64,8 @@ pub(crate) fn json_source_span(document: &Value) -> Option<SourceSpan> {
     (start <= end).then_some(SourceSpan { start, end })
 }
 
-/// Extract `(artifactId, SourceSpan)` from a canonical JSON artifact object, matching
-/// [`runtime_source_span`] without requiring a `RuntimeValue` copy.
+#[doc = " Extract `(artifactId, SourceSpan)` from a canonical JSON artifact object, matching"]
+#[doc = " [`runtime_source_span`] without requiring a `RuntimeValue` copy."]
 #[must_use]
 pub fn json_source_span_entry(document: &Value) -> Option<(String, SourceSpan)> {
     let artifact = document.as_object()?;

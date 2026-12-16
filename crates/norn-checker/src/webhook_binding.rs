@@ -1,4 +1,4 @@
-//! Minimal webhook binding admission check (connector set pass).
+#![doc = " Minimal webhook binding admission check (connector set pass)."]
 
 use norn_ir::ArtifactEnvelope;
 

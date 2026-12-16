@@ -1,22 +1,22 @@
-//! Deterministic, typed SMT-LIB2 encoding of a core-program law query.
-//!
-//! [`encode_violation_query`] asks for inputs on which a boolean law program
-//! evaluates, without trapping, to `false`: `sat` is a claimed counterexample,
-//! `unsat` a claimed proof. The encoding follows `norn_core::eval`:
-//!
-//! - `Int` and exact `Decimal`/`Quantity` values are SMT `Int` mantissas at
-//!   their declared scale (never `Real`), with their declared range asserted
-//!   on parameters and, as a trap, on every binding;
-//! - `Enum` values are `Int` indices into their sorted value set; `Option`
-//!   values are the `Opt` datatype, and `Unwrap` of `none` is a trap;
-//! - every `Let` is one `define-fun` in binding order; `If` and `Match`
-//!   branches carry their path condition, so a trap counts only where its
-//!   binding is evaluated, and a `Match` no arm takes is a trap;
-//! - an operation whose exact result needs rounding, reads, folds and text
-//!   are refused with [`EncodeError::Unsupported`], never approximated.
-//!
-//! Names are `p<param>` and `v<value>`, so one program always yields the same
-//! script bytes.
+#![doc = " Deterministic, typed SMT-LIB2 encoding of a core-program law query."]
+#![doc = ""]
+#![doc = " [`encode_violation_query`] asks for inputs on which a boolean law program"]
+#![doc = " evaluates, without trapping, to `false`: `sat` is a claimed counterexample,"]
+#![doc = " `unsat` a claimed proof. The encoding follows `norn_core::eval`:"]
+#![doc = ""]
+#![doc = " - `Int` and exact `Decimal`/`Quantity` values are SMT `Int` mantissas at"]
+#![doc = "   their declared scale (never `Real`), with their declared range asserted"]
+#![doc = "   on parameters and, as a trap, on every binding;"]
+#![doc = " - `Enum` values are `Int` indices into their sorted value set; `Option`"]
+#![doc = "   values are the `Opt` datatype, and `Unwrap` of `none` is a trap;"]
+#![doc = " - every `Let` is one `define-fun` in binding order; `If` and `Match`"]
+#![doc = "   branches carry their path condition, so a trap counts only where its"]
+#![doc = "   binding is evaluated, and a `Match` no arm takes is a trap;"]
+#![doc = " - an operation whose exact result needs rounding, reads, folds and text"]
+#![doc = "   are refused with [`EncodeError::Unsupported`], never approximated."]
+#![doc = ""]
+#![doc = " Names are `p<param>` and `v<value>`, so one program always yields the same"]
+#![doc = " script bytes."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
@@ -31,15 +31,15 @@ use norn_ir::v2::ty::{CoreType, DecimalTy};
 const PRELUDE: &str = "(set-logic ALL)\n(set-option :produce-models true)\n\
 (declare-datatypes ((Opt 1)) ((par (T) ((none) (some (val T))))))\n";
 
-/// Why a program has no exact encoding.
+#[doc = " Why a program has no exact encoding."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EncodeError {
-    /// The construct at `at` has no exact SMT-LIB2 encoding here.
+    #[doc = " The construct at `at` has no exact SMT-LIB2 encoding here."]
     Unsupported {
         at: Option<ValueId>,
         what: &'static str,
     },
-    /// Writing the script failed.
+    #[doc = " Writing the script failed."]
     Format,
 }
 
@@ -282,13 +282,13 @@ fn enum_universe(program: &CoreProgram) -> BTreeMap<String, usize> {
         .collect()
 }
 
-/// Encode the query "some valid input makes boolean `program` trap or evaluate
-/// to `false`".
-///
-/// # Errors
-///
-/// [`EncodeError`] when the program has a construct with no exact encoding
-/// or does not yield a boolean.
+#[doc = " Encode the query \"some valid input makes boolean `program` trap or evaluate"]
+#[doc = " to `false`\"."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " [`EncodeError`] when the program has a construct with no exact encoding"]
+#[doc = " or does not yield a boolean."]
 pub fn encode_violation_query(program: &CoreProgram) -> Result<String, EncodeError> {
     let enums = enum_universe(program);
     let mut out = String::from(PRELUDE);
@@ -368,7 +368,7 @@ impl Encoder<'_> {
             .ok_or_else(|| unsupported(Some(id), "unbound value"))
     }
 
-    /// `id` as a term of `target`'s scale; a narrower target needs rounding.
+    #[doc = " `id` as a term of `target`'s scale; a narrower target needs rounding."]
     fn operand(&self, id: ValueId, target: &Sort) -> Result<String, EncodeError> {
         let source = self.sort_of(id)?;
         match (source, target) {

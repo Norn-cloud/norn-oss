@@ -1,8 +1,8 @@
-//! Content hashing and HMAC helpers retained for privacy pseudonyms, cache, and seal verification.
+#![doc = " Content hashing and HMAC helpers retained for privacy pseudonyms, cache, and seal verification."]
 
 use sha2::{Digest as _, Sha256};
 
-/// Lower-case hexadecimal encoding of `bytes`.
+#[doc = " Lower-case hexadecimal encoding of `bytes`."]
 #[must_use]
 pub(crate) fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().saturating_mul(2));
@@ -13,13 +13,13 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Lower-case hexadecimal SHA-256 digest of `bytes`.
+#[doc = " Lower-case hexadecimal SHA-256 digest of `bytes`."]
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// RFC 2104 HMAC-SHA256 over `data` keyed by `key`.
+#[doc = " RFC 2104 HMAC-SHA256 over `data` keyed by `key`."]
 #[must_use]
 pub(crate) fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
     const BLOCK: usize = 64;

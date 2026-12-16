@@ -1,49 +1,49 @@
-//! The four-verb [`CellHost`] trait.
-//!
-//! The impure perimeter of a tenant cell is exactly four verbs, exposed to the
-//! kernel as this one trait and implemented once per host (the native
-//! `norn-cell` test driver, the TypeScript Durable Objects shim). It
-//! replaces the 2026-09-09 `DurableContext`: there is no `run_step`,
-//! `await_signal`, or child spawn, and no workflow API of any kind.
-//!
-//! 1. **commit** ([`CellHost::commit`]) — apply fact and link writes, append ledger
-//!    events, and enqueue the resulting commands and timers **in one
-//!    transaction**, while consuming the delivery that triggered the turn.
-//!    There is no dual write inside the cell.
-//! 2. **perform** ([`CellHost::perform`]) — execute the oldest pending
-//!    command against the outside world, idempotently, and hand its result back
-//!    as a kernel input.
-//! 3. **observe** ([`CellHost::observe`]) — hand the next external observation
-//!    (connector, CDC, webhook) back as a kernel input, with its provenance.
-//! 4. **clock** ([`CellHost::clock`]) — hand the next due timer back as a
-//!    kernel input.
-//!
-//! Plus the two hooks the ruling names beside them: [`CellHost::serialize_by`]
-//! (per-entity ordering on hosts with concurrent writers, §7) and
-//! [`CellHost::publish`] (reactive-query push after a commit, §10), and the
-//! read side [`CellHost::load`], which is not an effect: it reads the cell's
-//! own committed state, which is a function of the commit order.
-//!
-//! # Delivery and exactly-once consumption
-//!
-//! `perform`, `observe`, and `clock` *peek*: each returns the next pending
-//! delivery without removing it, and returns the same delivery again until a
-//! commit consumes it ([`CellCommit::consumes`]). Consumption is part of the
-//! commit transaction, so a crash between delivery and commit redelivers the
-//! input, and a committed turn never sees its input again. `perform` executes
-//! a command at most once per generation: a redelivered result is the recorded
-//! one.
-//!
-//! # Synchronous and sans-IO
-//!
-//! The trait is synchronous and its data is plain serializable values: the
-//! kernel stays `wasm32`, performs no IO itself, and the host decides how a
-//! verb reaches storage or the network. [`check_commit`] is the pure,
-//! host-independent admission check every host runs before applying an
-//! ordinary commit, so all hosts refuse the same commits in the same order.
-//! The kernel's parent/owned-row action uses the separate in-process
-//! [`OwnedRowsCommitProof`] path; portable serialized commits never carry that
-//! authority.
+#![doc = " The four-verb [`CellHost`] trait."]
+#![doc = ""]
+#![doc = " The impure perimeter of a tenant cell is exactly four verbs, exposed to the"]
+#![doc = " kernel as this one trait and implemented once per host (the native"]
+#![doc = " `norn-cell` test driver, the TypeScript Durable Objects shim). It"]
+#![doc = " replaces the 2026-09-09 `DurableContext`: there is no `run_step`,"]
+#![doc = " `await_signal`, or child spawn, and no workflow API of any kind."]
+#![doc = ""]
+#![doc = " 1. **commit** ([`CellHost::commit`]) — apply fact and link writes, append ledger"]
+#![doc = "    events, and enqueue the resulting commands and timers **in one"]
+#![doc = "    transaction**, while consuming the delivery that triggered the turn."]
+#![doc = "    There is no dual write inside the cell."]
+#![doc = " 2. **perform** ([`CellHost::perform`]) — execute the oldest pending"]
+#![doc = "    command against the outside world, idempotently, and hand its result back"]
+#![doc = "    as a kernel input."]
+#![doc = " 3. **observe** ([`CellHost::observe`]) — hand the next external observation"]
+#![doc = "    (connector, CDC, webhook) back as a kernel input, with its provenance."]
+#![doc = " 4. **clock** ([`CellHost::clock`]) — hand the next due timer back as a"]
+#![doc = "    kernel input."]
+#![doc = ""]
+#![doc = " Plus the two hooks the ruling names beside them: [`CellHost::serialize_by`]"]
+#![doc = " (per-entity ordering on hosts with concurrent writers, §7) and"]
+#![doc = " [`CellHost::publish`] (reactive-query push after a commit, §10), and the"]
+#![doc = " read side [`CellHost::load`], which is not an effect: it reads the cell's"]
+#![doc = " own committed state, which is a function of the commit order."]
+#![doc = ""]
+#![doc = " # Delivery and exactly-once consumption"]
+#![doc = ""]
+#![doc = " `perform`, `observe`, and `clock` *peek*: each returns the next pending"]
+#![doc = " delivery without removing it, and returns the same delivery again until a"]
+#![doc = " commit consumes it ([`CellCommit::consumes`]). Consumption is part of the"]
+#![doc = " commit transaction, so a crash between delivery and commit redelivers the"]
+#![doc = " input, and a committed turn never sees its input again. `perform` executes"]
+#![doc = " a command at most once per generation: a redelivered result is the recorded"]
+#![doc = " one."]
+#![doc = ""]
+#![doc = " # Synchronous and sans-IO"]
+#![doc = ""]
+#![doc = " The trait is synchronous and its data is plain serializable values: the"]
+#![doc = " kernel stays `wasm32`, performs no IO itself, and the host decides how a"]
+#![doc = " verb reaches storage or the network. [`check_commit`] is the pure,"]
+#![doc = " host-independent admission check every host runs before applying an"]
+#![doc = " ordinary commit, so all hosts refuse the same commits in the same order."]
+#![doc = " The kernel's parent/owned-row action uses the separate in-process"]
+#![doc = " [`OwnedRowsCommitProof`] path; portable serialized commits never carry that"]
+#![doc = " authority."]
 
 use std::fmt;
 
@@ -56,12 +56,12 @@ pub use norn_ir::{
     ObjectTypeDef, ObjectTypeName, PropertyTypeDef, ResourceStatus,
 };
 
-/// An object's property values, a command payload, or a timer payload: an
-/// exact runtime object ([`norn_ir::RuntimeObject`]). Numbers are
-/// exact decimals; nothing on the runtime path passes through `f64`.
+#[doc = " An object's property values, a command payload, or a timer payload: an"]
+#[doc = " exact runtime object ([`norn_ir::RuntimeObject`]). Numbers are"]
+#[doc = " exact decimals; nothing on the runtime path passes through `f64`."]
 pub type JsonObject = norn_ir::RuntimeObject;
 
-/// One exact runtime value ([`norn_ir::RuntimeValue`]).
+#[doc = " One exact runtime value ([`norn_ir::RuntimeValue`])."]
 pub type JsonValue = norn_ir::RuntimeValue;
 
 pub use crate::cell_host_proofs::{OwnedRowsCommitProof, QuantityFenceMode};
@@ -73,19 +73,19 @@ pub use crate::predicate_read::{
     PredicateReadMember,
 };
 
-/// Identity of one ontology object in a cell: its type and identity key.
+#[doc = " Identity of one ontology object in a cell: its type and identity key."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FactKey {
-    /// The object type.
+    #[doc = " The object type."]
     pub object_type: ObjectTypeName,
-    /// The object's identity key value.
+    #[doc = " The object's identity key value."]
     pub key: String,
 }
 
 impl FactKey {
-    /// The key of object `key` of type `object_type`.
+    #[doc = " The key of object `key` of type `object_type`."]
     #[must_use]
     pub fn new(object_type: impl Into<String>, key: impl Into<String>) -> Self {
         Self {
@@ -101,11 +101,11 @@ impl fmt::Display for FactKey {
     }
 }
 
-/// Version of one object, bumped by every committed write to it.
-///
-/// [`FactVersion::ABSENT`] (`0`) means the object was never written. A delete
-/// bumps the version and leaves a tombstone, so versions never repeat for a
-/// key and a compare-and-swap can never be fooled by delete-then-recreate.
+#[doc = " Version of one object, bumped by every committed write to it."]
+#[doc = ""]
+#[doc = " [`FactVersion::ABSENT`] (`0`) means the object was never written. A delete"]
+#[doc = " bumps the version and leaves a tombstone, so versions never repeat for a"]
+#[doc = " key and a compare-and-swap can never be fooled by delete-then-recreate."]
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -114,16 +114,16 @@ impl fmt::Display for FactKey {
 pub struct FactVersion(pub u64);
 
 impl FactVersion {
-    /// The version of an object that was never written.
+    #[doc = " The version of an object that was never written."]
     pub const ABSENT: Self = Self(0);
 
-    /// ID-STABLE-1: distinguish a retained deletion from an unwritten identity.
+    #[doc = " ID-STABLE-1: distinguish a retained deletion from an unwritten identity."]
     #[must_use]
     pub const fn has_committed_deletion(self, live: bool) -> bool {
         crate::version_check::has_committed_deletion(self.0, live)
     }
 
-    /// The next version, or `None` on overflow.
+    #[doc = " The next version, or `None` on overflow."]
     #[must_use]
     pub const fn checked_next(self) -> Option<Self> {
         match crate::version_check::checked_next_version(self.0) {
@@ -133,7 +133,7 @@ impl FactVersion {
     }
 }
 
-/// Compile-time boundary checks against the public version operation.
+#[doc = " Compile-time boundary checks against the public version operation."]
 const _: () = {
     const PENULTIMATE: u64 = u64::MAX - 1;
     assert!(matches!(
@@ -161,117 +161,117 @@ impl fmt::Display for FactVersion {
     }
 }
 
-/// The committed state of one object as [`CellHost::load`] reads it.
+#[doc = " The committed state of one object as [`CellHost::load`] reads it."]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactState {
-    /// The object's version ([`FactVersion::ABSENT`] if never written).
+    #[doc = " The object's version ([`FactVersion::ABSENT`] if never written)."]
     pub version: FactVersion,
-    /// Its property values; `None` when absent or deleted.
+    #[doc = " Its property values; `None` when absent or deleted."]
     pub values: Option<JsonObject>,
 }
 
-/// One bounded fact read, including the concrete type when the requested
-/// type is a supertype. The kernel uses `state` for CAS and preconditions and
-/// the concrete type for object-level read authorization.
+#[doc = " One bounded fact read, including the concrete type when the requested"]
+#[doc = " type is a supertype. The kernel uses `state` for CAS and preconditions and"]
+#[doc = " the concrete type for object-level read authorization."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoundedFact {
-    /// Concrete object type when the object exists; `None` when absent.
+    #[doc = " Concrete object type when the object exists; `None` when absent."]
     pub concrete_type: Option<ObjectTypeName>,
-    /// The committed state at the requested key's version boundary.
+    #[doc = " The committed state at the requested key's version boundary."]
     pub state: FactState,
 }
 
 impl FactState {
-    /// Whether the object currently exists.
+    #[doc = " Whether the object currently exists."]
     #[must_use]
     pub const fn exists(&self) -> bool {
         self.values.is_some()
     }
 }
 
-/// A compare-and-swap expectation on an object the turn read but does not
-/// write (for example an object a guard read).
+#[doc = " A compare-and-swap expectation on an object the turn read but does not"]
+#[doc = " write (for example an object a guard read)."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactExpectation {
-    /// The object.
+    #[doc = " The object."]
     pub key: FactKey,
-    /// The version the turn read.
+    #[doc = " The version the turn read."]
     pub expected: FactVersion,
 }
 
-/// One live target observed while reading a complete bounded link slice.
+#[doc = " One live target observed while reading a complete bounded link slice."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LinkReadTarget {
-    /// The observed link identity.
+    #[doc = " The observed link identity."]
     pub key: LinkKey,
-    /// The version observed for that link.
+    #[doc = " The version observed for that link."]
     pub version: FactVersion,
 }
 
-/// A complete, bounded read of one source/link adjacency set.
-///
-/// Unlike a sequence of per-link expectations this also protects against
-/// phantom additions and removals: the commit compares the entire ordered
-/// target set, including each target link's version.
+#[doc = " A complete, bounded read of one source/link adjacency set."]
+#[doc = ""]
+#[doc = " Unlike a sequence of per-link expectations this also protects against"]
+#[doc = " phantom additions and removals: the commit compares the entire ordered"]
+#[doc = " target set, including each target link's version."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LinkReadExpectation {
-    /// The source object whose adjacency set was read.
+    #[doc = " The source object whose adjacency set was read."]
     pub source: FactKey,
-    /// The declared link name.
+    #[doc = " The declared link name."]
     pub link: String,
-    /// Every live target observed, in canonical target-key order.
+    #[doc = " Every live target observed, in canonical target-key order."]
     pub targets: Vec<LinkReadTarget>,
 }
 
-/// What a write does to an object.
+#[doc = " What a write does to an object."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum FactMutation {
-    /// Replace the object's property values (create or update).
+    #[doc = " Replace the object's property values (create or update)."]
     Put {
-        /// The complete property values after the write.
+        #[doc = " The complete property values after the write."]
         values: JsonObject,
     },
-    /// Delete the object, leaving a tombstone version.
+    #[doc = " Delete the object, leaving a tombstone version."]
     Delete,
 }
 
-/// One object write, guarded by the version the turn read.
+#[doc = " One object write, guarded by the version the turn read."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactWrite {
-    /// The object.
+    #[doc = " The object."]
     pub key: FactKey,
-    /// The version the turn read; the write commits only if it is current.
+    #[doc = " The version the turn read; the write commits only if it is current."]
     pub expected: FactVersion,
-    /// The mutation.
+    #[doc = " The mutation."]
     pub mutation: FactMutation,
 }
 
-/// Identity of one link between two objects: its source, the link id
-/// declared on the source's type, and its target.
-///
-/// Links are versioned like objects: every committed change to a link bumps
-/// its version, and a removed link keeps its version, so a compare-and-swap
-/// on a link can never be fooled by remove-then-add.
+#[doc = " Identity of one link between two objects: its source, the link id"]
+#[doc = " declared on the source's type, and its target."]
+#[doc = ""]
+#[doc = " Links are versioned like objects: every committed change to a link bumps"]
+#[doc = " its version, and a removed link keeps its version, so a compare-and-swap"]
+#[doc = " on a link can never be fooled by remove-then-add."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LinkKey {
-    /// The source object.
+    #[doc = " The source object."]
     pub source: FactKey,
-    /// The link id on the source object's type.
+    #[doc = " The link id on the source object's type."]
     pub link: String,
-    /// The target object.
+    #[doc = " The target object."]
     pub target: FactKey,
 }
 
 impl LinkKey {
-    /// The link `link` from `source` to `target`.
+    #[doc = " The link `link` from `source` to `target`."]
     #[must_use]
     pub fn new(source: FactKey, link: impl Into<String>, target: FactKey) -> Self {
         Self {
@@ -288,119 +288,119 @@ impl fmt::Display for LinkKey {
     }
 }
 
-/// The committed state of one link as [`CellHost::load_link`] reads it.
+#[doc = " The committed state of one link as [`CellHost::load_link`] reads it."]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkState {
-    /// The link's version ([`FactVersion::ABSENT`] if never written).
+    #[doc = " The link's version ([`FactVersion::ABSENT`] if never written)."]
     pub version: FactVersion,
-    /// Its link property values; `None` when absent or removed.
+    #[doc = " Its link property values; `None` when absent or removed."]
     pub values: Option<JsonObject>,
 }
 
 impl LinkState {
-    /// Whether the link currently exists.
+    #[doc = " Whether the link currently exists."]
     #[must_use]
     pub const fn exists(&self) -> bool {
         self.values.is_some()
     }
 }
 
-/// What a link write does.
+#[doc = " What a link write does."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum LinkMutation {
-    /// Add the link, or replace its link property values. Both endpoints
-    /// must exist once the commit's object writes apply.
+    #[doc = " Add the link, or replace its link property values. Both endpoints"]
+    #[doc = " must exist once the commit's object writes apply."]
     Add {
-        /// The complete link property values after the write.
+        #[doc = " The complete link property values after the write."]
         values: JsonObject,
     },
-    /// Remove the link, keeping its version.
+    #[doc = " Remove the link, keeping its version."]
     Remove,
 }
 
-/// One link write, guarded by the version the turn read, exactly like a
-/// [`FactWrite`].
+#[doc = " One link write, guarded by the version the turn read, exactly like a"]
+#[doc = " [`FactWrite`]."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkWrite {
-    /// The link.
+    #[doc = " The link."]
     pub key: LinkKey,
-    /// The version the turn read; the write commits only if it is current.
+    #[doc = " The version the turn read; the write commits only if it is current."]
     pub expected: FactVersion,
-    /// The mutation.
+    #[doc = " The mutation."]
     pub mutation: LinkMutation,
 }
 
-/// Opaque identity of one external observation; the host ingests each id at
-/// most once.
+#[doc = " Opaque identity of one external observation; the host ingests each id at"]
+#[doc = " most once."]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ObservationId(pub String);
 
-/// Where an observed fact came from (: provenance is
-/// mandatory for ingested facts).
+#[doc = " Where an observed fact came from (: provenance is"]
+#[doc = " mandatory for ingested facts)."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Provenance {
-    /// The source system (`ERPNext`).
+    #[doc = " The source system (`ERPNext`)."]
     pub source: String,
-    /// The record's identity in the source (`Employee/EMP182`).
+    #[doc = " The record's identity in the source (`Employee/EMP182`)."]
     pub source_id: String,
-    /// When the host observed it.
+    #[doc = " When the host observed it."]
     pub observed_at: LogicalTime,
-    /// The mapping version that produced the input.
+    #[doc = " The mapping version that produced the input."]
     pub mapping_version: String,
 }
 
-/// One external observation delivered by [`CellHost::observe`].
+#[doc = " One external observation delivered by [`CellHost::observe`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Observed<I> {
-    /// The observation's identity.
+    #[doc = " The observation's identity."]
     pub id: ObservationId,
-    /// Its provenance.
+    #[doc = " Its provenance."]
     pub provenance: Provenance,
-    /// The kernel input it maps to.
+    #[doc = " The kernel input it maps to."]
     pub input: I,
 }
 
-/// The result of one performed command, delivered by [`CellHost::perform`].
+#[doc = " The result of one performed command, delivered by [`CellHost::perform`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Performed<I> {
-    /// The command that was performed.
+    #[doc = " The command that was performed."]
     pub command: CommandId,
-    /// The generation it was performed under.
+    #[doc = " The generation it was performed under."]
     pub generation: Generation,
-    /// The kernel input its result maps to.
+    #[doc = " The kernel input its result maps to."]
     pub input: I,
 }
 
-/// Which pending delivery a commit consumes.
+#[doc = " Which pending delivery a commit consumes."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Consumed {
-    /// A due timer delivered by [`CellHost::clock`]. The incarnation is part
-    /// of the identity: a timer rescheduled since delivery (even with the same
-    /// id, due time, and payload) is a different timer.
+    #[doc = " A due timer delivered by [`CellHost::clock`]. The incarnation is part"]
+    #[doc = " of the identity: a timer rescheduled since delivery (even with the same"]
+    #[doc = " id, due time, and payload) is a different timer."]
     Timer {
-        /// The timer.
+        #[doc = " The timer."]
         id: TimerId,
-        /// The ledger position of the commit that scheduled it.
+        #[doc = " The ledger position of the commit that scheduled it."]
         incarnation: LedgerSeq,
     },
-    /// A command result delivered by [`CellHost::perform`].
+    #[doc = " A command result delivered by [`CellHost::perform`]."]
     Result {
-        /// The command.
+        #[doc = " The command."]
         command: CommandId,
-        /// The generation it was performed under.
+        #[doc = " The generation it was performed under."]
         generation: Generation,
     },
-    /// An observation delivered by [`CellHost::observe`].
+    #[doc = " An observation delivered by [`CellHost::observe`]."]
     Observation {
-        /// The observation.
+        #[doc = " The observation."]
         id: ObservationId,
     },
 }
@@ -420,18 +420,18 @@ impl fmt::Display for Consumed {
     }
 }
 
-/// A due timer delivered by [`CellHost::clock`].
+#[doc = " A due timer delivered by [`CellHost::clock`]."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DueTimer<T> {
-    /// The timer as scheduled.
+    #[doc = " The timer as scheduled."]
     pub timer: Timer<T>,
-    /// The ledger position of the commit that scheduled this incarnation.
+    #[doc = " The ledger position of the commit that scheduled this incarnation."]
     pub incarnation: LedgerSeq,
 }
 
 impl<T> DueTimer<T> {
-    /// The consumption reference for this delivered timer.
+    #[doc = " The consumption reference for this delivered timer."]
     #[must_use]
     pub fn consumed(&self) -> Consumed {
         Consumed::Timer {
@@ -442,7 +442,7 @@ impl<T> DueTimer<T> {
 }
 
 impl<I> Performed<I> {
-    /// The consumption reference for this delivered result.
+    #[doc = " The consumption reference for this delivered result."]
     #[must_use]
     pub fn consumed(&self) -> Consumed {
         Consumed::Result {
@@ -453,7 +453,7 @@ impl<I> Performed<I> {
 }
 
 impl<I> Observed<I> {
-    /// The consumption reference for this delivered observation.
+    #[doc = " The consumption reference for this delivered observation."]
     #[must_use]
     pub fn consumed(&self) -> Consumed {
         Consumed::Observation {
@@ -462,39 +462,39 @@ impl<I> Observed<I> {
     }
 }
 
-/// Everything one turn commits, atomically (the `commit` verb's argument).
-///
-/// `E` is the ledger event type, `C` the outbound command payload, and `T`
-/// the timer payload (the decider's input type, see [`Timer`]).
+#[doc = " Everything one turn commits, atomically (the `commit` verb's argument)."]
+#[doc = ""]
+#[doc = " `E` is the ledger event type, `C` the outbound command payload, and `T`"]
+#[doc = " the timer payload (the decider's input type, see [`Timer`])."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CellCommit<E, C, T> {
-    /// The delivery this turn consumes, if any.
+    #[doc = " The delivery this turn consumes, if any."]
     pub consumes: Option<Consumed>,
-    /// Version expectations on objects read but not written.
+    #[doc = " Version expectations on objects read but not written."]
     pub reads: Vec<FactExpectation>,
-    /// Object writes, each guarded by the version it read.
+    #[doc = " Object writes, each guarded by the version it read."]
     pub writes: Vec<FactWrite>,
-    /// New ledger events, in order.
+    #[doc = " New ledger events, in order."]
     pub events: Vec<E>,
-    /// Commands and timer changes to enqueue, applied in order.
+    #[doc = " Commands and timer changes to enqueue, applied in order."]
     pub effects: Vec<Effect<C, T>>,
-    /// Link writes, each guarded by the version it read, applied after the
-    /// object writes. Omitted when empty.
+    #[doc = " Link writes, each guarded by the version it read, applied after the"]
+    #[doc = " object writes. Omitted when empty."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<LinkWrite>,
-    /// Complete bounded link sets read by the turn, guarded against phantom
-    /// additions/removals at commit. Omitted when empty.
+    #[doc = " Complete bounded link sets read by the turn, guarded against phantom"]
+    #[doc = " additions/removals at commit. Omitted when empty."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_reads: Vec<LinkReadExpectation>,
-    /// Complete bounded predicate reads by the turn, guarded against phantom
-    /// matches at commit ([`crate::predicate_read`]). Omitted when empty.
+    #[doc = " Complete bounded predicate reads by the turn, guarded against phantom"]
+    #[doc = " matches at commit ([`crate::predicate_read`]). Omitted when empty."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub predicate_reads: Vec<PredicateReadExpectation>,
 }
 
 impl<E, C, T> CellCommit<E, C, T> {
-    /// A commit that changes nothing.
+    #[doc = " A commit that changes nothing."]
     #[must_use]
     pub const fn empty() -> Self {
         Self {
@@ -509,7 +509,7 @@ impl<E, C, T> CellCommit<E, C, T> {
         }
     }
 
-    /// The same commit, consuming `consumed`.
+    #[doc = " The same commit, consuming `consumed`."]
     #[must_use]
     pub fn consuming(mut self, consumed: Consumed) -> Self {
         self.consumes = Some(consumed);
@@ -523,7 +523,7 @@ impl<E, C, T> Default for CellCommit<E, C, T> {
     }
 }
 
-/// Position of one commit in the cell's ledger; the first commit is `1`.
+#[doc = " Position of one commit in the cell's ledger; the first commit is `1`."]
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -531,7 +531,7 @@ impl<E, C, T> Default for CellCommit<E, C, T> {
 pub struct LedgerSeq(pub u64);
 
 impl LedgerSeq {
-    /// The next position, or `None` on overflow.
+    #[doc = " The next position, or `None` on overflow."]
     #[must_use]
     pub const fn checked_next(self) -> Option<Self> {
         match self.0.checked_add(1) {
@@ -541,401 +541,401 @@ impl LedgerSeq {
     }
 }
 
-/// An object's version after a commit wrote it.
+#[doc = " An object's version after a commit wrote it."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WrittenVersion {
-    /// The object.
+    #[doc = " The object."]
     pub key: FactKey,
-    /// Its new version.
+    #[doc = " Its new version."]
     pub version: FactVersion,
 }
 
-/// What an accepted commit reports.
+#[doc = " What an accepted commit reports."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommitReceipt {
-    /// The commit's ledger position.
+    #[doc = " The commit's ledger position."]
     pub seq: LedgerSeq,
-    /// Every written object and its new version, in write order.
+    #[doc = " Every written object and its new version, in write order."]
     pub written: Vec<WrittenVersion>,
-    /// Every written link and its new version, in write order; omitted when empty.
+    #[doc = " Every written link and its new version, in write order; omitted when empty."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked: Vec<WrittenLinkVersion>,
 }
 
-/// A link's version after a commit wrote it.
+#[doc = " A link's version after a commit wrote it."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WrittenLinkVersion {
-    /// The link.
+    #[doc = " The link."]
     pub key: LinkKey,
-    /// Its new version.
+    #[doc = " Its new version."]
     pub version: FactVersion,
 }
 
-/// The new versions an admitted commit assigns ([`check_commit`]).
+#[doc = " The new versions an admitted commit assigns ([`check_commit`])."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommitVersions {
-    /// Each object write's new version, in write order.
+    #[doc = " Each object write's new version, in write order."]
     pub written: Vec<WrittenVersion>,
-    /// Each link write's new version, in write order.
+    #[doc = " Each link write's new version, in write order."]
     pub linked: Vec<WrittenLinkVersion>,
 }
 
-/// Why a commit was refused. On every variant nothing was applied: no write,
-/// no event, no enqueue, no consumption.
+#[doc = " Why a commit was refused. On every variant nothing was applied: no write,"]
+#[doc = " no event, no enqueue, no consumption."]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CommitError<X> {
-    /// ID-STABLE-1: only an authenticated observation can lift this deletion.
+    #[doc = " ID-STABLE-1: only an authenticated observation can lift this deletion."]
     #[error("{message}", message = norn_checker::IDENTITY_REUSE_MESSAGE)]
     IdentityReuse,
-    /// A visible link mutation would disclose classified decision inputs.
+    #[doc = " A visible link mutation would disclose classified decision inputs."]
     #[error("link mutation requires unclassified decision inputs")]
     ClassifiedLinkMutation,
-    /// ID-UNIQUE-1: a normalized business key is occupied in this root/scope/world.
+    #[doc = " ID-UNIQUE-1: a normalized business key is occupied in this root/scope/world."]
     #[error("{code}: normalized key {owner}/{key} collides", code = norn_checker::IDENTITY_COLLISION)]
     IdentityCollision {
-        /// The declaring root; no object IDs or key values are exposed.
+        #[doc = " The declaring root; no object IDs or key values are exposed."]
         owner: String,
-        /// Declared business-key name.
+        #[doc = " Declared business-key name."]
         key: String,
-        /// Internal lookup subjects for authorized diagnostics; never displayed.
+        #[doc = " Internal lookup subjects for authorized diagnostics; never displayed."]
         conflicts: Box<[FactKey; 2]>,
     },
-    /// An existing instance of an append-only type was changed or deleted.
+    #[doc = " An existing instance of an append-only type was changed or deleted."]
     #[error("{key} is immutable")]
     ImmutableObject {
-        /// The stored object.
+        #[doc = " The stored object."]
         key: FactKey,
     },
-    /// Atomic closure includes another cell or unknown ownership.
+    #[doc = " Atomic closure includes another cell or unknown ownership."]
     #[error("core.txn.atomic_boundary: dependency {key} is outside the supported local profile")]
     AtomicBoundary {
-        /// The first non-local or unresolved dependency.
+        #[doc = " The first non-local or unresolved dependency."]
         key: FactKey,
     },
-    /// A consumed delivery has foreign or unresolved ownership.
+    #[doc = " A consumed delivery has foreign or unresolved ownership."]
     #[error("core.txn.atomic_boundary: consumed delivery {consumed} is outside the local profile")]
     AtomicDeliveryBoundary {
-        /// Complete local delivery identity, including generation or incarnation.
+        #[doc = " Complete local delivery identity, including generation or incarnation."]
         consumed: Consumed,
     },
-    /// An owned child or manifest was changed without the trusted atomic
-    /// parent-and-rows action, or a parent delete omitted that action.
+    #[doc = " An owned child or manifest was changed without the trusted atomic"]
+    #[doc = " parent-and-rows action, or a parent delete omitted that action."]
     #[error("{key} is protected by an owned child collection transaction")]
     OwnedRowsProtected {
-        /// The protected object or parent.
+        #[doc = " The protected object or parent."]
         key: FactKey,
     },
-    /// An object appears more than once across `reads` and `writes`.
+    #[doc = " An object appears more than once across `reads` and `writes`."]
     #[error("fact {key} appears more than once in one commit")]
     DuplicateKey {
-        /// The repeated object.
+        #[doc = " The repeated object."]
         key: FactKey,
     },
-    /// The consumed delivery is not pending (already consumed, rescheduled,
-    /// re-issued, or never delivered).
+    #[doc = " The consumed delivery is not pending (already consumed, rescheduled,"]
+    #[doc = " re-issued, or never delivered)."]
     #[error("{consumed} is not pending")]
     NotPending {
-        /// The reference the commit named.
+        #[doc = " The reference the commit named."]
         consumed: Consumed,
     },
-    /// RECEIPT-CONSUME-1: inside the commit, the host refuses to accept the
-    /// consumed Function result (authority, deadline, or no recheck).
+    #[doc = " RECEIPT-CONSUME-1: inside the commit, the host refuses to accept the"]
+    #[doc = " consumed Function result (authority, deadline, or no recheck)."]
     #[error("action.receipt_not_accepted: {consumed} is no longer accepted")]
     ReceiptNotAccepted {
-        /// The delivery the commit named.
+        #[doc = " The delivery the commit named."]
         consumed: Consumed,
     },
-    /// Compare-and-swap failed: the object changed since the turn read it.
+    #[doc = " Compare-and-swap failed: the object changed since the turn read it."]
     #[error("fact {key} version conflict: expected {expected}, current {current}")]
     Conflict {
-        /// The object.
+        #[doc = " The object."]
         key: FactKey,
-        /// The version the turn read.
+        #[doc = " The version the turn read."]
         expected: FactVersion,
-        /// The version now committed.
+        #[doc = " The version now committed."]
         current: FactVersion,
     },
-    /// A link appears more than once in `links`.
+    #[doc = " A link appears more than once in `links`."]
     #[error("link {key} appears more than once in one commit")]
     DuplicateLink {
-        /// The repeated link.
+        #[doc = " The repeated link."]
         key: Box<LinkKey>,
     },
-    /// An object or link identity exceeds its admitted UTF-8 byte budget.
+    #[doc = " An object or link identity exceeds its admitted UTF-8 byte budget."]
     #[error("{field} is {actual_bytes} bytes; the limit is {max_bytes} bytes")]
     IdentifierTooLong {
-        /// The identity component that exceeded its limit.
+        #[doc = " The identity component that exceeded its limit."]
         field: &'static str,
-        /// The component's UTF-8 byte length.
+        #[doc = " The component's UTF-8 byte length."]
         actual_bytes: usize,
-        /// The maximum permitted byte length.
+        #[doc = " The maximum permitted byte length."]
         max_bytes: usize,
     },
-    /// Compare-and-swap failed on a link: it changed since the turn read it.
+    #[doc = " Compare-and-swap failed on a link: it changed since the turn read it."]
     #[error("link {key} version conflict: expected {expected}, current {current}")]
     LinkConflict {
-        /// The link.
+        #[doc = " The link."]
         key: Box<LinkKey>,
-        /// The version the turn read.
+        #[doc = " The version the turn read."]
         expected: FactVersion,
-        /// The version now committed.
+        #[doc = " The version now committed."]
         current: FactVersion,
     },
-    /// A complete bounded link set read by an action changed before commit.
+    #[doc = " A complete bounded link set read by an action changed before commit."]
     #[error("link targets changed after reading {link} from {source_key}")]
     LinkReadConflict {
-        /// The source whose adjacency set was read.
+        #[doc = " The source whose adjacency set was read."]
         source_key: FactKey,
-        /// The declared link.
+        #[doc = " The declared link."]
         link: String,
     },
-    /// A host cannot verify the complete target set needed for a link read.
+    #[doc = " A host cannot verify the complete target set needed for a link read."]
     #[error("host cannot verify the bounded link read {link} from {source_key}")]
     UnsupportedLinkRead {
-        /// The source whose adjacency set was read.
+        #[doc = " The source whose adjacency set was read."]
         source_key: FactKey,
-        /// The declared link.
+        #[doc = " The declared link."]
         link: String,
     },
-    /// A source/link pair appears more than once in link read expectations.
+    #[doc = " A source/link pair appears more than once in link read expectations."]
     #[error("link read {link} from {source_key} appears more than once")]
     DuplicateLinkRead {
-        /// The source whose adjacency set was read.
+        #[doc = " The source whose adjacency set was read."]
         source_key: FactKey,
-        /// The declared link.
+        #[doc = " The declared link."]
         link: String,
     },
-    /// A link-read set exceeds the shared admitted count or byte bound.
+    #[doc = " A link-read set exceeds the shared admitted count or byte bound."]
     #[error("link read {link} from {source_key} has size {actual}; limit is {max}")]
     LinkReadTooLarge {
-        /// The source whose adjacency set was read.
+        #[doc = " The source whose adjacency set was read."]
         source_key: FactKey,
-        /// The declared link.
+        #[doc = " The declared link."]
         link: String,
-        /// Observed target count or aggregate target-key bytes.
+        #[doc = " Observed target count or aggregate target-key bytes."]
         actual: usize,
-        /// Maximum admitted count or byte size, matching `actual`.
+        #[doc = " Maximum admitted count or byte size, matching `actual`."]
         max: usize,
     },
-    /// A target in a complete link-read set does not match its source/link or
-    /// appears out of canonical order.
+    #[doc = " A target in a complete link-read set does not match its source/link or"]
+    #[doc = " appears out of canonical order."]
     #[error("link read {link} from {source_key} is not a canonical complete set")]
     InvalidLinkRead {
-        /// The source whose adjacency set was read.
+        #[doc = " The source whose adjacency set was read."]
         source_key: FactKey,
-        /// The declared link.
+        #[doc = " The declared link."]
         link: String,
     },
-    /// The members of a predicate read changed before commit: an object
-    /// moved into or out of the predicate, or a member changed.
+    #[doc = " The members of a predicate read changed before commit: an object"]
+    #[doc = " moved into or out of the predicate, or a member changed."]
     #[error("objects matching a predicate read over {object_type:?} changed")]
     PredicateReadConflict {
-        /// The predicate's type.
+        #[doc = " The predicate's type."]
         object_type: ObjectTypeName,
     },
-    /// A host cannot verify the complete member set of a predicate read.
+    #[doc = " A host cannot verify the complete member set of a predicate read."]
     #[error("host cannot verify a predicate read over {object_type:?}")]
     UnsupportedPredicateRead {
-        /// The predicate's type.
+        #[doc = " The predicate's type."]
         object_type: ObjectTypeName,
     },
-    /// A predicate read is malformed or exceeds its bounds.
+    #[doc = " A predicate read is malformed or exceeds its bounds."]
     #[error("predicate read over {object_type:?} is invalid: {reason}")]
     InvalidPredicateRead {
-        /// The predicate's type.
+        #[doc = " The predicate's type."]
         object_type: ObjectTypeName,
-        /// What is wrong.
+        #[doc = " What is wrong."]
         reason: &'static str,
     },
-    /// A link would be added to an object that does not exist once the
-    /// commit's object writes apply.
+    #[doc = " A link would be added to an object that does not exist once the"]
+    #[doc = " commit's object writes apply."]
     #[error("link {key} would dangle: {missing} does not exist")]
     DanglingLink {
-        /// The link.
+        #[doc = " The link."]
         key: Box<LinkKey>,
-        /// The missing endpoint.
+        #[doc = " The missing endpoint."]
         missing: FactKey,
     },
-    /// A link names a link its source's type does not declare, or a target
-    /// type the declaration does not admit. A host without a model
-    /// declares no links.
+    #[doc = " A link names a link its source's type does not declare, or a target"]
+    #[doc = " type the declaration does not admit. A host without a model"]
+    #[doc = " declares no links."]
     #[error("link {key} is not a declared link to an admitted target type")]
     LinkTarget {
-        /// The link.
+        #[doc = " The link."]
         key: Box<LinkKey>,
     },
-    /// The commit would give a to-one link two targets from one source, or a
-    /// from-one link two sources into one target.
+    #[doc = " The commit would give a to-one link two targets from one source, or a"]
+    #[doc = " from-one link two sources into one target."]
     #[error("link {key} exceeds its declared cardinality at {endpoint}")]
     LinkCardinality {
-        /// The first link write that exceeds it.
+        #[doc = " The first link write that exceeds it."]
         key: Box<LinkKey>,
-        /// The endpoint with too many links.
+        #[doc = " The endpoint with too many links."]
         endpoint: FactKey,
     },
-    /// A touched source object has no link for a required link declaration.
+    #[doc = " A touched source object has no link for a required link declaration."]
     #[error("{parent} has no required link {link}")]
     LinkRequired {
-        /// The parent object.
+        #[doc = " The parent object."]
         parent: FactKey,
-        /// The required link id.
+        #[doc = " The required link id."]
         link: String,
     },
-    /// An object is written through a type other than its live concrete type
-    /// (one object, one concrete type; delete it first).
+    #[doc = " An object is written through a type other than its live concrete type"]
+    #[doc = " (one object, one concrete type; delete it first)."]
     #[error("{key} is live as {}; write it as that type", concrete.as_str())]
     TypeMismatch {
-        /// The write.
+        #[doc = " The write."]
         key: FactKey,
-        /// The live object's concrete type.
+        #[doc = " The live object's concrete type."]
         concrete: ObjectTypeName,
     },
-    /// An effective property default cannot be represented as an exact
-    /// runtime value, so the post-commit object cannot be materialized.
+    #[doc = " An effective property default cannot be represented as an exact"]
+    #[doc = " runtime value, so the post-commit object cannot be materialized."]
     #[error("{key}: effective object values were refused: {reason}")]
     EffectiveValues {
-        /// The object whose effective values failed to materialize.
+        #[doc = " The object whose effective values failed to materialize."]
         key: FactKey,
-        /// Why a declared default was not an exact runtime value.
+        #[doc = " Why a declared default was not an exact runtime value."]
         reason: String,
     },
-    /// A complete acyclic relation proof exceeded the commit traversal budget.
+    #[doc = " A complete acyclic relation proof exceeded the commit traversal budget."]
     #[error("{key}: {reason}")]
     TraversalLimitExceeded {
-        /// The source whose relation could not be proven within the budget.
+        #[doc = " The source whose relation could not be proven within the budget."]
         key: FactKey,
-        /// The exhausted traversal budget.
+        #[doc = " The exhausted traversal budget."]
         reason: String,
     },
-    /// A declared accounting-leg posting group is malformed, unbalanced, or
-    /// attempts to mutate an already committed leg. Nothing was applied.
+    #[doc = " A declared accounting-leg posting group is malformed, unbalanced, or"]
+    #[doc = " attempts to mutate an already committed leg. Nothing was applied."]
     #[error("accounting posting for {key} was refused: {reason:?}")]
     AccountingPosting {
-        /// The leg record that failed admission.
+        #[doc = " The leg record that failed admission."]
         key: FactKey,
-        /// The stable accounting authority refusal.
+        #[doc = " The stable accounting authority refusal."]
         reason: AccountingError,
     },
-    /// A final object value violates a declared object or interface
-    /// invariant. The owning declaration and id form its stable identity.
+    #[doc = " A final object value violates a declared object or interface"]
+    #[doc = " invariant. The owning declaration and id form its stable identity."]
     #[error("{key}: invariant {} on {:?} was refused: {message}", id.as_str(), owner)]
     InvariantViolation {
-        /// The object whose final value failed admission.
+        #[doc = " The object whose final value failed admission."]
         key: Box<FactKey>,
-        /// The object type or interface that declared the invariant.
+        #[doc = " The object type or interface that declared the invariant."]
         owner: InvariantOwner,
-        /// Canonical digest of the owning declaration at evaluation.
+        #[doc = " Canonical digest of the owning declaration at evaluation."]
         version: String,
-        /// The invariant identity within its owner.
+        #[doc = " The invariant identity within its owner."]
         id: InvariantId,
-        /// The invariant's human-readable refusal message.
+        #[doc = " The invariant's human-readable refusal message."]
         message: String,
-        /// Why evaluation did not produce `true`.
+        #[doc = " Why evaluation did not produce `true`."]
         outcome: Box<DataQualityOutcome>,
     },
-    /// Runtime evaluation of all final values in one commit exceeded the
-    /// existing deterministic expression budget.
+    #[doc = " Runtime evaluation of all final values in one commit exceeded the"]
+    #[doc = " existing deterministic expression budget."]
     #[error("invariant evaluation for {key} exceeded the {limit}-unit commit budget")]
     InvariantBudgetExceeded {
-        /// The object being evaluated when the budget was exhausted.
+        #[doc = " The object being evaluated when the budget was exhausted."]
         key: FactKey,
-        /// The per-commit unit ceiling.
+        #[doc = " The per-commit unit ceiling."]
         limit: u64,
     },
-    /// A runtime type catalog references an interface that it did not retain.
+    #[doc = " A runtime type catalog references an interface that it did not retain."]
     #[error("{key}: invariant model is missing interface {interface}")]
     InvariantModel {
-        /// The object whose model resolution failed.
+        #[doc = " The object whose model resolution failed."]
         key: FactKey,
-        /// The unresolved interface name.
+        #[doc = " The unresolved interface name."]
         interface: String,
     },
-    /// An observed write did not match its opaque prepared authorization, or
-    /// its findings differed from the shared final-state evaluation.
+    #[doc = " An observed write did not match its opaque prepared authorization, or"]
+    #[doc = " its findings differed from the shared final-state evaluation."]
     #[error("observation authorization did not match its prepared commit")]
     ObservationAuthorization,
-    /// The complete commit, including generated findings and
-    /// bookkeeping events, exceeds the existing event envelope.
+    #[doc = " The complete commit, including generated findings and"]
+    #[doc = " bookkeeping events, exceeds the existing event envelope."]
     #[error("commit emitted {actual} events, limit is {limit}")]
     EventLimitExceeded {
-        /// The profile's event ceiling.
+        #[doc = " The profile's event ceiling."]
         limit: u32,
-        /// Total event count after private findings were appended.
+        #[doc = " Total event count after private findings were appended."]
         actual: usize,
     },
-    /// A version or the ledger sequence would overflow.
+    #[doc = " A version or the ledger sequence would overflow."]
     #[error("fact version or ledger sequence overflow")]
     Overflow,
-    /// The host failed; nothing was applied.
+    #[doc = " The host failed; nothing was applied."]
     #[error("cell host failure")]
     Host(#[source] X),
 }
 
-/// How a host orders commits that touch an object.
+#[doc = " How a host orders commits that touch an object."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SerializationLane {
-    /// One writer for the whole cell: total order over every commit.
+    #[doc = " One writer for the whole cell: total order over every commit."]
     Cell,
-    /// Total order per entity, causal order across entities.
+    #[doc = " Total order per entity, causal order across entities."]
     Entity {
-        /// The entity whose lane the commit joins.
+        #[doc = " The entity whose lane the commit joins."]
         key: FactKey,
     },
 }
 
-/// Result of querying persisted per-link classification markings from a [`CellHost`].
+#[doc = " Result of querying persisted per-link classification markings from a [`CellHost`]."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkMarkingsLookup {
-    /// The host tracks per-link classification markings and returned the exact set for this link.
+    #[doc = " The host tracks per-link classification markings and returned the exact set for this link."]
     Known(std::collections::BTreeSet<String>),
-    /// The host does not track per-link classification markings; governed callers fail closed when markings apply.
+    #[doc = " The host does not track per-link classification markings; governed callers fail closed when markings apply."]
     Unavailable,
 }
 
-/// The impure perimeter of one tenant cell: four verbs plus the ordering and
-/// publish hooks (see the module docs).
-///
-/// Implementations are synchronous. Every verb either completes or returns an
-/// error having changed nothing; [`CellHost::commit`] is all-or-nothing over
-/// writes, events, enqueues, and consumption.
+#[doc = " The impure perimeter of one tenant cell: four verbs plus the ordering and"]
+#[doc = " publish hooks (see the module docs)."]
+#[doc = ""]
+#[doc = " Implementations are synchronous. Every verb either completes or returns an"]
+#[doc = " error having changed nothing; [`CellHost::commit`] is all-or-nothing over"]
+#[doc = " writes, events, enqueues, and consumption."]
 pub trait CellHost {
-    /// Ledger event type.
+    #[doc = " Ledger event type."]
     type Event;
-    /// Outbound command payload.
+    #[doc = " Outbound command payload."]
     type Command;
-    /// Kernel input carried by timers, results, and observations.
+    #[doc = " Kernel input carried by timers, results, and observations."]
     type Input;
-    /// Host failure.
+    #[doc = " Host failure."]
     type Error: std::error::Error;
 
-    /// Reads the committed state of one object (not an effect verb).
-    /// Model-backed hosts expose valid temporal properties in canonical form
-    /// under the concrete effective contract, including legacy stored values.
-    /// Consumers may authorize or evaluate this state immediately; they do
-    /// not normalize loaded values. Invalid observation evidence is retained.
-    ///
-    /// # Errors
-    ///
-    /// The host's read failure.
+    #[doc = " Reads the committed state of one object (not an effect verb)."]
+    #[doc = " Model-backed hosts expose valid temporal properties in canonical form"]
+    #[doc = " under the concrete effective contract, including legacy stored values."]
+    #[doc = " Consumers may authorize or evaluate this state immediately; they do"]
+    #[doc = " not normalize loaded values. Invalid observation evidence is retained."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " The host's read failure."]
     fn load(&self, key: &FactKey) -> Result<FactState, Self::Error>;
 
-    /// Whether this host implements identity/version-only reference reads.
+    #[doc = " Whether this host implements identity/version-only reference reads."]
     fn supports_reference_reads(&self) -> bool {
         false
     }
-    /// Whether this host implements budgeted physical-column projected reads
-    /// for `object_type` and its concrete subtypes without metering unread fields.
+    #[doc = " Whether this host implements budgeted physical-column projected reads"]
+    #[doc = " for `object_type` and its concrete subtypes without metering unread fields."]
     fn supports_projected_read(&self, _object_type: &ObjectTypeName, _properties: &[&str]) -> bool {
         false
     }
-    /// Read only an object's concrete identity and version (empty value map).
-    ///
-    /// # Errors
-    /// A host read failure. Unsupported hosts return `Ok(None)`.
+    #[doc = " Read only an object's concrete identity and version (empty value map)."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A host read failure. Unsupported hosts return `Ok(None)`."]
     fn load_reference(
         &self,
         _key: &FactKey,
@@ -943,11 +943,11 @@ pub trait CellHost {
     ) -> Result<Option<BoundedFact>, Self::Error> {
         Ok(None)
     }
-    /// Read only an object's concrete identity, version, and `properties`,
-    /// charging only metadata and selected columns against `max_bytes`.
-    ///
-    /// # Errors
-    /// A host read failure. Unsupported hosts return `Ok(None)`.
+    #[doc = " Read only an object's concrete identity, version, and `properties`,"]
+    #[doc = " charging only metadata and selected columns against `max_bytes`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A host read failure. Unsupported hosts return `Ok(None)`."]
     fn load_projected(
         &self,
         _key: &FactKey,
@@ -956,11 +956,11 @@ pub trait CellHost {
     ) -> Result<Option<BoundedFact>, Self::Error> {
         Ok(None)
     }
-    /// Read one fact charged against `max_bytes` before decoding; `None` means
-    /// unsupported or over budget (callers fail closed).
-    ///
-    /// # Errors
-    /// Returns the host read failure.
+    #[doc = " Read one fact charged against `max_bytes` before decoding; `None` means"]
+    #[doc = " unsupported or over budget (callers fail closed)."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns the host read failure."]
     fn load_bounded(
         &self,
         key: &FactKey,
@@ -970,14 +970,14 @@ pub trait CellHost {
         Ok(None)
     }
 
-    /// Resolve and authenticate an unconsumed receipt within this cell's scope,
-    /// world and pinned Function manifest (RECEIPT-EFFECT-1). `Ok(None)` means
-    /// unsupported and the action refuses; a binding alone neither commits nor
-    /// consumes the receipt—the accepting commit consumes `Acceptance::consumed`
-    /// in the same transaction, and the host's pending check refuses reuse.
-    ///
-    /// # Errors
-    /// A typed binding refusal or [`crate::receipt_binding::ReceiptBindingError::Store`].
+    #[doc = " Resolve and authenticate an unconsumed receipt within this cell's scope,"]
+    #[doc = " world and pinned Function manifest (RECEIPT-EFFECT-1). `Ok(None)` means"]
+    #[doc = " unsupported and the action refuses; a binding alone neither commits nor"]
+    #[doc = " consumes the receipt—the accepting commit consumes `Acceptance::consumed`"]
+    #[doc = " in the same transaction, and the host's pending check refuses reuse."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A typed binding refusal or [`crate::receipt_binding::ReceiptBindingError::Store`]."]
     fn resolve_accepted_receipt(
         &self,
         _reference: &crate::receipt_binding::ReceiptReference,
@@ -988,18 +988,18 @@ pub trait CellHost {
     > {
         Ok(None)
     }
-    /// Reads the committed state of one link (not an effect verb); temporal
-    /// properties follow the same read contract as [`Self::load`].
-    ///
-    /// # Errors
-    /// The host's read failure.
+    #[doc = " Reads the committed state of one link (not an effect verb); temporal"]
+    #[doc = " properties follow the same read contract as [`Self::load`]."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " The host's read failure."]
     fn load_link(&self, key: &LinkKey) -> Result<LinkState, Self::Error>;
-    /// Reads the complete, bounded live target set for one declared outgoing
-    /// link in key order; refuses lists exceeding `max_targets` or aggregate
-    /// target-key bytes exceeding `max_key_bytes` (`None` = unsupported/over bound).
-    ///
-    /// # Errors
-    /// Returns the host read failure.
+    #[doc = " Reads the complete, bounded live target set for one declared outgoing"]
+    #[doc = " link in key order; refuses lists exceeding `max_targets` or aggregate"]
+    #[doc = " target-key bytes exceeding `max_key_bytes` (`None` = unsupported/over bound)."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns the host read failure."]
     fn read_link_targets(
         &self,
         source: &FactKey,
@@ -1010,11 +1010,11 @@ pub trait CellHost {
         let _ = (source, link, max_targets, max_key_bytes);
         Ok(None)
     }
-    /// Reads every live object matching `predicate` for a turn; returns at most
-    /// `max_members + 1` objects within `max_bytes`, or `None` when unsupported/over bound.
-    ///
-    /// # Errors
-    /// Returns the host read failure.
+    #[doc = " Reads every live object matching `predicate` for a turn; returns at most"]
+    #[doc = " `max_members + 1` objects within `max_bytes`, or `None` when unsupported/over bound."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns the host read failure."]
     fn read_predicate(
         &self,
         predicate: &PredicateQuery,
@@ -1024,11 +1024,11 @@ pub trait CellHost {
         let _ = (predicate, max_members, max_bytes);
         Ok(None)
     }
-    /// Reads matching predicate objects for an action, running `authorize` on
-    /// every matched row before surfacing host-side dispute refusals.
-    ///
-    /// # Errors
-    /// Returns the host read failure once every matched row is authorized.
+    #[doc = " Reads matching predicate objects for an action, running `authorize` on"]
+    #[doc = " every matched row before surfacing host-side dispute refusals."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " Returns the host read failure once every matched row is authorized."]
     fn read_predicate_for_action(
         &self,
         predicate: &PredicateQuery,
@@ -1047,14 +1047,14 @@ pub trait CellHost {
         objects.truncate(max_members.saturating_add(1));
         Ok(PredicateActionRead::Admitted(objects))
     }
-    /// Effective dynamic and schema markings on `key` at `version` for
-    /// `properties` (`Some(&[])` inspects occurrence only; `Some(props)`
-    /// inspects occurrence plus each named property; `None` inspects
-    /// occurrence plus all stored properties). Returns `Ok(None)` when the
-    /// host does not track dynamic marking snapshots.
-    ///
-    /// # Errors
-    /// A host storage error.
+    #[doc = " Effective dynamic and schema markings on `key` at `version` for"]
+    #[doc = " `properties` (`Some(&[])` inspects occurrence only; `Some(props)`"]
+    #[doc = " inspects occurrence plus each named property; `None` inspects"]
+    #[doc = " occurrence plus all stored properties). Returns `Ok(None)` when the"]
+    #[doc = " host does not track dynamic marking snapshots."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A host storage error."]
     fn fact_property_markings(
         &self,
         _key: &FactKey,
@@ -1063,34 +1063,34 @@ pub trait CellHost {
     ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
         Ok(None)
     }
-    /// Whether this host enforces the v2 commit pipeline end to end: claim
-    /// fences on its CAS, snapshot markings, and the commit-recorded clock.
-    /// Hosts that do not refuse every v2 call.
+    #[doc = " Whether this host enforces the v2 commit pipeline end to end: claim"]
+    #[doc = " fences on its CAS, snapshot markings, and the commit-recorded clock."]
+    #[doc = " Hosts that do not refuse every v2 call."]
     fn supports_v2_commit(&self) -> bool {
         false
     }
-    /// Classification markings persisted on the live link `key`. Returns
-    /// `Ok(LinkMarkingsLookup::Unavailable)` when the host does not track
-    /// per-link markings; governed callers fail closed when markings apply.
-    ///
-    /// # Errors
-    /// A host storage error.
+    #[doc = " Classification markings persisted on the live link `key`. Returns"]
+    #[doc = " `Ok(LinkMarkingsLookup::Unavailable)` when the host does not track"]
+    #[doc = " per-link markings; governed callers fail closed when markings apply."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A host storage error."]
     fn link_markings(&self, _key: &LinkKey) -> Result<LinkMarkingsLookup, Self::Error> {
         Ok(LinkMarkingsLookup::Unavailable)
     }
-    /// **commit**: atomically consume the delivery, apply writes and links,
-    /// append events, and enqueue effects after [`check_commit`] admits it.
-    ///
-    /// # Errors
-    /// A [`CommitError`]; nothing was applied.
+    #[doc = " **commit**: atomically consume the delivery, apply writes and links,"]
+    #[doc = " append events, and enqueue effects after [`check_commit`] admits it."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A [`CommitError`]; nothing was applied."]
     fn commit(
         &mut self,
         commit: CellCommit<Self::Event, Self::Command, Self::Input>,
     ) -> Result<CommitReceipt, CommitError<Self::Error>>;
-    /// Atomically commit one proposal and its ordered partition postings.
-    ///
-    /// # Errors
-    /// A commit refusal; nothing was applied.
+    #[doc = " Atomically commit one proposal and its ordered partition postings."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A commit refusal; nothing was applied."]
     fn commit_action_quantity(
         &mut self,
         _commit: CellCommit<Self::Event, Self::Command, Self::Input>,
@@ -1099,10 +1099,10 @@ pub trait CellHost {
     ) -> Result<CommitReceipt, CommitError<Self::Error>> {
         Err(CommitError::ObservationAuthorization)
     }
-    /// Commit an action with kernel-proved identity and property dependencies.
-    ///
-    /// # Errors
-    /// A commit refusal; nothing was applied.
+    #[doc = " Commit an action with kernel-proved identity and property dependencies."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A commit refusal; nothing was applied."]
     #[allow(
         clippy::needless_pass_by_value,
         reason = "the one-use kernel proof is consumed at the host boundary"
@@ -1120,17 +1120,17 @@ pub trait CellHost {
         }
     }
 
-    /// Commit the kernel-prepared parent and owned-row transaction.
-    ///
-    /// The opaque proof is not serializable or caller-constructible. Hosts
-    /// that run kernel admission must override this method and pass the proof
-    /// to `check_commit_owned_rows`; the default preserves compatibility for
-    /// simple hosts whose ordinary `commit` already accepts kernel-prepared
-    /// commits.
-    ///
-    /// # Errors
-    ///
-    /// A [`CommitError`]; nothing was applied.
+    #[doc = " Commit the kernel-prepared parent and owned-row transaction."]
+    #[doc = ""]
+    #[doc = " The opaque proof is not serializable or caller-constructible. Hosts"]
+    #[doc = " that run kernel admission must override this method and pass the proof"]
+    #[doc = " to `check_commit_owned_rows`; the default preserves compatibility for"]
+    #[doc = " simple hosts whose ordinary `commit` already accepts kernel-prepared"]
+    #[doc = " commits."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = ""]
+    #[doc = " A [`CommitError`]; nothing was applied."]
     #[allow(
         clippy::needless_pass_by_value,
         reason = "the one-use authorization is consumed at the host boundary"
@@ -1146,10 +1146,10 @@ pub trait CellHost {
         self.commit(commit)
     }
 
-    /// ACTOR-STAMP-1: a stamped create, with its quantity posting if any, in
-    /// one transaction; the default's plain admission refuses the stamp.
-    /// # Errors
-    /// A commit refusal; nothing was applied.
+    #[doc = " ACTOR-STAMP-1: a stamped create, with its quantity posting if any, in"]
+    #[doc = " one transaction; the default's plain admission refuses the stamp."]
+    #[doc = " # Errors"]
+    #[doc = " A commit refusal; nothing was applied."]
     fn commit_stamped(
         &mut self,
         commit: CellCommit<Self::Event, Self::Command, Self::Input>,
@@ -1165,12 +1165,12 @@ pub trait CellHost {
         }
     }
 
-    /// Commit an action with optional creator stamp, reference proof, and
-    /// quantity fence resolution mode. The default implementation forwards
-    /// explicit fences to the existing methods and refuses auto-resolution.
-    ///
-    /// # Errors
-    /// A commit refusal; nothing was applied.
+    #[doc = " Commit an action with optional creator stamp, reference proof, and"]
+    #[doc = " quantity fence resolution mode. The default implementation forwards"]
+    #[doc = " explicit fences to the existing methods and refuses auto-resolution."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A commit refusal; nothing was applied."]
     fn commit_action_with_quantity_mode(
         &mut self,
         commit: CellCommit<Self::Event, Self::Command, Self::Input>,
@@ -1201,12 +1201,12 @@ pub trait CellHost {
         }
     }
 
-    /// Commit an action turn [`crate::action_commit::v2_commit::check_v2_commit`]
-    /// admitted, holding every claim fence of `admitted` in the commit's own
-    /// transaction. The default holds no fence, so it refuses any.
-    ///
-    /// # Errors
-    /// A commit refusal; nothing was applied.
+    #[doc = " Commit an action turn [`crate::action_commit::v2_commit::check_v2_commit`]"]
+    #[doc = " admitted, holding every claim fence of `admitted` in the commit's own"]
+    #[doc = " transaction. The default holds no fence, so it refuses any."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A commit refusal; nothing was applied."]
     fn commit_v2(
         &mut self,
         commit: CellCommit<Self::Event, Self::Command, Self::Input>,
@@ -1225,14 +1225,14 @@ pub trait CellHost {
         self.commit_action_with_quantity_mode(commit, stamp, references, quantity)
     }
 
-    /// Commit a v2 action turn that replaces owned rows: the one-use `proof`
-    /// admits exactly its prepared child writes and collection links, and
-    /// every claim fence of `admitted` is held as [`Self::commit_v2`] holds
-    /// it, with the turn's `references` lineage. The default holds no fence
-    /// and records no lineage, so it refuses either.
-    ///
-    /// # Errors
-    /// A commit refusal; nothing was applied.
+    #[doc = " Commit a v2 action turn that replaces owned rows: the one-use `proof`"]
+    #[doc = " admits exactly its prepared child writes and collection links, and"]
+    #[doc = " every claim fence of `admitted` is held as [`Self::commit_v2`] holds"]
+    #[doc = " it, with the turn's `references` lineage. The default holds no fence"]
+    #[doc = " and records no lineage, so it refuses either."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " A commit refusal; nothing was applied."]
     fn commit_v2_owned_rows(
         &mut self,
         commit: CellCommit<Self::Event, Self::Command, Self::Input>,
@@ -1246,32 +1246,32 @@ pub trait CellHost {
         self.commit_owned_rows(commit, proof)
     }
 
-    /// **perform**: execute the oldest pending command idempotently, or `None` when empty.
-    ///
-    /// # Errors
-    /// The host's failure; the command stays pending.
+    #[doc = " **perform**: execute the oldest pending command idempotently, or `None` when empty."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " The host's failure; the command stays pending."]
     fn perform(&mut self) -> Result<Option<Performed<Self::Input>>, Self::Error>;
 
-    /// **observe**: the oldest pending external observation, or `None`.
-    ///
-    /// # Errors
-    /// The host's failure.
+    #[doc = " **observe**: the oldest pending external observation, or `None`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " The host's failure."]
     fn observe(&mut self) -> Result<Option<Observed<Self::Input>>, Self::Error>;
 
-    /// **clock**: the earliest due pending timer (ties by id), or `None`.
-    ///
-    /// # Errors
-    /// The host's failure.
+    #[doc = " **clock**: the earliest due pending timer (ties by id), or `None`."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " The host's failure."]
     fn clock(&mut self) -> Result<Option<DueTimer<Self::Input>>, Self::Error>;
 
-    /// The ordering commit touching `key` joins (default: cell-wide).
+    #[doc = " The ordering commit touching `key` joins (default: cell-wide)."]
     fn serialize_by(&self, _key: &FactKey) -> SerializationLane {
         SerializationLane::Cell
     }
 
-    /// Pushes an accepted commit to live subscribers after `commit` succeeds.
-    ///
-    /// # Errors
-    /// The host's failure; the commit itself stands.
+    #[doc = " Pushes an accepted commit to live subscribers after `commit` succeeds."]
+    #[doc = ""]
+    #[doc = " # Errors"]
+    #[doc = " The host's failure; the commit itself stands."]
     fn publish(&mut self, receipt: &CommitReceipt) -> Result<(), Self::Error>;
 }

@@ -1,7 +1,7 @@
-//! Result types of core operations. Arithmetic takes the widest refinement of
-//! its kind (every integer canonical JSON carries, or a 96-bit decimal at the
-//! result scale), so range, overflow and totality are decided by the core
-//! checker, never assumed here.
+#![doc = " Result types of core operations. Arithmetic takes the widest refinement of"]
+#![doc = " its kind (every integer canonical JSON carries, or a 96-bit decimal at the"]
+#![doc = " result scale), so range, overflow and totality are decided by the core"]
+#![doc = " checker, never assumed here."]
 
 use std::collections::BTreeMap;
 
@@ -14,13 +14,13 @@ use crate::compiler::canonical::{MAX_SAFE_INTEGER_I64, MIN_SAFE_INTEGER_I64};
 
 const MAX_MANTISSA_DIGITS: &str = "79228162514264337593543950335";
 
-/// Every integer canonical JSON carries: `-(2^53 - 1)..=2^53 - 1`.
+#[doc = " Every integer canonical JSON carries: `-(2^53 - 1)..=2^53 - 1`."]
 pub(super) const WIDE_INT: CoreType = CoreType::Int(IntRange {
     lo: MIN_SAFE_INTEGER_I64,
     hi: MAX_SAFE_INTEGER_I64,
 });
 
-/// The widest decimal at `scale` fraction digits.
+#[doc = " The widest decimal at `scale` fraction digits."]
 pub(super) fn widest(scale: u8) -> Option<DecimalTy> {
     let split = MAX_MANTISSA_DIGITS
         .len()
@@ -40,7 +40,7 @@ pub(super) fn widest(scale: u8) -> Option<DecimalTy> {
     })
 }
 
-/// The scale and unit of a numeric type.
+#[doc = " The scale and unit of a numeric type."]
 pub(super) fn numeric(ty: &CoreType) -> Option<(u8, Option<&UnitRef>)> {
     match ty {
         CoreType::Int(_) => Some((0, None)),
@@ -60,7 +60,7 @@ pub(super) fn numeric(ty: &CoreType) -> Option<(u8, Option<&UnitRef>)> {
     }
 }
 
-/// The widest numeric type at `scale`, keeping `unit`.
+#[doc = " The widest numeric type at `scale`, keeping `unit`."]
 pub(super) fn wide(scale: u8, unit: Option<&UnitRef>) -> Option<CoreType> {
     let amount = widest(scale)?;
     Some(match unit {
@@ -72,7 +72,7 @@ pub(super) fn wide(scale: u8, unit: Option<&UnitRef>) -> Option<CoreType> {
     })
 }
 
-/// The result type of an arithmetic [`BinOp`], or `None` for ill-typed operands.
+#[doc = " The result type of an arithmetic [`BinOp`], or `None` for ill-typed operands."]
 pub(super) fn arith(op: BinOp, lhs: &CoreType, rhs: &CoreType) -> Option<CoreType> {
     if matches!((lhs, rhs), (CoreType::Int(_), CoreType::Int(_))) {
         return Some(WIDE_INT);
@@ -88,7 +88,7 @@ pub(super) fn arith(op: BinOp, lhs: &CoreType, rhs: &CoreType) -> Option<CoreTyp
     if lu == ru { wide(ls.max(rs), lu) } else { None }
 }
 
-/// Maps a v2 expression builder name (`E.<name>`) to its core [`BinOp`].
+#[doc = " Maps a v2 expression builder name (`E.<name>`) to its core [`BinOp`]."]
 pub(super) fn bin_op(name: &str) -> Option<BinOp> {
     Some(match name {
         "add" => BinOp::Add,
@@ -110,7 +110,7 @@ pub(super) fn bin_op(name: &str) -> Option<BinOp> {
     })
 }
 
-/// The widest numeric type of the same kind and unit as `ty`.
+#[doc = " The widest numeric type of the same kind and unit as `ty`."]
 pub(super) fn widen(ty: &CoreType) -> Option<CoreType> {
     if matches!(ty, CoreType::Int(_)) {
         return Some(WIDE_INT);
@@ -119,7 +119,7 @@ pub(super) fn widen(ty: &CoreType) -> Option<CoreType> {
     wide(scale, unit)
 }
 
-/// The least type both branches of a conditional fit, or `None`.
+#[doc = " The least type both branches of a conditional fit, or `None`."]
 pub(super) fn join(lhs: &CoreType, rhs: &CoreType) -> Option<CoreType> {
     if lhs == rhs {
         return Some(lhs.clone());
@@ -173,9 +173,9 @@ pub(super) fn join(lhs: &CoreType, rhs: &CoreType) -> Option<CoreType> {
     }
 }
 
-/// The `(value, declared)` scales when a decimal or quantity would be stored at
-/// another scale than it was computed at, or in an integer at all; only an
-/// integer widens into a decimal exactly.
+#[doc = " The `(value, declared)` scales when a decimal or quantity would be stored at"]
+#[doc = " another scale than it was computed at, or in an integer at all; only an"]
+#[doc = " integer widens into a decimal exactly."]
 pub(super) fn rescaled(value: &CoreType, declared: &CoreType) -> Option<(u8, u8)> {
     let (value, declared) = (unwrap_option(value), unwrap_option(declared));
     if matches!(value, CoreType::Int(_)) {
@@ -185,7 +185,7 @@ pub(super) fn rescaled(value: &CoreType, declared: &CoreType) -> Option<(u8, u8)
     (from != to || matches!(declared, CoreType::Int(_))).then_some((from, to))
 }
 
-/// Whether `ty` is an integer or an optional one.
+#[doc = " Whether `ty` is an integer or an optional one."]
 pub(super) fn is_int(ty: &CoreType) -> bool {
     matches!(unwrap_option(ty), CoreType::Int(_))
 }
@@ -209,9 +209,9 @@ pub(super) fn unwrap_option(ty: &CoreType) -> &CoreType {
     }
 }
 
-/// Whether a value of type `value` may be stored as `declared`: enum values
-/// must be declared ones and kinds must agree. Numeric ranges, rescaling and
-/// reads of types declared outside the module are the core checker's to decide.
+#[doc = " Whether a value of type `value` may be stored as `declared`: enum values"]
+#[doc = " must be declared ones and kinds must agree. Numeric ranges, rescaling and"]
+#[doc = " reads of types declared outside the module are the core checker's to decide."]
 pub(super) fn fits(value: &CoreType, declared: &CoreType) -> bool {
     match (value, declared) {
         (CoreType::JsonExt, _) | (CoreType::Record { .. }, CoreType::JsonExt) => true,

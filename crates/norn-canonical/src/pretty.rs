@@ -2,9 +2,9 @@ use serde::Serialize;
 
 use crate::{CanonicalJsonError, JsonValue, parse_json_tokens, serialize_json_verbatim};
 
-/// The two-space, sorted-key, newline-terminated text of `value`, with
-/// strings and number tokens exactly as parsed: the one writer for committed
-/// generated JSON, so the same value always has the same bytes.
+#[doc = " The two-space, sorted-key, newline-terminated text of `value`, with"]
+#[doc = " strings and number tokens exactly as parsed: the one writer for committed"]
+#[doc = " generated JSON, so the same value always has the same bytes."]
 #[must_use]
 pub fn canonical_json_pretty(value: &JsonValue) -> String {
     let mut output = String::new();
@@ -13,13 +13,13 @@ pub fn canonical_json_pretty(value: &JsonValue) -> String {
     output
 }
 
-/// [`canonical_json_pretty`] of a typed value, independent of the Serde map
-/// backend.
-///
-/// # Errors
-///
-/// Returns serialization errors or the validation errors of
-/// [`parse_json_tokens`].
+#[doc = " [`canonical_json_pretty`] of a typed value, independent of the Serde map"]
+#[doc = " backend."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " Returns serialization errors or the validation errors of"]
+#[doc = " [`parse_json_tokens`]."]
 pub fn canonical_json_pretty_of<T: Serialize + ?Sized>(
     value: &T,
 ) -> Result<String, CanonicalJsonError> {

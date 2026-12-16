@@ -1,4 +1,4 @@
-//! Declared lifecycle codes and effective [`Machine`] representation.
+#![doc = " Declared lifecycle codes and effective [`Machine`] representation."]
 
 use std::collections::BTreeSet;
 
@@ -105,7 +105,7 @@ impl<'a> Machine<'a> {
     }
 }
 
-/// One lifecycle declaration extracted from an `EntityIR` v2 object type.
+#[doc = " One lifecycle declaration extracted from an `EntityIR` v2 object type."]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeclaredLifecycle {
     pub artifact_id: String,
@@ -114,7 +114,7 @@ pub struct DeclaredLifecycle {
     pub lifecycle: Lifecycle,
 }
 
-/// Extract declared lifecycles from `EntityIR` v2 object types in `artifacts`.
+#[doc = " Extract declared lifecycles from `EntityIR` v2 object types in `artifacts`."]
 #[must_use]
 pub fn declared_lifecycles(artifacts: &[ArtifactEnvelope]) -> Vec<DeclaredLifecycle> {
     let mut out = Vec::new();

@@ -1,4 +1,4 @@
-//! Dense `u32` value interning, packed stride-arity relations, and O(1)/O(log N) indexes.
+#![doc = " Dense `u32` value interning, packed stride-arity relations, and O(1)/O(log N) indexes."]
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::program::{BudgetResource, SurfaceError, SurfaceResult, SurfaceValue};
 
-/// Deterministic dense `u32` interner for [`SurfaceValue`].
+#[doc = " Deterministic dense `u32` interner for [`SurfaceValue`]."]
 #[derive(Debug, Clone, Default)]
 pub struct ValueInterner {
     ints: BTreeMap<i64, u32>,
@@ -102,7 +102,7 @@ impl ValueInterner {
     }
 }
 
-/// Contiguous, lexicographically sorted, deduplicated stride-arity table of dense `u32` IDs.
+#[doc = " Contiguous, lexicographically sorted, deduplicated stride-arity table of dense `u32` IDs."]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackedRelation {
     arity: usize,
@@ -148,7 +148,7 @@ impl PackedRelation {
         self.data.get(start..end)
     }
 
-    /// Build a sorted, deduplicated packed relation from flat stride-`arity` data.
+    #[doc = " Build a sorted, deduplicated packed relation from flat stride-`arity` data."]
     #[must_use]
     pub fn from_unsorted(arity: usize, mut raw: Vec<u32>, unit_count: usize) -> Self {
         if arity == 0 {
@@ -179,7 +179,7 @@ impl PackedRelation {
         }
     }
 
-    /// Binary-search membership check with zero heap allocations.
+    #[doc = " Binary-search membership check with zero heap allocations."]
     #[must_use]
     pub fn contains_row(&self, target: &[u32]) -> bool {
         if target.len() != self.arity {
@@ -204,8 +204,8 @@ impl PackedRelation {
         false
     }
 
-    /// Merge unsorted staged tuples into `self`, returning strictly the newly inserted `delta`.
-    /// Fast-paths empty-delta rounds in `O(|incoming| log |self|)` without copying `self`.
+    #[doc = " Merge unsorted staged tuples into `self`, returning strictly the newly inserted `delta`."]
+    #[doc = " Fast-paths empty-delta rounds in `O(|incoming| log |self|)` without copying `self`."]
     #[must_use]
     #[allow(
         clippy::too_many_lines,
@@ -390,7 +390,7 @@ fn sort_dedup_generic(arity: usize, raw: &[u32], row_count: usize) -> PackedRela
     }
 }
 
-/// O(1) bitset for arity-1 relation membership checks, with incremental updates.
+#[doc = " O(1) bitset for arity-1 relation membership checks, with incremental updates."]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct UnaryBitset {
     words: Vec<u64>,
@@ -439,8 +439,8 @@ impl UnaryBitset {
     }
 }
 
-/// Adaptive single-column index: dense `O(1)` CSR when key density is high,
-/// sparse sorted `(keys, offsets, row_ids)` (`O(|R|)` memory) when universe >> rows.
+#[doc = " Adaptive single-column index: dense `O(1)` CSR when key density is high,"]
+#[doc = " sparse sorted `(keys, offsets, row_ids)` (`O(|R|)` memory) when universe >> rows."]
 #[derive(Debug, Clone, Default)]
 pub(crate) enum SingleColCsr {
     #[default]
@@ -562,7 +562,7 @@ impl SingleColCsr {
         }
     }
 
-    /// Return all distinct sorted keys present in this index (used by Leapfrog Triejoin).
+    #[doc = " Return all distinct sorted keys present in this index (used by Leapfrog Triejoin)."]
     pub(crate) fn distinct_keys(&self) -> Vec<u32> {
         match self {
             Self::Empty => Vec::new(),
@@ -583,7 +583,7 @@ impl SingleColCsr {
     }
 }
 
-/// O(log N) sorted multi-column index storing `[key_0, ..., key_{k-1}, row_idx]` per row.
+#[doc = " O(log N) sorted multi-column index storing `[key_0, ..., key_{k-1}, row_idx]` per row."]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MultiColIndex {
     key_len: usize,
@@ -644,7 +644,7 @@ impl MultiColIndex {
             .and_then(|id| usize::try_from(id).ok())
     }
 
-    /// Return the index range `[lo, hi)` of entries matching `key`.
+    #[doc = " Return the index range `[lo, hi)` of entries matching `key`."]
     pub(crate) fn lookup_range(&self, key: &[u32]) -> std::ops::Range<usize> {
         if key.len() != self.key_len || self.row_count == 0 {
             return 0..0;
@@ -714,7 +714,7 @@ struct RawRelation {
     data: Vec<u32>,
 }
 
-/// Pre-interned, packed in-memory fact store suitable for repeated law or query evaluation.
+#[doc = " Pre-interned, packed in-memory fact store suitable for repeated law or query evaluation."]
 #[derive(Debug, Clone, Default)]
 pub struct InMemoryStorage {
     interner: ValueInterner,
@@ -732,7 +732,7 @@ impl InMemoryStorage {
         }
     }
 
-    /// Construct a store from `(predicate, tuples)` pairs.
+    #[doc = " Construct a store from `(predicate, tuples)` pairs."]
     #[must_use]
     pub fn from_facts(facts: impl IntoIterator<Item = (String, Vec<Vec<SurfaceValue>>)>) -> Self {
         let mut storage = Self::new();
@@ -744,7 +744,7 @@ impl InMemoryStorage {
         storage
     }
 
-    /// Insert one owned tuple into `predicate`, interning values densely on insert.
+    #[doc = " Insert one owned tuple into `predicate`, interning values densely on insert."]
     pub fn insert(&mut self, predicate: &str, tuple: Vec<SurfaceValue>) {
         let arity = tuple.len();
         let entry = self
@@ -766,7 +766,7 @@ impl InMemoryStorage {
         entry.row_count = entry.row_count.saturating_add(1);
     }
 
-    /// Insert one borrowed tuple slice into `predicate`.
+    #[doc = " Insert one borrowed tuple slice into `predicate`."]
     pub fn insert_row(&mut self, predicate: &str, tuple: &[SurfaceValue]) {
         let arity = tuple.len();
         let entry = self
@@ -788,12 +788,12 @@ impl InMemoryStorage {
         entry.row_count = entry.row_count.saturating_add(1);
     }
 
-    /// Every predicate name currently stored.
+    #[doc = " Every predicate name currently stored."]
     pub fn predicates(&self) -> impl Iterator<Item = &str> {
         self.relations.keys().map(String::as_str)
     }
 
-    /// Total number of inserted facts across all predicates (before deduplication).
+    #[doc = " Total number of inserted facts across all predicates (before deduplication)."]
     #[must_use]
     pub fn total_facts(&self) -> usize {
         self.relations
@@ -828,7 +828,7 @@ impl InMemoryStorage {
     }
 }
 
-/// Zero-per-tuple-`Vec` builder for densely interned [`NumberedFacts`].
+#[doc = " Zero-per-tuple-`Vec` builder for densely interned [`NumberedFacts`]."]
 #[derive(Debug, Clone, Default)]
 pub struct NumberedFactsBuilder {
     interner: ValueInterner,
@@ -861,7 +861,7 @@ impl NumberedFactsBuilder {
         &self.interner
     }
 
-    /// Push a pre-interned row of dense `u32` IDs directly into `predicate`.
+    #[doc = " Push a pre-interned row of dense `u32` IDs directly into `predicate`."]
     pub fn push_ids(&mut self, predicate: &str, row: &[u32]) -> SurfaceResult<()> {
         let entry = self
             .relations
@@ -883,7 +883,7 @@ impl NumberedFactsBuilder {
         Ok(())
     }
 
-    /// Push a row of [`SurfaceValue`]s into `predicate` without per-row `Vec` allocation.
+    #[doc = " Push a row of [`SurfaceValue`]s into `predicate` without per-row `Vec` allocation."]
     pub fn push_values(&mut self, predicate: &str, row: &[SurfaceValue]) -> SurfaceResult<()> {
         let entry = self
             .relations
@@ -908,7 +908,7 @@ impl NumberedFactsBuilder {
         Ok(())
     }
 
-    /// Finalize into sorted, deduplicated [`NumberedFacts`].
+    #[doc = " Finalize into sorted, deduplicated [`NumberedFacts`]."]
     #[must_use]
     pub fn finish(self) -> NumberedFacts {
         let mut relations = BTreeMap::new();
@@ -923,7 +923,7 @@ impl NumberedFactsBuilder {
     }
 }
 
-/// Finalized densely numbered fact snapshot ready for zero-reinterning evaluation.
+#[doc = " Finalized densely numbered fact snapshot ready for zero-reinterning evaluation."]
 #[derive(Debug, Clone, Default)]
 pub struct NumberedFacts {
     interner: ValueInterner,

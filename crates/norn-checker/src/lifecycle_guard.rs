@@ -1,9 +1,9 @@
-//! Admission facts for typed lifecycle transition guards.
-//!
-//! Lifecycle guards are Core programs over one object's pre-transition
-//! snapshot. This module is the shared boundary used by checker analyses:
-//! callers reason from admitted types and read paths and never reconstruct a
-//! source expression from the program.
+#![doc = " Admission facts for typed lifecycle transition guards."]
+#![doc = ""]
+#![doc = " Lifecycle guards are Core programs over one object's pre-transition"]
+#![doc = " snapshot. This module is the shared boundary used by checker analyses:"]
+#![doc = " callers reason from admitted types and read paths and never reconstruct a"]
+#![doc = " source expression from the program."]
 
 use std::collections::BTreeMap;
 
@@ -16,13 +16,13 @@ use norn_ir::v2::core::{BinOp, CoreProgram, Literal, Op, ReadPath, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::CoreType;
 
-/// Admit a lifecycle guard as a total Boolean program over direct `self`
-/// snapshot fields.
-///
-/// # Errors
-/// Returns a reason when the program is ill-typed, partial, non-Boolean,
-/// parameterized, setting-dependent, or reads outside the object's direct
-/// state.
+#[doc = " Admit a lifecycle guard as a total Boolean program over direct `self`"]
+#[doc = " snapshot fields."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns a reason when the program is ill-typed, partial, non-Boolean,"]
+#[doc = " parameterized, setting-dependent, or reads outside the object's direct"]
+#[doc = " state."]
 pub fn admit(program: &CoreProgram) -> Result<AdmittedCore, String> {
     let core = admit_snapshot(program)?;
     if core.range() != &Abs::Bool {
@@ -56,54 +56,54 @@ pub(crate) fn admit_snapshot(program: &CoreProgram) -> Result<AdmittedCore, Stri
     Ok(core)
 }
 
-/// A typed Boolean fact that lightweight proofs can consume without
-/// reconstructing a source string. Unsupported Core operations return
-/// `None`; consumers must preserve their unknown/refused outcome.
+#[doc = " A typed Boolean fact that lightweight proofs can consume without"]
+#[doc = " reconstructing a source string. Unsupported Core operations return"]
+#[doc = " `None`; consumers must preserve their unknown/refused outcome."]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Predicate {
-    /// A Boolean literal.
+    #[doc = " A Boolean literal."]
     Bool(bool),
-    /// A read from a typed self path.
+    #[doc = " A read from a typed self path."]
     Read(ReadPath),
-    /// Exact addition, restricted to admitted total operands.
+    #[doc = " Exact addition, restricted to admitted total operands."]
     Add(Box<Self>, Box<Self>),
-    /// Exact subtraction, restricted to admitted total operands.
+    #[doc = " Exact subtraction, restricted to admitted total operands."]
     Sub(Box<Self>, Box<Self>),
-    /// Logical negation.
+    #[doc = " Logical negation."]
     Not(Box<Self>),
-    /// Conjunction.
+    #[doc = " Conjunction."]
     And(Box<Self>, Box<Self>),
-    /// Disjunction.
+    #[doc = " Disjunction."]
     Or(Box<Self>, Box<Self>),
-    /// Equality comparison.
+    #[doc = " Equality comparison."]
     Eq(Box<Self>, Box<Self>),
-    /// Inequality comparison.
+    #[doc = " Inequality comparison."]
     Ne(Box<Self>, Box<Self>),
-    /// Less-than comparison.
+    #[doc = " Less-than comparison."]
     Lt(Box<Self>, Box<Self>),
-    /// Less-than-or-equal comparison.
+    #[doc = " Less-than-or-equal comparison."]
     Le(Box<Self>, Box<Self>),
-    /// Greater-than comparison.
+    #[doc = " Greater-than comparison."]
     Gt(Box<Self>, Box<Self>),
-    /// Greater-than-or-equal comparison.
+    #[doc = " Greater-than-or-equal comparison."]
     Ge(Box<Self>, Box<Self>),
-    /// Integer literal.
+    #[doc = " Integer literal."]
     Int(i64),
-    /// Exact decimal literal text.
+    #[doc = " Exact decimal literal text."]
     Decimal(String),
-    /// Text literal.
+    #[doc = " Text literal."]
     Text(String),
-    /// Enum literal.
+    #[doc = " Enum literal."]
     Enum(String),
-    /// `None` literal.
+    #[doc = " `None` literal."]
     None,
 }
 
-/// Project the straight-line Boolean fragment of `program` into typed facts.
-///
-/// This is deliberately not a source renderer. Core constructs outside this
-/// fragment produce `None`, allowing callers to retain an explicit unknown
-/// result until their proof engine supports those constructs.
+#[doc = " Project the straight-line Boolean fragment of `program` into typed facts."]
+#[doc = ""]
+#[doc = " This is deliberately not a source renderer. Core constructs outside this"]
+#[doc = " fragment produce `None`, allowing callers to retain an explicit unknown"]
+#[doc = " result until their proof engine supports those constructs."]
 #[must_use]
 pub fn predicate(program: &CoreProgram) -> Option<Predicate> {
     const MAX_DEPTH: usize = 64;
@@ -210,12 +210,12 @@ pub fn predicate(program: &CoreProgram) -> Option<Predicate> {
     (nodes <= MAX_EXPANDED_NODES && depth <= MAX_DEPTH).then_some(fact)
 }
 
-/// Evaluate an admitted lifecycle guard against a finite row of typed JSON
-/// values, charging the Core cost bound to `work`.
-///
-/// `Ok(false)` is an authoritative disabled edge. Any unsupported value,
-/// missing required read, Core trap, or exhausted budget is an error and must
-/// remain unknown to a static analysis.
+#[doc = " Evaluate an admitted lifecycle guard against a finite row of typed JSON"]
+#[doc = " values, charging the Core cost bound to `work`."]
+#[doc = ""]
+#[doc = " `Ok(false)` is an authoritative disabled edge. Any unsupported value,"]
+#[doc = " missing required read, Core trap, or exhausted budget is an error and must"]
+#[doc = " remain unknown to a static analysis."]
 pub fn evaluate_json_row(
     program: &CoreProgram,
     row: &serde_json::Map<String, serde_json::Value>,
@@ -225,9 +225,9 @@ pub fn evaluate_json_row(
     evaluate_admitted_json_row(&core, row, work)
 }
 
-/// Evaluate an already admitted guard against JSON-shaped values, avoiding
-/// repeated Core admission for finite analyses. Decimal strings are accepted
-/// to preserve exact decimal representation across JSON adapters.
+#[doc = " Evaluate an already admitted guard against JSON-shaped values, avoiding"]
+#[doc = " repeated Core admission for finite analyses. Decimal strings are accepted"]
+#[doc = " to preserve exact decimal representation across JSON adapters."]
 pub fn evaluate_admitted_json_row(
     core: &AdmittedCore,
     row: &serde_json::Map<String, serde_json::Value>,
@@ -253,8 +253,8 @@ pub fn evaluate_admitted_json_row(
     )
 }
 
-/// Evaluate an admitted guard directly against runtime values. This path
-/// keeps decimal amounts exact and does not round through JSON `f64` values.
+#[doc = " Evaluate an admitted guard directly against runtime values. This path"]
+#[doc = " keeps decimal amounts exact and does not round through JSON `f64` values."]
 pub fn evaluate_runtime_row(
     program: &CoreProgram,
     row: &RuntimeObject,
@@ -264,8 +264,8 @@ pub fn evaluate_runtime_row(
     evaluate_admitted_runtime_row(&core, row, work)
 }
 
-/// Evaluate an already admitted guard against runtime values. This path keeps
-/// decimal amounts exact and avoids repeated Core admission for finite analyses.
+#[doc = " Evaluate an already admitted guard against runtime values. This path keeps"]
+#[doc = " decimal amounts exact and avoids repeated Core admission for finite analyses."]
 pub fn evaluate_admitted_runtime_row(
     core: &AdmittedCore,
     row: &RuntimeObject,
@@ -314,13 +314,13 @@ pub(crate) fn evaluate_admitted_with(
     }
 }
 
-/// Fingerprint exact typed bytes because UTF-8 length can distinguish canonically equivalent text.
-///
-/// The prefix separates lifecycle-guard identities from other canonical
-/// program digests when stored in lockfiles and evidence.
-///
-/// # Errors
-/// Returns an error if canonical serialization refuses the program.
+#[doc = " Fingerprint exact typed bytes because UTF-8 length can distinguish canonically equivalent text."]
+#[doc = ""]
+#[doc = " The prefix separates lifecycle-guard identities from other canonical"]
+#[doc = " program digests when stored in lockfiles and evidence."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns an error if canonical serialization refuses the program."]
 pub fn fingerprint(program: &CoreProgram) -> Result<String, String> {
     use sha2::{Digest, Sha256};
 

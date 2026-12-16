@@ -1,4 +1,4 @@
-//! Minimal mapping input and footprint types retained for host API compatibility.
+#![doc = " Minimal mapping input and footprint types retained for host API compatibility."]
 
 use std::collections::BTreeSet;
 

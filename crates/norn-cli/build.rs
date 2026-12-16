@@ -1,6 +1,6 @@
-//! Bundle the canonical foundation packs from `registry/catalog.json` into one
-//! minified embedded JSON artifact array for `--base std`, `--base foundation`,
-//! and `--foundation`.
+#![doc = " Bundle the canonical foundation packs from `registry/catalog.json` into one"]
+#![doc = " minified embedded JSON artifact array for `--base std`, `--base foundation`,"]
+#![doc = " and `--foundation`."]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ const FOUNDATION_PACK_PATHS: &[&str] = &[
 const FOUNDATION_EXTRA_ARTIFACTS: &[&str] =
     &["registry/privacy/artifacts/privacy.markings.entity.json"];
 
-/// Minifies valid JSON losslessly by stripping ASCII whitespace outside string literals.
+#[doc = " Minifies valid JSON losslessly by stripping ASCII whitespace outside string literals."]
 fn append_minified_json(src: &str, out: &mut Vec<u8>) {
     let mut in_string = false;
     let mut escaped = false;

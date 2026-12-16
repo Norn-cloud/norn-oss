@@ -1,5 +1,4 @@
-//! Tests for lake segment manifests, CAS publication, pin-safe GC, and authenticated block cache.
-
+#![doc = " Tests for lake segment manifests, CAS publication, pin-safe GC, and authenticated block cache."]
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,

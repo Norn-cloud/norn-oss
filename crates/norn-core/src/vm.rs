@@ -1,12 +1,12 @@
-//! Compact 8-byte flat typed register bytecode VM for admitted `norn-core`
-//! programs.
-//!
-//! Ring 0: `#![forbid(unsafe_code)]`, deterministic, `wasm32`-clean, no
-//! `HashMap`/`HashSet`. Preserves 100% value, trap-site, executed-read
-//! footprint, and `fuel_used` equivalence with the reference tree evaluator
-//! (`eval_reference`), including block-level fuel accumulation when
-//! `budget >= cost_bound` and exact per-instruction fuel checks when
-//! `budget < cost_bound`.
+#![doc = " Compact 8-byte flat typed register bytecode VM for admitted `norn-core`"]
+#![doc = " programs."]
+#![doc = ""]
+#![doc = " Ring 0: `#![forbid(unsafe_code)]`, deterministic, `wasm32`-clean, no"]
+#![doc = " `HashMap`/`HashSet`. Preserves 100% value, trap-site, executed-read"]
+#![doc = " footprint, and `fuel_used` equivalence with the reference tree evaluator"]
+#![doc = " (`eval_reference`), including block-level fuel accumulation when"]
+#![doc = " `budget >= cost_bound` and exact per-instruction fuel checks when"]
+#![doc = " `budget < cost_bound`."]
 
 use norn_ir::Rounding;
 use norn_ir::v2::core::{BinOp, ScaledOp, TrapKind, TrapSite, UnOp};
@@ -27,7 +27,7 @@ use crate::num::{self, Arith, Num};
 use crate::ops;
 use crate::value::{Dec, Value};
 
-/// Compact 8-byte flat VM instruction (22× denser than `CompiledLet`).
+#[doc = " Compact 8-byte flat VM instruction (22× denser than `CompiledLet`)."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Instr {
     pub(crate) op: u8,
@@ -111,7 +111,7 @@ pub(crate) const FLAG_PROVEN_ELIDABLE: u8 = 1;
 pub(crate) const FLAG_OPTIONAL: u8 = 2;
 pub(crate) const FLAG_SKIP_CONFORM: u8 = 4;
 
-/// Register bank for a statically typed SSA slot.
+#[doc = " Register bank for a statically typed SSA slot."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RegBank {
     Bool,
@@ -161,7 +161,7 @@ impl RegBank {
     }
 }
 
-/// Cold per-instruction metadata kept out of the hot 8-byte `Instr` stream.
+#[doc = " Cold per-instruction metadata kept out of the hot 8-byte `Instr` stream."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InstrMeta {
     pub(crate) id: ValueId,
@@ -173,7 +173,7 @@ pub(crate) struct InstrMeta {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecordPlan {
     pub(crate) schema_id: u16,
-    /// `(src_bank, src_reg, opt_conform_type_idx)` per field in sorted order.
+    #[doc = " `(src_bank, src_reg, opt_conform_type_idx)` per field in sorted order."]
     pub(crate) fields: Vec<(RegBank, u16, Option<u16>)>,
 }
 
@@ -213,7 +213,7 @@ pub(crate) struct ScaledSpec {
     pub(crate) rounding: Rounding,
 }
 
-/// Compiled flat register bytecode image for a [`CompiledProgram`].
+#[doc = " Compiled flat register bytecode image for a [`CompiledProgram`]."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FlatProgram {
     pub(crate) instrs: Vec<Instr>,
@@ -237,12 +237,12 @@ pub(crate) struct FlatProgram {
     pub(crate) num_val: usize,
     pub(crate) result_bank: RegBank,
     pub(crate) result_reg: u16,
-    /// True when the program can run on the 64-lane `SoA` columnar batch engine.
+    #[doc = " True when the program can run on the 64-lane `SoA` columnar batch engine."]
     pub(crate) columnar_eligible: bool,
 }
 
-/// Lower `compiled` to flat 8-byte bytecode, returning `None` if the program
-/// uses ops handled by the tree interpreter or exceeds `u16` index bounds.
+#[doc = " Lower `compiled` to flat 8-byte bytecode, returning `None` if the program"]
+#[doc = " uses ops handled by the tree interpreter or exceeds `u16` index bounds."]
 pub(crate) fn compile_flat(compiled: &CompiledProgram) -> Option<FlatProgram> {
     let mut lower = Lowerer {
         compiled,
@@ -1725,9 +1725,9 @@ const INLINE_I64S: usize = 32;
 const INLINE_DECS: usize = 16;
 const INLINE_VALS: usize = 16;
 
-/// Execute a [`FlatProgram`] with block-level fuel accumulation when
-/// `budget >= core.report().cost_bound`, falling back to per-instruction fuel
-/// checks otherwise.
+#[doc = " Execute a [`FlatProgram`] with block-level fuel accumulation when"]
+#[doc = " `budget >= core.report().cost_bound`, falling back to per-instruction fuel"]
+#[doc = " checks otherwise."]
 pub(crate) fn run_flat(
     core: &AdmittedCore,
     compiled: &CompiledProgram,

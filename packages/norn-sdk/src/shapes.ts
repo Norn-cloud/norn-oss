@@ -1,31 +1,16 @@
 import { Schema } from "effect"
-/**
- * The documents the client returns as typed values, as the OpenAPI contract
- * (`sdks/openapi/norn-api.openapi.json`) declares them: every required and optional member, its
- * JSON type, and every constraint the contract states on it (string bounds and patterns, enums,
- * integer minimums, closed objects, unions). `test/shapes.test.ts` derives the same description
- * from the contract and requires them equal, so a contract change these shapes do not follow fails
- * the SDK's tests. An open object ignores members it does not declare (a newer cell may add them);
- * a closed one (`additionalProperties: false`) refuses them.
- */
 
 export type Check =
   | { readonly kind: "string"; readonly minLength?: number; readonly maxLength?: number; readonly pattern?: string }
   | { readonly kind: "boolean" }
-  /** `type: integer`, `minimum: 0`, within JavaScript's exact integer range. */
   | { readonly kind: "count" }
-  /** A string enum; `name` is the contract schema that declares it, `""` when it is inline. */
   | { readonly kind: "enum"; readonly name: string; readonly values: readonly string[] }
-  /** An object with any members (`additionalProperties: true` or `{}`). */
   | { readonly kind: "record" }
   | { readonly kind: "nullable"; readonly of: Check }
   | { readonly kind: "null" }
   | { readonly kind: "array"; readonly of: Check }
-  /** Exactly one member admits the value. */
   | { readonly kind: "oneOf"; readonly of: readonly Check[] }
-  /** At least one member admits the value. */
   | { readonly kind: "anyOf"; readonly of: readonly Check[] }
-  /** Every member admits the value. */
   | { readonly kind: "allOf"; readonly of: readonly Check[] }
   | { readonly kind: "object"; readonly shape: Shape }
   | { readonly kind: "shape"; readonly name: ShapeName }
@@ -85,7 +70,6 @@ export const SHAPES: Readonly<Record<ShapeName, Check>> = {
     },
   ),
   NornActionCatalog: object({ definitionsVersion: count, items: { kind: "array", of: shape("NornActionSummary") } }),
-  /** Refusal@2: `allOf` the optional host details (an object, or null) and the required envelope. */
   Refusal: {
     kind: "allOf",
     of: [
@@ -135,7 +119,6 @@ const matches = (pattern: string, value: string): boolean => {
   if (compiled === undefined) { compiled = new RegExp(pattern, "u"); patterns.set(pattern, compiled) }
   return compiled.test(value)
 }
-/** JSON Schema counts a string's length in code points. */
 const length = (value: string): number => Array.from(value).length
 
 const isCount = Schema.is(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
@@ -171,7 +154,6 @@ function objectAdmits({ required, optional, closed }: Shape, value: unknown): bo
     && Object.entries(optional).every(([member, check]) => !Object.hasOwn(value, member) || admits(check, value[member]))
 }
 
-/** Whether `value` is the document `name` declares, member for member and constraint for constraint. */
 export function conforms(name: ShapeName, value: unknown): boolean {
   return admits(SHAPES[name], value)
 }

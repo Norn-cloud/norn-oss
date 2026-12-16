@@ -1,10 +1,10 @@
-//! The wire encoding of [`Role`] (`super::concept_role::ConceptRole`).
-//!
-//! `concept_role.rs` is kept free of derive-macro crate dependencies so
-//! standalone verification tools can compile it directly. Its encoding is
-//! therefore derived here, on a private mirror with the same name and variants,
-//! and the role delegates to it. The exhaustive conversions below keep the two
-//! in step: a variant added to one without the other does not compile.
+#![doc = " The wire encoding of [`Role`] (`super::concept_role::ConceptRole`)."]
+#![doc = ""]
+#![doc = " `concept_role.rs` is kept free of derive-macro crate dependencies so"]
+#![doc = " standalone verification tools can compile it directly. Its encoding is"]
+#![doc = " therefore derived here, on a private mirror with the same name and variants,"]
+#![doc = " and the role delegates to it. The exhaustive conversions below keep the two"]
+#![doc = " in step: a variant added to one without the other does not compile."]
 
 use std::borrow::Cow;
 
@@ -13,13 +13,13 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::concept_role::ConceptRole as Role;
 
-/// Semantic role of an ordinary concept, independent of lifecycle presence.
+#[doc = " Semantic role of an ordinary concept, independent of lifecycle presence."]
 #[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum ConceptRole {
-    /// A persistent thing.
+    #[doc = " A persistent thing."]
     Thing,
-    /// A concept that occurs, runs or terminates in time.
+    #[doc = " A concept that occurs, runs or terminates in time."]
     Happening,
 }
 

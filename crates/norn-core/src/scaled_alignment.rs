@@ -1,12 +1,11 @@
-//! Checked scaled-coefficient alignment, trailing-zero normalization, exact
-//! powers of ten, and 96-bit decimal storage fit with inline Verus
-//! specifications for `FOLD-SCALED` / `VAL-EXACT-1` / `VAL-ROUND`.
-//!
-//! Registered in `crates/norn-skeleton-guard/verus-manifest.json` with
-//! executable contracts and arithmetic lemmas specifying `pow10`,
-//! `normalize_parts`, `coefficient` (`coefficient_correct`), and `to_decimal`
-//! (`to_decimal_correct`) over full raw `(i128, u8)` inputs.
-
+#![doc = " Checked scaled-coefficient alignment, trailing-zero normalization, exact"]
+#![doc = " powers of ten, and 96-bit decimal storage fit with inline Verus"]
+#![doc = " specifications for `FOLD-SCALED` / `VAL-EXACT-1` / `VAL-ROUND`."]
+#![doc = ""]
+#![doc = " Registered in `crates/norn-skeleton-guard/verus-manifest.json` with"]
+#![doc = " executable contracts and arithmetic lemmas specifying `pow10`,"]
+#![doc = " `normalize_parts`, `coefficient` (`coefficient_correct`), and `to_decimal`"]
+#![doc = " (`to_decimal_correct`) over full raw `(i128, u8)` inputs."]
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
@@ -17,57 +16,57 @@ const MIN_MAGNITUDE: u128 = 0x8000_0000_0000_0000_0000_0000_0000_0000;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const MAX_MAGNITUDE: u128 = 0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
 
-/// Maximum declared target scale accepted by `FOLD-SCALED` coefficient alignment.
+#[doc = " Maximum declared target scale accepted by `FOLD-SCALED` coefficient alignment."]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub const MAX_SCALED_SCALE: u8 = 18;
 
-/// Maximum fractional digit count representable by a Ring-0 decimal (`scale <= 28`).
+#[doc = " Maximum fractional digit count representable by a Ring-0 decimal (`scale <= 28`)."]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub const MAX_DECIMAL_SCALE: u8 = 28;
 
-/// Largest positive 96-bit decimal mantissa (`2^96 - 1`).
+#[doc = " Largest positive 96-bit decimal mantissa (`2^96 - 1`)."]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub const MAX_DECIMAL_MANTISSA: i128 = 79_228_162_514_264_337_593_543_950_335;
 
-/// Smallest negative 96-bit decimal mantissa (`-(2^96 - 1)`).
+#[doc = " Smallest negative 96-bit decimal mantissa (`-(2^96 - 1)`)."]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub const MIN_DECIMAL_MANTISSA: i128 = -79_228_162_514_264_337_593_543_950_335;
 
-/// Largest exponent `exp` such that `10^exp` fits in signed 128-bit range.
+#[doc = " Largest exponent `exp` such that `10^exp` fits in signed 128-bit range."]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub const MAX_POW10_EXP: u8 = 38;
 
-/// Validated raw decimal components `(mantissa, scale)` representing
-/// `mantissa / 10^scale` within the 96-bit mantissa and `scale <= 28` bounds.
+#[doc = " Validated raw decimal components `(mantissa, scale)` representing"]
+#[doc = " `mantissa / 10^scale` within the 96-bit mantissa and `scale <= 28` bounds."]
 #[derive(Clone, Copy)]
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq, Hash))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct DecimalParts {
-    /// Signed 96-bit mantissa (`-(2^96 - 1) <= mantissa <= 2^96 - 1`).
+    #[doc = " Signed 96-bit mantissa (`-(2^96 - 1) <= mantissa <= 2^96 - 1`)."]
     pub mantissa: i128,
-    /// Fractional digit count (`0 <= scale <= 28`).
+    #[doc = " Fractional digit count (`0 <= scale <= 28`)."]
     pub scale: u8,
 }
 
-/// Typed refusal for [`coefficient`] and [`to_decimal`]. Every variant is
-/// reachable and corresponds to a disjoint refusal condition matching
-/// `FOLD-SCALED` / `ScaledProof.lean`.
+#[doc = " Typed refusal for [`coefficient`] and [`to_decimal`]. Every variant is"]
+#[doc = " reachable and corresponds to a disjoint refusal condition matching"]
+#[doc = " `FOLD-SCALED` / `ScaledProof.lean`."]
 #[derive(Clone, Copy)]
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq, Hash))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum AlignmentRefusal {
-    /// Target scale exceeds [`MAX_SCALED_SCALE`] (`18`) or the normalized
-    /// value has nonzero fractional digits beyond the target scale.
+    #[doc = " Target scale exceeds [`MAX_SCALED_SCALE`] (`18`) or the normalized"]
+    #[doc = " value has nonzero fractional digits beyond the target scale."]
     OutsideDeclaredScale,
-    /// The exact coefficient at the target scale overflows signed 128-bit range.
+    #[doc = " The exact coefficient at the target scale overflows signed 128-bit range."]
     ScaledCoefficientOverflow,
-    /// The scale exceeds [`MAX_DECIMAL_SCALE`] (`28`) or `|coefficient| >= 2^96`.
+    #[doc = " The scale exceeds [`MAX_DECIMAL_SCALE`] (`28`) or `|coefficient| >= 2^96`."]
     DecimalRange,
 }
 
 #[cfg(not(verus_keep_ghost))]
 impl DecimalParts {
-    /// Extract raw decimal components from a Ring-0 [`crate::Dec`].
+    #[doc = " Extract raw decimal components from a Ring-0 [`crate::Dec`]."]
     #[must_use]
     pub const fn from_dec(value: crate::Dec) -> Self {
         Self {
@@ -76,7 +75,7 @@ impl DecimalParts {
         }
     }
 
-    /// Reconstruct a Ring-0 [`crate::Dec`] when within 96-bit / scale-28 bounds.
+    #[doc = " Reconstruct a Ring-0 [`crate::Dec`] when within 96-bit / scale-28 bounds."]
     #[must_use]
     pub fn into_dec(self) -> Option<crate::Dec> {
         crate::Dec::new(self.mantissa, self.scale)
@@ -101,7 +100,7 @@ impl TryFrom<DecimalParts> for crate::Dec {
 
 #[cfg(not(verus_keep_ghost))]
 impl AlignmentRefusal {
-    /// Static refusal message matching `FOLD-SCALED` diagnostics.
+    #[doc = " Static refusal message matching `FOLD-SCALED` diagnostics."]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -111,7 +110,7 @@ impl AlignmentRefusal {
         }
     }
 
-    /// Stable refusal message matching `FOLD-SCALED` diagnostics.
+    #[doc = " Stable refusal message matching `FOLD-SCALED` diagnostics."]
     #[must_use]
     pub const fn message(self) -> &'static str {
         self.as_str()
@@ -137,59 +136,59 @@ impl std::error::Error for AlignmentRefusal {}
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    /// Mathematical absolute value on unbounded integers.
+    #[doc = " Mathematical absolute value on unbounded integers."]
     pub open spec fn abs_int(x: int) -> int { if x < 0 { -x } else { x } }
 
-    /// Signed 128-bit integer range (`-2^127 <= value < 2^127`).
+    #[doc = " Signed 128-bit integer range (`-2^127 <= value < 2^127`)."]
     pub open spec fn fits_i128(value: int) -> bool {
         (i128::MIN as int) <= value && value <= (i128::MAX as int)
     }
 
-    /// Exact power of ten `10^n` over unbounded integers.
+    #[doc = " Exact power of ten `10^n` over unbounded integers."]
     pub open spec fn pow10_int(n: nat) -> int decreases n {
         if n == 0 { 1 } else { 10 * pow10_int((n - 1) as nat) }
     }
 
-    /// Exact power of two `2^n` over unbounded integers.
+    #[doc = " Exact power of two `2^n` over unbounded integers."]
     pub open spec fn pow2_int(n: nat) -> int decreases n {
         if n == 0 { 1 } else { 2 * pow2_int((n - 1) as nat) }
     }
 
-    /// 96-bit decimal storage predicate matching `ScaledReference.lean::store`:
-    /// `scale <= 28` and `-2^96 < coeff < 2^96`.
+    #[doc = " 96-bit decimal storage predicate matching `ScaledReference.lean::store`:"]
+    #[doc = " `scale <= 28` and `-2^96 < coeff < 2^96`."]
     pub open spec fn fits_decimal(coeff: int, scale: nat) -> bool {
         scale <= MAX_DECIMAL_SCALE as nat && -pow2_int(96) < coeff && coeff < pow2_int(96)
     }
 
-    /// Functional decimal storage specification matching `ScaledReference.lean::store`.
+    #[doc = " Functional decimal storage specification matching `ScaledReference.lean::store`."]
     pub open spec fn store_decimal(coeff: int, scale: nat) -> Option<(int, nat)> {
         if fits_decimal(coeff, scale) { Some((coeff, scale)) } else { None }
     }
 
-    /// Canonical trailing-zero-stripped form of `(m, s)`, matching
-    /// `ScaledProof.lean::strip_spec`: same rational value and no trailing zero.
+    #[doc = " Canonical trailing-zero-stripped form of `(m, s)`, matching"]
+    #[doc = " `ScaledProof.lean::strip_spec`: same rational value and no trailing zero."]
     pub open spec fn is_canonical(m: int, s: nat, m_norm: int, s_norm: nat) -> bool {
         s_norm <= s
             && m_norm * pow10_int((s - s_norm) as nat) == m
             && (s_norm > 0 ==> m_norm % 10 != 0)
     }
 
-    /// Non-circular relational specification of exact alignment of `m / 10^s`
-    /// at `target_scale <= 18`: cross-multiplied by `10^s > 0` without division.
+    #[doc = " Non-circular relational specification of exact alignment of `m / 10^s`"]
+    #[doc = " at `target_scale <= 18`: cross-multiplied by `10^s > 0` without division."]
     pub open spec fn aligns_to(target_scale: nat, mantissa: int, scale: nat, coeff: int) -> bool {
         target_scale <= MAX_SCALED_SCALE as nat
             && mantissa * pow10_int(target_scale) == coeff * pow10_int(scale)
     }
 
-    /// Exact mathematical integer coefficient of `mantissa / 10^scale` at
-    /// `target_scale <= 18`, or `None` when outside scale or non-integral.
+    #[doc = " Exact mathematical integer coefficient of `mantissa / 10^scale` at"]
+    #[doc = " `target_scale <= 18`, or `None` when outside scale or non-integral."]
     pub open spec fn exact_coefficient(target_scale: nat, mantissa: int, scale: nat) -> Option<int> {
         let num = mantissa * pow10_int(target_scale);
         let den = pow10_int(scale);
         if target_scale <= MAX_SCALED_SCALE as nat && num % den == 0 { Some(num / den) } else { None }
     }
 
-    /// `FOLD-SCALED` coefficient specification matching `ScaledReference.lean::coefficientSpec`.
+    #[doc = " `FOLD-SCALED` coefficient specification matching `ScaledReference.lean::coefficientSpec`."]
     pub open spec fn coefficient_spec(target_scale: nat, mantissa: int, scale: nat) -> Option<int> {
         match exact_coefficient(target_scale, mantissa, scale) {
             Some(c) => if fits_i128(c) { Some(c) } else { None },
@@ -197,12 +196,12 @@ verus! {
         }
     }
 
-    /// Project a coefficient alignment result to `Option<int>` (`ScaledProof.lean::projInt`).
+    #[doc = " Project a coefficient alignment result to `Option<int>` (`ScaledProof.lean::projInt`)."]
     pub open spec fn project_coefficient(result: Result<i128, AlignmentRefusal>) -> Option<int> {
         match result { Ok(value) => Some(value as int), Err(_) => None }
     }
 
-    /// Project a decimal fit result to `Option<(int, nat)>` (`ScaledProof.lean::projDec`).
+    #[doc = " Project a decimal fit result to `Option<(int, nat)>` (`ScaledProof.lean::projDec`)."]
     pub open spec fn project_decimal(
         result: Result<DecimalParts, AlignmentRefusal>,
     ) -> Option<(int, nat)> {
@@ -298,7 +297,7 @@ verus! {
         }
     }
 
-    /// `10^n >= 1` for every natural exponent `n`.
+    #[doc = " `10^n >= 1` for every natural exponent `n`."]
     pub proof fn lemma_pow10_pos(n: nat)
         ensures pow10_int(n) >= 1,
         decreases n,
@@ -306,7 +305,7 @@ verus! {
         if n > 0 { lemma_pow10_pos((n - 1) as nat); }
     }
 
-    /// Monotonicity of `pow10_int`: `a <= b ==> 10^a <= 10^b`.
+    #[doc = " Monotonicity of `pow10_int`: `a <= b ==> 10^a <= 10^b`."]
     pub proof fn lemma_pow10_mono(a: nat, b: nat)
         requires a <= b,
         ensures pow10_int(a) <= pow10_int(b),
@@ -315,7 +314,7 @@ verus! {
         if a < b { lemma_pow10_mono(a, (b - 1) as nat); lemma_pow10_pos((b - 1) as nat); }
     }
 
-    /// Multiplicative law of exponents: `10^(a + b) == 10^a * 10^b`.
+    #[doc = " Multiplicative law of exponents: `10^(a + b) == 10^a * 10^b`."]
     pub proof fn lemma_pow10_add(a: nat, b: nat)
         ensures pow10_int(a + b) == pow10_int(a) * pow10_int(b),
         decreases a,
@@ -380,8 +379,8 @@ verus! {
         }
     }
 
-    /// Exact evaluation of `2^96` tying [`MAX_DECIMAL_MANTISSA`] and
-    /// [`MIN_DECIMAL_MANTISSA`] to `-2^96 < c < 2^96`.
+    #[doc = " Exact evaluation of `2^96` tying [`MAX_DECIMAL_MANTISSA`] and"]
+    #[doc = " [`MIN_DECIMAL_MANTISSA`] to `-2^96 < c < 2^96`."]
     pub proof fn lemma_pow2_96()
         ensures
             pow2_int(96) == 79228162514264337593543950336int,
@@ -402,7 +401,7 @@ verus! {
         ) by (nonlinear_arith);
     }
 
-    /// Every 96-bit decimal mantissa fits in `i128` (`ScaledProof.lean::store_of_not_fits`).
+    #[doc = " Every 96-bit decimal mantissa fits in `i128` (`ScaledProof.lean::store_of_not_fits`)."]
     pub proof fn store_decimal_implies_fits_i128(coeff: int, scale: nat)
         requires fits_decimal(coeff, scale),
         ensures fits_i128(coeff),
@@ -449,13 +448,13 @@ verus! {
         lemma_mul_alg(a_m, pow10_int(d1), pow10_int(d2));
     }
 
-    /// Uniqueness: at most one integer satisfies `aligns_to` for any operands.
+    #[doc = " Uniqueness: at most one integer satisfies `aligns_to` for any operands."]
     pub proof fn aligns_to_unique(target_scale: nat, m: int, s: nat, c1: int, c2: int)
         requires aligns_to(target_scale, m, s, c1), aligns_to(target_scale, m, s, c2),
         ensures c1 == c2,
     { lemma_pow10_pos(s); lemma_mul_cancel_pos(c1, c2, pow10_int(s)); }
 
-    /// Equivalence between functional `exact_coefficient` and division-free `aligns_to`.
+    #[doc = " Equivalence between functional `exact_coefficient` and division-free `aligns_to`."]
     pub proof fn exact_coefficient_iff_aligns_to(target_scale: nat, m: int, s: nat, c: int)
         ensures (exact_coefficient(target_scale, m, s) == Some(c)) <==> aligns_to(target_scale, m, s, c),
     {
@@ -466,14 +465,14 @@ verus! {
         if aligns_to(target_scale, m, s, c) { lemma_div_mod_unique(num, den, c, 0); }
     }
 
-    /// Sign symmetry: negating the mantissa negates the exact aligned coefficient.
+    #[doc = " Sign symmetry: negating the mantissa negates the exact aligned coefficient."]
     pub proof fn aligns_to_neg(target_scale: nat, m: int, s: nat, c: int)
         requires aligns_to(target_scale, m, s, c),
         ensures aligns_to(target_scale, -m, s, -c),
     { lemma_mul_alg(m, pow10_int(target_scale), 1); lemma_mul_alg(c, pow10_int(s), 1); }
 
-    /// Canonical trailing-zero-stripped form preserves rational value
-    /// (`m_norm / 10^s_norm == m / 10^s`, matching `ScaledProof.lean::value_preserved`).
+    #[doc = " Canonical trailing-zero-stripped form preserves rational value"]
+    #[doc = " (`m_norm / 10^s_norm == m / 10^s`, matching `ScaledProof.lean::value_preserved`)."]
     pub proof fn canonical_preserves_value(m: int, s: nat, m_norm: int, s_norm: nat)
         requires is_canonical(m, s, m_norm, s_norm),
         ensures m_norm * pow10_int(s) == m * pow10_int(s_norm),
@@ -500,7 +499,7 @@ verus! {
         lemma_div_mod_unique(m2, 10, m1 * pow10_int((gap - 1) as nat), 0);
     }
 
-    /// Uniqueness of canonical trailing-zero normalization.
+    #[doc = " Uniqueness of canonical trailing-zero normalization."]
     pub proof fn canonical_unique(m: int, s: nat, m1: int, s1: nat, m2: int, s2: nat)
         requires is_canonical(m, s, m1, s1), is_canonical(m, s, m2, s2),
         ensures m1 == m2, s1 == s2,
@@ -579,8 +578,8 @@ verus! {
         exact_coefficient_iff_aligns_to(target_scale, m, s, c);
     }
 
-    /// Concrete boundary and non-vacuity witnesses across 96-bit decimal fit,
-    /// trailing-zero normalization, exact alignment, scale refusal, and `i128` overflow.
+    #[doc = " Concrete boundary and non-vacuity witnesses across 96-bit decimal fit,"]
+    #[doc = " trailing-zero normalization, exact alignment, scale refusal, and `i128` overflow."]
     proof fn alignment_boundary_witnesses()
         ensures
             store_decimal(MAX_DECIMAL_MANTISSA as int, 28) == Some((MAX_DECIMAL_MANTISSA as int, 28nat))
@@ -800,7 +799,7 @@ const fn checked_mul_pos(mantissa: i128, factor: u128) -> Option<i128> {
     Some(to_signed_exact(mul_mag_bounded(mag, factor), negative))
 }
 
-/// Exact power `10^exp` in signed 128-bit range (`0..=38`), or `None` past `38`.
+#[doc = " Exact power `10^exp` in signed 128-bit range (`0..=38`), or `None` past `38`."]
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("pow10_correct")]
@@ -835,10 +834,10 @@ pub const fn pow10(exp: u8) -> Option<i128> {
     Some(to_signed_exact(mul_mag_bounded(hi, lo), false))
 }
 
-/// Strip trailing fractional zeros from `(mantissa, scale)`; zero becomes `(0, 0)`.
-///
-/// Exact over all `(i128, u8)` inputs, preserving both rational value and
-/// 96-bit decimal fit.
+#[doc = " Strip trailing fractional zeros from `(mantissa, scale)`; zero becomes `(0, 0)`."]
+#[doc = ""]
+#[doc = " Exact over all `(i128, u8)` inputs, preserving both rational value and"]
+#[doc = " 96-bit decimal fit."]
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("normalize_parts_correct")]
@@ -895,13 +894,13 @@ pub const fn normalize_parts(mantissa: i128, scale: u8) -> (i128, u8) {
     (norm_mantissa, s6)
 }
 
-/// Check that `(coefficient, scale)` fits in the 96-bit decimal representation
-/// (`scale <= 28` and `-2^96 < coefficient < 2^96`), satisfying
-/// `to_decimal_correct`.
-///
-/// # Errors
-/// Returns [`AlignmentRefusal::DecimalRange`] when `scale > 28` or
-/// `|coefficient| >= 2^96`.
+#[doc = " Check that `(coefficient, scale)` fits in the 96-bit decimal representation"]
+#[doc = " (`scale <= 28` and `-2^96 < coefficient < 2^96`), satisfying"]
+#[doc = " `to_decimal_correct`."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns [`AlignmentRefusal::DecimalRange`] when `scale > 28` or"]
+#[doc = " `|coefficient| >= 2^96`."]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("to_decimal_correct")]
     project_decimal(r) == store_decimal(coefficient as int, scale as nat),
@@ -931,15 +930,15 @@ pub const fn to_decimal(coefficient: i128, scale: u8) -> Result<DecimalParts, Al
     })
 }
 
-/// `FOLD-SCALED`: exact signed 128-bit integer coefficient of
-/// `mantissa / 10^scale` at declared `target_scale <= 18`, satisfying
-/// `coefficient_correct`.
-///
-/// # Errors
-/// Returns [`AlignmentRefusal::OutsideDeclaredScale`] when `target_scale > 18`
-/// or when the trailing-zero-normalized value has more fractional digits than
-/// `target_scale`, and [`AlignmentRefusal::ScaledCoefficientOverflow`] when the
-/// exact aligned coefficient overflows `i128`.
+#[doc = " `FOLD-SCALED`: exact signed 128-bit integer coefficient of"]
+#[doc = " `mantissa / 10^scale` at declared `target_scale <= 18`, satisfying"]
+#[doc = " `coefficient_correct`."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Returns [`AlignmentRefusal::OutsideDeclaredScale`] when `target_scale > 18`"]
+#[doc = " or when the trailing-zero-normalized value has more fractional digits than"]
+#[doc = " `target_scale`, and [`AlignmentRefusal::ScaledCoefficientOverflow`] when the"]
+#[doc = " exact aligned coefficient overflows `i128`."]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("coefficient_correct")]
     project_coefficient(r) == coefficient_spec(target_scale as nat, mantissa as int, scale as nat),

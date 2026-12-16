@@ -1,4 +1,4 @@
-//! Cell-owned projection of classified facts into caller-visible values.
+#![doc = " Cell-owned projection of classified facts into caller-visible values."]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -206,7 +206,7 @@ impl<'store, E: SqlEngine> CellStore<'store, E> {
 }
 
 impl<E: SqlEngine> GovernedReadView<'_, E> {
-    /// Read one visible object; absent and withheld identities both yield `None`.
+    #[doc = " Read one visible object; absent and withheld identities both yield `None`."]
     pub fn object(
         &self,
         object_type: &str,
@@ -230,7 +230,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
         })?)
     }
 
-    /// List visible rows after `after` in deterministic id order.
+    #[doc = " List visible rows after `after` in deterministic id order."]
     pub fn list(
         &self,
         object_type: &str,
@@ -246,7 +246,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
         )
     }
 
-    /// Evaluate equality predicates exclusively against visible fields.
+    #[doc = " Evaluate equality predicates exclusively against visible fields."]
     pub fn query(
         &self,
         object_type: &str,
@@ -257,7 +257,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
         self.select(DisclosureRole::Read, object_type, filter, after, limit)
     }
 
-    /// Produce a batch for export; cell-resident rows and fields are withheld.
+    #[doc = " Produce a batch for export; cell-resident rows and fields are withheld."]
     pub fn export(
         &self,
         object_type: &str,
@@ -275,7 +275,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
         })
     }
 
-    /// Produce a remote mirror batch under its separate scope grant.
+    #[doc = " Produce a remote mirror batch under its separate scope grant."]
     pub fn mirror(
         &self,
         object_type: &str,

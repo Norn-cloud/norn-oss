@@ -1,5 +1,5 @@
-//! EXACT-RATIONAL-1: normalized, overflow-checked rational arithmetic.
-/// A normalized exact rational with bounded representation; never rounded.
+#![doc = " EXACT-RATIONAL-1: normalized, overflow-checked rational arithmetic."]
+#[doc = " A normalized exact rational with bounded representation; never rounded."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rational {
     pub(crate) numerator: i64,
@@ -7,27 +7,27 @@ pub struct Rational {
 }
 
 impl Rational {
-    /// Construct an exact rational. Zero denominators and representation overflow
-    /// return None, including results too large after cancellation.
+    #[doc = " Construct an exact rational. Zero denominators and representation overflow"]
+    #[doc = " return None, including results too large after cancellation."]
     #[must_use]
     pub fn new(numerator: i64, denominator: i64) -> Option<Self> {
         Self::normalize(i128::from(numerator), i128::from(denominator))
     }
 
-    /// Exact numerator of this normalized rational.
+    #[doc = " Exact numerator of this normalized rational."]
     #[must_use]
     pub const fn numerator(self) -> i64 {
         self.numerator
     }
 
-    /// Exact positive denominator of this normalized rational.
+    #[doc = " Exact positive denominator of this normalized rational."]
     #[must_use]
     pub const fn denominator(self) -> i64 {
         self.denominator
     }
 
-    /// Normalize an i128 fraction into the bounded representation.
-    /// Returns None for zero denominators or intermediate/representation overflow.
+    #[doc = " Normalize an i128 fraction into the bounded representation."]
+    #[doc = " Returns None for zero denominators or intermediate/representation overflow."]
     #[must_use]
     pub fn normalize(mut numerator: i128, mut denominator: i128) -> Option<Self> {
         if denominator == 0 {
@@ -73,13 +73,13 @@ impl Rational {
             i128::from(self.denominator).checked_mul(i128::from(rhs.denominator))?,
         )
     }
-    /// Exact addition, or None on representation overflow.
+    #[doc = " Exact addition, or None on representation overflow."]
     #[must_use]
     pub fn checked_add(self, rhs: Self) -> Option<Self> {
         self.add(rhs)
     }
 
-    /// Exact subtraction, or None on representation overflow.
+    #[doc = " Exact subtraction, or None on representation overflow."]
     #[must_use]
     pub fn checked_sub(self, rhs: Self) -> Option<Self> {
         Self::normalize(
@@ -92,13 +92,13 @@ impl Rational {
         )
     }
 
-    /// Exact multiplication, or None on representation overflow.
+    #[doc = " Exact multiplication, or None on representation overflow."]
     #[must_use]
     pub fn checked_mul(self, rhs: Self) -> Option<Self> {
         self.mul(rhs)
     }
 
-    /// Exact division; zero divisors and representation overflow return None.
+    #[doc = " Exact division; zero divisors and representation overflow return None."]
     #[must_use]
     pub fn checked_div(self, rhs: Self) -> Option<Self> {
         Self::normalize(
@@ -107,7 +107,7 @@ impl Rational {
         )
     }
 
-    /// Exact negation, or None when the positive numerator cannot be represented.
+    #[doc = " Exact negation, or None when the positive numerator cannot be represented."]
     #[must_use]
     pub fn checked_neg(self) -> Option<Self> {
         Self::normalize(
@@ -116,7 +116,7 @@ impl Rational {
         )
     }
 
-    /// Exact ordering by checked cross-products; never compares rounded values.
+    #[doc = " Exact ordering by checked cross-products; never compares rounded values."]
     #[must_use]
     #[expect(
         clippy::should_implement_trait,

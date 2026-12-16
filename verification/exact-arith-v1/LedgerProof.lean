@@ -1,20 +1,11 @@
 import DecimalProof
 import LedgerReference
 
-/-!
-# Production ledger scaled-integer arithmetic meets VAL-EXACT-1
-
-`Decimal` is the fresh Aeneas translation of the production file
-`crates/norn-ir/src/quantity_ledger/decimal.rs`. Ledger lowering
-(`quantity_ledger::expression`) calls these functions and only attaches an
-error code, path and message to a refusal. Each theorem covers every input.
--/
 
 namespace Norn.QuantityLedger
 open Aeneas Aeneas.Std Result
 open norn_checker_decimal
 
-/-- The written refusal a production refusal stands for. -/
 def ofRust : decimal.ScaledIntegerRefusal → LedgerRefusal
   | .ScaleLoss => .scaleLoss
   | .AlignmentMultiplierOverflow => .alignmentMultiplierOverflow
@@ -25,14 +16,10 @@ def ofRust : decimal.ScaledIntegerRefusal → LedgerRefusal
   | .MultiplicationScaleAboveMaximum s => .multiplicationScaleAboveMaximum s.val
   | .MultiplicationOverflow => .multiplicationOverflow
 
-/-- A production rescale result against the written one. -/
 def projRescale : core.result.Result Std.I128 decimal.ScaledIntegerRefusal → Except LedgerRefusal ℤ
   | .Ok v => .ok v.val
   | .Err e => .error (ofRust e)
 
-/-- A production amount result against the written unnormalized one: the
-    stored amount is the canonical form of the written result, and a refusal
-    is the written refusal. -/
 def Outcome :
     core.result.Result decimal.ScaledInteger decimal.ScaledIntegerRefusal →
       Except LedgerRefusal (ℤ × ℕ) → Prop
@@ -40,7 +27,6 @@ def Outcome :
   | .Err e, .error r => ofRust e = r
   | _, _ => False
 
-/-- An accepted production amount is the exact written value. -/
 theorem Outcome.value_eq {c : decimal.ScaledInteger} {u : ℤ} {s : ℕ}
     (h : Outcome (.Ok c) (.ok (u, s))) : ledgerValue c.unscaled.val c.scale.val = ledgerValue u s :=
   IsCanonicalForm.value_eq h
@@ -54,7 +40,6 @@ private theorem canonical_spec (v : decimal.ScaledInteger) :
 private theorem ii (z : ℤ) : InI128 z ↔ I128.min ≤ z ∧ z ≤ I128.max := by
   simp [InI128, I128.min, I128.max, I128.numBits]; omega
 
-/-- VAL-EXACT-1 correspondence for `rescale`, over every amount and `u8` target scale. -/
 theorem rescale_correct (v : decimal.ScaledInteger) (t : U8) :
     ∃ r, decimal.rescale v t = ok r ∧
       projRescale r = rescaleSpec v.unscaled.val v.scale.val t.val := by
@@ -96,7 +81,6 @@ theorem rescale_correct (v : decimal.ScaledInteger) (t : U8) :
               simpa [projRescale, rescaleSpec, hnot, ← hg, ← hpv, hzv, InI128] using hin
 
 set_option hygiene false in
-/-- The `Result` `?` of the extraction, in the Aeneas library. -/
 local macro "try_simp" "[" extra:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
   simp [core.result.Result.Insts.CoreOpsTry.branch,
     core.result.Result.Insts.CoreOpsTryTraitFromResidualResultInfallible.from_residual,
@@ -136,7 +120,6 @@ private theorem align_correct (a b : decimal.ScaledInteger) :
           simp only [projRescale] at p1 p2
           simp [projAlign, alignSpec, ← p1, ← p2, htv]
 
-/-- VAL-EXACT-1 correspondence for `checked_add`, over every pair of amounts. -/
 theorem checked_add_correct (a b : decimal.ScaledInteger) :
     ∃ r, decimal.checked_add a b = ok r ∧
       Outcome r (addSpec a.unscaled.val a.scale.val b.unscaled.val b.scale.val) := by
@@ -165,7 +148,6 @@ theorem checked_add_correct (a b : decimal.ScaledInteger) :
           simp only [addSpec, ← pr, projAlign, if_pos hin, Outcome]
           rw [← hzv]; exact hcan
 
-/-- VAL-EXACT-1 correspondence for `checked_sub`, over every pair of amounts. -/
 theorem checked_sub_correct (a b : decimal.ScaledInteger) :
     ∃ r, decimal.checked_sub a b = ok r ∧
       Outcome r (subSpec a.unscaled.val a.scale.val b.unscaled.val b.scale.val) := by
@@ -194,8 +176,6 @@ theorem checked_sub_correct (a b : decimal.ScaledInteger) :
           simp only [subSpec, ← pr, projAlign, if_pos hin, Outcome]
           rw [← hzv]; exact hcan
 
-/-- VAL-EXACT-1 correspondence for `checked_mul`, over every pair of amounts and
-    every `u8` maximum scale. -/
 theorem checked_mul_correct (a b : decimal.ScaledInteger) (m : U8) :
     ∃ r, decimal.checked_mul a b m = ok r ∧
       Outcome r (mulSpec a.unscaled.val a.scale.val b.unscaled.val b.scale.val m.val) := by
