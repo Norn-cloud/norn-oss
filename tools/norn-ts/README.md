@@ -17,6 +17,8 @@ and runtime cache paths (`XDG_CACHE_HOME`, `NORN_CHECKER_WASM_PKG`, `NORN_DEV_HO
 - `@norn/authoring/v2` (`src/v2/index.ts`): typed Core domain/object/rule/action/access/view/lexicon builders and nominal brands (see [v2 guide](../../crates/norn-authoring/README.md)).
 - `@norn/authoring/client` and `@norn/authoring/client/effect`: runtime client for `norn compile --client-out` modules.
 
+Configure the HTTP client with an absolute HTTPS base URL without credentials, query parameters or a fragment. Local development also accepts HTTP on `localhost`, `127.0.0.1` and `[::1]`. The transport requests redirect rejection. Custom fetch implementations must honor it.
+
 ### Capacity decision panel
 
 `mountCapacityDecisionPanel` from `src/client/decision-panel.ts` mounts an accessible plain-DOM review for a capacity result. Bind the goal's `target` to the action id, exact pinned object ids and integer input property. The caller maps the chosen schedule to its action input. The panel displays the forecast and Pareto options, asks the server to check a selected option, then requires a separate click to submit the first assignment. It never submits when a view updates or a schedule is selected. Stop it when its containing screen is disposed.

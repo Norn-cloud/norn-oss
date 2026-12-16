@@ -39,8 +39,8 @@ const viaHost: Send = (url, init) => Effect.runPromise(Effect.gen(function* () {
     const space = reply.indexOf(" ")
     return new Response(reply.slice(space + 1), { status: Number(reply.slice(0, space)), headers: { "content-type": "application/json" } })
   }))
-const hosted = hostedTransport("http://cell.local", viaHost)
-const offline: NornTransport = hostedTransport("http://cell.local", () => Promise.reject(new Error("offline")))
+const hosted = hostedTransport("https://cell.local", viaHost)
+const offline: NornTransport = hostedTransport("https://cell.local", () => Promise.reject(new Error("offline")))
 const dropped: NornTransport = { ...hosted, submit: () => Promise.reject(new Error("connection reset")) }
 const reconcile = actionCaller<{ ids: Record<string, string>; input: { counted: string } }, unknown>(
   "treasury.reconcile_count",

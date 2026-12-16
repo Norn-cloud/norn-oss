@@ -126,9 +126,10 @@ export function watchCapacity<Row>(
   let revision = 0
   const clear = (code: string) => {
     if (!active) return
-    revision++
+    const expected = ++revision
     invalidate()
-    receive(refused(code))
+    if (active && expected === revision) receive(refused(code))
+    return expected
   }
   if (!transport.watchView) {
     clear("decision.unsupported")
@@ -136,8 +137,8 @@ export function watchCapacity<Row>(
   }
   const stop = transport.watchView(view.viewId, () => {
     if (!active) return
-    clear("decision.refreshing")
-    const expected = revision
+    const expected = clear("decision.refreshing")
+    if (!active || expected !== revision) return
     Effect.runFork(Effect.map(Effect.promise(() => planCapacity(transport, view, goal)), result => {
       if (active && expected === revision) receive(result)
     }))

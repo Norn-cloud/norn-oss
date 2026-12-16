@@ -66,6 +66,8 @@ function render<Row, Id extends string, In, Out>(
   live.setAttribute("role", "status")
   live.setAttribute("aria-live", "polite")
   section.append(live)
+  if (submitting) section.append(text(document, "p", "Submitting first assignment…"))
+  if (submitMessage !== null) section.append(text(document, "p", submitMessage))
 
   if (result === null) {
     root.replaceChildren(section)
@@ -159,7 +161,6 @@ function render<Row, Id extends string, In, Out>(
       section.append(button)
     }
   }
-  if (submitMessage !== null) section.append(text(document, "p", submitMessage))
   root.replaceChildren(section)
 }
 
@@ -203,10 +204,11 @@ export function mountCapacityDecisionPanel<Row, Id extends string, In, Out>(
         draw()
         void state.submit(options.makeCall(schedule), state.proof).then(result => {
           if (!active) return
-          if (state !== checked) return
           submitting = false
-          checked = null
-          selected = null
+          if (state === checked) {
+            checked = null
+            selected = null
+          }
           submitMessage = result.ok ? `Submitted. Receipt ${result.receiptHash}.` : `Submission stopped (${result.refusal.code}).`
           options.onSubmit?.(result)
           draw()
@@ -225,8 +227,6 @@ export function mountCapacityDecisionPanel<Row, Id extends string, In, Out>(
     current = result
     selected = null
     checked = null
-    submitting = false
-    submitMessage = null
     draw()
   }
   const stop = options.history

@@ -72,9 +72,11 @@ export function trackCapacity<Row>(
   client: NornClient, view: ViewRead<string, Row>, goal: CapacityGoal<NoInfer<Row>>, history: ForecastHistory,
   receive: (result: DecisionResult, report: ForecastHistoryReport | null, archiveFailed: boolean) => void,
 ): () => void {
+  let disposed = false
   let generation = 0
   let queue = Promise.resolve()
   const stop = client.watchCapacity(view, goal, result => {
+    if (disposed) return
     const revision = ++generation
     if (!result.ok || result.certificate.forecast === null) {
       receive(result, null, false)
@@ -83,9 +85,15 @@ export function trackCapacity<Row>(
     const before = queue
     queue = Effect.runPromise(Effect.gen(function* () {
       yield* Effect.promise(() => before)
+      if (disposed) return
       const score = yield* Effect.result(Effect.tryPromise(() => recordCapacity(history, result.certificate)))
       if (generation === revision) receive(result, Result.isSuccess(score) ? score.success : null, Result.isFailure(score))
     }))
   })
-  return () => { generation++; stop() }
+  return () => {
+    if (disposed) return
+    disposed = true
+    generation++
+    stop()
+  }
 }

@@ -293,7 +293,7 @@ class HostResponseError extends Data.TaggedError("HostResponseError")<{ message:
 export function hostedTransport(base: string, send: Send = (url, init) => fetch(url, init)): NornTransport {
   const route = (actionId: string, verb = ""): string => `${base}/v2/actions/${encodeURIComponent(actionId)}${verb}`
   const post = <A>(url: string, body: unknown) => Effect.runPromise(Effect.gen(function* () {
-    const response = yield* Effect.promise(() => send(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }))
+    const response = yield* Effect.promise(() => send(url, { method: "POST", redirect: "error", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }))
     const answer: unknown = yield* Effect.promise(() => response.json())
     if (!response.ok && !(typeof answer === "object" && answer !== null && "ok" in answer)) {
       return yield* new HostResponseError({ message: `${url}: ${response.status}` })

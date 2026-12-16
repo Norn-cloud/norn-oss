@@ -23,6 +23,15 @@ function host(answers: ReadonlyArray<readonly [number, unknown]>) {
   const transport = createHttpTransport({ baseUrl: "https://host.test/", orgId: "o", environmentId: "e", headers: { authorization: "Bearer t" }, fetch, newIdempotencyKey: () => `k${++keys}` })
   return { sent, transport, client: createNornClient(transport, { newIdempotencyKey: () => `c${++keys}` }) }
 }
+test("HTTP transport rejects remote cleartext before requesting credentials", () => {
+  const options = { orgId: "o", environmentId: "e", headers: () => assert.fail("unexpected credentials") }
+  for (const baseUrl of ["http://host.test", "http://localhost.example", "http://localhost@host.test", "ftp://localhost"]) {
+    assert.throws(() => createHttpTransport({ ...options, baseUrl }), TypeError)
+  }
+  for (const baseUrl of ["http://localhost:3000", "http://127.0.0.1", "http://[::1]"]) {
+    assert.doesNotThrow(() => createHttpTransport({ ...options, baseUrl }))
+  }
+})
 const call = (counted: string): ReconcileCall => {
   const id = objectIdOf("treasury.CashCount").parse("c1")
   const amount = parseDecimal(counted)
@@ -282,4 +291,11 @@ test("capacity plans re-read governed evidence and preflight only the selected i
   changed()
   assert.equal(stopped, 1)
   assert.deepEqual(responses, ["decision.refreshing", "11", "decision.stale"])
+  const interrupted = live.watchCapacity(view, goal, answer => {
+    if (!answer.ok && answer.refusal.code === "decision.refreshing") disconnect()
+  })
+  changed()
+  await new Promise<void>(resolve => setTimeout(resolve, 0))
+  interrupted()
+  assert.equal(feed.sent.length, 1)
 })

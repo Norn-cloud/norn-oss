@@ -325,7 +325,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`hostedTransport`](src/client/index.ts#L293) | Function | `` NornTransport `` |
 | [`isMasked`](src/v2/hooks.ts#L72) | Variable | — |
 | [`maskedValue`](src/v2/hooks.ts#L62) | Variable | — |
-| [`mountCapacityDecisionPanel`](src/client/decision-panel.ts#L166) | Function | `` () => void `` |
+| [`mountCapacityDecisionPanel`](src/client/decision-panel.ts#L167) | Function | `` () => void `` |
 | [`objectDecoder`](src/client/index.ts#L203) | Variable | — |
 | [`objectIdOf`](src/client/index.ts#L49) | Variable | — |
 | [`parseDate`](src/client/index.ts#L59) | Variable | — |

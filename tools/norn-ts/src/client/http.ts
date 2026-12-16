@@ -12,7 +12,7 @@ export type CapacitySelection = {
 
 export type FetchLike = (
   url: string,
-  init: { readonly method: string; readonly headers: Record<string, string>; readonly body?: string },
+  init: { readonly redirect?: "error"; readonly method: string; readonly headers: Record<string, string>; readonly body?: string },
 ) => Promise<{ readonly status: number; readonly json: () => Promise<unknown> }>
 
 /** Optional fields: `limit`, `sort`, `filter`, `after`. */
@@ -80,8 +80,15 @@ export function createHttpTransport(options: HttpTransportOptions): NornTranspor
 }
 
 export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "environmentId">, scope: Record<string, string>): NornTransport {
-  const fetcher: FetchLike = options.fetch ?? globalThis.fetch
-  const base = options.baseUrl.replace(/\/+$/u, "")
+  const endpoint = new URL(options.baseUrl)
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname)
+  if (endpoint.username || endpoint.password || endpoint.href.includes("?") || endpoint.href.includes("#") ||
+      (endpoint.protocol !== "https:" && !(loopback && endpoint.protocol === "http:"))) {
+    throw new TypeError("Use an HTTPS base URL without credentials, query or fragment. HTTP is allowed only on loopback.")
+  }
+  const sendRequest: FetchLike = options.fetch ?? globalThis.fetch
+  const fetcher: FetchLike = (target, init) => sendRequest(target, { ...init, redirect: "error" })
+  const base = endpoint.href.replace(/\/+$/u, "")
   const newKey = options.newIdempotencyKey ?? (() => globalThis.crypto.randomUUID())
   const scoped = (path: string, query: ReadonlyArray<readonly [string, string]> = []): string => {
     const params = new URLSearchParams(scope)

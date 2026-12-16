@@ -28,6 +28,7 @@ function fixture() {
   const callback: { current?: (result: never) => void } = {}
   let checks = 0
   let submissions = 0
+  let acknowledgments = 0
   let runCheck: () => Promise<unknown> = async () => ready
   const forecast = {
     evidenceDigest: "a".repeat(64), through: 5, paths: [[1], [1], [1], [1], [1]],
@@ -62,12 +63,12 @@ function fixture() {
   }
   const action = { actionId: "demo.staff", input: { units: { kind: "int", lo: 0, hi: 10 } } }
   const stop = mountCapacityDecisionPanel({
-    root, client,
+    root, client, onSubmit: () => { acknowledgments++ },
     view: { viewId: "demo.attendance", rowCounts: { visitors: "demo.Person" } } as never,
     goal: goal as never, action: action as never, input: "units" as never,
     makeCall: (schedule: ReadonlyArray<number>) => ({ ids: { shift: "shift-1" }, input: { units: schedule[0] } }) as never,
   })
-  return { root, callback, certificate, checks: () => checks, submissions: () => submissions,
+  return { root, callback, certificate, acknowledgments: () => acknowledgments, checks: () => checks, submissions: () => submissions,
     setCheck: (check: () => Promise<unknown>) => { runCheck = check }, stop }
 }
 
@@ -92,8 +93,11 @@ test("capacity panel requires selecting, preflight, then explicit submission", a
   assert.equal(panel.checks(), 1)
   assert.equal(panel.submissions(), 0)
   buttons().find(button => button.textContent === "Confirm and submit first assignment")?.click()
+  panel.callback.current?.({ ok: false, refusal: { code: "decision.refreshing" } } as never)
+  assert.match(panel.root.text(), /Submitting first assignment/)
   await Promise.resolve()
   await Promise.resolve()
+  assert.equal(panel.acknowledgments(), 1)
   assert.equal(panel.submissions(), 1)
   assert.match(panel.root.text(), /Submitted. Receipt receipt-1/)
   panel.callback.current?.({ ok: false, refusal: { code: "decision.stale" } } as never)

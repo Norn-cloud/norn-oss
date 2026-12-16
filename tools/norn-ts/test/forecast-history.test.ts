@@ -1,4 +1,4 @@
-import { recordCapacity } from "../src/client/live-forecast.ts"
+import { recordCapacity, trackCapacity } from "../src/client/live-forecast.ts"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
 import {
@@ -153,4 +153,19 @@ test("live certificates score each origin once and preserve what was known befor
   assert.equal((await history.score(6, 22)).horizons[0]?.meanAbsoluteError, 4)
   await assert.rejects(recordCapacity(history, next))
   await assert.rejects(recordCapacity(history, { ...next, actor: "different" }))
+
+  const queued = certificate(7, "24", 10)
+  let reads = 0
+  const archive = Object.assign(new ForecastHistory(await identity(), new MemoryBackend()), {
+    read: async () => { reads++; return [] },
+  })
+  const stop = trackCapacity({
+    watchCapacity: (_view: unknown, _goal: unknown, receive: (result: unknown) => void) => {
+      receive({ ok: true, certificate: queued })
+      return () => {}
+    },
+  } as never, {} as never, {} as never, archive, () => assert.fail("disposed listener"))
+  stop()
+  await new Promise<void>(resolve => setTimeout(resolve, 0))
+  assert.equal(reads, 0)
 })
