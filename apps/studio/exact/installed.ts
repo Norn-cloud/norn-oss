@@ -79,6 +79,7 @@ export async function installedAction(send: Send, action: string, ids: Record<st
     if (!object(result)) throw Error("Unknown result")
     const reason = result.ok === false ? result.refusal : !response.ok ? result : null
     if (object(reason) && typeof reason.code === "string" && reason.code) {
+      if (reason.code === "action.receipt_unavailable") return { kind: "unknown" as const, code: reason.code }
       if (verb && reason.code === "commit.v2.replayed") continue
       return { kind: "refused" as const, code: reason.code }
     }
@@ -95,6 +96,7 @@ export async function openDrawer(send: Send, drawer: string, currency: string) {
   if (!/^[A-Za-z0-9_-]{1,36}$/.test(drawer) || !["USD", "EGP"].includes(currency))
     return { status: "invalid" }
   const result = await installedAction(send, "treasury.open_drawer", { drawer }, { currency }, "open-" + drawer)
+  if (result.kind === "unknown") return { status: "unconfirmedDetails" }
   if (result.kind === "refused") {
     if (result.code === "commit.v2.replay_mismatch") return { status: "conflict" }
     if (result.code.startsWith("authz.")) return { status: "denied" }

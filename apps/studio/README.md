@@ -44,11 +44,24 @@ root = Screen("receipts","Receipt review","indigo",[
 ```
 
 With a live preview, `bun run ui preview /path/to/receipts.openui` proposes a new
-dashboard for review. Save it in the app or use `bun run ui apply /path/to/receipts.openui 0`
-to create it directly. The saved URL is `/dashboards/receipts`. Use the current revision
+dashboard for review. Each accepted draft reserves its ID and one of the 24 slots
+in the shared SQLite catalog. Save or discard it in the app. A preview restart or
+build change clears pending drafts and releases their slots. After an abrupt exit,
+restart the preview to release stale reservations. To skip preview, use
+`bun run ui apply /path/to/receipts.openui 0` directly. The saved URL is `/dashboards/receipts`. Use the current revision
 on the next apply. A stale apply fails. Merge uses retained Loro history and checks
 the combined result before writing. The most recent 32 source revisions are retained.
-The stream sends complete screen projections. This is a local authoring loop.
+The stream sends complete admitted screen projections. This is a local authoring loop.
+A source-only edit advances the revision. Replaying the same source returns the
+current revision. The dashboard catalog works without the optional purchasing cell.
+Order-dependent blocks report unavailable until purchasing responds.
+
+If a saved projection or definition pin fails admission, the preview omits only
+that screen. `bun run ui inspect` lists its ID and revision as unavailable.
+`bun run ui verify` still fails on any incompatible entry. Review a replacement
+file with the same screen ID and run `bun run ui recover FILE REV` at the reported
+revision. Recovery requires fresh admission and starts a new merge history.
+Older bases cannot be merged into the recovered screen.
 
 ## Run the preview
 
@@ -146,7 +159,8 @@ It also runs these independent checks.
   starts empty and follows 21 events until there are no new states. It tracks three
   named pages, ordered drafts, current and stale ticket classes, and the number of
   other saved pages up to capacity 24. It includes refresh, restart and competing
-  saves. It compares the [live preview rules](scripts/screen-state.ts) to independent
+  saves that respect reserved slots. A separate trace retries a previously issued
+  ticket after dismissal and replacement. It compares the [live preview rules](scripts/screen-state.ts) to independent
   expectations and returns a shortest failing trace. Other pages can consume slots
   but have no identity in this model. Restart clears pending drafts by construction.
 - **Bounded checks.** Revision decisions cover parents 0–35 and both upper

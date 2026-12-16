@@ -23,22 +23,29 @@ function displaySteps(value: unknown): AutomationStep[] {
   })
 }
 
-export async function automationCatalog(send: Send, expected: string) {
+export async function automationCatalog(send: Send, expected: string, cursor: string) {
   if (!expected) throw Error("A signed-in workspace is required")
+  if (cursor !== "" && !text(cursor)) throw Error("Flow catalog cursor invalid")
   let identity: unknown
   try { identity = JSON.parse(expected) } catch { throw Error("Session changed") }
   if (!Array.isArray(identity) || identity.length !== 2 || !text(identity[0]) ||
       (identity[1] !== null && !text(identity[1]))) throw Error("Session changed")
   const { request, query, pin, active, confirm } = await workspace(send, "")
   if (identity[0] !== active.user || identity[1] !== active.org) throw Error("Session changed")
-  const list: unknown = JSON.parse(await request("/api/host/v1/definitions:list?kind=flow&limit=50&" + query))
-  if (!object(list) || !Array.isArray(list.items) || list.items.length > 50) throw Error("Flow catalog unavailable")
-  const summaries = list.items.map((item) => {
-    if (!object(item) || item.kind !== "flow" || !validFlowId(item.id) ||
+  const pageQuery = "kind=flow&limit=50" + (cursor === "" ? "" : "&cursor=" + encodeURIComponent(cursor)) + "&" + query
+  const page: unknown = JSON.parse(await request("/api/host/v1/definitions:list?" + pageQuery))
+  if (!object(page) || !Array.isArray(page.items) || page.items.length > 50 ||
+      (page.cursor !== null && !text(page.cursor)))
+    throw Error("Flow catalog unavailable")
+  if (typeof page.cursor === "string" && page.cursor === cursor) throw Error("Flow catalog cursor repeated")
+  const ids = new Set<string>()
+  const summaries = page.items.map((item) => {
+    if (!object(item) || item.kind !== "flow" || !validFlowId(item.id) || ids.has(item.id) ||
         (item.lifecycle !== "active" && item.lifecycle !== "retired") ||
         !safeInteger(item.version) || item.version < 1 || typeof item.canStart !== "boolean")
       throw Error("Flow catalog unavailable")
-    return { id:item.id, canStart:item.canStart, version:item.version, lifecycle:item.lifecycle, kind:item.kind }
+    ids.add(item.id)
+    return { id:item.id, canStart:item.canStart, version:item.version, lifecycle:item.lifecycle, kind:"flow" as const }
   })
   const flows: AutomationFlow[] = await Promise.all(summaries.map(async (item) => {
     const raw: unknown = JSON.parse(await request("/api/host/v1/definitions/" + item.id + "?" + query))
@@ -52,7 +59,7 @@ export async function automationCatalog(send: Send, expected: string) {
       version: flow.version, canStart: item.canStart, steps: displaySteps(flow.steps) }
   }))
   await confirm()
-  return { pin, flows }
+  return { pin, flows, next: page.cursor === null ? "" : page.cursor }
 }
 
 function decodeRun(raw: unknown): AutomationRun {

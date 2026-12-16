@@ -1,4 +1,5 @@
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { renameSync } from "node:fs"
 import { createParser } from "@openuidev/lang-core"
 import { chart, columns, heading, note, orders, review, row, screen } from "../exact/screens.ts"
@@ -90,7 +91,7 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
     maps = adapter.projectMaps(artifacts)
     ontology = adapter.projectOntology(artifacts)
 
-    const root = fixtureRoot.pathname
+    const root = fileURLToPath(fixtureRoot)
     const samplePin = JSON.stringify({ org: "sample-workspace", env: "local", user: "sample-reader", role: "member" })
     const files: string[] = []
     for await (const file of new Bun.Glob("objects/*.page.json").scan({ cwd: root })) files.push(file)

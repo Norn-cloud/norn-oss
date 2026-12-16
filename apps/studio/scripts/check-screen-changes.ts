@@ -3,6 +3,21 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { uiPack } from "./screen-admission.ts"
 
+export function validateScreenRun(exitCode:number | null, report:unknown) {
+  if (!report || typeof report !== "object") throw Error("Screen scenario returned no native report")
+  const result = report as { ok?:boolean; scenarios?:{startupError?:string;passed?:boolean;steps?:{passed:boolean}[]}[] }
+  const scenario = result.scenarios?.[0]
+  if (scenario?.startupError !== undefined) throw Error("Screen scenario native startupError")
+  if (!Array.isArray(scenario?.steps) || scenario.steps.length === 0)
+    throw Error("Screen scenario returned no steps")
+  if (exitCode !== 0 || !result.ok || !scenario.passed ||
+      !scenario.steps.every(step => step.passed === true)) {
+    const failed = scenario.steps.findIndex(step => step.passed !== true)
+    throw Error("Screen scenario failed at step " + (failed < 0 ? "unknown" : failed))
+  }
+  return scenario.steps.length
+}
+
 export function checkScreenChanges(dir: string) {
   const note = {kind:"note",place:"single",label:"Note",filter:"none",keys:[] as string[]}
   const table = {...note,kind:"orders",label:"",filter:"open"}
@@ -78,11 +93,11 @@ export function checkScreenChanges(dir: string) {
     writeFileSync(file, JSON.stringify({name:"screen-change",steps}),{mode:0o600})
     const run = Bun.spawnSync(["norn","test","--no-cache",file,"--source",join(uiPack(dir),"exact/screen-change.norn.ts"),
       "--org","local","--env","dev","--json"],{timeout:30000})
-    const report = JSON.parse(run.stdout.toString())
-    const scenario = report.scenarios?.[0]
-    if (run.exitCode !== 0 || !report.ok || !scenario?.passed || scenario.steps.length !== steps.length ||
-      !scenario.steps.every((s:{passed:boolean}) => s.passed === true)) throw Error("Screen scenario failed at step " +
-        scenario?.steps?.findIndex((s:{passed:boolean}) => !s.passed))
+    let report:unknown
+    try { report = JSON.parse(run.stdout.toString()) }
+    catch { throw Error("Screen scenario returned invalid native JSON") }
+    const checked = validateScreenRun(run.exitCode,report)
+    if (checked !== steps.length) throw Error("Screen scenario returned an incomplete step set")
     return {checked:steps.length,accepted,refused:steps.length-accepted}
   } finally { rmSync(temp,{recursive:true,force:true}) }
 }

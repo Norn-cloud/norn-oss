@@ -70,7 +70,7 @@ function operations(snapshot?: Snapshot): Result<"orderBook"> {
   } satisfies MetricValues
   return {
     connected: !!snapshot, local: preview, range,
-    overview, metrics: Object.entries(metrics).map(([id, metric]) => ({ id, ...metric })),
+    overview, metrics: snapshot ? Object.entries(metrics).map(([id, metric]) => ({ id, ...metric })) : [],
     ...workspaceNavigation(shell.spaces,"operations",preview,{
       purchases:{preview:{caption:snapshot ? usd(total) + " ordered" : "",values:[...orders].reverse().map(o => o.amount)}},
       balance:{badge:snapshot ? String(unpaid) : "",preview:{caption:snapshot ? usd(total - received) + " due" : "",values:open.map(o => o.amount-o.received)}},
@@ -159,6 +159,8 @@ function studioDatasets() {
 
 function studio(): Result<"catalog"> {
   return {
+    pillLimit:limits.pills,
+    work:operations(),
     ...workspaceNavigation(shell.spaces,"studio",preview,preview ? {
       datasets:{preview:{caption:"Rows per dataset",values:[orders.length,...examples.map(item => item.rows.length)]}},
       fields:{preview:{caption:facts.length + " order fields",values:[]}},
@@ -266,8 +268,8 @@ export function answer(name: string, args: readonly unknown[]) {
       typeof args[2] === "string" && typeof args[3] === "string" && exactHost() === "web")
     return fieldLineage(send, args[0], args[1], args[2], args[3]).then(result => result ? [result] : [])
   if (name === "automationCatalog" && preview) return []
-  if (name === "automationCatalog" && !preview && typeof args[0] === "string" && exactHost() === "web")
-    return automationCatalog(send, args[0]).then(result => [result])
+  if (name === "automationCatalog" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
+    return automationCatalog(send, args[0], args[1]).then(result => [result])
   if (name === "startAutomationRun" && !preview && typeof args[0] === "string" && typeof args[1] === "string" &&
       typeof args[2] === "string" && exactHost() === "web")
     return startAutomationRun(send, args[0], args[1], args[2])

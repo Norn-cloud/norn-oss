@@ -100,6 +100,8 @@ export function catalog(path: string, currentPolicy: typeof policy = policy) {
   const db = new Database(path, { create: true })
   db.exec(`PRAGMA busy_timeout=3000;
     CREATE TABLE IF NOT EXISTS screens(id TEXT PRIMARY KEY, rev INTEGER NOT NULL, body TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS screen_reservation(id TEXT PRIMARY KEY, ticket TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS screen_recovery(id TEXT PRIMARY KEY, floor INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS screen_source(id TEXT, rev INTEGER, snapshot BLOB NOT NULL, PRIMARY KEY(id,rev));
     CREATE TABLE IF NOT EXISTS screen_decision(id TEXT PRIMARY KEY, rev INTEGER NOT NULL, decision TEXT NOT NULL)`)
   type Stored = {id:string; rev:number; body:string; decision:string|null; recordedRev:number|null}
@@ -107,46 +109,61 @@ export function catalog(path: string, currentPolicy: typeof policy = policy) {
     LEFT JOIN screen_decision d ON d.id=s.id ORDER BY s.rowid LIMIT ${screenLimit+1}`)
   const known = new Map<string,{key:string; projection:string}>()
   let lastPolicy: ReturnType<typeof admission> | undefined
-  function inspect(recheck = false) {
+  function validate({id,rev,body,decision,recordedRev}:Stored, recheck = false) {
     const active = currentPolicy()
     if (active !== lastPolicy) {
       known.clear()
       lastPolicy = active
     }
+    if (recordedRev !== null && recordedRev !== rev) throw Error("Screen decision revision mismatch")
+    const snapshot = read.get(id,rev)
+    if (!snapshot || !Number.isSafeInteger(rev) || rev < 1 || rev > lastRevision) throw Error("Missing screen revision")
+    const key = hash([id,rev,body,decision,new Bun.CryptoHasher("sha256").update(snapshot.snapshot).digest("hex")])
+    const cached = known.get(id)
+    if (recheck || cached?.key !== key) {
+      const plan = compileSource(version(id,rev).getText("source").toString())
+      if (plan.id !== id || JSON.stringify(plan) !== body) throw Error("Screen source and projection disagree")
+      const prior = decision === null ? undefined : JSON.parse(decision)
+      if (decision !== null && (!prior?.facts || !prior.definitions)) throw Error("Invalid screen decision")
+      const base = prior ? prior.facts.base : rev - 1
+      const mode = prior ? prior.facts.mode : "apply"
+      const audit = active.check(plan, {base,parent:rev-1,revision:rev,mode})
+      const policyChanged = !!prior && prior.definitions.policy !== audit.definitions.policy
+      if (prior && (hash(prior.definitions) !== prior.facts.bindings ||
+        !/^[a-f0-9]{64}$/.test(prior.definitions.policy) ||
+        hash({...prior.definitions, policy:audit.definitions.policy}) !== audit.facts.bindings ||
+        (policyChanged && (!digestOnlyPolicies.has(prior.definitions.policy) || Object.hasOwn(prior.facts,"layout"))) ||
+        (!policyChanged && (prior.facts.title !== audit.facts.title || prior.facts.accent !== audit.facts.accent ||
+          hash(prior.facts.layout ?? null) !== hash(audit.facts.layout))) ||
+        prior.facts.revision !== rev || prior.facts.screen !== id || prior.facts.parent !== rev - 1 ||
+        prior.facts.content !== audit.facts.content || !/^sha256:[a-f0-9]{64}$/.test(prior.receipt)))
+        throw Error("Screen admission changed")
+      known.set(id,{key,projection:JSON.stringify(audit.projection)})
+      if (recheck) return { id, revision:rev, admission:audit, recorded:!!prior, policyChanged }
+      return {...audit.projection,revision:rev}
+    }
+    return {...JSON.parse(cached.projection),revision:rev}
+  }
+  function stored() {
     const rows = entries.all()
     if (rows.length > screenLimit) throw Error("Screen limit reached")
-    return rows.map(({id,rev,body,decision,recordedRev}) => {
-      if (recordedRev !== null && recordedRev !== rev) throw Error("Screen decision revision mismatch")
-      const snapshot = read.get(id,rev)
-      if (!snapshot || !Number.isSafeInteger(rev) || rev < 1 || rev > lastRevision) throw Error("Missing screen revision")
-      const key = hash([id,rev,body,decision,new Bun.CryptoHasher("sha256").update(snapshot.snapshot).digest("hex")])
-      const cached = known.get(id)
-      if (recheck || cached?.key !== key) {
-        const plan = compileSource(version(id,rev).getText("source").toString())
-        if (plan.id !== id || JSON.stringify(plan) !== body) throw Error("Screen source and projection disagree")
-        const prior = decision === null ? undefined : JSON.parse(decision)
-        if (decision !== null && (!prior?.facts || !prior.definitions)) throw Error("Invalid screen decision")
-        const base = prior ? prior.facts.base : rev - 1
-        const mode = prior ? prior.facts.mode : "apply"
-        const audit = active.check(plan, {base,parent:rev-1,revision:rev,mode})
-        const policyChanged = !!prior && prior.definitions.policy !== audit.definitions.policy
-        if (prior && (hash(prior.definitions) !== prior.facts.bindings ||
-          !/^[a-f0-9]{64}$/.test(prior.definitions.policy) ||
-          hash({...prior.definitions, policy:audit.definitions.policy}) !== audit.facts.bindings ||
-          (policyChanged && (!digestOnlyPolicies.has(prior.definitions.policy) || Object.hasOwn(prior.facts,"layout"))) ||
-          (!policyChanged && (prior.facts.title !== audit.facts.title || prior.facts.accent !== audit.facts.accent ||
-            hash(prior.facts.layout ?? null) !== hash(audit.facts.layout))) ||
-          prior.facts.revision !== rev || prior.facts.screen !== id || prior.facts.parent !== rev - 1 ||
-          prior.facts.content !== audit.facts.content || !/^sha256:[a-f0-9]{64}$/.test(prior.receipt)))
-          throw Error("Screen admission changed")
-        known.set(id,{key,projection:JSON.stringify(audit.projection)})
-        if (recheck) return { id, revision:rev, admission:audit, recorded:!!prior, policyChanged }
-        return {...audit.projection,revision:rev}
-      }
-      return {...JSON.parse(cached.projection),revision:rev}
+    return rows
+  }
+  function report() {
+    return stored().map(row => {
+      try { return validate(row) }
+      catch { return {id:row.id,revision:row.rev,unavailable:true} }
     })
   }
-  const list = () => inspect()
+  const list = () => report().filter(row => !row.unavailable)
+  const ids = () => stored().map(row => row.id)
+  const reservations = db.query<{id:string}, []>("SELECT id FROM screen_reservation")
+  const reserve = db.transaction((id:string,ticket:string) => {
+    const saved = ids()
+    if (saved.includes(id) || saved.length + reservations.all().length >= screenLimit) throw Error("Page conflict")
+    db.run("INSERT INTO screen_reservation VALUES(?,?)",[id,ticket])
+  })
+  const reset = () => { db.run("DELETE FROM screen_reservation") }
   const read = db.query<{snapshot: Uint8Array}, [string,number]>("SELECT snapshot FROM screen_source WHERE id=? AND rev=?")
   function version(id: string, rev: number) {
     const doc = new LoroDoc()
@@ -154,18 +171,29 @@ export function catalog(path: string, currentPolicy: typeof policy = policy) {
     if (old) doc.import(old.snapshot)
     return doc
   }
-  const apply = db.transaction((source: string, expected: number, merge = false) => {
+  const apply = db.transaction((source: string, expected: number, merge = false, recover = false) => {
     let s = compileSource(source)
-    const screens = list()
-    const current = screens.find(page => page.id === s.id)?.revision ?? 0
-    const available = expected === current || (Number.isSafeInteger(expected) && expected > 0 && !!read.get(s.id, expected))
-    const decide = (same:boolean) => revisionStep(current,expected,merge,available,screens.length,same)
+    const screens = stored()
+    const pending = reservations.all()
+    if (pending.some(r => r.id === s.id)) throw Error("Page reserved for preview")
+    const row = screens.find(page => page.id === s.id)
+    const current = row?.rev ?? 0
+    if (recover) {
+      if (!row || current !== expected || merge || current < 1) throw Error("Recovery requires the current revision")
+      let unavailable = false
+      try { validate(row,true) } catch { unavailable = true }
+      if (!unavailable) throw Error("Screen is already available")
+    } else if (row) validate(row)
+    const floor = db.query<{floor:number},[string]>("SELECT floor FROM screen_recovery WHERE id=?").get(s.id)?.floor ?? 1
+    const available = expected === current || (Number.isSafeInteger(expected) && expected >= floor && !!read.get(s.id, expected))
+    const decide = (same:boolean) => revisionStep(current,expected,merge,available,screens.length+pending.length,same)
     switch (decide(false)) {
       case "invalid": throw Error("Invalid expected revision")
       case "conflict": throw Error("Revision conflict. Current revision is " + current)
       case "full": throw Error("Screen limit reached")
     }
-    const doc = version(s.id, expected)
+    const doc = recover ? new LoroDoc() : version(s.id, expected)
+    const priorSource = current === expected ? doc.getText("source").toString() : version(s.id,current).getText("source").toString()
     doc.getText("source").update(source)
     doc.commit()
     if (current !== expected) {
@@ -176,13 +204,13 @@ export function catalog(path: string, currentPolicy: typeof policy = policy) {
       if (merged.id !== s.id) throw Error("Merged screen identity changed")
       s = merged
     }
-    const body = JSON.stringify(s)
-    const same = current && db.query("SELECT 1 FROM screens WHERE id=? AND body=?").get(s.id, body)
-    const step = decide(!!same)
+    const same = !recover && row?.body === JSON.stringify(s) && priorSource === doc.getText("source").toString()
+    const step = decide(same)
     if (step === "retry") return { id:s.id, revision:current }
     if (step !== "write") throw Error("Revision limit reached")
     const rev = current + 1
     const {projection,...decision} = currentPolicy().check(s, {base:expected,parent:current,revision:rev,mode:merge ? "merge" : "apply"})
+    if (recover) db.run("INSERT OR REPLACE INTO screen_recovery VALUES(?,?)",[s.id,rev])
     db.run("INSERT INTO screens VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev, body=excluded.body", [s.id, rev, JSON.stringify(projection)])
     db.run("INSERT OR REPLACE INTO screen_decision VALUES(?,?,?)", [s.id, rev, JSON.stringify(decision)])
     db.run("INSERT INTO screen_source VALUES(?,?,?)", [s.id, rev, doc.export({ mode: "snapshot" })])
@@ -190,11 +218,23 @@ export function catalog(path: string, currentPolicy: typeof policy = policy) {
     return { id: s.id, revision: rev }
   })
   function source(id: string) {
-    const current = list().find(s => s.id === id)
-    if (!current || !read.get(id, current.revision)) throw Error("Source unavailable")
-    return version(id, current.revision).getText("source").toString()
+    const current = stored().find(row => row.id === id)
+    if (!current) throw Error("Source unavailable")
+    validate(current)
+    return version(id,current.rev).getText("source").toString()
   }
-  return { list, source, apply: apply.immediate, verify: () => inspect(true), close: () => db.close() }
+  const finish = db.transaction((id:string,ticket:string,code?:string) => {
+    const removed = db.run("DELETE FROM screen_reservation WHERE id=? AND ticket=?",[id,ticket])
+    if (removed.changes !== 1) throw Error("Page changed")
+    if (code !== undefined) {
+      if (compileSource(code).id !== id) throw Error("Page changed")
+      apply(code,0)
+    }
+  })
+  return { list, ids, report, source, reserve:reserve.immediate, finish:finish.immediate, reset,
+    apply:(code:string,expected:number,merge = false) => apply.immediate(code,expected,merge),
+    recover:(code:string,expected:number) => apply.immediate(code,expected,false,true),
+    verify:() => stored().map(row => validate(row,true)), close:() => db.close() }
 }
 
 export function changes(path: string, list: () => unknown, updates: EventTarget) {
@@ -355,6 +395,7 @@ async function serve(dir: string, path: string, source?: string) {
   type Draft = {id:string; code:string; ticket:string; plan:ReturnType<typeof compileSource>}
   let drafts: Draft[] = []
   const live = source ? await livePreview(root, resolve(source), () => {
+    db.reset()
     drafts = []
     updates.dispatchEvent(new Event("change"))
   }) : null
@@ -366,15 +407,15 @@ async function serve(dir: string, path: string, source?: string) {
   const host = "127.0.0.1:8765"
   function list() {
     const saved = db.list()
-    drafts = draftStep(saved.map(page => page.id),drafts,{kind:"refresh"}).drafts
     return [...saved, ...drafts.map(d => ({...d.plan,revision:1,ticket:d.ticket}))]
   }
   function preview(code: string) {
     const {projection:plan} = activePolicy().check(compileSource(code))
-    const next = draftStep(db.list().map(page => page.id),drafts,
-      {kind:"preview",draft:{id:plan.id,code,plan,ticket:crypto.randomUUID()}})
-    drafts = next.drafts
+    const draft = {id:plan.id,code,plan,ticket:crypto.randomUUID()}
+    const next = draftStep(db.ids(),drafts,{kind:"preview",draft})
     if (!next.accepted) throw Error("Page conflict")
+    db.reserve(draft.id,draft.ticket)
+    drafts = next.drafts
     updates.dispatchEvent(new Event("change"))
     return {id:plan.id,title:plan.title,revision:1}
   }
@@ -402,11 +443,11 @@ async function serve(dir: string, path: string, source?: string) {
             return Response.json(preview(input.source))
           if (typeof input.save !== "boolean" || Object.keys(input).sort().join() !== "id,save,ticket")
             throw Error("Page changed")
-          const next = draftStep(db.list().map(page => page.id),drafts,
+          const next = draftStep(db.ids(),drafts,
             {kind:input.save ? "save" : "dismiss",id:input.id,ticket:input.ticket})
-          if (next.save) db.apply(next.save.code, 0)
-          drafts = next.drafts
           if (!next.accepted) throw Error("Page changed")
+          db.finish(input.id,input.ticket,next.save?.code)
+          drafts = next.drafts
           updates.dispatchEvent(new Event("change"))
           return Response.json({status:input.save ? "saved" : "dismissed"})
         } catch { return new Response(null,{status:409}) }
@@ -472,6 +513,10 @@ async function serve(dir: string, path: string, source?: string) {
       return new Response(null, { status: 404 })
     },
   })
+  if (live) {
+    db.reset()
+    process.once("exit",() => { if (drafts.length) db.reset() })
+  }
   console.log(server.url.href)
 }
 
@@ -508,7 +553,8 @@ function main([cmd, file, db, rev, ...extra]: string[]) {
       process.stdout.write(catalog(db).source(file))
       return
     }
-    if (cmd === "inspect" && !db) return catalog(file).list()
+    if (cmd === "inspect" && !db) return catalog(file).report()
+    if (cmd === "recover" && db && rev && /^[1-9][0-9]*$/.test(rev)) return catalog(db).recover(loadSource(file),Number(rev))
     if (cmd === "live" && db && rev) return serve(file, db, rev)
     if (cmd === "serve" && db && !rev) return serve(file, db)
     if ((cmd === "apply" || cmd === "merge" || cmd === "follow") && db && rev && /^(0|[1-9]\d*)$/.test(rev)) {
@@ -516,7 +562,7 @@ function main([cmd, file, db, rev, ...extra]: string[]) {
       return catalog(db).apply(loadSource(file), Number(rev), cmd === "merge")
     }
   }
-  throw Error("Usage: exact-ui.ts check FILE | apply|merge|follow FILE DB EXPECTED_REV | inspect DB | verify DB | serve DIST DB | live HOME DB SOURCE")
+  throw Error("Usage: exact-ui.ts check FILE | apply|merge|recover|follow FILE DB EXPECTED_REV | inspect DB | verify DB | serve DIST DB | live HOME DB SOURCE")
 }
 
 if (import.meta.main) try {

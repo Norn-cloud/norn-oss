@@ -19,7 +19,9 @@ export type Request<T extends Ticket> =
 
 export function draftStep<T extends Ticket>(saved: readonly string[], pending: readonly T[], request: Request<T>) {
   const ids = new Set(saved)
-  const drafts = pending.filter(d => !ids.has(d.id)).slice(0, screenLimit - saved.length)
+  const drafts = [...pending]
+  if (saved.length + drafts.length > screenLimit || drafts.some(d => ids.has(d.id)))
+    throw Error("Inconsistent draft reservations")
   if (request.kind === "refresh") return { drafts, accepted:true }
   if (request.kind === "preview") {
     const { draft } = request

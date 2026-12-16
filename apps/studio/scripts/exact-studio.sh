@@ -41,9 +41,9 @@ case "$mode" in
           exit 0 ;;
         source) [[ $# == 2 ]] && exec bun "$cli" source "$2" "$db" ;;
         inspect|verify) [[ $# == 1 ]] && exec bun "$cli" "$1" "$db" ;;
-        apply|merge|follow) [[ $# == 3 ]] && exec bun "$cli" "$1" "$2" "$db" "$3" ;;
+        apply|merge|recover|follow) [[ $# == 3 ]] && exec bun "$cli" "$1" "$2" "$db" "$3" ;;
       esac
-      echo "Usage: $0 ui check FILE | preview FILE | enable-cell | source ID | inspect | verify | apply FILE REV | merge FILE REV | follow FILE REV" >&2
+      echo "Usage: $0 ui check FILE | preview FILE | enable-cell | source ID | inspect | verify | apply FILE REV | merge FILE REV | recover FILE REV | follow FILE REV" >&2
       exit 2
     fi
     ;;
@@ -245,9 +245,40 @@ bun exact.mjs contract types app.contract -o app.contract.d.ts
 if [[ "$mode" == release ]]; then
   bun "$checkout/host/web-js/build.mjs" "$PWD" --production --out "$work/dist"
   test -s "$work/dist/index.html"
-  mkdir -p "$(dirname "$output")"
-  rm -rf -- "$output"
-  mv "$work/dist" "$output"
+  release_parent=$(dirname "$output")
+  mkdir -p "$release_parent"
+  release_stage=$(mktemp -d "$release_parent/.exact-stage.XXXXXXXX")
+  release_backup="$release_parent/.exact-backup.$$"
+  release_has_backup=0
+  cleanup_release() {
+    if (( release_has_backup )) && [[ -e "$release_backup" || -L "$release_backup" ]]; then
+      if [[ ! -e "$output" && ! -L "$output" ]]; then
+        mv "$release_backup" "$output" || true
+      else
+        rm -rf -- "$release_backup"
+      fi
+    fi
+    [[ -z "$release_stage" || ! -d "$release_stage" ]] || rm -rf -- "$release_stage"
+  }
+  trap cleanup_release EXIT
+  cp -a "$work/dist/." "$release_stage/"
+  test -s "$release_stage/index.html"
+  if [[ -e "$output" || -L "$output" ]]; then
+    [[ ! -e "$release_backup" && ! -L "$release_backup" ]] || { echo "Release backup path already exists" >&2; exit 1; }
+    mv "$output" "$release_backup"
+    release_has_backup=1
+  fi
+  if ! mv "$release_stage" "$output"; then
+    if (( release_has_backup )); then
+      mv "$release_backup" "$output"
+      release_has_backup=0
+    fi
+    echo "Could not promote the staged Exact release" >&2
+    exit 1
+  fi
+  release_stage=""
+  if (( release_has_backup )); then rm -rf -- "$release_backup"; release_has_backup=0; fi
+  trap - EXIT
   exit 0
 fi
 bun exact.mjs web-build

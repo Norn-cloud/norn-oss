@@ -6,7 +6,7 @@ import { present } from "../exact/screens.ts"
 import { collectionOptions, fixedOptions, requirePresentation, uiLimits } from "../exact/cardinality.ts"
 import { choice, navigation } from "../exact/navigation.ts"
 import { exploreOntology, objectTone } from "../exact/ontology.ts"
-import { openDrawer, purchaseSnapshot, purchasingRead, scopedPath } from "../exact/installed.ts"
+import { installedAction, openDrawer, purchaseSnapshot, purchasingRead, scopedPath } from "../exact/installed.ts"
 import { evidence, fieldLineage, installedMaps, installedObjects, installedOntology, objectLinks, objectTimeline, projectOntology, proposeDashboard, reply } from "../exact/objects.ts"
 import { proposalCards, recordCards } from "../worker/record-cards.ts"
 
@@ -367,6 +367,11 @@ test("v2 commits need a receipt, recovery keeps the intent and a failed read can
   expect(refused).toEqual({ status: "conflict" })
   const unknown = await openDrawer(async () => Response.json({ code: "internal.detail" }, { status: 409 }), "X", "USD")
   expect(unknown).toEqual({ status: "refused" })
+  const unavailable = await openDrawer(async () => Response.json({ ok: false, refusal: { code: "action.receipt_unavailable" } }, { status: 503 }), "X", "USD")
+  expect(unavailable).toEqual({ status: "unconfirmedDetails" })
+  await expect(installedAction(async () => Response.json({ ok: false, refusal: { code: "action.receipt_unavailable" } }, { status: 503 }),
+    "purchasing.set_flag", { order: "ORD-1" }, { flagged: true }, "intent-1"))
+    .resolves.toEqual({ kind: "unknown", code: "action.receipt_unavailable" })
 })
 
 test("record prompts stay local and OpenUI links are inert", async () => {
@@ -379,6 +384,16 @@ test("record prompts stay local and OpenUI links are inert", async () => {
   expect(cards.map(b => b.kind)).toEqual(["Sources", "Link"])
   expect(cards[1]?.target).toBe("Lineage")
   expect(recordCards("unknown").status).toBe(400)
+})
+
+test("explicit payment status counts request the status view instead of payment lineage", async () => {
+  let request = ""
+  const cards = await reply(async path => {
+    request = path
+    return recordCards(new URL(path, "https://studio.example.invalid").searchParams.get("view")!)
+  }, "Compare status counts for payments")
+  expect(request).toBe("/api/agent/record-cards?view=status")
+  expect(cards.map(card => card.kind)).toContain("Distribution")
 })
 
 test("a guarded draft renders the returned verdict, never an install command or model-authored component", async () => {

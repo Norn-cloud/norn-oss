@@ -97,7 +97,8 @@ test("catalog checks the merged source, saves atomically and refuses altered pro
     expect(db.list()[0].blocks[0].keys).toEqual(["received","unpaid"])
     const raw = new Database(file)
     try { raw.run("UPDATE screens SET body=replace(body,'Cash position','Forged')") } finally { raw.close() }
-    expect(() => db.list()).toThrow("source and projection disagree")
+    expect(db.list()).toEqual([])
+    expect(() => db.verify()).toThrow("source and projection disagree")
   } finally { db.close(); rmSync(tmp,{recursive:true,force:true}) }
 })
 
@@ -153,11 +154,14 @@ test("failed snapshot persistence rolls back the projection and decision, stale 
     const changed = JSON.parse(prior.decision)
     changed.facts.layout[0].keys = ["received"]
     raw.run("UPDATE screen_decision SET decision=?",[JSON.stringify(changed)])
-    expect(() => db.list()).toThrow("Screen admission changed")
+    expect(db.list()).toEqual([])
+    expect(() => db.verify()).toThrow("Screen admission changed")
     raw.run("UPDATE screen_decision SET rev=1")
-    expect(() => db.list()).toThrow("decision revision mismatch")
+    expect(db.list()).toEqual([])
+    expect(() => db.verify()).toThrow("decision revision mismatch")
     raw.run("UPDATE screen_decision SET rev=2,decision='null'")
-    expect(() => db.list()).toThrow("Invalid screen decision")
+    expect(db.list()).toEqual([])
+    expect(() => db.verify()).toThrow("Invalid screen decision")
   } finally { raw.close(); db.close(); rmSync(tmp,{recursive:true,force:true}) }
 })
 
@@ -186,7 +190,57 @@ test("replacing the active policy invalidates previously rendered catalog entrie
     db.apply(original,0)
     expect(db.list()).toHaveLength(1)
     active = {...active,check:() => { throw Error("Rejected by next generation") }}
-    expect(() => db.list()).toThrow("Rejected by next generation")
+    expect(db.list()).toEqual([])
+    expect(() => db.verify()).toThrow("Rejected by next generation")
     expect(() => db.apply(original.replace('"Collections"','"Cash position"'),1)).toThrow("Rejected by next generation")
   } finally { db.close() }
 })
+
+test("one incompatible screen is quarantined and recovered without blocking its neighbors", () => {
+  const tmp = mkdtempSync(join(tmpdir(),"screen-isolation-"))
+  const file = join(tmp,"catalog.sqlite")
+  const db = catalog(file)
+  const raw = new Database(file)
+  try {
+    const other = original.replace('"collections"','"other"')
+    db.apply(original,0)
+    db.apply(other,0)
+    raw.run("UPDATE screens SET body='invalid' WHERE id='collections'")
+    expect(db.list().map(row => row.id)).toEqual(["other"])
+    expect(db.report()[0]).toEqual({id:"collections",revision:1,unavailable:true})
+    expect(() => db.verify()).toThrow("projection disagree")
+    expect(() => db.source("collections")).toThrow()
+    expect(() => db.apply(original,1)).toThrow()
+    const edited = other.replace("  row(","    row(")
+    expect(db.apply(edited,1).revision).toBe(2)
+    expect(db.source("other")).toBe(edited)
+    expect(db.apply(edited,2).revision).toBe(2)
+    expect(() => db.recover(other,2)).toThrow("already available")
+    expect(() => db.recover(original,2)).toThrow("current revision")
+    expect(() => db.recover(original.replace('"due"','"secret"'),1)).toThrow()
+    expect(db.recover(original,1).revision).toBe(2)
+    expect(() => db.apply(original,1,true)).toThrow("Revision conflict")
+    expect(db.verify().length).toBe(2)
+  } finally { raw.close(); db.close(); rmSync(tmp,{recursive:true,force:true}) }
+},15000)
+
+test("a second writer cannot take a draft's name or reserved slot and failed saves roll back", () => {
+  const tmp = mkdtempSync(join(tmpdir(),"screen-slot-"))
+  const file = join(tmp,"catalog.sqlite")
+  const preview = catalog(file), writer = catalog(file)
+  try {
+    preview.reserve("collections","first")
+    expect(() => writer.apply(original,0)).toThrow("reserved")
+    preview.finish("collections","first")
+    preview.reserve("collections","second")
+    for (let i=0;i<23;i++) preview.reserve("board-"+i,"slot-"+i)
+    expect(() => writer.apply(original.replace('"collections"','"other"'),0)).toThrow("limit reached")
+    expect(() => preview.finish("collections","first",original)).toThrow("Page changed")
+    expect(() => preview.finish("collections","second",original.replace('"due"','"secret"'))).toThrow()
+    expect(() => writer.apply(original,0)).toThrow("reserved")
+    preview.finish("collections","second",original)
+    expect(writer.source("collections")).toBe(original)
+    preview.finish("board-0","slot-0")
+    expect(writer.apply(original.replace('"collections"','"other"'),0).revision).toBe(1)
+  } finally { writer.close(); preview.close(); rmSync(tmp,{recursive:true,force:true}) }
+},15000)

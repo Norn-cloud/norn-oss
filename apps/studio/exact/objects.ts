@@ -176,14 +176,27 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
     }
   }
 
+  const interfaceMemo = new Map<string, Record<string, unknown>[]>()
   const interfaceParts = (id: string, seen = new Set<string>()): Record<string, unknown>[] => {
     if (seen.has(id)) throw Error("Circular ontology interface")
+    const cached = interfaceMemo.get(id)
+    if (cached) return cached
     const contract = definitions.get(id)
     if (!contract) throw Error("Missing ontology interface")
     const next = new Set(seen).add(id)
     const parents = contract.extends === undefined ? [] : Array.isArray(contract.extends) ? contract.extends : [contract.extends]
     if (!parents.every(ontologyName)) throw Error("Invalid ontology inheritance")
-    return [...parents.flatMap(parent => interfaceParts(parent, next)), contract]
+    const parts = new Map<string, Record<string, unknown>>()
+    for (const parent of parents) for (const part of interfaceParts(parent, next)) parts.set(String(part.name), part)
+    parts.set(id, contract)
+    const result = [...parts.values()]
+    interfaceMemo.set(id, result)
+    return result
+  }
+  const interfaceClosure = (ids: string[]) => {
+    const parts = new Map<string, Record<string, unknown>>()
+    for (const id of ids) for (const part of interfaceParts(id)) parts.set(String(part.name), part)
+    return [...parts.values()]
   }
   const objectAncestors = (id: string, seen = new Set<string>()): string[] => {
     if (seen.has(id)) throw Error("Circular ontology object inheritance")
@@ -198,7 +211,7 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
     const ancestors = objectAncestors(String(spec.name))
     const allInterfaces = [...new Set([...ancestors.flatMap(parent => (objectTypes.get(parent)?.spec.implements ?? []) as string[]), ...implemented])]
     const inherited = [...ancestors.flatMap(parent => (objectTypes.get(parent)?.spec.properties ?? []) as unknown[]),
-      ...allInterfaces.flatMap(id => interfaceParts(id).flatMap(part => (part.properties ?? []) as unknown[]))]
+      ...interfaceClosure(allInterfaces).flatMap(part => (part.properties ?? []) as unknown[])]
     const own = (spec.properties ?? []) as unknown[]
     const fields = new Map<string, OntologyField>()
     for (const raw of [...inherited, ...own]) {
@@ -213,7 +226,7 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
     const ancestors = objectAncestors(String(spec.name))
     const allInterfaces = [...new Set([...ancestors.flatMap(parent => (objectTypes.get(parent)?.spec.implements ?? []) as string[]), ...implemented])]
     const inherited = [...ancestors.flatMap(parent => (objectTypes.get(parent)?.spec.links ?? []) as unknown[]),
-      ...allInterfaces.flatMap(id => interfaceParts(id).flatMap(part => (part.links ?? []) as unknown[]))]
+      ...interfaceClosure(allInterfaces).flatMap(part => (part.links ?? []) as unknown[])]
     const own = (spec.links ?? []) as unknown[]
     const links = new Map<string, { id: string; target: string; description: string }>()
     for (const raw of [...inherited, ...own]) {
@@ -259,7 +272,8 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
 
   const types = [...objectTypes.entries()].map(([id, { artifact, spec }]): OntologyType => {
     const implemented = [...new Set([...objectAncestors(id).reverse().flatMap(parent => (objectTypes.get(parent)?.spec.implements ?? []) as string[]), ...(spec.implements ?? []) as string[]])]
-    const parts = implemented.flatMap(name => interfaceParts(name))
+    const parts = interfaceClosure(implemented)
+    const effectiveInterfaces = parts.map(part => String(part.name))
     const name = artifact.name
     const description = typeof spec.description === "string" ? spec.description :
       parts.map(part => typeof part.description === "string" ? part.description : "").filter(Boolean).join(" ")
@@ -275,7 +289,7 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
     return {
       id, label: humanizeType(id), description, namespace: id.split(".")[0]!,
       sourceDomain: domainNames.join(", "), owner: ownerLink?.target ?? "", manager: managerLink?.target ?? "",
-      fieldCount: fields.length, fields, interfaces: [...implemented],
+      fieldCount: fields.length, fields, interfaces: effectiveInterfaces,
       incoming: [],
       outgoing: links.map(link => toRelation(link, link.target)).sort((a, b) => a.label.localeCompare(b.label)),
       mappings: mapped.get(id) ?? [],
@@ -538,7 +552,8 @@ export async function fieldLineage(send: (path: string, init: RequestInit) => Pr
 
 export async function reply(send: (path: string, init: RequestInit) => Promise<Response>, question: string) {
   const q = question.trim().toLowerCase()
-  const view = /source|lineage|where|why|paid|receipt|payment|deposit|balance/.test(q) ? "lineage"
+  const view = /\b(?:status|state)\s+counts?\b|\bcounts?\s+by\s+(?:status|state)\b/.test(q) ? "status"
+    : /source|lineage|where|why|paid|receipt|payment|deposit|balance/.test(q) ? "lineage"
     : /how many|status|compare|breakdown|distribution/.test(q) ? "status"
     : /histor|when|version/.test(q) ? "history" : /rule|transition/.test(q) ? "rules"
     : /summar|overview|detail|field|show|tell me/.test(q) ? "overview" : ""

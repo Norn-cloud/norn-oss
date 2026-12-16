@@ -550,7 +550,9 @@ async function checkPreview(url: string) {
     await page.getByTestId("screen-revision-1").waitFor()
     const linked = await page.context().newPage()
     try {
+      await linked.route(ordersEndpoint, route => route.fulfill({status:503,body:"Unavailable"}))
       await linked.goto(url + "dashboards/collections")
+      await linked.getByText("Purchasing data unavailable",{exact:true}).first().waitFor()
       await linked.getByTestId("screen-revision-1").waitFor()
       await linked.reload()
       await linked.getByTestId("screen-revision-1").waitFor()
@@ -664,6 +666,16 @@ async function checkPreview(url: string) {
     await page.getByTestId("screen-revision-1").waitFor()
     await text("Weekly review").waitFor()
     await capture("columns")
+    const compact = await browser.newPage({viewport:{width:720,height:900}})
+    try {
+      await compact.route(ordersEndpoint, route => route.fulfill({status:503,body:"Unavailable"}))
+      await compact.goto(url + "dashboards/second")
+      await compact.getByText("Weekly review",{exact:true}).waitFor()
+      await compact.getByTestId("switch-spaces").click()
+      await compact.getByTestId("shortcut-dashboard-second").waitFor()
+      await compact.getByTestId("shortcut-dashboard-collections").click()
+      await compact.getByTestId("screen-revision-2").waitFor()
+    } finally { await compact.close() }
     if (pack) {
       const follower = Bun.spawn([...cli, "follow", file, db, "1"], { stdout: "pipe", stderr: "pipe" })
       const output = follower.stdout.getReader()

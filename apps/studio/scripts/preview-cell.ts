@@ -5,6 +5,24 @@ import { join } from "node:path"
 import { start } from "./local-cell-process.ts"
 
 type PurchasingCell = Awaited<ReturnType<typeof start>>
+export function createSnapshotFanout<T>(encode:(snapshot:T)=>Uint8Array) {
+  const subscribers = new Set<ReadableStreamDefaultController<Uint8Array>>()
+  function publish(snapshot:T) {
+    const update = encode(snapshot)
+    for (const listener of subscribers) {
+      try { listener.enqueue(update) } catch { subscribers.delete(listener) }
+    }
+  }
+  return {
+    add: (listener:ReadableStreamDefaultController<Uint8Array>) => subscribers.add(listener),
+    remove: (listener:ReadableStreamDefaultController<Uint8Array>) => subscribers.delete(listener),
+    publish,
+    disconnect() {
+      for (const listener of subscribers) listener.error(Error("Purchasing read-back unavailable"))
+      subscribers.clear()
+    },
+  }
+}
 function buyer(cell: PurchasingCell) {
   return (path: string, init: RequestInit) => fetch(cell.base + scopedPath(path,"orgId=local&environmentId=dev"), {
     ...init, redirect: "error", signal: AbortSignal.timeout(6000),
@@ -40,10 +58,10 @@ export async function provisionOrders(dir: string) {
 export function purchasingCell(home: string) {
   const dir = join(home, "cell", "purchasing-v2")
   let pending: ReturnType<typeof start> | undefined
-  const subscribers = new Set<ReadableStreamDefaultController<Uint8Array>>()
   const headers = { "cache-control": "no-store", "cross-origin-resource-policy": "same-origin" }
   const reply = (status: number, result: string) => Response.json({ status: result }, { status, headers })
   const encode = (snapshot: Awaited<ReturnType<typeof purchasingRead>>) => new TextEncoder().encode("data: " + JSON.stringify(snapshot) + "\n\n")
+  const subscribers = createSnapshotFanout(encode)
   let tail = Promise.resolve()
   async function handle(request: Request, action: unknown) {
     if (!existsSync(join(dir, "ready")) || !existsSync(join(dir, "purchasing.ts")) || !existsSync(join(dir, "purchasing.sqlite")))
@@ -58,9 +76,9 @@ export function purchasingCell(home: string) {
         start(controller) {
           listener = controller
           controller.enqueue(encode(snapshot))
-          subscribers.add(controller)
+          subscribers.add(listener)
         },
-        cancel() { subscribers.delete(listener) },
+        cancel() { subscribers.remove(listener) },
       })
       return new Response(stream, { headers: { ...headers, "content-type": "text/event-stream" } })
     }
@@ -73,11 +91,10 @@ export function purchasingCell(home: string) {
     const result = await installedAction(buyer(cell), "purchasing.set_flag", { order: order.id },
       { flagged: action.flagged }, "review-" + order.id + "-" + order.version)
     if (result.kind === "refused") return reply(403, "refused")
-    const latest = await orderSnapshot(cell)
-    const update = encode(latest)
-    for (const listener of subscribers) {
-      try { listener.enqueue(update) } catch { subscribers.delete(listener) }
-    }
+    let latest: Awaited<ReturnType<typeof purchasingRead>>
+    try { latest = await orderSnapshot(cell) }
+    catch { subscribers.disconnect(); return reply(503, "unavailable") }
+    subscribers.publish(latest)
     if (!latest.rows.some(o => o.id === order.id && o.version > order.version && o.flagged === action.flagged))
       return reply(409, "changed")
     return reply(200, "confirmed")

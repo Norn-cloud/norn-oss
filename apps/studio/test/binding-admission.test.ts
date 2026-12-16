@@ -17,7 +17,7 @@ test("preview-only operations remain callable only in the local preview surface"
   const { projection } = admitBindings(dir)
   expect(assertHostBinding(projection,"compose",["Board",true,false],true,"web").id).toBe("compose")
   expect(assertHostBinding(projection,"setOrderFlag",["ORD-1",1,true],true,"web").effect).toBe("action")
-  expect(assertHostBinding(projection,"automationCatalog",["pin"],true,"native").id).toBe("automationCatalog")
+  expect(assertHostBinding(projection,"automationCatalog",["pin",""],true,"native").id).toBe("automationCatalog")
   expect(() => assertHostBinding(projection,"compose",["Board",true,false],false,"web")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"setOrderFlag",["ORD-1",1,true],false,"web")).toThrow("Norn denied")
 })
@@ -34,11 +34,11 @@ test("web-only server operations and typed argument positions fail closed", () =
 
 test("mode-specific overloads and fixed host calls preserve declared arities", () => {
   const { projection } = admitBindings(dir)
-  expect(assertHostBinding(projection,"automationCatalog",["pin"],false,"web").id).toBe("automationCatalog")
+  expect(assertHostBinding(projection,"automationCatalog",["pin","cursor"],false,"web").id).toBe("automationCatalog")
   expect(assertHostBinding(projection,"objects",["Order","pin"],false,"web").id).toBe("objects.2")
   expect(assertHostBinding(projection,"objects",["Order","pin","after","focus"],true,"web").id).toBe("objects.4")
   expect(assertHostBinding(projection,"orderBook",[],false,"native").arity).toBe(0)
   expect(assertHostBinding(projection,"profile",[],true,"web").arity).toBe(0)
-  expect(() => assertHostBinding(projection,"automationCatalog",[],true,"web")).toThrow("Norn denied")
+  expect(() => assertHostBinding(projection,"automationCatalog",["pin"],true,"web")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"objects",["Order","pin","after"],false,"native")).toThrow("Norn denied")
 })

@@ -7,6 +7,10 @@ const artifacts = [
   { kind:"entity", name:"demo.Sub", artifactId:"sub@1", payload:{ objectType:{ name:"demo.Sub", extends:"demo.Base", properties:[{id:"specific",type:{kind:"integer"}}] } } },
   { kind:"entity", name:"demo.SubTwo", artifactId:"sub-two@1", payload:{ objectType:{ name:"demo.SubTwo", extends:"demo.Base", properties:[{id:"other",type:{kind:"text"}}] } } },
   { kind:"entity", name:"demo.Other", artifactId:"other@1", payload:{ objectType:{ name:"demo.Other", properties:[{id:"private",type:{kind:"text"}}] } } },
+  { kind:"entity", name:"demo.Root", artifactId:"root@1", payload:{ interface:{ name:"demo.Root", properties:[{id:"common",type:{kind:"text"}}], links:[{id:"rootTarget",target:"demo.Target"}] } } },
+  { kind:"entity", name:"demo.Left", artifactId:"left@1", payload:{ interface:{ name:"demo.Left", extends:"demo.Root", properties:[{id:"left",type:{kind:"text"}}] } } },
+  { kind:"entity", name:"demo.Right", artifactId:"right@1", payload:{ interface:{ name:"demo.Right", extends:"demo.Root", properties:[{id:"right",type:{kind:"text"}}] } } },
+  { kind:"entity", name:"demo.Diamond", artifactId:"diamond@1", payload:{ objectType:{ name:"demo.Diamond", implements:["demo.Left","demo.Right"] } } },
 ]
 
 test("ontology includes inherited object properties and links on concrete subtypes", () => {
@@ -14,6 +18,15 @@ test("ontology includes inherited object properties and links on concrete subtyp
   const sub = types.find(type => type.id === "demo.Sub")!
   expect(sub.fields.map(field => field.id).sort()).toEqual(["shared", "specific"])
   expect(sub.outgoing.map(link => [link.id, link.targetType])).toEqual([["target", "demo.Target"]])
+})
+
+test("diamond interface closure emits each inherited member and interface once", () => {
+  const {types} = projectOntology(artifacts)
+  const diamond = types.find(type => type.id === "demo.Diamond")!
+  expect(diamond.interfaces).toEqual(["demo.Root", "demo.Left", "demo.Right"])
+  expect(diamond.fields.filter(field => field.id === "common")).toHaveLength(1)
+  expect(diamond.fields.map(field => field.id).sort()).toEqual(["common", "left", "right"])
+  expect(diamond.outgoing.filter(link => link.id === "rootTarget")).toHaveLength(1)
 })
 
 test("concept list accepts only admitted concrete subtypes and renders their effective fields", async () => {

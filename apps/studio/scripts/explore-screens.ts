@@ -40,6 +40,15 @@ function revisions(decide: typeof revisionStep) {
 }
 
 export function exploreScreens(step: typeof draftStep = draftStep, decide: typeof revisionStep = revisionStep) {
+  const first = ticket("a")
+  const replacement = {id:first.id,ticket:"second-a"}
+  const proposed = step([],[],{kind:"preview",draft:first})
+  const dismissed = step([],proposed.drafts,{kind:"dismiss",...first})
+  const nextDraft = step([],dismissed.drafts,{kind:"preview",draft:replacement})
+  const stale = step([],nextDraft.drafts,{kind:"save",...first})
+  if (!proposed.accepted || !dismissed.accepted || !nextDraft.accepted || stale.accepted || stale.save ||
+      stale.drafts.length !== 1 || stale.drafts[0]?.ticket !== replacement.ticket)
+    throw Error("Preview counterexample preview dismiss preview save expired-generation")
   const events = operations()
   const pending: {state:State;path:string[]}[] = []
   const seen = new Set<string>()
@@ -54,13 +63,12 @@ export function exploreScreens(step: typeof draftStep = draftStep, decide: typeo
   for (const {state,path} of pending) {
     const {other,saved,drafts} = state
     const catalog = [...saved,...Array.from({length:other},(_,i) => "other"+i)]
-    const visible: string[] = []
-    for (const {id} of drafts) if (catalog.length+visible.length < 24 && !saved.includes(id)) visible.push(id)
+    const visible = drafts.map(d => d.id)
     for (const event of events) {
       transitions++
       const trace = [...path,JSON.stringify(event)]
       if (event.kind === "external") {
-        if (catalog.length < 24 && !saved.includes(event.id))
+        if (catalog.length+drafts.length < 24 && !saved.includes(event.id) && !visible.includes(event.id))
           visit(event.id === "other" ? {...state,other:other+1} : {...state,saved:[...saved,event.id].sort()},trace)
         continue
       }

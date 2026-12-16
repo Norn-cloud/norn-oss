@@ -37,8 +37,9 @@ type Entry = { input: string; output: string; valid: boolean }
 export function sample(value: string, index: number, prefix: string): Entry {
   const clean = value.trim()
   const numeric = index === 2
-  const valid = numeric ? /^\d+(\.\d+)?$/.test(clean) && Number.isFinite(Number(clean))
+  const valid = value.length <= 256 && (numeric ? /^\d+(\.\d+)?$/.test(clean) && Number.isFinite(Number(clean))
     : index === 3 ? clean.startsWith(prefix + "-") && /^\d+$/.test(clean.slice(prefix.length + 1)) : clean.length > 0
+  )
   return { input: value, output: index === 0 ? value : clean, valid }
 }
 
@@ -47,7 +48,7 @@ export function checkSheet(label: unknown, inputs: unknown, draft: unknown) {
   if (!item || !Array.isArray(inputs) || inputs.length !== item.outputs.length ||
       !inputs.every(n => Number.isInteger(n) && n >= 0 && n < item.columns.length) ||
       !Array.isArray(draft) || (draft.length && draft.length !== item.rows.length * item.columns.length) ||
-      !draft.every(s => typeof s === "string" && s.length <= 256)) throw Error("Invalid sample mapping")
+      !draft.every(s => typeof s === "string")) throw Error("Invalid sample mapping")
   const values: string[] = draft.length ? draft : item.rows.flat()
   const fields = item.outputs.map((to, i) => {
     const source = inputs[i] as number

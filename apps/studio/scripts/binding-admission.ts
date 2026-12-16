@@ -26,7 +26,7 @@ export const hostBindings: HostBinding[] = [
   {id:"evidence",name:"evidence",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:web},
   {id:"objectTimeline",name:"objectTimeline",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web},
   {id:"fieldLineage",name:"fieldLineage",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:web},
-  {id:"automationCatalog",name:"automationCatalog",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:["preview","web"]},
+  {id:"automationCatalog",name:"automationCatalog",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:["preview","web"]},
   {id:"startAutomationRun",name:"startAutomationRun",effect:"action",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web},
   {id:"readAutomationRun",name:"readAutomationRun",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web},
   {id:"proposeDashboard",name:"proposeDashboard",effect:"action",arity:2,min_arity:2,arguments:[t,t],surfaces:web},
