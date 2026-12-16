@@ -10,9 +10,6 @@ import { ItemizedDocument, LineItem } from "../../../registry/packs/canon/record
 
 
 
-// Money is a flow: a document's total, a line's amount and a booked entry's amount each add up
-// across records and over time, so the cell derives their sums by each type's own date (a scanned
-// document's `issued_on`, an entry's `posted_on`): that date is the type's valid time.
 const Money = Norn.decimal(2, { currency: "currency", additivity: { kind: "additive" } })
 
 export const SourceDocument = Norn.interfaceType({
@@ -278,7 +275,6 @@ export const Mapping = Norn.mapping({
       subject: Norn.expression(EvidenceRow, input => input.name),
       sourceRecord: Norn.expression(EvidenceRow, input => "synthetic-scans/demo/" + input.name),
       properties: [
-        // A printed line's value is evidence for that line's amount; the line is its subject.
         { property: "id", value: Norn.expression(EvidenceRow, input => input.name) },
         { property: "subject_property", value: Norn.expression(EvidenceRow, input => input.row === null ? input.field : "amount") },
         { property: "subject_type", value: Norn.expression(EvidenceRow, input => input.row === null ? null : "docs.DocumentLine") },
@@ -307,12 +303,6 @@ const CorrectionInput = Schema.Struct({
   corrected_by: Schema.optionalKey(Schema.String),
 })
 
-/**
- * The governed correction: a patch of the total that records why, from which
- * evidence object, and who (the verified actor, never caller input). The
- * document's laws run on the corrected values, so a correction that breaks
- * them is refused with the law's pin.
- */
 export const CorrectScannedDocument = Norn.action({
   id: "docs.scanned_document.correct", title: "Correct an extracted total", version: "0.1.0",
   scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
@@ -325,8 +315,6 @@ export const CorrectScannedDocument = Norn.action({
   },
   slice: [
     { name: "document", type: ScannedDocument, key: { property: { from: "input", property: "id" } } },
-    // The cited evidence is read in the same commit: a correction that cites
-    // no evidence object refuses, and a catalog reader learns the field takes one.
     { name: "evidence", type: FieldEvidence, key: { property: { from: "input", property: "correction_evidence" } } },
   ],
   derive: [{ field: "corrected_by", inputRequired: false,
@@ -341,14 +329,11 @@ const LineCorrectionInput = Schema.Struct({
   id: Schema.String, currency: Schema.Literals(["USD"]), amount: Money, document_total: Schema.optionalKey(Money),
   correction_reason: Schema.String, correction_evidence: Schema.String,
 })
-// The writer's numbers are the stored decimals (ZEN computes them exactly); the
-// commit holds each written amount to its property's scale and currency.
 const Amount = Schema.Finite
 const WriterInput = Schema.Struct({
   id: Schema.String, currency: Schema.Literals(["USD"]), amount: Amount, document_total: Schema.optionalKey(Amount),
   correction_reason: Schema.String, correction_evidence: Schema.String,
 })
-// The writer reads whole slice records (a closed schema names every member).
 const LineValues = Schema.Struct({
   id: Schema.String, document_id: Schema.String, line_no: Schema.Int, description: Schema.String, currency: Schema.Literals(["USD"]), amount: Amount,
   review: Schema.Literals(["extracted", "corrected"]), correction_reason: Schema.NullOr(Schema.String), corrected_by: Schema.NullOr(Schema.String), correction_evidence: Schema.NullOr(Schema.String),
@@ -372,13 +357,6 @@ const Patch = Schema.Struct({
   correction_reason: Schema.optionalKey(Schema.String), correction_evidence: Schema.optionalKey(Schema.String), corrected_by: Schema.optionalKey(Schema.String),
 })
 
-/**
- * The line correction's writer: the line takes the printed amount, and its
- * document records the correction (and takes its printed total, when that was
- * misread too), in one commit. The document's law sums its lines as the
- * commit leaves them, so it judges the corrected whole. Who corrected is the
- * verified actor.
- */
 export const LineCorrectionWriter = Norn.decision({
   id: "docs.document_line.writer", title: "Restate a corrected line and its document", version: "0.1.0", contract: "decide", scopeRequired: ["orgId", "environmentId"],
   input: Schema.Struct({ slice: LineSlice, event: Schema.Struct({ input: WriterInput, actor: Schema.String, operationId: Schema.String }) }),
@@ -399,13 +377,6 @@ export const LineCorrectionWriter = Norn.decision({
   commands: [], timers: [],
 }))
 
-/**
- * The governed correction of one printed line: the line's amount as printed,
- * cited by the evidence read for that line. The document's law is checked
- * again over its lines with the corrected amount; when the document's printed
- * total was misread too, the same correction fixes it, so the law judges both
- * at once.
- */
 export const CorrectDocumentLine = Norn.action({
   id: "docs.document_line.correct", title: "Correct an extracted line", version: "0.1.0",
   scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
@@ -429,11 +400,6 @@ export const CorrectDocumentLine = Norn.action({
   access: { artifactId: "docs.scanned_document.access.policy", version: "0.2.0" },
 })
 
-/**
- * Who may correct: a data steward, or any member of the org.
- * A line correction also patches its document (the total, when it was misread
- * too), so the line action is granted on both the lines and the documents.
- */
 export const CorrectionAccess = Norn.access({
   id: "docs.scanned_document.access", title: "Scanned document steward", version: "0.2.0",
   rules: [

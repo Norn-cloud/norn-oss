@@ -1,19 +1,13 @@
-//! `@norn/authoring/v2` modules in the `TypeScript` compile path: a module
-//! importing the v2 SDK compiles with the v2 compiler instead of the v1
-//! definition and flow compilers, and lowers to the same canonical envelope
-//! stream, so `norn compile`, `norn check --source`, `norn test` and
-//! `norn dev` all take it. `--client-out` renders the typed client module of
-//! the compiled v2 definitions.
-
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use clap::Args;
 
 use norn_authoring::{AuthoringProgram, EnvelopeOptions, v2};
 use norn_ir::ObjectTypeName;
+use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
@@ -43,49 +37,107 @@ impl Drop for BaseObjectsGuard {
     }
 }
 
-fn with_base_envelopes<T>(envelopes: &[Value], run: impl FnOnce() -> T) -> T {
-    let objects = v2::base_objects_from_envelopes(envelopes);
+const MAX_BASE_OBJECT_CACHE_ENTRIES: usize = 32;
+
+#[derive(Deserialize)]
+struct ContextBaseRaw {
+    #[serde(default)]
+    base: Vec<Box<RawValue>>,
+}
+
+fn base_objects_cache() -> &'static Mutex<HashMap<String, Option<Arc<ActiveBaseObjects>>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<ActiveBaseObjects>>>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn extract_active_base_from_raw(raw_entries: &[Box<RawValue>]) -> Option<Arc<ActiveBaseObjects>> {
+    let envelopes: Vec<Value> = raw_entries
+        .iter()
+        .filter(|raw| raw.get().contains("\"objectType\""))
+        .filter_map(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+        .collect();
+    if envelopes.is_empty() {
+        return None;
+    }
+    let objects = v2::base_objects_from_envelopes(&envelopes);
     if objects.is_empty() {
-        return run();
+        return None;
     }
     let cache_key = norn_ir::canonical::domain_hash_hex(b"norn.v2.base_objects/1\0", &objects)
         .unwrap_or_else(|_| crate::cache::sha256_hex(format!("{objects:?}").as_bytes()));
-    let active = Arc::new(ActiveBaseObjects { objects, cache_key });
+    Some(Arc::new(ActiveBaseObjects { objects, cache_key }))
+}
+
+fn with_active_base<T>(active: Option<Arc<ActiveBaseObjects>>, run: impl FnOnce() -> T) -> T {
+    let Some(active) = active else {
+        return run();
+    };
     let previous = ACTIVE_BASE_OBJECTS.with(|slot| slot.replace(Some(active)));
     let _guard = BaseObjectsGuard(previous);
     run()
 }
 
-/// Bind external base object schemas extracted from `context_json`'s `base`
-/// array for v2 compilation during `run`.
 pub(crate) fn with_base_context_json<T>(context_json: &str, run: impl FnOnce() -> T) -> T {
-    let envelopes = serde_json::from_str::<Value>(context_json)
-        .ok()
-        .and_then(|ctx| ctx.get("base").and_then(Value::as_array).cloned())
-        .unwrap_or_default();
-    if envelopes.is_empty() {
+    if !context_json.contains("\"objectType\"") {
         return run();
     }
-    with_base_envelopes(&envelopes, run)
+    let key = crate::cache::sha256_hex(context_json.as_bytes());
+    if let Ok(guard) = base_objects_cache().lock()
+        && let Some(cached) = guard.get(&key)
+    {
+        let active = cached.clone();
+        drop(guard);
+        return with_active_base(active, run);
+    }
+    let active = serde_json::from_str::<ContextBaseRaw>(context_json)
+        .ok()
+        .and_then(|ctx| extract_active_base_from_raw(&ctx.base));
+    if let Ok(mut guard) = base_objects_cache().lock() {
+        if guard.len() >= MAX_BASE_OBJECT_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key, active.clone());
+    }
+    with_active_base(active, run)
 }
 
-/// Bind external base object schemas extracted from raw base artifact envelopes
-/// for v2 compilation during `run`.
 pub(crate) fn with_base_raw_artifacts<T>(
     base_artifacts: &[Box<RawValue>],
     run: impl FnOnce() -> T,
 ) -> T {
-    if base_artifacts.is_empty() {
+    if base_artifacts.is_empty()
+        || !base_artifacts
+            .iter()
+            .any(|raw| raw.get().contains("\"objectType\""))
+    {
         return run();
     }
-    let envelopes: Vec<Value> = base_artifacts
-        .iter()
-        .filter_map(|raw| serde_json::from_str::<Value>(raw.get()).ok())
-        .collect();
-    with_base_envelopes(&envelopes, run)
+    let mut hash_input = Vec::new();
+    for raw in base_artifacts {
+        if raw.get().contains("\"objectType\"") {
+            hash_input.extend_from_slice(raw.get().as_bytes());
+            hash_input.push(0);
+        }
+    }
+    let key = crate::cache::sha256_hex(&hash_input);
+    if let Ok(guard) = base_objects_cache().lock()
+        && let Some(cached) = guard.get(&key)
+    {
+        let active = cached.clone();
+        drop(guard);
+        return with_active_base(active, run);
+    }
+    let active = extract_active_base_from_raw(base_artifacts);
+    if let Ok(mut guard) = base_objects_cache().lock() {
+        if guard.len() >= MAX_BASE_OBJECT_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key, active.clone());
+    }
+    with_active_base(active, run)
 }
 
-/// Cache key distinguishing v2 compilations with active external base objects.
 pub(super) fn base_objects_cache_key() -> Option<String> {
     ACTIVE_BASE_OBJECTS.with(|slot| {
         slot.borrow()
@@ -106,7 +158,6 @@ fn current_v2_options() -> v2::Options {
     }
 }
 
-/// Splits module roots into v2 modules and every other module, keeping order.
 pub(super) fn partition<'a>(
     program: &AuthoringProgram,
     roots: &[&'a str],
@@ -117,9 +168,6 @@ pub(super) fn partition<'a>(
         .partition(|vpath| v2::is_v2_module(program, vpath))
 }
 
-/// Compiles every v2 root and emits its envelopes; returns per-module failures.
-/// Roots that import one another by relative specifier compile together as
-/// one module graph; every other root compiles on its own.
 pub(super) fn compile(
     program: &AuthoringProgram,
     roots: &[&str],
@@ -177,7 +225,6 @@ pub(super) fn compile(
     Ok(failures)
 }
 
-/// One failure of a module (or module graph) of `files`.
 fn failure(files: &[&str], display: &dyn Fn(&str) -> String, diagnostics: &Value) -> Value {
     let paths: Vec<String> = files.iter().map(|file| display(file)).collect();
     match paths.as_slice() {
@@ -186,8 +233,6 @@ fn failure(files: &[&str], display: &dyn Fn(&str) -> String, diagnostics: &Value
     }
 }
 
-/// The file of a module graph that declared `artifact`, or the one declaring
-/// its namespace's domain; `None` for a single-file module.
 fn declaring_file<'a>(artifact: &Value, modules: &'a BTreeMap<String, String>) -> Option<&'a str> {
     let kind = artifact.get("kind").and_then(Value::as_str)?;
     let id = artifact.get("artifactId").and_then(Value::as_str)?;
@@ -199,15 +244,14 @@ fn declaring_file<'a>(artifact: &Value, modules: &'a BTreeMap<String, String>) -
         .map(String::as_str)
 }
 
-/// `norn compile --client-out`.
+#[doc = " `norn compile --client-out`."]
 #[derive(Debug, Args, Default)]
 pub(crate) struct ClientArgs {
-    /// Also write the typed `@norn/authoring/client` module (`generated/norn.ts`) of the compiled `@norn/authoring/v2` definitions to this file.
+    #[doc = " Also write the typed `@norn/authoring/client` module (`generated/norn.ts`) of the compiled `@norn/authoring/v2` definitions to this file."]
     #[arg(long, conflicts_with = "pack_json")]
     pub(crate) client_out: Option<PathBuf>,
 }
 
-/// Compiles `args` and, with `--client-out`, writes the typed client of its v2 envelopes.
 pub(crate) fn compile_with_client(
     args: &CompileArgs,
     boundary_root: Option<&Path>,

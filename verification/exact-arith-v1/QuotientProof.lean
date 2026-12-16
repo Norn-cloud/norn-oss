@@ -1,22 +1,11 @@
 import Scaled.Funs
 import RoundingMath
 
-/-!
-# Production `rounded_quotient` meets FOLD-ARITHMETIC
-
-`Scaled` is the fresh Aeneas translation of the scaled core of the production
-file `vendor/zen/core/expression/src/scaled.rs`, with the models of
-`CoreModels.lean` and `Scaled/`. For every rounding mode and every pair of
-`i128` operands `rounded_quotient` returns (never panics or diverges) and its
-result is exactly the written semantics `quantize`: refusal is `Err`, and an
-`Ok` coefficient is the declared rounding of the exact quotient.
--/
 
 namespace Norn.OrderedFold
 open Aeneas Aeneas.Std Result
 open zen_expression
 
-/-- The production rounding enum, as the written semantics' mode. -/
 def modeOf : scaled.Rounding → Mode
   | .Refuse => .refuse
   | .TowardZero => .towardZero
@@ -24,7 +13,6 @@ def modeOf : scaled.Rounding → Mode
   | .HalfAwayFromZero => .halfAwayFromZero
   | .Floor => .floor
 
-/-- A production result as a written-semantics result: `Err` is refusal. -/
 def project {E : Type} : core.result.Result Std.I128 E → Option ℤ
   | .Ok v => some v.val
   | .Err _ => none
@@ -75,7 +63,6 @@ private theorem ueq_iff (a b : Std.U128) : (a = b) ↔ a.val = b.val := UScalar.
 private theorem ieq_iff (a b : Std.I128) : (a = b) ↔ a.val = b.val := IScalar.eq_equiv a b
 
 set_option hygiene false in
-/-- Evaluate the extracted program from the per-operation facts in scope. -/
 local macro "eval_prog" "[" extra:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
   simp [scaled.rounded_quotient, I128.checked_div, I128.checked_rem, I128.checked_add, hq, hr,
     lift, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
@@ -83,7 +70,6 @@ local macro "eval_prog" "[" extra:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
     hrne, hm, hi, hc, hp, eq_even_away, eq_away_away, ugt_iff, ueq_iff, hmv, hcv', hpz, hpv2,
     $extra,*])
 
-/-- FOLD-ARITHMETIC correspondence for the production rounding core. -/
 theorem rounded_quotient_correct (rounding : scaled.Rounding) (n d : Std.I128) :
     ∃ r, scaled.rounded_quotient rounding n d = ok r ∧
       project r = quantize (modeOf rounding) n.val d.val := by
@@ -120,7 +106,6 @@ theorem rounded_quotient_correct (rounding : scaled.Rounding) (n d : Std.I128) :
       simp only [quantize, if_neg hd0, hmath]
       unfold viaRemainder
       rw [← hrv, ← ht]
-      -- Facts about every operation the program performs.
       obtain ⟨m, hm, hmv⟩ := unsigned_abs_val r
       obtain ⟨i, hi, hiv⟩ := unsigned_abs_val d
       have hlt : r.val.natAbs < d.val.natAbs := by
@@ -143,7 +128,6 @@ theorem rounded_quotient_correct (rounding : scaled.Rounding) (n d : Std.I128) :
         · eval_prog []
         · simp [project, hr0, fits_val, Option.filter]
       have hrne : ¬ r = 0#i128 := fun h => hr0 (by simpa using (ieq_iff r 0#i128).mp h)
-      -- A rounded step never overflows: a nonzero remainder needs |d| ≥ 2.
       have hd2 : 2 ≤ d.val.natAbs := by
         have : 0 < r.val.natAbs := Int.natAbs_pos.mpr hr0
         omega

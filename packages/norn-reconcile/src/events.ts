@@ -1,7 +1,3 @@
-/**
- * Typed Effect Schema event stream emitted during `plan`, `apply`, and `drift`,
- * plus failure-message extraction and test/actor event collection helpers.
- */
 import { Cause, Context, Effect, Layer, Ref, Schema } from "effect"
 
 export const PlanPhaseSchema = Schema.Literals(["loading-state", "computing-plan"])
@@ -83,6 +79,7 @@ export const ReconcileEventSchema = Schema.Union([
 
 export type ReconcileEvent = typeof ReconcileEventSchema.Type
 
+/** Required fields: `emit`. */
 export interface EventSinkShape {
   readonly emit: (event: ReconcileEvent) => Effect.Effect<void>
 }
@@ -101,12 +98,12 @@ export function emitEvent(event: ReconcileEvent): Effect.Effect<void> {
   )
 }
 
+/** Required fields: `layer`, `events`. */
 export interface CollectingEventSink {
   readonly layer: Layer.Layer<EventSink>
   readonly events: Effect.Effect<readonly ReconcileEvent[]>
 }
 
-/** Build an in-memory `EventSink` that records every emitted `ReconcileEvent` in order. */
 export const makeCollectingEventSink: Effect.Effect<CollectingEventSink> = Effect.gen(function* () {
   const ref = yield* Ref.make<readonly ReconcileEvent[]>([])
   const layer = Layer.succeed(EventSink, {
@@ -118,7 +115,6 @@ export const makeCollectingEventSink: Effect.Effect<CollectingEventSink> = Effec
   }
 })
 
-/** Extract a concise human-readable failure message from an Effect `Cause` or raw error value. */
 export function formatFailureMessage(errorOrCause: unknown): string {
   if (Cause.isCause(errorOrCause)) {
     const squashed = Cause.squash(errorOrCause)

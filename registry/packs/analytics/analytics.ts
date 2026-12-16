@@ -2,8 +2,6 @@ import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 import { Agent } from "../rea/rea.ts"
 
-// ------------------------------------------------------------------ BI metrics
-
 export const Analyst = Norn.type({
   name: "analytics.Analyst",
   role: "thing",
@@ -360,8 +358,6 @@ export const RecordMetricSlice = Norn.action({
   writes: [{ type: MetricSlice, change: "created" }],
   effect: { kind: "upsert_input_object", type: MetricSlice, objectIdField: "id", writeMode: { kind: "create_only" } },
 })
-
-// -------------------------------------------------- Analytics preregistration
 
 export const Study = Norn.type({
   name: "analytics.Study",

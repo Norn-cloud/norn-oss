@@ -47,7 +47,7 @@ def run(cell: Cell, request: dict) -> str:
         features = [name.strip() for name in str(request["features"]).split(",") if name.strip()]
         result = check_regression(str(request["object_type"]), str(request["target"]), features, cell=cell,
                                   order=present(request.get("order_field")), request=str(request["request"]))
-    except Exception as error:  # the reason goes to the request, where Studio shows it
+    except Exception as error:
         report(cell, request, "failed", error=f"{type(error).__name__}: {error}")
         return "failed"
     report(cell, request, "done", spec=result.spec["spec"])

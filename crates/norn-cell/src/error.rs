@@ -1,5 +1,3 @@
-//! The store's typed domain errors.
-
 use norn_ir::canonical::CanonicalJsonError;
 use norn_projections::SqliteDdlError;
 
@@ -12,7 +10,6 @@ pub type SqliteError = std::convert::Infallible;
 
 macro_rules! define_cell_error {
     ($( $(#[error($($e:tt)+)])? $v:ident $( { $($f:ident : $ft:ty),* } )? $( ( $(#[$pm:meta])? $pt:ty ) )? ),* $(,)?) => {
-        /// Why a store operation failed. A failed commit leaves the store unchanged.
         #[derive(Debug, thiserror::Error)]
         pub enum CellError {
             $(
@@ -96,7 +93,6 @@ define_cell_error! {
     #[error("invariant violation [{id}]: {detail}")] InvariantViolation { id: &'static str, detail: String },
 }
 
-/// One live object the candidate's governing laws refuse or could not evaluate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinitionLawFinding {
     pub object_type: String,

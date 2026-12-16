@@ -26,8 +26,7 @@ pub fn install(resolver: Arc<PrincipalResolver>, client: Client) -> anyhow::Resu
 }
 
 /// Resolve the principal for this exact actor key and enforce the route's role policy.
-#[must_use]
-pub fn authorize(
+pub async fn authorize(
     target: &RouteTarget,
     method: &Method,
     uri: &Uri,
@@ -40,18 +39,11 @@ pub fn authorize(
     if route.authz != AuthzPolicy::CellAuthz || &parse_route_target(path, query).ok()? != target {
         return None;
     }
-    let params = norn_api::runtime::parse_query(query);
     let scope = match target {
         RouteTarget::Cell(_) => return None,
-        RouteTarget::Analytics(scope) | RouteTarget::Search(scope) => {
-            if params.get("orgId")? != &scope.org_id
-                || params.get("environmentId")? != &scope.environment_id
-            {
-                return None;
-            }
-            scope
-        }
+        RouteTarget::Analytics(scope) | RouteTarget::Search(scope) => scope,
         RouteTarget::GitRepo { scope, .. } => {
+            let params = norn_api::runtime::parse_query(query);
             if params.get("orgId").is_some_and(|id| id != &scope.org_id)
                 || params
                     .get("environmentId")
@@ -94,7 +86,8 @@ pub fn authorize(
             .push(value.to_str().ok()?.to_owned());
     }
     let actor = resolver
-        .resolve(&request, scope, Duration::from_millis(now_ms()).as_secs())
+        .resolve_async(&request, scope, Duration::from_millis(now_ms()).as_secs())
+        .await
         .ok()??;
     if !actor.is_valid() || (actor.is_legacy_static_key() && route.effect == RouteEffect::Commits) {
         return None;
@@ -122,7 +115,9 @@ pub(crate) async fn admit(
             "access denied",
         ))
     };
-    let actor = authorize(target, req.method(), req.uri(), req.headers()).ok_or_else(deny)?;
+    let actor = authorize(target, req.method(), req.uri(), req.headers())
+        .await
+        .ok_or_else(deny)?;
     if let RouteTarget::GitRepo { scope, repo_id } = target {
         let row = read_object(scope, req.headers(), "code.Repository", repo_id)
             .await

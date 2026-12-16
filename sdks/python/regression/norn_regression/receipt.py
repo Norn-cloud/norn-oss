@@ -59,19 +59,13 @@ RESULT_IDENTITY_DOMAIN = b"norn.function/result/v1\0"
 RECEIPT_DOMAIN = b"norn.function/receipt/v1\0"
 
 MAX_RECEIPT_SUMMARY_BYTES = 32 * 1024
-# Mirrors `crates/norn-canonical/src/lib.rs`: per-number and per-document bounds.
 MAX_CANONICAL_NUMBER_BYTES = 1_048_576
 MAX_DOCUMENT_NUMBER_BYTES = 4 * MAX_CANONICAL_NUMBER_BYTES
 
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
-# Closed identifier grammar so comma-joined `features` is unambiguous and
-# cannot smuggle commas, whitespace, or control characters.
 _COLUMN_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
-# Upper bound on bit length of an integer whose decimal representation fits
-# within `MAX_CANONICAL_NUMBER_BYTES` (log2(10) ~= 3.321928).
 _MAX_INT_BITS = int(MAX_CANONICAL_NUMBER_BYTES * 3.322) + 4
 
-# Every file copied into `sdks/python/regression/Dockerfile.evaluator` (sorted by closure name).
 _PINNED_ARTIFACT_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("norn-evaluator-cli", "library", "evaluatorCliSource", "norn_regression/evaluator_cli.py"),
     ("norn-evaluator-dockerfile", "asset", "dockerfile", "Dockerfile.evaluator"),
@@ -95,7 +89,7 @@ class EvaluationCheck:
     """One deterministic contract or threshold check over the registered model artifact."""
 
     name: str
-    status: str  # "pass" or "fail"
+    status: str
     detail: str
 
 
@@ -585,10 +579,6 @@ FORECAST_EVALUATOR_MANIFEST_DIGEST: str = manifest_digest(FORECAST_EVALUATOR_MAN
 FORECAST_EVALUATOR_PROFILE_DIGEST: str = execution_profile_digest(FORECAST_EVALUATOR_MANIFEST)
 
 
-# ---------------------------------------------------------------------------
-# Shared canonical dataset snapshot format (`norn.snapshot/v1`)
-# ---------------------------------------------------------------------------
-
 
 def _encode_typed_cell(value: Any) -> list[Any]:
     """Encode one dataset cell in canonical NFC/reduced typed form so hashed == decoded."""
@@ -780,10 +770,6 @@ def dataset_snapshot_blob(
         "sizeBytes": len(raw),
     }
 
-
-# ---------------------------------------------------------------------------
-# Registered model artifact format (`norn.linear-model/v1`) and exact scoring
-# ---------------------------------------------------------------------------
 
 
 def encode_model_artifact(
@@ -1074,10 +1060,6 @@ def _score_model_artifact(
     }
     return metric_value, checks, diagnostics
 
-
-# ---------------------------------------------------------------------------
-# Invocation, receipt, and end-to-end evaluator entry point
-# ---------------------------------------------------------------------------
 
 
 def build_evaluation_invocation(
@@ -1458,7 +1440,6 @@ def evaluate_forecast_receipt(
             deadline_millis=deadline_millis,
         )
 
-    # Decode strictly from the exact hashed canonical bytes (never unhashed inputs).
     _, decoded_rows = decode_dataset_snapshot(snapshot_bytes)
     model = decode_model_artifact(model_artifact_bytes)
     if model["modelId"] != model_id:

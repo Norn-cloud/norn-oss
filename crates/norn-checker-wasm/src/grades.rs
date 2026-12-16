@@ -1,6 +1,3 @@
-//! JSON ABI entry points for `GRADE-1`: per-rule grades and the `norn-checker/grades@1`
-//! sidecar.
-
 use crate::analysis::parse_proof_context;
 use crate::checker::{AbiError, envelopes_or_invalid, parse_array};
 use norn_checker::TenantLayer;
@@ -64,21 +61,10 @@ fn grading_with_context(
     ))
 }
 
-/// GRADE-1 per-rule grades for `artifacts_json`.
-///
-/// # Errors
-///
-/// Invalid JSON or undecodable artifact envelopes.
 pub fn rule_grades_json(artifacts_json: &str) -> Result<String, AbiError> {
     rule_grades_with_context_json(artifacts_json, "null")
 }
 
-/// GRADE-1 per-rule grades for `artifacts_json` with full checker context
-/// (`base`, `registry`, `tenant`) and Ring-0 proof discharge.
-///
-/// # Errors
-///
-/// Invalid JSON or undecodable artifact envelopes.
 pub fn rule_grades_with_context_json(
     artifacts_json: &str,
     context_json: &str,
@@ -108,25 +94,10 @@ fn pin(value: &Value) -> Result<ArtifactRef, AbiError> {
     })
 }
 
-/// GRADE-1: the `norn-checker/grades@1` sidecar for one check report: the grades of
-/// `artifacts_json`, pinned to the report's `receiptSha256` and the receipt's artifact
-/// digests. The receipt itself is never changed.
-///
-/// # Errors
-///
-/// Invalid JSON, undecodable envelopes, a report without a receipt, or a sidecar body
-/// outside the Norn1 canonical JSON profile.
 pub fn grades_sidecar_json(artifacts_json: &str, report_json: &str) -> Result<String, AbiError> {
     grades_sidecar_with_context_json(artifacts_json, "null", report_json)
 }
 
-/// Context-aware `GRADE-1` sidecar builder merging `context.base` + `context.registry`
-/// and Ring-0 proof evidence.
-///
-/// # Errors
-///
-/// Invalid JSON, undecodable envelopes, a report without a receipt, or a sidecar body
-/// outside the Norn1 canonical JSON profile.
 pub fn grades_sidecar_with_context_json(
     artifacts_json: &str,
     context_json: &str,

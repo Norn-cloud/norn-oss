@@ -2,6 +2,7 @@ import { Cause, Data, Effect, Result } from "effect"
 import { createHash } from "node:crypto"
 import { join, resolve } from "node:path"
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "../file-system.ts"
+import { emitDeclarations } from "./declarations.ts"
 import { currentProcess } from "../runtime-process.ts"
 
 export class CodegenError extends Data.TaggedError("CodegenError")<{ message: string }> {
@@ -15,7 +16,6 @@ type Json = null | boolean | number | RawJSON | string | ReadonlyArray<Json> | {
 type Node = { readonly [key: string]: unknown }
 const record = (value: unknown): value is Node => typeof value === "object" && value !== null && !Array.isArray(value)
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
-const doc = (text: string): string => text.replaceAll("*/", "*\\/").replace(/\s+/g, " ").trim()
 const key = (name: string): string => JSON.stringify(name)
 const pad = (depth: number): string => "  ".repeat(depth)
 const pointer = (name: string): string => name.replaceAll("~", "~0").replaceAll("/", "~1")
@@ -106,7 +106,6 @@ function blockMayReadActor(block: unknown, depth: number): boolean {
   return false
 }
 
-/** Fail-closed `actor` read analysis on typed `CoreProgram` wire ASTs. */
 function mayReadActor(program: unknown): boolean {
   if (!isCoreProgram(program) || !record(program)) return true
   const counter = { lets: 0 }
@@ -150,18 +149,12 @@ const ADMITTED: ReadonlyMap<string, readonly string[]> = new Map([
 const SCALARS = new Set(["string", "integer", "number", "boolean"])
 type Mode = "input" | "output"
 
-function schemaDoc(node: unknown): string | null {
-  if (!record(node)) return null
-  const notes = [node["title"], node["description"]].filter((v): v is string => typeof v === "string").map(doc)
-  const text = notes.join(" — ")
-  let decimal: string | null = null
-  if (record(node["nornType"])) {
-    const norn = node["nornType"]
-    const parts = [`Exact decimal text${typeof norn["scale"] === "number" ? `, scale ${norn["scale"]}` : ""}`]
-    if (record(norn["unit"]) && typeof norn["unit"]["code"] === "string") parts.push(`unit ${doc(norn["unit"]["code"])}`)
-    decimal = `${parts.join(", ")}.`
+function decimalHelp(type: unknown, depth: number, catalog?: Catalog): string {
+  while (catalog && record(type) && type["kind"] === "ref" && typeof type["name"] === "string") {
+    type = catalog.get(type["name"])?.def.type
   }
-  return [text, decimal].filter((v): v is string => v !== null && v !== "").join(" ") || null
+  if (!record(type) || type["kind"] !== "decimal" || typeof type["scale"] !== "number") return ""
+  return `${pad(depth)}/** Exact decimal text, scale ${type["scale"]}. */\n`
 }
 
 const DECIMAL_MEMBERS = new Set(["kind", "scale", "unit", "currencySource", "perUnit", "rounding", "additivity", "unitSource"])
@@ -316,9 +309,9 @@ function objectType(schema: Node, at: string, depth: number, mode: Mode, omit: R
       const child = properties[name]
       const rendered = schemaType(child, `${at}/properties/${pointer(name)}`, depth + 1, mode)
       if (omit.has(name)) continue
-      const comment = schemaDoc(child)
+      const help = record(child) ? decimalHelp(child["nornType"], depth + 1) : ""
       const present = required.has(name) && !optional.has(name)
-      lines.push(`${comment === null ? "" : `${pad(depth + 1)}/** ${comment} */\n`}${pad(depth + 1)}readonly ${key(name)}${present ? "" : "?"}: ${rendered}`)
+      lines.push(`${help}${pad(depth + 1)}readonly ${key(name)}${present ? "" : "?"}: ${rendered}`)
     }
     return lines.length === 0 ? CLOSED_EMPTY : `{\n${lines.join("\n")}\n${pad(depth)}}`
   }), error => error)
@@ -345,7 +338,7 @@ function callerInput(payload: Node, at: string): string {
   }), error => error)
 }
 
-interface Property { readonly id: string; readonly type: unknown; readonly constraints?: unknown; readonly description?: unknown }
+interface Property { readonly id: string; readonly type: unknown; readonly constraints?: unknown }
 const nullable = (type: string, constraints: unknown): string =>
   record(constraints) && constraints["nullable"] === true && !type.endsWith("| null") ? `${type} | null` : type
 
@@ -394,8 +387,7 @@ function fieldsType(properties: readonly Property[], at: string, catalog: Catalo
     if (ids.has(property.id)) return yield* Result.fail(new CodegenError(at, `property \`${property.id}\` is declared twice`))
     ids.add(property.id)
     const type = nullable(propertyType(property.type, `${at}/${property.id}`, catalog, depth + 1, seen), property.constraints)
-    const comment = typeof property.description === "string" ? `${pad(depth + 1)}/** ${doc(property.description)} */\n` : ""
-    return `${comment}${pad(depth + 1)}readonly ${key(property.id)}: ${type}`
+    return `${decimalHelp(property.type, depth + 1, catalog)}${pad(depth + 1)}readonly ${key(property.id)}: ${type}`
   }), error => error))
   return `{\n${lines.join("\n")}\n${pad(depth)}}`
 }
@@ -473,7 +465,7 @@ function collect(set: readonly unknown[], base: readonly unknown[]): Collected {
         if (!Array.isArray(defs)) return yield* Result.fail(new CodegenError(at, "`propertyTypes` is not a list"))
         for (const def of defs as Node[]) {
           if (!record(def) || typeof def["name"] !== "string") return yield* Result.fail(new CodegenError(at, "a shared value type has no name"))
-          const property: Property = { id: def["name"], type: def["type"], constraints: def["constraints"], description: def["description"] }
+          const property: Property = { id: def["name"], type: def["type"], constraints: def["constraints"] }
           claim(out.catalog as Map<string, Owned<unknown>>, def["name"], { artifact, value: def, base: isBase, def: property } as Owned<unknown> & { def: Property }, "value type")
         }
       }
@@ -568,12 +560,13 @@ function collectIslands(set: readonly unknown[]): { readonly artifacts: readonly
   return {
     artifacts,
     lines: [
-      "/** Each widget id → each catalog island it declares: its tier, its typed props and its typed events. */",
+      "@doc Each widget id → each catalog island it declares: its tier, its typed props and its typed events.",
       `export type WidgetIslands = {\n${rendered.map((widget) => widget.text).join("\n")}\n}`,
       "",
-      "/** An island's `emit`: one of its declared events, with that event's typed payload. */",
+      "@doc An island's `emit`: one of its declared events, with that event's typed payload.",
       "export type IslandEmit<Events> = <K extends keyof Events & string>(event: K, payload: Events[K]) => void",
       "",
+      "@doc The islands a renderer must be given to draw widget `W` (`@norn/react`'s `NornAppRenderer` `islands`): every entry, none extra, each typed by its entry. A presentational island takes `{ props, emit }`; a stateful one also `states`, the page's server states as `States` (`@norn/react`'s `IslandStates`).",
       "export type RequiredCatalogRegistry<W extends keyof WidgetIslands, States> = {",
       "  readonly [E in keyof WidgetIslands[W]]: WidgetIslands[W][E] extends { readonly tier: \"stateful\"; readonly props: infer P; readonly events: infer V }",
       "    ? (island: { readonly props: P; readonly emit: IslandEmit<V>; readonly states: States }) => unknown",
@@ -587,20 +580,16 @@ function collectIslands(set: readonly unknown[]): { readonly artifacts: readonly
 }
 
 const HEADER = [
-  "// Generated by `norn codegen --ts`. Do not edit: change the definitions and regenerate.",
-  "// Types only: this file declares no runtime value.",
-  "",
-  "/** Any JSON value: an open `json` leaf. */",
+  "@doc Any JSON value: an open `json` leaf.",
   "export type NornJson = null | boolean | number | string | ReadonlyArray<NornJson> | { readonly [key: string]: NornJson }",
   "",
 ]
 
+/** Optional fields: `base`. */
 export interface GenerateOptions {
-  /** Artifacts that resolve value types, supertypes and extensions but are not typed themselves. */
   readonly base?: readonly unknown[]
 }
 
-/** The `.d.ts` text for an artifact set. Pure: the same set and base always yield the same bytes, in any order. */
 export function generateTypes(artifacts: readonly unknown[], options: GenerateOptions = {}): string {
   return Result.getOrThrowWith(Result.gen(function* () {
     const found = collect(artifacts, options.base ?? [])
@@ -609,10 +598,9 @@ export function generateTypes(artifacts: readonly unknown[], options: GenerateOp
     }
     const actionEntries = [...found.actions.keys()].sort(compare).map((actionId) => {
       const { artifact, value: payload } = found.actions.get(actionId)!
-      const comment = schemaDoc(payload)
       const input = callerInput(payload, artifact.artifactId)
       const output = schemaType(payload["outputSchema"], `${artifact.artifactId}#/outputSchema`, 2, "output")
-      return `${comment === null ? "" : `  /** ${comment} */\n`}  readonly ${key(actionId)}: {\n    readonly input: ${input}\n    readonly output: ${output}\n  }`
+      return `  readonly ${key(actionId)}: {\n    readonly input: ${input}\n    readonly output: ${output}\n  }`
     })
     const objectEntries = [...found.objects.entries()].filter(([, owned]) => !owned.base).map(([name]) => name).sort(compare).map((name) => {
       const owned = found.objects.get(name)!
@@ -629,30 +617,29 @@ export function generateTypes(artifacts: readonly unknown[], options: GenerateOp
     const unique = [...new Map(typed.map((t) => [t.artifactId, t])).values()].sort((a, b) => compare(a.artifactId, b.artifactId))
     const digest = createHash("sha256").update(canonicalJson(unique)).digest("hex")
     const block = (entries: string[]) => (entries.length === 0 ? "{}" : `{\n${entries.join("\n")}\n}`)
-    return [
+    return emitDeclarations([
       ...HEADER,
-      "/** sha256 over the canonical JSON of the definitions this file types and every base definition they resolve through. */",
+      "@doc sha256 over the canonical JSON of the definitions this file types and every base definition they resolve through.",
       `export type DefinitionsDigest = "sha256:${digest}"`,
       "",
-      "/** Each action id → the input a caller sends (actor-derived fields excluded) and the output it declares. */",
+      "@doc Each action id → the input a caller sends (actor-derived fields excluded) and the output it declares.",
       `export type ActionMap = ${block(actionEntries)}`,
       "",
-      "/** Each object type → its stored fields (every field present; nullable ones may be `null`). */",
+      "@doc Each object type → its stored fields (every field present; nullable ones may be `null`).",
       `export type ObjectMap = ${block(objectEntries)}`,
       "",
       ...islands.lines,
-      "/** The typed surface of this definition set. */",
+      "@doc The typed surface of this definition set.",
       "export interface NornDefinitions {",
       "  readonly actions: ActionMap",
       "  readonly objects: ObjectMap",
       "  readonly definitionsDigest: DefinitionsDigest",
       "}",
       "",
-    ].join("\n")
+    ].join("\n"))
   }), error => error)
 }
 
-/** The artifacts of a compiled set: a JSON array (`norn compile --out`), one envelope, or a directory of envelopes. */
 export function readArtifactSet(path: string): unknown[] {
   return Result.getOrThrowWith(Result.gen(function* () {
     if (path.endsWith(".ts")) {
@@ -676,7 +663,6 @@ export function readArtifactSet(path: string): unknown[] {
 
 const USAGE = "usage: norn-ts codegen --ts <artifacts.json|artifact-dir> [--base <artifacts.json|artifact-dir>]... [--out FILE.d.ts] [--check]\n"
 
-/** `norn-ts codegen --ts`: emits deterministic types-only `.d.ts` for compiled EntityIR v2 / ActionIR JSON artifact sets. */
 export function codegenCli(args: readonly string[]): Promise<number> {
   return Effect.runPromise(Effect.sync(() => {
     const positional: string[] = [], bases: string[] = []

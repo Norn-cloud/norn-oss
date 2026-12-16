@@ -1,5 +1,3 @@
-//! Security, parity, cache, compaction, and integrity tests for governed hybrid search.
-
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,
@@ -978,8 +976,6 @@ fn corrupt_disk_cache_is_rejected_without_promoting_to_memory() {
     cache.put("seg/block-0", good);
     assert_eq!(cache.entry_count(), 1, "seeded in-memory entry");
 
-    // Create a fresh cache instance pointing at the same disk directory so memory is cold,
-    // then tamper with the spilled `.blk` file on disk.
     let mut blk_files: Vec<std::path::PathBuf> = std::fs::read_dir(temp.path())
         .expect("read cache dir")
         .filter_map(Result::ok)

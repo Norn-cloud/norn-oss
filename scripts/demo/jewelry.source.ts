@@ -9,7 +9,6 @@ const MeltMeasurements = Schema.Struct({
   status: Schema.Literals(["draft", "measured", "approved", "posted", "rejected"]),
 })
 
-// CURRENT admission fragment; full REA composition is TARGET in README.md.
 export const Melt = Norn.type({
   name: "demo.Melt", title: "Melt measurement", version: "0.1.0",
   dependencies: [{ artifactId: "core.units", version: "1.0.0", kind: "entity" }],

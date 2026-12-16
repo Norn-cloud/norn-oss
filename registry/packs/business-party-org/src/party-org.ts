@@ -10,7 +10,6 @@ const Id = Schema.Struct({ id: Schema.String })
 const partyKinds = ["person", "organization", "system"] as const
 const agreementKinds = ["employment", "supplier", "prepayment", "lease", "brand_ownership", "equity", "sla"] as const
 const documentKinds = ["contract_file", "id_verification", "legal_source", "evidence_seal", "audit_bundle"] as const
-// ISO 4217 snapshot from std.value_types.entity@0.2.0 for the closed action input schema.
 const iso4217CurrencyCodes = [
   "AED", "AFN", "ALL", "AMD", "AOA", "ARS", "AUD", "AWG", "AZN", "BAM", "BBD", "BDT", "BHD", "BIF",
   "BMD", "BND", "BOB", "BOV", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHE", "CHF",

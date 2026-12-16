@@ -42,10 +42,6 @@ for customer_id, tenure, spend, plan in customers:
     cell.call("sales.customer.record", {"customer_id": customer_id, "tenure_months": tenure, "monthly_spend": spend,
                                         "plan": plan, "churned": tenure < 6}, customer_id)
 
-# Register candidate versions without caller-supplied evaluation fields.
-# Promoting churn@10 requires an authenticated evaluation receipt retained by the
-# host cell (`NORN_EVALUATION_RECEIPT_10` when running against a cell with retained
-# `ml.forecast.evaluate` receipts).
 base = {"model_id": MODEL, "training_run": "train-1", "evaluation_run": "eval-1",
         "artifact_uri": "s3://models/churn/train-1/model.pkl", "artifact_sha256": "cd" * 32, "artifact_size": 2048,
         "input_type": "sales.Customer", "input_revision": "c41", "pinned_dataset_revision": "c42"}
@@ -77,7 +73,6 @@ def overconfident(features: pd.DataFrame) -> pd.DataFrame:
     return outputs
 
 
-# A promoted version: every prediction written, typed, and linked to its customer and its version.
 applied = apply_model(cell, MODEL, "churn@10", logistic, batch_id="b-1")
 assert applied.rows == len(customers), applied
 predictions = cell.rows("sales.ChurnPrediction").set_index("prediction_id")
@@ -92,7 +87,6 @@ assert int(batch["rows"]) == len(customers) and batch["model_version"] == "churn
 assert batch["input_type"] == "sales.Customer" and batch["input_revision"] == applied.input_revision
 assert "applied" in links("ml.PredictionBatch", "b-1")
 
-# A contract violation refuses the whole batch before any write.
 try:
     apply_model(cell, MODEL, "churn@10", overconfident, batch_id="b-2")
     raise AssertionError("an out-of-range probability was written")
@@ -101,7 +95,6 @@ except PredictionRefused as refused:
     violation = str(refused)
 assert count("sales.ChurnPrediction") == len(customers) and count("ml.PredictionBatch") == 1
 
-# A candidate version is never applied: the batch record's precondition refuses it, and nothing is written.
 try:
     apply_model(cell, MODEL, "churn@11", logistic, batch_id="b-3")
     raise AssertionError("a candidate version was applied")

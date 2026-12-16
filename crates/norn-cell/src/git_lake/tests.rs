@@ -256,7 +256,6 @@ fn zlib_roundtrip_stored_fixed_and_dynamic_huffman() {
     assert_eq!(inflated_large, large);
     assert_eq!(consumed_large, expected_stored_len);
 
-    // Authentic RFC 1950/1951 BTYPE=1 fixed Huffman stream.
     let fixed_hex =
         "789ccb48cdc9c95748cbac484d51c8284d4bcb4dcc5348494dcb492c4955c8c094530400b89311c9";
     let mut fixed_bytes = hex::decode(fixed_hex).unwrap();
@@ -270,7 +269,6 @@ fn zlib_roundtrip_stored_fixed_and_dynamic_huffman() {
     );
     assert_eq!(fixed_consumed, fixed_len);
 
-    // Authentic RFC 1950/1951 BTYPE=2 dynamic Huffman stream (229 bytes -> 1296 bytes).
     let dyn_hex = concat!(
         "78daed91c74ec4301400ef7cc55b51443375593a2cbdf70e02f4123f7b4d9c38",
         "d82f4040fc3b81039f808494fbcc5c469a805a7bd2c824411b068b09812c334c",
@@ -331,7 +329,6 @@ fn pack_v2_roundtrip_with_ofs_delta_and_ref_delta() {
     encode_test_object_header(3, u64::try_from(base_body.len()).unwrap(), &mut pack);
     pack.extend_from_slice(&zlib_compress_stored(&base_body));
 
-    // Entry 1: OFS_DELTA (type 6) pointing back to entry 0.
     let ofs_entry_offset = u64::try_from(pack.len()).unwrap();
     let rel_offset = ofs_entry_offset.checked_sub(base_offset).unwrap();
     let delta_ofs: Vec<u8> = vec![0x20, 0x20, 0x90, 0x1d, 0x03, b'v', b'2', b'\n'];
@@ -339,7 +336,6 @@ fn pack_v2_roundtrip_with_ofs_delta_and_ref_delta() {
     pack.extend_from_slice(&encode_test_ofs_offset(rel_offset));
     pack.extend_from_slice(&zlib_compress_stored(&delta_ofs));
 
-    // Entry 2: REF_DELTA (type 7) chained on top of entry 1.
     let mut delta_ref = vec![0x20, 0x28, 0x90, 0x1d, 0x0b];
     delta_ref.extend_from_slice(b"v3-chained\n");
     encode_test_object_header(7, u64::try_from(delta_ref.len()).unwrap(), &mut pack);
@@ -757,8 +753,6 @@ async fn corrupt_pack_layer_is_refused_with_digest_mismatch() {
 #[test]
 fn delta_copy_oom_bomb_is_rejected_before_allocation() {
     let base = vec![0x42_u8; 65_536];
-    // src_size = 65_536 (varint: 0x80, 0x80, 0x04), dst_size = 16 (0x10),
-    // followed by 0x80 copy opcode requesting 65_536 bytes from base[0..65_536].
     let crafted_delta = [0x80_u8, 0x80, 0x04, 0x10, 0x80];
     let err = super::pack::apply_git_delta(&base, &crafted_delta, 1024).unwrap_err();
     assert!(

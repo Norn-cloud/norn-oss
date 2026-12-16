@@ -1,5 +1,3 @@
-//! Term immutability and link immutability helpers for `AC2`.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{ActionEffectProgram, ActionRoot, Lifecycle, SliceKey, UpsertWriteMode, WriteChange};

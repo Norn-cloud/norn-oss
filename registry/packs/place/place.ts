@@ -1,11 +1,3 @@
-/**
- * L2 Place profile (#1963; decision 2026-11-29): named geographic regions,
- * sites (with optional GS1 GLN and UN/LOCODE identifiers), and nested spaces.
- *
- * Moved out of `registry/core` into its own opt-in, digest-pinned L2 profile
- * (`place.profile.json`) so domain-neutral core stays free of spatial models
- * while every spatial/logistics pack can opt in and get protected bounds.
- */
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 

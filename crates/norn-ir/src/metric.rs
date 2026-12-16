@@ -1,8 +1,3 @@
-//! Declarative BI metric interchange contracts for OSI 0.1.1 and Apache Ossie 0.2.0.
-//!
-//! Paths are relative to each measure's object type. Units are inferred from
-//! effective property types; money binds the separate ontology currency property.
-
 use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize};
 
@@ -10,386 +5,386 @@ use crate::{
     IrVersion01, LinkId, ObjectTypeName, PropertyId, RuntimeValue, UtcTimestamp, WholeNumber,
 };
 
-/// A property reached by zero or more declared directional link roles.
+#[doc = " A property reached by zero or more declared directional link roles."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DimensionPath {
-    /// Forward or inverse roles, in traversal order; empty means the root object.
+    #[doc = " Forward or inverse roles, in traversal order; empty means the root object."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<LinkId>,
-    /// The terminal property.
+    #[doc = " The terminal property."]
     pub property: PropertyId,
 }
 
 crate::members::ir_types! {
-    /// A `MetricFlow` definition carried by the OSI DBT extension.
-    /// Norn-specific policy is isolated in `x-norn`.
+    #[doc = " A `MetricFlow` definition carried by the OSI DBT extension."]
+    #[doc = " Norn-specific policy is isolated in `x-norn`."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct MetricDefinition {
-        /// Stable metric identifier.
+        #[doc = " Stable metric identifier."]
         pub name: String,
-        /// Human-readable `MetricFlow` label.
+        #[doc = " Human-readable `MetricFlow` label."]
         pub label: String,
-        /// How a person would name the metric in a sentence, for prompts and suggestions.
+        #[doc = " How a person would name the metric in a sentence, for prompts and suggestions."]
         opt pub display: String,
-        /// `MetricFlow` metric type.
+        #[doc = " `MetricFlow` metric type."]
         #[serde(rename = "type")]
         pub metric_type: MetricType,
-        /// Closure-free `MetricFlow` calculation parameters.
+        #[doc = " Closure-free `MetricFlow` calculation parameters."]
         pub type_params: MetricTypeParams,
-        /// Policies which do not belong to OSI or `MetricFlow`.
+        #[doc = " Policies which do not belong to OSI or `MetricFlow`."]
         #[serde(rename = "x-norn")]
         pub norn: MetricNorn,
     }
 
-    /// Standard `MetricFlow` metric metadata, without Norn policy.
+    #[doc = " Standard `MetricFlow` metric metadata, without Norn policy."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct MetricFlowMetric {
-        /// Metric name.
+        #[doc = " Metric name."]
         pub name: String,
-        /// Display label.
+        #[doc = " Display label."]
         pub label: String,
-        /// Calculation type.
+        #[doc = " Calculation type."]
         #[serde(rename = "type")]
         pub metric_type: MetricType,
-        /// Calculation parameters.
+        #[doc = " Calculation parameters."]
         pub type_params: MetricTypeParams,
-        /// Standard `MetricFlow` filter text, projected from exact bound predicates.
+        #[doc = " Standard `MetricFlow` filter text, projected from exact bound predicates."]
         opt pub filter: String,
     }
 }
 
-/// `MetricFlow`'s five metric types; conversion means cohort conversion, not FX.
+#[doc = " `MetricFlow`'s five metric types; conversion means cohort conversion, not FX."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MetricType {
-    /// Aggregate a measure.
+    #[doc = " Aggregate a measure."]
     Simple,
-    /// Divide two bucket metrics.
+    #[doc = " Divide two bucket metrics."]
     Ratio,
-    /// Accumulate a metric over a window.
+    #[doc = " Accumulate a metric over a window."]
     Cumulative,
-    /// Expression over named input metrics.
+    #[doc = " Expression over named input metrics."]
     Derived,
-    /// Cohort conversion calculation.
+    #[doc = " Cohort conversion calculation."]
     Conversion,
 }
 
 crate::members::ir_types! {
-    /// `MetricFlow` calculation parameters. The checker enforces the fields for each type.
+    #[doc = " `MetricFlow` calculation parameters. The checker enforces the fields for each type."]
     #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct MetricTypeParams {
-        /// Stored property for a simple metric, or derived expression.
+        #[doc = " Stored property for a simple metric, or derived expression."]
         opt pub expr: String,
-        /// Modern `MetricFlow` aggregate specification.
+        #[doc = " Modern `MetricFlow` aggregate specification."]
         opt pub metric_aggregation_params: MetricAggregationParams,
-        /// Numerator metric.
+        #[doc = " Numerator metric."]
         opt pub numerator: String,
-        /// Denominator metric.
+        #[doc = " Denominator metric."]
         opt pub denominator: String,
-        /// Derived metric inputs.
+        #[doc = " Derived metric inputs."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub metrics: Vec<MetricInput>,
-        /// Cumulative parameters.
+        #[doc = " Cumulative parameters."]
         opt pub cumulative_type_params: CumulativeTypeParams,
-        /// Conversion parameters.
+        #[doc = " Conversion parameters."]
         opt pub conversion_type_params: ConversionTypeParams,
     }
 
-    /// Aggregate parameters use `MetricFlow` field names.
+    #[doc = " Aggregate parameters use `MetricFlow` field names."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct MetricAggregationParams {
-        /// Ontology-bound semantic model.
+        #[doc = " Ontology-bound semantic model."]
         pub semantic_model: ObjectTypeName,
-        /// Aggregate operator.
+        #[doc = " Aggregate operator."]
         pub agg: MeasureAggregate,
-        /// Generated scalar field name; directional ontology paths bind in `x-norn`.
+        #[doc = " Generated scalar field name; directional ontology paths bind in `x-norn`."]
         pub agg_time_dimension: String,
-        /// Snapshot dimension and series groupings.
+        #[doc = " Snapshot dimension and series groupings."]
         opt pub non_additive_dimension: NonAdditiveDimension,
     }
 }
 
-/// `MetricFlow` snapshot metadata. Admission does not promise snapshot evaluation.
+#[doc = " `MetricFlow` snapshot metadata. Admission does not promise snapshot evaluation."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NonAdditiveDimension {
-    /// Time dimension.
+    #[doc = " Time dimension."]
     pub name: String,
-    /// Choose the earliest/latest timestamp, rather than a min/max amount.
+    #[doc = " Choose the earliest/latest timestamp, rather than a min/max amount."]
     pub window_choice: WindowChoice,
-    /// Snapshot series keys.
+    #[doc = " Snapshot series keys."]
     #[serde(default)]
     pub window_groupings: Vec<String>,
 }
 
-/// `MetricFlow` timestamp selection.
+#[doc = " `MetricFlow` timestamp selection."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowChoice {
-    /// Earliest timestamp.
+    #[doc = " Earliest timestamp."]
     Min,
-    /// Latest timestamp.
+    #[doc = " Latest timestamp."]
     Max,
 }
 
 crate::members::ir_types! {
-    /// Named metric input in a derived calculation.
+    #[doc = " Named metric input in a derived calculation."]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct MetricInput {
-        /// Metric name.
+        #[doc = " Metric name."]
         pub name: String,
-        /// Expression alias.
+        #[doc = " Expression alias."]
         opt pub alias: String,
     }
 
-    /// `MetricFlow` cumulative window parameters.
+    #[doc = " `MetricFlow` cumulative window parameters."]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct CumulativeTypeParams {
-        /// Underlying metric.
+        #[doc = " Underlying metric."]
         pub metric: String,
-        /// Rolling window, e.g. `7 days`.
+        #[doc = " Rolling window, e.g. `7 days`."]
         opt pub window: String,
-        /// Calendar grain to date.
+        #[doc = " Calendar grain to date."]
         opt pub grain_to_date: TimeGrain,
     }
 }
 
-/// `MetricFlow` cohort conversion parameters.
+#[doc = " `MetricFlow` cohort conversion parameters."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConversionTypeParams {
-    /// Base population metric.
+    #[doc = " Base population metric."]
     pub base_metric: String,
-    /// Converted population metric.
+    #[doc = " Converted population metric."]
     pub conversion_metric: String,
-    /// Join entity.
+    #[doc = " Join entity."]
     pub entity: String,
-    /// Allowed conversion interval.
+    #[doc = " Allowed conversion interval."]
     pub window: String,
-    /// Conversion count or rate.
+    #[doc = " Conversion count or rate."]
     pub calculation: ConversionCalculation,
 }
 
-/// Conversion outputs.
+#[doc = " Conversion outputs."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConversionCalculation {
-    /// Count converted entities.
+    #[doc = " Count converted entities."]
     Conversions,
-    /// Converted entities divided by base entities.
+    #[doc = " Converted entities divided by base entities."]
     ConversionRate,
 }
 
 crate::members::ir_types! {
-    /// Norn policy extension. Units are derived from typed properties, never asserted here.
+    #[doc = " Norn policy extension. Units are derived from typed properties, never asserted here."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct MetricNorn {
-        /// Norn extension version.
+        #[doc = " Norn extension version."]
         pub ir_version: IrVersion01,
-        /// Conservative scalar roll-up policy.
+        #[doc = " Conservative scalar roll-up policy."]
         pub additivity: MetricAdditivity,
-        /// Time binding for composite metrics; simple metrics use `agg_time_dimension`.
+        #[doc = " Time binding for composite metrics; simple metrics use `agg_time_dimension`."]
         opt pub time_dimension: DimensionPath,
-        /// Exact predicates applied before aggregation.
+        #[doc = " Exact predicates applied before aggregation."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub default_filters: Vec<MetricFilter>,
-        /// Optional FX conversion; authoritative currency comes from the amount type.
+        #[doc = " Optional FX conversion; authoritative currency comes from the amount type."]
         opt pub currency: MetricCurrency,
-        /// Identity deduplication within each bucket.
+        #[doc = " Identity deduplication within each bucket."]
         opt pub safe_aggregation: SafeAggregation,
-        /// Accountable owner.
+        #[doc = " Accountable owner."]
         pub owner: String,
-        /// Certification does not grant access.
+        #[doc = " Certification does not grant access."]
         pub certified: bool,
-        /// Explicit authorization and aggregate disclosure requirements.
+        #[doc = " Explicit authorization and aggregate disclosure requirements."]
         opt pub authz: MetricAuthorization,
-        /// Definition freshness requirement.
+        #[doc = " Definition freshness requirement."]
         opt pub freshness: FreshnessPolicy,
-        /// Generated inspection metadata, never an author assertion.
+        #[doc = " Generated inspection metadata, never an author assertion."]
         opt pub derived: MetricPropertySemantics,
-        /// Maintenance hint only; no incremental engine is selected.
+        #[doc = " Maintenance hint only; no incremental engine is selected."]
         opt pub incremental: IncrementalHint,
     }
 
-    /// Generated type semantics for inspecting a standalone metric file.
+    #[doc = " Generated type semantics for inspecting a standalone metric file."]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct MetricPropertySemantics {
-        /// Quantity unit of the underlying property; counts and ratios are dimensionless.
+        #[doc = " Quantity unit of the underlying property; counts and ratios are dimensionless."]
         opt pub unit: crate::UnitRef,
-        /// Authoritative source attached to a monetary decimal type.
+        #[doc = " Authoritative source attached to a monetary decimal type."]
         opt pub currency_source: DimensionPath,
     }
 }
 
-/// Authorization remains a runtime boundary; checker admission never grants access.
+#[doc = " Authorization remains a runtime boundary; checker admission never grants access."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MetricAuthorization {
-    /// Named authorization action evaluated for the object population.
+    #[doc = " Named authorization action evaluated for the object population."]
     pub action: String,
-    /// Minimum distinct objects allowed in disclosed buckets.
+    #[doc = " Minimum distinct objects allowed in disclosed buckets."]
     pub min_group_size: WholeNumber,
 }
 
-/// Declarative incremental hint.
+#[doc = " Declarative incremental hint."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IncrementalHint {
-    /// Recompute from the authorized object population.
+    #[doc = " Recompute from the authorized object population."]
     Recompute,
-    /// Request maintenance from cell-ledger changes.
+    #[doc = " Request maintenance from cell-ledger changes."]
     LedgerDelta,
 }
 
-/// Base aggregate operators. Count without a property counts objects.
+#[doc = " Base aggregate operators. Count without a property counts objects."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MeasureAggregate {
-    /// Exact total.
+    #[doc = " Exact total."]
     Sum,
-    /// Count objects or non-null property values.
+    #[doc = " Count objects or non-null property values."]
     Count,
-    /// Minimum value.
+    #[doc = " Minimum value."]
     Min,
-    /// Maximum value.
+    #[doc = " Maximum value."]
     Max,
-    /// Arithmetic mean.
+    #[doc = " Arithmetic mean."]
     #[serde(rename = "average")]
     Avg,
-    /// Count distinct property values.
+    #[doc = " Count distinct property values."]
     CountDistinct,
 }
 
-/// Operators over already aggregated results.
+#[doc = " Operators over already aggregated results."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Reaggregate {
-    /// Total across admitted axes.
+    #[doc = " Total across admitted axes."]
     Sum,
-    /// First value in time order.
+    #[doc = " First value in time order."]
     First,
-    /// Last value in time order.
+    #[doc = " Last value in time order."]
     Last,
-    /// Minimum.
+    #[doc = " Minimum."]
     Min,
-    /// Maximum.
+    #[doc = " Maximum."]
     Max,
 }
 
-/// The axis on which a metric is semi-additive.
+#[doc = " The axis on which a metric is semi-additive."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AdditivityAxis {
-    /// The declared time dimension.
+    #[doc = " The declared time dimension."]
     Time,
 }
 
-/// Algebraic contract for re-aggregation.
+#[doc = " Algebraic contract for re-aggregation."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MetricAdditivity {
-    /// Sum across any dimension, including time.
+    #[doc = " Sum across any dimension, including time."]
     Additive,
-    /// Sum across non-time axes; use the declared reduction along time.
+    #[doc = " Sum across non-time axes; use the declared reduction along time."]
     SemiAdditive {
-        /// Restricted axis.
+        #[doc = " Restricted axis."]
         over: AdditivityAxis,
-        /// One of first/last/min/max; sum is rejected by the checker.
+        #[doc = " One of first/last/min/max; sum is rejected by the checker."]
         aggregate: Reaggregate,
     },
-    /// Must be computed from underlying objects for each requested bucket.
+    #[doc = " Must be computed from underlying objects for each requested bucket."]
     NonAdditive,
 }
 
-/// A safe strategy for a to-many dimension path.
+#[doc = " A safe strategy for a to-many dimension path."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SafeAggregation {
-    /// Deduplicate measure object identities within each output bucket, including
-    /// combinations of multiple fan-out paths. Never deduplicate by measure value.
+    #[doc = " Deduplicate measure object identities within each output bucket, including"]
+    #[doc = " combinations of multiple fan-out paths. Never deduplicate by measure value."]
     Symmetric,
 }
 
 crate::members::ir_types! {
-    /// Currency binding; the amount itself remains an ontology decimal property.
+    #[doc = " Currency binding; the amount itself remains an ontology decimal property."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct MetricCurrency {
-        /// ISO 4217 registry property or a closed currency-code enum.
+        #[doc = " ISO 4217 registry property or a closed currency-code enum."]
         pub property: DimensionPath,
-        /// Converts the amounts to one target currency.
+        #[doc = " Converts the amounts to one target currency."]
         opt pub conversion: CurrencyConversion,
     }
 }
 
-/// Explicit source-to-target conversion, before any aggregation.
+#[doc = " Explicit source-to-target conversion, before any aggregation."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CurrencyConversion {
-    /// Target ISO 4217 code.
+    #[doc = " Target ISO 4217 code."]
     pub target: String,
-    /// Dimensionless decimal rate (target units per source unit) at measure grain.
+    #[doc = " Dimensionless decimal rate (target units per source unit) at measure grain."]
     pub rate: DimensionPath,
 }
 
-/// Comparison operators for exact typed literals.
+#[doc = " Comparison operators for exact typed literals."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FilterOperator {
-    /// Equality.
+    #[doc = " Equality."]
     Eq,
-    /// Inequality.
+    #[doc = " Inequality."]
     Ne,
-    /// Less than.
+    #[doc = " Less than."]
     Lt,
-    /// Less than or equal.
+    #[doc = " Less than or equal."]
     Le,
-    /// Greater than.
+    #[doc = " Greater than."]
     Gt,
-    /// Greater than or equal.
+    #[doc = " Greater than or equal."]
     Ge,
 }
 
-/// A predicate over a resolved property; numeric values retain exact decimals.
+#[doc = " A predicate over a resolved property; numeric values retain exact decimals."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MetricFilter {
-    /// Relative property path. To-many filters are existential predicates.
+    #[doc = " Relative property path. To-many filters are existential predicates."]
     pub path: DimensionPath,
-    /// Operator compatible with the property's type.
+    #[doc = " Operator compatible with the property's type."]
     pub operator: FilterOperator,
-    /// Exact runtime literal checked against the effective property contract.
+    #[doc = " Exact runtime literal checked against the effective property contract."]
     pub value: RuntimeValue,
 }
 
-/// Calendar bucket grain.
+#[doc = " Calendar bucket grain."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TimeGrain {
-    /// Day.
+    #[doc = " Day."]
     Day,
-    /// Week.
+    #[doc = " Week."]
     Week,
-    /// Month.
+    #[doc = " Month."]
     Month,
-    /// Quarter.
+    #[doc = " Quarter."]
     Quarter,
-    /// Year.
+    #[doc = " Year."]
     Year,
 }
 
-/// Declarative freshness requirement; it chooses no runtime.
+#[doc = " Declarative freshness requirement; it chooses no runtime."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
@@ -398,141 +393,139 @@ pub enum TimeGrain {
     deny_unknown_fields
 )]
 pub enum FreshnessPolicy {
-    /// Live series with a bounded age in milliseconds.
+    #[doc = " Live series with a bounded age in milliseconds."]
     Live {
-        /// Positive age bound.
+        #[doc = " Positive age bound."]
         max_age_ms: WholeNumber,
     },
-    /// Delayed series with a bounded age in milliseconds.
+    #[doc = " Delayed series with a bounded age in milliseconds."]
     Delayed {
-        /// Positive age bound.
+        #[doc = " Positive age bound."]
         max_age_ms: WholeNumber,
     },
-    /// Reproducible historical view.
+    #[doc = " Reproducible historical view."]
     AsOf {
-        /// UTC instant.
+        #[doc = " UTC instant."]
         at: UtcTimestamp,
     },
 }
 
-/// JSON Schema for the standalone metric vocabulary.
 #[must_use]
 pub fn metric_ir_schema() -> Schema {
     schema_for!(crate::osi::MetricIR)
 }
 
-/// JSON Schema for one named metric definition.
 #[must_use]
 pub fn metric_definition_schema() -> Schema {
     schema_for!(MetricDefinition)
 }
 
-/// `MetricFlow`'s measure-based semantic model import surface.
+#[doc = " `MetricFlow`'s measure-based semantic model import surface."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MetricFlowSemanticModel {
-    /// Semantic model name.
+    #[doc = " Semantic model name."]
     pub name: String,
-    /// Physical model reference, mapped to an ontology binding rather than executed.
+    #[doc = " Physical model reference, mapped to an ontology binding rather than executed."]
     pub model: String,
-    /// Default aggregation time dimension.
+    #[doc = " Default aggregation time dimension."]
     #[serde(default)]
     pub defaults: MetricFlowDefaults,
-    /// Primary, unique and foreign join entities.
+    #[doc = " Primary, unique and foreign join entities."]
     #[serde(default)]
     pub entities: Vec<MetricFlowEntity>,
-    /// Grouping and temporal dimensions.
+    #[doc = " Grouping and temporal dimensions."]
     #[serde(default)]
     pub dimensions: Vec<MetricFlowDimension>,
-    /// Stored-property measures.
+    #[doc = " Stored-property measures."]
     #[serde(default)]
     pub measures: Vec<MetricFlowMeasure>,
 }
 
 crate::members::ir_types! {
-    /// `MetricFlow` semantic model defaults.
+    #[doc = " `MetricFlow` semantic model defaults."]
     #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct MetricFlowDefaults {
-        /// Time dimension used unless a measure overrides it.
+        #[doc = " Time dimension used unless a measure overrides it."]
         opt pub agg_time_dimension: String,
     }
 
-    /// A `MetricFlow` measure imported with an ontology field binding.
+    #[doc = " A `MetricFlow` measure imported with an ontology field binding."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct MetricFlowMeasure {
-        /// Measure name.
+        #[doc = " Measure name."]
         pub name: String,
-        /// Aggregate.
+        #[doc = " Aggregate."]
         pub agg: MeasureAggregate,
-        /// Scalar expression, admitted only with a matching ontology binding.
+        #[doc = " Scalar expression, admitted only with a matching ontology binding."]
         pub expr: String,
-        /// Time dimension override.
+        #[doc = " Time dimension override."]
         opt pub agg_time_dimension: String,
-        /// Snapshot time and series keys.
+        #[doc = " Snapshot time and series keys."]
         opt pub non_additive_dimension: NonAdditiveDimension,
     }
 
-    /// Join entity, never treated as an unchecked uniqueness assertion.
+    #[doc = " Join entity, never treated as an unchecked uniqueness assertion."]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct MetricFlowEntity {
-        /// Join entity name.
+        #[doc = " Join entity name."]
         pub name: String,
-        /// Join cardinality role.
+        #[doc = " Join cardinality role."]
         #[serde(rename = "type")]
         pub entity_type: MetricFlowEntityType,
-        /// Bound key or link role expression.
+        #[doc = " Bound key or link role expression."]
         opt pub expr: String,
     }
 }
 
-/// `MetricFlow` entity types.
+#[doc = " `MetricFlow` entity types."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MetricFlowEntityType {
-    /// Preferred row identity.
+    #[doc = " Preferred row identity."]
     Primary,
-    /// Unique key.
+    #[doc = " Unique key."]
     Unique,
-    /// Non-unique foreign key.
+    #[doc = " Non-unique foreign key."]
     Foreign,
-    /// Natural business identity.
+    #[doc = " Natural business identity."]
     Natural,
 }
 
 crate::members::ir_types! {
-    /// `MetricFlow` grouping dimension.
+    #[doc = " `MetricFlow` grouping dimension."]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct MetricFlowDimension {
-        /// Dimension name.
+        #[doc = " Dimension name."]
         pub name: String,
-        /// Categorical or time.
+        #[doc = " Categorical or time."]
         #[serde(rename = "type")]
         pub dimension_type: MetricFlowDimensionType,
-        /// Bound ontology field expression.
+        #[doc = " Bound ontology field expression."]
         opt pub expr: String,
-        /// Time granularity for temporal dimensions.
+        #[doc = " Time granularity for temporal dimensions."]
         opt pub type_params: MetricFlowDimensionParams,
     }
 }
 
-/// `MetricFlow` dimension categories.
+#[doc = " `MetricFlow` dimension categories."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MetricFlowDimensionType {
-    /// Scalar grouping dimension.
+    #[doc = " Scalar grouping dimension."]
     Categorical,
-    /// Calendar grouping dimension.
+    #[doc = " Calendar grouping dimension."]
     Time,
 }
 
-/// `MetricFlow` time dimension parameters.
+#[doc = " `MetricFlow` time dimension parameters."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MetricFlowDimensionParams {
-    /// Declared time granularity.
+    #[doc = " Declared time granularity."]
     pub time_granularity: TimeGrain,
 }

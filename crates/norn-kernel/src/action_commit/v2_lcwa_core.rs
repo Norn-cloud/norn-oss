@@ -1,13 +1,8 @@
-//! Local closed-world decisions: strong Kleene (K3) connectives, existential
-//! and universal evaluation over a slice's closure, watermark freshness, and
-//! the fail-closed write-law gate.
-
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// A three-valued Kleene truth value.
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -17,7 +12,6 @@ pub(crate) enum TriVal {
     True,
 }
 
-/// Whether absence of a row in a slice means `false` (closed) or `unknown`.
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -28,7 +22,6 @@ pub(crate) enum ClosureState {
     Redacted,
 }
 
-/// What a write law does with an `Unknown` verdict.
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -37,7 +30,6 @@ pub(crate) enum UnknownGate {
     RequireApproval,
 }
 
-/// Write-law admission outcome.
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -229,7 +221,6 @@ pub(crate) const fn kleene_or(a: TriVal, b: TriVal) -> TriVal {
     }
 }
 
-/// Whether absence in a slice under `closure` is evidence of absence.
 #[must_use]
 #[allow(
     clippy::match_like_matches_macro,
@@ -243,8 +234,6 @@ pub(crate) const fn slice_complete(closure: ClosureState) -> bool {
     }
 }
 
-/// `exists x: P(x)`: a witness is `True` under any closure; no witness is
-/// `False` only when the slice is closed.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == spec_exists(has_witness, closure)))]
 pub(crate) const fn eval_exists(has_witness: bool, closure: ClosureState) -> TriVal {
@@ -257,8 +246,6 @@ pub(crate) const fn eval_exists(has_witness: bool, closure: ClosureState) -> Tri
     }
 }
 
-/// `forall x: P(x)`: a counterexample is `False` under any closure; none is
-/// `True` only when the slice is closed.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == spec_forall(has_counterexample, closure),
@@ -273,9 +260,6 @@ pub(crate) const fn eval_forall(has_counterexample: bool, closure: ClosureState)
     }
 }
 
-/// A declared completeness envelope is `Closed` only for a matching filter
-/// whose watermark is at most `max_lag_ms` old; a watermark ahead of `now_ms`
-/// fails closed to `Stale`.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == spec_watermark(watermark_ms, now_ms, max_lag_ms, filter_matches),
@@ -297,7 +281,6 @@ pub(crate) const fn check_watermark(
     }
 }
 
-/// Fail-closed write-law gate: only a `True` verdict admits.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == spec_gate(verdict, policy),

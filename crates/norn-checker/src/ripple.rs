@@ -1,34 +1,24 @@
-//! Compact deterministic transitive ripple-effect computation via `norn-datalog`.
-
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_datalog::graph::{
-    Budget, Direction, Error as GraphError, Graph, Limit, explanation_paths, reachability,
-};
+use norn_datalog::graph::{Budget, Error as GraphError, Limit, upstream_explanations};
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::{Map, Value, json};
 
-/// Format tag of [`RippleReport::to_json_value`].
 pub const RIPPLE_FORMAT: &str = "norn-checker/ripple@1";
 
-/// Default graph resource ceiling for ripple-effect computation.
 pub const DEFAULT_RIPPLE_BUDGET: Budget = Budget {
     max_nodes: 16_384,
     max_edges: 131_072,
     max_steps: 1_048_576,
 };
 
-/// Completeness status of a [`RippleReport`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RippleStatus {
-    /// Exact transitive closure completed within the graph budget.
     Exact,
-    /// Graph budget was exhausted or projection failed.
     Unknown,
 }
 
 impl RippleStatus {
-    /// Stable wire string for this status.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -38,7 +28,6 @@ impl RippleStatus {
     }
 }
 
-/// Classification of how a root change ripples into an impacted artifact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ImpactKind {
     DirectChange,
@@ -52,7 +41,6 @@ pub enum ImpactKind {
 }
 
 impl ImpactKind {
-    /// Stable snake-case wire string for this impact kind.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -68,7 +56,6 @@ impl ImpactKind {
     }
 }
 
-/// One artifact impacted directly or transitively by a planned definition change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RippleEntry {
     pub artifact_id: String,
@@ -79,7 +66,6 @@ pub struct RippleEntry {
 }
 
 impl RippleEntry {
-    /// Canonical `camelCase` JSON representation.
     #[must_use]
     pub fn to_json_value(&self) -> Value {
         json!({
@@ -92,7 +78,6 @@ impl RippleEntry {
     }
 }
 
-/// Explicit budget refusal metadata when [`RippleReport::status`] is [`RippleStatus::Unknown`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BudgetRefusal {
     pub resource: String,
@@ -114,7 +99,6 @@ impl BudgetRefusal {
         }
     }
 
-    /// Canonical `camelCase` JSON representation.
     #[must_use]
     pub fn to_json_value(&self) -> Value {
         json!({
@@ -125,7 +109,6 @@ impl BudgetRefusal {
     }
 }
 
-/// Deterministic transitive ripple-effect report for a definition change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RippleReport {
     pub status: RippleStatus,
@@ -147,7 +130,6 @@ impl RippleReport {
         }
     }
 
-    /// Canonical `camelCase` JSON representation.
     #[must_use]
     pub fn to_json_value(&self) -> Value {
         let mut map = Map::new();
@@ -173,7 +155,6 @@ impl RippleReport {
     }
 }
 
-/// Compute exact transitive ripple effects under [`DEFAULT_RIPPLE_BUDGET`].
 #[must_use]
 pub fn compute_ripple_effects(
     before_artifacts: &[ArtifactEnvelope],
@@ -188,7 +169,6 @@ pub fn compute_ripple_effects(
     )
 }
 
-/// Compute exact transitive ripple effects under an explicit metered [`Budget`].
 #[must_use]
 #[allow(
     clippy::too_many_lines,
@@ -227,28 +207,28 @@ pub fn compute_ripple_effects_with_budget(
         };
     }
 
-    let mut node_set: BTreeSet<String> = BTreeSet::new();
-    let mut edge_set: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut direct_deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut node_set: BTreeSet<&str> = BTreeSet::new();
+    let mut edge_set: BTreeSet<(&str, &str)> = BTreeSet::new();
+    let mut has_removed_dep: BTreeSet<&str> = BTreeSet::new();
     for artifact in before_artifacts.iter().chain(after_artifacts) {
+        let art_id = artifact.artifact_id.as_str();
         kinds.insert(artifact.artifact_id.clone(), artifact.kind());
-        node_set.insert(artifact.artifact_id.clone());
+        node_set.insert(art_id);
         for dep in &artifact.dependencies {
-            node_set.insert(dep.artifact_id.clone());
-            edge_set.insert((artifact.artifact_id.clone(), dep.artifact_id.clone()));
-            direct_deps
-                .entry(artifact.artifact_id.clone())
-                .or_default()
-                .insert(dep.artifact_id.clone());
+            let dep_id = dep.artifact_id.as_str();
+            node_set.insert(dep_id);
+            edge_set.insert((art_id, dep_id));
+            if removed.contains(dep_id) {
+                has_removed_dep.insert(art_id);
+            }
         }
     }
-    let graph = Graph {
-        nodes: node_set.into_iter().collect(),
-        edges: edge_set.iter().cloned().collect(),
-    };
+    let nodes: Vec<&str> = node_set.into_iter().collect();
+    let edges: Vec<(&str, &str)> = edge_set.into_iter().collect();
+    let root_refs: Vec<&str> = root_list.iter().map(String::as_str).collect();
 
-    let reached = match reachability(&graph, &root_list, Direction::Upstream, budget) {
-        Ok(set) => set,
+    let explained = match upstream_explanations(&nodes, &edges, &root_refs, budget) {
+        Ok(result) => result,
         Err(GraphError::BudgetExceeded(exceeded)) => {
             return RippleReport::unknown_budget(
                 root_list,
@@ -265,40 +245,22 @@ pub fn compute_ripple_effects_with_budget(
             };
         }
     };
-    let mut steps = 0usize;
-    let mut step = || {
-        steps = steps.saturating_add(1);
-        if steps > budget.max_steps {
-            Err(BudgetRefusal::from_limit(Limit::Steps, budget.max_steps))
-        } else {
-            Ok(())
-        }
-    };
-    let (triggered_map, best_via) = match explanation_paths(&roots, &edge_set, &mut step) {
-        Ok(result) => result,
-        Err(refusal) => return RippleReport::unknown_budget(root_list, refusal),
-    };
 
-    let mut ripples = Vec::new();
-    for node in reached {
+    let mut ripples = Vec::with_capacity(explained.reached.len());
+    for ((node, triggered_by), via) in explained
+        .reached
+        .into_iter()
+        .zip(explained.triggered_by)
+        .zip(explained.best_via)
+    {
         let kind = kinds
             .get(&node)
             .and_then(|k| serde_json::to_value(k).ok())
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_else(|| "unknown".to_owned());
-        let via = best_via
-            .get(&node)
-            .cloned()
-            .unwrap_or_else(|| vec![node.clone()]);
-        let triggered_by = triggered_map
-            .get(&node)
-            .map_or_else(|| vec![node.clone()], |set| set.iter().cloned().collect());
         let impact_kind = if roots.contains(&node) {
             ImpactKind::DirectChange
-        } else if direct_deps
-            .get(&node)
-            .is_some_and(|deps| deps.iter().any(|d| removed.contains(d)))
-        {
+        } else if has_removed_dep.contains(node.as_str()) {
             ImpactKind::RemovedDependencyBroken
         } else {
             match kinds.get(&node) {

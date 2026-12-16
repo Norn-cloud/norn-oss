@@ -1,5 +1,3 @@
-//! Check explicit authorization markers against the cell route dispatch.
-
 use std::collections::BTreeSet;
 use std::path::Path;
 

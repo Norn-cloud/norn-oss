@@ -1,5 +1,3 @@
-//! Expression and kernel dependency-tree gate (post-zen retirement).
-
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::Path;
@@ -192,7 +190,6 @@ fn check_with_resolver(
     (true, out)
 }
 
-/// Evaluates the dependency-tree gate against a synthetic `cargo tree` fixture.
 #[must_use]
 pub fn check_fixture(fixture_text: &str) -> (bool, String) {
     check_with_resolver(
@@ -203,7 +200,6 @@ pub fn check_fixture(fixture_text: &str) -> (bool, String) {
     )
 }
 
-/// Runs `norn-gate zen-dependency-tree [--pin PATH] [--fixture PATH]`.
 pub fn run(root: &Path, _pin: Option<&Path>, fixture: Option<&Path>) -> Result<bool, String> {
     let env_fixture = std::env::var_os("ZEN_TREE_FIXTURE")
         .filter(|v| !v.is_empty())

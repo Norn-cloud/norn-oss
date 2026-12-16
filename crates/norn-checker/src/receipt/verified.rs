@@ -1,6 +1,3 @@
-//! The ring a retained receipt is re-checked under: a set that holds a widget is
-//! re-checked by the Ring-1 check that admitted it, never by Ring-0 alone.
-
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};
 
 use super::{
@@ -10,16 +7,8 @@ use super::{
 use crate::Diagnostic;
 use crate::entity_artifacts::EntityArtifactSetContext;
 
-/// The set check a receipt is issued under: Ring-0 [`crate::check_artifact_set`], or a ring
-/// that runs it and checks more (Ring-1 `norn-ui-checker` adds the widget laws).
 pub type SetCheck = fn(&[ArtifactEnvelope], &EntityArtifactSetContext<'_>) -> Vec<Diagnostic>;
 
-/// [`super::check_artifact_set_with_verified_receipt`], the set checked by `check`: a retained
-/// set that holds a widget is re-checked by the ring that admitted it, so its laws still hold,
-/// and a set Ring-0 alone cannot judge is never judged by it (`widget.validation.ring1_required`).
-///
-/// # Errors
-/// As [`super::check_artifact_set_with_verified_receipt`].
 pub fn check_artifact_set_with_verified_receipt_by(
     artifacts: &ReceiptSources,
     context: &EntityArtifactSetContext<'_>,

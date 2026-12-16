@@ -1,5 +1,3 @@
-//! Diagnostic codes for `EntityIR` v2 interface definitions.
-
 pub mod codes {
     pub const INVALID_NAME: &str = "interface.validation.invalid_name";
     pub const DUPLICATE_NAME: &str = "interface.validation.duplicate_name";

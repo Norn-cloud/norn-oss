@@ -1,5 +1,3 @@
-//! GRADE-1: honest rule grades and the `norn-checker/grades@1` sidecar.
-
 use std::collections::BTreeSet;
 
 use norn_ir::{ArtifactEnvelope, PropertyTypeName};
@@ -11,9 +9,7 @@ use crate::obligations::agreement::{RuleKind, Solver};
 use crate::obligations::evidence::EvidenceIdentity;
 use crate::receipt::{ArtifactRef, RECEIPT_HASH_PROFILE};
 
-/// Format tag of the sidecar document.
 pub const GRADES_FORMAT: &str = "norn-checker/grades@1";
-/// A rule's symbolic model and the evaluator answer differently on some input.
 pub const MODEL_DISAGREEMENT: &str = "core.laws.model_disagreement";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -109,7 +105,6 @@ impl Grading {
     }
 }
 
-/// Grade rules in `artifacts` against `base`, `registry`, `evidence`, and optional `solver`.
 #[must_use]
 pub fn grade_rules_with_solver(
     _artifacts: &[ArtifactEnvelope],
@@ -156,10 +151,6 @@ pub fn grade_rules_with_solver(
     }
 }
 
-/// Build the content-addressed `norn-checker/grades@1` sidecar document.
-///
-/// # Errors
-/// Returns an error string when canonical JSON serialization fails.
 pub fn sidecar(
     grading: &Grading,
     receipt_sha256: &str,

@@ -1,6 +1,3 @@
-//! Pure OSI/`MetricFlow` interchange and ontology projection.
-//! No SQL execution or independently authored semantic dataset is admitted.
-
 use std::collections::BTreeMap;
 
 use norn_ir::metric::{DimensionPath, MetricDefinition, MetricType};
@@ -218,11 +215,6 @@ fn simple_expression(definition: &MetricDefinition) -> Result<String, Diagnostic
         )),
     }
 }
-/// Generate canonical semantic datasets/relationships from the admitted effective ontology.
-/// Link datasets preserve N:M and 1:N via edge keys; x-norn retains minimum cardinality.
-///
-/// # Errors
-/// Returns precise gaps for unavailable types, ambiguous targets or reserved-field collisions.
 #[allow(
     clippy::too_many_lines,
     reason = "one deterministic effective-ontology projection including directional link keys"
@@ -231,6 +223,7 @@ pub fn ontology_projection(
     catalog: &EffectiveCatalog,
 ) -> Result<(Vec<Dataset>, Vec<Relationship>), Vec<Diagnostic>> {
     let mut datasets = Vec::new();
+    let mut dataset_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut relationships = Vec::new();
     let mut out = Vec::new();
     for name in catalog.object_type_names() {
@@ -264,6 +257,7 @@ pub fn ontology_projection(
             .filter(|key| key.match_policy.is_none())
             .map(|key| key.components.iter().map(|p| p.0.clone()).collect())
             .collect();
+        dataset_names.insert(name.to_owned());
         datasets.push(Dataset {
             name: name.into(),
             source: format!("norn://object/{name}"),
@@ -292,7 +286,7 @@ pub fn ontology_projection(
             }
             let target = link.target.as_str();
             if catalog.object_type_named(target).is_none()
-                && !datasets.iter().any(|d| d.name == target)
+                && dataset_names.insert(target.to_owned())
             {
                 datasets.push(Dataset {
                     name: target.into(),
@@ -370,10 +364,6 @@ pub fn ontology_projection(
         Err(out)
     }
 }
-/// Build a Norn metric file, including its generated ontology projection.
-///
-/// # Errors
-/// Returns checker diagnostics or explicit unsupported interchange semantics.
 #[allow(
     clippy::too_many_lines,
     reason = "one complete canonical projection of the ontology and checked metric calculations"
@@ -404,7 +394,12 @@ pub fn generate_metric_ir(
             "OSI semantic models require at least one ontology dataset",
         )]);
     }
-    let mut metrics = Vec::new();
+    let dataset_index: BTreeMap<String, usize> = datasets
+        .iter()
+        .enumerate()
+        .map(|(idx, d)| (d.name.clone(), idx))
+        .collect();
+    let mut metrics = Vec::with_capacity(definitions.len());
     for definition in definitions {
         if let Some(agg) = &definition.type_params.metric_aggregation_params {
             for (index, filter) in definition.norn.default_filters.iter().enumerate() {
@@ -468,9 +463,9 @@ pub fn generate_metric_ir(
             ai_context: None,
         });
         if let Some(agg) = &definition.type_params.metric_aggregation_params {
-            let Some(dataset) = datasets
-                .iter_mut()
-                .find(|d| d.name == agg.semantic_model.as_str())
+            let Some(dataset) = dataset_index
+                .get(agg.semantic_model.as_str())
+                .and_then(|&idx| datasets.get_mut(idx))
             else {
                 return Err(vec![gap("/datasets", "Missing measure dataset")]);
             };
@@ -507,27 +502,17 @@ pub fn generate_metric_ir(
                         .collect::<Vec<_>>()
                         .join("."),
                 );
-                if dataset
-                    .fields
-                    .iter()
-                    .any(|f| f.name == name && f.expression != projected)
-                {
-                    return Err(vec![gap(
-                        "/semantic_model/0/datasets/fields",
-                        "Generated path field collides with an ontology field",
-                    )]);
-                }
-                if !dataset.fields.iter().any(|f| f.name == name) {
+                if let Some(existing) = dataset.fields.iter().find(|f| f.name == name) {
+                    if existing.expression != projected {
+                        return Err(vec![gap(
+                            "/semantic_model/0/datasets/fields",
+                            "Generated path field collides with an ontology field",
+                        )]);
+                    }
+                } else {
                     dataset.fields.push(Field {
                         name,
-                        expression: expression(
-                            path.links
-                                .iter()
-                                .map(|role| quoted(role.as_str()))
-                                .chain(std::iter::once(quoted(path.property.as_str())))
-                                .collect::<Vec<_>>()
-                                .join("."),
-                        ),
+                        expression: projected,
                         dimension: Some(Dimension { is_time: temporal }),
                         label: None,
                         description: None,
@@ -536,8 +521,10 @@ pub fn generate_metric_ir(
                     });
                 }
             }
-            dataset.fields.sort_by(|a, b| a.name.cmp(&b.name));
         }
+    }
+    for dataset in &mut datasets {
+        dataset.fields.sort_by(|a, b| a.name.cmp(&b.name));
     }
     Ok(MetricIR {
         version: OsiVersion::V011,
@@ -570,21 +557,11 @@ fn strip_norn_extensions(value: &mut Value) {
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
-/// Strip only Norn extension members; DBT data already contains only `MetricFlow` fields.
-///
-/// # Errors
-/// Returns a serialization error if the document cannot be encoded.
 pub fn export_osi(document: &MetricIR) -> Result<Value, serde_json::Error> {
     let mut value: Value = serde_json::from_str(&serde_json::to_string(document)?)?;
     strip_norn_extensions(&mut value);
     Ok(value)
 }
-/// Project a single-model [`MetricIR`] to the flat Apache Ossie 0.2.0 format and
-/// strip all `x-norn` extension members.
-///
-/// # Errors
-/// Returns a gap diagnostic if the document cannot be projected to a single
-/// Apache Ossie 0.2.0 model or serialized.
 pub fn export_ossie_v020(document: &MetricIR) -> Result<Value, Vec<Diagnostic>> {
     let flat = to_ossie_v020(document).map_err(|err| vec![gap(&err.pointer, err.message)])?;
     let json = serde_json::to_string(&flat)
@@ -594,11 +571,6 @@ pub fn export_ossie_v020(document: &MetricIR) -> Result<Value, Vec<Diagnostic>> 
     strip_norn_extensions(&mut value);
     Ok(value)
 }
-/// Import a native file by checking its DBT calculations and re-generating the ontology.
-/// Independently edited datasets, relationships or expression text are rejected.
-///
-/// # Errors
-/// Returns checker findings and precise JSON-pointer gaps.
 pub fn admit_metric_ir(
     document: &MetricIR,
     catalog: &EffectiveCatalog,
@@ -734,11 +706,6 @@ fn decode_dbt_metrics(
         Err(out)
     }
 }
-/// Import measure-based or modern `MetricFlow` samples with explicit ontology binding.
-/// Expressions, filters and time-spine/offset semantics outside the profile produce gaps.
-///
-/// # Errors
-/// Returns exact source pointers rather than assuming SQL, keys, currencies or ownership.
 #[allow(
     clippy::too_many_lines,
     reason = "one fail-closed import pass for measures, fields, join identities and governance"
@@ -1048,11 +1015,6 @@ pub fn import_metricflow(
     generate_metric_ir("metricflow_import", &definitions, catalog)
 }
 
-/// Import external OSI DBT definitions, or a bounded ANSI aggregate sample.
-/// The result always regenerates datasets/relationships from the ontology.
-///
-/// # Errors
-/// Opaque SQL, unsupported dialects or conflicting relationship/key bindings report gaps.
 #[allow(
     clippy::too_many_lines,
     reason = "one fail-closed import pass for the native projection and bounded external expressions"

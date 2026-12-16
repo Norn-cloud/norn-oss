@@ -1,12 +1,3 @@
-//! A v2 object's write laws (its invariants, laws and ledger laws) evaluated
-//! on one stored row, as a definitions install rechecks the live objects a
-//! changed law governs. Each law is admitted and evaluated by `norn-core`
-//! exactly as a v2 commit's post-state law check does: under its trigger
-//! alias, every path it reads converted to its declared core type, a path it
-//! only tests for presence supplied when the property is present, and every
-//! setting it reads answered by the version active on the evaluation date. A
-//! law with no trigger alias governs no row, as at commit.
-
 use std::collections::BTreeMap;
 
 use norn_checker::ifc::v2::admission::ProgramFacts;
@@ -22,30 +13,20 @@ use norn_core::persisted::core;
 
 const FUEL_BUDGET: u64 = 10_000;
 
-/// Reads one path of the row a law is evaluated on: `Ok(None)` when the
-/// property (or a link on the way to it) is absent.
 pub type RowRead<'r> = dyn FnMut(&ReadPath) -> Result<Option<RuntimeValue>, String> + 'r;
 
-/// The reviewed settings a law reads and the calendar date it is evaluated on.
 pub struct RowSettings<'p> {
-    /// The policy holding every admitted setting version.
     pub policy: &'p V2Policy,
-    /// The date an undated setting read resolves on.
     pub today: Date,
 }
 
 impl<'p> RowSettings<'p> {
-    /// `policy`'s settings as of the UTC date of `millis` since the epoch;
-    /// `None` when that date is out of range.
     #[must_use]
     pub fn at(policy: &'p V2Policy, millis: u64) -> Option<Self> {
         let today = today::<()>(millis).ok()?;
         Some(Self { policy, today })
     }
 
-    /// `policy`'s settings as of the local calendar date of `millis` in
-    /// `object_type`'s declared IANA timezone (UTC when omitted); `None` when
-    /// the timezone is unknown or the date is out of range.
     #[must_use]
     pub fn for_type(
         policy: &'p V2Policy,
@@ -58,14 +39,12 @@ impl<'p> RowSettings<'p> {
     }
 }
 
-/// Whether any of `laws` reads a reviewed setting.
 #[must_use]
 pub fn reads_settings(laws: &[RulePayloadV3]) -> bool {
     laws.iter()
         .any(|law| block_reads_settings(&law.program.body, &law.program))
 }
 
-/// Whether `block` (or a block it nests) reads a setting.
 pub(crate) fn block_reads_settings(block: &Block, program: &CoreProgram) -> bool {
     block.lets.iter().any(|binding| match &binding.op {
         Op::ReadSetting { .. } => true,
@@ -113,14 +92,6 @@ pub(crate) fn block_reads_settings(block: &Block, program: &CoreProgram) -> bool
     })
 }
 
-/// Whether `law` holds on the row `read` reads, with `settings` answering
-/// its setting reads. `None` for a law with no trigger alias; `Err` when it
-/// cannot be evaluated on that row, which a caller refuses like a violation.
-///
-/// # Errors
-/// The law carries no admissible program, a read fails or does not fit its
-/// declared type, a setting it reads does not decode at its type, or
-/// evaluation traps, runs out of fuel or leaves its output type.
 pub fn evaluate_row_law(
     law: &RulePayloadV3,
     read: &mut RowRead<'_>,
@@ -135,10 +106,6 @@ pub fn evaluate_row_law(
     Some(evaluate(law, &alias, read, settings))
 }
 
-/// Evaluate an object/interface invariant rule against a single post-write row.
-///
-/// # Errors
-/// Returns an error if admission, property conversion, or `norn-core` evaluation fails.
 pub(crate) fn evaluate_invariant_row(
     law: &RulePayloadV3,
     values: &norn_ir::RuntimeObject,
@@ -213,7 +180,6 @@ fn evaluate(
     }
 }
 
-/// Every path `block` reads (`Some` type) or only tests for presence (`None`).
 fn footprint(
     block: &Block,
     program: &CoreProgram,

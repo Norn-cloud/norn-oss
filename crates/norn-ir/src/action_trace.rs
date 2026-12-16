@@ -2,43 +2,28 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Maximum UTF-8 byte length of [`TraceContext::trace_id`].
 pub const MAX_TRACE_ID_BYTES: usize = 256;
 
-/// Maximum UTF-8 byte length of [`TraceContext::intent_ref`].
 pub const MAX_INTENT_REF_BYTES: usize = 512;
 
-/// Why a caller-supplied [`TraceContext`] is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TraceContextError {
-    /// `traceId` is empty or whitespace-only.
     BlankTraceId,
-    /// `traceId` exceeds [`MAX_TRACE_ID_BYTES`].
     TraceIdTooLong {
-        /// Actual UTF-8 byte length.
         actual_bytes: usize,
-        /// Permitted UTF-8 byte length.
         max_bytes: usize,
     },
-    /// `traceId` contains control characters or leading/trailing whitespace.
     InvalidTraceId,
-    /// `intentRef` is empty or whitespace-only.
     BlankIntentRef,
-    /// `intentRef` exceeds [`MAX_INTENT_REF_BYTES`].
     IntentRefTooLong {
-        /// Actual UTF-8 byte length.
         actual_bytes: usize,
-        /// Permitted UTF-8 byte length.
         max_bytes: usize,
     },
-    /// `intentRef` contains control characters or leading/trailing whitespace.
     InvalidIntentRef,
-    /// `sessionDigest` is not a canonical `sha256:<64 lower-case hex>` digest.
     InvalidSessionDigest,
 }
 
 impl TraceContextError {
-    /// Kernel input field path naming the invalid trace member.
     #[must_use]
     pub const fn field(&self) -> &'static str {
         match self {
@@ -52,7 +37,6 @@ impl TraceContextError {
         }
     }
 
-    /// RFC 6901 JSON pointer into an action request body for this error.
     #[must_use]
     pub const fn pointer(&self) -> &'static str {
         match self {
@@ -101,28 +85,28 @@ impl std::fmt::Display for TraceContextError {
 
 impl std::error::Error for TraceContextError {}
 
-/// Optional provenance trace context attached to an action call and persisted
-/// on its committed receipt.
-///
-/// Strictly optional and additive: callers without trace context are unaffected,
-/// and raw transcript text is never stored (`sessionDigest` admits only a
-/// content-addressed SHA-256 digest).
+#[doc = " Optional provenance trace context attached to an action call and persisted"]
+#[doc = " on its committed receipt."]
+#[doc = ""]
+#[doc = " Strictly optional and additive: callers without trace context are unaffected,"]
+#[doc = " and raw transcript text is never stored (`sessionDigest` admits only a"]
+#[doc = " content-addressed SHA-256 digest)."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TraceContext {
-    /// Opaque correlation identifier tying multi-step causes and effects
-    /// together (1 to 256 UTF-8 bytes, no control characters or outer whitespace).
+    #[doc = " Opaque correlation identifier tying multi-step causes and effects"]
+    #[doc = " together (1 to 256 UTF-8 bytes, no control characters or outer whitespace)."]
     #[schemars(length(min = 1, max = 256))]
     pub trace_id: String,
-    /// Optional reference to the goal, prompt, commitment, or decision that
-    /// initiated the action (1 to 512 UTF-8 bytes, no control characters or
-    /// outer whitespace).
+    #[doc = " Optional reference to the goal, prompt, commitment, or decision that"]
+    #[doc = " initiated the action (1 to 512 UTF-8 bytes, no control characters or"]
+    #[doc = " outer whitespace)."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String", length(min = 1, max = 512))]
     pub intent_ref: Option<String>,
-    /// Optional content-addressed SHA-256 digest (`sha256:<64 lower-case hex>`)
-    /// of an off-ledger agent or user session transcript. Raw transcript text
-    /// is never stored in the ledger.
+    #[doc = " Optional content-addressed SHA-256 digest (`sha256:<64 lower-case hex>`)"]
+    #[doc = " of an off-ledger agent or user session transcript. Raw transcript text"]
+    #[doc = " is never stored in the ledger."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "crate::function::Digest")]
     pub session_digest: Option<crate::function::Digest>,
@@ -137,12 +121,6 @@ fn is_forbidden_trace_char(c: char) -> bool {
 }
 
 impl TraceContext {
-    /// Validate every field fail-closed against bounded length, printable text,
-    /// and canonical SHA-256 digest rules.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`TraceContextError`] on the first invalid member.
     pub fn validate(&self) -> Result<(), TraceContextError> {
         if self.trace_id.trim().is_empty() {
             return Err(TraceContextError::BlankTraceId);
@@ -180,8 +158,6 @@ impl TraceContext {
         Ok(())
     }
 
-    /// Encode this trace context as a canonical [`crate::RuntimeValue`] object,
-    /// omitting absent optional members.
     #[must_use]
     pub fn to_runtime_value(&self) -> crate::RuntimeValue {
         let mut fields = BTreeMap::from([(

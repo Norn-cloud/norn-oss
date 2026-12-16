@@ -1,5 +1,3 @@
-//! Preflight and verification of installed definition receipts and their quantity activations.
-
 use super::{
     CellError, CommitBatch, DefinitionInstallContext, DefinitionPreflight, HostReader, HostStore,
     InstalledDefinitionSet, MAIN_WORLD, Model, Receipt, SqlEngine, definition_by_version,

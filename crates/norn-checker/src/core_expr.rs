@@ -1,8 +1,5 @@
-//! Shared typed Core AST traversal helpers for `norn-checker` consumers.
-
 use norn_ir::v2::core::{CoreProgram, Op};
 
-/// Visit every `Let` binding in `core` (body, branches, fold steps, and match tables).
 pub(crate) fn each_let<'a>(
     core: &'a CoreProgram,
     visit: &mut impl FnMut(&'a norn_ir::v2::core::Let),
@@ -63,7 +60,6 @@ pub(crate) fn each_let<'a>(
     }
 }
 
-/// Visit every operation in `core` (body, branches, fold steps, and match tables).
 pub(crate) fn each_op<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Op)) {
     each_let(core, &mut |binding| visit(&binding.op));
 }

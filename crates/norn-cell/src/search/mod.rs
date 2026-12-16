@@ -1,11 +1,3 @@
-//! Kosha-style disaggregated governed hybrid search.
-//!
-//! Combines immutable block-addressed segments (`norn.search.segment/2`),
-//! CAS-advanced manifests with tombstones (`norn.search.manifest/1`),
-//! authorized-corpus-exact BM25 + Block-Max WAND, exact filtered vector scoring,
-//! deterministic trigram substring search, RRF fusion, and (under `native`)
-//! range-verified `object_store` access with a disposable local LRU cache.
-
 pub mod manifest;
 pub mod scoring;
 pub mod segment;

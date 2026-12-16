@@ -1,5 +1,3 @@
-//! `norn-checker`: shared contract/lifecycle diagnostics (Ring 0).
-
 #![deny(clippy::disallowed_types)]
 
 pub mod admission_analysis;
@@ -97,6 +95,7 @@ pub use entity_model::{
     check_object_type_extension_local, check_object_type_local, effective_object_types,
 };
 pub use envelope::{ArtifactValidation, validate_artifact};
+pub use expression_diagnostics::json_source_span_entry;
 pub use formal::{
     AllenRelation, Bound, GuardEntailment, GuardLoweringResult, GuardSatResult, LawLockReport,
     LawLockVerdict, LawSetEntryStatus, LawSetLockEntry, LawSetLockReport, LockEvidence,
@@ -139,9 +138,8 @@ pub use tool_effect::{
     EFFECT_QUERY_CONTRACT, EFFECT_RECONCILE_NOT_QUERY, Effect, EffectRefusal,
     TOOL_EFFECT_EXTENSION, check_effect, check_reconcile,
 };
-pub use typed_roots::decode_artifact_json;
+pub use typed_roots::{decode_artifact_json, decode_artifact_json_owned};
 
-/// Check one artifact envelope and return every finding in the checker [`Diagnostic`] model.
 #[must_use]
 pub fn check_artifact(artifact: &norn_ir::ArtifactEnvelope) -> Vec<Diagnostic> {
     let (legacy, locations) = crate::envelope::collect_artifact_diagnostics(artifact);
@@ -153,7 +151,6 @@ pub fn check_artifact(artifact: &norn_ir::ArtifactEnvelope) -> Vec<Diagnostic> {
     expression_diagnostics::convert(artifact, legacy, locations, document.as_ref())
 }
 
-/// Decode an artifact envelope from its wire JSON and check it.
 #[must_use]
 pub fn check_artifact_json(value: &serde_json::Value) -> Vec<Diagnostic> {
     match decode_artifact_json(value) {
@@ -172,7 +169,6 @@ pub fn check_artifact_json(value: &serde_json::Value) -> Vec<Diagnostic> {
     }
 }
 
-/// Whether `text` is a timestamp the engine admits (RFC 3339 subset).
 #[must_use]
 pub fn is_canonical_timestamp(text: &str) -> bool {
     norn_expr::temporal::canonical_timestamp(text).is_ok()

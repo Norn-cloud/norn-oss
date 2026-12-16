@@ -1,12 +1,4 @@
 import { Effect, Result } from "effect"
-/**
- * JSON text read with every number kept as its exact source token (a string), never a binary64
- * `number`: the cell's runtime values are exact decimals (`norn_ir::RuntimeValue`), and
- * `JSON.parse` rounds `9007199254740993` and drops the scale of `12.500`. Pure TypeScript, so it
- * reads the same in every engine. Strings are decoded by `JSON.parse` on their own token; objects
- * own every member (a `__proto__` key is a member, not a prototype). Anything that is not JSON
- * (RFC 8259) returns `undefined`.
- */
 
 export type ExactJson = null | boolean | string | readonly ExactJson[] | { readonly [key: string]: ExactJson }
 type Json<N> = null | boolean | string | N | readonly Json<N>[] | { readonly [key: string]: Json<N> }
@@ -20,7 +12,6 @@ export function parseExactJson(text: string): ExactJson | undefined {
   return readJson(text, (token) => token)
 }
 
-/** Decode numbers using their position in the wire document. */
 export function readJson<N>(text: string, number: (token: string, path: readonly string[]) => N): Json<N> | undefined {
   let at = 0
   const path: string[] = []
@@ -33,7 +24,6 @@ export function readJson<N>(text: string, number: (token: string, path: readonly
     at = pattern.lastIndex
     return match[0]
   }
-  /** One string token, scanned in one pass (no regex backtracking): its raw text, quotes included. */
   const string = (): string => {
     const start = at
     if (text[at] !== "\"") fail()

@@ -1,30 +1,25 @@
 //! `norn-cell-rivet`: unified `RivetKit` actor runtime hosting `CellActor` alongside
 //! disaggregated `AnalyticsActor`, `SearchActor`, and `GitRepoActor`.
-//!
-//! - [`engine`]: `RivetEngine`, the synchronous [`norn_cell::engine::SqlEngine`] over Rivet `SQLite`.
-//! - [`thread`]: `CellThread`, the actor's dedicated FIFO cell worker slot.
-//! - [`actor`]: `CellActor`, delegating `HTTP` requests directly to [`norn_api::CellRuntime`].
-//! - [`blob_store`]: portable [`blob_store::DisaggregatedBlobStore`] and verified `LRU` [`blob_store::DisposableByteCache`].
-//! - [`analytics_actor`]: `AnalyticsActor`, disaggregated columnar lake actor with pin-safe `GC`.
-//! - [`search_actor`]: `SearchActor`, disaggregated governed hybrid search actor (`NSG2`).
-//! - [`git_actor`]: `GitRepoActor`, disaggregated Git Smart `HTTP` actor with Ring-0 push governance.
-//! - [`labels`]: `HTTP` `ETag` and `If-None-Match` (`304 Not Modified`) handling for `/v1/labels`.
-//! - [`router`]: thin `Axum` `HTTP` router dispatching requests to the scoped specialized actor.
-//! - [`alarm`]: durable actor alarm backed by `_norn_host_alarm`.
-//! - [`crdt_seal`]: deterministic Ring-1 `CRDT` frontier sealing into immutable `core.Evidence`.
 
 pub mod access;
+/// Scoped cell requests and alarm delivery.
 pub mod actor;
+/// Durable alarms backed by `_norn_host_alarm`.
 pub mod alarm;
 pub mod analytics_actor;
 pub mod blob_store;
+/// Runner authentication and tenant scope validation.
 pub mod config;
+/// Deterministic frontier sealing into `core.Evidence`.
 pub mod crdt_seal;
+/// Synchronous SQL adapter for Rivet SQLite.
 pub mod engine;
 pub mod git_actor;
+/// Conditional HTTP responses for `/v1/labels`.
 pub mod labels;
 pub mod router;
 pub mod search_actor;
+/// Cell worker scheduling and ingress limits.
 pub mod thread;
 
 /// The `RivetKit` actor registry served by this runner, hosting `CellActor`,

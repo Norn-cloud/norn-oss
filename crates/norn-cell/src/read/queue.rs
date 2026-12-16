@@ -1,5 +1,3 @@
-//! Pending outbox commands, due timers, pending observations, and run records.
-
 use norn_ir::RuntimeValue as Value;
 use norn_kernel::world::outbox::Queue;
 use norn_kernel::world::outbox_ledger::OperationLedger;
@@ -62,12 +60,10 @@ fn decode_observation(row: &SqlRow) -> Result<PendingObservation, CellError> {
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    /// Pending outbox commands, in enqueue order.
     pub fn pending_commands(&self) -> Result<Vec<PendingCommand>, CellError> {
         self.outbox_rows("", params![], "")
     }
 
-    /// The oldest pending non-parked command.
     pub fn head_command(&self) -> Result<Option<PendingCommand>, CellError> {
         Ok(self
             .outbox_rows(
@@ -79,7 +75,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .next())
     }
 
-    /// The pending result delivery of `command_id` at `generation`.
     pub fn pending_result(
         &self,
         command_id: &str,
@@ -103,7 +98,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok((self.head_command()?.map(|h| h.position) == Some(row.position)).then_some(row))
     }
 
-    /// The unconsumed outbox row of `command_id`, if any.
     pub fn pending_command(&self, command_id: &str) -> Result<Option<PendingCommand>, CellError> {
         Ok(self
             .outbox_rows("AND \"command_id\" = ?1", params![command_id], " LIMIT 1")?
@@ -122,7 +116,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .next())
     }
 
-    /// Reconstruct the active [`OperationLedger`] of `command_id`.
     pub fn outbox_ledger(&self, command_id: &str) -> Result<Option<OperationLedger>, CellError> {
         self.check_live()?;
         crate::outbox_ledger::load_active_ledger(self.conn, command_id)
@@ -180,19 +173,16 @@ impl<E: SqlEngine> HostReader<'_, E> {
         self.conn.query_optional(sql, args, decode_timer)
     }
 
-    /// Enumerate all pending timers, earliest due first (ties by id).
     pub fn pending_timers(&self) -> Result<Vec<PendingTimer>, CellError> {
         self.check_live()?;
         self.conn.query(&format!("SELECT \"commit_seq\", \"timer_id\", \"due\", \"timer\" FROM \"{TIMER}\" ORDER BY \"due\", \"timer_id\""), params![])?
             .into_iter().map(|v| decode_timer(&SqlRow(v))).collect()
     }
 
-    /// One pending timer by its unique primary key.
     pub fn pending_timer(&self, timer_id: &str) -> Result<Option<PendingTimer>, CellError> {
         self.one_timer(r#"SELECT "commit_seq","timer_id","due","timer" FROM "_norn_timer" WHERE "timer_id"=?1 LIMIT 1"#, params![timer_id])
     }
 
-    /// The earliest ordinary timer due at `now` (ties by id), if any.
     pub fn due_timer(&self, now: u64) -> Result<Option<PendingTimer>, CellError> {
         self.one_timer(
             r#"SELECT "commit_seq","timer_id","due","timer" FROM "_norn_timer" INDEXED BY "_norn_timer/ordinary_due" WHERE ("timer_id"<'norn.quantity.expiry/' OR "timer_id">='norn.quantity.expiry0') AND "due"<=?1 ORDER BY "due","timer_id" LIMIT 1"#,
@@ -200,7 +190,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )
     }
 
-    /// Earliest due host-owned quantity deadline.
     pub fn due_quantity_timer(&self, now: u64) -> Result<Option<PendingTimer>, CellError> {
         self.one_timer(
             r#"SELECT "commit_seq","timer_id","due","timer" FROM "_norn_timer" INDEXED BY "_norn_timer/quantity_due" WHERE "timer_id" >= 'norn.quantity.expiry/' AND "timer_id" < 'norn.quantity.expiry0' AND "due"<=?1 ORDER BY "due","timer_id" LIMIT 1"#,
@@ -208,14 +197,12 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )
     }
 
-    /// Pending (unconsumed) observations, in ingestion order.
     pub fn pending_observations(&self) -> Result<Vec<PendingObservation>, CellError> {
         self.check_live()?;
         self.conn.query(&format!("SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" WHERE \"consumed_commit_seq\" IS NULL ORDER BY \"position\""), params![])?
             .into_iter().map(|v| decode_observation(&SqlRow(v))).collect()
     }
 
-    /// One pending (unconsumed) observation by its id.
     pub fn pending_observation(
         &self,
         observation_id: &str,
@@ -228,7 +215,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )
     }
 
-    /// The runs of `command_id`, in order.
     pub fn runs(&self, command_id: &str) -> Result<Vec<RunRecord>, CellError> {
         self.check_live()?;
         self.conn.query(
@@ -248,7 +234,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }).collect()
     }
 
-    /// How many times any command was executed (`perform` runs).
     pub fn executions(&self) -> Result<u64, CellError> {
         self.check_live()?;
         to_u64(
@@ -261,7 +246,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )
     }
 
-    /// D1: sorted `(command_id, prior_generation_outcomes)`.
     pub fn outbox_prior_outcomes(&self) -> Result<Vec<(String, Vec<u64>)>, CellError> {
         self.check_live()?;
         let mut out = Vec::new();
@@ -286,7 +270,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(out)
     }
 
-    /// Whether `consumption` names a pending delivery.
     pub fn is_pending(&self, consumption: &Consumption) -> Result<bool, CellError> {
         self.check_live()?;
         match consumption {

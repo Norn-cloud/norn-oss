@@ -1,5 +1,3 @@
-//! Binary and WebAssembly artifact size budget enforcement.
-
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::Path;

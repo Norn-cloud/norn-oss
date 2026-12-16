@@ -1,11 +1,3 @@
-//! Governed/protected entity read-policy coverage check (`RED-TEAM-1`).
-//!
-//! Flags any non-system object type that is write-governed (targeted by a
-//! non-read `AccessIR` rule or written by an access-governed action) or carries
-//! `protected` / marked properties (directly or inherited), yet has no explicit
-//! `norn.read` policy rule covering it (directly, via supertype/interface
-//! lineage, or via a generic entitlement rule).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::ActionRoot;

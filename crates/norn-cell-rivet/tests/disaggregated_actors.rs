@@ -258,6 +258,16 @@ fn router_parses_specialized_actor_targets_and_rejects_traversal() {
         })
     );
 
+    for path in ["/v2/search/query", "/v2/analytics/manifest", "/v1/labels"] {
+        for query in [
+            "",
+            "orgId=org_acme",
+            "orgId=org_acme&%6FrgId=other&environmentId=prod",
+            "orgId=org_acme&environmentId=prod&environmentId=test",
+        ] {
+            assert!(parse_route_target(path, query).is_err(), "{path}?{query}");
+        }
+    }
     for bad_path in [
         "/git/org_acme/prod/../escape/info/refs",
         "/git/../escape/prod/repo/info/refs",
@@ -285,8 +295,11 @@ async fn specialized_routes_require_cell_policy_before_forwarding() -> Result<()
     let client = Client::new(ClientConfig::new("http://default:t@127.0.0.1:1".to_owned()));
     let router = Arc::new(norn_cell_rivet::router::Router::new(client, Vec::new()));
     for (method, path) in [
-        ("POST", "/v2/search/query"),
-        ("GET", "/v2/analytics/manifest"),
+        ("POST", "/v2/search/query?orgId=org_acme&environmentId=prod"),
+        (
+            "GET",
+            "/v2/analytics/manifest?orgId=org_acme&environmentId=prod",
+        ),
         ("GET", "/git/org_acme/prod/core-repo/info/refs"),
     ] {
         let request = http::Request::builder()
@@ -1068,7 +1081,9 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
         headers.insert("x-norn-roles", role.parse()?);
         let uri = format!("/v2/search/{route}?orgId=org_acme&environmentId={env}").parse()?;
         assert_eq!(
-            access::authorize(&target, &http::Method::POST, &uri, &headers).is_some(),
+            access::authorize(&target, &http::Method::POST, &uri, &headers)
+                .await
+                .is_some(),
             expected
         );
     }

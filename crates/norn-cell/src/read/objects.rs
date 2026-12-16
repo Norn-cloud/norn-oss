@@ -1,5 +1,3 @@
-//! Point object, identity, marking, and quantity reads.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::RuntimeValue as Value;
@@ -12,16 +10,15 @@ use serde::{Deserialize, Serialize};
 
 use super::{HostReader, decode_row, query_projected, to_i64, to_u64};
 use crate::codec::{DecodeContext, ValueOwner};
-use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params};
+use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params, params_ref};
 use crate::error::CellError;
 use crate::system::{
-    MARKING_CURRENT, MARKING_OCCURRENCE, MARKING_SNAPSHOT, MARKING_VERSION, VERSIONS,
+    FACT_VALUES, MARKING_CURRENT, MARKING_OCCURRENCE, MARKING_SNAPSHOT, MARKING_VERSION, VERSIONS,
     marking_subject,
 };
 
 pub(super) type EffectiveMarkings = BTreeMap<String, Vec<String>>;
 
-/// One object as stored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectRecord {
@@ -34,7 +31,6 @@ pub struct ObjectRecord {
 
 macro_rules! quantity_reads {
     ($( $fn:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty => $target:ident ; )*) => {$(
-        /// Delegate a trusted quantity read after live-store verification.
         pub fn $fn(&self, $($arg: $ty),*) -> Result<$ret, CellError> {
             self.check_live()?;
             crate::quantity::$target(self.conn, $($arg),*)
@@ -157,12 +153,10 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         version.map_or(Ok(0), |v| to_u64(v, "version"))
     }
 
-    /// The compare-and-swap version of object `id` as `object_type`.
     pub fn version(&self, world: &str, object_type: &str, id: &str) -> Result<u64, CellError> {
         self.high_water(world, object_type, id)
     }
 
-    /// The object `id` of `object_type` (or of a subtype) in `world`.
     pub fn object(
         &self,
         world: &str,
@@ -193,7 +187,123 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         })
     }
 
-    /// Durable effective markings for one current (`version=None`) or historical object.
+    fn unmarked_fact_exists(
+        &self,
+        world: &str,
+        object_type: &str,
+        id: &str,
+        version: u64,
+        current: bool,
+    ) -> Result<bool, CellError> {
+        let v_sql = to_i64(version, "marking snapshot version")?;
+        if let Some(subj) = marking_subject(self.conn, world, object_type, id)? {
+            let has_any = if current {
+                self.conn
+                    .query_optional_ref(
+                        &format!("SELECT 1 FROM \"{MARKING_CURRENT}\" WHERE \"world\"=?1 AND \"object_type\"=?2 AND \"subject\"=?3 LIMIT 1"),
+                        params_ref![world, object_type, subj],
+                        |r| r.get::<i64>(0),
+                    )?
+                    .is_some()
+            } else {
+                self.conn
+                    .query_optional_ref(
+                        &format!("SELECT 1 FROM \"{MARKING_VERSION}\" WHERE \"world\"=?1 AND \"object_type\"=?2 AND \"subject\"=?3 AND \"version\"=?4 LIMIT 1"),
+                        params_ref![world, object_type, subj, v_sql],
+                        |r| r.get::<i64>(0),
+                    )?
+                    .is_some()
+            };
+            if has_any {
+                return Ok(false);
+            }
+        }
+        let root = self.root_type(object_type)?;
+        let fv_matches = self
+            .conn
+            .query_optional_ref(
+                &format!("SELECT \"object_type\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"root_type\"=?2 AND \"id\"=?3 AND \"version\"=?4"),
+                params_ref![world, root, id, v_sql],
+                |r| r.get::<String>(0),
+            )?
+            .is_some_and(|stored| stored == object_type);
+        if fv_matches {
+            return Ok(true);
+        }
+        Ok(self
+            .root_row(world, object_type, id)?
+            .is_some_and(|(concrete, _, live_ver)| concrete == object_type && live_ver == version))
+    }
+
+    pub(crate) fn effective_and_occurrence_markings(
+        &self,
+        world: &str,
+        object_type: &str,
+        id: &str,
+        version: Option<u64>,
+    ) -> Result<Option<(EffectiveMarkings, BTreeSet<String>)>, CellError> {
+        self.conn.read_snapshot(|| {
+            self.check_live()?;
+            let current = version.is_none();
+            let version = match version {
+                Some(v) => v,
+                None => self.version(world, object_type, id)?,
+            };
+            if version == 0 {
+                return Ok(None);
+            }
+            let v_sql = to_i64(version, "marking snapshot version")?;
+            let snap = if current {
+                self.conn.query_optional_ref(
+                    &format!("SELECT \"version\", \"nonempty_slots\" FROM \"{MARKING_SNAPSHOT}\" WHERE \"world\" = ?1 AND \"object_type\" = ?2 AND \"id\" = ?3 AND \"is_current\" = 1"),
+                    params_ref![world, object_type, id],
+                    |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)?)),
+                )?
+            } else {
+                self.conn.query_optional_ref(
+                    &format!("SELECT \"version\", \"nonempty_slots\" FROM \"{MARKING_SNAPSHOT}\" WHERE \"world\" = ?1 AND \"object_type\" = ?2 AND \"id\" = ?3 AND \"version\" = ?4 AND \"is_current\" = 0"),
+                    params_ref![world, object_type, id, v_sql],
+                    |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)?)),
+                )?
+            };
+            let Some((marked_v, expected_slots)) = snap else {
+                if !self.unmarked_fact_exists(world, object_type, id, version, current)? {
+                    return Ok(None);
+                }
+                let empty: EffectiveMarkings = self
+                    .model
+                    .effective_property_markings(object_type)?
+                    .into_keys()
+                    .map(|p| (p, Vec::new()))
+                    .collect();
+                return Ok(Some((empty, BTreeSet::new())));
+            };
+            let Ok(expected_slots) = usize::try_from(expected_slots) else {
+                return Ok(None);
+            };
+            if marked_v != v_sql {
+                return Ok(None);
+            }
+            let rows = match marking_subject(self.conn, world, object_type, id)? {
+                Some(subj) if current => self.conn.query_ref(
+                    &format!("SELECT \"property\", \"version\", \"markings\" FROM \"{MARKING_CURRENT}\" WHERE \"world\" = ?1 AND \"object_type\" = ?2 AND \"subject\" = ?3 ORDER BY \"property\""),
+                    params_ref![world, object_type, subj],
+                )?,
+                Some(subj) => self.conn.query_ref(
+                    &format!("SELECT \"property\", \"version\", \"markings\" FROM \"{MARKING_VERSION}\" WHERE \"world\" = ?1 AND \"object_type\" = ?2 AND \"subject\" = ?3 AND \"version\" = ?4 ORDER BY \"property\""),
+                    params_ref![world, object_type, subj, v_sql],
+                )?,
+                None => Vec::new(),
+            };
+            self.decode_marking_slots_with_occurrence(
+                object_type,
+                v_sql,
+                expected_slots,
+                rows.into_iter().map(SqlRow),
+            )
+        })
+    }
+
     pub fn effective_markings(
         &self,
         world: &str,
@@ -201,39 +311,9 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         id: &str,
         version: Option<u64>,
     ) -> Result<Option<EffectiveMarkings>, CellError> {
-        self.conn.read_snapshot(|| {
-            self.check_live()?;
-            let current = version.is_none();
-            let version = match version { Some(v) => v, None => self.version(world, object_type, id)? };
-            if version == 0 {
-                return Ok(None);
-            }
-            let v_sql = to_i64(version, "marking snapshot version")?;
-            let (snap_sql, snap_args): (String, Vec<SqlValue>) = if current {
-                (format!("SELECT \"version\", \"nonempty_slots\" FROM \"{MARKING_SNAPSHOT}\" WHERE \"world\" = ?1 AND \"object_type\" = ?2 AND \"id\" = ?3 AND \"is_current\" = 1"), vec![world.into(), object_type.into(), id.into()])
-            } else {
-                (format!("SELECT \"version\", \"nonempty_slots\" FROM \"{MARKING_SNAPSHOT}\" WHERE \"world\" = ?1 AND \"object_type\" = ?2 AND \"id\" = ?3 AND \"version\" = ?4 AND \"is_current\" = 0"), vec![world.into(), object_type.into(), id.into(), v_sql.into()])
-            };
-            let Some((marked_v, expected_slots)) = self.conn.query_optional(&snap_sql, &snap_args, |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)?)))? else {
-                return Ok(None);
-            };
-            let Ok(expected_slots) = usize::try_from(expected_slots) else { return Ok(None); };
-            if marked_v != v_sql {
-                return Ok(None);
-            }
-            let rows = match marking_subject(self.conn, world, object_type, id)? {
-                Some(subj) if current => self.conn.query(
-                    &format!("SELECT \"property\", \"version\", \"markings\" FROM \"{MARKING_CURRENT}\" WHERE \"world\" = ?1 AND \"object_type\" = ?2 AND \"subject\" = ?3 ORDER BY \"property\""),
-                    params![world, object_type, subj],
-                )?,
-                Some(subj) => self.conn.query(
-                    &format!("SELECT \"property\", \"version\", \"markings\" FROM \"{MARKING_VERSION}\" WHERE \"world\" = ?1 AND \"object_type\" = ?2 AND \"subject\" = ?3 AND \"version\" = ?4 ORDER BY \"property\""),
-                    params![world, object_type, subj, v_sql],
-                )?,
-                None => Vec::new(),
-            };
-            self.decode_marking_slots(object_type, v_sql, expected_slots, rows.into_iter().map(SqlRow))
-        })
+        Ok(self
+            .effective_and_occurrence_markings(world, object_type, id, version)?
+            .map(|(props, _)| props))
     }
 
     pub(super) fn decode_marking_slots(
@@ -243,12 +323,25 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         expected_slots: usize,
         rows: impl Iterator<Item = SqlRow>,
     ) -> Result<Option<EffectiveMarkings>, CellError> {
+        Ok(self
+            .decode_marking_slots_with_occurrence(object_type, version, expected_slots, rows)?
+            .map(|(props, _)| props))
+    }
+
+    fn decode_marking_slots_with_occurrence(
+        &self,
+        object_type: &str,
+        version: i64,
+        expected_slots: usize,
+        rows: impl Iterator<Item = SqlRow>,
+    ) -> Result<Option<(EffectiveMarkings, BTreeSet<String>)>, CellError> {
         let mut result: EffectiveMarkings = self
             .model
             .effective_property_markings(object_type)?
             .into_keys()
             .map(|p| (p, Vec::new()))
             .collect();
+        let mut occ = BTreeSet::new();
         let mut nonempty = 0_usize;
         for row in rows {
             let property: String = row.get(0)?;
@@ -259,14 +352,15 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             if !markings.is_empty() {
                 nonempty = nonempty.saturating_add(1);
             }
-            if property != MARKING_OCCURRENCE {
+            if property == MARKING_OCCURRENCE {
+                occ.extend(markings);
+            } else {
                 result.insert(property, markings);
             }
         }
-        Ok((nonempty == expected_slots).then_some(result))
+        Ok((nonempty == expected_slots).then_some((result, occ)))
     }
 
-    /// Durable classifications of the occurrence/version of one fact.
     pub fn fact_occurrence_markings(
         &self,
         world: &str,
@@ -274,30 +368,15 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         id: &str,
         version: Option<u64>,
     ) -> Result<Option<BTreeSet<String>>, CellError> {
-        self.conn.read_snapshot(|| {
-            if self.effective_markings(world, object_type, id, version)?.is_none() {
-                return Ok(None);
-            }
-            let table = if version.is_some() { MARKING_VERSION } else { MARKING_CURRENT };
-            let version = match version { Some(v) => v, None => self.version(world, object_type, id)? };
-            let Some(subject) = marking_subject(self.conn, world, object_type, id)? else {
-                return Ok(Some(BTreeSet::new()));
-            };
-            let encoded: Option<String> = self.conn.query_optional(
-                &format!("SELECT \"markings\" FROM \"{table}\" WHERE \"world\" = ?1 AND \"object_type\" = ?2 AND \"subject\" = ?3 AND \"property\" = ?4 AND \"version\" = ?5"),
-                params![world, object_type, subject, MARKING_OCCURRENCE, to_i64(version, "marking snapshot version")?],
-                |row| row.get(0),
-            )?;
-            Ok(Some(match encoded { Some(t) => serde_json::from_str(&t)?, None => BTreeSet::new() }))
-        })
+        Ok(self
+            .effective_and_occurrence_markings(world, object_type, id, version)?
+            .map(|(_, occ)| occ))
     }
 
-    /// Effective identity properties of the requested object type.
     pub fn identity_properties(&self, object_type: &str) -> Result<BTreeSet<String>, CellError> {
         self.model.identity_properties(object_type)
     }
 
-    /// Whether any object version holds a marking label.
     pub fn stores_markings(&self) -> Result<bool, CellError> {
         self.check_live()?;
         for (table, index) in [
@@ -311,7 +390,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         Ok(false)
     }
 
-    /// Read the cell's snapshot version `(head_commit_seq, database_revision)`.
     pub fn snapshot_version(&self) -> Result<(u64, Option<(u64, u64)>), CellError> {
         self.check_live()?;
         let revision = match self.read_isolation() {
@@ -324,7 +402,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         Ok((self.head_commit_seq()?, revision))
     }
 
-    /// Read one object as authoritative (current live state).
     pub fn authoritative_object(
         &self,
         world: &str,
@@ -334,7 +411,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         self.object(world, object_type, id)
     }
 
-    /// The first `limit` objects after `after` of `object_type` (and its subtypes) in key order.
     pub fn list_after(
         &self,
         world: &str,

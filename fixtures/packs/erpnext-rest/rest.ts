@@ -326,9 +326,6 @@ export const RestMapping = Norn.mapping({
       properties: [
         {property: "resource_code", value: Norn.expression(HoldingRow, input => input.resource_code)},
         {property: "quantity", value: Norn.expression(HoldingRow, input => input.quantity)},
-        // Frappe's `modified` ("YYYY-MM-DD HH:MM:SS.ffffff", the site's UTC time) to the day: the mapping
-        // profile cannot rebuild the time of day, every snapshot grain is at least a day, and same-day
-        // changes keep their order by version (this feed commits in `modified` order).
         {property: "observed_at", value: Norn.expression(HoldingRow, input => Norn.resolveLocalTimestamp(Norn.take(input.modified, 10) + "T00:00:00", "UTC", "reject"))},
         {property: "unit", value: Norn.expression(HoldingRow, input => input.unit)},
         {property: "currency", value: Norn.expression(EmptyRow, () => null)},

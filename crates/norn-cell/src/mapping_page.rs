@@ -1,8 +1,5 @@
-//! Minimal mapping page types retained for host API compatibility.
-
 use crate::MappingOutcome;
 
-/// Outcome of attempting to commit a captured mapping page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageAttempt {
     Consumed,
@@ -10,11 +7,8 @@ pub enum PageAttempt {
     Refused(Vec<String>),
 }
 
-/// Captured mapping page result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapturedPage {
-    /// Captured page rows and whether each was new.
     pub pages: Vec<(String, bool)>,
-    /// Per-record inbox rows in page order.
     pub records: Vec<String>,
 }

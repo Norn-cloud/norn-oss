@@ -1,13 +1,3 @@
-//! Pure direct-write lifecycle admission guard for canonical IR artifacts.
-//!
-//! Authority-bearing definitions may be drafted or proposed directly, but the
-//! `Approved` and `Active` states are reserved for the governed validation,
-//! review, and apply state machine. `SourceSchema` is evidence-only and remains
-//! directly writable in every lifecycle state.
-//!
-//! Verus verifies the exhaustive 17-kind x 7-lifecycle truth table directly on
-//! this file (see `.github/workflows/nightly.yml`).
-
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(not(verus_keep_ghost))]
@@ -45,25 +35,12 @@ pub enum ArtifactKind {
     Setting,
     BusinessPack,
     Policy,
-    /// ViewIR v0 — pure, deterministic, recompute-on-read computed view.
-    /// Declared over Source-bearing entity/relation facts and other Derived views.
-    /// No IO, no nondeterminism, no side effects.
     Derived,
-    /// SourceSchemaIR: what discovery found in a source system.
-    /// Evidence, never mapped directly to the ontology.
     SourceSchema,
-    /// MappingIR: an interface-scoped mapping from one source
-    /// schema to EntityIR objects.
     Mapping,
-    /// Scoped temporal laws over ZEN predicates.
     Law,
-    /// Pure classification over existing base identities.
     DefinedConcept,
-    /// Localized labels for definitions; never part of a definition's
-    /// identity ([`crate::labels`]).
     Labels,
-    /// `ModelIR`: a typed predictive model with opaque internals
-    /// ([`crate::model`]).
     Model,
 }
 
@@ -85,10 +62,6 @@ pub enum ArtifactLifecycle {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    /// Closed classification of all 17 `ArtifactKind` variants. `SourceSchema`
-    /// is evidence-only and is not authority-bearing; every other variant
-    /// (including `Mapping`, `DefinedConcept`, `Labels`, `Model`, and `Law`) is
-    /// authority-bearing.
     pub open spec fn authority_bearing(kind: ArtifactKind) -> bool {
         match kind {
             ArtifactKind::Entity
@@ -111,8 +84,6 @@ verus! {
         }
     }
 
-    /// Closed classification of all 7 `ArtifactLifecycle` variants. Only
-    /// `Approved` and `Active` grant runtime authority.
     pub open spec fn grants_runtime_authority(lifecycle: ArtifactLifecycle) -> bool {
         match lifecycle {
             ArtifactLifecycle::Approved | ArtifactLifecycle::Active => true,
@@ -124,8 +95,6 @@ verus! {
         }
     }
 
-    /// Exact total specification for direct catalog-write admission over all
-    /// 17 `ArtifactKind` x 7 `ArtifactLifecycle` combinations (119 cases).
     pub open spec fn expected_direct_write(
         kind: ArtifactKind,
         lifecycle: ArtifactLifecycle,
@@ -169,12 +138,6 @@ verus! {
     {}
 }
 
-/// Returns whether the direct authoring/catalog path may persist this lifecycle.
-///
-/// Authority-bearing definitions may be drafted or proposed directly, but the
-/// Approved/Active states are reserved for the governed validation, review, and
-/// apply state machine. This function is deliberately pure so Verus verifies
-/// the exact production guard directly on this source file.
 #[must_use]
 #[allow(
     clippy::match_like_matches_macro,

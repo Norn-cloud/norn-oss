@@ -1,32 +1,24 @@
-//! The host's clock: the one place the dev host reads time.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use norn_kernel::LogicalTime;
 
-/// Supplies the host's logical time (milliseconds since the Unix epoch).
 pub trait Clock: Send + Sync {
-    /// Now.
     fn now(&self) -> LogicalTime;
 }
 
-/// A clock tests move by hand.
 #[derive(Debug, Default)]
 pub struct ManualClock(AtomicU64);
 
 impl ManualClock {
-    /// A clock at `millis`.
     #[must_use]
     pub const fn at(millis: u64) -> Self {
         Self(AtomicU64::new(millis))
     }
 
-    /// Moves the clock to `millis`.
     pub fn set(&self, millis: u64) {
         self.0.store(millis, Ordering::SeqCst);
     }
 
-    /// Monotonically advances the clock to at least `millis`.
     pub fn advance_to(&self, millis: u64) {
         self.0.fetch_max(millis, Ordering::SeqCst);
     }

@@ -1,12 +1,9 @@
-//! Thin `norn serve` auth wrapper over [`norn_api::http_server`].
-
 pub(super) use norn_api::http_server::{
     HOST_AUDIENCE, JwksVerifier as HostTokens, PrincipalResolver, StaticToken,
 };
 #[cfg(test)]
 pub(super) use norn_api::http_server::{read_scoped_token_file, read_token_file};
 
-/// Authentication configuration for `norn serve`.
 pub(super) struct ServeAuth {
     pub(super) token: Option<StaticToken>,
     pub(super) host: Option<HostTokens>,
@@ -18,8 +15,6 @@ impl ServeAuth {
     }
 }
 
-/// Validate auth flag combinations (`--oidc-issuer`, `--jwks-url` + `--issuer`,
-/// and/or legacy `--token-file`) fail-closed.
 pub(super) fn check_auth_config(
     has_token: bool,
     jwks_url: Option<&str>,

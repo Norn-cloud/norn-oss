@@ -1,65 +1,52 @@
-//! `GET /v1/views/{viewId}`: one `Norn.view` of the active definitions,
-//! executed live over the rows of its object type the caller may read.
-//!
-//! The caller needs Population on the view's object type; every row it may
-//! not read is dropped before the view sees it, and every column and row is
-//! labelled with both its declared static markings and its dynamic effective
-//! markings, so a view reading data the caller's reveal clearance does not
-//! cover is refused (`view.withheld`) instead of answering over masked or
-//! fewer columns. Execution is the governed Arrow snapshot bus
-//! (`norn_olap_datafusion::v2_view`); a host built without it refuses
-//! `view.unavailable`.
-//!
-//! An answer also carries the store version it was read at and, for each
-//! selected column, only declared metadata: the markings of the row and of
-//! every property the column reads, and the purposes its program
-//! declassifies under. A withheld view is refused whole, so this metadata
-//! never accompanies withheld values.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use http::StatusCode;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use norn_cell::MAIN_WORLD;
 use norn_cell::engine::SqlEngine;
 use serde::Serialize;
 use serde_json::Value;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use sha2::{Digest as _, Sha256};
 use utoipa::ToSchema;
 
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use norn_ir::v2::core::{Block, CoreProgram, Op};
-use norn_ir::v2::view::{ViewIrV2, ViewValue};
+use norn_ir::v2::view::ViewIrV2;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+use norn_ir::v2::view::ViewValue;
 
 use crate::host::DevHost;
+use crate::object_routes::ObjectAccess;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use crate::object_routes::{
-    MAX_QUERY_SCAN, ObjectAccess, SCAN_BATCH, grid_visibility, held_marked_disclosed, locked,
-    not_found as object_not_found, rows_with_sources,
+    MAX_QUERY_SCAN, RowVisibilityCache, SCAN_BATCH, grid_visibility_cached, held_marked_disclosed,
+    locked, not_found as object_not_found, rows_with_sources,
 };
 use crate::refusal::{Refusal, RefusalCategory};
 use crate::scope::ScopeQuery;
 
-/// The route prefix; the rest of the path is the percent-encoded view id.
 pub const VIEW_PREFIX: &str = "/v1/views/";
 
-/// The extension slot v2 envelopes carry their declarations in.
 const EXT: &str = "norn.v2/1.0.0";
 
-/// The rows one view answered.
+#[doc = " The rows one view answered."]
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornViewRows {
-    /// The view that answered.
+    #[doc = " The view that answered."]
     pub view_id: String,
-    /// The limit applied: the caller's, or the view's default.
+    #[doc = " The limit applied: the caller's, or the view's default."]
     pub limit: u32,
-    /// The answered rows, each mapping a selected column to its value.
+    #[doc = " The answered rows, each mapping a selected column to its value."]
     #[schema(schema_with = view_rows_schema)]
     pub rows: Vec<serde_json::Map<String, Value>>,
-    /// The store version every row was read at.
+    #[doc = " The store version every row was read at."]
     pub snapshot_version: u64,
-    /// The declared markings of each selected column that carries any.
+    #[doc = " The declared markings of each selected column that carries any."]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub field_markings: BTreeMap<String, Vec<String>>,
-    /// The purposes each selected column's program declassifies under.
+    #[doc = " The purposes each selected column's program declassifies under."]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub reveal_purposes: BTreeMap<String, Vec<String>>,
 }
@@ -74,8 +61,10 @@ fn view_rows_schema() -> utoipa::openapi::schema::Array {
         .build()
 }
 
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 type DynamicMarkings = Option<BTreeMap<String, Vec<String>>>;
 
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 struct ViewScan {
     rows: Vec<(norn_ir::RuntimeObject, DynamicMarkings)>,
     row_keys: Vec<(String, u64)>,
@@ -84,25 +73,76 @@ struct ViewScan {
     revision: Option<(u64, u64)>,
 }
 
-/// Parsed `Norn.view` declarations, object type names, and marking catalog
-/// extracted once per active definitions revision.
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+struct ViewPropertyDescriptor {
+    ty: Option<norn_ir::v2::ty::CoreType>,
+    markings: Option<Vec<norn_ir::MarkingId>>,
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+struct ViewObjectDescriptor {
+    markings: Option<Vec<norn_ir::MarkingId>>,
+    properties: BTreeMap<String, ViewPropertyDescriptor>,
+}
+
+#[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
+struct ViewObjectDescriptor;
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn parse_markings_field(value: Option<&Value>) -> Option<Vec<norn_ir::MarkingId>> {
+    match value {
+        None => Some(Vec::new()),
+        Some(raw) => serde_json::from_value::<Vec<norn_ir::MarkingId>>(raw.clone()).ok(),
+    }
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn build_object_descriptor(obj: &Value) -> ViewObjectDescriptor {
+    let markings = parse_markings_field(obj.get("markings"));
+    let mut properties = BTreeMap::new();
+    if let Some(map) = obj.get("properties").and_then(Value::as_object) {
+        for (name, prop) in map {
+            let ty = prop.get("type").and_then(|raw| {
+                serde_json::from_value::<norn_ir::v2::ty::CoreType>(raw.clone()).ok()
+            });
+            properties.insert(
+                name.clone(),
+                ViewPropertyDescriptor {
+                    ty,
+                    markings: parse_markings_field(prop.get("markings")),
+                },
+            );
+        }
+    }
+    ViewObjectDescriptor {
+        markings,
+        properties,
+    }
+}
+
+#[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
+const fn build_object_descriptor(_obj: &Value) -> ViewObjectDescriptor {
+    ViewObjectDescriptor
+}
+
 pub(crate) struct ViewIndex {
-    version: u64,
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     receipt: String,
     views: BTreeMap<String, ViewIrV2>,
-    objects: BTreeMap<String, Value>,
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    objects: BTreeMap<String, ViewObjectDescriptor>,
+    #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
+    objects: BTreeSet<String>,
     declared_object_types: Vec<String>,
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     markings: Vec<norn_ir::MarkingIr>,
 }
 
 impl ViewIndex {
-    pub(crate) fn from_canonical_set(
-        version: u64,
-        receipt: String,
-        canonical_set: &str,
-    ) -> Result<Self, Refusal> {
+    pub(crate) fn from_canonical_set(receipt: &str, canonical_set: &str) -> Result<Self, Refusal> {
         let envelopes: Vec<Value> = serde_json::from_str(canonical_set).map_err(Refusal::host)?;
         let declared_object_types = declared_object_types(&envelopes);
+        #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
         let markings: Vec<norn_ir::MarkingIr> = envelopes
             .iter()
             .filter_map(|envelope| envelope.pointer("/payload/markings"))
@@ -111,7 +151,7 @@ impl ViewIndex {
             })
             .flatten()
             .collect();
-        let mut objects: BTreeMap<String, Value> = BTreeMap::new();
+        let mut raw_objects: BTreeMap<String, &Value> = BTreeMap::new();
         for envelope in &envelopes {
             if let Some(obj) = envelope
                 .get("payload")
@@ -120,9 +160,7 @@ impl ViewIndex {
                 .and_then(|v2| v2.get("object"))
                 && let Some(name) = obj.get("name").and_then(Value::as_str)
             {
-                objects
-                    .entry(name.to_owned())
-                    .or_insert_with(|| obj.clone());
+                raw_objects.entry(name.to_owned()).or_insert(obj);
             }
         }
         let mut first_views: BTreeMap<String, ViewIrV2> = BTreeMap::new();
@@ -159,49 +197,87 @@ impl ViewIndex {
         }
         let views: BTreeMap<String, ViewIrV2> = first_views
             .into_iter()
-            .filter(|(_, view)| objects.contains_key(view.from.0.as_str()))
+            .filter(|(_, view)| raw_objects.contains_key(view.from.0.as_str()))
             .collect();
         let referenced: BTreeSet<&str> = views.values().map(|view| view.from.0.as_str()).collect();
-        objects.retain(|name, _| referenced.contains(name.as_str()));
+        #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+        let objects: BTreeMap<String, ViewObjectDescriptor> = raw_objects
+            .into_iter()
+            .filter(|(name, _)| referenced.contains(name.as_str()))
+            .map(|(name, obj)| (name, build_object_descriptor(obj)))
+            .collect();
+        #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
+        let objects: BTreeSet<String> = raw_objects
+            .into_keys()
+            .filter(|name| referenced.contains(name.as_str()))
+            .collect();
+        #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
+        let _ = (receipt, build_object_descriptor);
         Ok(Self {
-            version,
-            receipt,
+            #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+            receipt: receipt.to_owned(),
             views,
             objects,
             declared_object_types,
+            #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
             markings,
         })
     }
 
-    fn identity(&self) -> (u64, &str) {
-        (self.version, &self.receipt)
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    pub(crate) fn receipt(&self) -> &str {
+        &self.receipt
     }
 
-    fn view(&self, view_id: &str) -> Option<(&ViewIrV2, &Value)> {
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    fn view(&self, view_id: &str) -> Option<(&ViewIrV2, &ViewObjectDescriptor)> {
         let view = self.views.get(view_id)?;
         let object = self.objects.get(view.from.0.as_str())?;
         Some((view, object))
+    }
+
+    #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
+    fn view(&self, view_id: &str) -> Option<(&ViewIrV2, ViewObjectDescriptor)> {
+        let view = self.views.get(view_id)?;
+        self.objects
+            .contains(view.from.0.as_str())
+            .then_some((view, ViewObjectDescriptor))
     }
 
     fn declared_object_types(&self) -> &[String] {
         &self.declared_object_types
     }
 
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     fn markings(&self) -> &[norn_ir::MarkingIr] {
         &self.markings
     }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let view_bytes = self.views.len().saturating_mul(512);
+        #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+        let extra = self
+            .objects
+            .values()
+            .map(|o| o.properties.len().saturating_mul(64).saturating_add(64))
+            .sum::<usize>()
+            .saturating_add(self.markings.len().saturating_mul(96));
+        #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
+        let extra = self.objects.len().saturating_mul(32);
+        view_bytes.saturating_add(extra).saturating_add(256)
+    }
 }
 
-/// Execute view `view_id` for `actor` with at most `limit` rows.
-///
-/// # Errors
-///
-/// `request.invalid` for a limit that is not a number, the opaque read
-/// denial without a verified caller or Population on the view's type,
-/// `view.not_found` for a view the active definitions do not declare,
-/// `view.limit` for a limit outside `1..=maxLimit`, `view.withheld` for a
-/// column the caller's clearance does not reveal, and `view.refused` for a
-/// program that traps or a value outside its column's type.
+#[doc = " Execute view `view_id` for `actor` with at most `limit` rows."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = ""]
+#[doc = " `request.invalid` for a limit that is not a number, the opaque read"]
+#[doc = " denial without a verified caller or Population on the view's type,"]
+#[doc = " `view.not_found` for a view the active definitions do not declare,"]
+#[doc = " `view.limit` for a limit outside `1..=maxLimit`, `view.withheld` for a"]
+#[doc = " column the caller's clearance does not reveal, and `view.refused` for a"]
+#[doc = " program that traps or a value outside its column's type."]
 #[utoipa::path(get, path = "/v1/views/{viewId}", operation_id = "query_view", params(("viewId" = String, Path, description = "The percent-encoded view id."), ScopeQuery, ("limit" = Option<u32>, Query, description = "At most this many rows, within the view's maxLimit; the view's default when absent.")), responses((status = 200, description = "The view's rows over the caller's readable rows and reveal clearance.", body = NornViewRows), (status = 400, description = "The request was refused as invalid: a malformed limit or path, or a limit outside the view's bounds (`view.limit`).", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied (one opaque document), or a column the caller's clearance does not reveal (`view.withheld`).", body = Refusal), (status = 404, description = "The request was refused: the active definitions declare no such view (`view.not_found`).", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable): the definitions changed between the reads.", body = Refusal), (status = 413, description = "The request was refused: the view's object type exceeds the scan bound.", body = Refusal), (status = 422, description = "The request was refused: the view's program trapped or produced a value outside its column's type (`view.refused`).", body = Refusal), (status = 501, description = "The request was refused: this host executes no views (`view.unavailable`).", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
 pub fn query_view<E: SqlEngine>(
     host: &DevHost<E>,
@@ -234,20 +310,49 @@ pub fn query_view<E: SqlEngine>(
     let object_type = provisional_view.from.0.clone();
     let (_epoch, actor) =
         crate::object_routes::collection(host, scope, Some(actor_raw), &object_type, access)?;
-    let (index_foreign, index) = host
+    let (def_version, index_foreign, index) = host
         .view_index_under_epoch()?
         .ok_or_else(|| not_found(view_id))?;
     let (view, object) = index.view(view_id).ok_or_else(|| not_found(view_id))?;
     if view.from.0 != object_type {
         return Err(crate::object_routes::snapshot_moved());
     }
+    #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
+    {
+        let _ = (actor, def_version, index_foreign, view, object, limit);
+        Err(views_unavailable())
+    }
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    {
+        run_datafusion_view(
+            host,
+            access,
+            &actor,
+            &object_type,
+            (def_version, index_foreign, &index),
+            (view, object),
+            limit,
+        )
+    }
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn run_datafusion_view<E: SqlEngine>(
+    host: &DevHost<E>,
+    access: &dyn ObjectAccess,
+    actor: &str,
+    object_type: &str,
+    (def_version, index_foreign, index): (u64, Option<u64>, &ViewIndex),
+    (view, object): (&ViewIrV2, &ViewObjectDescriptor),
+    limit: Option<u32>,
+) -> Result<NornViewRows, Refusal> {
     let markings = index.markings();
     let declared_markings: BTreeSet<&str> =
         markings.iter().map(|marking| marking.id.as_str()).collect();
     let clearance: Vec<&norn_ir::MarkingId> = markings
         .iter()
         .map(|marking| &marking.id)
-        .filter(|id| host.reveals(&actor, id.as_str()))
+        .filter(|id| host.reveals(actor, id.as_str()))
         .collect();
     let declassify_rules: BTreeSet<String> = collect_declassify_rules(view)
         .into_iter()
@@ -255,13 +360,13 @@ pub fn query_view<E: SqlEngine>(
             norn_checker::v2_ext::law_flow::canonical_declassify_rule(rule).is_some_and(
                 |(marking, _purpose)| {
                     BTreeSet::contains(&declared_markings, marking)
-                        && (host.authorizer.declassify(&actor, rule)
-                            || host.authorizer.declassify(&actor, marking))
+                        && (host.authorizer.declassify(actor, rule)
+                            || host.authorizer.declassify(actor, marking))
                 },
             )
         })
         .collect();
-    let scan = scan_view_rows(host, access, &actor, &object_type, MAX_QUERY_SCAN)?;
+    let scan = scan_view_rows(host, access, actor, object_type, MAX_QUERY_SCAN)?;
     if !scan.exhausted {
         return Err(crate::object_routes::scan_bound_exceeded());
     }
@@ -272,7 +377,7 @@ pub fn query_view<E: SqlEngine>(
         .map(|revision| {
             view_result_cache_key(
                 &view.view_id,
-                index.identity(),
+                (def_version, index.receipt()),
                 revision,
                 limit,
                 (&clearance, &declassify_rules),
@@ -307,6 +412,7 @@ pub fn query_view<E: SqlEngine>(
     })
 }
 
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn scan_view_rows<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -319,6 +425,7 @@ fn scan_view_rows<E: SqlEngine>(
     let mut rows = Vec::new();
     let mut row_keys = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut visibility_cache = RowVisibilityCache::new(access);
     loop {
         let (batch, batch_rev) = locked(host, access, &mut start, |reader| {
             if !reader.model().has_type(object_type) {
@@ -342,7 +449,7 @@ fn scan_view_rows<E: SqlEngine>(
         if let Some((last, _)) = batch.last() {
             cursor = Some(last.id.clone());
         }
-        let seen = grid_visibility(host, access, actor, batch);
+        let seen = grid_visibility_cached(host, access, actor, batch, &mut visibility_cache);
         let checked = held_marked_disclosed(host, access, actor, &seen, &mut start)?;
         for ((((readable, row), quarantined), markings), disclosed) in seen
             .into_iter()
@@ -381,15 +488,18 @@ fn scan_view_rows<E: SqlEngine>(
     }
 }
 
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn feed_len(hasher: &mut Sha256, len: usize) {
     hasher.update(u64::try_from(len).unwrap_or(u64::MAX).to_le_bytes());
 }
 
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn feed_bytes(hasher: &mut Sha256, bytes: &[u8]) {
     feed_len(hasher, bytes.len());
     hasher.update(bytes);
 }
 
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn view_result_cache_key(
     view_id: &str,
     (def_version, def_receipt): (u64, &str),
@@ -470,22 +580,11 @@ fn not_found(view_id: &str) -> Refusal {
     )
 }
 
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 type ColumnLabels = BTreeMap<String, Vec<String>>;
 
-/// Each selected column's declared markings (the row's and those of every
-/// property it reads) and the purposes its program declassifies under;
-/// columns with none are left out.
-fn column_metadata(view: &ViewIrV2, object: &Value) -> (ColumnLabels, ColumnLabels) {
-    let declared = |markings: Option<&Value>| {
-        markings
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    let properties = object.get("properties");
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn column_metadata(view: &ViewIrV2, object: &ViewObjectDescriptor) -> (ColumnLabels, ColumnLabels) {
     let mut markings = BTreeMap::new();
     let mut purposes = BTreeMap::new();
     for column in &view.select {
@@ -502,10 +601,16 @@ fn column_metadata(view: &ViewIrV2, object: &Value) -> (ColumnLabels, ColumnLabe
             }
             ViewValue::Aggregate { path: None, .. } => {}
         }
-        let mut labels: BTreeSet<String> = declared(object.get("markings")).into_iter().collect();
+        let mut labels: BTreeSet<String> = object
+            .markings
+            .iter()
+            .flatten()
+            .map(|id| id.0.clone())
+            .collect();
         for name in &reads {
-            let property = properties.and_then(|all| all.get(name));
-            labels.extend(declared(property.and_then(|one| one.get("markings"))));
+            if let Some(property) = object.properties.get(name) {
+                labels.extend(property.markings.iter().flatten().map(|id| id.0.clone()));
+            }
         }
         if !labels.is_empty() {
             markings.insert(column.name.clone(), labels.into_iter().collect());
@@ -517,8 +622,7 @@ fn column_metadata(view: &ViewIrV2, object: &Value) -> (ColumnLabels, ColumnLabe
     (markings, purposes)
 }
 
-/// The properties `program` reads into `reads` and the purposes of the
-/// `marking/purpose` rules it declassifies under into `reveals`.
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn scan_program(
     program: &CoreProgram,
     reads: &mut BTreeSet<String>,
@@ -533,6 +637,7 @@ fn scan_program(
     }
 }
 
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn scan_block(block: &Block, reads: &mut BTreeSet<String>, reveals: &mut BTreeSet<String>) {
     for binding in &block.lets {
         match &binding.op {
@@ -583,8 +688,7 @@ fn scan_block(block: &Block, reads: &mut BTreeSet<String>, reveals: &mut BTreeSe
     }
 }
 
-/// Every full `Op::Declassify` rule (`"<marking>/<purpose>"`) referenced by
-/// `view`'s filter or computed columns.
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn collect_declassify_rules(view: &ViewIrV2) -> BTreeSet<String> {
     fn walk_block(block: &Block, out: &mut BTreeSet<String>) {
         for binding in &block.lets {
@@ -658,7 +762,7 @@ fn referenced_properties(view: &ViewIrV2) -> BTreeSet<String> {
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn execute(
     view: &ViewIrV2,
-    object: &Value,
+    object: &ViewObjectDescriptor,
     (markings, clearance, declassify_rules): (
         &[norn_ir::MarkingIr],
         &[&norn_ir::MarkingId],
@@ -680,13 +784,8 @@ fn execute(
         local_only: true,
         integrity: norn_ir::v2::label::IntegrityLevel::Trusted,
     };
-    let marked = |value: Option<&Value>| -> LabelSet {
-        value
-            .cloned()
-            .map(serde_json::from_value::<Vec<norn_ir::MarkingId>>)
-            .transpose()
-            .ok()
-            .and_then(|ids| catalog.label(ids.iter().flatten()).ok())
+    let marked = |ids: Option<&[norn_ir::MarkingId]>| -> LabelSet {
+        ids.and_then(|ids| catalog.label(ids.iter()).ok())
             .unwrap_or_else(|| unrevealable.clone())
     };
     let ids_to_label = |ids: &[String]| -> LabelSet {
@@ -717,7 +816,7 @@ fn execute(
             declassify_map.insert(rule.clone(), down_close(&base));
         }
     }
-    let static_row = marked(object.get("markings"));
+    let static_row = marked(object.markings.as_deref());
     let mut row_labels = Vec::with_capacity(scanned.len());
     let mut dynamic_cols: BTreeMap<String, LabelSet> = BTreeMap::new();
     let mut raw_rows = Vec::with_capacity(scanned.len());
@@ -744,14 +843,12 @@ fn execute(
     }
     let needed = referenced_properties(view);
     let columns: Vec<_> = object
-        .get("properties")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
+        .properties
+        .iter()
         .filter(|(name, _)| BTreeSet::contains(&needed, name.as_str()))
         .filter_map(|(name, property)| {
-            let ty = serde_json::from_value(property.get("type")?.clone()).ok()?;
-            let mut label = catalog.join(&static_row, &marked(property.get("markings")));
+            let ty = property.ty.clone()?;
+            let mut label = catalog.join(&static_row, &marked(property.markings.as_deref()));
             if let Some(dyn_label) = dynamic_cols.get(name) {
                 label = catalog.join(&label, dyn_label);
             }
@@ -802,22 +899,12 @@ fn view_refusal(view_id: &str, error: norn_olap_datafusion::v2_view::ViewError) 
 }
 
 #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
-fn execute(
-    _view: &ViewIrV2,
-    _object: &Value,
-    _clearance: (
-        &[norn_ir::MarkingIr],
-        &[&norn_ir::MarkingId],
-        &BTreeSet<String>,
-    ),
-    _scanned: &[(norn_ir::RuntimeObject, DynamicMarkings)],
-    _limit: Option<u32>,
-) -> Result<Vec<serde_json::Map<String, Value>>, Refusal> {
-    Err(Refusal::new(
+fn views_unavailable() -> Refusal {
+    Refusal::new(
         StatusCode::NOT_IMPLEMENTED,
         "view.unavailable",
         "this host build executes no views",
         "enable the `datafusion` feature on a native host build to execute `/v1/views/{viewId}`",
     )
-    .with_category(RefusalCategory::Precondition))
+    .with_category(RefusalCategory::Precondition)
 }

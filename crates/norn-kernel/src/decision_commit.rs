@@ -1,6 +1,3 @@
-//! Shared type catalog, ledger fact events, turn metadata, and decision refusal
-//! types used by the v2 action-commit pipeline and naming-series allocator.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
@@ -43,8 +40,6 @@ mod object_index;
 
 use object_index::ObjectTypeIndex;
 
-/// The object types a cell knows, for resolving effective lifecycles,
-/// owned collections, naming series, and property metadata along `extends`.
 #[derive(Debug, Clone, Default)]
 pub struct TypeCatalog<'a> {
     pub(crate) law_artifacts: &'a [norn_ir::ArtifactEnvelope],
@@ -56,8 +51,6 @@ pub struct TypeCatalog<'a> {
     work: Arc<DefinitionWork>,
 }
 
-/// Cached effective-model work derived once from object, interface, extension,
-/// and property-type definitions.
 #[derive(Debug, Default)]
 pub struct DefinitionWork {
     effective_model: OnceLock<Result<EffectiveModel, norn_checker::EffectiveViewRefused>>,
@@ -69,7 +62,6 @@ struct EffectiveModel {
 }
 
 impl<'a> TypeCatalog<'a> {
-    /// A catalog over `types` (an admitted artifact set's object types).
     #[must_use]
     pub fn new(types: impl IntoIterator<Item = &'a ObjectTypeDef>) -> Self {
         Self {
@@ -88,7 +80,6 @@ impl<'a> TypeCatalog<'a> {
         }
     }
 
-    /// Reuse an immutable object type index whose keys are the definitions' names.
     #[must_use]
     pub fn from_indexed_types(types: &'a BTreeMap<String, ObjectTypeDef>) -> Self {
         Self {
@@ -97,34 +88,29 @@ impl<'a> TypeCatalog<'a> {
         }
     }
 
-    /// Share derived definition work across catalogs over identical definitions.
     #[must_use]
     pub fn definition_work(&self) -> Arc<DefinitionWork> {
         Arc::clone(&self.work)
     }
 
-    /// Reuse derived definition work from an identical catalog.
     #[must_use]
     pub fn with_definition_work(mut self, work: Arc<DefinitionWork>) -> Self {
         self.work = work;
         self
     }
 
-    /// Bind retained law artifacts for governing-law digest verification.
     #[must_use]
     pub fn with_governing_laws(mut self, artifacts: &'a [norn_ir::ArtifactEnvelope]) -> Self {
         self.law_artifacts = artifacts;
         self
     }
 
-    /// Bind retained setting artifacts read by governing laws.
     #[must_use]
     pub fn with_settings(mut self, artifacts: &'a [norn_ir::ArtifactEnvelope]) -> Self {
         self.setting_artifacts = artifacts;
         self
     }
 
-    /// Attach admitted interfaces implemented by object types in this catalog.
     #[must_use]
     pub fn with_interfaces(
         mut self,
@@ -139,7 +125,6 @@ impl<'a> TypeCatalog<'a> {
         self
     }
 
-    /// Attach admitted object-type extensions.
     #[must_use]
     pub fn with_extensions(
         mut self,
@@ -150,7 +135,6 @@ impl<'a> TypeCatalog<'a> {
         self
     }
 
-    /// Attach admitted shared property-type definitions.
     #[must_use]
     pub fn with_property_types(mut self, property_types: &'a [PropertyTypeDef]) -> Self {
         self.property_types = property_types;
@@ -207,7 +191,6 @@ impl<'a> TypeCatalog<'a> {
         Ok(effective_model)
     }
 
-    /// `object_type` and then its supertypes, nearest first.
     pub(crate) fn ancestry(&self, object_type: &ObjectTypeName) -> Vec<&'a ObjectTypeDef> {
         let mut chain = Vec::new();
         let mut next = self.types.get(object_type.as_str());
@@ -224,13 +207,11 @@ impl<'a> TypeCatalog<'a> {
         chain
     }
 
-    /// Whether `object_type` is declared in this catalog.
     #[must_use]
     pub fn contains(&self, object_type: &ObjectTypeName) -> bool {
         self.types.get(object_type.as_str()).is_some()
     }
 
-    /// `object_type` and then its supertypes, nearest first (empty when unknown).
     #[must_use]
     pub fn lineage(&self, object_type: &ObjectTypeName) -> Vec<ObjectTypeName> {
         self.ancestry(object_type)
@@ -239,7 +220,6 @@ impl<'a> TypeCatalog<'a> {
             .collect()
     }
 
-    /// Effective owned collections declared by `object_type` or an ancestor.
     pub(crate) fn owned_collections(
         &self,
         object_type: &ObjectTypeName,
@@ -252,10 +232,6 @@ impl<'a> TypeCatalog<'a> {
             .collect()
     }
 
-    /// Materialize declared defaults and canonicalize submitted values for `object_type`.
-    ///
-    /// # Errors
-    /// Returns [`EffectiveValuesError`] when a value fails codec, default, or bound checks.
     pub fn effective_object_values(
         &self,
         object_type: &ObjectTypeName,
@@ -296,7 +272,6 @@ impl<'a> TypeCatalog<'a> {
         Ok(values)
     }
 
-    /// Whether `object_type` is the child type of any declared owned collection.
     pub(crate) fn is_owned_child_type(&self, object_type: &ObjectTypeName) -> bool {
         self.types.values().any(|parent| {
             parent.owned_collections.iter().any(|collection| {
@@ -308,21 +283,15 @@ impl<'a> TypeCatalog<'a> {
     }
 }
 
-/// The turn a decision or action commits in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionTurn {
-    /// Stable identity of the turn.
     pub id: String,
-    /// The host's logical time for the turn; timer delays count from it.
     pub now: LogicalTime,
-    /// The world the turn runs in.
     pub world: World,
-    /// The delivery that triggered the turn, consumed by the commit.
     pub consumes: Option<Consumed>,
 }
 
-/// One ledger event of a committed decision or action.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "op",
@@ -331,304 +300,156 @@ pub struct DecisionTurn {
     deny_unknown_fields
 )]
 pub enum FactEvent {
-    /// An action committed an outbound command in the same transaction.
     CommandEnqueued {
-        /// The command identity.
         command_id: String,
-        /// The initial generation.
         generation: u64,
-        /// The external idempotency key.
         idempotency_key: String,
-        /// The action-call fact key that caused this command.
         action_call: String,
-        /// The immutable command request.
         payload: JsonObject,
     },
-    /// A create-only action allocated a business identifier and committed its
-    /// counter in the same transaction as the object and action receipt.
     NamingSeriesAllocated {
-        /// The newly created business object.
         key: FactKey,
-        /// The internal counter fact changed by the allocation.
         counter: FactKey,
-        /// The declared naming pattern.
         pattern: String,
-        /// The IANA timezone used to resolve date tokens.
         timezone: String,
-        /// The pinned logical clock sample used for date tokens.
         epoch_millis: u64,
-        /// The timezone database release used for this allocation.
         tzdb_version: String,
-        /// The declared scope tuple and its committed values.
         scope: BTreeMap<PropertyId, String>,
-        /// The reset bucket (empty, `YYYY`, `YYYY-MM`, or `YYYY-MM-DD`).
         period: String,
-        /// The number rendered into the generated key.
         value: u64,
-        /// The declared reset policy.
         reset_policy: norn_ir::NamingResetPolicy,
-        /// The declared collision behavior.
         gap_policy: norn_ir::NamingGapPolicy,
     },
-    /// An imported naming-series counter was installed atomically.
     NamingSeriesCounterSeeded {
-        /// The internal counter fact written.
         counter: FactKey,
-        /// The declared entity type.
         object_type: ObjectTypeName,
-        /// The declared key name.
         key_name: String,
-        /// The declared scope values.
         scope: RuntimeValue,
-        /// The reset bucket.
         period: String,
-        /// The last number imported.
         current: u64,
     },
-    /// The object was created with these values (defaults applied).
     Created {
-        /// The object.
         key: FactKey,
-        /// Its values.
         values: JsonObject,
     },
-    /// One property was set.
     Set {
-        /// The object.
         key: FactKey,
-        /// The property.
         property: PropertyId,
-        /// Its new value.
         value: JsonValue,
     },
-    /// One deterministic aggregate event for a net change to an existing object.
     Modified {
-        /// The object.
         key: FactKey,
-        /// The version before the commit.
         before_version: FactVersion,
-        /// The version after the commit.
         after_version: FactVersion,
-        /// The complete stored values before the commit.
         before: JsonObject,
-        /// The complete stored values after the commit.
         after: JsonObject,
-        /// Sorted property ids whose values differ between `before` and `after`.
         changed_properties: Vec<PropertyId>,
     },
-    /// The object was deleted.
     Deleted {
-        /// The object.
         key: FactKey,
     },
-    /// A declared lifecycle transition fired.
     Transitioned {
-        /// The object.
         key: FactKey,
-        /// The lifecycle property.
         lifecycle: PropertyId,
-        /// The declared transition.
         transition: TransitionId,
-        /// The state it left.
         from: String,
-        /// The state it entered.
         to: String,
     },
-    /// A command-side mutation was refused by a declared invariant.
     InvariantRefused {
-        /// The object whose attempted final value failed.
         key: FactKey,
-        /// The declaration that owns the invariant identity.
         owner: InvariantOwner,
-        /// The invariant id within `owner`.
         id: InvariantId,
-        /// The human-readable invariant message.
         message: String,
-        /// Why the invariant did not evaluate to true.
         outcome: DataQualityOutcome,
-        /// Stable identity of the attempted turn or action call.
         attempt_id: String,
     },
 }
 
-/// Why a commit or decision result was refused. Nothing was committed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum DecisionRefusal<X> {
-    /// ID-STABLE-1: a deleted identity needs explicit governed restoration.
     #[error("{message}", message = norn_checker::IDENTITY_REUSE_MESSAGE)]
     IdentityReuse,
-    /// A visible link mutation would disclose classified decision inputs.
     #[error("link mutation requires unclassified decision inputs")]
     ClassifiedLinkMutation,
-    /// ID-UNIQUE-1: commit refused a normalized business-key collision.
     #[error("{code}: normalized key {owner}/{key} collides", code = norn_checker::IDENTITY_COLLISION)]
-    IdentityCollision {
-        /// Declaring key root, without object identities or key values.
-        owner: String,
-        /// Declared key name.
-        key: String,
-    },
-    /// Complete atomic closure includes foreign or unknown ownership.
+    IdentityCollision { owner: String, key: String },
     #[error("core.txn.atomic_boundary: dependency {key} is outside the local profile")]
-    AtomicBoundary {
-        /// Non-local or unresolved dependency.
-        key: FactKey,
-    },
-    /// A consumed delivery has foreign or unresolved ownership.
+    AtomicBoundary { key: FactKey },
     #[error("core.txn.atomic_boundary: consumed delivery {consumed} is outside the local profile")]
-    AtomicDeliveryBoundary {
-        /// Complete local delivery identity.
-        consumed: Consumed,
-    },
-    /// The turn targets a historical, read-only world.
+    AtomicDeliveryBoundary { consumed: Consumed },
     #[error("the turn targets a historical, read-only world; nothing can be committed there")]
     ReadOnlyWorld,
-    /// A non-main world emitted commands.
     #[error("only the main world may perform; this fork emitted {count} command(s)")]
-    PerformOutsideMain {
-        /// How many commands.
-        count: usize,
-    },
-    /// The decision exceeded a per-decision envelope count cap.
+    PerformOutsideMain { count: usize },
     #[error("decision emitted {actual} {kind}, limit is {limit}")]
     EnvelopeExceeded {
-        /// Which cap.
         kind: crate::decider::EnvelopeKind,
-        /// The cap.
         limit: u32,
-        /// What the decision emitted.
         actual: usize,
     },
-    /// A commit contained an identifier longer than its admitted byte limit.
     #[error("{field} is {actual_bytes} bytes; the limit is {max_bytes} bytes")]
     IdentifierTooLong {
-        /// The identifier kind.
         field: &'static str,
-        /// Actual UTF-8 byte length.
         actual_bytes: usize,
-        /// Maximum UTF-8 byte length.
         max_bytes: usize,
     },
-    /// Successful commits in this turn would exceed an aggregate envelope cap.
     #[error("turn would emit {actual} {kind}, limit is {limit}")]
     TurnEnvelopeExceeded {
-        /// Which cap.
         kind: crate::decider::EnvelopeKind,
-        /// The aggregate cap.
         limit: u64,
-        /// The aggregate count if this commit were accepted.
         actual: u64,
     },
-    /// A change names an object type the cell does not know.
     #[error("object type {object_type} is not declared in this cell")]
-    UnknownType {
-        /// The type.
-        object_type: String,
-    },
-    /// `set`, `delete`, or `transition` of an absent object.
+    UnknownType { object_type: String },
     #[error("{key} does not exist")]
-    ObjectMissing {
-        /// The object.
-        key: FactKey,
-    },
-    /// `create` of an existing object.
+    ObjectMissing { key: FactKey },
     #[error("{key} already exists")]
-    ObjectExists {
-        /// The object.
-        key: FactKey,
-    },
-    /// `set` of a lifecycle property.
+    ObjectExists { key: FactKey },
     #[error(
         "{key}: {property} is a lifecycle property and changes only through a declared transition"
     )]
-    LifecyclePropertySet {
-        /// The object.
-        key: FactKey,
-        /// The property.
-        property: String,
-    },
-    /// A property write to an object in a declared immutable lifecycle state.
+    LifecyclePropertySet { key: FactKey, property: String },
     #[error("{key} is in immutable {lifecycle} state {state}; property writes are refused")]
     ImmutableStateWrite {
-        /// The object.
         key: FactKey,
-        /// The lifecycle property.
         lifecycle: String,
-        /// The immutable state.
         state: String,
     },
-    /// The decision output was structurally invalid.
     #[error("invalid decision output: {reason}")]
-    InvalidOutput {
-        /// What was wrong.
-        reason: String,
-    },
-    /// Optimistic concurrency conflict at commit.
+    InvalidOutput { reason: String },
     #[error("{key} changed before commit (expected {expected}, current {current})")]
     Stale {
-        /// The object.
         key: FactKey,
-        /// Expected version.
         expected: FactVersion,
-        /// Current version.
         current: FactVersion,
     },
-    /// A consumed delivery was no longer pending.
     #[error("delivery {consumed} is no longer pending")]
-    NotPending {
-        /// The delivery.
-        consumed: Consumed,
-    },
-    /// Accounting posting admission failed.
+    NotPending { consumed: Consumed },
     #[error("{key}: {}", reason.code())]
     AccountingPosting {
-        /// The leg record.
         key: FactKey,
-        /// Accounting error.
         reason: norn_ir::posting::AccountingError,
     },
-    /// A declared invariant was violated.
     #[error("{key}: invariant {} on {:?} was refused: {message}", id.as_str(), owner)]
     InvariantViolation {
-        /// The object.
         key: Box<FactKey>,
-        /// Owning declaration.
         owner: InvariantOwner,
-        /// Canonical digest of the owning declaration.
         version: String,
-        /// Invariant id.
         id: InvariantId,
-        /// Human-readable message.
         message: String,
-        /// Outcome.
         outcome: Box<DataQualityOutcome>,
     },
-    /// Runtime invariant evaluation exceeded the commit fuel budget.
     #[error("invariant evaluation for {key} exceeded the {limit}-unit commit budget")]
-    InvariantBudgetExceeded {
-        /// The object.
-        key: FactKey,
-        /// The fuel ceiling.
-        limit: u64,
-    },
-    /// Traversal exceeded the commit traversal cap.
+    InvariantBudgetExceeded { key: FactKey, limit: u64 },
     #[error("commit traversal at {key} exceeded limit: {reason}")]
-    TraversalLimitExceeded {
-        /// The object.
-        key: FactKey,
-        /// The reason.
-        reason: String,
-    },
-    /// A version or sequence counter overflowed.
+    TraversalLimitExceeded { key: FactKey, reason: String },
     #[error("fact version or ledger sequence overflow")]
     Overflow,
-    /// The host failed; nothing was committed.
     #[error("cell host failure")]
     Host(#[source] X),
 }
 
 impl<X> DecisionRefusal<X> {
-    /// Stable machine-readable code of the refusal.
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
@@ -660,7 +481,6 @@ impl<X> DecisionRefusal<X> {
         }
     }
 
-    /// Stored object referenced by a diagnostic, when this variant binds one.
     #[must_use]
     pub fn diagnostic_subject(&self) -> Option<&FactKey> {
         match self {
@@ -795,37 +615,19 @@ impl<X> DecisionRefusal<X> {
     }
 }
 
-/// Failure materializing effective object values against a [`TypeCatalog`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EffectiveValuesError {
-    /// A retained property uses semantics the value checker cannot evaluate.
     #[error("unsupported effective property `{property}`: {feature}")]
-    Unsupported {
-        /// The effective property.
-        property: String,
-        /// The unsupported retained declaration feature.
-        feature: String,
-    },
-    /// A submitted value or declared default is not an exact runtime value.
+    Unsupported { property: String, feature: String },
     #[error(transparent)]
     Runtime(#[from] RuntimeValueError),
-    /// A submitted value or declared default does not match its effective property's scalar encoding.
     #[error("effective property `{property}` expects {expected}")]
     ValueType {
-        /// The effective property.
         property: String,
-        /// The expected scalar encoding.
         expected: &'static str,
     },
-    /// A submitted value or declared default exceeds its effective string or collection bound.
     #[error("effective property `{property}` exceeds bound: {reason}")]
-    ValueBound {
-        /// The effective property.
-        property: String,
-        /// Why the bound was exceeded.
-        reason: String,
-    },
-    /// The catalog has no effective view.
+    ValueBound { property: String, reason: String },
     #[error(transparent)]
     ViewRefused(#[from] norn_checker::EffectiveViewRefused),
 }

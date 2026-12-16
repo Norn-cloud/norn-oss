@@ -1,5 +1,3 @@
-//! Minimal webhook binding admission check (connector set pass).
-
 use norn_ir::ArtifactEnvelope;
 
 use crate::Diagnostic;

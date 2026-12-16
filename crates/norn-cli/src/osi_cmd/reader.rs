@@ -1,5 +1,3 @@
-//! Bounded OSI 0.1.1, Apache Ossie 0.2.0, and 3-file bundle YAML/JSON reader.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -137,7 +135,6 @@ pub(super) fn snake(value: &str) -> String {
     result
 }
 
-/// Parse a YAML or JSON text document into a [`serde_json::Value`].
 pub(super) fn parse_yaml_or_json(text: &str) -> Result<Value, String> {
     let trimmed = text.trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
@@ -175,9 +172,6 @@ fn read_unique_bundle_file(
     Ok(found.map(|(_, content)| content))
 }
 
-/// Parse a single OSI 0.1.1 / Apache Ossie 0.2.0 file OR a 3-file Ossie bundle
-/// directory (`semantic_model.yaml`, optional `ontology.yaml` and `mapping.yaml`)
-/// with bounded, symlink-free reads.
 pub(super) fn parse_osi_path(
     path: &Path,
     budget: &mut InvocationBudget,
@@ -270,8 +264,6 @@ fn infer_ossie_field_native_type(field: &Field) -> &'static str {
     "STRING"
 }
 
-/// Convert a normalized OSI 0.1.1 / Apache Ossie 0.2.0 [`MetricIR`] into
-/// table descriptors for v2 authoring scaffold emission.
 pub(super) fn tables_from_metric_ir(document: &MetricIR) -> Result<Vec<OsiTable>, String> {
     let mut by_name: BTreeMap<String, OsiTable> = BTreeMap::new();
     for model in &document.semantic_model {

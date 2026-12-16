@@ -1,6 +1,5 @@
 import { currentProcess, execFileSync } from "../../tools/norn-ts/src/runtime-process.ts"
 import { printLine } from "../../tools/norn-ts/src/script-runtime.ts"
-// Run from this directory. Keep evaluator inputs out of the reviewer process.
 import assert from "node:assert/strict";
 import { evaluate } from "./metrics.mjs";
 

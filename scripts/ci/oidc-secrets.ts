@@ -143,7 +143,6 @@ export function readOidcSecrets(argv: readonly string[]): Effect.Effect<number, 
         }),
       )
 
-      // Validate the entire set before masking or writing any output.
       const resolved: string[] = []
       for (const name of names) {
         const matches = secretsParsed.secrets

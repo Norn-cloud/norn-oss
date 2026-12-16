@@ -1,8 +1,3 @@
-//! Process-local memoisation of structural admission, with explicit global checks.
-//!
-//! Local jobs read one complete normalized envelope. Every set check retains a
-//! whole-set closure: name lookup, absent references and new writers are inputs.
-//! This cache does not discharge Challenge goals or create solver evidence.
 use std::collections::BTreeMap;
 
 use norn_ir::ArtifactEnvelope;
@@ -11,32 +6,22 @@ use serde_json::json;
 use crate::obligations::{ChallengeError, exact_artifact_digest, exact_commitment};
 use crate::{Diagnostic, EntityArtifactSetContext};
 
-/// Why a job's unchanged structural evidence is available in this run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvidenceOrigin {
-    /// The checker executed this job, including on extraction failure.
     Rechecked,
-    /// Exact closure identity of evidence retained from an earlier admission.
     ReusedFromDigest(String),
 }
 
-/// Structural evidence provenance; never a proof or an assurance promotion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobEvidence {
-    /// Artifact id for a local job, or `None` for all global set checks.
     pub artifact_id: Option<String>,
-    /// Exact closure digest; absent when extraction failed.
     pub closure_digest: Option<String>,
-    /// Reuse versus execution in this admission.
     pub origin: EvidenceOrigin,
 }
 
-/// Ordinary findings and a separate audit of job execution/reuse.
 #[derive(Debug, Clone)]
 pub struct Admission {
-    /// Identical findings, in identical order, to the full structural checker.
     pub findings: Vec<Diagnostic>,
-    /// Only jobs actually consumed by this admission; removed jobs disappear.
     pub evidence: Vec<JobEvidence>,
 }
 
@@ -46,11 +31,6 @@ struct Entry {
     findings: Vec<Diagnostic>,
 }
 
-/// A trusted controller's structural evidence cache, limited to the current set.
-///
-/// Tool digest must identify the complete executing checker/solver build. Policy
-/// and assumptions are immutable for this cache; create a new cache on change.
-/// Stored diagnostics are private and cannot be supplied by an untrusted worker.
 pub struct AdmissionCache {
     profile: String,
     local: BTreeMap<String, Entry>,
@@ -59,8 +39,6 @@ pub struct AdmissionCache {
 }
 
 impl AdmissionCache {
-    /// Bind the executing implementation, policy and assumptions. These are exact
-    /// bytes, not display labels; no portable proof identity is minted here.
     #[must_use]
     pub fn new(tool_sha256: &[u8; 32], policy: &str, assumptions: &str) -> Self {
         Self {
@@ -73,15 +51,13 @@ impl AdmissionCache {
         }
     }
 
-    /// Execute exactly the changed/new local jobs and all affected global jobs.
-    /// Input digests are reconstructed, so callers cannot under-report edits.
-    /// Extraction failure discards prior evidence and runs the full checker.
     pub fn check(
         &mut self,
         artifacts: &[ArtifactEnvelope],
         context: &EntityArtifactSetContext<'_>,
     ) -> Admission {
-        let Ok((digest, context_digest)) = self.global_digest(artifacts, context) else {
+        let Ok((digest, context_digest, candidate_hashes)) = self.global_digest(artifacts, context)
+        else {
             self.local.clear();
             self.global = None;
             self.jobs.clear();
@@ -109,10 +85,16 @@ impl AdmissionCache {
                 evidence,
             };
         }
-        let mut evidence = Vec::new();
+        let mut evidence = Vec::with_capacity(artifacts.len().saturating_add(1));
         let mut next = BTreeMap::new();
+        let mut idx = 0usize;
         let mut local = |artifact: &ArtifactEnvelope| {
-            let key = admission_artifact_digest(artifact).and_then(|hash| {
+            let hash = candidate_hashes
+                .get(idx)
+                .cloned()
+                .map_or_else(|| admission_artifact_digest(artifact), Ok);
+            idx = idx.saturating_add(1);
+            let key = hash.and_then(|hash| {
                 exact_commitment(
                     b"local-admission",
                     &[context_digest.as_bytes(), hash.as_bytes()],
@@ -161,7 +143,7 @@ impl AdmissionCache {
         &self,
         artifacts: &[ArtifactEnvelope],
         context: &EntityArtifactSetContext<'_>,
-    ) -> Result<(String, String), ChallengeError> {
+    ) -> Result<(String, String, Vec<String>), ChallengeError> {
         let hashes = |pool: &[ArtifactEnvelope]| {
             pool.iter()
                 .map(admission_artifact_digest)
@@ -175,16 +157,19 @@ impl AdmissionCache {
         let identity_bytes = norn_canonical::canonical_json_exact_of(&identity)
             .map_err(|_error| ChallengeError::Closure)?;
         let context_digest = exact_commitment(b"admission-context", &[&identity_bytes])?;
+        let candidate_hashes = hashes(artifacts)?;
+        let base_hashes = hashes(context.base)?;
         let body = json!({
             "context": context_digest,
-            "candidate": hashes(artifacts)?,
-            "base": hashes(context.base)?,
+            "candidate": candidate_hashes,
+            "base": base_hashes,
         });
         let bytes = norn_canonical::canonical_json_exact_of(&body)
             .map_err(|_error| ChallengeError::Closure)?;
         Ok((
             exact_commitment(b"global-admission", &[&bytes])?,
             context_digest,
+            candidate_hashes,
         ))
     }
 }

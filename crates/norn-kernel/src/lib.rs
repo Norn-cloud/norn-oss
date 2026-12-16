@@ -1,6 +1,3 @@
-//! `norn-kernel`: sans-IO decider, v2 action-commit pipeline, and `CellHost`
-//! trait/effects (Ring 0).
-
 #![forbid(unsafe_code)]
 #![deny(
     clippy::float_arithmetic,

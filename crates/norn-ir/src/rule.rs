@@ -1,6 +1,3 @@
-//! Shared JSON object, principal-input, and slice-declaration types retained
-//! for `v2::core`, `v2::ingress`, `access`, `action`, `norn-authz`, and `norn-kernel`.
-
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
@@ -8,10 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::JsonValue;
 
-/// A JSON object (for example a closed JSON Schema document or extension map).
 pub type JsonObject = BTreeMap<String, JsonValue>;
 
-/// One declared principal input (PRINCIPAL-INPUT-1).
+#[doc = " One declared principal input (PRINCIPAL-INPUT-1)."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PrincipalInputDeclaration {
@@ -19,7 +15,7 @@ pub struct PrincipalInputDeclaration {
     pub kind: PrincipalInputKind,
 }
 
-/// What a [`PrincipalInputDeclaration`] reads.
+#[doc = " What a [`PrincipalInputDeclaration`] reads."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum PrincipalInputKind {
@@ -28,7 +24,7 @@ pub enum PrincipalInputKind {
     Attribute(AttributeInput),
 }
 
-/// `holdsRole { role, at }`.
+#[doc = " `holdsRole { role, at }`."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HoldsRoleInput {
@@ -36,7 +32,7 @@ pub struct HoldsRoleInput {
     pub at: HoldsRoleAt,
 }
 
-/// Where a [`HoldsRoleInput`] is evaluated.
+#[doc = " Where a [`HoldsRoleInput`] is evaluated."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum HoldsRoleAt {
@@ -44,21 +40,21 @@ pub enum HoldsRoleAt {
     Scope(Vec<crate::access::ScopeDimension>),
 }
 
-/// The literal `"resource"` of [`HoldsRoleAt::Subject`].
+#[doc = " The literal `\"resource\"` of [`HoldsRoleAt::Subject`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum SubjectScope {
     Resource,
 }
 
-/// `roleProfile { profile }`.
+#[doc = " `roleProfile { profile }`."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RoleProfileInput {
     pub profile: String,
 }
 
-/// `attribute { name }`.
+#[doc = " `attribute { name }`."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AttributeInput {
@@ -66,7 +62,6 @@ pub struct AttributeInput {
 }
 
 impl PrincipalInputKind {
-    /// The catalog entry this input reads.
     #[must_use]
     pub fn catalog_name(&self) -> &str {
         match self {
@@ -77,7 +72,7 @@ impl PrincipalInputKind {
     }
 }
 
-/// One entry of a declared read slice.
+#[doc = " One entry of a declared read slice."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SliceDeclaration {
@@ -89,7 +84,6 @@ pub struct SliceDeclaration {
 }
 
 impl SliceDeclaration {
-    /// Whether the entry loads a list ([`SliceKey::Link`] or [`SliceKey::Predicate`]).
     #[must_use]
     pub const fn is_list(&self) -> bool {
         matches!(self.key, SliceKey::Link { .. } | SliceKey::Predicate { .. })
@@ -140,7 +134,7 @@ fn deserialize_optional_u32<'de, D: serde::Deserializer<'de>>(
 }
 
 crate::members::ir_types! {
-    /// Where a [`SliceDeclaration`]'s key comes from.
+    #[doc = " Where a [`SliceDeclaration`]'s key comes from."]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub enum SliceKey {

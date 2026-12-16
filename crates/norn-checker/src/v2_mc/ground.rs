@@ -1,5 +1,3 @@
-//! Grounding modelled actions and laws over a bounded set of objects.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::{BindingMode, ClaimRef};
@@ -13,8 +11,6 @@ use super::lower::values;
 use super::{Act, Domain, Exact, Grounded, MAX_INITIAL, MAX_STEPS, claim, has, show};
 
 impl Domain {
-    /// Ground every modelled action over seed objects, then once more over
-    /// the objects the first round produces.
     pub(super) fn ground(&self) -> Option<Grounded> {
         let exact: Vec<(usize, &Act, &Exact)> = self
             .acts
@@ -83,7 +79,6 @@ impl Domain {
         Some(grounded)
     }
 
-    /// The object types and laws over every object some ground action binds.
     fn types_and_laws(&self, grounded: &mut Grounded) {
         let universe: BTreeSet<ClaimRef> = grounded
             .model
@@ -171,8 +166,6 @@ impl Domain {
         }
     }
 
-    /// Up to [`MAX_INITIAL`] initial states: every seed in an initial
-    /// lifecycle state, with each combination of modelled values.
     pub(super) fn initial_states(
         &self,
         grounded: &Grounded,
@@ -208,7 +201,6 @@ impl Domain {
     }
 }
 
-/// How many objects of each type `act` binds outside its produced slots.
 fn bound_counts(act: &Act) -> BTreeMap<ObjectTypeName, usize> {
     let mut counts = BTreeMap::new();
     for binding in &act.bindings {
@@ -220,7 +212,6 @@ fn bound_counts(act: &Act) -> BTreeMap<ObjectTypeName, usize> {
     counts
 }
 
-/// Every injective assignment of `act`'s bound slots to objects of `pool`.
 fn assignments(
     act: &Act,
     pool: &BTreeMap<ObjectTypeName, Vec<ClaimRef>>,
@@ -255,8 +246,6 @@ fn assignments(
     Some(out)
 }
 
-/// The ground actions of one assignment, one per transition its lifecycle
-/// write may take, with a fresh object for each produced slot.
 fn ground_act(
     act: &Act,
     exact: &Exact,
@@ -318,7 +307,6 @@ fn ground_act(
         .collect()
 }
 
-/// Every pair of `left` and `right`, joined by `join`, up to [`MAX_INITIAL`].
 fn product<L: Clone, R: Clone>(left: &[L], right: &[R], join: impl Fn(&mut L, R)) -> Vec<L> {
     left.iter()
         .flat_map(|item| {

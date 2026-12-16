@@ -1,5 +1,3 @@
-//! Canonical scope dimensions shared by authorization request projections.
-
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]

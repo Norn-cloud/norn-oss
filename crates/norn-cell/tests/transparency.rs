@@ -66,7 +66,6 @@ fn runtime_proofs_reject_tampering_forks_truncation_and_survive_reopen(tc: TestC
             .is_err()
     );
 
-    // Reopen preserves identical transparency checkpoint and proofs
     drop(store);
     let reopened = open();
     assert_eq!(reopened.transparency_checkpoint().expect("reopen cp"), new);

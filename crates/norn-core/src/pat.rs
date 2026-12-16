@@ -1,11 +1,3 @@
-//! Match-table patterns at run time, and the scrutinee refinement admission
-//! hands to the match authority.
-//!
-//! Typing, exhaustiveness and `unique` disjointness are decided by
-//! `norn-match` alone ([`norn_match::analyze_match`]), so admission and the
-//! decision DAG never disagree; this module only matches one value against
-//! one pattern for the source-order evaluator.
-
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
@@ -16,8 +8,6 @@ use crate::abs::Abs;
 use crate::num::{self, Num};
 use crate::value::Value;
 
-/// A match-table pattern with decimal interval bounds pre-parsed once at
-/// admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CompiledPat {
     Wild,
@@ -39,7 +29,6 @@ fn dec_interval(scale: u8, lo: &str, hi: &str) -> Option<(Num, Num)> {
 }
 
 impl CompiledPat {
-    /// Pre-parse `pat` once at admission.
     pub(crate) fn compile(pat: &Pat) -> Self {
         match pat {
             Pat::Wild => Self::Wild,
@@ -57,7 +46,6 @@ impl CompiledPat {
         }
     }
 
-    /// Whether `value` matches this pre-compiled pattern.
     pub(crate) fn matches(&self, value: &Value) -> bool {
         match (self, value) {
             (Self::Wild, _) | (Self::None, Value::None) => true,
@@ -93,10 +81,6 @@ fn narrow_decimal(ty: &mut DecimalTy, scale: u8, lo: i128, hi: i128) {
     }
 }
 
-/// `table` with each numeric column refined to the range its scrutinee
-/// abstraction admits, so coverage and disjointness are decided over the
-/// values that can reach the match. Patterns are untouched: the authority
-/// clips numeric patterns to the column.
 pub(crate) fn narrowed(table: &MatchTable, scrutinees: &[Abs]) -> MatchTable {
     let mut out = table.clone();
     for (ty, abs) in out.columns.iter_mut().zip(scrutinees) {

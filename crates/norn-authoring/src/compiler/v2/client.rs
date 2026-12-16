@@ -1,12 +1,3 @@
-//! Typed client codegen: renders the signed `generated/norn.ts` module behind
-//! `@norn/authoring/client` (`createNornClient`) from compiled v2 envelopes.
-//! It is byte-for-byte the output of `tools/norn-ts/src/codegen/v2.ts`: one
-//! row type (marked properties are `Masked` and say so in their `JSDoc`),
-//! branded id codec and row decoder per object type, one typed caller (with
-//! its consumption mode and required confirmation) and refusal union per
-//! action, and one row type and `view.<name>` query per view, all read from
-//! each envelope's v2 extension slot.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
@@ -14,7 +5,6 @@ use sha2::{Digest as _, Sha256};
 
 use super::envelope::EXTENSION_KEY;
 
-/// One decoded client field (`FieldSchema` in `@norn/authoring/client`).
 #[derive(Clone)]
 enum Field {
     Plain(String),
@@ -41,7 +31,6 @@ type Fields = BTreeMap<String, Field>;
 struct Object {
     fields: Fields,
     markings: BTreeMap<String, Vec<String>>,
-    /// The index of its mode in [`CONSUMPTION`].
     consumption: usize,
 }
 
@@ -49,16 +38,12 @@ struct Action {
     ids: Vec<(String, String)>,
     input: Fields,
     refusals: BTreeMap<String, Fields>,
-    /// The object types of its `consume` bindings.
     consumes: Vec<String>,
-    /// The index in [`CONFIRMATION`] its declared effects alone require.
     confirmation: usize,
 }
 
-/// The object consumption modes, least to most strict.
 const CONSUMPTION: [&str; 3] = ["unrestricted", "affine", "linear"];
 
-/// The confirmations a UI asks for before a call, least to most strict.
 const CONFIRMATION: [&str; 3] = ["none", "click", "typed"];
 
 struct View {
@@ -67,26 +52,14 @@ struct View {
     max_limit: u64,
 }
 
-/// JavaScript reserved words and strict-mode restricted names, which no
-/// generated export may take.
 const RESERVED: &str = "arguments await break case catch class const continue debugger default \
     delete do else enum eval export extends false finally for function if implements import in \
     instanceof interface let new null package private protected public return static super switch \
     this throw true try typeof var void while with yield";
 
-/// The names the module imports, which no generated export may shadow.
 const IMPORTED: &str =
     "actionCaller objectDecoder objectIdOf viewQuery CalendarDate Decimal Masked ObjectId";
 
-/// The signed `generated/norn.ts` of the v2 envelopes in `artifacts`; `from`
-/// names the authoring module in the header.
-///
-/// # Errors
-///
-/// Returns a message when an envelope's v2 extension is malformed, `from`
-/// holds a line terminator, an object or action name is not dot-separated
-/// ASCII identifiers, or two exports would share a name or take a reserved
-/// one.
 #[allow(
     clippy::too_many_lines,
     reason = "existing v2 client renderer preserved intact"
@@ -243,20 +216,53 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
     }
     let mut uses = BTreeSet::new();
     let mut sections = Vec::new();
+    let mut docs = Vec::new();
     for (name, object) in &objects {
+        let local = pascal(local_name(name));
+        docs.push(format!(
+            "  readonly {local}Row: \"A decoded `{name}` row.\""
+        ));
+        for (field, marks) in &object.markings {
+            let path = quote(&format!("{local}Row.{field}"));
+            let labels = marks
+                .iter()
+                .map(|mark| format!("`{mark}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            docs.push(format!(
+                "  readonly {path}: \"Marked {labels}: masked unless the caller may reveal it.\""
+            ));
+        }
+        docs.push(format!(
+            "  readonly {local}: \"`{name}`: its branded id codec and row decoder.\""
+        ));
         sections.push(render_object(name, object, &mut uses));
     }
     for (id, action) in &actions {
+        let local = pascal(local_name(id));
+        let name = camel(local_name(id));
+        docs.push(format!("  readonly {local}Call: \"A `{id}` call: the id of every bound object and the checked input.\""));
+        docs.push(format!(
+            "  readonly {local}Refusal: \"Every refusal `{id}` may raise, with its typed payload.\""
+        ));
+        docs.push(format!("  readonly {name}: \"The typed caller of `{id}`; `{name}.refused(refusal)` narrows a refusal to `{local}Refusal`.\""));
         sections.push(render_action(id, action, &objects, &mut uses));
     }
     for (id, view) in &views {
+        docs.push(format!(
+            "  readonly {}ViewRow: \"A row of view `{id}`.\"",
+            pascal(local_name(id))
+        ));
         sections.push(format!(
-            "/** A row of view `{id}`. */\nexport interface {}ViewRow {{\n{}\n}}",
+            "export interface {}ViewRow {{\n{}\n}}",
             pascal(local_name(id)),
             shape(&view.fields, &mut uses, "  ")
         ));
     }
     if !views.is_empty() {
+        docs.push(
+            "  readonly view: \"Every view's typed query: `view.<name>({ limit })`.\"".to_owned(),
+        );
         let queries: Vec<String> = views
             .iter()
             .map(|(id, view)| {
@@ -273,9 +279,15 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
             })
             .collect();
         sections.push(format!(
-            "/** Every view's typed query: `view.<name>({{ limit }})`. */\nexport const view = {{\n{}\n}} as const",
+            "export const view = {{\n{}\n}} as const",
             queries.join("\n")
         ));
+    }
+    if !docs.is_empty() {
+        sections.insert(
+            0,
+            format!("export type $NornDocs = {{\n{}\n}}", docs.join("\n")),
+        );
     }
     let mut values = Vec::new();
     if !actions.is_empty() {
@@ -298,13 +310,12 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
         )
     };
     let digest = Sha256::digest(body.as_bytes());
-    Ok(format!(
-        "// @generated by norn-ts codegen v2 from {from}; regenerate, do not edit. sha256:{digest:x}\n{body}"
-    ))
+    let header = quote(&format!(
+        "@generated by norn-ts codegen v2 from {from}; regenerate, do not edit. sha256:{digest:x}"
+    ));
+    Ok(format!("export type $NornGenerated = {header}\n{body}"))
 }
 
-/// `name` when it is dot-separated ASCII identifiers, so it can neither
-/// close the `JSDoc` comment it is quoted in nor form a malformed export.
 fn checked(name: &str) -> Result<&str, String> {
     let identifier = |segment: &str| {
         let mut chars = segment.chars();
@@ -320,8 +331,6 @@ fn checked(name: &str) -> Result<&str, String> {
     }
 }
 
-/// Record `names` as exports, refusing a duplicate, an imported or a
-/// reserved name.
 fn exports_once(
     exports: &mut BTreeSet<String>,
     names: impl IntoIterator<Item = String>,
@@ -361,7 +370,6 @@ fn text(value: &Value, what: &str) -> Result<String, String> {
         .ok_or_else(|| format!("client schema: {what} must be a string"))
 }
 
-/// The index of `mode` in [`CONSUMPTION`].
 fn consumption_rank(mode: &str) -> Result<usize, String> {
     CONSUMPTION
         .iter()
@@ -373,7 +381,6 @@ fn number(value: &Value) -> u64 {
     value.as_u64().unwrap_or_default()
 }
 
-/// The client field of one serialized `CoreType`.
 fn field(ty: &Value) -> Result<Field, String> {
     let bounds = |spec: &Value| -> Result<Bounds, String> {
         Ok(Bounds {
@@ -433,12 +440,10 @@ fn link_field(link: &Value) -> Result<Field, String> {
     })
 }
 
-/// `JSON.stringify` of a string.
 fn quote(text: &str) -> String {
     Value::String(text.to_owned()).to_string()
 }
 
-/// `JSON.stringify` of one field, members in the client's key order.
 fn literal(field: &Field) -> String {
     let bounds = |b: &Bounds| {
         format!(
@@ -485,7 +490,6 @@ fn fields_literal(fields: &Fields) -> String {
     format!("{{{}}}", members.join(","))
 }
 
-/// The TypeScript type of a decoded field; records the brand types it needs.
 fn type_of(field: &Field, uses: &mut BTreeSet<&'static str>) -> String {
     match field {
         Field::Plain(kind) => match kind.as_str() {
@@ -532,8 +536,6 @@ fn shape(fields: &Fields, uses: &mut BTreeSet<&'static str>, indent: &str) -> St
     marked_shape(fields, &BTreeMap::new(), uses, indent)
 }
 
-/// The members of `fields`, each marked one `Masked` and preceded by a
-/// `JSDoc` line naming its markings.
 fn marked_shape(
     fields: &Fields,
     markings: &BTreeMap<String, Vec<String>>,
@@ -544,16 +546,11 @@ fn marked_shape(
         .iter()
         .map(|(name, field)| {
             let ty = type_of(field, uses);
-            let Some(marks) = markings.get(name) else {
+            if !markings.contains_key(name) {
                 return format!("{indent}readonly {}: {ty}", key(name));
-            };
+            }
             uses.insert("Masked");
-            let marks: Vec<String> = marks.iter().map(|mark| format!("`{mark}`")).collect();
-            format!(
-                "{indent}/** Marked {}: masked unless the caller may reveal it. */\n{indent}readonly {}: Masked<{ty}>",
-                marks.join(", "),
-                key(name)
-            )
+            format!("{indent}readonly {}: Masked<{ty}>", key(name))
         })
         .collect();
     lines.join("\n")
@@ -563,7 +560,7 @@ fn render_object(name: &str, object: &Object, uses: &mut BTreeSet<&'static str>)
     let local = pascal(local_name(name));
     let type_name = quote(name);
     let row = format!(
-        "/** A decoded `{name}` row. */\nexport interface {local}Row {{\n{}\n}}\n\n",
+        "export interface {local}Row {{\n{}\n}}\n\n",
         marked_shape(&object.fields, &object.markings, uses, "  ")
     );
     let marked: Vec<String> = object
@@ -580,18 +577,15 @@ fn render_object(name: &str, object: &Object, uses: &mut BTreeSet<&'static str>)
         format!(", {{{}}}", marked.join(","))
     };
     let codec = format!(
-        "/** `{name}`: its branded id codec and row decoder. */\nexport const {local} = {{\n  id: objectIdOf({type_name}),\n  decoder: objectDecoder<{local}Row, {type_name}>({type_name}, {}{markings}),\n}} as const",
+        "export const {local} = {{\n  id: objectIdOf({type_name}),\n  decoder: objectDecoder<{local}Row, {type_name}>({type_name}, {}{markings}),\n}} as const",
         fields_literal(&object.fields)
     );
     row + &codec
 }
 
-/// The union of every refusal `id` may raise, each with its typed payload.
 fn render_refusals(id: &str, action: &Action, uses: &mut BTreeSet<&'static str>) -> String {
     let local = pascal(local_name(id));
-    let doc = format!(
-        "/** Every refusal `{id}` may raise, with its typed payload. */\nexport type {local}Refusal ="
-    );
+    let doc = format!("export type {local}Refusal =");
     if action.refusals.is_empty() {
         return format!("{doc} never");
     }
@@ -613,10 +607,6 @@ fn render_refusals(id: &str, action: &Action, uses: &mut BTreeSet<&'static str>)
     format!("{doc}\n{}", arms.join("\n"))
 }
 
-/// ACTION-CATALOG-UI-1: the strictest consumption mode of the object types
-/// `action` consumes, and how a UI confirms it: by typing for a destructive or
-/// irreversible effect; by a click when it consumes a restricted object,
-/// moves a ledgered quantity, issues a command or moves money; else not at all.
 fn action_meta(action: &Action, objects: &BTreeMap<String, Object>) -> String {
     let consumption = action
         .consumes
@@ -656,7 +646,7 @@ fn render_action(
         .collect();
     let action_quoted = quote(id);
     let call = format!(
-        "/** A `{id}` call: the id of every bound object and the checked input. */\nexport interface {local}Call {{\n  readonly ids: {{\n{}\n  }}\n  readonly input: {{\n{}\n  }}\n}}\n\n",
+        "export interface {local}Call {{\n  readonly ids: {{\n{}\n  }}\n  readonly input: {{\n{}\n  }}\n}}\n\n",
         shape(&ids, uses, "    "),
         shape(&action.input, uses, "    "),
     );
@@ -668,7 +658,7 @@ fn render_action(
         .collect();
     let name = camel(local_name(id));
     let caller = format!(
-        "/** The typed caller of `{id}`; `{name}.refused(refusal)` narrows a refusal to `{local}Refusal`. */\nexport const {name} = actionCaller<{local}Call, unknown, {action_quoted}, {local}Refusal>({action_quoted}, {{{}}}, {}, {{{}}}, {})",
+        "export const {name} = actionCaller<{local}Call, unknown, {action_quoted}, {local}Refusal>({action_quoted}, {{{}}}, {}, {{{}}}, {})",
         ids_literal.join(","),
         fields_literal(&action.input),
         payloads.join(","),
@@ -683,7 +673,6 @@ fn local_name(qualified: &str) -> &str {
         .map_or(qualified, |(_, local)| local)
 }
 
-/// `name` with each leading, `_`- or `.`-led ASCII alphanumeric capitalized and its separator dropped.
 fn pascal(name: &str) -> String {
     let mut out = String::new();
     let mut chars = name.chars().peekable();
@@ -743,7 +732,6 @@ fn is_typed_ui(root: &Value) -> bool {
     })
 }
 
-/// A bare property key when `name` is an identifier, else its JSON string.
 fn key(name: &str) -> String {
     let mut chars = name.chars();
     let ident = chars
@@ -785,7 +773,7 @@ fn render_client_refuses_unsafe_names_renders_an_empty_module_and_types_refusals
             }
             let confirmation = if effect>=5 {"typed"} else if effect>0 || linear || affine {"click"} else {"none"};
             let docs = objects.iter().take(3).cloned().chain([doc]).collect::<Vec<_>>();
-            assert!(render_client(&docs,&generated).is_ok_and(|m| m.ends_with(&format!(", {{\"consumption\":\"{consumption}\",\"requiredConfirmation\":\"{confirmation}\"}})\n")) && m.contains(", type Masked") && m.contains("  readonly cost: Masked<number>\n") && m.contains(r#", {"cost":["a.secret"]}),"#)), "{bindings:?} {effect}");
+            assert!(render_client(&docs,&generated).is_ok_and(|m| m.ends_with(&format!(", {{\"consumption\":\"{consumption}\",\"requiredConfirmation\":\"{confirmation}\"}})\n")) && m.contains(", type Masked") && m.contains(r#"readonly "PlainRow.cost": "Marked `a.secret`:"#) && !m.contains("/**") && !m.starts_with("//") && m.contains("  readonly cost: Masked<number>\n") && m.contains(r#", {"cost":["a.secret"]}),"#)), "{bindings:?} {effect}");
         }
         assert!(render_client(&objects[3..], "m.ts").is_err_and(|error| error.contains("unknown consumption mode")));
     })

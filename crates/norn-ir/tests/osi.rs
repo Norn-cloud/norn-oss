@@ -241,12 +241,10 @@ fn validates_three_file_ossie_bundle_and_refuses_dangling_references() {
         Some(1)
     );
 
-    // Mapping without ontology refuses.
     let err = parse_ossie_bundle_values(&semantic_model, None, Some(&mapping))
         .expect_err("mapping without ontology must fail");
     assert_eq!(err.pointer, "/mapping/ontology_ref");
 
-    // Mapping referencing unknown dataset refuses.
     let bad_ds_mapping = json!({
         "version": "0.2.0",
         "ontology_ref": { "iri": "./ontology.yaml" },
@@ -257,7 +255,6 @@ fn validates_three_file_ossie_bundle_and_refuses_dangling_references() {
         .expect_err("unknown dataset must fail");
     assert_eq!(err.pointer, "/mapping/concept_mappings/0/dataset");
 
-    // Mapping referencing unknown relationship refuses.
     let bad_rel_mapping = json!({
         "version": "0.2.0",
         "ontology_ref": { "iri": "./ontology.yaml" },

@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import type { MaskedField, OptimisticPreview, Refusal, RevealPrompt } from "../v2/hooks.ts"
 
+/** Required fields: `actionId`, `ids`, `input`, `idempotencyKey`. */
 export interface LocalActionMsg {
   readonly actionId: string
   readonly ids: Readonly<Record<string, string>>
@@ -8,6 +9,7 @@ export interface LocalActionMsg {
   readonly idempotencyKey: string
 }
 
+/** Required fields: `claims`, `signature`. */
 export interface CapabilityToken {
   readonly claims: {
     readonly actor: string
@@ -25,6 +27,7 @@ export interface CapabilityToken {
   readonly signature: string
 }
 
+/** Required fields: `canRun`, `refusal`, `maskedFields`, `revealPrompt`, `optimisticPreview`. */
 export interface LocalPreflight {
   readonly canRun: boolean
   readonly refusal: Refusal | null
@@ -33,6 +36,7 @@ export interface LocalPreflight {
   readonly optimisticPreview: OptimisticPreview<Readonly<Record<string, Readonly<Record<string, unknown>>>>> | null
 }
 
+/** Required fields: `code`, `category`, `summary`, `fix`, `law`, `subject`, `retryable`. */
 export interface Explanation {
   readonly code: string
   readonly category: string
@@ -43,12 +47,14 @@ export interface Explanation {
   readonly retryable: boolean
 }
 
+/** Required fields: `preflight`, `explain`, `apply`. */
 export interface LocalCell {
   readonly preflight: (msg: LocalActionMsg, token: CapabilityToken | null, nowMs: number) => LocalPreflight
   readonly explain: (refusal: Refusal) => Explanation
   readonly apply: (delta: unknown) => void
 }
 
+/** Required fields: `loadSnapshot`, `preflight`, `explain`. */
 export interface CellWasm<Cell extends { apply: (delta: string) => void }> {
   readonly loadSnapshot: (definitions: string, snapshot: string) => Cell
   readonly preflight: (msg: string, cell: Cell, nowMs: bigint, token?: string) => string

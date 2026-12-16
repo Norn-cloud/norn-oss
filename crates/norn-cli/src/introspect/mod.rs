@@ -1,6 +1,3 @@
-//! Bounded v2 brownfield schema profiler, FK coincidence guard, steward ledger,
-//! and deterministic `@norn/authoring/v2` draft emitter.
-
 mod command;
 mod csv;
 mod emit_v2;

@@ -1,5 +1,3 @@
-//! Lowering v2 declarations to the modelled parts `norn-mc` explores.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::{BindingMode, ResourceBinding};
@@ -52,7 +50,6 @@ pub(super) fn kind(artifact: &str, object: &Value, payload: &Value) -> Kind {
     }
 }
 
-/// The finite domain of a bool, enum or small int type.
 pub(super) fn finite(ty: &CoreType) -> Option<FieldDomain> {
     match ty {
         CoreType::Bool => Some(FieldDomain::Bool),
@@ -87,8 +84,6 @@ pub(super) fn values(domain: &FieldDomain) -> Vec<FieldValue> {
     }
 }
 
-/// The parameter- and setting-free program of `rule` when every path it
-/// reads is `readable`.
 pub(super) fn program(rule: &Value, readable: &dyn Fn(&ReadPath) -> bool) -> Option<CoreProgram> {
     let mut core = decode(rule).ok()?.program;
     let mut closed = true;
@@ -106,7 +101,6 @@ pub(super) fn program(rule: &Value, readable: &dyn Fn(&ReadPath) -> bool) -> Opt
     })
 }
 
-/// The constant a lifecycle write program yields.
 pub(super) fn constant(rule: &Value) -> Option<String> {
     let core = decode(rule).ok()?.program;
     let [only] = core.body.lets.as_slice() else {
@@ -121,7 +115,6 @@ pub(super) fn constant(rule: &Value) -> Option<String> {
     None
 }
 
-/// Drop the model of an action one of whose parts is not modelled.
 pub(super) fn keep(exact: &mut Option<Exact>, part: Option<()>) {
     if part.is_none() {
         *exact = None;
@@ -250,7 +243,6 @@ pub(super) fn act(
     }
 }
 
-/// Every modelled property a modelled program reads, by object type.
 pub(super) fn read_fields(
     kinds: &BTreeMap<ObjectTypeName, Kind>,
     acts: &[Act],
@@ -285,8 +277,6 @@ pub(super) fn read_fields(
     read
 }
 
-/// Whether `act` writes every read property of each object it produces, and
-/// each such object has one initial lifecycle state.
 pub(super) fn covers(
     kinds: &BTreeMap<ObjectTypeName, Kind>,
     act: &Act,

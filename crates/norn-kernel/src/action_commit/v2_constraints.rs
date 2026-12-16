@@ -1,11 +1,3 @@
-//! `unique` and `noOverlap` of a v2 action: the action's own, and every
-//! entity `noOverlap` law of a written row's type. A row's post-state may not
-//! repeat another row's key, nor overlap another row's half-open
-//! `[start, end)` within its partition, whether that row is live (read at its
-//! pending post-state when the commit writes it too) or written by the same
-//! commit. The rows read are predicate reads the commit re-checks, and a
-//! refusal names only the caller's own row.
-
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,12 +16,6 @@ use norn_core::persisted::parse_instant_nanos;
 type Changes<'a> = (&'a BTreeMap<FactKey, JsonObject>, &'a BTreeSet<FactKey>);
 
 impl Clauses {
-    /// Check `unique` and `noOverlap` (the action's own, and every entity
-    /// `noOverlap` law of the type of a written bound or `owned` row) against
-    /// the other rows of each row's type: live ones (excluding rows deleted in
-    /// the same commit), at their post-state when this commit writes them too,
-    /// and the rows of that type it writes. Returns the predicate reads the
-    /// commit re-checks.
     pub(in super::super) fn check_constraints<H: CellHost + ?Sized>(
         &self,
         host: &H,
@@ -80,7 +66,6 @@ impl Clauses {
     }
 }
 
-/// Equality terms over `fields`; `None` when one is absent or null.
 fn filter(values: &JsonObject, fields: &[String]) -> Option<JsonObject> {
     fields
         .iter()
@@ -91,7 +76,6 @@ fn filter(values: &JsonObject, fields: &[String]) -> Option<JsonObject> {
         .collect()
 }
 
-/// The post-state of `row`: its pending write, else its stored values.
 fn post(row: &Bound, pending: &BTreeMap<FactKey, JsonObject>) -> JsonObject {
     pending
         .get(&row.key)
@@ -100,10 +84,6 @@ fn post(row: &Bound, pending: &BTreeMap<FactKey, JsonObject>) -> JsonObject {
         .unwrap_or_default()
 }
 
-/// The post-state of every other row of `row`'s type matching `filter`: the
-/// live ones the host reads (at their pending write when this commit writes
-/// them too) and the ones this commit writes. Records the read for the
-/// commit to re-check.
 fn others<H: CellHost + ?Sized>(
     host: &H,
     row: &Bound,
@@ -154,8 +134,6 @@ fn others<H: CellHost + ?Sized>(
     Ok(found)
 }
 
-/// Refuse when `row`'s post-state interval overlaps another row's in its
-/// partition. A partition through a link is not one this host can read.
 fn no_overlap<H: CellHost + ?Sized>(
     host: &H,
     policy: &V2Policy,
@@ -197,13 +175,11 @@ fn no_overlap<H: CellHost + ?Sized>(
 
 type Interval<'v> = (&'v RuntimeValue, Option<&'v RuntimeValue>);
 
-/// `[start, end)` of a row; an absent or null end is open.
 pub(super) fn interval<'v>(values: &'v JsonObject, start: &str, end: &str) -> Option<Interval<'v>> {
     let start = values.get(start).filter(|value| !value.is_null())?;
     Some((start, values.get(end).filter(|value| !value.is_null())))
 }
 
-/// Whether two half-open intervals share a point; incomparable edges overlap.
 pub(super) fn overlaps(a: Interval<'_>, b: Interval<'_>) -> bool {
     let ends_before = |end: Option<&RuntimeValue>, start: &RuntimeValue| {
         end.is_some_and(|end| matches!(order(end, start), Some(Ordering::Less | Ordering::Equal)))
@@ -211,9 +187,6 @@ pub(super) fn overlaps(a: Interval<'_>, b: Interval<'_>) -> bool {
     !ends_before(a.1, b.0) && !ends_before(b.1, a.0)
 }
 
-/// The order of two interval edges: numbers and decimal text by value, ISO
-/// dates as dates, RFC 3339 instants as instants, other text lexically;
-/// `None` across kinds.
 pub(super) fn order(a: &RuntimeValue, b: &RuntimeValue) -> Option<Ordering> {
     let typed = |value: &RuntimeValue| match value {
         RuntimeValue::Number(number) => Dec::parse(&number.to_string()).map(Value::Dec),
@@ -236,8 +209,6 @@ pub(super) fn order(a: &RuntimeValue, b: &RuntimeValue) -> Option<Ordering> {
     None
 }
 
-/// A constraint refusal about the caller's own row `subject`, carrying only
-/// its own constrained values.
 fn conflict<X>(
     code: &str,
     subject: &FactKey,

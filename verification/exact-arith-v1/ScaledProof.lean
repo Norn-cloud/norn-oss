@@ -1,29 +1,19 @@
 import QuotientProof
 import ScaledReference
 
-/-!
-# Production scaled core meets FOLD-SCALED / VAL-ROUND / VAL-EXACT-1
-
-`Scaled` is the fresh Aeneas translation of the scaled-arithmetic core of
-`vendor/zen/core/expression/src/scaled.rs`, over the `rust_decimal` and core
-models. Each theorem covers every input of the extracted function.
--/
 
 namespace Norn.OrderedFold
 open Aeneas Aeneas.Std Result
 open zen_expression
 
-/-- A decimal result as its stored `(coefficient, places)`; `Err` is refusal. -/
 def projDec {E : Type} : core.result.Result rust_decimal.decimal.Decimal E → Option (ℤ × ℕ)
   | .Ok d => some (d.coeff, d.places)
   | .Err _ => none
 
-/-- An integer result; `Err` is refusal. -/
 def projInt {E : Type} : core.result.Result Std.I128 E → Option ℤ
   | .Ok v => some v.val
   | .Err _ => none
 
-/-- The value a modelled decimal denotes. -/
 def decOf (d : rust_decimal.decimal.Decimal) : ℚ := decValue d.coeff d.places
 
 private theorem scale_eval (d : rust_decimal.decimal.Decimal) :
@@ -38,7 +28,6 @@ private theorem mantissa_eval (d : rust_decimal.decimal.Decimal) :
     ∃ m, rust_decimal.decimal.Decimal.mantissa d = ok m ∧ m.val = d.coeff :=
   ⟨_, rfl, I128.ofInt_val_eq _⟩
 
-/-- `stripZeros` returns the canonical form: same value, no trailing zero. -/
 private theorem strip_spec (m : ℤ) (s : ℕ) :
     (rust_decimal.decimal.stripZeros m s).2 ≤ s ∧
       (rust_decimal.decimal.stripZeros m s).1 * 10 ^ (s - (rust_decimal.decimal.stripZeros m s).2) = m ∧
@@ -64,7 +53,6 @@ private theorem normalize_eval (d : rust_decimal.decimal.Decimal) :
       (0 < d'.places → ¬ (10 : ℤ) ∣ d'.coeff) := by
   refine ⟨_, rfl, strip_spec d.coeff d.places⟩
 
-/-- A canonical decimal is exact at scale `t` exactly when `t` covers its places. -/
 private theorem exact_at (c : ℤ) (s t : ℕ) (hcan : 0 < s → ¬ (10 : ℤ) ∣ c) :
     ((decValue c s * 10 ^ t).den = 1 ↔ s ≤ t) ∧
       (s ≤ t → decValue c s * 10 ^ t = ((c * 10 ^ (t - s) : ℤ) : ℚ)) := by
@@ -92,7 +80,6 @@ private theorem exact_at (c : ℤ) (s t : ℕ) (hcan : 0 < s → ¬ (10 : ℤ) �
   rw [hk, pow_succ]
   exact dvd_mul_of_dvd_right (dvd_mul_left 10 _) z
 
-/-- Normalizing preserves a decimal's value. -/
 private theorem value_preserved (c c' : ℤ) (s s' : ℕ) (hle : s' ≤ s)
     (h : c' * 10 ^ (s - s') = c) : decValue c' s' = decValue c s := by
   rw [decValue, decValue, ← h]; push_cast
@@ -112,7 +99,6 @@ private theorem ieq (a b : I128) : a = b ↔ a.val = b.val := IScalar.eq_equiv a
 private theorem fits_iff (z : ℤ) : fitsI128 z = true ↔ I128.min ≤ z ∧ z ≤ I128.max := by
   simp [fitsI128, I128.min, I128.max, I128.numBits]; omega
 
-/-- `to_decimal` stores exactly what `rust_decimal` can hold. -/
 theorem to_decimal_correct (c : I128) (s : U32) :
     ∃ r, scaled.to_decimal c s = ok r ∧ projDec r = store c.val s.val := by
   by_cases h : s.val ≤ 28 ∧ -2 ^ 96 < c.val ∧ c.val < 2 ^ 96
@@ -127,7 +113,6 @@ theorem to_decimal_correct (c : I128) (s : U32) :
       split_ifs <;> simp [core.result.Result.ok, core.option.Option.ok_or]
     · simp only [projDec, store]; rw [if_neg h]
 
-/-- FOLD-SCALED correspondence for `coefficient`, over every `u32` scale and decimal. -/
 theorem coefficient_correct (t : U32) (v : rust_decimal.decimal.Decimal) :
     ∃ r, scaled.coefficient t v = ok r ∧ projInt r = coefficientSpec t.val (decOf v) := by
   obtain ⟨d', hn, hle, hval, hcan⟩ := normalize_eval v
@@ -186,7 +171,6 @@ theorem coefficient_correct (t : U32) (v : rust_decimal.decimal.Decimal) :
     refine ⟨.Err .OutsideDeclaredScale, ?_, by simp [projInt, coefficientSpec, ht]⟩
     simp [scaled.coefficient, hn, hgt]
 
-/-- The opcode an extracted `ArithmeticOp` names. -/
 def opOf : scaled.ArithmeticOp → Op
   | .Add => .add
   | .Subtract => .subtract
@@ -194,7 +178,6 @@ def opOf : scaled.ArithmeticOp → Op
   | .Divide => .divide
   | .Other => .other
 
-/-- VAL-EXACT-1 correspondence for `exact_result_scale`, over every pair of `u32`. -/
 theorem exact_result_scale_correct (op : scaled.ArithmeticOp) (a b : U32) :
     ∃ r, scaled.exact_result_scale op a b = ok r ∧
       (match r with | .Ok v => some v.val | .Err _ => none) =
@@ -242,7 +225,6 @@ theorem exact_result_scale_correct (op : scaled.ArithmeticOp) (a b : U32) :
   | Divide => exact ⟨.Err .NeedsRoundingSite, rfl, rfl⟩
   | Other => exact ⟨.Err .NeedsRoundingSite, rfl, rfl⟩
 
-/-- A value outside `i128` is outside `rust_decimal`'s range too. -/
 private theorem store_of_not_fits (c : ℤ) (s : ℕ) (h : fitsI128 c = false) : store c s = none := by
   simp [fitsI128] at h
   simp only [store]
@@ -254,14 +236,12 @@ private theorem not_fits_of (z : ℤ) (h : ¬ (I128.min ≤ z ∧ z ≤ I128.max
   · rfl
   · exact absurd ((fits_iff z).mp hf) h
 
-/-- Rescaling by `10^t` a canonical decimal with more places divides it. -/
 private theorem shift_down (c : ℤ) (s t : ℕ) (h : t < s) :
     decValue c s * 10 ^ t = (c : ℚ) / ((10 ^ (s - t) : ℤ) : ℚ) := by
   rw [decValue]; push_cast
   rw [pow_sub₀ (10 : ℚ) (by norm_num) h.le]
   field_simp
 
-/-- FOLD-RESCALE / VAL-ROUND correspondence for `rescale`, over every site and decimal. -/
 theorem rescale_correct (profile : scaled.ScaledArithmetic) (v : rust_decimal.decimal.Decimal) :
     ∃ r, scaled.rescale profile v = ok r ∧
       projDec r = rescaleSpec (modeOf profile.rounding) profile.scale.val (decOf v) := by
@@ -353,7 +333,6 @@ theorem rescale_correct (profile : scaled.ScaledArithmetic) (v : rust_decimal.de
               simp [projDec, store_of_not_fits _ _ hf']
 
 set_option hygiene false in
-/-- Evaluate an extracted scaled function from the facts in scope. -/
 local macro "evalS" "[" extra:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
   simp [lift, core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch,
     core.result.Result.Insts.CoreOpsTryTraitFromResidualResultInfallible.from_residual,
@@ -361,7 +340,6 @@ local macro "evalS" "[" extra:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(t
     scaled.ScaledArithmetic.quotient, I128.checked_add, I128.checked_sub, I128.checked_mul,
     $extra,*])
 
-/-- The scale-alignment step every exact operation starts with. -/
 private theorem scales_eval (op : scaled.ArithmeticOp) (a b : rust_decimal.decimal.Decimal) :
     ∃ sa sb r, rust_decimal.decimal.Decimal.scale a = ok sa ∧
       rust_decimal.decimal.Decimal.scale b = ok sb ∧
@@ -374,7 +352,6 @@ private theorem scales_eval (op : scaled.ArithmeticOp) (a b : rust_decimal.decim
   rw [hsav, hsbv] at hrv
   exact ⟨sa, sb, r, hsa, hsb, hr, hrv⟩
 
-/-- VAL-EXACT-1 correspondence for `exact_compare`, over every pair of decimals. -/
 theorem exact_compare_correct (a b : rust_decimal.decimal.Decimal) :
     ∃ r, scaled.exact_compare a b = ok r ∧
       (match r with | .Ok o => some o | .Err _ => none) =
@@ -437,7 +414,6 @@ private theorem checked_eval_mul (x y : I128) :
       rw [hz] at h
       exact ⟨some z, rfl, by simp [(fits_iff _).mpr ⟨h.1, h.2.1⟩, h.2.2.1]⟩
 
-/-- Storing a checked result: refusal when the checked operation refused. -/
 private theorem store_checked (o : Option I128) (s : U32) (c : Option ℤ) (err : scaled.ScaledRefusal)
     (ho : (match o with | some z => some z.val | none => none) = c) :
     ∃ r, (match o with
@@ -461,7 +437,6 @@ private theorem coeff_le18 (s : ℕ) (q : ℚ) (x : ℤ) (h : some x = coefficie
   simp [coefficientSpec, hs] at h
 
 set_option hygiene false in
-/-- Close one checked-arithmetic leaf: the program is the checked result stored. -/
 local macro "checked_leaf" sc:term:max "[" extra:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
   (cases o with
    | none => exact ⟨.Err _, by (evalS [$extra,*, ho]) <;> rfl,
@@ -471,7 +446,6 @@ local macro "checked_leaf" sc:term:max "[" extra:Lean.Parser.Tactic.simpLemma,* 
        refine ⟨r, by evalS [$extra,*, ho]; exact hr, ?_⟩
        (try simp only [projInt]); rw [hrv, ← bind_if, ← hov]; rfl))
 
-/-- VAL-EXACT-1 correspondence for `exact_binary`, over every opcode and pair of decimals. -/
 theorem exact_binary_correct (op : scaled.ArithmeticOp) (a b : rust_decimal.decimal.Decimal) :
     ∃ r, scaled.exact_binary op a b = ok r ∧
       projDec r = exactBinarySpec (opOf op) a.coeff a.places b.coeff b.places := by
@@ -546,7 +520,6 @@ private theorem nofit_of_none (v : ℤ) (h : (none : Option ℤ) = (if fitsI128 
     fitsI128 v = false := by
   cases hf : fitsI128 v <;> simp [hf] at h ⊢
 
-/-- FOLD-SCALED correspondence for `binary`, over every site, opcode and pair of decimals. -/
 theorem binary_correct (profile : scaled.ScaledArithmetic) (op : scaled.ArithmeticOp)
     (a b : rust_decimal.decimal.Decimal) :
     ∃ r, scaled.binary profile op a b = ok r ∧
@@ -642,7 +615,6 @@ private theorem mant_fits (d : rust_decimal.decimal.Decimal) : fitsI128 d.coeff 
   have := d.coeff_bound
   simp [fitsI128]; omega
 
-/-- VAL-ROUND correspondence for `divide`, over every site and pair of decimals. -/
 theorem divide_correct (profile : scaled.ScaledArithmetic) (a b : rust_decimal.decimal.Decimal) :
     ∃ r, scaled.divide profile a b = ok r ∧
       projDec r = divideSpec (modeOf profile.rounding) profile.scale.val
@@ -740,8 +712,6 @@ theorem divide_correct (profile : scaled.ScaledArithmetic) (a b : rust_decimal.d
               exact ⟨.Err _, by (evalS [scaled.divide, hsa, hsb, hr0, hgt, hi2, hi3, hi4, hi5,
                 hex, hu, htf, core.result.Result.ok, hf, he, hma, hmb, ho, hq] ; rfl), rfl⟩
 
-/-- VAL-ROUND correspondence for `rounding_site`: an explicit mode overrides an
-    inherited site, absent modes never round, and the scale is at most 18. -/
 theorem rounding_site_correct (s : U32) (mode : Option scaled.Rounding)
     (inherited : Option scaled.ScaledArithmetic) (exact : Bool) :
     scaled.rounding_site s mode inherited exact = ok

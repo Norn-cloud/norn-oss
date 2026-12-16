@@ -1,5 +1,3 @@
-//! Cached facts used by the production source and syntactic guards.
-
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +9,8 @@ use crate::{ast_guards, laws};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct FileFacts {
     pub(crate) production: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) comments: Vec<usize>,
     pub(crate) laws: laws::LawFacts,
     #[serde(default)]
     pub(crate) ast: ast_guards::AstFacts,
@@ -52,6 +52,7 @@ impl FileFacts {
             };
         Ok(Self {
             production: is_prod,
+            comments: crate::comments::scan(text, syntax),
             laws: laws::summarize(text, syntax),
             ast: ast_guards::scan_file(path, text, syntax),
             sealed_idents: crate::ring0_boundary::sealed_idents(text),

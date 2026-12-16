@@ -1,41 +1,21 @@
-//! A UI machine composed with a backend lifecycle (UI-MACHINE-1 × LIFE-SOUND).
-//!
-//! [`compose`] builds the reachable product of two [`Net`]s. A UI edge either fires together
-//! with a backend transition (the UI's `accepted` edge from a state awaiting action A fires
-//! with A's transition) or alone while the backend stays put (refused, timeout, network failure,
-//! cancelled, plain user edges). Backend transitions that no UI edge is synchronised with (other
-//! actors, timers) interleave freely. A product edge is may when either side's edge is may, so
-//! the product never proves more than its parts. The product is an ordinary [`Net`]: `analyse`,
-//! `witness` and `input_free_cycles` apply unchanged, and witnesses are edge-index paths that
-//! [`Product::origins`] maps back to each side.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Ending, Modality, Net, NetEdge};
 
-/// Stable codes of composition refusals (registered, en and ar).
 pub mod codes {
-    /// A sync table names one UI edge label twice.
     pub const SYNC_CONFLICT: &str = "lifecycle.soundness.sync_conflict";
-    /// The composed machine exceeds [`super::MAX_PRODUCT_STATES`].
     pub const PRODUCT_LIMIT: &str = "lifecycle.soundness.product_limit";
-    /// A generated model module name is not a plain identifier.
     pub const INVALID_MODULE_NAME: &str = "lifecycle.soundness.invalid_module_name";
 }
 
-/// Why a composition or its model export is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeError {
-    /// [`codes::SYNC_CONFLICT`]: the UI edge label named twice.
     SyncConflict(usize),
-    /// [`codes::PRODUCT_LIMIT`].
     ProductLimit,
-    /// [`codes::INVALID_MODULE_NAME`].
     InvalidModuleName,
 }
 
 impl ComposeError {
-    /// The registered diagnostic code.
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
@@ -46,10 +26,6 @@ impl ComposeError {
     }
 }
 
-/// The ending of a product state. Both sides must have ended or
-/// be resting; otherwise the pair has no ending, so "the UI shows Done while the backend is still
-/// pending or stuck" is never Good. A breached, cancelled or compensated side makes the pair that
-/// outcome, worst first; the pair is Good only when the UI is Good, and Resting when the UI rests.
 #[must_use]
 pub const fn product_ending(ui: Option<Ending>, backend: Option<Ending>) -> Option<Ending> {
     match (ui, backend) {
@@ -66,59 +42,34 @@ pub const fn product_ending(ui: Option<Ending>, backend: Option<Ending>) -> Opti
     }
 }
 
-/// Largest product the composition builds; UI machines are tens of states, lifecycles under 20.
 pub const MAX_PRODUCT_STATES: usize = 65_536;
 
-/// How one UI edge label moves the backend. A UI label that no entry names fires alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sync {
-    /// UI edges labelled `ui` fire only together with a backend edge labelled `backend`
-    /// enabled in the current backend state. A backend label named here never fires alone.
-    Together {
-        /// The UI edge label.
-        ui: usize,
-        /// The backend edge label (a lifecycle transition).
-        backend: usize,
-    },
-    /// UI edges labelled `ui` fire while the backend stays in its state.
-    Alone {
-        /// The UI edge label.
-        ui: usize,
-    },
+    Together { ui: usize, backend: usize },
+    Alone { ui: usize },
 }
 
-/// Which side's edges one product edge took: indices into `ui.edges` and `backend.edges`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Origin {
-    /// The UI edge, unless the backend moved alone.
     pub ui: Option<usize>,
-    /// The backend edge, unless the UI moved alone.
     pub backend: Option<usize>,
 }
 
-/// The reachable product of a UI net and a backend net.
 #[derive(Debug, Clone)]
 pub struct Product {
-    /// The product as a net, read through [`Product::net`]. Each edge's `label` is its own index
-    /// into [`Product::origins`]. Endings follow [`product_ending`]; a caller can only remove one
-    /// ([`Product::narrow_endings`]), never add or upgrade one.
     net: Net,
-    /// The (UI state, backend state) pair of each product state.
     pub pairs: Vec<(usize, usize)>,
-    /// The side edges of each product edge.
     pub origins: Vec<Origin>,
     index: BTreeMap<(usize, usize), usize>,
 }
 
 impl Product {
-    /// The product as a net, for `analyse`, `witness` and `input_free_cycles`.
     #[must_use]
     pub const fn net(&self) -> &Net {
         &self.net
     }
 
-    /// Remove the ending of every product state for which `keep(state, (ui, backend), ending)`
-    /// is false. Endings can only narrow: no state gains or changes an ending.
     pub fn narrow_endings(&mut self, keep: impl Fn(usize, (usize, usize), Ending) -> bool) {
         for (state, slot) in self.net.endings.iter_mut().enumerate() {
             if let (Some(ending), Some(pair)) = (*slot, self.pairs.get(state))
@@ -129,14 +80,11 @@ impl Product {
         }
     }
 
-    /// The product state of a pair, when that pair is reachable.
     #[must_use]
     pub fn state(&self, ui: usize, backend: usize) -> Option<usize> {
         self.index.get(&(ui, backend)).copied()
     }
 
-    /// LIFE-SOUND coverage for 's `uncovered_transition`: the labels of the backend edges
-    /// some reachable product state takes.
     #[must_use]
     pub fn backend_labels(&self, backend: &Net) -> BTreeSet<usize> {
         self.origins
@@ -147,19 +95,27 @@ impl Product {
             .collect()
     }
 
-    /// Every reachable product state whose pair breaks the UI's backend assumption
-    /// (`assumes(ui_state, backend_state)` is false), with a shortest witness run (product
-    /// edge indices from an initial state).
     #[must_use]
     pub fn assumption_violations(
         &self,
         assumes: impl Fn(usize, usize) -> bool,
     ) -> Vec<(usize, Vec<usize>)> {
-        self.pairs
+        let violating: Vec<usize> = self
+            .pairs
             .iter()
             .enumerate()
             .filter(|(_, (ui, backend))| !assumes(*ui, *backend))
-            .filter_map(|(state, _)| super::witness(&self.net, state).map(|run| (state, run)))
+            .map(|(state, _)| state)
+            .collect();
+        if violating.is_empty() {
+            return Vec::new();
+        }
+        let parents = super::witness_parents(&self.net);
+        violating
+            .into_iter()
+            .filter_map(|state| {
+                super::reconstruct_witness(&self.net, &parents, state).map(|run| (state, run))
+            })
             .collect()
     }
 }
@@ -172,10 +128,6 @@ fn combine(first: Modality, second: Modality) -> Modality {
     }
 }
 
-/// The reachable product of `ui` and `backend` under `sync`, from every pair of initial states.
-///
-/// # Errors
-/// The product exceeds [`MAX_PRODUCT_STATES`], or a sync entry names one UI label twice.
 #[allow(
     clippy::too_many_lines,
     reason = "one breadth-first product construction"
@@ -196,6 +148,25 @@ pub fn compose(ui: &Net, backend: &Net, sync: &[Sync]) -> Result<Product, Compos
         }
     }
     let synced: BTreeSet<usize> = together.values().copied().collect();
+    let mut ui_out: Vec<Vec<usize>> = vec![Vec::new(); ui.states];
+    for (index, edge) in ui.edges.iter().enumerate() {
+        if let Some(list) = ui_out.get_mut(edge.from) {
+            list.push(index);
+        }
+    }
+    let mut backend_synced: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    let mut backend_unsynced: Vec<Vec<usize>> = vec![Vec::new(); backend.states];
+    for (other, step) in backend.edges.iter().enumerate() {
+        if synced.contains(&step.label) {
+            backend_synced
+                .entry((step.from, step.label))
+                .or_default()
+                .push(other);
+        } else if let Some(list) = backend_unsynced.get_mut(step.from) {
+            list.push(other);
+        }
+    }
+
     let mut product = Product {
         net: Net::default(),
         pairs: Vec::new(),
@@ -231,57 +202,61 @@ pub fn compose(ui: &Net, backend: &Net, sync: &[Sync]) -> Result<Product, Compos
         let Some(&(u, b)) = product.pairs.get(state) else {
             break;
         };
-        let mut moves: Vec<((usize, usize), Origin, Modality, bool)> = Vec::new();
-        for (index, edge) in ui.edges.iter().enumerate().filter(|(_, e)| e.from == u) {
-            if let Some(label) = together.get(&edge.label) {
-                for (other, step) in backend.edges.iter().enumerate() {
-                    if step.from == b && step.label == *label {
-                        moves.push((
-                            (edge.to, step.to),
-                            Origin {
-                                ui: Some(index),
-                                backend: Some(other),
-                            },
-                            combine(edge.modality(), step.modality()),
-                            edge.input || step.input,
-                        ));
-                    }
+        for &index in ui_out.get(u).into_iter().flatten() {
+            let Some(edge) = ui.edges.get(index) else {
+                continue;
+            };
+            if let Some(&label) = together.get(&edge.label) {
+                for &other in backend_synced.get(&(b, label)).into_iter().flatten() {
+                    let Some(step) = backend.edges.get(other) else {
+                        continue;
+                    };
+                    let to = intern(&mut product, (edge.to, step.to))?;
+                    let edge_label = product.origins.len();
+                    product.origins.push(Origin {
+                        ui: Some(index),
+                        backend: Some(other),
+                    });
+                    product.net.edges.push(NetEdge {
+                        from: state,
+                        to,
+                        label: edge_label,
+                        input: edge.input || step.input,
+                        modality: combine(edge.modality(), step.modality()),
+                    });
                 }
             } else {
-                moves.push((
-                    (edge.to, b),
-                    Origin {
-                        ui: Some(index),
-                        backend: None,
-                    },
-                    edge.modality(),
-                    edge.input,
-                ));
+                let to = intern(&mut product, (edge.to, b))?;
+                let edge_label = product.origins.len();
+                product.origins.push(Origin {
+                    ui: Some(index),
+                    backend: None,
+                });
+                product.net.edges.push(NetEdge {
+                    from: state,
+                    to,
+                    label: edge_label,
+                    input: edge.input,
+                    modality: edge.modality(),
+                });
             }
         }
-        for (other, step) in backend.edges.iter().enumerate() {
-            if step.from == b && !synced.contains(&step.label) {
-                moves.push((
-                    (u, step.to),
-                    Origin {
-                        ui: None,
-                        backend: Some(other),
-                    },
-                    step.modality(),
-                    step.input,
-                ));
-            }
-        }
-        for (pair, origin, modality, input) in moves {
-            let to = intern(&mut product, pair)?;
-            let label = product.origins.len();
-            product.origins.push(origin);
+        for &other in backend_unsynced.get(b).into_iter().flatten() {
+            let Some(step) = backend.edges.get(other) else {
+                continue;
+            };
+            let to = intern(&mut product, (u, step.to))?;
+            let edge_label = product.origins.len();
+            product.origins.push(Origin {
+                ui: None,
+                backend: Some(other),
+            });
             product.net.edges.push(NetEdge {
                 from: state,
                 to,
-                label,
-                input,
-                modality,
+                label: edge_label,
+                input: step.input,
+                modality: step.modality(),
             });
         }
     }

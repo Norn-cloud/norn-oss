@@ -1,31 +1,19 @@
-//! Workspace-scoped built-in Apache `DataFusion` telemetry SQL views.
-//!
-//! All built-in views query the tenant- and environment-filtered `telemetry_events`
-//! view constructed with typed `DataFusion` predicates (`org_id = $org AND env_id = $env`),
-//! guaranteeing strict cross-tenant isolation without interpolating scope identifiers into SQL.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use datafusion::arrow::array::Array;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::datasource::MemTable;
 use datafusion::prelude::{DataFrame, ParquetReadOptions, SessionConfig, SessionContext, col, lit};
 use serde::{Deserialize, Serialize};
 
-use crate::arrow_conv::{TypedArray, bool_at, i64_at, text_at};
+use crate::arrow_conv::TypedArray;
 
 use super::{MAX_TELEMETRY_LABEL_BYTES, TelemetryError, telemetry_schema};
 
-/// Registered base relation filtered strictly to a single `(org_id, env_id)` workspace.
 pub const TELEMETRY_EVENTS_TABLE: &str = "telemetry_events";
-/// Built-in view computing daily (DAU) and weekly (WAU) active sessions (exact + `approx_distinct`).
 pub const TELEMETRY_DAU_WAU_VIEW: &str = "telemetry_dau_wau";
-/// Built-in view computing p50/p95/p99 latency quantiles (exact `PERCENTILE_CONT` + `approx_percentile_cont`).
 pub const TELEMETRY_LATENCY_QUANTILES_VIEW: &str = "telemetry_latency_quantiles";
-/// Built-in view computing per-view funnel conversion and drop-off rates.
 pub const TELEMETRY_FUNNEL_VIEW: &str = "telemetry_view_funnel";
-/// Built-in view surfacing dead views (opened with zero downstream action attempts).
 pub const TELEMETRY_DEAD_VIEWS_VIEW: &str = "telemetry_dead_views";
 
 const DAU_WAU_VIEW_SQL: &str = r"
@@ -139,23 +127,13 @@ FROM telemetry_view_funnel
 WHERE is_dead_view = true
 ";
 
-/// Tenant and environment boundary enforced on every registered telemetry view.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TelemetryWorkspaceScope {
-    /// Owning organization identifier.
     pub org_id: String,
-    /// Owning environment identifier.
     pub env_id: String,
 }
 
 impl TelemetryWorkspaceScope {
-    /// Construct and validate a workspace scope (`org_id` and `env_id` must be non-empty,
-    /// bounded to [`MAX_TELEMETRY_LABEL_BYTES`], and contain only safe ASCII identifier
-    /// characters `[A-Za-z0-9._:/-]`).
-    ///
-    /// # Errors
-    /// Returns [`TelemetryError::InvalidScope`] when either identifier is empty, exceeds
-    /// [`MAX_TELEMETRY_LABEL_BYTES`], or contains disallowed characters.
     pub fn new(org_id: &str, env_id: &str) -> Result<Self, TelemetryError> {
         validate_scope_id("org_id", org_id)?;
         validate_scope_id("env_id", env_id)?;
@@ -165,11 +143,6 @@ impl TelemetryWorkspaceScope {
         })
     }
 
-    /// Validate that `org_id` and `env_id` satisfy workspace scope bounds and allowed ASCII
-    /// identifier characters.
-    ///
-    /// # Errors
-    /// Returns [`TelemetryError::InvalidScope`] when either identifier is invalid.
     pub fn validate(&self) -> Result<(), TelemetryError> {
         validate_scope_id("org_id", &self.org_id)?;
         validate_scope_id("env_id", &self.env_id)?;
@@ -199,87 +172,50 @@ fn validate_scope_id(field: &str, value: &str) -> Result<(), TelemetryError> {
     Ok(())
 }
 
-/// One row from [`TELEMETRY_DAU_WAU_VIEW`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DauWauRow {
-    /// `"day"` (DAU) or `"week"` (WAU).
     pub window_kind: String,
-    /// UTC day (`timestamp_ms / 86_400_000`) or 7-day week (`timestamp_ms / 604_800_000`) bucket.
     pub window_bucket: i64,
-    /// Exact distinct active sessions (`COUNT(DISTINCT session_id)`).
     pub exact_active_sessions: i64,
-    /// `HyperLogLog` approximate distinct sessions (`approx_distinct(session_id)`).
     pub approx_active_sessions: i64,
-    /// Total telemetry events observed in this bucket.
     pub event_count: i64,
 }
 
-/// One row from [`TELEMETRY_LATENCY_QUANTILES_VIEW`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LatencyQuantileRow {
-    /// Canonical event kind (e.g. `approval_resolved`, `kernel_refusal`, `action_attempt`).
     pub event_kind: String,
-    /// Number of latency samples observed for `event_kind`.
     pub sample_count: i64,
-    /// Exact continuous 50th percentile latency in milliseconds (`PERCENTILE_CONT(0.50)`).
     pub p50_ms: f64,
-    /// Exact continuous 95th percentile latency in milliseconds (`PERCENTILE_CONT(0.95)`).
     pub p95_ms: f64,
-    /// Exact continuous 99th percentile latency in milliseconds (`PERCENTILE_CONT(0.99)`).
     pub p99_ms: f64,
-    /// Approximate T-Digest 50th percentile latency (`approx_percentile_cont(0.50)`).
     pub approx_p50_ms: f64,
-    /// Approximate T-Digest 95th percentile latency (`approx_percentile_cont(0.95)`).
     pub approx_p95_ms: f64,
-    /// Approximate T-Digest 99th percentile latency (`approx_percentile_cont(0.99)`).
     pub approx_p99_ms: f64,
 }
 
-/// One row from [`TELEMETRY_FUNNEL_VIEW`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewFunnelRow {
-    /// Structural view identifier.
     pub view_id: String,
-    /// Distinct sessions that opened this view.
     pub opened_sessions: i64,
-    /// Total `view_open` events recorded for this view.
     pub open_events: i64,
-    /// Distinct sessions that opened this view and later triggered an `action_attempt` on it.
     pub converted_sessions: i64,
-    /// Total downstream `action_attempt` events on this view.
     pub action_events: i64,
-    /// `converted_sessions / opened_sessions` in `[0.0, 1.0]`.
     pub conversion_rate: f64,
-    /// `1.0 - conversion_rate` in `[0.0, 1.0]`.
     pub drop_off_rate: f64,
-    /// `true` when `opened_sessions > 0` and `converted_sessions == 0`.
     pub is_dead_view: bool,
 }
 
-/// One row from [`TELEMETRY_DEAD_VIEWS_VIEW`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeadViewRow {
-    /// Structural view identifier opened with zero downstream action attempts.
     pub view_id: String,
-    /// Distinct sessions that opened this view.
     pub opened_sessions: i64,
-    /// Total `view_open` events recorded for this view.
     pub open_events: i64,
-    /// Always `0` for dead views.
     pub converted_sessions: i64,
-    /// Always `0` for dead views.
     pub action_events: i64,
-    /// Always `0.0` for dead views.
     pub conversion_rate: f64,
-    /// Always `1.0` for dead views.
     pub drop_off_rate: f64,
 }
 
-/// Self-contained workspace-scoped `DataFusion` telemetry query session.
-///
-/// Wraps a `SessionContext` with `information_schema` disabled and all built-in telemetry views
-/// registered strictly for one `(org_id, env_id)` workspace so host crates can query telemetry
-/// without depending on `datafusion` directly.
 pub struct TelemetryQuerySession {
     ctx: SessionContext,
     scope: TelemetryWorkspaceScope,
@@ -294,85 +230,58 @@ impl std::fmt::Debug for TelemetryQuerySession {
 }
 
 impl TelemetryQuerySession {
-    /// Open a workspace-scoped telemetry session over all `.parquet` files in `parquet_dir`.
-    ///
-    /// # Errors
-    /// Returns [`TelemetryError`] if reading `Parquet` files or registering built-in views fails.
     pub async fn open_parquet_dir(
         parquet_dir: &Path,
         scope: TelemetryWorkspaceScope,
     ) -> Result<Self, TelemetryError> {
-        let config = SessionConfig::new()
+        let mut config = SessionConfig::new()
             .with_target_partitions(1)
             .with_information_schema(false);
-        let ctx = SessionContext::new_with_config(config);
+        config.options_mut().execution.parquet.pushdown_filters = true;
+        config.options_mut().execution.parquet.reorder_filters = true;
+        config.options_mut().execution.parquet.enable_page_index = true;
+        config.options_mut().execution.parquet.bloom_filter_on_read = true;
+        let ctx = crate::shared_runtime::build_context(
+            crate::shared_runtime::global_runtime_env(),
+            config,
+        );
         register_workspace_telemetry_views(&ctx, parquet_dir, &scope).await?;
         Ok(Self { ctx, scope })
     }
 
-    /// Borrow the underlying `DataFusion` `SessionContext`.
     #[must_use]
     pub const fn context(&self) -> &SessionContext {
         &self.ctx
     }
 
-    /// Workspace scope enforced by every view in this session.
     #[must_use]
     pub const fn scope(&self) -> &TelemetryWorkspaceScope {
         &self.scope
     }
 
-    /// Query daily and weekly active sessions (`DAU` / `WAU`).
-    ///
-    /// # Errors
-    /// Returns [`TelemetryError`] if query execution fails.
     pub async fn dau_wau(&self) -> Result<Vec<DauWauRow>, TelemetryError> {
         query_dau_wau(&self.ctx).await
     }
 
-    /// Query p50/p95/p99 latency quantiles for all event kinds with latencies.
-    ///
-    /// # Errors
-    /// Returns [`TelemetryError`] if query execution fails.
     pub async fn latency_quantiles(&self) -> Result<Vec<LatencyQuantileRow>, TelemetryError> {
         query_latency_quantiles(&self.ctx).await
     }
 
-    /// Query p50/p95/p99 latency quantiles specifically for approvals and kernel refusals.
-    ///
-    /// # Errors
-    /// Returns [`TelemetryError`] if query execution fails.
     pub async fn approval_refusal_latencies(
         &self,
     ) -> Result<Vec<LatencyQuantileRow>, TelemetryError> {
         query_approval_refusal_latencies(&self.ctx).await
     }
 
-    /// Query per-view funnel conversion and drop-off metrics.
-    ///
-    /// # Errors
-    /// Returns [`TelemetryError`] if query execution fails.
     pub async fn view_funnel(&self) -> Result<Vec<ViewFunnelRow>, TelemetryError> {
         query_view_funnel(&self.ctx).await
     }
 
-    /// Query dead views (views opened with zero downstream action attempts).
-    ///
-    /// # Errors
-    /// Returns [`TelemetryError`] if query execution fails.
     pub async fn dead_views(&self) -> Result<Vec<DeadViewRow>, TelemetryError> {
         query_dead_views(&self.ctx).await
     }
 }
 
-/// Register the workspace-scoped `telemetry_events` relation and all built-in telemetry SQL views
-/// over every `.parquet` micro-batch file found in `parquet_dir`.
-///
-/// When `parquet_dir` does not exist yet or contains no `.parquet` files, an empty relation with
-/// the canonical schema is registered so built-in view queries succeed cleanly with zero rows.
-///
-/// # Errors
-/// Returns [`TelemetryError`] if reading `Parquet` metadata or planning built-in views fails.
 pub async fn register_workspace_telemetry_views(
     ctx: &SessionContext,
     parquet_dir: &Path,
@@ -399,11 +308,6 @@ pub async fn register_workspace_telemetry_views(
     register_scoped_frame_and_views(ctx, base_frame, scope).await
 }
 
-/// Register the workspace-scoped `telemetry_events` relation and all built-in telemetry SQL views
-/// over in-memory Arrow `RecordBatch` slices.
-///
-/// # Errors
-/// Returns [`TelemetryError`] if registering the in-memory table or planning views fails.
 pub async fn register_workspace_telemetry_views_from_batches(
     ctx: &SessionContext,
     batches: Vec<RecordBatch>,
@@ -455,10 +359,6 @@ async fn register_scoped_frame_and_views(
     Ok(())
 }
 
-/// Query [`TELEMETRY_DAU_WAU_VIEW`] ordered deterministically by `(window_kind, window_bucket)`.
-///
-/// # Errors
-/// Returns [`TelemetryError`] if the view is not registered or query execution fails.
 pub async fn query_dau_wau(ctx: &SessionContext) -> Result<Vec<DauWauRow>, TelemetryError> {
     let batches = collect_sql(
         ctx,
@@ -470,23 +370,24 @@ pub async fn query_dau_wau(ctx: &SessionContext) -> Result<Vec<DauWauRow>, Telem
 
     let mut rows = Vec::new();
     for batch in &batches {
+        let col_kind = typed_col(batch, "window_kind")?;
+        let col_bucket = typed_col(batch, "window_bucket")?;
+        let col_exact = typed_col(batch, "exact_active_sessions")?;
+        let col_approx = typed_col(batch, "approx_active_sessions")?;
+        let col_events = typed_col(batch, "event_count")?;
         for row in 0..batch.num_rows() {
             rows.push(DauWauRow {
-                window_kind: req_text(batch, "window_kind", row)?,
-                window_bucket: req_i64(batch, "window_bucket", row)?,
-                exact_active_sessions: req_i64(batch, "exact_active_sessions", row)?,
-                approx_active_sessions: req_i64(batch, "approx_active_sessions", row)?,
-                event_count: req_i64(batch, "event_count", row)?,
+                window_kind: req_text_col(col_kind, "window_kind", row)?,
+                window_bucket: req_i64_col(col_bucket, "window_bucket", row)?,
+                exact_active_sessions: req_i64_col(col_exact, "exact_active_sessions", row)?,
+                approx_active_sessions: req_i64_col(col_approx, "approx_active_sessions", row)?,
+                event_count: req_i64_col(col_events, "event_count", row)?,
             });
         }
     }
     Ok(rows)
 }
 
-/// Query [`TELEMETRY_LATENCY_QUANTILES_VIEW`] for all event kinds with recorded latencies.
-///
-/// # Errors
-/// Returns [`TelemetryError`] if the view is not registered or query execution fails.
 pub async fn query_latency_quantiles(
     ctx: &SessionContext,
 ) -> Result<Vec<LatencyQuantileRow>, TelemetryError> {
@@ -499,11 +400,6 @@ pub async fn query_latency_quantiles(
     .await
 }
 
-/// Query [`TELEMETRY_LATENCY_QUANTILES_VIEW`] filtered strictly to approval resolution and
-/// kernel refusal events (`approval_resolved`, `kernel_refusal`).
-///
-/// # Errors
-/// Returns [`TelemetryError`] if the view is not registered or query execution fails.
 pub async fn query_approval_refusal_latencies(
     ctx: &SessionContext,
 ) -> Result<Vec<LatencyQuantileRow>, TelemetryError> {
@@ -524,26 +420,30 @@ async fn query_latency_sql(
     let batches = collect_sql(ctx, sql).await?;
     let mut rows = Vec::new();
     for batch in &batches {
+        let col_kind = typed_col(batch, "event_kind")?;
+        let col_samples = typed_col(batch, "sample_count")?;
+        let exact_p50 = typed_col(batch, "p50_ms")?;
+        let exact_p95 = typed_col(batch, "p95_ms")?;
+        let exact_p99 = typed_col(batch, "p99_ms")?;
+        let approx_p50 = typed_col(batch, "approx_p50_ms")?;
+        let approx_p95 = typed_col(batch, "approx_p95_ms")?;
+        let approx_p99 = typed_col(batch, "approx_p99_ms")?;
         for row in 0..batch.num_rows() {
             rows.push(LatencyQuantileRow {
-                event_kind: req_text(batch, "event_kind", row)?,
-                sample_count: req_i64(batch, "sample_count", row)?,
-                p50_ms: req_f64(batch, "p50_ms", row)?,
-                p95_ms: req_f64(batch, "p95_ms", row)?,
-                p99_ms: req_f64(batch, "p99_ms", row)?,
-                approx_p50_ms: req_f64(batch, "approx_p50_ms", row)?,
-                approx_p95_ms: req_f64(batch, "approx_p95_ms", row)?,
-                approx_p99_ms: req_f64(batch, "approx_p99_ms", row)?,
+                event_kind: req_text_col(col_kind, "event_kind", row)?,
+                sample_count: req_i64_col(col_samples, "sample_count", row)?,
+                p50_ms: req_f64_col(exact_p50, "p50_ms", row)?,
+                p95_ms: req_f64_col(exact_p95, "p95_ms", row)?,
+                p99_ms: req_f64_col(exact_p99, "p99_ms", row)?,
+                approx_p50_ms: req_f64_col(approx_p50, "approx_p50_ms", row)?,
+                approx_p95_ms: req_f64_col(approx_p95, "approx_p95_ms", row)?,
+                approx_p99_ms: req_f64_col(approx_p99, "approx_p99_ms", row)?,
             });
         }
     }
     Ok(rows)
 }
 
-/// Query [`TELEMETRY_FUNNEL_VIEW`] ordered deterministically by `view_id`.
-///
-/// # Errors
-/// Returns [`TelemetryError`] if the view is not registered or query execution fails.
 pub async fn query_view_funnel(ctx: &SessionContext) -> Result<Vec<ViewFunnelRow>, TelemetryError> {
     let batches = collect_sql(
         ctx,
@@ -556,26 +456,30 @@ pub async fn query_view_funnel(ctx: &SessionContext) -> Result<Vec<ViewFunnelRow
 
     let mut rows = Vec::new();
     for batch in &batches {
+        let col_view = typed_col(batch, "view_id")?;
+        let col_open_sess = typed_col(batch, "opened_sessions")?;
+        let col_open_ev = typed_col(batch, "open_events")?;
+        let col_conv_sess = typed_col(batch, "converted_sessions")?;
+        let col_act_ev = typed_col(batch, "action_events")?;
+        let col_conv_rate = typed_col(batch, "conversion_rate")?;
+        let col_drop_rate = typed_col(batch, "drop_off_rate")?;
+        let col_dead = typed_col(batch, "is_dead_view")?;
         for row in 0..batch.num_rows() {
             rows.push(ViewFunnelRow {
-                view_id: req_text(batch, "view_id", row)?,
-                opened_sessions: req_i64(batch, "opened_sessions", row)?,
-                open_events: req_i64(batch, "open_events", row)?,
-                converted_sessions: req_i64(batch, "converted_sessions", row)?,
-                action_events: req_i64(batch, "action_events", row)?,
-                conversion_rate: req_f64(batch, "conversion_rate", row)?,
-                drop_off_rate: req_f64(batch, "drop_off_rate", row)?,
-                is_dead_view: req_bool(batch, "is_dead_view", row)?,
+                view_id: req_text_col(col_view, "view_id", row)?,
+                opened_sessions: req_i64_col(col_open_sess, "opened_sessions", row)?,
+                open_events: req_i64_col(col_open_ev, "open_events", row)?,
+                converted_sessions: req_i64_col(col_conv_sess, "converted_sessions", row)?,
+                action_events: req_i64_col(col_act_ev, "action_events", row)?,
+                conversion_rate: req_f64_col(col_conv_rate, "conversion_rate", row)?,
+                drop_off_rate: req_f64_col(col_drop_rate, "drop_off_rate", row)?,
+                is_dead_view: req_bool_col(col_dead, "is_dead_view", row)?,
             });
         }
     }
     Ok(rows)
 }
 
-/// Query [`TELEMETRY_DEAD_VIEWS_VIEW`] ordered by highest traffic (`opened_sessions DESC, view_id ASC`).
-///
-/// # Errors
-/// Returns [`TelemetryError`] if the view is not registered or query execution fails.
 pub async fn query_dead_views(ctx: &SessionContext) -> Result<Vec<DeadViewRow>, TelemetryError> {
     let batches = collect_sql(
         ctx,
@@ -588,15 +492,22 @@ pub async fn query_dead_views(ctx: &SessionContext) -> Result<Vec<DeadViewRow>, 
 
     let mut rows = Vec::new();
     for batch in &batches {
+        let col_view = typed_col(batch, "view_id")?;
+        let col_open_sess = typed_col(batch, "opened_sessions")?;
+        let col_open_ev = typed_col(batch, "open_events")?;
+        let col_conv_sess = typed_col(batch, "converted_sessions")?;
+        let col_act_ev = typed_col(batch, "action_events")?;
+        let col_conv_rate = typed_col(batch, "conversion_rate")?;
+        let col_drop_rate = typed_col(batch, "drop_off_rate")?;
         for row in 0..batch.num_rows() {
             rows.push(DeadViewRow {
-                view_id: req_text(batch, "view_id", row)?,
-                opened_sessions: req_i64(batch, "opened_sessions", row)?,
-                open_events: req_i64(batch, "open_events", row)?,
-                converted_sessions: req_i64(batch, "converted_sessions", row)?,
-                action_events: req_i64(batch, "action_events", row)?,
-                conversion_rate: req_f64(batch, "conversion_rate", row)?,
-                drop_off_rate: req_f64(batch, "drop_off_rate", row)?,
+                view_id: req_text_col(col_view, "view_id", row)?,
+                opened_sessions: req_i64_col(col_open_sess, "opened_sessions", row)?,
+                open_events: req_i64_col(col_open_ev, "open_events", row)?,
+                converted_sessions: req_i64_col(col_conv_sess, "converted_sessions", row)?,
+                action_events: req_i64_col(col_act_ev, "action_events", row)?,
+                conversion_rate: req_f64_col(col_conv_rate, "conversion_rate", row)?,
+                drop_off_rate: req_f64_col(col_drop_rate, "drop_off_rate", row)?,
             });
         }
     }
@@ -634,53 +545,32 @@ fn collect_parquet_files(dir: &Path) -> Result<Vec<PathBuf>, TelemetryError> {
     Ok(files)
 }
 
-fn column_ref<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a dyn Array, TelemetryError> {
-    batch
+fn typed_col<'a>(batch: &'a RecordBatch, name: &str) -> Result<TypedArray<'a>, TelemetryError> {
+    let array = batch
         .column_by_name(name)
         .map(AsRef::as_ref)
-        .ok_or_else(|| TelemetryError::Arrow(format!("missing column `{name}`")))
+        .ok_or_else(|| TelemetryError::Arrow(format!("missing column `{name}`")))?;
+    TypedArray::from_array(array)
+        .ok_or_else(|| TelemetryError::Arrow(format!("unsupported Arrow type in `{name}`")))
 }
 
-fn req_text(batch: &RecordBatch, name: &str, row: usize) -> Result<String, TelemetryError> {
-    text_at(column_ref(batch, name)?, row)
+fn req_text_col(col: TypedArray<'_>, name: &str, row: usize) -> Result<String, TelemetryError> {
+    col.str_value(row)
+        .map(str::to_owned)
         .ok_or_else(|| TelemetryError::Arrow(format!("expected text in `{name}` at row {row}")))
 }
 
-fn req_i64(batch: &RecordBatch, name: &str, row: usize) -> Result<i64, TelemetryError> {
-    i64_at(column_ref(batch, name)?, row)
+fn req_i64_col(col: TypedArray<'_>, name: &str, row: usize) -> Result<i64, TelemetryError> {
+    col.i64_value(row)
         .ok_or_else(|| TelemetryError::Arrow(format!("expected i64 in `{name}` at row {row}")))
 }
 
-fn req_bool(batch: &RecordBatch, name: &str, row: usize) -> Result<bool, TelemetryError> {
-    bool_at(column_ref(batch, name)?, row)
+fn req_bool_col(col: TypedArray<'_>, name: &str, row: usize) -> Result<bool, TelemetryError> {
+    col.bool_value(row)
         .ok_or_else(|| TelemetryError::Arrow(format!("expected bool in `{name}` at row {row}")))
 }
 
-fn req_f64(batch: &RecordBatch, name: &str, row: usize) -> Result<f64, TelemetryError> {
-    let array = column_ref(batch, name)?;
-    f64_at(array, row)
+fn req_f64_col(col: TypedArray<'_>, name: &str, row: usize) -> Result<f64, TelemetryError> {
+    col.f64_value(row)
         .ok_or_else(|| TelemetryError::Arrow(format!("expected f64 in `{name}` at row {row}")))
-}
-
-fn f64_at(array: &dyn Array, row: usize) -> Option<f64> {
-    match TypedArray::from_array(array)? {
-        TypedArray::Float64(arr) if !arr.is_null(row) => Some(arr.value(row)),
-        TypedArray::Float32(arr) if !arr.is_null(row) => Some(f64::from(arr.value(row))),
-        TypedArray::Bool(_)
-        | TypedArray::Int8(_)
-        | TypedArray::Int16(_)
-        | TypedArray::Int32(_)
-        | TypedArray::Int64(_)
-        | TypedArray::UInt8(_)
-        | TypedArray::UInt16(_)
-        | TypedArray::UInt32(_)
-        | TypedArray::UInt64(_)
-        | TypedArray::Float32(_)
-        | TypedArray::Float64(_)
-        | TypedArray::Utf8(_)
-        | TypedArray::LargeUtf8(_)
-        | TypedArray::Utf8View(_)
-        | TypedArray::Decimal128(_)
-        | TypedArray::Date32(_) => None,
-    }
 }

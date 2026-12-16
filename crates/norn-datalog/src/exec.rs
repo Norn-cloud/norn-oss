@@ -171,11 +171,13 @@ impl Meter {
     }
 }
 
+#[derive(Clone)]
 enum Slot {
     Variable(usize),
     Constant(u32),
 }
 
+#[derive(Clone)]
 struct CompiledAtom {
     relation: usize,
     slots: Vec<Slot>,
@@ -188,6 +190,7 @@ struct CompiledRule<'a> {
     stratum: usize,
     head: CompiledAtom,
     positive: Vec<CompiledAtom>,
+    delta_plans: Vec<(usize, Vec<CompiledAtom>)>,
     negative: Vec<CompiledAtom>,
     variables: usize,
 }
@@ -260,33 +263,63 @@ impl Domain<'_> {
                 Literal::Negative(atom) => negative.push(self.atom(atom, &mut variables)?),
             }
         }
-        let mut bound = BTreeSet::new();
-        for atom in &mut positive {
-            let columns: Vec<_> = atom
-                .slots
-                .iter()
-                .enumerate()
-                .filter_map(|(column, slot)| match slot {
-                    Slot::Variable(index) if !bound.contains(index) => None,
-                    Slot::Variable(_) | Slot::Constant(_) => Some(column),
-                })
-                .collect();
-            if columns.iter().copied().ne(0..columns.len()) {
-                atom.lookup = columns;
+        let rule_stratum = *strata
+            .get(rule.head.predicate.as_str())
+            .ok_or_else(broken)?;
+        let assign_lookups = |atoms: &mut [CompiledAtom]| {
+            let mut bound = BTreeSet::new();
+            for atom in atoms {
+                atom.lookup.clear();
+                let columns: Vec<_> = atom
+                    .slots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(column, slot)| match slot {
+                        Slot::Variable(index) if !bound.contains(index) => None,
+                        Slot::Variable(_) | Slot::Constant(_) => Some(column),
+                    })
+                    .collect();
+                if columns.iter().copied().ne(0..columns.len()) {
+                    atom.lookup = columns;
+                }
+                bound.extend(atom.slots.iter().filter_map(|slot| match slot {
+                    Slot::Variable(index) => Some(*index),
+                    Slot::Constant(_) => None,
+                }));
             }
-            bound.extend(atom.slots.iter().filter_map(|slot| match slot {
-                Slot::Variable(index) => Some(*index),
-                Slot::Constant(_) => None,
-            }));
+        };
+        let raw_positive = positive.clone();
+        assign_lookups(&mut positive);
+
+        let mut delta_plans = Vec::new();
+        for (pos, atom) in raw_positive.iter().enumerate() {
+            let same_stratum = self
+                .relations
+                .iter()
+                .find(|&(_, &rel_id)| rel_id == atom.relation)
+                .and_then(|(name, _)| strata.get(name))
+                .copied()
+                == Some(rule_stratum);
+            if same_stratum {
+                let mut reordered = Vec::with_capacity(raw_positive.len());
+                reordered.push(atom.clone());
+                for (idx, other) in raw_positive.iter().enumerate() {
+                    if idx != pos {
+                        reordered.push(other.clone());
+                    }
+                }
+                assign_lookups(&mut reordered);
+                delta_plans.push((atom.relation, reordered));
+            }
         }
+
         let head = self.atom(&rule.head, &mut variables)?;
         Ok(CompiledRule {
             id: &rule.id,
-            stratum: *strata
-                .get(rule.head.predicate.as_str())
-                .ok_or_else(broken)?,
+            stratum: rule_stratum,
             head,
             positive,
+            delta_plans,
             negative,
             variables: variables.len(),
         })
@@ -393,17 +426,24 @@ fn load(
         .iter()
         .map(|&a| PackedTable::new(a))
         .collect();
-    for atom in rules
-        .iter_mut()
-        .flat_map(|r| &mut r.positive)
-        .filter(|a| !a.lookup.is_empty())
-    {
-        atom.index_id = Some(
-            tables
-                .get_mut(atom.relation)
-                .ok_or_else(broken)?
-                .ensure_index(&atom.lookup),
-        );
+    for rule in rules.iter_mut() {
+        for atom in rule
+            .positive
+            .iter_mut()
+            .chain(
+                rule.delta_plans
+                    .iter_mut()
+                    .flat_map(|(_, atoms)| atoms.iter_mut()),
+            )
+            .filter(|a| !a.lookup.is_empty())
+        {
+            atom.index_id = Some(
+                tables
+                    .get_mut(atom.relation)
+                    .ok_or_else(broken)?
+                    .ensure_index(&atom.lookup),
+            );
+        }
     }
     let mut row_buf = Vec::new();
     for (name, tuples) in facts {
@@ -506,8 +546,9 @@ struct EvalState<'a> {
 
 struct Pass<'s, 'r> {
     rule: &'s CompiledRule<'r>,
+    plan: &'s [CompiledAtom],
     full: &'s [PackedTable],
-    delta: Option<(usize, &'s BTreeMap<usize, PackedTable>)>,
+    delta_first: Option<&'s PackedTable>,
 }
 
 impl Pass<'_, '_> {
@@ -531,17 +572,15 @@ impl Pass<'_, '_> {
     }
 
     fn join(&self, position: usize, state: &mut EvalState<'_>) -> Result<(), Diagnostic> {
-        let Some(atom) = self.rule.positive.get(position) else {
+        let Some(atom) = self.plan.get(position) else {
             return self.head(state);
         };
-        let table = match self.delta {
-            Some((at, recent)) if at == position => {
-                let Some(t) = recent.get(&atom.relation) else {
-                    return Ok(());
-                };
-                t
-            }
-            Some(_) | None => self.full.get(atom.relation).ok_or_else(broken)?,
+        let table = if position == 0
+            && let Some(delta_table) = self.delta_first
+        {
+            delta_table
+        } else {
+            self.full.get(atom.relation).ok_or_else(broken)?
         };
         if table.rows.count == 0 {
             return Ok(());
@@ -685,7 +724,6 @@ fn saturate(
     domain: &Domain<'_>,
     meter: &mut Meter,
 ) -> Result<(), Diagnostic> {
-    let own: BTreeSet<usize> = rules.iter().map(|rule| rule.head.relation).collect();
     let overhead = rules.iter().fold(0_usize, |total, rule| {
         total
             .saturating_add(1)
@@ -717,17 +755,19 @@ fn saturate(
             match &delta {
                 None => Pass {
                     rule,
+                    plan: &rule.positive,
                     full: &*full,
-                    delta: None,
+                    delta_first: None,
                 }
                 .join(0, &mut state)?,
                 Some(recent) => {
-                    for (position, atom) in rule.positive.iter().enumerate() {
-                        if own.contains(&atom.relation) && recent.contains_key(&atom.relation) {
+                    for (delta_rel, plan) in &rule.delta_plans {
+                        if let Some(delta_table) = recent.get(delta_rel) {
                             Pass {
                                 rule,
+                                plan,
                                 full: &*full,
-                                delta: Some((position, recent)),
+                                delta_first: Some(delta_table),
                             }
                             .join(0, &mut state)?;
                         }

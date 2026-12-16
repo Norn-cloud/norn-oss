@@ -25,14 +25,6 @@ import {
   verifyInventoryAndParity,
 } from "./test-tiers.ts"
 
-/**
- * Recursive-descent evaluator for the emitted cargo-nextest filterset DSL:
- *   expr   := orExpr
- *   orExpr := andExpr ( '|' andExpr )*
- *   andExpr:= unary ( '&' unary )*
- *   unary  := 'not' '(' expr ')' | '(' expr ')' | atom
- *   atom   := 'all()' | 'none()' | 'package(=' id ')' | 'kind(=' id ')' | 'binary(=' id ')' | 'test(/' regex '/)'
- */
 function evalNextestFilter(expr: string, tc: RustTestCase): boolean {
   let pos = 0
   const len = expr.length
@@ -231,7 +223,6 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
             )
           }),
         )
-        // Every release.rs evidence test must be selected by BOTH fastFilter (PR runnable-status) and heavyFilter (nightly/release)
         yield* checkProperty("release.rs rows stay active in fast and heavy tiers", releaseCases, tc =>
           Effect.sync(() => {
             assert.equal(evalNextestFilter(fastFilter, tc), true)

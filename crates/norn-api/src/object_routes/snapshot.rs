@@ -1,6 +1,3 @@
-//! Snapshot-pinned store locks shared by object collection queries, indexed
-//! grid pages, and live v2 views.
-
 use norn_cell::{
     HostReader, HostStore,
     engine::{ReadIsolation, SqlEngine},
@@ -11,7 +8,6 @@ use crate::refusal::Refusal;
 
 use super::{ObjectAccess, snapshot_moved, snapshot_unavailable};
 
-/// The cell's version: the receipt head and, when revisioned, the database revision.
 pub(crate) fn version_of<E: SqlEngine>(
     reader: &HostReader<'_, E>,
 ) -> Result<(u64, Option<(u64, u64)>), Refusal> {
@@ -27,8 +23,6 @@ pub(crate) fn version_of<E: SqlEngine>(
     Ok((reader.head_commit_seq().map_err(Refusal::host)?, revision))
 }
 
-/// Read one locked section at `start` (the first section fixes it): the
-/// version before and after the read must both equal it.
 pub(crate) fn locked<E: SqlEngine, T>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -38,7 +32,6 @@ pub(crate) fn locked<E: SqlEngine, T>(
     locked_store(host, access, start, |_store, reader| read(reader))
 }
 
-/// Read one locked section with both the store and its reader pinned to `start`.
 pub(crate) fn locked_store<E: SqlEngine, T>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,

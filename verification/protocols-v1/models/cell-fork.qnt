@@ -1,5 +1,3 @@
-// A verified fork copies a committed prefix. Compaction retains the live head
-// and can retire its old physical pages because the fork owns its copy.
 module cell_fork {
   type State = { live: List[int], compacted: int, phase: str, prefix: List[int],
     forkWrites: List[int], ticket: int, ticketKind: str, ticketRows: List[int],

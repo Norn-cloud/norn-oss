@@ -1,6 +1,3 @@
-//! The checker ABI proper: every function that needs the checker (the default `checker`
-//! feature). The crate root re-exports all of it, so paths are unchanged.
-
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -16,33 +13,21 @@ use serde_json::{Value, json};
 mod admission;
 pub use admission::check_artifact_set_json;
 
-/// The ABI version [`version_json`] reports. A change to a function's
-/// arguments or to an output document's fields is a new version.
 pub const ABI_VERSION: &str = "norn-checker-abi/2";
 
-/// Format tag of the [`check_artifact_set_json`] document.
 pub const CHECK_FORMAT: &str = "norn-checker-abi/check@1";
 
-/// Format tag of the [`canonical_runtime_value_json`] document.
 pub const RUNTIME_VALUE_FORMAT: &str = "norn-checker-abi/runtime-value@1";
 
-/// Format tag of the [`restate_question_json`] and [`restate_dashboard_json`]
-/// documents.
 pub const RESTATEMENT_FORMAT: &str = "norn-checker-abi/restatement@1";
 
-/// Invalid input to an ABI function.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AbiError {
-    /// An argument is not JSON of the expected shape.
     InvalidInput {
-        /// The argument's name.
         argument: &'static str,
-        /// What is wrong with it.
         detail: String,
     },
-    /// The checker could not issue a receipt (a value outside the Norn1
-    /// canonical JSON profile, for example nested too deeply).
     Receipt(String),
 }
 
@@ -64,20 +49,15 @@ fn invalid(argument: &'static str, detail: impl Into<String>) -> AbiError {
     }
 }
 
-/// The `context` argument of [`check_artifact_set_json`].
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ContextInput {
-    /// The installed, read-only base layer (artifact envelopes).
     #[serde(default)]
     base: Vec<Value>,
-    /// Registry (Norn Core) value type names a `ref` may name.
     #[serde(default)]
     registry: BTreeSet<PropertyTypeName>,
-    /// Present when the artifacts are a tenant layer.
     #[serde(default)]
     tenant: Option<TenantInput>,
-    /// The resource-limit profile; `norn.limits/1` when absent.
     #[serde(default)]
     limits: Option<ResourceLimitProfile>,
 }
@@ -110,8 +90,6 @@ fn decode_context(value: Value) -> Result<ContextInput, AbiError> {
     }
 }
 
-/// The envelopes of a JSON array, or the findings of every element that is
-/// not a decodable envelope.
 fn decode_envelopes(values: &[Value]) -> Result<Vec<ArtifactEnvelope>, Vec<Diagnostic>> {
     let mut envelopes = Vec::with_capacity(values.len());
     let mut findings = Vec::new();
@@ -144,8 +122,6 @@ pub(crate) fn parse_array(argument: &'static str, text: &str) -> Result<Vec<Valu
     }
 }
 
-/// `argument` as envelopes; an element that does not decode is invalid
-/// input.
 pub(crate) fn envelopes_or_invalid(
     argument: &'static str,
     values: &[Value],
@@ -161,19 +137,6 @@ pub(crate) fn envelopes_or_invalid(
     })
 }
 
-/// Render every lifecycle the `EntityIR` v2 object types in `artifacts_json`
-/// declare as a Mermaid `stateDiagram-v2`
-/// (`norn_projections::lifecycle_state_diagram`).
-///
-/// Returns a JSON array of `{"type", "artifactId", "property", "mermaid"}` in
-/// artifact then declaration order. Artifacts that are not `EntityIR` v2
-/// object types are skipped; this is a projection, so check the set first
-/// ([`check_artifact_set_json`]) for findings.
-///
-/// # Errors
-///
-/// [`AbiError`] when `artifacts_json` is not a JSON array of decodable
-/// artifact envelopes.
 pub fn lifecycle_diagrams_json(artifacts_json: &str) -> Result<String, AbiError> {
     let artifacts = parse_array("artifacts", artifacts_json)?;
     let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
@@ -192,16 +155,6 @@ pub fn lifecycle_diagrams_json(artifacts_json: &str) -> Result<String, AbiError>
     Ok(crate::abi_json(Value::Array(diagrams)))
 }
 
-/// The exact runtime value (`norn_ir::RuntimeValue`) of one JSON
-/// document: its Norn1 canonical text and Norn1 hash. Numbers are exact
-/// decimals (96-bit, scale <= 28) parsed from their token text, so the same
-/// input gives byte-identical output natively and on `wasm32`; JavaScript
-/// callers pass the raw JSON text, never a parsed `number`.
-///
-/// # Errors
-///
-/// [`AbiError::InvalidInput`] for text that is not JSON or holds a number
-/// outside the exact decimal range (never rounded).
 pub fn canonical_runtime_value_json(text: &str) -> Result<String, AbiError> {
     let invalid = |detail: String| AbiError::InvalidInput {
         argument: "value",
@@ -229,14 +182,6 @@ fn unsupported_json(unsupported: &norn_checker::tool_ports::Unsupported) -> Valu
     })
 }
 
-/// A gateway tool schema as a Norn port type:
-/// `{format: "norn-checker-abi/tool-port@1", ok: true, port}` or
-/// `{…, ok: false, refusal: {code, path, message}}`. See
-/// [`norn_checker::tool_ports::ports_from_schema`].
-///
-/// # Errors
-///
-/// [`AbiError::InvalidInput`] when `schemaJson` is not JSON.
 pub fn tool_port_json(schema_json: &str) -> Result<String, AbiError> {
     let schema = parse_json("schemaJson", schema_json)?;
     let body = match norn_checker::tool_ports::ports_from_schema(&schema) {
@@ -248,14 +193,6 @@ pub fn tool_port_json(schema_json: &str) -> Result<String, AbiError> {
     Ok(crate::abi_json(body))
 }
 
-/// Whether an edge from a port of `sourceSchemaJson` into a port of
-/// `targetSchemaJson` checks: `{format: "norn-checker-abi/tool-edge@1", ok}`
-/// with `refusal: {code, path, expected, found}` on a mismatch, or
-/// `refusal: {code, path, message, side}` when either schema has no port type.
-///
-/// # Errors
-///
-/// [`AbiError::InvalidInput`] when either argument is not JSON.
 pub fn tool_edge_json(
     source_schema_json: &str,
     target_schema_json: &str,
@@ -291,18 +228,6 @@ pub fn tool_edge_json(
 const TOOL_PORT_FORMAT: &str = "norn-checker-abi/tool-port@1";
 const TOOL_EDGE_FORMAT: &str = "norn-checker-abi/tool-edge@1";
 
-/// The sub-decision closure of the rule `artifact_id` in `artifacts_json`
-/// (`norn_checker::rule_closure`, the closure admission bounds), for an
-/// offline evaluator that holds the same envelopes.
-///
-/// Returns `{"resolved": true, "closureDigest", "subDecisions": {key:
-/// {"artifactId", "version"}}}`, or `{"resolved": false, "refusal"}` when
-/// the closure is absent, ambiguous, skewed, cyclic or over its bounds.
-///
-/// # Errors
-///
-/// [`AbiError`] when `artifacts_json` is not a JSON array of decodable
-/// artifact envelopes.
 pub fn rule_closure_json(artifacts_json: &str, artifact_id: &str) -> Result<String, AbiError> {
     let artifacts = parse_array("artifacts", artifacts_json)?;
     let envelopes = decode_envelopes(&artifacts).map_err(|findings| {
@@ -336,9 +261,6 @@ pub fn rule_closure_json(artifacts_json: &str, artifact_id: &str) -> Result<Stri
     ))
 }
 
-/// The ABI and the formats and profiles it speaks, as JSON:
-/// `{"abi", "crateVersion", "checkerVersion", "diagnosticsFormat",
-/// "receiptFormat", "exprProfile"}`.
 #[must_use]
 pub fn version_json() -> String {
     crate::abi_json(json!({

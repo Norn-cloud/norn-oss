@@ -1,26 +1,3 @@
-//! PRIVACY-1: marked properties leave the server already projected.
-//!
-//! A property whose effective markings are non-empty never reaches a document
-//! as its stored value. Each marking declares its projection in the ontology
-//! ([`norn_ir::MaskPolicy`]); the strongest one among a property's markings
-//! applies:
-//!
-//! - `pseudonym`: a stable keyed hash, `<subject> #<10 base32 digits>`. It is
-//!   HMAC-SHA256 under a key derived from the host's lineage key and the
-//!   cell's scope, over the subject and the value's canonical JSON. Equal
-//!   values keep equal pseudonyms within a cell (joins, counts, filters and
-//!   sorts still work on them), two cells never share them, and they cannot
-//!   be reversed without the key. A host without a key redacts instead.
-//! - `redacted`: `•••`; `null`: JSON null; `last-n`: `•••` and the final
-//!   characters (a value no longer than them is fully redacted).
-//! - `refuse`: the property is left out and listed in `withheldProperties`.
-//!
-//! A marking the cell's catalog does not declare, or a row whose marking
-//! snapshot is unavailable, fails closed: the property (or every property)
-//! is refused. The document says how each property was projected and whether
-//! the caller may reveal it; the reveal itself is a governed action with a
-//! ledger receipt ([`reveal`](crate::privacy::reveal)). Nothing here trusts the client.
-
 pub(crate) mod cell_disclosure;
 pub mod disclosure;
 
@@ -39,40 +16,38 @@ use utoipa::ToSchema;
 
 use crate::{host::DevHost, refusal::Refusal, scope::CellScope};
 
-/// The text a redacted value is replaced with.
 pub const REDACTED_TEXT: &str = "•••";
 
-/// How a marked property was projected for this caller.
+#[doc = " How a marked property was projected for this caller."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum NornMaskMode {
-    /// A stable pseudonym replaced the value.
+    #[doc = " A stable pseudonym replaced the value."]
     Pseudonym,
-    /// `•••` replaced the value.
+    #[doc = " `•••` replaced the value."]
     Redacted,
-    /// JSON null replaced the value.
+    #[doc = " JSON null replaced the value."]
     Null,
-    /// Only the final characters are shown.
+    #[doc = " Only the final characters are shown."]
     LastN,
-    /// The property was left out of `values`.
+    #[doc = " The property was left out of `values`."]
     Refuse,
 }
 
-/// One marked property of a document: how it was projected and whether the
-/// caller may reveal it (`POST /v1/objects/{type}/{id}:reveal`).
+#[doc = " One marked property of a document: how it was projected and whether the"]
+#[doc = " caller may reveal it (`POST /v1/objects/{type}/{id}:reveal`)."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornMaskedProperty {
-    /// The projection applied.
+    #[doc = " The projection applied."]
     pub mode: NornMaskMode,
-    /// The property's effective markings.
+    #[doc = " The property's effective markings."]
     pub markings: Vec<String>,
-    /// The caller's policy allows `norn.reveal` for every one of them. The
-    /// document still never carries the value.
+    #[doc = " The caller's policy allows `norn.reveal` for every one of them. The"]
+    #[doc = " document still never carries the value."]
     pub revealable: bool,
 }
 
-/// The key a cell's pseudonyms are computed under.
 #[derive(Clone)]
 pub struct PseudonymKey([u8; 32]);
 
@@ -82,14 +57,11 @@ impl std::fmt::Debug for PseudonymKey {
     }
 }
 
-/// The shortest secret a pseudonym key is derived from, in bytes.
 pub const MIN_PSEUDONYM_SECRET_BYTES: usize = 32;
 
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 impl PseudonymKey {
-    /// The key of the cell at `scope`, derived from the host's secret, or
-    /// `None` for a secret shorter than [`MIN_PSEUDONYM_SECRET_BYTES`].
     #[must_use]
     pub fn derive(secret: &[u8], scope: &CellScope) -> Option<Self> {
         if secret.len() < MIN_PSEUDONYM_SECRET_BYTES {
@@ -104,7 +76,6 @@ impl PseudonymKey {
         Some(Self(key))
     }
 
-    /// The pseudonym of `value` as an identifier of `subject`.
     #[must_use]
     pub fn pseudonym(&self, subject: &str, value: &RuntimeValue) -> String {
         let canonical = value
@@ -133,8 +104,6 @@ impl PseudonymKey {
 }
 
 impl PseudonymKey {
-    /// A keyed, unlinkable stand-in for a derived row's id: its plain id is
-    /// a hash of grain values a dictionary could reverse.
     #[must_use]
     pub fn keyed_id(&self, id: &str) -> String {
         let mut message = b"norn.row-id/1\0".to_vec();
@@ -143,17 +112,8 @@ impl PseudonymKey {
     }
 }
 
-/// How a derived row's id leaves the server: as it is, or keyed when a
-/// grain column carries markings in a cell that declares them. A cell with
-/// The cell's declared markings and the kernel's own, by id. Empty exactly
-/// when the cell holds no marking label at all, current or past
-/// (`DevHost::marking_catalog`): then every field is served as itself.
 pub type MarkingCatalog = Arc<BTreeMap<String, MarkingIr>>;
 
-/// The labels the kernel writes without any declaration (no declared id
-/// holds a `-`): `norn.unknown-lineage` marks a value whose lineage the cell
-/// cannot prove, such as a `norn.RuleRun`'s detail, and is withheld (S3,
-/// ). They resolve as themselves, never as undeclared.
 fn built_in_markings() -> impl Iterator<Item = (String, MarkingIr)> {
     [MarkingIr {
         id: norn_ir::MarkingId("norn.unknown-lineage".to_owned()),
@@ -166,26 +126,17 @@ fn built_in_markings() -> impl Iterator<Item = (String, MarkingIr)> {
     .map(|marking| (marking.id.0.clone(), marking))
 }
 
-/// Whether `catalog` holds a marking the cell's definitions declare, not
-/// only the kernel's own.
 pub(crate) fn declares(catalog: &MarkingCatalog) -> bool {
     let built_in = built_in_catalog();
     catalog.keys().any(|id| !built_in.contains_key(id))
 }
 
-/// The catalog of a cell that declares no marking but holds labels: the
-/// kernel's own, so every privacy path projects and any other label (one
-/// declassified, or whose declaration was removed) withholds its field.
 pub(crate) fn built_in_catalog() -> MarkingCatalog {
     static BUILT_IN: std::sync::LazyLock<MarkingCatalog> =
         std::sync::LazyLock::new(|| Arc::new(built_in_markings().collect()));
     Arc::clone(&BUILT_IN)
 }
 
-/// The marking catalog of the cell's active definitions.
-///
-/// # Errors
-/// The retained definitions cannot be read.
 pub(crate) fn catalog_of<E: SqlEngine>(
     reader: &HostReader<'_, E>,
 ) -> Result<(Option<u64>, MarkingCatalog), Refusal> {
@@ -209,12 +160,6 @@ pub(crate) fn catalog_of<E: SqlEngine>(
     Ok((version, Arc::new(catalog)))
 }
 
-/// A row's effective markings by property. `None` when the snapshot is
-/// unavailable, which projects every property as refused. A cell that
-/// declares no marking has nothing to project.
-///
-/// # Errors
-/// A store failure.
 pub(crate) fn row_markings<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     catalog: &MarkingCatalog,
@@ -228,16 +173,12 @@ pub(crate) fn row_markings<E: SqlEngine>(
         .map_err(Refusal::host)
 }
 
-/// What a projection did to one row.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Projected {
-    /// Every marked property and how it was projected.
     pub masked: BTreeMap<String, NornMaskedProperty>,
-    /// Properties left out of the row's values.
     pub withheld: Vec<String>,
 }
 
-/// The strongest projection among `markings`; `None` when one is undeclared.
 pub(crate) fn strongest(catalog: &MarkingCatalog, markings: &[String]) -> Option<MaskPolicy> {
     let mut chosen: Option<MaskPolicy> = None;
     for id in markings {
@@ -265,7 +206,6 @@ fn text_of(value: &RuntimeValue) -> String {
     )
 }
 
-/// Apply `mask` to `value` in place; the mode actually applied.
 pub(crate) fn apply(
     mask: &MaskPolicy,
     key: Option<&PseudonymKey>,
@@ -318,8 +258,6 @@ pub(crate) fn apply(
     }
 }
 
-/// Project `row`'s values for `actor` in place, from its effective
-/// `markings` (`None`: unavailable, so every property is refused).
 fn project<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
@@ -366,56 +304,56 @@ fn project<E: SqlEngine>(
     projected
 }
 
-/// `POST /v1/objects/{type}/{id}:reveal` request body.
+#[doc = " `POST /v1/objects/{type}/{id}:reveal` request body."]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NornRevealRequest {
-    /// The marked property to reveal.
+    #[doc = " The marked property to reveal."]
     pub property: String,
-    /// Why the caller needs the value; kept in the receipt.
+    #[doc = " Why the caller needs the value; kept in the receipt."]
     #[serde(default)]
     pub purpose: Option<String>,
-    /// The caller's key for this reveal: a retry with the same key replays
-    /// the first receipt.
+    #[doc = " The caller's key for this reveal: a retry with the same key replays"]
+    #[doc = " the first receipt."]
     pub idempotency_key: String,
 }
 
-/// The receipt a reveal wrote to the ledger.
+#[doc = " The receipt a reveal wrote to the ledger."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornRevealReceipt {
-    /// The ledger position of the receipt.
+    #[doc = " The ledger position of the receipt."]
     pub commit_seq: u64,
-    /// The receipt's hash.
+    #[doc = " The receipt's hash."]
     pub receipt_hash: String,
-    /// When the value was revealed (the commit's logical time, ms).
+    #[doc = " When the value was revealed (the commit's logical time, ms)."]
     pub revealed_at: u64,
-    /// Who it was revealed to.
+    #[doc = " Who it was revealed to."]
     pub actor: String,
-    /// The object type.
+    #[doc = " The object type."]
     pub object_type: String,
-    /// The object id.
+    #[doc = " The object id."]
     pub id: String,
-    /// The property revealed.
+    #[doc = " The property revealed."]
     pub property: String,
-    /// The fact version revealed.
+    #[doc = " The fact version revealed."]
     pub version: u64,
-    /// The markings the reveal was decided for.
+    #[doc = " The markings the reveal was decided for."]
     pub markings: Vec<String>,
-    /// The purpose given; empty when none.
+    #[doc = " The purpose given; empty when none."]
     pub purpose: String,
-    /// The receipt replayed an earlier reveal under the same key.
+    #[doc = " The receipt replayed an earlier reveal under the same key."]
     pub replayed: bool,
 }
 
-/// A revealed value and its receipt.
+#[doc = " A revealed value and its receipt."]
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornRevealed {
-    /// The stored value; decimals are exact JSON number tokens.
+    #[doc = " The stored value; decimals are exact JSON number tokens."]
     #[schema(schema_with = revealed_value_schema)]
     pub value: RuntimeValue,
-    /// The ledger receipt of this reveal.
+    #[doc = " The ledger receipt of this reveal."]
     pub receipt: NornRevealReceipt,
 }
 
@@ -429,7 +367,6 @@ fn revealed_value_schema() -> utoipa::openapi::schema::Schema {
     utoipa::openapi::schema::Schema::Object(schema)
 }
 
-/// The longest purpose a reveal keeps, in characters.
 pub const MAX_PURPOSE_CHARS: usize = 500;
 
 fn reveal_denied() -> Refusal {
@@ -442,16 +379,16 @@ fn reveal_denied() -> Refusal {
 }
 
 #[utoipa::path(post, path = "/v1/objects/{type}/{id}/reveal", operation_id = "reveal_object_property", params(crate::scope::ScopeQuery, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded."), ("id" = String, Path, description = "The object identity; percent-escapes are decoded.")), request_body = NornRevealRequest, responses((status = 200, description = "The stored value of the marked property and the ledger receipt of this reveal: who, what, when and why.", body = NornRevealed), (status = 400, description = "The request was refused as invalid (`request.invalid`): a malformed body, key or purpose.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, or the caller's policy does not allow `norn.reveal` for every marking on the property.", body = Refusal), (status = 404, description = "The request was refused (`object.not_found`): the object is absent, quarantined or not readable, or the property is not marked; these are not told apart.", body = Refusal), (status = 409, description = "The request was refused: the object changed during the reveal (`object.snapshot_moved`, retryable) or the key was used for another reveal (`reveal.idempotency_conflict`).", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
-/// PRIVACY-2: reveal one marked property of one readable object to `actor`.
-/// The row gate (Population and Values) applies first, so an unreadable
-/// object refuses like an absent one. The PDP then decides `norn.reveal` for
-/// every effective marking of the property; the receipt is committed before
-/// the value is returned, so no value leaves without one.
-///
-/// # Errors
-/// A denied gate (403), an absent, invisible or quarantined object (404), a
-/// property that is not marked or not present (404 `object.not_found`), a
-/// denied reveal (403), an invalid body (400), or a host failure.
+#[doc = " PRIVACY-2: reveal one marked property of one readable object to `actor`."]
+#[doc = " The row gate (Population and Values) applies first, so an unreadable"]
+#[doc = " object refuses like an absent one. The PDP then decides `norn.reveal` for"]
+#[doc = " every effective marking of the property; the receipt is committed before"]
+#[doc = " the value is returned, so no value leaves without one."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " A denied gate (403), an absent, invisible or quarantined object (404), a"]
+#[doc = " property that is not marked or not present (404 `object.not_found`), a"]
+#[doc = " denied reveal (403), an invalid body (400), or a host failure."]
 pub fn reveal<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &crate::scope::ScopeQuery,
@@ -517,13 +454,6 @@ pub fn reveal<E: SqlEngine>(
     Ok(NornRevealed { value, receipt })
 }
 
-/// Commit the receipt of revealing `property` (with its effective
-/// `markings`) of `row` to `actor`, after checking the row is still at the
-/// version read. The caller has already had the PDP allow every marking.
-///
-/// # Errors
-/// The row moved (409), the key was used for another reveal (409), or a
-/// host failure.
 pub(crate) fn record_reveal<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,

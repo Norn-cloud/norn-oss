@@ -228,11 +228,6 @@ pub fn topological_order<N: Ord + Clone>(
     Prepared::new(graph, &mut meter)?.order(&mut meter)
 }
 
-/// Return strongly connected components ordered by their least member.
-///
-/// The indexed Tarjan traversal charges each root candidate, discovery,
-/// outgoing edge, frame completion and component member once. Ordered
-/// maps intern node names and ordered sets represent the returned members.
 pub fn strongly_connected<N: Ord + Clone>(
     graph: &Graph<N>,
     budget: Budget,
@@ -466,72 +461,438 @@ pub type ExplanationPaths = (
     BTreeMap<String, Vec<String>>,
 );
 
-pub fn explanation_paths<E>(
-    roots: &BTreeSet<String>,
-    edges: &BTreeSet<(String, String)>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpstreamExplanations {
+    pub reached: Vec<String>,
+    pub triggered_by: Vec<Vec<String>>,
+    pub best_via: Vec<Vec<String>>,
+}
+
+const UNVISITED: u32 = u32::MAX;
+const ROOT_PARENT: u32 = u32::MAX - 1;
+
+fn u32_to_usize(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
+fn compute_reached_sccs<E>(
+    reached_nodes: &[u32],
+    parent: &[u32],
+    dependents: &[Vec<u32>],
     step: &mut dyn FnMut() -> Result<(), E>,
-) -> Result<ExplanationPaths, E> {
-    let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (dependent, dependency) in edges {
+) -> Result<(Vec<u32>, Vec<Vec<u32>>), E> {
+    let n = parent.len();
+    let mut index_of = vec![u32::MAX; n];
+    let mut lowlink = vec![0u32; n];
+    let mut on_stack = vec![false; n];
+    let mut scc_of = vec![u32::MAX; n];
+    let mut tarjan_stack: Vec<u32> = Vec::new();
+    let mut call_stack: Vec<(u32, usize)> = Vec::new();
+    let mut sccs: Vec<Vec<u32>> = Vec::new();
+    let mut next_index: u32 = 0;
+
+    for &start in reached_nodes {
+        let start_idx = u32_to_usize(start);
+        if index_of.get(start_idx).copied().unwrap_or(0) != u32::MAX {
+            continue;
+        }
         step()?;
-        dependents
-            .entry(dependency.as_str())
-            .or_default()
-            .push(dependent.as_str());
+        if let Some(slot) = index_of.get_mut(start_idx) {
+            *slot = next_index;
+        }
+        if let Some(slot) = lowlink.get_mut(start_idx) {
+            *slot = next_index;
+        }
+        next_index = next_index.saturating_add(1);
+        tarjan_stack.push(start);
+        if let Some(slot) = on_stack.get_mut(start_idx) {
+            *slot = true;
+        }
+        call_stack.push((start, 0));
+
+        while let Some(&(u, edge_pos)) = call_stack.last() {
+            let u_idx = u32_to_usize(u);
+            let next_v = dependents
+                .get(u_idx)
+                .and_then(|adj| adj.get(edge_pos))
+                .copied();
+            if let Some(v) = next_v {
+                if let Some(top) = call_stack.last_mut() {
+                    top.1 = edge_pos.saturating_add(1);
+                }
+                let v_idx = u32_to_usize(v);
+                if parent.get(v_idx).copied().unwrap_or(UNVISITED) == UNVISITED {
+                    continue;
+                }
+                step()?;
+                let v_index = index_of.get(v_idx).copied().unwrap_or(0);
+                if v_index == u32::MAX {
+                    if let Some(slot) = index_of.get_mut(v_idx) {
+                        *slot = next_index;
+                    }
+                    if let Some(slot) = lowlink.get_mut(v_idx) {
+                        *slot = next_index;
+                    }
+                    next_index = next_index.saturating_add(1);
+                    tarjan_stack.push(v);
+                    if let Some(slot) = on_stack.get_mut(v_idx) {
+                        *slot = true;
+                    }
+                    call_stack.push((v, 0));
+                } else if on_stack.get(v_idx).copied().unwrap_or(false)
+                    && let Some(slot) = lowlink.get_mut(u_idx)
+                {
+                    *slot = (*slot).min(v_index);
+                }
+            } else {
+                call_stack.pop();
+                let u_low = lowlink.get(u_idx).copied().unwrap_or(0);
+                if let Some(&(p, _)) = call_stack.last()
+                    && let Some(p_low) = lowlink.get_mut(u32_to_usize(p))
+                {
+                    *p_low = (*p_low).min(u_low);
+                }
+                let u_index = index_of.get(u_idx).copied().unwrap_or(0);
+                if u_low == u_index {
+                    let scc_id = u32::try_from(sccs.len()).unwrap_or(u32::MAX);
+                    let mut members = Vec::new();
+                    while let Some(w) = tarjan_stack.pop() {
+                        step()?;
+                        let w_idx = u32_to_usize(w);
+                        if let Some(slot) = on_stack.get_mut(w_idx) {
+                            *slot = false;
+                        }
+                        if let Some(slot) = scc_of.get_mut(w_idx) {
+                            *slot = scc_id;
+                        }
+                        members.push(w);
+                        if w == u {
+                            break;
+                        }
+                    }
+                    sccs.push(members);
+                }
+            }
+        }
     }
-    let mut triggered_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut best_via: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for root in roots {
-        let mut parent: BTreeMap<&str, Option<&str>> = BTreeMap::from([(root.as_str(), None)]);
-        let mut queue = VecDeque::from([root.as_str()]);
-        while let Some(current) = queue.pop_front() {
-            step()?;
-            triggered_by
-                .entry(current.to_owned())
-                .or_default()
-                .insert(root.clone());
-            let path = reconstruct_path(current, &parent);
-            update_best_path(&mut best_via, current, path);
-            if let Some(next_nodes) = dependents.get(current) {
-                for &next in next_nodes {
-                    step()?;
-                    if !parent.contains_key(next) {
-                        parent.insert(next, Some(current));
-                        queue.push_back(next);
+
+    Ok((scc_of, sccs))
+}
+
+fn propagate_root_triggers<E>(
+    reached_nodes: &[u32],
+    root_ids: &[u32],
+    parent: &[u32],
+    dependents: &[Vec<u32>],
+    step: &mut dyn FnMut() -> Result<(), E>,
+) -> Result<(Vec<u32>, Vec<u64>, usize), E> {
+    let (scc_of, sccs) = compute_reached_sccs(reached_nodes, parent, dependents, step)?;
+    let words = root_ids.len().div_ceil(64);
+    let mut scc_bits = vec![0u64; sccs.len().saturating_mul(words)];
+    for (root_pos, &root_id) in root_ids.iter().enumerate() {
+        let scc_id = scc_of
+            .get(u32_to_usize(root_id))
+            .copied()
+            .unwrap_or(u32::MAX);
+        if scc_id != u32::MAX {
+            let word = u32_to_usize(scc_id)
+                .saturating_mul(words)
+                .saturating_add(root_pos >> 6);
+            if let Some(slot) = scc_bits.get_mut(word) {
+                *slot |= 1u64 << (root_pos & 63);
+            }
+        }
+    }
+    for scc_id in (0..sccs.len()).rev() {
+        let src_base = scc_id.saturating_mul(words);
+        let Some(members) = sccs.get(scc_id) else {
+            continue;
+        };
+        for &u in members {
+            let Some(adj) = dependents.get(u32_to_usize(u)) else {
+                continue;
+            };
+            for &v in adj {
+                let dst_scc = scc_of.get(u32_to_usize(v)).copied().unwrap_or(u32::MAX);
+                if dst_scc == u32::MAX || u32_to_usize(dst_scc) == scc_id {
+                    continue;
+                }
+                step()?;
+                let dst_base = u32_to_usize(dst_scc).saturating_mul(words);
+                for w in 0..words {
+                    let src_val = scc_bits
+                        .get(src_base.saturating_add(w))
+                        .copied()
+                        .unwrap_or(0);
+                    if src_val != 0
+                        && let Some(dst_slot) = scc_bits.get_mut(dst_base.saturating_add(w))
+                    {
+                        *dst_slot |= src_val;
                     }
                 }
             }
         }
     }
-    Ok((triggered_by, best_via))
+    Ok((scc_of, scc_bits, words))
 }
 
-fn reconstruct_path(target: &str, parent: &BTreeMap<&str, Option<&str>>) -> Vec<String> {
-    let mut path = vec![target.to_owned()];
+fn reconstruct_dense_path<E>(
+    target: u32,
+    parent: &[u32],
+    names: &[&str],
+    step: &mut dyn FnMut() -> Result<(), E>,
+) -> Result<Vec<String>, E> {
+    let mut ids = Vec::new();
     let mut cursor = target;
-    while let Some(Some(prev)) = parent.get(cursor) {
-        path.push((*prev).to_owned());
-        cursor = prev;
+    loop {
+        step()?;
+        ids.push(cursor);
+        let p = parent
+            .get(u32_to_usize(cursor))
+            .copied()
+            .unwrap_or(ROOT_PARENT);
+        if p == ROOT_PARENT || p == UNVISITED {
+            break;
+        }
+        cursor = p;
     }
-    path.reverse();
-    path
+    ids.reverse();
+    let mut path = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(&name) = names.get(u32_to_usize(id)) {
+            path.push(name.to_owned());
+        }
+    }
+    Ok(path)
 }
 
-fn update_best_path(
-    best_via: &mut BTreeMap<String, Vec<String>>,
-    target: &str,
-    candidate: Vec<String>,
-) {
-    match best_via.get_mut(target) {
-        None => {
-            best_via.insert(target.to_owned(), candidate);
-        }
-        Some(existing) => {
-            if candidate.len() < existing.len()
-                || (candidate.len() == existing.len() && candidate < *existing)
+fn decode_triggers(
+    node_id: u32,
+    root_ids: &[u32],
+    names: &[&str],
+    scc_of: &[u32],
+    scc_bits: &[u64],
+    words: usize,
+) -> Vec<String> {
+    if let [single] = root_ids {
+        return names
+            .get(u32_to_usize(*single))
+            .map_or_else(Vec::new, |&name| vec![name.to_owned()]);
+    }
+    let scc_id = scc_of
+        .get(u32_to_usize(node_id))
+        .copied()
+        .unwrap_or(u32::MAX);
+    if scc_id == u32::MAX {
+        return Vec::new();
+    }
+    let base = u32_to_usize(scc_id).saturating_mul(words);
+    let mut triggers = Vec::new();
+    for w in 0..words {
+        let mut bits = scc_bits.get(base.saturating_add(w)).copied().unwrap_or(0);
+        while bits != 0 {
+            let tz = u32_to_usize(bits.trailing_zeros());
+            let root_pos = w.saturating_mul(64).saturating_add(tz);
+            if let Some(&root_id) = root_ids.get(root_pos)
+                && let Some(&name) = names.get(u32_to_usize(root_id))
             {
-                *existing = candidate;
+                triggers.push(name.to_owned());
+            }
+            bits &= bits.wrapping_sub(1);
+        }
+    }
+    triggers
+}
+
+pub fn upstream_explanations(
+    nodes: &[&str],
+    edges: &[(&str, &str)],
+    roots: &[&str],
+    budget: Budget,
+) -> Result<UpstreamExplanations, Error<String>> {
+    let mut meter = Meter::new(budget, nodes.len(), edges.len())?;
+    let mut id_map: BTreeMap<&str, u32> = BTreeMap::new();
+    for &node in nodes {
+        meter.step()?;
+        if id_map.insert(node, 0).is_some() {
+            return Err(Error::DuplicateNode(node.to_owned()));
+        }
+    }
+    let mut names: Vec<&str> = Vec::with_capacity(id_map.len());
+    for (&name, slot) in &mut id_map {
+        let id = u32::try_from(names.len()).map_err(|_ovf| Error::Invariant)?;
+        *slot = id;
+        names.push(name);
+    }
+
+    let mut dependents: Vec<Vec<u32>> = vec![Vec::new(); names.len()];
+    for &(dependent, dependency) in edges {
+        meter.step()?;
+        let dep_id = id_map
+            .get(dependent)
+            .copied()
+            .ok_or_else(|| Error::UnknownNode(dependent.to_owned()))?;
+        let target_id = id_map
+            .get(dependency)
+            .copied()
+            .ok_or_else(|| Error::UnknownNode(dependency.to_owned()))?;
+        dependents
+            .get_mut(u32_to_usize(target_id))
+            .ok_or(Error::Invariant)?
+            .push(dep_id);
+    }
+    for adj in &mut dependents {
+        adj.sort_unstable();
+        adj.dedup();
+    }
+
+    let mut root_ids: Vec<u32> = Vec::with_capacity(roots.len());
+    for &root in roots {
+        meter.step()?;
+        let root_id = id_map
+            .get(root)
+            .copied()
+            .ok_or_else(|| Error::UnknownNode(root.to_owned()))?;
+        root_ids.push(root_id);
+    }
+    root_ids.sort_unstable();
+    root_ids.dedup();
+
+    let mut parent = vec![UNVISITED; names.len()];
+    let mut queue = VecDeque::with_capacity(root_ids.len());
+    for &root_id in &root_ids {
+        if let Some(slot) = parent.get_mut(u32_to_usize(root_id)) {
+            *slot = ROOT_PARENT;
+        }
+        queue.push_back(root_id);
+    }
+
+    let mut reached_ids: Vec<u32> = Vec::new();
+    while let Some(u) = queue.pop_front() {
+        meter.step()?;
+        reached_ids.push(u);
+        let adj = dependents.get(u32_to_usize(u)).ok_or(Error::Invariant)?;
+        meter.charge(adj.len())?;
+        for &v in adj {
+            let slot = parent.get_mut(u32_to_usize(v)).ok_or(Error::Invariant)?;
+            if *slot == UNVISITED {
+                *slot = u;
+                queue.push_back(v);
             }
         }
     }
+    reached_ids.sort_unstable();
+
+    let (scc_of, scc_bits, words) = if root_ids.len() > 1 {
+        let mut step = || meter.step::<String>();
+        propagate_root_triggers(&reached_ids, &root_ids, &parent, &dependents, &mut step)?
+    } else {
+        (Vec::new(), Vec::new(), 0)
+    };
+
+    let mut reached = Vec::with_capacity(reached_ids.len());
+    let mut triggered_by = Vec::with_capacity(reached_ids.len());
+    let mut best_via = Vec::with_capacity(reached_ids.len());
+    for &node_id in &reached_ids {
+        let name = *names.get(u32_to_usize(node_id)).ok_or(Error::Invariant)?;
+        reached.push(name.to_owned());
+        let mut step = || meter.step::<String>();
+        best_via.push(reconstruct_dense_path(node_id, &parent, &names, &mut step)?);
+        triggered_by.push(decode_triggers(
+            node_id, &root_ids, &names, &scc_of, &scc_bits, words,
+        ));
+    }
+
+    Ok(UpstreamExplanations {
+        reached,
+        triggered_by,
+        best_via,
+    })
+}
+
+pub fn explanation_paths<E>(
+    roots: &BTreeSet<String>,
+    edges: &BTreeSet<(String, String)>,
+    step: &mut dyn FnMut() -> Result<(), E>,
+) -> Result<ExplanationPaths, E> {
+    let mut id_map: BTreeMap<&str, u32> = BTreeMap::new();
+    for root in roots {
+        id_map.insert(root.as_str(), 0);
+    }
+    for (dependent, dependency) in edges {
+        step()?;
+        id_map.insert(dependent.as_str(), 0);
+        id_map.insert(dependency.as_str(), 0);
+    }
+    let mut names: Vec<&str> = Vec::with_capacity(id_map.len());
+    for (&name, slot) in &mut id_map {
+        *slot = u32::try_from(names.len()).unwrap_or(u32::MAX);
+        names.push(name);
+    }
+
+    let mut dependents: Vec<Vec<u32>> = vec![Vec::new(); names.len()];
+    for (dependent, dependency) in edges {
+        if let (Some(&dep_id), Some(&target_id)) = (
+            id_map.get(dependent.as_str()),
+            id_map.get(dependency.as_str()),
+        ) && let Some(adj) = dependents.get_mut(u32_to_usize(target_id))
+        {
+            adj.push(dep_id);
+        }
+    }
+
+    let mut root_ids: Vec<u32> = Vec::with_capacity(roots.len());
+    for root in roots {
+        if let Some(&root_id) = id_map.get(root.as_str()) {
+            root_ids.push(root_id);
+        }
+    }
+
+    let mut parent = vec![UNVISITED; names.len()];
+    let mut queue = VecDeque::with_capacity(root_ids.len());
+    for &root_id in &root_ids {
+        if let Some(slot) = parent.get_mut(u32_to_usize(root_id)) {
+            *slot = ROOT_PARENT;
+        }
+        queue.push_back(root_id);
+    }
+
+    let mut reached_ids: Vec<u32> = Vec::new();
+    while let Some(u) = queue.pop_front() {
+        step()?;
+        reached_ids.push(u);
+        if let Some(adj) = dependents.get(u32_to_usize(u)) {
+            for &v in adj {
+                step()?;
+                if let Some(slot) = parent.get_mut(u32_to_usize(v))
+                    && *slot == UNVISITED
+                {
+                    *slot = u;
+                    queue.push_back(v);
+                }
+            }
+        }
+    }
+
+    let (scc_of, scc_bits, words) = if root_ids.len() > 1 {
+        propagate_root_triggers(&reached_ids, &root_ids, &parent, &dependents, step)?
+    } else {
+        (Vec::new(), Vec::new(), 0)
+    };
+
+    let mut triggered_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut best_via: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for &node_id in &reached_ids {
+        let Some(&name) = names.get(u32_to_usize(node_id)) else {
+            continue;
+        };
+        let path = reconstruct_dense_path(node_id, &parent, &names, step)?;
+        let triggers: BTreeSet<String> =
+            decode_triggers(node_id, &root_ids, &names, &scc_of, &scc_bits, words)
+                .into_iter()
+                .collect();
+        best_via.insert(name.to_owned(), path);
+        triggered_by.insert(name.to_owned(), triggers);
+    }
+    Ok((triggered_by, best_via))
 }

@@ -1,24 +1,7 @@
-//! Generic exact posting admission, independent of domain reference state.
-
 use norn_ir::posting::{AccountingError, AccountingLegIr};
 use norn_ir::{Amount, ExactSum};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Validate a runtime posting group's exact accounting legs without requiring
-/// an accounting state snapshot.
-///
-/// Cell commit admission uses this adapter for GL leg records declared on an
-/// object type. It reuses the same canonical `i128` parser and grouped balance
-/// authority as the quantity checker; account existence and unit
-/// permissions still require the full account graph and are checked by the
-/// accounting-pack API.
-///
-/// # Errors
-///
-/// Returns an [`AccountingError`] when an identifier is invalid, fewer than two
-/// legs are supplied, legs disagree on account authority or unit precision, a
-/// leg amount cannot be parsed or reversed, arithmetic overflows, or the legs
-/// do not balance per `(unit, layer)` partition.
 pub fn validate_balanced_accounting_legs(
     journal_id: &str,
     legs: &[AccountingLegIr],

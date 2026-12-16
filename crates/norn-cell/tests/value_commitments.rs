@@ -66,7 +66,6 @@ fn historical_receipts_cutoff_and_tamper_refusals_hold(tc: TestCase) {
         .expect("del");
     let del_seq = del.receipt().body.commit_seq;
 
-    // Knowledge cutoff selects exact historical version and preserves tombstone
     norn_cell::history::reset_proven_snapshot_count();
     for (idx, &seq) in commits.iter().enumerate() {
         let v = u64::try_from(idx).expect("idx").saturating_add(1);
@@ -109,7 +108,6 @@ fn historical_receipts_cutoff_and_tamper_refusals_hold(tc: TestCase) {
     };
     assert!(after_del.snapshot().values.is_none());
 
-    // Tampered value commitment in receipt refuses on reopen
     drop(store);
     let raw = rusqlite::Connection::open(&path).expect("raw");
     raw.execute(

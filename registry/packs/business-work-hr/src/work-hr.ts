@@ -178,8 +178,6 @@ export const PayrollRun = Norn.type({
   }],
 })
 
-// Keep the spendable balance payroll-only. Auditors could otherwise recover a
-// payslip amount by comparing two reads of the run after successive claims.
 export const PayrollRunBudget = Norn.type({
   name: "work.PayrollRunBudget", title: "Payroll run capacity", version, implements: ["core.Resource"],
   dependencies: [partyPin],

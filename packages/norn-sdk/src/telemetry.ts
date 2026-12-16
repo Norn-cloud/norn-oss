@@ -1,19 +1,4 @@
 import { Effect } from "effect"
-/**
- * Pluggable, strictly IFC-safe telemetry sink abstraction for `@norn/sdk`.
- *
- * Core session and client code depends only on `TelemetrySink` and Norn's canonical
- * `TelemetryEvent` schema — never on a vendor SDK. Adapters translate the canonical
- * envelope at the edge:
- * - `NOOP_TELEMETRY_SINK`: deterministic no-op sink for tests or unconfigured apps.
- * - `createPostHogSink`: non-blocking batched PostHog `/batch` HTTP JSON adapter.
- * - `createNornEventSink`: first-class Norn universal analytics adapter (`norn.telemetry/1`).
- * - `createCompositeTelemetrySink`: fans out events to multiple sinks.
- *
- * Hard IFC invariant: `TelemetryEvent` accepts only hashed identifiers and structural
- * numeric/enum metadata (byte counts, latencies, peer counts, refusal codes, actor kind).
- * Raw document text, message bodies, and marked/PII field values are unrepresentable.
- */
 
 export const NORN_TELEMETRY_SCHEMA = "norn.telemetry/1"
 export const DEFAULT_POSTHOG_HOST = "https://us.i.posthog.com"
@@ -30,6 +15,7 @@ export type TelemetryEventKind =
   | "action.committed"
   | "action.refused"
 
+/** Required fields: `event`, `timestampMs`, `scopeHash`, `actorKind`, `resourceHash`, `bytes`, `latencyMs`, `peerCount`. Optional fields: `principalHash`, `refusalCode`, `mode`. */
 export interface TelemetryEvent {
   readonly event: TelemetryEventKind
   readonly timestampMs: number
@@ -44,6 +30,7 @@ export interface TelemetryEvent {
   readonly mode?: string
 }
 
+/** Required fields: `sinkName`. */
 export interface TelemetrySink {
   readonly sinkName: string
   emit(event: TelemetryEvent): void
@@ -53,11 +40,6 @@ export interface TelemetrySink {
 
 export type TelemetryFetch = (input: string, init: { readonly method: "POST"; readonly headers: Readonly<Record<string, string>>; readonly body: string }) => Promise<unknown>
 
-/**
- * Deterministic, synchronous, non-reversible 16-hex-character domain-separated identifier hash
- * (FNV-1a 64-bit double-mixed) so identifiers can be hashed synchronously in browsers and tests
- * without exposing raw IDs or PII.
- */
 export function hashTelemetryId(domain: string, value: string): string {
   const input = `norn.telemetry.id/v1:${domain}:${value}`
   let h1 = 0xcbf29ce484222325n
@@ -73,7 +55,6 @@ export function hashTelemetryId(domain: string, value: string): string {
   return mixed.toString(16).padStart(16, "0")
 }
 
-/** Construct a canonical, strictly IFC-safe `TelemetryEvent` with hashed identifiers. */
 export function createTelemetryEvent(input: {
   readonly event: TelemetryEventKind
   readonly timestampMs?: number
@@ -107,13 +88,11 @@ export function createTelemetryEvent(input: {
   }
 }
 
-/** Deterministic no-op sink used in tests or when telemetry is not configured. */
 export const NOOP_TELEMETRY_SINK: TelemetrySink = {
   sinkName: "noop",
   emit(): void {},
 }
 
-/** Fan out canonical events to multiple sinks without blocking the caller. */
 export function createCompositeTelemetrySink(sinks: ReadonlyArray<TelemetrySink>): TelemetrySink {
   return {
     sinkName: "composite",
@@ -133,6 +112,7 @@ export function createCompositeTelemetrySink(sinks: ReadonlyArray<TelemetrySink>
   }
 }
 
+/** Required fields: `apiKey`. Optional fields: `host`, `batchSize`, `flushIntervalMs`, `fetch`. */
 export interface PostHogSinkOptions {
   readonly apiKey: string
   readonly host?: string
@@ -141,7 +121,6 @@ export interface PostHogSinkOptions {
   readonly fetch?: TelemetryFetch
 }
 
-/** Format canonical `TelemetryEvent` items as a PostHog-compatible `/batch` JSON body. */
 export function formatPostHogBatch(apiKey: string, events: ReadonlyArray<TelemetryEvent>): string {
   return JSON.stringify({
     api_key: apiKey,
@@ -163,7 +142,6 @@ export function formatPostHogBatch(apiKey: string, events: ReadonlyArray<Telemet
   })
 }
 
-/** Format canonical `TelemetryEvent` items as a `norn.telemetry/1` JSON batch body. */
 export function formatNornTelemetryBatch(events: ReadonlyArray<TelemetryEvent>): string {
   return JSON.stringify({
     schema: NORN_TELEMETRY_SCHEMA,
@@ -233,7 +211,6 @@ function createBatchedHttpSink(config: {
   }
 }
 
-/** Adapter 1: Non-blocking batched PostHog `/batch` HTTP JSON sink. */
 export function createPostHogSink(options: PostHogSinkOptions): TelemetrySink {
   const host = (options.host ?? DEFAULT_POSTHOG_HOST).replace(/\/+$/, "")
   const fetchImpl: TelemetryFetch = options.fetch ?? ((url, init) => globalThis.fetch(url, init))
@@ -247,6 +224,7 @@ export function createPostHogSink(options: PostHogSinkOptions): TelemetrySink {
   })
 }
 
+/** Optional fields: `ingestUrl`, `maxBuffer`, `batchSize`, `flushIntervalMs`, `fetch`. */
 export interface NornEventSinkOptions {
   readonly ingestUrl?: string
   readonly maxBuffer?: number
@@ -259,10 +237,6 @@ export interface NornEventSink extends TelemetrySink {
   snapshot(): ReadonlyArray<TelemetryEvent>
 }
 
-/**
- * Adapter 2: First-class canonical Norn analytics sink (`norn.telemetry/1`).
- * Always retains a bounded in-memory ring buffer and optionally forwards batches to `ingestUrl`.
- */
 export function createNornEventSink(options: NornEventSinkOptions = {}): NornEventSink {
   const maxBuffer = Math.max(1, options.maxBuffer ?? MAX_TELEMETRY_BUFFER)
   const ring: TelemetryEvent[] = []

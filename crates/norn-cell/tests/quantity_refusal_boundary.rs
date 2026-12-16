@@ -99,7 +99,6 @@ fn quantity_refusal_boundary_matrix_matches_discovery_and_admission(tc: TestCase
     fenced(&mut store, &define(), "def", 0);
     fenced(&mut store, &post(0, "fund", "fund", 20), "fund", 0);
 
-    // Missing reservation refuses as Terminal identically across discovery, prepare, and commit
     let missing = request(
         0,
         QuantityOperation::PostReservation {
@@ -110,7 +109,6 @@ fn quantity_refusal_boundary_matrix_matches_discovery_and_admission(tc: TestCase
     );
     assert_refusal(&mut store, &missing, 1, &QuantityError::Terminal);
 
-    // Open reservation rejects invalid subset > remaining
     fenced(&mut store, &reserve(0, "r", amt, 50), "res", 1);
     let over = request(
         0,
@@ -122,7 +120,6 @@ fn quantity_refusal_boundary_matrix_matches_discovery_and_admission(tc: TestCase
     );
     assert_refusal(&mut store, &over, 2, &QuantityError::InvalidContract);
 
-    // Post all -> terminal; subsequent void/expire refuse as Terminal
     fenced(
         &mut store,
         &request(

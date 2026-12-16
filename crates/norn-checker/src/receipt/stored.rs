@@ -1,5 +1,3 @@
-//! Parsed representation of a stored checker receipt.
-
 use super::ArtifactSetRef;
 
 #[derive(Debug)]

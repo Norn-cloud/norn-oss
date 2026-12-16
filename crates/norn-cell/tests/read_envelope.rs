@@ -59,7 +59,6 @@ fn cell_local_read_envelope_pins_authority_frontier_and_cell_identity(tc: TestCa
         .validate(&env.token.context, ReadRequirement::Exact)
         .expect("exact");
 
-    // Cross-resource and cross-cell pin mismatches refuse without mutating state
     let mut wrong_res = auth.clone();
     wrong_res.resource_id = "other".into();
     let before = cell.owner().read().dump().expect("before");
@@ -74,7 +73,6 @@ fn cell_local_read_envelope_pins_authority_frontier_and_cell_identity(tc: TestCa
             .is_err()
     );
 
-    // Restored cell preserves read-envelope authority token validity
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

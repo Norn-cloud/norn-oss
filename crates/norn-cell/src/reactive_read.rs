@@ -1,5 +1,3 @@
-//! Candidate byte-length preflight before fetching and decoding SQLite values.
-
 use std::collections::BTreeMap;
 
 use crate::definition_scope::OBSERVED_TOMBSTONE_TYPE;
@@ -25,7 +23,6 @@ fn col_overhead<'a>(cols: impl IntoIterator<Item = &'a norn_projections::Propert
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    /// Read one object's concrete type and key without decoding properties.
     pub fn object_identity_with_budget(
         &self,
         world: &str,
@@ -81,13 +78,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
         })
     }
 
-    /// Current commit cursor, read without decoding receipt history.
     pub fn head_commit_seq(&self) -> Result<u64, CellError> {
         self.check_live()?;
         Ok(self.next_commit_seq()?.saturating_sub(1))
     }
 
-    /// Database revision (`SqlEngine::read_cache_revision`), or `None` if unsupported.
     pub fn database_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         self.check_live()?;
         self.conn.read_cache_revision()
@@ -98,7 +93,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         self.conn.read_isolation()
     }
 
-    /// Scan metadata lengths and charge bytes before fetching owned IDs/types.
     pub fn root_rows_with_budget(
         &self,
         world: &str,
@@ -109,7 +103,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         self.root_rows_inner(world, object_type, max_rows, budget, false)
     }
 
-    /// Scan a bounded key-ordered root stream, excluding observed tombstones.
     pub fn untombstoned_root_rows_with_budget(
         &self,
         world: &str,
@@ -290,7 +283,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(budget.charge(size))
     }
 
-    /// Read a candidate only while its stored input fits `budget`.
     pub fn object_with_budget(
         &self,
         world: &str,
@@ -344,7 +336,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }))
     }
 
-    /// List objects after genesis while charging every candidate to `budget`.
     pub fn list_after_with_budget(
         &self,
         world: &str,
@@ -364,7 +355,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(Some(out))
     }
 
-    /// Read only selected physical properties of one object within `budget`.
     pub fn object_properties_with_budget(
         &self,
         world: &str,

@@ -61,7 +61,6 @@ export const Pack = Norn.ontologyPack({
     },
   ],
   terms: [
-    // --- v0.1 Foundation (Time, W3C ORG, Core HR — preserved verbatim) ---
     { termId: "norn.time.calendar", label: "Calendar", definition: "A pinned IANA timezone and DST resolution calendar governing local wall-clock schedules.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.time.calendar.exception", label: "Calendar exception", definition: "A public holiday, blackout date, or working-day override attached to a calendar.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.time.working.window", label: "Working window", definition: "A recurring local wall-clock operating window materialized to canonical UTC intervals.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
@@ -82,7 +81,6 @@ export const Pack = Norn.ontologyPack({
     { termId: "norn.hr.guard.shift.rest.violation", label: "Minimum rest violation", definition: "The gap between two consecutive shifts for an employee is below the governed statutory rest floor.", termKind: "predicate", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.guard.self.approval", label: "Self-approval forbidden", definition: "A requester attempts to approve their own leave, payroll, expense, or roster exception.", termKind: "predicate", status: "active", semanticAuthority: "semantic_only" },
 
-    // --- Slice 1: Payroll, Compensation & ISO 20022 Disbursement ---
     { termId: "norn.hr.payroll.component", label: "Pay component", definition: "A typed earning, deduction, tax withholding, or employer statutory contribution rule (HR Open Payroll).", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.payroll.structure", label: "Compensation structure", definition: "A named template composing pay components and calculation formulas for an employee grade or cohort.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.payroll.assignment", label: "Compensation assignment", definition: "Effective-dated assignment binding an employee to a compensation structure and base pay rate.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
@@ -93,7 +91,6 @@ export const Pack = Norn.ontologyPack({
     { termId: "norn.hr.payroll.adjustment", label: "Off-cycle payroll adjustment", definition: "An approved bonus, penalty, allowance, or salary advance adjustment applied to a payroll period.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.payroll.disbursement", label: "Payout disbursement", definition: "A receipt-authenticated salary or claim transfer instruction settling a payslip (implements canon.Settlement; ISO 20022 pain.001 / camt.053).", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
 
-    // --- Slice 2: Leave Policy & Conserved Accrual Ledgers ---
     { termId: "norn.hr.leave.type", label: "Leave type", definition: "A governed category of leave (annual, sick, unpaid, maternity, compensatory) with carry-forward and encashment flags.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.leave.policy", label: "Leave policy", definition: "Statutory and company entitlement rules assigning annual leave allocations by tenure or grade.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.leave.allocation", label: "Leave allocation", definition: "A periodic grant crediting a conserved leave balance for an employee over a leave period.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
@@ -101,21 +98,18 @@ export const Pack = Norn.ontologyPack({
     { termId: "norn.hr.leave.comp.off", label: "Compensatory leave request", definition: "A request converting verified holiday or rest-day work into a conserved leave balance credit.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.leave.encashment", label: "Leave encashment", definition: "A governed conversion of unused encashable leave balance into a payroll earning adjustment.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
 
-    // --- Slice 3: Rostering, Shift Templates & Attendance Intake ---
     { termId: "norn.hr.roster.shift.template", label: "Shift template", definition: "A reusable local wall-clock shift definition with optional overnight end-day offset (extends norn.time.working.window).", termKind: "class", status: "active", semanticAuthority: "semantic_only", parentTermId: "norn.time.working.window" },
     { termId: "norn.hr.roster.schedule", label: "Roster schedule", definition: "A multi-day branch schedule lifecycle combining solver proposals (FunctionReceipt) and manager overrides.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.roster.constraint", label: "Scheduling constraint", definition: "A declarative hard or soft rostering constraint (coverage floor, safe departure, availability, pairing, rest floor).", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.attendance.checkin", label: "Check-in observation", definition: "A raw kiosk, biometric, or mobile punch observation prior to reconciliation into a posted attendance event.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.attendance.exception", label: "Attendance exception", definition: "A governed correction or excuse request for missed punches, lateness, or work-from-home days.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
 
-    // --- Slice 4: Expenses, Advances & Employee Loans ---
     { termId: "norn.hr.expense.advance", label: "Employee advance", definition: "Cash advanced to an employee pending reconciliation against expense claims or payroll recovery (implements core.Claim).", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.expense.claim", label: "Expense claim", definition: "An employee reimbursement claim backed by receipts and independent manager approval (implements canon.ItemizedDocument).", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.expense.claim.line", label: "Expense claim line", definition: "One categorized receipt-backed expense item on an expense claim (implements canon.LineItem).", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.loan.account", label: "Employee loan", definition: "A conserved principal balance lent to an employee with scheduled payroll withholding (implements core.Claim).", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.loan.repayment", label: "Loan repayment schedule", definition: "Scheduled installment postings reducing an employee loan principal via payroll deduction or direct settlement.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
 
-    // --- Slice 5: Talent Lifecycle (Recruiting -> Onboarding -> Separation) ---
     { termId: "norn.hr.talent.job.opening", label: "Job opening", definition: "An approved vacancy recruiting against a budgeted org.Post (HR Open PositionOpening).", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.talent.applicant", label: "Job applicant", definition: "A candidate applying to one or more job openings with PII-classified contact and CV records.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.talent.interview", label: "Interview", definition: "A scheduled structured evaluation event between interviewers and a job applicant.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
@@ -125,7 +119,6 @@ export const Pack = Norn.ontologyPack({
     { termId: "norn.hr.talent.separation", label: "Employee separation", definition: "An offboarding and contract termination workflow closing active memberships and access.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.talent.final.settlement", label: "Full and final settlement", definition: "Terminal payout combining prorated salary, statutory gratuity, leave encashment, and loan recovery.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
 
-    // --- Slice 6: Skills, Performance & Training (ESCO / ISCO-08 / O*NET / ISO 30414) ---
     { termId: "norn.hr.skill", label: "Skill or qualification", definition: "A canonical occupation skill, license, or safety certification (aligns with ESCO / ISCO-08 / O*NET).", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.employee.skill", label: "Employee skill attestation", definition: "An attested proficiency or time-bounded certification held by an employee (used by skill-qualified rostering).", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.performance.goal", label: "Performance goal", definition: "A measurable key result area or objective assigned to an employee for an appraisal cycle.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
@@ -133,7 +126,6 @@ export const Pack = Norn.ontologyPack({
     { termId: "norn.hr.training.event", label: "Training event", definition: "A scheduled learning or compliance training session for employees.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.training.result", label: "Training result", definition: "An employee completion record and assessment outcome for a training event.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
 
-    // --- Slice 7: Statutory / Jurisdiction Overlay & W3C DPV 2.1 HR PII Markings ---
     { termId: "norn.hr.statutory.tax.slab", label: "Income tax slab", definition: "Jurisdiction-scoped progressive income tax brackets and exemption rules (ISO 3166-1 country overlay).", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.statutory.gratuity", label: "Statutory gratuity", definition: "End-of-service indemnity calculation governed by national labor statute.", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.marking.pii.compensation", label: "HR PII: Compensation", definition: "Canonical data-classification marking for salary, bonus, bank account, and payslip amounts (W3C DPV 2.1 dpv-pd:Salary).", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
@@ -143,20 +135,17 @@ export const Pack = Norn.ontologyPack({
     { termId: "norn.hr.marking.pii.medical", label: "HR PII: Medical and sick leave", definition: "Canonical marking for sick-leave certificates and occupational health records (W3C DPV 2.1 dpv-pd:Health).", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.marking.pii.performance", label: "HR PII: Performance and disciplinary", definition: "Canonical marking for appraisal scores and disciplinary records (W3C DPV 2.1 dpv-pd:JobPerformance).", termKind: "class", status: "active", semanticAuthority: "semantic_only" },
 
-    // --- Additional Canonical HR Guards ---
     { termId: "norn.hr.guard.payroll.unbalanced", label: "Payslip arithmetic conservation violated", definition: "Payslip net pay does not equal gross earnings minus lawful deductions.", termKind: "predicate", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.guard.payout.unauthenticated", label: "Unauthenticated payout settlement", definition: "A payout settlement transition lacks a verified FunctionReceipt from a pinned payment performer.", termKind: "predicate", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.guard.negative.net.pay", label: "Negative net pay forbidden", definition: "Payroll deductions exceed gross earnings without clamping net pay to zero and carrying forward debt.", termKind: "predicate", status: "active", semanticAuthority: "semantic_only" },
     { termId: "norn.hr.guard.safe.departure.violation", label: "Safe departure cutoff exceeded", definition: "A scheduled shift finishes past an employee's active safe-departure local time ceiling.", termKind: "predicate", status: "active", semanticAuthority: "semantic_only" },
   ],
   mappings: [
-    // W3C ORG & OWL-Time (preserved from v0.1)
     { mappingId: "map.norn.org.unit.w3c-org", termId: "norn.org.unit", sourceId: "source.w3c-org", externalIri: "https://www.w3.org/ns/org#OrganizationalUnit", relation: "close_match", justification: "W3C ORG org:OrganizationalUnit (canonical RDF IRI http://www.w3.org/ns/org#OrganizationalUnit; HTTPS form required by Norn ontology_pack checker).", evidenceRefs: ["https://www.w3.org/TR/vocab-org/"], confidenceBasisPoints: 9000, reviewedBy: "agent (proposed)", reviewedAt: "2026-11-23T00:00:00Z" },
     { mappingId: "map.norn.org.post.w3c-org", termId: "norn.org.post", sourceId: "source.w3c-org", externalIri: "https://www.w3.org/ns/org#Post", relation: "close_match", justification: "W3C ORG org:Post (canonical RDF IRI http://www.w3.org/ns/org#Post; HTTPS form required by Norn ontology_pack checker).", evidenceRefs: ["https://www.w3.org/TR/vocab-org/"], confidenceBasisPoints: 9000, reviewedBy: "agent (proposed)", reviewedAt: "2026-11-23T00:00:00Z" },
     { mappingId: "map.norn.org.membership.w3c-org", termId: "norn.org.membership", sourceId: "source.w3c-org", externalIri: "https://www.w3.org/ns/org#Membership", relation: "close_match", justification: "W3C ORG org:Membership (canonical RDF IRI http://www.w3.org/ns/org#Membership; HTTPS form required by Norn ontology_pack checker).", evidenceRefs: ["https://www.w3.org/TR/vocab-org/"], confidenceBasisPoints: 9000, reviewedBy: "agent (proposed)", reviewedAt: "2026-11-23T00:00:00Z" },
     { mappingId: "map.norn.time.calendar.w3c-time", termId: "norn.time.calendar", sourceId: "source.w3c-time", externalIri: "https://www.w3.org/2006/time#TRS", relation: "related_match", justification: "OWL-Time time:TRS paired with pinned IANA tzdb policy (canonical RDF IRI http://www.w3.org/2006/time#TRS; HTTPS form required by Norn ontology_pack checker).", evidenceRefs: ["https://www.w3.org/TR/owl-time/"], confidenceBasisPoints: 7500, reviewedBy: "agent (proposed)", reviewedAt: "2026-11-23T00:00:00Z" },
 
-    // W3C Data Privacy Vocabulary (DPV) 2.1 — canonical HR PII markings
     { mappingId: "map.norn.hr.pii.compensation.dpv", termId: "norn.hr.marking.pii.compensation", sourceId: "source.w3c-dpv", externalIri: "https://w3id.org/dpv/pd#Salary", relation: "close_match", justification: "W3C DPV 2.1 Personal Data extension class dpv-pd:Salary covers salary, compensation, and pay amounts.", evidenceRefs: ["https://w3id.org/dpv/2.1/pd/"], confidenceBasisPoints: 9000, reviewedBy: "agent (proposed)", reviewedAt: DPV_REVIEWED_AT },
     { mappingId: "map.norn.hr.pii.gov.id.dpv", termId: "norn.hr.marking.pii.gov.id", sourceId: "source.w3c-dpv", externalIri: "https://w3id.org/dpv/pd#OfficialID", relation: "close_match", justification: "W3C DPV 2.1 dpv-pd:OfficialID covers national IDs, passports, and government-issued identifiers (proposed close_match pending human ratification).", evidenceRefs: ["https://w3id.org/dpv/2.1/pd/"], confidenceBasisPoints: 9000, reviewedBy: "agent (proposed)", reviewedAt: DPV_REVIEWED_AT },
     { mappingId: "map.norn.hr.pii.demographic.dpv", termId: "norn.hr.marking.pii.demographic", sourceId: "source.w3c-dpv", externalIri: "https://w3id.org/dpv/pd#Demographic", relation: "related_match", justification: "W3C DPV 2.1 dpv-pd:Demographic covers birth date and demographic attributes; employee contact fields (phone, address) overlap dpv-pd:Contact.", evidenceRefs: ["https://w3id.org/dpv/2.1/pd/"], confidenceBasisPoints: 8000, reviewedBy: "agent (proposed)", reviewedAt: DPV_REVIEWED_AT },
@@ -164,14 +153,12 @@ export const Pack = Norn.ontologyPack({
     { mappingId: "map.norn.hr.pii.medical.dpv", termId: "norn.hr.marking.pii.medical", sourceId: "source.w3c-dpv", externalIri: "https://w3id.org/dpv/pd#Health", relation: "close_match", justification: "W3C DPV 2.1 dpv-pd:Health covers employee sick leave documentation and medical fitness records.", evidenceRefs: ["https://w3id.org/dpv/2.1/pd/"], confidenceBasisPoints: 9000, reviewedBy: "agent (proposed)", reviewedAt: DPV_REVIEWED_AT },
     { mappingId: "map.norn.hr.pii.performance.dpv", termId: "norn.hr.marking.pii.performance", sourceId: "source.w3c-dpv", externalIri: "https://w3id.org/dpv/pd#PerformanceAtWork", relation: "close_match", justification: "W3C DPV 2.1 dpv-pd:PerformanceAtWork covers employee appraisals, ratings, and disciplinary records.", evidenceRefs: ["https://w3id.org/dpv/2.1/pd/"], confidenceBasisPoints: 9000, reviewedBy: "agent (proposed)", reviewedAt: DPV_REVIEWED_AT },
 
-    // HR Open Standards 4.5R
     { mappingId: "map.norn.hr.employment.hropen", termId: "norn.hr.employment", sourceId: "source.hr-open-standards", externalIri: "https://hropentech.org/4.5R/schema/hros-common-dev/json/work/WorkerType.json", relation: "close_match", justification: "HR Open 4.5R WorkerType captures employment relationship, assignment, and status metadata.", evidenceRefs: ["https://www.hropenstandards.org/documentation"], confidenceBasisPoints: 8500, reviewedBy: "agent (proposed)", reviewedAt: DPV_REVIEWED_AT },
     { mappingId: "map.norn.hr.attendance.event.hropen", termId: "norn.hr.attendance.event", sourceId: "source.hr-open-standards", externalIri: "https://hropentech.org/4.5R/schema/hros-timecard-dev/json/TimecardType.json", relation: "close_match", justification: "HR Open 4.5R TimecardType captures worked time intervals, allowances, and shift reconciliation.", evidenceRefs: ["https://www.hropenstandards.org/documentation"], confidenceBasisPoints: 8500, reviewedBy: "agent (proposed)", reviewedAt: DPV_REVIEWED_AT },
     { mappingId: "map.norn.hr.payroll.payslip.hropen", termId: "norn.hr.payroll.payslip", sourceId: "source.hr-open-standards", externalIri: "https://hropentech.org/4.5R/schema/hros-payroll-dev/json/PayrollType.json", relation: "close_match", justification: "HR Open 4.5R PayrollType captures payroll earnings, deductions, withholdings, and net pay instructions.", evidenceRefs: ["https://www.hropenstandards.org/documentation"], confidenceBasisPoints: 8500, reviewedBy: "agent (proposed)", reviewedAt: DPV_REVIEWED_AT },
     { mappingId: "map.norn.hr.talent.job.opening.hropen", termId: "norn.hr.talent.job.opening", sourceId: "source.hr-open-standards", externalIri: "https://hropentech.org/4.5R/schema/hros-recruiting-dev/json/PositionOpeningType.json", relation: "close_match", justification: "HR Open 4.5R PositionOpeningType captures job requisitions, posting profiles, and position requirements.", evidenceRefs: ["https://www.hropenstandards.org/documentation"], confidenceBasisPoints: 8500, reviewedBy: "agent (proposed)", reviewedAt: DPV_REVIEWED_AT },
   ],
   shapes: [
-    // v0.1 shapes (preserved verbatim)
     { shapeId: "shape.norn.time.calendar", termId: "norn.time.calendar", closed: true, fields: [{ fieldId: "code", valueType: "string", minCount: 1, maxCount: 1 }] },
     { shapeId: "shape.norn.time.calendar.exception", termId: "norn.time.calendar.exception", closed: true, fields: [{ fieldId: "calendarDate", valueType: "string", minCount: 1, maxCount: 1 }] },
     { shapeId: "shape.norn.time.working.window", termId: "norn.time.working.window", closed: true, fields: [{ fieldId: "weekday", valueType: "string", minCount: 1, maxCount: 1 }] },
@@ -193,7 +180,6 @@ export const Pack = Norn.ontologyPack({
     { shapeId: "shape.norn.hr.shift.commitment", termId: "norn.hr.shift.commitment", closed: true, fields: [{ fieldId: "person", valueType: "term_ref", minCount: 1, maxCount: 1, targetTermId: "norn.org.person" }] },
     { shapeId: "shape.norn.hr.attendance.event", termId: "norn.hr.attendance.event", closed: true, fields: [{ fieldId: "occurredAt", valueType: "date_time", minCount: 1, maxCount: 1 }] },
 
-    // v0.2 shapes (key operational aggregates)
     {
       shapeId: "shape.norn.hr.payroll.payslip",
       termId: "norn.hr.payroll.payslip",
@@ -250,7 +236,6 @@ export const Pack = Norn.ontologyPack({
         { fieldId: "title", valueType: "string", minCount: 1, maxCount: 1 },
       ],
     },
-    // Remaining v0.2 closed promotion shapes (one per active class term)
     { shapeId: "shape.norn.hr.payroll.component", termId: "norn.hr.payroll.component", closed: true, fields: [{ fieldId: "code", valueType: "string", minCount: 1, maxCount: 1 }] },
     { shapeId: "shape.norn.hr.payroll.structure", termId: "norn.hr.payroll.structure", closed: true, fields: [{ fieldId: "code", valueType: "string", minCount: 1, maxCount: 1 }] },
     { shapeId: "shape.norn.hr.payroll.assignment", termId: "norn.hr.payroll.assignment", closed: true, fields: [{ fieldId: "employment", valueType: "term_ref", minCount: 1, maxCount: 1, targetTermId: "norn.hr.employment" }] },

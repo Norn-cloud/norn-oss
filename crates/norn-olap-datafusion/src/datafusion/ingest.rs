@@ -5,13 +5,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use datafusion::arrow::array::{
-    Array, ArrayRef, BooleanArray, Date32Array, StringArray, TimestampMicrosecondArray,
+    Array, ArrayRef, BooleanArray, StringArray, TimestampMicrosecondArray,
     TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray, UInt64Array,
 };
 use datafusion::arrow::csv::reader::{Format as CsvFormat, ReaderBuilder as CsvReaderBuilder};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use datafusion::arrow::record_batch::RecordBatch;
-use datafusion::arrow::util::display::array_value_to_string;
 use datafusion::logical_expr::lit;
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{
@@ -25,6 +24,7 @@ use super::laws::{self, HeldRow, TypedRow};
 use super::storage::{self, MAX_BATCH_BYTES, Sink, Tenant, col};
 use super::values::{self, Cell, format_day, format_second};
 use super::{DATASET_COLD, EXHAUSTED, Engine, Outcome, STALE, engine_error, refusal};
+use crate::arrow_conv::TypedArray;
 use norn_cell::analytics::backend::StoreBody;
 use norn_cell::analytics::store_body::{legacy_land_response, legacy_store_request};
 use norn_cell::analytics::{
@@ -56,6 +56,7 @@ pub(super) struct Held {
     dir: PathBuf,
     touched: Instant,
     bytes: u64,
+    heap_bytes: u64,
 }
 
 #[derive(Debug)]
@@ -75,6 +76,32 @@ struct Staged {
     held_by_rules: u64,
     residue_held: BTreeSet<u64>,
     load: LoadResponse,
+    heap_bytes: usize,
+}
+
+fn cell_heap_bytes(cell: &Cell) -> usize {
+    std::mem::size_of::<Cell>().saturating_add(match cell {
+        Cell::Text(s) | Cell::Instant { text: s, .. } => s.len(),
+        Cell::Null | Cell::Bool(_) | Cell::Dec(_) => 0,
+    })
+}
+
+fn typed_row_heap_bytes(row: &TypedRow) -> usize {
+    std::mem::size_of::<TypedRow>().saturating_add(
+        row.cells
+            .iter()
+            .fold(0_usize, |a, c| a.saturating_add(cell_heap_bytes(c))),
+    )
+}
+
+fn held_row_heap_bytes(row: &HeldRow) -> usize {
+    std::mem::size_of::<HeldRow>()
+        .saturating_add(row.reason.len())
+        .saturating_add(row.rule.as_ref().map_or(0, String::len))
+        .saturating_add(row.values.iter().fold(0_usize, |a, v| {
+            a.saturating_add(std::mem::size_of::<Option<String>>())
+                .saturating_add(v.as_ref().map_or(0, String::len))
+        }))
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -143,6 +170,10 @@ impl Drop for Lease<'_> {
         let mut attempts = self.engine.attempts();
         if let (Some(landed), Some(held)) = (self.landed.take(), attempts.get_mut(&key)) {
             held.leased = false;
+            held.heap_bytes = landed
+                .staged
+                .as_ref()
+                .map_or(0, |s| u64::try_from(s.heap_bytes).unwrap_or(u64::MAX));
             held.landed = Some(landed);
             held.touched = Instant::now();
             held.bytes = std::fs::read_dir(&self.dir).map_or(0, |es| {
@@ -178,11 +209,15 @@ fn json_text(value: &impl serde::Serialize) -> Outcome<String> {
 
 fn is_full(attempts: &Attempts, tenant: &TenantId, memory: usize) -> bool {
     let cap = u64::try_from(memory).unwrap_or(u64::MAX).saturating_mul(64);
+    let heap_cap = u64::try_from(memory).unwrap_or(u64::MAX);
     let mine = attempts.keys().filter(|(o, _)| o == tenant).count();
-    let bytes = attempts
-        .values()
-        .fold(0_u64, |acc, h| acc.saturating_add(h.bytes));
-    attempts.len() >= MAX_ATTEMPTS || mine >= MAX_TENANT_ATTEMPTS || bytes > cap
+    let (bytes, heap_bytes) = attempts.values().fold((0_u64, 0_u64), |(db, hb), h| {
+        (db.saturating_add(h.bytes), hb.saturating_add(h.heap_bytes))
+    });
+    attempts.len() >= MAX_ATTEMPTS
+        || mine >= MAX_TENANT_ATTEMPTS
+        || bytes > cap
+        || heap_bytes > heap_cap
 }
 
 fn begin_attempt<'e>(engine: &'e Engine, tenant: &TenantId) -> Outcome<(Lease<'e>, std::fs::File)> {
@@ -232,6 +267,7 @@ fn begin_attempt<'e>(engine: &'e Engine, tenant: &TenantId) -> Outcome<(Lease<'e
                 dir: dir.clone(),
                 touched: Instant::now(),
                 bytes: 0,
+                heap_bytes: 0,
             },
         );
     }
@@ -389,6 +425,7 @@ fn ts_parts(array: &dyn Array, row: usize, unit: TimeUnit) -> Outcome<(i64, i64)
 
 fn arrow_cell_text(
     array: &dyn Array,
+    typed: Option<TypedArray<'_>>,
     row: usize,
     kind: ColumnKind,
     blank_is_null: bool,
@@ -417,34 +454,41 @@ fn arrow_cell_text(
             format!("{base}.{}{off}", format!("{us:06}").trim_end_matches('0'))
         }));
     }
-    if let Some(a) = array.as_any().downcast_ref::<Date32Array>() {
-        return Ok(Some(format_day(i64::from(a.value(row)))));
-    }
-    let readable = matches!(
-        array.data_type(),
-        DataType::Utf8
-            | DataType::LargeUtf8
-            | DataType::Utf8View
-            | DataType::Boolean
-            | DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::UInt8
-            | DataType::UInt16
-            | DataType::UInt32
-            | DataType::UInt64
-            | DataType::Float32
-            | DataType::Float64
-            | DataType::Decimal128(..)
-    );
-    if !readable {
+    let Some(typed) = typed else {
         return Err(refusal(
             "bulk.unsupported_encoding",
             "a field of a type this load does not read",
         ));
-    }
-    let val = array_value_to_string(array, row).map_err(|e| engine_error(e.to_string()))?;
+    };
+    let val = match typed {
+        TypedArray::Date32(a) => return Ok(Some(format_day(i64::from(a.value(row))))),
+        TypedArray::Utf8(a) => {
+            let s = a.value(row);
+            return Ok((!blank_is_null || !s.trim_matches(' ').is_empty()).then(|| s.to_owned()));
+        }
+        TypedArray::LargeUtf8(a) => {
+            let s = a.value(row);
+            return Ok((!blank_is_null || !s.trim_matches(' ').is_empty()).then(|| s.to_owned()));
+        }
+        TypedArray::Utf8View(a) => {
+            let s = a.value(row);
+            return Ok((!blank_is_null || !s.trim_matches(' ').is_empty()).then(|| s.to_owned()));
+        }
+        TypedArray::Bool(a) => {
+            return Ok(Some(if a.value(row) { "true" } else { "false" }.to_owned()));
+        }
+        TypedArray::Int8(a) => a.value(row).to_string(),
+        TypedArray::Int16(a) => a.value(row).to_string(),
+        TypedArray::Int32(a) => a.value(row).to_string(),
+        TypedArray::Int64(a) => a.value(row).to_string(),
+        TypedArray::UInt8(a) => a.value(row).to_string(),
+        TypedArray::UInt16(a) => a.value(row).to_string(),
+        TypedArray::UInt32(a) => a.value(row).to_string(),
+        TypedArray::UInt64(a) => a.value(row).to_string(),
+        TypedArray::Float32(a) => a.value(row).to_string(),
+        TypedArray::Float64(a) => a.value(row).to_string(),
+        TypedArray::Decimal128(a) => a.value_as_string(row),
+    };
     Ok((!blank_is_null || !val.trim_matches(' ').is_empty()).then_some(val))
 }
 
@@ -485,18 +529,23 @@ fn decode_source_batch(
     if rec.get_array_memory_size() > meter.caps.chunk {
         return Err(refusal(EXHAUSTED, "the load decodes more than its bound"));
     }
+    let mut cols: Vec<(&dyn Array, Option<TypedArray<'_>>, ColumnKind)> =
+        Vec::with_capacity(plan.len());
+    for (idx, kind) in plan {
+        let pos = roots
+            .binary_search(idx)
+            .map_err(|_e| engine_error("source column"))?;
+        let arr = rec
+            .columns()
+            .get(pos)
+            .ok_or_else(|| engine_error("source column"))?;
+        cols.push((arr.as_ref(), TypedArray::from_array(arr.as_ref()), *kind));
+    }
     for r in 0..rec.num_rows() {
         *row_num = row_num.saturating_add(1);
-        let mut texts = Vec::with_capacity(plan.len());
-        for (idx, kind) in plan {
-            let pos = roots
-                .binary_search(idx)
-                .map_err(|_e| engine_error("source column"))?;
-            let arr = rec
-                .columns()
-                .get(pos)
-                .ok_or_else(|| engine_error("source column"))?;
-            let text = arrow_cell_text(arr.as_ref(), r, *kind, blank_is_null)?;
+        let mut texts = Vec::with_capacity(cols.len());
+        for &(arr, typed, kind) in &cols {
+            let text = arrow_cell_text(arr, typed, r, kind, blank_is_null)?;
             if let Some(t) = &text {
                 meter.text(t)?;
             }
@@ -645,9 +694,7 @@ fn read_parquet(
             .get(*idx)
             .ok_or_else(|| engine_error("source column"))?;
         let name = field.name();
-        // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup per schema column
         let is_int96 = int96.contains(name);
-        // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup per schema column
         let is_nanos = nanos.contains(name);
         let bad_ts = is_int96
             || matches!(
@@ -713,6 +760,7 @@ fn flush_stage_chunk(
     rows: &mut Vec<TypedRow>,
     checks: &[RuleCheck],
     st: &mut Staged,
+    memory: usize,
 ) -> Outcome<()> {
     if rows.is_empty() {
         return Ok(());
@@ -730,8 +778,12 @@ fn flush_stage_chunk(
                 .filter(|(c, _)| laws::is_wide(c.kind))
                 .map(|(_, c)| c.as_str().map_or(0, str::len))
                 .fold(0_usize, usize::saturating_add);
+            st.heap_bytes = st
+                .heap_bytes
+                .saturating_add(std::mem::size_of::<(u64, (BTreeSet<String>, usize))>());
             st.residue.insert(row.row, (rules.clone(), wide));
         }
+        st.heap_bytes = st.heap_bytes.saturating_add(typed_row_heap_bytes(&row));
         st.typed.insert(row.row, row);
     }
     if st.residue.len() > max_res {
@@ -741,7 +793,16 @@ fn flush_stage_chunk(
         ));
     }
     st.record(&checked.findings);
+    for f in &checked.findings {
+        st.heap_bytes = st.heap_bytes.saturating_add(held_row_heap_bytes(f));
+    }
     st.held.extend(checked.findings);
+    if st.heap_bytes > memory.saturating_mul(4) {
+        return Err(refusal(
+            EXHAUSTED,
+            "the staged landing exceeds the engine memory bound",
+        ));
+    }
     Ok(())
 }
 
@@ -772,6 +833,7 @@ fn stage(
             bytes,
             millis: 0,
         },
+        heap_bytes: 0,
     };
     let (mut meter, mut chunk) = (
         Meter {
@@ -796,13 +858,23 @@ fn stage(
             let count = staged.load.reasons.entry(reason.clone()).or_insert(0);
             *count = count.saturating_add(1);
             staged.load.rejected = staged.load.rejected.saturating_add(1);
-            staged.held.push(HeldRow {
+            let held_row = HeldRow {
                 row: row_num,
                 reason,
                 rule: None,
                 holds: true,
                 values: texts,
-            });
+            };
+            staged.heap_bytes = staged
+                .heap_bytes
+                .saturating_add(held_row_heap_bytes(&held_row));
+            if staged.heap_bytes > memory.saturating_mul(4) {
+                return Err(refusal(
+                    EXHAUSTED,
+                    "the staged landing exceeds the engine memory bound",
+                ));
+            }
+            staged.held.push(held_row);
         } else {
             staged.load.rows = staged.load.rows.saturating_add(1);
             chunk.push(TypedRow {
@@ -810,7 +882,7 @@ fn stage(
                 cells,
             });
             if chunk.len() >= CHUNK_ROWS {
-                flush_stage_chunk(&mut chunk, checks, &mut staged)?;
+                flush_stage_chunk(&mut chunk, checks, &mut staged, memory)?;
             }
         }
         Ok(())
@@ -819,7 +891,7 @@ fn stage(
         FileFormat::Csv => read_csv(req, file, &mut meter, &mut on_row)?,
         FileFormat::Parquet => read_parquet(req, file, &mut meter, &mut on_row)?,
     }
-    flush_stage_chunk(&mut chunk, checks, &mut staged)?;
+    flush_stage_chunk(&mut chunk, checks, &mut staged, memory)?;
     staged.load.millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(staged)
 }
@@ -935,7 +1007,6 @@ fn write_outputs(
     let kept: Vec<&TypedRow> = staged
         .typed
         .values()
-        // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup
         .filter(|r| !held_back.contains(&r.row))
         .collect();
     let mut ranges = RangeMap::new();
@@ -1160,8 +1231,10 @@ pub(super) fn settle(engine: &Engine, req: &SettleRequest) -> Outcome<LandRespon
             ));
         };
         let ok = f.row <= req.through
-            // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup
-            && staged.residue.get(&f.row).is_some_and(|(r, _)| r.contains(&f.rule));
+            && staged
+                .residue
+                .get(&f.row)
+                .is_some_and(|(r, _)| r.contains(&f.rule));
         if !ok || !seen.insert((f.row, f.rule.clone())) {
             return Err(refusal(
                 "bulk.invalid_finding",
@@ -1386,7 +1459,8 @@ pub(super) fn dataset(
     let (schema, files) = open_files(tenant, table, load)?;
     let mut rows = Vec::new();
     for rec in engine.scan(tenant, &[files.data], None)? {
-        let nums = storage::named(&rec, ":row")?;
+        let nums = TypedArray::from_array(storage::named(&rec, ":row")?.as_ref())
+            .ok_or_else(|| engine_error("a data row without its number"))?;
         let cols = schema
             .columns
             .iter()
@@ -1394,7 +1468,8 @@ pub(super) fn dataset(
             .collect::<Outcome<Vec<_>>>()?;
         for at in 0..rec.num_rows() {
             rows.push(TypedRow {
-                row: storage::u64_at(nums.as_ref(), at)
+                row: nums
+                    .u64_value(at)
                     .ok_or_else(|| engine_error("a data row without its number"))?,
                 cells: cols
                     .iter()
@@ -1412,8 +1487,9 @@ pub(super) fn dataset(
         Some(pred),
         Some(vec![":row".to_owned()]),
     )? {
-        let nums = storage::named(&rec, ":row")?;
-        held.extend((0..rec.num_rows()).filter_map(|at| storage::u64_at(nums.as_ref(), at)));
+        if let Some(nums) = TypedArray::from_array(storage::named(&rec, ":row")?.as_ref()) {
+            held.extend((0..rec.num_rows()).filter_map(|at| nums.u64_value(at)));
+        }
     }
     Ok(Dataset {
         table: schema,
@@ -1450,16 +1526,16 @@ pub(super) fn lineage(
         Some(col(":row").eq(lit(req.row))),
         Some(cols),
     )? {
-        let (reasons, rules, holds) = (
-            storage::named(&rec, ":reason")?,
-            storage::named(&rec, ":rule")?,
-            storage::named(&rec, ":holds")?,
-        );
+        let reasons = TypedArray::from_array(storage::named(&rec, ":reason")?.as_ref());
+        let rules = TypedArray::from_array(storage::named(&rec, ":rule")?.as_ref());
+        let holds = TypedArray::from_array(storage::named(&rec, ":holds")?.as_ref());
         for at in 0..rec.num_rows() {
             held.push((
-                storage::text_at(rules.as_ref(), at),
-                storage::text_at(reasons.as_ref(), at).unwrap_or_default(),
-                storage::bool_at(holds.as_ref(), at).unwrap_or(false),
+                rules.and_then(|a| a.str_value(at)).map(str::to_owned),
+                reasons
+                    .and_then(|a| a.str_value(at))
+                    .map_or_default(str::to_owned),
+                holds.and_then(|a| a.bool_value(at)).unwrap_or(false),
             ));
         }
     }

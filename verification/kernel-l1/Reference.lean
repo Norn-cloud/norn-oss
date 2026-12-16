@@ -1,9 +1,5 @@
 import Std
 
-/- Executable reference fragment, not a refinement theorem for the Rust kernel.
-   Integers here are mathematical integers. Correspondence is tested only for
-   the small exact-integer corpus; decimal arithmetic and evaluation fuel are
-   deliberately outside this fragment. -/
 namespace Norn.KernelL1
 
 inductive Guard where
@@ -44,7 +40,6 @@ def evalTable (policy : HitPolicy) (amount : Int) : List Row → List Int
       | .collect => row.output :: evalTable policy amount rest
     else evalTable policy amount rest
 
--- u64 overflow is refused, never idealized as an unbounded increment.
 def maxVersion : Nat := 18446744073709551615
 
 def nextVersion (version : Nat) : Option Nat :=
@@ -69,14 +64,11 @@ inductive Outcome where
   | committed | replay | reused | conflict | overflow
   deriving BEq, DecidableEq, Repr
 
--- Receipt lookup retains history; fingerprints are inputs, not a hashing model.
 def receiptFor (id : Nat) : List (Nat × Int) → Option Int
   | [] => none
   | (stored, fingerprint) :: rest =>
       if stored == id then some fingerprint else receiptFor id rest
 
--- Single-object transaction model. Production host persistence remains a
--- separate obligation, including binding fingerprints to complete inputs.
 def commit (state : State) (request : Request) : State × Outcome :=
   match receiptFor request.id state.receipts with
   | some fingerprint =>
@@ -160,8 +152,6 @@ theorem fresh_overflow_unchanged (state : State) (request : Request)
 
 end Norn.KernelL1
 
--- Stable, deliberately tiny corpus transport. No parser or generated theorem
--- enters the trusted model; Rust consumes these rows in its ordinary tests.
 def main : IO Unit := do
   let stdout ← IO.getStdout
   for (name, phase) in [("draft", Norn.KernelL1.Phase.draft),

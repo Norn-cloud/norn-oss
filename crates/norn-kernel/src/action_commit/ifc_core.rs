@@ -1,19 +1,13 @@
-//! Bitmask-based information-flow marking lattice decisions for link visibility
-//! and `CreateOnly` action link-marking clearance.
-
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// Whether a link edge's classification markings were resolved by the host.
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum EdgeMarkingsMask {
-    /// Host returned the exact bitmask of classification markings on the edge.
     Known(u64),
-    /// Host did not supply per-link markings (must fail closed).
     Unavailable,
 }
 
@@ -124,10 +118,6 @@ verus! {
     }
 }
 
-/// Decide whether a link edge is visible to an actor with clearance bitmask
-/// `actor_clearance`. Fails closed whenever `edge_markings` is
-/// [`EdgeMarkingsMask::Unavailable`] or `endpoints_visible` is `false`, or when
-/// any marking bit is absent from `actor_clearance`.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == expected_link_edge_visible(actor_clearance, edge_markings, endpoints_visible),
@@ -145,9 +135,6 @@ pub(crate) const fn link_edge_visible(
     }
 }
 
-/// Compute the bitmask of markings cleared for a `CreateOnly` action:
-/// restricted to candidate markings that are both declared on the created row's
-/// schema and held in `actor_clearance`.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == expected_create_only_cleared(

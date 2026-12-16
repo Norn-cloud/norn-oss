@@ -1,13 +1,10 @@
-//! HTTP `ETag` and `If-None-Match` (`304 Not Modified`) handling for
-//! `GET /v1/labels?locale=<bcp47>` served by [`crate::actor::CellActor`].
-
 use std::collections::HashMap;
 
 use rivetkit::{ActorHttpResponse, Response};
 use serde_json::{Value, json};
 
-/// Join repeated validators as the comma-separated list RFC 9110 defines.
 #[must_use]
+#[doc = "`pub fn joined_if_none_match(headers: &http::HeaderMap) -> Option<String>`"]
 pub fn joined_if_none_match(headers: &http::HeaderMap) -> Option<String> {
     let value = headers
         .get_all("if-none-match")
@@ -18,10 +15,8 @@ pub fn joined_if_none_match(headers: &http::HeaderMap) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-/// Attach the deterministic `ETag` header to `200 OK` `/v1/labels` responses
-/// and convert matching `If-None-Match` requests into `304 Not Modified`.
-/// A response that cannot be rebuilt with the header is a `500` refusal.
 #[must_use]
+#[doc = "`pub fn apply_etag(path: &str, if_none_match: Option<&str>, response: ActorHttpResponse) -> ActorHttpResponse`"]
 pub fn apply_etag(
     path: &str,
     if_none_match: Option<&str>,

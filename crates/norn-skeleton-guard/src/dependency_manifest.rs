@@ -1,5 +1,3 @@
-//! Fast direct dependency checks for environments where Cargo metadata is unavailable.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -10,7 +8,6 @@ use crate::{
     workspace_policy,
 };
 
-/// Checks direct manifest dependency declarations without resolving the graph.
 pub fn check_declared_dependencies(root: &Path) -> Result<Vec<Violation>, String> {
     let (members, _) = workspace_policy::manifest_members(root)?;
     let ws_manifest = workspace_policy::manifest(&root.join("Cargo.toml"))?;
@@ -95,7 +92,6 @@ fn manifest_dependencies(
     Ok(out)
 }
 
-/// Match direct top-level imports in production modules against dev-only dependency aliases.
 pub(crate) fn dev_imports(
     root: &Path,
     graph: &crate::production_ast::ModuleGraph<'_>,

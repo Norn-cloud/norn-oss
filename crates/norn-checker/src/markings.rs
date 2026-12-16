@@ -1,26 +1,14 @@
-//! Cross-artifact checks for classification marking declarations and references.
-//!
-//! Effective markings are unions of string IDs in the entity model and do not
-//! need mask-policy resolution. This module validates those IDs against the
-//! admitted base and candidate marking catalogs, plus `AccessIR` reveal clauses.
-
 use std::collections::BTreeSet;
 
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, EntityRoot, MarkingId, MarkingIr};
 
 use crate::{Diagnostic, Span};
 
-/// Stable cross-artifact marking diagnostics.
 pub(crate) mod codes {
-    /// A candidate marking id is declared more than once or shadows the base.
     pub(crate) const DUPLICATE: &str = "artifact_set.marking.duplicate";
-    /// A marking reference has no declaration in the base or candidate set.
     pub(crate) const UNKNOWN: &str = "artifact_set.marking.unknown";
 }
 
-/// Check candidate marking declarations and every string reference against
-/// the installed base and candidate catalogs. Malformed catalog roots are
-/// handled by the ordinary typed-root checks.
 pub(crate) fn check_references(
     candidates: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
@@ -85,10 +73,6 @@ pub(crate) fn check_references(
     out
 }
 
-/// Build the complete marking policy catalog from already-admitted entity
-/// artifacts. The returned map is keyed by the typed marking id; malformed
-/// roots are ignored because admission must reject them before read
-/// projection.
 #[must_use]
 pub fn marking_catalog_from_artifacts(
     artifacts: &[ArtifactEnvelope],
@@ -140,9 +124,6 @@ fn entity_root(artifact: &ArtifactEnvelope) -> Option<EntityRoot> {
     serde_json::from_value(value).ok()
 }
 
-/// Visit only typed marking reference locations. Extension slots carry opaque
-/// JSON, so recursively treating every member named `markings` as a reference
-/// would reject otherwise valid extension data.
 fn collect_references(artifact: &ArtifactEnvelope) -> Vec<MarkingReference> {
     let mut references = Vec::new();
     match &artifact.payload {
@@ -318,8 +299,6 @@ fn finding(
     Diagnostic::error_at(code, message, Span::from_segments(path)).with_artifact(artifact)
 }
 
-/// Conservative artifact-level marking closure over declared dependencies.
-/// Marking checks in access predicates select data; they do not label it.
 pub(crate) fn dependency_markings(pool: &[ArtifactEnvelope]) -> serde_json::Value {
     let seeds: Vec<_> = pool
         .iter()
@@ -352,8 +331,6 @@ pub(crate) fn dependency_markings(pool: &[ArtifactEnvelope]) -> serde_json::Valu
     }
 }
 
-/// Join the labels from concrete origins read by a single sink. The origin
-/// strings retain their identity through propagation (e.g. model lineage paths).
 pub(crate) fn sink_markings<'a>(
     origins: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<BTreeSet<String>, norn_datalog::Diagnostic> {
@@ -378,10 +355,6 @@ pub(crate) fn sink_markings<'a>(
     Ok(labels.remove("").unwrap_or_default())
 }
 
-/// Join effective property markings for a renderer, metric, or question access path.
-///
-/// # Errors
-/// A refused Datalog evaluation yields no disclosure decision.
 pub fn path_markings<'a>(
     path: impl IntoIterator<Item = &'a crate::EffectiveProperty>,
 ) -> Result<BTreeSet<String>, norn_datalog::Diagnostic> {

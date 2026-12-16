@@ -1,5 +1,3 @@
-//! Cell-owned projection of classified facts into caller-visible values.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -206,7 +204,6 @@ impl<'store, E: SqlEngine> CellStore<'store, E> {
 }
 
 impl<E: SqlEngine> GovernedReadView<'_, E> {
-    /// Read one visible object; absent and withheld identities both yield `None`.
     pub fn object(
         &self,
         object_type: &str,
@@ -230,7 +227,6 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
         })?)
     }
 
-    /// List visible rows after `after` in deterministic id order.
     pub fn list(
         &self,
         object_type: &str,
@@ -246,7 +242,6 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
         )
     }
 
-    /// Evaluate equality predicates exclusively against visible fields.
     pub fn query(
         &self,
         object_type: &str,
@@ -257,7 +252,6 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
         self.select(DisclosureRole::Read, object_type, filter, after, limit)
     }
 
-    /// Produce a batch for export; cell-resident rows and fields are withheld.
     pub fn export(
         &self,
         object_type: &str,
@@ -275,7 +269,6 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
         })
     }
 
-    /// Produce a remote mirror batch under its separate scope grant.
     pub fn mirror(
         &self,
         object_type: &str,
@@ -369,21 +362,18 @@ impl<E: SqlEngine> Projection<'_, E> {
         if !self.authority.permits_scope(self.role, &rec.scope) {
             return Ok(None);
         }
-        let Some(occ) =
-            self.reader
-                .fact_occurrence_markings(MAIN_WORLD, &rec.object_type, &rec.id, None)?
+        let Some((markings, occ)) = self.reader.effective_and_occurrence_markings(
+            MAIN_WORLD,
+            &rec.object_type,
+            &rec.id,
+            None,
+        )?
         else {
             return Ok(None);
         };
         if !self.permits(occ.iter().map(String::as_str)) {
             return Ok(None);
         }
-        let Some(markings) =
-            self.reader
-                .effective_markings(MAIN_WORLD, &rec.object_type, &rec.id, None)?
-        else {
-            return Ok(None);
-        };
         let visible =
             |f: &str| self.permits(markings.get(f).into_iter().flatten().map(String::as_str));
         if (rec.object_type == norn_kernel::ACTION_CALL_TYPE

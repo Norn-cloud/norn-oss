@@ -1,19 +1,3 @@
-//! Predicate reads: a complete, bounded read of every object of a type that
-//! matches an equality filter and an optional window, guarded against
-//! phantoms at commit (reused by 's property-selected slices).
-//!
-//! A turn that folds or lists the objects matching a predicate records the
-//! predicate and every member it saw ([`PredicateReadExpectation`]). Inside
-//! the commit transaction [`crate::check_commit`] asks the host for the
-//! current members, bounded at one more than the recorded set, and refuses
-//! with [`crate::CommitError::PredicateReadConflict`] unless the canonical
-//! member set and every member's version are unchanged. An insert, delete, or
-//! update that moves an object into or out of the predicate, or changes a
-//! member, therefore conflicts, with no single-writer lane.
-//!
-//! Matching is defined once, here ([`PredicateQuery::matches`]); hosts
-//! enumerate candidates and apply it, so every host agrees on membership.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -21,36 +5,25 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::CommitError;
 use crate::cell_host::{FactKey, FactVersion, JsonObject, JsonValue, ObjectTypeName};
 
-/// Most members one predicate read may record, matching the slice profile.
 pub const MAX_PREDICATE_MEMBERS: usize = 1_000;
-/// Most aggregate member-key bytes one predicate read may record.
 pub const MAX_PREDICATE_MEMBER_BYTES: usize = 262_144;
-/// Most equality terms one predicate may carry.
 pub const MAX_PREDICATE_TERMS: usize = 32;
-/// Most bytes of one property name or scalar text operand.
 pub const MAX_PREDICATE_OPERAND_BYTES: usize = 1_024;
 
-/// How a window's edges and values are ordered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PredicateWindowKind {
-    /// ISO 8601 calendar dates (`YYYY-MM-DD`), ordered by day.
     Date,
-    /// RFC 3339 timestamps, ordered by their exact UTC instant.
     Timestamp,
 }
 
-/// Whether one edge of a [`PredicateWindow`] includes values equal to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WindowBound {
-    /// Values equal to the edge are excluded (`>` / `<`).
     Exclusive,
-    /// Values equal to the edge match (`>=` / `<=`).
     Inclusive,
 }
 
 impl WindowBound {
-    /// Construct a [`WindowBound`] from a boolean inclusivity flag.
     #[must_use]
     pub const fn from_inclusive(inclusive: bool) -> Self {
         if inclusive {
@@ -60,7 +33,6 @@ impl WindowBound {
         }
     }
 
-    /// Whether values equal to the edge match.
     #[must_use]
     pub const fn is_inclusive(self) -> bool {
         matches!(self, Self::Inclusive)
@@ -79,72 +51,45 @@ impl<'de> Deserialize<'de> for WindowBound {
     }
 }
 
-/// A window over one date or timestamp property. Both edges and their
-/// inclusivity are explicit.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PredicateWindow {
-    /// The property the window ranges over.
     pub property: String,
-    /// How edges and values are ordered.
     pub kind: PredicateWindowKind,
-    /// The start edge.
     pub start: String,
-    /// The end edge.
     pub end: String,
-    /// Whether a value equal to `start` matches.
     #[serde(rename = "startInclusive")]
     pub start_bound: WindowBound,
-    /// Whether a value equal to `end` matches.
     #[serde(rename = "endInclusive")]
     pub end_bound: WindowBound,
 }
 
-/// Which objects a predicate read selects: every live object whose concrete
-/// type is the stored object type `object_type` or one of its subtypes, whose
-/// properties equal `filter` and, when present, fall inside `window`.
-///
-/// Interfaces are not supported: a predicate over an interface is refused
-/// at commit ([`crate::CommitError::InvalidPredicateRead`]), and every host's
-/// `read_predicate` and `predicate_members` return `None` for it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PredicateQuery {
-    /// The type whose objects are selected.
     pub object_type: ObjectTypeName,
-    /// Property equality terms. A term matches only a present, non-null,
-    /// equal scalar; decimals compare by value, not spelling.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub filter: BTreeMap<String, JsonValue>,
-    /// The optional window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<PredicateWindow>,
 }
 
-/// One member observed by a predicate read.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PredicateReadMember {
-    /// The member's identity.
     pub key: FactKey,
-    /// The version observed.
     pub version: FactVersion,
 }
 
-/// One matching object a host read for a turn: the member plus its values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PredicateObject {
-    /// The member's identity, with its concrete type.
     pub key: FactKey,
-    /// The version read.
     pub version: FactVersion,
-    /// The property values read.
     pub values: JsonObject,
 }
 
 impl PredicateObject {
-    /// The member this object contributes to a predicate read.
     #[must_use]
     pub fn member(&self) -> PredicateReadMember {
         PredicateReadMember {
@@ -154,36 +99,20 @@ impl PredicateObject {
     }
 }
 
-/// Outcome of an authorized predicate read for an action (`SliceKey::Predicate`
-/// or `ActionAggregate`).
-///
-/// Hosts evaluate the caller's `authorize` callback on every matched row before
-/// surfacing source-identity dispute refusals, count bounds, or byte caps so an
-/// unauthorized disputed or over-bound row is indistinguishable from
-/// `ActionRefusal::TargetNotFound`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PredicateActionRead {
-    /// Every matched row passed `authorize` (at most `max_members + 1` rows).
     Admitted(Vec<PredicateObject>),
-    /// At least one matched row failed `authorize`, or the host could not
-    /// enumerate the predicate within bounds; fail closed as `TargetNotFound`.
     Concealed,
 }
 
-/// A complete bounded predicate read, guarded against phantom matches at
-/// commit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PredicateReadExpectation {
-    /// What was selected.
     pub predicate: PredicateQuery,
-    /// Every member observed, in canonical key order.
     pub members: Vec<PredicateReadMember>,
 }
 
 impl PredicateQuery {
-    /// Whether an object's property values satisfy the predicate. Type
-    /// membership is the host's: it only offers objects of the queried type.
     #[must_use]
     pub fn matches(&self, values: &JsonObject) -> bool {
         let terms = self.filter.iter().all(|(property, expected)| {
@@ -200,7 +129,6 @@ impl PredicateQuery {
             })
     }
 
-    /// Check predicate shape bounds before querying.
     #[allow(dead_code, reason = "retained for host predicate-read validation")]
     fn check_shape<X>(&self) -> Result<(), CommitError<X>> {
         let invalid = |reason: &'static str| CommitError::InvalidPredicateRead {
@@ -239,7 +167,6 @@ impl PredicateQuery {
     }
 }
 
-/// An ordering key for one date or timestamp value.
 type WindowKey = (i64, u32);
 
 impl PredicateWindow {
@@ -259,7 +186,6 @@ impl PredicateWindow {
         }
     }
 
-    /// Whether `value` lies inside the window; an unreadable value never does.
     #[must_use]
     pub fn contains(&self, value: &str) -> bool {
         let (Some(value), Some(start), Some(end)) =
@@ -279,9 +205,6 @@ impl PredicateWindow {
     }
 }
 
-/// Select the members of `predicate` among `candidates` (objects of the
-/// queried type, any order): matching, canonically ordered, at most `limit`.
-/// Hosts that enumerate candidates in memory share this helper.
 #[must_use]
 pub fn select_members<'a, I>(
     predicate: &PredicateQuery,

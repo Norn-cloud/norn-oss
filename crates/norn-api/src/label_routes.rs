@@ -1,12 +1,3 @@
-//! Localized label catalog read route (`GET /v1/labels?locale=<bcp47>`, `LEXICON-1`).
-//!
-//! Resolves layered (`base < industry < tenant`) `ArtifactKind::Labels` catalogs
-//! from the installed definitions at the active (or requested) version, computes
-//! RTL direction metadata and a deterministic `ETag` keyed by
-//! `(definitionsVersion, locale)` over the canonically cased locale, and enforces fail-closed
-//! [`Operation::ReadDefinitions`](crate::authz::Operation::ReadDefinitions)
-//! authorization and scope admission before store access.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use http::StatusCode;
@@ -23,40 +14,39 @@ use crate::host::DevHost;
 use crate::refusal::Refusal;
 use crate::routes::admit_definition_read;
 
-/// Canonical HTTP path for the resolved label catalog route.
 pub const LABELS_PATH: &str = "/v1/labels";
 
 const RTL_PRIMARY_SUBTAGS: [&str; 12] = [
     "ar", "dv", "fa", "he", "ku", "ps", "sd", "syc", "syr", "ug", "ur", "yi",
 ];
 
-/// Query parameters for `GET /v1/labels`.
+#[doc = " Query parameters for `GET /v1/labels`."]
 #[derive(Debug, Default, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase")]
 #[into_params(parameter_in = Query, rename_all = "camelCase")]
 pub struct LabelsQuery {
-    /// Required organization identifier.
+    #[doc = " Required organization identifier."]
     #[param(required = true, nullable = false)]
     pub org_id: Option<String>,
-    /// Required environment identifier.
+    #[doc = " Required environment identifier."]
     #[param(required = true, nullable = false)]
     pub environment_id: Option<String>,
-    /// Required BCP 47 locale tag (for example `"en"` or `"ar-EG"`).
+    #[doc = " Required BCP 47 locale tag (for example `\"en\"` or `\"ar-EG\"`)."]
     #[serde(default)]
     #[param(required = true, nullable = false)]
     pub locale: String,
-    /// Optional retained definitions version; absent selects the active revision.
+    #[doc = " Optional retained definitions version; absent selects the active revision."]
     #[param(nullable = false)]
     pub version: Option<u64>,
 }
 
-/// Review state of one resolved localized label.
+#[doc = " Review state of one resolved localized label."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NornLabelReview {
-    /// Proposed (for example machine-translated) and not yet reviewed by a person.
+    #[doc = " Proposed (for example machine-translated) and not yet reviewed by a person."]
     NeedsReview,
-    /// Reviewed by a person.
+    #[doc = " Reviewed by a person."]
     Reviewed,
 }
 
@@ -69,69 +59,65 @@ impl From<LabelReview> for NornLabelReview {
     }
 }
 
-/// One resolved localized label entry for the requested locale.
+#[doc = " One resolved localized label entry for the requested locale."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornResolvedLabel {
-    /// Human-readable label text in the resolved locale.
+    #[doc = " Human-readable label text in the resolved locale."]
     pub label: String,
-    /// Optional longer description in the resolved locale.
+    #[doc = " Optional longer description in the resolved locale."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Review status of this localized entry.
+    #[doc = " Review status of this localized entry."]
     pub review: NornLabelReview,
-    /// Alternative search/taxonomy aliases for this target in the resolved locale.
+    #[doc = " Alternative search/taxonomy aliases for this target in the resolved locale."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
-    /// 6-form CLDR cardinal plural templates (`zero`, `one`, `two`, `few`, `many`, `other`).
+    #[doc = " 6-form CLDR cardinal plural templates (`zero`, `one`, `two`, `few`, `many`, `other`)."]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plural: BTreeMap<String, String>,
 }
 
-/// One active glossary lock resolved for the requested locale.
+#[doc = " One active glossary lock resolved for the requested locale."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornGlossaryLock {
-    /// Source reference term.
+    #[doc = " Source reference term."]
     pub term: String,
-    /// Lock kind (`"do_not_translate"` or `"fixed"`).
+    #[doc = " Lock kind (`\"do_not_translate\"` or `\"fixed\"`)."]
     pub kind: String,
-    /// Locked rendering for the requested locale (the term itself for `do_not_translate`,
-    /// or the fixed locale translation when specified).
+    #[doc = " Locked rendering for the requested locale (the term itself for `do_not_translate`,"]
+    #[doc = " or the fixed locale translation when specified)."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translation: Option<String>,
-    /// Whether glossary matching is case-sensitive.
+    #[doc = " Whether glossary matching is case-sensitive."]
     pub case_sensitive: bool,
 }
 
-/// Resolved layered label catalog returned by `GET /v1/labels?locale=<bcp47>`.
+#[doc = " Resolved layered label catalog returned by `GET /v1/labels?locale=<bcp47>`."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NornLabelsCatalog {
-    /// Definitions version from which this label catalog was resolved.
+    #[doc = " Definitions version from which this label catalog was resolved."]
     pub definitions_version: u64,
-    /// Requested BCP 47 locale tag in canonical case (`ar-EG`, `zh-Hant-TW`).
+    #[doc = " Requested BCP 47 locale tag in canonical case (`ar-EG`, `zh-Hant-TW`)."]
     pub locale: String,
-    /// Text direction for this locale (`"rtl"` or `"ltr"`).
+    #[doc = " Text direction for this locale (`\"rtl\"` or `\"ltr\"`)."]
     pub direction: String,
-    /// Whether this locale renders right-to-left.
+    #[doc = " Whether this locale renders right-to-left."]
     pub rtl: bool,
-    /// Strong HTTP `ETag` keyed deterministically by `(definitionsVersion, locale)`.
+    #[doc = " Strong HTTP `ETag` keyed deterministically by `(definitionsVersion, locale)`."]
     pub etag: String,
-    /// Resolved definition labels keyed by canonical `LabelTarget::key()`.
+    #[doc = " Resolved definition labels keyed by canonical `LabelTarget::key()`."]
     pub entries: BTreeMap<String, NornResolvedLabel>,
-    /// Resolved inline UI strings keyed by `<namespace>/<contentHash>`.
+    #[doc = " Resolved inline UI strings keyed by `<namespace>/<contentHash>`."]
     pub ui_strings: BTreeMap<String, NornResolvedLabel>,
-    /// Active glossary locks for this catalog.
+    #[doc = " Active glossary locks for this catalog."]
     pub glossary: Vec<NornGlossaryLock>,
-    /// Union of required BCP 47 locale tags declared across installed layers.
+    #[doc = " Union of required BCP 47 locale tags declared across installed layers."]
     pub required_locales: Vec<String>,
 }
 
-/// Compute the deterministic strong HTTP `ETag` for `(definitions_version, locale)`.
-///
-/// The locale is canonically cased first, so every spelling of one tag maps to
-/// one `ETag` and one response body.
 #[must_use]
 pub fn labels_etag(definitions_version: u64, locale: &str) -> String {
     format!(
@@ -140,8 +126,6 @@ pub fn labels_etag(definitions_version: u64, locale: &str) -> String {
     )
 }
 
-/// BCP 47 canonical case: language and extensions lower case, a four-letter
-/// script title case, and a two-letter region upper case.
 #[must_use]
 pub fn canonical_locale(locale: &str) -> String {
     let mut singleton_seen = false;
@@ -164,7 +148,6 @@ pub fn canonical_locale(locale: &str) -> String {
     parts.join("-")
 }
 
-/// Whether an HTTP `If-None-Match` header value matches `etag` (RFC 9110 weak comparison).
 #[must_use]
 pub fn etag_matches(if_none_match: Option<&str>, etag: &str) -> bool {
     let Some(header) = if_none_match else {
@@ -196,7 +179,6 @@ fn strip_weak(tag: &str) -> &str {
         .unwrap_or(tag)
 }
 
-/// Whether `locale` has a right-to-left primary language subtag.
 #[must_use]
 pub fn is_rtl_locale(locale: &str) -> bool {
     let primary = locale.split(['-', '_']).next().unwrap_or_default();
@@ -205,12 +187,115 @@ pub fn is_rtl_locale(locale: &str) -> bool {
         .any(|rtl| primary.eq_ignore_ascii_case(rtl))
 }
 
-/// Resolve the active (or requested) definitions' layered label catalogs for one
-/// BCP 47 locale (`GET /v1/labels?locale=<bcp47>`).
-///
-/// # Errors
-/// Missing/mismatched scope or denied `Operation::ReadDefinitions` authority (403),
-/// missing/invalid BCP 47 `locale` (400), absent definitions version (404), or host failure (500).
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedLabelsTemplate {
+    pub(crate) locale: String,
+    pub(crate) direction: String,
+    pub(crate) rtl: bool,
+    pub(crate) entries: BTreeMap<String, NornResolvedLabel>,
+    pub(crate) ui_strings: BTreeMap<String, NornResolvedLabel>,
+    pub(crate) glossary: Vec<NornGlossaryLock>,
+    pub(crate) required_locales: Vec<String>,
+}
+
+impl ResolvedLabelsTemplate {
+    pub(crate) fn materialize(&self, definitions_version: u64) -> NornLabelsCatalog {
+        NornLabelsCatalog {
+            definitions_version,
+            locale: self.locale.clone(),
+            direction: self.direction.clone(),
+            rtl: self.rtl,
+            etag: labels_etag(definitions_version, &self.locale),
+            entries: self.entries.clone(),
+            ui_strings: self.ui_strings.clone(),
+            glossary: self.glossary.clone(),
+            required_locales: self.required_locales.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum LabelsOutcome {
+    NotModified { etag: String },
+    Catalog(NornLabelsCatalog),
+}
+
+fn version_not_found() -> Refusal {
+    Refusal::new(
+        StatusCode::NOT_FOUND,
+        "defs.version_not_found",
+        "no such definitions version",
+        "the requested version has never been installed",
+    )
+}
+
+pub fn get_labels_conditional<E: SqlEngine>(
+    host: &DevHost<E>,
+    query: &LabelsQuery,
+    actor: Option<&str>,
+    if_none_match: Option<&str>,
+) -> Result<LabelsOutcome, Refusal> {
+    let _epoch = admit_definition_read(
+        host,
+        query.org_id.as_deref(),
+        query.environment_id.as_deref(),
+        actor,
+    )?;
+    let locale = canonical_locale(&query.locale);
+    if locale.is_empty() || !is_valid_locale_tag(&locale) {
+        return Err(Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "labels.invalid_locale",
+            "locale must be a valid BCP 47 language tag",
+            "pass ?locale=<bcp47>, for example ?locale=en or ?locale=ar-EG",
+        ));
+    }
+    let cell = host.cell()?;
+    let reader = cell.owner().read();
+    let active_identity = reader
+        .active_definitions_identity()
+        .map_err(Refusal::host)?;
+    if let Some((active_ver, active_receipt)) = active_identity
+        && query.version.is_none_or(|wanted| wanted == active_ver)
+    {
+        let etag = labels_etag(active_ver, &locale);
+        if etag_matches(if_none_match, &etag) {
+            return Ok(LabelsOutcome::NotModified { etag });
+        }
+        if let Some(pack) = host.compiled_pack_for_receipt(&active_receipt) {
+            if let Some(template) = pack.cached_labels(&locale) {
+                return Ok(LabelsOutcome::Catalog(template.materialize(active_ver)));
+            }
+            let installed = reader
+                .installed_definitions(Some(active_ver))
+                .map_err(Refusal::host)?
+                .ok_or_else(version_not_found)?;
+            let template = resolve_template_from_canonical_set(&installed.canonical_set, &locale)?;
+            let catalog = template.materialize(installed.version);
+            pack.cache_labels(locale, template);
+            return Ok(LabelsOutcome::Catalog(catalog));
+        }
+    } else if query.version.is_none() {
+        return Err(version_not_found());
+    }
+    let installed = reader
+        .installed_definitions(query.version)
+        .map_err(Refusal::host)?
+        .ok_or_else(version_not_found)?;
+    let etag = labels_etag(installed.version, &locale);
+    if etag_matches(if_none_match, &etag) {
+        return Ok(LabelsOutcome::NotModified { etag });
+    }
+    let catalog = resolve_from_canonical_set(installed.version, &installed.canonical_set, &locale)?;
+    Ok(LabelsOutcome::Catalog(catalog))
+}
+
+#[doc = " Resolve the active (or requested) definitions' layered label catalogs for one"]
+#[doc = " BCP 47 locale (`GET /v1/labels?locale=<bcp47>`)."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Missing/mismatched scope or denied `Operation::ReadDefinitions` authority (403),"]
+#[doc = " missing/invalid BCP 47 `locale` (400), absent definitions version (404), or host failure (500)."]
 #[utoipa::path(
     get,
     path = "/v1/labels",
@@ -230,49 +315,27 @@ pub fn get_labels<E: SqlEngine>(
     query: &LabelsQuery,
     actor: Option<&str>,
 ) -> Result<NornLabelsCatalog, Refusal> {
-    let _epoch = admit_definition_read(
-        host,
-        query.org_id.as_deref(),
-        query.environment_id.as_deref(),
-        actor,
-    )?;
-    let locale = canonical_locale(&query.locale);
-    if locale.is_empty() || !is_valid_locale_tag(&locale) {
-        return Err(Refusal::new(
-            StatusCode::BAD_REQUEST,
-            "labels.invalid_locale",
-            "locale must be a valid BCP 47 language tag",
-            "pass ?locale=<bcp47>, for example ?locale=en or ?locale=ar-EG",
-        ));
+    match get_labels_conditional(host, query, actor, None)? {
+        LabelsOutcome::Catalog(catalog) => Ok(catalog),
+        LabelsOutcome::NotModified { .. } => {
+            Err(Refusal::host("unexpected 304 without If-None-Match"))
+        }
     }
-    let installed = host
-        .cell()?
-        .owner()
-        .read()
-        .installed_definitions(query.version)
-        .map_err(Refusal::host)?
-        .ok_or_else(|| {
-            Refusal::new(
-                StatusCode::NOT_FOUND,
-                "defs.version_not_found",
-                "no such definitions version",
-                "the requested version has never been installed",
-            )
-        })?;
-    resolve_from_canonical_set(installed.version, &installed.canonical_set, &locale)
 }
 
-/// Pure resolver over a retained `canonical_set` JSON array, shared by live
-/// routes and unit tests.
-///
-/// # Errors
-/// Returns a host refusal if `canonical_set` is not a JSON array of envelope
-/// objects, or if a `labels` envelope has a missing or malformed payload.
 pub(crate) fn resolve_from_canonical_set(
     definitions_version: u64,
     canonical_set: &str,
     locale: &str,
 ) -> Result<NornLabelsCatalog, Refusal> {
+    let template = resolve_template_from_canonical_set(canonical_set, locale)?;
+    Ok(template.materialize(definitions_version))
+}
+
+pub(crate) fn resolve_template_from_canonical_set(
+    canonical_set: &str,
+    locale: &str,
+) -> Result<ResolvedLabelsTemplate, Refusal> {
     let locale = canonical_locale(locale);
     let locale = locale.as_str();
     let layers = label_layers(canonical_set)?;
@@ -321,8 +384,7 @@ pub(crate) fn resolve_from_canonical_set(
     let glossary = glossary_for(glossary_locks, locale, primary);
 
     let rtl = is_rtl_locale(locale);
-    Ok(NornLabelsCatalog {
-        definitions_version,
+    Ok(ResolvedLabelsTemplate {
         locale: locale.to_owned(),
         direction: if rtl {
             "rtl".to_owned()
@@ -330,7 +392,6 @@ pub(crate) fn resolve_from_canonical_set(
             "ltr".to_owned()
         },
         rtl,
-        etag: labels_etag(definitions_version, locale),
         entries,
         ui_strings,
         glossary,

@@ -1,15 +1,10 @@
-//! Minimal compatibility surface for retired v1 JDM decision-graph helpers.
-
 use std::collections::BTreeMap;
 
 use norn_ir::ArtifactEnvelope;
 
-/// Maximum nesting depth of sub-decision calls.
 pub const MAX_SUB_DECISION_DEPTH: usize = 3;
-/// Maximum sub-decision closure size.
 pub const MAX_SUB_DECISION_CLOSURE: usize = 16;
 
-/// Sub-decision closure handle retained for `norn-checker-wasm` ABI compatibility.
 #[derive(Debug, Clone)]
 pub struct RuleClosure<'a> {
     pub root: &'a ArtifactEnvelope,
@@ -17,7 +12,6 @@ pub struct RuleClosure<'a> {
     pub digest: String,
 }
 
-/// Error returned when resolving a legacy rule sub-decision closure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleClosureError {
     Retired { artifact_id: String },
@@ -38,10 +32,6 @@ impl std::fmt::Display for RuleClosureError {
 
 impl std::error::Error for RuleClosureError {}
 
-/// Legacy `RuleIR` v2 sub-decision closure shim (retired in typed Core v3).
-///
-/// # Errors
-/// Always returns [`RuleClosureError::Retired`].
 pub fn rule_closure<'a>(
     _artifacts: &'a [ArtifactEnvelope],
     _base: &'a [ArtifactEnvelope],

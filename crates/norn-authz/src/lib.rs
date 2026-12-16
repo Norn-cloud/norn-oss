@@ -1,34 +1,3 @@
-//! `norn-authz`: `AccessIR`→Cedar compile/PDP.
-//!
-//! Ring 0 — pure, portable semantic core; see `AGENTS.md` for the allowed and
-//! forbidden dependencies. `cedar-policy` is confined to this crate and is
-//! only ever an authorization engine, never an expression evaluator.
-//!
-//! # Pipeline
-//!
-//! 1. **Schema** ([`AuthzSchema`]): the Norn base fragment
-//!    ([`NORN_BASE_SCHEMA`]) composed with the fragment `norn-projections`
-//!    projects from `EntityIR` v2 + `ActionIR`.
-//! 2. **Compile + admit at T2** ([`compile`]): typed
-//!    [`norn_ir::access::AccessIr`] lowers to Cedar `permit` policies, each
-//!    carrying the mandatory structural scope conjunct, then the set is
-//!    parsed and strictly validated against the schema. Any finding rejects
-//!    the whole document with a stable [`AuthzCode`]. Only compiled policies
-//!    are admitted; there is no entry point for hand-written Cedar.
-//! 3. **Decide** ([`Pdp`]): the AND rule — capability grants
-//!    ([`CapabilityGrant`], compiled to Cedar with exact-match
-//!    semantics) ∧ the Biscuit slot ([`Delegation`]; any token denies until
-//!    Biscuit lands) ∧ the admitted [`ValidatedPolicySet`]. Any error
-//!    denies. The kernel calls it through `norn_kernel::authz`.
-//!
-//! # Where the PDP runs
-//!
-//! In the kernel, on every call: the gateway may pre-check, but the kernel
-//! repeats authorization (retained by 2026-09-25 §16).
-//! The kernel is a `wasm32-unknown-unknown`, synchronous ring-0 crate, so this
-//! crate and `cedar-policy` (default features off) must build for that target;
-//! CI's `wasm32` job builds `norn-authz` for it on every change.
-
 #[cfg(feature = "cedar")]
 pub mod access_analysis;
 #[cfg(feature = "cedar")]
@@ -53,7 +22,6 @@ mod request;
 mod scope_core;
 mod source_acl;
 
-/// The `AccessIR` input types of [`compile`], re-exported from `norn-ir`.
 pub use norn_ir::access;
 
 #[cfg(feature = "cedar")]

@@ -1,8 +1,5 @@
-//! Diagnostic code lookup and honest live law classification for `norn check` and `norn explain`.
-
 use serde_json::{Value, json};
 
-/// Typed per-law runtime enforcement and proof record from `norn_checker_wasm::law_honesty_json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LawHonestyEntry {
     pub(crate) artifact_id: String,
@@ -11,7 +8,6 @@ pub(crate) struct LawHonestyEntry {
     pub(crate) proof: String,
     pub(crate) evidence_digest: Option<String>,
     pub(crate) reason: Option<String>,
-    /// `GRADE-1` grade and its reason, from `norn_checker_wasm::rule_grades_json`.
     pub(crate) grade: Option<String>,
 }
 
@@ -37,7 +33,6 @@ impl LawHonestyEntry {
     }
 }
 
-/// Returns `true` when `token` looks like a diagnostic code (dotted checker code or `NORN-*`).
 pub(crate) fn looks_like_diagnostic_code(token: &str) -> bool {
     !token.is_empty() && (token.contains('.') || token.starts_with("NORN-"))
 }
@@ -86,7 +81,6 @@ fn render_diagnostic_text(value: &Value) -> String {
     lines.join("\n")
 }
 
-/// Looks up `code` in the checker registry (and `NORN-*` authoring profile) and returns `(fix, no_fix)`.
 pub(crate) fn lookup_diagnostic_advice(code: &str) -> (Option<String>, Option<String>) {
     if code.is_empty() {
         return (None, None);
@@ -109,8 +103,6 @@ pub(crate) fn lookup_diagnostic_advice(code: &str) -> (Option<String>, Option<St
     (non_empty("fix"), non_empty("no_fix"))
 }
 
-/// Classifies candidate artifacts with `LAW-HONESTY-1` and full checker context
-/// (`base`, `registry`, `tenant`); `None` when the set cannot be classified.
 pub(crate) fn load_candidate_law_honesty_with_context(
     artifacts_json: &str,
     context_json: &str,
@@ -126,7 +118,6 @@ pub(crate) fn load_candidate_law_honesty_with_context(
         .ok()
 }
 
-/// Looks up `code` in the checker registry (and `NORN-*` authoring profile) and renders text or JSON.
 pub(crate) fn execute_diagnostic(code: &str, format: &str) -> Result<(String, bool), String> {
     let raw = norn_checker_wasm::explain_code_json(code);
     let mut value: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;

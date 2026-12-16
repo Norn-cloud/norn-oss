@@ -1,5 +1,3 @@
-//! Always-on cell-scoped invariant enforcement.
-
 use crate::engine::{SqlEngine, params};
 use crate::read::to_u64;
 use crate::system::{DEFINITION_ACTIVE, DEFINITION_VERSION, RECEIPT};

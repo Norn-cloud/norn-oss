@@ -82,7 +82,6 @@ fn backpressure_drops_without_blocking_and_sampling_works() -> Result<(), Teleme
 
 fn dau_wau_fixture() -> [TelemetryRecord; 9] {
     [
-        // Day 0 (Week 0) in org_alpha/prod: s1, s2 (3 events)
         TelemetryRecord::new(1_000, TelemetryKind::ViewOpen, "org_alpha", "prod", "s1"),
         TelemetryRecord::new(
             2_000,
@@ -92,7 +91,6 @@ fn dau_wau_fixture() -> [TelemetryRecord; 9] {
             "s1",
         ),
         TelemetryRecord::new(3_000, TelemetryKind::ViewOpen, "org_alpha", "prod", "s2"),
-        // Day 1 (Week 0) in org_alpha/prod: s2, s3 -> Week 0 WAU = {s1, s2, s3} = 3
         TelemetryRecord::new(
             DAY_MS.saturating_add(500),
             TelemetryKind::ViewOpen,
@@ -107,7 +105,6 @@ fn dau_wau_fixture() -> [TelemetryRecord; 9] {
             "prod",
             "s3",
         ),
-        // Day 7 (Week 1) in org_alpha/prod: s4 -> Week 1 WAU = 1
         TelemetryRecord::new(
             WEEK_MS.saturating_add(1_000),
             TelemetryKind::ViewOpen,
@@ -115,7 +112,6 @@ fn dau_wau_fixture() -> [TelemetryRecord; 9] {
             "prod",
             "s4",
         ),
-        // Cross-env noise in org_alpha/staging (must be filtered out of prod!)
         TelemetryRecord::new(
             1_500,
             TelemetryKind::ViewOpen,
@@ -123,7 +119,6 @@ fn dau_wau_fixture() -> [TelemetryRecord; 9] {
             "staging",
             "s_stg",
         ),
-        // Cross-tenant noise in org_beta/prod (must be filtered out of org_alpha!)
         TelemetryRecord::new(
             1_800,
             TelemetryKind::ViewOpen,
@@ -266,7 +261,6 @@ fn emit_latency_fixture(sink: &TelemetryParquetSink) {
         ),
         EmitOutcome::Enqueued
     );
-    // Cross-tenant outlier that must remain invisible to org_alpha/prod.
     assert_eq!(
         sink.emit(
             TelemetryRecord::new(
@@ -331,7 +325,6 @@ async fn approval_and_refusal_latency_quantiles_view() -> Result<(), TelemetryEr
 }
 
 fn emit_funnel_fixture(sink: &TelemetryParquetSink) {
-    // view.invoices: 4 sessions open, 3 convert downstream (s1..s3), s4 acted before opening.
     for (sess, open_ts) in [
         ("s1", 1_000_u64),
         ("s2", 2_000),
@@ -367,7 +360,6 @@ fn emit_funnel_fixture(sink: &TelemetryParquetSink) {
             EmitOutcome::Enqueued
         );
     }
-    // view.legacy_report: opened by 3 sessions in org_alpha/prod with zero downstream actions.
     for (sess, open_ts) in [("s1", 1_000_u64), ("s2", 2_000), ("s3", 3_000)] {
         assert_eq!(
             sink.emit(
@@ -377,7 +369,6 @@ fn emit_funnel_fixture(sink: &TelemetryParquetSink) {
             EmitOutcome::Enqueued
         );
     }
-    // Cross-tenant action on view.legacy_report in org_beta/prod must NOT rescue org_alpha.
     assert_eq!(
         sink.emit(
             TelemetryRecord::new(
@@ -392,7 +383,6 @@ fn emit_funnel_fixture(sink: &TelemetryParquetSink) {
         ),
         EmitOutcome::Enqueued
     );
-    // view.settings: 2 sessions open, both convert (100% conversion).
     for (sess, ts) in [("s1", 1_000_u64), ("s2", 2_000)] {
         assert_eq!(
             sink.emit(
@@ -569,7 +559,6 @@ fn struct_literal_file_prefix_cannot_traverse_outside_output_dir() -> Result<(),
     );
     assert_eq!(fallback_worker.drain_and_flush_sync()?, 1);
 
-    // No parquet files may be written in the parent directory.
     let has_parent_parquet = std::fs::read_dir(parent.path())?
         .filter_map(Result::ok)
         .any(|entry| {

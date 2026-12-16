@@ -1,20 +1,12 @@
-//! Column domains split into atoms: disjoint value classes that every pattern
-//! of the column either covers whole or misses whole.
-//!
-//! A numeric column splits its domain into elementary intervals at every
-//! pattern bound, an enum column has one atom per declared variant, and a text
-//! column has one atom per literal plus one for every other string that fits.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::idx::{ArmId, Idx};
 use norn_ir::v2::matching::{MatchTable, Pat};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 
-use crate::decimal::{Round, format_units, midpoint, to_units, to_units_exact};
-use crate::{MatchError, Value};
+use crate::decimal::{Round, format_units, midpoint, rescale_exact, to_units, to_units_exact};
+use crate::{MatchError, MatchScrutinee, Value};
 
-/// A set of atoms: sorted, disjoint, non-adjacent inclusive index ranges.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct AtomSet(Vec<(u32, u32)>);
 
@@ -27,13 +19,11 @@ impl AtomSet {
         }
     }
 
-    /// Every atom of a domain with `len` atoms.
     pub(crate) fn full(len: u32) -> Self {
         len.checked_sub(1)
             .map_or_else(Self::default, |last| Self::range(0, last))
     }
 
-    /// The set of `atoms`, given in ascending order.
     pub(crate) fn from_atoms(atoms: impl IntoIterator<Item = u32>) -> Self {
         let mut ranges: Vec<(u32, u32)> = Vec::new();
         for atom in atoms {
@@ -94,11 +84,41 @@ impl AtomSet {
         true
     }
 
+    pub(crate) fn ranges(&self) -> &[(u32, u32)] {
+        &self.0
+    }
+
     pub(crate) fn union(&self, other: &Self) -> Self {
-        let mut atoms: Vec<u32> = self.atoms().chain(other.atoms()).collect();
-        atoms.sort_unstable();
-        atoms.dedup();
-        Self::from_atoms(atoms)
+        let mut out: Vec<(u32, u32)> =
+            Vec::with_capacity(self.0.len().saturating_add(other.0.len()));
+        let (mut i, mut j) = (0_usize, 0_usize);
+        let push_range = |out: &mut Vec<(u32, u32)>, range: (u32, u32)| {
+            if let Some(last) = out.last_mut()
+                && range.0 <= last.1.saturating_add(1)
+            {
+                if range.1 > last.1 {
+                    last.1 = range.1;
+                }
+            } else {
+                out.push(range);
+            }
+        };
+        while let (Some(&a), Some(&b)) = (self.0.get(i), other.0.get(j)) {
+            if a.0 <= b.0 {
+                push_range(&mut out, a);
+                i = i.saturating_add(1);
+            } else {
+                push_range(&mut out, b);
+                j = j.saturating_add(1);
+            }
+        }
+        for &a in self.0.get(i..).unwrap_or(&[]) {
+            push_range(&mut out, a);
+        }
+        for &b in other.0.get(j..).unwrap_or(&[]) {
+            push_range(&mut out, b);
+        }
+        Self(out)
     }
 
     fn shifted(&self) -> Self {
@@ -111,27 +131,26 @@ impl AtomSet {
     }
 }
 
-/// One column's atoms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Dom {
-    /// `false` then `true`.
     Bool,
-    /// Elementary `i64` intervals covering `lo..=hi`, stored as strictly
-    /// increasing inclusive upper bounds `ends` (`ends[0]` starts at `lo`,
-    /// `ends[i]` starts at `ends[i - 1] + 1`).
-    Int { lo: i64, hi: i64, ends: Vec<i64> },
-    /// Elementary decimal/quantity unit intervals in ascending order.
-    Num { scale: u8, atoms: Vec<(i128, i128)> },
-    /// Declared variants in ascending order.
+    Int {
+        lo: i64,
+        hi: i64,
+        ends: Vec<i64>,
+    },
+    Num {
+        scale: u8,
+        lo: i128,
+        hi: i128,
+        ends: Vec<i128>,
+    },
     Enum(Vec<String>),
-    /// Pattern literals that fit in ascending order, then `fresh`, a string
-    /// no literal names, when one fits.
     Text {
         lits: Vec<String>,
         fresh: Option<String>,
         max_bytes: u32,
     },
-    /// Absent, then the inner atoms.
     Opt(Box<Dom>),
 }
 
@@ -144,12 +163,11 @@ fn index(found: Result<usize, usize>) -> Option<u32> {
 }
 
 impl Dom {
-    /// The number of atoms.
     pub(crate) fn len(&self) -> u32 {
         match self {
             Self::Bool => 2,
             Self::Int { ends, .. } => count(ends.len()),
-            Self::Num { atoms, .. } => count(atoms.len()),
+            Self::Num { ends, .. } => count(ends.len()),
             Self::Enum(values) => count(values.len()),
             Self::Text { lits, fresh, .. } => {
                 count(lits.len()).saturating_add(u32::from(fresh.is_some()))
@@ -158,8 +176,6 @@ impl Dom {
         }
     }
 
-    /// The atoms `pat` matches. A pattern the column type does not admit
-    /// matches nothing ([`build`] rejects those first).
     pub(crate) fn set(&self, pat: &Pat) -> AtomSet {
         match (self, pat) {
             (_, Pat::Wild) => AtomSet::full(self.len()),
@@ -185,12 +201,33 @@ impl Dom {
                     Some(_) | None => AtomSet::default(),
                 }
             }
-            (Self::Num { scale, atoms }, Pat::DecInterval { .. }) => {
+            (
+                Self::Num {
+                    scale,
+                    lo: dom_lo,
+                    hi: dom_hi,
+                    ends,
+                },
+                Pat::DecInterval { .. },
+            ) => {
                 let Some((lo, hi)) = dec_pat_bounds(*scale, pat) else {
                     return AtomSet::default();
                 };
-                let first = atoms.partition_point(|atom| atom.0 < lo);
-                let end = atoms.partition_point(|atom| atom.1 <= hi);
+                if ends.is_empty() || lo > hi || hi < *dom_lo || lo > *dom_hi {
+                    return AtomSet::default();
+                }
+                let mut first = ends.partition_point(|end| *end < lo);
+                if first < ends.len() {
+                    let start = first
+                        .checked_sub(1)
+                        .and_then(|prev| ends.get(prev))
+                        .and_then(|prev_end| prev_end.checked_add(1))
+                        .unwrap_or(*dom_lo);
+                    if start < lo {
+                        first = first.saturating_add(1);
+                    }
+                }
+                let end = ends.partition_point(|end| *end <= hi);
                 match end.checked_sub(1) {
                     Some(last) if first <= last => AtomSet::range(count(first), count(last)),
                     Some(_) | None => AtomSet::default(),
@@ -225,8 +262,6 @@ impl Dom {
         }
     }
 
-    /// The atom holding `value`, or `None` when the value is outside the
-    /// column's domain or of another type.
     pub(crate) fn atom_of(&self, value: &Value) -> Option<u32> {
         match (self, value) {
             (Self::Bool, Value::Bool(flag)) => Some(u32::from(*flag)),
@@ -237,11 +272,21 @@ impl Dom {
                 let at = ends.partition_point(|end| *end < *int);
                 (at < ends.len()).then(|| count(at))
             }
-            (Self::Num { scale, atoms }, Value::Decimal(literal)) => {
+            (
+                Self::Num {
+                    scale,
+                    lo,
+                    hi,
+                    ends,
+                },
+                Value::Decimal(literal),
+            ) => {
                 let units = to_units_exact(literal.as_str(), *scale)?;
-                let at = atoms.partition_point(|atom| atom.1 < units);
-                let atom = atoms.get(at)?;
-                (atom.0 <= units).then(|| count(at))
+                if units < *lo || units > *hi || ends.is_empty() {
+                    return None;
+                }
+                let at = ends.partition_point(|end| *end < units);
+                (at < ends.len()).then(|| count(at))
             }
             (Self::Enum(values), Value::Enum(name)) => index(values.binary_search(name)),
             (
@@ -278,7 +323,144 @@ impl Dom {
         }
     }
 
-    /// A concrete, replayable pattern naming one value of `atom`.
+    pub(crate) fn atom_of_scrutinee(&self, value: &MatchScrutinee<'_>) -> Option<u32> {
+        match (self, value) {
+            (Self::Bool, MatchScrutinee::Bool(flag)) => Some(u32::from(*flag)),
+            (Self::Int { lo, hi, ends }, MatchScrutinee::Int(int)) => {
+                if *int < *lo || *int > *hi || ends.is_empty() {
+                    return None;
+                }
+                let at = ends.partition_point(|end| *end < *int);
+                (at < ends.len()).then(|| count(at))
+            }
+            (
+                Self::Num {
+                    scale,
+                    lo,
+                    hi,
+                    ends,
+                },
+                MatchScrutinee::Dec(mantissa, value_scale),
+            ) => {
+                let units = rescale_exact(*mantissa, *value_scale, *scale)?;
+                if units < *lo || units > *hi || ends.is_empty() {
+                    return None;
+                }
+                let at = ends.partition_point(|end| *end < units);
+                (at < ends.len()).then(|| count(at))
+            }
+            (Self::Enum(values), MatchScrutinee::Enum(name)) => {
+                index(values.binary_search_by(|entry| entry.as_str().cmp(name)))
+            }
+            (
+                Self::Text {
+                    lits,
+                    fresh,
+                    max_bytes,
+                },
+                MatchScrutinee::Text(text),
+            ) => {
+                if !usize::try_from(*max_bytes).is_ok_and(|max| text.len() <= max) {
+                    return None;
+                }
+                index(lits.binary_search_by(|entry| entry.as_str().cmp(text)))
+                    .or_else(|| fresh.as_ref().map(|_| count(lits.len())))
+            }
+            (Self::Opt(_), MatchScrutinee::Absent) => Some(0),
+            (Self::Opt(inner), MatchScrutinee::Present(inner_val)) => {
+                inner.atom_of_scrutinee(inner_val)?.checked_add(1)
+            }
+            (
+                Self::Bool
+                | Self::Int { .. }
+                | Self::Num { .. }
+                | Self::Enum(_)
+                | Self::Text { .. }
+                | Self::Opt(_),
+                MatchScrutinee::Bool(_)
+                | MatchScrutinee::Int(_)
+                | MatchScrutinee::Dec(_, _)
+                | MatchScrutinee::Enum(_)
+                | MatchScrutinee::Text(_)
+                | MatchScrutinee::Absent
+                | MatchScrutinee::Present(_),
+            ) => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn atom_of_bool(&self, flag: bool) -> Option<u32> {
+        matches!(self, Self::Bool).then(|| u32::from(flag))
+    }
+
+    #[inline]
+    pub(crate) fn atom_of_int(&self, int: i64) -> Option<u32> {
+        let Self::Int { lo, hi, ends } = self else {
+            return None;
+        };
+        if int < *lo || int > *hi || ends.is_empty() {
+            return None;
+        }
+        let at = ends.partition_point(|end| *end < int);
+        (at < ends.len()).then(|| count(at))
+    }
+
+    #[inline]
+    pub(crate) fn atom_of_dec(&self, mantissa: i128, value_scale: u8) -> Option<u32> {
+        let Self::Num {
+            scale,
+            lo,
+            hi,
+            ends,
+        } = self
+        else {
+            return None;
+        };
+        let units = rescale_exact(mantissa, value_scale, *scale)?;
+        if units < *lo || units > *hi || ends.is_empty() {
+            return None;
+        }
+        let at = ends.partition_point(|end| *end < units);
+        (at < ends.len()).then(|| count(at))
+    }
+
+    #[inline]
+    pub(crate) fn atom_of_enum(&self, name: &str) -> Option<u32> {
+        let Self::Enum(values) = self else {
+            return None;
+        };
+        index(values.binary_search_by(|entry| entry.as_str().cmp(name)))
+    }
+
+    #[inline]
+    pub(crate) fn atom_of_text(&self, text: &str) -> Option<u32> {
+        let Self::Text {
+            lits,
+            fresh,
+            max_bytes,
+        } = self
+        else {
+            return None;
+        };
+        if !usize::try_from(*max_bytes).is_ok_and(|max| text.len() <= max) {
+            return None;
+        }
+        index(lits.binary_search_by(|entry| entry.as_str().cmp(text)))
+            .or_else(|| fresh.as_ref().map(|_| count(lits.len())))
+    }
+
+    #[inline]
+    pub(crate) fn opt_inner(&self) -> Option<&Self> {
+        match self {
+            Self::Opt(inner) => Some(inner),
+            Self::Bool
+            | Self::Int { .. }
+            | Self::Num { .. }
+            | Self::Enum(_)
+            | Self::Text { .. } => None,
+        }
+    }
+
     pub(crate) fn witness(&self, atom: u32) -> Pat {
         let at = usize::try_from(atom).unwrap_or(usize::MAX);
         match self {
@@ -296,8 +478,15 @@ impl Dom {
                     hi: point,
                 })
             }),
-            Self::Num { scale, atoms } => atoms.get(at).map_or(Pat::Wild, |range| {
-                let point = midpoint(range.0, range.1);
+            Self::Num {
+                scale, lo, ends, ..
+            } => ends.get(at).map_or(Pat::Wild, |end| {
+                let start = at
+                    .checked_sub(1)
+                    .and_then(|prev| ends.get(prev))
+                    .and_then(|prev_end| prev_end.checked_add(1))
+                    .unwrap_or(*lo);
+                let point = midpoint(start, *end);
                 Pat::DecInterval {
                     scale: *scale,
                     lo: format_units(point, *scale),
@@ -323,7 +512,6 @@ impl Dom {
     }
 }
 
-/// A decimal pattern's inclusive bounds in column units.
 fn dec_pat_bounds(scale: u8, pat: &Pat) -> Option<(i128, i128)> {
     match pat {
         Pat::DecInterval { lo, hi, .. } => Some((
@@ -340,7 +528,6 @@ fn dec_pat_bounds(scale: u8, pat: &Pat) -> Option<(i128, i128)> {
     }
 }
 
-/// Elementary `i64` intervals of `[lo, hi]` split at every bound of `patterns`.
 fn split_int(lo: i64, hi: i64, patterns: &[(ArmId, &Pat)]) -> Dom {
     if lo > hi {
         return Dom::Int {
@@ -372,8 +559,15 @@ fn split_int(lo: i64, hi: i64, patterns: &[(ArmId, &Pat)]) -> Dom {
     Dom::Int { lo, hi, ends }
 }
 
-/// Elementary decimal intervals of `[lo, hi]` split at every bound of `patterns`.
 fn split_dec(scale: u8, (lo, hi): (i128, i128), patterns: &[(ArmId, &Pat)]) -> Dom {
+    if lo > hi {
+        return Dom::Num {
+            scale,
+            lo,
+            hi,
+            ends: Vec::new(),
+        };
+    }
     let mut starts = BTreeSet::from([lo]);
     for (_, pat) in patterns {
         let Some((from, to)) = dec_pat_bounds(scale, pat) else {
@@ -387,20 +581,21 @@ fn split_dec(scale: u8, (lo, hi): (i128, i128), patterns: &[(ArmId, &Pat)]) -> D
             }
         }
     }
-    let atoms = if lo > hi {
-        Vec::new()
-    } else {
-        let mut ends = starts.iter().skip(1).map(|start| start.checked_sub(1));
-        starts
-            .iter()
-            .map(|start| (*start, ends.next().flatten().unwrap_or(hi)))
-            .collect()
-    };
-    Dom::Num { scale, atoms }
+    let mut ends = Vec::with_capacity(starts.len());
+    for next_start in starts.iter().skip(1) {
+        if let Some(end) = next_start.checked_sub(1) {
+            ends.push(end);
+        }
+    }
+    ends.push(hi);
+    Dom::Num {
+        scale,
+        lo,
+        hi,
+        ends,
+    }
 }
 
-/// The `index`-th string in shortlex order over the 128 ASCII bytes, rotated
-/// so that `a` comes first.
 fn shortlex(index: usize) -> String {
     let mut rest = index;
     let mut bytes = Vec::new();
@@ -418,8 +613,6 @@ fn shortlex(index: usize) -> String {
     String::from_utf8(bytes).unwrap_or_default()
 }
 
-/// A string of at most `max_bytes` bytes that no literal names. `Ok(None)`
-/// when the literals name every such string.
 fn fresh_text(
     lits: &[String],
     max_bytes: u32,
@@ -450,8 +643,6 @@ fn decimal_bounds(ty: &DecimalTy, column: usize) -> Result<(u8, (i128, i128)), M
         .ok_or(MatchError::BadDecimal { column })
 }
 
-/// The atoms of `column` of type `ty` under `patterns`, after checking that
-/// the type admits every pattern.
 fn build(ty: &CoreType, patterns: &[(ArmId, &Pat)], column: usize) -> Result<Dom, MatchError> {
     let decimal = |scale: u8, range| {
         for (arm, pat) in patterns {
@@ -586,7 +777,6 @@ fn admit(
         })
 }
 
-/// A table as atoms: each column's domain and each arm's atom set per column.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Matrix {
     pub(crate) doms: Vec<Dom>,
@@ -594,7 +784,6 @@ pub(crate) struct Matrix {
     pub(crate) guarded: Vec<bool>,
 }
 
-/// The arm at position `at`.
 pub(crate) fn arm_id(at: usize) -> ArmId {
     ArmId::from_raw(u32::try_from(at).unwrap_or(u32::MAX))
 }
@@ -638,7 +827,6 @@ impl Matrix {
         })
     }
 
-    /// Every atom of every column.
     pub(crate) fn full(&self) -> Vec<AtomSet> {
         self.doms
             .iter()
@@ -646,7 +834,6 @@ impl Matrix {
             .collect()
     }
 
-    /// One atom per column as concrete patterns.
     pub(crate) fn witness(&self, atoms: &[u32]) -> Vec<Pat> {
         self.doms
             .iter()

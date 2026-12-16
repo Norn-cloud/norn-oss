@@ -1,33 +1,3 @@
-//! Pre-execution static SQL AST validator and query-history SQL miner.
-//!
-//! Operates directly on the `sqlparser` AST re-exported through `DataFusion`
-//! (`datafusion::sql::sqlparser`) so unsafe or semantically invalid SQL is
-//! refused *before* any query reaches a warehouse or `DataFusion` executor:
-//!
-//! - Blocks DML/DDL/admin statements (`INSERT`, `UPDATE`, `DELETE`, `MERGE`,
-//!   `CREATE`, `DROP`, `ALTER`, `TRUNCATE`, `COPY`, `LOCK`, etc.), locking
-//!   clauses (`FOR UPDATE` / `FOR SHARE`), `SELECT ... INTO`, and
-//!   side-effecting functions.
-//! - Validates referenced table and column names against a profiled
-//!   [`CatalogKeyProfile`] with deterministic Levenshtein closest-match
-//!   suggestions.
-//! - Detects repeating-key fan-out (`SUM`/`AVG`/`COUNT` over a repeating join
-//!   key unless the multiplying side's unique key is grouped/pinned or the
-//!   aggregate is `COUNT(DISTINCT ...)`), multi-branch converging `1:N` chasm
-//!   traps, mixed-currency / mixed-unit aggregation without `GROUP BY` or
-//!   filter pinning, marked PII column leakage across predicate, grouping,
-//!   ordering, join, qualify, and window clauses (`WHERE`, `JOIN ON`,
-//!   `GROUP BY` including positional `GROUP BY 1` and `GROUP BY ALL`, `HAVING`,
-//!   `ORDER BY`, `QUALIFY`, `FILTER (WHERE ...)`, and window
-//!   `PARTITION BY`/`ORDER BY`; direct row projection `SELECT email` is
-//!   intentionally permitted for downstream masking/redaction), and Local
-//!   Closed-World Assumption (`SILENT_CWA_OVER_OPEN`) violations
-//!   (`COUNT`/`SUM`/`NOT EXISTS`/`NOT IN` over open or stale slices, including
-//!   through CTEs and derived subqueries).
-//! - Mines historical `SELECT` batches to extract observed join predicates,
-//!   observed filter predicates, and candidate metric/view proposals (every
-//!   proposal tagged [`ProposalStatus::SuggestedNotAdmitted`]).
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::ControlFlow;
@@ -48,7 +18,6 @@ type JoinEdgeColumns = BTreeMap<(String, String), (BTreeSet<String>, BTreeSet<St
 type CteTableMap = BTreeMap<String, BTreeSet<String>>;
 type AliasColumnSetMap = BTreeMap<String, BTreeSet<String>>;
 
-/// Side-effecting or external-IO SQL functions refused by the static guard.
 const FORBIDDEN_SIDE_EFFECT_FUNCTIONS: &[&str] = &[
     "attach",
     "copy_to",
@@ -81,35 +50,26 @@ const FORBIDDEN_SIDE_EFFECT_FUNCTIONS: &[&str] = &[
     "xp_cmdshell",
 ];
 
-/// Completeness state of a table slice for Local Closed-World Assumption (LCWA) checks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SliceCompleteness {
-    /// Complete snapshot where closed-world aggregation and negation are valid.
     #[default]
     Closed,
-    /// Open-world or partially ingested slice where missing rows do not prove absence.
     Open {
-        /// Human-readable reason the slice is open.
         reason: String,
     },
-    /// Slice whose freshness exceeded its declared maximum age.
     Stale {
-        /// Measured slice age in milliseconds.
         age_ms: u64,
-        /// Maximum admitted age in milliseconds.
         max_age_ms: u64,
     },
 }
 
 impl SliceCompleteness {
-    /// True when closed-world assumptions (`COUNT`, `SUM`, `NOT EXISTS`) are unsound.
     #[must_use]
     pub const fn is_open_or_stale(&self) -> bool {
         matches!(self, Self::Open { .. } | Self::Stale { .. })
     }
 
-    /// Short human-readable label describing the slice completeness state.
     #[must_use]
     pub const fn label(&self) -> &'static str {
         match self {
@@ -120,43 +80,25 @@ impl SliceCompleteness {
     }
 }
 
-/// Currency or physical unit contract attached to a numeric column.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UnitAnnotation {
-    /// Every row shares one fixed currency or unit code (e.g. `"USD"`, `"kg"`).
-    Fixed {
-        /// Fixed currency/unit identifier.
-        code: String,
-    },
-    /// Currency or unit varies per row and is stored in a sibling column.
-    ColumnScoped {
-        /// Sibling column holding the row's currency or unit code.
-        unit_column: String,
-    },
+    Fixed { code: String },
+    ColumnScoped { unit_column: String },
 }
 
-/// Profiled column metadata used by the static SQL validator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColumnProfile {
-    /// Native column name.
     pub name: String,
-    /// True when this column is (part of) the table's primary key.
     pub is_primary_key: bool,
-    /// True when values in this column are unique within the table.
     pub is_unique: bool,
-    /// True when nulls may occur.
     pub nullable: bool,
-    /// Currency annotation for monetary columns.
     pub currency: Option<UnitAnnotation>,
-    /// Physical unit annotation for quantity columns.
     pub unit: Option<UnitAnnotation>,
-    /// Declared PII / sensitivity markings (non-empty forbids `GROUP BY`/`WHERE` leakage).
     pub pii_markings: Vec<String>,
 }
 
 impl ColumnProfile {
-    /// Create a unique primary-key column profile.
     #[must_use]
     pub fn primary_key(name: impl Into<String>) -> Self {
         Self {
@@ -170,7 +112,6 @@ impl ColumnProfile {
         }
     }
 
-    /// Create a non-unique attribute column profile.
     #[must_use]
     pub fn attribute(name: impl Into<String>) -> Self {
         Self {
@@ -184,14 +125,12 @@ impl ColumnProfile {
         }
     }
 
-    /// Set whether values in this column are unique.
     #[must_use]
     pub const fn with_unique(mut self, is_unique: bool) -> Self {
         self.is_unique = is_unique;
         self
     }
 
-    /// Attach a row-scoped sibling currency column (requires `GROUP BY` or filter pin).
     #[must_use]
     pub fn with_currency_column(mut self, currency_col: impl Into<String>) -> Self {
         self.currency = Some(UnitAnnotation::ColumnScoped {
@@ -200,14 +139,12 @@ impl ColumnProfile {
         self
     }
 
-    /// Attach a fixed currency code.
     #[must_use]
     pub fn with_fixed_currency(mut self, code: impl Into<String>) -> Self {
         self.currency = Some(UnitAnnotation::Fixed { code: code.into() });
         self
     }
 
-    /// Attach a row-scoped sibling physical-unit column (requires `GROUP BY` or filter pin).
     #[must_use]
     pub fn with_unit_column(mut self, unit_col: impl Into<String>) -> Self {
         self.unit = Some(UnitAnnotation::ColumnScoped {
@@ -216,7 +153,6 @@ impl ColumnProfile {
         self
     }
 
-    /// Attach a PII / sensitivity marking to this column.
     #[must_use]
     pub fn with_pii_marking(mut self, marking: impl Into<String>) -> Self {
         self.pii_markings.push(marking.into());
@@ -224,21 +160,15 @@ impl ColumnProfile {
     }
 }
 
-/// Profiled table metadata (keys, columns, and LCWA slice completeness).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableKeyProfile {
-    /// Canonical table name.
     pub name: String,
-    /// Primary-key columns, in tuple order.
     pub primary_key: Vec<String>,
-    /// Columns indexed by lowercase normalized name.
     pub columns: BTreeMap<String, ColumnProfile>,
-    /// Slice completeness state for LCWA enforcement.
     pub slice_completeness: SliceCompleteness,
 }
 
 impl TableKeyProfile {
-    /// Construct a closed-world table profile from a list of column profiles.
     #[must_use]
     pub fn new(name: impl Into<String>, columns: Vec<ColumnProfile>) -> Self {
         let mut primary_key = Vec::new();
@@ -257,21 +187,17 @@ impl TableKeyProfile {
         }
     }
 
-    /// Set the slice completeness state (`Closed`, `Open`, or `Stale`).
     #[must_use]
     pub fn with_slice_completeness(mut self, completeness: SliceCompleteness) -> Self {
         self.slice_completeness = completeness;
         self
     }
 
-    /// Look up a column case-insensitively.
     #[must_use]
     pub fn column(&self, name: &str) -> Option<&ColumnProfile> {
         self.columns.get(&name.to_ascii_lowercase())
     }
 
-    /// True if `cols` uniquely identify a row in this table (either any single
-    /// column is unique, or the column set covers the entire declared primary key).
     #[must_use]
     pub fn is_unique_key_set(&self, cols: &BTreeSet<String>) -> bool {
         if cols.is_empty() {
@@ -288,39 +214,32 @@ impl TableKeyProfile {
     }
 }
 
-/// Catalog of profiled tables and key uniqueness metadata used by [`validate_sql_static`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogKeyProfile {
-    /// Tables indexed by lowercase normalized table name.
     pub tables: BTreeMap<String, TableKeyProfile>,
 }
 
 impl CatalogKeyProfile {
-    /// Create an empty catalog profile.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Register a table profile (replacing any prior entry with the same name).
     pub fn add_table(&mut self, table: TableKeyProfile) {
         self.tables.insert(table.name.to_ascii_lowercase(), table);
     }
 
-    /// Look up a table profile case-insensitively.
     #[must_use]
     pub fn table(&self, name: &str) -> Option<&TableKeyProfile> {
         self.tables.get(&name.to_ascii_lowercase())
     }
 
-    /// Suggest the closest matching table name in the catalog, if within edit distance.
     #[must_use]
     pub fn closest_table_suggestion(&self, unknown: &str) -> Option<String> {
         let candidates: Vec<&str> = self.tables.values().map(|t| t.name.as_str()).collect();
         closest_match(unknown, &candidates)
     }
 
-    /// Suggest the closest matching column name across the given catalog tables.
     #[must_use]
     pub fn closest_column_suggestion(&self, unknown: &str, tables: &[&str]) -> Option<String> {
         let mut candidates = Vec::new();
@@ -335,49 +254,31 @@ impl CatalogKeyProfile {
     }
 }
 
-/// Severity of a static SQL guard finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SqlGuardSeverity {
-    /// Query must be refused before execution.
     Error,
-    /// Advisory warning that does not by itself block execution.
     Warning,
 }
 
-/// Stable machine-readable code for every static SQL guard refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum SqlGuardCode {
-    /// Empty query or SQL syntax parse error.
     ParseError,
-    /// Multiple SQL statements in one submission.
     MultipleStatements,
-    /// DML, DDL, or administrative statement (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, `CREATE`, `DROP`, `COPY`, `LOCK`, etc.).
     NonReadOnlyStatement,
-    /// Locking clause (`FOR UPDATE`, `FOR SHARE`) inside a `SELECT`.
     LockingClause,
-    /// Side-effecting or external-IO SQL function call.
     SideEffectFunction,
-    /// Referenced table or alias does not exist in the profiled catalog.
     UnknownTable,
-    /// Referenced column does not exist in the in-scope catalog tables.
     UnknownColumn,
-    /// Aggregate (`SUM`/`AVG`/`COUNT`) over a repeating join key without grouping or pinning.
     RepeatingKeyFanOut,
-    /// Two or more independent `1:N` branches converge on the same hub table in one `SELECT`.
     ChasmTrap,
-    /// Aggregating a row-scoped monetary amount without `GROUP BY` or filter on its currency column.
     MixedCurrencyAggregation,
-    /// Aggregating a row-scoped quantity without `GROUP BY` or filter on its unit column.
     MixedUnitAggregation,
-    /// Grouping or filtering by a column carrying PII markings.
     PiiGroupByOrWhereLeakage,
-    /// Local Closed-World Assumption violation (`COUNT`/`SUM`/`NOT EXISTS` over an open or stale slice).
     SilentCwaOverOpen,
 }
 
 impl SqlGuardCode {
-    /// Stable string code representation.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -398,30 +299,21 @@ impl SqlGuardCode {
     }
 }
 
-/// One static SQL validation finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SqlGuardFinding {
-    /// Machine-readable diagnostic code.
     pub code: SqlGuardCode,
-    /// Finding severity.
     pub severity: SqlGuardSeverity,
-    /// Human-readable explanation.
     pub message: String,
-    /// Optional closest-match suggestion (for unknown table/column names).
     pub suggestion: Option<String>,
 }
 
-/// Complete report returned by [`validate_sql_static`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SqlGuardReport {
-    /// All static findings in deterministic discovery order.
     pub findings: Vec<SqlGuardFinding>,
-    /// Catalog tables referenced by the query (normalized lowercase, sorted).
     pub referenced_tables: BTreeSet<String>,
 }
 
 impl SqlGuardReport {
-    /// True when no error-level findings were emitted and the query is safe to plan/execute.
     #[must_use]
     pub fn is_admitted(&self) -> bool {
         !self
@@ -430,14 +322,12 @@ impl SqlGuardReport {
             .any(|finding| finding.severity == SqlGuardSeverity::Error)
     }
 
-    /// True if a finding with `code` is present.
     #[must_use]
     pub fn has_code(&self, code: SqlGuardCode) -> bool {
         self.findings.iter().any(|finding| finding.code == code)
     }
 }
 
-/// Structured read-only violation discovered by [`check_read_only_statements`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReadOnlyViolation {
     pub(crate) code: SqlGuardCode,
@@ -448,15 +338,11 @@ fn visit_all<N: Visit, V: Visitor<Break = ()>>(node: &N, visitor: &mut V) {
     let (ControlFlow::Continue(()) | ControlFlow::Break(())) = node.visit(visitor);
 }
 
-/// Exhaustively walk parsed SQL statements with [`Visitor`] and report every
-/// read-only safety violation: non-`Query` statements (including data-modifying
-/// CTEs such as `WITH d AS (DELETE ... RETURNING *) SELECT ...`), `FOR UPDATE` /
-/// `FOR SHARE` locking clauses anywhere in the AST, `SELECT ... INTO` anywhere,
-/// and forbidden side-effecting scalar or table functions anywhere.
 #[must_use]
 pub(crate) fn check_read_only_statements(statements: &[Statement]) -> Vec<ReadOnlyViolation> {
     let mut visitor = ReadOnlyAstVisitor {
         violations: Vec::new(),
+        seen: BTreeSet::new(),
     };
     for statement in statements {
         visit_all(statement, &mut visitor);
@@ -466,15 +352,12 @@ pub(crate) fn check_read_only_statements(statements: &[Statement]) -> Vec<ReadOn
 
 struct ReadOnlyAstVisitor {
     violations: Vec<ReadOnlyViolation>,
+    seen: BTreeSet<(SqlGuardCode, String)>,
 }
 
 impl ReadOnlyAstVisitor {
     fn push_unique(&mut self, code: SqlGuardCode, message: String) {
-        if !self
-            .violations
-            .iter()
-            .any(|existing| existing.code == code && existing.message == message)
-        {
+        if self.seen.insert((code, message.clone())) {
             self.violations.push(ReadOnlyViolation { code, message });
         }
     }
@@ -561,12 +444,12 @@ impl Visitor for ReadOnlyAstVisitor {
     }
 }
 
-/// Validate a SQL query statically against `profile` before execution.
 #[must_use]
 pub fn validate_sql_static(sql: &str, profile: &CatalogKeyProfile) -> SqlGuardReport {
     let mut state = ValidatorState {
         profile,
         findings: Vec::new(),
+        seen_findings: BTreeSet::new(),
         referenced_tables: BTreeSet::new(),
     };
 
@@ -623,6 +506,7 @@ pub fn validate_sql_static(sql: &str, profile: &CatalogKeyProfile) -> SqlGuardRe
 struct ValidatorState<'a> {
     profile: &'a CatalogKeyProfile,
     findings: Vec<SqlGuardFinding>,
+    seen_findings: BTreeSet<(SqlGuardCode, String)>,
     referenced_tables: BTreeSet<String>,
 }
 
@@ -634,11 +518,7 @@ impl ValidatorState<'_> {
         suggestion: Option<String>,
     ) {
         let message = message.into();
-        if self
-            .findings
-            .iter()
-            .any(|existing| existing.code == code && existing.message == message)
-        {
+        if !self.seen_findings.insert((code, message.clone())) {
             return;
         }
         self.findings.push(SqlGuardFinding {
@@ -666,23 +546,20 @@ impl ValidatorState<'_> {
             }
         }
 
-        match query.body.as_ref() {
-            SetExpr::Select(select) => {
-                self.check_select(
-                    select,
-                    &visible_ctes,
-                    query.order_by.as_ref(),
-                    query.limit_clause.as_ref(),
-                );
+        if let SetExpr::Select(select) = query.body.as_ref() {
+            self.check_select(
+                select,
+                &visible_ctes,
+                query.order_by.as_ref(),
+                query.limit_clause.as_ref(),
+            );
+        } else {
+            self.check_set_expr(query.body.as_ref(), &visible_ctes);
+            if let Some(order_by) = &query.order_by {
+                self.scan_subqueries_in_node(order_by, &visible_ctes);
             }
-            other => {
-                self.check_set_expr(other, &visible_ctes);
-                if let Some(order_by) = &query.order_by {
-                    self.scan_subqueries_in_node(order_by, &visible_ctes);
-                }
-                if let Some(limit_clause) = &query.limit_clause {
-                    self.scan_subqueries_in_node(limit_clause, &visible_ctes);
-                }
+            if let Some(limit_clause) = &query.limit_clause {
+                self.scan_subqueries_in_node(limit_clause, &visible_ctes);
             }
         }
     }
@@ -695,9 +572,7 @@ impl ValidatorState<'_> {
                 self.check_set_expr(left, visible_ctes);
                 self.check_set_expr(right, visible_ctes);
             }
-            SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_) => {
-                // Already flagged as `NonReadOnlyStatement` by `check_read_only_statements`.
-            }
+            SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_) => {}
             SetExpr::Values(values) => {
                 self.scan_subqueries_in_node(values, visible_ctes);
             }
@@ -731,20 +606,16 @@ impl ValidatorState<'_> {
             self.bind_table_with_joins(twj, visible_ctes, &mut scope);
         }
 
-        // Collect equality-pinned columns from top-level conjunctive WHERE predicates.
         let mut pinned_columns = AliasColumnSetMap::new();
         if let Some(selection) = &select.selection {
             collect_conjunctive_pins(selection, &scope, self.profile, &mut pinned_columns);
         }
 
-        // Collect GROUP BY columns (including positional `GROUP BY 1` and `GROUP BY ALL`).
         let grouped_columns = self.collect_group_by_columns(select, &scope, visible_ctes);
 
-        // Analyze joins (explicit, comma, non-equi, and NATURAL) for fan-out and chasm traps.
         let join_analysis = self.analyze_joins(select, &scope, &pinned_columns);
         self.report_chasm_traps(&join_analysis, &scope);
 
-        // Validate WHERE, PREWHERE, HAVING, QUALIFY, named windows, ORDER BY, LIMIT, and projections.
         self.validate_select_clauses(select, &scope, visible_ctes);
         self.validate_order_by_and_limit(
             order_by,
@@ -755,7 +626,6 @@ impl ValidatorState<'_> {
         );
         self.validate_select_projections(select, &scope, visible_ctes);
 
-        // Check aggregate semantics (fan-out, mixed currency/unit, LCWA COUNT/SUM over open/stale).
         let aggregates = collect_select_aggregates(select);
         let open_or_stale_tables = self.open_or_stale_in_scope(&scope);
 
@@ -780,7 +650,6 @@ impl ValidatorState<'_> {
         let mut grouped_columns = AliasColumnSetMap::new();
         match &select.group_by {
             GroupByExpr::All(_) => {
-                // `GROUP BY ALL` groups ONLY by non-aggregate projection expressions.
                 for item in &select.projection {
                     if let Some(expr) = select_item_expr(item)
                         && !expr_contains_aggregate(expr)
@@ -1252,7 +1121,6 @@ impl ValidatorState<'_> {
             collect_factor_aliases(&twj.relation, &mut item_aliases);
 
             if idx > 0 && !accumulated_aliases.is_empty() && !item_aliases.is_empty() {
-                // Comma join (`FROM a, b`): resolve WHERE equi-predicates or fail closed as Cartesian.
                 self.classify_join_pairs(
                     &accumulated_aliases,
                     &item_aliases,
@@ -1448,15 +1316,19 @@ impl ValidatorState<'_> {
         pinned_columns: &AliasColumnSetMap,
         analysis: &mut JoinAnalysis,
     ) {
+        let left_set: BTreeSet<&str> = left_aliases.iter().map(String::as_str).collect();
+        let right_set: BTreeSet<&str> = right_aliases.iter().map(String::as_str).collect();
         let mut by_edge = JoinEdgeColumns::new();
         for ((lhs_alias, lhs_col), (rhs_alias, rhs_col)) in pairs {
-            if left_aliases.contains(lhs_alias) && right_aliases.contains(rhs_alias) {
+            if left_set.contains(lhs_alias.as_str()) && right_set.contains(rhs_alias.as_str()) {
                 let entry = by_edge
                     .entry((lhs_alias.clone(), rhs_alias.clone()))
                     .or_default();
                 entry.0.insert(lhs_col.clone());
                 entry.1.insert(rhs_col.clone());
-            } else if left_aliases.contains(rhs_alias) && right_aliases.contains(lhs_alias) {
+            } else if left_set.contains(rhs_alias.as_str())
+                && right_set.contains(lhs_alias.as_str())
+            {
                 let entry = by_edge
                     .entry((rhs_alias.clone(), lhs_alias.clone()))
                     .or_default();
@@ -1465,8 +1337,6 @@ impl ValidatorState<'_> {
             }
         }
 
-        // Fail closed: zero cross-side equi-join pairs (e.g. `ON 1 = 1`, non-equi, `OR`,
-        // unconstrained comma join, or NATURAL JOIN without proven matching keys) multiplies both sides.
         if by_edge.is_empty() {
             mark_cartesian_fan_out(left_aliases, right_aliases, analysis);
             return;
@@ -1666,8 +1536,6 @@ impl ValidatorState<'_> {
         if !matches!(fn_upper, "SUM" | "AVG" | "COUNT") {
             return;
         }
-        // Only `COUNT(DISTINCT ...)` deduplicates repeated join rows soundly;
-        // `SUM(DISTINCT ...)` and `AVG(DISTINCT ...)` collapse legitimately equal values.
         if fn_upper == "COUNT" && agg.is_distinct {
             return;
         }
@@ -1796,6 +1664,9 @@ impl ValidatorState<'_> {
             clause,
             grouped_columns,
             subquery_depth: 0,
+            active_pii_clause: None,
+            pii_overrides: BTreeMap::new(),
+            pii_stack: Vec::new(),
         };
         visit_all(expr, &mut visitor);
     }
@@ -2043,6 +1914,9 @@ struct ScopeExprVisitor<'v, 'p> {
     clause: ExprClause,
     grouped_columns: &'v mut AliasColumnSetMap,
     subquery_depth: usize,
+    active_pii_clause: Option<ExprClause>,
+    pii_overrides: BTreeMap<usize, ExprClause>,
+    pii_stack: Vec<(usize, Option<ExprClause>)>,
 }
 
 impl Visitor for ScopeExprVisitor<'_, '_> {
@@ -2065,15 +1939,25 @@ impl Visitor for ScopeExprVisitor<'_, '_> {
         if self.subquery_depth > 0 {
             return ControlFlow::Continue(());
         }
+        let addr = std::ptr::from_ref(expr).addr();
+        if let Some(override_clause) = self.pii_overrides.remove(&addr) {
+            self.pii_stack.push((addr, self.active_pii_clause));
+            self.active_pii_clause = Some(override_clause);
+        }
         if let Expr::Identifier(ident) = expr {
+            let col_ref = ColumnRef::Unqualified(ident.value.clone());
             self.validator.check_column_ref(
-                &ColumnRef::Unqualified(ident.value.clone()),
+                &col_ref,
                 self.scope,
                 self.select_projections,
                 self.visible_ctes,
                 self.clause,
                 self.grouped_columns,
             );
+            if let Some(pii_clause) = self.active_pii_clause {
+                self.validator
+                    .check_pii_only_column_ref(&col_ref, self.scope, pii_clause);
+            }
         } else if let Expr::CompoundIdentifier(parts) = expr {
             if let Some(col_ref) = compound_to_column_ref(parts) {
                 self.validator.check_column_ref(
@@ -2084,6 +1968,10 @@ impl Visitor for ScopeExprVisitor<'_, '_> {
                     self.clause,
                     self.grouped_columns,
                 );
+                if let Some(pii_clause) = self.active_pii_clause {
+                    self.validator
+                        .check_pii_only_column_ref(&col_ref, self.scope, pii_clause);
+                }
             }
         } else if let Expr::InSubquery {
             subquery,
@@ -2102,29 +1990,43 @@ impl Visitor for ScopeExprVisitor<'_, '_> {
                 .check_negated_subquery_lcwa(subquery, "NOT EXISTS", self.visible_ctes);
         } else if let Expr::Function(func) = expr
             && !self.clause.blocks_pii()
+            && self.active_pii_clause.is_none()
         {
-            // Even inside a `SELECT` projection, `FILTER (WHERE ...)`, `OVER (PARTITION BY ... ORDER BY ...)`,
-            // and `WITHIN GROUP (ORDER BY ...)` must block PII side-channel leakage.
             if let Some(filter) = &func.filter {
-                self.validator
-                    .check_expr_pii_only(filter, self.scope, ExprClause::Where);
+                self.pii_overrides.insert(
+                    std::ptr::from_ref(filter.as_ref()).addr(),
+                    ExprClause::Where,
+                );
             }
             if let Some(WindowType::WindowSpec(spec)) = &func.over {
                 for part_expr in &spec.partition_by {
-                    self.validator
-                        .check_expr_pii_only(part_expr, self.scope, ExprClause::Window);
+                    self.pii_overrides
+                        .insert(std::ptr::from_ref(part_expr).addr(), ExprClause::Window);
                 }
                 for ord_expr in &spec.order_by {
-                    self.validator.check_expr_pii_only(
-                        &ord_expr.expr,
-                        self.scope,
+                    self.pii_overrides.insert(
+                        std::ptr::from_ref(&ord_expr.expr).addr(),
                         ExprClause::Window,
                     );
                 }
             }
             for ord_expr in &func.within_group {
-                self.validator
-                    .check_expr_pii_only(&ord_expr.expr, self.scope, ExprClause::OrderBy);
+                self.pii_overrides.insert(
+                    std::ptr::from_ref(&ord_expr.expr).addr(),
+                    ExprClause::OrderBy,
+                );
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+        if self.subquery_depth == 0 {
+            let addr = std::ptr::from_ref(expr).addr();
+            if self.pii_stack.last().is_some_and(|&(top, _)| top == addr)
+                && let Some((_, prev)) = self.pii_stack.pop()
+            {
+                self.active_pii_clause = prev;
             }
         }
         ControlFlow::Continue(())
@@ -2222,11 +2124,6 @@ impl ExprClause {
         }
     }
 
-    /// True when PII columns are forbidden in this clause to prevent predicate,
-    /// bucketization, join-key, or sort-order side-channel leakage.
-    ///
-    /// Direct row projection (`ExprClause::Projection`, e.g. `SELECT email FROM customers`)
-    /// is intentionally allowed so downstream masking/redaction layers can project raw rows.
     const fn blocks_pii(self) -> bool {
         match self {
             Self::Projection => false,
@@ -2244,13 +2141,9 @@ impl ExprClause {
 
 #[derive(Debug, Clone, Default)]
 struct SelectScope {
-    /// Bound table alias (lowercase) -> catalog table name (lowercase).
     alias_to_table: BTreeMap<String, String>,
-    /// Aliases bound to CTEs or derived subqueries (columns not verified against raw catalog).
     virtual_aliases: BTreeSet<String>,
-    /// Virtual alias (lowercase) -> underlying catalog table names (lowercase) for LCWA provenance.
     virtual_alias_tables: BTreeMap<String, BTreeSet<String>>,
-    /// Aliases whose base table was already reported as unknown.
     unknown_aliases: BTreeSet<String>,
 }
 
@@ -2302,9 +2195,7 @@ impl SelectScope {
 
 #[derive(Debug, Clone, Default)]
 struct JoinAnalysis {
-    /// Alias whose rows are multiplied -> set of `(repeating_alias, repeating_col)` causes.
     fanned_out_by: BTreeMap<String, BTreeSet<(String, String)>>,
-    /// Hub alias -> set of distinct `1:N` child aliases joined onto it.
     chasm_branches: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -2971,7 +2862,6 @@ const fn statement_kind_label(stmt: &Statement) -> &'static str {
     }
 }
 
-/// Deterministic Levenshtein edit distance without slice indexing.
 fn levenshtein(left: &str, right: &str) -> usize {
     let left_chars: Vec<char> = left.chars().collect();
     let right_chars: Vec<char> = right.chars().collect();
@@ -3028,17 +2918,8 @@ fn closest_match(query: &str, candidates: &[&str]) -> Option<String> {
     best.map(|(_, name)| name.to_owned())
 }
 
-// ---------------------------------------------------------------------------
-// Query-History SQL Miner
-// ---------------------------------------------------------------------------
-
-/// Admission status attached to every proposal emitted by [`mine_query_history`].
-///
-/// Mined SQL heuristics are strictly unverified suggestions and must pass full
-/// human review and Ring-0 admission before becoming authoritative definitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ProposalStatus {
-    /// Proposed from historical SQL evidence; NOT admitted by Ring-0 checking.
     SuggestedNotAdmitted,
 }
 
@@ -3050,96 +2931,58 @@ impl fmt::Display for ProposalStatus {
     }
 }
 
-/// Join predicate observed across historical `SELECT` queries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedJoinPredicate {
-    /// Left canonical table name.
     pub left_table: String,
-    /// Left join column name.
     pub left_column: String,
-    /// Right canonical table name.
     pub right_table: String,
-    /// Right join column name.
     pub right_column: String,
-    /// Join operator kind (`inner`, `left`, `right`, `full_outer`, etc.).
     pub join_kind: String,
-    /// Number of queries observing this predicate.
     pub frequency: usize,
 }
 
-/// Filter predicate observed in historical `WHERE` clauses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedFilterPredicate {
-    /// Canonical table name (or `"*"` if unqualified across multiple tables).
     pub table: String,
-    /// Filtered column name.
     pub column: String,
-    /// SQL comparison operator (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `IS NULL`, `IS NOT NULL`, `BETWEEN`, `LIKE`).
     pub operator: String,
-    /// Bounded distinct sample literal values seen in the query batch.
     pub sample_literals: Vec<String>,
-    /// Number of queries observing this filter.
     pub frequency: usize,
 }
 
-/// Candidate metric definition mined from an aggregate projection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandidateMetricProposal {
-    /// Proposed metric name (alias or `<fn>_<column>`).
     pub proposed_name: String,
-    /// Aggregate function (`SUM`, `AVG`, `COUNT`, `MIN`, `MAX`).
     pub aggregate_fn: String,
-    /// Source table owning the measure column (when resolvable).
     pub source_table: Option<String>,
-    /// Measure column name (`"*"` for `COUNT(*)`).
     pub measure_column: String,
-    /// Grouping dimensions observed alongside this aggregate.
     pub group_by_columns: Vec<String>,
-    /// Number of queries observing this metric shape.
     pub frequency: usize,
-    /// Always [`ProposalStatus::SuggestedNotAdmitted`].
     pub status: ProposalStatus,
 }
 
-/// Candidate view definition mined from a historical `SELECT` or CTE shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandidateViewProposal {
-    /// Proposed view name (CTE name or synthesized table-set name).
     pub proposed_name: String,
-    /// Base tables referenced in this view.
     pub tables: Vec<String>,
-    /// Join predicates linking the base tables.
     pub join_predicates: Vec<String>,
-    /// Projected column / alias names.
     pub projected_columns: Vec<String>,
-    /// Number of queries observing this view shape.
     pub frequency: usize,
-    /// Always [`ProposalStatus::SuggestedNotAdmitted`].
     pub status: ProposalStatus,
 }
 
-/// Deterministic summary emitted by [`mine_query_history`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueryHistoryMiningReport {
-    /// Number of historical `SELECT` queries successfully parsed and mined.
     pub parsed_queries: usize,
-    /// Number of inputs skipped (parse failure or non-`SELECT` statement).
     pub skipped_queries: usize,
-    /// Deduplicated join predicates sorted deterministically.
     pub observed_joins: Vec<ObservedJoinPredicate>,
-    /// Deduplicated filter predicates sorted deterministically.
     pub observed_filters: Vec<ObservedFilterPredicate>,
-    /// Candidate metric proposals (all tagged [`ProposalStatus::SuggestedNotAdmitted`]).
     pub candidate_metrics: Vec<CandidateMetricProposal>,
-    /// Candidate view proposals (all tagged [`ProposalStatus::SuggestedNotAdmitted`]).
     pub candidate_views: Vec<CandidateViewProposal>,
 }
 
 const MAX_MINED_SAMPLE_LITERALS: usize = 16;
 
-/// Parse a batch of historical SQL queries and mine observed join predicates,
-/// filter predicates, and candidate metric/view proposals (all tagged
-/// [`ProposalStatus::SuggestedNotAdmitted`]).
 #[must_use]
 pub fn mine_query_history(queries: &[&str]) -> QueryHistoryMiningReport {
     let dialect = GenericDialect {};
@@ -3268,7 +3111,6 @@ impl HistoryMiner {
             }
         }
 
-        // Propose a candidate view for named CTEs or multi-table SELECT shapes.
         let tables: Vec<String> = tables_set.into_iter().collect();
         if !tables.is_empty() && (view_hint.is_some() || tables.len() >= 2) {
             let proposed_name =
@@ -3775,14 +3617,12 @@ mod tests {
     fn detects_repeating_key_fan_out_and_allows_safe_n_side_aggregation() {
         let profile = commerce_profile();
 
-        // Unsafe: summing parent order.total_amount across 1:N order_lines multiplies orders!
         let bad = validate_sql_static(
             "SELECT SUM(o.total_amount) FROM orders o JOIN order_lines l ON o.id = l.order_id WHERE o.currency = 'USD'",
             &profile,
         );
         assert!(bad.has_code(SqlGuardCode::RepeatingKeyFanOut));
 
-        // Safe: summing child order_lines.line_amount joined N:1 to unique orders.id!
         let good = validate_sql_static(
             "SELECT o.status, SUM(l.line_amount) FROM order_lines l JOIN orders o ON l.order_id = o.id GROUP BY o.status",
             &profile,
@@ -3793,7 +3633,6 @@ mod tests {
             good.findings
         );
 
-        // Safe: COUNT(DISTINCT o.id) deduplicates repeated parent rows.
         let distinct_ok = validate_sql_static(
             "SELECT COUNT(DISTINCT o.id) FROM orders o JOIN order_lines l ON o.id = l.order_id",
             &profile,
@@ -3884,7 +3723,6 @@ mod tests {
         );
         assert!(not_exists.has_code(SqlGuardCode::SilentCwaOverOpen));
 
-        // Plain row read over an open slice does NOT assert CWA.
         let raw_read = validate_sql_static("SELECT id, amount FROM live_events", &profile);
         assert!(raw_read.is_admitted());
     }
@@ -3975,7 +3813,6 @@ mod tests {
     fn fan_out_rejects_repeating_fk_grouping_distinct_sum_avg_and_group_by_all_bypass() {
         let profile = commerce_profile();
 
-        // Grouping or pinning by the non-unique FK `l.order_id` does NOT prevent fan-out on `o.total_amount`.
         let grouped_fk = validate_sql_static(
             "SELECT l.order_id, SUM(o.total_amount) FROM orders o \
              JOIN order_lines l ON o.id = l.order_id \
@@ -3992,7 +3829,6 @@ mod tests {
         );
         assert!(pinned_fk.has_code(SqlGuardCode::RepeatingKeyFanOut));
 
-        // SUM(DISTINCT) and AVG(DISTINCT) are NOT exempt from fan-out.
         let sum_distinct = validate_sql_static(
             "SELECT SUM(DISTINCT o.total_amount) FROM orders o \
              JOIN order_lines l ON o.id = l.order_id WHERE o.currency = 'USD'",
@@ -4007,7 +3843,6 @@ mod tests {
         );
         assert!(avg_distinct.has_code(SqlGuardCode::RepeatingKeyFanOut));
 
-        // GROUP BY ALL must NOT bypass fan-out or mixed-currency checks when projections lack grouping keys.
         let group_by_all_fanout = validate_sql_static(
             "SELECT SUM(o.total_amount) FROM orders o \
              JOIN order_lines l ON o.id = l.order_id WHERE o.currency = 'USD' GROUP BY ALL",
@@ -4031,7 +3866,6 @@ mod tests {
             group_by_all_valid.findings
         );
 
-        // Pinning or grouping by the multiplying side's unique key (`l.id`) eliminates fan-out.
         let pinned_pk = validate_sql_static(
             "SELECT SUM(o.total_amount) FROM orders o \
              JOIN order_lines l ON o.id = l.order_id \
@@ -4075,14 +3909,12 @@ mod tests {
             ],
         ));
 
-        // Unconstrained comma join -> Cartesian fan-out.
         let comma_cartesian = validate_sql_static(
             "SELECT SUM(o.total_amount) FROM orders o, order_lines l WHERE o.currency = 'USD'",
             &profile,
         );
         assert!(comma_cartesian.has_code(SqlGuardCode::RepeatingKeyFanOut));
 
-        // Comma join with WHERE equi-predicate (1:N) -> fan-out on `o`.
         let comma_fanout = validate_sql_static(
             "SELECT SUM(o.total_amount) FROM orders o, order_lines l \
              WHERE o.id = l.order_id AND o.currency = 'USD'",
@@ -4090,7 +3922,6 @@ mod tests {
         );
         assert!(comma_fanout.has_code(SqlGuardCode::RepeatingKeyFanOut));
 
-        // Comma join with WHERE equi-predicate (N:1) -> safe on `l`.
         let comma_safe = validate_sql_static(
             "SELECT SUM(l.line_amount) FROM order_lines l, orders o WHERE l.order_id = o.id",
             &profile,
@@ -4101,7 +3932,6 @@ mod tests {
             comma_safe.findings
         );
 
-        // Non-equi / tautology / OR joins fail closed as fan-out.
         for sql in [
             "SELECT SUM(o.total_amount) FROM orders o JOIN order_lines l ON 1 = 1 WHERE o.currency = 'USD'",
             "SELECT SUM(o.total_amount) FROM orders o JOIN order_lines l ON o.id >= l.order_id WHERE o.currency = 'USD'",
@@ -4115,14 +3945,12 @@ mod tests {
             );
         }
 
-        // NATURAL JOIN on non-unique shared column `status` -> fan-out.
         let natural_non_unique = validate_sql_static(
             "SELECT SUM(o.total_amount) FROM orders o NATURAL JOIN status_notes n WHERE o.currency = 'USD'",
             &profile,
         );
         assert!(natural_non_unique.has_code(SqlGuardCode::RepeatingKeyFanOut));
 
-        // NATURAL JOIN with zero shared columns degenerates to CROSS JOIN -> fan-out.
         let natural_disjoint = validate_sql_static(
             "SELECT SUM(o.total_amount) FROM orders o NATURAL JOIN unrelated_dim d WHERE o.currency = 'USD'",
             &profile,
@@ -4134,7 +3962,6 @@ mod tests {
     fn blocks_pii_across_join_on_order_by_qualify_window_positional_and_nested_exprs() {
         let profile = commerce_profile();
 
-        // Direct SELECT projection of a PII column is intentionally allowed for downstream masking.
         let direct_select = validate_sql_static("SELECT email FROM customers", &profile);
         assert!(
             direct_select.is_admitted(),

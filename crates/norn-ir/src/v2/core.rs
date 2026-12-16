@@ -1,6 +1,3 @@
-//! The typed A-normal-form core program a v2 rule or action body lowers to,
-//! with its read paths, totality report and read footprint.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
@@ -16,25 +13,19 @@ use crate::entity_v2::object::PropertyId;
 use crate::entity_v2::property::DecimalLiteral;
 use crate::rule::SliceDeclaration;
 
-/// `ruleVersion` of a v2 core-program rule (RuleIR v3).
 pub const RULE_IR_V3_VERSION: &str = "3";
 
-/// Maximum Unicode scalar count statically admitted for [`Op::Take`].
 pub const MAX_TAKE_SCALARS: u32 = 16_384;
 
-/// Maximum token count statically admitted for [`Op::Tokens`].
 pub const MAX_TOKEN_COUNT: u32 = 256;
 
-/// Maximum per-token UTF-8 byte length statically admitted for [`Op::Tokens`].
 pub const MAX_TOKEN_BYTES: u32 = 256;
 
-/// Maximum decimal scale statically admitted for [`Op::ScaledBinary`].
 pub const MAX_SCALED_SCALE: u8 = 18;
 
-/// Fixed decimal scale of [`Op::SecondsBetween`] results (nanoseconds).
 pub const SECONDS_BETWEEN_SCALE: u8 = 9;
 
-/// The only `ruleVersion` literal of a [`RulePayloadV3`].
+#[doc = " The only `ruleVersion` literal of a [`RulePayloadV3`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub enum RuleVersionV3 {
     #[default]
@@ -42,28 +33,28 @@ pub enum RuleVersionV3 {
     V3,
 }
 
-/// A RuleIR v3 payload: named, canonical source of one core program.
-///
-/// The required structured program is the sole executable representation.
-/// Source expressions are lowered before this payload is constructed.
+#[doc = " A RuleIR v3 payload: named, canonical source of one core program."]
+#[doc = ""]
+#[doc = " The required structured program is the sole executable representation."]
+#[doc = " Source expressions are lowered before this payload is constructed."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RulePayloadV3 {
     pub rule_id: String,
     pub rule_version: RuleVersionV3,
-    /// Named, typed inputs in canonical key order.
+    #[doc = " Named, typed inputs in canonical key order."]
     pub params: BTreeMap<String, CoreType>,
     pub output: CoreType,
-    /// Bounded object reads the body may name through [`ReadPath::alias`].
+    #[doc = " Bounded object reads the body may name through [`ReadPath::alias`]."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slice: Vec<SliceDeclaration>,
-    /// The required canonical structured program, with its match tables.
+    #[doc = " The required canonical structured program, with its match tables."]
     pub program: CoreProgram,
-    /// The range every integer result must lie in; `norn check` proves it,
-    /// refutes it with a replayed counterexample, or refuses it as unknown.
+    #[doc = " The range every integer result must lie in; `norn check` proves it,"]
+    #[doc = " refutes it with a replayed counterexample, or refuses it as unknown."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bound: Option<DerivationBound>,
-    /// Explicit handling of incomplete evidence for write laws. Omission defaults to refusal.
+    #[doc = " Explicit handling of incomplete evidence for write laws. Omission defaults to refusal."]
     #[serde(
         default,
         skip_serializing_if = "super::closure::LawPolicy::is_implicit"
@@ -71,11 +62,11 @@ pub struct RulePayloadV3 {
     pub on_unknown: super::closure::LawPolicy,
 }
 
-/// An author-declared range of a pure integer derivation's result, tagged by `kind`.
+#[doc = " An author-declared range of a pure integer derivation's result, tagged by `kind`."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DerivationBound {
-    /// Every result lies in `lo..=hi`.
+    #[doc = " Every result lies in `lo..=hi`."]
     Bounded {
         #[serde(with = "crate::integer_text::exact")]
         #[schemars(with = "crate::integer_text::exact::CoreInteger")]
@@ -84,12 +75,11 @@ pub enum DerivationBound {
         #[schemars(with = "crate::integer_text::exact::CoreInteger")]
         hi: i64,
     },
-    /// Every result is at least zero.
+    #[doc = " Every result is at least zero."]
     NonNegative,
 }
 
 impl DerivationBound {
-    /// The inclusive interval the bound admits.
     #[must_use]
     pub const fn interval(self) -> (i64, i64) {
         match self {
@@ -99,26 +89,24 @@ impl DerivationBound {
     }
 }
 
-/// The domain separator of an [`ElisionCertificate`] seal.
 const ELISION_DOMAIN: &[u8] = b"norn.elision-certificate.v1\0";
 
-/// The integer binding sites of one admitted core program whose declared
-/// range check admission proved can never fail, sealed to the program's
-/// digest. Runtime checks stay on by default: an evaluator may skip a site
-/// only when the certificate verifies against the very program it runs.
+#[doc = " The integer binding sites of one admitted core program whose declared"]
+#[doc = " range check admission proved can never fail, sealed to the program's"]
+#[doc = " digest. Runtime checks stay on by default: an evaluator may skip a site"]
+#[doc = " only when the certificate verifies against the very program it runs."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ElisionCertificate {
-    /// Lowercase hex Norn1 digest of the admitted program.
+    #[doc = " Lowercase hex Norn1 digest of the admitted program."]
     pub program_digest: String,
-    /// The check sites proven elidable.
+    #[doc = " The check sites proven elidable."]
     pub proven_elidable: BTreeSet<ValueId>,
-    /// Lowercase hex seal over `programDigest` and `provenElidable`.
+    #[doc = " Lowercase hex seal over `programDigest` and `provenElidable`."]
     pub digest: String,
 }
 
 impl ElisionCertificate {
-    /// Seal `proven_elidable` to the program with Norn1 digest `program`.
     #[must_use]
     pub fn seal(program: &[u8; 32], proven_elidable: BTreeSet<ValueId>) -> Self {
         let program_digest = norn_canonical::hex::encode(program);
@@ -130,7 +118,6 @@ impl ElisionCertificate {
         }
     }
 
-    /// Whether the seal matches the program digest and sites it carries.
     #[must_use]
     pub fn sealed(&self) -> bool {
         Self::seal_of(&self.program_digest, &self.proven_elidable)
@@ -142,10 +129,8 @@ impl ElisionCertificate {
     }
 }
 
-/// Why a JSON value is not a RuleIR v3 payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleV3DecodeError {
-    /// The value does not have the payload's shape.
     Shape(String),
 }
 
@@ -160,19 +145,11 @@ impl std::fmt::Display for RuleV3DecodeError {
 impl std::error::Error for RuleV3DecodeError {}
 
 impl RulePayloadV3 {
-    /// Whether `value` declares `ruleVersion: "3"`, so it must decode as a
-    /// v3 payload and never as a v1 or v2 rule root.
     #[must_use]
     pub fn declared(value: &serde_json::Value) -> bool {
         value.get("ruleVersion").and_then(serde_json::Value::as_str) == Some(RULE_IR_V3_VERSION)
     }
 
-    /// Decode a v3 payload with its required typed program. Unknown fields,
-    /// including the retired source `body`, are rejected by the wire type.
-    ///
-    /// # Errors
-    /// [`RuleV3DecodeError::Shape`] for a missing program, retired body field,
-    /// or malformed payload.
     pub fn decode(value: serde_json::Value) -> Result<Self, RuleV3DecodeError> {
         let rule: Self = serde_json::from_value(value)
             .map_err(|error| RuleV3DecodeError::Shape(error.to_string()))?;
@@ -180,12 +157,6 @@ impl RulePayloadV3 {
         Ok(rule)
     }
 
-    /// The program addresses inputs by dense position, while consumers bind
-    /// them by name. Both must use the same canonical parameter sequence.
-    ///
-    /// # Errors
-    /// Returns a shape error for missing, extra, reordered, renamed or
-    /// differently typed parameters, including duplicate program names.
     pub fn check_params(&self) -> Result<(), RuleV3DecodeError> {
         let slots = self.program.params.iter().map(|p| (&p.name, &p.ty));
         if self.params.iter().eq(slots) {
@@ -199,7 +170,7 @@ impl RulePayloadV3 {
     }
 }
 
-/// A typed core program: parameters, match tables and one body block.
+#[doc = " A typed core program: parameters, match tables and one body block."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CoreProgram {
@@ -210,7 +181,6 @@ pub struct CoreProgram {
 }
 
 impl CoreProgram {
-    /// Read one field directly from a named input without traversing links.
     #[must_use]
     pub fn direct_read(alias: &str, property: &str, ty: CoreType) -> Self {
         use super::idx::Idx;
@@ -234,8 +204,6 @@ impl CoreProgram {
         }
     }
 
-    /// Whether a single snapshot supplies every input, including in dormant
-    /// branches. Presence, settings and policy transforms require other hosts.
     #[must_use]
     pub fn is_snapshot_program(&self) -> bool {
         fn allowed(block: &Block) -> bool {
@@ -284,8 +252,6 @@ impl CoreProgram {
             })
     }
 
-    /// Every read or presence-check path named by this program, including
-    /// nested conditional, fold and match blocks.
     #[must_use]
     pub fn read_paths(&self) -> BTreeSet<ReadPath> {
         fn visit(current: &Block, out: &mut BTreeSet<ReadPath>) {
@@ -345,7 +311,7 @@ impl CoreProgram {
     }
 }
 
-/// A named, typed program input.
+#[doc = " A named, typed program input."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Param {
@@ -353,7 +319,7 @@ pub struct Param {
     pub ty: CoreType,
 }
 
-/// A sequence of bindings and the value it yields.
+#[doc = " A sequence of bindings and the value it yields."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Block {
@@ -361,7 +327,7 @@ pub struct Block {
     pub result: ValueId,
 }
 
-/// One binding: `id: ty = op`.
+#[doc = " One binding: `id: ty = op`."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Let {
@@ -370,7 +336,7 @@ pub struct Let {
     pub op: Op,
 }
 
-/// An exact constant.
+#[doc = " An exact constant."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
@@ -388,12 +354,12 @@ pub enum Literal {
     Decimal(DecimalLiteral),
     Text(String),
     Enum(String),
-    /// An ISO 8601 calendar date (`YYYY-MM-DD`).
+    #[doc = " An ISO 8601 calendar date (`YYYY-MM-DD`)."]
     Date(String),
     None,
 }
 
-/// A unary operator.
+#[doc = " A unary operator."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum UnOp {
@@ -402,23 +368,23 @@ pub enum UnOp {
     Abs,
     IsSome,
     Len,
-    /// Strip leading and trailing Unicode whitespace from a text value.
+    #[doc = " Strip leading and trailing Unicode whitespace from a text value."]
     Trim,
 }
 
-/// A binary operator; arithmetic is checked and traps instead of wrapping.
-/// `Add` also concatenates two text operands, with the result checked against
-/// its declared UTF-8 byte limit and charged in proportion to its bound.
+#[doc = " A binary operator; arithmetic is checked and traps instead of wrapping."]
+#[doc = " `Add` also concatenates two text operands, with the result checked against"]
+#[doc = " its declared UTF-8 byte limit and charged in proportion to its bound."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum BinOp {
     Add,
     Sub,
     Mul,
-    /// Exact decimal product, returning None on mantissa overflow.
+    #[doc = " Exact decimal product, returning None on mantissa overflow."]
     TryMul,
-    /// All representable nearest quotients at the common decimal scale,
-    /// in ascending order. Zero divisor and out-of-range results give [].
+    #[doc = " All representable nearest quotients at the common decimal scale,"]
+    #[doc = " in ascending order. Zero divisor and out-of-range results give []."]
     NearestQuotients,
     Min,
     Max,
@@ -432,17 +398,17 @@ pub enum BinOp {
     Or,
 }
 
-/// What [`Op::DateAddMonths`] does when the day does not exist in the target month.
+#[doc = " What [`Op::DateAddMonths`] does when the day does not exist in the target month."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum DateOverflowMode {
-    /// Clamp to the month's last day.
+    #[doc = " Clamp to the month's last day."]
     Clamp,
-    /// Trap with [`TrapKind::DateOverflow`].
+    #[doc = " Trap with [`TrapKind::DateOverflow`]."]
     Reject,
 }
 
-/// Fixed-scale checked arithmetic operator for [`Op::ScaledBinary`].
+#[doc = " Fixed-scale checked arithmetic operator for [`Op::ScaledBinary`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ScaledOp {
@@ -452,7 +418,7 @@ pub enum ScaledOp {
     Divide,
 }
 
-/// One operation over earlier values, tagged by `kind`.
+#[doc = " One operation over earlier values, tagged by `kind`."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
@@ -482,7 +448,7 @@ pub enum Op {
         lhs: ValueId,
         rhs: ValueId,
     },
-    /// Exact division quantized to `scale` digits by `rounding`.
+    #[doc = " Exact division quantized to `scale` digits by `rounding`."]
     Div {
         num: ValueId,
         den: ValueId,
@@ -494,80 +460,80 @@ pub enum Op {
         months: ValueId,
         mode: DateOverflowMode,
     },
-    /// Half-open Allen interval overlap over four instants `[a_start, a_end)` and
-    /// `[b_start, b_end)`. Validates `a_start < a_end` and `b_start < b_end`
-    /// before checking `a_start < b_end && b_start < a_end`; zero-length or
-    /// reversed endpoints on either side trap with [`TrapKind::InvalidInterval`].
+    #[doc = " Half-open Allen interval overlap over four instants `[a_start, a_end)` and"]
+    #[doc = " `[b_start, b_end)`. Validates `a_start < a_end` and `b_start < b_end`"]
+    #[doc = " before checking `a_start < b_end && b_start < a_end`; zero-length or"]
+    #[doc = " reversed endpoints on either side trap with [`TrapKind::InvalidInterval`]."]
     IntervalsOverlap {
         a_start: ValueId,
         a_end: ValueId,
         b_start: ValueId,
         b_end: ValueId,
     },
-    /// Whether `text` begins with `prefix`.
+    #[doc = " Whether `text` begins with `prefix`."]
     StartsWith {
         text: ValueId,
         prefix: ValueId,
     },
-    /// The first `count` Unicode scalar values of `text`, where `count` is
-    /// statically bounded by [`MAX_TAKE_SCALARS`].
+    #[doc = " The first `count` Unicode scalar values of `text`, where `count` is"]
+    #[doc = " statically bounded by [`MAX_TAKE_SCALARS`]."]
     Take {
         text: ValueId,
         count: u32,
     },
-    /// The maximal runs of ASCII letters and digits in `text`, in order: at
-    /// most `max_count` runs, each truncated to its first `max_bytes` bytes,
-    /// as a `List<Text>`. Both caps are statically bounded by
-    /// [`MAX_TOKEN_COUNT`] and [`MAX_TOKEN_BYTES`]; either at zero yields an
-    /// empty list.
+    #[doc = " The maximal runs of ASCII letters and digits in `text`, in order: at"]
+    #[doc = " most `max_count` runs, each truncated to its first `max_bytes` bytes,"]
+    #[doc = " as a `List<Text>`. Both caps are statically bounded by"]
+    #[doc = " [`MAX_TOKEN_COUNT`] and [`MAX_TOKEN_BYTES`]; either at zero yields an"]
+    #[doc = " empty list."]
     Tokens {
         text: ValueId,
         max_count: u32,
         max_bytes: u32,
     },
-    /// Signed calendar-day difference `to - from` between two dates.
+    #[doc = " Signed calendar-day difference `to - from` between two dates."]
     DaysBetween {
         from: ValueId,
         to: ValueId,
     },
-    /// Exact signed elapsed seconds `to - from` between two instants, as a
-    /// `Decimal` at [`SECONDS_BETWEEN_SCALE`] whose mantissa is the nanosecond
-    /// difference; traps with [`TrapKind::Overflow`] when that difference
-    /// exceeds the 96-bit decimal mantissa.
+    #[doc = " Exact signed elapsed seconds `to - from` between two instants, as a"]
+    #[doc = " `Decimal` at [`SECONDS_BETWEEN_SCALE`] whose mantissa is the nanosecond"]
+    #[doc = " difference; traps with [`TrapKind::Overflow`] when that difference"]
+    #[doc = " exceeds the 96-bit decimal mantissa."]
     SecondsBetween {
         from: ValueId,
         to: ValueId,
     },
-    /// Add signed `days` to `date`, trapping with [`TrapKind::DateOverflow`]
-    /// when the result leaves years `0001..=9999`.
+    #[doc = " Add signed `days` to `date`, trapping with [`TrapKind::DateOverflow`]"]
+    #[doc = " when the result leaves years `0001..=9999`."]
     AddDays {
         date: ValueId,
         days: ValueId,
     },
-    /// Add signed `seconds` to `instant`, trapping with
-    /// [`TrapKind::DateOverflow`] on range overflow.
+    #[doc = " Add signed `seconds` to `instant`, trapping with"]
+    #[doc = " [`TrapKind::DateOverflow`] on range overflow."]
     AddSeconds {
         instant: ValueId,
         seconds: ValueId,
     },
-    /// Resolve offset-free local wall-clock timestamp `local` in IANA timezone
-    /// `zone` under DST policy `policy` (`"reject"`, `"earlier"`, or `"later"`)
-    /// using the pinned `2025b` IANA timezone database.
+    #[doc = " Resolve offset-free local wall-clock timestamp `local` in IANA timezone"]
+    #[doc = " `zone` under DST policy `policy` (`\"reject\"`, `\"earlier\"`, or `\"later\"`)"]
+    #[doc = " using the pinned `2025b` IANA timezone database."]
     ResolveLocalTimestamp {
         local: ValueId,
         zone: ValueId,
         policy: ValueId,
     },
-    /// Concatenate two bounded lists of compatible element type in order.
-    /// Traps with [`TrapKind::ListTooLong`] if the combined item count or
-    /// canonical JSON byte size exceeds the declared or hard collection limit.
+    #[doc = " Concatenate two bounded lists of compatible element type in order."]
+    #[doc = " Traps with [`TrapKind::ListTooLong`] if the combined item count or"]
+    #[doc = " canonical JSON byte size exceeds the declared or hard collection limit."]
     ListConcat {
         lhs: ValueId,
         rhs: ValueId,
     },
-    /// Checked fixed-scale arithmetic (`0..=18` fraction digits) over checked
-    /// `i128` intermediates with a 96-bit signed mantissa result at `scale`,
-    /// quantized by `rounding`.
+    #[doc = " Checked fixed-scale arithmetic (`0..=18` fraction digits) over checked"]
+    #[doc = " `i128` intermediates with a 96-bit signed mantissa result at `scale`,"]
+    #[doc = " quantized by `rounding`."]
     ScaledBinary {
         fun: ScaledOp,
         lhs: ValueId,
@@ -575,10 +541,10 @@ pub enum Op {
         scale: u8,
         rounding: Rounding,
     },
-    /// Exact aggregate over bounded `list`, restricted to items admitted by
-    /// `filter`. Terms are compared at one shared scale without rounding or
-    /// intermediate narrowing. [`TallyMeasure::Count`] yields `Int`;
-    /// [`TallyMeasure::SumCompare`] yields `Bool`.
+    #[doc = " Exact aggregate over bounded `list`, restricted to items admitted by"]
+    #[doc = " `filter`. Terms are compared at one shared scale without rounding or"]
+    #[doc = " intermediate narrowing. [`TallyMeasure::Count`] yields `Int`;"]
+    #[doc = " [`TallyMeasure::SumCompare`] yields `Bool`."]
     Tally {
         list: ValueId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -590,13 +556,13 @@ pub enum Op {
         then: Block,
         otherwise: Block,
     },
-    /// The first (or every, per the table's hit policy) arm of `table` whose
-    /// patterns match `scrutinees`.
+    #[doc = " The first (or every, per the table's hit policy) arm of `table` whose"]
+    #[doc = " patterns match `scrutinees`."]
     Match {
         table: TableId,
         scrutinees: Vec<ValueId>,
     },
-    /// A left fold over a bounded list; `acc` and `elem` are bound in `step`.
+    #[doc = " A left fold over a bounded list; `acc` and `elem` are bound in `step`."]
     Fold {
         list: ValueId,
         init: ValueId,
@@ -607,13 +573,13 @@ pub enum Op {
     Unwrap {
         value: ValueId,
     },
-    /// Construct a closed record from earlier bindings. Keys must exactly
-    /// match the declared members. No implicit reads or computed keys.
+    #[doc = " Construct a closed record from earlier bindings. Keys must exactly"]
+    #[doc = " match the declared members. No implicit reads or computed keys."]
     Record {
         #[serde(deserialize_with = "super::ty::record_members")]
         fields: BTreeMap<String, ValueId>,
     },
-    /// Construct a bounded list in declared order, including repeated values.
+    #[doc = " Construct a bounded list in declared order, including repeated values."]
     List {
         items: Vec<ValueId>,
     },
@@ -621,21 +587,21 @@ pub enum Op {
         record: ValueId,
         field: String,
     },
-    /// Lower `value`'s label under the named declassification rule.
+    #[doc = " Lower `value`'s label under the named declassification rule."]
     Declassify {
         value: ValueId,
         rule: String,
     },
-    /// Raise `value`'s integrity to trusted under the named
-    /// `"<boundary>/<justification>"` endorsement rule; the value is unchanged.
+    #[doc = " Raise `value`'s integrity to trusted under the named"]
+    #[doc = " `\"<boundary>/<justification>\"` endorsement rule; the value is unchanged."]
     Endorse {
         value: ValueId,
         rule: String,
     },
-    /// The reviewed, effective-dated version of setting `key` active on the
-    /// date `as_of`, or on the evaluation's own date when `as_of` is absent.
-    /// A non-optional binding traps with [`TrapKind::SettingMissing`] when no
-    /// version is active.
+    #[doc = " The reviewed, effective-dated version of setting `key` active on the"]
+    #[doc = " date `as_of`, or on the evaluation's own date when `as_of` is absent."]
+    #[doc = " A non-optional binding traps with [`TrapKind::SettingMissing`] when no"]
+    #[doc = " version is active."]
     ReadSetting {
         key: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -643,8 +609,8 @@ pub enum Op {
     },
 }
 
-/// Admits an item of a record list when its scalar `field` compares `cmp`
-/// against outer scalar `rhs`, exactly at one shared scale.
+#[doc = " Admits an item of a record list when its scalar `field` compares `cmp`"]
+#[doc = " against outer scalar `rhs`, exactly at one shared scale."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TallyFilter {
@@ -653,7 +619,7 @@ pub struct TallyFilter {
     pub rhs: ValueId,
 }
 
-/// What [`Op::Tally`] computes over the admitted items.
+#[doc = " What [`Op::Tally`] computes over the admitted items."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
@@ -662,11 +628,11 @@ pub struct TallyFilter {
     deny_unknown_fields
 )]
 pub enum TallyMeasure {
-    /// The admitted item count, as `Int`.
+    #[doc = " The admitted item count, as `Int`."]
     Count {},
-    /// Whether the exact sum of admitted terms compares `cmp` against outer
-    /// scalar `rhs`, as `Bool`. Each term is record field `field`, or the item
-    /// itself when `field` is absent and the list holds numeric scalars.
+    #[doc = " Whether the exact sum of admitted terms compares `cmp` against outer"]
+    #[doc = " scalar `rhs`, as `Bool`. Each term is record field `field`, or the item"]
+    #[doc = " itself when `field` is absent and the list holds numeric scalars."]
     SumCompare {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         field: Option<String>,
@@ -675,7 +641,7 @@ pub enum TallyMeasure {
     },
 }
 
-/// A stored property reached from a slice alias through zero or more link hops.
+#[doc = " A stored property reached from a slice alias through zero or more link hops."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -687,7 +653,7 @@ pub struct ReadPath {
     pub property: PropertyId,
 }
 
-/// Why an operation can fail at run time.
+#[doc = " Why an operation can fail at run time."]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -699,23 +665,23 @@ pub enum TrapKind {
     OutOfRange,
     RoundingRequired,
     DateOverflow,
-    /// An interval has zero length or reversed endpoints (`start >= end`).
+    #[doc = " An interval has zero length or reversed endpoints (`start >= end`)."]
     InvalidInterval,
-    /// A local wall-clock timestamp is malformed or outside years `0001..=9999`.
+    #[doc = " A local wall-clock timestamp is malformed or outside years `0001..=9999`."]
     InvalidLocalTimestamp,
-    /// An IANA timezone identifier is absent from the pinned `2025b` database.
+    #[doc = " An IANA timezone identifier is absent from the pinned `2025b` database."]
     InvalidTimezone,
-    /// A local wall-clock time falls in a DST spring-forward gap.
+    #[doc = " A local wall-clock time falls in a DST spring-forward gap."]
     NonexistentLocalTime,
-    /// A local wall-clock time falls in a DST fall-back fold under `"reject"`.
+    #[doc = " A local wall-clock time falls in a DST fall-back fold under `\"reject\"`."]
     AmbiguousLocalTime,
     ListTooLong,
     TextTooLong,
-    /// No version of a read setting is active on the date it is read at.
+    #[doc = " No version of a read setting is active on the date it is read at."]
     SettingMissing,
 }
 
-/// One operation that can trap, and how.
+#[doc = " One operation that can trap, and how."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrapSite {
@@ -723,7 +689,7 @@ pub struct TrapSite {
     pub kind: TrapKind,
 }
 
-/// Every reachable trap of a program and a bound on its evaluation steps.
+#[doc = " Every reachable trap of a program and a bound on its evaluation steps."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TotalityReport {
@@ -731,21 +697,21 @@ pub struct TotalityReport {
     pub cost_bound: u64,
 }
 
-/// Where a read value comes from.
+#[doc = " Where a read value comes from."]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum ReadSource {
-    /// The call's own input.
+    #[doc = " The call's own input."]
     Input,
-    /// Committed state at the snapshot the commit reads.
+    #[doc = " Committed state at the snapshot the commit reads."]
     Snapshot,
-    /// A write of the same commit, read back before it lands.
+    #[doc = " A write of the same commit, read back before it lands."]
     Pending,
 }
 
-/// The paths one source contributes: values read and presence checks.
+#[doc = " The paths one source contributes: values read and presence checks."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Footprint {
@@ -755,5 +721,4 @@ pub struct Footprint {
     pub exists: BTreeSet<ReadPath>,
 }
 
-/// A program's read footprint, per source.
 pub type FootprintMap = BTreeMap<ReadSource, Footprint>;

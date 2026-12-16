@@ -1,6 +1,3 @@
-// Four immutable entries, each worth one or two. Zero denotes the unused
-// suffix. A forged cache can grow indefinitely. Only finite exploration
-// stops at 12, covering all paths through eight steps. Induction has no cap.
 type Entry = 1..=2;
 type Command = | Initial | Append | Tamper | Corrupt | Reopen
 type Outcome = | Ready | Committed | Closed | Opened | Refused

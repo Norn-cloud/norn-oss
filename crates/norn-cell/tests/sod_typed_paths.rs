@@ -1,6 +1,3 @@
-//! Live `SqliteCell` / `norn-kernel` runtime parity tests for typed
-//! separation-of-duties (`SoD`) packs (`AC1`–`AC2`).
-
 use std::collections::BTreeMap;
 use std::error::Error;
 

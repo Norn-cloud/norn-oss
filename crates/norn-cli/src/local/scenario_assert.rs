@@ -1,5 +1,3 @@
-//! Assertions and report formatting for `norn test` scenarios.
-
 use std::fmt::Write as _;
 
 use norn_api::actions::{ActionAnswer, ActionCallOutcome};
@@ -13,7 +11,6 @@ use serde_json::{Map, Value};
 use super::format_refusal;
 use super::scenario::ScenarioOutcome;
 
-/// Optional step assertions; unknown expectation keys fail closed during parsing.
 #[derive(Debug, Default)]
 pub(super) struct StepExpect {
     pub(super) status: ExpectedStatus,
@@ -74,10 +71,6 @@ pub(super) struct ExpectedStatus {
     pub(super) refusal_payload: RuntimeObject,
 }
 
-/// Return true if `actual` matches `expected` using exact `RuntimeValue`
-/// semantics: exact normalized `Decimal` equality for numbers, exact byte-for-byte
-/// string equality for strings (never coercing strings to decimals), element-wise
-/// matching for arrays, and recursive subset matching for objects.
 pub(super) fn values_match(actual: &RuntimeValue, expected: &RuntimeValue) -> bool {
     match expected {
         RuntimeValue::Null => actual.is_null(),
@@ -102,7 +95,6 @@ fn render_runtime_value(value: &RuntimeValue) -> String {
     serde_json::to_string(value).unwrap_or_else(|_err| format!("{value:?}"))
 }
 
-/// Return `None` when every `(k, v)` in `subset` matches in `actual`, else a mismatch message.
 pub(super) fn object_contains(actual: &RuntimeValue, subset: &RuntimeObject) -> Option<String> {
     let Some(act_obj) = actual.as_object() else {
         return Some(format!(
@@ -126,7 +118,6 @@ pub(super) fn object_contains(actual: &RuntimeValue, subset: &RuntimeObject) -> 
     None
 }
 
-/// Build an ordered JSON map for one step report without indexing mutation.
 pub(super) fn step_report_entry(
     index: usize,
     op: &str,

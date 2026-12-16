@@ -1,19 +1,3 @@
-//! Lowers a compiled v2 module to canonical `irVersion: "0.1"` envelopes the
-//! shared checker admits: an `entity` per object type and a marking catalog
-//! per namespace, an `action` per action, a `policy` per access policy and a
-//! `setting` per setting.
-//!
-//! Each envelope's payload is the checker-native projection of its v2
-//! declaration: object properties become `EntityIR` v2 property types, the
-//! lifecycle of a `status` property gets its transitions from the actions that
-//! write it, actions declare their write sets and access policy, and policies
-//! hold one permit rule per action, one `norn.read` rule per object type of
-//! their namespace (for granted, policy and reveal roles) and one reveal rule
-//! per role. The full v2
-//! declaration, every `RuleIR` v3 payload with its structured core program
-//! (`program`), refusals, ledgers and quantity effects ride in the payload's
-//! [`EXTENSION_KEY`] extension slot, so nothing the v2 compiler derived is lost.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::BindingMode;
@@ -31,17 +15,17 @@ use super::model::{
 use super::{DefinitionKind, Output, Payload};
 use crate::compiler::types::{EnvelopeMeta, EnvelopeOptions, build_envelope};
 
-/// The extension slot every v2 envelope carries its full declaration in.
 pub const EXTENSION_KEY: &str = "norn.v2/1.0.0";
 
 const DEFAULT_VERSION: &str = "0.1.0";
 
-/// Every declaration of one module, grouped for lowering.
 #[derive(Default)]
 struct Module<'a> {
     domains: BTreeMap<&'a str, &'a DomainDecl>,
     objects: Vec<&'a ObjectDecl>,
+    objects_by_name: BTreeMap<&'a str, &'a ObjectDecl>,
     actions: Vec<&'a ActionDecl>,
+    actions_by_id: BTreeMap<&'a str, &'a ActionDecl>,
     refusals: BTreeMap<&'a str, &'a RefusalDecl>,
     settings: Vec<&'a SettingDecl>,
     ledgers: Vec<&'a LedgerDecl>,
@@ -54,24 +38,10 @@ struct Module<'a> {
     modules: Option<&'a BTreeMap<String, String>>,
 }
 
-/// Lowers `output` to canonical artifact envelopes in a stable order.
-///
-/// # Errors
-///
-/// Returns a message when an access grant names an action the module does
-/// not declare, or a payload fails canonical JSON validation.
 pub fn envelopes(output: &Output, options: &EnvelopeOptions) -> Result<Vec<Value>, String> {
     envelopes_with_base(output, options, &BTreeSet::new())
 }
 
-/// Lowers `output` to canonical artifact envelopes, omitting synthesized
-/// interface stubs for reserved trusted-base namespaces (`core.*`, `std.*`)
-/// and any interface already supplied by `base_interfaces`.
-///
-/// # Errors
-///
-/// Returns a message when an access grant names an action the module does
-/// not declare, or a payload fails canonical JSON validation.
 pub fn envelopes_with_base(
     output: &Output,
     options: &EnvelopeOptions,
@@ -168,8 +138,16 @@ impl<'a> Module<'a> {
                 (Payload::Domain(domain), _) => {
                     module.domains.insert(&domain.namespace, domain);
                 }
-                (Payload::Object(object), _) => module.objects.push(object),
-                (Payload::ActionDecl(action), _) => module.actions.push(action),
+                (Payload::Object(object), _) => {
+                    module.objects_by_name.insert(&object.name.0, object);
+                    module.objects.push(object);
+                }
+                (Payload::ActionDecl(action), _) => {
+                    module
+                        .actions_by_id
+                        .insert(&action.contract.action_id, action);
+                    module.actions.push(action);
+                }
                 (Payload::Refusal(refusal), _) => {
                     module.refusals.insert(&refusal.code, refusal);
                 }
@@ -217,8 +195,6 @@ impl<'a> Module<'a> {
             .map_or(DEFAULT_VERSION, |domain| domain.version.as_str())
     }
 
-    /// Every marking an object or a reveal rule names, declared once in the
-    /// catalog of the first namespace that uses it.
     fn markings(&self) -> BTreeMap<&str, BTreeSet<&str>> {
         let mut seen = BTreeSet::new();
         let mut out: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -510,9 +486,6 @@ impl<'a> Module<'a> {
             .and_then(|domain| domain.timezone.as_deref())
     }
 
-    /// The artifacts `payload` of `id` references that another file of the
-    /// module graph declares: link targets, owned children, bound object
-    /// types and the access policy. Single-file modules carry none.
     fn dependencies(&self, id: &str) -> Vec<Value> {
         let Some(modules) = self.modules else {
             return Vec::new();
@@ -521,7 +494,7 @@ impl<'a> Module<'a> {
             return Vec::new();
         };
         let mut targets: BTreeSet<(&str, &str)> = BTreeSet::new();
-        if let Some(object) = self.objects.iter().find(|object| object.name.0 == id) {
+        if let Some(object) = self.objects_by_name.get(id).copied() {
             if let Some(parent) = &object.extends {
                 targets.insert((parent.0.as_str(), "entity"));
             }
@@ -532,11 +505,7 @@ impl<'a> Module<'a> {
                     .map(|link| (link.target.0.as_str(), "entity")),
             );
         }
-        if let Some(action) = self
-            .actions
-            .iter()
-            .find(|action| action.contract.action_id == id)
-        {
+        if let Some(action) = self.actions_by_id.get(id).copied() {
             targets.extend(
                 action
                     .contract
@@ -546,11 +515,6 @@ impl<'a> Module<'a> {
             );
             targets.insert((action.access.as_str(), "policy"));
         }
-        let versions: BTreeMap<&str, &str> = self
-            .objects
-            .iter()
-            .map(|object| (object.name.0.as_str(), object.version.as_str()))
-            .collect();
         targets
             .into_iter()
             .filter(|(target, _)| modules.get(*target).is_some_and(|other| other != file))
@@ -558,10 +522,12 @@ impl<'a> Module<'a> {
                 let version = if kind == "policy" {
                     self.policy_version(target)
                 } else {
-                    versions
+                    self.objects_by_name
                         .get(target)
-                        .copied()
-                        .unwrap_or_else(|| self.version(namespace_of(target)))
+                        .map_or_else(
+                            || self.version(namespace_of(target)),
+                            |object| object.version.as_str(),
+                        )
                         .to_owned()
                 };
                 json!({ "artifactId": format!("{target}.{kind}"), "kind": kind, "version": version, "required": true })
@@ -576,9 +542,6 @@ impl<'a> Module<'a> {
         )
     }
 
-    /// One policy per access id the module declares or binds an action to; a
-    /// domain's policy also carries the domain's refusals, settings, ledgers
-    /// and standalone rules. A policy nothing declares permits nothing.
     fn policies(&self) -> Result<Vec<(String, String, Value)>, String> {
         let mut ids: BTreeSet<&str> = self.access.keys().copied().collect();
         ids.extend(self.domains.values().map(|domain| domain.access.as_str()));
@@ -804,8 +767,6 @@ fn push_marking_rules(
     }
 }
 
-/// The object type an action's permit rule governs: its first consumed,
-/// then pinned, then produced binding.
 fn primary_type(action: &ActionDecl) -> Option<&str> {
     BindingMode::PRIMARY_ORDER
         .into_iter()
@@ -819,7 +780,6 @@ fn primary_type(action: &ActionDecl) -> Option<&str> {
         .map(|binding| binding.object_type.0.as_str())
 }
 
-/// The `EntityIR` v2 property of a v2 core type, with its range as constraints.
 fn property_value(id: &str, ty: &CoreType, ledgered: bool) -> Value {
     let (inner, nullable) = if let CoreType::Option { inner } = ty {
         (inner.as_ref(), true)
@@ -920,7 +880,6 @@ fn local_name(id: &str) -> &str {
     id.rsplit_once('.').map_or(id, |(_, local)| local)
 }
 
-/// Sets `key` on the JSON object `value`.
 fn set(value: &mut Value, key: &str, member: Value) {
     if let Some(object) = value.as_object_mut() {
         object.insert(key.to_owned(), member);

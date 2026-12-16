@@ -34,7 +34,6 @@ export function runRegressionDemo(argv: readonly string[]): Effect.Effect<number
     const work = resolve(rawWork)
     yield* ensureDir(work)
 
-    // 1. Client + pinned env
     const genPy = join(work, "gen/bin/python")
     yield* runInheritChecked(["python3", "-m", "venv", join(work, "gen")], { env })
     yield* runInheritChecked(
@@ -64,10 +63,8 @@ export function runRegressionDemo(argv: readonly string[]): Effect.Effect<number
     )
     const pyEnv = { ...env, PYTHONPATH: `${clientDir}:${here}` }
 
-    // 2. Unit tests
     yield* runInheritChecked([envPy, "-m", "unittest", "discover", "-s", here, "-p", "test_*.py"], { env: pyEnv })
 
-    // 3. Project served by norn dev
     const project = join(work, "lab")
     yield* removePath(project)
     yield* runChecked(["bun", join(repo, "tools/norn-ts/src/cli.ts"), "init", project, "--no-install"], { env: pyEnv })

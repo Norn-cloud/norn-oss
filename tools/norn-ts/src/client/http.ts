@@ -1,21 +1,14 @@
 import { Data, Effect, Result } from "effect"
-/**
- * The built-in HTTP transport over a Norn host's REST API: `POST /v1/actions/{actionId}` for
- * submits, `GET /v1/objects/{type}/{id}` for loads, `GET /v1/objects/{type}` for cursor
- * pages and `GET /v1/views/{viewId}` for bounded view reads, each scoped by `orgId` and `environmentId`. The host has no dry-run route, so the
- * preflight only admits a call whose input already encoded; the cell decides on submit.
- */
 import type { Refusal, SubmitOptions, SubmitResult } from "../v2/hooks.ts"
 import type { CapabilityToken } from "./local-cell.ts"
 import { clientRefusal, decodePending, decodeReceipt, decodeRefusal, field } from "./wire.ts"
 
-/** The `fetch` subset the transport needs; `globalThis.fetch` satisfies it. */
 export type FetchLike = (
   url: string,
   init: { readonly method: string; readonly headers: Record<string, string>; readonly body?: string },
 ) => Promise<{ readonly status: number; readonly json: () => Promise<unknown> }>
 
-/** Query string fields of `GET /v1/objects/{type}` (`ObjectQueryParams`), already serialized. */
+/** Optional fields: `limit`, `sort`, `filter`, `after`. */
 export interface ObjectQueryWire {
   readonly limit?: number
   readonly sort?: string
@@ -23,20 +16,16 @@ export interface ObjectQueryWire {
   readonly after?: string
 }
 
-/** The transport a client calls: preflight, submit, row loads, optional cursor queries and capability tokens. */
+/** Required fields: `preflight`, `submit`, `load`. Optional fields: `authorize`, `query`, `queryView`. */
 export interface NornTransport {
   readonly authorize?: (actionId: string, body: unknown) => Promise<CapabilityToken>
   readonly preflight: (actionId: string, body: unknown) => Promise<{ readonly ok: true } | { readonly ok: false; readonly refusal: Refusal }>
   readonly submit: (actionId: string, body: unknown, options?: SubmitOptions) => Promise<SubmitResult<unknown>>
-  /** The object envelope (or a bare row); rejects with a {@link NornRequestError} on a refusal. */
   readonly load: (objectType: string, id: string) => Promise<unknown>
-  /** One query page; rejects with a {@link NornRequestError} on a refusal. */
   readonly query?: (objectType: string, query: ObjectQueryWire) => Promise<unknown>
-  /** The `{ viewId, limit, rows }` of one bounded view read; rejects with a {@link NornRequestError} on a refusal. */
   readonly queryView?: (viewId: string, limit: number) => Promise<unknown>
 }
 
-/** A read the host refused, carrying its decoded `norn/refusal@2`. */
 export class NornRequestError extends Data.TaggedError("NornRequestError")<{ message: string }> {
   readonly refusal: Refusal
   constructor(refusal: Refusal) {
@@ -46,23 +35,19 @@ export class NornRequestError extends Data.TaggedError("NornRequestError")<{ mes
   }
 }
 
-/** Where and how the transport reaches the host. */
+/** Required fields: `baseUrl`, `orgId`, `environmentId`. Optional fields: `headers`, `fetch`, `newIdempotencyKey`. */
 export interface HttpTransportOptions {
-  /** The host origin, for example `https://norn.example`; a trailing slash is ignored. */
   readonly baseUrl: string
   readonly orgId: string
   readonly environmentId: string
-  /** Extra headers (authorization) sent on every request, or a function computing them per request. */
   readonly headers?: Readonly<Record<string, string>> | (() => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>)
   readonly fetch?: FetchLike
-  /** The idempotency key of a submit given none; a random UUID by default. */
   readonly newIdempotencyKey?: () => string
 }
 
 const unreachable = (error: unknown): Refusal =>
   clientRefusal("transport.unreachable", `the host could not be reached: ${error instanceof Error ? error.message : String(error)}`, "internal", true)
 
-/** A {@link NornTransport} over the host's REST API. */
 export function createHttpTransport(options: HttpTransportOptions): NornTransport {
   const fetcher: FetchLike = options.fetch ?? globalThis.fetch
   const base = options.baseUrl.replace(/\/+$/u, "")

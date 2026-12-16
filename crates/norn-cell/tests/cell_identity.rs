@@ -28,7 +28,6 @@ fn history_is_bound_to_one_identity(tc: TestCase) {
     let (source, foreign) = (id(&first), id(&other));
     let dir = tempfile::tempdir().expect("dir");
 
-    // 1. Export & restore refuse foreign or missing cell_id, succeed with exact source identity
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -98,7 +97,6 @@ fn history_is_bound_to_one_identity(tc: TestCase) {
             .expect("exact source identity restores");
         });
 
-    // 2. Reopening an on-disk cell bound to source under foreign identity refuses
     let path = dir.path().join("bound.sqlite");
     drop(HostStore::open_bound(&path, model(), StoreOptions::default(), &source).expect("open"));
     assert!(matches!(

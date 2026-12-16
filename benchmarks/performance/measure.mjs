@@ -1,4 +1,3 @@
-// Run from the repository root with Bun on Linux. Only a disposable loopback cell is touched.
 import { Database } from "bun:sqlite"
 import { strict as assert } from "node:assert"
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"

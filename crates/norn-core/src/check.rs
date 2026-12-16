@@ -1,6 +1,3 @@
-//! Admission: scoping, dominance, typing, range refinement, totality and the
-//! static worst-case fuel bound of a [`CoreProgram`].
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -23,42 +20,27 @@ mod ops_ext;
 
 use ops_ext::{join, unique};
 
-/// The step budget of one match table's coverage and disjointness analysis.
 const MATCH_BUDGET: u64 = norn_match::DEFAULT_BUDGET;
 
-/// What admission checks a program against.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CoreEnv {
-    /// The source of every slice alias a read may name; a read through any
-    /// other alias fails closed to a whole-alias footprint.
     pub aliases: BTreeMap<String, ReadSource>,
-    /// The fuel a total program may spend.
     pub budget: u64,
 }
 
-/// Why admission refused a program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ErrorCode {
-    /// A value used outside the scope that defines it.
     Unbound,
-    /// A value id bound twice.
     Redefined,
     UnknownParam,
     UnknownTable,
-    /// A match table used by more than one `Match`.
     TableReused,
-    /// An operand or binding of the wrong type.
     Type,
-    /// An ill-formed declared type.
     Schema,
-    /// Two arms of a `unique` table that one value matches, or a `unique`
-    /// table whose disjointness the match budget cannot prove.
     Overlap,
-    /// One read path bound at two types.
     ReadConflict,
 }
 
-/// An admission refusal at a binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckError {
     pub at: Option<ValueId>,
@@ -86,10 +68,8 @@ fn err(at: Option<ValueId>, code: ErrorCode, detail: impl Into<String>) -> Check
     }
 }
 
-/// Whether every evaluation on validated inputs returns a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Totality {
-    /// No reachable trap, and the fuel bound is within budget.
     Total,
     Fallible {
         kinds: BTreeSet<TrapKind>,
@@ -97,7 +77,31 @@ pub enum Totality {
     },
 }
 
-/// A program that passed admission, with its analysis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundElision {
+    core_digest: [u8; 32],
+    kind: BoundElisionKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BoundElisionKind {
+    None,
+    AllProven,
+    Subset(BTreeSet<ValueId>),
+}
+
+impl BoundElision {
+    #[inline]
+    pub(crate) const fn core_digest(&self) -> &[u8; 32] {
+        &self.core_digest
+    }
+
+    #[inline]
+    pub(crate) const fn kind(&self) -> &BoundElisionKind {
+        &self.kind
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedCore {
     program: CoreProgram,
@@ -108,7 +112,7 @@ pub struct AdmittedCore {
     footprints: Footprints,
     params: Vec<Abs>,
     reads: BTreeMap<ReadPath, CoreType>,
-    read_abs: Vec<(ReadPath, Abs, bool)>,
+    read_abs: compiled::CompiledReadAbs,
     has_required_reads: bool,
     settings: BTreeMap<String, CoreType>,
     setting_abs: BTreeMap<String, Abs>,
@@ -123,8 +127,6 @@ impl AdmittedCore {
         &self.program
     }
 
-    /// The Norn1 canonical-JSON digest of the admitted program; inputs
-    /// validated for it bind to it.
     #[must_use]
     pub const fn digest(&self) -> &[u8; 32] {
         &self.digest
@@ -135,13 +137,11 @@ impl AdmittedCore {
         self.budget
     }
 
-    /// Every reachable trap site and the static worst-case fuel bound.
     #[must_use]
     pub const fn report(&self) -> &TotalityReport {
         &self.report
     }
 
-    /// `Total` iff the report has no trap and its bound is within budget.
     #[must_use]
     pub fn totality(&self) -> Totality {
         let over_budget = self.report.cost_bound > self.budget;
@@ -154,14 +154,11 @@ impl AdmittedCore {
         }
     }
 
-    /// An over-approximation of every value the program returns.
     #[must_use]
     pub const fn range(&self) -> &Abs {
         &self.range
     }
 
-    /// The match authority's report of each table, over the scrutinee
-    /// ranges admission inferred.
     #[must_use]
     pub const fn match_reports(&self) -> &BTreeMap<TableId, MatchReport> {
         &self.matches
@@ -172,9 +169,6 @@ impl AdmittedCore {
         &self.footprints
     }
 
-    /// Single-row evaluators supply typed values for direct reads. They
-    /// cannot answer presence probes: an absent optional field and an
-    /// explicit null both materialize as a typed None.
     #[must_use]
     pub fn has_only_direct_snapshot_reads(&self) -> bool {
         let paths = &self.footprints.prefetch;
@@ -197,28 +191,21 @@ impl AdmittedCore {
         &self.reads
     }
 
-    /// Every setting key the program reads, at the type its binding declares.
     #[must_use]
     pub const fn settings(&self) -> &BTreeMap<String, CoreType> {
         &self.settings
     }
 
-    /// The integer bindings whose declared-range check admission proved can
-    /// never fail: no operation, branch or conformance at the binding traps.
     #[must_use]
     pub const fn proven_elidable(&self) -> &BTreeSet<ValueId> {
         &self.elidable
     }
 
-    /// The [`ElisionCertificate`] sealing [`Self::proven_elidable`] to this
-    /// program's digest.
     #[must_use]
     pub fn elision_certificate(&self) -> ElisionCertificate {
         ElisionCertificate::seal(&self.digest, self.elidable.clone())
     }
 
-    /// Whether `certificate` is sealed for this program and names only sites
-    /// admission proved; any other certificate keeps every check enforced.
     #[must_use]
     pub fn certifies(&self, certificate: &ElisionCertificate) -> bool {
         certificate.sealed()
@@ -226,11 +213,44 @@ impl AdmittedCore {
             && certificate.proven_elidable.is_subset(&self.elidable)
     }
 
+    pub fn bind_elision(
+        &self,
+        certificate: &ElisionCertificate,
+    ) -> Result<BoundElision, crate::ContractError> {
+        if !self.certifies(certificate) {
+            return Err(crate::ContractError::ElisionCertificate);
+        }
+        let kind = if certificate.proven_elidable.is_empty() {
+            BoundElisionKind::None
+        } else if certificate.proven_elidable.len() == self.elidable.len() {
+            BoundElisionKind::AllProven
+        } else {
+            BoundElisionKind::Subset(certificate.proven_elidable.clone())
+        };
+        Ok(BoundElision {
+            core_digest: self.digest,
+            kind,
+        })
+    }
+
+    #[must_use]
+    pub fn bind_proven_elision(&self) -> BoundElision {
+        let kind = if self.elidable.is_empty() {
+            BoundElisionKind::None
+        } else {
+            BoundElisionKind::AllProven
+        };
+        BoundElision {
+            core_digest: self.digest,
+            kind,
+        }
+    }
+
     pub(crate) fn compiled(&self) -> &CompiledProgram {
         &self.compiled
     }
 
-    pub(crate) fn read_abs(&self) -> &[(ReadPath, Abs, bool)] {
+    pub(crate) fn read_abs(&self) -> &[(Option<Abs>, bool)] {
         &self.read_abs
     }
 
@@ -243,15 +263,9 @@ impl AdmittedCore {
     }
 }
 
-/// Admit `program` under `env`.
-///
-/// # Errors
-///
-/// The first scoping, typing or schema violation.
 pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, CheckError> {
     let schema = |detail: String| err(None, ErrorCode::Schema, detail);
-    let digest = norn_canonical::canonical_json_of(&program)
-        .map(|bytes| norn_canonical::HashProfile::Norn1.digest_canonical_bytes(&bytes))
+    let digest = norn_canonical::digest_of(norn_canonical::HashProfile::Norn1, &program)
         .map_err(|error| schema(error.to_string()))?;
     let params = program
         .params
@@ -298,7 +312,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
     let trapping: BTreeSet<ValueId> = report.traps.iter().map(|site| site.at).collect();
     let footprints = footprint::infer(&program, &env.aliases, &trapping);
     let compiled = compiled::compile_program(&program, &costs, &elidable)?;
-    let (read_abs, has_required_reads) = compiled::compile_read_abs(&reads)?;
+    let (read_abs, has_required_reads) = compiled::compile_read_abs(&compiled.read_paths, &reads)?;
     let setting_abs = compiled::compile_setting_abs(&settings)?;
     Ok(AdmittedCore {
         program,
@@ -340,8 +354,6 @@ struct Analyzer<'p> {
     elidable: BTreeSet<ValueId>,
 }
 
-/// An operation's inferred abstraction, its fuel beyond the binding's own,
-/// and the worst-case fuel of its nested blocks.
 type Inferred = (Abs, u64, u64);
 
 fn lookup(env: &Env, at: Option<ValueId>, id: ValueId) -> Result<&Abs, CheckError> {
@@ -420,8 +432,6 @@ impl<'p> Analyzer<'p> {
         Ok((abs, own.saturating_add(nested)))
     }
 
-    /// Charge each copied operand as well as the declared output. A narrow
-    /// destination cannot make repeated copies of wide values cheap.
     fn record(
         binding: &Let,
         fields: &BTreeMap<String, ValueId>,
@@ -445,8 +455,6 @@ impl<'p> Analyzer<'p> {
         }
         Ok((Abs::Record(out), cost, 0))
     }
-    /// Charge each copied operand as well as the declared output. A narrow
-    /// destination cannot make repeated copies of wide values cheap.
     fn list(
         binding: &Let,
         items: &[ValueId],
@@ -839,8 +847,6 @@ impl<'p> Analyzer<'p> {
         }
     }
 
-    /// A setting read at a date (or the evaluation's own), typed once per
-    /// key; a non-optional read may find no active version and trap.
     fn setting(
         &mut self,
         binding: &Let,

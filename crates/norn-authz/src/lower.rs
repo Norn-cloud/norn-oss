@@ -1,33 +1,3 @@
-//! `AccessIR` → Cedar policy compiler.
-//!
-//! Every [`AccessRule`] lowers to exactly one Cedar `permit`:
-//!
-//! ```text
-//! @id("<ruleId>")
-//! permit (
-//!   principal is Norn::Actor,
-//!   action in [Norn::Action::"<actionId>", ...],
-//!   resource is <a::b::Type>
-//! )
-//! when {
-//!   principal.scope == context.scope &&
-//!   resource.scope == context.scope &&
-//!   context.scope has tenant &&          // one per listed optional dimension
-//!   <allOf conjuncts, in order>
-//! };
-//! ```
-//!
-//! The first two lines are the **mandatory structural scope conjunct**: they
-//! are emitted for every rule and cannot be weakened by the IR. Cedar is
-//! default-deny and the compiler emits no `forbid`, so a request is allowed
-//! only by a rule whose whole conjunction holds; zero rules deny everything.
-//!
-//! Identifiers and literals from the IR are never spliced as Cedar syntax:
-//! entity references are rendered by `cedar-policy`'s `EntityUid` printer,
-//! attribute names and strings as escaped string literals (`resource["role"]`,
-//! `context has "name"`), with the same `escape_debug` escaping Cedar's own
-//! printer uses.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 use std::sync::OnceLock;
@@ -51,48 +21,22 @@ mod generic;
 pub use self::generic::expand_generic_access_rules;
 use self::generic::{entitlement_kind_spec, lower_generic_rules};
 
-/// Cedar entity type of every principal.
 pub const ACTOR_TYPE: &str = "Norn::Actor";
-/// Cedar entity type of roles; an actor is a member of its roles.
 pub const ROLE_TYPE: &str = "Norn::Role";
-/// Cedar entity type of every action.
 pub const ACTION_TYPE: &str = "Norn::Action";
-/// The context value, principal attribute, and resource attribute holding a
-/// `Norn::Scope`. Reserved: a context condition may not name it.
 pub const SCOPE_ATTRIBUTE: &str = "scope";
-/// Synthetic resource type used for per-marking authorization.
 pub const MARKING_RESOURCE_TYPE: &str = "norn.Marking";
-/// Scoped capability and `AccessIR` action for revealing marked values.
 pub const REVEAL_ACTION_ID: &str = "norn.reveal";
-/// Scoped capability and `AccessIR` action for declassifying marked values.
 pub const DECLASSIFY_ACTION_ID: &str = "norn.declassify";
-/// Entity literal whose `scope` attribute is typed `Norn::Scope` in the base
-/// fragment; used only by the admission-time scope-type probe.
 const SCOPE_WITNESS: &str = r#"Norn::ScopeWitness::"scope""#;
 
 static ACTION_NAME: OnceLock<Option<EntityTypeName>> = OnceLock::new();
 static ROLE_NAME: OnceLock<Option<EntityTypeName>> = OnceLock::new();
 
-/// Compile an `AccessIR` document and admit the result at T2: lower every rule
-/// to one Cedar `permit`, then parse and strictly validate the set against
-/// `schema`.
-///
-/// # Errors
-///
-/// Structural findings (`authz.access.*`) for every malformed rule, reported
-/// together; otherwise the admission findings of [`AuthzSchema`] validation
-/// (`authz.policy.invalid`, `authz.policy.lint`).
 pub fn compile(schema: &AuthzSchema, access: &AccessIr) -> Result<ValidatedPolicySet, AuthzError> {
     compile_all(schema, std::slice::from_ref(access))
 }
 
-/// [`compile`] for several `AccessIR` documents admitted together (for
-/// example every `policy` artifact of a definition set), into one policy set.
-/// Policy ids must be unique across the documents.
-///
-/// # Errors
-///
-/// As [`compile`]; a repeated `policyId` is `authz.access.rule_duplicate`.
 pub fn compile_all(
     schema: &AuthzSchema,
     documents: &[AccessIr],
@@ -100,14 +44,6 @@ pub fn compile_all(
     compile_all_with_projection(schema, documents, None, None)
 }
 
-/// Compile several `AccessIR` documents with the metadata emitted by the
-/// `EntityIR` → Cedar projection. Resource comparisons and ontology links are
-/// admitted only when this metadata identifies their declared kinds.
-///
-/// # Errors
-///
-/// As [`compile_all`], plus stable findings for unprojected resource
-/// conditions, unsupported relations, and decimal comparisons.
 pub fn compile_all_projected(
     schema: &AuthzSchema,
     documents: &[AccessIr],
@@ -117,14 +53,6 @@ pub fn compile_all_projected(
     compile_all_with_projection(schema, documents, Some(projection), Some(&catalog))
 }
 
-/// Compile projected `AccessIR` and expand its fixed generic entitlement rules
-/// against the admitted type/action pairs. Source entitlement rows never
-/// create or change Cedar policies.
-///
-/// # Errors
-///
-/// Rejects a catalog that differs from the admitted projection, invalid rule
-/// templates, or policies that fail Cedar parsing and strict validation.
 pub fn compile_all_projected_with_entitlements(
     schema: &AuthzSchema,
     documents: &[AccessIr],
@@ -140,15 +68,6 @@ pub fn compile_all_projected_with_entitlements(
     compile_all_with_projection(schema, documents, Some(projection), Some(catalog))
 }
 
-/// Infer the Cedar types of all trusted principal attributes referenced by
-/// resource conditions. The resource property's projected scalar type supplies
-/// the value type; `eq`/`ne` infer a scalar and `in` infers a set.
-///
-/// # Errors
-///
-/// Returns stable `AccessIR` diagnostics for an absent/unprojected property,
-/// decimal or link property, invalid/reserved principal name, unsupported
-/// operator, or conflicting uses across policies.
 pub fn infer_principal_attributes(
     documents: &[AccessIr],
     projection: &CedarSchemaProjection,
@@ -457,9 +376,6 @@ fn lower_document(
     );
 }
 
-/// Lower one rule to its policy text, its scope-type probe, and its Cedar
-/// resource entity type name. Findings go to `diagnostics`; the texts are
-/// meaningful only when none were pushed.
 fn lower_rule(
     rule: &AccessRule,
     projection: Option<&CedarSchemaProjection>,
@@ -534,11 +450,6 @@ fn lower_rule(
     (text, scope_type_probe(&head), resource_type)
 }
 
-/// A validation-only policy over the same head that type-checks only when the
-/// principal, resource, and context `scope` are all exactly `Norn::Scope`:
-/// each is compared with the base fragment's `Norn::ScopeWitness` attribute,
-/// and strict validation rejects `==` between different types. Never
-/// admitted or evaluated.
 fn scope_type_probe(head: &str) -> String {
     let witness = format!("{SCOPE_WITNESS}.{SCOPE_ATTRIBUTE}");
     let when = ["principal", "resource", "context"]
@@ -547,8 +458,6 @@ fn scope_type_probe(head: &str) -> String {
     format!("{head}\nwhen {{\n  {when}\n}};\n")
 }
 
-/// The mandatory structural scope conjunct: exact three-way scope equality,
-/// then presence of every listed optional dimension in the request scope.
 fn scope_conjuncts(
     dimensions: &[ScopeDimension],
     diagnostics: &mut Vec<AuthzDiagnostic>,
@@ -602,14 +511,10 @@ fn lower_condition(
     }
 }
 
-/// Semantic admission of the IR's `MARKING_ID_PATTERN` at the authorization
-/// boundary, including directly constructed policies and PDP requests.
 pub(crate) fn canonical_marking_id(value: &str) -> bool {
     value.split('.').all(is_member_id)
 }
 
-/// A marking condition is compiled only against the synthetic, scoped marking
-/// resource. Its `id` is data, never Cedar syntax.
 fn lower_marking(
     marking: &MarkingCondition,
     resource_type: &str,
@@ -653,8 +558,6 @@ fn lower_marking(
     ))
 }
 
-/// This reserved principal set is populated only by the PDP from its typed
-/// entitlement snapshot; caller-supplied values are rejected before Cedar.
 fn lower_entitlement_kind(kind: EntitlementMatchKind) -> String {
     let (value, _) = entitlement_kind_spec(kind);
     format!(
@@ -663,7 +566,6 @@ fn lower_entitlement_kind(kind: EntitlementMatchKind) -> String {
     )
 }
 
-/// `principal in [Norn::Role::"a", ...]`: membership in any listed role.
 fn lower_role(role: &RoleCondition, diagnostics: &mut Vec<AuthzDiagnostic>) -> Option<String> {
     if role.any_of.is_empty() {
         push_diag(
@@ -684,9 +586,6 @@ fn lower_role(role: &RoleCondition, diagnostics: &mut Vec<AuthzDiagnostic>) -> O
     Some(format!("principal in [{}]", roles.join(", ")))
 }
 
-/// Directional `rel(from, role)`: the other endpoint is (a member of) the
-/// entity or entity set reached from `from` by the link role. `in` covers
-/// both a single-entity and a set-valued role.
 fn lower_rel(
     rel: &RelCondition,
     resource_type: &str,
@@ -749,7 +648,6 @@ fn lower_rel(
     ))
 }
 
-/// `context.<name> <op> <literal>` over a typed context value.
 fn lower_context(
     context: &ContextCondition,
     diagnostics: &mut Vec<AuthzDiagnostic>,
@@ -782,7 +680,6 @@ fn lower_context(
     Some(lower_typed_comparison("context", name, op, &context.value))
 }
 
-/// `resource.<name> <op> <operand>` over a declared projected scalar.
 fn lower_resource(
     resource: &ResourceCondition,
     resource_type: &str,
@@ -880,8 +777,6 @@ fn lower_principal_comparison(
     ))
 }
 
-/// `a.b.C` → the parsed Cedar [`EntityTypeName`] `a::b::C`, checked by Cedar's
-/// own parser (which also rejects Cedar-reserved segments).
 pub(crate) fn parse_cedar_type_name(
     object_type: &str,
     diagnostics: &mut Vec<AuthzDiagnostic>,
@@ -908,7 +803,6 @@ pub(crate) fn parse_cedar_type_name(
     }
 }
 
-/// `Type::"id"` rendered by `cedar-policy` using a cached [`EntityTypeName`].
 fn cached_entity_uid(
     cache: &OnceLock<Option<EntityTypeName>>,
     entity_type: &str,
@@ -926,14 +820,10 @@ fn cached_entity_uid(
     None
 }
 
-/// A Cedar string literal, escaped exactly as Cedar's printer escapes one
-/// (`escape_debug`, `cedar-policy-core` `ast/literal.rs`).
 pub(crate) fn string_literal(value: &str) -> String {
     format!("\"{}\"", value.escape_debug())
 }
 
-/// `EntityIR` v2 object type name: one or more `[a-z][a-z0-9_]*` domain
-/// segments, then a `[A-Z][A-Za-z0-9]*` local name, joined by `.`.
 pub(crate) fn is_object_type_name(value: &str) -> bool {
     match value.rsplit_once('.') {
         Some((domain, local)) => {
@@ -946,14 +836,12 @@ pub(crate) fn is_object_type_name(value: &str) -> bool {
     }
 }
 
-/// `[a-z][a-z0-9_]*`, the `EntityIR` v2 member id grammar.
 pub(crate) fn is_member_id(value: &str) -> bool {
     let mut chars = value.chars();
     chars.next().is_some_and(|first| first.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// `[A-Za-z_][A-Za-z0-9_]*`.
 pub(crate) fn is_context_name(value: &str) -> bool {
     let mut chars = value.chars();
     chars

@@ -1,5 +1,3 @@
-//! Minimal compatibility shim for retired Quint obligation lowering (`norn-api`).
-
 use std::collections::BTreeMap;
 
 use serde_json::Value;

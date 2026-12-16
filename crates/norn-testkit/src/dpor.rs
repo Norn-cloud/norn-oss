@@ -1,73 +1,40 @@
-//! Flanagan-Godefroid Source-DPOR scheduler over `CellCommit` read/write footprints.
-//!
-//! Uses Mazurkiewicz trace independence (`Footprint::conflicts`) with vector-clock
-//! happens-before race detection, source backtrack sets, and sleep sets to explore
-//! one representative execution per equivalence class while remaining bounded and
-//! strictly deterministic.
-
 use std::collections::BTreeSet;
 
 use norn_kernel::{CellCommit, CommitModel, Consumed, Effect, FactKey};
 
-/// Default world key used when extracting a [`Footprint`] from a [`CellCommit`].
 pub const MAIN_WORLD_KEY: &str = "main";
 
-/// Object identity within a world: `(canonical_root_type, object_id)`.
-///
-/// With a [`CommitModel`], `canonical_root_type` is `Some(root_type)` matching
-/// [`CommitModel::canonical`]; without model hierarchy info it is `None` so
-/// subtypes and supertypes sharing `object_id` conservatively conflict.
 pub type ObjectIdentity = (Option<String>, String);
 
-/// `(world, object_identity)` key for object-level conflict tracking.
 pub type FactFootprintKey = (String, ObjectIdentity);
 
-/// `(world, source_identity, link_name, target_identity)` key for point link conflict tracking.
 pub type LinkFootprintKey = (String, ObjectIdentity, String, ObjectIdentity);
 
-/// `(world, endpoint_identity, link_name)` key for directional link adjacency tracking.
 pub type LinkAdjacencyKey = (String, ObjectIdentity, String);
 
-/// Read/write resource footprint of a single scheduled step.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Footprint {
-    /// Object keys read without mutating (e.g. `FactExpectation` and link endpoint checks).
     pub read_facts: BTreeSet<FactFootprintKey>,
-    /// Object keys mutated (e.g. `FactWrite` / `FactMutation`).
     pub write_facts: BTreeSet<FactFootprintKey>,
-    /// Point links read (members of `LinkReadExpectation`).
     pub read_links: BTreeSet<LinkFootprintKey>,
-    /// Outgoing link adjacency sets guarded against phantom adds/removes.
     pub read_link_adjacencies: BTreeSet<LinkAdjacencyKey>,
-    /// Outgoing link adjacency slots mutated (`to: one`, required, and adjacency reads).
     pub write_link_adjacencies: BTreeSet<LinkAdjacencyKey>,
-    /// Incoming link adjacency slots mutated (`from: one` cardinality checks).
     pub write_link_incoming: BTreeSet<LinkAdjacencyKey>,
-    /// Model-free link writes are also barriers because existing paths can close a cycle.
-    /// Point links mutated (`LinkWrite` / `LinkMutation`).
     pub write_links: BTreeSet<LinkFootprintKey>,
-    /// Timers read/observed without mutating.
     pub read_timers: BTreeSet<String>,
-    /// Timers scheduled, cancelled, or consumed.
     pub write_timers: BTreeSet<String>,
-    /// Commands read without mutating.
     pub read_commands: BTreeSet<String>,
-    /// Commands enqueued or whose results are consumed.
     pub write_commands: BTreeSet<String>,
-    /// Idempotency keys and observation identities claimed by the step.
     pub idempotency_keys: BTreeSet<String>,
-    /// Conservative barrier that conflicts with every other step.
     pub global_barrier: bool,
 }
 
 impl Footprint {
-    /// An empty footprint that commutes with every non-barrier step.
     #[must_use]
     pub fn empty() -> Self {
         Self::default()
     }
 
-    /// A conservative global barrier that conflicts with every step.
     #[must_use]
     pub fn global_barrier() -> Self {
         Self {
@@ -76,7 +43,6 @@ impl Footprint {
         }
     }
 
-    /// Records a conservative object read in [`MAIN_WORLD_KEY`].
     #[must_use]
     pub fn with_read_fact(mut self, object_id: impl Into<String>) -> Self {
         self.read_facts
@@ -84,7 +50,6 @@ impl Footprint {
         self
     }
 
-    /// Records a conservative object write in [`MAIN_WORLD_KEY`].
     #[must_use]
     pub fn with_write_fact(mut self, object_id: impl Into<String>) -> Self {
         self.write_facts
@@ -92,7 +57,6 @@ impl Footprint {
         self
     }
 
-    /// Returns `true` iff `self` and `other` are dependent (cannot safely commute).
     #[must_use]
     pub fn conflicts(&self, other: &Self) -> bool {
         let (a, b) = (self, other);
@@ -176,13 +140,11 @@ fn obj_id(model: Option<CommitModel<'_, '_>>, key: &FactKey) -> ObjectIdentity {
     )
 }
 
-/// Extracts the conservative read/write [`Footprint`] of `commit` in [`MAIN_WORLD_KEY`].
 #[must_use]
 pub fn footprint_of_commit<E, C, O>(commit: &CellCommit<E, C, O>) -> Footprint {
     extract_footprint(MAIN_WORLD_KEY, None, commit)
 }
 
-/// Extracts the conservative read/write [`Footprint`] of `commit` scoped to `world`.
 #[must_use]
 pub fn footprint_of_commit_in_world<E, C, O>(
     world: &str,
@@ -191,7 +153,6 @@ pub fn footprint_of_commit_in_world<E, C, O>(
     extract_footprint(world, None, commit)
 }
 
-/// Extracts a model-aware canonical [`Footprint`] of `commit` in [`MAIN_WORLD_KEY`].
 #[must_use]
 pub fn footprint_of_commit_with_model<E, C, O>(
     model: CommitModel<'_, '_>,
@@ -200,7 +161,6 @@ pub fn footprint_of_commit_with_model<E, C, O>(
     extract_footprint(MAIN_WORLD_KEY, Some(model), commit)
 }
 
-/// Extracts a model-aware canonical [`Footprint`] of `commit` scoped to `world`.
 #[must_use]
 pub fn footprint_of_commit_in_world_with_model<E, C, O>(
     world: &str,
@@ -292,17 +252,13 @@ fn extract_footprint<E, C, O>(
     fp
 }
 
-/// One scheduled step belonging to an actor, pairing its [`Footprint`] with payload `S`.
 #[derive(Debug, Clone)]
 pub struct DporStep<S> {
-    /// Resource footprint used for independence and race detection.
     pub footprint: Footprint,
-    /// Caller-defined payload executed when this step is scheduled.
     pub payload: S,
 }
 
 impl<S> DporStep<S> {
-    /// Pairs an explicit [`Footprint`] with `payload`.
     #[must_use]
     pub const fn new(footprint: Footprint, payload: S) -> Self {
         Self { footprint, payload }
@@ -310,7 +266,6 @@ impl<S> DporStep<S> {
 }
 
 impl<E, C, O> DporStep<CellCommit<E, C, O>> {
-    /// Builds a step whose conservative [`Footprint`] is derived from `commit`.
     #[must_use]
     pub fn from_commit(commit: CellCommit<E, C, O>) -> Self {
         Self {
@@ -319,7 +274,6 @@ impl<E, C, O> DporStep<CellCommit<E, C, O>> {
         }
     }
 
-    /// Builds a step whose model-aware canonical [`Footprint`] is derived from `commit`.
     #[must_use]
     pub fn from_commit_with_model(model: CommitModel<'_, '_>, commit: CellCommit<E, C, O>) -> Self {
         Self {
@@ -329,24 +283,16 @@ impl<E, C, O> DporStep<CellCommit<E, C, O>> {
     }
 }
 
-/// Summary of one [`DporExplorer::explore`] run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DporReport<T> {
-    /// Number of complete Mazurkiewicz trace representatives executed.
     pub traces_explored: usize,
-    /// Total interleavings naive enumeration would visit (saturating `u128`).
     pub total_naive_interleavings: u128,
-    /// Total reversible happens-before races detected during exploration.
     pub races_detected: usize,
-    /// Total new backtrack entries added due to detected races.
     pub backtrack_points: usize,
-    /// True if exploration stopped early at `max_traces` with remaining work.
     pub truncated: bool,
-    /// Outcomes returned by the caller callback, one per explored trace.
     pub outcomes: Vec<T>,
 }
 
-/// Bounded, deterministic Flanagan-Godefroid Source-DPOR explorer with sleep sets.
 #[derive(Debug, Clone, Copy)]
 pub struct DporExplorer {
     max_traces: usize,
@@ -359,14 +305,11 @@ impl Default for DporExplorer {
 }
 
 impl DporExplorer {
-    /// Creates an explorer capped at `max_traces` complete schedules.
     #[must_use]
     pub const fn new(max_traces: usize) -> Self {
         Self { max_traces }
     }
 
-    /// Explores Mazurkiewicz equivalence classes of `actors`, invoking `run_trace`
-    /// with each complete schedule as `(actor_index, step_index)` pairs.
     #[must_use]
     pub fn explore<S, T>(
         &self,

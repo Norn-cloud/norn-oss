@@ -1,5 +1,3 @@
-//! Disposable read-through block cache with strict LRU budgeting and authenticated range reads.
-
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -18,23 +16,15 @@ use super::manifest::{
 type BlockKey = (String, u64, String);
 type CachedBlocksResult = (BTreeMap<u64, Vec<u8>>, Vec<u64>);
 
-/// Counters tracking block cache hit rate, eviction, remote fetches, and corruption rejections.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CacheStats {
-    /// Block lookups satisfied from the cache after SHA-256 verification.
     pub hits: u64,
-    /// Block lookups that missed the cache (including externally deleted or corrupted files).
     pub misses: u64,
-    /// Cached blocks evicted to stay within `max_bytes`.
     pub evictions: u64,
-    /// Remote range GET requests issued to [`ObjectStore`].
     pub remote_gets: u64,
-    /// Total bytes fetched from remote [`ObjectStore`].
     pub remote_bytes: u64,
-    /// Current resident byte count in the cache.
     pub cached_bytes: u64,
-    /// Cached blocks discarded because local bytes failed SHA-256 verification.
     pub corrupt_rejections: u64,
 }
 
@@ -94,8 +84,6 @@ impl CacheInner {
     }
 }
 
-/// Content-addressed, disposable local disk or in-memory read-through block cache
-/// with strict `max_bytes` LRU eviction and fail-closed SHA-256 verification on read.
 #[derive(Debug)]
 pub struct DisposableBlockCache {
     cache_dir: Option<PathBuf>,
@@ -104,12 +92,6 @@ pub struct DisposableBlockCache {
 }
 
 impl DisposableBlockCache {
-    /// Create a [`DisposableBlockCache`] bounded to `max_bytes`.
-    ///
-    /// When `cache_dir` is `Some(path)`, blocks are stored atomically on disk at
-    /// `{cache_dir}/{whole_sha256}/{block_index}-{block_sha256}.blk`. Any stale files left in
-    /// the disposable cache directory from a prior run are cleared on open so disk usage always
-    /// stays strictly within `max_bytes`. When `None`, blocks are kept strictly in memory.
     pub fn new(cache_dir: Option<PathBuf>, max_bytes: u64) -> Result<Self, LakeStoreError> {
         if let Some(dir) = &cache_dir {
             std::fs::create_dir_all(dir)?;
@@ -122,27 +104,22 @@ impl DisposableBlockCache {
         })
     }
 
-    /// Return the configured maximum resident byte capacity.
     #[must_use]
     pub const fn max_bytes(&self) -> u64 {
         self.max_bytes
     }
 
-    /// Return the local disk cache root directory, if disk-backed.
     #[must_use]
     pub fn cache_dir(&self) -> Option<&Path> {
         self.cache_dir.as_deref()
     }
 
-    /// Return a snapshot of cache counters.
     #[must_use]
     pub fn stats(&self) -> CacheStats {
         let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         guard.stats
     }
 
-    /// Return the on-disk path `{cache_dir}/{whole_sha256}/{block_index}-{block_sha256}.blk`
-    /// when disk-backed.
     pub fn block_file_path(
         &self,
         whole_sha256: &str,
@@ -157,9 +134,6 @@ impl DisposableBlockCache {
             .map(|dir| disk_block_path(dir, whole_sha256, block_index, block_sha256)))
     }
 
-    /// Look up a cached block and verify its SHA-256 digest against `expected_block_sha256`.
-    ///
-    /// Corrupted or externally removed local entries are evicted and treated as cache misses.
     pub fn get(
         &self,
         whole_sha256: &str,
@@ -237,7 +211,6 @@ impl DisposableBlockCache {
         Ok(Some(bytes))
     }
 
-    /// Insert a verified block into the cache, evicting LRU entries to enforce `max_bytes`.
     pub fn put(
         &self,
         whole_sha256: &str,
@@ -282,7 +255,6 @@ impl DisposableBlockCache {
         Ok(())
     }
 
-    /// Remove all cached blocks from memory and disk while preserving the cache root directory.
     pub fn wipe(&self) -> Result<(), LakeStoreError> {
         {
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -305,7 +277,6 @@ impl DisposableBlockCache {
     }
 }
 
-/// Authenticated read-through byte-range store backed by [`ObjectStore`] and [`DisposableBlockCache`].
 #[derive(Debug, Clone)]
 pub struct AuthenticatedRangeStore {
     store: Arc<dyn ObjectStore>,
@@ -314,7 +285,6 @@ pub struct AuthenticatedRangeStore {
 }
 
 impl AuthenticatedRangeStore {
-    /// Create an [`AuthenticatedRangeStore`] reading descriptor paths directly from `store`.
     #[must_use]
     pub fn new(store: Arc<dyn ObjectStore>, cache: Arc<DisposableBlockCache>) -> Self {
         Self {
@@ -324,8 +294,6 @@ impl AuthenticatedRangeStore {
         }
     }
 
-    /// Create an [`AuthenticatedRangeStore`] resolving descriptor `object_path` values
-    /// relative to a validated `scope_prefix`.
     pub fn with_scope_prefix(
         store: Arc<dyn ObjectStore>,
         scope_prefix: impl Into<String>,
@@ -340,23 +308,16 @@ impl AuthenticatedRangeStore {
         })
     }
 
-    /// Return current [`CacheStats`] from the underlying [`DisposableBlockCache`].
     #[must_use]
     pub fn stats(&self) -> CacheStats {
         self.cache.stats()
     }
 
-    /// Return a cloned handle to the underlying [`DisposableBlockCache`].
     #[must_use]
     pub fn cache(&self) -> Arc<DisposableBlockCache> {
         Arc::clone(&self.cache)
     }
 
-    /// Read the verified byte slice `[start, end)` from `desc`.
-    ///
-    /// Serves cached blocks after verifying their SHA-256 digest, coalesces contiguous missing
-    /// blocks into a single remote `ObjectStoreExt::get_range` request, verifies every fetched
-    /// block before caching it, and returns the exact requested byte range.
     pub async fn read_verified_range(
         &self,
         desc: &SegmentDescriptor,

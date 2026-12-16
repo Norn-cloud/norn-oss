@@ -1,8 +1,3 @@
-//! Admission of a cell's full kernel artifact set: the shared checker over
-//! the set (any `core.` or `std.` artifact as the retained trusted base),
-//! its canonical text and receipt, and the projected model. Cell
-//! provisioning and flow installs run this one path.
-
 use std::collections::BTreeSet;
 
 use crate::refusal::RefusalDiagnostic;
@@ -14,27 +9,18 @@ use serde::Deserialize as _;
 
 pub use norn_checker::admission_analysis::scope_reports;
 
-/// An admitted kernel set, ready to install.
 #[derive(Debug, Clone)]
 pub struct AdmittedSet {
-    /// Non-blocking diagnostics from artifact admission.
     pub diagnostics: Vec<norn_checker::Diagnostic>,
-    /// The projected model.
     pub model: Model,
-    /// Canonical JSON of the full artifact list.
     pub canonical_set: String,
-    /// The canonical checker receipt.
     pub receipt: String,
-    /// The receipt's content digest.
     pub receipt_sha256: String,
 }
 
-/// Why a kernel set was not admitted.
 #[derive(Debug, Clone)]
 pub enum KernelRefusal {
-    /// The checker's findings.
     Refused(Vec<norn_checker::Diagnostic>),
-    /// The set could not be checked or projected; the text is diagnostic.
     Invalid(String),
 }
 
@@ -42,19 +28,11 @@ fn invalid(context: &str) -> impl Fn(&dyn std::fmt::Display) -> KernelRefusal + 
     move |error| KernelRefusal::Invalid(format!("{context}: {error}"))
 }
 
-/// Whether `artifact_id` names a trusted-base artifact by its reserved
-/// namespace. Only trusted provisioning code partitions a set by name; a
-/// submitted id never makes an artifact trusted (see [`base_ids`]).
 #[must_use]
 pub fn is_reserved(artifact_id: &str) -> bool {
     artifact_id.starts_with("core.") || artifact_id.starts_with("std.")
 }
 
-/// The ids the retained admission receipt recorded as the trusted base: the
-/// only source of base membership for a set built from requests.
-///
-/// # Errors
-/// The receipt is not JSON.
 pub fn base_ids(receipt: Option<&str>) -> Result<BTreeSet<String>, String> {
     let Some(receipt) = receipt else {
         return Ok(BTreeSet::new());
@@ -71,25 +49,10 @@ pub fn base_ids(receipt: Option<&str>) -> Result<BTreeSet<String>, String> {
         .collect())
 }
 
-/// Admit the full set `artifacts` from trusted provisioning code, its base
-/// partitioned by reserved namespace.
-///
-/// Trusted input only (a compiled-in seed, the local dev host): an artifact
-/// named `core.` or `std.` is taken as base, unchecked as a candidate. A
-/// request's artifacts never come here; network provisioning supplies the
-/// host's own base ([`crate::provision::admit_submission`]) and refuses a
-/// reserved id in the submission.
-///
-/// # Errors
-/// The checker's findings, or a set that cannot be encoded or projected.
 pub fn admit_kernel_set(artifacts: &[ArtifactEnvelope]) -> Result<AdmittedSet, KernelRefusal> {
     admit_with(artifacts, |_, artifact| is_reserved(&artifact.artifact_id))
 }
 
-/// Admit the full set `artifacts` with exactly `base` as the trusted base.
-///
-/// # Errors
-/// The checker's findings, or a set that cannot be encoded or projected.
 pub fn admit_kernel_set_with_base(
     artifacts: &[ArtifactEnvelope],
     base: &BTreeSet<String>,
@@ -99,15 +62,6 @@ pub fn admit_kernel_set_with_base(
     })
 }
 
-/// Refuse any JSON number in `raw_json` that loses precision when stored in
-/// Norn IR (`JsonValue::Number(f64)`), so >53-bit decimals are never silently
-/// rounded at admission or split between `canonical_set` and the checker
-/// receipt. Exact >53-bit decimals in definitions must be encoded as strings
-/// (such as `initial.idDecimal` in `norn.pull/1`).
-///
-/// # Errors
-/// A JSON number inside `raw_json` that does not round-trip losslessly through
-/// IEEE-754 binary64.
 pub fn reject_lossy_ir_numbers(raw_json: &str) -> Result<(), String> {
     fn check(value: &RuntimeValue) -> Result<(), String> {
         match value {
@@ -138,12 +92,6 @@ pub fn reject_lossy_ir_numbers(raw_json: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Admit the full set `artifacts` from raw JSON text, refusing any JSON number
-/// that would lose precision when decoded into Norn IR [`ArtifactEnvelope`].
-///
-/// # Errors
-/// Invalid JSON, a lossy >53-bit JSON number, the checker's findings, or a set
-/// that cannot be encoded or projected.
 pub fn admit_kernel_set_json(artifacts_json: &str) -> Result<AdmittedSet, KernelRefusal> {
     reject_lossy_ir_numbers(artifacts_json).map_err(KernelRefusal::Invalid)?;
     let RuntimeValue::Array(values) = RuntimeValue::from_json_text(artifacts_json)
@@ -168,7 +116,6 @@ fn encode_artifact_value(artifact: &ArtifactEnvelope) -> Result<RuntimeValue, Ke
         })
 }
 
-/// Validate the submitted artifacts and issue a receipt pinning them as base.
 pub(crate) fn admit_initial_base(
     artifacts: &[ArtifactEnvelope],
 ) -> Result<AdmittedSet, KernelRefusal> {
@@ -242,18 +189,6 @@ fn admit_with(
     })
 }
 
-/// PRINCIPAL-INPUT-1: a set that declares a principal attribute
-/// catalog is admitted only when the catalog agrees with what the set's own
-/// access rules use each principal attribute at
-/// ([`norn_kernel::authz::admit_principal_catalog`]). A host compiles its
-/// action policy from the installed set; a catalog that cannot compile there
-/// would leave the cell serving no action, so it is refused here, before
-/// anything is installed. A set that declares no catalog is not checked.
-/// `model` is the set's model before the kernel's own types are added.
-///
-/// # Errors
-/// The catalog disagrees with the access rules, as one
-/// `artifact_set.policy.principal_catalog_conflict` finding.
 pub fn check_principal_catalog(
     artifacts: &[ArtifactEnvelope],
     model: &Model,
@@ -307,11 +242,6 @@ pub fn check_principal_catalog(
         })
 }
 
-/// The normalized model of the set's entity roots and their governing laws.
-///
-/// # Errors
-/// An entity root outside the supported profile, or a model that does not
-/// project.
 pub fn kernel_model(artifacts: &[ArtifactEnvelope]) -> Result<Model, KernelRefusal> {
     Model::from_snapshot(&kernel_snapshot(artifacts)?).map_err(|e| invalid("model")(&e))
 }
@@ -362,23 +292,10 @@ fn kernel_snapshot(
     })
 }
 
-/// HOST-REOPEN-1: the model a host serves `artifacts` under, as provisioning
-/// installs it and a restarted host rebuilds it from the retained set: the
-/// kernel model with the kernel's action receipt and owned-row types. Every
-/// definitions install uses it (DEFS-REOPEN-1), so no install commits a
-/// layout the next open would refuse.
-///
-/// # Errors
-/// The set's model does not project, or declares a kernel-reserved name.
 pub fn serving_model(artifacts: &[ArtifactEnvelope]) -> Result<Model, String> {
     serving_model_keeping(artifacts, Serving::ACTIONS)
 }
 
-/// [`serving_model`], keeping the call record's `principalInputs` column when
-/// the cell already records it ([`Serving`]).
-///
-/// # Errors
-/// As [`serving_model`].
 pub fn serving_model_keeping(
     artifacts: &[ArtifactEnvelope],
     kept: Serving,
@@ -406,7 +323,6 @@ pub fn serving_model_installed(
         .map_err(|refusal| refusal.message)
 }
 
-/// Whether `decimal` round-trips through IEEE-754 binary64 without losing precision.
 #[must_use]
 fn is_binary64_exact(decimal: norn_ir::Decimal) -> bool {
     let text = decimal.to_string();
@@ -422,21 +338,15 @@ fn is_binary64_exact(decimal: norn_ir::Decimal) -> bool {
     round_trip == decimal
 }
 
-/// Whether a cell's stored model serves `norn.ObservedTombstone` records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObservedTombstone {
-    /// No tombstone record type is registered in the stored model.
     Absent,
-    /// `norn.ObservedTombstone` is registered for mapping deletes.
     Served,
 }
 
-/// Whether a cell's stored model serves `norn.NamingSeriesCounter` records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NamingSeriesCounters {
-    /// No naming-series counter record type is registered in the stored model.
     Absent,
-    /// `norn.NamingSeriesCounter` is registered for declared naming series.
     Served,
 }
 
@@ -466,20 +376,15 @@ impl ActionRecords {
     }
 }
 
-/// What a cell's stored model serves, which the model of every later revision keeps (DEFS-REOPEN-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Serving {
     action_records: ActionRecords,
-    /// Whether the cell records function commands.
     pub function_commands: bool,
-    /// The kernel's `norn.ObservedTombstone` record type for mapping deletes.
     pub observed_tombstone: ObservedTombstone,
-    /// The kernel's `norn.NamingSeriesCounter` record type for naming series.
     pub naming_series_counters: NamingSeriesCounters,
 }
 
 impl Serving {
-    /// A cell that serves actions and has recorded no principal inputs.
     pub const ACTIONS: Self = Self {
         action_records: ActionRecords::Standard,
         function_commands: false,
@@ -487,13 +392,11 @@ impl Serving {
         naming_series_counters: NamingSeriesCounters::Absent,
     };
 
-    /// Whether this model serves the kernel's action receipt and owned-row types.
     #[must_use]
     pub const fn serves_actions(self) -> bool {
         !matches!(self.action_records, ActionRecords::Absent)
     }
 
-    /// Whether receipt rows already record `principalInputs`.
     #[must_use]
     pub const fn records_principal_inputs(self) -> bool {
         matches!(
@@ -502,25 +405,41 @@ impl Serving {
         )
     }
 
-    /// Whether receipt rows already record a v2 call's `claimDeltaDigest`.
     #[must_use]
     pub const fn records_claim_deltas(self) -> bool {
         matches!(self.action_records, ActionRecords::ClaimDeltas)
     }
 
-    /// Whether this model serves `norn.ObservedTombstone`.
     #[must_use]
     pub const fn serves_observed_tombstone(self) -> bool {
         matches!(self.observed_tombstone, ObservedTombstone::Served)
     }
 
-    /// Whether this model serves `norn.NamingSeriesCounter`.
     #[must_use]
     pub const fn serves_naming_series_counters(self) -> bool {
         matches!(self.naming_series_counters, NamingSeriesCounters::Served)
     }
 
-    /// What `model` serves.
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        let action_bits: u8 = match self.action_records {
+            ActionRecords::Absent => 0,
+            ActionRecords::Standard => 1,
+            ActionRecords::PrincipalInputs => 2,
+            ActionRecords::ClaimDeltas => 3,
+        };
+        let fn_bit: u8 = if self.function_commands { 1 << 2 } else { 0 };
+        let tomb_bit: u8 = match self.observed_tombstone {
+            ObservedTombstone::Absent => 0,
+            ObservedTombstone::Served => 1 << 3,
+        };
+        let series_bit: u8 = match self.naming_series_counters {
+            NamingSeriesCounters::Absent => 0,
+            NamingSeriesCounters::Served => 1 << 4,
+        };
+        action_bits | fn_bit | tomb_bit | series_bit
+    }
+
     #[must_use]
     pub fn of(model: &Model) -> Self {
         let call_record = model
@@ -555,18 +474,10 @@ impl Serving {
     }
 }
 
-/// Add kernel-owned receipt and owned-row schemas before provisioning the store.
-///
-/// # Errors
-/// Tenant declarations using SQLite-equivalent reserved names or invalid models refuse.
 pub fn prepare_action_model(model: &Model) -> Result<Model, crate::refusal::Refusal> {
     prepare_served_model(model, Serving::ACTIONS)
 }
 
-/// Prepare an action-serving model for `artifacts`.
-///
-/// # Errors
-/// As [`prepare_action_model`].
 pub fn prepare_action_model_for(
     model: &Model,
     artifacts: &[ArtifactEnvelope],
@@ -574,10 +485,6 @@ pub fn prepare_action_model_for(
     prepare_action_model_keeping(model, artifacts, Serving::ACTIONS)
 }
 
-/// Prepare an action-serving model keeping previously recorded columns.
-///
-/// # Errors
-/// As [`prepare_action_model`].
 pub fn prepare_action_model_keeping(
     model: &Model,
     artifacts: &[ArtifactEnvelope],
@@ -608,10 +515,6 @@ pub fn prepare_action_model_keeping(
     )
 }
 
-/// Rebuild the served model matching `model_hash` when reopening a cell.
-///
-/// # Errors
-/// Returns `host.error` if no served variant matches `model_hash`.
 pub fn prepare_action_model_installed(
     model: &Model,
     artifacts: &[ArtifactEnvelope],
@@ -665,7 +568,6 @@ pub fn prepare_action_model_installed(
     )))
 }
 
-/// Whether installing `candidate` enables function command tables that were previously absent.
 #[must_use]
 pub fn gains_function_commands(stored: Serving, candidate: &Model) -> bool {
     !stored.function_commands && Serving::of(candidate).function_commands
@@ -763,12 +665,6 @@ fn prepare_served_model(model: &Model, serving: Serving) -> Result<Model, crate:
     Model::from_snapshot(&snapshot).map_err(crate::refusal::Refusal::host)
 }
 
-/// Admit `added` over an installed set, as installing it would: the retained
-/// artifacts, any of the same id replaced by its new version, re-admitted
-/// whole on the base the retained receipt records.
-///
-/// # Errors
-/// The checker's findings, or a retained set or receipt that cannot be read.
 pub fn admit_over(
     canonical_set: &str,
     receipt: Option<&str>,
@@ -791,10 +687,6 @@ pub fn admit_over(
     })
 }
 
-/// The artifact envelopes of an installed set's canonical text.
-///
-/// # Errors
-/// The retained set is not an artifact array.
 pub fn retained_artifacts(canonical_set: &str) -> Result<Vec<ArtifactEnvelope>, String> {
     let RuntimeValue::Array(sources) =
         RuntimeValue::from_json_text(canonical_set).map_err(|error| error.to_string())?
@@ -804,7 +696,6 @@ pub fn retained_artifacts(canonical_set: &str) -> Result<Vec<ArtifactEnvelope>, 
     sources.iter().map(norn_ir::runtime::decode).collect()
 }
 
-/// The native CLI uses the same admitted declarations as the verification engines.
 #[cfg(feature = "native")]
 pub mod proof {
     pub use norn_checker::TenantLayer;
@@ -830,11 +721,6 @@ pub mod proof {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    /// Reconstruct and lower the admitted translation challenge, supporting
-    /// multi-layer flat bases via automatic stratification.
-    ///
-    /// # Errors
-    /// The declarations, retained base or challenge cannot be admitted.
     pub fn translation(definitions: &str, base: &str) -> Result<Batch, ChallengeError> {
         let source = DefinitionSource::parse(definitions, base)?;
         let registry = BTreeSet::new();
@@ -848,12 +734,6 @@ pub mod proof {
         )
     }
 
-    /// Reconstruct and lower the admitted translation challenge, returning
-    /// detailed checker diagnostics whenever admission fails.
-    ///
-    /// # Errors
-    /// Returns a formatted diagnostic error string when parsing, admission, or
-    /// translation lowering fails.
     pub fn translation_with_diagnostics(
         definitions: &str,
         base: &str,
@@ -862,11 +742,6 @@ pub mod proof {
         translation_with_tenant_diagnostics(definitions, base, registry, None)
     }
 
-    /// Tenant-aware variant of [`translation_with_diagnostics`].
-    ///
-    /// # Errors
-    /// Returns a formatted diagnostic error string when parsing, admission, or
-    /// translation lowering fails.
     pub fn translation_with_tenant_diagnostics(
         definitions: &str,
         base: &str,
@@ -954,10 +829,6 @@ pub mod proof {
         format!("{error}:\n{}", lines.join("\n"))
     }
 
-    /// Lower the admitted one-create challenge using the declared finite bounds.
-    ///
-    /// # Errors
-    /// The declarations, base, or bounds cannot generate the challenge.
     pub fn quint(
         definitions: &str,
         base: &str,

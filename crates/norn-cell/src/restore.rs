@@ -1,5 +1,3 @@
-//! Rebuild the exported committed prefix through the store's typed commit path.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -52,7 +50,6 @@ async fn export_prefix(
 }
 
 impl HostStore<NativeEngine> {
-    /// Restore to an absent destination using a matching admitted model and bindings.
     #[allow(
         clippy::too_many_lines,
         reason = "verified replay and atomic no-clobber publication"
@@ -192,12 +189,10 @@ impl HostStore<NativeEngine> {
         })
     }
 
-    /// Diagnose a stored cell file without opening it as a live store.
     pub fn diagnose_history(source: &Path) -> Result<HistoryDiagnosis, CellError> {
         diagnose(&NativeEngine::open_read_only(source)?).map(|(d, _)| d)
     }
 
-    /// Rebuild a proven prefix into `target` through `staging`.
     pub async fn restore_proven_prefix(
         source: &Path,
         target: &Path,
@@ -237,7 +232,6 @@ impl HostStore<NativeEngine> {
         Ok(PrefixRestore { diagnosis, report })
     }
 
-    /// Synchronously export a cell's proven commit journal into `out_dir`.
     pub fn backup_proven_prefix_sync(
         source: &Path,
         out_dir: &Path,
@@ -251,7 +245,6 @@ impl HostStore<NativeEngine> {
         Ok((diagnosis, manifest))
     }
 
-    /// Synchronous wrapper around [`Self::restore_proven_prefix`].
     pub fn restore_proven_prefix_sync(
         source: &Path,
         target: &Path,

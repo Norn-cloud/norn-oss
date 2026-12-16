@@ -4,15 +4,11 @@ import Reference
 namespace Norn.KernelL1
 open Aeneas.Std
 
-/-- Expose successful machine values as mathematical naturals. Fail/diverge
-    remain distinguishable from a successful overflow refusal. -/
 def projectVersion : Result (Option U64) → Option (Option Nat)
   | .ok value => some (value.map (fun version => version.val))
   | .fail _ => none
   | .div => none
 
-/-- The fresh Aeneas translation of the production Rust file returns exactly
-    the reference successor for every machine u64, including exhaustion. -/
 theorem version_correspondence (version : U64) :
     projectVersion (norn_kernel_version.checked_next_version version) =
       some (nextVersion version.val) := by

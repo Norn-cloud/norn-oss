@@ -1,10 +1,3 @@
-//! Straight-line v2 guard predicate recognizers for `RED-TEAM-1` `SoD`.
-//!
-//! Used by prior-approval and term-immutability analysis to prove:
-//! - two bindings' fields are forced equal (`refuseIf(a.x != b.y)`), and
-//! - a binding's enum property is forced into a specific state set
-//!   (`refuseIf(a.status != "approved")`).
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, CoreEnv};
@@ -22,9 +15,6 @@ use super::v2_creators::{
 };
 use super::v2_guard::is_allowed_guard_op;
 
-/// Returns `true` when pure v2 `action` has an unconditional straight-line
-/// `refuseIf` precondition refusing `left_binding.left_prop != right_binding.right_prop`,
-/// proving equality holds whenever `action` commits.
 pub(super) fn v2_refuses_binding_field_ne(
     action: &ActionRoot,
     left_binding: &str,
@@ -71,8 +61,6 @@ pub(super) fn v2_refuses_binding_field_ne(
     false
 }
 
-/// Returns the intersection of enum states that pure v2 `action`'s sound
-/// `refuseIf` preconditions admit for `binding.property`.
 pub(super) fn v2_required_enum_states(
     action: &ActionRoot,
     binding: &str,
@@ -119,9 +107,6 @@ pub(super) fn v2_required_enum_states(
     allowed
 }
 
-/// Returns `true` when `rule` is an admitted straight-line write computing
-/// `binding.property + k` for positive `k` (a strictly monotone integer
-/// cycle/version bump on a reopen action).
 pub(super) fn is_strictly_incrementing_int_write(
     rule: &RulePayloadV3,
     parsed: &ParsedBindings,
@@ -199,8 +184,6 @@ pub(super) fn is_strictly_incrementing_int_write(
     (is_int_read(left) && is_pos_const(right)) || (is_int_read(right) && is_pos_const(left))
 }
 
-/// Result of checking whether a v2 action's preconditions on `binding.lc_prop`
-/// widen execution when entering `target_state` from `from_states`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StatusWidening {
     NoWidening,
@@ -235,10 +218,6 @@ enum KleeneVal<'a> {
     Unknown,
 }
 
-/// Checks whether pure v2 `v2_action`'s preconditions on `binding.lc_prop`
-/// admit `target_state` while refusing or potentially refusing any `from_state`.
-/// Fails closed with [`StatusWidening::Unproven`] whenever a precondition
-/// referencing `binding.lc_prop` cannot be proven non-widening.
 pub(super) fn v2_binding_status_widening(
     v2_action: &JsonValue,
     parsed: &ParsedBindings,

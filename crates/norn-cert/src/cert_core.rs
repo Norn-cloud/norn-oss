@@ -1,15 +1,8 @@
-//! Verus-verified soundness core of the certificate checker (zero crate imports).
-//! `farkas_certificate_refutes`: non-negative multipliers cancelling every variable column
-//! with a negative constant refute `row · x >= 0` for all rational assignments.
-//! `substituted_certificate_rejected`: binds goal, definitions, frame assumptions, version, scale.
-//! `within_shape_is_bounded` & `admit`: nothing outside limits is admitted.
-
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// A SHA-256 digest as four big-endian words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct DigestWords {
@@ -19,7 +12,6 @@ pub(crate) struct DigestWords {
     pub(crate) w3: u64,
 }
 
-/// Everything one certificate is bound to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct BindingKey {
@@ -30,7 +22,6 @@ pub(crate) struct BindingKey {
     pub(crate) arithmetic_scale: u32,
 }
 
-/// Size and step limits a certificate check runs under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct ShapeLimits {
@@ -40,7 +31,6 @@ pub(crate) struct ShapeLimits {
     pub(crate) cases: u64,
 }
 
-/// The measured shape of one Farkas certificate against its goal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct FarkasShape {
@@ -52,7 +42,6 @@ pub(crate) struct FarkasShape {
     pub(crate) longest_multiplier: u64,
 }
 
-/// Outcome of a shape check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum ShapeVerdict {
@@ -61,7 +50,6 @@ pub(crate) enum ShapeVerdict {
     Malformed,
 }
 
-/// Outcome of an evidence check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Evidence {
@@ -114,8 +102,6 @@ verus! {
 
     spec fn is_within(verdict: ShapeVerdict) -> bool { verdict == ShapeVerdict::Within }
 
-    /// A certificate whose binding differs from the goal in any component is
-    /// never admitted.
     proof fn substituted_certificate_rejected(claimed: BindingKey, expected: BindingKey)
         requires
             !same_digest(claimed.goal, expected.goal)
@@ -127,7 +113,6 @@ verus! {
             !binding_spec(claimed, expected),
     {}
 
-    /// An admitted shape is inside every limit and well formed.
     proof fn within_shape_is_bounded(shape: FarkasShape, limits: ShapeLimits)
         requires
             is_within(farkas_shape_spec(shape, limits)),
@@ -140,35 +125,30 @@ verus! {
             shape.widest_row == shape.variables,
     {}
 
-    /// `a · x` over the first `n` coordinates.
     spec fn dot(a: Seq<int>, x: Seq<int>, n: nat) -> int
         decreases n,
     {
         if n == 0 { 0 } else { dot(a, x, (n - 1) as nat) + a[n - 1] * x[n - 1] }
     }
 
-    /// Column `j` of the combination of the first `k` rows by `m`.
     spec fn column(m: Seq<int>, rows: Seq<Seq<int>>, k: nat, j: int) -> int
         decreases k,
     {
         if k == 0 { 0 } else { column(m, rows, (k - 1) as nat, j) + m[k - 1] * rows[k - 1][j] }
     }
 
-    /// The combined row of the first `k` rows, dotted with `x` over `n` coordinates.
     spec fn combined(m: Seq<int>, rows: Seq<Seq<int>>, x: Seq<int>, k: nat, n: nat) -> int
         decreases n,
     {
         if n == 0 { 0 } else { combined(m, rows, x, k, (n - 1) as nat) + column(m, rows, k, n - 1) * x[n - 1] }
     }
 
-    /// The combination of the first `k` hypothesis values by `m`.
     spec fn weighted(m: Seq<int>, rows: Seq<Seq<int>>, x: Seq<int>, k: nat, n: nat) -> int
         decreases k,
     {
         if k == 0 { 0 } else { weighted(m, rows, x, (k - 1) as nat, n) + m[k - 1] * dot(rows[k - 1], x, n) }
     }
 
-    /// Every hypothesis `rows[i] · x >= 0` holds at `x`.
     spec fn all_hypotheses_hold(rows: Seq<Seq<int>>, x: Seq<int>, n: nat) -> bool {
         forall|i: int| 0 <= i < rows.len() ==> #[trigger] dot(rows[i], x, n) >= 0
     }
@@ -268,8 +248,6 @@ verus! {
         }
     }
 
-    /// Farkas soundness: the certificate refutes every point whose last
-    /// coordinate (the constant column's homogenizing denominator) is positive.
     proof fn farkas_certificate_refutes(m: Seq<int>, rows: Seq<Seq<int>>, x: Seq<int>, n: nat)
         requires
             m.len() == rows.len(),
@@ -294,8 +272,6 @@ verus! {
     }
 }
 
-/// Whether `claimed` binds exactly the goal, definitions, semantics version and
-/// scale of `expected`.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == binding_spec(claimed, expected),
@@ -317,7 +293,6 @@ pub(crate) const fn binding_matches(claimed: BindingKey, expected: BindingKey) -
         && claimed.arithmetic_scale == expected.arithmetic_scale
 }
 
-/// Classify a Farkas certificate's shape: oversized before malformed.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == farkas_shape_spec(shape, limits),
@@ -339,8 +314,6 @@ pub(crate) const fn classify_farkas_shape(shape: FarkasShape, limits: ShapeLimit
     }
 }
 
-/// Classify a finite-enumeration certificate: it must cover the goal's whole
-/// domain, within the case limit.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == finite_shape_spec(cases, domain, limits),
@@ -359,7 +332,6 @@ pub(crate) const fn classify_finite_shape(
     }
 }
 
-/// The Farkas evidence decision over the exactly combined certificate.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     is_checked(r) == (negative_multipliers == 0 && uncancelled_columns == 0 && constant_column < 0),
@@ -376,8 +348,6 @@ pub(crate) const fn farkas_evidence(
     }
 }
 
-/// Admit a certificate only when its binding matches, its shape is within
-/// limits and its evidence checks.
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == (binding_spec(claimed, expected) && is_within(shape) && is_checked(evidence)),

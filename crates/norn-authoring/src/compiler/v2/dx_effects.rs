@@ -1,16 +1,3 @@
-//! The effects of `Norn.action` beyond scalar writes: runtime context, link
-//! re-pointing, ledger transfers, outbound commands, timers and receipts.
-//!
-//! - `ctx.actor.id`, `ctx.actor.roles`, `ctx.now` and `ctx.today` lower to
-//!   reserved typed program parameters (`__norn_*`) the host supplies; they are
-//!   recorded in `systemParams` and never enter the caller's input schema.
-//! - A link in a `write` shape takes a binding (`ctx.vault`) or a text id
-//!   operand (`ctx.input.vault_id`), never a scalar write.
-//! - `transfers` move `amount` between two readable bindings of one ledger's
-//!   object type: the debit and the credit are derived writes of its balance.
-//! - `commands`, `timers` and `acceptReceipt` are declared once on the action;
-//!   command members reference the call as `input.<field>` or `ids.<binding>`.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::{BindingMode, ResourceBinding};
@@ -30,16 +17,12 @@ use super::model::{CommandDecl, LedgerDecl, ReceiptDecl, TimerDecl, WriteDecl};
 use super::syntax::{Record, Scope, is_core_identifier, is_member_id};
 use crate::compiler::types::CompileError;
 
-/// The prefix of every reserved runtime parameter.
 pub(super) const RESERVED: &str = "__norn_";
-/// Names a binding may not take: `ctx` already uses them.
 pub(super) fn is_ctx_member(name: &str) -> bool {
     matches!(name, "input" | "actor" | "now" | "today")
 }
-/// The type of an object id written to a link.
 pub(super) const ID_TYPE: CoreType = CoreType::Text { max_bytes: 256 };
 
-/// The reserved parameter a `ctx.<segments>` path reads, if it is one.
 pub(super) fn system_param(segments: &[&str]) -> Option<&'static str> {
     match segments {
         ["actor", "id"] => Some("__norn_actor_id"),
@@ -62,7 +45,6 @@ fn system_type(name: &str) -> CoreType {
     }
 }
 
-/// Every reserved parameter `decide` reads.
 pub(super) fn system_params(decide: &Lambda) -> BTreeMap<String, CoreType> {
     decide
         .ctx_paths()
@@ -72,7 +54,6 @@ pub(super) fn system_params(decide: &Lambda) -> BTreeMap<String, CoreType> {
         .collect()
 }
 
-/// The binding a link value names (`ctx.<binding>`), if it names one.
 pub(super) fn bound_target<'b>(
     decide: &Lambda,
     bindings: &'b [ResourceBinding],
@@ -85,7 +66,6 @@ pub(super) fn bound_target<'b>(
     bindings.iter().find(|binding| binding.name == *name)
 }
 
-/// One `{ ledger, from, to, amount }` of `transfers`.
 pub(super) struct Transfer {
     pub(super) ledger: String,
     pub(super) from: String,
@@ -96,7 +76,6 @@ pub(super) struct Transfer {
     pub(super) amount: P<Node>,
 }
 
-/// Parses `transfers`; both sides are distinct readable bindings of the ledger's type.
 pub(super) fn transfers(
     scope: &Scope,
     registry: &Registry,
@@ -175,7 +154,6 @@ fn ledger<'r>(
     found.ok_or_else(|| transfer_error(node, "name a Norn.ledger binding declared above or its id"))
 }
 
-/// Parses `commands`; every reference is a declared input or binding id.
 pub(super) fn commands(
     scope: &Scope,
     record: &Record,
@@ -256,8 +234,6 @@ pub(super) fn commands(
     Ok(out)
 }
 
-/// Parses `timers`: each fires a declared action either `after` a fixed ISO 8601
-/// duration or `at` a typed deadline derived from a bound record.
 pub(super) fn timers(
     scope: &Scope,
     registry: &Registry,
@@ -501,7 +477,6 @@ fn validate_constant_deadline_dates(block: &Block, node: P<Node>) -> Result<(), 
     }
 }
 
-/// Parses `acceptReceipt` onto the primary (or named) binding.
 pub(super) fn receipt(
     scope: &Scope,
     registry: &Registry,
@@ -701,27 +676,16 @@ const ops = Norn.access(passes, {{ id: "ops", roles: ["issuer"] }})
     #[test]
     fn rejects_ambiguous_raw_string_invalid_binding_non_date_and_overflow_timers() {
         let bad_cases = [
-            // Both after and at
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", after: "PT1H", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Neither after nor at
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Raw time string as at
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: "2026-06-16T00:00:00Z", action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Calendar year duration (ambiguous)
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", after: "P1Y", action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Consumed binding
             r#"const bad = Norn.action(passes, { id: "bad", consumes: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: (ctx) => ({ write: { pass: { status: "redeemed" } } }) })"#,
-            // Non-date property
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "note" }, action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Optional date property
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "maybe_date" }, action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Produced binding does not write valid_through
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: (ctx) => ({ write: { pass: { note: "ok", status: "active" } } }) })"#,
-            // Overflowing constant date 9999-12-31
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: (ctx) => ({ write: { pass: { valid_through: E.date("9999-12-31"), maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Pre-epoch constant date 1969-12-30
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: (ctx) => ({ write: { pass: { valid_through: E.date("1969-12-30"), maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Bad timezone syntax
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through", timezone: "/bad tz" }, action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
         ];
         for (idx, body) in bad_cases.iter().enumerate() {

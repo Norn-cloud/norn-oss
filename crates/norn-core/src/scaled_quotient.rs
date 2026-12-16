@@ -1,12 +1,3 @@
-//! Signed quotient primitive with inline Verus specifications for
-//! `FOLD-ARITHMETIC` ordered decision rounding over full signed `i128` operands.
-//!
-//! Registered in `crates/norn-skeleton-guard/verus-manifest.json` with
-//! executable contracts and rational rounding lemmas specifying
-//! `rounded_quotient_correct` across all five rounding policies, `i128::MIN` as
-//! dividend or divisor, zero divisor, `i128::MIN / -1` overflow, and inexact
-//! refusal.
-
 #![deny(clippy::default_numeric_fallback)]
 
 #[cfg(verus_keep_ghost)]
@@ -18,40 +9,28 @@ const MIN_MAGNITUDE: u128 = 0x8000_0000_0000_0000_0000_0000_0000_0000;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const MAX_MAGNITUDE: u128 = 0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
 
-/// Explicit rounding policy for signed quotient quantization (`FOLD-ARITHMETIC`).
 #[derive(Clone, Copy)]
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq, Hash))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum Rounding {
-    /// Reject any non-integral quotient.
     Refuse,
-    /// Discard the fractional magnitude (truncate toward zero).
     TowardZero,
-    /// Select the nearest integer, breaking exact midpoints to the even integer.
     HalfEven,
-    /// Select the nearest integer, breaking exact midpoints away from zero.
     HalfAwayFromZero,
-    /// Select the greatest integer at or below the exact quotient.
     Floor,
 }
 
-/// Typed refusal for [`rounded_quotient`]. Every variant is reachable and
-/// corresponds to a disjoint refusal condition over full signed `i128` inputs.
 #[derive(Clone, Copy)]
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq, Hash))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum QuotientRefusal {
-    /// The denominator is zero.
     ZeroDivisor,
-    /// The exact quotient exceeds the signed 128-bit range (`i128::MIN / -1`).
     Overflow,
-    /// The exact quotient is not an integer and the policy is [`Rounding::Refuse`].
     Inexact,
 }
 
 #[cfg(not(verus_keep_ghost))]
 impl QuotientRefusal {
-    /// Static refusal message for each disjoint `FOLD-ARITHMETIC` refusal.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -61,7 +40,6 @@ impl QuotientRefusal {
         }
     }
 
-    /// Stable refusal message matching `FOLD-ARITHMETIC` diagnostics.
     #[must_use]
     pub const fn message(self) -> &'static str {
         self.as_str()
@@ -87,7 +65,6 @@ impl std::error::Error for QuotientRefusal {}
 
 #[cfg(not(verus_keep_ghost))]
 impl Rounding {
-    /// Convert a [`norn_ir::Rounding`] policy into [`Rounding`] in `const` contexts.
     #[must_use]
     pub const fn from_ir(mode: norn_ir::Rounding) -> Self {
         match mode {
@@ -122,28 +99,22 @@ impl From<Rounding> for norn_ir::Rounding {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    /// Mathematical absolute value on unbounded integers.
     pub open spec fn abs_int(x: int) -> int {
         if x < 0 { -x } else { x }
     }
 
-    /// Sign-normalized numerator for a nonzero divisor, preserving `n / d`.
     pub open spec fn norm_num(n: int, d: int) -> int {
         if d > 0 { n } else { -n }
     }
 
-    /// Sign-normalized positive denominator for a nonzero divisor.
     pub open spec fn norm_den(d: int) -> int {
         if d > 0 { d } else { -d }
     }
 
-    /// Signed 128-bit coefficient range (`-2^127 <= value < 2^127`).
     pub open spec fn fits_i128(value: int) -> bool {
         (i128::MIN as int) <= value && value <= (i128::MAX as int)
     }
 
-    /// Project a production quotient result to the written-semantics `Option<int>`:
-    /// any refusal maps to `None`, matching `QuotientProof.lean::project`.
     pub open spec fn project(result: Result<i128, QuotientRefusal>) -> Option<int> {
         match result {
             Ok(value) => Some(value as int),
@@ -151,8 +122,6 @@ verus! {
         }
     }
 
-    /// Non-circular relational specification of `roundRat(rounding, n / d) == Some(q)`:
-    /// cross-multiplied by `norm_den(d) > 0` so no division or remainder appears.
     pub open spec fn rounds_to(rounding: Rounding, n: int, d: int, q: int) -> bool {
         let num = norm_num(n, d);
         let den = norm_den(d);
@@ -180,8 +149,6 @@ verus! {
         }
     }
 
-    /// Functional rational rounding semantics matching `RoundingReference.lean::roundRat`.
-    /// Returns `None` on zero divisor or on a non-integral quotient under `Rounding::Refuse`.
     pub open spec fn round_rat(rounding: Rounding, n: int, d: int) -> Option<int> {
         if d == 0 {
             None
@@ -228,7 +195,6 @@ verus! {
         }
     }
 
-    /// FOLD-ARITHMETIC quotient specification matching `RoundingReference.lean::quantize`.
     pub open spec fn quantize(rounding: Rounding, n: int, d: int) -> Option<int> {
         match round_rat(rounding, n, d) {
             Some(q) => {
@@ -383,7 +349,6 @@ verus! {
         }
     }
 
-    /// Uniqueness: at most one integer satisfies `rounds_to` for any mode and operands.
     pub proof fn rounds_to_unique(rounding: Rounding, n: int, d: int, q1: int, q2: int)
         requires
             rounds_to(rounding, n, d, q1),
@@ -397,8 +362,6 @@ verus! {
         }
     }
 
-    /// Equivalence between the functional rational rounding semantics `round_rat`
-    /// and the division-free cross-multiplied relation `rounds_to`.
     pub proof fn round_rat_iff_rounds_to(rounding: Rounding, n: int, d: int, q: int)
         ensures (round_rat(rounding, n, d) == Some(q)) <==> rounds_to(rounding, n, d, q),
     {
@@ -483,8 +446,6 @@ verus! {
         }
     }
 
-    /// An exact integral quotient that fits in `i128` is returned unchanged by
-    /// every rounding policy.
     pub proof fn quantize_exact_integral(rounding: Rounding, n: int, d: int, q: int)
         requires
             d != 0,
@@ -503,8 +464,6 @@ verus! {
         round_rat_iff_rounds_to(rounding, n, d, q);
     }
 
-    /// Sign symmetry for `Refuse`, `TowardZero`, `HalfEven`, and `HalfAwayFromZero`:
-    /// negating either operand negates the exact rounded quotient.
     pub proof fn rounds_to_symmetric(rounding: Rounding, n: int, d: int, q: int)
         requires
             rounding != Rounding::Floor,
@@ -742,9 +701,6 @@ verus! {
         round_rat_iff_rounds_to(rounding, n, d, q_int);
     }
 
-    /// Concrete boundary and non-vacuity witnesses over full-width `i128` edges:
-    /// zero divisor, `i128::MIN / -1` overflow, `i128::MIN / 1`, `i128::MIN / i128::MIN`,
-    /// exact `+1/2` and `-1/2` midpoints with `i128::MIN` as divisor, and `-3/2` tie-breaks.
     proof fn quantize_boundary_witnesses()
         ensures
             quantize(Rounding::HalfEven, 1, 0) is None,
@@ -906,14 +862,6 @@ const fn should_round_away(
     }
 }
 
-/// Quantize the exact signed quotient `numerator / denominator` to an `i128`
-/// coefficient under `rounding`, satisfying `FOLD-ARITHMETIC` (`rounded_quotient_correct`).
-///
-/// # Errors
-/// Returns [`QuotientRefusal::ZeroDivisor`] when `denominator == 0`,
-/// [`QuotientRefusal::Overflow`] when the exact quotient overflows `i128`
-/// (`i128::MIN / -1`), and [`QuotientRefusal::Inexact`] when the quotient is
-/// not an integer and `rounding` is [`Rounding::Refuse`].
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("rounded_quotient_correct")]
     project(r) == quantize(rounding, numerator as int, denominator as int),

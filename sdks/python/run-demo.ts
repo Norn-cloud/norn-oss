@@ -119,7 +119,6 @@ export function runPythonClientDemo(argv: readonly string[]): Effect.Effect<numb
     const work = resolve(rawWork)
     yield* ensureDir(work)
 
-    // 1. Generate client
     yield* installPythonEnv(join(work, "gen"), join(here, "requirements.txt"), env, true)
     yield* runInheritChecked(["python3", "-I", join(here, "prepare.py"), join(repo, "sdks/openapi/norn-api.openapi.json"), join(work, "client-input.json")], { env })
     const clientDir = join(work, "client")
@@ -136,14 +135,12 @@ export function runPythonClientDemo(argv: readonly string[]): Effect.Effect<numb
       return yield* Effect.fail(new ScriptError({ message: "the generator reported warnings; the client would be missing pieces", exitCode: 1 }))
     }
 
-    // 2. Demo env + mypy
     const demoPy = yield* installPythonEnv(join(work, "demo"), join(here, "examples/requirements.txt"), env, true)
     yield* runInheritChecked([demoPy, "-m", "mypy", "--no-incremental", "--config-file", join(here, "mypy.ini"), "norn_client"], {
       cwd: clientDir,
       env,
     })
 
-    // 3. Project served by norn dev
     const project = join(work, "shop")
     yield* removePath(project)
     yield* runChecked(["bun", join(repo, "tools/norn-ts/src/cli.ts"), "init", project, "--no-install"], { env })

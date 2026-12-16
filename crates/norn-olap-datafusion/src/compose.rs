@@ -1,6 +1,3 @@
-//! Sandboxed `DataFusion` planning, semantic checking, and execution for
-//! governed multi-view SQL post-processing (#76).
-
 mod exec;
 mod expr_check;
 mod plan_check;

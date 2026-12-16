@@ -1,6 +1,3 @@
-//! Exact persisted input decoding shared by typed programs and their callers.
-//! Validate the decoded values against the admitted read types before evaluation.
-
 use std::collections::BTreeMap;
 
 use crate::{Date, Dec, Value};
@@ -11,9 +8,6 @@ use norn_ir::v2::ty::CoreType;
 const NANOS_PER_SEC: i128 = 1_000_000_000;
 const SECS_PER_DAY: i128 = 86_400;
 
-/// Convert a persisted [`RuntimeValue`] into a [`Value`] of `ty`.
-/// Returns `None` for unsupported representations or out-of-domain enum values.
-/// Numeric range and string/collection size checks belong to [`crate::ValidatedInputs`].
 #[must_use]
 pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
     match (ty, value) {
@@ -22,17 +16,17 @@ pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
             core(inner, present).map(|v| Value::Some(Box::new(v)))
         }
         (CoreType::Bool, RuntimeValue::Bool(flag)) => Some(Value::Bool(*flag)),
-        (CoreType::Int(_), RuntimeValue::Number(number)) => {
-            number.to_string().parse().ok().map(Value::Int)
-        }
+        (CoreType::Int(_), RuntimeValue::Number(number)) => number.to_i64().map(Value::Int),
         (CoreType::Decimal(decimal), RuntimeValue::Number(number)) => {
-            rescale(Dec::parse(&number.to_string())?, decimal.scale).map(Value::Dec)
+            let scale = u8::try_from(number.scale()).ok()?;
+            rescale(Dec::new(number.mantissa(), scale)?, decimal.scale).map(Value::Dec)
         }
         (CoreType::Decimal(decimal), RuntimeValue::String(text)) => {
             rescale(Dec::parse(text)?, decimal.scale).map(Value::Dec)
         }
         (CoreType::Quantity(quantity), RuntimeValue::Number(number)) => {
-            rescale(Dec::parse(&number.to_string())?, quantity.amount.scale).map(Value::Dec)
+            let scale = u8::try_from(number.scale()).ok()?;
+            rescale(Dec::new(number.mantissa(), scale)?, quantity.amount.scale).map(Value::Dec)
         }
         (CoreType::Quantity(quantity), RuntimeValue::String(text)) => {
             rescale(Dec::parse(text)?, quantity.amount.scale).map(Value::Dec)
@@ -51,7 +45,7 @@ pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
             parse_duration_nanos(text).map(Value::Duration)
         }
         (CoreType::Duration, RuntimeValue::Number(number)) => {
-            number.to_string().parse::<i128>().ok().map(Value::Duration)
+            (number.scale() == 0).then(|| Value::Duration(number.mantissa()))
         }
         (CoreType::List { elem, max_len }, RuntimeValue::Array(items)) => {
             if items.len() > usize::try_from(*max_len).ok()? {
@@ -93,25 +87,22 @@ pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
     }
 }
 
-/// Rescale exactly. Return `None` on overflow or loss of precision.
 #[must_use]
 pub fn rescale(number: Dec, scale: u8) -> Option<Dec> {
     if number.scale() == scale {
         return Some(number);
     }
     if number.scale() < scale {
-        let factor = 10_i128.checked_pow(u32::from(scale.checked_sub(number.scale())?))?;
+        let factor = crate::num::pow10(scale.checked_sub(number.scale())?)?;
         return Dec::new(number.mantissa().checked_mul(factor)?, scale);
     }
-    let factor = 10_i128.checked_pow(u32::from(number.scale().checked_sub(scale)?))?;
+    let factor = crate::num::pow10(number.scale().checked_sub(scale)?)?;
     if number.mantissa().checked_rem(factor)? != 0 {
         return None;
     }
     Dec::new(number.mantissa().checked_div(factor)?, scale)
 }
 
-/// Parse an RFC 3339 instant (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|±HH:MM)`) into
-/// signed nanoseconds since the Unix epoch.
 #[must_use]
 pub fn parse_instant_nanos(text: &str) -> Option<i128> {
     let bytes = text.as_bytes();
@@ -173,8 +164,6 @@ pub fn parse_instant_nanos(text: &str) -> Option<i128> {
     utc_secs.checked_mul(NANOS_PER_SEC)?.checked_add(frac_nanos)
 }
 
-/// Parse an ISO-8601 time duration (`[-+]?PT([0-9]+H)?([0-9]+M)?([0-9]+(\.[0-9]{1,9})?S)?`)
-/// or signed nanosecond integer string.
 #[must_use]
 pub fn parse_duration_nanos(text: &str) -> Option<i128> {
     if let Ok(raw) = text.parse::<i128>() {
@@ -221,7 +210,6 @@ pub fn parse_duration_nanos(text: &str) -> Option<i128> {
     sign.checked_mul(total)
 }
 
-/// An unsigned run of ASCII digits; `None` for an empty, signed or other text.
 fn digits(text: &str) -> Option<i128> {
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;

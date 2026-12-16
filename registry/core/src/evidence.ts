@@ -25,12 +25,6 @@ export const SourceEvidence = Norn.interfaceType({
   }),
 })
 
-/**
- * Where a document came from and how it was read: the bytes (URI and
- * SHA-256), their media type, and the extractor at its version. This is scan
- * provenance, not what the document says; a renderer shows it with the
- * evidence and in technical views, not among the document's facts.
- */
 export const SourceDocument = Norn.interfaceType({
   name: "norn.SourceDocument",
   title: "Scanned source provenance",

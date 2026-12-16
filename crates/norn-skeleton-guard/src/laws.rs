@@ -1,5 +1,3 @@
-//! Law registry and proof escape checks.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 

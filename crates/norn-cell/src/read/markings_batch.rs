@@ -1,5 +1,3 @@
-//! Batched current effective-marking reads for collection grids.
-
 use std::collections::BTreeMap;
 
 use super::objects::{EffectiveMarkings, ObjectRecord};
@@ -9,10 +7,9 @@ use super::{
 };
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
-use crate::system::{MARKING_CURRENT, MARKING_SNAPSHOT, MARKING_SUBJECT, VERSIONS};
+use crate::system::{FACT_VALUES, MARKING_CURRENT, MARKING_SNAPSHOT, MARKING_SUBJECT, VERSIONS};
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    /// Current effective markings for concrete records in input order. The
     pub fn effective_markings_batch(
         &self,
         world: &str,
@@ -74,6 +71,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
             return Ok(None);
         }
         let Some(marked_version) = row.get::<Option<i64>>(5)? else {
+            let fv_type = row.get::<Option<String>>(7)?;
+            let has_slots = row.get::<Option<String>>(0)?.is_some();
+            if fv_type.as_deref() == Some(object_type) && !has_slots {
+                return self.decode_marking_slots(object_type, version, 0, std::iter::empty());
+            }
             return Ok(None);
         };
         let Ok(expected_slots) = usize::try_from(row.get::<i64>(6)?) else {
@@ -107,7 +109,9 @@ fn current_marking_sql() -> String {
             ON ms.world = ?1 AND ms.object_type = q.object_type AND ms.id = q.id
         LEFT JOIN \"{MARKING_CURRENT}\" AS m
             ON m.world = ?1 AND m.object_type = q.object_type AND m.subject = ms.subject
-            AND s.version = v.version AND s.nonempty_slots >= 0 AND v.version > 0"
+            AND v.version > 0 AND (s.version IS NULL OR (s.version = v.version AND s.nonempty_slots >= 0))
+        LEFT JOIN \"{FACT_VALUES}\" AS fv
+            ON fv.world = ?1 AND fv.root_type = q.root AND fv.id = q.id AND fv.version = v.version"
     );
     format!(
         "SELECT * FROM (WITH requested AS (
@@ -127,7 +131,7 @@ fn current_marking_sql() -> String {
                 SELECT position, SUM(bytes) OVER (ORDER BY position) <= ?3 AS fits FROM charged
             ) WHERE fits
         )
-        SELECT m.property, m.version, m.markings, q.position, v.version, s.version, s.nonempty_slots
+        SELECT m.property, m.version, m.markings, q.position, v.version, s.version, s.nonempty_slots, fv.object_type
         FROM requested AS q JOIN fitting AS z ON z.position = q.position {joins}
         ORDER BY q.position, m.property)"
     )

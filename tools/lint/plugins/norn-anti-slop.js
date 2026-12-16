@@ -1,9 +1,3 @@
-/**
- * Norn anti-slop rules: patterns coding agents emit that hide failures or bypass Norn's typed
- * authoring. Swallowed errors, optional fields smuggled through `...(cond ? x : {})`, and
- * hand-rolled `{ en, ar }` maps that belong in a `Norn.labels` catalog or a builder's `label`.
- */
-
 const LANGUAGES = new Set([
   "en", "ar", "fr", "de", "es", "it", "pt", "ru", "zh", "ja", "ko", "tr", "nl", "sv", "da", "fi", "nb", "pl",
   "cs", "el", "he", "fa", "ur", "hi", "bn", "th", "vi", "ms", "uk", "ro", "hu", "sw", "ta", "te",

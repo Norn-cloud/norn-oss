@@ -1,18 +1,3 @@
-//! Static validation for `extensions["norn.v2/1.0.0"].action.timers`.
-//!
-//! Enforces:
-//! - Strict `ActionTimerSpec` wire shape (`deny_unknown_fields`), unique non-empty ids,
-//!   and exclusive `after` vs `at` schedule declaration (never both, never neither).
-//! - Fixed delays (`after`) must be valid, non-overflowing ISO 8601 durations of
-//!   weeks, days, hours, minutes, and seconds (`duration_millis`).
-//! - Typed deadlines (`at: { kind: "nextLocalDayStart", ... }`) must bind a declared
-//!   produced or pinned resource whose object type declares a non-optional `date`
-//!   property (written by `decide` when the binding is produced), resolve against a
-//!   timezone present in the pinned offline IANA tzdb, refuse invalid or overflowing
-//!   constant written dates, match a live (`consume` or `pin`) binding on the target
-//!   action when present in the artifact pool, and flow only public data into timer
-//!   scheduling.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_expr::temporal::{resolve_next_local_day_start_millis, validate_timezone};
@@ -398,7 +383,6 @@ fn check_target_and_ifc(
     (binding, object_type, property): (&str, &str, &str),
     written: Option<&law_flow::Written>,
 ) {
-    // Target action binding compatibility when the target action is in the artifact pool.
     if let Some(target_action) = world.actions.get(spec.action.as_str()) {
         let target_bindings = action_bindings(target_action);
         let compatible = target_bindings
@@ -418,7 +402,6 @@ fn check_target_and_ifc(
         }
     }
 
-    // Timer firing time is public egress: refuse marked deadline properties.
     let prop_label = match world.sink(object_type, property) {
         Ok(sink) => match written {
             Some(written) => world.catalog.join(&sink, &written.label),
@@ -735,61 +718,51 @@ mod tests {
 
     fn rejected_timer_cases() -> [(&'static str, Value, Option<Value>); 10] {
         [
-            // Ambiguous: both after and at
             (
                 "ambiguous",
                 json!({"id": "t", "after": "PT1H", "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through"}, "action": "passes.expire"}),
                 Some(param_date_write()),
             ),
-            // Missing schedule
             (
                 "missing",
                 json!({"id": "t", "action": "passes.expire"}),
                 Some(param_date_write()),
             ),
-            // Unknown timezone
             (
                 "unknown_tz",
                 json!({"id": "t", "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through", "timezone": "Mars/Olympus"}, "action": "passes.expire"}),
                 Some(param_date_write()),
             ),
-            // Forbidden Factory timezone
             (
                 "factory_tz",
                 json!({"id": "t", "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through", "timezone": "Factory"}, "action": "passes.expire"}),
                 Some(param_date_write()),
             ),
-            // Non-date property
             (
                 "non_date_prop",
                 json!({"id": "t", "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "note"}, "action": "passes.expire"}),
                 Some(param_date_write()),
             ),
-            // Unwritten produced date property
             (
                 "unwritten_produced",
                 json!({"id": "t", "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through"}, "action": "passes.expire"}),
                 None,
             ),
-            // Overflowing constant date 9999-12-31
             (
                 "date_overflow",
                 json!({"id": "t", "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through"}, "action": "passes.expire"}),
                 Some(const_date_write("9999-12-31")),
             ),
-            // Pre-epoch constant date 1969-12-30
             (
                 "date_underflow",
                 json!({"id": "t", "at": {"kind": "nextLocalDayStart", "binding": "pass", "property": "valid_through"}, "action": "passes.expire"}),
                 Some(const_date_write("1969-12-30")),
             ),
-            // Overflowing fixed duration
             (
                 "duration_overflow",
                 json!({"id": "t", "after": "P999999999999999D", "action": "passes.expire"}),
                 Some(param_date_write()),
             ),
-            // Ambiguous calendar-month fixed duration
             (
                 "calendar_month_duration",
                 json!({"id": "t", "after": "P1M", "action": "passes.expire"}),

@@ -1,9 +1,3 @@
-//! Governed Arrow snapshot bus: each Cell snapshot table is converted to Arrow
-//! once per published version, filtered by caller clearance before any batch
-//! leaves the bus, and cached by `(scope, version, clearance digest, read
-//! footprint)`. A bus is bound to one scope and refuses a read on behalf of
-//! another, so no cached slice crosses a scope or a clearance.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -21,21 +15,15 @@ use norn_ir::v2::core::{Footprint, ReadPath};
 use norn_ir::v2::label::LabelSet;
 use transparency_sha2::{Digest as _, Sha256};
 
-/// SHA-256 of the canonical encoding of a bottom clearance (`level=0`,
-/// `local_only=false`, `bits=0`, empty `overflow`).
 const BOTTOM_DIGEST: [u8; 32] = [
     1, 212, 72, 175, 217, 40, 6, 84, 88, 207, 103, 11, 96, 245, 165, 148, 215, 53, 175, 1, 114,
     200, 214, 127, 34, 168, 22, 128, 19, 38, 129, 202,
 ];
 
-/// Field metadata key holding a column's JSON [`LabelSet`].
 pub const LABEL_METADATA_KEY: &str = "norn.label";
-/// Schema metadata key holding the join of the labels of every row kept.
 pub const ROWS_LABEL_METADATA_KEY: &str = "norn.rows_label";
-/// Schema metadata key holding the snapshot table alias.
 pub const TABLE_METADATA_KEY: &str = "norn.table";
 
-/// Typed values of one snapshot column, converted to Arrow exactly once.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ColumnValues {
     Decimal {
@@ -128,7 +116,6 @@ impl ColumnValues {
     }
 }
 
-/// One labelled property column of a snapshot table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SnapshotColumn {
     pub property: PropertyId,
@@ -137,7 +124,6 @@ pub struct SnapshotColumn {
 }
 
 impl SnapshotColumn {
-    /// A column of property `property` labelled `label`.
     #[must_use]
     pub fn new(property: &str, label: LabelSet, values: ColumnValues) -> Self {
         Self {
@@ -148,8 +134,6 @@ impl SnapshotColumn {
     }
 }
 
-/// One Object type of a Cell snapshot. An empty `row_labels` gives every row
-/// the bottom label; otherwise it holds one label per row.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SnapshotTable {
     pub alias: String,
@@ -158,7 +142,6 @@ pub struct SnapshotTable {
 }
 
 impl SnapshotTable {
-    /// A snapshot table of Object type alias `alias`.
     #[must_use]
     pub fn new(alias: &str, row_labels: Vec<LabelSet>, columns: Vec<SnapshotColumn>) -> Self {
         Self {
@@ -169,7 +152,6 @@ impl SnapshotTable {
     }
 }
 
-/// Why the bus refused a publish, a read, or a typed column borrow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BusError {
     StaleVersion {
@@ -211,7 +193,6 @@ impl fmt::Display for BusError {
 
 impl std::error::Error for BusError {}
 
-/// Counters that make extraction and cache reuse observable.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BusStats {
     pub version: Option<u64>,
@@ -221,9 +202,6 @@ pub struct BusStats {
     pub carried_forward: u64,
 }
 
-/// A clearance-filtered projection of one snapshot version. `batches` holds one
-/// batch per footprint alias, sorted by alias; `label` joins every kept column
-/// and row label.
 #[derive(Debug, Clone)]
 pub struct GovernedSlice {
     pub scope_key: Arc<str>,
@@ -235,7 +213,6 @@ pub struct GovernedSlice {
 }
 
 impl GovernedSlice {
-    /// The batch of snapshot table `alias`, if the footprint read it.
     #[must_use]
     pub fn table(&self, alias: &str) -> Option<&RecordBatch> {
         self.batches.iter().find(|batch| {
@@ -250,12 +227,19 @@ impl GovernedSlice {
 }
 
 type CacheKey = (u64, [u8; 32], u128);
+pub(crate) type ViewCacheKey = (u64, [u8; 32], [u8; 32], [u8; 32], u32);
 
 #[derive(Debug)]
 struct CacheEntry {
     slice: Arc<GovernedSlice>,
     paths: BTreeSet<ReadPath>,
     aliases: BTreeSet<String>,
+}
+
+#[derive(Debug)]
+struct ViewCacheEntry {
+    rows: Arc<crate::v2_view::ViewRows>,
+    table: String,
 }
 
 #[derive(Debug)]
@@ -269,10 +253,10 @@ struct ExtractedTable {
 struct BusState {
     tables: BTreeMap<String, Arc<ExtractedTable>>,
     cache: HashMap<CacheKey, CacheEntry>,
+    view_cache: HashMap<ViewCacheKey, ViewCacheEntry>,
     stats: BusStats,
 }
 
-/// The governed Arrow snapshot bus.
 #[derive(Debug)]
 pub struct ArrowSnapshotBus {
     state: Mutex<BusState>,
@@ -281,15 +265,11 @@ pub struct ArrowSnapshotBus {
 }
 
 impl ArrowSnapshotBus {
-    /// A bus of the unnamed scope whose slice cache holds at most
-    /// `max_cache_entries` entries.
     #[must_use]
     pub fn new(max_cache_entries: usize) -> Self {
         Self::scoped("", max_cache_entries)
     }
 
-    /// A bus bound to `scope_key`: every cached slice is keyed by it, and a
-    /// read on behalf of another scope is refused before the cache is touched.
     #[must_use]
     pub fn scoped(scope_key: &str, max_cache_entries: usize) -> Self {
         Self {
@@ -299,15 +279,11 @@ impl ArrowSnapshotBus {
         }
     }
 
-    /// The scope this bus serves.
     #[must_use]
     pub fn scope_key(&self) -> &str {
         &self.scope_key
     }
 
-    /// Publish snapshot `version`, extracting only the `changed` tables.
-    /// Untouched tables keep their Arrow batches, and cached slices that read
-    /// no changed table move to the new version.
     pub fn publish(&self, version: u64, changed: &[SnapshotTable]) -> Result<BusStats, BusError> {
         let mut extracted = BTreeMap::new();
         for table in changed {
@@ -334,6 +310,15 @@ impl ArrowSnapshotBus {
                 state.stats.carried_forward = state.stats.carried_forward.saturating_add(1);
             }
         }
+        let old_views = std::mem::take(&mut state.view_cache);
+        for ((_, c_dig, d_dig, v_dig, limit), mut entry) in old_views {
+            if !touched.contains(&entry.table) {
+                Arc::make_mut(&mut entry.rows).version = version;
+                state
+                    .view_cache
+                    .insert((version, c_dig, d_dig, v_dig, limit), entry);
+            }
+        }
         let count = u64::try_from(extracted.len()).unwrap_or(u64::MAX);
         state.stats.tables_extracted = state.stats.tables_extracted.saturating_add(count);
         state.tables.extend(extracted);
@@ -341,8 +326,6 @@ impl ArrowSnapshotBus {
         Ok(state.stats)
     }
 
-    /// The slice of the current version that `footprint` reads, with every
-    /// column and row whose label does not flow to `clearance` withheld.
     pub fn read(
         &self,
         clearance: &LabelSet,
@@ -351,8 +334,6 @@ impl ArrowSnapshotBus {
         self.read_scoped(&self.scope_key, clearance, footprint)
     }
 
-    /// [`Self::read`] on behalf of `scope_key`, refused unless the bus serves
-    /// that scope.
     pub fn read_scoped(
         &self,
         scope_key: &str,
@@ -418,7 +399,6 @@ impl ArrowSnapshotBus {
         Ok(Arc::try_unwrap(slice).unwrap_or_else(|shared| shared.as_ref().clone()))
     }
 
-    /// Current counters.
     pub fn stats(&self) -> Result<BusStats, BusError> {
         Ok(self
             .state
@@ -427,9 +407,71 @@ impl ArrowSnapshotBus {
             .stats)
     }
 
-    /// Count rows of `alias` whose row label flows to `clearance` (for views
-    /// that read no columns, such as `Agg.count()`-only views), refusing
-    /// requests for another scope.
+    pub(crate) const fn has_cache(&self) -> bool {
+        self.max_cache_entries > 0
+    }
+
+    pub(crate) fn get_cached_view(
+        &self,
+        scope_key: &str,
+        clearance: &LabelSet,
+        declassify_digest: [u8; 32],
+        view_digest: [u8; 32],
+        limit: u32,
+    ) -> Result<Option<crate::v2_view::ViewRows>, BusError> {
+        if scope_key != self.scope_key.as_ref() {
+            return Err(BusError::ScopeMismatch {
+                bound: String::from(self.scope_key.as_ref()),
+                requested: scope_key.to_owned(),
+            });
+        }
+        if self.max_cache_entries == 0 {
+            return Ok(None);
+        }
+        let c_dig = clearance_digest(clearance);
+        let state = self.state.lock().map_err(|_poisoned| BusError::Poisoned)?;
+        let Some(version) = state.stats.version else {
+            return Ok(None);
+        };
+        let key = (version, c_dig, declassify_digest, view_digest, limit);
+        Ok(state
+            .view_cache
+            .get(&key)
+            .map(|entry| entry.rows.as_ref().clone()))
+    }
+
+    pub(crate) fn put_cached_view(
+        &self,
+        table: &str,
+        clearance: &LabelSet,
+        declassify_digest: [u8; 32],
+        view_digest: [u8; 32],
+        limit: u32,
+        rows: &crate::v2_view::ViewRows,
+    ) {
+        if self.max_cache_entries == 0 {
+            return;
+        }
+        let c_dig = clearance_digest(clearance);
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.stats.version != Some(rows.version) {
+            return;
+        }
+        if state.view_cache.len() >= self.max_cache_entries {
+            state.view_cache.clear();
+        }
+        let key = (rows.version, c_dig, declassify_digest, view_digest, limit);
+        state.view_cache.insert(
+            key,
+            ViewCacheEntry {
+                rows: Arc::new(rows.clone()),
+                table: table.to_owned(),
+            },
+        );
+    }
+
     pub(crate) fn table_row_count(
         &self,
         scope_key: &str,
@@ -463,7 +505,6 @@ impl ArrowSnapshotBus {
     }
 }
 
-/// The least upper bound of two labels.
 #[must_use]
 pub fn label_join(left: &LabelSet, right: &LabelSet) -> LabelSet {
     LabelSet {
@@ -475,7 +516,6 @@ pub fn label_join(left: &LabelSet, right: &LabelSet) -> LabelSet {
     }
 }
 
-/// Whether data labelled `label` may be shown to a caller holding `clearance`.
 #[must_use]
 pub fn label_flows_to(label: &LabelSet, clearance: &LabelSet) -> bool {
     label.level <= clearance.level
@@ -748,7 +788,6 @@ pub(crate) fn dense<'a, T: Array + 'static>(
     Ok(array)
 }
 
-/// Exact scaled decimals borrowed from an Arrow buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecimalSlice<'a> {
     pub values: &'a [i128],
@@ -756,19 +795,16 @@ pub struct DecimalSlice<'a> {
     pub scale: i8,
 }
 
-/// Borrow a null-free `Int64` column without copying.
 pub fn as_i64_slice<'a>(batch: &'a RecordBatch, column: &str) -> Result<&'a [i64], BusError> {
     let values: &[i64] = dense::<Int64Array>(batch, column, "Int64")?.values();
     Ok(values)
 }
 
-/// Borrow a null-free `Float64` column without copying.
 pub fn as_f64_slice<'a>(batch: &'a RecordBatch, column: &str) -> Result<&'a [f64], BusError> {
     let values: &[f64] = dense::<Float64Array>(batch, column, "Float64")?.values();
     Ok(values)
 }
 
-/// Borrow a null-free `Decimal128` column and its precision and scale without copying.
 pub fn as_decimal128_slice<'a>(
     batch: &'a RecordBatch,
     column: &str,
@@ -781,7 +817,6 @@ pub fn as_decimal128_slice<'a>(
     })
 }
 
-/// Iterate a `Utf8View` or `Utf8` column, borrowing each value.
 pub fn as_str_iter<'a>(
     batch: &'a RecordBatch,
     column: &str,

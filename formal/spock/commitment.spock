@@ -1,5 +1,3 @@
-// One two-cell transfer of one right. Only the source outbox is in scope.
-// A fenced source hides its quota and reservation from the observation API.
 const DOUBLE_CREDIT: Bool;
 const EARLY_FENCE: Bool;
 type Status = | Empty | Reserved | Accepted | Released | Expired | Hidden
@@ -121,8 +119,6 @@ model replay_credit {
 }
 model undrained_fence {
     ..transfer;
-    // Keep the original transition as the counterexample. An early fence
-    // also violates the auxiliary predicate in the destination state.
     inductive = [State::conservation];
     const EARLY_FENCE = true;
     expect = step_property(State::drained);

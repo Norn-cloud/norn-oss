@@ -123,28 +123,26 @@ const ML_VERSION_EVALUATED_ARTIFACT_RULE = {
   program: ML_VERSION_ARTIFACT_INVARIANT_PROGRAM,
 } as const
 
-// Content digest of `FORECAST_EVALUATOR_MANIFEST` in
-// `sdks/python/regression/norn_regression/receipt.py` (`ml.forecast.evaluate` v1).
 const FORECAST_EVALUATOR_MANIFEST_DIGEST =
   "sha256:9e9458beea3d97fc34784e42d6d98ae53343ed38b6f6c5211c71a9a4c7c890c6"
 
 const Version = Schema.Struct({
-  version_id: Schema.String, // "<model id>@<version>"
-  model_id: Schema.String, // the Norn.model definition's id
+  version_id: Schema.String,
+  model_id: Schema.String,
   version: Schema.String,
   status: Schema.Literals(["candidate", "evaluated", "production", "retired"]),
-  training_run: Schema.String, // tracking.Run run_id
-  evaluation_run: Schema.String, // tracking.Run run_id
+  training_run: Schema.String,
+  evaluation_run: Schema.String,
   artifact_uri: Schema.String,
   artifact_sha256: Schema.String,
   artifact_size: Schema.Int,
   input_type: Schema.String,
-  input_revision: Schema.String, // the training snapshot: "c<commit>" or "l<load>"
-  pinned_dataset_revision: Schema.String, // the evaluation dataset this version must be evaluated on
-  evaluation_receipt: Schema.NullOr(Schema.String), // authenticated FunctionReceipt content digest
-  evaluation_revision: Schema.NullOr(Schema.String), // snapshot read by the authenticated evaluator
-  evaluated_artifact_sha256: Schema.NullOr(Schema.String), // SHA-256 of the model bytes scored by the evaluator
-  evaluated_artifact_size: Schema.NullOr(Schema.Int), // byte size of the model bytes scored by the evaluator
+  input_revision: Schema.String,
+  pinned_dataset_revision: Schema.String,
+  evaluation_receipt: Schema.NullOr(Schema.String),
+  evaluation_revision: Schema.NullOr(Schema.String),
+  evaluated_artifact_sha256: Schema.NullOr(Schema.String),
+  evaluated_artifact_size: Schema.NullOr(Schema.Int),
   metric_name: Schema.NullOr(Schema.String),
   metric_value: Schema.NullOr(Norn.decimal(9)),
   contracts_passed: Schema.NullOr(Schema.Boolean),
@@ -193,7 +191,6 @@ export const ModelVersion = Norn.type({
   name: "ml.ModelVersion", title: "Model version", version: "0.1.0",
   properties: StoredVersion, implements: [ModelVersionEvidence],
   identity: [{ name: "primary", properties: ["version_id"] }],
-  // Stamped from the registering principal only; nobody rewrites it.
   protected: ["registered_by"],
   defaults: { status: "candidate" },
   links: [
@@ -223,13 +220,11 @@ export const RegisterModelVersion = Norn.action({
   input: RegisterInput, output: Schema.Struct({ version_id: Schema.String }),
   scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
   access: { artifactId: "ml.access.policy", version: "0.1.0" },
-  // The server stamps the registering principal; a caller never supplies it.
   fromCaller: ["registered_by"],
   slice: [
     { name: "training", type: "tracking.Run", key: { property: { from: "input", property: "training_run" } } },
     { name: "evaluation", type: "tracking.Run", key: { property: { from: "input", property: "evaluation_run" } } },
   ],
-  // Both runs finished: a version is never registered from a run still writing, or one that failed.
   preconditions: [
     Norn.expression(
       Schema.Struct({
@@ -279,11 +274,6 @@ export const AcceptModelEvaluation = Norn.action({
   },
 })
 
-/**
- * Approval-gated (APPROVAL-1): `promote.approval.json` beside this file installs
- * the gate, so an admin or owner decides each call; the promotion law still
- * decides the committed call.
- */
 export const PromoteModelVersion = Norn.action({
   id: "ml.modelversion.promote", title: "Promote a model version to production", version: "0.1.0",
   input: Schema.Struct({ version_id: Schema.String }), output: Schema.Struct({ version_id: Schema.String }),
@@ -301,16 +291,15 @@ export const RetireModelVersion = Norn.action({
   access: { artifactId: "ml.access.policy", version: "0.1.0" },
   writes: [{ type: ModelVersion, change: "modified" }],
   effect: { kind: "fire_transition", type: ModelVersion, objectIdField: "version_id", lifecycle: "status", transition: "retire" },
-  // Separation of duties: whoever registered a version never retires it either.
   independentOf: ["registered_by"],
 })
 
 const Batch = Schema.Struct({
   batch_id: Schema.String,
-  model_version: Schema.String, // the ml.ModelVersion version_id applied
-  input_type: Schema.String, // the scored object type
-  input_revision: Schema.String, // the snapshot of the input rows the batch scored
-  rows: Schema.Int, // predictions written, one per input row
+  model_version: Schema.String,
+  input_type: Schema.String,
+  input_revision: Schema.String,
+  rows: Schema.Int,
   status: Schema.Literals(["recorded"]),
 })
 
@@ -324,7 +313,6 @@ export const PredictionBatch = Norn.type({
   ],
 })
 
-/** Create-only, and only for a version in production: a candidate or retired version is never applied. */
 export const RecordPredictionBatch = Norn.action({
   id: "ml.predictionbatch.record", title: "Record a prediction batch", version: "0.1.0",
   input: Schema.Struct({
@@ -357,9 +345,6 @@ export const PromotionPolicy = Norn.law({
   dependencies: [{ artifactId: "ml.ModelVersion.entity", kind: "entity", version: "0.1.0", required: true }],
 })
 
-// Who may call the ml actions on a hosted cell: members register, request
-// promotion (decided through the approval gate) and record prediction
-// batches; admins and owners retire, in the org and environment.
 export const MlAccess = Norn.access({
   id: "ml.access", title: "Model versions", version: "0.1.0",
   rules: [

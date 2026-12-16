@@ -173,9 +173,6 @@ debug = false
 [profile.dev.package.norn-authoring]
 opt-level = 1
 
-[profile.dev.package.tsrs_checker]
-opt-level = 1
-
 [profile.dev.package.tsrs_parser]
 opt-level = 1
 
@@ -251,6 +248,7 @@ inherits = "release"
 opt-level = "z"
 lto = true
 codegen-units = 1
+panic = "abort"
 
 [profile.wasm-release.package."*"]
 overflow-checks = false

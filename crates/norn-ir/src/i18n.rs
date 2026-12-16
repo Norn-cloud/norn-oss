@@ -1,61 +1,51 @@
-//! Translatable user-facing text, shaped as GT shapes it.
-//!
-//! Text a person reads is either locale-keyed ([`LocaleText`]) or a source message
-//! ([`WidgetMessage`]) whose stable id is [`message_id`] of its text and context; a host draws a
-//! message through its translations, keyed by that id, and falls back to the source text. The
-//! vocabulary is shared by every surface that shows text (labels and Widget UX here; Studio's own
-//! pages through `tools/norn-ts`), so it lives apart from any one of them. Wire shapes and schema
-//! names are those the types have always had; checks that an id matches its text are the checkers'.
-
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Locale-keyed user-facing text.
+#[doc = " Locale-keyed user-facing text."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct LocaleText(pub BTreeMap<String, String>);
 
-/// User-facing text in a Widget UX contract: a source message, or locale-keyed text.
-///
-/// A message is shaped as GT shapes one: its source text, an optional context that tells
-/// two uses of one text apart, and a stable id, [`message_id`] of both. A host draws it through its
-/// translations, keyed by the id, and falls back to the source text. The checker refuses an id
-/// that is not the hash of its text and context, so no id is hand-written or left stale.
+#[doc = " User-facing text in a Widget UX contract: a source message, or locale-keyed text."]
+#[doc = ""]
+#[doc = " A message is shaped as GT shapes one: its source text, an optional context that tells"]
+#[doc = " two uses of one text apart, and a stable id, [`message_id`] of both. A host draws it through its"]
+#[doc = " translations, keyed by the id, and falls back to the source text. The checker refuses an id"]
+#[doc = " that is not the hash of its text and context, so no id is hand-written or left stale."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum WidgetText {
-    /// `{ "msg": { "id", "source", "context"? } }`.
+    #[doc = " `{ \"msg\": { \"id\", \"source\", \"context\"? } }`."]
     Message(WidgetMessageText),
-    /// `{ "<locale>": "<text>", … }`.
+    #[doc = " `{ \"<locale>\": \"<text>\", … }`."]
     Locales(LocaleText),
 }
 
-/// The wire form of a message: one member, `msg`, so no locale map can be read as one.
+#[doc = " The wire form of a message: one member, `msg`, so no locale map can be read as one."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WidgetMessageText {
-    /// The message.
+    #[doc = " The message."]
     pub msg: WidgetMessage,
 }
 
 crate::members::ir_types! {
-    /// One source message.
+    #[doc = " One source message."]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct WidgetMessage {
-        /// [`message_id`] of `source` and `context`.
+        #[doc = " [`message_id`] of `source` and `context`."]
         pub id: String,
-        /// The text as written, in the contract's source language.
+        #[doc = " The text as written, in the contract's source language."]
         pub source: String,
-        /// What tells this use of the text apart from another use of the same text.
+        #[doc = " What tells this use of the text apart from another use of the same text."]
         opt pub context: String,
     }
 }
 
 impl WidgetText {
-    /// Every text as written: each locale's, or a message's source text under `"source"`.
     #[must_use]
     pub fn entries(&self) -> Vec<(&str, &str)> {
         match self {
@@ -68,7 +58,6 @@ impl WidgetText {
         }
     }
 
-    /// Whether it holds no text at all (an empty locale map).
     #[must_use]
     pub fn is_empty(&self) -> bool {
         match self {
@@ -77,7 +66,6 @@ impl WidgetText {
         }
     }
 
-    /// Whether every text it holds is blank, or it holds none.
     #[must_use]
     pub fn is_blank(&self) -> bool {
         self.is_empty()
@@ -88,12 +76,6 @@ impl WidgetText {
     }
 }
 
-/// A message's stable id: `m` and the 64-bit FNV-1a hash, in lowercase hex, of the UTF-8 bytes of
-/// its context (empty when it has none), U+0000, and its source text. `tools/norn-ts`'s
-/// `messageId` computes the same id.
-///
-/// `None` when the text or context holds U+0000: the separator would then be ambiguous, and two
-/// different messages (`"a\0b"` in `"c"`, `"b"` in `"c\0a"`) would share one id.
 #[must_use]
 pub fn message_id(source: &str, context: Option<&str>) -> Option<String> {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;

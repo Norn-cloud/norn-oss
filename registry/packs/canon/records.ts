@@ -23,12 +23,6 @@ export const PartyRole = Norn.type({
     { id: "counterparty", target: Party, cardinality: { to: "one", from: "many" } },
   ],
 })
-/**
- * The ISO 4217 codes a canon currency admits: SIX list one (the active codes, published 2026-09-17),
- * less XTS (testing) and XXX (no currency). Every canon currency enum is this list, and every pack
- * declares its source currency fields with {@link ISO_4217_CODE_SET}, so a real source's EGP or EUR
- * maps like USD. The three-systems test holds the two lists and every use equal.
- */
 export const ISO_4217 = [
   "AED", "AFN", "ALL", "AMD", "AOA", "ARS", "AUD", "AWG", "AZN", "BAM", "BBD", "BDT", "BHD", "BIF",
   "BMD", "BND", "BOB", "BOV", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHE", "CHF",
@@ -44,7 +38,6 @@ export const ISO_4217 = [
   "WST", "XAD", "XAF", "XAG", "XAU", "XBA", "XBB", "XBC", "XBD", "XCD", "XCG", "XDR", "XOF", "XPD",
   "XPF", "XPT", "XSU", "XUA", "YER", "ZAR", "ZMW", "ZWG",
 ] as const
-/** {@link ISO_4217} as a source code set's values (`codeSets: [{ ..., values: ISO_4217_CODE_SET }]`). */
 export const ISO_4217_CODE_SET = [
   { value: "AED" }, { value: "AFN" }, { value: "ALL" }, { value: "AMD" }, { value: "AOA" },
   { value: "ARS" }, { value: "AUD" }, { value: "AWG" }, { value: "AZN" }, { value: "BAM" },
@@ -140,7 +133,6 @@ export const OrderLine = Norn.type({
   name: "canon.OrderLine", title: "Order-line commitment", version: "0.1.0", implements: [Commitment],
   properties: Schema.Struct({
     status: Schema.Literals(["requested", "promised", "fulfilled", "cancelled", "breached"]),
-    // An ordered quantity is a flow: additive across lines and over due_at.
     due_at: Norn.ref("iso8601.timestamp"), quantity: Norn.ref("core.quantity", { additivity: { kind: "additive" }, unitSource: ["unit", "currency"] }),
     unit: Schema.NullOr(Norn.ref("ucum.unit_code")), currency: Schema.NullOr(Norn.ref("core.code")),
   }),
@@ -154,7 +146,6 @@ export const Delivery = Norn.type({
   name: "canon.Delivery", title: "Delivery observation", version: "0.1.0", implements: [EconomicEvent],
   properties: Schema.Struct({
     action: Schema.Literals(["transfer_ownership", "transfer_custody", "consume", "produce"]),
-    // A delivered quantity is a flow: additive across events and over occurred_at.
     occurred_at: Norn.ref("iso8601.timestamp"), quantity: Norn.ref("core.quantity", { additivity: { kind: "additive" }, unitSource: ["unit", "currency"] }),
     unit: Schema.NullOr(Norn.ref("ucum.unit_code")), currency: Schema.NullOr(Norn.ref("core.code")),
   }),

@@ -1,14 +1,3 @@
-//! Tier-2 relational views: a read-only query over the rows of one object
-//! type, whose row predicate and computed columns are core programs.
-//!
-//! A view filters rows of [`ViewIrV2::from`] by a boolean [`RulePayloadV3`],
-//! optionally groups them by stored properties, and selects stored fields,
-//! computed core programs or exact aggregates. Ordering names output columns,
-//! and every read is bounded by [`ViewIrV2::max_limit`]. Nothing here admits
-//! or evaluates a view: `norn-checker` admits its programs and checks the
-//! information flow of every column it reads, and `norn-olap-datafusion`
-//! executes it over clearance-filtered Arrow batches.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -17,38 +6,38 @@ use super::ty::CoreType;
 use crate::entity_v2::link::LinkId;
 use crate::entity_v2::object::{ObjectTypeName, PropertyId};
 
-/// A canonical Tier-2 view over one object type.
+#[doc = " A canonical Tier-2 view over one object type."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ViewIrV2 {
-    /// `namespace.view_name`.
+    #[doc = " `namespace.view_name`."]
     pub view_id: String,
-    /// The object type whose rows the view reads.
+    #[doc = " The object type whose rows the view reads."]
     pub from: ObjectTypeName,
-    /// Every declared link chain a column or the filter reads through.
+    #[doc = " Every declared link chain a column or the filter reads through."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub joins: Vec<DeclaredLinkJoin>,
-    /// The boolean row predicate; every row is kept when absent.
+    #[doc = " The boolean row predicate; every row is kept when absent."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<RulePayloadV3>,
-    /// Stored properties of `from` that partition the kept rows.
+    #[doc = " Stored properties of `from` that partition the kept rows."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub group_by: Vec<PropertyId>,
-    /// Output columns in order.
+    #[doc = " Output columns in order."]
     pub select: Vec<ViewColumn>,
-    /// Output ordering, by output column.
+    #[doc = " Output ordering, by output column."]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub order_by: Vec<OrderSpec>,
-    /// Rows returned when the caller names no limit.
+    #[doc = " Rows returned when the caller names no limit."]
     pub default_limit: u32,
-    /// The most rows a caller may ask for.
+    #[doc = " The most rows a caller may ask for."]
     pub max_limit: u32,
-    /// The access policy whose reveal grants cover the view's outputs.
+    #[doc = " The access policy whose reveal grants cover the view's outputs."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<String>,
 }
 
-/// A declared link chain from the view's row to `target`.
+#[doc = " A declared link chain from the view's row to `target`."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -58,7 +47,7 @@ pub struct DeclaredLinkJoin {
     pub target: ObjectTypeName,
 }
 
-/// A stored property reached from the view's row through zero or more links.
+#[doc = " A stored property reached from the view's row through zero or more links."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -69,7 +58,7 @@ pub struct ViewPath {
     pub property: PropertyId,
 }
 
-/// One named, typed output column.
+#[doc = " One named, typed output column."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ViewColumn {
@@ -78,7 +67,7 @@ pub struct ViewColumn {
     pub value: ViewValue,
 }
 
-/// What an output column holds, tagged by `kind`.
+#[doc = " What an output column holds, tagged by `kind`."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
@@ -87,11 +76,11 @@ pub struct ViewColumn {
     deny_unknown_fields
 )]
 pub enum ViewValue {
-    /// A stored property of the row or of a linked row.
+    #[doc = " A stored property of the row or of a linked row."]
     Field { path: ViewPath },
-    /// A core program over the row.
+    #[doc = " A core program over the row."]
     Computed { rule: Box<RulePayloadV3> },
-    /// An exact aggregate over each group's rows.
+    #[doc = " An exact aggregate over each group's rows."]
     Aggregate {
         fun: AggFn,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,7 +88,7 @@ pub enum ViewValue {
     },
 }
 
-/// An exact aggregate: `count` takes no column, the others one stored column.
+#[doc = " An exact aggregate: `count` takes no column, the others one stored column."]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -111,7 +100,7 @@ pub enum AggFn {
     Max,
 }
 
-/// One ordering key: an output column and its direction.
+#[doc = " One ordering key: an output column and its direction."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OrderSpec {
@@ -119,7 +108,7 @@ pub struct OrderSpec {
     pub direction: SortDirection,
 }
 
-/// Ascending or descending order.
+#[doc = " Ascending or descending order."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum SortDirection {
@@ -128,8 +117,6 @@ pub enum SortDirection {
 }
 
 impl ViewIrV2 {
-    /// The filter and every computed column's program, each with its JSON
-    /// pointer relative to the view (`/filter`, `/select/<i>/value/rule`).
     #[must_use]
     pub fn rules(&self) -> Vec<(String, &RulePayloadV3)> {
         let filter = self.filter.iter().map(|rule| ("/filter".to_owned(), rule));
@@ -146,9 +133,6 @@ impl ViewIrV2 {
         filter.chain(computed).collect()
     }
 
-    /// Every stored path the view reads outside its programs (field and
-    /// aggregate columns, and group keys), each with its JSON pointer
-    /// relative to the view.
     #[must_use]
     pub fn paths(&self) -> Vec<(String, ViewPath)> {
         let columns = self

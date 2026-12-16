@@ -1,5 +1,3 @@
-//! Cedar action applicability for effect programs and command-only actions.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -94,7 +92,8 @@ pub(super) fn render_actions(
             continue;
         };
         let resources: Vec<&str> = types
-            .projected_subtypes(|ancestor| resource_kinds.contains(ancestor))
+            .projected_subtypes_for_kinds(&resource_kinds)
+            .into_iter()
             .map(|(_, cedar_name)| cedar_name)
             .collect();
         if resources.is_empty() {

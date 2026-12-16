@@ -1,40 +1,29 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
-use tsrs_ast::SourceFile;
-use tsrs_compiler::{Program, ProgramOptions, ProgramRegions, new_compiler_host, new_program};
+use tsrs_ast::{ExternalModuleIndicatorOptions, SourceFile, SourceFileParseOptions};
 use tsrs_core::arena::Region;
-use tsrs_core::tspath::ComparePathsOptions;
-use tsrs_core::{CompilerOptions, ModuleKind, ModuleResolutionKind, P, ScriptTarget, Tristate};
-use tsrs_tsoptions::new_parsed_command_line;
-use tsrs_vfs::{FS, bundled};
+use tsrs_core::{
+    CompilerOptions, ModuleKind, ModuleResolutionKind, P, ScriptTarget, Tristate,
+    ensure_script_kind_from_file_name, tspath,
+};
+use tsrs_parser::parse_source_file_owned;
 
-use crate::{AuthoringError, BoundedVfs, normalize_virtual_path};
+use crate::imports::extract_module_imports_from_sf;
+use crate::{AuthoringError, BoundedVfs, ModuleImports, normalize_virtual_path};
 
-/// Summary and remediation guidance for a `NORN-*` authoring diagnostic code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiagnosticDoc {
-    /// Short description of the diagnostic.
     pub summary: String,
-    /// Remediation hint shown to authors.
     pub fix: String,
 }
 
-/// Authoring profile metadata for `@norn/authoring/v2`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
-    /// Profile identifier (`@norn/authoring/v2`).
     pub profile: String,
-    /// Diagnostic documentation table indexed by `NORN-*` code.
     pub diagnostics: BTreeMap<String, DiagnosticDoc>,
 }
 
 impl Profile {
-    /// Loads the `@norn/authoring/v2` profile metadata.
-    ///
-    /// # Errors
-    ///
-    /// Infallible in v2; returns [`AuthoringError`] for API compatibility.
     pub fn load() -> Result<Self, AuthoringError> {
         Ok(Self {
             profile: "@norn/authoring/v2".to_owned(),
@@ -43,7 +32,6 @@ impl Profile {
     }
 }
 
-/// Returns the pinned `tsrs` [`CompilerOptions`] every authoring program is parsed under.
 #[must_use]
 pub fn default_compiler_options() -> CompilerOptions {
     CompilerOptions {
@@ -51,7 +39,8 @@ pub fn default_compiler_options() -> CompilerOptions {
         target: ScriptTarget::ES2022,
         module: ModuleKind::ES_NEXT,
         module_resolution: ModuleResolutionKind::BUNDLER,
-        lib: Some(vec!["lib.esnext.d.ts".to_owned()]),
+        lib: None,
+        no_lib: Tristate::True,
         types: Some(Vec::new()),
         skip_lib_check: Tristate::True,
         no_emit: Tristate::True,
@@ -61,25 +50,48 @@ pub fn default_compiler_options() -> CompilerOptions {
     }
 }
 
-/// Parsed TypeScript authoring program backed by `tsrs` and [`BoundedVfs`].
-///
-/// The parsed source files and command line are allocated inside dedicated
-/// `tsrs` arena regions (`_regions` and `_config_region`) and released when the
-/// program is dropped.
 pub struct AuthoringProgram {
-    program: &'static Program,
-    _regions: Arc<ProgramRegions>,
-    _config_region: Region,
+    files: BTreeMap<String, P<SourceFile>>,
+    region: Region,
 }
 
 impl AuthoringProgram {
-    /// Builds a new `tsrs` program over `vfs` with the given `root_files`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AuthoringError::VfsQuotaExceeded`] if `vfs` has breached its
-    /// resource limits, or [`AuthoringError::InvalidPath`] if any root file
-    /// path is invalid.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            files: BTreeMap::new(),
+            region: Region::new_scratch(64_usize.saturating_mul(1_024)),
+        }
+    }
+
+    pub fn parse_file_extract_imports(
+        &mut self,
+        file_name: &str,
+        source: String,
+    ) -> Result<(String, ModuleImports), AuthoringError> {
+        let normalized = normalize_virtual_path(file_name)?;
+        let source_file = parse_into_region(&self.region, &normalized, source);
+        let imports = extract_module_imports_from_sf(source_file);
+        self.files.insert(normalized.clone(), source_file);
+        Ok((normalized, imports))
+    }
+
+    pub fn parse_file(
+        &mut self,
+        file_name: &str,
+        source: String,
+    ) -> Result<String, AuthoringError> {
+        let normalized = normalize_virtual_path(file_name)?;
+        let source_file = parse_into_region(&self.region, &normalized, source);
+        self.files.insert(normalized.clone(), source_file);
+        Ok(normalized)
+    }
+
+    #[must_use]
+    pub fn contains_file(&self, file_name: &str) -> bool {
+        normalize_virtual_path(file_name).is_ok_and(|norm| self.files.contains_key(&norm))
+    }
+
     pub fn new(
         vfs: BoundedVfs,
         root_files: &[&str],
@@ -91,64 +103,56 @@ impl AuthoringProgram {
             ));
         }
 
-        let mut roots = Vec::with_capacity(root_files.len());
         for &root in root_files {
-            roots.push(normalize_virtual_path(root)?);
+            let _ = normalize_virtual_path(root)?;
         }
 
-        let worker_count = crate::workers::count(root_files.len());
-        let vfs_arc = Arc::new(vfs);
-        let vfs_for_host = Arc::clone(&vfs_arc);
-        let fs_dyn: Arc<dyn FS> = vfs_for_host;
-        let host = new_compiler_host("/", fs_dyn, &bundled::lib_path(), None, None, None);
-
-        let config_region = Region::new_scratch(64_usize.saturating_mul(1_024));
-        let parsed_command_line = {
-            let _scope = config_region.enter();
-            let mut options = default_compiler_options();
-            options.checkers = Some(i64::try_from(worker_count).unwrap_or(1));
-            let options_ptr = P::new(options);
-            let compare_paths = ComparePathsOptions {
-                use_case_sensitive_file_names: true,
-                current_directory: "/".to_owned(),
-            };
-            P::new(new_parsed_command_line(
-                options_ptr,
-                roots,
-                Vec::new(),
-                compare_paths,
-            ))
-        };
-
-        let regions = Arc::new(ProgramRegions::default());
-        let mut program_options = ProgramOptions::new(parsed_command_line, host);
-        program_options.single_threaded = if worker_count == 1 {
-            Tristate::True
-        } else {
-            Tristate::False
-        };
-        program_options.checker_regions = true;
-        program_options.regions = Some(Arc::clone(&regions));
-
-        let program = new_program(program_options);
-
-        if vfs_arc.quota_breached() {
-            return Err(AuthoringError::VfsQuotaExceeded(
-                "virtual filesystem quota breached during program construction".to_owned(),
-            ));
+        let vfs_files = vfs.into_files();
+        let initial_bytes = vfs_files
+            .values()
+            .map(String::len)
+            .sum::<usize>()
+            .saturating_mul(4)
+            .max(64_usize.saturating_mul(1_024));
+        let region = Region::new_scratch(initial_bytes);
+        let mut files = BTreeMap::new();
+        {
+            let _scope = region.enter();
+            for (normalized, content) in vfs_files {
+                let sf = parse_in_active_region(&normalized, content);
+                files.insert(normalized, sf);
+            }
         }
 
-        Ok(Self {
-            program,
-            _regions: regions,
-            _config_region: config_region,
-        })
+        Ok(Self { files, region })
+    }
+
+    pub fn extract_imports(&self, file_name: &str) -> Result<ModuleImports, AuthoringError> {
+        let sf = self.source_file(file_name)?;
+        Ok(extract_module_imports_from_sf(sf))
     }
 
     pub(crate) fn source_file(&self, file_name: &str) -> Result<P<SourceFile>, AuthoringError> {
         let normalized = normalize_virtual_path(file_name)?;
-        self.program
-            .get_source_file(&normalized)
+        self.files
+            .get(&normalized)
+            .copied()
             .ok_or(AuthoringError::SourceFileNotFound(normalized))
     }
+}
+
+fn parse_into_region(region: &Region, normalized: &str, source: String) -> P<SourceFile> {
+    let _scope = region.enter();
+    parse_in_active_region(normalized, source)
+}
+
+fn parse_in_active_region(normalized: &str, source: String) -> P<SourceFile> {
+    let path = tspath::to_path(normalized, "/", true);
+    let opts = SourceFileParseOptions {
+        file_name: normalized.to_owned(),
+        path,
+        external_module_indicator_options: ExternalModuleIndicatorOptions::default(),
+    };
+    let script_kind = ensure_script_kind_from_file_name(normalized);
+    parse_source_file_owned(opts, source, script_kind)
 }

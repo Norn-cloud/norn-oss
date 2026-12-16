@@ -40,7 +40,6 @@ export const PayrollSummary = Norn.question({
   population,
 })
 
-// xpa.executive_dashboard
 export const ExecutiveDashboard = Norn.dashboard({
   title: "Executive dashboard",
   tiles: [

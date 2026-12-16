@@ -1,4 +1,3 @@
-/// Bound fan-out for one admission. Small artifact sets use the caller's thread.
 pub(crate) fn workers(limit: usize) -> usize {
     #[cfg(not(target_arch = "wasm32"))]
     if limit > 1 {

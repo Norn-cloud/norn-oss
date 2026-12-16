@@ -1,5 +1,3 @@
-//! The compiled DAG, the coverage report and the inspected-column set against
-//! a naive source-order first-match interpreter.
 #![cfg(not(target_arch = "wasm32"))]
 
 #[allow(

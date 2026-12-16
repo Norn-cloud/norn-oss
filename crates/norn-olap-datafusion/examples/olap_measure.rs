@@ -1,8 +1,3 @@
-//! Bounded, reproducible `DataFusion` and Parquet workload for KPI collection.
-//!
-//! Run from the workspace root with `cargo run -p norn-olap-datafusion --example olap_measure`.
-//! An optional first argument sets the number of sessions (`1..=250_000`).
-
 use std::error::Error;
 use std::hint::black_box;
 use std::io::Write as _;
@@ -99,7 +94,6 @@ fn workload(sessions: usize) -> Vec<TelemetryRecord> {
         }
     }
 
-    // Include a second workspace to exercise the built-in tenant/environment filter.
     let noise = sessions.checked_div(20).unwrap_or(0);
     for session in 0..noise {
         records.push(

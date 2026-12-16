@@ -1,5 +1,3 @@
-//! Standalone `norn-gate` CLI with a worktree-shared content-addressed cache.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

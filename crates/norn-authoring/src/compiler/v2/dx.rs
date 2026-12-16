@@ -1,9 +1,3 @@
-//! The functional "define it once" builders: `Norn.domain` declares a
-//! namespace's version, scope and access once; `Norn.object`, `Norn.refusal`,
-//! `Norn.action` and the domain form of `Norn.law` inherit them. Objects must
-//! name their L1/L2 interface anchors, invariants and laws are pure row
-//! lambdas, and every lambda lowers to a structured [`CoreProgram`].
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::core::{CoreProgram, RulePayloadV3, RuleVersionV3};
@@ -57,32 +51,22 @@ const CATEGORIES: [&str; 7] = [
     "limit",
     "internal",
 ];
-/// The kernel scope dimensions a domain may require, in scope-key order.
 const SCOPE_DIMENSIONS: [&str; 5] = ["org", "tenant", "workspace", "environment", "business_unit"];
 
-/// Declarations visible to later builders of the same module.
 #[derive(Default)]
 pub(super) struct Registry {
     domains: BTreeMap<String, DomainDecl>,
-    /// Object declarations by qualified type name.
     pub(super) objects: BTreeMap<String, ObjectDecl>,
-    /// External base object schemas (from `--base` / `--foundation`) by qualified type name.
     pub(super) base_objects: BTreeMap<String, ObjectDecl>,
     object_bindings: BTreeMap<String, ObjectTypeName>,
-    /// Refusal declarations by binding.
     pub(super) refusals: BTreeMap<String, RefusalDecl>,
-    /// Action ids by binding.
     pub(super) actions: BTreeMap<String, String>,
-    /// Setting constants by binding.
     pub(super) settings: BTreeMap<String, SettingConst>,
-    /// The claim bindings of every action, by action id.
     pub(super) action_bindings: BTreeMap<String, Vec<norn_ir::v2::claims::ResourceBinding>>,
-    /// Ledger declarations by binding.
     pub(super) ledgers: BTreeMap<String, super::model::LedgerDecl>,
 }
 
 impl Registry {
-    /// Looks up a local object declaration first, then an external base object schema.
     pub(super) fn object(&self, name: &str) -> Option<&ObjectDecl> {
         self.objects
             .get(name)
@@ -90,7 +74,6 @@ impl Registry {
     }
 }
 
-/// One lowered declaration and the core programs it owns, by rule id.
 pub(super) struct Declared {
     pub(super) kind: DefinitionKind,
     pub(super) id: String,
@@ -98,7 +81,6 @@ pub(super) struct Declared {
     pub(super) cores: Vec<(String, CoreProgram)>,
 }
 
-/// Lowers one domain-form builder call bound to `binding`.
 pub(super) fn lower(
     scope: &Scope,
     registry: &mut Registry,
@@ -626,7 +608,6 @@ fn link_spec(
     }))
 }
 
-/// The object type a binding identifier or a qualified type string names.
 pub(super) fn object_ref(
     scope: &Scope,
     registry: &Registry,
@@ -751,7 +732,6 @@ pub(super) fn marking_ids(scope: &Scope, node: P<Node>) -> Result<Vec<MarkingId>
         .collect()
 }
 
-/// A non-empty list of distinct `snake_case` names.
 pub(super) fn names(scope: &Scope, node: P<Node>) -> Result<Vec<String>, CompileError> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
@@ -810,7 +790,6 @@ fn refusal(
     })
 }
 
-/// A `T.*` type, a `marking(...)`-wrapped one, or `Object.properties.<name>`.
 pub(super) fn value_type(
     scope: &Scope,
     registry: &Registry,
@@ -844,7 +823,6 @@ pub(super) fn value_type(
     core_type(scope, node)
 }
 
-/// `namespace.<id>` for a `snake_case` id written against `domain`.
 pub(super) fn local_id(
     scope: &Scope,
     domain: &DomainDecl,
@@ -858,7 +836,6 @@ pub(super) fn local_id(
     }
 }
 
-/// A boolean rule over one row of `object`, read through the lambda parameter.
 pub(super) fn row_rule(
     scope: &Scope,
     registry: &Registry,
@@ -877,8 +854,6 @@ pub(super) fn row_rule(
     Ok((payload, core))
 }
 
-/// A rule of any type over one row of `object`, read through the lambda
-/// parameter, with the returned expression's node.
 pub(super) fn row_program(
     scope: &Scope,
     registry: &Registry,
@@ -913,7 +888,6 @@ pub(super) fn row_program(
     Ok((payload, core, row.result))
 }
 
-/// The `RuleIR` v3 payload carrying only the executable typed program.
 pub(super) fn rule_payload(
     rule_id: &str,
     params: BTreeMap<String, CoreType>,

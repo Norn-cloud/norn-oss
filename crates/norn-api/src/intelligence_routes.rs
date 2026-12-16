@@ -1,36 +1,20 @@
-//! Compiler name parser retained for CLI compatibility.
-
-/// Deterministic ontology intelligence compiler identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntelligenceCompiler {
-    /// Optimization compiler.
     Optimize,
-    /// Hierarchical reconciliation compiler.
     Hierarchical,
-    /// Survival analysis compiler.
     Survival,
-    /// Reconciliation compiler.
     Reconcile,
-    /// Stochastic simulation compiler.
     Stochastic,
-    /// Digital twin compiler.
     DigitalTwin,
-    /// OCEL process compiler.
     Ocel,
-    /// Anomaly detection compiler.
     Anomaly,
-    /// Blast-radius compiler.
     BlastRadius,
-    /// Causal analysis compiler.
     Causal,
-    /// Compliance compiler.
     Compliance,
-    /// Variance compiler.
     Variance,
 }
 
 impl IntelligenceCompiler {
-    /// Parse a compiler identifier.
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
@@ -50,7 +34,6 @@ impl IntelligenceCompiler {
         }
     }
 
-    /// Wire name of this compiler.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

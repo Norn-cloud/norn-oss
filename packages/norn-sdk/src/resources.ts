@@ -29,16 +29,17 @@ type Predicate<V> =
   | { readonly op: OneValue; readonly value: V }
   | { readonly op: "in"; readonly value: readonly V[] }
   | { readonly op: "between"; readonly value: readonly [V, V] }
-/** Scalar values use the wire grammar. The cell checks the operators allowed for each property. */
 export type ObjectFilter<F> = {
   readonly all: readonly {
     [K in Comparable<F>]: { readonly property: K } & Predicate<QueryValue<F[K]>>
   }[Comparable<F>][]
 }
 
+/** Optional fields: `signal`. */
 export interface ReadOptions {
   readonly signal?: AbortSignal
 }
+/** Optional fields: `after`, `limit`, `sort`, `filter`. */
 export interface ObjectQueryOptions<F> extends ReadOptions {
   readonly after?: string
   readonly limit?: number
@@ -70,7 +71,6 @@ export interface Decisions {
   decide(id: string, body: Schemas["DecideRequest"], options?: ReadOptions): Promise<RouteResult<Schemas["Decided"]>>
 }
 
-/** Project the generated object type onto the policy-shaped values in a wire record. */
 export function objectRecord<O, T extends ObjectType<O>>(
   result: RouteResult<QueriedRecord>,
 ): RouteResult<ObjectRecord<ObjectFields<O, T>>> {

@@ -1,5 +1,3 @@
-//! Authorized definition reads shared by transport adapters.
-
 use http::StatusCode;
 use norn_cell::{InstalledDefinitionSet, engine::SqlEngine};
 use serde::{Deserialize, Serialize};
@@ -18,65 +16,63 @@ use crate::{
 };
 use norn_ir::{ResourceLimitProfile, RuntimeValue};
 
-/// Explicit scope and optional retained definition version.
+#[doc = " Explicit scope and optional retained definition version."]
 #[derive(Debug, Default, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase")]
 #[into_params(parameter_in = Query, rename_all = "camelCase")]
 pub struct DefinitionsQuery {
-    /// Required organization.
+    #[doc = " Required organization."]
     #[param(required = true, nullable = false)]
     pub org_id: Option<String>,
-    /// Required environment.
+    #[doc = " Required environment."]
     #[param(required = true, nullable = false)]
     pub environment_id: Option<String>,
-    /// A retained revision; absent selects the active one.
+    #[doc = " A retained revision; absent selects the active one."]
     #[param(nullable = false)]
     pub version: Option<u64>,
 }
 
-/// An admitted document; source and receipt travel as exact JSON text.
+#[doc = " An admitted document; source and receipt travel as exact JSON text."]
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[schema(as = NornDefinitionsCatalog)]
 pub struct DefsResponse {
-    /// Always `true`.
+    #[doc = " Always `true`."]
     #[schema(schema_with = always_true_schema)]
     pub admitted: bool,
-    /// Retained definition revision.
+    #[doc = " Retained definition revision."]
     pub version: u64,
-    /// Editor sidecar revision.
+    #[doc = " Editor sidecar revision."]
     pub layout_revision: u64,
-    /// Editor sidecar.
+    #[doc = " Editor sidecar."]
     #[schema(schema_with = layout_schema)]
     pub layout: serde_json::Value,
-    /// Always null.
+    #[doc = " Always null."]
     #[schema(required = true, schema_with = layout_diagnostics_schema)]
     pub layout_diagnostics: Option<serde_json::Value>,
-    /// Original checker receipt, without host reinterpretation.
+    #[doc = " Original checker receipt, without host reinterpretation."]
     #[schema(schema_with = receipt_schema)]
     pub receipt: Box<RawValue>,
-    /// Original receipt digest.
+    #[doc = " Original receipt digest."]
     pub receipt_sha256: String,
-    /// Always null.
+    #[doc = " Always null."]
     #[schema(required = true, schema_with = diagnostics_schema)]
     pub diagnostics: Option<serde_json::Value>,
-    /// Selected registry releases.
+    #[doc = " Selected registry releases."]
     pub registry: Vec<String>,
-    /// Read-only base artifact identities.
+    #[doc = " Read-only base artifact identities."]
     pub base_artifact_ids: Vec<String>,
-    /// Admitted semantic documents, preserving exact numeric values.
+    #[doc = " Admitted semantic documents, preserving exact numeric values."]
     #[schema(schema_with = artifacts_schema)]
     pub artifacts: Vec<Box<RawValue>>,
-    /// Live record counts by object type, under the caller's own visibility:
-    /// each is the total `GET /v1/objects/{type}` reports on its first page,
-    /// through the same gates, counted to at most 500 visible records
-    /// (`approximate`, and the count 500, past it). A type the caller may not
-    /// list has no entry, never a zero.
+    #[doc = " Live record counts by object type, under the caller's own visibility:"]
+    #[doc = " each is the total `GET /v1/objects/{type}` reports on its first page,"]
+    #[doc = " through the same gates, counted to at most 500 visible records"]
+    #[doc = " (`approximate`, and the count 500, past it). A type the caller may not"]
+    #[doc = " list has no entry, never a zero."]
     pub object_counts: BTreeMap<String, NornQueryTotal>,
 }
 
-/// Visible records the catalog counts per object type at most; past it the
-/// count is this bound, as a lower bound.
 pub const CATALOG_COUNT_BOUND: usize = 500;
 
 fn layout_schema() -> utoipa::openapi::Ref {
@@ -142,8 +138,6 @@ fn artifacts_schema() -> utoipa::openapi::schema::Array {
         .build()
 }
 
-/// Acquire a definition read epoch after verifying `ReadDefinitions` authority
-/// and scope admission.
 pub(crate) fn admit_definition_read<'h, E: SqlEngine>(
     host: &'h DevHost<E>,
     org_id: Option<&str>,
@@ -163,10 +157,10 @@ pub(crate) fn admit_definition_read<'h, E: SqlEngine>(
     epoch
 }
 
-/// Read under one definition epoch; scope and authorization precede store access.
-///
-/// # Errors
-/// Missing/mismatched scope, denied actor, absent version or host failure.
+#[doc = " Read under one definition epoch; scope and authorization precede store access."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " Missing/mismatched scope, denied actor, absent version or host failure."]
 #[utoipa::path(get, path = "/v1/definitions", operation_id = "get_definitions_catalog", params(DefinitionsQuery), responses((status = 200, description = "The admitted definitions at the active or requested revision.", body = DefsResponse), (status = 400, description = "The request was refused as invalid (`request.invalid`): an unknown or repeated query parameter, a query over the host bound, or a version that does not parse.", body = Refusal), (status = 403, description = "The request was refused: a missing or foreign scope, or denied authority, with the same document whatever the reason.", body = Refusal), (status = 404, description = "The request was refused (`defs.version_not_found`): the requested version was never installed, or no version was asked for and nothing is installed yet.", body = Refusal), (status = 409, description = "The request was refused (`defs.receipt_context_unavailable`): this host cannot resolve the retained admission context (the receipt's external base, limit profile or checker version).", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
 pub fn get_defs<E: SqlEngine>(
     host: &DevHost<E>,
@@ -196,11 +190,6 @@ pub fn get_defs<E: SqlEngine>(
     defs_response(installed, host.scope())
 }
 
-/// [`get_defs`] with each object type's record count for this caller
-/// ([`object_counts`]), as `GET /v1/definitions` serves it.
-///
-/// # Errors
-/// As [`get_defs`]; counting never refuses the catalog.
 pub fn get_defs_counted<E: SqlEngine>(
     host: &DevHost<E>,
     query: &DefinitionsQuery,
@@ -216,12 +205,6 @@ pub fn get_defs_counted<E: SqlEngine>(
     Ok(response)
 }
 
-/// Every object type's first-page total from `GET /v1/objects/{type}` for
-/// this caller, under a visible-record bound of `bound`: the list's own read,
-/// so the same collection and row gates decide it, and rows the caller may
-/// not see are never counted. A type whose list refuses (no Population on
-/// the collection, a foreign scope, an anonymous caller, a commit during the
-/// scan) has no entry. Past `bound` the count is `bound`, approximate.
 #[must_use]
 pub fn object_counts<E: SqlEngine>(
     host: &DevHost<E>,
@@ -300,9 +283,6 @@ fn defs_response(set: InstalledDefinitionSet, scope: &CellScope) -> Result<DefsR
     })
 }
 
-/// Verify the retained set against its receipt. A receipt's base must be
-/// retained in the same set: it is verified there, never resolved from a
-/// release pin. Returns the base artifact ids.
 pub(crate) fn verify_retained(
     installed: &InstalledDefinitionSet,
     scope: &CellScope,

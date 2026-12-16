@@ -1,6 +1,3 @@
-//! Approval-graph reachability, single-use consumption, per-binding transition
-//! alignment, and cycle-field monotonicity helpers for `AC2`.
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{ActionEffectProgram, ActionRoot, ConsumptionMode, Lifecycle};
@@ -454,9 +451,6 @@ fn binding_only_strictly_increments_cycle(
     inc_count == 1
 }
 
-/// Returns the lifecycle transition IDs that `action` fires on `(object_type, lc_prop)`
-/// ONLY when every lifecycle write to `(object_type, lc_prop)` targets `expected_binding`
-/// with aligned `objectType` and zero unaligned `stateTransitions`.
 pub(super) fn action_transitions_for_binding(
     set: &ExtractedSet,
     action: &ActionRoot,

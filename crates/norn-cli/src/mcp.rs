@@ -1,4 +1,3 @@
-//! Stdio adapter over the human command catalog; unavailable backends are absent.
 use norn_api::{
     mcp::{Backend, CallOutput, Session},
     refusal::Refusal,
@@ -30,8 +29,6 @@ fn platform_tools() -> Result<Vec<McpTool>, String> {
 
 struct Human {
     workspace_root: Option<PathBuf>,
-    /// Server-filled `PRIVACY-4` marking clearance for the session principal.
-    /// Never populated from untrusted MCP tool arguments.
     caller_clearance: BTreeSet<String>,
 }
 
@@ -44,7 +41,6 @@ impl Human {
         }
     }
 
-    /// Serve every call against `root`, resolved once when the session starts.
     const fn with_workspace(root: PathBuf) -> Self {
         Self {
             workspace_root: Some(root),
@@ -268,8 +264,6 @@ fn serve_io(
     Ok(())
 }
 
-/// The stdio session: the catalog plus `norn_check_answerable` and the
-/// authoring-loop `initialize` instructions.
 fn serving_session_for(workspace_root: &Path) -> Result<Session, Refusal> {
     let mut tools = platform_tools().map_err(Refusal::host)?;
     tools.push(norn_checker_wasm::check_answerable_tool());
@@ -479,7 +473,6 @@ mod tests {
         let mut session = super::serving_session_for(ws.path()).unwrap().stateless();
         let mut guest = Human::with_workspace(ws.path().to_path_buf());
 
-        // 1. Tool appears in serving tools/list without callerClearance in inputSchema.
         let list_req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
         let list_val = handle_json(&mut session, &mut guest, &list_req);
         let tools = list_val["result"]["tools"].as_array().unwrap();
@@ -497,7 +490,6 @@ mod tests {
             json!("norn-checker/answerable@1")
         );
 
-        // 2. Caller-supplied callerClearance is rejected fail-closed.
         let spoof_req = json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {
@@ -512,7 +504,6 @@ mod tests {
         let spoof_val = handle_json(&mut session, &mut guest, &spoof_req);
         assert_eq!(spoof_val["result"]["isError"], json!(true));
 
-        // 3. Without server-filled clearance, marked dimension blocks with policy_marked_field.
         let call_req = json!({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": {
@@ -532,7 +523,6 @@ mod tests {
         );
         assert_eq!(blocked_content["answerable"], json!(false));
 
-        // 4. With server-filled clearance from the host principal, the same call succeeds.
         let mut cleared = Human::with_workspace_and_clearance(
             ws.path().to_path_buf(),
             std::collections::BTreeSet::from(["pii.contact".to_owned()]),

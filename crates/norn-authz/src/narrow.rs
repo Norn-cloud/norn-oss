@@ -1,15 +1,3 @@
-//! Per-resource-type Cedar schema narrowing for O(P) strict policy admission.
-//!
-//! `cedar_policy::Validator::validate` typechecks every policy in a policy set
-//! against every `(principal, action, resource)` request environment in the
-//! schema (`O(P * E)`). Every policy lowered from `AccessIR` pins
-//! `principal is Norn::Actor`, `action in [a_1, ..., a_k]`, and
-//! `resource is R`, so every schema environment outside `(Norn::Actor, a_i, R)`
-//! short-circuits to irrelevant. Narrowing the schema per `R` reduces strict
-//! validation from `O(P * E)` to `O(P)` while remaining 100% equivalent; any
-//! policy that produces a diagnostic is re-validated against the full schema
-//! so reported diagnostics and suggestions are identical.
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use cedar_policy::{Schema, SchemaFragment};
@@ -22,16 +10,12 @@ struct NamespaceDef {
     actions: BTreeMap<String, JsonValue>,
 }
 
-/// Merged Cedar JSON schema index for constructing minimal per-resource schemas.
 #[derive(Debug)]
 pub(crate) struct SchemaNarrower {
     namespaces: BTreeMap<String, NamespaceDef>,
 }
 
 impl SchemaNarrower {
-    /// Merge `fragments` into a namespace table. Returns `None` if any action
-    /// declares `memberOf` (action groups), or if any fragment cannot be
-    /// converted to JSON, so callers fall back to full-schema validation.
     pub(crate) fn from_fragments(fragments: &[SchemaFragment]) -> Option<Self> {
         let mut namespaces: BTreeMap<String, NamespaceDef> = BTreeMap::new();
         for fragment in fragments {
@@ -67,9 +51,6 @@ impl SchemaNarrower {
         Some(Self { namespaces })
     }
 
-    /// Build a minimal `Schema` containing `Norn::Actor`, `Norn::Role`,
-    /// `Norn::ScopeWitness`, `resource_type` (with transitive entity refs),
-    /// all `commonTypes`, and only `actions` narrowed to `resource_type`.
     pub(crate) fn narrow_schema(
         &self,
         resource_type: &str,

@@ -1,15 +1,6 @@
 import Decimal.Funs
 import DecimalReference
 
-/-!
-# Production `canonical_parts` meets VAL-EXACT-1
-
-`Decimal` is the fresh Aeneas translation of the production file
-`crates/norn-ir/src/quantity_ledger/decimal.rs`, with the two core models
-of `Decimal/FunsExternal.lean`. The theorems cover every `i128` coefficient and
-every `u8` scale or exponent: neither function panics or diverges, and each
-returns exactly its written VAL-EXACT-1 semantics.
--/
 
 namespace Norn.QuantityLedger
 open Aeneas Aeneas.Std Result
@@ -53,8 +44,6 @@ private theorem body_cont (u : I128) (s : U8) (hs : 0 < s.val) (hr : u.val.tmod 
       refine ⟨q, s₁, ?_, by simpa using hqv, by simpa using hs₁⟩
       simp [hgt, hi, hi0, hq, lift]
 
-/-- Loop invariant, by strong induction on the scale: from a nonzero
-    coefficient the loop returns a canonical form of its input. -/
 private theorem loop_spec (n : ℕ) : ∀ (u : I128) (s : U8), s.val = n → u.val ≠ 0 →
     ∃ c s', decimal.canonical_parts_loop u s = ok (c, s') ∧
       s'.val ≤ s.val ∧ c.val * 10 ^ (s.val - s'.val) = u.val ∧
@@ -87,9 +76,6 @@ private theorem loop_spec (n : ℕ) : ∀ (u : I128) (s : U8), s.val = n → u.v
       have hexp : s.val - s'.val = (s₁.val - s'.val) + 1 := by omega
       rw [hexp, pow_succ, ← mul_assoc, hval, hmul]
 
-/-- VAL-EXACT-1 correspondence: for every `i128` coefficient and `u8` scale the
-    extracted production `canonical_parts` returns (without panic or
-    divergence) the canonical form of its input. -/
 theorem canonical_parts_correct (u : I128) (s : U8) :
     ∃ c s', decimal.canonical_parts u s = ok (c, s') ∧
       IsCanonicalForm u.val s.val c.val s'.val := by
@@ -104,8 +90,6 @@ theorem canonical_parts_correct (u : I128) (s : U8) :
     obtain ⟨c, s', hloop, hle, hval, hcan, hc0⟩ := loop_spec s.val u s rfl hv
     exact ⟨c, s', hloop, hle, hval, fun h => absurd h hc0, hcan⟩
 
-/-- The production result is the unique canonical form: any canonical form of
-    the input is exactly what `canonical_parts` returns. -/
 theorem canonical_parts_unique (u : I128) (s : U8) (c : ℤ) (s' : ℕ)
     (h : IsCanonicalForm u.val s.val c s') :
     ∃ c₀ s₀, decimal.canonical_parts u s = ok (c₀, s₀) ∧ c₀.val = c ∧ s₀.val = s' := by
@@ -172,9 +156,6 @@ private theorem pow10_loop (k : ℕ) : ∀ (a : ℕ) (v : I128) (rem : U8), rem.
                 congr 1
                 omega
 
-/-- VAL-EXACT-1 correspondence: for every `u8` exponent the extracted production
-    `checked_pow10` returns (without panic or divergence) exactly `10^e`, or
-    `None` exactly when `10^e` exceeds the signed 128-bit range. -/
 theorem checked_pow10_correct (e : U8) :
     ∃ r, decimal.checked_pow10 e = ok r ∧ r.map (fun x => x.val) = pow10Spec e.val := by
   obtain ⟨r, hrun, hr⟩ := pow10_loop e.val 0 1#i128 e rfl (by simp)

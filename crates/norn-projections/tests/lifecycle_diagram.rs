@@ -1,6 +1,5 @@
 #![allow(clippy::expect_used, reason = "integration tests")]
 #![allow(clippy::indexing_slicing, missing_docs, reason = "integration tests")]
-//! Declared lifecycle → Mermaid state diagram tests.
 
 use serde_json::json;
 

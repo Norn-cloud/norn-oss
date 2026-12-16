@@ -189,8 +189,6 @@ def check_regression(object_type: str, target: str, features: list[str], *, cell
     missing = [name for name in wanted if name not in rows.columns]
     if missing:
         raise ValueError(f"{object_type} has no field {', '.join(missing)} (fields: {', '.join(c for c in rows.columns if c not in ('id', 'version'))})")
-    # The engine's snapshot when it answered (the same snapshot re-exports the same rows),
-    # else a hash of every row's id and version.
     dataset = rows.attrs.get("snapshot") or revision(rows)
     read_path = rows.attrs.get("read_path", "paged")
     identity = json.dumps([object_type, target, sorted(features), order, SUITE_VERSION, dataset, *([request] if request else [])], separators=(",", ":"))
@@ -200,7 +198,6 @@ def check_regression(object_type: str, target: str, features: list[str], *, cell
             "order_field": order, "dataset_revision": dataset, "rows": int(len(rows)), "rows_used": int(plots["n"]),
             "method": environment(), "summary": summary(checks), "request": request, "read_path": read_path}
     result = RegressionChecks(spec, checks, plots)
-    # An absent value (no order field, no p-value) is recorded as null: the properties are nullable.
     action = "stats.modelspec.record_for_request" if request else "stats.modelspec.record"
     result.receipts.append(cell.call(action, spec, spec_id)["receipt"]["receiptHash"])
     for index, check in enumerate(checks):

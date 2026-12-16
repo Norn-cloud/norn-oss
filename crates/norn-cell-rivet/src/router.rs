@@ -17,8 +17,7 @@ use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key};
 use crate::analytics_actor::ANALYTICS_ACTOR;
 use crate::git_actor::{GIT_REPO_ACTOR, git_repo_key};
 use crate::search_actor::SEARCH_ACTOR;
-
-const DEMO: (&str, &str) = ("org_demo", "dev");
+use crate::thread::global_ingress_budget;
 
 /// Target `RivetKit` actor resolved from an incoming `HTTP` path and query string.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,17 +68,25 @@ pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteE
     if first == Some("git") {
         return parse_git_route_target(path);
     }
-    if first == Some("v2") && second == Some("search") {
+    let scope = resolve_scope(query).map_err(|message| RouteError {
+        code: "request.invalid",
+        message: message.to_owned(),
+    })?;
+    if first == Some("v2") && matches!(second, Some("search" | "analytics")) {
         validate_route_path(path)?;
-        let scope = resolve_checked_scope(query)?;
-        return Ok(RouteTarget::Search(scope));
+        if scope.org_id.contains("..") || scope.environment_id.contains("..") {
+            return Err(RouteError {
+                code: "route.invalid_scope",
+                message: "invalid storage scope".to_owned(),
+            });
+        }
+        return Ok(if second == Some("search") {
+            RouteTarget::Search(scope)
+        } else {
+            RouteTarget::Analytics(scope)
+        });
     }
-    if first == Some("v2") && second == Some("analytics") {
-        validate_route_path(path)?;
-        let scope = resolve_checked_scope(query)?;
-        return Ok(RouteTarget::Analytics(scope));
-    }
-    Ok(RouteTarget::Cell(resolve_scope(query)))
+    Ok(RouteTarget::Cell(scope))
 }
 
 /// Thin router forwarding requests to scoped `RivetKit` actors.
@@ -95,8 +102,8 @@ impl fmt::Debug for Router {
 }
 
 impl Router {
-    /// Construct a router backed by `client`.
     #[must_use]
+    #[doc = "`pub const fn new(client: Client, allowed_origins: Vec<String>) -> Self`"]
     pub const fn new(client: Client, allowed_origins: Vec<String>) -> Self {
         Self {
             client,
@@ -104,7 +111,7 @@ impl Router {
         }
     }
 
-    /// Handle one incoming `HTTP` request.
+    #[doc = "`pub async fn serve(self: Arc<Self>, request: Request) -> Response`"]
     pub async fn serve(self: Arc<Self>, request: Request) -> Response {
         let cors = self.cors(request.headers());
         let mut response = self.dispatch(request).await;
@@ -155,12 +162,31 @@ impl Router {
             resolve_actor_dispatch(&target, request.method().as_str(), &path);
         if actor_name != CELL_ACTOR
             && crate::access::authorize(&target, request.method(), request.uri(), request.headers())
+                .await
                 .is_none()
         {
             return json_refusal(StatusCode::FORBIDDEN, "authz.denied", "access denied");
         }
         let (parts, body) = request.into_parts();
-        let body = if matches!(parts.method, Method::POST | Method::PUT | Method::PATCH) {
+        let has_body = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
+        let reserve_bytes = if has_body {
+            parts
+                .headers
+                .get(http::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<usize>().ok())
+                .map_or(limit, |declared| declared.min(limit).max(1))
+        } else {
+            1
+        };
+        let Some(_ingress_permit) = global_ingress_budget().try_acquire(reserve_bytes) else {
+            return json_refusal(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "host.overloaded",
+                "runner ingress byte budget saturated",
+            );
+        };
+        let body = if has_body {
             match axum::body::to_bytes(body, limit).await {
                 Ok(bytes) => Some(bytes),
                 Err(_too_large) => {
@@ -352,43 +378,40 @@ fn response_headers(incoming: &HeaderMap) -> HeaderMap {
     out
 }
 
-fn resolve_scope(query: &str) -> CellScope {
-    let params = norn_api::runtime::parse_query(query);
-    match (params.get("orgId"), params.get("environmentId")) {
-        (Some(org), Some(env)) if scope_part(org, 128) && scope_part(env, 64) => CellScope {
-            org_id: org.clone(),
-            environment_id: env.clone(),
-        },
-        _ => CellScope {
-            org_id: DEMO.0.to_owned(),
-            environment_id: DEMO.1.to_owned(),
-        },
-    }
-}
-
-fn resolve_checked_scope(query: &str) -> Result<CellScope, RouteError> {
-    let params = norn_api::runtime::parse_query(query);
-    match (params.get("orgId"), params.get("environmentId")) {
-        (Some(org), Some(env)) => {
-            if !safe_route_segment(org, 128) || !safe_route_segment(env, 64) {
-                return Err(RouteError {
-                    code: "route.invalid_scope",
-                    message: "invalid orgId or environmentId query parameter".to_owned(),
-                });
+fn resolve_scope(query: &str) -> Result<CellScope, &'static str> {
+    let mut org: Option<String> = None;
+    let mut env: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = norn_api::runtime::percent_decode_query(k)
+            .map_err(|_err| "malformed query parameter")?;
+        if key == "orgId" {
+            let val = norn_api::runtime::percent_decode_query(v)
+                .map_err(|_err| "malformed orgId query parameter")?;
+            if org.replace(val).is_some() {
+                return Err("duplicate orgId query parameter");
             }
+        } else if key == "environmentId" {
+            let val = norn_api::runtime::percent_decode_query(v)
+                .map_err(|_err| "malformed environmentId query parameter")?;
+            if env.replace(val).is_some() {
+                return Err("duplicate environmentId query parameter");
+            }
+        }
+    }
+    match (org, env) {
+        (Some(org_id), Some(environment_id))
+            if scope_part(&org_id, 128) && scope_part(&environment_id, 64) =>
+        {
             Ok(CellScope {
-                org_id: org.clone(),
-                environment_id: env.clone(),
+                org_id,
+                environment_id,
             })
         }
-        (Some(_), None) | (None, Some(_)) => Err(RouteError {
-            code: "route.invalid_scope",
-            message: "both orgId and environmentId must be provided together".to_owned(),
-        }),
-        (None, None) => Ok(CellScope {
-            org_id: DEMO.0.to_owned(),
-            environment_id: DEMO.1.to_owned(),
-        }),
+        _ => Err("explicit, valid orgId and environmentId query parameters are required"),
     }
 }
 
@@ -417,7 +440,7 @@ fn json_refusal(status: StatusCode, code: &str, message: &str) -> Response {
     (status, [("content-type", "application/json")], body).into_response()
 }
 
-/// Build the `Axum` router serving `router`.
+#[doc = "`pub fn app(router: Arc<Router>) -> axum::Router`"]
 pub fn app(router: Arc<Router>) -> axum::Router {
     axum::Router::new()
         .fallback(axum::routing::any(

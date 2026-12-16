@@ -33,6 +33,7 @@ pub(crate) enum Node {
     Bool(bool),
     Slot(usize),
     Neg(Box<Node>),
+    Scale(i128, Box<Node>),
     Not(Box<Node>),
     Sum(Box<Node>, Box<Node>, bool),
     Compare(Compare, Box<Node>, Box<Node>),
@@ -213,7 +214,7 @@ fn type_of(node: &Node) -> Result<Type, String> {
     match node {
         Node::Int(_) | Node::Slot(_) => Ok(Type::Int),
         Node::Bool(_) => Ok(Type::Bool),
-        Node::Neg(inner) => numeric(inner).map(|()| Type::Int),
+        Node::Neg(inner) | Node::Scale(_, inner) => numeric(inner).map(|()| Type::Int),
         Node::Sum(left, right, _) => {
             numeric(left)?;
             numeric(right)?;

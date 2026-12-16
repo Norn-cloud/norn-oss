@@ -1,5 +1,3 @@
-//! Expression-level semantic checking for governed multi-view SQL composition (#76).
-
 use std::collections::BTreeMap;
 
 use datafusion::logical_expr::{BinaryExpr, Expr, Operator};

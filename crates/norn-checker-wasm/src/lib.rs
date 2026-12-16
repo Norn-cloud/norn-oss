@@ -1,29 +1,3 @@
-//! The checker ABI: the one JSON-in/JSON-out surface the
-//! TypeScript extractor, jdm-editor, the playground, and SDKs call instead of
-//! linking checker internals.
-//!
-//! Every function takes JSON text and returns JSON text, so Rust types stay behind the boundary. The functions here are
-//! plain Rust; on `wasm32` the `wasm` module exports the public JS-safe ones to
-//! JavaScript under their camel-case names (`checkArtifactSet`,
-//! `lifecycleDiagrams`, `checkCoreProgram`, `evaluateCoreProgram`, `version`, and so
-//! on). A native C ABI over the
-//! same functions is follow-up work (see the crate README).
-//!
-//! `check_answerable_json` is intentionally a Rust-only host entrypoint (not
-//! exported via `#[wasm_bindgen]` to untrusted JavaScript) because its
-//! `AnswerableContextInput` carries trusted, server-filled `callerClearance`
-//! from the authenticated session principal.
-//!
-//! Output is byte-identical natively and on `wasm32`: diagnostics are
-//! [`norn_checker::diagnostics_to_json`] (`norn-checker/diagnostics@1`), the
-//! receipt is the checker's Norn1 canonical receipt, and the whole document
-//! is compact `serde_json` text (sorted keys). The CI job `checker-wasm`
-//! asserts the equality on the fixture cases in `tests/parity/cases.json`.
-//!
-//! Invalid *input* (text that is not JSON, a wrong shape, or a program refused
-//! by Core admission) is an [`AbiError`] (a thrown `Error` in JavaScript). Invalid
-//! *artifacts* are findings in the output, never an error.
-
 #[cfg(feature = "checker")]
 fn abi_json(mut value: serde_json::Value) -> String {
     value.sort_all_objects();

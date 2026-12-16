@@ -1,29 +1,3 @@
-//! `Op::Tally`: count the items of a list that pass an optional single-field
-//! filter, or compare their exact sum with an outer scalar.
-//!
-//! Contract shared by [`analyze`] and [`evaluate`]:
-//! - The list operand is a list of at most `hard_collection_max_items` items.
-//!   A filter projects one non-optional scalar record member of each item by
-//!   reference and compares it with a non-optional outer scalar: numbers of
-//!   one unit, dates, instants and durations under every comparison; bools,
-//!   texts, enums and currencies under equality only.
-//! - `Count` returns `Int` in `0..=max_len` into a binding declared `Int`.
-//! - `SumCompare` returns `Bool` into a binding declared `Bool`.
-//! - `SumCompare` sums one numeric term per passing item, a named record
-//!   member or the item itself, exactly at the term's fixed scale with no
-//!   rounding or narrowing, and compares the total with a numeric outer scalar
-//!   of the same unit across scales. An empty sum is exact zero.
-//! - Every term fits: at most `10_000` terms of magnitude at most `2^96 - 1`
-//!   stay inside `i128`, so a tally never traps.
-//! - Fuel is precharged once through the binding's static cost: `max_len`
-//!   times one unit per item, plus the filter's operand weights when present,
-//!   plus one unit per summed term.
-//! - Admission refuses non-list operands, non-record items under a field
-//!   projection, missing members, incomparable or non-numeric operands, unit
-//!   mismatches and a measure operand that disagrees with its measure. The
-//!   evaluator treats any of these at run time as a broken admission
-//!   invariant.
-
 use std::cmp::Ordering;
 
 use norn_ir::ValueLimits;
@@ -45,7 +19,6 @@ const _: () = assert!(
     "an exact tally sum must fit in i128"
 );
 
-/// The outer scalar a measure compares against, if any.
 pub(crate) const fn measure_rhs(measure: &TallyMeasure) -> Option<ValueId> {
     match measure {
         TallyMeasure::Count {} => None,
@@ -108,7 +81,6 @@ fn member<'a>(elem: &'a Abs, field: &str) -> Result<&'a Abs, String> {
         .ok_or_else(|| format!("tally items have no member {field}"))
 }
 
-/// The abstraction of a tally and its fuel beyond the binding's own.
 pub(crate) fn analyze(
     out: &CoreType,
     list: &Abs,
@@ -180,7 +152,6 @@ fn passes(item: &Value, filter: Option<(&CompiledTallyFilter, &Value)>) -> Resul
     Ok(holds(filter.cmp, order))
 }
 
-/// The tally of `list`, borrowing every item and projected member.
 pub(crate) fn evaluate(
     list: &Value,
     filter: Option<(&CompiledTallyFilter, &Value)>,

@@ -1,20 +1,3 @@
-//! L1 constitution (decision 2026-11-29; #1450 item 9; #47): all seven
-//! concepts, generated read-only from the kernel and IR contracts that own
-//! them.
-//!
-//! Each bound concept lists the fields of its source types through
-//! [`source_fields!`], whose destructuring pattern names every field: adding,
-//! removing or renaming a field of a source type fails to compile here, so a
-//! concept cannot drift from its contract. Fields the concept does not carry
-//! are listed with `skip`. No concept property is defined here that its
-//! source type does not have.
-//!
-//! All seven concepts (`core.Occurrence`, `core.Change`, `core.Observation`
-//! with C2 time roles, `core.Principal` for C3 verified attribution,
-//! `core.Evidence` for C4 relative knowledge, `core.Measure`, and
-//! `core.Entitlement`) and all eight constitution laws (C1–C8) are bound and
-//! enforced with joint witnesses (`PENDING` is empty).
-
 use norn_ir::entitlement::Entitlement;
 use norn_ir::provenance::SourceRecordRef;
 use norn_ir::quantity_ledger::EvaluatedLedgerLeg;
@@ -27,13 +10,8 @@ use norn_kernel::snapshot_observe::ObservationEvent;
 use norn_kernel::{CommitReceipt, FactWrite, LinkWrite, ObservationId};
 use serde_json::{Value, json};
 
-/// A concept field projected from a source-type field, or `None` when the
-/// concept does not carry that field.
 type Projection = (&'static str, Option<Value>);
 
-/// Lists `$ty`'s fields as concept projections. The pattern must name every
-/// field of `$ty` (no `..`), so the source type's shape is checked at compile
-/// time.
 macro_rules! source_fields {
     ($ty:path { $($field:ident => $kind:expr),* $(,)? }) => {{
         #[allow(
@@ -70,45 +48,31 @@ fn enumeration(values: &[&str]) -> Value {
 
 const SKIP: Option<Value> = None;
 
-/// A constitution concept that has no kernel contract yet.
 pub(super) struct Pending {
-    /// The concept, or `concept.role` for a missing part of a bound concept.
     pub(super) name: &'static str,
-    /// The contract the kernel lane is adding.
     pub(super) needs: &'static str,
-    /// The laws that cannot be claimed until it exists.
     pub(super) laws: &'static [&'static str],
 }
 
-/// The constitution's unbound concepts and roles. Empty once all seven
-/// concepts and their kernel contracts are bound (C1–C8).
 pub(super) const PENDING: [Pending; 0] = [];
 
-/// How a constitution law is held today.
 pub(super) enum LawStatus {
-    /// Refused at admission or commit by the named diagnostic or invariant,
-    /// with a joint witness: the `admits` scenario passes and each `refuses`
-    /// scenario is refused for that reason. Scenarios are rows of the frozen
-    /// corpus (`crates/norn-checker/tests/corpus/ontology-v1.json`) or named
-    /// tests (`crate::path::test`).
     Enforced {
         by: &'static [&'static str],
         admits: &'static str,
         refuses: &'static [&'static str],
     },
-    /// Not claimed: the contract or enforcement it needs does not exist yet.
-    Pending { needs: &'static str },
+    Pending {
+        needs: &'static str,
+    },
 }
 
-/// One constitution law (decision 2026-11-29).
 pub(super) struct Law {
     pub(super) id: &'static str,
     pub(super) statement: &'static str,
     pub(super) status: LawStatus,
 }
 
-/// C1–C8. A pending law claims nothing; protection by pinned profile (#56)
-/// will refuse admission for any profile that depends on one.
 pub(super) const LAWS: [Law; 8] = [
     Law {
         id: "C1",
@@ -286,7 +250,6 @@ fn nullable_properties(projections: Vec<Projection>, prefix: &str) -> Vec<Value>
         .collect()
 }
 
-/// Occurrence: a committed command, read from [`CommitReceipt`].
 fn occurrence() -> Value {
     let required = source_fields!(CommitReceipt {
         seq => Some(integer()),
@@ -311,8 +274,6 @@ fn occurrence() -> Value {
     )
 }
 
-/// Change: one committed effect, read from [`FactWrite`] and [`LinkWrite`],
-/// which share their field names.
 fn change() -> Value {
     let facts = source_fields!(FactWrite {
         key => Some(json_ext()),
@@ -337,13 +298,9 @@ fn change() -> Value {
     )
 }
 
-/// Observation: an observed record, its source and its C2 time roles, read from
-/// [`ObservationId`], [`SourceRecordRef`], [`ObservationEvent`] and
-/// [`ObservationTimeRoles`].
 fn observation() -> Value {
     #[allow(dead_code, reason = "compile-time shape check only")]
     fn shape(event: &ObservationEvent, id: &ObservationId) {
-        // A new observation kind must be placed under the concept first.
         match event {
             ObservationEvent::ObservedFact { .. }
             | ObservationEvent::ObservedTransition { .. }
@@ -403,8 +360,6 @@ fn actor_kinds() -> Vec<&'static str> {
     .collect()
 }
 
-/// Principal: an authenticated actor and its verified C3 delegation chain, read
-/// from [`CommitAttributionProjection`], [`ActorKind`] and [`VerifiedDelegation`].
 fn principal() -> Value {
     #[allow(dead_code, reason = "compile-time shape check only")]
     fn delegation_shape(delegation: VerifiedDelegation) {
@@ -441,9 +396,6 @@ fn principal() -> Value {
     root
 }
 
-/// Evidence: a reference to foreign evidence bound to issuer, source version,
-/// content digest and local acceptance frontier (C4), read from
-/// [`EvidenceRefProjection`].
 fn evidence() -> Value {
     let fields = source_fields!(EvidenceRefProjection {
         issuer => Some(text()),
@@ -464,8 +416,6 @@ fn evidence() -> Value {
     root
 }
 
-/// Measure: an exact amount in a declared unit, read from [`UnitRef`] and
-/// the quantity ledger's [`EvaluatedLedgerLeg`].
 fn measure() -> Value {
     let unit = source_fields!(UnitRef {
         system => Some(enumeration(&unit_systems())),
@@ -504,8 +454,6 @@ fn unit_systems() -> Vec<&'static str> {
         .collect()
 }
 
-/// Entitlement: a provenance-bearing permission grant, read from
-/// [`Entitlement`]. C8: holding one grants no action or read right by itself.
 fn entitlement() -> Value {
     let fields = source_fields!(Entitlement {
         entitlement_version => Some(enumeration(&["0.1"])),
@@ -518,8 +466,6 @@ fn entitlement() -> Value {
         source => Some(json_ext()),
         status => Some(enumeration(&["shadow", "enforced"])),
     });
-    // The artifact keeps its historical provenance path so its bytes, which
-    // receipts and mappings already read, do not move.
     envelope(
         "core.Entitlement.entity",
         "Entitlement",
@@ -535,8 +481,6 @@ fn entitlement() -> Value {
     )
 }
 
-/// Every generated constitution artifact, keyed by its file name in
-/// `registry/core/artifacts`.
 pub(super) fn artifacts() -> Vec<(&'static str, Value)> {
     vec![
         ("core.Occurrence.interface.json", occurrence()),
@@ -549,19 +493,14 @@ pub(super) fn artifacts() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// The file the core profile pin is generated into.
 pub(super) const CORE_PROFILE_FILE: &str = "core.profile.json";
 
-/// The file the L2 REA profile pin is generated into (`registry/packs/rea/artifacts`).
 pub(super) const REA_PROFILE_FILE: &str = "rea.profile.json";
 
-/// The file the L2 Place profile pin is generated into (`registry/packs/place/artifacts`).
 pub(super) const PLACE_PROFILE_FILE: &str = "place.profile.json";
 
-/// The file the Time foundation profile pin is generated into.
 pub(super) const TIME_PROFILE_FILE: &str = "time.profile.json";
 
-/// Foundation profiles that retain the typed pack source and taxonomy.
 pub(super) const FOUNDATIONS: [(
     &str,
     &str,
@@ -608,7 +547,6 @@ pub(super) const FOUNDATIONS: [(
     ),
 ];
 
-/// Bind every compiled member, retaining the foundation category.
 pub(super) fn foundation_profile(
     spec: &norn_checker::core_preservation::profile::PinSpec<'_>,
     members: &[norn_ir::ArtifactEnvelope],
@@ -620,15 +558,10 @@ pub(super) fn foundation_profile(
     profile
 }
 
-/// The file the L2 Roles profile pin is generated into (`registry/profiles/roles`).
 pub(super) const ROLES_PROFILE_FILE: &str = "roles.profile.json";
 
-/// The file the L2 Lineage profile pin is generated into (`registry/profiles/lineage`).
 pub(super) const LINEAGE_PROFILE_FILE: &str = "lineage.profile.json";
 
-/// Builds a cryptographic `norn.profile/1.0.0` pin (PROFILE-PIN-1, #56) over
-/// every member artifact of a profile, exporting every law id the profile
-/// declares.
 pub(super) fn profile_pin(
     artifact_id: &str,
     namespace: &str,
@@ -653,9 +586,6 @@ pub(super) fn profile_pin(
     .expect("a profile pins exactly one anchor over digestible, distinct members")
 }
 
-/// The domain-neutral L1 core profile pin (PROFILE-PIN-1, #56): every
-/// `registry/core` artifact pinned at its exact version and digest. REA and
-/// Place live in their own opt-in L2 profiles (#1237, #1963).
 pub(super) fn core_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
     profile_pin(
         "core.profile",
@@ -667,8 +597,6 @@ pub(super) fn core_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
     )
 }
 
-/// The opt-in L2 REA profile pin (#1237): every `registry/packs/rea` artifact
-/// pinned at its exact version and digest, exporting every REA law id.
 pub(super) fn rea_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
     profile_pin(
         "rea.profile",
@@ -680,8 +608,6 @@ pub(super) fn rea_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
     )
 }
 
-/// The opt-in L2 Place profile pin (#1963): every `registry/packs/place`
-/// artifact pinned at its exact version and digest, exporting every Place law.
 pub(super) fn place_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
     profile_pin(
         "place.profile",
@@ -693,7 +619,6 @@ pub(super) fn place_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
     )
 }
 
-/// Pins the calendar and scheduling artifacts in `registry/packs/time`.
 pub(super) fn time_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
     profile_pin(
         "time.profile",
@@ -705,10 +630,6 @@ pub(super) fn time_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
     )
 }
 
-/// The opt-in L2 Roles profile pin (decision 2026-11-29): every
-/// `registry/packs/org` artifact (W3C ORG `org:Organization`, `org:Post`,
-/// `org:Membership` with its validity interval) pinned at its exact version
-/// and digest, exporting the membership and organization laws.
 pub(super) fn roles_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
     profile_pin(
         "roles.profile",
@@ -720,10 +641,6 @@ pub(super) fn roles_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
     )
 }
 
-/// The opt-in L2 Lineage profile pin (#1170, #351): every `registry/packs/data`
-/// artifact (PROV-O activities and derivations, DCAT datasets and snapshots,
-/// DQV quality findings) pinned at its exact version and digest, exporting the
-/// knowledge-time and quality laws.
 pub(super) fn lineage_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
     profile_pin(
         "lineage.profile",

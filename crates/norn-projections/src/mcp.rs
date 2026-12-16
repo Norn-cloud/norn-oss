@@ -9,7 +9,6 @@ pub const TRANSITION_META_KEY: &str = "norn/transition";
 
 pub const INPUT_DERIVATIONS_META_KEY: &str = "norn/inputDerivations";
 
-/// Canonical MCP tool name for the pre-flight epistemic answerability grader.
 pub const CHECK_ANSWERABLE_TOOL_NAME: &str = "norn_check_answerable";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -507,16 +506,13 @@ fn transition_meta(program: &ActionEffectProgram) -> Option<JsonObject> {
     )]))
 }
 
-/// Read-only MCP tool descriptor for `norn_check_answerable`, the deterministic
-/// pre-flight coverage and epistemic-answerability grader over object types,
-/// metrics, dimensions, LCWA/OWA closure modes, `PRIVACY-4` markings, and
-/// currency/unit compatibility.
-///
-/// Caller clearance for `PRIVACY-4` markings is server-filled from the
-/// authenticated principal at the host boundary and is never accepted from or
-/// self-asserted by the untrusted MCP caller.
 #[must_use]
 pub fn check_answerable_tool() -> McpTool {
+    static CACHED: std::sync::OnceLock<McpTool> = std::sync::OnceLock::new();
+    CACHED.get_or_init(build_check_answerable_tool).clone()
+}
+
+fn build_check_answerable_tool() -> McpTool {
     McpTool {
         name: CHECK_ANSWERABLE_TOOL_NAME.to_owned(),
         display: norn_ir::action::ToolDisplay {
@@ -559,9 +555,6 @@ fn check_answerable_input_schema() -> JsonObject {
         ]))
     };
 
-    // Note: `callerClearance` is intentionally excluded from the untrusted
-    // caller input schema; hosts must fill `PRIVACY-4` clearance exclusively
-    // from the authenticated session principal.
     let input_properties = JsonObject::from([
         (
             "objectTypes".to_owned(),

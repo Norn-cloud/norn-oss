@@ -1,10 +1,6 @@
-//! Exact Farkas certificate evidence: canonical multiplier parsing and the
-//! integer combination the verified core decides on.
-
 use crate::cert_core::{self, Evidence};
 use crate::{CertError, LinearInequality, count};
 
-/// A canonical multiplier `numerator / denominator`, both within 63 bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Multiplier {
     numerator: i128,
@@ -13,10 +9,19 @@ pub(crate) struct Multiplier {
 
 const MAX_COMPONENT: i128 = 0x7fff_ffff_ffff_ffff;
 
-/// Parse a canonical reduced rational: `-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?`,
-/// with no `/1`, no `-0`, coprime components and each component within 63
-/// bits. Anything else is `None`.
 pub(crate) fn parse_multiplier(text: &str) -> Option<Multiplier> {
+    if text == "0" {
+        return Some(Multiplier {
+            numerator: 0,
+            denominator: 1,
+        });
+    }
+    if text == "1" {
+        return Some(Multiplier {
+            numerator: 1,
+            denominator: 1,
+        });
+    }
     let (negative, unsigned) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text),
@@ -83,9 +88,6 @@ fn lcm(a: i128, b: i128) -> Result<i128, CertError> {
         .ok_or(CertError::ArithmeticOverflow)
 }
 
-/// Check parsed multipliers against `inequalities` (each `coefficients · x +
-/// constant >= 0` over `variables` columns) by exact integer combination over
-/// the common denominator. The caller has already checked the shape.
 pub(crate) fn check(
     multipliers: &[String],
     inequalities: &[LinearInequality],
@@ -96,20 +98,37 @@ pub(crate) fn check(
         .enumerate()
         .map(|(index, text)| parse_multiplier(text).ok_or(CertError::MalformedRational { index }))
         .collect::<Result<Vec<_>, _>>()?;
-    let common = parsed
-        .iter()
-        .try_fold(1_i128, |acc, multiplier| lcm(acc, multiplier.denominator))?;
+    let common = parsed.iter().try_fold(1_i128, |acc, multiplier| {
+        if multiplier.denominator == 1 {
+            Ok(acc)
+        } else {
+            lcm(acc, multiplier.denominator)
+        }
+    })?;
     let mut columns = vec![0_i128; variables];
     let mut constant = 0_i128;
     for (multiplier, inequality) in parsed.iter().zip(inequalities) {
-        let scaled = common
-            .checked_div(multiplier.denominator)
-            .and_then(|factor| factor.checked_mul(multiplier.numerator))
-            .ok_or(CertError::ArithmeticOverflow)?;
-        for (column, coefficient) in columns.iter_mut().zip(&inequality.coefficients) {
-            *column = multiply_add(*column, scaled, *coefficient)?;
+        if multiplier.numerator == 0 {
+            continue;
         }
-        constant = multiply_add(constant, scaled, inequality.constant)?;
+        let scaled = if multiplier.denominator == 1 {
+            common
+                .checked_mul(multiplier.numerator)
+                .ok_or(CertError::ArithmeticOverflow)?
+        } else {
+            common
+                .checked_div(multiplier.denominator)
+                .and_then(|factor| factor.checked_mul(multiplier.numerator))
+                .ok_or(CertError::ArithmeticOverflow)?
+        };
+        for (column, &coefficient) in columns.iter_mut().zip(&inequality.coefficients) {
+            if coefficient != 0 {
+                *column = multiply_add(*column, scaled, coefficient)?;
+            }
+        }
+        if inequality.constant != 0 {
+            constant = multiply_add(constant, scaled, inequality.constant)?;
+        }
     }
     let negatives = parsed.iter().filter(|multiplier| multiplier.numerator < 0);
     let nonzero = columns.iter().filter(|column| **column != 0);

@@ -83,7 +83,6 @@ def hoist(owner, schema):
             if not isinstance(variant, dict):
                 continue
             for prop, sub in (variant.get("properties") or {}).items():
-                # Any inline object, including a free-form one (additionalProperties: true).
                 if isinstance(sub, dict) and sub.get("type") == "object":
                     name = f"{owner}{prop[0].upper()}{prop[1:]}"
                     if name in schemas or name in hoisted:

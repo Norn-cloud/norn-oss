@@ -1,6 +1,3 @@
-//! Direct `--source` compilation and `norn.json` target profile resolution for
-//! `norn cell plan` and `norn cell apply`.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -16,8 +13,6 @@ use crate::cell::{Artifact, Target};
 const TARGET_FIELDS: &[&str] = &["url", "org", "env", "tokenEnv"];
 const TARGET_EXAMPLE: &str = r#"Example norn.json: "targets": { "staging": { "url": "https://cell.example.com", "org": "org_demo", "env": "staging", "tokenEnv": "NORN_TOKEN" } }"#;
 
-/// Fully resolved remote cell connection target after combining CLI flags
-/// with optional `norn.json` target profiles (CLI flags always win).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResolvedTarget {
     pub(crate) url: String,
@@ -49,10 +44,6 @@ struct ManifestTargets {
     profiles: BTreeMap<String, ManifestTargetProfile>,
 }
 
-/// Resolves `--url`, `--org`, `--env`, and optional `--token-env` from CLI
-/// flags plus an optional `norn.json` target profile (`--target <NAME>` or
-/// `defaultTarget`). Explicit CLI flags always override manifest values;
-/// missing required fields fail closed.
 pub(crate) fn resolve_target(target: &Target) -> Result<ResolvedTarget, String> {
     let manifest = load_enclosing_manifest_targets(target)?;
 
@@ -109,8 +100,6 @@ pub(crate) fn resolve_target(target: &Target) -> Result<ResolvedTarget, String> 
     })
 }
 
-/// Compiles `--source <PATH>` in-process with the resolved `(org, env)` scope
-/// and returns exact `RawValue` artifact JSON entries ready for cell plan/apply.
 pub(crate) fn compile_source_artifacts(
     source_path: &Path,
     resolved: &ResolvedTarget,

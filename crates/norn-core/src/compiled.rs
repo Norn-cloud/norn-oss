@@ -1,10 +1,3 @@
-//! Flat dense-slot compiled representation of an admitted [`CoreProgram`].
-//!
-//! Built once during [`crate::admit_core`] so evaluation executes over dense
-//! `0..num_slots` array indices, inlined fuel costs and elision flags,
-//! pre-parsed numeric/date constants, pre-parsed decimal type and pattern
-//! bounds, and direct/binary-search dispatch for unguarded scalar match tables.
-
 mod dispatch;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,9 +18,8 @@ use crate::pat::CompiledPat;
 use crate::value::Value;
 
 pub(crate) use dispatch::{CompiledArm, CompiledTable, ScalarDispatch};
-use dispatch::{block_uses_slot, build_scalar_dispatch};
+use dispatch::{block_uses_slot, build_match_dag, build_scalar_dispatch, op_uses_slot};
 
-/// Pre-parsed runtime conformance schema for a [`CoreType`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CompiledType {
     Bool,
@@ -59,7 +51,6 @@ pub(crate) enum CompiledType {
 }
 
 impl CompiledType {
-    /// Compile `ty`, pre-parsing decimal bounds and effective limits once.
     pub(crate) fn of(ty: &CoreType) -> Result<Self, String> {
         if let Some((dec, _)) = abs::dec_target(ty) {
             let (lo, hi) = abs::dec_bounds(dec)?;
@@ -108,7 +99,6 @@ impl CompiledType {
     }
 }
 
-/// Pre-compiled tally filter referencing a dense slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledTallyFilter {
     pub(crate) field: String,
@@ -116,7 +106,6 @@ pub(crate) struct CompiledTallyFilter {
     pub(crate) rhs: usize,
 }
 
-/// Pre-compiled tally measure referencing dense slots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CompiledTallyMeasure {
     Count,
@@ -127,17 +116,16 @@ pub(crate) enum CompiledTallyMeasure {
     },
 }
 
-/// Pre-compiled operation referencing dense slot indices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CompiledOp {
-    Const(Value),
+    Const(u32),
     Param(usize),
     Read {
-        path: ReadPath,
+        read_id: usize,
         optional: bool,
     },
     Exists {
-        path: ReadPath,
+        read_id: usize,
     },
     Un {
         fun: UnOp,
@@ -202,7 +190,8 @@ pub(crate) enum CompiledOp {
         policy: usize,
     },
     Record {
-        fields: Vec<(String, usize)>,
+        schema_id: u16,
+        field_slots: Vec<usize>,
     },
     List {
         items: Vec<usize>,
@@ -210,6 +199,8 @@ pub(crate) enum CompiledOp {
     ListConcat {
         lhs: usize,
         rhs: usize,
+        lhs_last_use: bool,
+        lhs_same_elem: bool,
     },
     Tokens {
         text: usize,
@@ -226,6 +217,7 @@ pub(crate) enum CompiledOp {
     Field {
         record: usize,
         field: String,
+        field_idx: Option<usize>,
     },
     If {
         cond: usize,
@@ -244,6 +236,7 @@ pub(crate) enum CompiledOp {
         step: Box<CompiledBlock>,
         per_item: u64,
         step_reads_list: bool,
+        step_result_same_ty: bool,
     },
     Unwrap {
         value: usize,
@@ -258,14 +251,12 @@ pub(crate) enum CompiledOp {
     },
 }
 
-/// Whether a compiled binding requires a runtime `conform` pass on its output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConformCheck {
     Required,
     Skip,
 }
 
-/// One compiled let-binding with inlined fuel cost and elision metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledLet {
     pub(crate) id: ValueId,
@@ -277,42 +268,102 @@ pub(crate) struct CompiledLet {
     pub(crate) op: CompiledOp,
 }
 
-/// A compiled ANF block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledBlock {
     pub(crate) lets: Vec<CompiledLet>,
     pub(crate) result: usize,
-    /// True when `result` was bound inside `self.lets` and can be moved out
-    /// on block exit without cloning.
     pub(crate) result_is_local: bool,
 }
 
-/// Flat dense-slot compiled program stored inside [`crate::AdmittedCore`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledProgram {
     pub(crate) body: CompiledBlock,
     pub(crate) tables: Vec<CompiledTable>,
     pub(crate) num_slots: usize,
     pub(crate) has_reads: bool,
+    pub(crate) read_paths: Vec<ReadPath>,
+    pub(crate) consts: Vec<Value>,
+    pub(crate) record_schemas: Vec<Vec<String>>,
+    pub(crate) flat_vm: Option<crate::vm::FlatProgram>,
 }
 
-/// Compile an already-admitted [`CoreProgram`] into dense-slot form.
+fn collect_block_reads(block: &Block, out: &mut BTreeSet<ReadPath>) {
+    for binding in &block.lets {
+        match &binding.op {
+            Op::Read { path } | Op::Exists { path } => {
+                out.insert(path.clone());
+            }
+            Op::If {
+                then, otherwise, ..
+            } => {
+                collect_block_reads(then, out);
+                collect_block_reads(otherwise, out);
+            }
+            Op::Fold { step, .. } => collect_block_reads(step, out),
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::ScaledBinary { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::ListConcat { .. }
+            | Op::Tokens { .. }
+            | Op::Tally { .. }
+            | Op::Field { .. }
+            | Op::Match { .. }
+            | Op::Unwrap { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. } => {}
+        }
+    }
+}
+
 pub(crate) fn compile_program(
     program: &CoreProgram,
     costs: &BTreeMap<ValueId, u64>,
     elidable: &BTreeSet<ValueId>,
 ) -> Result<CompiledProgram, CheckError> {
+    let mut read_set = BTreeSet::new();
+    collect_block_reads(&program.body, &mut read_set);
+    for table in program.tables.iter() {
+        for arm in table.arms.iter() {
+            if let Some(guard) = &arm.guard {
+                collect_block_reads(guard, &mut read_set);
+            }
+            collect_block_reads(&arm.body, &mut read_set);
+        }
+    }
+    let read_paths: Vec<ReadPath> = read_set.into_iter().collect();
+    let has_reads = !read_paths.is_empty();
+
     let mut compiler = Compiler {
         program,
         costs,
         elidable,
         slots: BTreeMap::new(),
+        value_types: BTreeMap::new(),
         next_slot: 0,
+        max_slots: 0,
         tables: vec![None; program.tables.len()],
-        has_reads: false,
+        read_paths,
+        consts: Vec::new(),
+        record_schemas: Vec::new(),
+        record_schema_map: BTreeMap::new(),
     };
-    let body = compiler.block(&program.body)?;
-    let tables = compiler
+    let body = compiler.block(&program.body, None)?;
+    let tables: Vec<CompiledTable> = compiler
         .tables
         .into_iter()
         .map(|entry| {
@@ -322,15 +373,22 @@ pub(crate) fn compile_program(
                 columns: Vec::new(),
                 arms: Vec::new(),
                 fast_dispatch: None,
+                dag: None,
             })
         })
         .collect();
-    Ok(CompiledProgram {
+    let mut out = CompiledProgram {
         body,
         tables,
-        num_slots: compiler.next_slot,
-        has_reads: compiler.has_reads,
-    })
+        num_slots: compiler.max_slots,
+        has_reads,
+        read_paths: compiler.read_paths,
+        consts: compiler.consts,
+        record_schemas: compiler.record_schemas,
+        flat_vm: None,
+    };
+    out.flat_vm = crate::vm::compile_flat(&out);
+    Ok(out)
 }
 
 fn schema_err(at: Option<ValueId>, detail: impl Into<String>) -> CheckError {
@@ -346,15 +404,23 @@ struct Compiler<'a> {
     costs: &'a BTreeMap<ValueId, u64>,
     elidable: &'a BTreeSet<ValueId>,
     slots: BTreeMap<ValueId, usize>,
+    value_types: BTreeMap<ValueId, CompiledType>,
     next_slot: usize,
+    max_slots: usize,
     tables: Vec<Option<CompiledTable>>,
-    has_reads: bool,
+    read_paths: Vec<ReadPath>,
+    consts: Vec<Value>,
+    record_schemas: Vec<Vec<String>>,
+    record_schema_map: BTreeMap<Vec<String>, u16>,
 }
 
 impl Compiler<'_> {
     fn alloc_slot(&mut self, id: ValueId) -> usize {
         let slot = self.next_slot;
         self.next_slot = self.next_slot.saturating_add(1);
+        if self.next_slot > self.max_slots {
+            self.max_slots = self.next_slot;
+        }
         self.slots.insert(id, slot);
         slot
     }
@@ -367,7 +433,35 @@ impl Compiler<'_> {
         })
     }
 
-    fn block(&mut self, block: &Block) -> Result<CompiledBlock, CheckError> {
+    fn intern_const(&mut self, value: Value) -> Result<u32, CheckError> {
+        let idx = u32::try_from(self.consts.len())
+            .map_err(|_overflow| schema_err(None, "constant pool overflow"))?;
+        self.consts.push(value);
+        Ok(idx)
+    }
+
+    fn intern_record_schema(&mut self, names: Vec<String>) -> Result<u16, CheckError> {
+        if let Some(&id) = self.record_schema_map.get(&names) {
+            return Ok(id);
+        }
+        let id = u16::try_from(self.record_schemas.len())
+            .map_err(|_overflow| schema_err(None, "record schema pool overflow"))?;
+        self.record_schemas.push(names.clone());
+        self.record_schema_map.insert(names, id);
+        Ok(id)
+    }
+
+    fn read_id_of(&self, at: Option<ValueId>, path: &ReadPath) -> Result<usize, CheckError> {
+        self.read_paths
+            .binary_search(path)
+            .map_err(|_missing| schema_err(at, "unindexed read path"))
+    }
+
+    fn block(
+        &mut self,
+        block: &Block,
+        movable_extra: Option<usize>,
+    ) -> Result<CompiledBlock, CheckError> {
         let first_local = self.next_slot;
         let mut lets = Vec::with_capacity(block.lets.len());
         for binding in &block.lets {
@@ -375,6 +469,29 @@ impl Compiler<'_> {
         }
         let result = self.slot_of(None, block.result)?;
         let result_is_local = result >= first_local;
+
+        for idx in 0..lets.len() {
+            let candidate = match lets.get(idx).map(|b| &b.op) {
+                Some(CompiledOp::ListConcat { lhs, rhs, .. }) if *lhs != *rhs => Some(*lhs),
+                _ => None,
+            };
+            if let Some(lhs) = candidate {
+                let movable_scope = lhs >= first_local || Some(lhs) == movable_extra;
+                if movable_scope && lhs != result {
+                    let tail = lets.get(idx.saturating_add(1)..).unwrap_or(&[]);
+                    let used_later = tail
+                        .iter()
+                        .any(|later| op_uses_slot(&later.op, lhs, &self.tables));
+                    if !used_later
+                        && let Some(CompiledOp::ListConcat { lhs_last_use, .. }) =
+                            lets.get_mut(idx).map(|b| &mut b.op)
+                    {
+                        *lhs_last_use = true;
+                    }
+                }
+            }
+        }
+
         Ok(CompiledBlock {
             lets,
             result,
@@ -387,6 +504,7 @@ impl Compiler<'_> {
         let ty = CompiledType::of(&binding.ty).map_err(|detail| schema_err(at, detail))?;
         let (op, skip_conform) = self.compile_op(binding, &ty)?;
         let slot = self.alloc_slot(binding.id);
+        self.value_types.insert(binding.id, ty.clone());
         let fuel_cost = self.costs.get(&binding.id).copied().unwrap_or(u64::MAX);
         let proven_elidable = self.elidable.contains(&binding.id);
         let conform = if skip_conform {
@@ -405,6 +523,10 @@ impl Compiler<'_> {
         })
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single exhaustive dispatch over all Core Op variants"
+    )]
     fn compile_op(
         &mut self,
         binding: &Let,
@@ -416,9 +538,12 @@ impl Compiler<'_> {
             Op::Const { value } => {
                 let raw =
                     ops::literal_value(value).ok_or_else(|| schema_err(at, "invalid literal"))?;
-                match abs::conform(raw.clone(), ty) {
-                    Ok(conformed) => Ok((CompiledOp::Const(conformed), true)),
-                    Err(_) => Ok((CompiledOp::Const(raw), false)),
+                if let Ok(conformed) = abs::conform(raw.clone(), ty) {
+                    let idx = self.intern_const(conformed)?;
+                    Ok((CompiledOp::Const(idx), true))
+                } else {
+                    let idx = self.intern_const(raw)?;
+                    Ok((CompiledOp::Const(idx), false))
                 }
             }
             Op::Param { param } => {
@@ -432,19 +557,19 @@ impl Compiler<'_> {
                 Ok((CompiledOp::Param(index), same_ty))
             }
             Op::Read { path } => {
-                self.has_reads = true;
+                let read_id = self.read_id_of(at, path)?;
                 Ok((
                     CompiledOp::Read {
-                        path: path.clone(),
+                        read_id,
                         optional: matches!(ty, CompiledType::Option(_)),
                     },
                     true,
                 ))
             }
             Op::Exists { path } => {
-                self.has_reads = true;
+                let read_id = self.read_id_of(at, path)?;
                 let plain_bool = matches!(ty, CompiledType::Bool);
-                Ok((CompiledOp::Exists { path: path.clone() }, plain_bool))
+                Ok((CompiledOp::Exists { read_id }, plain_bool))
             }
             Op::Un { .. }
             | Op::Bin { .. }
@@ -469,14 +594,22 @@ impl Compiler<'_> {
                 cond,
                 then,
                 otherwise,
-            } => Ok((
-                CompiledOp::If {
-                    cond: get(self, *cond)?,
-                    then: Box::new(self.block(then)?),
-                    otherwise: Box::new(self.block(otherwise)?),
-                },
-                false,
-            )),
+            } => {
+                let cond_slot = get(self, *cond)?;
+                let saved_slot = self.next_slot;
+                let compiled_then = self.block(then, None)?;
+                self.next_slot = saved_slot;
+                let compiled_otherwise = self.block(otherwise, None)?;
+                self.next_slot = saved_slot;
+                Ok((
+                    CompiledOp::If {
+                        cond: cond_slot,
+                        then: Box::new(compiled_then),
+                        otherwise: Box::new(compiled_otherwise),
+                    },
+                    false,
+                ))
+            }
             Op::Match { table, scrutinees } => self.compile_match(at, *table, scrutinees),
             Op::Fold {
                 list,
@@ -657,34 +790,56 @@ impl Compiler<'_> {
     }
 
     fn compile_aggregate(
-        &self,
+        &mut self,
         binding: &Let,
         ty: &CompiledType,
     ) -> Result<(CompiledOp, bool), CheckError> {
         let at = Some(binding.id);
-        let get = |id: ValueId| self.slot_of(at, id);
         match &binding.op {
             Op::Record { fields } => {
-                let compiled = fields
-                    .iter()
-                    .map(|(name, id)| Ok((name.clone(), get(*id)?)))
-                    .collect::<Result<Vec<_>, CheckError>>()?;
-                Ok((CompiledOp::Record { fields: compiled }, false))
+                let mut names = Vec::with_capacity(fields.len());
+                let mut field_slots = Vec::with_capacity(fields.len());
+                for (name, id) in fields {
+                    names.push(name.clone());
+                    field_slots.push(self.slot_of(at, *id)?);
+                }
+                let schema_id = self.intern_record_schema(names)?;
+                let inline_conform = matches!(ty, CompiledType::Record(members) if members.len() == field_slots.len());
+                Ok((
+                    CompiledOp::Record {
+                        schema_id,
+                        field_slots,
+                    },
+                    inline_conform,
+                ))
             }
             Op::List { items } => {
                 let compiled = items
                     .iter()
-                    .map(|id| get(*id))
+                    .map(|id| self.slot_of(at, *id))
                     .collect::<Result<Vec<_>, CheckError>>()?;
                 Ok((CompiledOp::List { items: compiled }, true))
             }
-            Op::ListConcat { lhs, rhs } => Ok((
-                CompiledOp::ListConcat {
-                    lhs: get(*lhs)?,
-                    rhs: get(*rhs)?,
-                },
-                true,
-            )),
+            Op::ListConcat { lhs, rhs } => {
+                let lhs_same_elem = match (self.value_types.get(lhs), ty) {
+                    (
+                        Some(CompiledType::List {
+                            elem: left_elem, ..
+                        }),
+                        CompiledType::List { elem: out_elem, .. },
+                    ) => left_elem == out_elem,
+                    _ => false,
+                };
+                Ok((
+                    CompiledOp::ListConcat {
+                        lhs: self.slot_of(at, *lhs)?,
+                        rhs: self.slot_of(at, *rhs)?,
+                        lhs_last_use: false,
+                        lhs_same_elem,
+                    },
+                    true,
+                ))
+            }
             Op::Tokens {
                 text,
                 max_count,
@@ -695,13 +850,22 @@ impl Compiler<'_> {
                 filter,
                 measure,
             } => self.compile_tally(at, *list, filter.as_ref(), measure),
-            Op::Field { record, field } => Ok((
-                CompiledOp::Field {
-                    record: get(*record)?,
-                    field: field.clone(),
-                },
-                false,
-            )),
+            Op::Field { record, field } => {
+                let field_idx = match self.value_types.get(record) {
+                    Some(CompiledType::Record(members)) => {
+                        members.keys().position(|name| name == field)
+                    }
+                    _ => None,
+                };
+                Ok((
+                    CompiledOp::Field {
+                        record: self.slot_of(at, *record)?,
+                        field: field.clone(),
+                        field_idx,
+                    },
+                    false,
+                ))
+            }
             Op::Const { .. }
             | Op::Param { .. }
             | Op::Read { .. }
@@ -834,14 +998,18 @@ impl Compiler<'_> {
             .map(|col| CompiledType::of(col).map_err(|detail| schema_err(at, detail)))
             .collect::<Result<Vec<_>, CheckError>>()?;
         let mut arms = Vec::with_capacity(table.arms.len());
+        let saved_slot = self.next_slot;
         for arm in table.arms.iter() {
             let pats = arm.pats.iter().map(CompiledPat::compile).collect();
+            self.next_slot = saved_slot;
             let guard = arm
                 .guard
                 .as_ref()
-                .map(|block| self.block(block))
+                .map(|block| self.block(block, None))
                 .transpose()?;
-            let body = self.block(&arm.body)?;
+            self.next_slot = saved_slot;
+            let body = self.block(&arm.body, None)?;
+            self.next_slot = saved_slot;
             arms.push(CompiledArm { pats, guard, body });
         }
         let fast_dispatch =
@@ -852,12 +1020,18 @@ impl Compiler<'_> {
             } else {
                 None
             };
+        let dag = if fast_dispatch.is_none() {
+            build_match_dag(table, &arms)
+        } else {
+            None
+        };
         Ok(CompiledTable {
             collect,
             width,
             columns,
             arms,
             fast_dispatch,
+            dag,
         })
     }
 
@@ -871,9 +1045,24 @@ impl Compiler<'_> {
         let at = Some(binding.id);
         let list_slot = self.slot_of(at, list)?;
         let init_slot = self.slot_of(at, init)?;
+        let fold_ty = CompiledType::of(&binding.ty).map_err(|detail| schema_err(at, detail))?;
+        let elem_ty = match self.value_types.get(&list) {
+            Some(CompiledType::List { elem, .. }) => Some((**elem).clone()),
+            _ => None,
+        };
+        let saved_slot = self.next_slot;
         let acc_slot = self.alloc_slot(acc);
+        self.value_types.insert(acc, fold_ty.clone());
         let elem_slot = self.alloc_slot(elem);
-        let compiled_step = self.block(step)?;
+        if let Some(ty) = elem_ty {
+            self.value_types.insert(elem, ty);
+        }
+        let compiled_step = self.block(step, Some(acc_slot))?;
+        let step_result_same_ty = self
+            .value_types
+            .get(&step.result)
+            .is_some_and(|ty| *ty == fold_ty);
+        self.next_slot = saved_slot;
         let step_reads_list = block_uses_slot(&compiled_step, list_slot, &self.tables);
         let per_item = Abs::of(&binding.ty)
             .map_err(|detail| schema_err(at, detail))?
@@ -888,6 +1077,7 @@ impl Compiler<'_> {
                 step: Box::new(compiled_step),
                 per_item,
                 step_reads_list,
+                step_result_same_ty,
             },
             true,
         ))
@@ -913,29 +1103,29 @@ fn present_type(ty: &CoreType) -> &CoreType {
     }
 }
 
-/// Pre-parsed runtime read-path abstractions sorted by [`ReadPath`], with a
-/// flag recording whether each path is optional.
-pub(crate) type CompiledReadAbs = Vec<(ReadPath, Abs, bool)>;
+pub(crate) type CompiledReadAbs = Vec<(Option<Abs>, bool)>;
 
-/// Pre-parse every admitted read path's runtime [`Abs`] once at admission,
-/// sorted by [`ReadPath`] along with whether the read is optional.
 pub(crate) fn compile_read_abs(
+    read_paths: &[ReadPath],
     reads: &BTreeMap<ReadPath, CoreType>,
 ) -> Result<(CompiledReadAbs, bool), CheckError> {
-    let mut out = Vec::with_capacity(reads.len());
+    let mut out = Vec::with_capacity(read_paths.len());
     let mut has_required = false;
-    for (path, ty) in reads {
-        let optional = matches!(ty, CoreType::Option { .. });
-        if !optional {
-            has_required = true;
+    for path in read_paths {
+        if let Some(ty) = reads.get(path) {
+            let optional = matches!(ty, CoreType::Option { .. });
+            if !optional {
+                has_required = true;
+            }
+            let abs = Abs::of(present_type(ty)).map_err(|detail| schema_err(None, detail))?;
+            out.push((Some(abs), optional));
+        } else {
+            out.push((None, true));
         }
-        let abs = Abs::of(present_type(ty)).map_err(|detail| schema_err(None, detail))?;
-        out.push((path.clone(), abs, optional));
     }
     Ok((out, has_required))
 }
 
-/// Pre-parse every admitted setting key's runtime [`Abs`] once at admission.
 pub(crate) fn compile_setting_abs(
     settings: &BTreeMap<String, CoreType>,
 ) -> Result<BTreeMap<String, Abs>, CheckError> {

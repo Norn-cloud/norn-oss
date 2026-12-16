@@ -1,6 +1,3 @@
-//! Single-pass production AST guard covering security, determinism, wire, money,
-//! raw JSON bytes, kernel system record sync, and config syntax lints.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -101,55 +98,29 @@ fn record_raw_json_segs(crates: &BTreeSet<String>, segs: &[String], out: &mut Ve
 
 pub fn raw_json_byte_calls(source: &str) -> Result<Vec<String>, syn::Error> {
     let file = syn::parse_file(source)?;
-    let empty = BTreeSet::new();
     let mut pass = SinglePass {
         mode: SCAN_RAW_JSON,
         in_test: true,
-        float_allows: &empty,
         serde_crates: BTreeSet::from(["serde_json".to_owned()]),
-        ..SinglePass::empty(&empty)
+        ..SinglePass::default()
     };
     pass.visit_file(&file);
     Ok(pass.facts.raw_json_calls)
 }
 
-struct SinglePass<'a> {
+#[derive(Default)]
+struct SinglePass {
     mode: u8,
     in_test: bool,
     wire_owner: Option<String>,
-    float_decl_line: usize,
     in_reserved: Option<bool>,
-    float_allows: &'a BTreeSet<usize>,
     serde_crates: BTreeSet<String>,
     aliases: BTreeMap<String, u8>,
     reserved_refs: BTreeSet<String>,
     facts: AstFacts,
 }
 
-impl<'a> SinglePass<'a> {
-    fn empty(float_allows: &'a BTreeSet<usize>) -> Self {
-        Self {
-            mode: 0,
-            in_test: false,
-            wire_owner: None,
-            float_decl_line: 0,
-            in_reserved: None,
-            float_allows,
-            serde_crates: BTreeSet::new(),
-            aliases: BTreeMap::new(),
-            reserved_refs: BTreeSet::new(),
-            facts: AstFacts::default(),
-        }
-    }
-
-    fn allows_float(&self, line: usize) -> bool {
-        line != 0
-            && (self.float_allows.contains(&line)
-                || line
-                    .checked_sub(1)
-                    .is_some_and(|p| self.float_allows.contains(&p)))
-    }
-
+impl SinglePass {
     fn record_use(&mut self, path: &[String], alias: &str) {
         let refs: Vec<&str> = path.iter().map(String::as_str).collect();
         if self.mode & SCAN_RAW_JSON != 0 {
@@ -260,7 +231,7 @@ macro_rules! scoped_visit {
     };
 }
 
-impl<'ast> Visit<'ast> for SinglePass<'_> {
+impl<'ast> Visit<'ast> for SinglePass {
     scoped_visit!(visit_item: Item, visit_expr: Expr, visit_impl_item: ImplItem, visit_trait_item: syn::TraitItem);
 
     fn visit_path(&mut self, node: &'ast syn::Path) {
@@ -277,11 +248,7 @@ impl<'ast> Visit<'ast> for SinglePass<'_> {
             && let Some(seg) = node.path.segments.last()
         {
             let (id, line) = (name(&seg.ident), seg.ident.span().start().line);
-            if self.mode & SCAN_FLOATS != 0
-                && matches!(id.as_str(), "f32" | "f64")
-                && !self.allows_float(line)
-                && !self.allows_float(self.float_decl_line)
-            {
+            if self.mode & SCAN_FLOATS != 0 && matches!(id.as_str(), "f32" | "f64") {
                 self.facts
                     .float_types
                     .push((line, id.clone(), self.mode & SCAN_MONEY_MOD != 0));
@@ -296,13 +263,12 @@ impl<'ast> Visit<'ast> for SinglePass<'_> {
     }
 
     fn visit_field(&mut self, node: &'ast syn::Field) {
-        let (pt, pl) = (self.in_test, self.float_decl_line);
+        let pt = self.in_test;
         if !production(&node.attrs) {
             self.in_test = true;
         }
-        self.float_decl_line = node.ident.as_ref().map_or(0, |i| i.span().start().line);
         visit::visit_field(self, node);
-        (self.in_test, self.float_decl_line) = (pt, pl);
+        self.in_test = pt;
     }
 
     fn visit_variant(&mut self, node: &'ast syn::Variant) {
@@ -494,21 +460,11 @@ pub(crate) fn scan_file(path: &Path, text: &str, syntax: &syn::File) -> AstFacts
         mode |= SCAN_RAW_JSON;
         serde_crates.insert("serde_json".to_owned());
     }
-    let float_allows: BTreeSet<usize> = if mode & SCAN_FLOATS != 0 {
-        text.lines()
-            .enumerate()
-            .filter(|(_, l)| l.contains("norn-guard: allow-float"))
-            .map(|(i, _)| i.saturating_add(1))
-            .collect()
-    } else {
-        BTreeSet::new()
-    };
     let mut pass = SinglePass {
         mode,
         in_test: !is_prod,
-        float_allows: &float_allows,
         serde_crates,
-        ..SinglePass::empty(&float_allows)
+        ..SinglePass::default()
     };
     pass.visit_file(syntax);
     pass.facts.imports.sort_unstable();

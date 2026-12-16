@@ -1,21 +1,3 @@
-//! `Op::Tokens`: the maximal runs of ASCII letters and digits of a text.
-//!
-//! Contract shared by [`analyze`] and [`evaluate`]:
-//! - Both literal caps lie in `0..=256`, checked even when the other is zero
-//!   and in dormant branches.
-//! - The operand is `Text` and the binding is declared directly as
-//!   `List<Text>`.
-//! - Runs are found in order and each is truncated once to `max_bytes`
-//!   bytes; every run is ASCII, so truncation never splits a scalar. Either
-//!   cap at zero yields an empty list.
-//! - Fuel is precharged through the binding's static cost: one full scan of
-//!   the operand's weight on top of the declared output.
-//! - Evaluation scans the operand once: it refuses the run at the declared
-//!   item limit with `ListTooLong`, and defers the first token past the
-//!   declared element byte limit to `TextTooLong` after the scan, the order
-//!   ordinary conformance reports them in. Nothing is kept past either
-//!   declared bound.
-
 use norn_ir::v2::core::{MAX_TOKEN_BYTES, MAX_TOKEN_COUNT, TrapKind};
 use norn_ir::v2::ty::CoreType;
 

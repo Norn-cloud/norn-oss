@@ -1,26 +1,9 @@
-//! Localized labels: presentation metadata kept outside every identity digest
-//! (LABEL-LOCALE-1).
-//!
-//! A `labels` artifact maps canonical definition ids (an object type, a
-//! property, an enum value, an action, a rule, a law or a page) to
-//! human-readable labels and descriptions per BCP 47 locale tag. Labels live in
-//! their own artifact kind rather than in the definitions they describe, so
-//! they cannot reach an object definition, a law, a rule, the cell model hash
-//! or any digest computed from those: localizing never changes an artifact
-//! hash, a model hash or evidence identity. A label catalog is itself a
-//! governed artifact with its own hash and history.
-//!
-//! Catalogs layer: a downstream pack (a tenant or locale pack) may add or
-//! replace labels for upstream definitions without touching them. For one
-//! target and locale, a candidate catalog's label replaces the installed
-//! base's; two candidate catalogs in the same layer that label the same target and locale
-//! are refused (`norn-checker`), never resolved by order.
 use crate::i18n::LocaleText;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The canonical definition a label describes, by its language-neutral id.
+#[doc = " The canonical definition a label describes, by its language-neutral id."]
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -31,28 +14,28 @@ use std::collections::BTreeMap;
     deny_unknown_fields
 )]
 pub enum LabelTarget {
-    /// An object type or interface, by qualified name (`sales.Invoice`).
+    #[doc = " An object type or interface, by qualified name (`sales.Invoice`)."]
     ObjectType { object_type: String },
-    /// A property of an object type or interface.
+    #[doc = " A property of an object type or interface."]
     Property {
         object_type: String,
         property: String,
     },
-    /// One declared value of an `enum` property (inline or through `ref`).
+    #[doc = " One declared value of an `enum` property (inline or through `ref`)."]
     EnumValue {
         object_type: String,
         property: String,
         value: String,
     },
-    /// An action, by `actionId`.
+    #[doc = " An action, by `actionId`."]
     Action { action_id: String },
-    /// A rule, by `ruleId`.
+    #[doc = " A rule, by `ruleId`."]
     Rule { rule_id: String },
-    /// A law, by `id`.
+    #[doc = " A law, by `id`."]
     Law { law_id: String },
-    /// A page of a widget UX contract.
+    #[doc = " A page of a widget UX contract."]
     Page { widget_id: String, page_id: String },
-    /// A UI string declared inline in this catalog.
+    #[doc = " A UI string declared inline in this catalog."]
     UiString {
         namespace: String,
         content_hash: String,
@@ -60,9 +43,6 @@ pub enum LabelTarget {
 }
 
 impl LabelTarget {
-    /// A stable lookup key for the target, e.g. `property:sales.Invoice.total`
-    /// or `enumValue:sales.Invoice.status=draft`. Property ids contain no `.`
-    /// and the enum value comes last, so the key splits back unambiguously.
     #[must_use]
     pub fn key(&self) -> String {
         match self {
@@ -88,60 +68,60 @@ impl LabelTarget {
     }
 }
 
-/// Review state of one locale's label and description.
+#[doc = " Review state of one locale's label and description."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LabelReview {
-    /// Proposed (for example machine-translated) and not yet reviewed by a
-    /// person. Rendered, but listed for review.
+    #[doc = " Proposed (for example machine-translated) and not yet reviewed by a"]
+    #[doc = " person. Rendered, but listed for review."]
     NeedsReview,
-    /// Reviewed by a person. The default when a locale has no review entry.
+    #[doc = " Reviewed by a person. The default when a locale has no review entry."]
     Reviewed,
 }
 
-/// Locale-specific cardinal plural forms.
+#[doc = " Locale-specific cardinal plural forms."]
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluralForms {
-    /// Forms for the zero, one, and two plural categories.
+    #[doc = " Forms for the zero, one, and two plural categories."]
     #[serde(flatten)]
     pub numbered: NumberedPluralForms,
-    /// Forms for the few, many, and other plural categories.
+    #[doc = " Forms for the few, many, and other plural categories."]
     #[serde(flatten)]
     pub remaining: OtherPluralForms,
 }
 
-/// Forms for the few, many, and other plural categories.
+#[doc = " Forms for the few, many, and other plural categories."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OtherPluralForms {
-    /// The `few` plural category.
+    #[doc = " The `few` plural category."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub few: Option<String>,
-    /// The `many` plural category.
+    #[doc = " The `many` plural category."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub many: Option<String>,
-    /// The `other` plural category.
+    #[doc = " The `other` plural category."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other: Option<String>,
 }
 
-/// Forms for the zero, one, and two plural categories.
+#[doc = " Forms for the zero, one, and two plural categories."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NumberedPluralForms {
-    /// The `zero` plural category.
+    #[doc = " The `zero` plural category."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zero: Option<String>,
-    /// The `one` plural category.
+    #[doc = " The `one` plural category."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub one: Option<String>,
-    /// The `two` plural category.
+    #[doc = " The `two` plural category."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub two: Option<String>,
 }
 
-/// How a glossary term is rendered across locales.
+#[doc = " How a glossary term is rendered across locales."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
@@ -150,76 +130,75 @@ pub struct NumberedPluralForms {
     deny_unknown_fields
 )]
 pub enum GlossaryMode {
-    /// Keep the reference term in all translations.
+    #[doc = " Keep the reference term in all translations."]
     DoNotTranslate,
-    /// Use the specified translation in each listed locale.
+    #[doc = " Use the specified translation in each listed locale."]
     Fixed {
-        /// Locked translations by locale tag.
+        #[doc = " Locked translations by locale tag."]
         by_locale: BTreeMap<String, String>,
     },
 }
 
-/// A term whose rendering is locked.
+#[doc = " A term whose rendering is locked."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GlossaryLock {
-    /// The term in the reference label.
+    #[doc = " The term in the reference label."]
     pub term: String,
-    /// The rule applied to translations.
+    #[doc = " The rule applied to translations."]
     pub mode: GlossaryMode,
-    /// Whether matching distinguishes letter case.
+    #[doc = " Whether matching distinguishes letter case."]
     #[serde(default)]
     pub case_sensitive: bool,
 }
 
-/// Labels for one target.
+#[doc = " Labels for one target."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LabelEntry {
-    /// The labelled definition.
+    #[doc = " The labelled definition."]
     pub target: LabelTarget,
-    /// Short human-readable name per BCP 47 tag; at least one, none blank.
+    #[doc = " Short human-readable name per BCP 47 tag; at least one, none blank."]
     pub label: LocaleText,
-    /// Longer human-readable description per BCP 47 tag.
+    #[doc = " Longer human-readable description per BCP 47 tag."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<LocaleText>,
-    /// Review state per BCP 47 tag; a tag that is not listed is reviewed.
-    /// Every listed tag must have a label.
+    #[doc = " Review state per BCP 47 tag; a tag that is not listed is reviewed."]
+    #[doc = " Every listed tag must have a label."]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub review: BTreeMap<String, LabelReview>,
-    /// Alternative names per locale.
+    #[doc = " Alternative names per locale."]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub aliases: BTreeMap<String, Vec<String>>,
-    /// Cardinal plural forms per locale.
+    #[doc = " Cardinal plural forms per locale."]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plural: BTreeMap<String, PluralForms>,
 }
 
 crate::members::ir_types! {
-    /// The strict payload of a `labels` artifact.
+    #[doc = " The strict payload of a `labels` artifact."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct LabelCatalogRoot {
-        /// The form selector; always `0.1`.
+        #[doc = " The form selector; always `0.1`."]
         pub labels_version: crate::IrVersion01,
-        /// One entry per target, each target at most once.
+        #[doc = " One entry per target, each target at most once."]
         pub entries: Vec<LabelEntry>,
-        /// The locales this layer serves (a tenant's or a locale pack's): every
-        /// definition the artifact set and the installed base declare should
-        /// have a label in each. Missing ones are listed by a warning
-        /// (`labels.lint.missing_label`), never refused. Omitted when empty.
+        #[doc = " The locales this layer serves (a tenant's or a locale pack's): every"]
+        #[doc = " definition the artifact set and the installed base declare should"]
+        #[doc = " have a label in each. Missing ones are listed by a warning"]
+        #[doc = " (`labels.lint.missing_label`), never refused. Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub required_locales: Vec<String>,
-        /// Locked glossary terms contributed by this layer.
+        #[doc = " Locked glossary terms contributed by this layer."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub glossary: Vec<GlossaryLock>,
-        /// Reserved versioned extension slots, as on other artifact roots.
+        #[doc = " Reserved versioned extension slots, as on other artifact roots."]
         opt pub extensions: crate::JsonObject,
     }
 }
 
 impl LabelCatalogRoot {
-    /// Precedence shared by label admission and presentation. Legacy catalogs are base.
     #[must_use]
     pub fn layer_rank(&self) -> u8 {
         if let Some(ext) = &self.extensions
@@ -236,8 +215,6 @@ impl LabelCatalogRoot {
     }
 }
 
-/// Whether `tag` is a well-formed BCP 47 language tag (RFC 5646 syntax, not
-/// registry membership). The same rule the law and question wording use.
 #[must_use]
 pub fn is_valid_locale_tag(tag: &str) -> bool {
     const IRREGULAR: &[&str] = &[
@@ -321,30 +298,17 @@ pub fn is_valid_locale_tag(tag: &str) -> bool {
     true
 }
 
-/// One locale's resolved label for one target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedLabel {
-    /// The label text.
     pub label: String,
-    /// The description, when the winning layer gives one for this locale.
     pub description: Option<String>,
-    /// The winning layer's review state for this locale.
     pub review: LabelReview,
-    /// The winning layer's aliases for this locale.
     pub aliases: Vec<String>,
-    /// The winning layer's plural forms for this locale.
     pub plural: Option<PluralForms>,
 }
 
-/// Resolved labels: target → locale tag → label.
 pub type ResolvedLabels = BTreeMap<LabelTarget, BTreeMap<String, ResolvedLabel>>;
 
-/// Resolve layered catalogs, lowest precedence first (the installed base,
-/// then each downstream layer). For one target and locale (compared ignoring
-/// case), the last layer that labels it supplies the label, description and
-/// review state, aliases and plural forms together; a locale no later layer labels keeps its earlier
-/// label, so layering never drops a locale. Within one layer, admission
-/// refuses a target that is labelled twice in one locale.
 #[must_use]
 pub fn resolve<'a>(layers: impl IntoIterator<Item = &'a LabelCatalogRoot>) -> ResolvedLabels {
     let mut resolved = ResolvedLabels::new();
@@ -388,7 +352,6 @@ fn lookup_locale<'a, T>(map: &'a BTreeMap<String, T>, tag: &str) -> Option<&'a T
         .map(|(_, value)| value)
 }
 
-/// Union glossary terms in lexical order, with the last layer winning by term.
 #[must_use]
 pub fn resolve_glossary<'a>(
     layers: impl IntoIterator<Item = &'a LabelCatalogRoot>,

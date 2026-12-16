@@ -1,10 +1,3 @@
-//! Typed, bounded exact numeric/Boolean affine lowering for [`CoreProgram`].
-//!
-//! Emits the exact internal grammar consumed by `Number`, `Predicate`,
-//! `agreement` and `values`, enforcing read scope, closed scalar types,
-//! strict SSA, exactness/bounds, and expansion budgets including nested
-//! field substitutions.
-
 mod normalize;
 
 use super::{demand, extract_scaled_range, narrow_program_reads, scaled};
@@ -35,19 +28,12 @@ enum ValueType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
-    /// Identifier, unsigned integer, Boolean literal, or one balanced outer `(...)`.
     Atom,
-    /// Unary negation or negative integer literal (starts with `-`).
     Neg,
-    /// Additive sum or difference (`a + b`, `a - b`).
     Add,
-    /// Comparison (`a == b`, `a <= b`, etc.).
     Compare,
-    /// Logical negation (`not(...)`).
     Not,
-    /// Conjunction (`a and b`).
     And,
-    /// Disjunction (`a or b`).
     Or,
 }
 

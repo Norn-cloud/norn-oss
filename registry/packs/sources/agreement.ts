@@ -24,7 +24,6 @@ const ReopenInput = Schema.Struct({
   reviewed_by: Schema.optionalKey(Schema.String),
 })
 
-/** Accept a source disagreement: both reports stand, and the finding is acknowledged. */
 export const AcceptDisagreement = Norn.action({
   id: "source.agreement.accept", title: "Accept a source disagreement", version: "0.1.0",
   scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
@@ -42,7 +41,6 @@ export const AcceptDisagreement = Norn.action({
   access: { artifactId: "source.agreement.access.policy", version: "0.1.0" },
 })
 
-/** Reopen an accepted disagreement: the finding is open again while the sources disagree. */
 export const ReopenDisagreement = Norn.action({
   id: "source.agreement.reopen", title: "Reopen a source disagreement", version: "0.1.0",
   scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
@@ -55,13 +53,11 @@ export const ReopenDisagreement = Norn.action({
   derive: [{ field: "reviewed_by", inputRequired: false,
     expression: Norn.expression(Schema.Struct({ actor: Schema.Struct({ subjectId: Schema.String }) }), context => context.actor.subjectId, { root: "context" }) }],
   preconditions: [Norn.expression(Schema.Struct({ input: ReopenInput }), x => x.input.reason !== "")],
-  // An upsert may create; a reopened review of a never-accepted finding changes nothing.
   writes: [{ type: AgreementReview, change: "modified" }, { type: AgreementReview, change: "created" }],
   effect: { kind: "upsert_input_object", type: AgreementReview, objectIdField: "id", writeMode: { kind: "upsert" } },
   access: { artifactId: "source.agreement.access.policy", version: "0.1.0" },
 })
 
-/** Who may review a source disagreement: a data steward, an admin or an owner. */
 export const AgreementAccess = Norn.access({
   id: "source.agreement.access", title: "Source disagreement steward", version: "0.1.0",
   rules: [{ ruleId: "steward", actions: [AcceptDisagreement, ReopenDisagreement], resourceType: AgreementReview,

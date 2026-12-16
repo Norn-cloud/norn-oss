@@ -1,4 +1,3 @@
-//! Deterministic hegel runner, state-machine driver, coverage counters, and failure reports.
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
@@ -41,7 +40,6 @@ pub(crate) fn take_coverage() -> Coverage {
     }
 }
 
-/// Label hit counts recorded during one state-machine run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Coverage {
     counts: BTreeMap<String, u64>,
@@ -86,7 +84,6 @@ impl fmt::Display for Coverage {
     }
 }
 
-/// Execution profile (`NORN_TEST_PROFILE`: `pr`, `default`, `staging`, `nightly`, `release`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestProfile {
     Pr,

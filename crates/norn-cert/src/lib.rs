@@ -1,26 +1,3 @@
-//! `norn-cert`: the Ring-0 proof-certificate checker.
-//!
-//! Untrusted solvers emit [`Certificate`]s; this crate re-checks them
-//! deterministically with exact integer arithmetic and no solver dependency.
-//! A certificate is checked against an explicit [`CertGoal`] and the
-//! [`CertBinding`] it was issued under, inside a [`CertBudget`]. The result is
-//! an opaque [`VerifiedCertificate`] or a fail-closed [`CertError`].
-//!
-//! - [`Certificate::FarkasLra`]: one canonical reduced rational per hypothesis
-//!   `coefficients · x + constant >= 0`. The multipliers must be non-negative,
-//!   cancel every variable column exactly and leave a strictly negative
-//!   constant, which refutes every rational assignment.
-//! - [`Certificate::FiniteEnumeration`]: every distinct point in the goal's
-//!   finite domain (matching `cases == domain_size`) is independently checked
-//!   in Ring 0 to refute the negated-law inequalities; duplicates or any
-//!   counterexample fail closed.
-//! - [`Certificate::ExternalKernel`]: refused; Ring 0 replays no external
-//!   kernel.
-//!
-//! The soundness argument (Farkas, binding, limits) is proved in Verus in
-//! `cert_core.rs`. [`proof_log`] records which proof roots and axioms a
-//! verdict rests on.
-
 #![deny(clippy::disallowed_types, clippy::float_arithmetic)]
 
 mod cert_core;
@@ -28,8 +5,6 @@ mod farkas;
 pub mod proof_log;
 #[cfg(test)]
 mod tests;
-
-use std::collections::BTreeSet;
 
 use sha2::{Digest, Sha256};
 
@@ -40,25 +15,18 @@ use cert_core::{BindingKey, DigestWords, Evidence, FarkasShape, ShapeLimits, Sha
 const GOAL_DOMAIN: &[u8] = b"norn-cert/goal/v1\0";
 const CERTIFICATE_DOMAIN: &[u8] = b"norn-cert/certificate/v1\0";
 
-/// One hypothesis `coefficients · x + constant >= 0`. Coefficients and the
-/// constant are decimals scaled by `10^arithmetic_scale` of their goal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinearInequality {
     pub coefficients: Vec<i64>,
     pub constant: i64,
 }
 
-/// What a certificate must establish.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Obligation {
-    /// The hypotheses over `variables` columns have no rational solution.
     LinearInfeasible {
         variables: u32,
         inequalities: Vec<LinearInequality>,
     },
-    /// Every distinct assignment in `domain` (covering all `domain_size` finite
-    /// cases) refutes the negated-law `inequalities` (at least one row evaluates
-    /// `< 0` in exact integer arithmetic).
     FiniteDomain {
         variables: u32,
         domain_size: u64,
@@ -67,7 +35,6 @@ pub enum Obligation {
     },
 }
 
-/// A canonical goal with everything its certificates are bound to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CertGoal {
     canonical_goal_hash: [u8; 32],
@@ -79,7 +46,6 @@ pub struct CertGoal {
 }
 
 impl CertGoal {
-    /// Build a goal; its canonical hash covers the scale and the obligation.
     #[must_use]
     pub fn new(
         definition_digest: [u8; 32],
@@ -129,13 +95,11 @@ impl CertGoal {
         }
     }
 
-    /// The canonical hash of the scale and obligation.
     #[must_use]
     pub const fn canonical_goal_hash(&self) -> [u8; 32] {
         self.canonical_goal_hash
     }
 
-    /// The binding a producer stamps on certificates for this goal.
     #[must_use]
     pub const fn binding(&self) -> CertBinding {
         CertBinding {
@@ -148,7 +112,6 @@ impl CertGoal {
     }
 }
 
-/// The goal identity a certificate was issued for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CertBinding {
     pub goal_hash: [u8; 32],
@@ -170,21 +133,18 @@ impl CertBinding {
     }
 }
 
-/// A certificate together with the binding it was issued under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundCertificate {
     pub binding: CertBinding,
     pub certificate: Certificate,
 }
 
-/// Size and step limits for one check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CertBudget {
     pub hypotheses: u64,
     pub variables: u64,
     pub multiplier_bytes: u64,
     pub cases: u64,
-    /// Multiply-adds of the Farkas combination: hypotheses × (variables + 1).
     pub steps: u64,
 }
 
@@ -211,8 +171,6 @@ impl CertBudget {
     }
 }
 
-/// Proof that one certificate checked against one goal. Only [`verify`]
-/// constructs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VerifiedCertificate {
     certificate_ref: [u8; 32],
@@ -220,64 +178,40 @@ pub struct VerifiedCertificate {
 }
 
 impl VerifiedCertificate {
-    /// SHA-256 identity of the bound certificate.
     #[must_use]
     pub const fn certificate_ref(&self) -> [u8; 32] {
         self.certificate_ref
     }
 
-    /// The full canonical binding tuple the certificate was checked against.
     #[must_use]
     pub const fn binding(&self) -> CertBinding {
         self.binding
     }
 
-    /// The canonical goal hash the certificate proves.
     #[must_use]
     pub const fn goal_hash(&self) -> [u8; 32] {
         self.binding.goal_hash
     }
 }
 
-/// Why a certificate was refused. Every path not proven valid is an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertError {
-    /// The binding names another goal, definition set, semantics version or scale.
     BindingMismatch,
-    /// The certificate kind does not prove this obligation kind.
     ObligationMismatch,
-    /// Ring 0 replays no external kernel.
     UnsupportedExternalKernel,
-    /// A size limit of the budget is exceeded.
     Oversized,
-    /// The multiplier count or a row width disagrees with the goal.
     MalformedShape,
-    /// The step budget is exceeded.
     StepBudgetExceeded,
-    /// Multiplier `index` is not a canonical reduced rational within 63 bits.
     MalformedRational { index: usize },
-    /// Multiplier `index` is negative.
     NegativeMultiplier { index: usize },
-    /// The combination leaves `variable` with a nonzero coefficient.
     VariableNotCancelled { variable: usize },
-    /// The combined constant is not strictly negative.
     NonNegativeConstant,
-    /// Exact arithmetic exceeded `i128`.
     ArithmeticOverflow,
-    /// The enumeration covers `cases` of `domain` cases.
     IncompleteEnumeration { cases: u64, domain: u64 },
-    /// Finite domain repeated an assignment at `case_index`.
     DuplicateDomainPoint { case_index: usize },
-    /// Assignment `case_index` satisfied every negated hypothesis (refutes the law).
     CounterexampleFound { case_index: usize },
 }
 
-/// Check `bound` against `goal` within `budget`.
-///
-/// # Errors
-///
-/// Returns [`CertError`] for every certificate not proven valid for exactly
-/// this goal.
 pub fn verify(
     goal: &CertGoal,
     bound: &BoundCertificate,
@@ -342,7 +276,6 @@ pub fn verify(
     Ok(sealed(goal, bound))
 }
 
-/// Gate on the verified core's admission; name the first failing reason.
 fn decide(
     (claimed, expected): (BindingKey, BindingKey),
     verdict: ShapeVerdict,
@@ -397,6 +330,19 @@ fn farkas_evidence(
     farkas::check(multipliers, rows, columns)
 }
 
+fn hash_point(point: &[i64]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &v in point {
+        let mut x = v.cast_unsigned().wrapping_add(0x9e37_79b9_7f4a_7c15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^= x >> 31;
+        h ^= x;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
 fn finite_evidence(
     variables: u32,
     domain_size: u64,
@@ -429,20 +375,60 @@ fn finite_evidence(
     if rows.iter().any(|row| row.coefficients.len() != cols) {
         return Err(CertError::MalformedShape);
     }
-    let mut seen = BTreeSet::new();
+    let sparse_rows: Vec<(i128, Vec<(usize, i128)>)> = rows
+        .iter()
+        .map(|row| {
+            let terms = row
+                .coefficients
+                .iter()
+                .enumerate()
+                .filter(|(_, coeff)| **coeff != 0)
+                .map(|(col, coeff)| (col, i128::from(*coeff)))
+                .collect();
+            (i128::from(row.constant), terms)
+        })
+        .collect();
+    let table_cap = domain
+        .len()
+        .saturating_mul(2)
+        .max(16)
+        .checked_next_power_of_two()
+        .ok_or(CertError::Oversized)?;
+    let mask = table_cap.saturating_sub(1);
+    let mask_u64 = u64::try_from(mask).unwrap_or(u64::MAX);
+    let mut table: Vec<u32> = vec![0; table_cap];
+    let mut flat_points: Vec<i64> = Vec::with_capacity(domain.len().saturating_mul(cols));
     for (case_index, point) in domain.iter().enumerate() {
         if point.len() != cols {
             return Err(CertError::MalformedShape);
         }
-        if !seen.insert(point.as_slice()) {
-            return Err(CertError::DuplicateDomainPoint { case_index });
+        let slot_id =
+            u32::try_from(case_index.saturating_add(1)).map_err(|_ovf| CertError::Oversized)?;
+        let mut idx = usize::try_from(hash_point(point) & mask_u64).unwrap_or(0);
+        loop {
+            let occupied = table.get(idx).copied().unwrap_or(0);
+            if occupied == 0 {
+                if let Some(entry) = table.get_mut(idx) {
+                    *entry = slot_id;
+                }
+                break;
+            }
+            let prev_idx = usize::try_from(occupied.saturating_sub(1)).unwrap_or(usize::MAX);
+            let start = prev_idx.saturating_mul(cols);
+            if flat_points.get(start..start.saturating_add(cols)) == Some(point.as_slice()) {
+                return Err(CertError::DuplicateDomainPoint { case_index });
+            }
+            idx = idx.wrapping_add(1) & mask;
         }
+        flat_points.extend_from_slice(point);
+
         let mut refuted = false;
-        for row in rows {
-            let mut sum = i128::from(row.constant);
-            for (coeff, value) in row.coefficients.iter().zip(point) {
-                let term = i128::from(*coeff)
-                    .checked_mul(i128::from(*value))
+        for (constant, terms) in &sparse_rows {
+            let mut sum = *constant;
+            for &(col, coeff) in terms {
+                let value = point.get(col).copied().unwrap_or(0);
+                let term = coeff
+                    .checked_mul(i128::from(value))
                     .ok_or(CertError::ArithmeticOverflow)?;
                 sum = sum.checked_add(term).ok_or(CertError::ArithmeticOverflow)?;
             }

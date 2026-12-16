@@ -1,5 +1,3 @@
-//! Scope-confinement Datalog check for `RED-TEAM-1`.
-
 use std::collections::BTreeSet;
 
 use norn_datalog::{

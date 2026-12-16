@@ -155,15 +155,13 @@ pub use setting::{
 };
 pub use technical_view::{LineageRelation, TECHNICAL_NAMESPACE, TechnicalType, is_technical_type};
 
-/// Representation-independent JSON numbers and deterministic per-thread work counters.
 pub use norn_canonical::{JsonNumber, JsonNumberKind, counters, json_tree_from_value};
 
-/// Norn1 canonical JSON and hash profiles for ring-0 crates without a direct `norn-canonical` edge.
 pub mod canonical {
     pub use norn_canonical::{
         CanonicalJsonError, HashProfile, JsonValue, canonical_json_byte_len,
         canonical_json_exact_of, canonical_json_of, canonical_json_pretty_of, canonicalize_json,
-        domain_hash_hex, legacy_hash_value, nfc, parse_json, parse_json_tokens,
+        digest_of, domain_hash_hex, legacy_hash_value, nfc, parse_json, parse_json_tokens,
         parse_json_verbatim, serialize, write_canonical_string,
     };
 }
@@ -243,10 +241,6 @@ impl JsonValue {
         }
     }
 
-    /// Decode definition metadata with this value's existing strict deserializer.
-    ///
-    /// # Errors
-    /// Returns the target type's decoding error, including unknown fields.
     pub fn decode<T: serde::de::DeserializeOwned>(&self) -> Result<T, String> {
         T::deserialize(serde::de::IntoDeserializer::into_deserializer(self.clone()))
             .map_err(|error: serde::de::value::Error| error.to_string())
@@ -260,7 +254,6 @@ impl JsonValue {
         }
     }
 
-    /// Return `Some(&str)` if this is a `JsonValue::String`, else `None`.
     #[must_use]
     pub fn as_string(&self) -> Option<&str> {
         self.as_str()
@@ -296,7 +289,6 @@ impl<'de> Deserialize<'de> for JsonValue {
     }
 }
 
-/// A `serde` deserializer over an owned [`JsonValue`].
 pub struct JsonValueDeserializer<E> {
     value: JsonValue,
     marker: std::marker::PhantomData<E>,
@@ -423,7 +415,7 @@ impl norn_canonical::JsonTree for JsonValue {
 }
 
 crate::members::ir_types! {
-    /// Closed, declarative authority-bearing operations admitted by ActionIR.
+    #[doc = " Closed, declarative authority-bearing operations admitted by ActionIR."]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(
         tag = "kind",
@@ -467,7 +459,6 @@ crate::members::ir_types! {
     }
 }
 
-/// The object an [`ActionEffectProgram`] writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActionEffectTarget<'a> {
     pub object_id_field: &'a str,
@@ -477,7 +468,6 @@ pub struct ActionEffectTarget<'a> {
 }
 
 impl ActionEffectProgram {
-    /// The object the program writes.
     #[must_use]
     pub fn target(&self) -> ActionEffectTarget<'_> {
         match self {
@@ -510,7 +500,6 @@ impl ActionEffectProgram {
         }
     }
 
-    /// How the program may change its target.
     #[must_use]
     pub const fn changes(&self) -> &'static [WriteChange] {
         match self {
@@ -537,7 +526,7 @@ impl ActionEffectProgram {
     }
 }
 
-/// RECEIPT-EFFECT-1: only a host-resolved reference may author receipt results.
+#[doc = " RECEIPT-EFFECT-1: only a host-resolved reference may author receipt results."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReceiptAcceptance {
@@ -547,7 +536,7 @@ pub struct ReceiptAcceptance {
     pub result_bindings: BTreeMap<PropertyId, PropertyId>,
 }
 
-/// Trusted row-level conditions and derivations for one owned collection.
+#[doc = " Trusted row-level conditions and derivations for one owned collection."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OwnedCollectionAction {
@@ -558,7 +547,7 @@ pub struct OwnedCollectionAction {
     pub derive: BTreeMap<PropertyId, v2::core::CoreProgram>,
 }
 
-/// Write guard for an action's object upsert.
+#[doc = " Write guard for an action's object upsert."]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
@@ -584,7 +573,6 @@ impl UpsertWriteMode {
     }
 }
 
-/// Failure decoding an artifact payload that is not a JSON object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PayloadRootDecodeError;
 
@@ -596,7 +584,6 @@ impl std::fmt::Display for PayloadRootDecodeError {
 
 impl std::error::Error for PayloadRootDecodeError {}
 
-/// Presence marker for a wire field on a payload object.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PayloadPresence {
     present: bool,
@@ -609,7 +596,7 @@ impl PayloadPresence {
     }
 }
 
-/// Canonical JSON object payload carried by an [`ArtifactEnvelope`].
+#[doc = " Canonical JSON object payload carried by an [`ArtifactEnvelope`]."]
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct OpaquePayload(pub BTreeMap<String, JsonValue>);
@@ -626,7 +613,7 @@ impl OpaquePayload {
     }
 }
 
-/// Policy artifact payload preserving `accessVersion` presence inspection for [`access`].
+#[doc = " Policy artifact payload preserving `accessVersion` presence inspection for [`access`]."]
 #[derive(Debug, Clone, PartialEq, Default, JsonSchema)]
 #[schemars(with = "BTreeMap<String, JsonValue>")]
 pub struct PolicyPayload {
@@ -662,7 +649,7 @@ impl<'de> Deserialize<'de> for PolicyPayload {
     }
 }
 
-/// Canonical artifact payload paired with its [`ArtifactKind`].
+#[doc = " Canonical artifact payload paired with its [`ArtifactKind`]."]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum ArtifactPayload {
@@ -808,7 +795,7 @@ impl PartialEq<ArtifactPayload> for JsonValue {
     }
 }
 
-/// A canonical artifact envelope.
+#[doc = " A canonical artifact envelope."]
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(from = "ArtifactEnvelopeWire")]
 pub struct ArtifactEnvelope {
@@ -991,7 +978,7 @@ pub enum DiagnosticRemediation {
     Internal,
 }
 
-/// Structured refusal evidence shared by checker and transport projections.
+#[doc = " Structured refusal evidence shared by checker and transport projections."]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RefusalReason {
@@ -1002,7 +989,6 @@ pub struct RefusalReason {
     pub pin: Option<DataQualityRuleRef>,
 }
 
-/// Schema for the shared refusal reason; transports do not redefine it.
 pub fn refusal_reason_schema() -> Schema {
     schema_for!(RefusalReason)
 }

@@ -1,5 +1,3 @@
-//! Synchronous SQLite execution supplied by the cell's host.
-
 use crate::CellError;
 
 #[derive(Debug, Default)]
@@ -57,6 +55,100 @@ pub enum SqlValue {
     Blob(Vec<u8>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SqlValueRef<'a> {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(&'a str),
+    Blob(&'a [u8]),
+}
+
+impl SqlValueRef<'_> {
+    #[must_use]
+    pub fn to_owned_value(self) -> SqlValue {
+        match self {
+            Self::Null => SqlValue::Null,
+            Self::Integer(v) => SqlValue::Integer(v),
+            Self::Real(v) => SqlValue::Real(v),
+            Self::Text(v) => SqlValue::Text(v.to_owned()),
+            Self::Blob(v) => SqlValue::Blob(v.to_vec()),
+        }
+    }
+}
+
+pub trait ToSqlValueRef {
+    fn to_sql_value_ref(&self) -> SqlValueRef<'_>;
+}
+
+impl ToSqlValueRef for SqlValueRef<'_> {
+    fn to_sql_value_ref(&self) -> SqlValueRef<'_> {
+        *self
+    }
+}
+impl ToSqlValueRef for SqlValue {
+    fn to_sql_value_ref(&self) -> SqlValueRef<'_> {
+        match self {
+            Self::Null => SqlValueRef::Null,
+            Self::Integer(v) => SqlValueRef::Integer(*v),
+            Self::Real(v) => SqlValueRef::Real(*v),
+            Self::Text(v) => SqlValueRef::Text(v.as_str()),
+            Self::Blob(v) => SqlValueRef::Blob(v.as_slice()),
+        }
+    }
+}
+impl ToSqlValueRef for str {
+    fn to_sql_value_ref(&self) -> SqlValueRef<'_> {
+        SqlValueRef::Text(self)
+    }
+}
+impl ToSqlValueRef for String {
+    fn to_sql_value_ref(&self) -> SqlValueRef<'_> {
+        SqlValueRef::Text(self.as_str())
+    }
+}
+impl ToSqlValueRef for [u8] {
+    fn to_sql_value_ref(&self) -> SqlValueRef<'_> {
+        SqlValueRef::Blob(self)
+    }
+}
+impl ToSqlValueRef for Vec<u8> {
+    fn to_sql_value_ref(&self) -> SqlValueRef<'_> {
+        SqlValueRef::Blob(self.as_slice())
+    }
+}
+impl ToSqlValueRef for i64 {
+    fn to_sql_value_ref(&self) -> SqlValueRef<'_> {
+        SqlValueRef::Integer(*self)
+    }
+}
+impl ToSqlValueRef for i32 {
+    fn to_sql_value_ref(&self) -> SqlValueRef<'_> {
+        SqlValueRef::Integer(i64::from(*self))
+    }
+}
+impl ToSqlValueRef for u32 {
+    fn to_sql_value_ref(&self) -> SqlValueRef<'_> {
+        SqlValueRef::Integer(i64::from(*self))
+    }
+}
+impl ToSqlValueRef for bool {
+    fn to_sql_value_ref(&self) -> SqlValueRef<'_> {
+        SqlValueRef::Integer(i64::from(*self))
+    }
+}
+impl<T: ToSqlValueRef> ToSqlValueRef for Option<T> {
+    fn to_sql_value_ref(&self) -> SqlValueRef<'_> {
+        self.as_ref()
+            .map_or(SqlValueRef::Null, ToSqlValueRef::to_sql_value_ref)
+    }
+}
+impl<T: ToSqlValueRef + ?Sized> ToSqlValueRef for &T {
+    fn to_sql_value_ref(&self) -> SqlValueRef<'_> {
+        (*self).to_sql_value_ref()
+    }
+}
+
 macro_rules! sql_from { ($($ty:ty => |$v:ident| $body:expr),* $(,)?) => { $(impl From<$ty> for SqlValue { fn from($v: $ty) -> Self { $body } })* }; }
 sql_from! {
     &str => |v| Self::Text(v.to_owned()),
@@ -80,7 +172,6 @@ where
     }
 }
 
-/// Validate SQL statement size and binding bounds.
 pub fn validate_bindings(sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
     if sql.len() > MAX_STATEMENT_BYTES {
         return Err(CellError::OutOfRange("SQL statement bytes"));
@@ -94,12 +185,28 @@ pub fn validate_bindings(sql: &str, params: &[SqlValue]) -> Result<(), CellError
     Ok(())
 }
 
-/// Validate one SQL parameter value.
 pub fn validate_value(value: &SqlValue) -> Result<(), CellError> {
     if let SqlValue::Integer(n) = value
         && !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(n)
     {
         return Err(CellError::OutOfRange("SQL integer"));
+    }
+    Ok(())
+}
+
+pub fn validate_bindings_ref(sql: &str, params: &[SqlValueRef<'_>]) -> Result<(), CellError> {
+    if sql.len() > MAX_STATEMENT_BYTES {
+        return Err(CellError::OutOfRange("SQL statement bytes"));
+    }
+    if params.len() > MAX_PARAMETERS {
+        return Err(CellError::OutOfRange("SQL parameter count"));
+    }
+    for value in params {
+        if let SqlValueRef::Integer(n) = value
+            && !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(n)
+        {
+            return Err(CellError::OutOfRange("SQL integer"));
+        }
     }
     Ok(())
 }
@@ -164,6 +271,47 @@ pub trait SqlEngine {
             .map(|v| decode(&SqlRow(v)))
             .transpose()
     }
+    fn execute_ref(&self, sql: &str, params: &[SqlValueRef<'_>]) -> Result<(), CellError> {
+        let owned: Vec<SqlValue> = params
+            .iter()
+            .copied()
+            .map(SqlValueRef::to_owned_value)
+            .collect();
+        self.execute(sql, &owned)
+    }
+    fn query_ref(
+        &self,
+        sql: &str,
+        params: &[SqlValueRef<'_>],
+    ) -> Result<Vec<Vec<SqlValue>>, CellError> {
+        let owned: Vec<SqlValue> = params
+            .iter()
+            .copied()
+            .map(SqlValueRef::to_owned_value)
+            .collect();
+        self.query(sql, &owned)
+    }
+    fn query_row_ref<T>(
+        &self,
+        sql: &str,
+        params: &[SqlValueRef<'_>],
+        decode: impl FnOnce(&SqlRow) -> Result<T, CellError>,
+    ) -> Result<T, CellError> {
+        self.query_optional_ref(sql, params, decode)?
+            .ok_or_else(|| CellError::Engine("query returned no rows".to_owned()))
+    }
+    fn query_optional_ref<T>(
+        &self,
+        sql: &str,
+        params: &[SqlValueRef<'_>],
+        decode: impl FnOnce(&SqlRow) -> Result<T, CellError>,
+    ) -> Result<Option<T>, CellError> {
+        self.query_ref(sql, params)?
+            .into_iter()
+            .next()
+            .map(|v| decode(&SqlRow(v)))
+            .transpose()
+    }
 }
 
 #[macro_export]
@@ -219,6 +367,16 @@ impl FromSqlValue for String {
         }
     }
 }
+impl FromSqlValue for Vec<u8> {
+    fn from_sql_value(value: &SqlValue) -> Result<Self, CellError> {
+        match value {
+            SqlValue::Blob(b) => Ok(b.clone()),
+            SqlValue::Null | SqlValue::Integer(_) | SqlValue::Real(_) | SqlValue::Text(_) => {
+                Err(CellError::Engine("expected a blob column".to_owned()))
+            }
+        }
+    }
+}
 impl<T: FromSqlValue> FromSqlValue for Option<T> {
     fn from_sql_value(value: &SqlValue) -> Result<Self, CellError> {
         match value {
@@ -232,6 +390,8 @@ impl<T: FromSqlValue> FromSqlValue for Option<T> {
 
 macro_rules! params { ($($value:expr),* $(,)?) => { &[$($crate::engine::SqlValue::from(&$value)),*] }; }
 pub(crate) use params;
+macro_rules! params_ref { ($($value:expr),* $(,)?) => { &[$($crate::engine::ToSqlValueRef::to_sql_value_ref(&$value)),*] }; }
+pub(crate) use params_ref;
 
 #[cfg(any(target_arch = "wasm32", feature = "fault-injection"))]
 #[cfg_attr(
@@ -289,17 +449,16 @@ mod native {
     use rusqlite::types::{ToSqlOutput, ValueRef};
     use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
-    use super::{ReadIsolation, SqlEngine, SqlValue, validate_bindings, validate_value};
+    use super::{
+        ReadIsolation, SqlEngine, SqlValue, SqlValueRef, validate_bindings, validate_bindings_ref,
+        validate_value,
+    };
     use crate::CellError;
 
-    /// Outcome of one `SQLite` `PRAGMA wal_checkpoint(...)` call.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct WalCheckpoint {
-        /// Whether a busy lock prevented checkpointing every WAL frame.
         pub busy: bool,
-        /// Total frames remaining in the WAL after the call (`0` after a clean truncate).
         pub log_frames: u64,
-        /// Number of WAL frames checkpointed into the main database file.
         pub checkpointed_frames: u64,
     }
 
@@ -404,7 +563,6 @@ mod native {
             Ok(())
         }
 
-        /// Open a file with the existing native journal and cache options.
         pub fn open(path: &Path, options: crate::store::StoreOptions) -> Result<Self, CellError> {
             let mut engine = Self::configured(Connection::open(path)?)?;
             engine.checkpoint_key = options.checkpoint_key;
@@ -413,9 +571,9 @@ mod native {
                 crate::store::JournalMode::Delete => "DELETE",
                 crate::store::JournalMode::Wal => "WAL",
             }));
-            engine
-                .conn
-                .execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON")?;
+            engine.conn.execute_batch(
+                "PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA busy_timeout = 5000; PRAGMA wal_autocheckpoint = 1000",
+            )?;
             let cache = options.cache_pages.map_or_else(
                 || format!("-{}", crate::store::DEFAULT_CACHE_KIB),
                 |p| p.to_string(),
@@ -426,7 +584,6 @@ mod native {
             Ok(engine)
         }
 
-        /// Copy this committed database to a standalone SQLite file at `dest`.
         pub fn backup_to_file(&self, dest: &Path) -> Result<(), CellError> {
             let mut file = Connection::open_with_flags(
                 dest,
@@ -437,22 +594,14 @@ mod native {
             self.backup_into(&mut file, "backup")
         }
 
-        /// Fold the write-ahead log into the main file and truncate it.
         pub fn checkpoint_wal(&self) -> Result<(), CellError> {
             self.checkpoint_wal_truncate().map(|_stats| ())
         }
 
-        /// Run a non-blocking `PRAGMA wal_checkpoint(PASSIVE)`; outside WAL mode
-        /// it changes nothing. Returns `busy = true` rather than failing if a
-        /// reader holds an older snapshot, so periodic maintenance never stalls
-        /// writers.
         pub fn checkpoint_wal_passive(&self) -> Result<WalCheckpoint, CellError> {
             self.run_wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)")
         }
 
-        /// Fold the write-ahead log into the main file and truncate it
-        /// (`PRAGMA wal_checkpoint(TRUNCATE)`), returning the post-checkpoint
-        /// frame counts.
         pub fn checkpoint_wal_truncate(&self) -> Result<WalCheckpoint, CellError> {
             let stats = self.run_wal_checkpoint("PRAGMA wal_checkpoint(TRUNCATE)")?;
             if stats.busy {
@@ -479,7 +628,6 @@ mod native {
             })
         }
 
-        /// Open an existing file read-only.
         pub fn open_read_only(path: &Path) -> Result<Self, CellError> {
             Self::configured(Connection::open_with_flags(
                 path,
@@ -487,10 +635,9 @@ mod native {
             )?)
         }
 
-        /// Open an in-memory database with foreign keys enforced.
         pub fn open_in_memory() -> Result<Self, CellError> {
             let conn = Connection::open_in_memory()?;
-            conn.execute_batch("PRAGMA foreign_keys = ON")?;
+            conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY")?;
             Self::configured(conn)
         }
 
@@ -503,7 +650,6 @@ mod native {
             self
         }
 
-        /// Close the native file.
         pub fn close(self) -> Result<(), CellError> {
             self.conn.close().map_err(|(_conn, error)| error.into())
         }
@@ -572,6 +718,18 @@ mod native {
         }
     }
 
+    impl rusqlite::types::ToSql for SqlValueRef<'_> {
+        fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+            Ok(ToSqlOutput::Borrowed(match self {
+                Self::Null => ValueRef::Null,
+                Self::Integer(v) => ValueRef::Integer(*v),
+                Self::Real(v) => ValueRef::Real(*v),
+                Self::Text(v) => ValueRef::Text(v.as_bytes()),
+                Self::Blob(v) => ValueRef::Blob(v),
+            }))
+        }
+    }
+
     struct StatementCount<'a> {
         #[cfg(feature = "counters")]
         conn: &'a Connection,
@@ -599,6 +757,35 @@ mod native {
                         SqlValue::Integer(_) | SqlValue::Real(_) => 8,
                         SqlValue::Text(t) => u64::try_from(t.len()).unwrap_or(u64::MAX),
                         SqlValue::Blob(b) => u64::try_from(b.len()).unwrap_or(u64::MAX),
+                    })
+                    .fold(0_u64, u64::saturating_add);
+                Self {
+                    conn,
+                    before: conn.total_changes(),
+                    bytes,
+                }
+            }
+            #[cfg(not(feature = "counters"))]
+            Self {
+                _p: std::marker::PhantomData,
+            }
+        }
+        #[inline]
+        #[cfg_attr(
+            not(feature = "counters"),
+            allow(unused_variables, reason = "counting is compiled out")
+        )]
+        fn start_ref(conn: &'a Connection, params: &[SqlValueRef<'_>]) -> Self {
+            #[cfg(feature = "counters")]
+            {
+                norn_ir::counters::bump(norn_ir::counters::Counter::SqlStatements);
+                let bytes = params
+                    .iter()
+                    .map(|v| match v {
+                        SqlValueRef::Null => 0,
+                        SqlValueRef::Integer(_) | SqlValueRef::Real(_) => 8,
+                        SqlValueRef::Text(t) => u64::try_from(t.len()).unwrap_or(u64::MAX),
+                        SqlValueRef::Blob(b) => u64::try_from(b.len()).unwrap_or(u64::MAX),
                     })
                     .fold(0_u64, u64::saturating_add);
                 Self {
@@ -699,9 +886,55 @@ mod native {
                 .execute(rusqlite::params_from_iter(params))?;
             Ok(())
         }
+        fn execute_ref(&self, sql: &str, params: &[SqlValueRef<'_>]) -> Result<(), CellError> {
+            let _c = StatementCount::start_ref(&self.conn, params);
+            validate_bindings_ref(sql, params)?;
+            self.user_sql.store(true, Ordering::Relaxed);
+            let _u = UserSql(&self.user_sql);
+            self.next_statement();
+            self.conn
+                .prepare_cached(sql)?
+                .execute(rusqlite::params_from_iter(params))?;
+            Ok(())
+        }
         fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
             let _c = StatementCount::start(&self.conn, params);
             validate_bindings(sql, params)?;
+            self.user_sql.store(true, Ordering::Relaxed);
+            let _u = UserSql(&self.user_sql);
+            self.next_statement();
+            let mut stmt = self.conn.prepare_cached(sql)?;
+            let width = stmt.column_count();
+            let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+            let mut result = Vec::new();
+            while let Some(row) = rows.next()? {
+                let mut values = Vec::with_capacity(width);
+                for i in 0..width {
+                    let v = match row.get_ref(i)? {
+                        ValueRef::Null => SqlValue::Null,
+                        ValueRef::Integer(v) => SqlValue::Integer(v),
+                        ValueRef::Real(v) => SqlValue::Real(v),
+                        ValueRef::Text(v) => SqlValue::Text(
+                            std::str::from_utf8(v)
+                                .map_err(|e| CellError::Engine(e.to_string()))?
+                                .to_owned(),
+                        ),
+                        ValueRef::Blob(v) => SqlValue::Blob(v.to_vec()),
+                    };
+                    validate_value(&v)?;
+                    values.push(v);
+                }
+                result.push(values);
+            }
+            Ok(result)
+        }
+        fn query_ref(
+            &self,
+            sql: &str,
+            params: &[SqlValueRef<'_>],
+        ) -> Result<Vec<Vec<SqlValue>>, CellError> {
+            let _c = StatementCount::start_ref(&self.conn, params);
+            validate_bindings_ref(sql, params)?;
             self.user_sql.store(true, Ordering::Relaxed);
             let _u = UserSql(&self.user_sql);
             self.next_statement();

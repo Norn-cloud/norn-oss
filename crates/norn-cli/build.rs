@@ -1,7 +1,3 @@
-//! Bundle the canonical foundation packs from `registry/catalog.json` into one
-//! minified embedded JSON artifact array for `--base std`, `--base foundation`,
-//! and `--foundation`.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -24,7 +20,6 @@ const FOUNDATION_PACK_PATHS: &[&str] = &[
 const FOUNDATION_EXTRA_ARTIFACTS: &[&str] =
     &["registry/privacy/artifacts/privacy.markings.entity.json"];
 
-/// Minifies valid JSON losslessly by stripping ASCII whitespace outside string literals.
 fn append_minified_json(src: &str, out: &mut Vec<u8>) {
     let mut in_string = false;
     let mut escaped = false;
@@ -126,8 +121,10 @@ fn main() -> Result<(), String> {
     }
     bundle.push(b']');
 
+    let compressed = zstd::bulk::compress(&bundle, 19)
+        .map_err(|err| format!("compress foundation_artifacts.json: {err}"))?;
     let out_dir =
         PathBuf::from(std::env::var("OUT_DIR").map_err(|err| format!("missing OUT_DIR: {err}"))?);
-    let out_file = out_dir.join("foundation_artifacts.json");
-    fs::write(&out_file, bundle).map_err(|err| format!("{}: {err}", out_file.display()))
+    let out_file = out_dir.join("foundation_artifacts.json.zst");
+    fs::write(&out_file, compressed).map_err(|err| format!("{}: {err}", out_file.display()))
 }

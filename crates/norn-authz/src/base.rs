@@ -1,34 +1,3 @@
-//! The Norn base schema and loading of the projected schema.
-//!
-//! The authorization schema is two Cedar schema fragments composed by
-//! `cedar-policy`:
-//!
-//! - the **base fragment** ([`NORN_BASE_SCHEMA`]), owned here: the structural
-//!   `Norn::Scope` record and `Norn::Role`;
-//! - the **projected fragment**, emitted by `norn-projections` from
-//!   `EntityIR` v2 + `ActionIR`: one entity type per object
-//!   type and one `Norn::Action` per action.
-//!
-//! The projection contract this crate relies on, and the validator enforces
-//! for every compiled policy:
-//!
-//! - the principal type `Norn::Actor` is declared by the projection (so it
-//!   can carry an optional `represents` identity record and inferred trusted
-//!   scalar or set attributes), is a member of `Norn::Role`
-//!   (`entity Actor in [Role]`), and carries `scope: Norn::Scope`;
-//! - an object type `a.b.C` is the Cedar entity type `a::b::C`, and every
-//!   resource type carries `scope: Norn::Scope`;
-//! - an action with id `x` is `Norn::Action::"x"`, applies to principal
-//!   `Norn::Actor`, and its context carries `scope: Norn::Scope`;
-//! - projected ontology link roles are optional `{ type, key }` record
-//!   attributes (sets for many links); host `acted_by` retains actor references.
-//!   The generic schema-only compiler also supports legacy entity link roles.
-//!
-//! A projected fragment that breaks the contract is not rejected on load; a
-//! policy that relies on the missing piece fails admission instead
-//! ([`crate::AuthzCode::PolicyInvalid`], or
-//! [`crate::AuthzCode::SchemaScopeType`] when a `scope` is mistyped).
-
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
@@ -37,16 +6,6 @@ use cedar_policy::{EntityTypeName, Schema, SchemaFragment, Validator};
 use crate::diag::{AuthzCode, AuthzError};
 use crate::narrow::SchemaNarrower;
 
-/// The Norn-owned base Cedar schema fragment (Cedar schema syntax).
-///
-/// `Norn::ScopeWitness` exists only so admission can prove, by strict type
-/// checking, that every `scope` the scope conjunct compares is a
-/// `Norn::Scope` ([`crate::AuthzCode::SchemaScopeType`]); it is never a
-/// principal, resource, or stored entity.
-///
-/// `Norn::Scope` is the kernel's five-dimension scope key: `org` is required,
-/// the rest are optional. Records compare by exact equality, so an absent
-/// dimension matches only an absent dimension; it is never a wildcard.
 pub const NORN_BASE_SCHEMA: &str = "namespace Norn {
   type Scope = {
     org: String,
@@ -63,30 +22,35 @@ pub const NORN_BASE_SCHEMA: &str = "namespace Norn {
 ";
 
 #[derive(Debug)]
-struct AuthzSchemaInner {
+pub(crate) struct RuntimeAuthzSchema {
     schema: Schema,
-    fragments: Vec<SchemaFragment>,
     entity_types: HashMap<String, EntityTypeName>,
+}
+
+impl RuntimeAuthzSchema {
+    pub(crate) fn cedar(&self) -> &Schema {
+        &self.schema
+    }
+
+    pub(crate) fn lookup_entity_type(&self, object_type: &str) -> Option<&EntityTypeName> {
+        self.entity_types.get(object_type)
+    }
+}
+
+#[derive(Debug)]
+struct AuthzSchemaInner {
+    runtime: Arc<RuntimeAuthzSchema>,
+    fragments: Vec<SchemaFragment>,
     narrower: OnceLock<Option<SchemaNarrower>>,
     validator: OnceLock<Validator>,
 }
 
-/// A composed, validated authorization schema: the Norn base fragment plus
-/// one projected fragment.
 #[derive(Debug, Clone)]
 pub struct AuthzSchema {
     inner: Arc<AuthzSchemaInner>,
 }
 
 impl AuthzSchema {
-    /// Load a projected fragment in the Cedar JSON schema format (the
-    /// `norn-projections` output form) and compose it with the base fragment.
-    ///
-    /// # Errors
-    ///
-    /// [`AuthzCode::SchemaParse`] when the fragment does not parse;
-    /// [`AuthzCode::SchemaInvalid`] when the fragments do not compose (an
-    /// undeclared or duplicate type or action).
     pub fn from_projected_json(projected: &str) -> Result<Self, AuthzError> {
         let fragment = SchemaFragment::from_json_str(projected).map_err(|error| {
             AuthzError::one(
@@ -97,29 +61,11 @@ impl AuthzSchema {
         Self::compose(fragment)
     }
 
-    /// Load a projected fragment in the Cedar schema syntax and compose it
-    /// with the base fragment. Any schema warning rejects the fragment.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::from_projected_json`]; a schema warning is
-    /// [`AuthzCode::SchemaInvalid`].
     pub fn from_projected_cedarschema(projected: &str) -> Result<Self, AuthzError> {
         let fragment = parse_cedarschema("projected schema", projected)?;
         Self::compose(fragment)
     }
 
-    /// Validate projected Cedar schema syntax against the Norn base schema
-    /// and serialize the fragment in Cedar's JSON schema format.
-    ///
-    /// This preserves the same fragment that is composed for policy
-    /// admission; callers do not need to implement a second Cedar syntax
-    /// translator.
-    ///
-    /// # Errors
-    ///
-    /// [`AuthzCode::SchemaParse`] for invalid syntax; [`AuthzCode::SchemaInvalid`]
-    /// for warnings, composition failures, or serialization errors.
     pub fn projected_json(projected: &str) -> Result<String, AuthzError> {
         let fragment = parse_cedarschema("projected schema", projected)?;
         Self::compose(fragment.clone())?;
@@ -131,14 +77,6 @@ impl AuthzSchema {
         })
     }
 
-    /// Like [`Self::from_projected_cedarschema`] for several projected
-    /// fragments (Cedar schema syntax) composed together, for example the
-    /// entity projection and a host's system actions. Fragments may share
-    /// namespaces; a type or action declared twice is refused.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::from_projected_cedarschema`].
     pub fn from_projected_cedarschema_fragments(projected: &[&str]) -> Result<Self, AuthzError> {
         let mut fragments = Vec::with_capacity(projected.len());
         for (index, text) in projected.iter().enumerate() {
@@ -171,21 +109,19 @@ impl AuthzSchema {
         }
         Ok(Self {
             inner: Arc::new(AuthzSchemaInner {
-                schema,
+                runtime: Arc::new(RuntimeAuthzSchema {
+                    schema,
+                    entity_types,
+                }),
                 fragments,
-                entity_types,
                 narrower: OnceLock::new(),
                 validator: OnceLock::new(),
             }),
         })
     }
 
-    pub(crate) fn cedar(&self) -> &Schema {
-        &self.inner.schema
-    }
-
-    pub(crate) fn lookup_entity_type(&self, object_type: &str) -> Option<&EntityTypeName> {
-        self.inner.entity_types.get(object_type)
+    pub(crate) fn runtime(&self) -> Arc<RuntimeAuthzSchema> {
+        Arc::clone(&self.inner.runtime)
     }
 
     pub(crate) fn narrower(&self) -> Option<&SchemaNarrower> {
@@ -198,7 +134,7 @@ impl AuthzSchema {
     pub(crate) fn validator(&self) -> &Validator {
         self.inner
             .validator
-            .get_or_init(|| Validator::new(self.inner.schema.clone()))
+            .get_or_init(|| Validator::new(self.inner.runtime.schema.clone()))
     }
 }
 

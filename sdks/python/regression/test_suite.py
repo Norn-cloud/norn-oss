@@ -82,7 +82,6 @@ class Suite(unittest.TestCase):
         self.assertTrue(summary["contracts_passed"])
         self.assertEqual(diagnostics["n"], 400)
 
-        # Re-running with the dispatched invocation reproduces identical result identity.
         _, replay_receipt, _, _ = evaluate_forecast_receipt(
             frame,
             model_bytes,
@@ -146,7 +145,7 @@ class Suite(unittest.TestCase):
         frame["leak"] = frame["y"]
         frame["near"] = frame["y"] * 1.0001 + 0.001
         frame["const"] = 3.0
-        frame.loc[frame.index[:200], "x2"] = np.nan  # a third missing
+        frame.loc[frame.index[:200], "x2"] = np.nan
         checks, plots = assumption_suite(frame, "y", ["x1", "x2", "leak", "near", "const"])
         self.assertEqual(by_test(checks, "target leakage", "leak").statistic, "identical to the target")
         self.assertEqual(by_test(checks, "target leakage", "leak").status, "fail")

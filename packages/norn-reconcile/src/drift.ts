@@ -1,8 +1,3 @@
-/**
- * Live drift detection (`detectDrift`), read-only drift preview (`planDrift`), and
- * two-phase dependency-ordered drift repair (`repairDrift`) with recreated-resource
- * reference re-resolution.
- */
 import { Cause, Data, Deferred, Effect, Option } from "effect"
 import { deepEqual, type BindingEntry } from "./diff.ts"
 import { emitEvent, formatFailureMessage } from "./events.ts"
@@ -21,10 +16,6 @@ import {
   type UpdatedResourceState,
   type UpdatingResourceState,
 } from "./state.ts"
-
-// ---------------------------------------------------------------------------
-// Drift Errors & Result Shapes
-// ---------------------------------------------------------------------------
 
 export class DriftResourceError extends Data.TaggedError("DriftResourceError")<{
   readonly fqn: FQN
@@ -50,6 +41,7 @@ export type DriftAction =
 
 export type DriftSkipReason = "unstable" | "unreadable"
 
+/** Required fields: `fqn`, `resourceType`, `action`. Optional fields: `skip`, `expected`, `actual`, `attr`. */
 export interface DriftEntry {
   readonly fqn: FQN
   readonly resourceType: string
@@ -60,6 +52,7 @@ export interface DriftEntry {
   readonly attr?: Record<string, unknown> | undefined
 }
 
+/** Required fields: `stack`, `stage`, `dryRun`, `entries`, `driftedCount`, `missingCount`, `repairedCount`, `recreatedCount`, `skippedCount`. */
 export interface DriftResult {
   readonly stack: string
   readonly stage: string
@@ -72,6 +65,7 @@ export interface DriftResult {
   readonly skippedCount: number
 }
 
+/** Required fields: `fqn`, `resourceType`, `action`, `drift`. */
 export interface DriftPreviewNode {
   readonly fqn: FQN
   readonly resourceType: string
@@ -83,6 +77,7 @@ export interface DriftPreviewNode {
   }
 }
 
+/** Required fields: `stack`, `stage`, `nodes`, `result`. */
 export interface DriftPreviewPlan {
   readonly stack: string
   readonly stage: string
@@ -90,24 +85,18 @@ export interface DriftPreviewPlan {
   readonly result: DriftResult
 }
 
+/** Required fields: `stack`, `stage`. Optional fields: `only`, `retry`. */
 export interface DriftOptions {
   readonly stack: string
   readonly stage: string
-  /** Optional subset of FQNs to inspect or repair. */
   readonly only?: readonly FQN[] | undefined
-  /** Retry policy for transient provider calls. */
   readonly retry?: DeployRetryOptions | false | undefined
 }
-
-// ---------------------------------------------------------------------------
-// Internal observation & reference re-resolution helpers
-// ---------------------------------------------------------------------------
 
 interface PendingRepair {
   readonly fqn: FQN
   readonly state: CreatedResourceState | UpdatedResourceState
   readonly provider: AnyProviderService
-  /** `undefined` means missing in cloud (needs Phase 2a bare recreate). */
   readonly live: Record<string, unknown> | undefined
 }
 
@@ -201,10 +190,6 @@ function resolvePersistedReferences(
   return Effect.succeed({ props: nextProps, bindings: nextBindings })
 }
 
-// ---------------------------------------------------------------------------
-// Core Drift Runner
-// ---------------------------------------------------------------------------
-
 function runDrift(
   options: DriftOptions,
   dryRun: boolean,
@@ -233,9 +218,6 @@ function runDrift(
     const pending = new Map<FQN, PendingRepair>()
     const failures: Cause.Cause<unknown>[] = []
 
-    // -----------------------------------------------------------------------
-    // Phase 1: Concurrent Live Observation
-    // -----------------------------------------------------------------------
     yield* Effect.forEach(
       loaded,
       ([fqn, row]) => {
@@ -265,7 +247,6 @@ function runDrift(
 
     function observeSingle(old: ResourceState): Effect.Effect<void, unknown> {
       return Effect.gen(function* () {
-        // Gate 1: unstable status -> skipped
         if (old.status !== "created" && old.status !== "updated") {
           entries[old.fqn] = {
             fqn: old.fqn,
@@ -285,7 +266,6 @@ function runDrift(
         allLoadedResources.set(old.fqn, old)
         allLoadedProviders.set(old.fqn, provider)
 
-        // Gate 2: missing provider.read -> skipped
         if (provider.read === undefined) {
           entries[old.fqn] = {
             fqn: old.fqn,
@@ -352,7 +332,6 @@ function runDrift(
           return
         }
 
-        // Strip `Unowned` brand so tag/metadata drift surfaces via deepEqual and repairs normally
         const live = stripUnowned(observed)
         if (deepEqual(live, old.attr)) {
           entries[old.fqn] = {
@@ -398,11 +377,7 @@ function runDrift(
       })
     }
 
-    // -----------------------------------------------------------------------
-    // Phase 2: Two-Phase Dependency-Ordered Repair (only when !dryRun)
-    // -----------------------------------------------------------------------
     if (!dryRun && pending.size > 0) {
-      // Build upstream DAG among pending repairs from persisted `downstream`
       const upstream = new Map<FQN, Set<FQN>>()
       for (const fqn of pending.keys()) {
         upstream.set(fqn, new Set())
@@ -415,7 +390,6 @@ function runDrift(
         }
       }
 
-      // Break historical cycles within pending repairs
       const cycleMembers = findCycleMembers(upstream)
       for (const [node, deps] of upstream) {
         if (!cycleMembers.has(node)) continue
@@ -516,7 +490,6 @@ function runDrift(
         .map((item) => item.fqn)
       const rebindMap = new Map<FQN, { readonly attr: Record<string, unknown>; readonly props: unknown }>()
 
-      // Phase 2a: Bare recreate missing resources (bindings: [], reusing persisted instanceId)
       if (recreateFqns.length > 0) {
         yield* inDependencyOrder(recreateFqns, (fqn) =>
           Effect.gen(function* () {
@@ -575,8 +548,6 @@ function runDrift(
                 status: "created",
               })
             } else {
-              // Persist an intermediate `updating` checkpoint retaining `old.bindings`
-              // so a crash or Phase 2b failure never permanently erases bindings.
               const pendingRebindCheckpoint: UpdatingResourceState = {
                 kind: "resource",
                 status: "updating",
@@ -609,8 +580,6 @@ function runDrift(
         )
       }
 
-      // Enqueue any undrifted downstream consumers whose referenced upstream changed in Phase 2a
-      // so direct refs are patched and stale computed refs raise `DriftStaleReferenceError`.
       const enqueueImpactedConsumers = (): readonly FQN[] => {
         const added: FQN[] = []
         const referencesChanged = (row: CreatedResourceState | UpdatedResourceState): boolean => {
@@ -644,7 +613,6 @@ function runDrift(
             provider: prov,
             live: existingEntry?.actual ?? row.attr,
           })
-          // Wire upstream edges for newly enqueued consumers
           const deps = upstream.get(consumerFqn) ?? new Set<FQN>()
           for (const [upFqn, upItem] of pending) {
             if (upFqn !== consumerFqn && upItem.state.downstream.includes(consumerFqn)) {
@@ -659,7 +627,6 @@ function runDrift(
 
       enqueueImpactedConsumers()
 
-      // Phase 2b: Reconcile drifted resources + rebind recreated resources + impacted consumers
       const processedPhase2b = new Set<FQN>()
       while (true) {
         const phase2bFqns = [
@@ -744,7 +711,6 @@ function runDrift(
           }),
         )
 
-        // Check if Phase 2b attr updates transitively impacted further undrifted consumers
         const newlyAdded = enqueueImpactedConsumers()
         if (newlyAdded.length === 0) break
       }
@@ -782,14 +748,12 @@ function runDrift(
   })
 }
 
-/** Strictly read-only drift detection; never mutates cloud resources or persisted state. */
 export function detectDrift(
   options: DriftOptions,
 ): Effect.Effect<DriftResult, unknown, StateStore | ProviderRegistry> {
   return runDrift(options, true).pipe(Effect.provide(StateAccessLayer("read-only")))
 }
 
-/** Observe live cloud state and project drift onto a preview plan (strictly read-only). */
 export function planDrift(
   options: DriftOptions,
 ): Effect.Effect<DriftPreviewPlan, unknown, StateStore | ProviderRegistry> {
@@ -824,10 +788,6 @@ export function planDrift(
   )
 }
 
-/**
- * Observe live cloud state and reconcile drifted or missing resources back to their
- * last-deployed desired state using two-phase recreate/rebind and reference patching.
- */
 export function repairDrift(
   options: DriftOptions,
 ): Effect.Effect<DriftResult, unknown, StateStore | ProviderRegistry> {
