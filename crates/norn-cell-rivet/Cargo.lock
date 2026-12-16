@@ -2148,6 +2148,7 @@ dependencies = [
  "flate2",
  "http",
  "norn-api",
+ "norn-canonical",
  "norn-cell",
  "rivetkit",
  "serde",

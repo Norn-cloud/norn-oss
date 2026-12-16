@@ -578,7 +578,7 @@ async fn search_rejects_unqueryable_world_and_reclaims_replaced_segments() -> Re
     store
         .put_create(
             &format!("pending/{}", service.manifest_key()),
-            serde_json::to_vec(&[orphan])?,
+            norn_canonical::canonical_json_of(&[orphan])?,
         )
         .await?;
     service.index_segment(&request).await?;

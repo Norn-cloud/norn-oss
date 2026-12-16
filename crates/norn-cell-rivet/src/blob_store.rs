@@ -909,8 +909,8 @@ pub(crate) async fn plan_cleanup(
     paths: &[String],
 ) -> Result<(), BlobError> {
     if !paths.is_empty() {
-        let bytes =
-            serde_json::to_vec(paths).map_err(|err| BlobError::Internal(err.to_string()))?;
+        let bytes = norn_canonical::canonical_json_of(paths)
+            .map_err(|err| BlobError::Internal(err.to_string()))?;
         store
             .put_create(&format!("pending/{manifest}"), bytes)
             .await?;
