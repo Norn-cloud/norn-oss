@@ -1207,8 +1207,6 @@ impl<'a> Machine<'a> {
         let limits = norn_ir::ValueLimits::DEFAULT;
         let too_long = || fault(binding.id, TrapKind::ListTooLong.into());
 
-        // O(1)-amortized append-only fast path: move `lhs` in-place when it is
-        // dead after this op and its existing elements already conform to `elem`.
         if lhs_last_use
             && lhs_same_elem
             && lhs != rhs

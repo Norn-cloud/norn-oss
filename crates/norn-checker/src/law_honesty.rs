@@ -104,7 +104,6 @@ impl LawReceiptEntry {
 /// `artifacts` in deterministic order by `(artifact_id, law_id)`.
 #[must_use]
 pub fn classify_law_honesty(artifacts: &[ArtifactEnvelope]) -> Vec<LawReceiptEntry> {
-    // norn-guard: allow-stub-boundary-arg
     classify_law_honesty_with_evidence(artifacts, &BTreeMap::new())
 }
 

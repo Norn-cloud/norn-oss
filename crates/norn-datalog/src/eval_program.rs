@@ -418,7 +418,6 @@ impl Engine<'_> {
                 }
             } else {
                 for (_, plan) in &rule.delta_plans {
-                    // Position 0 scans the delta table directly; only index positions 1..
                     for atom in plan.atoms.iter().skip(1) {
                         if let Some(table) = self.tables.get(atom.rel_id) {
                             self.indexes.ensure_for_atom(atom, table, universe);

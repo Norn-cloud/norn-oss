@@ -140,7 +140,6 @@ export const OrderLine = Norn.type({
   name: "canon.OrderLine", title: "Order-line commitment", version: "0.1.0", implements: [Commitment],
   properties: Schema.Struct({
     status: Schema.Literals(["requested", "promised", "fulfilled", "cancelled", "breached"]),
-    // An ordered quantity is a flow: additive across lines and over due_at.
     due_at: Norn.ref("iso8601.timestamp"), quantity: Norn.ref("core.quantity", { additivity: { kind: "additive" }, unitSource: ["unit", "currency"] }),
     unit: Schema.NullOr(Norn.ref("ucum.unit_code")), currency: Schema.NullOr(Norn.ref("core.code")),
   }),
@@ -154,7 +153,6 @@ export const Delivery = Norn.type({
   name: "canon.Delivery", title: "Delivery observation", version: "0.1.0", implements: [EconomicEvent],
   properties: Schema.Struct({
     action: Schema.Literals(["transfer_ownership", "transfer_custody", "consume", "produce"]),
-    // A delivered quantity is a flow: additive across events and over occurred_at.
     occurred_at: Norn.ref("iso8601.timestamp"), quantity: Norn.ref("core.quantity", { additivity: { kind: "additive" }, unitSource: ["unit", "currency"] }),
     unit: Schema.NullOr(Norn.ref("ucum.unit_code")), currency: Schema.NullOr(Norn.ref("core.code")),
   }),

@@ -564,9 +564,6 @@ fn check_answerable_input_schema() -> JsonObject {
         ]))
     };
 
-    // Note: `callerClearance` is intentionally excluded from the untrusted
-    // caller input schema; hosts must fill `PRIVACY-4` clearance exclusively
-    // from the authenticated session principal.
     let input_properties = JsonObject::from([
         (
             "objectTypes".to_owned(),

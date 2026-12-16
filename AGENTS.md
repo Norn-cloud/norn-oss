@@ -9,4 +9,5 @@ Use [DESIGN.md](DESIGN.md) for UI boundaries, the [authoring handbook](docs/auth
 - Use `RUSTUP_TOOLCHAIN=1.100.0`. After dependency changes run `bun scripts/ci/moon-crates.ts`. `norn-gate registry boundaries` lists each crate's allowed dependencies.
 - Before pushing run `norn-gate check` (guards, locks, name-gate, Verus, Spock, cargo; pass `--no-proofs` or `--no-cargo` to opt out). Keep guards intact and restrict ambient environment reads to `norn-gate registry laws`.
 - PR CI runs Verus proofs, Spock specs, and fast deterministic checks; nightly/release runs `insta` snapshots, Hegel PBT, and VOPR/DPOR/model simulation. Report checked proofs, exhaustive finite checks, structural checks, runtime enforcement, samples and unknowns separately.
+- Keep first-party source and tests free of ordinary comments, including trailing and block comments. Preserve API docs, executable examples, generated metadata and literal test inputs. Do not turn narration into documentation or add suppression markers. Run the repository’s non-doc-comments guard.
 - Keep internal names out of tracked files, commits and pull requests.

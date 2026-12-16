@@ -1195,9 +1195,7 @@ mod tests {
             parse_oidc_discovery("https://idp.example.com", valid).as_deref(),
             Ok("https://idp.example.com/.well-known/jwks.json")
         );
-        // Trailing slash mismatch must fail exact issuer equality.
         assert!(parse_oidc_discovery("https://idp.example.com/", valid).is_err());
-        // Non-loopback HTTP jwks_uri must be rejected.
         let insecure_jwks =
             r#"{"issuer":"https://idp.example.com","jwks_uri":"http://idp.example.com/jwks.json"}"#;
         assert!(parse_oidc_discovery("https://idp.example.com", insecure_jwks).is_err());

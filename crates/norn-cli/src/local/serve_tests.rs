@@ -1137,7 +1137,6 @@ fn serve_live_websocket_does_not_apply_jwt_expiry_to_dotted_static_token() {
         .map_err(boot_err)
         .unwrap();
 
-    // Contains two `.` separators with middle segment decoding to `{"exp":1}` (1970).
     let dotted_static = "aaa.eyJleHAiOjF9.bbb";
     let tok_path = write_owner_only(&scratch, "token", &format!("{dotted_static}\n"));
     let scope = local_scope("org_demo", "dev");

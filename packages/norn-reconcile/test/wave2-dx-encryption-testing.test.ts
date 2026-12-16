@@ -64,10 +64,6 @@ import {
   type StackSpec,
 } from "../src/index.ts"
 
-// ---------------------------------------------------------------------------
-// Test helper: Stateful in-memory cloud provider supporting CRUD, diff, read, lookup
-// ---------------------------------------------------------------------------
-
 interface KvProps {
   readonly name: string
   readonly tier?: string | undefined
@@ -168,10 +164,6 @@ function makeKvCloudProvider(options?: {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 1. Core Hardening Fixes (Bound Ref Tracking, Actor Interrupt Safety, __proto__)
-// ---------------------------------------------------------------------------
-
 describe("core hardening fixes", () => {
   test("plan.ts records bound same-stack refOutput refs so repairDrift patches recreated upstream IDs", async () => {
     const kv = makeKvCloudProvider()
@@ -211,7 +203,6 @@ describe("core hardening fixes", () => {
     const originalDbId = (res.outputs.db as KvAttr).id
     expect((res.outputs.api as KvAttr).refId).toBe(originalDbId)
 
-    // Verify refs were recorded from bound props & bindings
     const snapBefore = await Effect.runPromise(mem.snapshot({ stack: "app", stage: "prod" }))
     const apiRow = snapBefore.get("api") as ResourceState
     expect(apiRow.refs?.props?.length).toBe(1)
@@ -228,7 +219,6 @@ describe("core hardening fixes", () => {
       computed: false,
     })
 
-    // Simulate out-of-band deletion of `db` in cloud and repairDrift
     kv.cloud.delete(originalDbId)
     const drift = await Effect.runPromise(
       repairDrift({ stack: "app", stage: "prod", retry: false }).pipe(Effect.provide(layer)),
@@ -272,7 +262,6 @@ describe("core hardening fixes", () => {
     expect(afterInterrupt.currentOp).toBeUndefined()
     expect(afterInterrupt.totalRuns).toBe(1)
 
-    // Subsequent apply works cleanly on a fast provider
     const fastKv = makeKvCloudProvider()
     const fastLayer = Layer.merge(mem.layer, ProviderRegistryLayer([fastKv.provider]))
     const nextRes = await Effect.runPromise(
@@ -280,7 +269,6 @@ describe("core hardening fixes", () => {
     )
     expect(nextRes.result.outputs.r1).toBeDefined()
 
-    // Performer fail-closed default branch
     const performer = createReconcilePerformer({
       id: "perf-test",
       version: "1.0.0",
@@ -340,10 +328,6 @@ describe("core hardening fixes", () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// 2. Wave 2a: Rich Output<A> Algebra
-// ---------------------------------------------------------------------------
-
 describe("Wave 2a: Rich Output<A> algebra (Proxy, interpolate, flatMap, effectOutput, stackOutputRef, lookupOutput)", () => {
   test("outputProxy chaining, interpolate tagged template, flatMapOutput dynamic dep, effectOutput/mapEffectOutput + ArtifactStore memo", async () => {
     const kv = makeKvCloudProvider()
@@ -358,7 +342,6 @@ describe("Wave 2a: Rich Output<A> algebra (Proxy, interpolate, flatMap, effectOu
     const primaryProxy = outputProxy<KvAttr>(resourceOutput<KvAttr>("target-a"))
     const secondaryProxy = outputProxy<KvAttr>(resourceOutput<KvAttr>("target-b"))
 
-    // Proxy must not look like a Promise when resolved
     const resolvedProxy = await Promise.resolve(dbProxy.endpoint.host)
     expect(resolvedProxy.kind).toBe("prop")
     expect(resolvedProxy.key).toBe("host")
@@ -383,7 +366,6 @@ describe("Wave 2a: Rich Output<A> algebra (Proxy, interpolate, flatMap, effectOu
 
     const apiUrl = interpolate`https://${dbProxy.endpoint.host}:${dbProxy.endpoint.port}/api?h=${bundleHash.hash}`
 
-    // Dynamic flatMap selects target-a vs target-b based on db's created tier
     const dynamicTargetId = flatMapOutput(dbProxy.tier, (tier) =>
       tier === "pro" ? primaryProxy.id : secondaryProxy.id,
     )
@@ -428,7 +410,6 @@ describe("Wave 2a: Rich Output<A> algebra (Proxy, interpolate, flatMap, effectOu
       }).pipe(Effect.provide(layer)),
     )
 
-    // ArtifactStore memo guarantees bundleHash ran ONCE across svc1, svc2, plan & apply!
     expect(buildRuns).toBe(1)
     expect(mapEffectRuns).toBe(1)
     expect((applied.outputs.svc1 as KvAttr).url).toBe("https://mydb.internal:5432/api?h=sha256:bundle-1")
@@ -440,7 +421,6 @@ describe("Wave 2a: Rich Output<A> algebra (Proxy, interpolate, flatMap, effectOu
       dynamicTargetId: (applied.outputs["target-a"] as KvAttr).id,
     })
 
-    // Second deploy (same ArtifactStore cleared) with tier changed -> mapEffectOutput re-runs and flatMap picks target-b
     await Effect.runPromise(artifacts.store.clear)
     const spec2 = {
       ...spec,
@@ -463,7 +443,6 @@ describe("Wave 2a: Rich Output<A> algebra (Proxy, interpolate, flatMap, effectOu
     const mem = await Effect.runPromise(makeInMemoryStateStore)
     const layer = Layer.merge(mem.layer, ProviderRegistryLayer([kv.provider]))
 
-    // 1. Deploy upstream `network` stack with stack output
     const netSpec = {
       stack: "network",
       stage: "prod",
@@ -481,7 +460,6 @@ describe("Wave 2a: Rich Output<A> algebra (Proxy, interpolate, flatMap, effectOu
     )
     const vpcId = (netResult.outputs.vpc as KvAttr).id
 
-    // 2. Deploy downstream `compute` stack reading `stackOutputRef("network")`
     const netOut = stackOutputRef<{ readonly vpcId: string; readonly host: string }>("network")
     const computeSpec = {
       stack: "compute",
@@ -507,7 +485,6 @@ describe("Wave 2a: Rich Output<A> algebra (Proxy, interpolate, flatMap, effectOu
     expect((computeResult.outputs.worker as KvAttr).refId).toBe(vpcId)
     expect((computeResult.outputs.worker as KvAttr).url).toBe("https://core-vpc.internal/worker")
 
-    // 3. Missing stack output fails cleanly with InvalidReferenceError
     const missingExit = await Effect.runPromise(
       Effect.exit(
         makePlan({
@@ -546,7 +523,6 @@ describe("Wave 2a: Rich Output<A> algebra (Proxy, interpolate, flatMap, effectOu
     const mem = await Effect.runPromise(makeInMemoryStateStore)
     const layer = Layer.merge(mem.layer, ProviderRegistryLayer([kv.provider]))
 
-    // 1. External unmanaged resource lookup succeeds and is memoized across consumers
     const ext = lookupOutput<KvAttr>("kv:store", { name: "shared-legacy" })
     const spec = {
       stack: "app",
@@ -567,7 +543,6 @@ describe("Wave 2a: Rich Output<A> algebra (Proxy, interpolate, flatMap, effectOu
     expect((res.outputs.c2 as KvAttr).refId).toBe("ext-99")
     expect(kv.getLookupCount()).toBe(1)
 
-    // 2. Lookup targeting a resource already managed by this stack fails with LookupOfManagedResourceError
     const managedLookupExit = await Effect.runPromise(
       Effect.exit(
         makePlan({
@@ -594,7 +569,6 @@ describe("Wave 2a: Rich Output<A> algebra (Proxy, interpolate, flatMap, effectOu
       expect(err.fqn).toBe("managed")
     }
 
-    // 3. Lookup targeting nonexistent resource fails with LookupNotFoundError
     const notFoundExit = await Effect.runPromise(
       Effect.exit(
         makePlan({
@@ -621,10 +595,6 @@ describe("Wave 2a: Rich Output<A> algebra (Proxy, interpolate, flatMap, effectOu
   })
 })
 
-// ---------------------------------------------------------------------------
-// 3. Wave 2b: Client-Side StateEncryption & Stage-Aware Secrets ConfigProvider
-// ---------------------------------------------------------------------------
-
 describe("Wave 2b: Client-side WebCrypto StateEncryption & stage-aware Secrets ConfigProvider", () => {
   test("encrypts Redacted values with AES-256-GCM and performs lazy noop migration on toggle ON -> rotate -> toggle OFF", async () => {
     const kv = makeKvCloudProvider()
@@ -644,7 +614,6 @@ describe("Wave 2b: Client-side WebCrypto StateEncryption & stage-aware Secrets C
       ],
     }
 
-    // Phase 1: Deploy WITHOUT encryption (persists PlaintextRedactedEnvelope)
     const plainStore = withStateEncryption(mem.store, undefined)
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -657,7 +626,6 @@ describe("Wave 2b: Client-side WebCrypto StateEncryption & stage-aware Secrets C
     const rawAfterPlain = (await Effect.runPromise(mem.snapshot(scope))).get("db") as ResourceState
     expect(isPlaintextRedactedEnvelope((rawAfterPlain.props as Record<string, unknown>).secret)).toBe(true)
 
-    // Phase 2: Toggle encryption ON -> plan is NOOP, apply lazily encrypts row WITHOUT calling provider.reconcile!
     const encLayerV1 = PassphraseEncryptionLayer("passphrase-v1", { keyId: "k1", iterations: 1000 })
     const encryptedStoreLayerV1 = withEncryptedStateStoreLayer(mem.layer).pipe(Layer.provide(encLayerV1))
 
@@ -670,7 +638,7 @@ describe("Wave 2b: Client-side WebCrypto StateEncryption & stage-aware Secrets C
       }).pipe(Effect.provide(Layer.merge(encryptedStoreLayerV1, providerLayer))),
     )
     expect(planV1.resources.db?.action).toBe("noop")
-    expect(kv.getReconcileCount()).toBe(1) // ZERO cloud reconcile calls!
+    expect(kv.getReconcileCount()).toBe(1)
 
     const rawAfterEncV1 = (await Effect.runPromise(mem.snapshot(scope))).get("db") as ResourceState
     const envV1 = (rawAfterEncV1.props as Record<string, unknown>).secret
@@ -681,13 +649,11 @@ describe("Wave 2b: Client-side WebCrypto StateEncryption & stage-aware Secrets C
       expect(JSON.stringify(rawAfterEncV1)).not.toContain("sk_live_super_secret_token")
     }
 
-    // Verify wrong passphrase fails cleanly
     const wrongEnc = await Effect.runPromise(makePassphraseEncryption("wrong-pass", { iterations: 1000 }))
     const wrongStore = withStateEncryption(mem.store, wrongEnc)
     const wrongExit = await Effect.runPromise(Effect.exit(wrongStore.get({ ...scope, fqn: "db" })))
     expect(Exit.isFailure(wrongExit)).toBe(true)
 
-    // Phase 3: Rotate key to k2 with fallbackPassphrases -> noop apply re-encrypts under k2 without reconcile!
     const encV2 = await Effect.runPromise(
       makePassphraseEncryption("passphrase-v2", {
         keyId: "k2",
@@ -712,7 +678,6 @@ describe("Wave 2b: Client-side WebCrypto StateEncryption & stage-aware Secrets C
       expect(envV2.keyId).toBe("k2")
     }
 
-    // Phase 4: Toggle encryption OFF (`mode: "decrypt-only"`) -> noop apply lazily migrates back to plaintext!
     const decryptOnly = await Effect.runPromise(
       makePassphraseEncryption("passphrase-v2", { mode: "decrypt-only", iterations: 1000 }),
     )
@@ -779,7 +744,6 @@ describe("Wave 2b: Client-side WebCrypto StateEncryption & stage-aware Secrets C
       ext: "from-env-fallback",
     })
 
-    // Stage `staging` falls back to defaults for STRIPE_KEY
     const stagingLayer = Secrets.layer({
       stage: "staging",
       secrets: {
@@ -795,10 +759,6 @@ describe("Wave 2b: Client-side WebCrypto StateEncryption & stage-aware Secrets C
     expect(stagingStripe).toBe("sk_test_default")
   })
 })
-
-// ---------------------------------------------------------------------------
-// 4. Wave 2c: Ergonomic Effect Builders & ProviderLayer.dual
-// ---------------------------------------------------------------------------
 
 describe("Wave 2c: Namespace, defineStack/declareResource/declareAction(Captures), ProviderLayer.dual, physicalName, defineBinding", () => {
   test("Namespace auto-prefixes nested resources/actions, Captures hashes reactive action inputs, and defineBinding wires deploy + runtime + CapabilityGraph", async () => {
@@ -905,7 +865,6 @@ describe("Wave 2c: Namespace, defineStack/declareResource/declareAction(Captures
       tier: "standard",
     })
 
-    // Re-applying with identical captures skips action (cached!)
     await Effect.runPromise(
       Effect.gen(function* () {
         const plan = yield* makePlan(defined1.spec)
@@ -915,7 +874,6 @@ describe("Wave 2c: Namespace, defineStack/declareResource/declareAction(Captures
     )
     expect(migrateCalls).toBe(1)
 
-    // Updating captured upstream tier triggers action re-run!
     const defined2 = await Effect.runPromise(buildStack("enterprise"))
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -925,7 +883,6 @@ describe("Wave 2c: Namespace, defineStack/declareResource/declareAction(Captures
     )
     expect(migrateCalls).toBe(2)
 
-    // Runtime BindingService invocation: default runtime vs overridden BindingService layer
     const targetRef = { fqn: "org/billing/ledger", attr: { id: "kv-1" } }
     const defaultCall = await Effect.runPromise(kvReadBinding.call(targetRef, { key: "k1" }))
     expect(defaultCall).toBe("default-runtime:org/billing/ledger:k1")
@@ -1000,12 +957,10 @@ describe("Wave 2c: Namespace, defineStack/declareResource/declareAction(Captures
       }).pipe(Effect.provide(localLayer)),
     )
 
-    // Local factory ran ONCE across both resources; live factory NEVER initialized!
     expect(localInits).toBe(1)
     expect(liveInits).toBe(0)
     expect((applied.outputs.a as { readonly mode: string }).mode).toBe("local")
 
-    // physicalName determinism, rotation on instanceId, truncation bound, namespace isolation
     const n1 = physicalName({ stack: "my-app", stage: "prod", fqn: "billing/ledger", instanceId: "inst-1" })
     const n1Repeat = physicalName({ stack: "my-app", stage: "prod", fqn: "billing/ledger", instanceId: "inst-1" })
     const n2 = physicalName({ stack: "my-app", stage: "prod", fqn: "billing/ledger", instanceId: "inst-2" })
@@ -1030,10 +985,6 @@ describe("Wave 2c: Namespace, defineStack/declareResource/declareAction(Captures
     expect(longA).toMatch(/^[a-z0-9-]+$/)
   })
 })
-
-// ---------------------------------------------------------------------------
-// 5. Wave 2d: Provider Integration Test Harness & Crash Simulator
-// ---------------------------------------------------------------------------
 
 describe("Wave 2d: withScratchStack, createTestHarness, worktree stage naming, and deterministic checkpoint crash simulator", () => {
   test("makeWorktreeStageName is deterministic under Random.withSeed and isolated across worktrees", async () => {
@@ -1070,7 +1021,6 @@ describe("Wave 2d: withScratchStack, createTestHarness, worktree stage naming, a
 
     let capturedScope: { readonly stack: string; readonly stage: string } | undefined = undefined
 
-    // 1. Success path auto-destroys remaining resources on exit
     await Effect.runPromise(
       harness.withScratchStack(
         (scratch) =>
@@ -1091,7 +1041,6 @@ describe("Wave 2d: withScratchStack, createTestHarness, worktree stage naming, a
       expect(remaining.size).toBe(0)
     }
 
-    // 2. Failure path ALSO auto-destroys without masking the primary error
     const failExit = await Effect.runPromise(
       Effect.exit(
         harness.withScratchStack(
@@ -1113,7 +1062,6 @@ describe("Wave 2d: withScratchStack, createTestHarness, worktree stage naming, a
     }
     expect(kv.cloud.size).toBe(0)
 
-    // 3. Per-scratch Semaphore prevents overlapping apply & teardown destroy during interruption/timeout
     const overlapLog: string[] = []
     let activeMutations = 0
     let maxConcurrentMutations = 0
@@ -1150,13 +1098,11 @@ describe("Wave 2d: withScratchStack, createTestHarness, worktree stage naming, a
     )
     await Effect.runPromise(Deferred.await(applyEntered))
 
-    // Interrupt while reconcile is inside uninterruptible section, then release apply
     const interruptFiber = Effect.runFork(Fiber.interrupt(racingFiber))
     await Effect.runPromise(Effect.sleep(Duration.millis(15)))
     await Effect.runPromise(Deferred.succeed(releaseApply, undefined))
     await Effect.runPromise(Fiber.join(interruptFiber))
 
-    // Semaphore ensured teardown delete NEVER overlapped with reconcile!
     expect(maxConcurrentMutations).toBe(1)
     expect(overlapLog[0]).toBe("reconcile:start")
     expect(overlapLog[1]).toBe("reconcile:end")
@@ -1166,7 +1112,6 @@ describe("Wave 2d: withScratchStack, createTestHarness, worktree stage naming, a
   test("simulateCheckpointCrashes deterministically crashes and recovers across creating, created, updating, updated, replacing, replaced, deleting, and deleted", async () => {
     const scope = { stack: "sim", stage: "test" }
 
-    // A. Create transitions: creating -> created
     const createReport = await Effect.runPromise(
       simulateCheckpointCrashes({
         ...scope,
@@ -1188,7 +1133,6 @@ describe("Wave 2d: withScratchStack, createTestHarness, worktree stage naming, a
     expect(createReport.observedStatuses).toContain("creating")
     expect(createReport.observedStatuses).toContain("created")
 
-    // B. Update transitions: updating -> updated
     const updateReport = await Effect.runPromise(
       simulateCheckpointCrashes({
         ...scope,
@@ -1221,7 +1165,6 @@ describe("Wave 2d: withScratchStack, createTestHarness, worktree stage naming, a
     expect(updateReport.observedStatuses).toContain("updating")
     expect(updateReport.observedStatuses).toContain("updated")
 
-    // C. Create-first Replace transitions: replacing -> replaced -> created (after GC)
     const replaceReport = await Effect.runPromise(
       simulateCheckpointCrashes({
         ...scope,
@@ -1262,7 +1205,6 @@ describe("Wave 2d: withScratchStack, createTestHarness, worktree stage naming, a
     expect(replaceReport.observedStatuses).toContain("replaced")
     expect(replaceReport.observedStatuses).toContain("created")
 
-    // D. Destroy transitions: deleting -> deleted
     const destroyReport = await Effect.runPromise(
       simulateCheckpointCrashes({
         ...scope,
@@ -1292,7 +1234,6 @@ describe("Wave 2d: withScratchStack, createTestHarness, worktree stage naming, a
     expect(destroyReport.observedStatuses).toContain("deleting")
     expect(destroyReport.observedStatuses).toContain("deleted")
 
-    // Confirm every single ResourceStatus across all 7 states was exercised!
     const allObserved = new Set([
       ...createReport.observedStatuses,
       ...updateReport.observedStatuses,
@@ -1313,10 +1254,6 @@ describe("Wave 2d: withScratchStack, createTestHarness, worktree stage naming, a
     }
   })
 })
-
-// ---------------------------------------------------------------------------
-// 6. Security, Concurrency, Cycle, Lookup, Proxy & Polish Regression Suite
-// ---------------------------------------------------------------------------
 
 describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, cycles, lookup, proxy & polish", () => {
   test("Blocking #1: GCM AAD binds header metadata and scope — cross-row, cross-stage, cross-stack, cross-output, cross-secret-key, and tampered-keyId swaps fail with StateEncryptionError", async () => {
@@ -1362,7 +1299,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       }
     }
 
-    // 1. Cross-row swap within same stack/stage
     await Effect.runPromise(
       mem.seed(prodScope, [
         {
@@ -1375,19 +1311,16 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       await Effect.runPromise(Effect.exit(store.get({ ...prodScope, fqn: "dbB" }))),
     )
 
-    // 2. Cross-stage swap (prod -> dev)
     await Effect.runPromise(mem.seed(devScope, [rawRowA]))
     expectEncryptionFailure(
       await Effect.runPromise(Effect.exit(store.get({ ...devScope, fqn: "dbA" }))),
     )
 
-    // 3. Cross-stack swap (app -> other)
     await Effect.runPromise(mem.seed(otherStackScope, [rawRowA]))
     expectEncryptionFailure(
       await Effect.runPromise(Effect.exit(store.get({ ...otherStackScope, fqn: "dbA" }))),
     )
 
-    // 4. Tampered keyId fails GCM authentication
     const tamperedKeyId: EncryptedEnvelope = { ...envA, keyId: "k-tampered" }
     const removedKeyId: EncryptedEnvelope = {
       __nornEncrypted: envA.__nornEncrypted,
@@ -1401,10 +1334,8 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     const rowCtxA = rowEncryptionContext({ ...prodScope, fqn: "dbA" })
     expectEncryptionFailure(await Effect.runPromise(Effect.exit(enc.decrypt(tamperedKeyId, rowCtxA))))
     expectEncryptionFailure(await Effect.runPromise(Effect.exit(enc.decrypt(removedKeyId, rowCtxA))))
-    // Genuine context + untouched header succeeds
     expect(await Effect.runPromise(enc.decrypt(envA, rowCtxA))).toBe("secret-A")
 
-    // 5. Output key & stage swap fails
     await Effect.runPromise(
       store.setOutput({
         ...prodScope,
@@ -1414,23 +1345,19 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     const rawOut = (await Effect.runPromise(mem.store.getOutput(prodScope))) as Record<string, EncryptedEnvelope>
     const apiEnv = rawOut.apiKey!
     expect(isEncryptedEnvelope(apiEnv)).toBe(true)
-    // Transplant output.apiKey into output.dbPass
     await Effect.runPromise(
       mem.store.setOutput({ ...prodScope, value: { apiKey: apiEnv, dbPass: apiEnv } }),
     )
     expectEncryptionFailure(await Effect.runPromise(Effect.exit(store.getOutput(prodScope))))
-    // Direct output context mismatch
     expectEncryptionFailure(
       await Effect.runPromise(
         Effect.exit(enc.decrypt(apiEnv, outputEncryptionContext({ ...devScope, key: "apiKey" }))),
       ),
     )
 
-    // 6. Secrets cross-stage and cross-key ciphertext swaps fail with StateEncryptionError
     const prodApiEnv = await Effect.runPromise(
       Secrets.encrypt(enc, { stage: "prod", key: "API_TOKEN", value: "prod-only-token" }),
     )
-    // Swap prod -> dev
     const devSwapLayer = Secrets.layer({
       stage: "dev",
       encryption: enc,
@@ -1439,7 +1366,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     expectEncryptionFailure(
       await Effect.runPromise(Effect.exit(Secrets.string("API_TOKEN").pipe(Effect.provide(devSwapLayer)))),
     )
-    // Swap API_TOKEN -> OTHER_TOKEN within prod
     const keySwapLayer = Secrets.layer({
       stage: "prod",
       encryption: enc,
@@ -1450,7 +1376,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
         Effect.exit(Secrets.string("OTHER_TOKEN").pipe(Effect.provide(keySwapLayer))),
       ),
     )
-    // Direct secretEncryptionContext check
     expectEncryptionFailure(
       await Effect.runPromise(
         Effect.exit(
@@ -1476,7 +1401,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       ],
     }
 
-    // 1. Encrypt under pass-1 with NO keyId
     const enc1 = await Effect.runPromise(makePassphraseEncryption("pass-1", { iterations: 1000 }))
     const store1 = withStateEncryption(mem.store, enc1)
     await Effect.runPromise(
@@ -1487,7 +1411,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     )
     expect(kv.getReconcileCount()).toBe(1)
 
-    // 2. Rotate to pass-2 with fallbackPassphrases: ["pass-1"] WITHOUT changing keyId (both undefined!)
     const enc2 = await Effect.runPromise(
       makePassphraseEncryption("pass-2", { iterations: 1000, fallbackPassphrases: ["pass-1"] }),
     )
@@ -1495,7 +1418,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     const readViaFallback = await Effect.runPromise(store2.get({ ...scope, fqn: "vault" }))
     expect(readViaFallback?.storedInOldForm).toBe(true)
 
-    // Noop apply lazily re-encrypts under pass-2 without touching cloud provider
     await Effect.runPromise(
       Effect.gen(function* () {
         const plan = yield* makePlan(spec)
@@ -1505,7 +1427,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     )
     expect(kv.getReconcileCount()).toBe(1)
 
-    // 3. Removing old passphrase ("pass-1") completely still decrypts cleanly!
     const enc2Only = await Effect.runPromise(makePassphraseEncryption("pass-2", { iterations: 1000 }))
     const store2Only = withStateEncryption(mem.store, enc2Only)
     const afterCutover = (await Effect.runPromise(store2Only.get({ ...scope, fqn: "vault" }))) as ResourceState
@@ -1514,7 +1435,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       "top-secret-rotation",
     )
 
-    // 4. Changing iterations (1000 -> 1200) triggers storedInOldForm and re-encrypts on noop apply
     const encIter = await Effect.runPromise(
       makePassphraseEncryption("pass-2", { keyId: "k-iter", iterations: 1200 }),
     )
@@ -1531,7 +1451,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     expect(((rawAfterIter.props as Record<string, unknown>).secret as EncryptedEnvelope).iterations).toBe(1200)
     expect(((rawAfterIter.props as Record<string, unknown>).secret as EncryptedEnvelope).keyId).toBe("k-iter")
 
-    // 5. Removing keyId ("k-iter" -> undefined) triggers storedInOldForm symmetrically!
     const encNoKeyId = await Effect.runPromise(makePassphraseEncryption("pass-2", { iterations: 1200 }))
     const storeNoKeyId = withStateEncryption(mem.store, encNoKeyId)
     expect((await Effect.runPromise(storeNoKeyId.get({ ...scope, fqn: "vault" })))?.storedInOldForm).toBe(true)
@@ -1553,24 +1472,20 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     const expectTypedFail = (exit: Exit.Exit<unknown, StateEncryptionError>) => {
       expect(Exit.isFailure(exit)).toBe(true)
       if (Exit.isFailure(exit)) {
-        // Must be a typed failure in the Error channel, NOT a Die/Defect!
         expect(Cause.hasDies(exit.cause)).toBe(false)
         const err = Cause.squash(exit.cause)
         expect(err).toBeInstanceOf(StateEncryptionError)
       }
     }
 
-    // Corrupted base64
     expectTypedFail(await Effect.runPromise(Effect.exit(enc.decrypt({ ...validEnv, iv: "!!!not-base64!!!" }))))
     expectTypedFail(await Effect.runPromise(Effect.exit(enc.decrypt({ ...validEnv, salt: "@@@bad@@@" }))))
     expectTypedFail(await Effect.runPromise(Effect.exit(enc.decrypt({ ...validEnv, ct: "***bad***" }))))
 
-    // Invalid IV length (4 bytes != 12) and short salt (4 bytes < 16)
     const shortB64 = btoa("1234")
     expectTypedFail(await Effect.runPromise(Effect.exit(enc.decrypt({ ...validEnv, iv: shortB64 }))))
     expectTypedFail(await Effect.runPromise(Effect.exit(enc.decrypt({ ...validEnv, salt: shortB64 }))))
 
-    // Excessive PBKDF2 iterations DoS envelope rejected immediately before deriveKey
     expectTypedFail(
       await Effect.runPromise(
         Effect.exit(enc.decrypt({ ...validEnv, iterations: MAX_PBKDF2_ITERATIONS + 1 })),
@@ -1584,14 +1499,12 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       ),
     )
 
-    // Circular and non-serializable plaintext rejected cleanly as typed StateEncryptionError
     const circular: Record<string, unknown> = { name: "loop" }
     circular.self = circular
     expectTypedFail(await Effect.runPromise(Effect.exit(enc.encrypt(circular))))
     expectTypedFail(await Effect.runPromise(Effect.exit(enc.encrypt(123n))))
     expectTypedFail(await Effect.runPromise(Effect.exit(enc.encrypt(() => "fn"))))
 
-    // Nested Redacted values round-trip safely inside encrypted envelopes
     const nestedEnv = await Effect.runPromise(
       enc.encrypt({ outer: "ok", inner: Redacted.make("nested-secret-value") }),
     )
@@ -1608,7 +1521,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     const artifactHandle = await Effect.runPromise(makeArtifactStore)
     const store = artifactHandle.store
 
-    // 1. Concurrent callers run compute() exactly once
     let dedupRuns = 0
     const releaseDedup = await Effect.runPromise(Deferred.make<void>())
     const dedupStarted = await Effect.runPromise(Deferred.make<void>())
@@ -1637,7 +1549,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     expect(r2).toBe("shared-value")
     expect(dedupRuns).toBe(1)
 
-    // 2. Interrupting leader fiber wakes waiters without deadlock and allows clean retry
     let attempts = 0
     const leaderEntered = await Effect.runPromise(Deferred.make<void>())
     const leaderFiber = Effect.runFork(
@@ -1662,11 +1573,9 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     await Effect.runPromise(Effect.sleep(Duration.millis(10)))
     await Effect.runPromise(Fiber.interrupt(leaderFiber))
 
-    // Waiter completes promptly (no deadlock!)
     const waiterExit = await Effect.runPromise(Fiber.await(waiterFiber))
     expect(Exit.isFailure(waiterExit)).toBe(true)
 
-    // Subsequent call retries compute() cleanly and succeeds!
     const recovered = await Effect.runPromise(
       store.getOrCompute("interrupt-key", () =>
         Effect.sync(() => {
@@ -1712,7 +1621,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     const waiterExit = await Effect.runPromise(Fiber.await(waiter))
     expect(Exit.isFailure(waiterExit)).toBe(true)
 
-    // Next lookup retries cleanly and caches the resolved provider
     const resolved1 = await Effect.runPromise(localFactory)
     const resolved2 = await Effect.runPromise(localFactory)
     expect(resolved1.type).toBe("dual:interrupt-test")
@@ -1725,7 +1633,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     const mem = await Effect.runPromise(makeInMemoryStateStore)
     const layer = Layer.merge(mem.layer, ProviderRegistryLayer([kv.provider]))
 
-    // 1. Seed a settled trigger resource `seed` so `flatMapOutput` executes during `makePlan`
     await Effect.runPromise(
       makePlan({
         stack: "cyc",
@@ -1741,7 +1648,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     const aProxy = outputProxy<KvAttr>(resourceOutput<KvAttr>("a"))
     const cProxy = outputProxy<KvAttr>(resourceOutput<KvAttr>("c"))
 
-    // 1a. makePlan self-cycle via flatMapOutput -> DeclarationCycleError
     const planSelfExit = await Effect.runPromise(
       Effect.exit(
         makePlan({
@@ -1767,7 +1673,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       expect(err._tag).toBe("DeclarationCycleError")
     }
 
-    // 1b. makePlan 2-node dynamic cycle (a -> c -> a) when a & c are NEW
     const planTwoCycleExit = await Effect.runPromise(
       Effect.exit(
         makePlan({
@@ -1801,8 +1706,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       expect(err._tag).toBe("RefCycleError")
     }
 
-    // 1c. makePlan 2-node dynamic cycle (a -> c -> a) when a & c are ALREADY PERSISTED
-    //     (exercises exposureInFlight / resolving stack cycle detection!)
     await Effect.runPromise(
       makePlan({
         stack: "cyc-persisted",
@@ -1844,13 +1747,11 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       expect(err._tag).toBe("DeclarationCycleError")
     }
 
-    // 2. applyPlan dynamic cycles on a FRESH stage (flatMapOutput stays unresolved during makePlan)
     const freshScope = { stack: "cyc-apply", stage: "fresh" }
     const freshSeed = outputProxy<KvAttr>(resourceOutput<KvAttr>("seed"))
     const freshA = outputProxy<KvAttr>(resourceOutput<KvAttr>("a"))
     const freshC = outputProxy<KvAttr>(resourceOutput<KvAttr>("c"))
 
-    // 2a. applyPlan mutual dynamic cycle (a -> c & c -> a)
     const applyMutualExit = await Effect.runPromise(
       Effect.exit(
         makePlan({
@@ -1880,7 +1781,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       expect(err._tag).toBe("DeclarationCycleError")
     }
 
-    // 2b. applyPlan dynamic-plus-static cycle (a dynamically awaits c; c statically waits on a)
     const freshScope2 = { stack: "cyc-apply-2", stage: "fresh" }
     const applyDynStaticExit = await Effect.runPromise(
       Effect.exit(
@@ -1911,7 +1811,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       expect(err._tag).toBe("DeclarationCycleError")
     }
 
-    // 3. Non-cycle consumer reading a cycle member via flatMapOutput awaits readyStableMap (NEVER reads unfinished precreate output!)
     const precreateDone = await Effect.runPromise(Deferred.make<void>())
     const releaseW1Reconcile = await Effect.runPromise(Deferred.make<void>())
     let observedByConsumer: unknown = undefined
@@ -1974,7 +1873,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
             type: "cyc:node",
             props: {
               name: "consumer",
-              // Dynamic flatMapOutput reads w1 AFTER trigger finishes, while w1 is mid-precreate!
               observed: flatMapOutput(triggerOut.id, () => w1Out.phase),
             },
           },
@@ -1985,13 +1883,10 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       ),
     )
 
-    // Wait until w1 has published its precreate output into outputsMap/readyMap,
-    // and give consumer plenty of time to attempt reading w1 BEFORE w1 finishes reconcile.
     await Effect.runPromise(Deferred.await(precreateDone))
     await Effect.runPromise(Effect.sleep(Duration.millis(25)))
     expect(observedByConsumer).toBeUndefined()
 
-    // Release w1 reconcile -> w1 reaches readyStableMap -> consumer sees "reconciled"!
     await Effect.runPromise(Deferred.succeed(releaseW1Reconcile, undefined))
     const stableRes = await Effect.runPromise(Fiber.join(applyFiber))
     expect(observedByConsumer).toBe("reconciled")
@@ -1999,7 +1894,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
   })
 
   test("Blocking #7: LookupOfManagedResourceError inspects updating.old and replacing .old chains, and ignores null/empty identity fields", async () => {
-    // 1. matchesManagedResourceAttr rejects null/empty optional identity matches
     expect(
       matchesManagedResourceAttr(
         { id: "id-1", arn: null, name: "alpha" },
@@ -2034,8 +1928,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       ),
     ).toBe(true)
 
-    // 2. End-to-end lookupOutput during in-flight `updating` (attr: undefined, old.attr matches)
-    //    and `replacing` (attr: undefined, old chain matches), in BOTH makePlan and applyPlan!
     const managedRecord: KvAttr = {
       id: "kv-managed-1",
       name: "owned-inflight",
@@ -2059,7 +1951,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     const layer = Layer.merge(mem.layer, ProviderRegistryLayer([kv.provider]))
     const scope = { stack: "lkp", stage: "prod" }
 
-    // Seed an in-flight `updating` row with attr: undefined and old.attr matching managedRecord
     await Effect.runPromise(
       mem.seed(scope, [
         {
@@ -2107,8 +1998,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       expect(err.fqn).toBe("inflightDb")
     }
 
-    // Seed an in-flight `replacing` row with attr: undefined and `.old` matching managedRecord,
-    // and test applyPlan path via unresolved query (depends on a resource created during apply)
     const scopeRep = { stack: "lkp-rep", stage: "prod" }
     await Effect.runPromise(
       mem.seed(scopeRep, [
@@ -2154,7 +2043,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
               type: "kv:store",
               props: {
                 name: "reader",
-                // Query depends on `seed.name`, so lookup evaluates inside `applyPlan`!
                 refId: lookupOutput<KvAttr>("kv:store", { name: seedRes.name }).id,
               },
             },
@@ -2172,7 +2060,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       expect(err.fqn).toBe("replacingDb")
     }
 
-    // Distinct resource with matching `arn: null` does NOT false-positive!
     const scopeNull = { stack: "lkp-null", stage: "prod" }
     await Effect.runPromise(
       mem.seed(scopeNull, [
@@ -2213,7 +2100,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
   })
 
   test("Blocking #8 & Polish items: outputProxy Object.prototype methods, Secrets strict/nested/hasOwn, physicalName non-finite guard, and testing.ts polish", async () => {
-    // 1. Blocking #8: outputProxy preserves Object.prototype methods
     const p = outputProxy<KvAttr>(resourceOutput<KvAttr>("db"))
     expect(Object.prototype.hasOwnProperty.call(p, "kind")).toBe(true)
     expect(p.hasOwnProperty("kind")).toBe(true)
@@ -2222,7 +2108,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     expect(p.isPrototypeOf({})).toBe(false)
     expect(typeof p.toLocaleString()).toBe("string")
 
-    // 2. Polish #1: Secrets fails closed on non-string decrypted secret, guards Object.hasOwn on stage, and discovers `/` & uppercase `_` nested prefixes
     const enc = await Effect.runPromise(makePassphraseEncryption("polish-sec", { iterations: 1000 }))
     const nonStringEnv = await Effect.runPromise(
       enc.encrypt({ notAString: 42 }, secretEncryptionContext({ stage: "prod", key: "OBJ_SECRET" })),
@@ -2237,7 +2122,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     )
     expect(Exit.isFailure(nonStringExit)).toBe(true)
 
-    // Stage named "toString" does not read Object.prototype
     const protoStageLayer = Secrets.layer({
       stage: "toString",
       secrets: { defaults: { SAFE: "ok" }, stages: { prod: { SAFE: "prod" } } },
@@ -2245,7 +2129,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     const protoSafe = await Effect.runPromise(Secrets.string("SAFE").pipe(Effect.provide(protoStageLayer)))
     expect(protoSafe).toBe("ok")
 
-    // Nested prefix discovery supports `/` and uppercase `_`
     const nestedProvider = Secrets.makeProvider({
       stage: "prod",
       secrets: {
@@ -2264,7 +2147,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       expect(slashChild.keys.has("PORT")).toBe(true)
     }
 
-    // 3. Polish #3: physicalName guards NaN / Infinity maxLength & hashLength
     const nanName = physicalName({
       stack: "app",
       stage: "prod",
@@ -2276,8 +2158,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     expect(nanName.length).toBeLessThanOrEqual(63)
     expect(nanName).toMatch(/^app-prod-db-[0-9a-f]{8}$/)
 
-    // 4. Polish #2: testing.ts — sync throw in body still runs teardown, `{ stack: undefined }` keeps defaultStack,
-    //    fault-injecting store traces/faults setOutput & deleteStack, simulateCheckpointCrashes decodes encrypted rows
     const kv = makeKvCloudProvider()
     const harness = await Effect.runPromise(
       createTestHarness({
@@ -2286,7 +2166,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       }),
     )
 
-    // { stack: undefined } does not clobber defaultStack
     const resolvedStack = await Effect.runPromise(
       harness.withScratchStack(
         (scratch) => Effect.succeed(scratch.stack),
@@ -2295,7 +2174,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     )
     expect(resolvedStack).toBe("preserved-default")
 
-    // Sync throw inside body(handle) triggers teardown cleanly
     const syncThrowExit = await Effect.runPromise(
       Effect.exit(
         harness.withScratchStack((_scratch) => {
@@ -2305,7 +2183,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     )
     expect(Exit.isFailure(syncThrowExit)).toBe(true)
 
-    // makeFaultInjectingStateStore traces & faults setOutput and deleteStack
     const rawMem = await Effect.runPromise(makeInMemoryStateStore)
     const faultStore = await Effect.runPromise(makeFaultInjectingStateStore(rawMem.store))
     await Effect.runPromise(
@@ -2321,7 +2198,6 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
     )
     expect(Exit.isFailure(outputFaultExit)).toBe(true)
 
-    // simulateCheckpointCrashes decodes encrypted rows and verifies settled status + props + outputs
     const encSim = await Effect.runPromise(makePassphraseEncryption("sim-enc", { iterations: 1000 }))
     const encSimReport = await Effect.runPromise(
       simulateCheckpointCrashes({

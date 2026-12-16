@@ -11,10 +11,6 @@ import type { RemovalPolicy } from "./policies.ts"
 
 export type ProviderMode = "local" | "live"
 
-// ---------------------------------------------------------------------------
-// Resource & Action State Machine
-// ---------------------------------------------------------------------------
-
 export interface ResourceStateBase {
   readonly kind?: "resource" | undefined
   readonly fqn: FQN
@@ -142,10 +138,6 @@ export function isActionState(row: StageStateRow | undefined): row is ActionStat
 export function isResourceState(row: StageStateRow | undefined): row is ResourceState {
   return row !== undefined && row.kind !== "action"
 }
-
-// ---------------------------------------------------------------------------
-// Replacement chain & provider-mode helpers
-// ---------------------------------------------------------------------------
 
 /** Infer the concrete mode stamped on a resource row (legacy unstamped rows infer from `dev:`). */
 export function stampedMode(state: ResourceState): ProviderMode {
@@ -304,10 +296,6 @@ export function generateDistinctInstanceId(avoid: ReadonlySet<string>): Effect.E
   })
 }
 
-// ---------------------------------------------------------------------------
-// StateAccess & StateStore Effect Service
-// ---------------------------------------------------------------------------
-
 export type StateAccess = "read-write" | "read-only"
 
 export class StateAccessService extends Context.Service<
@@ -382,10 +370,6 @@ export function assertWritable(operation: string): Effect.Effect<void, ReadOnlyS
     ),
   )
 }
-
-// ---------------------------------------------------------------------------
-// InMemoryStateStore (transactional Ref-backed store for tests & embedded use)
-// ---------------------------------------------------------------------------
 
 interface InMemoryBucket {
   readonly rows: Map<FQN, StageStateRow>

@@ -66,8 +66,6 @@ export const FinancialAccount = Norn.type({
   }],
 })
 
-// Keep the monetary reference independent of the classified cash-shift
-// workflow. Beta 6 refuses link creation when an action reads a marked record.
 const FinancialAccountResource = Norn.type({
   name: "treasury.FinancialAccountResource", title: "Financial account monetary resource", version,
   implements: ["core.Resource"], immutable: true, dependencies: [partyPin],
@@ -434,9 +432,6 @@ export const ReconcileCount = Norn.action({
 const CloseShiftInput = Schema.Struct({ id: Schema.String, inspection_id: Schema.String })
 const CloseShiftSlice = Schema.Struct({
   account: Shift,
-  // Only the fields the close reads: the decision's declared slice is its
-  // read lineage, so declaring treasury_secret fields would stamp them on
-  // the account's shift_status.
   inspection: Schema.Struct({
     id: Schema.String, financial_account_id: Schema.String, shift_number: Schema.Int, count_status: Schema.String,
   }),

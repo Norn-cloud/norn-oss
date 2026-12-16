@@ -407,7 +407,6 @@ impl JoinRead<'_> {
         {
             return self.eval_triangle_wcoj(rule, tri, write);
         }
-        // Fast empty-relation short-circuit before doing any join work.
         for (pos, atom) in plan.atoms.iter().enumerate() {
             if pos == 0
                 && let Some(delta_table) = delta_first
@@ -1258,7 +1257,6 @@ fn eval_filter(
 ) -> SurfaceResult<bool> {
     match filter {
         FilterClause::Compare { op, left, right } => {
-            // Fast O(1) interned-ID equality/inequality check for two bound variables.
             if let (CompiledExpr::Var(lv), CompiledExpr::Var(rv)) = (left, right)
                 && matches!(op, CompareOp::Eq | CompareOp::Ne)
             {

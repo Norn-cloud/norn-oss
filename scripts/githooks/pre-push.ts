@@ -77,8 +77,6 @@ function checkCandidate(oid: string, ctx: CandidateContext): Effect.Effect<numbe
       heads.push(rev.stdout.trim())
     }
 
-    // Pairwise conflicts are diagnostic. Only the ordered merge determines
-    // whether an earlier resolution already handled a conflicting pair.
     let candidate = pin
     for (let index = 0; index < heads.length; index += 1) {
       const head = heads[index]!
@@ -185,7 +183,6 @@ function checkCandidate(oid: string, ctx: CandidateContext): Effect.Effect<numbe
     })
     if (localCode !== 0) result = 1
 
-    // Use trusted hook code against the prospective merge, without a Rust build.
     const cargoDiff = yield* runCapture(
       ["git", "diff", "--quiet", "--no-renames", pin, "HEAD", "--", "Cargo.toml", "Cargo.lock", "*/Cargo.toml", "*/Cargo.lock"],
       { cwd: workDir, env: cleanEnv },
@@ -315,8 +312,6 @@ export function main(argv: readonly string[]): Effect.Effect<number, AppError> {
     }
     const pin = pinRes.stdout.trim()
 
-    // A pre-push hook inherits the caller's repository environment. Do not let
-    // those variables redirect commands in the temporary checkout to its index.
     const localVarsRes = yield* runChecked(["git", "rev-parse", "--local-env-vars"], { cwd: root, env })
     const cleanEnv: EnvMap = { ...env }
     for (const line of localVarsRes.stdout.split(/\r?\n/)) {

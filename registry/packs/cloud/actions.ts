@@ -2,14 +2,6 @@ import { Norn } from "@norn/authoring"
 import { Schema } from "effect"
 import { ApiKey, CellInstance, Organization } from "./cloud.ts"
 
-// The control-plane actions and who may call them. Roles:
-// - cloud.viewer: reads only.
-// - cloud.operator: requests and drains cells.
-// - cloud.reconciler: the provisioning machine's transitions and the quota recount, nothing else.
-// - cloud.admin: organizations, quotas, API keys, and every operator action.
-// No role but cloud.reconciler moves a cell through provisioning, activation,
-// failure or deletion: those record what Rivet did, and only the reconciler saw it.
-
 const Scope = ["orgId", "environmentId"] as const
 const Access = { artifactId: "cloud.access.policy", version: "0.1.0" } as const
 /** The largest quota; with `cloud.cell.request`'s one-row scope read it stays within the profile's 1000-record slice cap. */
@@ -31,8 +23,6 @@ const HeldCells = {
   filter: { quota_holder: "org_id" },
   aggregate: { kind: "count" }, maxItems: MAX_ORG_CELLS,
 } as const
-
-// ------------------------------------------------ organizations
 
 const CreateOrgInput = Schema.Struct({
   org_id: Schema.String,
@@ -129,8 +119,6 @@ export const CloseOrganization = Norn.action({
   effect: { kind: "fire_transition", type: Organization, objectIdField: "org_id", lifecycle: "status", transition: "close" },
 })
 
-// ------------------------------------------------ cells
-
 const RequestCellInput = Schema.Struct({
   cell_id: Schema.String,
   org_id: Schema.String,
@@ -154,7 +142,6 @@ export const RequestCell = Norn.action({
   derive: [{ field: "quota_holder", inputRequired: false, expression: Norn.expression(RequestCellInput, (x) => x.org_id) }],
   slice: [{ name: "org", type: Organization, key: { property: { from: "input", property: "org_id" } } }],
   aggregates: [HeldCells, {
-    // `quota_holder` is null exactly once a cell is deleted, so this counts the scope's live cells.
     name: "scope_cells", type: CellInstance,
     filter: { org_id: "org_id", environment_id: "environment_id", quota_holder: "org_id" },
     aggregate: { kind: "count" }, maxItems: 1,
@@ -324,8 +311,6 @@ export const MarkCellDeleted = Norn.action({
   },
 })
 
-// ------------------------------------------------ API keys
-
 const IssueKeyInput = Schema.Struct({
   key_id: Schema.String,
   org_id: Schema.String,
@@ -356,8 +341,6 @@ export const RevokeApiKey = Norn.action({
   writes: [{ type: ApiKey, change: "modified" }],
   effect: { kind: "fire_transition", type: ApiKey, objectIdField: "key_id", lifecycle: "status", transition: "revoke" },
 })
-
-// ------------------------------------------------ access
 
 const Readers = ["cloud.viewer", "cloud.operator", "cloud.reconciler", "cloud.admin"]
 const OrgEnv = { dimensions: ["org", "environment"] } as const

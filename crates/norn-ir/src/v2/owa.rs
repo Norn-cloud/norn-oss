@@ -150,8 +150,6 @@ fn cyclic_supersession_nodes<'a>(
     outgoing: &BTreeMap<&'a str, BTreeSet<&'a str>>,
     incoming: &BTreeMap<&'a str, BTreeSet<&'a str>>,
 ) -> BTreeSet<&'a str> {
-    // 1. Iterative post-order DFS on `outgoing` (mark visited on pop so
-    // diamond DAGs finish descendants before ancestors).
     let mut visited: BTreeSet<&'a str> = BTreeSet::new();
     let mut order: Vec<&'a str> = Vec::with_capacity(nodes.len());
     for &start in nodes {
@@ -178,9 +176,6 @@ fn cyclic_supersession_nodes<'a>(
         }
     }
 
-    // 2. Collect strongly connected components in reverse post-order on the
-    // transpose graph (`incoming`); any SCC of size > 1 or node with a
-    // self-loop belongs to a directed cycle.
     let mut assigned: BTreeSet<&'a str> = BTreeSet::new();
     let mut cyclic: BTreeSet<&'a str> = BTreeSet::new();
     while let Some(root) = order.pop() {
@@ -262,9 +257,6 @@ impl OwaClaimGraph {
 
         let cyclic = cyclic_supersession_nodes(&nodes, &outgoing, &incoming);
 
-        // Only acyclic claims with no incoming valid Supersedes edge are
-        // active resolution heads. Refuse to mark or traverse into any node
-        // belonging to a directed supersession cycle.
         let mut queue: VecDeque<&str> = outgoing
             .keys()
             .copied()
@@ -649,7 +641,6 @@ mod tests {
         assert!(graph.has_unresolved_contradiction_for("commerce.Order"));
         assert!(!graph.has_unresolved_contradiction_for("commerce.Invoice"));
 
-        // Steward records a resolution claim superseding c2.
         graph.claims.push(sample_claim(
             "c3",
             "commerce.Order",
@@ -1086,13 +1077,11 @@ mod tests {
                 ),
             ],
             edges: vec![
-                // Acyclic head pointing into cycle c1 -> c2 -> c1 -> tail.
                 edge("head", "c1", OwaEdgeKind::Supersedes),
                 edge("c1", "c2", OwaEdgeKind::Supersedes),
                 edge("c2", "c1", OwaEdgeKind::Supersedes),
                 edge("c2", "tail", OwaEdgeKind::Supersedes),
                 edge("c1", "c2", OwaEdgeKind::Contradicts),
-                // Separate acyclic chain head -> old_mid -> old_leaf still resolves cleanly.
                 edge("head", "old_mid", OwaEdgeKind::Supersedes),
                 edge("old_mid", "old_leaf", OwaEdgeKind::Supersedes),
                 edge("old_mid", "old_leaf", OwaEdgeKind::Contradicts),

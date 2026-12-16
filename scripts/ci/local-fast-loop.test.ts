@@ -249,7 +249,6 @@ describe("local-fast-loop", () => {
                 JSON.stringify({ archiveSha256: Z3_WHEEL_SHA256, binaries: { z3: stubHash } }),
               )
 
-              // Explicit invalid --norn-gate path must fail closed rather than falling back
               const missingExplicit = yield* Effect.result(resolveGateBinary(dir, join(dir, "missing-gate")))
               assert.equal(missingExplicit._tag, "Failure")
 
@@ -267,7 +266,6 @@ describe("local-fast-loop", () => {
                         { id: isVerus ? "verus:mod" : "spock:prove:commitment", key: "k1", outcome: "cached", elapsed_ms: 10, failure: null },
                       ],
                     }
-                    // Include the real `verus-manifest` guard prefix emitted before the JSON report
                     const prefixedStdout = `OK 1/1 guards (12ms, files=1 hits=1)\n${JSON.stringify(report, null, 2)}\n`
                     assert.equal(decodeGateProofReport(prefixedStdout)._tag, "Some")
                     return Effect.succeed<CommandResult>({
@@ -309,7 +307,6 @@ describe("local-fast-loop", () => {
               assert.equal(outcome.ok, true)
               assert.equal(seen.length, 4)
 
-              // Tampering with a cached executable must fail closed under --no-download
               writeFileSync(join(spockDir, "spock"), "#!/bin/sh\necho tampered\n")
               const tampered = yield* Effect.result(
                 runFastLoop(opts).pipe(Effect.provide(Layer.succeed(CommandRunner, runner))),

@@ -671,7 +671,6 @@ impl Search<'_, '_> {
                 }
             }
             if self.scratch_successors.len() > start_idx && reducible {
-                // Keep only this reducible ample component's successors and stop immediately.
                 if start_idx > 0 {
                     self.scratch_successors.drain(..start_idx);
                 }

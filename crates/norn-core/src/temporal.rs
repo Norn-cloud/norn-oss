@@ -640,7 +640,6 @@ mod tests {
     );
 
     const DAY_BOUNDARY_CASES: &[DayBoundaryCase] = &[
-        // Normal local day boundaries
         (
             "2026-06-15",
             "UTC",
@@ -662,7 +661,6 @@ mod tests {
             (2026, 6, 15),
             (2026, 6, 16),
         ),
-        // Leap day transitions
         (
             "2024-02-28",
             "America/New_York",
@@ -677,7 +675,6 @@ mod tests {
             (2024, 2, 29),
             (2024, 3, 1),
         ),
-        // DST spring-forward skipped local midnight
         (
             "2026-03-07",
             "America/Havana",
@@ -699,7 +696,6 @@ mod tests {
             (2026, 4, 23),
             (2026, 4, 24),
         ),
-        // Whole skipped calendar day across International Date Line
         (
             "2011-12-29",
             "Pacific/Apia",
@@ -707,7 +703,6 @@ mod tests {
             (2011, 12, 29),
             (2011, 12, 31),
         ),
-        // DST fall-back repeated local midnight (01:00 -> 00:00)
         (
             "2026-10-31",
             "America/Havana",
@@ -715,7 +710,6 @@ mod tests {
             (2026, 10, 31),
             (2026, 11, 1),
         ),
-        // DST fall-back across 24:00 -> 23:00 on the inclusive date itself
         (
             "2026-10-29",
             "Africa/Cairo",
@@ -723,7 +717,6 @@ mod tests {
             (2026, 10, 29),
             (2026, 10, 30),
         ),
-        // Epoch boundaries
         ("1969-12-31", "UTC", 0_u64, (1969, 12, 31), (1970, 1, 1)),
         (
             "1969-12-31",

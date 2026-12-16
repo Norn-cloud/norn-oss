@@ -223,9 +223,6 @@ export function readRefusal(status: number, text: string): Refusal | null {
 
 /** {@link readRefusal} over a body already read: `body` as `JSON.parse` reads it, `exact` the same body as `parseExactJson` does. */
 function refusalOf(status: number, body: unknown, exact: () => ExactJson | undefined): Refusal | null {
-  // The envelope is validated on its wire types first; only then are a disclosed reason's values
-  // read exactly, every number as its source text (`"9007199254740993"`, `"12.500"`), as the cell's
-  // runtime values are exact decimals. Nothing else is stringified.
   if (!conforms("Refusal", body)) return null
   const wire = body as Wire["Refusal"]
   const values = wire.reason === null ? undefined : (exact() as { reason?: { values?: ExactJson } } | undefined)?.reason?.values
@@ -245,8 +242,6 @@ function refusalOf(status: number, body: unknown, exact: () => ExactJson | undef
     ...typeof refusal.incidentId === "string" && refusal.incidentId !== "" ? { incidentId: refusal.incidentId } : {},
   }
 }
-
-// ---- Any route of the contract -----------------------------------------------------------------
 
 /**
  * A route's non-2xx answer read as its refusal: a Refusal@2, a 404 one included (a record the
@@ -522,8 +517,6 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
   /** A non-2xx answer: its refusal, else the route is not served (a 404, the no-host 503) or the cell did not answer. */
   function refusalOrThrow(status: number, text: string): Refusal {
     return Result.getOrThrowWith(Result.gen(function* () {
-      // A 404 is the route's absence whatever its body (`route.not_found`). Any other status is a
-      // refusal only when it is a Refusal@2 document (`readRefusal`).
       const refusal = status === 404 ? null : readRefusal(status, text)
       if (refusal === null) return yield* Result.fail(answeredUnavailable(status, text))
       return refusal
@@ -550,10 +543,6 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
         ...call.signal === undefined ? {} : { signal: call.signal },
       }, method !== "GET")
       if (!ok) return { kind: "refused" as const, ...routeRefusal(status, text) }
-      // A file's bytes are never decoded as a document. Only a success the route declares without
-      // content (a `202` to a notification, `EMPTY_SUCCESS`) has no document; any other empty body,
-      // and a body that is no JSON object or array (every document the contract declares is one), is
-      // not the route's document.
       if (!readsAsJson(contentType)) return yield* new NornUnexpectedResponse(status, "a JSON document")
       if (text.trim() === "") {
         const empty: readonly number[] = Object.hasOwn(EMPTY_SUCCESS[method], template) ? (EMPTY_SUCCESS[method] as { readonly [route: string]: readonly number[] })[template] ?? [] : []

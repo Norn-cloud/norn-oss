@@ -233,7 +233,6 @@ fn subject_keys_declassification_lineage_and_restore_hold() {
             labels(&s, CONTACT_TYPE, &k2, Some(1), "email"),
             vec![CONTACT, HEALTH]
         );
-        // Declassification updates current while preserving immutable historical snapshot
         s.commit(&declassify(
             2,
             vec![declass(CONTACT_TYPE, &k1, "email", 1, &[CONTACT])],
@@ -248,7 +247,6 @@ fn subject_keys_declassification_lineage_and_restore_hold() {
             labels(&s, CONTACT_TYPE, &k2, None, "email"),
             vec![CONTACT, HEALTH]
         );
-        // Tainted read propagates markings to written output; destination pin alone does not
         let mut derived = batch(3, vec![put("marking.Output", "o1", &[("summary", "x")])]);
         derived.marking_reads = vec![FactExpectation {
             key: FactKey::new(CONTACT_TYPE, &k1),
@@ -259,7 +257,6 @@ fn subject_keys_declassification_lineage_and_restore_hold() {
             labels(&s, "marking.Output", "o1", Some(1), "summary"),
             vec![HEALTH]
         );
-        // Delete + reuse key preserves historical markings and round-trips through restore
         write(&mut s, 4, vec![delete_row(CONTACT_TYPE, &k2)]);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -300,7 +297,6 @@ fn marking_masks_reveal_policies_and_batch_reads_fail_closed(tc: TestCase) {
         2,
         vec![put(CONTACT_TYPE, &id, &[("email", "secret@ex.com")])],
     );
-    // Dropping a marking or widening reveal roles must refuse atomically
     let before = dump(&s);
     let drop_in = model_install_input("drop", 3, &m_drop, &[]);
     assert!(matches!(
@@ -313,7 +309,6 @@ fn marking_masks_reveal_policies_and_batch_reads_fail_closed(tc: TestCase) {
         Err(CellError::DefinitionMigrationRefused(_))
     ));
     assert_eq!(dump(&s), before);
-    // Point and batch reads match under explicit budgets, and damaged marking slots fail closed
     let budgets = norn_cell::test_door::BatchBudgets {
         evidence_bytes: Some(norn_cell::test_door::RECORD_READ_EVIDENCE_BYTES),
         receipt_prefetch_bytes: None,

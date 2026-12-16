@@ -47,7 +47,6 @@ impl CheckpointKey {
     }
 
     fn mac(&self, payload: &[u8]) -> [u8; 32] {
-        // RFC 2104 HMAC-SHA256 with 64-byte block size.
         let mut ipad = [0x36_u8; 64];
         let mut opad = [0x5c_u8; 64];
         for (i, &b) in self.0.iter().enumerate() {
@@ -223,7 +222,6 @@ pub(crate) fn try_load_verified<E: SqlEngine>(
     if hex::encode(transparency.root_digest()) != p.merkle_root {
         return Ok(None);
     }
-    // Verify export journal head matches checkpoint when nonempty.
     if p.head_commit_seq > 0 {
         let stored_export_hash: Option<String> = conn.query_optional_ref(
             r#"SELECT "hash" FROM "_norn_export_journal" WHERE "commit_seq"=?1"#,

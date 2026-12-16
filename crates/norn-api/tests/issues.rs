@@ -564,7 +564,6 @@ fn disclosure_runtime_projects_keyed_handles_and_refuses_self_report_receipt() {
     );
     assert_eq!(detail["reports"][0]["receiptId"], expected_keyed);
 
-    // Self-report receipt itself must be refused if supplied back as receiptId.
     let self_report_raw = {
         let store = seeded.reopen_store();
         let reader = store.read();
@@ -636,7 +635,6 @@ fn issues_routes_enforce_authz_methods_and_route_table() {
     let runtime = seeded.open_runtime();
     let viewer = guest();
 
-    // Authz precedes body decoding: unauthenticated malformed JSON gets 403, not 400.
     let unauth_post = dispatch(
         &runtime,
         "POST",

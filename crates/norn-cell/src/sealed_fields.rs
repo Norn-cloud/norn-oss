@@ -534,13 +534,11 @@ mod tests {
 
         let env = seal_field("subj-1", path, r#""secret""#, &key, nonce)?;
 
-        // Wrong key material with same key_id fails AEAD authentication.
         assert_eq!(
             unseal_field(&env, path, &wrong_key),
             Err(SealedFieldError::AuthenticationFailed)
         );
 
-        // Tampered ciphertext without recomputing commitment fails commitment check.
         let mut tampered = env.clone();
         tampered.ciphertext_b64 = STANDARD.encode(b"tampered");
         assert_eq!(
@@ -548,14 +546,12 @@ mod tests {
             Err(SealedFieldError::CommitmentMismatch)
         );
 
-        // Tampered ciphertext with recomputed commitment fails AEAD authentication.
         tampered.field_commitment_sha256 = field_commitment(&tampered, path)?;
         assert_eq!(
             unseal_field(&tampered, path, &key),
             Err(SealedFieldError::AuthenticationFailed)
         );
 
-        // Tampered tag with recomputed commitment fails AEAD authentication.
         let mut bad_tag = env.clone();
         bad_tag.tag_hex = encode_hex(&[0x00_u8; 16]);
         bad_tag.field_commitment_sha256 = field_commitment(&bad_tag, path)?;
@@ -564,7 +560,6 @@ mod tests {
             Err(SealedFieldError::AuthenticationFailed)
         );
 
-        // Wrong field_path even with recomputed commitment fails AEAD authentication (AAD + HKDF binding).
         let mut wrong_path = env.clone();
         wrong_path.field_commitment_sha256 = field_commitment(&wrong_path, "customer.phone")?;
         assert_eq!(
@@ -572,7 +567,6 @@ mod tests {
             Err(SealedFieldError::AuthenticationFailed)
         );
 
-        // Legacy v1 envelopes are rejected explicitly.
         let mut legacy = env;
         legacy.version = 1;
         assert_eq!(

@@ -1,5 +1,3 @@
-// Purchase requests: the regression fixture for the builder loop.
-// Types, lifecycle, guard, law, actions, access and approval, in one module.
 import { Norn } from "@norn/authoring"
 import { Schema } from "effect"
 
@@ -35,13 +33,11 @@ export const PurchaseRequest = Norn.type({
     initial: ["draft"],
     terminal: ["approved", "rejected"],
     transitions: [
-      // Over 1000 a request waits in `submitted` for purchasing.
       { id: "submit", from: ["draft"], to: "submitted", guards: [{ params: [], body: { lets: [
         {id: 0, ty: {kind: "decimal", scale: 2, lo: "-792281625142643375935439503.35", hi: "792281625142643375935439503.35"}, op: {kind: "read", path: {alias: "self", property: "amount"}}},
         {id: 1, ty: {kind: "decimal", scale: 2, lo: "-792281625142643375935439503.35", hi: "792281625142643375935439503.35"}, op: {kind: "const", value: {kind: "decimal", value: "1000.00"}}},
         {id: 2, ty: {kind: "bool"}, op: {kind: "bin", fun: "gt", lhs: 0, rhs: 1}},
       ], result: 2 } }] },
-      // Up to 1000 it is approved at once: a separate path, not a skipped state.
       { id: "submit_small", from: ["draft"], to: "approved", guards: [{ params: [], body: { lets: [
         {id: 0, ty: {kind: "decimal", scale: 2, lo: "-792281625142643375935439503.35", hi: "792281625142643375935439503.35"}, op: {kind: "read", path: {alias: "self", property: "amount"}}},
         {id: 1, ty: {kind: "decimal", scale: 2, lo: "-792281625142643375935439503.35", hi: "792281625142643375935439503.35"}, op: {kind: "const", value: {kind: "decimal", value: "1000.00"}}},
@@ -67,7 +63,6 @@ export const CreateRequest = Norn.action({
     request_id: Schema.String, amount: Norn.decimal(2), currency: Currency, supplier_id: Schema.String, requester: Schema.String,
   }),
   output: RequestRef,
-  // The requester is whoever calls: the server sets it, a caller cannot.
   fromCaller: ["requester"],
   slice: [{ name: "supplier", type: Supplier, key: { input: "supplier_id" } }],
   createLinks: [{ link: "supplier", targetType: Supplier, targetIdField: "supplier_id" }],
@@ -107,7 +102,6 @@ export const RequestsPolicy = Norn.access({
   id: "purchasing.requests", title: "Purchase request access", version: "0.1.0",
   rules: [
     {
-      // Members raise requests; only the requester submits their own.
       ruleId: "requesters_raise_and_submit",
       actions: [CreateRequest, Submit, SubmitSmall],
       resourceType: PurchaseRequest,
@@ -115,7 +109,6 @@ export const RequestsPolicy = Norn.access({
       allOf: [{ role: { anyOf: ["member", "admin", "owner"] } }, { resource: { name: "requester", op: "eq", value: { principalAttribute: "id" } } }],
     },
     {
-      // Purchasing decides, and never on a request they raised.
       ruleId: "purchasing_decides_others_requests",
       actions: [Approve, Reject],
       resourceType: PurchaseRequest,
@@ -132,8 +125,6 @@ export const RequestsPolicy = Norn.access({
   ],
 })
 
-// A request over 1000 is signed off by a manager before it is submitted. The
-// cell parks the call; a decider who is not the requester approves it.
 export const LargeRequests = Norn.approval({
   id: "purchasing.large_requests",
   action: Submit,

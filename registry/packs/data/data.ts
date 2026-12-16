@@ -566,10 +566,6 @@ export const qualityFindingEmptyPathViolated = Norn.example("quality finding wit
   expect: "violated",
 })
 
-// ---------------------------------------------------------------------------
-// Concrete reference object types implementing all 6 data.* interfaces
-// ---------------------------------------------------------------------------
-
 /**
  * Concrete accountable agent (person, organization, or system) acting as dataset
  * owner, pipeline actor, or observation sensor within the `data` pack.
@@ -790,10 +786,6 @@ export const QualityCase = Norn.type({
     },
   ],
 })
-
-// ---------------------------------------------------------------------------
-// Governed actions for concrete reference object types and QualityCase lifecycle
-// ---------------------------------------------------------------------------
 
 export const RegisterCatalogDataset = Norn.action({
   id: "data.catalog_dataset.register",

@@ -614,8 +614,6 @@ fn propagate_root_triggers<E>(
             }
         }
     }
-    // Tarjan emits SCCs in reverse topological order (sinks first), so iterating in reverse
-    // visits SCCs in forward topological order.
     for scc_id in (0..sccs.len()).rev() {
         let src_base = scc_id.saturating_mul(words);
         let Some(members) = sccs.get(scc_id) else {
@@ -776,9 +774,6 @@ pub fn upstream_explanations(
     root_ids.sort_unstable();
     root_ids.dedup();
 
-    // Multi-source BFS initialized with roots in strictly sorted lexicographical order.
-    // Because each adjacency list is also sorted, the first discovery of every node
-    // yields its lexicographically smallest shortest path from any root.
     let mut parent = vec![UNVISITED; names.len()];
     let mut queue = VecDeque::with_capacity(root_ids.len());
     for &root_id in &root_ids {
@@ -861,7 +856,6 @@ pub fn explanation_paths<E>(
             adj.push(dep_id);
         }
     }
-    // `edges` is sorted by `(dependent, dependency)`, so each `adj` is already sorted and unique.
 
     let mut root_ids: Vec<u32> = Vec::with_capacity(roots.len());
     for root in roots {

@@ -303,10 +303,6 @@ fn open_or_provision_store<E: SqlEngine>(
     base: &[ArtifactEnvelope],
     clock_ms: u64,
 ) -> Result<(HostStore<E>, Option<Arc<CompiledPack>>), Refusal> {
-    // Fast cold-wake path: check active pack metadata (~200 B) and unsealed
-    // status to hit the process-wide CompiledPackRegistry in O(1) without
-    // reading/parsing the 321 KB canonical_set or running the 48-iteration
-    // serving_model_installed loop.
     if seal.is_none()
         && matches!(HostStore::read_binding(&engine, "packSealPolicy"), Ok(None))
         && let Some((receipt_sha256, model_hash, ddl_hash)) = read_active_pack_metadata(&engine)

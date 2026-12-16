@@ -60,7 +60,7 @@ theorem roundRat_frac (mode : Mode) (t : ℤ) (e : ℚ) (h1 : -1 < e) (h2 : e < 
       | .halfAwayFromZero =>
           if 1 / 2 ≤ |e| then some (t + if 0 < e then 1 else -1) else some t := by
   rcases lt_or_gt_of_ne hne with hneg | hpos
-  · -- negative fractional part: the quotient is negative
+  ·
     have hle : (t : ℚ) + e ≤ 0 := by nlinarith
     have hlt : (t : ℚ) + e < 0 := by
       rcases lt_or_eq_of_le hle with h | h
@@ -114,7 +114,7 @@ theorem roundRat_frac (mode : Mode) (t : ℤ) (e : ℚ) (h1 : -1 < e) (h2 : e < 
             Int.floor_eq_iff.mpr ⟨by push_cast; linarith, by push_cast; linarith⟩
           rw [this, if_neg h]
           congr 1; ring
-  · -- positive fractional part: the quotient is positive
+  ·
     have hge : 0 ≤ (t : ℚ) + e := (mul_nonneg_iff_of_pos_left hpos).mp hsign
     have hfloor : ⌊(t : ℚ) + e⌋ = t :=
       Int.floor_eq_iff.mpr ⟨by linarith, by linarith⟩

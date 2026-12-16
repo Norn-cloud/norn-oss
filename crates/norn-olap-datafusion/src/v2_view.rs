@@ -414,7 +414,6 @@ impl ArrowSnapshotBus {
                     (filter.as_deref(), &computed),
                 )?
             };
-            // Hoist column_by_name and TypedArray downcasts once per batch.
             let cols: Vec<(&PropertyId, TypedArray<'_>)> = properties
                 .iter()
                 .map(|property| {

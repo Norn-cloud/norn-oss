@@ -148,7 +148,6 @@ impl Input {
         if empty {
             return Ok(pop);
         }
-        // Single aggregate validation pass for export (replaces 2 separate scans).
         let bad_scope_expr =
             df(when(col(":scope").not_eq(lit(scope.as_str())), lit(1_i64)).otherwise(lit(0_i64)))?;
         let bad_model_expr = match model {
@@ -237,7 +236,6 @@ fn comparison(c: &Column, op: &PageOperand) -> Outcome<(Expr, Expr, Expr)> {
                     if lit_dec.s == 0
                         && let Ok(n) = i64::try_from(lit_dec.m)
                     {
-                        // Compare directly at native Int64 to preserve Parquet min/max stats pruning.
                         return Ok(sc(val, lit(n)));
                     }
                     let ls = i8::try_from(lit_dec.s).map_err(|_e| bad())?;
@@ -253,7 +251,6 @@ fn comparison(c: &Column, op: &PageOperand) -> Outcome<(Expr, Expr, Expr)> {
                         && let Some(rescaled) = lit_dec.rescale(col_scale)
                         && let Ok(cs) = i8::try_from(col_scale)
                     {
-                        // Compare directly at native Decimal128(38, col_scale) to preserve Parquet stats pruning.
                         return Ok(sc(
                             val,
                             lit(ScalarValue::Decimal128(Some(rescaled.m), 38, cs)),
@@ -450,7 +447,6 @@ pub(super) fn page(
         ordering.extend(
             ordering_cols(c)
                 .into_iter()
-                // norn-guard: allow-perf-antipattern — DataFusion Expr::sort builder, not Vec::sort
                 .map(|e| e.sort(!key.descending, false)),
         );
     }
@@ -507,9 +503,6 @@ pub(super) fn page(
             None => lit(true),
         };
 
-        // Single-pass plan over MIRROR_INTERVALS / Dataset:
-        // Filters to rows that match OR violate scope/model, then computes global
-        // validation counts + total + row_number in one pass.
         let tagged = df(pop.with_column(":bad_scope", bad_scope_expr))?;
         let tagged = df(tagged.with_column(":bad_model", bad_model_expr))?;
         let tagged = df(tagged.with_column(":match", match_expr))?;
@@ -632,7 +625,6 @@ pub(super) fn export(
         .columns
         .iter()
         .map(|id| {
-            // norn-guard: allow-perf-antipattern — 2-element static reserved list
             if EXPORT_RESERVED.contains(&id.as_str()) {
                 return Err(refusal(
                     "analytics.invalid",

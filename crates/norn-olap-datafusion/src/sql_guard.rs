@@ -688,9 +688,7 @@ impl ValidatorState<'_> {
                 self.check_set_expr(left, visible_ctes);
                 self.check_set_expr(right, visible_ctes);
             }
-            SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_) => {
-                // Already flagged as `NonReadOnlyStatement` by `check_read_only_statements`.
-            }
+            SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_) => {}
             SetExpr::Values(values) => {
                 self.scan_subqueries_in_node(values, visible_ctes);
             }
@@ -724,20 +722,16 @@ impl ValidatorState<'_> {
             self.bind_table_with_joins(twj, visible_ctes, &mut scope);
         }
 
-        // Collect equality-pinned columns from top-level conjunctive WHERE predicates.
         let mut pinned_columns = AliasColumnSetMap::new();
         if let Some(selection) = &select.selection {
             collect_conjunctive_pins(selection, &scope, self.profile, &mut pinned_columns);
         }
 
-        // Collect GROUP BY columns (including positional `GROUP BY 1` and `GROUP BY ALL`).
         let grouped_columns = self.collect_group_by_columns(select, &scope, visible_ctes);
 
-        // Analyze joins (explicit, comma, non-equi, and NATURAL) for fan-out and chasm traps.
         let join_analysis = self.analyze_joins(select, &scope, &pinned_columns);
         self.report_chasm_traps(&join_analysis, &scope);
 
-        // Validate WHERE, PREWHERE, HAVING, QUALIFY, named windows, ORDER BY, LIMIT, and projections.
         self.validate_select_clauses(select, &scope, visible_ctes);
         self.validate_order_by_and_limit(
             order_by,
@@ -748,7 +742,6 @@ impl ValidatorState<'_> {
         );
         self.validate_select_projections(select, &scope, visible_ctes);
 
-        // Check aggregate semantics (fan-out, mixed currency/unit, LCWA COUNT/SUM over open/stale).
         let aggregates = collect_select_aggregates(select);
         let open_or_stale_tables = self.open_or_stale_in_scope(&scope);
 
@@ -773,7 +766,6 @@ impl ValidatorState<'_> {
         let mut grouped_columns = AliasColumnSetMap::new();
         match &select.group_by {
             GroupByExpr::All(_) => {
-                // `GROUP BY ALL` groups ONLY by non-aggregate projection expressions.
                 for item in &select.projection {
                     if let Some(expr) = select_item_expr(item)
                         && !expr_contains_aggregate(expr)
@@ -1245,7 +1237,6 @@ impl ValidatorState<'_> {
             collect_factor_aliases(&twj.relation, &mut item_aliases);
 
             if idx > 0 && !accumulated_aliases.is_empty() && !item_aliases.is_empty() {
-                // Comma join (`FROM a, b`): resolve WHERE equi-predicates or fail closed as Cartesian.
                 self.classify_join_pairs(
                     &accumulated_aliases,
                     &item_aliases,
@@ -1462,8 +1453,6 @@ impl ValidatorState<'_> {
             }
         }
 
-        // Fail closed: zero cross-side equi-join pairs (e.g. `ON 1 = 1`, non-equi, `OR`,
-        // unconstrained comma join, or NATURAL JOIN without proven matching keys) multiplies both sides.
         if by_edge.is_empty() {
             mark_cartesian_fan_out(left_aliases, right_aliases, analysis);
             return;
@@ -1663,8 +1652,6 @@ impl ValidatorState<'_> {
         if !matches!(fn_upper, "SUM" | "AVG" | "COUNT") {
             return;
         }
-        // Only `COUNT(DISTINCT ...)` deduplicates repeated join rows soundly;
-        // `SUM(DISTINCT ...)` and `AVG(DISTINCT ...)` collapse legitimately equal values.
         if fn_upper == "COUNT" && agg.is_distinct {
             return;
         }
@@ -2121,9 +2108,6 @@ impl Visitor for ScopeExprVisitor<'_, '_> {
             && !self.clause.blocks_pii()
             && self.active_pii_clause.is_none()
         {
-            // Even inside a `SELECT` projection, `FILTER (WHERE ...)`, `OVER (PARTITION BY ... ORDER BY ...)`,
-            // and `WITHIN GROUP (ORDER BY ...)` must block PII side-channel leakage.
-            // Registering subtree overrides avoids O(depth) redundant nested PiiOnlyVisitor walks.
             if let Some(filter) = &func.filter {
                 self.pii_overrides.insert(
                     std::ptr::from_ref(filter.as_ref()).addr(),
@@ -3062,10 +3046,6 @@ fn closest_match(query: &str, candidates: &[&str]) -> Option<String> {
     best.map(|(_, name)| name.to_owned())
 }
 
-// ---------------------------------------------------------------------------
-// Query-History SQL Miner
-// ---------------------------------------------------------------------------
-
 /// Admission status attached to every proposal emitted by [`mine_query_history`].
 ///
 /// Mined SQL heuristics are strictly unverified suggestions and must pass full
@@ -3302,7 +3282,6 @@ impl HistoryMiner {
             }
         }
 
-        // Propose a candidate view for named CTEs or multi-table SELECT shapes.
         let tables: Vec<String> = tables_set.into_iter().collect();
         if !tables.is_empty() && (view_hint.is_some() || tables.len() >= 2) {
             let proposed_name =
@@ -3809,14 +3788,12 @@ mod tests {
     fn detects_repeating_key_fan_out_and_allows_safe_n_side_aggregation() {
         let profile = commerce_profile();
 
-        // Unsafe: summing parent order.total_amount across 1:N order_lines multiplies orders!
         let bad = validate_sql_static(
             "SELECT SUM(o.total_amount) FROM orders o JOIN order_lines l ON o.id = l.order_id WHERE o.currency = 'USD'",
             &profile,
         );
         assert!(bad.has_code(SqlGuardCode::RepeatingKeyFanOut));
 
-        // Safe: summing child order_lines.line_amount joined N:1 to unique orders.id!
         let good = validate_sql_static(
             "SELECT o.status, SUM(l.line_amount) FROM order_lines l JOIN orders o ON l.order_id = o.id GROUP BY o.status",
             &profile,
@@ -3827,7 +3804,6 @@ mod tests {
             good.findings
         );
 
-        // Safe: COUNT(DISTINCT o.id) deduplicates repeated parent rows.
         let distinct_ok = validate_sql_static(
             "SELECT COUNT(DISTINCT o.id) FROM orders o JOIN order_lines l ON o.id = l.order_id",
             &profile,
@@ -3918,7 +3894,6 @@ mod tests {
         );
         assert!(not_exists.has_code(SqlGuardCode::SilentCwaOverOpen));
 
-        // Plain row read over an open slice does NOT assert CWA.
         let raw_read = validate_sql_static("SELECT id, amount FROM live_events", &profile);
         assert!(raw_read.is_admitted());
     }
@@ -4009,7 +3984,6 @@ mod tests {
     fn fan_out_rejects_repeating_fk_grouping_distinct_sum_avg_and_group_by_all_bypass() {
         let profile = commerce_profile();
 
-        // Grouping or pinning by the non-unique FK `l.order_id` does NOT prevent fan-out on `o.total_amount`.
         let grouped_fk = validate_sql_static(
             "SELECT l.order_id, SUM(o.total_amount) FROM orders o \
              JOIN order_lines l ON o.id = l.order_id \
@@ -4026,7 +4000,6 @@ mod tests {
         );
         assert!(pinned_fk.has_code(SqlGuardCode::RepeatingKeyFanOut));
 
-        // SUM(DISTINCT) and AVG(DISTINCT) are NOT exempt from fan-out.
         let sum_distinct = validate_sql_static(
             "SELECT SUM(DISTINCT o.total_amount) FROM orders o \
              JOIN order_lines l ON o.id = l.order_id WHERE o.currency = 'USD'",
@@ -4041,7 +4014,6 @@ mod tests {
         );
         assert!(avg_distinct.has_code(SqlGuardCode::RepeatingKeyFanOut));
 
-        // GROUP BY ALL must NOT bypass fan-out or mixed-currency checks when projections lack grouping keys.
         let group_by_all_fanout = validate_sql_static(
             "SELECT SUM(o.total_amount) FROM orders o \
              JOIN order_lines l ON o.id = l.order_id WHERE o.currency = 'USD' GROUP BY ALL",
@@ -4065,7 +4037,6 @@ mod tests {
             group_by_all_valid.findings
         );
 
-        // Pinning or grouping by the multiplying side's unique key (`l.id`) eliminates fan-out.
         let pinned_pk = validate_sql_static(
             "SELECT SUM(o.total_amount) FROM orders o \
              JOIN order_lines l ON o.id = l.order_id \
@@ -4109,14 +4080,12 @@ mod tests {
             ],
         ));
 
-        // Unconstrained comma join -> Cartesian fan-out.
         let comma_cartesian = validate_sql_static(
             "SELECT SUM(o.total_amount) FROM orders o, order_lines l WHERE o.currency = 'USD'",
             &profile,
         );
         assert!(comma_cartesian.has_code(SqlGuardCode::RepeatingKeyFanOut));
 
-        // Comma join with WHERE equi-predicate (1:N) -> fan-out on `o`.
         let comma_fanout = validate_sql_static(
             "SELECT SUM(o.total_amount) FROM orders o, order_lines l \
              WHERE o.id = l.order_id AND o.currency = 'USD'",
@@ -4124,7 +4093,6 @@ mod tests {
         );
         assert!(comma_fanout.has_code(SqlGuardCode::RepeatingKeyFanOut));
 
-        // Comma join with WHERE equi-predicate (N:1) -> safe on `l`.
         let comma_safe = validate_sql_static(
             "SELECT SUM(l.line_amount) FROM order_lines l, orders o WHERE l.order_id = o.id",
             &profile,
@@ -4135,7 +4103,6 @@ mod tests {
             comma_safe.findings
         );
 
-        // Non-equi / tautology / OR joins fail closed as fan-out.
         for sql in [
             "SELECT SUM(o.total_amount) FROM orders o JOIN order_lines l ON 1 = 1 WHERE o.currency = 'USD'",
             "SELECT SUM(o.total_amount) FROM orders o JOIN order_lines l ON o.id >= l.order_id WHERE o.currency = 'USD'",
@@ -4149,14 +4116,12 @@ mod tests {
             );
         }
 
-        // NATURAL JOIN on non-unique shared column `status` -> fan-out.
         let natural_non_unique = validate_sql_static(
             "SELECT SUM(o.total_amount) FROM orders o NATURAL JOIN status_notes n WHERE o.currency = 'USD'",
             &profile,
         );
         assert!(natural_non_unique.has_code(SqlGuardCode::RepeatingKeyFanOut));
 
-        // NATURAL JOIN with zero shared columns degenerates to CROSS JOIN -> fan-out.
         let natural_disjoint = validate_sql_static(
             "SELECT SUM(o.total_amount) FROM orders o NATURAL JOIN unrelated_dim d WHERE o.currency = 'USD'",
             &profile,
@@ -4168,7 +4133,6 @@ mod tests {
     fn blocks_pii_across_join_on_order_by_qualify_window_positional_and_nested_exprs() {
         let profile = commerce_profile();
 
-        // Direct SELECT projection of a PII column is intentionally allowed for downstream masking.
         let direct_select = validate_sql_static("SELECT email FROM customers", &profile);
         assert!(
             direct_select.is_admitted(),

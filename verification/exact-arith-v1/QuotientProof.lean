@@ -120,7 +120,6 @@ theorem rounded_quotient_correct (rounding : scaled.Rounding) (n d : Std.I128) :
       simp only [quantize, if_neg hd0, hmath]
       unfold viaRemainder
       rw [← hrv, ← ht]
-      -- Facts about every operation the program performs.
       obtain ⟨m, hm, hmv⟩ := unsigned_abs_val r
       obtain ⟨i, hi, hiv⟩ := unsigned_abs_val d
       have hlt : r.val.natAbs < d.val.natAbs := by
@@ -143,7 +142,6 @@ theorem rounded_quotient_correct (rounding : scaled.Rounding) (n d : Std.I128) :
         · eval_prog []
         · simp [project, hr0, fits_val, Option.filter]
       have hrne : ¬ r = 0#i128 := fun h => hr0 (by simpa using (ieq_iff r 0#i128).mp h)
-      -- A rounded step never overflows: a nonzero remainder needs |d| ≥ 2.
       have hd2 : 2 ≤ d.val.natAbs := by
         have : 0 < r.val.natAbs := Int.natAbs_pos.mpr hr0
         omega

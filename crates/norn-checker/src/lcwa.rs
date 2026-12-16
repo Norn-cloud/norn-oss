@@ -428,7 +428,6 @@ mod tests {
             ClosureMode::Partial
         );
 
-        // Resolving via a superseding steward claim restores Closed mode.
         graph.claims.push(claim("c3", "commerce.Order", "approved"));
         graph.edges.push(edge("c3", "c2", OwaEdgeKind::Supersedes));
         assert_eq!(
@@ -471,16 +470,13 @@ mod tests {
             }],
         };
 
-        // Without OWA contradictions, the closed connector satisfies the law.
         assert_eq!(check_lcwa(&input), Vec::new());
 
-        // With an unresolved OWA contradiction, the law MUST declare UnknownPolicy.
         let findings = check_lcwa_with_owa(&input, &graph);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].code, UNHANDLED_UNKNOWN);
         assert_eq!(findings[0].reason, Some(UnknownReason::IncompleteScope));
 
-        // Declaring an explicit UnknownPolicy satisfies the LCWA gate.
         input.policy.law_policies.insert(
             "law.no_duplicate_settlement".to_owned(),
             UnknownPolicy::RequireApproval,

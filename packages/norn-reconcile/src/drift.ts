@@ -22,10 +22,6 @@ import {
   type UpdatingResourceState,
 } from "./state.ts"
 
-// ---------------------------------------------------------------------------
-// Drift Errors & Result Shapes
-// ---------------------------------------------------------------------------
-
 export class DriftResourceError extends Data.TaggedError("DriftResourceError")<{
   readonly fqn: FQN
   readonly resourceType: string
@@ -98,10 +94,6 @@ export interface DriftOptions {
   /** Retry policy for transient provider calls. */
   readonly retry?: DeployRetryOptions | false | undefined
 }
-
-// ---------------------------------------------------------------------------
-// Internal observation & reference re-resolution helpers
-// ---------------------------------------------------------------------------
 
 interface PendingRepair {
   readonly fqn: FQN
@@ -201,10 +193,6 @@ function resolvePersistedReferences(
   return Effect.succeed({ props: nextProps, bindings: nextBindings })
 }
 
-// ---------------------------------------------------------------------------
-// Core Drift Runner
-// ---------------------------------------------------------------------------
-
 function runDrift(
   options: DriftOptions,
   dryRun: boolean,
@@ -233,9 +221,6 @@ function runDrift(
     const pending = new Map<FQN, PendingRepair>()
     const failures: Cause.Cause<unknown>[] = []
 
-    // -----------------------------------------------------------------------
-    // Phase 1: Concurrent Live Observation
-    // -----------------------------------------------------------------------
     yield* Effect.forEach(
       loaded,
       ([fqn, row]) => {
@@ -265,7 +250,6 @@ function runDrift(
 
     function observeSingle(old: ResourceState): Effect.Effect<void, unknown> {
       return Effect.gen(function* () {
-        // Gate 1: unstable status -> skipped
         if (old.status !== "created" && old.status !== "updated") {
           entries[old.fqn] = {
             fqn: old.fqn,
@@ -285,7 +269,6 @@ function runDrift(
         allLoadedResources.set(old.fqn, old)
         allLoadedProviders.set(old.fqn, provider)
 
-        // Gate 2: missing provider.read -> skipped
         if (provider.read === undefined) {
           entries[old.fqn] = {
             fqn: old.fqn,
@@ -352,7 +335,6 @@ function runDrift(
           return
         }
 
-        // Strip `Unowned` brand so tag/metadata drift surfaces via deepEqual and repairs normally
         const live = stripUnowned(observed)
         if (deepEqual(live, old.attr)) {
           entries[old.fqn] = {
@@ -398,11 +380,7 @@ function runDrift(
       })
     }
 
-    // -----------------------------------------------------------------------
-    // Phase 2: Two-Phase Dependency-Ordered Repair (only when !dryRun)
-    // -----------------------------------------------------------------------
     if (!dryRun && pending.size > 0) {
-      // Build upstream DAG among pending repairs from persisted `downstream`
       const upstream = new Map<FQN, Set<FQN>>()
       for (const fqn of pending.keys()) {
         upstream.set(fqn, new Set())
@@ -415,7 +393,6 @@ function runDrift(
         }
       }
 
-      // Break historical cycles within pending repairs
       const cycleMembers = findCycleMembers(upstream)
       for (const [node, deps] of upstream) {
         if (!cycleMembers.has(node)) continue
@@ -516,7 +493,6 @@ function runDrift(
         .map((item) => item.fqn)
       const rebindMap = new Map<FQN, { readonly attr: Record<string, unknown>; readonly props: unknown }>()
 
-      // Phase 2a: Bare recreate missing resources (bindings: [], reusing persisted instanceId)
       if (recreateFqns.length > 0) {
         yield* inDependencyOrder(recreateFqns, (fqn) =>
           Effect.gen(function* () {
@@ -575,8 +551,6 @@ function runDrift(
                 status: "created",
               })
             } else {
-              // Persist an intermediate `updating` checkpoint retaining `old.bindings`
-              // so a crash or Phase 2b failure never permanently erases bindings.
               const pendingRebindCheckpoint: UpdatingResourceState = {
                 kind: "resource",
                 status: "updating",
@@ -609,8 +583,6 @@ function runDrift(
         )
       }
 
-      // Enqueue any undrifted downstream consumers whose referenced upstream changed in Phase 2a
-      // so direct refs are patched and stale computed refs raise `DriftStaleReferenceError`.
       const enqueueImpactedConsumers = (): readonly FQN[] => {
         const added: FQN[] = []
         const referencesChanged = (row: CreatedResourceState | UpdatedResourceState): boolean => {
@@ -644,7 +616,6 @@ function runDrift(
             provider: prov,
             live: existingEntry?.actual ?? row.attr,
           })
-          // Wire upstream edges for newly enqueued consumers
           const deps = upstream.get(consumerFqn) ?? new Set<FQN>()
           for (const [upFqn, upItem] of pending) {
             if (upFqn !== consumerFqn && upItem.state.downstream.includes(consumerFqn)) {
@@ -659,7 +630,6 @@ function runDrift(
 
       enqueueImpactedConsumers()
 
-      // Phase 2b: Reconcile drifted resources + rebind recreated resources + impacted consumers
       const processedPhase2b = new Set<FQN>()
       while (true) {
         const phase2bFqns = [
@@ -744,7 +714,6 @@ function runDrift(
           }),
         )
 
-        // Check if Phase 2b attr updates transitively impacted further undrifted consumers
         const newlyAdded = enqueueImpactedConsumers()
         if (newlyAdded.length === 0) break
       }

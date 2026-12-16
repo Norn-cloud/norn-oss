@@ -8,10 +8,6 @@ import type { FQN } from "./fqn.ts"
 import type { UnownedValue, UnresolvedMarker } from "./policies.ts"
 import type { ProviderMode } from "./state.ts"
 
-// ---------------------------------------------------------------------------
-// Provider Errors
-// ---------------------------------------------------------------------------
-
 /**
  * Raised at plan time when a persisted state row references a resource type with no
  * registered provider (or alias). Refuses to proceed so physical resources are never stranded.
@@ -48,10 +44,6 @@ export class LookupOfManagedResourceError extends Data.TaggedError("LookupOfMana
   readonly resourceType: string
   readonly message: string
 }> {}
-
-// ---------------------------------------------------------------------------
-// Provider Contract
-// ---------------------------------------------------------------------------
 
 export interface ProviderCallMeta {
   readonly id: string
@@ -150,10 +142,6 @@ export interface ProviderService<
 }
 
 export type AnyProviderService = ProviderService<unknown, Record<string, unknown>, unknown>
-
-// ---------------------------------------------------------------------------
-// DefaultProviderMode & ProviderRegistry Effect Services
-// ---------------------------------------------------------------------------
 
 export class DefaultProviderMode extends Context.Service<
   DefaultProviderMode,

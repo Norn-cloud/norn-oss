@@ -114,7 +114,6 @@ impl GuardTruthTable {
     }
 
     fn overlaps(&self, other: &Self) -> Option<bool> {
-        // Fast path: identical field sets -> single 4-word bitwise AND.
         if self.fields == other.fields {
             return Some(
                 self.bits
@@ -123,7 +122,6 @@ impl GuardTruthTable {
                     .any(|(&a, &b)| (a & b) != 0),
             );
         }
-        // Build sorted union of fields (at most 8).
         let mut union: Vec<&str> = Vec::with_capacity(8);
         for f in &self.fields {
             union.push(f.as_str());
@@ -218,7 +216,6 @@ impl Checks<'_> {
                 );
                 continue;
             }
-            // Lazily pre-admit and cache each transition's guard truth table once.
             let mut tables: Vec<CachedTable> = (0..m.transitions.len())
                 .map(|_| CachedTable::Pending)
                 .collect();

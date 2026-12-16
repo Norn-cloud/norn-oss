@@ -81,8 +81,6 @@ pub fn check_artifact_set_json(
     let diagnostics_str = crate::abi_json(diagnostics_to_json(&checked.diagnostics));
     let format_str = serde_json::to_string(CHECK_FORMAT).map_err(receipt_error)?;
     let sha_str = serde_json::to_string(&sha256).map_err(receipt_error)?;
-    // Assemble the 5-key ABI object directly in sorted key order without parsing,
-    // sorting, or re-serializing the already-canonical receipt JSON.
     let mut output = String::with_capacity(
         diagnostics_str
             .len()

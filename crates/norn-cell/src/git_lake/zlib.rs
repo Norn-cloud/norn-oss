@@ -66,7 +66,6 @@ pub fn zlib_compress_stored(input: &[u8]) -> Vec<u8> {
     let overhead = block_count.saturating_mul(5).saturating_add(6);
     let mut out = Vec::with_capacity(input.len().saturating_add(overhead));
 
-    // RFC 1950 header: CM=8 (DEFLATE), CINFO=7 (32 KiB window), FCHECK=1 (0x7801 % 31 == 0).
     out.extend_from_slice(&[0x78, 0x01]);
 
     if input.is_empty() {

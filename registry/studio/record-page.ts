@@ -90,7 +90,6 @@ export const recordPage: W.WidgetDef = W.widget({
         { transitionId: "retry", from: "failed", on: "retry", target: "loading", effects: [read] },
         { transitionId: "read-again", from: "showing", on: "read-again", target: "refreshing", effects: [read] },
         { transitionId: "corrected", from: "showing", on: "corrected", target: "refreshing", effects: [read] },
-        // While refreshing, the read in flight may predate the action: cancel it, then read again.
         { transitionId: "refreshing-read-again", from: "refreshing", on: "read-again", target: "refreshing", effects: [cancel] },
         { transitionId: "refreshing-corrected", from: "refreshing", on: "corrected", target: "refreshing", effects: [cancel] },
         { transitionId: "refreshing-cancelled", from: "refreshing", on: "cancelled", target: "refreshing", effects: [read] },

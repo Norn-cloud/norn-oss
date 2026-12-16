@@ -59,8 +59,6 @@ fn base_objects_cache() -> &'static Mutex<HashMap<String, Option<Arc<ActiveBaseO
 }
 
 fn extract_active_base_from_raw(raw_entries: &[Box<RawValue>]) -> Option<Arc<ActiveBaseObjects>> {
-    // Only parse envelopes that actually declare an objectType (skipping policies,
-    // actions, settings, markings, interfaces, etc.).
     let envelopes: Vec<Value> = raw_entries
         .iter()
         .filter(|raw| raw.get().contains("\"objectType\""))

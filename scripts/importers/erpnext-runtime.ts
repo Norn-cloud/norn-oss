@@ -174,7 +174,6 @@ function readZipMembers(raw: Uint8Array): Effect.Effect<Map<string, Uint8Array>,
   return Effect.try({
     try: () => {
       const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
-      // Locate End of Central Directory (0x06054b50) scanning backwards from the end.
       const minEocd = Math.max(0, raw.byteLength - 22 - 65535)
       let eocdOffset = -1
       for (let pos = raw.byteLength - 22; pos >= minEocd; pos--) {
@@ -288,8 +287,6 @@ export function acquireInterop(
     const lockText = yield* readFileText(lockPath)
     const lock = yield* parseLockFile(lockText)
     const items = Object.entries(lock.interop)
-    // Bound simultaneous requests across the independent schema hosts.
-    // Publish and extract in lockfile order, propagating each worker error.
     const loaded = yield* Effect.all(
       items.map(([name, pin]) => loadPin(name, pin, opts)),
       { concurrency: 4 },

@@ -479,7 +479,6 @@ mod tests {
         let mut session = super::serving_session_for(ws.path()).unwrap().stateless();
         let mut guest = Human::with_workspace(ws.path().to_path_buf());
 
-        // 1. Tool appears in serving tools/list without callerClearance in inputSchema.
         let list_req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
         let list_val = handle_json(&mut session, &mut guest, &list_req);
         let tools = list_val["result"]["tools"].as_array().unwrap();
@@ -497,7 +496,6 @@ mod tests {
             json!("norn-checker/answerable@1")
         );
 
-        // 2. Caller-supplied callerClearance is rejected fail-closed.
         let spoof_req = json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {
@@ -512,7 +510,6 @@ mod tests {
         let spoof_val = handle_json(&mut session, &mut guest, &spoof_req);
         assert_eq!(spoof_val["result"]["isError"], json!(true));
 
-        // 3. Without server-filled clearance, marked dimension blocks with policy_marked_field.
         let call_req = json!({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": {
@@ -532,7 +529,6 @@ mod tests {
         );
         assert_eq!(blocked_content["answerable"], json!(false));
 
-        // 4. With server-filled clearance from the host principal, the same call succeeds.
         let mut cleared = Human::with_workspace_and_clearance(
             ws.path().to_path_buf(),
             std::collections::BTreeSet::from(["pii.contact".to_owned()]),

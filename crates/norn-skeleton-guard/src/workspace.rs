@@ -68,6 +68,7 @@ guards! {
     DiagnosticRegistry, "diagnostic-registry", WorkspaceFiles;
     RouteAuthz, "route-authz-coverage", FullScan;
     ProductionAst, "production-ast", FullScan;
+    NonDocComments, crate::comments::GUARD, WorkspaceFiles;
     ActorLinkReadBoundary, crate::soundness_guards::ACTOR_LINK_READ_GUARD, WorkspaceFiles;
     NoPreconditionErrorCoercion, crate::soundness_guards::NO_PRECONDITION_COERCION_GUARD;
     ObligationsSubtypeWriterMatch, crate::soundness_guards::OBLIGATIONS_SUBTYPE_GUARD, WorkspaceFiles;
@@ -359,6 +360,10 @@ impl Workspace<'_> {
             ),
             Guard::DiagnosticRegistry => (crate::diagnostic_registry::check(root)?, None),
             Guard::RouteAuthz => (crate::route_authz::check(root, inputs.graph()), None),
+            Guard::NonDocComments => (
+                crate::comments::check(root, inputs.files, inputs.summaries)?,
+                None,
+            ),
             Guard::ProductionAst => (
                 crate::ast_guards::check_production_ast(root, inputs.summaries, inputs.graph()),
                 None,

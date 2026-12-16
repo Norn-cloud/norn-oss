@@ -196,7 +196,6 @@ def check_outputs(model: dict, subjects: list[str], outputs: pd.DataFrame) -> tu
             payload = None
         contracts.setdefault(contract["output"], []).append((contract["id"], kind, payload))
 
-    # Column by column, as plain Python values: a row-wise read would coerce a row's mixed types.
     columns = {output_id: outputs[output_id].tolist() for output_id in declared}
     rows: list[dict] = []
     violations: list[Violation] = []

@@ -1,4 +1,3 @@
-// Merge bounded samples. Record a comparable cohort before computing any percentiles.
 import { cpus, arch, platform, availableParallelism } from "node:os"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { strict as assert } from "node:assert"
@@ -58,7 +57,6 @@ if (mode === "collect") {
   }
   if (examples) {
     for (const name of ["core", "checker", "cell", "olap"]) {
-      // GNU time is a small process between the JS driver and the measured executable.
       const run = Bun.spawnSync(
         ["/usr/bin/time", "-f", "%M %U %S", "-o", name + ".time", examples + "/" + name + "_measure"],
         { stdout: "pipe", stderr: "inherit", timeout: 180000 },

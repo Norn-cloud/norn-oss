@@ -701,27 +701,16 @@ const ops = Norn.access(passes, {{ id: "ops", roles: ["issuer"] }})
     #[test]
     fn rejects_ambiguous_raw_string_invalid_binding_non_date_and_overflow_timers() {
         let bad_cases = [
-            // Both after and at
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", after: "PT1H", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Neither after nor at
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Raw time string as at
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: "2026-06-16T00:00:00Z", action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Calendar year duration (ambiguous)
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", after: "P1Y", action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Consumed binding
             r#"const bad = Norn.action(passes, { id: "bad", consumes: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: (ctx) => ({ write: { pass: { status: "redeemed" } } }) })"#,
-            // Non-date property
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "note" }, action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Optional date property
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "maybe_date" }, action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Produced binding does not write valid_through
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: (ctx) => ({ write: { pass: { note: "ok", status: "active" } } }) })"#,
-            // Overflowing constant date 9999-12-31
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: (ctx) => ({ write: { pass: { valid_through: E.date("9999-12-31"), maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Pre-epoch constant date 1969-12-30
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through" }, action: expire }], decide: (ctx) => ({ write: { pass: { valid_through: E.date("1969-12-30"), maybe_date: null, note: "ok", status: "active" } } }) })"#,
-            // Bad timezone syntax
             r#"const bad = Norn.action(passes, { id: "bad", produces: { pass: DayPass }, timers: [{ id: "t", at: { kind: "nextLocalDayStart", binding: "pass", property: "valid_through", timezone: "/bad tz" }, action: expire }], decide: ({ input }) => ({ write: { pass: { valid_through: input.valid_through, maybe_date: null, note: "ok", status: "active" } } }) })"#,
         ];
         for (idx, body) in bad_cases.iter().enumerate() {

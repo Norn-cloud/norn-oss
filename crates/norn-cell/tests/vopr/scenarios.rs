@@ -170,7 +170,6 @@ impl Run<'_> {
             ok(oracle.commit(b))?;
             bump(&mut self.c.commits);
         }
-        // Stale CAS conflict leaves state unchanged
         let before = snap(&cell)?;
         req(
             "conflict",
@@ -178,7 +177,6 @@ impl Run<'_> {
         )?;
         eq("conflict snap", &snap(&cell)?, &before)?;
         bump(&mut self.c.conflicts);
-        // Disk-full IO fault rolls back atomically and survives reopen
         faults.arm(EngineFault {
             kind: EngineFaultKind::Io,
             transaction: 0,

@@ -7,10 +7,6 @@
 import { Context, Data, Effect, Layer } from "effect"
 import { formatFqn, type FQN, type NamespaceNode } from "./fqn.ts"
 
-// ---------------------------------------------------------------------------
-// Adoption & ownership
-// ---------------------------------------------------------------------------
-
 export const UNOWNED_SYMBOL: unique symbol = Symbol.for("@norn/reconcile/Unowned")
 export const UNRESOLVED_SYMBOL: unique symbol = Symbol.for("@norn/reconcile/Unresolved")
 
@@ -128,10 +124,6 @@ export const currentAdoptPolicy: Effect.Effect<boolean> = Effect.serviceOption(A
   Effect.map((opt) => (opt._tag === "Some" ? opt.value.adopt : false)),
 )
 
-// ---------------------------------------------------------------------------
-// Removal policy
-// ---------------------------------------------------------------------------
-
 export type RemovalPolicy = "destroy" | "retain" | "protect"
 
 /**
@@ -163,10 +155,6 @@ export function isProtectedState(
   if (state.status === "updating" && state.old?.removalPolicy === "protect") return true
   return false
 }
-
-// ---------------------------------------------------------------------------
-// Rename / FQN migration policy
-// ---------------------------------------------------------------------------
 
 /** A former resource identity: either namespace-relative logical ID or absolute `{ fqn }`. */
 export type FormerFqn = string | { readonly fqn: FQN }

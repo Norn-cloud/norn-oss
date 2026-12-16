@@ -1327,7 +1327,6 @@ mod tests {
         assert!(matches!(first, ActionOutcome::Committed { .. }));
         assert_eq!(next_due(&host).map_err(refused)?, Some(expected_due));
 
-        // Idempotent replay does not alter or duplicate the scheduled timer.
         let replay = invoke_input(
             &host,
             "clerk",
@@ -1341,19 +1340,16 @@ mod tests {
         assert!(matches!(replay, ActionOutcome::Replayed { .. }));
         assert_eq!(next_due(&host).map_err(refused)?, Some(expected_due));
 
-        // Restart from SQLite on disk preserves the exact persisted absolute instant.
         drop(host);
         let reopened = HostStore::open(&db_path, model, StoreOptions::default())?;
         let host = test_host(reopened, Floor)?;
         assert_eq!(next_due(&host).map_err(refused)?, Some(expected_due));
 
-        // 1ms before the boundary must NOT expire.
         let just_before = expected_due.checked_sub(1).ok_or("underflow")?;
         let early = run_due(&host, LogicalTime::from_millis(just_before)).map_err(refused)?;
         assert_eq!((early.timers, early.next), (0, Some(expected_due)));
         assert_pass_status(&host, "p1", "active")?;
 
-        // At the exact boundary instant, the unused pass expires atomically.
         let work = run_due(&host, LogicalTime::from_millis(expected_due)).map_err(refused)?;
         assert!(
             work.failed.is_empty(),
@@ -1373,13 +1369,9 @@ mod tests {
     #[test]
     fn day_boundary_issuance_replay_restart_and_expiry_across_timezones_and_dst() -> Checked {
         let cases = [
-            // Normal non-UTC local day boundary (EDT -04:00)
             ("America/New_York", "2026-06-15", 1_781_582_400_000_u64),
-            // DST spring-forward skipped midnight (00:00 CST -> 01:00 CDT)
             ("America/Havana", "2026-03-07", 1_772_946_000_000_u64),
-            // DST spring-forward skipped midnight in Brazil (2018-11-04 00:00 -> 01:00)
             ("America/Sao_Paulo", "2018-11-03", 1_541_300_400_000_u64),
-            // DST fall-back repeated midnight (01:00 CDT -> 00:00 CST)
             ("America/Havana", "2026-10-31", 1_793_505_600_000_u64),
         ];
         for (timezone, valid_through, expected_due) in cases {
@@ -1462,8 +1454,8 @@ mod tests {
         let model = store.model().clone();
         let host = test_host(store, Floor)?;
 
-        let day1_due = 1_781_582_400_000_u64; // 2026-06-16T04:00:00Z (after 2026-06-15 EDT)
-        let day2_due = 1_781_668_800_000_u64; // 2026-06-17T04:00:00Z (after 2026-06-16 EDT)
+        let day1_due = 1_781_582_400_000_u64;
+        let day2_due = 1_781_668_800_000_u64;
         let t0 = day1_due.checked_sub(7_200_000).ok_or("underflow")?;
         setup_stale_day_passes(&host, t0, day1_due)?;
 
@@ -1520,7 +1512,7 @@ mod tests {
         };
         let host = test_host(store, authz)?;
 
-        let due = 1_781_582_400_000_u64; // 2026-06-16T04:00:00Z
+        let due = 1_781_582_400_000_u64;
         let issued_at = due.checked_sub(3_600_000).ok_or("underflow")?;
         let _outcome = invoke_input(
             &host,
@@ -1533,7 +1525,6 @@ mod tests {
         )
         .map_err(refused)?;
 
-        // Policy denial must NOT consume the timer; it stays pending with retry backoff.
         let denied = run_due(&host, LogicalTime::from_millis(due)).map_err(refused)?;
         assert_eq!(
             (denied.timers, denied.failed.len(), denied.next),
@@ -1545,7 +1536,6 @@ mod tests {
         );
         assert_pass_status(&host, "p_policy", "active")?;
 
-        // Once policy allows delivery, the retry succeeds and expires the pass.
         deny_timer.store(false, Ordering::Release);
         let retried = run_due(
             &host,
@@ -1654,7 +1644,7 @@ mod tests {
         let store = open_day_pass_store(&db_path, &documents)?;
         let host = test_host(store, Floor)?;
 
-        let expected_due = 1_781_568_000_000_u64; // 2026-06-16T00:00:00Z
+        let expected_due = 1_781_568_000_000_u64;
         let issued_at = expected_due.checked_sub(3_600_000).ok_or("underflow")?;
         {
             let mut cell = host.cell().map_err(refused)?;
@@ -1713,7 +1703,6 @@ mod tests {
         let issued_at = due.checked_sub(3_600_000).ok_or("underflow")?;
         let caller = pass_issuer();
 
-        // Permitted by AccessIR policy (`norn.timer` granted on `passes.expire` and `norn.read`).
         let allowed_docs = day_pass_documents("UTC");
         let allowed_store =
             open_day_pass_store(&dir.path().join("pe-allow.sqlite"), &allowed_docs)?;
@@ -1738,7 +1727,6 @@ mod tests {
         assert_eq!((allowed_work.timers, allowed_work.next), (1, None));
         assert_pass_status(&allowed_host, "p_allow", "expired")?;
 
-        // Forbidden by AccessIR policy (`norn.timer` removed from `passes.expire`).
         let mut denied_docs = day_pass_documents("UTC");
         for doc in &mut denied_docs {
             if doc.get("artifactId").and_then(Value::as_str) == Some("passes.ops.policy")
@@ -1786,7 +1774,7 @@ mod tests {
         let store = open_day_pass_store(&db_path, &day_pass_documents("UTC"))?;
         let host = test_host(store, Floor)?;
 
-        let utc_due = 1_781_568_000_000_u64; // 2026-06-16T00:00:00Z
+        let utc_due = 1_781_568_000_000_u64;
         let issued_at = utc_due.checked_sub(3_600_000).ok_or("underflow")?;
         let _issued = invoke_input(
             &host,
@@ -1819,8 +1807,8 @@ mod tests {
         let store = open_day_pass_store(&db_path, &day_pass_documents("UTC"))?;
         let host = test_host(store, Floor)?;
 
-        let utc_due = 1_781_568_000_000_u64; // 2026-06-16T00:00:00Z
-        let ny_due = 1_781_582_400_000_u64; // 2026-06-16T04:00:00Z
+        let utc_due = 1_781_568_000_000_u64;
+        let ny_due = 1_781_582_400_000_u64;
         let issued_at = utc_due.checked_sub(3_600_000).ok_or("underflow")?;
         let _issued = invoke_input(
             &host,

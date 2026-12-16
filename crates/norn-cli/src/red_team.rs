@@ -152,8 +152,6 @@ fn run_advisory_analyses(
     artifacts_json: &str,
     context_json: &str,
 ) -> Result<(Vec<Value>, Value, Value, Value), String> {
-    // Deserialize directly into typed structs (no intermediate serde_json::Value DOM or clones)
-    // and run obligations + cardinality + scope_reports in parallel.
     let artifacts: Vec<norn_ir::ArtifactEnvelope> =
         serde_json::from_str(artifacts_json).map_err(|e| e.to_string())?;
     let context: AdvisoryContext = serde_json::from_str(context_json).map_err(|e| e.to_string())?;

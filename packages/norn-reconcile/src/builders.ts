@@ -33,10 +33,6 @@ import {
 } from "./provider.ts"
 import type { ProviderMode } from "./state.ts"
 
-// ---------------------------------------------------------------------------
-// 1. Ambient `Namespace` Effect Service
-// ---------------------------------------------------------------------------
-
 export interface NamespaceServiceShape {
   readonly node: NamespaceNode | undefined
 }
@@ -75,10 +71,6 @@ export function withNamespace<A, E, R>(
     return yield* Effect.provideService(effect, Namespace, { node: combined })
   })
 }
-
-// ---------------------------------------------------------------------------
-// 2. Capability Graph & Dual Deploy/Runtime `defineBinding` (`BindingService`)
-// ---------------------------------------------------------------------------
 
 export interface CapabilityEdge {
   readonly from: FQN
@@ -281,10 +273,6 @@ export function defineBinding<Target, DataPayload, Req, Res, E = unknown>(
     handler,
   }
 }
-
-// ---------------------------------------------------------------------------
-// 3. `defineStack`, `declareResource`, `declareAction` (+ `Captures`)
-// ---------------------------------------------------------------------------
 
 export const CAPTURES_SYMBOL: unique symbol = Symbol.for("@norn/reconcile/Captures")
 
@@ -534,10 +522,6 @@ export function defineStack<Out = undefined, E = never, R = never>(
   })
 }
 
-// ---------------------------------------------------------------------------
-// 4. `ProviderLayer.dual` (Lazy Memoized `local` / `live` + Data Plane Descriptors)
-// ---------------------------------------------------------------------------
-
 export interface DataPlaneDescriptor {
   readonly mode: ProviderMode
   readonly kind: string
@@ -649,7 +633,6 @@ export function makeDualProvider<
       local: localVariant,
       live: liveVariant,
     },
-    // Fallback delegates to live if invoked directly outside mode resolution
     reconcile: (input) => liveVariant.pipe(Effect.flatMap((p) => p.reconcile(input))),
     delete: (input) => liveVariant.pipe(Effect.flatMap((p) => p.delete(input))),
   }
@@ -682,10 +665,6 @@ export const ProviderLayer = {
   merge: (...items: readonly ProviderInput[]): Layer.Layer<ProviderRegistry> =>
     ProviderRegistryLayer(items.map(unwrapProviderInput)),
 } as const
-
-// ---------------------------------------------------------------------------
-// 5. `physicalName` Deterministic Suffix Helper
-// ---------------------------------------------------------------------------
 
 export interface PhysicalNameOptions {
   readonly stack: string

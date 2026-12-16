@@ -288,6 +288,15 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
         }
       })
 
+    const commentProbe = join(replayRoot, "tests/comment_probe.rs")
+    yield* ensureDir(join(replayRoot, "tests"))
+    for (const text of ["fn f() {} // trailing", "/* outer /* nested */ */", "//// banner"]) {
+      yield* writeFileText(commentProbe, text)
+      yield* checkRule("non-doc-comments", "non-doc-comment", 1)
+    }
+    yield* writeFileText(commentProbe, '/// Contract.\nconst TEXT: &str = r#"// /*"#;')
+    yield* checkRule("non-doc-comments", "non-doc-comment", 0)
+
     for (const [change, expected] of [
       [{ aliases: [] }, 1],
       [{ required: true }, 1],
@@ -438,9 +447,8 @@ export function runGuardSuite(argv: readonly string[]): Effect.Effect<number, Ap
         return yield* runGuardBranches({
           prepareGuard: () =>
             Effect.gen(function* () {
-              if (env.NORN_GATE_PREBUILT === "true" && isExecutableFile(nornGuard)) {
-                // Prebuilt binary handed down from the gate build job.
-              } else if (env.NORN_GUARD_CACHE_HIT !== "true" || !isExecutableFile(nornGuard)) {
+              const reusable = env.NORN_GATE_PREBUILT === "true" || env.NORN_GUARD_CACHE_HIT === "true"
+              if (!reusable || !isExecutableFile(nornGuard)) {
                 const buildCode = yield* runInherit(
                   ["cargo", "build", "--locked", "--release", ...guardManifest, ...guardTarget, "--bin", "norn-gate"],
                   { cwd, env },

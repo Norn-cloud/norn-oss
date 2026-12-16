@@ -289,8 +289,6 @@ pub fn get_labels_conditional<E: SqlEngine>(
     let active_identity = reader
         .active_definitions_identity()
         .map_err(Refusal::host)?;
-    // Fast path for the active revision (query.version is None or matches active):
-    // avoids reading or parsing the 321 KB canonical_set on 304 AND on pack-cache hits.
     if let Some((active_ver, active_receipt)) = active_identity
         && query.version.is_none_or(|wanted| wanted == active_ver)
     {

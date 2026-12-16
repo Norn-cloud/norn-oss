@@ -436,7 +436,6 @@ impl PolicyEngine {
                     .permits_request(&caller, request.access)
             };
         }
-        // Standard roles fallback when an object type has no declared read policy.
         match request.capability {
             ReadCapability::Population | ReadCapability::Values => {
                 actor.has_any(&["viewer", "member", "admin", "owner"])
@@ -569,7 +568,6 @@ impl Authorizer for PolicyEngine {
                 reason: codes::AUTHZ_DENIED.into(),
             });
         }
-        // The action permit governs the primary row. Timer delivery also requires Values.
         if caller.internal_timer
             && snapshot
                 .declared_reads

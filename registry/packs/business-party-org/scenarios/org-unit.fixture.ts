@@ -1,7 +1,6 @@
 import { Norn } from "@norn/authoring"
 import { Schema } from "effect"
 
-// This fixture pack is loaded only by the isolated scenario.
 const version = "1.0.0"
 const scope = ["orgId", "environmentId"] as const
 const access = { artifactId: "directory.fixture.org_unit.access.policy", version }

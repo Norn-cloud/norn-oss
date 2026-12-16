@@ -99,7 +99,6 @@ fn workload(sessions: usize) -> Vec<TelemetryRecord> {
         }
     }
 
-    // Include a second workspace to exercise the built-in tenant/environment filter.
     let noise = sessions.checked_div(20).unwrap_or(0);
     for session in 0..noise {
         records.push(

@@ -309,7 +309,6 @@ fn sort_imports_non_destructive(file_name: &str, text: &str) -> Result<String, A
             }
             let decl = stmt.as_import_declaration();
             if decl.import_clause.is_none() {
-                // Side-effect imports preserve exact evaluation order and act as group barriers.
                 flush_import_group(&mut group, &mut edits);
                 continue;
             }

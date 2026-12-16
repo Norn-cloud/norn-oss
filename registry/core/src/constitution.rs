@@ -343,7 +343,6 @@ fn change() -> Value {
 fn observation() -> Value {
     #[allow(dead_code, reason = "compile-time shape check only")]
     fn shape(event: &ObservationEvent, id: &ObservationId) {
-        // A new observation kind must be placed under the concept first.
         match event {
             ObservationEvent::ObservedFact { .. }
             | ObservationEvent::ObservedTransition { .. }
@@ -518,8 +517,6 @@ fn entitlement() -> Value {
         source => Some(json_ext()),
         status => Some(enumeration(&["shadow", "enforced"])),
     });
-    // The artifact keeps its historical provenance path so its bytes, which
-    // receipts and mappings already read, do not move.
     envelope(
         "core.Entitlement.entity",
         "Entitlement",

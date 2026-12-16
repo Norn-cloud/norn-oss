@@ -6,6 +6,7 @@ pub mod ast_guards;
 mod baseline_shrink;
 mod boundaries;
 mod cli_compat;
+mod comments;
 pub mod ci {
     pub mod cache;
     pub(crate) mod facts;

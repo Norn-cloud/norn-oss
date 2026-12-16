@@ -893,7 +893,6 @@ fn resolve_bound_receipt<E: SqlEngine>(
         }
     }
 
-    // Fail closed unless the persisted receipt is explicitly bound to this caller.
     if receipt_actor.as_deref() != Some(actor) {
         return Err(receipt_not_accessible());
     }
@@ -1917,7 +1916,6 @@ mod tests {
         }
         let extra =
             record_mock_receipt(&host, "rl-extra", "alice", "sess-extra", "tool.noisy", None);
-        // Small backward NTP clock skew must not bypass the sliding rate-limit window.
         let skewed = submit(
             &host,
             &scope,
@@ -1945,7 +1943,6 @@ mod tests {
         assert_eq!(limited.code, codes::RATE_LIMITED);
         assert!(limited.retryable);
 
-        // Once the sliding window expires, alice can report again.
         let after_window = submit(
             &host,
             &scope,
@@ -1976,7 +1973,6 @@ mod tests {
         let keyed_handle = keyed_receipt_handle(&TEST_HANDLE_KEY, &raw_hash);
         assert_ne!(raw_hash, keyed_handle);
 
-        // Non-world-values caller cannot bind a governed action via its raw receipt hash.
         let raw_err = report_issue(
             &host,
             &scope,
@@ -1989,7 +1985,6 @@ mod tests {
         assert_eq!(raw_err.status, 404);
         assert_eq!(raw_err.code, codes::RECEIPT_UNKNOWN);
 
-        // Keyed handle binds and projects as keyed on report, list, and detail reads.
         let resp = report_issue(
             &host,
             &scope,
@@ -2034,7 +2029,6 @@ mod tests {
     #[test]
     fn disclosure_allows_guard_raw_hash_and_fails_closed_on_short_key() {
         let (host, scope) = make_action_host();
-        // Non-keyed `guard:` receipts remain bindable by raw hash but project keyed.
         let guard_raw = record_mock_receipt(
             &host,
             "guard:alice:prompt-1",
@@ -2056,7 +2050,6 @@ mod tests {
         assert_eq!(guard_resp.receipt_id, expected_keyed);
 
         let query = base_list_query(&scope);
-        // Short (< 32-byte) lineage key fails closed instead of falling back to raw hashes.
         for err in [
             report_issue(
                 &host,
@@ -2111,7 +2104,6 @@ mod tests {
         .unwrap();
         assert!(!alice_resp.deduplicated);
 
-        // Bob sharing the same sessionId must NEVER deduplicate against Alice or learn her metadata/counts.
         let bob_resp = submit(
             &host,
             &scope,
@@ -2132,7 +2124,6 @@ mod tests {
         assert_eq!(bob_resp.affected_sessions, 1);
         assert_eq!(bob_resp.report_count, 1);
 
-        // Bob's own second receipt in the same session still deduplicates against Bob's report.
         let bob_dup = submit(
             &host,
             &scope,
@@ -2147,7 +2138,6 @@ mod tests {
         assert_eq!(bob_dup.report_id, bob_resp.report_id);
         assert_eq!(bob_dup.report_count, 1);
 
-        // Operator response reflects tenant-wide counts across all principals in the bucket.
         let admin_resp = submit(
             &host,
             &scope,
@@ -2169,7 +2159,6 @@ mod tests {
         let exact = norn_ir::Decimal::parse("100000000000000000001").unwrap();
         assert!(serde_json::to_value(RuntimeValue::Number(exact)).is_err());
 
-        // Action commit carrying an exact non-f64 Decimal.
         let mut action_input = BTreeMap::new();
         action_input.insert("input_fine_g".to_owned(), RuntimeValue::Number(exact));
         let action_receipt = commit_action_call(
@@ -2182,7 +2171,6 @@ mod tests {
         );
         let keyed_action_handle = keyed_receipt_handle(&TEST_HANDLE_KEY, &action_receipt.hash);
 
-        // Non-issue privacy event with `"issue-report:"` prefix and exact Decimal.
         let mut fields = BTreeMap::new();
         fields.insert(
             "type".to_owned(),
@@ -2201,7 +2189,6 @@ mod tests {
         let empty = list_issues(&host, &query, Some("admin"), None).unwrap();
         assert_eq!(empty.total_issues, 0);
 
-        // The action commit itself remains bindable (not misclassified as a self-report receipt).
         let bound = report_issue(
             &host,
             &scope,

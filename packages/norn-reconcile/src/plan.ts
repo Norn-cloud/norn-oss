@@ -99,10 +99,6 @@ import {
   type UpdatingResourceState,
 } from "./state.ts"
 
-// ---------------------------------------------------------------------------
-// Planner Error Types
-// ---------------------------------------------------------------------------
-
 export class DuplicateFqnError extends Data.TaggedError("DuplicateFqnError")<{
   readonly fqn: FQN
   readonly message: string
@@ -160,10 +156,6 @@ export type PlanError =
   | LookupNotFoundError
   | unknown
 
-// ---------------------------------------------------------------------------
-// Input Stack Specification
-// ---------------------------------------------------------------------------
-
 export interface ResourceDeclaration {
   readonly logicalId: string
   readonly namespace?: NamespaceNode | undefined
@@ -204,10 +196,6 @@ export interface PlanOptions {
   /** Optional credential pre-flight check invoked for live resources during local dev runs. */
   readonly demandRemoteCredentials?: ((fqns: readonly FQN[]) => Effect.Effect<void, unknown>) | undefined
 }
-
-// ---------------------------------------------------------------------------
-// Plan Node Types
-// ---------------------------------------------------------------------------
 
 export interface DeferredAdoption {
   readonly adopt: boolean
@@ -340,10 +328,6 @@ export interface Plan {
   readonly artifactStore?: ArtifactStoreShape | undefined
 }
 
-// ---------------------------------------------------------------------------
-// Internal normalized declarations
-// ---------------------------------------------------------------------------
-
 interface NormalizedResource {
   readonly fqn: FQN
   readonly logicalId: string
@@ -432,10 +416,6 @@ function extractPersistedRefs(
     ...(hasBindingRefs ? { bindings: bindingRefs } : {}),
   }
 }
-
-// ---------------------------------------------------------------------------
-// Input resolution with Exposure lookup
-// ---------------------------------------------------------------------------
 
 interface ExposureResolveContext {
   readonly resolveResource: (fqn: FQN, fromRef: boolean) => Effect.Effect<unknown, PlanError>
@@ -593,10 +573,6 @@ function resolveExprWithExposures(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Main Planner Entry Point
-// ---------------------------------------------------------------------------
-
 /**
  * Compute an execution plan without mutating external infrastructure or persisted state.
  */
@@ -616,9 +592,6 @@ export function makePlan(
         : (yield* makeArtifactStore).store
     const force = options.force === true
 
-    // -----------------------------------------------------------------------
-    // 0. Normalize declarations & reject duplicate FQNs
-    // -----------------------------------------------------------------------
     const allResourceDecls = new Map<FQN, NormalizedResource>()
     const allActionDecls = new Map<FQN, NormalizedAction>()
     const allDeclaredFqns = new Set<FQN>()
@@ -682,9 +655,6 @@ export function makePlan(
       })
     }
 
-    // -----------------------------------------------------------------------
-    // 1. Same-stack Ref binding (self-refs stay unbound)
-    // -----------------------------------------------------------------------
     const refPropEdges = new Map<FQN, Set<FQN>>()
     const bindForOwner = <T>(owner: FQN, value: T, recordPropEdges: boolean): T => {
       const shouldBind = (ref: RefExpr<unknown>): boolean =>
@@ -725,9 +695,6 @@ export function makePlan(
       })
     }
 
-    // -----------------------------------------------------------------------
-    // 2. Filtered selection (include / exclude + transitive closure)
-    // -----------------------------------------------------------------------
     const isFiltered = options.include !== undefined || options.exclude !== undefined
     let selectedFqns: ReadonlySet<FQN> | undefined = undefined
 
@@ -778,9 +745,6 @@ export function makePlan(
       }
     }
 
-    // -----------------------------------------------------------------------
-    // 3. State Snapshot & Pre-Flight Gates
-    // -----------------------------------------------------------------------
     yield* emitEvent({ kind: "plan.phase", phase: "loading-state" })
     const scope = { stack: spec.stack, stage: spec.stage }
     const persistedFqns = yield* stateStore.list(scope)
@@ -796,7 +760,6 @@ export function makePlan(
       }
     }
 
-    // Pre-plan filtered boundary checks
     if (selectedFqns !== undefined) {
       for (const fqn of actionDecls.keys()) {
         const existing = persistedRows.get(fqn)
@@ -825,7 +788,6 @@ export function makePlan(
       }
     }
 
-    // Resolve concrete provider registrations + effective modes for declared resources
     const resolvedProviders = new Map<FQN, AnyProviderService>()
     const resolvedModes = new Map<FQN, ProviderMode | undefined>()
     const liveRemoteFqns: FQN[] = []
@@ -849,16 +811,12 @@ export function makePlan(
       }
     }
 
-    // Credential-free dev pre-flight: demand credentials for explicit live resources BEFORE adoption probes
     if (liveRemoteFqns.length > 0 && options.demandRemoteCredentials !== undefined) {
       yield* options.demandRemoteCredentials(liveRemoteFqns)
     }
 
     yield* emitEvent({ kind: "plan.phase", phase: "computing-plan" })
 
-    // -----------------------------------------------------------------------
-    // 4. FQN Rename Resolution (`renamedFrom` / shifts / cycles / leftovers)
-    // -----------------------------------------------------------------------
     const formerClaimants = new Map<FQN, FQN[]>()
     for (const res of resourceDecls.values()) {
       for (const former of res.formerFqns) {
@@ -886,7 +844,6 @@ export function makePlan(
     const renameMigrations: RenameMigration[] = []
 
     while (remainingRenamers.size > 0) {
-      // A renamer R is ready when no OTHER unresolved renamer claims R's own FQN.
       const ready: NormalizedResource[] = []
       for (const candidate of remainingRenamers.values()) {
         const claimedByUnresolved = [...remainingRenamers.values()].some(
@@ -961,10 +918,8 @@ export function makePlan(
             moved = true
             claimedFormers.push(former)
           } else if (source.instanceId === formerRow.instanceId) {
-            // Leftover row from an interrupted prior migration -> state-only cleanup
             claimedFormers.push(former)
           }
-          // Different instanceId when source already resolved -> leave for orphan pass
         }
 
         if (source !== undefined && claimedFormers.length > 0) {
@@ -988,14 +943,11 @@ export function makePlan(
     const getPersistedResourceRow = (fqn: FQN): ResourceState | undefined => {
       const migrated = migratedStateByFqn.get(fqn)
       if (migrated !== undefined) return migrated.state
-      if (migratedRowFqns.has(fqn)) return undefined // Old FQN reused by a new resource starts fresh
+      if (migratedRowFqns.has(fqn)) return undefined
       const row = persistedRows.get(fqn)
       return isResourceState(row) ? row : undefined
     }
 
-    // -----------------------------------------------------------------------
-    // 5. Static Dependency Graph, Fail-Fast Prop-Cycle Rejection & Downstream
-    // -----------------------------------------------------------------------
     const newNodeFqns = new Set<FQN>([...resourceDecls.keys(), ...actionDecls.keys()])
     const propEdges = new Map<FQN, Set<FQN>>()
     const bindingEdges = new Map<FQN, Set<FQN>>()
@@ -1026,7 +978,6 @@ export function makePlan(
       inputOnlyEdges.set(fqn, new Set([...iUp].filter((u) => newNodeFqns.has(u))))
     }
 
-    // Fail-fast on resource-only prop cycles
     const propCycles = findCycles(propEdges)
     if (propCycles.size > 0) {
       const firstCycleSet = propCycles.values().next().value
@@ -1062,7 +1013,6 @@ export function makePlan(
     const combinedCycles = findCycles(allUpstream)
     const inputCycleMembers = new Set(findCycles(inputOnlyEdges).keys())
 
-    // Build downstream adjacency (prop edges always; binding-only edges except same-SCC)
     const downstreamSets = new Map<FQN, Set<FQN>>()
     const ensureDownstream = (fqn: FQN): Set<FQN> => {
       let set = downstreamSets.get(fqn)
@@ -1085,7 +1035,6 @@ export function makePlan(
         if (!newNodeFqns.has(up) || pUp.has(up)) continue
         const scc = combinedCycles.get(fqn)
         if (scc !== undefined && scc.has(up)) {
-          // Omit mutual same-SCC binding-only edges from downstream to prevent delete deadlocks
           continue
         }
         ensureDownstream(up).add(fqn)
@@ -1099,7 +1048,6 @@ export function makePlan(
       }
     }
 
-    // Filtered mode preserves historical unselected downstream edges across `.old` chain
     if (selectedFqns !== undefined) {
       for (const fqn of newNodeFqns) {
         const persisted = persistedRows.get(fqn)
@@ -1116,9 +1064,6 @@ export function makePlan(
     const getDownstream = (fqn: FQN): readonly FQN[] =>
       [...(downstreamSets.get(fqn) ?? [])].sort()
 
-    // -----------------------------------------------------------------------
-    // 6. Transitive Exposure, `stables` Propagation & Cycle Settlement
-    // -----------------------------------------------------------------------
     const resolveUnboundRef = (ref: RefExpr<unknown>): Effect.Effect<unknown, PlanError> =>
       Effect.gen(function* () {
         const targetStack = ref.stack ?? spec.stack
@@ -1214,8 +1159,6 @@ export function makePlan(
           )
         }
 
-        // Reject lookup of a physical resource already managed by this stack/stage
-        // (including in-flight `updating.old` and `replacing`/`replaced` `.old` chains).
         const matchingTypes = new Set<string>([
           expr.resourceType,
           provider.type,
@@ -1310,7 +1253,6 @@ export function makePlan(
         const nextResolving = resolving.includes(fqn) ? resolving : [...resolving, fqn]
         const res = resourceDecls.get(fqn)
         if (res === undefined) {
-          // Action exposure
           const act = actionDecls.get(fqn)
           if (act === undefined) {
             return { value: resourceOutput(fqn), extent: "nothing" as const }
@@ -1530,7 +1472,6 @@ export function makePlan(
             const members = [...scc].sort()
             const peerMap = new Map<FQN, Exposure>()
 
-            // Pass 1 (blind within SCC)
             const pass1 = yield* Effect.forEach(
               members,
               (m) =>
@@ -1546,7 +1487,6 @@ export function makePlan(
               }
             }
 
-            // Pass 2: iterative fixpoint over bindings & extent shrinkage (up to 2 * members.length)
             const maxRounds = Math.max(1, 2 * members.length)
             for (let round = 0; round < maxRounds; round += 1) {
               let changed = false
@@ -1636,9 +1576,6 @@ export function makePlan(
         }),
       )
 
-    // -----------------------------------------------------------------------
-    // 7. Per-Resource Diff & Recovery (`diffResource`)
-    // -----------------------------------------------------------------------
     const diffResource = (res: NormalizedResource): Effect.Effect<PlanResourceNode, PlanError> =>
       Effect.gen(function* () {
         const fqn = res.fqn
@@ -1669,7 +1606,6 @@ export function makePlan(
           oldState?.adoptionBlocked === "migrated-fqn" ||
           claimantExists
 
-        // Resolve applyProps & applyBindings via two-view exposure lookup
         const applyProps = (yield* resolveInputForFqn(
           fqn,
           res.props,
@@ -1699,7 +1635,6 @@ export function makePlan(
           )
         }
 
-        // Cold-start adoption probe (in-memory only — NEVER writes state during plan!)
         let forceUpdateAfterAdoption = false
         if (
           oldState === undefined &&
@@ -1748,7 +1683,6 @@ export function makePlan(
           }
         }
 
-        // Interrupted `creating` recovery probe (attr === undefined)
         if (
           !modeSwitched &&
           oldState !== undefined &&
@@ -1785,7 +1719,6 @@ export function makePlan(
           }
         }
 
-        // Compute Diff against persisted (or in-memory adopted) state
         const oldBindings = dedupeBindings(
           oldState === undefined
             ? []
@@ -1822,7 +1755,6 @@ export function makePlan(
                 bindingDiffs.some((b) => b.action !== "noop")
               diff = changed ? { action: "update" } : { action: "noop" }
             }
-            // Upgrade noop -> update on --force, adoption, or rename move
             if (
               diff.action === "noop" &&
               (force || forceUpdateAfterAdoption || renameMoved)
@@ -1832,7 +1764,6 @@ export function makePlan(
                 ...(diff.stables !== undefined ? { stables: diff.stables } : {}),
               }
             }
-            // Restore cycle firstPass replace if settlement masked it
             const cycleReplace = firstPassReplaces.get(fqn)
             if (cycleReplace !== undefined && diff.action !== "replace") {
               diff = cycleReplace
@@ -1877,7 +1808,6 @@ export function makePlan(
           return undefined
         }
 
-        // Complete 7-state recovery table
         let node: PlanResourceNode
         if (oldState === undefined) {
           node = {
@@ -1958,7 +1888,6 @@ export function makePlan(
               state: oldState,
             }
           } else {
-            // Drain old generation via Phase 2 GC
             node = {
               ...baseNode,
               action: "replace",
@@ -1990,7 +1919,6 @@ export function makePlan(
             }
           }
         } else {
-          // `created` or `updated`
           if (diff?.action === "replace") {
             node = {
               ...baseNode,
@@ -2025,7 +1953,6 @@ export function makePlan(
         return node
       })
 
-    // Run all resource diffs concurrently and aggregate failures cleanly
     const diffExits = yield* Effect.forEach(
       [...resourceDecls.values()],
       (res) => Effect.exit(diffResource(res)).pipe(Effect.map((exit) => [res.fqn, exit] as const)),
@@ -2048,9 +1975,6 @@ export function makePlan(
       return yield* Effect.failCause(combined)
     }
 
-    // -----------------------------------------------------------------------
-    // 8. Post-Diff Filtered Selection Safety
-    // -----------------------------------------------------------------------
     if (selectedFqns !== undefined) {
       const hasUnselectedPersisted = [...persistedRows.keys()].some(
         (fqn) => !selectedFqns.has(fqn),
@@ -2072,9 +1996,6 @@ export function makePlan(
       }
     }
 
-    // -----------------------------------------------------------------------
-    // 9. Action Planning
-    // -----------------------------------------------------------------------
     const actionNodes: Record<FQN, PlanActionNode> = {}
     for (const [fqn, act] of actionDecls) {
       const priorRow = persistedRows.get(fqn)
@@ -2116,9 +2037,6 @@ export function makePlan(
       }
     }
 
-    // -----------------------------------------------------------------------
-    // 10. Apply-Graph Cycle & Precreate Validation
-    // -----------------------------------------------------------------------
     const applyPropEdges = new Map<FQN, Set<FQN>>()
     const applyPropRefEdges = new Map<FQN, Set<FQN>>()
     const applyEdges = new Map<FQN, Set<FQN>>()
@@ -2198,7 +2116,6 @@ export function makePlan(
     const applyCycles = findCycles(applyEdges)
     const applyCycleMembers = new Set<FQN>(applyCycles.keys())
 
-    // Simulate precreate satisfiability across create/replace cycle members
     const cycleCreateOrReplace = [...applyCycleMembers].filter((fqn) => {
       const node = resourceNodes[fqn]
       return node !== undefined && (node.action === "create" || node.action === "replace")
@@ -2243,7 +2160,6 @@ export function makePlan(
       }
     }
 
-    // Reject unverifiable delete-first replacement inside a cycle BEFORE touching cloud
     for (const node of Object.values(resourceNodes)) {
       if (
         node.action === "replace" &&
@@ -2274,9 +2190,6 @@ export function makePlan(
       }
     }
 
-    // -----------------------------------------------------------------------
-    // 11. Orphan Detection (`deletions` & `actionDeletions`)
-    // -----------------------------------------------------------------------
     const deletions: Record<FQN, PlanDeleteNode> = {}
     const actionDeletions: Record<FQN, PlanActionDeleteNode> = {}
 
@@ -2311,7 +2224,6 @@ export function makePlan(
         }
       }
 
-      // Reject if any surviving resource still references an orphan
       for (const orphanFqn of Object.keys(deletions)) {
         const referencing: FQN[] = []
         for (const [consumerFqn, ups] of rawUpstream) {
@@ -2331,12 +2243,8 @@ export function makePlan(
       }
     }
 
-    // -----------------------------------------------------------------------
-    // 12. `RemovalPolicy.protect` Pre-Apply Guard
-    // -----------------------------------------------------------------------
     for (const node of Object.values(resourceNodes)) {
       if (node.action === "replace") {
-        // Non-restart drain of an already-replaced row only cleans up the old generation
         const isAlreadyReplacedDrain =
           node.state.status === "replaced" && node.restart !== true
         if (

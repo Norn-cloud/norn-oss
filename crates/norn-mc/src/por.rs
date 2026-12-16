@@ -341,7 +341,6 @@ pub(crate) fn components(frames: &[GroundFrame], laws: &[BTreeSet<Loc>]) -> (Vec
     }
 
     let mut uf = UnionFind::new(step_count);
-    // Any location written by `w` conflicts with all touchers (readers or writers) of that location.
     for (lid, writers) in loc_writers.iter().enumerate() {
         let Some(&first_writer) = writers.first() else {
             continue;
@@ -350,7 +349,6 @@ pub(crate) fn components(frames: &[GroundFrame], laws: &[BTreeSet<Loc>]) -> (Vec
             uf.union(first_writer, toucher);
         }
     }
-    // Any object claimed by `c` conflicts with all steps touching that object.
     for (oid, claimers) in obj_claimers.iter().enumerate() {
         let Some(&first_claimer) = claimers.first() else {
             continue;
@@ -359,7 +357,6 @@ pub(crate) fn components(frames: &[GroundFrame], laws: &[BTreeSet<Loc>]) -> (Vec
             uf.union(first_claimer, toucher);
         }
     }
-    // Any two steps touching the same law conflict.
     let mut loc_to_laws: Vec<Vec<usize>> = vec![Vec::new(); loc_ids.len()];
     let mut obj_to_laws: Vec<Vec<usize>> = vec![Vec::new(); obj_ids.len()];
     for (law_idx, (locs, objs)) in law_locs_ids.iter().enumerate() {
@@ -400,7 +397,6 @@ pub(crate) fn components(frames: &[GroundFrame], laws: &[BTreeSet<Loc>]) -> (Vec
         }
     }
 
-    // Relabel roots densely 0..component_count in deterministic first-seen step order.
     let mut root_to_id: Vec<Option<usize>> = vec![None; step_count];
     let mut map = Vec::with_capacity(step_count);
     let mut next_id = 0_usize;

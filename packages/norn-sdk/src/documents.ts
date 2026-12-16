@@ -21,7 +21,6 @@ export type ExactDocument<T> = T extends object
   ? { readonly [K in keyof T]: K extends DecimalFields<T> ? ExactValue<T[K]> : ExactDocument<T[K]> }
   : T
 
-// These paths are prefixes into success documents. A wildcard selects an array item or map entry.
 const question = ["rows.*.bucket", "rows.*.totals", "rows.*.value", "rows.*.members.*.amounts"]
 const historicalQuestion = question.map((path) => `result.${path}`)
 const answer = [...question, ...historicalQuestion]

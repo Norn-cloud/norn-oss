@@ -296,12 +296,9 @@ fn fair(
     tarjan: &mut TarjanScratch,
     scratch: &mut RouteScratch,
 ) -> Option<Vec<usize>> {
-    // Explicit stack preserves exact depth-first order of recursive `fair()`.
     let mut worklist: Vec<Vec<usize>> = vec![initial_nodes];
     while let Some(nodes) = worklist.pop() {
         let sccs = tarjan.components(graph, &nodes);
-        // Push sub-problems in reverse order if StrongFairness splits, so the smallest
-        // component is always examined first.
         let mut deferred: Vec<Vec<usize>> = Vec::new();
         for component in sccs {
             let tag = scratch.set_members(&component.members);
@@ -366,7 +363,6 @@ fn cycle(
     if fairness == FairnessMode::None {
         return scratch.route(graph, tag, entry, entry, true);
     }
-    // Single scan over inner edges to collect one representative edge per taken step.
     let mut rep_edge: Vec<Option<Hop>> = vec![None; step_count];
     for &from in members {
         for &(step, to) in graph.edges(from) {

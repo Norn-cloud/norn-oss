@@ -87,10 +87,6 @@ import {
   type UpdatePlanNode,
 } from "./plan.ts"
 
-// ---------------------------------------------------------------------------
-// Apply Errors & Result Types
-// ---------------------------------------------------------------------------
-
 export interface BlockedDelete {
   readonly fqn: FQN
   readonly blockedBy: readonly FQN[]
@@ -123,10 +119,6 @@ export interface ApplyResult {
   readonly statuses: Readonly<Record<FQN, ApplyResourceStatus>>
   readonly convergedRounds: number
 }
-
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
 
 function sanitizeResourceState<S extends ResourceState>(state: S): S {
   const cleanProps = stripUnresolved(state.props)
@@ -198,10 +190,6 @@ function observeResolved(
   return Effect.succeed(undefined)
 }
 
-// ---------------------------------------------------------------------------
-// Main Apply Entry Point
-// ---------------------------------------------------------------------------
-
 /**
  * Execute a computed `Plan` with crash-safe checkpoints, concurrent DAG scheduling,
  * reverse-topological GC/deletion, and fixed-point convergence.
@@ -235,9 +223,6 @@ export function applyPlan(
         value: { ...state, storedInOldForm: undefined },
       })
 
-    // -----------------------------------------------------------------------
-    // Phase 0: FQN Migrations (write target BEFORE deleting former rows)
-    // -----------------------------------------------------------------------
     if (plan.renameMigrations.length > 0) {
       const migrationTargets = new Set<FQN>(plan.renameMigrations.map((m) => m.fqn))
       yield* Effect.forEach(
@@ -260,9 +245,6 @@ export function applyPlan(
       )
     }
 
-    // -----------------------------------------------------------------------
-    // Phase 1: Dual-Deferred Concurrent Execution (`executePlan`)
-    // -----------------------------------------------------------------------
     const allNodeFqns: readonly FQN[] = [
       ...Object.keys(plan.resources),
       ...Object.keys(plan.actions),
@@ -761,8 +743,6 @@ export function applyPlan(
         evaluateForApply(ownerFqn, b.data).pipe(Effect.map((data): BindingEntry => ({ ...b, data }))),
       )
 
-    // Helper: delete old generation chain synchronously for delete-first replacements,
-    // splicing and checkpointing each deleted generation so crashes never re-delete.
     const deleteOldGenerationsInline = (
       owner: ReplacingResourceState,
     ): Effect.Effect<ResourceState, unknown> =>
@@ -879,7 +859,6 @@ export function applyPlan(
           yield* storeAndSignalReady(fqn, attr)
         }
 
-        // Cycle precreate
         if (inCycle && node.provider.precreate !== undefined && attr === undefined) {
           const propDeps = collectUpstream(node.props)
           const nonPeerDeps = new Set([...propDeps].filter((d) => !(scc?.has(d) ?? false)))
@@ -945,7 +924,6 @@ export function applyPlan(
           yield* storeAndSignalReady(fqn, attr)
         }
 
-        // Await dependencies
         const allDeps = new Set<FQN>([
           ...collectUpstream(node.props),
           ...node.bindings.flatMap((b) => [...collectUpstream(b.data)]),
@@ -968,7 +946,6 @@ export function applyPlan(
         const news = yield* evaluateForApply(fqn, node.props)
         const bindingOutputs = yield* evalBindingsForApply(fqn, node.bindings)
 
-        // Deferred admission once all props are resolved
         if (!admitted && node.deferredAdoption !== undefined) {
           yield* commitResource({
             kind: "resource",
@@ -1104,7 +1081,6 @@ export function applyPlan(
           node.adopting === true ||
           (state.status === "updating" && state.adopting === true)
 
-        // Pre-reconcile checkpoint
         if (state.status === "replaced") {
           const checkpoint: ReplacedResourceState = {
             ...state,
@@ -1231,7 +1207,6 @@ export function applyPlan(
         const inCycle = plan.cycleMembers.has(fqn)
         const scc = plan.cycles.get(fqn)
 
-        // Fast path: already-replaced row only draining old generation in Phase 2
         if (node.state.status === "replaced" && node.restart !== true) {
           if (node.state.removalPolicy !== node.removalPolicy) {
             yield* commitResource({ ...node.state, removalPolicy: node.removalPolicy })
@@ -1324,7 +1299,6 @@ export function applyPlan(
             admitted = true
           })
 
-        // Precreate props & early admission in cycles
         let precreateProps: Record<string, unknown> = node.props
         if (inCycle) {
           const propDeps = collectUpstream(node.props)
@@ -1381,7 +1355,6 @@ export function applyPlan(
           }
         }
 
-        // Delete-first (in-cycle) BEFORE precreate so name/port collisions are cleared
         let postDeleteState: ResourceState = replState
         if (node.deleteFirst && inCycle) {
           postDeleteState = yield* deleteOldGenerationsInline(replState)
@@ -1392,7 +1365,6 @@ export function applyPlan(
           yield* storeAndSignalReady(fqn, attr)
         }
 
-        // Cycle precreate for replacement
         if (inCycle && node.provider.precreate !== undefined && attr === undefined) {
           yield* emitEvent({
             kind: "apply.resource.status",
@@ -1416,7 +1388,6 @@ export function applyPlan(
           yield* storeAndSignalReady(fqn, attr)
         }
 
-        // Await dependencies
         const allDeps = new Set<FQN>([
           ...collectUpstream(node.props),
           ...node.bindings.flatMap((b) => [...collectUpstream(b.data)]),
@@ -1443,7 +1414,6 @@ export function applyPlan(
           yield* admit(news)
         }
 
-        // Delete-first (non-cycle): run right before reconcile so failed upstreams never delete old gen
         if (node.deleteFirst && !deletedFirst) {
           postDeleteState = yield* deleteOldGenerationsInline(replState)
           deletedFirst = true
@@ -1548,7 +1518,6 @@ export function applyPlan(
         const resolvedInput = yield* evaluateForApply(fqn, node.input)
         const digest = hashInput(resolvedInput)
 
-        // Late skip if resolved input hash matches prior ran action and not forced
         if (
           !node.forced &&
           node.state?.status === "ran" &&
@@ -1622,7 +1591,6 @@ export function applyPlan(
       }
     }
 
-    // Run every resource & action node concurrently with full failure isolation
     yield* Effect.forEach(
       allNodeFqns,
       (fqn) => {
@@ -1666,10 +1634,6 @@ export function applyPlan(
       return yield* Effect.failCause(combined)
     }
 
-    // -----------------------------------------------------------------------
-    // Phase 2: Iterative Reverse-Topological Garbage Collection & Deletions
-    // -----------------------------------------------------------------------
-    // Action deletions first (state-only)
     const actionDeletionList = Object.values(plan.actionDeletions)
     if (actionDeletionList.length > 0) {
       yield* Effect.forEach(
@@ -1710,7 +1674,6 @@ export function applyPlan(
       const replacedRows = yield* stateStore.getReplacedResources(scope)
       const passItems = new Map<FQN, PassItem>()
 
-      // 1. Collect old generations from `replacing`/`replaced` rows
       for (const row of replacedRows) {
         if (failedFqns.has(row.fqn)) continue
         if (plan.selectedFqns !== undefined && !plan.selectedFqns.has(row.fqn)) continue
@@ -1728,7 +1691,6 @@ export function applyPlan(
         })
       }
 
-      // 2. Merge pending delete nodes (always drain `.old` chains first — even for `orphaned` rows!)
       for (const [fqn, delNode] of pendingDeletes) {
         if (failedFqns.has(fqn)) continue
         const currentRow = yield* stateStore.get({ ...scope, fqn })
@@ -1762,7 +1724,6 @@ export function applyPlan(
 
       if (passItems.size === 0) break
 
-      // Pre-compute and break historical `downstream` cycles across passItems so concurrent Deferred waits never deadlock
       const passGraph = new Map<FQN, Set<FQN>>()
       for (const [fqn, item] of passItems) {
         passGraph.set(
@@ -1781,7 +1742,6 @@ export function applyPlan(
         }
       }
 
-      // Single-execution per-pass reverse-topological deletion backed by Deferred
       const passDeferreds = new Map<FQN, Deferred.Deferred<DeleteOutcome>>()
       for (const fqn of passItems.keys()) {
         passDeferreds.set(fqn, yield* Deferred.make<DeleteOutcome>())
@@ -1805,7 +1765,6 @@ export function applyPlan(
         passStarted.add(fqn)
 
         return Effect.gen(function* () {
-          // Await all acyclic downstream dependents first
           const activeDeps = passGraph.get(fqn) ?? new Set<FQN>()
           const externalDeps = item.downstream.filter((d) => d !== fqn && !passItems.has(d))
           const depOutcomes = yield* Effect.forEach(
@@ -1848,7 +1807,6 @@ export function applyPlan(
           ) {
             outcome = "deferred"
           } else {
-            // Execute physical/state deletion
             outcome = yield* executeSingleDelete(item).pipe(
               Effect.catchCause((cause) => {
                 if (Cause.hasInterruptsOnly(cause)) {
@@ -1881,7 +1839,6 @@ export function applyPlan(
 
       const executeSingleDelete = (item: PassItem): Effect.Effect<DeleteOutcome, unknown> =>
         Effect.gen(function* () {
-          // Case A: Explicit Delete / Orphaned node
           if (item.isDeleteNode && item.deleteNode !== undefined) {
             const del = item.deleteNode
             if (del.action === "orphaned") {
@@ -1904,7 +1861,6 @@ export function applyPlan(
             }
 
             let attr = del.state.attr
-            // Attr-less interrupted-create recovery before delete
             if (attr === undefined) {
               if (
                 del.state.adoptionBlocked === "migrated-fqn" ||
@@ -1992,7 +1948,6 @@ export function applyPlan(
             return "deleted" as const
           }
 
-          // Case B: Old generation inside a `replacing` / `replaced` chain
           const owner = item.replacedOwner
           const gen = item.generation
           if (owner === undefined || gen === undefined) {
@@ -2042,7 +1997,6 @@ export function applyPlan(
             }
           }
 
-          // Splice deleted old generation out of the `.old` chain (or collapse to created/creating)
           const freshOwner = yield* stateStore.get({ ...scope, fqn: owner.fqn })
           if (
             freshOwner !== undefined &&
@@ -2063,7 +2017,6 @@ export function applyPlan(
 
       const madeProgress = passOutcomes.some((o) => o === "deleted")
       if (!madeProgress) {
-        // Only pending/deferred/blocked left — stop draining
         break
       }
     }
@@ -2081,9 +2034,6 @@ export function applyPlan(
       )
     }
 
-    // -----------------------------------------------------------------------
-    // Phase 3: Fixed-Point Convergence Loop
-    // -----------------------------------------------------------------------
     const maxRounds = options.maxConvergeRounds ?? 16
     let convergedRounds = 0
     let lastUpdatedFqns: FQN[] = []
@@ -2137,7 +2087,6 @@ export function applyPlan(
           }
         }
 
-        // Pre-reconcile checkpoint before calling provider.reconcile in Phase 3
         const currentRow = yield* stateStore.get({ ...scope, fqn })
         if (
           currentRow !== undefined &&
@@ -2191,7 +2140,6 @@ export function applyPlan(
           retry,
         )
 
-        // Commit updated state (preserving `refs` and any remaining `.old` chain!)
         if (
           currentRow !== undefined &&
           isResourceState(currentRow) &&
@@ -2293,7 +2241,6 @@ export function applyPlan(
       convergedRounds += 1
     }
 
-    // Flush terminal statuses held back by cycle members until convergence completes
     for (const [fqn, held] of heldStatuses) {
       yield* emitEvent({
         kind: "apply.resource.status",
@@ -2303,9 +2250,6 @@ export function applyPlan(
       })
     }
 
-    // -----------------------------------------------------------------------
-    // Finalization: Destroy verification or Stack Output evaluation
-    // -----------------------------------------------------------------------
     let stackOutput: unknown = undefined
     if (plan.destroy === true) {
       yield* stateStore.deleteStack(scope)

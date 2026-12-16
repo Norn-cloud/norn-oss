@@ -230,8 +230,6 @@ export const ClearingEntry = Norn.type({
   ],
 })
 
-// ------------------------------------------------------------------ Laws
-
 const PaymentFacts = Schema.Struct({
   message_profile: Schema.Literals(["pacs.008.001.10"]),
   quantity: Norn.ref("core.quantity"),
@@ -320,8 +318,6 @@ export const SingleCurrencyUsdEntry = Norn.law({
   },
   dependencies: [{ artifactId: "clearing.ClearingEntry.entity", kind: "entity", version: "0.1.0", required: true }],
 })
-
-// ------------------------------------------------------------------ Actions
 
 const InitiatePaymentInput = Schema.Struct({
   id: Schema.String,
@@ -637,8 +633,6 @@ export const ExpirePayment = Norn.action({
     transition: "expire",
   },
 })
-
-// ------------------------------------------------------------------ Access
 
 export const ClearingAccess = Norn.access({
   id: "clearing.usd.access",

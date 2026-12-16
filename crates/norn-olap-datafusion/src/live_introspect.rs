@@ -725,7 +725,6 @@ impl<E: ReadOnlySqlExecutor> ReadOnlyWarehouseDriver for GenericSqlCatalogAdapte
         for row in result.rows {
             match dialect {
                 WarehouseDialect::Sqlite => {
-                    // PRAGMA table_info columns: cid, name, type, notnull, dflt_value, pk
                     let Some(name) = row.get(1).and_then(ScalarCell::as_text) else {
                         continue;
                     };
@@ -1600,7 +1599,6 @@ impl LiveIntrospectRunner {
             }
         };
 
-        // 1. Pre-SELECT metadata-only PII exclusion.
         let mut excluded_pii_columns = Vec::new();
         let mut safe_columns = Vec::new();
         for col in all_columns {
@@ -1615,7 +1613,6 @@ impl LiveIntrospectRunner {
             }
         }
 
-        // 2. Batched COUNT(col) empty-column proof.
         let (row_count, column_counts) =
             self.run_batched_empty_column_proof(driver, dialect, table, &safe_columns)?;
 
@@ -1625,7 +1622,6 @@ impl LiveIntrospectRunner {
             .map(|proof| proof.column.clone())
             .collect();
 
-        // 3. Low-cardinality SELECT DISTINCT col LIMIT 26 rare-enum probe.
         let mut enum_probes = BTreeMap::new();
         let enum_limit = self.config.enum_probe_limit.max(1);
         for col in &safe_columns {
@@ -1639,7 +1635,6 @@ impl LiveIntrospectRunner {
             enum_probes.insert(col.name.clone(), probe);
         }
 
-        // 4. Ascending bottom-K key-value probe for FK containment verification.
         let mut key_probes = BTreeMap::new();
         let key_limit = self.config.bottom_k_key_limit.max(1);
         for col in &safe_columns {
@@ -1974,7 +1969,6 @@ mod tests {
         assert!(!catalog_profile.circuit_breaker_tripped);
         assert_eq!(catalog_profile.tables.len(), 2);
 
-        // Proof: ZERO executed SQL statements ever mention the PII column `email`!
         assert!(
             driver
                 .executed_queries()
@@ -1993,7 +1987,6 @@ mod tests {
         assert_eq!(customers.excluded_pii_columns.len(), 1);
         assert_eq!(customers.excluded_pii_columns[0].name, "email");
 
-        // Batched COUNT(col) proves `legacy_notes` is completely empty across the table.
         let legacy_proof = customers
             .column_counts
             .iter()
@@ -2002,17 +1995,14 @@ mod tests {
         assert!(legacy_proof.is_empty);
         assert_eq!(legacy_proof.non_null_count, 0);
 
-        // Low-cardinality SELECT DISTINCT LIMIT 26 catches rare enum value `suspended_rare`.
         assert_eq!(
             customers.enum_probes.get("status"),
             Some(&EnumProbeResult::ProvenBounded {
                 values: vec!["active".to_owned(), "suspended_rare".to_owned()],
             })
         );
-        // Empty column is NOT unnecessarily enum-probed.
         assert!(!customers.enum_probes.contains_key("legacy_notes"));
 
-        // Ascending bottom-K key probes verify orders.customer_id -> customers.id containment.
         let orders = catalog_profile
             .tables
             .iter()
@@ -2031,7 +2021,6 @@ mod tests {
             }
         );
 
-        // Refutation check: an orphan child key inside the ascending range refutes containment.
         let orphan_child = BottomKKeyProbe {
             table: "orders".to_owned(),
             column: "customer_id".to_owned(),
@@ -2094,7 +2083,6 @@ mod tests {
         assert!(runner.circuit_breaker().is_open());
         assert_eq!(adapter.executor().calls, 3);
 
-        // Fourth call MUST be blocked immediately without hitting the underlying executor.
         let blocked = runner
             .run_guarded_query(&mut adapter, "SELECT 1")
             .expect_err("circuit breaker must refuse");
@@ -2196,7 +2184,6 @@ mod tests {
             );
         }
 
-        // End-to-end verification that camelCase PII columns are excluded before any SELECT/COUNT/DISTINCT.
         let schema = Arc::new(Schema::new(vec![
             Field::new("id", DataType::Int64, false),
             Field::new("userEmail", DataType::Utf8, true),
@@ -2309,8 +2296,6 @@ mod tests {
         assert_eq!(two.to_canonical_string().as_deref(), Some("2.00"));
         assert_eq!(ten.to_canonical_string().as_deref(), Some("10.00"));
 
-        // Truncated parent prefix `[2.00, 10.00]`: child key `5.00` falls inside `<= 10.00`
-        // numerically and MUST refute containment (lexicographic `"5.00" > "10.00"` would miss it).
         let parent = BottomKKeyProbe {
             table: "parent_keys".to_owned(),
             column: "id".to_owned(),
@@ -2332,7 +2317,6 @@ mod tests {
             }
         );
 
-        // Verify DataFusion Arrow Decimal128 produces `ScalarCell::Decimal` sorted numerically.
         let schema = Arc::new(Schema::new(vec![Field::new(
             "id",
             DataType::Decimal128(10, 2),

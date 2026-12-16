@@ -1890,7 +1890,6 @@ fn resolve_requested_dimension<'a>(
     touched_types: &BTreeSet<String>,
     catalog: &'a EffectiveCatalog,
 ) -> Vec<ResolvedPath<'a>> {
-    // 1. Explicit `ObjectType.property` form.
     if let Some((prefix, prop_name)) = dimension.rsplit_once('.')
         && let Some(Ok(obj)) = catalog.object_type_named(prefix)
         && let Some(prop) = obj.property(prop_name)
@@ -1901,7 +1900,6 @@ fn resolve_requested_dimension<'a>(
         }];
     }
 
-    // 2. Unqualified `property` on touched object types.
     let mut matches = Vec::new();
     if !dimension.contains('.') {
         for obj_name in touched_types {
@@ -1917,7 +1915,6 @@ fn resolve_requested_dimension<'a>(
         return matches;
     }
 
-    // 3. Linked path `link_a.link_b.property` relative to touched object types.
     let path = parse_dimension_path(dimension);
     for obj_name in touched_types {
         if let Some(resolved) = resolve_dimension_path(catalog, obj_name, &path) {
@@ -2469,7 +2466,6 @@ mod tests {
             } if object_type == "commerce.Order"
         )));
 
-        // Relaxing require_closed_world allows known-only reads while stamping Partial.
         let open_req = AnswerabilityRequest {
             require_closed_world: false,
             ..req.clone()
@@ -2483,7 +2479,6 @@ mod tests {
                 .all(|item| item.effective_closure == ClosureMode::Partial)
         );
 
-        // Steward resolution claim supersedes c2 and restores closed-world answerability.
         graph.claims.push(OwaClaim {
             claim_id: "c3".to_owned(),
             subject_type: "commerce.Order".to_owned(),
@@ -2794,7 +2789,6 @@ mod tests {
                 &json!({ "conversion_type_params": { "base_metric": "commerce.order_weight", "conversion_metric": "commerce.shipment_weight", "entity": "order_id", "window": "7 days", "calculation": "conversion_rate" } }),
             ),
         ];
-        // Order is Closed, while Shipment (second root alphabetically) is Open.
         let lcwa = LcwaPolicySpec {
             connectors: vec![
                 connector("erp", "commerce.Order", ClosureMode::Closed),

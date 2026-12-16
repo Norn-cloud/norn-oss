@@ -1,10 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
-// Experiment tracking as Norn definitions, in the shape of MLflow's tracking
-// API (see README.md). Every write is one of the actions below, called through
-// the generic governed action route.
-
 /** A named group of runs. Its writer derives `experiment_id` from the name, so names are unique. */
 export const Experiment = Norn.type({
   name: "tracking.Experiment", title: "Experiment", version: "0.1.0",
@@ -78,15 +74,10 @@ export const RunLog = Norn.type({
     /** The previous batch's id; null for batch 0. */
     prev_id: Schema.NullOr(Schema.String),
   }),
-  // `position` is unique per run and number: two writers cannot both commit
-  // batch n of one run, whatever ids they send.
   identity: [
     { name: "primary", properties: ["log_id"] },
     { name: "position", properties: ["run_id", "seq"] },
   ],
-  // No link to the Run: creating a link costs time linear in the links the
-  // target already has (measured; see README.md), and a run has one RunLog per
-  // logged batch. `run_id` names the run instead.
 })
 
 export const CreateExperiment = Norn.action({
@@ -106,18 +97,12 @@ export const CreateRun = Norn.action({
   }),
   output: Schema.Struct({ run_id: Schema.String }),
   scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
-  // The experiment must exist and be readable by the caller.
   slice: [{ name: "experiment", type: Experiment, key: { property: { from: "input", property: "experiment_id" } } }],
   writes: [{ type: Run, change: "created" }],
   createLinks: [{ link: "experiment", targetType: Experiment, targetIdField: "experiment_id" }],
   effect: { kind: "upsert_input_object", type: Run, objectIdField: "run_id", writeMode: { kind: "create_only" } },
 })
 
-// A run's batches are numbered 0, 1, 2, ... in commit order. The identity
-// (run_id, seq) makes each number unique per run; batch n > 0 requires batch
-// n - 1 of the same run to exist. norn-zen/6 cannot turn the number into the id
-// text, so `log_id` is the caller's: a writer sends `{run_id}/{seq}`, and a
-// reader refuses a run whose chain is not at those ids.
 export const AddFirstRunLog = Norn.action({
   id: "tracking.runlog.first", title: "Log a run's first batch", version: "0.1.0",
   input: Schema.Struct({
@@ -173,7 +158,6 @@ export const AddRunLog = Norn.action({
   effect: { kind: "upsert_input_object", type: RunLog, objectIdField: "log_id", writeMode: { kind: "create_only" } },
 })
 
-// Status changes, one action per declared transition.
 export const FinishRun = Norn.action({
   id: "tracking.run.finish", title: "Finish run", version: "0.1.0",
   input: Schema.Struct({ run_id: Schema.String }),

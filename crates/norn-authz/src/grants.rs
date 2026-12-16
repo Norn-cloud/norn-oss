@@ -724,7 +724,6 @@ mod differential_tests {
             }
         }
 
-        // Verify direct zero-alloc matcher equivalence on single unbound grant.
         let direct_caps = ["norn.read.population", "norn.read.values"];
         for (query, scope) in &queries {
             let single = [CapabilityGrant {

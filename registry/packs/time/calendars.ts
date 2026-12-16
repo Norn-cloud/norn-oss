@@ -453,8 +453,6 @@ export const MaterializeInterval = Norn.action({
           Norn.daysBetween("2024-01-01", ctx.input.calendar_date) * 86400,
       { root: "context" },
     ),
-    // end_local is read on calendar_date + end_day_offset civil days: the end wall time is
-    // the window's end_local and its date lies exactly end_day_offset days after the start date.
     Norn.expression(
       Schema.Struct({
         input: Schema.Struct({ calendar_date: Norn.date(), end_local_at: Schema.String }),

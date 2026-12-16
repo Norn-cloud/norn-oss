@@ -162,7 +162,6 @@ mod tests {
             Err(ActionTimerScheduleError::MissingSchedule)
         );
 
-        // Raw time strings as `at` must be rejected by typed deserialization.
         assert!(
             serde_json::from_value::<ActionTimerSpec>(json!({
                 "id": "raw",

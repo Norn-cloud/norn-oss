@@ -20,10 +20,6 @@ import {
   type StateStoreShape,
 } from "./state.ts"
 
-// ---------------------------------------------------------------------------
-// Envelope Formats, AAD Scope Binding & Errors
-// ---------------------------------------------------------------------------
-
 export const ENCRYPTED_ENVELOPE_MARKER = "@norn/reconcile/EncryptedSecret" as const
 export const PLAINTEXT_REDACTED_MARKER = "@norn/reconcile/PlaintextRedacted" as const
 
@@ -161,10 +157,6 @@ export function isPlaintextRedactedEnvelope(value: unknown): value is PlaintextR
   return rec.__nornRedacted === PLAINTEXT_REDACTED_MARKER && "value" in rec
 }
 
-// ---------------------------------------------------------------------------
-// Portable Base64 Helpers
-// ---------------------------------------------------------------------------
-
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = ""
   for (let i = 0; i < bytes.length; i += 1) {
@@ -259,10 +251,6 @@ function restoreNestedRedacted(value: unknown): unknown {
   }
   return out
 }
-
-// ---------------------------------------------------------------------------
-// StateEncryption Effect Service & WebCrypto AES-256-GCM Passphrase Codec
-// ---------------------------------------------------------------------------
 
 export type StateEncryptionMode = "encrypt" | "decrypt-only"
 
@@ -413,7 +401,6 @@ export function makePassphraseEncryption(
       const cacheKey = `${keyIndex}:${iter}:${saltB64}`
       const cached = derivedKeyCache.get(cacheKey)
       if (cached !== undefined) {
-        // Refresh LRU recency
         derivedKeyCache.delete(cacheKey)
         derivedKeyCache.set(cacheKey, cached)
         return Effect.succeed(cached)
@@ -643,10 +630,6 @@ export function PassphraseEncryptionLayer(
 ): Layer.Layer<StateEncryption, StateEncryptionError> {
   return Layer.effect(StateEncryption, makePassphraseEncryption(passphrase, options))
 }
-
-// ---------------------------------------------------------------------------
-// Recursive Redacted Value & State Row Codec (`storedInOldForm` tracking)
-// ---------------------------------------------------------------------------
 
 function defineOwnProperty(
   target: Record<string, unknown>,
@@ -1155,10 +1138,6 @@ export function withEncryptedStateStoreLayer<E, R>(
   ).pipe(Layer.provide(base))
 }
 
-// ---------------------------------------------------------------------------
-// Stage-Aware Composable `Secrets` Effect `ConfigProvider`
-// ---------------------------------------------------------------------------
-
 export type SecretEntryValue = string | Redacted.Redacted<string> | EncryptedEnvelope
 
 export interface SecretsStageMap {
@@ -1280,7 +1259,6 @@ export function makeSecretsConfigProvider(
         Effect.map((v) => ConfigProvider.makeValue(v)),
       )
     }
-    // Check if path is a prefix of dot-, underscore-, slash-, or uppercase-underscore-delimited child keys
     const dotPrefix = `${path.join(".")}.`
     const underPrefix = `${path.join("_")}_`
     const slashPrefix = `${path.join("/")}/`

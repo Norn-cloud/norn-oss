@@ -15,11 +15,6 @@ const CLOUD_CLOSE_GUARD_PROGRAM = {
 
 
 
-// Norn Cloud's control plane ("Cell Zero") as a governed Norn pack (see
-// README.md). Organizations hold a cell quota; cells move through a
-// provisioning lifecycle driven only by the reconciler role; API keys are
-// issued and revoked by admins. Every write is one of the actions below.
-
 const Scope = ["orgId", "environmentId"] as const
 const CloudAccessRef = { artifactId: "cloud.access.policy", version: "0.1.0" } as const
 
@@ -98,19 +93,13 @@ export const CellInstance = Norn.type({
   lifecycles: [{
     property: "status",
     initial: ["requested"],
-    // `deleted` is terminal: no transition leaves it and no writer but the
-    // entering `mark_deleted` (which releases the quota slot) touches it.
     terminal: ["deleted"],
     transitions: [
       { id: "begin_provisioning", from: ["requested", "failed"], to: "provisioning" },
       { id: "mark_active", from: ["provisioning"], to: "active" },
-      // The reconciler claims a provisioning cell of a non-active organization before
-      // destroying its actor, so `mark_active` (from `provisioning` only) can no longer win.
       { id: "begin_compensation", from: ["provisioning"], to: "compensating" },
       { id: "mark_failed", from: ["provisioning"], to: "failed" },
-      // The only way out of `compensating`: a stale provisioning pass's `mark_failed` cannot end it early.
       { id: "finish_compensation", from: ["compensating"], to: "failed" },
-      // A failed cell drains too: that is its governed way to `deleted` and to release its quota slot.
       { id: "request_drain", from: ["active", "failed"], to: "draining" },
       { id: "mark_deleted", from: ["draining"], to: "deleted" },
     ],
@@ -147,8 +136,6 @@ export const ApiKey = Norn.type({
     transitions: [{ id: "revoke", from: ["active"], to: "revoked" }],
   }],
 })
-
-// ------------------------------------------------ laws
 
 export const activeCellsWithinQuota = Norn.law("active_cells_within_quota", {
   on: Organization,

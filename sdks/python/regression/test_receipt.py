@@ -57,7 +57,6 @@ class ForecastReceiptTests(unittest.TestCase):
             canonical_json_str({"b": 1, "a": Decimal("0.1200"), "z": Decimal("-0.0")}),
             '{"a":0.12,"b":1,"z":0}',
         )
-        # Must not round >28-digit exact Decimals under default decimal context.
         wide = Decimal("12345678901234567890123456789")
         self.assertEqual(canonical_json_str(wide), "12345678901234567890123456789")
         wide_scaled = parse_exact_decimal("12345678901234567890123456789.123456789", max_scale=9)
@@ -65,7 +64,6 @@ class ForecastReceiptTests(unittest.TestCase):
             canonical_json_str(wide_scaled),
             "12345678901234567890123456789.123456789",
         )
-        # Python ints > 4,300 digits must succeed up to Norn's 1,048,576-byte limit.
         big_int = 10**5000 + 7
         big_json = canonical_json_str(big_int)
         self.assertEqual(len(big_json), 5001)
@@ -73,7 +71,6 @@ class ForecastReceiptTests(unittest.TestCase):
         self.assertEqual(canonical_json_str(parse_exact_decimal(big_int, max_scale=0)), big_json)
         with self.assertRaises(ValueError):
             canonical_json_str(1 << (MAX_CANONICAL_NUMBER_BYTES * 4))
-        # NFC normalization of decomposed characters (`e` + combining acute)
         self.assertEqual(
             canonical_json_str({"caf\u0065\u0301": "caf\u0065\u0301"}),
             '{"caf\u00e9":"caf\u00e9"}',
@@ -121,7 +118,6 @@ class ForecastReceiptTests(unittest.TestCase):
         self.assertNotEqual(manifest_digest(tampered), FORECAST_EVALUATOR_MANIFEST_DIGEST)
 
     def test_canonical_snapshot_format_nfc_decimals_and_type_distinction(self):
-        # Distinct runtime types (`1` vs `1.0` vs `"1"`) produce distinct snapshot digests.
         int_rows = [
             {"id": "r1", "y": Decimal("3.0"), "x1": Decimal("1.0"), "seq": 1},
             {"id": "r2", "y": Decimal("5.0"), "x1": Decimal("2.0"), "seq": "1"},
@@ -137,7 +133,6 @@ class ForecastReceiptTests(unittest.TestCase):
             dataset_snapshot_blob(float_rows, ["y", "x1", "seq"], dataset_revision="c10")["digest"],
         )
 
-        # Canonically equivalent NFC strings and decimal spellings encode and decode identically.
         nfd_rows = [{"id": "caf\u0065\u0301", "y": Decimal("3.00"), "x1": Decimal("1.000"), "seq": "caf\u0065\u0301"}]
         nfc_rows = [{"id": "caf\u00e9", "y": Decimal("3"), "x1": Decimal("1"), "seq": "caf\u00e9"}]
         snap_nfd = encode_dataset_snapshot(nfd_rows, ["y", "x1", "seq"])
@@ -150,11 +145,9 @@ class ForecastReceiptTests(unittest.TestCase):
         self.assertEqual(decoded_nfd[0]["seq"], "caf\u00e9")
         self.assertEqual(str(decoded_nfd[0]["y"]), "3")
 
-        # Unambiguous column grammar rejects commas and whitespace.
         with self.assertRaisesRegex(ValueError, "must match"):
             encode_dataset_snapshot([{"a,b": 1, "y": 2}], ["y", "a,b"])
 
-        # Raw snapshot decoder refuses non-canonical whitespace or decomposed UTF-8 bytes.
         non_canonical = b" " + snap_nfc
         with self.assertRaisesRegex(ValueError, "not Norn1 canonical"):
             decode_dataset_snapshot(non_canonical)
@@ -276,7 +269,6 @@ class ForecastReceiptTests(unittest.TestCase):
         ]
         snap_bytes = encode_dataset_snapshot(rows, ["y", "x1", "seq"])
         good_model = _sample_model_bytes(intercept="1", slope="2", max_wape="0.05", min_pred="0")
-        # Broken model predicts negative/inaccurate outputs on the SAME clean dataset!
         bad_model = _sample_model_bytes(intercept="-10", slope="0", max_wape="0.05", min_pred="0")
 
         invocation, good_receipt, good_checks, _ = evaluate_forecast_receipt(
@@ -304,7 +296,6 @@ class ForecastReceiptTests(unittest.TestCase):
         self.assertTrue(good_summary["contracts_passed"])
         self.assertEqual(len(good_checks), 2)
 
-        # Bad registered model artifact MUST fail contracts_passed even on clean data.
         _, bad_receipt, bad_checks, _ = evaluate_forecast_receipt(
             snap_bytes,
             bad_model,
@@ -324,7 +315,6 @@ class ForecastReceiptTests(unittest.TestCase):
         self.assertFalse(bad_summary["contracts_passed"])
         self.assertTrue(any(c.status == "fail" for c in bad_checks))
 
-        # Swapping model artifact bytes against a dispatched invocation refuses before scoring.
         with self.assertRaisesRegex(ValueError, "dispatched model blob pin"):
             evaluate_forecast_receipt(
                 snap_bytes,
@@ -343,7 +333,6 @@ class ForecastReceiptTests(unittest.TestCase):
                 dispatched_invocation=invocation,
             )
 
-        # Dropping `order` or relabeling `metric_name` or tampering `blobs.dataset.version` refuses.
         with self.assertRaisesRegex(ValueError, "does not match dispatched"):
             evaluate_forecast_receipt(
                 snap_bytes,
@@ -398,7 +387,6 @@ class ForecastReceiptTests(unittest.TestCase):
                 dispatched_invocation=tampered_ver,
             )
 
-        # Real CLI entrypoint (`python -m norn_regression.evaluator_cli`) matches API byte-for-byte.
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             inv_path = tmp_dir / "invocation.json"
@@ -426,8 +414,6 @@ class ForecastReceiptTests(unittest.TestCase):
             )
             self.assertEqual(proc.stdout.strip(), canonical_json_str(good_receipt))
 
-        # Exact rational arithmetic avoids ambient 28-digit Decimal catastrophic cancellation:
-        # 1e28 + 1 - 1e28 == 1 exactly, so MAE == 0 passes maxMae=0.
         cancel_model = encode_model_artifact(
             model_id="supply.demand_forecast",
             target="y",
@@ -455,7 +441,6 @@ class ForecastReceiptTests(unittest.TestCase):
         self.assertEqual(cancel_summary["metric_value"], Decimal(0))
         self.assertTrue(cancel_summary["contracts_passed"])
 
-        # Missing explicit `inputs.order`, wrong world, authority kind, or generation refuse.
         missing_order = copy.deepcopy(invocation)
         del missing_order["inputs"]["order"]
         with self.assertRaisesRegex(ValueError, "inputs must declare exactly"):
@@ -533,7 +518,6 @@ class ForecastReceiptTests(unittest.TestCase):
                 dispatched_invocation=wrong_auth_kind,
             )
 
-        # Extra nested keys and float generation (1.0) in dispatched invocation must refuse.
         float_gen = copy.deepcopy(invocation)
         float_gen["run"]["generation"] = 1.0
         with self.assertRaisesRegex(ValueError, "run does not match"):
@@ -592,7 +576,6 @@ class ForecastReceiptTests(unittest.TestCase):
                 dispatched_invocation=extra_auth,
             )
 
-        # >4,300-digit values in a canonical snapshot score and format contracts without str(int) errors.
         huge_val = Decimal("1" + "0" * 4499 + "7")
         huge_rows = [{"id": "h1", "y": huge_val, "x1": huge_val}]
         huge_model = encode_model_artifact(
@@ -620,8 +603,6 @@ class ForecastReceiptTests(unittest.TestCase):
         self.assertTrue(huge_receipt["outcome"]["success"]["summary"]["contracts_passed"])
         self.assertEqual(len(huge_checks), 2)
 
-        # Contract diagnostic formatting must never abort a valid score even when prediction
-        # width exceeds Python's 4,300-digit limit or MAX_CANONICAL_NUMBER_BYTES.
         from fractions import Fraction
         from norn_regression.receipt import _format_fraction_brief
 
@@ -680,7 +661,6 @@ class ForecastReceiptTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "recipe mismatch"):
                     verify_evaluator_artifact_pins(tmp_root)
 
-            # Restore valid Dockerfile; missing or altered build-context evaluator_pins.json must fail.
             (tmp_root / "Dockerfile.evaluator").write_text(orig_df, encoding="utf-8")
             (pkg / "evaluator_pins.json").write_text("{}\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "missing or differs from trusted"):

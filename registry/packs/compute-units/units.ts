@@ -2,8 +2,6 @@ import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 import { Agent, Resource, EconomicEvent, Hold, Commitment } from "../rea/rea.ts"
 
-// ---------------------------------------------------------------- Unit catalogs
-
 export const ComputeUnitDefinition = Norn.type({
   name: "units.compute.UnitDefinition",
   role: "thing",
@@ -191,8 +189,6 @@ export const physicalUnitKwhWrongFactorViolated = Norn.example("kW.h with wrong 
   expect: "violated",
 })
 
-// -------------------------------------------------- REA Compute & AI Metering
-
 export const TokenPool = Norn.type({
   name: "compute.TokenPool",
   role: "thing",
@@ -221,9 +217,6 @@ export const TokenPool = Norn.type({
   ],
 })
 
-// `self.available - self.available` yields a `{token}`-typed zero so this law
-// stays diagnostic-free under the repo-wide pack law gate (`registry-packs.test.ts`),
-// whereas `self.available >= 0` emits `Info core.values.literal_unit`.
 export const tokenPoolAvailableNonNegative = Norn.law("available_non_negative_in_tokens", {
   on: TokenPool,
   must: (self) => self.unit === "{token}" && self.currency === null && self.available >= self.available - self.available,
@@ -325,7 +318,6 @@ export const usageEventComputeUnit = Norn.law("metered_in_compute_unit", {
   on: UsageEvent,
   must: (self) =>
     self.currency === null &&
-    // Keep one scalar beyond the longest code so a longer unit cannot match by prefix.
     ["{token}", "{input_token}", "{output_token}", "{request}", "{vCPU}.s", "{vCPU}.h", "{GPU}.s", "{GPU}.h", "GiBy"].includes(Norn.take(self.unit, 15)),
   because: "Compute usage events meter an admitted compute or storage UCUM unit rather than a currency.",
 })

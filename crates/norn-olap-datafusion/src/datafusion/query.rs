@@ -98,7 +98,6 @@ impl Scope {
                     .cloned()
                     .collect();
                 let excl: BTreeSet<&str> = excluded.iter().map(String::as_str).collect();
-                // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup
                 let read = all.iter().map(|r| !excl.contains(r.id.as_str())).collect();
                 Ok(Self {
                     columns: snap.schema.columns,
@@ -120,7 +119,6 @@ impl Scope {
             }
             Source::Dataset { table, load } => {
                 let ds = ingest::dataset(engine, tenant, table, load)?;
-                // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup
                 let read = ds.rows.iter().map(|r| !ds.held.contains(&r.row)).collect();
                 let all = ds
                     .rows
@@ -186,7 +184,6 @@ impl Scope {
         let mut present: Vec<String> = self
             .all
             .iter()
-            // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup
             .filter(|r| excl.contains(r.id.as_str()))
             .map(|r| r.id.clone())
             .collect();
@@ -388,7 +385,6 @@ fn as_of_versions(scope: &Scope, as_of: &AsOf) -> Outcome<Picked> {
     }
     let subjects: BTreeSet<&str> = scope.population().map(|r| r.id.as_str()).collect();
     let mut by_sub: BTreeMap<&str, Vec<&Version>> = BTreeMap::new();
-    // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup
     for v in versions.iter().filter(|v| subjects.contains(v.id.as_str())) {
         by_sub.entry(v.id.as_str()).or_default().push(v);
     }

@@ -133,8 +133,6 @@ const runSpock = (bin, args, input) => {
   return { status: run.status, stdout: run.stdout, output: `${run.stdout}${run.stderr}` };
 };
 
-// Only divergence rejects an observation. Exits 12/13 mean the model
-// *matched* the trace and violated its own invariant or property instead.
 function traceVerdict({ status, stdout, output }, spec, model, states) {
   if (status !== 0 && status !== 14) throw new Error("unexpected Spock trace exit " + status + ": " + output);
   const report = JSON.parse(stdout);
@@ -194,8 +192,6 @@ const verdict = (oracle, spock) => {
   return parts.join(" ");
 };
 
-// Full history length, then the first rejected event (or the final valid event).
-// Counting files alone lets a duplicate race stand in for a missing scenario.
 const histories = {
   "cell_fork.race-fork-mutation-leak": [6, "fork_write", "Applied", 5, "monotonic_head"],
   "cell_fork.race-refused-write-mutates": [16, "fork_write", "ForkClosed", 16, "tombstone_rejects_writes"],
@@ -330,7 +326,6 @@ function selfTest(bin) {
   const seen = new Map(Object.keys(PROTOCOLS).map((p) => [p, { valid: 0, race: 0 }]));
   if (bin) {
     const suite = runSpock(bin, ["check", HERE], "");
-    // Include expected counterexamples. A missing model must not silently pass.
     const models = suite.output.match(/(\d+) models: (\d+) passed, 0 failed/);
     const required = {
       cell_store: ["durable (ok)"],
@@ -394,9 +389,6 @@ function selfTest(bin) {
   return failures === 0 ? 0 : 1;
 }
 
-// Independent observation contract for the three bounded native schedules.
-// The model sees states and arguments. Only the native capture also carries
-// the exact refusal codes, so check those before stripping them for Spock.
 const transferSchedules = ["Accepted", "Expired", "Released"];
 function responses(bin, spec, model, requests, gate = []) {
   const projection = requests.map(({ action, args }, i) =>
@@ -431,10 +423,6 @@ function firstDifference(expected, observed) {
   return i === -1 && observed.length !== expected.length ? expected.length : i;
 }
 
-// This is the parent prefix only. Map the genesis-relative receipt sequence
-// to log order and one real close/reopen to two model availability toggles.
-// Native fencing rotates the lease immediately. The model defers generation
-// change until publication, so only the denial is shared at the boundary.
 function handoffObservations(events, keys) {
   const expected = [];
   for (const { args: [op, , generation, k, amount], state } of events.slice(1)) {
@@ -460,8 +448,6 @@ function handoffObservations(events, keys) {
 
 function handoffPrefix(rows, bin, retain) {
   const keys = ["a", "b", "c", "d"];
-  // Mirror the recorder's fixed inputs independently. Corrupt output must
-  // never select the model's schedule or prevent first-difference replay.
   const writes = [{ key: 4, amount: 2 }, { key: 2, amount: 1 }, { key: 5, amount: 1 }, { key: 3, amount: 2 }];
   const requests = [{}];
   const submit = (op, key = 2, amount = 1, generation = 1) =>
@@ -481,8 +467,6 @@ function handoffPrefix(rows, bin, retain) {
   const expected = handoffObservations(events, keys);
   const i = firstDifference(expected, rows);
   if (i !== -1) {
-    // The restart observation accounts for two toggles. The initial state
-    // has no native row, and an extra native row has no model request.
     const count = Math.min(i + 1, expected.length);
     const prefix = requests.slice(0, 1 + count + Number(count > writes.length));
     const states = responses(bin, join(HERE, "handoff.spock"), "handoff", prefix);
@@ -518,8 +502,6 @@ function handoffPrefix(rows, bin, retain) {
   return { seq:conflict, action:"submit", outcome:"Conflict", code:"conflicting_retry" };
 }
 
-// Native SQLite histories are already in Spock JSONL step shape.
-// Reject truncated scenarios and wildcard observations before matching.
 export function nativeTransfer(bin, file, retain, report) {
   if (!bin || !file) throw new Error("native transfer needs Spock and a history file");
   const histories = JSON.parse(readFileSync(file, "utf8"));
@@ -579,8 +561,6 @@ export function nativeTransfer(bin, file, retain, report) {
       steps.findIndex((s) => s.action === action && s.state.outcome === outcome);
     adverse("adverse", position("settle", "Duplicate"), (state) => { state.left += 1; });
     adverse("redelivery", position("deliver", "Duplicate"), (state) => { state.right += 1; });
-    // Isolate both blockers. Released has an outstanding reservation after ack,
-    // the other schedules have a pending outbox after settlement.
     const blocked = steps.findLastIndex((s) => s.action === "fence" && s.state.outcome === "Pending");
     const fenced = steps[position("fence", "Applied")].state;
     adverse("early-fence", blocked, (state) => Object.assign(state, fenced));

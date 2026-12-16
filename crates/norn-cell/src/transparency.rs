@@ -257,7 +257,6 @@ pub(crate) fn persist_leaf_nodes<E: SqlEngine>(
     while idx & 1 == 1 {
         let left_idx = idx.saturating_sub(1);
         let Some(left) = read_node(conn, level, left_idx)? else {
-            // Legacy DB before `_norn_merkle_node` existed; backfill will populate on demand.
             break;
         };
         hash = internal_hash(&left, &hash);
@@ -277,7 +276,6 @@ fn ensure_merkle_nodes<E: SqlEngine>(conn: &E, num_leaves: u64) -> Result<(), Ce
     if read_node(conn, 0, last_idx)?.is_some() && read_node(conn, 0, 0)?.is_some() {
         return Ok(());
     }
-    // Backfill from `_norn_receipt` in pages.
     let mut frontier: Vec<(u8, u64, [u8; 32])> = Vec::with_capacity(64);
     let mut after = 0_i64;
     let mut leaf_idx = 0_u64;
@@ -554,7 +552,6 @@ mod tests {
                 Some(expected)
             );
         }
-        // Invalid peak heights are rejected.
         assert!(ReceiptLog::from_peaks(2, vec![(0, [0; 32]), (0, [0; 32])]).is_none());
     }
 }

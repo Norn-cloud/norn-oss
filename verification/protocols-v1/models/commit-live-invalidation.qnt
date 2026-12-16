@@ -1,5 +1,3 @@
-// A coalesced push captures a subscriber epoch and its authorized projection.
-// The dirty watermark survives an interrupted push and commits made mid-push.
 module commit_live_invalidation {
   type Push = { active: bool, epoch: int, through: int, clearance: int, rows: List[int] }
   type Subscriber = { epoch: int, active: bool, clearance: int, seen: int,

@@ -52,28 +52,21 @@ base = {"model_id": "sales.churn_model", "training_run": "train-1", "evaluation_
         "artifact_uri": "s3://models/churn/train-1/model.pkl", "artifact_sha256": "ab" * 32, "artifact_size": 1024,
         "input_type": "sales.Customer", "input_revision": "c41", "pinned_dataset_revision": "c42"}
 
-# A version is registered only from finished runs.
 status, body = call("ml.modelversion.register", {**base, "version_id": "churn@0", "version": "0", "evaluation_run": "running-1"}, "reg-0")
 assert status != 200, ("registered from a running evaluation", body)
 
-# Caller-supplied evaluation metrics / booleans are refused at registration (no self-attestation).
 status, body = call("ml.modelversion.register", {**base, "version_id": "churn@forged", "version": "forged",
                                                  "evaluation_revision": "c42", "contracts_passed": True}, "reg-forged")
 assert status != 200, ("caller self-attested evaluation evidence on register", body)
 
-# Registered as a candidate: promoting without an authenticated evaluation receipt is refused.
 ok("ml.modelversion.register", {**base, "version_id": "churn@1", "version": "1"}, "reg-1")
 status, body = call("ml.modelversion.promote", {"version_id": "churn@1"}, "promote-1")
 assert status != 200 and version("churn@1")["status"] == "candidate", (status, body)
 refused_code = body.get("code")
 
-# An unretained/forged evaluation receipt digest is refused by ml.modelversion.accept_evaluation.
 status, body = call("ml.modelversion.accept_evaluation", {"version_id": "churn@1", "evaluation_receipt": "sha256:" + "a" * 64}, "accept-forged")
 assert status != 200 and version("churn@1")["status"] == "candidate", (status, body)
 
-# Positive end-to-end promotion requires a host-retained `ml.forecast.evaluate` receipt digest
-# (`SqliteCell::retain_function_receipt`). Fail loudly rather than silently skipping positive
-# coverage if the host fixture did not retain a receipt for `churn@1`.
 receipt_1 = os.environ.get("NORN_EVALUATION_RECEIPT_1")
 if not receipt_1:
     raise SystemExit(
@@ -88,7 +81,6 @@ assert evaluated["status"] == "evaluated" and evaluated["evaluation_receipt"] ==
 status, body = call("ml.modelversion.promote", {"version_id": "churn@1"}, "promote-self")
 assert status != 200 and version("churn@1")["status"] == "evaluated", (status, body)
 
-# Independent reviewer promotes the evaluated version to production.
 status, body = call_as_reviewer("ml.modelversion.promote", {"version_id": "churn@1"}, "promote-reviewer")
 assert status == 200 and version("churn@1")["status"] == "production", (status, body)
 

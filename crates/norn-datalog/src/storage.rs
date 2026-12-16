@@ -225,8 +225,6 @@ impl PackedRelation {
         }
 
         let arity = self.arity;
-        // When incoming is small relative to `self`, filter out duplicates via binary search
-        // first so zero-delta rounds avoid allocating/copying `self.data`.
         if incoming.row_count.saturating_mul(8) < self.row_count {
             let mut delta_data = Vec::new();
             let mut delta_rows = 0_usize;
@@ -400,7 +398,6 @@ pub(crate) struct UnaryBitset {
 
 impl UnaryBitset {
     pub(crate) fn from_relation(relation: &PackedRelation, universe: usize) -> Option<Self> {
-        // Avoid allocating huge bitsets when a tiny unary relation lives inside a massive universe.
         if universe > 4096 && universe > relation.len().saturating_mul(64) {
             return None;
         }
@@ -465,8 +462,6 @@ impl SingleColCsr {
         if num_rows == 0 || column >= relation.arity() || universe == 0 {
             return Self::Empty;
         }
-        // Use O(1) dense CSR only when universe is small relative to relation size;
-        // otherwise build O(|R|) sparse directory so memory never scales with global universe U.
         if universe <= num_rows.saturating_mul(4).max(256) {
             let mut counts = vec![0_u32; universe];
             for row_idx in 0..num_rows {

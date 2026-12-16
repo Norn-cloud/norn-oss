@@ -269,7 +269,6 @@ export const InvoiceAllocationBounds = Norn.law("claim_allocation_bounds", {
     (invoice.status !== "settled" || invoice.allocated_amount === invoice.amount),
   because: "A claim can be settled only for its full amount and cannot be over-allocated.",
 })
-// Synchronous rules validate the full captured record against closed schemas.
 const AccountSlice = Schema.Struct({
   id: Schema.String, resource_code: Schema.String, account_name: Schema.String, account_kind: Schema.String,
   quantity: Money, unit: Schema.optionalKey(Schema.NullOr(Schema.String)), currency: Schema.NullOr(Schema.String),

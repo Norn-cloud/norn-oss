@@ -231,7 +231,6 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
             )
           }),
         )
-        // Every release.rs evidence test must be selected by BOTH fastFilter (PR runnable-status) and heavyFilter (nightly/release)
         yield* checkProperty("release.rs rows stay active in fast and heavy tiers", releaseCases, tc =>
           Effect.sync(() => {
             assert.equal(evalNextestFilter(fastFilter, tc), true)

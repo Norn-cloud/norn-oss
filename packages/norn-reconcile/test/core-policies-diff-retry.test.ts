@@ -87,7 +87,7 @@ describe("diff, stripping, canonical equality, and binding diffs", () => {
 
     const input = {
       a: shared,
-      b: shared, // diamond must survive!
+      b: shared,
       cyclic,
       expr,
       secret,
@@ -110,7 +110,6 @@ describe("diff, stripping, canonical equality, and binding diffs", () => {
     expect(stripped.now).toBeInstanceOf(Date)
     expect((stripped.cyclic as Record<string, unknown>).self).toBeUndefined()
 
-    // stripEffects keeps OutputExpr intact so isResolved distinguishes runtime Effects from unresolved refs
     const effectsOnly = stripEffects(input) as Record<string, unknown>
     expect(effectsOnly.eff).toBeUndefined()
     expect(effectsOnly.expr).toBe(expr)
@@ -135,11 +134,9 @@ describe("diff, stripping, canonical equality, and binding diffs", () => {
     expect(havePropsChanged({ a: 1 }, { a: 1 })).toBe(false)
     expect(canonicalize({ z: 1, a: 2 })).toEqual({ a: 2, z: 1 })
 
-    // Portable SHA-256 hashInput matches standard FIPS 180-4 output
     const expectedHash = new Bun.CryptoHasher("sha256").update('{"a":1,"b":"hello"}').digest("hex")
     expect(hashInput({ b: "hello", a: 1 })).toBe(`sha256:${expectedHash}`)
 
-    // Computed ref preserves leaf attribute path for Drift precision
     const refs = collectReferences({
       url: mapOutput(prop<string>(resourceOutput("db"), "id"), (id) => `pg://${id}`),
     })
@@ -155,7 +152,7 @@ describe("diff, stripping, canonical equality, and binding diffs", () => {
     const news: readonly BindingEntry[] = [
       { sid: "d", tag: "r2", data: { id: "4" } },
       { sid: "b", tag: "kv", data: { id: "1-old" } },
-      { sid: "b", tag: "kv", data: { id: "1-new" } }, // last wins
+      { sid: "b", tag: "kv", data: { id: "1-new" } },
       { sid: "a", tag: "db", data: { id: "2" } },
     ]
     const deduped = dedupeBindings(news)
@@ -184,7 +181,6 @@ describe("policies (Adopt, Removal, Rename)", () => {
     expect(isUnowned(clean)).toBe(false)
     expect(clean).toEqual(raw)
 
-    // unownedUnlessPrevious matches previous generation by key
     const sameGen = unownedUnlessPrevious(raw, { id: "bucket-1" }, "id")
     expect(isUnowned(sameGen)).toBe(false)
     const foreignGen = unownedUnlessPrevious(raw, { id: "bucket-0" }, "id")
@@ -284,8 +280,6 @@ describe("distilled-compatible DeployRetry policy", () => {
       }
     }
 
-    // Verify cyclic `cause` and `response` never stack-overflow, empty `{}` distilled retryable is retryable,
-    // and boolean `retryable: true` preserves `ThrottlingError` / HTTP 429 throttle floor!
     const cyclicA: Record<string, unknown> = { message: "a" }
     const cyclicB: Record<string, unknown> = { message: "b", cause: cyclicA }
     cyclicA.cause = cyclicB
@@ -302,7 +296,6 @@ describe("distilled-compatible DeployRetry policy", () => {
     expect(boolPlusThrottle.retryable).toBe(true)
     expect(boolPlusThrottle.throttled).toBe(true)
 
-    // Real `@distilled.cloud/*` plain-object categories map + Effect HttpClientError `.reason`
     const mapCategories = classifyRetryableError({
       "@distilled.cloud/error/categories": { ThrottlingError: true, RetryableError: true },
     })
@@ -315,8 +308,6 @@ describe("distilled-compatible DeployRetry policy", () => {
     })
     expect(httpClientTransport.retryable).toBe(true)
 
-    // Verify materializeStableRefs does NOT over-resolve bare ResourceExpr or unstable props,
-    // and evaluateOutputs fails closed on missing unbound RefExpr.
     const withStable = resourceOutput("db", { id: "db-1" })
     expect(materializeStableRefs(prop(withStable, "id")) as unknown).toBe("db-1")
     expect(isResolved(materializeStableRefs(prop(withStable, "unstableUrl")))).toBe(false)

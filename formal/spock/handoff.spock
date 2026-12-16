@@ -1,5 +1,3 @@
-// The ordinal of a key records its position in the append-only receipt log.
-// The explicit search covers all four keys and both generations. No fairness.
 const BAD_ORDER: Bool;
 const STALE: Bool;
 const DROP: Bool;

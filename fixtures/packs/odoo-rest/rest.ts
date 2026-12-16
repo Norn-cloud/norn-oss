@@ -366,9 +366,6 @@ export const RestMapping = Norn.mapping({
       properties: [
         {property: "resource_code", value: Norn.expression(HoldingRow, input => input.resource_code)},
         {property: "quantity", value: Norn.expression(HoldingRow, input => input.quantity)},
-        // Odoo's `write_date` ("YYYY-MM-DD HH:MM:SS", UTC) to the day: the mapping profile cannot rebuild
-        // the time of day, every snapshot grain is at least a day, and same-day changes keep their order
-        // by version (this feed commits in `write_date` order).
         {property: "observed_at", value: Norn.expression(HoldingRow, input => Norn.resolveLocalTimestamp(Norn.take(input.write_date, 10) + "T00:00:00", "UTC", "reject"))},
         {property: "unit", value: Norn.expression(HoldingRow, input => input.unit)},
         {property: "currency", value: Norn.expression(EmptyRow, () => null)},

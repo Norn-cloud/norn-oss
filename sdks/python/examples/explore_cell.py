@@ -82,7 +82,7 @@ def objects(object_type: str) -> pd.DataFrame:
         for record in page.records:
             values = record.values.to_dict() if record.values else {}
             rows.append({"id": record.id, "version": record.version, "withheld": record.withheld, **values})
-        after = page.next_  # `next` on the wire; the generator renames it
+        after = page.next_
         if not after:
             return pd.DataFrame(rows)
 

@@ -65,13 +65,11 @@ fn sql_engine_transactions_identifiers_and_limits_hold(tc: TestCase) {
                 .collect::<Vec<_>>()
         );
     }
-    // Unresolved double-quoted identifiers must error, never silently become string literals
     assert!(
         engine
             .query("SELECT \"missing_col\" FROM item", &[])
             .is_err()
     );
-    // Statement, parameter, and integer bounds are enforced
     assert!(
         engine
             .execute(&" ".repeat(MAX_STATEMENT_BYTES.saturating_add(1)), &[])

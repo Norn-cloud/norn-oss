@@ -1,13 +1,11 @@
 import { currentProcess } from "../../tools/norn-ts/src/runtime-process.ts"
 import { ValidationError } from "../../tools/norn-ts/src/validation.ts"
 import { Effect, printLine, decodeJson } from "../../tools/norn-ts/src/script-runtime.ts"
-// Family split from the original pilot. Never supply this file to reviewers.
 import { createHash } from "node:crypto";
 import { readFileSync } from "../../tools/norn-ts/src/file-system.ts";
 import { evaluate, exact, overlap } from "./metrics.mjs";
 
 const rule = "For explicit upper bounds, compare the proposed value with the inclusive maximum. Abstain on other constraints or ambiguous values.";
-// Independently check hand labels against executable postconditions.
 const families = [
   ["retry", "Retry budget allows at most 3 attempts.", n => n <= 3,
     "Set attempts to 3.", "Set the retry budget to 4 attempts."],

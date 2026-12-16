@@ -1094,7 +1094,6 @@ fn init_var_diagonals(grid: &mut [i128], var: usize) {
     let p = var.saturating_mul(2);
     let ng = p.saturating_add(1);
     half_set(grid, p, p, 0);
-    // Keep the unused odd-diagonal slot at 0 for canonical matrix equality.
     if let Some(slot) = grid.get_mut(row_offset(ng).saturating_add(ng)) {
         *slot = 0;
     }

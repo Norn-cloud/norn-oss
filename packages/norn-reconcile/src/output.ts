@@ -10,10 +10,6 @@ import { deepEqual, EXPR_SYMBOL, hashInput } from "./diff.ts"
 import type { FQN } from "./fqn.ts"
 import type { ProviderMode } from "./state.ts"
 
-// ---------------------------------------------------------------------------
-// Reference metadata persisted on state rows for Drift re-resolution
-// ---------------------------------------------------------------------------
-
 export interface RecordedRef {
   readonly fqn: FQN
   /** Path inside the upstream resource's `attr` object (empty when computed/root). */
@@ -28,10 +24,6 @@ export interface PersistedRefs {
   readonly props?: readonly RecordedRef[] | undefined
   readonly bindings?: Readonly<Record<string, readonly RecordedRef[]>> | undefined
 }
-
-// ---------------------------------------------------------------------------
-// Per-deploy ArtifactStore memo service for `EffectExpr` & `LookupExpr`
-// ---------------------------------------------------------------------------
 
 export interface ArtifactStoreShape {
   readonly getOrCompute: <A, E>(
@@ -107,10 +99,6 @@ export const makeArtifactStore: Effect.Effect<ArtifactStoreHandle> = Effect.sync
     layer: Layer.succeed(ArtifactStore, store),
   }
 })
-
-// ---------------------------------------------------------------------------
-// Expression ADT
-// ---------------------------------------------------------------------------
 
 export interface ResourceExpr<A = Record<string, unknown>> {
   readonly [EXPR_SYMBOL]: true
@@ -231,10 +219,6 @@ export class LookupNotFoundError extends Data.TaggedError("LookupNotFoundError")
   readonly message: string
 }> {}
 
-// ---------------------------------------------------------------------------
-// Proxy-based attribute chaining (`outputProxy`)
-// ---------------------------------------------------------------------------
-
 const PROXY_TARGET_SYMBOL: unique symbol = Symbol.for("@norn/reconcile/OutputProxyTarget")
 
 type ReservedExprKey =
@@ -327,10 +311,6 @@ export function outputProxy<A, E extends OutputExpr<A> = OutputExpr<A>>(
   })
   return proxy as unknown as OutputProxy<A, E>
 }
-
-// ---------------------------------------------------------------------------
-// Constructors
-// ---------------------------------------------------------------------------
 
 let nextEffectExprCounter = 0
 
@@ -575,10 +555,6 @@ export function matchesManagedResourceAttr(
   return false
 }
 
-// ---------------------------------------------------------------------------
-// Plain-data & opacity helpers
-// ---------------------------------------------------------------------------
-
 function defineOwnProperty(
   target: Record<string, unknown>,
   key: string,
@@ -605,10 +581,6 @@ function isPlainRecord(value: object): value is Record<string, unknown> {
   const proto: unknown = Object.getPrototypeOf(value)
   return proto === Object.prototype || proto === null
 }
-
-// ---------------------------------------------------------------------------
-// Inspection: isResolved, collectUpstream, collectRefs, collectReferences
-// ---------------------------------------------------------------------------
 
 function isResolvedWalk(value: unknown, ancestors: ReadonlySet<object>): boolean {
   if (value === null || value === undefined || typeof value !== "object") return true
@@ -821,10 +793,6 @@ export function rebindSameStackRefs<T>(
   return walk(value, new Set()) as T
 }
 
-// ---------------------------------------------------------------------------
-// Recorded reference extraction for Drift repair
-// ---------------------------------------------------------------------------
-
 function extractDirectPath(
   rawExpr: OutputExpr<unknown>,
 ): { readonly fqn: FQN; readonly attr: readonly string[] } | undefined {
@@ -930,10 +898,6 @@ export function collectReferences(value: unknown): readonly RecordedRef[] {
   return out
 }
 
-// ---------------------------------------------------------------------------
-// Path helpers (for Drift reference patching)
-// ---------------------------------------------------------------------------
-
 /** Read a nested property path from an object/array; returns `undefined` if missing. */
 export function getIn(target: unknown, path: readonly (string | number)[]): unknown {
   let current: unknown = target
@@ -979,10 +943,6 @@ export function setIn<T>(
   return base as T
 }
 
-// ---------------------------------------------------------------------------
-// Evaluation: strict (`evaluate`), partial (`evaluateAvailable`), and stable materialization
-// ---------------------------------------------------------------------------
-
 function evalExpr(
   rawExpr: OutputExpr<unknown>,
   outputs: ReadonlyMap<FQN, unknown>,
@@ -1010,7 +970,6 @@ function evalExpr(
     case "effect":
     case "stackRef":
     case "lookup":
-      // Effectful/store/provider expressions require the Effect-aware planner/apply evaluator.
       return { resolved: false, value: expr }
 
     case "prop": {

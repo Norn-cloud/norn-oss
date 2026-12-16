@@ -178,7 +178,6 @@ export class LiveClient {
     if (entry.refused?.code === "live.not_subscribable") return
     const wire = JSON.stringify({ type: "subscribe", id: entry.id, path: entry.path } satisfies LiveClientMessage)
     if (utf8.encode(wire).byteLength > MAX_MESSAGE) {
-      // Never send a frame larger than MAX_MESSAGE: the cell closes the shared socket with 1009.
       const refusal: LiveRefusal = { code: "live.not_subscribable", message: "subscription exceeds the live protocol frame limit" }
       entry.refused = refusal
       const subscribers = [...entry.subscribers]
@@ -228,10 +227,6 @@ export class LiveClient {
       this.#setState("open")
       for (const entry of this.#entries.values()) this.#sendSubscribe(entry)
     })
-    // A failed open is any loss before the cell has sent a frame on this socket, an accept included:
-    // a cell shedding excess readers accepts, then closes with 1013. Only a frame from the cell
-    // proves the connection usable and restores the retry budget, so open/close cycles still end
-    // in `unavailable` (and the view's Refresh) instead of retrying forever.
     socket.addEventListener("message", () => {
       if (this.#socket === socket) {
         this.#failures = 0
@@ -256,7 +251,6 @@ export class LiveClient {
       }
       const entry = typeof message.id === "string" ? this.#byId.get(message.id) : undefined
       if (!entry || message.type !== "snapshot" || typeof message.status !== "number" || typeof message.digest !== "string") return
-      // The body exactly: the cell sends the GET's own bytes, so a decimal keeps every digit.
       const frame = parseExactJson(event.data) as { readonly body?: ExactJson } | undefined
       if (frame === undefined) return
       const exact = frame.body ?? null
@@ -275,9 +269,6 @@ export class LiveClient {
 
   #lost(code: number) {
     if (this.#entries.size === 0) return this.#setState("idle")
-    // A single expired token is routine: reconnect at once with a fresh one. Repeated 4401 closes
-    // without any server frame (e.g. revoked membership or broken token minting) fall through to
-    // bounded backoff and `unavailable` instead of spinning an infinite zero-delay loop.
     if (code === 4401) {
       this.#authRetries += 1
       if (this.#authRetries === 1) {

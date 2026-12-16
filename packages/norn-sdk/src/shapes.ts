@@ -166,7 +166,6 @@ function admits(check: Check, value: unknown): boolean {
 
 function objectAdmits({ required, optional, closed }: Shape, value: unknown): boolean {
   if (!isRecord(value)) return false
-  // Own members only: `constructor`, `toString` or `__proto__` are members like any other.
   if (closed && Object.keys(value).some((member) => !Object.hasOwn(required, member) && !Object.hasOwn(optional, member))) return false
   return Object.entries(required).every(([member, check]) => Object.hasOwn(value, member) && admits(check, value[member]))
     && Object.entries(optional).every(([member, check]) => !Object.hasOwn(value, member) || admits(check, value[member]))

@@ -529,7 +529,6 @@ fn decode_source_batch(
     if rec.get_array_memory_size() > meter.caps.chunk {
         return Err(refusal(EXHAUSTED, "the load decodes more than its bound"));
     }
-    // Hoist column lookup and Arrow TypedArray downcast once per batch.
     let mut cols: Vec<(&dyn Array, Option<TypedArray<'_>>, ColumnKind)> =
         Vec::with_capacity(plan.len());
     for (idx, kind) in plan {
@@ -695,9 +694,7 @@ fn read_parquet(
             .get(*idx)
             .ok_or_else(|| engine_error("source column"))?;
         let name = field.name();
-        // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup per schema column
         let is_int96 = int96.contains(name);
-        // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup per schema column
         let is_nanos = nanos.contains(name);
         let bad_ts = is_int96
             || matches!(
@@ -1010,7 +1007,6 @@ fn write_outputs(
     let kept: Vec<&TypedRow> = staged
         .typed
         .values()
-        // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup
         .filter(|r| !held_back.contains(&r.row))
         .collect();
     let mut ranges = RangeMap::new();
@@ -1235,8 +1231,10 @@ pub(super) fn settle(engine: &Engine, req: &SettleRequest) -> Outcome<LandRespon
             ));
         };
         let ok = f.row <= req.through
-            // norn-guard: allow-perf-antipattern — O(log n) BTreeSet lookup
-            && staged.residue.get(&f.row).is_some_and(|(r, _)| r.contains(&f.rule));
+            && staged
+                .residue
+                .get(&f.row)
+                .is_some_and(|(r, _)| r.contains(&f.rule));
         if !ok || !seen.insert((f.row, f.rule.clone())) {
             return Err(refusal(
                 "bulk.invalid_finding",

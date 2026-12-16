@@ -29,7 +29,6 @@ const SECRETS: readonly (readonly [string, RegExp])[] = [
   ["secret-bearer-jwt", /eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{32,}/g],
 ]
 
-// Assemble residue patterns from fragments so this file does not trip its own literal scan.
 const rx = (parts: readonly string[]) => new RegExp(parts.join(""), "g")
 
 const RESIDUE: readonly (readonly [string, RegExp])[] = [
@@ -338,7 +337,6 @@ function tryDecodeText(bytes: Uint8Array, encoding: "utf-8" | "utf-16le" | "utf-
 
 function extractBinaryRuns(body: Uint8Array): string {
   const runs: string[] = []
-  // Latin-1 printable ASCII + tab runs of length >= 2
   let i = 0
   while (i < body.length) {
     const start = i
@@ -350,7 +348,6 @@ function extractBinaryRuns(body: Uint8Array): string {
     }
     i += 1
   }
-  // UTF-16LE runs of ASCII printable chars (byte, 0x00) >= 2 chars
   i = 0
   while (i + 1 < body.length) {
     if (body[i]! >= 0x20 && body[i]! <= 0x7e && body[i + 1] === 0) {
@@ -368,7 +365,6 @@ function extractBinaryRuns(body: Uint8Array): string {
       i += 1
     }
   }
-  // UTF-16BE runs of ASCII printable chars (0x00, byte) >= 2 chars
   i = 0
   while (i + 1 < body.length) {
     if (body[i] === 0 && body[i + 1]! >= 0x20 && body[i + 1]! <= 0x7e) {

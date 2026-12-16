@@ -24,7 +24,6 @@ def dataset(n: int = 2000, seed: int = 20261115) -> pd.DataFrame:
         errors[i] = 0.8 * errors[i - 1] + shocks[i]
     y = 3 + 2 * x1 - x2 + errors
     frame = pd.DataFrame({"sample": [f"s{i:05d}" for i in t], "t": t, "x1": x1, "x2": x2, "x3": x3, "y": y})
-    # Four-decimal values, as the cell stores them (Norn.decimal(4)).
     for column in ("x1", "x2", "x3", "y"):
         frame[column] = frame[column].round(4)
     frame["id"] = frame["sample"]

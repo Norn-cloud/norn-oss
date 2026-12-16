@@ -39,7 +39,6 @@ pub(crate) struct Instr {
 
 const _: () = assert!(std::mem::size_of::<Instr>() == 8);
 
-// Opcodes
 pub(crate) const OP_BLOCK_FUEL: u8 = 0;
 pub(crate) const OP_HALT: u8 = 1;
 pub(crate) const OP_JUMP: u8 = 2;
@@ -101,7 +100,6 @@ pub(crate) const OP_RECORD_GET: u8 = 48;
 pub(crate) const OP_MATCH_SCALAR: u8 = 49;
 pub(crate) const OP_MATCH_DAG: u8 = 50;
 
-// Comparison sub-opcodes in `flags`
 pub(crate) const CMP_EQ: u8 = 0;
 pub(crate) const CMP_NE: u8 = 1;
 pub(crate) const CMP_LT: u8 = 2;
@@ -109,7 +107,6 @@ pub(crate) const CMP_LE: u8 = 3;
 pub(crate) const CMP_GT: u8 = 4;
 pub(crate) const CMP_GE: u8 = 5;
 
-// Flag bits
 pub(crate) const FLAG_PROVEN_ELIDABLE: u8 = 1;
 pub(crate) const FLAG_OPTIONAL: u8 = 2;
 pub(crate) const FLAG_SKIP_CONFORM: u8 = 4;
@@ -836,7 +833,6 @@ impl Lowerer<'_> {
                 let src = self.slot_reg(*value)?;
                 let dst = self.alloc_reg(dst_bank)?;
                 if cost > 0 {
-                    // Charge binding fuel before move/conform.
                     let mov = match src.0 {
                         RegBank::Bool => OP_MOV_BOOL,
                         RegBank::Int => OP_MOV_I64,
@@ -1421,7 +1417,6 @@ impl Lowerer<'_> {
         let id = binding.id;
         let cost = binding.fuel_cost;
 
-        // Pure Bool ops
         if lhs.0 == RegBank::Bool && rhs.0 == RegBank::Bool && dst_bank == RegBank::Bool {
             let dst = self.alloc_reg(RegBank::Bool)?;
             let (op, flags) = match fun {
@@ -1457,7 +1452,6 @@ impl Lowerer<'_> {
             return Some(());
         }
 
-        // Pure Int ops
         if lhs.0 == RegBank::Int && rhs.0 == RegBank::Int {
             if let Some(cmp_flag) = cmp_flag_of(fun)
                 && dst_bank == RegBank::Bool
@@ -1504,7 +1498,6 @@ impl Lowerer<'_> {
                         hi,
                         rounding,
                     } => {
-                        // Preserve exact i64 checked overflow before conforming to Dec!
                         let full_range = self.intern_range_i64(i64::MIN, i64::MAX)?;
                         let tmp = self.alloc_reg(RegBank::Int)?;
                         self.emit(
@@ -1556,7 +1549,6 @@ impl Lowerer<'_> {
             }
         }
 
-        // Dec / mixed Int-Dec ops
         if matches!(lhs.0, RegBank::Dec | RegBank::Int)
             && matches!(rhs.0, RegBank::Dec | RegBank::Int)
             && (lhs.0 == RegBank::Dec || rhs.0 == RegBank::Dec)
@@ -1616,7 +1608,6 @@ impl Lowerer<'_> {
             }
         }
 
-        // Generic fallback for Text concat, Date/Instant/Duration min/max/cmp, Option/Record Eq/Ne, etc.
         self.columnar_ok = false;
         let t_idx = self.intern_type(&binding.ty)?;
         let b_idx = u16::try_from(self.bin_ops.len()).ok()?;

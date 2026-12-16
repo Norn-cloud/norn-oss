@@ -1,7 +1,6 @@
 import { currentProcess } from "../../tools/norn-ts/src/runtime-process.ts"
 import { ValidationError } from "../../tools/norn-ts/src/validation.ts"
 import { Effect, printLine, decodeJson, Result } from "../../tools/norn-ts/src/script-runtime.ts"
-// Synthetic diagnostic, valid repair, misleading repair. Export only blinded rows.
 import { createHash } from "node:crypto";
 import { readFileSync } from "../../tools/norn-ts/src/file-system.ts";
 import { overlap, evaluate } from "./metrics.mjs";

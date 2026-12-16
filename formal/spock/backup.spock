@@ -1,5 +1,3 @@
-// Safety only. All seven events, both releases and both payloads.
-// The finite search explores up to two source rows. No fairness assumption.
 const BAD_READ: Bool;
 const TORN_PUBLISH: Bool;
 const OVERWRITE: Bool;

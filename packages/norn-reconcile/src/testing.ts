@@ -43,10 +43,6 @@ import {
   type StateStoreShape,
 } from "./state.ts"
 
-// ---------------------------------------------------------------------------
-// 1. Worktree-Safe Stage Naming
-// ---------------------------------------------------------------------------
-
 export interface WorktreeStageNameOptions {
   readonly prefix?: string | undefined
   /** Worktree path, branch, or checkout identifier hashed into the stage name. */
@@ -114,10 +110,6 @@ export function makeWorktreeStageName(
     return `${head}${fixedSuffix}`.slice(0, maxLength)
   })
 }
-
-// ---------------------------------------------------------------------------
-// 2. Durable Per-Test Scratch Stack (`withScratchStack`)
-// ---------------------------------------------------------------------------
 
 export interface ScratchStackOptions {
   readonly stack?: string | undefined
@@ -359,10 +351,6 @@ export function withScratchStack<A, E, R>(
     return bodyExit.value
   })
 }
-
-// ---------------------------------------------------------------------------
-// 3. Deterministic Fault-Injection Crash Simulator
-// ---------------------------------------------------------------------------
 
 export type CrashPhase = "before-write" | "after-write"
 
@@ -749,7 +737,6 @@ export function simulateCheckpointCrashes(
     const scope: StateScope = { stack: options.stack, stage: options.stage }
     const phases: readonly CrashPhase[] = options.phases ?? ["after-write"]
 
-    // 1. Clean baseline run to discover every checkpoint transition
     const baseEnv = yield* options.createEnv()
     const baseMem = yield* makeInMemoryStateStore
     const baseStore =
@@ -770,7 +757,6 @@ export function simulateCheckpointCrashes(
     const observedStatuses = [...new Set(baselineTrace.map((entry) => entry.status))].sort()
     const cases: CrashSimulationCaseResult[] = []
 
-    // 2. Crash & recover at every single recorded checkpoint
     for (const entry of baselineTrace) {
       for (const phase of phases) {
         const env = yield* options.createEnv()
@@ -804,7 +790,6 @@ export function simulateCheckpointCrashes(
               ? crashedRow.status
               : undefined
 
-        // Disable fault injection and run full recovery
         yield* fault.setPolicy(undefined)
         const recoveryExit = yield* Effect.exit(options.operation.pipe(Effect.provide(layer)))
         let recovered = false
@@ -859,10 +844,6 @@ export function simulateCheckpointCrashes(
     }
   })
 }
-
-// ---------------------------------------------------------------------------
-// 4. `createTestHarness` Batteries-Included Integration Helper
-// ---------------------------------------------------------------------------
 
 export interface TestHarnessOptions {
   readonly providers: readonly ProviderInput[]

@@ -440,7 +440,6 @@ fn finite_evidence(
     if rows.iter().any(|row| row.coefficients.len() != cols) {
         return Err(CertError::MalformedShape);
     }
-    // Pre-extract sparse non-zero terms per row to avoid zero-coefficient work per point.
     let sparse_rows: Vec<(i128, Vec<(usize, i128)>)> = rows
         .iter()
         .map(|row| {
@@ -454,7 +453,6 @@ fn finite_evidence(
             (i128::from(row.constant), terms)
         })
         .collect();
-    // Flat open-addressed table for O(1) duplicate detection without HashSet or BTreeSet churn.
     let table_cap = domain
         .len()
         .saturating_mul(2)

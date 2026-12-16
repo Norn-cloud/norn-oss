@@ -166,7 +166,11 @@ pub(super) fn run(
     }
     let (start, jobs, json, top) = (Instant::now(), p.jobs()?, p.has("--json"), p.top()?);
     let paths = changed_paths(root, base)?;
-    let only: &[&str] = if is_local { &[] } else { &["production-ast"] };
+    let only: &[&str] = if is_local {
+        &[]
+    } else {
+        &["production-ast", "non-doc-comments"]
+    };
     let guards = workspace::run(
         root,
         &workspace::Options {

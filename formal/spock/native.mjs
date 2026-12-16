@@ -16,8 +16,6 @@ const version = execFileSync(bin, ["--version"], { encoding: "utf8" }).trim();
 assert.equal(version, "spock 0.18.0");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const models = ["cell_fork", "definitions_apply", "upload_worker", "commit_reactivity"];
-// Actor and refusal are native observations. Spock projects neither field,
-// so check every row before constructing a model event or persisting evidence.
 const actors = {
   cell_fork: { init: "cell", commit: "live", create: "fork", fork_write: "fork", read: "fork", discard: "fork", expire: "fork" },
   definitions_apply: { init: "cell", begin: "principal", finish: "principal", apply: "admin" },
@@ -488,7 +486,6 @@ function check(protocol, seed, rows, rawSha256) {
     }
     const pending = seed - 1;
     const retryIndex = events.findIndex((e) => e.outcome === "Duplicate");
-    // A duplicate must not credit the other FIFO, even with its correct payload.
     const crossed = structuredClone(events.slice(0, retryIndex + 1));
     crossed.at(-1).after.jobs[pending] = { generation: 1, lease: "Free", receipt: 1, applied: 1 };
     compare(name + ".crossed.ndjson", protocol, crossed, { reject: "stale_receipt_rejected", seed, rawSha256 });
@@ -501,8 +498,6 @@ function check(protocol, seed, rows, rawSha256) {
   }
   const fork = protocol === "cell_fork";
   if (!fork) {
-    // At version three the keys must still return the distinct original
-    // results from versions one and two, even in reverse publication order.
     const expected = [seed, 3 - seed].map((payload, slot) => ({
       payload, version: slot + 1, result: 10 * (slot + 1) + payload,
     }));
@@ -516,7 +511,6 @@ function check(protocol, seed, rows, rawSha256) {
   }
   const first = refusals[0];
   const bytes = compare(name + ".first-refusal.ndjson", protocol, events.slice(0, first.seq + 1), { seed, rawSha256 });
-  // Retain only the prefix through the first injected divergence.
   const adverse = structuredClone(events.slice(0, fork ? 5 : 6));
   const last = adverse.at(-1).after;
   if (fork) last.live.push(seed);

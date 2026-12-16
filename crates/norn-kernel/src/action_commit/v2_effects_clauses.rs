@@ -1087,27 +1087,21 @@ mod tests {
         ));
 
         let bad_specs = [
-            // Whitespace-only id
             ActionTimerSpec {
                 id: "   ".to_owned(),
                 after: Some("PT1H".to_owned()),
                 at: None,
                 action: "passes.expire".to_owned(),
             },
-            // Both after and at
             day_timer("both", Some("PT1H"), None),
-            // Neither after nor at
             ActionTimerSpec {
                 id: "neither".to_owned(),
                 after: None,
                 at: None,
                 action: "passes.expire".to_owned(),
             },
-            // Unknown timezone
             day_timer("bad_tz", None, Some("Mars/Olympus")),
-            // Forbidden Factory timezone
             day_timer("factory_tz", None, Some("Factory")),
-            // Calendar-year duration
             ActionTimerSpec {
                 id: "cal_year".to_owned(),
                 after: Some("P1Y".to_owned()),

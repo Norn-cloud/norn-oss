@@ -58,7 +58,7 @@ pub(super) const PINS: [Pin; 6] = [
     Pin {
         key: "reference",
         path: "verification/kernel-l1/Reference.lean",
-        sha256: "20f8151c164981291874f50d6f21b319a4cfa8394fb4bb75740ac91ce311f204",
+        sha256: "573ed8fdb64dd21b1c5df16a4a54674fae5f5ed00e1aedac190a2698eb75b5ab",
         required: &[
             "def maxVersion : Nat",
             "def nextVersion (version : Nat) : Option Nat",

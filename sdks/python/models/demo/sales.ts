@@ -29,9 +29,9 @@ const Outputs = Schema.Struct({
 })
 
 const PredictionProperties = Schema.Struct({
-  prediction_id: Schema.String, // "<subject>@<batch_id>"
-  subject: Schema.String, // the scored sales.Customer's id
-  model_version: Schema.String, // the ml.ModelVersion that produced it
+  prediction_id: Schema.String,
+  subject: Schema.String,
+  model_version: Schema.String,
   churn_probability: Norn.decimal(4),
   risk_band: Schema.Literals(["low", "medium", "high"]),
 })

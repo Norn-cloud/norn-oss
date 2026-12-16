@@ -37,10 +37,6 @@ import {
   type StateStoreShape,
 } from "./state.ts"
 
-// ---------------------------------------------------------------------------
-// 1. Ring-0 Norn Cell StateStore Adapter
-// ---------------------------------------------------------------------------
-
 /** Minimal Ring-0 Norn Cell key/entity persistence seam. */
 export interface NornCellEntityAdapter {
   readonly listKeys: (prefix: string) => Effect.Effect<readonly string[], unknown>
@@ -167,10 +163,6 @@ export function makeNornCellStateStore(adapter: NornCellEntityAdapter): {
     layer: Layer.succeed(StateStore, store),
   }
 }
-
-// ---------------------------------------------------------------------------
-// 2. `@norn/sdk`-Compatible Performer Bridge
-// ---------------------------------------------------------------------------
 
 /** Structural mirror of `@norn/sdk/performer` `PerformerContext`. */
 export interface ReconcilePerformerContext {
@@ -414,10 +406,6 @@ export function createReconcilePerformer(config: ReconcilePerformerConfig): {
       }),
   }
 }
-
-// ---------------------------------------------------------------------------
-// 3. Ring-1 Rivet Actor Controller (single-writer + fencing + live events)
-// ---------------------------------------------------------------------------
 
 export class FencingMismatchError extends Data.TaggedError("FencingMismatchError")<{
   readonly expectedEpoch: number

@@ -718,8 +718,6 @@ export function decodeGateProofReport(rawStdout: string) {
   const trimmed = rawStdout.trim()
   const direct = Schema.decodeOption(Schema.fromJsonString(GateProofReport))(trimmed)
   if (Option.isSome(direct)) return direct
-  // `norn-gate prove` runs the `verus-manifest` check first, which prints a human
-  // summary line (`OK ...`) to stdout before appending the pretty-printed JSON report.
   const jsonStart = trimmed.indexOf("\n{")
   if (jsonStart >= 0) {
     return Schema.decodeOption(Schema.fromJsonString(GateProofReport))(trimmed.slice(jsonStart + 1))

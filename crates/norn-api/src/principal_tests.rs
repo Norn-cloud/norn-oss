@@ -288,7 +288,6 @@ fn algorithm_agility_supports_es256_and_rejects_alg_none_and_mismatches() {
     let v = TokenVerifier::from_jwks(ISSUER, "norn-host", &multi_jwks, &STUDIO_ROLES).unwrap();
     let body = claims("user", "member", "oauth");
 
-    // Valid ES256 JWT verifies cleanly.
     let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "ES256", "kid": "ec1" }).to_string());
     let payload = URL_SAFE_NO_PAD.encode(body.to_string());
     let signing_input = format!("{head}.{payload}");
@@ -298,7 +297,6 @@ fn algorithm_agility_supports_es256_and_rejects_alg_none_and_mismatches() {
     assert_eq!(principal.subject_id, "user:u1");
     assert_eq!(principal.auth_method, "oauth");
 
-    // `alg=none` and `alg=None` are strictly refused.
     for alg in ["none", "None", "NONE"] {
         let none_head = URL_SAFE_NO_PAD.encode(json!({ "alg": alg, "kid": "ec1" }).to_string());
         let none_tok = format!("{none_head}.{payload}.");
@@ -308,7 +306,6 @@ fn algorithm_agility_supports_es256_and_rejects_alg_none_and_mismatches() {
         );
     }
 
-    // Mismatched header alg vs JWK key type (EdDSA header pointing at ES256 key, and vice versa).
     let eddsa_header_against_ec_key =
         sign(&key(1), &json!({ "alg": "EdDSA", "kid": "ec1" }), &body);
     assert_eq!(
@@ -331,7 +328,6 @@ fn algorithm_agility_supports_es256_and_rejects_alg_none_and_mismatches() {
         codes::AUTHZ_DENIED
     );
 
-    // Keys with mismatched JWK `alg` or `use != "sig"` are not admitted.
     for ignored_kid in ["bad_alg", "enc_only"] {
         let ignored_head =
             URL_SAFE_NO_PAD.encode(json!({ "alg": "ES256", "kid": ignored_kid }).to_string());

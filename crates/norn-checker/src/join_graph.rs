@@ -940,8 +940,6 @@ impl JoinGraph {
                 all_required: true,
             });
         }
-        // Walk backward solely along shortest-path predecessors of `target` to compute
-        // exact `dist_to_target` for nodes on the `source -> target` shortest-path DAG.
         let mut dist_to_target: BTreeMap<String, usize> = BTreeMap::new();
         let mut queue: VecDeque<(&str, usize)> = VecDeque::new();
         dist_to_target.insert(target.to_owned(), 0);
@@ -1022,7 +1020,6 @@ impl JoinGraph {
             if depth >= max_hops {
                 continue;
             }
-            // Merge incident edge indices in original declaration order.
             let mut incident: Vec<usize> = self
                 .outgoing
                 .get(&current)
@@ -1299,7 +1296,6 @@ mod tests {
         let catalog = sample_catalog();
         let graph = JoinGraph::from_effective_catalog(&catalog);
 
-        // Customer -> SalesOrder would require reversing the N:1 link.
         let err = graph
             .synthesize_join_path(
                 "crm.Customer",
@@ -1309,7 +1305,6 @@ mod tests {
             .expect_err("reverse hop must be blocked");
         assert!(matches!(err, JoinPathError::FanOutBlocked { .. }));
 
-        // Explicit forward 1:N edge must also be rejected.
         let mut brownfield = JoinGraph::new();
         brownfield.add_node(JoinNode::new("orders", vec!["id".to_owned()]));
         brownfield.add_node(JoinNode::new("order_lines", vec!["id".to_owned()]));
@@ -1341,13 +1336,11 @@ mod tests {
         );
         graph.add_edge(JoinEdge::many_to_one("orders", "customers", "customer"));
 
-        // Unrelated target is NOT blocked by multi-role ambiguity on addresses.
         let customer_path = graph
             .synthesize_join_path("orders", "customers", &JoinPathOptions::default())
             .expect("unrelated path succeeds");
         assert_eq!(customer_path.roles(), vec!["customer"]);
 
-        // Target with two roles fails closed.
         let err = graph
             .synthesize_join_path("orders", "addresses", &JoinPathOptions::default())
             .expect_err("multi-role ambiguity must fail closed");
@@ -1360,7 +1353,6 @@ mod tests {
             }
         );
 
-        // Explicit caller override resolves cleanly.
         let override_opts = JoinPathOptions::default().with_role_override(
             "orders",
             "addresses",
@@ -1371,7 +1363,6 @@ mod tests {
             .expect("override resolves");
         assert_eq!(overridden.roles(), vec!["shipping_address"]);
 
-        // Declaring a default role on the graph also resolves cleanly.
         assert!(graph.set_default_role("orders", "addresses", "billing_address"));
         let defaulted = graph
             .synthesize_join_path("orders", "addresses", &JoinPathOptions::default())
@@ -1384,7 +1375,6 @@ mod tests {
         let catalog = sample_catalog();
         let graph = JoinGraph::from_effective_catalog(&catalog);
 
-        // OrderLine -> SalesOrder -> Customer <- Invoice shares PK-anchored Customer.
         let resolution = graph
             .synthesize_or_bridge(
                 "commerce.OrderLine",
@@ -1403,7 +1393,6 @@ mod tests {
         assert_eq!(bridge.total_hops, 3);
         assert!(bridge.requires_pre_aggregation);
 
-        // Shared hub WITHOUT a declared primary key must be rejected.
         let mut unanchored = JoinGraph::new();
         unanchored.add_node(JoinNode::new("shipments", vec!["id".to_owned()]));
         unanchored.add_node(JoinNode::new("invoices", vec!["id".to_owned()]));
@@ -1444,8 +1433,6 @@ mod tests {
 
     #[test]
     fn longer_multi_role_branch_does_not_block_shorter_unambiguous_path() {
-        // Direct 1-hop path: orders -> regions (via region)
-        // Longer 2-hop multi-role branch: orders --billing/shipping--> addresses -> regions
         let mut graph = JoinGraph::new();
         graph.add_node(JoinNode::new("orders", vec!["id".to_owned()]));
         graph.add_node(JoinNode::new("addresses", vec!["id".to_owned()]));

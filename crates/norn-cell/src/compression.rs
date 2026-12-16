@@ -76,7 +76,6 @@ fn cache_put(dict: &PackDictionary) {
 
 /// Build a deterministic per-pack dictionary from system JSON keys and the model's schema.
 pub(crate) fn build_pack_dictionary(model: &Model) -> PackDictionary {
-    // Repeated system JSON structure & field names across snapshots, receipts, events, and definitions.
     const SYSTEM_TOKENS: &[&str] = &[
         r#"{"commitSeq":"#,
         r#","definitionsVersion":"#,
@@ -362,7 +361,6 @@ fn compress_lz77_into(input: &[u8], dict: &[u8], out: &mut Vec<u8>) {
     }
     let dict_len = dict.len().min(MAX_DICT_BYTES);
     let dict_slice = dict.get(..dict_len).unwrap_or(&[]);
-    // Combined logical window: [dict_slice || input].
     let mut combined = Vec::with_capacity(dict_len.saturating_add(input.len()));
     combined.extend_from_slice(dict_slice);
     combined.extend_from_slice(input);
@@ -371,7 +369,6 @@ fn compress_lz77_into(input: &[u8], dict: &[u8], out: &mut Vec<u8>) {
     let match_limit = total_len.saturating_sub(MIN_MATCH);
     let mut table = vec![u32::MAX; HASH_SIZE];
 
-    // Seed hash table with dictionary 4-byte prefixes.
     let mut dpos = 0_usize;
     while dpos.saturating_add(MIN_MATCH) <= dict_len {
         if let Some(h) = hash4(&combined, dpos)
@@ -437,7 +434,6 @@ fn compress_lz77_into(input: &[u8], dict: &[u8], out: &mut Vec<u8>) {
         }
     }
 
-    // Emit trailing literals (no match offset after final literal run).
     let tail_len = total_len.saturating_sub(anchor);
     let lit_nib = u8::try_from(tail_len.min(15)).unwrap_or(15);
     out.push(lit_nib << 4);
@@ -606,7 +602,6 @@ mod tests {
                 assert!(matches!(encoded, SqlValue::Blob(ref b) if b.len() < sample.len()));
             }
         }
-        // Distinct dictionaries must hash to distinct 53-bit IDs (regression for 2^53 bitmask).
         let id_a = dict_id_for_bytes(b"pack-schema-alpha");
         let id_b = dict_id_for_bytes(b"pack-schema-beta");
         let id_c = dict_id_for_bytes(b"pack-schema-gamma");
@@ -615,7 +610,6 @@ mod tests {
         assert_ne!(id_a, id_c);
         assert!(id_a > 1 && id_a <= crate::engine::MAX_SAFE_INTEGER);
         assert!(id_b > 1 && id_b <= crate::engine::MAX_SAFE_INTEGER);
-        // Corrupt magic and oversized length are refused cleanly without panic.
         assert!(decode_blob(b"BAD!", |_| Ok(Arc::clone(&dict_bytes))).is_err());
         let mut bomb = Vec::from(MAGIC_PLAIN.as_slice());
         bomb.extend_from_slice(&u32::MAX.to_le_bytes());

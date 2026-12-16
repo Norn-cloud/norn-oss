@@ -1,7 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
-// The demo's dataset: seeded samples with known violations (synthetic.py).
 const SampleFields = Schema.Struct({
   sample: Schema.String,
   t: Schema.Int,

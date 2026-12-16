@@ -271,7 +271,6 @@ function extractEffectFailure(cause: unknown):
   | { readonly kind: "defect"; readonly defect: unknown } {
   if (cause !== null && typeof cause === "object") {
     const rec = cause as Record<string, unknown>
-    // Effect v4 Cause has `reasons` array (Fail / Die / Interrupt); v3 has `_tag` tree.
     if (Array.isArray(rec.reasons)) {
       for (const reason of rec.reasons) {
         if (reason !== null && typeof reason === "object") {
@@ -407,7 +406,6 @@ export function createPerformerRegistry(
       },
 
       execute: (envelope, dispatchOptions) => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<PerformerDispatchResult> {
-        // Forks and historical worlds never perform external effects.
         if (envelope.world !== "main") {
           return {
             kind: "refused",

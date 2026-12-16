@@ -432,7 +432,6 @@ pub(super) fn column_cells(rec: &RecordBatch, column: &Column) -> Outcome<Vec<Ce
                     })
                     .collect())
             } else if let Some(vals) = arr.as_any().downcast_ref::<Decimal128Array>() {
-                // Transparent read compatibility with existing Decimal128(38,0) segments.
                 let scale = u32::try_from(vals.scale()).map_err(|_e| bad())?;
                 if scale != 0 || vals.precision() > u8::try_from(STORAGE_DIGITS).unwrap_or(u8::MAX)
                 {
@@ -861,8 +860,6 @@ fn select_compaction_slice(segs: &[Segment], budget_bytes: u64) -> Option<usize>
     if total <= budget_bytes {
         return Some(0);
     }
-    // Tiered bounded compaction: compact the largest contiguous suffix of recent
-    // segments whose cumulative size fits within `budget_bytes`.
     let mut acc = 0_u64;
     let mut start = segs.len();
     for (idx, &sz) in sizes.iter().enumerate().rev() {

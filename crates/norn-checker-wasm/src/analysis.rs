@@ -483,9 +483,6 @@ pub fn check_answerable_json(
         .filter(|artifact| !candidate_ids.contains(artifact.artifact_id.as_str()))
         .collect();
 
-    // Resolve the consumer scope BEFORE merging candidates with `context.base`
-    // so tenant-scoped candidates keep visibility over unscoped base artifacts
-    // instead of falling back to global scope and silently vanishing.
     let consumer_scope =
         match resolve_explicit_answerable_scope(context.scope.as_ref(), context.tenant.as_ref())? {
             Some(scope) => scope,

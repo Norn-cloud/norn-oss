@@ -200,7 +200,6 @@ impl<'a> Machine<'a> {
         dag: &'a CompiledMatch,
         scrutinees: &[usize],
     ) -> Result<FrameSlot, Stop> {
-        // Ensure all scrutinee slots are materialized as `Value` (no-op for scalars/text/options).
         for &slot in scrutinees {
             self.materialize_slot(slot)?;
         }
@@ -450,7 +449,6 @@ impl<'a> Machine<'a> {
             | Value::Json(_)) => FrameSlot::Owned(other),
         };
 
-        // Fast path 1: list is a borrowed Param/Const/Read/FoldBorrow (`&'a Value`).
         if let Some(borrowed_list) = self.borrowed_slot_ref(list) {
             let Value::List(items) = borrowed_list else {
                 return Err(Stop::Internal("fold list"));
@@ -489,7 +487,6 @@ impl<'a> Machine<'a> {
             }
         }
 
-        // Fast path 2: owned list that `step` never re-reads.
         if !step_reads_list {
             let taken = self.take_slot(list);
             let (items, orig_payload) = match taken {
@@ -532,7 +529,6 @@ impl<'a> Machine<'a> {
             return Ok(state);
         }
 
-        // General path: clone owned list so `step` can still read `list`.
         let Value::List(items) = self.get_slot_cloned(list)? else {
             return Err(Stop::Internal("fold list"));
         };

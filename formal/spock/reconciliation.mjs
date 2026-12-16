@@ -1,6 +1,3 @@
-// Compare native checker admission to Spock transitions for one reviewed import.
-// A publish is an admission attempt with the saved pins. No host install or
-// durable activation is implied. Refusals end the attempted prefix.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { matchSpockTrace } from "./validate_traces.mjs";
@@ -41,8 +38,6 @@ function check(set) {
   return result;
 }
 function releases({ release, provider, compatible }) {
-  // Same IDs and versions. Change only semantic content so a version-only
-  // stale check fails the differential even when the effect still matches.
   function pack(id, variant, requires, offers) {
     const p = structuredClone(root);
     p.artifactId = p.payload.packId = id;
@@ -135,7 +130,6 @@ function reconcile() {
     }
     const proposed = { ...active, candidate: b };
     const prefix = [...start, { action: "propose", args: [b.release, b.provider, b.local, b.compatible], state: proposed }];
-    // This prefix only checks the model. A failed parse must not count as a refusal.
     begin(name + ".proposal", prefix, true);
     compare(name + ".proposal", prefix, { admitted: true, modelOnly: true });
     const fresh = { ...proposed, reviewed: b };
@@ -145,8 +139,6 @@ function reconcile() {
     const result = attempt(next, drift ? held : next, b.local);
     const code = name === "effect" ? "incompatible_binding" : "unresolved_pin";
     assert.equal(result.admitted, false, name + " admitted an invalid binding");
-    // A tenant-local provider can pin the shared release. Only the buyer's
-    // import crosses scope. A stale stock digest fails at the provider itself.
     assert.deepEqual(result.findings, [{
       artifactId: root.artifactId, code: "core.composition." + code,
       severity: "error", pointer: "/payload/instances/" + (name === "provider" ? 1 : 0),
@@ -207,7 +199,6 @@ function reconcile() {
   }
   begin("receipt-uniqueness");
   current.stage = "receipts";
-  // Both orders converge to the same reviewed set through different histories.
   const { sha256: buyerTrace, ...buyerFirst } = evidence.cases["consumer-first.refreshed"];
   const { sha256: stockTrace, ...stockFirst } = evidence.cases["provider-first.refreshed"];
   assert.notEqual(buyerTrace, stockTrace);
@@ -224,11 +215,7 @@ function reconcile() {
 try {
   reconcile();
 } catch (error) {
-  // Archive only the first failed attempt. A replay compares the same bytes
-  // without writing, and even a reproduced divergence must exit nonzero.
   const { steps, ...attempt } = current;
-  // Native admission can fail before compare(). Ask the model independently
-  // so its earliest divergence is retained without masking the native error.
   if (attempt.stage === "native" && steps.length) {
     try {
       const run = matchSpockTrace(spock, spec, "reconcile", trace(steps));

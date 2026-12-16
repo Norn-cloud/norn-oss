@@ -126,7 +126,6 @@ function stripRustCommentsAndStrings(src: string): string {
     const ch = src[i]!
     const next = i + 1 < n ? src[i + 1]! : ""
 
-    // Line comment
     if (ch === "/" && next === "/") {
       while (i < n && src[i] !== "\n") {
         out.push(" ")
@@ -135,7 +134,6 @@ function stripRustCommentsAndStrings(src: string): string {
       continue
     }
 
-    // Nested block comment
     if (ch === "/" && next === "*") {
       let depth = 1
       out.push(" ", " ")
@@ -157,7 +155,6 @@ function stripRustCommentsAndStrings(src: string): string {
       continue
     }
 
-    // Raw string: r"...", r#"..."#, br#"..."#, cr#"..."#
     if (
       (ch === "r" || ((ch === "b" || ch === "c") && next === "r")) &&
       (i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1]!))
@@ -196,7 +193,6 @@ function stripRustCommentsAndStrings(src: string): string {
       }
     }
 
-    // Regular string literal
     if (ch === '"' || (ch === "b" && next === '"' && (i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1]!)))) {
       if (ch === "b") {
         out.push(" ")
@@ -225,7 +221,6 @@ function stripRustCommentsAndStrings(src: string): string {
       continue
     }
 
-    // Char literal (distinguish from lifetimes like 'a or 'static)
     if (ch === "'" || (ch === "b" && next === "'" && (i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1]!)))) {
       const start = ch === "b" ? i + 1 : i
       if (start + 2 < n && src[start + 1] === "\\") {
@@ -356,7 +351,6 @@ function parseRustBlock(
     while (i < endIdx && /\s/.test(stripped[i]!)) i += 1
     if (i >= endIdx) break
 
-    // Inner attribute `#![...]`
     if (stripped[i] === "#" && stripped[i + 1] === "!" && stripped[i + 2] === "[") {
       const close = findMatchingDelimiter(stripped, i + 2, "[", "]")
       if (close < 0 || close >= endIdx) break
@@ -375,10 +369,8 @@ function parseRustBlock(
     }
     if (i >= endIdx) break
 
-    // Optional visibility (`pub`, `pub(crate)`, `pub(super)`, `pub(in ...)`)
     const rest = stripped.slice(i, endIdx)
 
-    // Check `include!("...")`
     const incMatch = /^include!\s*\(/.exec(rest)
     if (incMatch) {
       const closeParen = findMatchingDelimiter(stripped, i + incMatch[0].length - 1, "(", ")")
@@ -393,7 +385,6 @@ function parseRustBlock(
       }
     }
 
-    // Check `mod <ident> ;` or `mod <ident> { ... }`
     const modMatch = /^(?:pub(?:\s*\([^)]*\))?\s+)?(?:unsafe\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*([;{])/.exec(rest)
     if (modMatch) {
       const modName = modMatch[1]!
@@ -416,7 +407,6 @@ function parseRustBlock(
       continue
     }
 
-    // Check `fn <ident>`
     const fnMatch =
       /^(?:pub(?:\s*\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b/.exec(
         rest,
@@ -424,7 +414,6 @@ function parseRustBlock(
     if (fnMatch) {
       const fnName = fnMatch[1]!
       let j = i + fnMatch[0].length
-      // Advance to the function body `{` or declaration terminator `;` at angle/paren depth 0
       let parenDepth = 0
       let angleDepth = 0
       let bodyStart = -1
@@ -470,8 +459,6 @@ function parseRustBlock(
       continue
     }
 
-    // Skip any other item (struct, enum, impl, trait, use, const, static, type, macro call)
-    // Advance carefully over balanced blocks or to the next `;`
     let advanced = false
     while (i < endIdx) {
       const c = stripped[i]!
@@ -545,7 +532,6 @@ function detectDirectHeavyReasons(
   const reasons: string[] = []
   if (fn.isHegelAttr) reasons.push("hegel-attr")
 
-  // Strip `finite::check_property` and `finite::check_oracle` calls before checking bare property names
   const bodyWithoutFinite = fn.body
     .replaceAll(/\bfinite::check_property\b/g, "__finite_prop__")
     .replaceAll(/\bfinite::check_oracle\b/g, "__finite_oracle__")
@@ -554,7 +540,6 @@ function detectDirectHeavyReasons(
     if (pattern.test(bodyWithoutFinite)) reasons.push(label)
   }
 
-  // If the file imports `norn_testkit::{..., check, run, check_property, run_property}` directly
   const importsTestkitProp =
     /\buse\s+norn_testkit::[^;]*\b(?:check|run|check_property|run_property|assert_hegel|hegel_settings)\b/.test(fileText)
   if (importsTestkitProp) {
@@ -563,12 +548,10 @@ function detectDirectHeavyReasons(
     }
   }
 
-  // If the file imports `hegel::` directly and uses `Settings::new`
   if (/\buse\s+(?:norn_testkit::)?hegel\b/.test(fileText) && /\bSettings::new\s*\(/.test(bodyWithoutFinite)) {
     reasons.push("hegel-settings-new")
   }
 
-  // Module / file path level simulation / DST / VOPR / DPOR / PSM suites
   const combinedPath = `${relFile}::${fn.modPath}::${fn.name}`
   for (const [label, pattern] of MODULE_PATH_HEAVY_PATTERNS) {
     if (pattern.test(combinedPath)) reasons.push(label)
@@ -587,7 +570,6 @@ function classifyFileFunctions(
     directReasons.set(fn, detectDirectHeavyReasons(fn, rawSrc, relFile))
   }
 
-  // Propagate heavy classification from local helper functions (fixed-point within file)
   const heavyHelperNames = new Set<string>()
   let changed = true
   while (changed) {
@@ -619,7 +601,6 @@ function classifyFileFunctions(
     }
   }
 
-  // One final pass to propagate into test functions
   for (const fn of parsed.fns) {
     if (!fn.isTest) continue
     const reasons = directReasons.get(fn)!
@@ -671,7 +652,6 @@ function discoverCrateTargets(crateDir: string, manifest: Record<string, unknown
   const autoBins = pkg.autobins !== false
   const autoTests = pkg.autotests !== false
 
-  // lib
   const libTable = isRecord(manifest.lib) ? manifest.lib : null
   const libRel = typeof libTable?.path === "string" ? libTable.path : "src/lib.rs"
   const libFull = join(crateDir, libRel)
@@ -680,7 +660,6 @@ function discoverCrateTargets(crateDir: string, manifest: Record<string, unknown
     targets.push({ kind: "lib", name: libName, entryPath: libFull })
   }
 
-  // bin
   const seenBinPaths = new Set<string>()
   const explicitBins = Array.isArray(manifest.bin) ? manifest.bin : []
   for (const entry of explicitBins) {
@@ -718,7 +697,6 @@ function discoverCrateTargets(crateDir: string, manifest: Record<string, unknown
     }
   }
 
-  // integration tests
   const seenTestPaths = new Set<string>()
   const explicitTests = Array.isArray(manifest.test) ? manifest.test : []
   for (const entry of explicitTests) {
@@ -761,7 +739,6 @@ function resolveExternalModFile(
   if (decl.explicitPath !== null) {
     const candidate = resolve(dir, decl.explicitPath)
     if (isRegularFile(candidate)) return candidate
-    // Rust also allows `#[path = "..."]` relative to the submodule dir for non-root files
     const stem = currentFile.replace(/\.rs$/, "")
     const alt = resolve(stem, decl.explicitPath)
     if (isRegularFile(alt)) return alt
@@ -905,7 +882,6 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
 
       const targets = discoverCrateTargets(crateDir, manifest, pkgName)
 
-      // First collect shared support helper heavy names across crate test support files
       const crateHeavySupportHelpers = new Set<string>()
       const supportCandidates = [
         ...listRsFilesRecursive(join(crateDir, "tests/support")),
@@ -986,7 +962,6 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
           for (const fn of parsed.fns) {
             if (!fn.isTest) continue
             const reasons = [...(fnReasons.get(fn) ?? [])]
-            // Cross-module crate helper propagation (e.g., `super::assert_hegel(...)`, `support::hegel(...)`)
             for (const helper of targetHeavySupportHelpers) {
               const callRe = new RegExp(`\\b${helper}\\s*(?:::<[^>]*>)?\\s*\\(`)
               if (callRe.test(fn.body)) {
@@ -1026,7 +1001,6 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
       }
     }
 
-    // Verify no `.rs` file with `#[test]` / `#[hegel::test]` was left unwalked in `src/` or `tests/`
     for (const crateDir of crateDirs) {
       for (const dirName of ["src", "tests"] as const) {
         for (const rsFile of listRsFilesRecursive(join(crateDir, dirName))) {
@@ -1124,7 +1098,6 @@ export function buildRustNextestFilter(
   if (tier === "fast") {
     return clauses.length === 0 ? "none()" : clauses.join(" | ")
   }
-  // tier === "heavy": exact complement of fastOnly across ALL targets (lib, bin, test)
   if (clauses.length === 0) return "all()"
   return `not(${clauses.join(" | ")})`
 }
@@ -1169,7 +1142,6 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     const sdkMoon = yield* readFileText(join(root, "packages/norn-sdk/moon.yml"))
     const reconcileMoon = yield* readFileText(join(root, "packages/norn-reconcile/moon.yml"))
 
-    // 1. ci.yml must preserve every required merge gate job and gate PR heavy skipping behind explicit cutover var
     for (const jobId of ["plan", "gate", "core", "test", "verus", "spock", "ci"]) {
       if (!new RegExp(`^  ${jobId}:$`, "m").test(ciYml)) {
         errors.push(`ci.yml missing required merge-gate job ${jobId}`)
@@ -1191,7 +1163,6 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
       errors.push("ci.yml must configure NORN_TEST_PROFILE")
     }
 
-    // 2. nightly.yml must support staging workflow_dispatch, NOT restrict deep property runs to `--test suites`, and cover Rust + TS authoring + TS SDK
     if (!nightlyYml.includes("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging'")) {
       errors.push("nightly.yml must allow workflow_dispatch validation on refs/heads/staging")
     }
@@ -1217,7 +1188,6 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
       errors.push("nightly.yml must retain vopr_nightly_2000_seed_sweep")
     }
 
-    // 3. release.yml must gate publish on heavy verification covering all targets + VOPR + TS authoring + TS SDK
     if (!releaseYml.includes("heavy-verify:")) {
       errors.push("release.yml must define a heavy-verify job")
     }
@@ -1243,7 +1213,6 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
       errors.push("release.yml oven-sh/setup-bun must set no-cache: true for zizmor compliance")
     }
 
-    // 4. Moon tasks must include $NORN_TEST_TIER and $NORN_TEST_PROFILE in inputs so caches never collide
     for (const [label, text] of [
       ["moon.yml", moonYml],
       ["tools/norn-ts/moon.yml", authoringMoon],
@@ -1277,7 +1246,6 @@ export function verifyInventoryAndParity(
       errors.push(`unwalked Rust test files detected: ${inv.unwalkedRustTestFiles.join(", ")}`)
     }
 
-    // Verify exact partition for non-ignored Rust tests
     const activeRust = inv.rustTests.filter(t => !t.ignored)
     const fastOnly = activeRust.filter(t => t.bucket === "fast")
     const releaseHeavy = activeRust.filter(t => t.bucket === "release-evidence-heavy")
@@ -1288,7 +1256,6 @@ export function verifyInventoryAndParity(
       errors.push("Rust test bucket partition does not sum to active Rust test total")
     }
 
-    // Verify duplicate fullName uniqueness within (package, targetKind, targetName)
     const seenKeys = new Map<string, RustTestCase>()
     for (const t of activeRust) {
       const key = `${t.package}::${t.targetKind}::${t.targetName}::${t.fullName}`
@@ -1299,7 +1266,6 @@ export function verifyInventoryAndParity(
       seenKeys.set(key, t)
     }
 
-    // Verify every release.rs row exists in discovered inventory and is covered by PR fast tier
     for (const row of inv.releaseEvidence) {
       const matched = activeRust.filter(t => matchesReleaseRow(t, row))
       if (matched.length !== 1) {
@@ -1317,7 +1283,6 @@ export function verifyInventoryAndParity(
       }
     }
 
-    // Verify critical lib/bin property & simulation suites are in heavy (not missed!)
     const libBinHeavy = activeRust.filter(
       t => (t.targetKind === "lib" || t.targetKind === "bin") && t.bucket !== "fast",
     )
@@ -1349,7 +1314,6 @@ export function verifyInventoryAndParity(
       }
     }
 
-    // Verify filter complement parity on every active Rust test
     const fastFilter = buildRustNextestFilter(inv, "fast")
     const heavyFilter = buildRustNextestFilter(inv, "heavy")
     if (!fastFilter || !heavyFilter) {
@@ -1359,7 +1323,6 @@ export function verifyInventoryAndParity(
       errors.push("heavy nextest filter must be complement not(<fastOnly>) across all targets")
     }
 
-    // Verify TS suites partition
     const authoringFast = selectTsTestFiles(inv, "authoring", "fast")
     const authoringHeavy = selectTsTestFiles(inv, "authoring", "heavy")
     const authoringAll = selectTsTestFiles(inv, "authoring", "all")

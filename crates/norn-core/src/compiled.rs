@@ -511,9 +511,6 @@ impl Compiler<'_> {
         let result = self.slot_of(None, block.result)?;
         let result_is_local = result >= first_local;
 
-        // Mark `ListConcat` bindings whose `lhs` is local (or fold `acc`),
-        // distinct from `rhs`, not the block result, and unused by any later
-        // instruction in this block so execution can move & append in-place.
         for idx in 0..lets.len() {
             let candidate = match lets.get(idx).map(|b| &b.op) {
                 Some(CompiledOp::ListConcat { lhs, rhs, .. }) if *lhs != *rhs => Some(*lhs),
@@ -848,9 +845,6 @@ impl Compiler<'_> {
                     field_slots.push(self.slot_of(at, *id)?);
                 }
                 let schema_id = self.intern_record_schema(names)?;
-                // When `ty` is `CompiledType::Record`, `eval` conforms each
-                // field inline into a flat tuple-backed record and skips the
-                // outer `BTreeMap` conformance pass.
                 let inline_conform = matches!(ty, CompiledType::Record(members) if members.len() == field_slots.len());
                 Ok((
                     CompiledOp::Record {
