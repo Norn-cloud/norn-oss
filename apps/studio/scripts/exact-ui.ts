@@ -1,4 +1,5 @@
 import { benchmark, sampleWindow } from "./exact-benchmark.ts"
+import { admitInterface } from "./interface-admission.ts"
 import { admission, hash } from "./screen-admission.ts"
 import { draftStep, historyLimit, lastRevision, revisionStep, screenLimit } from "./screen-state.ts"
 import { exploreScreens } from "./explore-screens.ts"
@@ -95,7 +96,7 @@ const digestOnlyPolicies = new Set([
   "a87795f09533986b5c0a7c46308fa498fab8812964edf969598d5c9a0d463be3",
 ])
 
-export function catalog(path: string) {
+export function catalog(path: string, currentPolicy: typeof policy = policy) {
   const db = new Database(path, { create: true })
   db.exec(`PRAGMA busy_timeout=3000;
     CREATE TABLE IF NOT EXISTS screens(id TEXT PRIMARY KEY, rev INTEGER NOT NULL, body TEXT NOT NULL);
@@ -105,7 +106,13 @@ export function catalog(path: string) {
   const entries = db.query<Stored, []>(`SELECT s.id,s.rev,s.body,d.decision,d.rev AS recordedRev FROM screens s
     LEFT JOIN screen_decision d ON d.id=s.id ORDER BY s.rowid LIMIT ${screenLimit+1}`)
   const known = new Map<string,{key:string; projection:string}>()
+  let lastPolicy: ReturnType<typeof admission> | undefined
   function inspect(recheck = false) {
+    const active = currentPolicy()
+    if (active !== lastPolicy) {
+      known.clear()
+      lastPolicy = active
+    }
     const rows = entries.all()
     if (rows.length > screenLimit) throw Error("Screen limit reached")
     return rows.map(({id,rev,body,decision,recordedRev}) => {
@@ -121,7 +128,7 @@ export function catalog(path: string) {
         if (decision !== null && (!prior?.facts || !prior.definitions)) throw Error("Invalid screen decision")
         const base = prior ? prior.facts.base : rev - 1
         const mode = prior ? prior.facts.mode : "apply"
-        const audit = policy().check(plan, {base,parent:rev-1,revision:rev,mode})
+        const audit = active.check(plan, {base,parent:rev-1,revision:rev,mode})
         const policyChanged = !!prior && prior.definitions.policy !== audit.definitions.policy
         if (prior && (hash(prior.definitions) !== prior.facts.bindings ||
           !/^[a-f0-9]{64}$/.test(prior.definitions.policy) ||
@@ -175,7 +182,7 @@ export function catalog(path: string) {
     if (step === "retry") return { id:s.id, revision:current }
     if (step !== "write") throw Error("Revision limit reached")
     const rev = current + 1
-    const {projection,...decision} = policy().check(s, {base:expected,parent:current,revision:rev,mode:merge ? "merge" : "apply"})
+    const {projection,...decision} = currentPolicy().check(s, {base:expected,parent:current,revision:rev,mode:merge ? "merge" : "apply"})
     db.run("INSERT INTO screens VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev, body=excluded.body", [s.id, rev, JSON.stringify(projection)])
     db.run("INSERT OR REPLACE INTO screen_decision VALUES(?,?,?)", [s.id, rev, JSON.stringify(decision)])
     db.run("INSERT INTO screen_source VALUES(?,?,?)", [s.id, rev, doc.export({ mode: "snapshot" })])
@@ -262,7 +269,7 @@ addEventListener("load", () => {
 `
 
 type Design = { shape: string; digest: string; tokens: unknown[] }
-async function livePreview(dir: string, source: string) {
+async function livePreview(dir: string, source: string, invalidate: () => void) {
   const current = join(dir, "current")
   const theme = join(source, "app.forma")
   const listeners = new Set<(data: string) => void>()
@@ -273,7 +280,7 @@ async function livePreview(dir: string, source: string) {
     const root = realpathSync(join(folder, "dist")) + "/"
     const base: Design = JSON.parse(readFileSync(root + ".gen/dev-design.json", "utf8"))
     const { sameShape } = await import(join(folder, "dev-inline.mjs"))
-    return { build, root, folder, base, sameShape }
+    return { build, root, folder, base, sameShape, rules:admission(join(folder,"definitions")) }
   }
   let active = await load()
   let design = active.base
@@ -315,13 +322,16 @@ async function livePreview(dir: string, source: string) {
   onSave(current, () => {
     void load().then(next => {
       if (readFileSync(current, "utf8").trim() !== next.build) return
+      if (next.build === active.build) return
       active = next
       design = next.base
+      invalidate()
       return update()
     }).catch(console.error)
   })
   await update()
   return {
+    get policy() { return active.rules },
     get root() { return active.root },
     get build() { return active.build },
     stream() {
@@ -341,22 +351,26 @@ async function livePreview(dir: string, source: string) {
 
 async function serve(dir: string, path: string, source?: string) {
   const root = realpathSync(dir) + "/"
-  const live = source ? await livePreview(root, resolve(source)) : null
-  const publicDir = live?.root ?? root
-  if (resolve(path).startsWith(publicDir)) throw Error("Keep the database outside the web root")
-  const db = catalog(path)
-  if (realpathSync(path).startsWith(publicDir)) throw Error("Database inside web root")
-  const host = "127.0.0.1:8765"
   const updates = new EventTarget()
   type Draft = {id:string; code:string; ticket:string; plan:ReturnType<typeof compileSource>}
   let drafts: Draft[] = []
+  const live = source ? await livePreview(root, resolve(source), () => {
+    drafts = []
+    updates.dispatchEvent(new Event("change"))
+  }) : null
+  const activePolicy = () => live?.policy ?? policy()
+  const publicDir = live?.root ?? root
+  if (resolve(path).startsWith(publicDir)) throw Error("Keep the database outside the web root")
+  const db = catalog(path,activePolicy)
+  if (realpathSync(path).startsWith(publicDir)) throw Error("Database inside web root")
+  const host = "127.0.0.1:8765"
   function list() {
     const saved = db.list()
     drafts = draftStep(saved.map(page => page.id),drafts,{kind:"refresh"}).drafts
     return [...saved, ...drafts.map(d => ({...d.plan,revision:1,ticket:d.ticket}))]
   }
   function preview(code: string) {
-    const {projection:plan} = policy().check(compileSource(code))
+    const {projection:plan} = activePolicy().check(compileSource(code))
     const next = draftStep(db.list().map(page => page.id),drafts,
       {kind:"preview",draft:{id:plan.id,code,plan,ticket:crypto.randomUUID()}})
     drafts = next.drafts
@@ -487,7 +501,7 @@ function main([cmd, file, db, rev, ...extra]: string[]) {
         .map(f => policy().check(compileSource(loadSource(join(definitions,f)))))
       const saved = catalog(file)
       try {
-        return {laws:policy().laws, lifecycle:exploreScreens(), native:checkScreenChanges(definitions), builtins:verifyOverview(), examples, saved:saved.verify()}
+        return {pack:policy().pack, interface:admitInterface(definitions).evidence, laws:policy().laws, lifecycle:exploreScreens(), native:checkScreenChanges(definitions), builtins:verifyOverview(), examples, saved:saved.verify()}
       } finally { saved.close() }
     }
     if (cmd === "source" && db && !rev) {

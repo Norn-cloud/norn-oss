@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { cashDesk, chart, columns, heading, note, orders as orderTable, present, review, row, screen } from "../exact/screens.ts"
 import { uiLimits } from "../exact/cardinality.ts"
@@ -24,8 +24,13 @@ export function hash(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex")
 }
 
-function run(args: string[]) {
-  const result = Bun.spawnSync(["norn", ...args, "--org", "local", "--env", "dev"], {timeout: 10000})
+export function uiPack(dir: string) {
+  return resolve(dir) === resolve(import.meta.dir,"../exact")
+    ? resolve(dir,"../../../packs/studio-ui") : join(dir,"studio-ui")
+}
+
+function run(args: string[], cwd?:string) {
+  const result = Bun.spawnSync(["norn", ...args, "--org", "local", "--env", "dev"], {cwd,timeout: 10000})
   if (result.exitCode !== 0) {
     const code = /refused \(\d+\) ([a-z0-9._]+):/i.exec(result.stdout.toString() + result.stderr.toString())?.[1]
     throw Error("Native admission refused" + (code ? " (" + code + ")" : ""))
@@ -43,7 +48,9 @@ function compiled<T>(artifacts: Artifact[], use: (file: string) => T) {
 }
 
 function load(dir: string, name: string) {
-  const artifacts: Artifact[] = run(["compile", join(dir, name + ".norn.ts")])
+  const domain = name === "purchasing" || name === "cash-desk"
+  const file = name === "pack" ? "exact" : join("exact",name + ".norn.ts")
+  const artifacts: Artifact[] = domain ? run(["compile", join(dir,name + ".norn.ts")]) : run(["compile",file],uiPack(dir))
   if (!Array.isArray(artifacts) || !artifacts.length) throw Error("No compiled definitions")
   const checked = compiled(artifacts, file => run(["check", "--artifacts", file, "--format", "compact"]))
   if (checked.admitted !== true || !/^[a-f0-9]{64}$/.test(checked.receiptSha256))
@@ -51,6 +58,14 @@ function load(dir: string, name: string) {
   const laws = checked.lawHonestySummary
   if (name === "screen-change" && (!laws?.total || laws.total < 23 || laws.byEnforcement?.enforced !== laws.total))
     throw Error("Missing screen law enforcement")
+  if (name === "pack") {
+    const ids = new Set(artifacts.map(artifact => artifact.artifactId))
+    for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels"]) {
+      if (!ids.has("studio." + action + ".action")) throw Error("Missing UI action " + action)
+    }
+    if (!laws?.total || laws.total < 74 || laws.byEnforcement?.enforced !== laws.total)
+      throw Error("Missing UI pack enforcement")
+  }
   return { artifacts, receipt: String(checked.receiptSha256), laws:checked.lawHonestySummary }
 }
 
@@ -147,8 +162,28 @@ function project(change: ReturnType<typeof fields>) {
   return screen(change.screen,change.title,change.accent,...bands)
 }
 
+function perform<T>(policy: ReturnType<typeof load>, namespace:string, action:string, object:string, facts:T) {
+  const key = hash(facts)
+  const id = namespace + "." + action
+  const result = compiled(policy.artifacts, file => run(["perform",id,"--artifacts",file,
+    "--actor","preview-author","--role","designer","--idempotency-key",key,
+    "--input", JSON.stringify({ids:{change:key},input:facts})]))
+  if (result.outcome !== "committed" || result.actionId !== id || result.objectType !== namespace + "." + object ||
+    result.objectId !== key || result.idempotencyKey !== key || !isDeepStrictEqual(result.output?.change, facts) ||
+    !/^sha256:[a-f0-9]{64}$/.test(result.receipt?.receiptHash)) throw Error("Invalid screen decision")
+  return { facts:result.output.change as T, receipt:String(result.receipt.receiptHash), policy:policy.receipt, laws:policy.laws }
+}
+
+export function admitDefinition<T>(dir:string, file:string, namespace:string, action:string, object:string, facts:T) {
+  const policy = load(dir,file)
+  if (!policy.laws?.total || policy.laws.byEnforcement?.enforced !== policy.laws.total)
+    throw Error("Missing UI law enforcement")
+  return perform(policy,namespace,action,object,facts)
+}
+
 export function admission(dir: string) {
   const limits = uiLimits(process.env)
+  const {receipt,laws} = load(dir,"pack")
   const policy = load(dir, "screen-change")
   const orders = load(dir, "purchasing")
   const treasury = load(dir, "cash-desk")
@@ -169,16 +204,10 @@ export function admission(dir: string) {
       tables:displayed.filter(block => block.kind === "orders").length,
       metrics:keys.length, tiles:tiles.length, drawer_position:blocks.findIndex(block => block.kind === "drawer")+1,
       collections:count("orders"), charts:count("chart"), drawers:count("drawer"), reviews:count("review") }
-    const key = hash(facts)
-    const result = compiled(policy.artifacts, file => run(["perform","studio.admit","--artifacts",file,
-      "--actor","preview-author","--role","designer","--idempotency-key",key,
-      "--input", JSON.stringify({ids:{change:key},input:facts})]))
-    if (result.outcome !== "committed" || result.actionId !== "studio.admit" || result.objectType !== "studio.ScreenChange" ||
-      result.objectId !== key || result.idempotencyKey !== key || !isDeepStrictEqual(result.output?.change, facts) ||
-      !/^sha256:[a-f0-9]{64}$/.test(result.receipt?.receiptHash)) throw Error("Invalid screen decision")
-    const projection = project(result.output.change)
+    const result = perform(policy,"studio","admit","ScreenChange",facts)
+    const projection = project(result.facts)
     if (!isDeepStrictEqual(projection,plan)) throw Error("Screen projection changed during admission")
-    return { facts, definitions, receipt: String(result.receipt.receiptHash), projection }
+    return { facts:result.facts, definitions, receipt:result.receipt, projection }
   }
-  return {check, bindings, laws:policy.laws}
+  return {check, bindings, laws:policy.laws, pack:{receipt,laws}}
 }

@@ -1,12 +1,12 @@
 import { sampleOrders } from "../exact/samples.ts"
-import { installedAction, purchasingRead } from "../exact/installed.ts"
+import { installedAction, purchasingRead, scopedPath } from "../exact/installed.ts"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { start } from "./local-cell-process.ts"
 
 type PurchasingCell = Awaited<ReturnType<typeof start>>
 function buyer(cell: PurchasingCell) {
-  return (path: string, init: RequestInit) => fetch(cell.base + path + "?orgId=local&environmentId=dev", {
+  return (path: string, init: RequestInit) => fetch(cell.base + scopedPath(path,"orgId=local&environmentId=dev"), {
     ...init, redirect: "error", signal: AbortSignal.timeout(6000),
     headers: { "content-type": "application/json", "x-norn-dev-token": cell.token,
       "x-norn-actor": "studio-preview", "x-norn-roles": "buyer" },

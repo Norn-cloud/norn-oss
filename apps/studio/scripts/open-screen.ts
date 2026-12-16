@@ -1,5 +1,5 @@
 import { join } from "node:path"
-import { uiLimits } from "../exact/cardinality.ts"
+import { renameSync } from "node:fs"
 import { createParser } from "@openuidev/lang-core"
 import { chart, columns, heading, note, orders, review, row, screen } from "../exact/screens.ts"
 
@@ -74,7 +74,10 @@ export const overview = [
 if (import.meta.main && process.argv[2] === "--emit-overview") {
   if (!process.argv[3]) throw Error("Missing Exact build directory")
   const { admission } = await import("./screen-admission.ts")
-  const policy = admission(join(import.meta.dir,"../exact"))
+  const dir = join(import.meta.dir,"../exact")
+  const { admitInterface } = await import("./interface-admission.ts")
+  const ui = admitInterface(dir)
+  const policy = admission(dir)
   const admitted = overview.map(({revision,...plan}) => ({...policy.check(plan).projection,revision}))
   let maps: unknown[] = []
   let ontology: import("../exact/objects.ts").OntologyCatalog = { types: [] }
@@ -120,7 +123,7 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
       let details: Awaited<ReturnType<typeof adapter.installedObjects>>["details"] = []
       let states = new Map<string, { id: string; count: number; share: number }>()
       for (let count = 0; count < 16; count++) {
-        const next = await adapter.installedObjects(source, type, samplePin, cursor)
+        const next = await adapter.installedObjects(source, type, samplePin, cursor, "", ui.shell.recordSections)
         if (next.id !== type || next.pin !== samplePin) throw Error("Invalid sample page scope")
         page ??= next
         const first = rows.length
@@ -143,9 +146,15 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
         pin: "", sample: true, next: "", after: "", previous: "", last: "", offset: 0, total })
     }
   }
-  await Bun.write(process.argv[3] + "/overview.ts", "export const overview = " + JSON.stringify(admitted) + " as const" +
-    "\nexport const limits = " + JSON.stringify(uiLimits(process.env)) +
+  const output = process.argv[3]
+  await Bun.write(output + "/.app.contract.tmp",ui.contract)
+  await Bun.write(output + "/.overview.ts.tmp", "export const overview = " + JSON.stringify(admitted) + " as const" +
+    "\nexport const shell = " + JSON.stringify(ui.shell) + " as const" +
+    "\nexport const limits = shell.limits" +
+    "\nexport const explorer: import(\"./ontology.ts\").ExplorerConfig = " + JSON.stringify(ui.explorer) +
+    "\nexport const hostBindings: import(\"./bindings.ts\").HostBindingProjection = " + JSON.stringify(ui.bindings) +
     "\nexport const sampleMaps = " + JSON.stringify(maps) +
     "\nexport const sampleOntology = " + JSON.stringify(ontology) +
     "\nexport const samplePages = " + JSON.stringify(pages) + "\n")
+  for (const file of ["overview.ts","app.contract"]) renameSync(join(output,"."+file+".tmp"),join(output,file))
 }

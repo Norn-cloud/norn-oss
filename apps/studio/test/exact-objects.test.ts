@@ -6,7 +6,7 @@ import { present } from "../exact/screens.ts"
 import { collectionOptions, fixedOptions, requirePresentation, uiLimits } from "../exact/cardinality.ts"
 import { choice, navigation } from "../exact/navigation.ts"
 import { exploreOntology, objectTone } from "../exact/ontology.ts"
-import { openDrawer, purchaseSnapshot, purchasingRead } from "../exact/installed.ts"
+import { openDrawer, purchaseSnapshot, purchasingRead, scopedPath } from "../exact/installed.ts"
 import { evidence, fieldLineage, installedMaps, installedObjects, installedOntology, objectLinks, objectTimeline, projectOntology, proposeDashboard, reply } from "../exact/objects.ts"
 import { proposalCards, recordCards } from "../worker/record-cards.ts"
 
@@ -112,9 +112,17 @@ test("purchasing requires complete scoped rows and matching native aggregates", 
   for (const change of [{ snapshotVersion: 2 }, { viewId: "other" }, { rows: [] }, { rows: [{ unpaid: 0 }] }])
     expect(() => purchaseSnapshot(page, balances, { ...open, ...change }, scope)).toThrow()
   expect(() => purchaseSnapshot(page, { ...balances, rows: [{ orders: 1, total: 100, received: 40 }] }, open, scope)).toThrow()
-  const get = async (path: string) => JSON.stringify(path.endsWith(".Order") ? page : path.endsWith(".balances") ? balances : open)
+  const paths: string[] = []
+  const get = async (path: string) => {
+    paths.push(path)
+    return JSON.stringify(path.startsWith("/v1/objects/purchasing.Order?") ? page : path.endsWith(".balances") ? balances : open)
+  }
   expect(await purchasingRead(get, scope)).toEqual(snapshot)
+  expect(paths.map(path => scopedPath(path,"orgId=local&environmentId=dev"))).toContain(
+    "/v1/objects/purchasing.Order?limit=200&orgId=local&environmentId=dev")
   await expect(purchasingRead(async path => (await get(path)).replace('"received":10', '"received":10.00000000000000001'), scope)).rejects.toThrow()
+  await expect(purchasingRead(async path => JSON.stringify(path.startsWith("/v1/objects/")
+    ? { ...page, next: "next-page" } : path.endsWith(".balances") ? balances : open), scope)).rejects.toThrow("Incomplete order page")
 })
 
 test("workspace switching rechecks the reader and confirms the destination before reload", async () => {
@@ -260,6 +268,7 @@ test("graph windows retain all types and never draw an edge to an absent endpoin
   expect(catalog.initial).toBe("canon.Holding")
   for (const layout of catalog.layouts) {
     expect(layout.windows.map(w => w.nodes.length)).toEqual([4,4,4,1])
+    expect(layout.windows.map(w => w.start)).toEqual([0,4,8,12])
     expect(layout.windows.flatMap(w => w.nodes.map(n => n.id)).sort()).toEqual(types.map(t => t.id).sort())
     for (const w of layout.windows) {
       const ids = new Set(w.nodes.map(n => n.id))
@@ -326,7 +335,7 @@ test("cursor reads keep their scope, encode the cursor once and reject oversized
   expect((await installedObjects(readPage, page.id, page.pin, "a/b==")).after).toBe("a/b==")
   const full = await installedObjects(async path => {
     if (!path.includes("/objects/")) return recorded(path)
-    const records = Array.from({ length: 200 }, (_, i) => ({ id: "item-" + i, values: { label: "Label " + i } }))
+    const records = Array.from({ length: 200 }, (_, i) => ({ objectType: page.id, id: "item-" + i, values: { label: "Label " + i } }))
     return Response.json({ objectType: page.id, records })
   }, page.id, page.pin)
   expect(full.rows).toHaveLength(200)

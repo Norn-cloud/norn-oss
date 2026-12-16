@@ -1,0 +1,50 @@
+import { admitDefinition } from "./screen-admission.ts"
+import type { HostBinding, Surface } from "../exact/bindings.ts"
+
+const preview: Surface[] = ["preview"]
+const web: Surface[] = ["web"]
+const all: Surface[] = ["preview","web","native"]
+const t = "text" as const
+const n = "number" as const
+const b = "boolean" as const
+const u = "unknown" as const
+
+export const hostBindings: HostBinding[] = [
+  {id:"ontology",name:"ontology",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:["preview","web"]},
+  {id:"workspaceMaps",name:"workspaceMaps",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web},
+  {id:"connectorCatalog",name:"connectorCatalog",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:["preview","web","native"]},
+  {id:"connectorRequirements",name:"connectorRequirements",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web},
+  {id:"connectorChange",name:"connectorChange",effect:"action",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web},
+  {id:"signIn",name:"signIn",effect:"action",arity:2,min_arity:2,arguments:[t,t],surfaces:["web","native"]},
+  {id:"profile",name:"profile",effect:"read",arity:0,min_arity:0,arguments:[],surfaces:all},
+  {id:"accounts",name:"accounts",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web},
+  {id:"sessionChange",name:"sessionChange",effect:"action",arity:2,min_arity:2,arguments:[t,t],surfaces:web},
+  {id:"keepPage",name:"keepPage",effect:"action",arity:3,min_arity:3,arguments:[t,t,b],surfaces:preview},
+  {id:"compose",name:"compose",effect:"action",arity:3,min_arity:3,arguments:[t,b,b],surfaces:preview},
+  {id:"openDrawer",name:"openDrawer",effect:"action",arity:2,min_arity:2,arguments:[t,t],surfaces:preview},
+  {id:"objectLinks",name:"objectLinks",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web},
+  {id:"evidence",name:"evidence",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:web},
+  {id:"objectTimeline",name:"objectTimeline",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web},
+  {id:"fieldLineage",name:"fieldLineage",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:web},
+  {id:"automationCatalog",name:"automationCatalog",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:["preview","web"]},
+  {id:"startAutomationRun",name:"startAutomationRun",effect:"action",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web},
+  {id:"readAutomationRun",name:"readAutomationRun",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web},
+  {id:"proposeDashboard",name:"proposeDashboard",effect:"action",arity:2,min_arity:2,arguments:[t,t],surfaces:web},
+  {id:"objects.2",name:"objects",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:["preview","web"]},
+  {id:"objects.3",name:"objects",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:["preview","web"]},
+  {id:"objects.4",name:"objects",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:["preview","web"]},
+  {id:"cards",name:"cards",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:all},
+  {id:"saved",name:"saved",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:["preview","web"]},
+  {id:"compareInputs",name:"compareInputs",effect:"local",arity:2,min_arity:2,arguments:[u,u],surfaces:all},
+  {id:"checkSheet",name:"checkSheet",effect:"local",arity:3,min_arity:3,arguments:[u,u,u],surfaces:all},
+  {id:"setOrderFlag",name:"setOrderFlag",effect:"action",arity:3,min_arity:3,arguments:[t,n,b],surfaces:preview},
+  {id:"localScreens",name:"localScreens",effect:"read",arity:0,min_arity:0,arguments:[],surfaces:preview},
+  {id:"orderBook",name:"orderBook",effect:"read",arity:0,min_arity:0,arguments:[],surfaces:all},
+  {id:"catalog",name:"catalog",effect:"read",arity:0,min_arity:0,arguments:[],surfaces:all},
+]
+
+export function admitBindings(dir:string) {
+  const facts = { operations:hostBindings }
+  const admitted = admitDefinition(dir,"bindings","studio","configure_bindings","BindingCatalog",facts)
+  return { ...admitted, projection:admitted.facts.operations as HostBinding[] }
+}

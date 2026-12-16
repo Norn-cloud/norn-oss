@@ -62,7 +62,7 @@ function decodeRun(raw: unknown): AutomationRun {
       typeof raw.terminal !== "boolean" || !Array.isArray(raw.steps) || raw.steps.length > 256)
     throw Error("Run record unavailable")
   const recordedTime = (value: unknown) => {
-    if (value === null) return ""
+    if (value === null || value === undefined) return ""
     if (!safeInteger(value) || value < 0) throw Error("Run record unavailable")
     return new Date(value).toISOString()
   }

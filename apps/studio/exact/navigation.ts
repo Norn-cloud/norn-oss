@@ -33,3 +33,25 @@ export function navigation(...applets: Applet[]) {
   })
   return { pins, pages }
 }
+
+export type ShellSpace = {
+  id:string; title:string; label:string; short:string; icon:string; tone:string
+  apps:readonly {
+    id:string; label:string; icon:string; tone:string; summary:string
+    pages:readonly {id:string; label:string; short:string; icon:string; tone:string; audience:string}[]
+  }[]
+}
+
+export function workspaceNavigation(spaces:readonly ShellSpace[], id:string, preview:boolean,
+  summaries:Record<string,Pick<Applet,"preview"|"badge">>) {
+  const space = spaces.find(s => s.id === id)
+  if (!space) throw Error("Unavailable space")
+  const pins = space.apps.map((app):Applet => {
+    const pages = app.pages.filter(p => p.audience === "both" || p.audience === (preview ? "preview" : "session"))
+      .map(p => choice(p.label,p.icon,p.tone,p.short,p.id))
+    const [first,...rest] = pages
+    if (!first) throw Error("No available destination")
+    return {id:app.id,label:app.label,icon:app.icon,tone:app.tone,pages:[first,...rest],...summaries[app.summary]}
+  })
+  return {id:space.id,title:space.title,spaces:spaces.map(s => choice(s.label,s.icon,s.tone,s.short,s.id)),...navigation(...pins)}
+}

@@ -142,6 +142,12 @@ bun -e '
     const files = args.slice(0, args.indexOf("--"))
     const flags = args.slice(files.length + 1)
     function sync(file) {
+      if (file === "app.contract" || file.endsWith(".norn.ts")) {
+        const flags = process.env.EXACT_LOCAL_PREVIEW === "1" ? ["--include-samples"] : []
+        const check = Bun.spawnSync(["bun",join(dir,"../scripts/open-screen.ts"),"--emit-overview",process.cwd(),...flags])
+        if (check.exitCode !== 0) throw Error(check.stderr.toString() || "Interface refused")
+        return
+      }
       const source = join(dir, file === "exact.ts" ? "../src/lib/exact.ts" : file)
       if (!existsSync(source)) throw Error("Missing Studio source: " + file)
       const tmp = "." + file + ".tmp"
@@ -185,16 +191,23 @@ bun -e '
     const numbers = watch(join(dir, "../src/lib"), (_, file) => {
       if (file === "exact.ts") changed(file)
     })
+    const pack = watch(join(dir,"../../../packs/studio-ui/exact"), () => changed("app.contract"))
+    const definitions = watch(join(dir, "../scripts"), (_, file) => {
+      if (file && (file.endsWith("-admission.ts") || file === "open-screen.ts")) changed("app.contract")
+    })
     const watcher = watch(dir, (_, file) => {
-      if (files.includes(file)) changed(file)
+      if (["ontology.ts","navigation.ts","cardinality.ts","bindings.ts"].includes(file)) changed("app.contract")
+      if (file && (files.includes(file) || file === "app.contract" || file.endsWith(".norn.ts"))) changed(file)
     })
     const web = Bun.spawn(["bun", "exact.mjs", "web", "--port", process.env.EXACT_PORT, ...flags], { stdout: "inherit", stderr: "inherit" })
     for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => web.kill())
     const status = await web.exited
+    pack.close()
+    definitions.close()
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" app.contract registry.contract app.ts app.forma navigation.ts dashboard.ts installed.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract app.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ "$mode" == pack ]]; then
@@ -216,8 +229,11 @@ if [[ "$mode" == pack ]]; then
   if command -v strip >/dev/null; then strip -S "$generation/reader"; fi
   cp "$checkout/host/web-js/dev-inline.mjs" "$checkout/LICENSE" "$generation/"
   bun build "$source_dir/../scripts/exact-ui.ts" --target=bun --outfile="$generation/ui.js"
-  mkdir -p "$generation/definitions"
-  cp "$source_dir"/*.norn.ts "$source_dir"/*.screen.ts "$generation/definitions/"
+  pack_dir="$source_dir/../../../packs/studio-ui"
+  mkdir -p "$generation/definitions/studio-ui/exact"
+  cp "$pack_dir/norn.json" "$generation/definitions/studio-ui/"
+  cp "$pack_dir"/exact/*.norn.ts "$generation/definitions/studio-ui/exact/"
+  cp "$source_dir/app.contract" "$source_dir"/*.norn.ts "$source_dir"/*.screen.ts "$generation/definitions/"
   printf '%s\n' "${generation##*/}" > "$home/.current-$$"
   mv "$home/.current-$$" "$home/current"
   trap - EXIT

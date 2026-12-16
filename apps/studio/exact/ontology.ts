@@ -4,15 +4,55 @@ import { choice } from "./navigation.ts"
 
 const palette = ["violet", "emerald", "indigo", "amber", "rose", "sky", "gold"] as const
 type Tone = typeof palette[number]
+
+export type ExplorerTab = { id: "Relationships" | "Fields" | "Records" | "Lineage"; label: string; icon: "layers"; tone: "violet" }
+export type ExplorerGrouping = { id: "Links" | "Source"; label: string; short: string; icon: "layers"; tone: "violet" }
+export type ExplorerSelection = "owned_or_managed" | "connected_then_first" | "first"
+export type ExplorerConfig = {
+  tabs: ExplorerTab[]
+  groupings: ExplorerGrouping[]
+  palette: Tone[]
+  families: { id: string; tone: Tone }[]
+  selection: ExplorerSelection
+  graph_limit: number
+}
+
+export const explorerDefaults: ExplorerConfig = {
+  tabs: [
+    {id:"Relationships",label:"Relationships",icon:"layers",tone:"violet"},
+    {id:"Fields",label:"Fields",icon:"layers",tone:"violet"},
+    {id:"Records",label:"Records",icon:"layers",tone:"violet"},
+    {id:"Lineage",label:"Lineage",icon:"layers",tone:"violet"},
+  ],
+  groupings: [
+    {id:"Links",label:"By links",short:"Links",icon:"layers",tone:"violet"},
+    {id:"Source",label:"By source",short:"Source",icon:"layers",tone:"violet"},
+  ],
+  palette:["violet","emerald","indigo","amber","rose","sky","gold"],
+  families:[
+    {id:"customer",tone:"violet"},{id:"customers",tone:"violet"},{id:"party",tone:"violet"},
+    {id:"order",tone:"sky"},{id:"orders",tone:"sky"},{id:"orderline",tone:"sky"},
+    {id:"delivery",tone:"indigo"},{id:"holding",tone:"emerald"},{id:"item",tone:"amber"},
+    {id:"timeentry",tone:"emerald"},{id:"expense",tone:"amber"},
+  ],
+  selection:"owned_or_managed",
+  graph_limit:200,
+}
 export type ObjectColors = {
   types?: Readonly<Record<string, Tone>>
   namespaces?: Readonly<Record<string, Tone>>
   families?: Readonly<Record<string, Tone>>
+  palette?: readonly Tone[]
 }
 
-const defaults: Record<string, Tone> = {
-  customer:"violet", customers:"violet", party:"violet", order:"sky", orders:"sky", orderline:"sky",
-  delivery:"indigo", holding:"emerald", item:"amber",
+const defaults = Object.fromEntries(explorerDefaults.families.map(item => [item.id,item.tone])) as Record<string,Tone>
+
+export function explorerColors(config: ExplorerConfig = explorerDefaults, colors: ObjectColors = {}): ObjectColors {
+  return {
+    ...colors,
+    palette:config.palette,
+    families:{...Object.fromEntries(config.families.map(item => [item.id,item.tone])),...colors.families},
+  }
 }
 export function objectTone(id: string, colors: ObjectColors = {}): Tone {
   const name = id.slice(id.lastIndexOf(".") + 1).toLowerCase()
@@ -23,11 +63,12 @@ export function objectTone(id: string, colors: ObjectColors = {}): Tone {
     if (!palette.includes(tone)) throw Error("Unknown object color")
     return tone
   }
+  const colorsPalette = colors.palette ?? palette
   const override = read(colors.types,id) ?? read(colors.namespaces,namespace) ?? read(colors.families,name) ?? read(defaults,name)
   if (override) return override
   let hash = 0
   for (const c of name) hash = (Math.imul(hash, 31) + c.charCodeAt(0)) >>> 0
-  return palette[hash % palette.length]!
+  return colorsPalette[hash % colorsPalette.length]!
 }
 
 function predicate(label: string) {
@@ -127,10 +168,10 @@ const role = (t: OntologyType) => t.incoming.length
   ? t.outgoing.length ? "Connected" : "Referenced"
   : t.outgoing.length ? "Origins" : "Independent"
 const roles = ["Connected", "Referenced", "Origins", "Independent"]
-const tone = (i: number) => palette[i % palette.length]!
+const tone = (i: number, colors: readonly Tone[]) => colors[i % colors.length]!
 const shortName = (id: string) => id.split(".").at(-1)!.replace(/([a-z])([A-Z])/g, "$1 $2")
 
-function layout(types: OntologyType[], bySource: boolean, start: number, colors: ObjectColors) {
+function layout(types: OntologyType[], bySource: boolean, start: number, colors: ObjectColors, palette: readonly Tone[]) {
   const members = new Map<string, OntologyType[]>()
   for (const t of types) {
     const group = bySource ? t.sourceDomain || "No mapped source" : role(t)
@@ -145,7 +186,7 @@ function layout(types: OntologyType[], bySource: boolean, start: number, colors:
     const x = i % 2 * 454 + 12
     if (i % 2 === 0) top = bottom + 12
     const y = top
-    const color = tone(bySource ? i : roles.indexOf(label))
+    const color = tone(bySource ? i : roles.indexOf(label),palette)
     const across = Math.min(3, items.length)
     const rows = Math.ceil(items.length / across)
     const h = Math.max(248, rows * 100 + 48)
@@ -201,12 +242,15 @@ function layout(types: OntologyType[], bySource: boolean, start: number, colors:
       return {...edge,d,arrow,x:startLabel.x,y:startLabel.y,endX:endLabel.x,endY:endLabel.y}
     })
   })
-  return {id:String(start), height:bottom + 12, islands, nodes:[...nodes.values()], paths}
+  return {id:String(start), start, height:bottom + 12, islands, nodes:[...nodes.values()], paths}
 }
 
-export function exploreOntology(types: OntologyType[], limits: Limits, colors: ObjectColors = {}) {
+export function exploreOntology(types: OntologyType[], limits: Limits, colors: ObjectColors = {}, config: ExplorerConfig = explorerDefaults) {
   requirePresentation({kind:"collection"}, "graph", limits)
-  if (!Number.isSafeInteger(limits.graph) || limits.graph < 1 || limits.graph > 200) throw Error("Invalid graph window")
+  if (!Number.isSafeInteger(limits.graph) || limits.graph < 1 || limits.graph > 200 ||
+      !Number.isSafeInteger(config.graph_limit) || config.graph_limit < 1 || config.graph_limit > 200) throw Error("Invalid graph window")
+  const graphLimit = Math.min(limits.graph,config.graph_limit)
+  const activeColors = explorerColors(config,colors)
   const index = new Map(types.map(t => [t.id,t]))
   const items = types.map(t => {
     const related = (target: string) => index.get(target)?.label ?? shortName(target)
@@ -215,26 +259,26 @@ export function exploreOntology(types: OntologyType[], limits: Limits, colors: O
       return shown.map((edge,i) => {
         const name = related(edge.targetType)
         const label = predicate(edge.label)
-        return {...edge, label, name, property:edge.label, tone:objectTone(edge.targetType,colors),
+        return {...edge, label, name, property:edge.label, tone:objectTone(edge.targetType,activeColors),
           statement:incoming ? `${name} → ${label} → ${t.label}` : `${t.label} → ${label} → ${name}`,
           ...port(i, shown.length, incoming)}
       })
     }
     const incoming = links(t.incoming,true), outgoing = links(t.outgoing,false)
     return {...t, owner:t.owner && index.has(t.owner) ? related(t.owner) : "", manager:t.manager && index.has(t.manager) ? related(t.manager) : "",
-      tone:objectTone(t.id,colors), incoming, outgoing,
+      tone:objectTone(t.id,activeColors), incoming, outgoing,
       search:[t.id, t.label, t.sourceDomain, ...t.interfaces, ...t.fields.map(f => f.label), ...outgoing.map(e => e.label)].join(" ").toLowerCase(),
       neighbors:[t.id, ...incoming.map(e=>e.targetType), ...outgoing.map(e=>e.targetType)]}
   })
-  const initial = items.find(t => t.owner || t.manager) ?? items.find(t => t.incoming.length && t.outgoing.length) ?? items[0]
+  const initial = (config.selection === "owned_or_managed" ? items.find(t => t.owner || t.manager) : undefined) ??
+    (config.selection === "first" ? undefined : items.find(t => t.incoming.length && t.outgoing.length)) ?? items[0]
   const grouped = (id: "Links" | "Source") => {
     const windows = []
-    for (let i = 0; i < types.length; i += limits.graph)
-      windows.push(layout(types.slice(i, i + limits.graph), id === "Source", i, colors))
+    for (let i = 0; i < types.length; i += graphLimit)
+      windows.push(layout(types.slice(i, i + graphLimit), id === "Source", i, activeColors, config.palette))
     return { id, windows }
   }
   return {initial:initial?.id ?? "", items, layouts:[grouped("Links"),grouped("Source")],
-    tabs:fixedOptions(limits, choice("Relationships","layers","violet"), choice("Fields","layers","violet"),
-      choice("Records","layers","violet"), choice("Lineage","layers","violet")),
-    groupings:fixedOptions(limits, choice("By links","layers","violet","Links","Links"),choice("By source","layers","violet","Source","Source"))}
+    tabs:fixedOptions(limits, ...(config.tabs.map(item => choice(item.label,item.icon,item.tone,item.label,item.id)) as [ReturnType<typeof choice>,ReturnType<typeof choice>,ReturnType<typeof choice>,ReturnType<typeof choice>])),
+    groupings:fixedOptions(limits, ...(config.groupings.map(item => choice(item.label,item.icon,item.tone,item.short,item.id)) as [ReturnType<typeof choice>,ReturnType<typeof choice>]))}
 }

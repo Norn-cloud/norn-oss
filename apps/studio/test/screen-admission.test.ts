@@ -178,3 +178,15 @@ test("an expired snapshot cannot be made mergeable by restoring its bytes", () =
     expect(db.list()[0]).toMatchObject({title:"Collections 33",revision:34})
   } finally { raw.close(); db.close(); rmSync(tmp,{recursive:true,force:true}) }
 },30000)
+
+test("replacing the active policy invalidates previously rendered catalog entries", () => {
+  let active = admission(dir)
+  const db = catalog(":memory:",() => active)
+  try {
+    db.apply(original,0)
+    expect(db.list()).toHaveLength(1)
+    active = {...active,check:() => { throw Error("Rejected by next generation") }}
+    expect(() => db.list()).toThrow("Rejected by next generation")
+    expect(() => db.apply(original.replace('"Collections"','"Cash position"'),1)).toThrow("Rejected by next generation")
+  } finally { db.close() }
+})

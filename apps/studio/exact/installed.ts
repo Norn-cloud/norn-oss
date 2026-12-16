@@ -46,6 +46,10 @@ export function purchaseSnapshot(page: unknown, balances: unknown, outstanding: 
   return { rows, total, received, unpaid }
 }
 
+export function scopedPath(path:string, query:string) {
+  return path + (path.includes("?") ? "&" : "?") + query
+}
+
 export async function purchasingRead(get: (path: string) => Promise<string>, scope: string) {
   async function read(path: string) {
     const { document, numbers } = readDocument(await get(path), "live")
@@ -55,7 +59,7 @@ export async function purchasingRead(get: (path: string) => Promise<string>, sco
     return document
   }
   const [page, balances, outstanding] = await Promise.all([
-    read("/v1/objects/purchasing.Order"), read("/v1/views/purchasing.balances"), read("/v1/views/purchasing.outstanding"),
+    read("/v1/objects/purchasing.Order?limit=200"), read("/v1/views/purchasing.balances"), read("/v1/views/purchasing.outstanding"),
   ])
   return purchaseSnapshot(page, balances, outstanding, scope)
 }

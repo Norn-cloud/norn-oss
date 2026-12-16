@@ -3,7 +3,7 @@ import { readDocument, member } from "../src/lib/exact.ts"
 
 type Field = { id: string; value: string }
 type RecordView = {
-  id: string; name: string; state: string
+  id: string; key?: string; objectType?: string; name: string; state: string
   detail: { fields: Field[]; history: Field[]; lineage: Field[]; rules: Field[]; note: string }
 }
 const dict = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
@@ -11,29 +11,30 @@ const valid = (v: unknown): v is string => typeof v === "string" && !!v.trim() &
 function pair(id: string, value: string): Field { return { id, value } }
 
 export const objectPageLimit = 200
+const defaultSections = ["Overview","Lineage","History","Rules"] as const
+type Section = typeof defaultSections[number]
 
-export function collection(type: string, items: RecordView[], stages: string[], types: string[], pin: string, next: string, after = "", last = "", total = 0, eager = false) {
+export function collection(type: string, items: RecordView[], stages: string[], types: string[], pin: string, next: string, after = "", last = "", total = 0, eager = false, sections:readonly Section[] = defaultSections) {
   const ids = new Set<string>()
   const counts = new Map<string, number>()
   for (const stage of stages) counts.set(stage, 0)
   const details: { tabs: { id: string; values: Field[] }[]; note: string }[] = []
   const indices = new Map<RecordView["detail"], number>()
   const rows = items.map((item, index) => {
-    if (ids.has(item.id)) throw Error("Duplicate record")
-    ids.add(item.id)
+    const key = item.key ?? item.id
+    if (ids.has(key)) throw Error("Duplicate record")
+    ids.add(key)
     counts.set(item.state, (counts.get(item.state) ?? 0) + 1)
     const detail = item.detail
     let detailIndex = indices.get(detail)
     if (detailIndex === undefined) {
       detailIndex = details.length
       indices.set(detail, detailIndex)
-      details.push({ note: detail.note, tabs: [
-        { id: "Overview", values: detail.fields }, { id: "Lineage", values: detail.lineage },
-        { id: "History", values: detail.history }, { id: "Rules", values: detail.rules },
-      ] })
+      const data = {Overview:detail.fields,Lineage:detail.lineage,History:detail.history,Rules:detail.rules}
+      details.push({note:detail.note,tabs:sections.map(id => ({id,values:data[id]}))})
     }
     return Object.freeze({
-      id: item.id, name: item.name, state: item.state, detailIndex, tint: index % 4, index,
+      id: item.id, key, objectType:item.objectType ?? type, name: item.name, state: item.state, detailIndex, tint: index % 4, index,
       search: (item.name + " " + item.id).toLowerCase(),
       initials: item.name.split(/\s+/, 2).map(s => s.slice(0, 1)).join("").toUpperCase(),
     })
@@ -184,8 +185,20 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
     if (!parents.every(ontologyName)) throw Error("Invalid ontology inheritance")
     return [...parents.flatMap(parent => interfaceParts(parent, next)), contract]
   }
+  const objectAncestors = (id: string, seen = new Set<string>()): string[] => {
+    if (seen.has(id)) throw Error("Circular ontology object inheritance")
+    const current = objectTypes.get(id)
+    if (!current) throw Error("Missing ontology object type")
+    const parent = current.spec.extends
+    if (parent === undefined) return []
+    if (!ontologyName(parent)) throw Error("Invalid object inheritance")
+    return [parent, ...objectAncestors(parent, new Set(seen).add(id))]
+  }
   const propertyFields = (spec: Record<string, unknown>, implemented: string[]): OntologyField[] => {
-    const inherited = implemented.flatMap(id => interfaceParts(id).flatMap(part => (part.properties ?? []) as unknown[]))
+    const ancestors = objectAncestors(String(spec.name))
+    const allInterfaces = [...new Set([...ancestors.flatMap(parent => (objectTypes.get(parent)?.spec.implements ?? []) as string[]), ...implemented])]
+    const inherited = [...ancestors.flatMap(parent => (objectTypes.get(parent)?.spec.properties ?? []) as unknown[]),
+      ...allInterfaces.flatMap(id => interfaceParts(id).flatMap(part => (part.properties ?? []) as unknown[]))]
     const own = (spec.properties ?? []) as unknown[]
     const fields = new Map<string, OntologyField>()
     for (const raw of [...inherited, ...own]) {
@@ -197,7 +210,10 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
     return [...fields.values()].sort((a, b) => a.label.localeCompare(b.label))
   }
   const linkRows = (spec: Record<string, unknown>, implemented: string[]) => {
-    const inherited = implemented.flatMap(id => interfaceParts(id).flatMap(part => (part.links ?? []) as unknown[]))
+    const ancestors = objectAncestors(String(spec.name))
+    const allInterfaces = [...new Set([...ancestors.flatMap(parent => (objectTypes.get(parent)?.spec.implements ?? []) as string[]), ...implemented])]
+    const inherited = [...ancestors.flatMap(parent => (objectTypes.get(parent)?.spec.links ?? []) as unknown[]),
+      ...allInterfaces.flatMap(id => interfaceParts(id).flatMap(part => (part.links ?? []) as unknown[]))]
     const own = (spec.links ?? []) as unknown[]
     const links = new Map<string, { id: string; target: string; description: string }>()
     for (const raw of [...inherited, ...own]) {
@@ -242,7 +258,7 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
   }
 
   const types = [...objectTypes.entries()].map(([id, { artifact, spec }]): OntologyType => {
-    const implemented = (spec.implements ?? []) as string[]
+    const implemented = [...new Set([...objectAncestors(id).reverse().flatMap(parent => (objectTypes.get(parent)?.spec.implements ?? []) as string[]), ...(spec.implements ?? []) as string[]])]
     const parts = implemented.flatMap(name => interfaceParts(name))
     const name = artifact.name
     const description = typeof spec.description === "string" ? spec.description :
@@ -294,7 +310,7 @@ function display(value: unknown) {
   return ""
 }
 
-export async function installedObjects(send: (path: string, init: RequestInit) => Promise<Response>, name: string, expected: string, after = "", focus = "") {
+export async function installedObjects(send: (path: string, init: RequestInit) => Promise<Response>, name: string, expected: string, after = "", focus = "", sections:readonly Section[] = defaultSections) {
   if (after && (!name || !expected || !valid(after))) throw Error("Missing cursor scope")
   if (focus && (!name || !expected || !valid(focus))) throw Error("Missing record scope")
   const { request, pin, query, confirm } = await workspace(send, expected)
@@ -303,6 +319,26 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
   const artifacts = raw.artifacts
   if (!Array.isArray(artifacts)) throw Error("Invalid definitions")
   const defs = artifacts.flatMap(unpack)
+  const ontologyTypes = projectOntology(artifacts).types
+  const ontologyById = new Map(ontologyTypes.map(type => [type.id, type]))
+  const specs = new Map(defs.map(def => [def.id, def.obj]))
+  const isSubtype = (candidate: string, base: string, seen = new Set<string>()): boolean => {
+    if (candidate === base) return true
+    if (seen.has(candidate)) throw Error("Circular ontology object inheritance")
+    const spec = specs.get(candidate)
+    if (!spec) return false
+    const parent = spec.extends
+    if (parent === undefined) return false
+    if (!valid(parent)) throw Error("Invalid object inheritance")
+    return isSubtype(parent, base, new Set(seen).add(candidate))
+  }
+  const lifecycleFor = (type: string): unknown => {
+    const spec = specs.get(type)
+    if (!spec) return null
+    const own = spec.lifecycle ?? (Array.isArray(spec.lifecycles) ? spec.lifecycles[0] : null)
+    if (own) return own
+    return valid(spec.extends) ? lifecycleFor(spec.extends) : null
+  }
   const counts = dict(raw.objectCounts) ? raw.objectCounts : {}
   const definition = name ? defs.find(d => d.id === name) : defs.find(d => {
     const total = counts[d.id]
@@ -314,13 +350,7 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
     return collection("", [], [], [], pin, "")
   }
   const { obj, id } = definition
-  const fields = obj.properties ?? obj.fields
-  const keys = Array.isArray(fields) ? fields.flatMap(p => {
-    const key = dict(p) ? p.name ?? p.id : undefined
-    return valid(key) ? [key] : []
-  }) : dict(fields) ? Object.keys(fields) : []
-  const keySet = new Set(keys)
-  const lc = obj.lifecycle ?? (Array.isArray(obj.lifecycles) ? obj.lifecycles[0] : null)
+  const lc = lifecycleFor(id)
   const stages = dict(lc) && Array.isArray(lc.states) ? lc.states.flatMap(s => {
     const key = dict(s) ? s.name ?? s.id : s
     return valid(key) ? [key] : []
@@ -337,16 +367,20 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
   const readPath = focus ? objectPath + "/" + encodeURIComponent(focus) + "?" + query
     : objectPath + "?limit=" + objectPageLimit + "&" + (after ? "after=" + encodeURIComponent(after) + "&" : "") + query
   const { document: body, numbers } = readDocument<unknown>(await request(readPath), "live")
-  if (!dict(body) || body.objectType !== id) throw Error("Invalid page")
+  if (!dict(body) || (focus ? typeof body.objectType !== "string" || !isSubtype(body.objectType, id) : body.objectType !== id)) throw Error("Invalid page")
   const records = focus ? (body.id === focus ? [body] : null) : body.records ?? body.items
   if (!Array.isArray(records) || records.length > objectPageLimit) throw Error("Invalid rows")
   const items = records.flatMap((row, index) => {
-    if (!dict(row) || row.withheld || row.suppressed || (row.objectType !== undefined && row.objectType !== id)) return []
+    if (!dict(row) || row.withheld || row.suppressed) return []
+    const actualType = row.objectType
+    if (!valid(actualType) || !ontologyById.has(actualType) || !isSubtype(actualType, id)) return []
     if (row.masked !== undefined && !dict(row.masked)) return []
     const key = row.id ?? row.objectId ?? row.key
     const values = row.values ?? row.properties
     const hidden = row.withheldProperties ?? []
     if (!valid(key) || !dict(values) || !Array.isArray(hidden) || !hidden.every(valid)) return []
+    const keys = ontologyById.get(actualType)!.fields.map(field => field.id)
+    const keySet = new Set(keys)
     const blocked = new Set([...hidden, ...Object.keys(row.masked ?? {})])
     const prefix = focus ? "/" + (row.values ? "values" : "properties") + "/"
       : "/" + (body.records ? "records" : "items") + "/" + index + "/" + (row.values ? "values" : "properties") + "/"
@@ -354,19 +388,25 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
       if (!keySet.has(field) || blocked.has(field) || !Object.hasOwn(values, field)) return ""
       return numbers.get(prefix + member(field)) ?? display(values[field])
     }
-    const property = dict(lc) && valid(lc.property) ? lc.property : "status"
+    const rowLifecycle = lifecycleFor(actualType)
+    const property = dict(rowLifecycle) && valid(rowLifecycle.property) ? rowLifecycle.property : "status"
     const state = blocked.has(property) || blocked.has("state") ? "" : display(row.state) || read(property)
     const code = read("resource_code") || read("code")
     const name = read("display_name") || read("name") || read("title") || read("label") || read("customer")
       || (code && read("location") ? code + " · " + read("location") : code) || key
-    return [{ id: key, name, state: state || "Unknown", detail: {
-      rules, note: "", history: [], lineage: [],
+    const rowRules = dict(rowLifecycle) && Array.isArray(rowLifecycle.transitions) ? rowLifecycle.transitions.flatMap((t, i) => {
+      if (!dict(t) || !valid(t.to)) return []
+      const from = Array.isArray(t.from) ? t.from.filter(valid).join(", ") : t.from
+      return valid(from) ? [pair("Transition " + (i + 1), from + " → " + t.to)] : []
+    }) : rules
+    return [{ id: key, key: JSON.stringify([actualType,key]), objectType: actualType, name, state: state || "Unknown", detail: {
+      rules: rowRules, note: actualType, history: [], lineage: [],
       fields: keys.flatMap(k => { const value = read(k); return value ? [pair(k, value)] : [] }),
     } }]
   })
   await confirm()
   const next = focus ? "" : body.next ?? body.scannedThrough
-  return collection(id, items, stages, defs.map(d => d.id), pin, valid(next) && next !== after ? next : "", after, "", focus ? 1 : 0)
+  return collection(id, items, stages, defs.map(d => d.id), pin, valid(next) && next !== after ? next : "", after, "", focus ? 1 : 0,false,sections)
 }
 
 export type ObjectLink = { direction: "Incoming" | "Outgoing" | "Related"; type: string; relation: string; id: string; version: number }

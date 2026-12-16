@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { uiPack } from "./screen-admission.ts"
 
 export function checkScreenChanges(dir: string) {
   const note = {kind:"note",place:"single",label:"Note",filter:"none",keys:[] as string[]}
@@ -75,7 +76,7 @@ export function checkScreenChanges(dir: string) {
   try {
     const file = join(temp,"screen.json")
     writeFileSync(file, JSON.stringify({name:"screen-change",steps}),{mode:0o600})
-    const run = Bun.spawnSync(["norn","test","--no-cache",file,"--source",join(dir,"screen-change.norn.ts"),
+    const run = Bun.spawnSync(["norn","test","--no-cache",file,"--source",join(uiPack(dir),"exact/screen-change.norn.ts"),
       "--org","local","--env","dev","--json"],{timeout:30000})
     const report = JSON.parse(run.stdout.toString())
     const scenario = report.scenarios?.[0]

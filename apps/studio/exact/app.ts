@@ -1,10 +1,11 @@
 import { connectors, requirements, manage } from "./connectors.ts"
-import { overview as defaultOverview, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
+import { overview as defaultOverview, shell, explorer, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
 import { signIn, signInProfile } from "./dashboard.ts"
-import { choice, navigation, type View, type Applet } from "./navigation.ts"
-import { openDrawer, purchasingRead } from "./installed.ts"
+import { choice, workspaceNavigation } from "./navigation.ts"
+import { assertHostBinding } from "./bindings.ts"
+import { openDrawer, purchasingRead, scopedPath } from "./installed.ts"
 import { fixedOptions, declaredOptions, collectionOptions } from "./cardinality.ts"
-import { exploreOntology, objectTone, type ObjectColors } from "./ontology.ts"
+import { exploreOntology, objectTone, explorerColors } from "./ontology.ts"
 import { type OntologyType, installedOntology, collection, evidence, fieldLineage, installedMaps, installedObjects, objectLinks, objectTimeline, proposeDashboard, reply } from "./objects.ts"
 import { automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
@@ -37,10 +38,6 @@ const facts = [
 
 const usd = (n: number) => "$" + String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
 const total = orders.reduce((sum, o) => sum + o.amount, 0)
-const spaces = [
-  choice("Operations", "chart", "indigo", "Ops", "operations"),
-  choice("Studio", "layers", "violet", "Studio", "studio"),
-]
 const peak = Math.max(...orders.map(o => o.amount))
 type Snapshot = Awaited<ReturnType<typeof purchasingRead>>
 
@@ -51,7 +48,7 @@ const dateLabel = (iso: string) => {
 
 async function signedPurchases() {
   const { request, active, query, confirm } = await workspace(send, "")
-  const snapshot = await purchasingRead(path => request("/api/host" + path + "?" + query), active.org + "/" + active.env)
+  const snapshot = await purchasingRead(path => request("/api/host" + scopedPath(path,query)), active.org + "/" + active.env)
   await confirm()
   return operations(snapshot)
 }
@@ -72,21 +69,12 @@ function operations(snapshot?: Snapshot): Result<"orderBook"> {
     unpaid: { label: "Open orders", value: String(unpaid), tone: "violet", share: Math.round(unpaid / Math.max(1, orders.length) * 100) },
   } satisfies MetricValues
   return {
-    id: "operations",
     connected: !!snapshot, local: preview, range,
     overview, metrics: Object.entries(metrics).map(([id, metric]) => ({ id, ...metric })),
-    spaces, title: "Operations",
-    ...navigation(
-      { id: "purchasing", label: "Purchasing", icon: "layers", tone: "indigo",
-        preview: { caption: snapshot ? usd(total) + " ordered" : "", values: [...orders].reverse().map(o => o.amount) },
-        pages: [choice("Overview", "chart", "indigo", "Home"), choice("Orders", "list", "violet"),
-          choice("Flagged", "bookmark", "rose", "Review")] },
-      { id: "collections", label: "Collections", icon: "timer", tone: "amber", badge: snapshot ? String(unpaid) : "",
-        preview: { caption: snapshot ? usd(total - received) + " due" : "", values: open.map(o => o.amount - o.received) },
-        pages: [choice("Outstanding", "timer", "amber", "Due"), choice("Paid", "checkmark", "emerald")] },
-      { id: "dashboards", label: "Dashboards", icon: "chart", tone: "violet",
-        pages: [choice(preview ? "Dashboards" : "Saved", "chart", "sky")] },
-    ),
+    ...workspaceNavigation(shell.spaces,"operations",preview,{
+      purchases:{preview:{caption:snapshot ? usd(total) + " ordered" : "",values:[...orders].reverse().map(o => o.amount)}},
+      balance:{badge:snapshot ? String(unpaid) : "",preview:{caption:snapshot ? usd(total - received) + " due" : "",values:open.map(o => o.amount-o.received)}},
+    }),
     bars: [...orders].reverse().map(o => ({ id: o.id, label: dateLabel(o.placed).slice(0, -5), amount: usd(o.amount),
       height: Math.round(o.amount / peak * 110), share: Math.round(o.received / o.amount * 100) })),
     share: metrics.received.share,
@@ -122,7 +110,7 @@ const orderFields = facts.map(f => ({
 }))
 const orderRecords = orders.map(o => ({ id: o.id, cells: [o.id, o.customer.toUpperCase(), o.amount.toFixed(2), "usd",
   String(o.day).padStart(2, "0") + "/12/2026", o.received.toFixed(2)].map((value, i) => ({ id: facts[i]!.column, value })) }))
-const objectColors: ObjectColors = { families:{timeentry:"emerald", expense:"amber"} }
+const objectColors = explorerColors(explorer)
 function colorDataset<T extends {target:string}>(dataset:T) {
   return {...dataset, tone:objectTone(dataset.target,objectColors)}
 }
@@ -171,22 +159,10 @@ function studioDatasets() {
 
 function studio(): Result<"catalog"> {
   return {
-    id: "studio",
-    spaces, title: "Norn Studio",
-    ...navigation(
-      { id: "lake", label: "Data lake", icon: "layers", tone: "indigo",
-        preview: preview ? { caption: "Rows per dataset", values: [orders.length, ...examples.map(item => item.rows.length)] } : undefined,
-        pages: [choice("Datasets", "layers", "indigo", "Lake", "Data lake")] },
-      { id: "ontology", label: "Ontology", icon: "list", tone: "emerald",
-        pages: [choice("Objects", "layers", "emerald"), choice("Knowledge graph", "layers", "violet")] },
-      { id: "mapper", label: "Mapper", icon: "adjust", tone: "violet",
-        preview: preview ? { caption: facts.length + " order fields", values: [] } : undefined,
-        pages: [choice("Mappings", "adjust", "violet", "Map"), choice("Lineage", "activity", "amber")] },
-      { id: "flows", label: "Automations", icon: "activity", tone: "amber",
-        pages: [choice("Automations", "activity", "amber")] },
-      { id: "connections", label: "Connectors", icon: "link", tone: "emerald",
-        pages: [choice("Connectors", "link", "emerald")] },
-    ),
+    ...workspaceNavigation(shell.spaces,"studio",preview,preview ? {
+      datasets:{preview:{caption:"Rows per dataset",values:[orders.length,...examples.map(item => item.rows.length)]}},
+      fields:{preview:{caption:facts.length + " order fields",values:[]}},
+    } : {}),
     datasets: preview ? [...studioDatasets(), ...sampleMaps].map(colorDataset) : [],
   }
 }
@@ -218,13 +194,14 @@ function exampleOrders(after: string, size: number, limit: number, eager: boolea
   const data = !size ? templates : Array.from({ length: Math.min(limit, size - offset) }, (_, i) => ({
     ...templates[(offset + i) % templates.length]!, id: "ORD-" + (offset + i + 1),
   }))
-  return collection("Order", data, stages, ["Order"], "", next, after, size ? String(size - limit) : "", size, eager)
+  return collection("Order", data, stages, ["Order"], "", next, after, size ? String(size - limit) : "", size, eager, shell.recordSections)
 }
 function send(path: string, init: RequestInit) {
   return fetch((preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid") + path, init)
 }
 
 export function answer(name: string, args: readonly unknown[]) {
+  assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
   if (name === "ontology" && typeof args[0] === "string") {
     if (preview) {
       const fields = orderFields.map(f => ({id:f.id, label:f.id.replace(/_/g," "), type:f.type}))
@@ -232,10 +209,10 @@ export function answer(name: string, args: readonly unknown[]) {
         description:"Sample purchase orders from the Operations workspace.", sourceDomain:"Orders CSV",
         fields, fieldCount:fields.length, interfaces:[], outgoing:[], incoming:[],
         mappings:orderFields.map(f => ({ id:f.id, source:"orders.csv", from:f.from, to:f.to, rule:f.rule }))}
-      return exploreOntology([...(sampleOntology.types as OntologyType[]), example], limits, objectColors)
+      return exploreOntology([...(sampleOntology.types as OntologyType[]), example], limits, objectColors, explorer)
     }
     if (exactHost() !== "web") throw Error("A Studio web session is required")
-    return installedOntology(send, args[0]).then(catalog => exploreOntology(catalog.types, limits, objectColors))
+    return installedOntology(send, args[0]).then(catalog => exploreOntology(catalog.types, limits, objectColors, explorer))
   }
   if (name === "workspaceMaps" && !preview && typeof args[0] === "string" && exactHost() === "web")
     return installedMaps(send,args[0]).then(maps => maps.map(colorDataset))
@@ -304,7 +281,7 @@ export function answer(name: string, args: readonly unknown[]) {
     if (preview && args[0] && args[0] !== "Order") {
       const type = args[0]
       const page = (samplePages as ReturnType<typeof exampleOrders>[]).find(p => p.id === type)
-      return [colorPage(page ?? collection(type, [], [], [type], "", ""))]
+      return [colorPage(page ?? collection(type, [], [], [type], "", "", "", "", 0, false, shell.recordSections))]
     }
     let current: ReturnType<typeof exampleOrders> | undefined
     if (preview) return fetch("http://127.0.0.1:8765/__norn/window", {
@@ -322,7 +299,7 @@ export function answer(name: string, args: readonly unknown[]) {
       },
     })
     if (exactHost() !== "web") throw Error("A Studio web session is required")
-    return installedObjects(send, args[0], args[1], after, focus).then(page => [colorPage(page)])
+    return installedObjects(send, args[0], args[1], after, focus, shell.recordSections).then(page => [colorPage(page)])
   }
   if (name === "cards" && typeof args[0] === "string") return reply(send, args[0])
   if (name === "saved" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string") {
@@ -359,7 +336,7 @@ export function answer(name: string, args: readonly unknown[]) {
     case "orderBook":
       if (!preview) {
         if (exactHost() !== "web") return operations()
-        return signedPurchases().catch(() => operations())
+        return signedPurchases()
       }
       return fetch("http://127.0.0.1:8765/__norn/purchasing", {
         credentials: "omit", redirect: "error", cache: "no-store",

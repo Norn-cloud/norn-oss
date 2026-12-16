@@ -101,11 +101,25 @@ The corresponding ceilings reject oversized settings.
 | NORN_UI_PREVIEW_ROWS | 6 | 24 |
 | NORN_UI_GRAPH_NODES | 60 | 200 |
 
+The [Studio UI pack](../../packs/studio-ui) defines the shell, explorer, host
+operations, preferences and screen changes. Run `norn check --source packs/studio-ui`
+from the repository root to check them together. Studio also checks the pack
+automatically before generating the Exact contract and on preview activation.
+The pack contains 74 runtime-enforced invariants. Its proof grade is structural.
+
+The shell groups two registered spaces, eight applets and fourteen routes.
+The native actions check audience, data source, presentation and summary bindings.
+The adapter checks unique route IDs and complete renderer coverage, then lowers
+route and settings slots into Exact. The explorer uses the admitted grouping,
+palette, selection policy and graph window. Exact owns rendering and interaction.
+The host checks each operation's surface, arity and argument types before dispatch.
+These checks run locally and do not install anything into a tenant cell.
+
 The [screen authoring checks](scripts/screen-admission.ts) compile the trusted local
 definitions and pass their artifacts through the generic Norn checker. They inspect
 the compiled object, aggregate, policy and action bindings used by the local examples.
 The application also checks actual reads against their aggregates. A local designer
-role performs [studio.admit](exact/screen-change.norn.ts) in an isolated in-memory
+role performs [studio.admit](../../packs/studio-ui/exact/screen-change.norn.ts) in an isolated in-memory
 cell. Each request carries the title, accent, ordered components, column placement,
 labels, bindings, filters, screen digest, definition pins and revision transition.
 The native action writes these typed fields to a ScreenChange object. Studio
@@ -121,7 +135,7 @@ and is marked unrecorded in the verification report.
 `bun run ui verify` checks the built-in layouts, example files and saved revisions.
 It also runs these independent checks.
 
-- **Runtime enforcement.** The [23 native invariants](exact/screen-change.norn.ts)
+- **Runtime enforcement.** The [23 native screen invariants](../../packs/studio-ui/exact/screen-change.norn.ts)
   require a single revision advance, a current or merged base within the 32 retained
   revisions, a bounded metric width, matching table and collection counts, matching
   tile and metric counts, and a leading drawer when present. They check column

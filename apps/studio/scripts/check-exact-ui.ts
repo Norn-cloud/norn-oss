@@ -624,7 +624,7 @@ async function checkPreview(url: string) {
     writeFileSync(file, code)
     apply(1, /Revision conflict/)
     writeFileSync(file, code.replace('"due"', '"secret"'))
-    apply(2, /registered metrics/)
+    apply(2, /Unknown metric/)
     writeFileSync(file, code.replace('review()', 'fetch("https:\/\/example.org")'))
     apply(2, /Only imported/)
     writeFileSync(file, code + '\nthrow Error("executed")')
