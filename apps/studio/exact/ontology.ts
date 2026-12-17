@@ -87,7 +87,7 @@ function predicate(label: string) {
   }
 }
 
-type DirectedLink = {id:string; targetType:string; name:string; tone:Tone; label:string; statement:string}
+type DirectedLink = {id:string; targetType:string; name:string; fieldCount:number; tone:Tone; label:string; statement:string}
 
 function neighborhood(incoming:DirectedLink[], outgoing:DirectedLink[], limit:number) {
   const group = (links:DirectedLink[]) => {
@@ -101,17 +101,17 @@ function neighborhood(incoming:DirectedLink[], outgoing:DirectedLink[], limit:nu
   }
   const left = group(incoming), right = group(outgoing)
   const rows = Math.min(3,Math.max(left.length,right.length))
-  const height = Math.max(168,rows * 84)
+  const height = Math.max(188,rows * 94)
   const side = (groups:DirectedLink[][], inbound:boolean) => {
     const shown = groups.slice(0,rows)
     return shown.map((links,i) => {
       const target = links[0]!
-      const y = height / 2 + (i - (shown.length - 1) / 2) * 84
-      const center = height / 2 + (y - height / 2) * 0.22
-      const d = inbound ? `M176 ${y} C206 ${y} 202 ${center} 232 ${center}`
-        : `M388 ${center} C418 ${center} 414 ${y} 444 ${y}`
-      const tip = inbound ? {x:232,y:center} : {x:444,y}
-      return {id:target.targetType, label:target.name, tone:target.tone, y, d,
+      const y = height / 2 + (i - (shown.length - 1) / 2) * 94
+      const center = height / 2 + (y - height / 2) * 0.42
+      const d = inbound ? `M148 ${y} C200 ${y} 200 ${center} 252 ${center}`
+        : `M428 ${center} C480 ${center} 480 ${y} 532 ${y}`
+      const tip = inbound ? {x:252,y:center} : {x:532,y}
+      return {id:target.targetType, label:target.name, tone:target.tone, fieldCount:target.fieldCount, y, d, labelY:(center + y) / 2,
         arrow:arrow(tip,{x:tip.x-1,y:tip.y}), title:links.map(link => link.statement).join(" · "),
         roles:links.slice(0,2).map(({id,label}) => ({id,label})), extra:Math.max(0,links.length-2)}
     })
@@ -288,15 +288,29 @@ export function exploreOntology(types: OntologyType[], limits: Limits, colors: O
       return shown.map(edge => {
         const name = related(edge.targetType)
         const label = predicate(edge.label)
-        return {...edge, label, name, property:edge.label, tone:objectTone(edge.targetType,activeColors),
+        return {...edge, label, name, fieldCount:index.get(edge.targetType)!.fields.length, property:edge.label, tone:objectTone(edge.targetType,activeColors),
           statement:incoming ? `${name} → ${label} → ${t.label}` : `${t.label} → ${label} → ${name}`}
       })
     }
     const incoming = links(t.incoming,true), outgoing = links(t.outgoing,false)
-    const fields = t.fields.map(field => ({...field, label:displayName(field.label),
+    const counts = new Map<string,number>()
+    for (const m of t.mappings) counts.set(m.to,(counts.get(m.to) ?? 0) + 1)
+    const fields = t.fields.map(field => ({...field, mapped:counts.get(t.id + "." + field.id) ?? 0, label:displayName(field.label),
       kind:displayName(field.type.split(".").at(-1) || field.type)}))
+    const datasets = [...new Set(t.mappings.map(m => m.source))]
+    const mappingOrder = new Map([...t.mappings].sort((a,b) => a.to.localeCompare(b.to)).map((m,i) => [m.id,i]))
+    const fieldIndex = new Map(fields.map(field => [field.id,field]))
+    const tones = new Map<string,Tone>()
+    const mappings = t.mappings.map((m,position) => {
+      const field = m.to.startsWith(t.id + ".") ? m.to.slice(t.id.length + 1) : m.to
+      const target = fieldIndex.get(field)
+      if (!tones.has(m.to)) tones.set(m.to,tone(tones.size,config.palette))
+      return {...m, position, target:target?.label ?? displayName(field), kind:target?.kind ?? "",
+        rank:mappingOrder.get(m.id)!, tone:tones.get(m.to)!}
+    })
     const summary = t.description.split(/(?<=[.!?])\s+|\n/u,1)[0] ?? ""
-    return {...t, fields, summary, owner:t.owner && index.has(t.owner) ? related(t.owner) : "", manager:t.manager && index.has(t.manager) ? related(t.manager) : "",
+    return {...t, fields, summary, mappings, mappingLimit:Math.min(6,limits.preview),
+      datasets:datasets.slice(0,Math.min(2,limits.preview)), owner:t.owner && index.has(t.owner) ? related(t.owner) : "", manager:t.manager && index.has(t.manager) ? related(t.manager) : "",
       tone:objectTone(t.id,activeColors), incoming, outgoing,
       neighborhood:neighborhood(incoming,outgoing,graphLimit),
       previewFields:fields.slice(0,limits.preview),

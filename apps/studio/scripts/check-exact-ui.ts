@@ -452,7 +452,7 @@ async function checkPreview(url: string) {
         const points:number[] = []
         for (const direction of ["in","out"]) {
           const nodes = [...diagram.querySelectorAll(`[data-testid^="neighbor-${direction}-"]`)]
-          const layer = diagram.querySelectorAll("svg[aria-hidden=true]")[direction === "in" ? 0 : 1]!
+          const layer = diagram.querySelector(direction === "in" ? '[data-testid="incoming-links"]' : '[data-testid="outgoing-links"]')!
           const paths = [...layer.querySelectorAll<SVGPathElement>("path")].filter(p => p.getAttribute("d")?.includes(" C"))
           paths.forEach((path,i) => {
             const node = nodes[i]!.getBoundingClientRect()
@@ -469,6 +469,33 @@ async function checkPreview(url: string) {
       assert.ok(Math.max(...offsets)<1,"Detached type diagram endpoint")
     }
     await checkDiagram(4)
+    await page.getByTestId("type-center").click()
+    const sources = page.locator('[data-testid^="mapping-path-"]')
+    const targets = page.locator('[data-testid^="mapping-target-"]')
+    assert.equal(await sources.count(),6)
+    await page.getByTestId("mapping-next").click()
+    await page.getByTestId("mapping-path-6").waitFor()
+    const searchMappings = page.getByLabel("Search transformations")
+    await searchMappings.fill("no_such_mapping")
+    await text("No matching transformations").waitFor()
+    await searchMappings.fill("quantity")
+    assert.equal(await sources.count(),4)
+    assert.equal(await targets.count(),2)
+    await page.getByTestId("object-view-Relationships").click()
+    await page.getByTestId("field-mappings-quantity").click()
+    assert.equal(await sources.count(),2)
+    assert.equal(await targets.count(),1)
+    await targets.first().press("Enter")
+    assert.match(await page.getByTestId("mapping-detail").innerText(),/InventoryLevel/)
+    await page.getByTestId("mapping-clear").click()
+    assert.equal(await sources.count(),6)
+    await page.getByTestId("object-view-Records").click()
+    await page.getByTestId("trace-field-quantity").click()
+    assert.equal(await page.getByTestId("trace-record-value").innerText(),"200")
+    assert.equal(await sources.count(),2)
+    await page.getByTestId("mapping-clear").click()
+    await page.getByTestId("trace-field-quantity").waitFor()
+    await page.getByTestId("object-view-Relationships").click()
     const party = page.getByTestId("neighbor-out-canon.Party")
     assert.equal(await party.count(),1)
     assert.equal(await party.getByTestId("relation-owner").innerText(),"Owned by")
@@ -520,6 +547,9 @@ async function checkPreview(url: string) {
     await page.getByTestId("detail-id").waitFor()
     await page.getByTestId("trace-field-Outstanding").click()
     await text("Order value less receipts recorded in the ledger.").waitFor()
+    await page.getByTestId("trace-record-history").click()
+    await text("The sample includes the order date only. No commit time was recorded.").waitFor()
+    await button("Overview").click()
     await page.getByTestId("toggle-object-graph").click()
     await text("Sample references").waitFor()
     for (const id of ["Email", "PDF", "ERP"]) await page.getByTestId("source-node-" + id).waitFor()

@@ -9,6 +9,16 @@ function messageId(source: string) {
 }
 
 const messages = {
+  "This sample doesn’t say which source supplied this value.": "لا يحتوي هذا المثال على مصدر موثّق لهذه القيمة.",
+  "Record value": "قيمة السجل",
+  "Record value unavailable": "قيمة السجل غير متاحة",
+  "View record history": "عرض سجل التغييرات",
+  "Open source mappings": "عرض تعيينات المصدر",
+  "Back to record": "العودة إلى السجل",
+  "Show all": "عرض الكل",
+  "Source mappings": "تعيينات المصدر",
+  "Mapping definition": "تعريف التعيين",
+  "Open type fields": "عرض حقول النوع",
   "Sidebar color": "لون الشريط الجانبي",
   "Sky": "سماوي",
   "Auto": "تلقائي",

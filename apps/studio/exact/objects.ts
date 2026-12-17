@@ -36,7 +36,7 @@ export function collection(type: string, items: RecordView[], stages: string[], 
     return Object.freeze({
       id: item.id, key, objectType:item.objectType ?? type, name: item.name, state: item.state, detailIndex, tint: index % 4, index,
       search: (item.name + " " + item.id).toLowerCase(),
-      initials: item.name.split(/\s+/, 2).map(s => s.slice(0, 1)).join("").toUpperCase(),
+      initials: item.name.match(/[\p{L}\p{N}]+/gu)?.slice(0, 2).map(s => s.slice(0, 1)).join("").toUpperCase() ?? "",
     })
   })
   const states = Array.from(counts, ([id, count]) => ({

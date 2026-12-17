@@ -239,22 +239,32 @@ test("ontology arrows and link properties preserve each authorized declaration",
   expect(party.incoming).toHaveLength(10)
   const owners = holding.neighborhood.outgoing.filter(node => node.id === party.id)
   expect(owners).toHaveLength(1)
+  expect(owners[0]?.fieldCount).toBe(party.fields.length)
+  expect(holding.datasets).toEqual(["Warehouse Lot Balance","InventoryLevel"])
+  expect(holding.mappingLimit).toBe(6)
+  expect(holding.mappings.map(m => m.rank).sort((a,b)=>a-b)).toEqual(holding.mappings.map((_,i)=>i))
+  const quantity = holding.mappings.filter(m => m.to === "canon.Holding.quantity")
+  expect(quantity).toHaveLength(2)
+  expect(holding.fields.find(f => f.id === "quantity")?.mapped).toBe(quantity.length)
+  expect(new Set(quantity.map(m => m.tone)).size).toBe(1)
+  expect(quantity.every(m => m.target === "Quantity" && m.kind === "Quantity")).toBe(true)
   expect(owners[0]!.roles.map(role => role.label)).toEqual(["In custody of","Owned by"])
   expect(holding.neighborhood.incoming.map(node => node.id).sort()).toEqual(["canon.Delivery","canon.OrderLine"])
   expect(party.neighborhood.more).toBe(true)
   expect(party.neighborhood.incoming).toHaveLength(3)
   for(const item of catalog.items) {
     for(const node of item.neighborhood.incoming) {
-      expect(node.d.startsWith(`M176 ${node.y} `)).toBe(true)
-      expect(node.arrow.startsWith("M232 ")).toBe(true)
+      expect(node.d.startsWith(`M148 ${node.y} `)).toBe(true)
+      expect(node.arrow.startsWith("M252 ")).toBe(true)
     }
     for(const node of item.neighborhood.outgoing) {
-      expect(node.d.startsWith("M388 ")).toBe(true)
-      expect(node.arrow.startsWith(`M444 ${node.y} `)).toBe(true)
+      expect(node.d.startsWith("M428 ")).toBe(true)
+      expect(node.arrow.startsWith(`M532 ${node.y} `)).toBe(true)
     }
   }
   const limited = exploreOntology(types,uiLimits({NORN_UI_GRAPH_NODES:"1",NORN_UI_PREVIEW_ROWS:"2"}))
   const narrow = limited.items.find(t => t.id === holding.id)!
+  expect(narrow.mappingLimit).toBe(2)
   expect(narrow.neighborhood.diagram).toBe(false)
   expect(narrow.neighborhood.outgoing).toHaveLength(0)
   expect(narrow.outgoing).toEqual(holding.outgoing)
