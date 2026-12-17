@@ -112,15 +112,29 @@ fn anchoring_report(
         }
     }
 
-    let shadowed: Vec<_> = ancestry
-        .base_names
-        .intersection(&ancestry.candidate_names)
-        .cloned()
-        .collect();
-    for name in shadowed {
-        ancestry.base_names.remove(&name);
-    }
+    complete_anchoring_report(ancestry)
+}
+
+fn complete_anchoring_report(mut ancestry: Ancestry) -> Value {
+    let reachable = reachable_types(&ancestry);
     ancestry.candidates.sort();
+    let findings: Vec<_> = ancestry.candidates.into_iter()
+        .filter(|(_, object_type)| !reachable.contains(object_type))
+        .map(|(artifact_id, object_type)| json!({
+            "code": "anchoring.domain.unanchored_object",
+            "artifactId": artifact_id,
+            "pointer": "/payload/objectType/implements",
+            "message": format!("domain object type {object_type} has no resolved ancestry into independently admitted base definitions"),
+        })).collect();
+    json!({
+        "format": "norn-checker/anchoring@1",
+        "status": "complete",
+        "count": findings.len(),
+        "findings": findings,
+    })
+}
+
+fn reachable_types(ancestry: &Ancestry) -> BTreeSet<String> {
     let mut descendants = BTreeMap::<String, Vec<String>>::new();
     for (child, parents) in &ancestry.parents {
         for parent in parents {
@@ -130,7 +144,11 @@ fn anchoring_report(
                 .push(child.clone());
         }
     }
-    let mut reachable = ancestry.base_names.clone();
+    let mut reachable: BTreeSet<_> = ancestry
+        .base_names
+        .difference(&ancestry.candidate_names)
+        .cloned()
+        .collect();
     let mut pending: VecDeque<_> = reachable.iter().cloned().collect();
     while let Some(parent) = pending.pop_front() {
         for child in descendants.get(&parent).into_iter().flatten() {
@@ -139,20 +157,7 @@ fn anchoring_report(
             }
         }
     }
-    let findings: Vec<_> = ancestry.candidates.iter().filter_map(|(artifact_id, object_type)| {
-        (!reachable.contains(object_type)).then(|| json!({
-            "code": "anchoring.domain.unanchored_object",
-            "artifactId": artifact_id,
-            "pointer": "/payload/objectType/implements",
-            "message": format!("domain object type {object_type} has no resolved ancestry into independently admitted base definitions"),
-        }))
-    }).collect();
-    json!({
-        "format": "norn-checker/anchoring@1",
-        "status": "complete",
-        "count": findings.len(),
-        "findings": findings,
-    })
+    reachable
 }
 
 fn is_synthesized_stub(extensions: Option<&norn_ir::JsonObject>) -> bool {
