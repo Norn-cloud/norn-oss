@@ -4,7 +4,10 @@ use std::sync::{Arc, RwLock};
 
 use norn_cell::{HostStore, ObjectRecord, engine::SqlEngine};
 use norn_ir::ArtifactKind;
-use norn_ir::access::{AccessCondition, AccessRule, PolicyRoot};
+use norn_ir::access::{
+    AccessCondition, AccessRule, DECLASSIFY_ACTION, MARKING_RESOURCE_TYPE, PolicyRoot,
+    REVEAL_ACTION, ScopeDimension,
+};
 use norn_kernel::authz::{ActorKind, Binding, ResourceInput, UnboundProfile, VerifiedPrincipal};
 use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
@@ -255,10 +258,58 @@ fn action_slice_read(
     }
 }
 
+fn permits_marking(rules: &[AccessRule], actor_id: &str, marking_id: &str) -> bool {
+    let Some(actor) = current_actor(actor_id) else {
+        return false;
+    };
+    for rule in rules {
+        let rt = rule.resource_type.as_str();
+        if rt == MARKING_RESOURCE_TYPE {
+            if !rule.scope.dimensions.contains(&ScopeDimension::Org)
+                || !rule
+                    .scope
+                    .dimensions
+                    .iter()
+                    .all(|d| matches!(d, ScopeDimension::Org | ScopeDimension::Environment))
+                || !rule
+                    .all_of
+                    .iter()
+                    .any(|c| matches!(c, AccessCondition::Role(_)))
+                || !rule
+                    .all_of
+                    .iter()
+                    .any(|c| matches!(c, AccessCondition::Marking(_)))
+            {
+                continue;
+            }
+        } else if rt != marking_id && rt != "*" {
+            continue;
+        }
+        let all_ok = rule.all_of.iter().all(|cond| match cond {
+            AccessCondition::Role(role) => actor
+                .roles
+                .iter()
+                .any(|held| role.any_of.iter().any(|r| r.as_str() == held.as_str())),
+            AccessCondition::Marking(marking) => {
+                marking.any_of.iter().any(|m| m.as_str() == marking_id)
+            }
+            AccessCondition::Resource(_)
+            | AccessCondition::Rel(_)
+            | AccessCondition::Context(_)
+            | AccessCondition::Entitlement(_) => false,
+        });
+        if all_ok {
+            return true;
+        }
+    }
+    false
+}
+
 pub struct PolicySnapshot {
     pub declared_reads: DeclaredReads,
     declared_actions: actions::DeclaredActions,
     pub reveal_rules: Vec<AccessRule>,
+    declassify_rules: Vec<AccessRule>,
     pub fail_closed: bool,
 }
 
@@ -268,6 +319,7 @@ impl Default for PolicySnapshot {
             declared_reads: DeclaredReads::none(),
             declared_actions: actions::DeclaredActions::default(),
             reveal_rules: Vec::new(),
+            declassify_rules: Vec::new(),
             fail_closed: false,
         }
     }
@@ -284,6 +336,7 @@ impl PolicySnapshot {
         };
         let declared_actions = actions::DeclaredActions::compile_model(model, artifacts);
         let mut reveal_rules = Vec::new();
+        let mut declassify_rules = Vec::new();
         for artifact in artifacts {
             if artifact.kind() != ArtifactKind::Policy {
                 continue;
@@ -292,7 +345,15 @@ impl PolicySnapshot {
                 artifact.payload.to_json_value().decode::<PolicyRoot>()
             {
                 for rule in ir.rules {
-                    if rule.actions.iter().any(|action| action == "norn.reveal") {
+                    if rule.resource_type.as_str() == MARKING_RESOURCE_TYPE
+                        && rule
+                            .actions
+                            .iter()
+                            .any(|action| action == DECLASSIFY_ACTION)
+                    {
+                        declassify_rules.push(rule.clone());
+                    }
+                    if rule.actions.iter().any(|action| action == REVEAL_ACTION) {
                         reveal_rules.push(rule);
                     }
                 }
@@ -302,6 +363,7 @@ impl PolicySnapshot {
             declared_reads,
             declared_actions,
             reveal_rules,
+            declassify_rules,
             fail_closed: false,
         }
     }
@@ -324,6 +386,7 @@ impl PolicySnapshot {
             declared_reads: DeclaredReads::none(),
             declared_actions: actions::DeclaredActions::default(),
             reveal_rules: Vec::new(),
+            declassify_rules: Vec::new(),
             fail_closed: true,
         }
     }
@@ -492,35 +555,12 @@ impl Authorizer for PolicyEngine {
 
     fn reveal(&self, actor_id: &str, marking_id: &str) -> bool {
         let snapshot = self.snapshot();
-        if snapshot.fail_closed {
-            return false;
-        }
-        let Some(actor) = current_actor(actor_id) else {
-            return false;
-        };
-        for rule in &snapshot.reveal_rules {
-            let rt = rule.resource_type.as_str();
-            if rt != marking_id && rt != "*" {
-                continue;
-            }
-            let all_ok = rule.all_of.iter().all(|cond| match cond {
-                AccessCondition::Role(role) => actor
-                    .roles
-                    .iter()
-                    .any(|held| role.any_of.iter().any(|r| r.as_str() == held.as_str())),
-                AccessCondition::Marking(marking) => {
-                    marking.any_of.iter().any(|m| m.as_str() == marking_id)
-                }
-                AccessCondition::Resource(_)
-                | AccessCondition::Rel(_)
-                | AccessCondition::Context(_)
-                | AccessCondition::Entitlement(_) => false,
-            });
-            if all_ok {
-                return true;
-            }
-        }
-        false
+        !snapshot.fail_closed && permits_marking(&snapshot.reveal_rules, actor_id, marking_id)
+    }
+
+    fn declassify(&self, actor_id: &str, marking_id: &str) -> bool {
+        let snapshot = self.snapshot();
+        !snapshot.fail_closed && permits_marking(&snapshot.declassify_rules, actor_id, marking_id)
     }
 
     fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {

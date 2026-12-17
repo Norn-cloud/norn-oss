@@ -189,3 +189,37 @@ fn write_only_pin_uses_the_linked_target() -> Result<(), Box<dyn Error>> {
     assert_eq!(output.exit_code, 0, "{output:?}");
     Ok(())
 }
+
+#[test]
+fn reveal_requires_the_granted_role_and_marking() -> Result<(), Box<dyn Error>> {
+    let ws = TempWorkspace::new("reveal")?;
+    ws.write(
+        "marked.ts",
+        include_str!("../../tests/fixtures/v2/marked.ts"),
+    )?;
+    let reveal = |role: &str, property: &str, expected: Value| {
+        let mut step = json!({"op":"reveal","actor":{"userId":role,"roles":[role]},
+            "type":"store.Item","id":"a","property":property,"purpose":"review",
+            "idempotencyKey":format!("{role}-{property}")});
+        if let (Some(fields), Value::Object(assertions)) = (step.as_object_mut(), expected) {
+            fields.extend(assertions);
+        }
+        step
+    };
+    let steps = [
+        json!({"op":"action","actionId":"store.add","actor":{"userId":"c","roles":["clerk"]},
+               "idempotencyKey":"add","input":{"ids":{"item":"a"},"input":{}},"expect":{"assertReceipt":true}}),
+        reveal("clerk", "price", json!({"expectStatus":403})),
+        reveal("auditor", "flag", json!({"expectStatus":403})),
+        reveal(
+            "auditor",
+            "price",
+            json!({"expectValue":true,"expectMarkings":["store.secret"]}),
+        ),
+    ];
+    let doc = json!({"name":"reveal","org":"org_demo","env":"dev","pack":{"source":"marked.ts"},"steps":steps});
+    let path = ws.write("marked.json", &doc.to_string())?;
+    let output = execute_test(&args_for(vec![path]));
+    assert_eq!(output.exit_code, 0, "{output:?}");
+    Ok(())
+}
