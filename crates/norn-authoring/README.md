@@ -115,3 +115,47 @@ The engine accepts 5–64 blocks, 1–64 steps and 1–256 distinct candidate sc
 Each frontier entry indexes the submitted alternatives. Cost and disruption use the worse branch for each measure. Divide `uncovered` by the path count for mean shortfall. `worstShortfall` is the maximum total shortage on a single path. `coveredPaths` counts paths with no shortage at any step. The coverage threshold in basis points applies to the historical scenarios. It does not guarantee future service levels. The search is exhaustive only over the supplied schedules, assuming decisions do not change arrivals.
 
 Use `client.watchCapacity(counts, goal, render)` with a live transport and dispose the returned subscription on exit. Clear prior choices on refusal, refresh or disconnect. Check both `certificate.blocker` and `certificate.forecast?.blocker`. The client can re-read the certificate and preflight a selected first step with `client.checkCapacity(counts, goal, certificate, index, staff, call, "units")`. Supply the generated action call with the correct shift ID and selected units. The app owns the mapping to the shift. Set `shiftId` to the generated ID for the first period and replace it when that assignment changes. Without a target the goal is read-only. For a bound single-integer action, use the checked state's submit method after explicit confirmation. The HTTP client routes this through `POST /v2/actions/{actionId}/apply-capacity`. The native host repeats the governed read, checks the certificate, target IDs, frontier membership and first assignment, then checks the snapshot again under the cell lock. A stale selection needs a fresh review. The certificate grants no authority. The ordinary action remains independently callable by authorized users, so enforce all binding business rules on the action.
+
+## Scoped decisions and observations
+
+Use `decisionBasis` on a v2 action only when the domain explicitly permits that
+decision. The action still needs its ordinary execution grant. Keep required
+independent reviews on `independentActor` and do not combine the two policies.
+
+For `"companyMandate"` or `"branchMandate"`, pin the subject first and a distinct
+object named `mandate` second. Only the subject's status may change. The subject
+and mandate carry the same unmarked text `company_id`. Branch mandates also
+require matching `branch_id`. Company mandates require an absent or null branch on the grant.
+
+Store `principal_id` (the authenticated subject), `action_id` (the qualified
+action), `grant_state` (`active`), `valid_from` and `valid_until` on the mandate
+as unmarked text. Use YYYY-MM-DD and an exclusive end date in the action's
+calendar. Keep grant issuance and revocation separate from the decision.
+The authenticated user needs the following issuer-controlled string attributes.
+
+| Attribute | Required value |
+| --- | --- |
+| `mandate_org`, `mandate_env` | Physical organization and environment |
+| `mandate_type`, `mandate_id` | Qualified grant type and stored object key |
+| `mandate_version` | Decimal stored fact version |
+| `mandate_action` | Qualified action ID |
+| `company_id`, `branch_id` | Exact grant scope, omitting branch for company authority |
+
+Issue credentials for one mandate at a time. Never copy those attributes from
+request input. Updating the pinned grant invalidates the old version. Custom
+hosts must verify the same binding or direct decisions are denied. The action
+record stores the basis, policy, subject version and mandate evidence in
+`principalInputs`. The compiler reserves the boolean system parameter
+`__norn_decision_basis_v1` for these actions. Native hosts that reject unknown
+system parameters refuse them after rollback. WebAssembly can load the pack
+but refuses these actions locally.
+
+Use `"recordObservation"` for the final status write on a dedicated one-step
+record ending in `recorded`. Keep measured values on the original observation.
+The recording step reads only its own status. Keep expected quantities out of
+the recorder's read grants and handle adjustments and approvals separately.
+
+Archive a published revision with `priorApproval`, naming the approval actions,
+immutable terms and stored integer `cycleField`. Each return to an unapproved
+state must strictly increment that field on the same binding. Every path back
+to archival must pass independent approval again.

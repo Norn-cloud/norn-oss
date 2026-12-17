@@ -300,7 +300,13 @@ fn verify_single_object(
         )));
     }
     let valid_approvals = verify_single_object_approvals(ctx, spec)?;
-    let graph = build_approval_graph(ctx.set, spec.resource_type, lc, &valid_approvals)?;
+    let graph = build_approval_graph(
+        ctx.set,
+        spec.resource_type,
+        lc,
+        &valid_approvals,
+        spec.cycle.field.is_some(),
+    )?;
 
     let tr_by_id: BTreeMap<&str, &norn_ir::Transition> =
         lc.transitions.iter().map(|t| (t.id.as_str(), t)).collect();
@@ -331,7 +337,9 @@ fn verify_single_object(
             }
         }
     }
-    if let Some((from, to, tr_id)) = &graph.reopen_edge {
+    if let Some((from, to, tr_id)) = &graph.reopen_edge
+        && spec.cycle.field.is_none()
+    {
         return Err(violation(format!(
             "reopened cycle `{tr_id}` ({from} -> {to}) invalidates prior-approval credit for `{}`",
             spec.action
@@ -347,14 +355,33 @@ fn verify_single_object(
                 spec.resource_type
             )));
         }
-        check_prop_immutable_post_approval(
-            &ctx.term_ctx(),
-            &spec.term_target(),
-            lc.property.as_str(),
-            cycle_prop,
-            &graph.unapproved_reachable,
-            true,
-        )?;
+        if graph.reopen_edge.is_some() {
+            if cont_transitions.iter().any(|id| {
+                tr_by_id
+                    .get(id.as_str())
+                    .is_none_or(|tr| graph.unapproved_reachable.contains_key(&tr.to))
+            }) {
+                return Err(violation(
+                    "continuation cannot reopen its own approval".to_owned(),
+                ));
+            }
+            verify_cycle_field_monotonicity(
+                &ctx.term_ctx(),
+                spec.resource_type,
+                lc,
+                cycle_prop,
+                Some(&graph),
+            )?;
+        } else {
+            check_prop_immutable_post_approval(
+                &ctx.term_ctx(),
+                &spec.term_target(),
+                lc.property.as_str(),
+                cycle_prop,
+                &graph.unapproved_reachable,
+                true,
+            )?;
+        }
     }
     check_immutable_terms(
         &ctx.term_ctx(),
@@ -408,7 +435,7 @@ fn verify_two_object(
 
     let valid_approvals =
         verify_two_object_approvals(ctx, spec, app_type, app_lc.property.as_str())?;
-    let app_graph = build_approval_graph(ctx.set, app_type, app_lc, &valid_approvals)?;
+    let app_graph = build_approval_graph(ctx.set, app_type, app_lc, &valid_approvals, false)?;
     if let Some((from, to, tr_id)) = &app_graph.reopen_edge {
         return Err(violation(format!(
             "approval resource `{app_type}` has reopened cycle `{tr_id}` ({from} -> {to})"
@@ -751,7 +778,13 @@ fn check_two_object_replay_and_cycle(
             )));
         }
         if target_has_cycle {
-            verify_cycle_field_monotonicity(&tctx, target.ty.name.as_str(), target.lc, cycle_prop)?;
+            verify_cycle_field_monotonicity(
+                &tctx,
+                target.ty.name.as_str(),
+                target.lc,
+                cycle_prop,
+                None,
+            )?;
         } else if !is_immutable_after_produce(&tctx, target.ty.name.as_str(), cycle_prop) {
             return Err(violation(format!(
                 "cycle binding `{}.{cycle_prop}` is mutable after creation",
@@ -767,7 +800,7 @@ fn check_two_object_replay_and_cycle(
     Ok(())
 }
 
-fn has_explicit_execution_grant(set: &ExtractedSet, action_id: &str) -> bool {
+pub(super) fn has_explicit_execution_grant(set: &ExtractedSet, action_id: &str) -> bool {
     set.policies.iter().any(|p| {
         p.rules.iter().any(|r| {
             r.actions.iter().any(|a| a == action_id)

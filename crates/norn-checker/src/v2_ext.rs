@@ -460,6 +460,22 @@ impl World {
                 .and_then(|id| self.declassifies.get(id))
                 .unwrap_or(&none),
         };
+        if !valid_decision_capability(action) {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{SLOT}/action/decisionBasis"),
+                format!("{action_id}: invalid decision capability"),
+            );
+        }
+        if let Some(raw) = action.get("decisionBasis")
+            && let Err(reason) = self.decision_basis(action, raw)
+        {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{SLOT}/action/decisionBasis"),
+                format!("{action_id}: {reason}"),
+            );
+        }
         if let Some(raw) = action.get("review")
             && let Err(reason) = self.review(action, raw)
         {
@@ -618,6 +634,87 @@ impl World {
             }),
             LabelExpr::Endorsed { label } => LabelCatalog::endorse(&self.floor(label, schema)),
         }
+    }
+
+    fn decision_basis(&self, action: &Value, raw: &Value) -> Result<(), String> {
+        use norn_ir::v2::decision::DecisionBasis;
+        let basis = raw
+            .as_str()
+            .and_then(DecisionBasis::parse)
+            .ok_or("unknown decision basis")?;
+        for &name in norn_ir::v2::review::EXCLUDED_REVIEW_EFFECTS.iter().chain(&[
+            "review",
+            "stateTransitions",
+            "quantityEffects",
+        ]) {
+            if action.get(name).is_some() {
+                return Err(format!("decision basis excludes {name}"));
+            }
+        }
+        let [write] = array(at(action, "/writes")) else {
+            return Err("decision requires exactly one status write".into());
+        };
+        let contract: norn_ir::v2::claims::ActionContractV2 =
+            serde_json::from_value(at(action, "/contract").clone()).map_err(|e| e.to_string())?;
+        let mut pins = contract.bindings.iter();
+        let subject = pins.next().ok_or("missing decision subject")?;
+        if contract
+            .bindings
+            .iter()
+            .any(|b| b.mode != norn_ir::v2::claims::BindingMode::Pin)
+            || at(write, "/binding").as_str() != Some(subject.name.as_str())
+            || at(write, "/objectType").as_str() != Some(subject.object_type.as_str())
+            || at(write, "/property").as_str() != Some("status")
+        {
+            return Err("decision must write only the primary pinned subject status".into());
+        }
+        if basis == DecisionBasis::RecordObservation {
+            if pins.next().is_some()
+                || at(write, "/rule/program/body/lets/0/op/value/value").as_str()
+                    != Some("recorded")
+                || array(at(write, "/rule/program/body/lets")).len() != 1
+            {
+                return Err("recording needs one subject and a constant recorded state".into());
+            }
+            if !observation_only(action) {
+                return Err("recording can only inspect the subject status".into());
+            }
+            return Ok(());
+        }
+        let mandate = pins.next().ok_or("missing mandate pin")?;
+        if pins.next().is_some()
+            || mandate.object_type == subject.object_type
+            || mandate.name != "mandate"
+        {
+            return Err("expected a distinct second pin named mandate".into());
+        }
+        let field = |ty: &str, name: &str| -> Result<(), String> {
+            let obj = self.objects.get(ty).ok_or("unknown authority object")?;
+            let prop = member(at(obj, "/properties"), name);
+            if at(prop, "/type/kind").as_str() != Some("text")
+                || !array(at(prop, "/markings")).is_empty()
+                || !array(at(obj, "/markings")).is_empty()
+            {
+                return Err(format!("authority needs unmarked text {ty}.{name}"));
+            }
+            Ok(())
+        };
+        for ty in [subject.object_type.as_str(), mandate.object_type.as_str()] {
+            field(ty, "company_id")?;
+            if basis == DecisionBasis::BranchMandate {
+                field(ty, "branch_id")?;
+            }
+        }
+        for key in [
+            "principal_id",
+            "action_id",
+            "valid_from",
+            "valid_until",
+            "grant_state",
+        ] {
+            field(mandate.object_type.as_str(), key)?;
+        }
+        Ok(())
     }
 
     fn review(&self, action: &Value, raw: &Value) -> Result<(), String> {
@@ -878,6 +975,63 @@ fn granted(grants: &Grants, marking: &str) -> bool {
         .filter_map(|(dot, _)| marking.get(..dot))
         .chain([marking])
         .any(|prefix| grants.contains_key(prefix))
+}
+
+pub(crate) fn valid_decision_capability(action: &Value) -> bool {
+    let capability = at(action, "/systemParams").get(norn_ir::v2::decision::DECISION_CAPABILITY);
+    match action.get("decisionBasis") {
+        None => capability.is_none(),
+        Some(_) => capability == Some(&serde_json::json!({"kind":"bool"})),
+    }
+}
+
+pub(crate) fn observation_only(action: &Value) -> bool {
+    let Some(subject) = at(action, "/contract/bindings/0/name").as_str() else {
+        return false;
+    };
+    action
+        .get("inputSchema")
+        .is_none_or(|schema| schema.as_object().is_some_and(serde_json::Map::is_empty))
+        && programs(action).iter().all(|program| {
+            RulePayloadV3::decode(program.rule.clone()).is_ok_and(|rule| {
+                rule.program.params.is_empty()
+                    && rule.program.tables.is_empty()
+                    && rule.program.body.lets.iter().all(|entry| match &entry.op {
+                        Op::Read { path } => {
+                            path.alias == subject
+                                && path.hops.is_empty()
+                                && path.property.as_str() == "status"
+                        }
+                        Op::Const { .. } | Op::Bin { .. } | Op::Un { .. } => true,
+                        Op::Param { .. }
+                        | Op::Exists { .. }
+                        | Op::Div { .. }
+                        | Op::DateAddMonths { .. }
+                        | Op::IntervalsOverlap { .. }
+                        | Op::StartsWith { .. }
+                        | Op::Take { .. }
+                        | Op::Tokens { .. }
+                        | Op::DaysBetween { .. }
+                        | Op::SecondsBetween { .. }
+                        | Op::AddDays { .. }
+                        | Op::AddSeconds { .. }
+                        | Op::ResolveLocalTimestamp { .. }
+                        | Op::ListConcat { .. }
+                        | Op::ScaledBinary { .. }
+                        | Op::Tally { .. }
+                        | Op::If { .. }
+                        | Op::Match { .. }
+                        | Op::Fold { .. }
+                        | Op::Unwrap { .. }
+                        | Op::Record { .. }
+                        | Op::List { .. }
+                        | Op::Field { .. }
+                        | Op::Declassify { .. }
+                        | Op::Endorse { .. }
+                        | Op::ReadSetting { .. } => false,
+                    })
+            })
+        })
 }
 
 fn programs(action: &Value) -> Vec<Program<'_>> {

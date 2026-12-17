@@ -407,6 +407,16 @@ fn collect_v2_sod_action_facts(
             .or_default()
             .extend(created);
     }
+    if immutable_creator_props.is_some()
+        && let [(ty, lc, tr)] = transitions.as_slice()
+        && decision_credit(set, action, ty, lc, tr)
+    {
+        push_fact(
+            facts,
+            "decision_basis",
+            vec![s(&action.action_id), s(ty), s(lc), s(tr)],
+        );
+    }
     for (object_type, lc_prop, tr_id) in transitions {
         if BTreeSet::contains(
             &guarded_transitions,
@@ -529,6 +539,90 @@ fn collect_sod_policy_facts(
     policy_sod_subjects
 }
 
+fn decision_credit(set: &ExtractedSet, action: &ActionRoot, ty: &str, lc: &str, tr: &str) -> bool {
+    use norn_ir::v2::decision::DecisionBasis;
+    let Some(decl) = v2_creators::is_pure_v2_action(action) else {
+        return false;
+    };
+    let Some(basis) = v2_json_str(decl, "decisionBasis").and_then(DecisionBasis::parse) else {
+        return false;
+    };
+    let Some(ext) = super::action_v2_ext(action) else {
+        return false;
+    };
+    let Ok(raw) = serde_json::to_value(decl).map(crate::v2_ext::exact) else {
+        return false;
+    };
+    if !crate::v2_ext::valid_decision_capability(&raw)
+        || lc != "status"
+        || !prior_approval::has_explicit_execution_grant(set, &action.action_id)
+        || set
+            .policies
+            .iter()
+            .flat_map(|p| &p.separation_of_duties)
+            .any(|rule| match rule {
+                SeparationOfDutiesDecl::IndependentActor { action: id, .. }
+                | SeparationOfDutiesDecl::EmergencyStop { action: id, .. } => {
+                    id == &action.action_id
+                }
+                SeparationOfDutiesDecl::PriorApproval {
+                    action: id,
+                    approval_actions,
+                    ..
+                } => id == &action.action_id || approval_actions.contains(&action.action_id),
+            })
+        || [ext, decl].into_iter().any(|part| {
+            norn_ir::v2::review::EXCLUDED_REVIEW_EFFECTS
+                .iter()
+                .chain(&["review", "stateTransitions", "quantityEffects"])
+                .any(|key| v2_json_get(part, key).is_some())
+        })
+        || action
+            .writes
+            .iter()
+            .any(|w| w.change != WriteChange::Modified || w.entity_kind != ty)
+    {
+        return false;
+    }
+    let [write] = v2_json_array(decl, "writes") else {
+        return false;
+    };
+    let Some(state) = v2_json_get(write, "rule").and_then(super::v2_written_enum_state) else {
+        return false;
+    };
+    let Some(obj) = set.object_types.get(ty) else {
+        return false;
+    };
+    let Some(life) = effective_object_lifecycles(set, obj)
+        .into_iter()
+        .find(|l| l.property.as_str() == lc)
+    else {
+        return false;
+    };
+    if !life
+        .transitions
+        .iter()
+        .any(|t| t.id.as_str() == tr && t.to == state)
+    {
+        return false;
+    }
+    match basis {
+        DecisionBasis::CompanyMandate | DecisionBasis::BranchMandate => true,
+        DecisionBasis::RecordObservation => {
+            state == "recorded"
+                && crate::v2_ext::observation_only(&raw)
+                && life.initial.len() == 1
+                && life.transitions.len() == 1
+                && life
+                    .transitions
+                    .iter()
+                    .all(|t| t.from == life.initial && !t.from.contains(&t.to))
+                && life.terminal.iter().any(|end| end == state)
+                && !emergency_stop::policy_resource_props(set, ty).contains(lc)
+        }
+    }
+}
+
 fn sod_reachability_program() -> Program {
     Program {
         version: norn_datalog::Version::V1,
@@ -540,6 +634,7 @@ fn sod_reachability_program() -> Program {
             pred("action_independent", 1, RelationKind::Input),
             pred("action_has_sod", 2, RelationKind::Input),
             pred("action_transition_sod", 4, RelationKind::Input),
+            pred("decision_basis", 4, RelationKind::Input),
             pred("action_prior_approval", 4, RelationKind::Input),
             pred("action_emergency_stop", 4, RelationKind::Input),
             pred("authority_restore", 3, RelationKind::Input),
@@ -579,6 +674,7 @@ fn sod_reachability_rules() -> Vec<Rule> {
                 Literal::Negative(atom("action_has_sod", &["A", "T"])),
                 Literal::Negative(atom("action_transition_sod", &["A", "T", "L", "Tr"])),
                 Literal::Negative(atom("action_prior_approval", &["A", "T", "L", "Tr"])),
+                Literal::Negative(atom("decision_basis", &["A", "T", "L", "Tr"])),
                 Literal::Negative(atom("action_emergency_stop", &["A", "T", "L", "Tr"])),
             ],
         },
@@ -622,6 +718,7 @@ fn sod_reachability_rules() -> Vec<Rule> {
                 Literal::Negative(atom("action_independent", &["A"])),
                 Literal::Negative(atom("action_transition_sod", &["A", "T", "L", "Tr"])),
                 Literal::Negative(atom("action_prior_approval", &["A", "T", "L", "Tr"])),
+                Literal::Negative(atom("decision_basis", &["A", "T", "L", "Tr"])),
                 Literal::Negative(atom("action_emergency_stop", &["A", "T", "L", "Tr"])),
                 Literal::Negative(atom("rule_has_sod", &["RuleKey", "A", "T"])),
                 Literal::Negative(atom("uses_receipt", &["A"])),

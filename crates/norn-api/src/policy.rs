@@ -469,6 +469,45 @@ impl PolicyEngine {
 }
 
 impl Authorizer for PolicyEngine {
+    fn verifies_mandate(&self, actor: &str, evidence: &norn_ir::RuntimeObject) -> bool {
+        let Some(caller) = current_actor(actor) else {
+            return false;
+        };
+        let matches_claim = |key: &str| {
+            matches!(
+                (evidence.get(key),caller.attributes.get(key)),
+                (Some(norn_ir::RuntimeValue::String(expected)),Some(AttrValue::String(actual)))
+                    if !expected.trim().is_empty() && expected == actual
+            )
+        };
+        caller.actor_kind == ActorKind::User
+            && matches!(
+                caller.auth_method.as_deref(),
+                Some("password" | "magic_link" | "oauth")
+            )
+            && [
+                "mandate_org",
+                "mandate_env",
+                "mandate_type",
+                "mandate_id",
+                "mandate_version",
+                "mandate_action",
+                "company_id",
+            ]
+            .into_iter()
+            .all(matches_claim)
+            && match evidence.get("decisionBasis") {
+                Some(norn_ir::RuntimeValue::String(kind)) if kind == "branchMandate" => {
+                    matches_claim("branch_id")
+                }
+                Some(norn_ir::RuntimeValue::String(kind)) if kind == "companyMandate" => {
+                    !caller.attributes.contains_key("branch_id")
+                        && !evidence.contains_key("branch_id")
+                }
+                _ => false,
+            }
+    }
+
     fn with_timer_principal(
         &self,
         deliver: &mut dyn FnMut() -> Result<(), Refusal>,
@@ -721,6 +760,44 @@ mod caller_kind_tests {
     use crate::principal::AttrValue;
     use norn_kernel::authz::ActorKind;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn mandate_claims_must_match_every_dimension() {
+        use crate::authz::Authorizer;
+        use norn_ir::RuntimeValue;
+        let engine = super::PolicyEngine::new();
+        let mut actor = LocalActor::new("user:1", vec!["owner".into()]).with_auth_method("oauth");
+        let mut evidence = norn_ir::RuntimeObject::from([(
+            "decisionBasis".into(),
+            RuntimeValue::String("branchMandate".into()),
+        )]);
+        for key in [
+            "mandate_org",
+            "mandate_env",
+            "mandate_type",
+            "mandate_id",
+            "mandate_version",
+            "mandate_action",
+            "company_id",
+            "branch_id",
+        ] {
+            actor
+                .attributes
+                .insert(key.into(), AttrValue::String(key.into()));
+            evidence.insert(key.into(), RuntimeValue::String(key.into()));
+        }
+        let authorized = |actor: &LocalActor, evidence: &norn_ir::RuntimeObject| {
+            super::with_actor(Some(actor), || engine.verifies_mandate("user:1", evidence))
+        };
+        assert!(authorized(&actor, &evidence));
+        for key in actor.attributes.keys() {
+            let mut mismatch = evidence.clone();
+            mismatch.insert(key.clone(), RuntimeValue::String("other".into()));
+            assert!(!authorized(&actor, &mismatch));
+        }
+        actor.attributes.clear();
+        assert!(!authorized(&actor, &evidence));
+    }
 
     #[test]
     fn verified_service_actor_stays_service_in_action_policy_context() {

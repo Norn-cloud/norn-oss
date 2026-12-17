@@ -279,7 +279,7 @@ export interface ReceiptSpec<B = unknown> {
   readonly resultBindings?: Readonly<Record<string, string>>
 }
 
-/** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `review`. */
+/** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `decisionBasis`, `review`. */
 export interface ActionDef<Id extends string = string, In = unknown, C = unknown, Pi = unknown, Pr = unknown> {
   readonly kind: "action"
   readonly actionId: Id
@@ -294,6 +294,7 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly timers: ReadonlyArray<Timer<Pi & Pr>>
   readonly acceptReceipt: ReceiptSpec<C & Pi & Pr> | null
   readonly ownedRows: RowWrites<C & Pi & Pr>
+  readonly decisionBasis?: "companyMandate" | "branchMandate" | "recordObservation"
   readonly review?: ReviewSpec<In, C & Pi & Pr>
   readonly confidentialOutcome: ReadonlyArray<string>
 }
@@ -523,6 +524,7 @@ export const Define = {
       readonly acceptReceipt?: ReceiptSpec<C & Pi & Pr>
       readonly ownedRows?: RowWrites<C & Pi & Pr>
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
+      readonly decisionBasis?: NonNullable<ActionDef["decisionBasis"]>
       readonly review?: ReviewSpec<NoInfer<In>, NoInfer<C & Pi & Pr>>
       readonly confidentialOutcome?: ReadonlyArray<string>
     },
@@ -540,6 +542,7 @@ export const Define = {
     timers: spec.timers ?? [],
     acceptReceipt: spec.acceptReceipt ?? null,
     ownedRows: spec.ownedRows ?? {},
+    ...(spec.decisionBasis === undefined ? {} : { decisionBasis: spec.decisionBasis }),
     ...(spec.review === undefined ? {} : { review: spec.review }),
     confidentialOutcome: spec.confidentialOutcome ?? [],
   }),

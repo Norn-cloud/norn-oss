@@ -19,9 +19,10 @@ use super::model::{
 use super::syntax::{Namespace, Record, Scope, is_core_identifier, is_dotted_id, is_member_id};
 use crate::compiler::types::CompileError;
 
-const ACTION_MEMBERS: [&str; 15] = [
+const ACTION_MEMBERS: [&str; 16] = [
     "id",
     "review",
+    "decisionBasis",
     "ownedRows",
     "consumes",
     "pins",
@@ -167,7 +168,21 @@ pub(super) fn action(
         distinct_from,
         confidential_outcome,
         review: None,
+        decision_basis: record
+            .get("decisionBasis")
+            .map(|node| {
+                let name = scope.string(node)?;
+                norn_ir::v2::decision::DecisionBasis::parse(name)
+                    .ok_or_else(|| name_error(node, name))
+            })
+            .transpose()?,
     };
+    if decl.decision_basis.is_some() {
+        decl.system_params.insert(
+            norn_ir::v2::decision::DECISION_CAPABILITY.into(),
+            CoreType::Bool,
+        );
+    }
     decl.review = super::dx_review::review(scope, registry, &record, &decl)?;
     Ok((action_id, decl, finished.cores))
 }

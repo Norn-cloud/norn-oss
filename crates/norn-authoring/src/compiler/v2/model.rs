@@ -214,6 +214,8 @@ pub struct ActionDecl {
     pub confidential_outcome: Vec<MarkingId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<norn_ir::v2::review::ReviewMapping>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_basis: Option<norn_ir::v2::decision::DecisionBasis>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

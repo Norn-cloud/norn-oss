@@ -59,6 +59,10 @@ pub struct AutomationGrantRequest<'a> {
 }
 
 pub trait Authorizer: Send + Sync {
+    fn verifies_mandate(&self, _actor: &str, _evidence: &norn_ir::RuntimeObject) -> bool {
+        false
+    }
+
     fn with_timer_principal(
         &self,
         deliver: &mut dyn FnMut() -> Result<(), Refusal>,
@@ -165,6 +169,10 @@ pub struct KernelAuthorizer<'a>(
 );
 
 impl norn_kernel::ActionAuthorizer for KernelAuthorizer<'_> {
+    fn verifies_mandate(&self, actor: &str, evidence: &norn_ir::RuntimeObject) -> bool {
+        self.0.verifies_mandate(actor, evidence)
+    }
+
     fn v2_policy(&self) -> Option<&norn_kernel::action_commit::v2_exec::V2Policy> {
         self.2
     }

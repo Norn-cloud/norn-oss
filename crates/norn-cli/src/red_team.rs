@@ -456,6 +456,137 @@ mod tests {
         Ok(())
     }
 
+    fn fixture_envelopes(path: &str, src: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let v2::Outcome::Ok(out) = v2::compile_source(path, src, &v2::Options::default())? else {
+            return Err(format!("{path} failed to compile").into());
+        };
+        let opts = EnvelopeOptions {
+            scope: [
+                ("orgId".into(), "org_demo".into()),
+                ("environmentId".into(), "dev".into()),
+            ]
+            .into(),
+            source_path: path.into(),
+            ..EnvelopeOptions::default()
+        };
+        Ok(serde_json::to_string(&v2::envelopes(&out, &opts)?)?)
+    }
+
+    #[test]
+    fn decision_basis_requires_pins_and_limits_recording_effects()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let direct = include_str!("../tests/fixtures/decision_basis.ts.txt");
+        let routine = direct
+            .replace("branchMandate", "recordObservation")
+            .replace(", mandate: Mandate", "");
+        for (src, want) in [
+            (direct.to_owned(), true),
+            (routine.clone(), true),
+            (direct.replace(", mandate: Mandate", ""), false),
+            (
+                direct.replace(r#"decisionBasis: "branchMandate", "#, ""),
+                false,
+            ),
+            (routine.replace("recorded", "approved"), false),
+            (
+                routine
+                    .replace(
+                        r#"id: "finish","#,
+                        r#"id: "finish", input: { code: Entry.properties.company_id },"#,
+                    )
+                    .replace(
+                        r#"ctx.entry.status !== "pending""#,
+                        r#"ctx.entry.status !== "pending" || ctx.input.code === "yes""#,
+                    ),
+                false,
+            ),
+            (
+                routine.replace(
+                    r#"status: "recorded""#,
+                    r#"status: "recorded", company_id: "other""#,
+                ),
+                false,
+            ),
+        ] {
+            let envs = fixture_envelopes("basis.ts", &src)?;
+            let (report, ok) = check_with_red_team(&envs, "{}")?;
+            assert_eq!(ok, want, "{report}");
+            if want {
+                let stripped =
+                    envs.replace(norn_ir::v2::decision::DECISION_CAPABILITY, "__norn_unused");
+                assert_ne!(envs, stripped);
+                let (report, admitted) = check_with_red_team(&stripped, "{}")?;
+                assert!(!admitted && report.contains("decisionBasis"), "{report}");
+            }
+            if !ok {
+                assert!(
+                    report.contains("decisionBasis")
+                        || report.contains("self_ratifiable_transition"),
+                    "{report}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reopening_requires_a_fresh_revision_and_independent_approval()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut parts =
+            include_str!("../tests/fixtures/sod_typed_cases.ts.txt").split("===CASE===");
+        let template = parts.next().ok_or("template")?;
+        let policy = parts
+            .next()
+            .and_then(|s| s.split_once("||"))
+            .ok_or("policy")?
+            .1;
+        let base = template.replace("__SOD__", policy.trim())
+            .replace("properties: { created_by:", "properties: { revision: T.int({ lo: 0, hi: 1000000 }), created_by:")
+            .replace("created_by: ctx.actor.id", "revision: 0, created_by: ctx.actor.id")
+            .replace("immutableTerms:", r#"cycleField: "revision", immutableTerms:"#)
+            .replace("export const desk", r#"export const reopen = Norn.action(d, { id: "reopen", pins: { r: Req }, refusal: [badState], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.r.status !== "approved", badState)], write: { r: { status: "pending", revision: ctx.r.revision + 1 } } }) })
+export const desk"#);
+        let editing = base
+            .replace(
+                r#""pending", "approved""#,
+                r#""pending", "editing", "approved""#,
+            )
+            .replace(
+                r#"status: "pending", revision:"#,
+                r#"status: "editing", revision:"#,
+            )
+            .replacen(
+                r#"ctx.r.status !== "pending""#,
+                r#"ctx.r.status !== "pending" && ctx.r.status !== "editing""#,
+                1,
+            );
+        for (src, allowed) in [
+            (base.clone(), true),
+            (editing.clone(), true),
+            (
+                editing.replace("ctx.r.revision + 1", "ctx.r.revision"),
+                false,
+            ),
+            (base.replace("ctx.r.revision + 1", "ctx.r.revision"), false),
+            (base.replace(r#"cycleField: "revision", "#, ""), false),
+            (
+                base.replace(
+                    r#"status: "pending", revision:"#,
+                    r#"status: "pending", amount: 12, revision:"#,
+                ),
+                false,
+            ),
+        ] {
+            let envs = fixture_envelopes("revision.ts", &src)?;
+            let (report, admitted) = check_with_red_team(&envs, "{}")?;
+            assert_eq!(admitted, allowed, "{report}");
+            if !allowed {
+                assert!(report.contains("self_ratifiable_transition"), "{report}");
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn strict_anchoring_requires_a_complete_analysis_and_accepts_empty_findings() {
         let complete = CommandOutput::ok(
@@ -499,18 +630,11 @@ mod tests {
         });
         let mut it = include_str!("../tests/fixtures/sod_typed_cases.ts.txt").split("===CASE===");
         let tmpl = it.next().ok_or("tmpl")?;
-        let mut opts = EnvelopeOptions::default();
-        opts.scope.insert("orgId".into(), "org_demo".into());
-        opts.scope.insert("environmentId".into(), "dev".into());
         for i in [1usize, 2, 3] {
             let mut seg = it.next().ok_or("case")?.trim().splitn(3, '|');
             let (want, msg) = (seg.next() == Some("1"), seg.next().ok_or("m")?);
             let src = tmpl.replace("__SOD__", seg.next().ok_or("s")?);
-            let res = v2::compile_source("sod.ts", &src, &v2::Options::default())?;
-            let v2::Outcome::Ok(out) = res else {
-                return Err("compile".into());
-            };
-            let envs = serde_json::to_string(&v2::envelopes(&out, &opts)?)?;
+            let envs = fixture_envelopes("sod.ts", &src)?;
             let (rep, ok) = check_with_red_team(&envs, "{}")?;
             assert!(ok == want && rep.contains(msg), "{i}: {rep}");
             assert!(!want || envs.contains(r#""requesterField":"created_by""#));
