@@ -252,7 +252,7 @@ pub fn check_v2_commit<H: CellHost + ?Sized>(
     check_v2_commit_with_declassify(plan, &LabelSet::default())
 }
 
-pub(crate) fn check_v2_commit_with_declassify<H: CellHost + ?Sized>(
+pub fn check_v2_commit_with_declassify<H: CellHost + ?Sized>(
     plan: &V2CommitPlan<'_, H>,
     declassify: &LabelSet,
 ) -> Result<V2Admitted, V2Stop<H::Error>> {

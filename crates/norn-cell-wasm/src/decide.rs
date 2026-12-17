@@ -8,7 +8,9 @@ use norn_ir::{MarkingId, ObjectTypeName, RefusalReason, RuntimeObject, RuntimeVa
 use norn_kernel::action_commit::v2_claims::{
     ClaimRead, ClaimSnapshotState, bind_claims, claim_delta_digest,
 };
-use norn_kernel::action_commit::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, check_v2_commit};
+use norn_kernel::action_commit::v2_commit::{
+    V2Admitted, V2CommitPlan, V2Stop, check_v2_commit_with_declassify,
+};
 use norn_kernel::action_commit::v2_exec::claim_key;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallAttribution, ActionCallRecord, ActionDerivedValue, CellHost,
@@ -274,7 +276,11 @@ fn run<H: CellHost + ?Sized>(
         laws: &[],
         now_ms: ctx.now_ms,
     };
-    let admitted = check_v2_commit(&plan).map_err(|stop| {
+    let grants = ctx
+        .defs
+        .release_authority(&msg.action_id, &ctx.principal.roles)
+        .map_err(|_error| internal())?;
+    let admitted = check_v2_commit_with_declassify(&plan, &grants).map_err(|stop| {
         let refusal = Box::new(refuse(stop.refusal()));
         match stop {
             V2Stop::Unauthorized(code) => unauthorized(code).into(),
