@@ -34,7 +34,7 @@ Use `client.intent(actionId, input, { idempotencyKey, trace, definitionsVersion 
 to fix the body and key across retries. Omit the key to mint a new one. Client,
 per-call, and `client.pinned(version)` pins refuse writes with `defs.stale` when
 the cell has moved to other definitions. A catalog served from a different
-version reads as `stale`. Run `norn dev` or `norn-ts dev` locally.
+version reads as `stale`. Run `norn dev` for an ephemeral loopback cell or `norn serve` for durable local hosting.
 
 `client.call` validates `receipt | pending | refused` against the wire contract.
 A missing or unreadable answer throws `NornUnavailable`, and a malformed success

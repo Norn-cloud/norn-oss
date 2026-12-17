@@ -129,6 +129,8 @@ struct DeclassifyWire {
     #[serde(default)]
     rules: BTreeMap<String, Vec<MarkingId>>,
     #[serde(default)]
+    grants: BTreeMap<String, BTreeMap<String, Vec<MarkingId>>>,
+    #[serde(default)]
     endorse_granted: bool,
 }
 
@@ -311,6 +313,7 @@ pub struct Definitions {
     pub types: BTreeMap<(ObjectTypeName, String), CoreType>,
     pub catalog: LabelCatalog,
     pub declassify: BTreeMap<String, LabelSet>,
+    declassify_grants: BTreeMap<String, BTreeMap<String, Vec<MarkingId>>>,
     pub endorse_granted: bool,
     pub authz: AuthzKeys,
     pub scope: BTreeMap<String, String>,
@@ -318,6 +321,20 @@ pub struct Definitions {
 }
 
 impl Definitions {
+    pub(crate) fn release_authority(
+        &self,
+        action: &str,
+        roles: &[String],
+    ) -> Result<LabelSet, DefsError> {
+        let Some(grants) = self.declassify_grants.get(action) else {
+            return Ok(LabelSet::default());
+        };
+        let ids = roles.iter().filter_map(|role| grants.get(role)).flatten();
+        self.catalog
+            .label(ids)
+            .map_err(|e| error("declassify grant", format!("{e:?}")))
+    }
+
     pub fn from_json(text: &str) -> Result<Self, DefsError> {
         let wire: Wire = serde_json::from_str(text).map_err(|e| error("definitions", e))?;
         let catalog = LabelCatalog::new(&wire.markings);
@@ -362,6 +379,7 @@ impl Definitions {
             types,
             catalog,
             declassify,
+            declassify_grants: wire.declassify.grants,
             endorse_granted: wire.declassify.endorse_granted,
             authz: wire.authz,
             scope: wire.scope,

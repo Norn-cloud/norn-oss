@@ -14,20 +14,15 @@ import {
 import { defaultCargoTargetDir, ensureNextest, prepareInterop, withNativeCache } from "./task-env.ts"
 
 const CANONICAL_PKGS = ["norn-canonical", "norn-ir", "norn-checker", "norn-ui-checker"] as const
-const DATAFUSION_PKGS = ["norn-olap-datafusion", "norn-cell", "norn-cell-do"] as const
+const DATAFUSION_PKGS = ["norn-olap-datafusion", "norn-api", "norn-cell"] as const
 
 const DATAFUSION_INPUTS = [
   "crates/norn-olap-datafusion/",
+  "crates/norn-api/src/host/definition_cache.rs",
+  "crates/norn-api/src/view_routes.rs",
+  "crates/norn-api/Cargo.toml",
   "crates/norn-cell/src/analytics/",
   "crates/norn-cell/Cargo.toml",
-  "crates/norn-cell-do/src/olap.rs",
-  "crates/norn-cell-do/src/olap/",
-  "crates/norn-cell-do/src/olapd.rs",
-  "crates/norn-cell-do/src/olapd/",
-  "crates/norn-cell-do/src/bin/norn-olapd.rs",
-  "crates/norn-cell-do/src/analytics.rs",
-  "crates/norn-cell-do/src/lib.rs",
-  "crates/norn-cell-do/Cargo.toml",
   "Cargo.toml",
   "Cargo.lock",
   "scripts/ci/features.ts",

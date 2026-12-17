@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+mode=${1:-check}
+source_dir=$(cd "$(dirname "$0")/../exact" && pwd)
+home=${EXACT_PREVIEW_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/norn/exact-studio-preview}
+case "$mode" in
+  live|ui|pack)
+    [[ "$home" == /* ]] || { echo "Use an absolute EXACT_PREVIEW_HOME" >&2; exit 2; }
+    mkdir -p "$home"
+    db=${SCREEN_DB:-$home/screens.sqlite}
+    if [[ "$mode" == live ]]; then
+      if [[ ! -f "$home/current" ]] || ! read -r active < "$home/current" ||
+          [[ ! "$active" =~ ^build\.[a-zA-Z0-9]+$ || ! -f "$home/$active/ui.js" || ! -d "$home/$active/definitions" ]]; then
+        echo "Run bun run pack:preview on a build host and install the preview directory first." >&2
+        exit 1
+      fi
+      exec bun "$home/$active/ui.js" live "$home" "$db" "$source_dir"
+    elif [[ "$mode" == ui ]]; then
+      cli="$source_dir/../scripts/exact-ui.ts"
+      shift
+      case "${1:-}" in
+        check|preview) [[ $# == 2 ]] && exec bun "$cli" "$1" "$2" ;;
+        enable-cell)
+          [[ $# == 1 ]] || exit 2
+          fixture="$source_dir/cash-desk.norn.ts"
+          norn check --source "$fixture" --org local --env dev --format compact
+          orders="$source_dir/purchasing.norn.ts"
+          norn check --source "$orders" --org local --env dev --format compact
+          install -D -m 600 "$fixture" "$home/cell/cash-desk.ts"
+          scope="$home/cell/purchasing-v2"
+          if [[ -f "$scope/purchasing.ts" ]] && ! cmp -s "$orders" "$scope/purchasing.ts"; then
+            echo "Purchasing definition changed. Migrate the local cell before enabling it." >&2
+            exit 1
+          fi
+          install -D -m 600 "$orders" "$scope/purchasing.ts"
+          if [[ ! -f "$scope/ready" ]]; then
+            bun "$cli" seed-orders "$scope"
+            touch "$scope/ready"
+          fi
+          exit 0 ;;
+        source) [[ $# == 2 ]] && exec bun "$cli" source "$2" "$db" ;;
+        inspect|verify) [[ $# == 1 ]] && exec bun "$cli" "$1" "$db" ;;
+        apply|merge|recover|follow) [[ $# == 3 ]] && exec bun "$cli" "$1" "$2" "$db" "$3" ;;
+      esac
+      echo "Usage: $0 ui check FILE | preview FILE | enable-cell | source ID | inspect | verify | apply FILE REV | merge FILE REV | recover FILE REV | follow FILE REV" >&2
+      exit 2
+    fi
+    ;;
+esac
+case "$mode" in
+  release)
+    output="$PWD/dist/exact"
+    origin=${EXACT_STUDIO_ORIGIN:?Set EXACT_STUDIO_ORIGIN to your HTTPS host}
+    export EXACT_STUDIO_ORIGIN="$origin"
+    [[ $origin =~ ^https://[a-z0-9.-]+$ ]] || { echo "Expected a bare HTTPS origin" >&2; exit 2; }
+    ;;
+  stage|pack|prepare-native|dev|check|proof) ;;
+  attach-android)
+
+    id=${2:?Pass the installed Exact development package id}
+    port=${EXACT_PORT:-8766}
+    [[ "$id" =~ ^[a-zA-Z][a-zA-Z0-9_.]+$ && "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || exit 2
+    curl -fsS --max-time 5 "http://127.0.0.1:$port/exact.json" | bun -e '
+      const plan = await Bun.stdin.json()
+      if (plan.exact !== 1 || plan.status === "failed") throw Error(plan.message || "Expected an Exact dev server")
+    '
+    if [[ ${EXACT_LOCAL_PREVIEW:-0} == 1 ]]; then adb reverse tcp:8765 tcp:8765; fi
+    adb reverse "tcp:$port" "tcp:$port"
+    exec adb shell am start -W -S -n "$id/dev.exact.app.DevLoop" --es x_dev_plan "http://127.0.0.1:$port/"
+    ;;
+  *) echo "Usage: $0 [stage|pack|live|ui|prepare-native|dev [--ios|--android]|attach-android PACKAGE|check|proof]" >&2; exit 2 ;;
+esac
+checkout=$(cd "${EXACT_CHECKOUT:?Set EXACT_CHECKOUT to the expo/exact checkout}" && pwd)
+revision=bd65cc14719c60eec5823098dd8f2d532248ff55
+if [[ $(git -C "$checkout" rev-parse HEAD) != "$revision" ]]; then
+  echo "Expected expo/exact at $revision" >&2
+  exit 1
+fi
+parent=${XDG_CACHE_HOME:-$HOME/.cache}/norn
+mkdir -p "$parent"
+cd "$checkout"
+if [[ "$mode" == prepare-native ]]; then
+
+  bun -e '
+    import { WEB_TOOLCHAIN, webToolchainEnv } from "./scripts/cargo-check.mjs"
+    import { HERMES_INSTALLER, hermesBundle } from "./scripts/app.mjs"
+    function run(cmd) {
+      const result = Bun.spawnSync(cmd, { stdout: "inherit", stderr: "inherit" })
+      if (!result.success) throw Error(cmd.join(" ") + " failed")
+    }
+    const installed = Bun.spawnSync(["rustup", "component", "list", "--installed", "--toolchain", WEB_TOOLCHAIN])
+    const components = installed.stdout.toString().split("\n")
+    if (!installed.success || !components.includes("rust-src") || !components.some(c => c.startsWith("llvm-tools"))) {
+      run(["rustup", "toolchain", "install", WEB_TOOLCHAIN, "--profile", "minimal", "--component", "rust-src", "--component", "llvm-tools"])
+    }
+    webToolchainEnv(process.env, { recheck: true })
+    const bundle = hermesBundle()
+    if (!bundle.installed) run(["cargo", "run", "--locked", "--manifest-path", HERMES_INSTALLER, "--", "--target", bundle.target])
+    if (!hermesBundle().installed) throw Error("Missing pinned Hermes bundle")
+  '
+  exit 0
+fi
+if [[ "$mode" == dev || "$mode" == pack || "$mode" == stage ]]; then
+  shift
+  export EXACT_PORT=${EXACT_PORT:-8766}
+
+  bundle_id=${EXACT_STUDIO_ID:-org.example.norn.studio}
+  key=$(bun -e 'console.log(Bun.hash(JSON.stringify(process.argv.slice(1))).toString(16))' "$source_dir" "$checkout" "$revision" "$bundle_id" "$mode" "${EXACT_LOCAL_PREVIEW:-0}" "${EXACT_STUDIO_ORIGIN:-}")
+  work="${XDG_CACHE_HOME:-$HOME/.cache}/norn/exact/$key"
+  mkdir -p "$work"
+else
+  work=$(mktemp -d "$parent/norn-studio.XXXXXXXX")
+  trap 'rm -rf -- "$work"' EXIT
+fi
+if [[ ! -f "$work/norn-studio/app.json" ]]; then
+  identity=()
+  if [[ "$mode" == dev || "$mode" == pack ]]; then identity=(--bundle-id "$bundle_id"); fi
+  bun scripts/exact.mjs new "$work/norn-studio" --name "Norn Studio" "${identity[@]}"
+fi
+cd "$work/norn-studio"
+cp "$source_dir/app.test.contract" .
+bun "$source_dir/../scripts/exact-strings.ts" "$PWD"
+maps=()
+if [[ $mode == stage || $mode == pack || $mode == proof || $mode == check || ( $mode == dev && ${EXACT_LOCAL_PREVIEW:-0} == 1 ) ]]; then
+  maps=(--include-samples)
+fi
+bun "$source_dir/../scripts/open-screen.ts" --emit-overview "$PWD" "${maps[@]}"
+mkdir -p assets
+for family in geist geist-mono manrope; do
+  package="$source_dir/../node_modules/@fontsource-variable/$family"
+  cp "$package/files/$family-latin-wght-normal.woff2" "assets/$family.woff2"
+  cp "$package/LICENSE" "assets/$family-LICENSE.txt"
+done
+cp "$source_dir/../public/favicon-48.png" assets/norn.png
+cp "$source_dir"/marks/*.svg assets/
+
+bun -e '
+    import { watch, copyFileSync, renameSync, unlinkSync, existsSync, readFileSync, writeFileSync } from "node:fs"
+    import { join } from "node:path"
+    const [mode, dir, ...args] = process.argv.slice(1)
+    const files = args.slice(0, args.indexOf("--"))
+    const flags = args.slice(files.length + 1)
+    function sync(file) {
+      if (file === "app.contract" || file.endsWith(".norn.ts")) {
+        const flags = process.env.EXACT_LOCAL_PREVIEW === "1" ? ["--include-samples"] : []
+        const check = Bun.spawnSync(["bun",join(dir,"../scripts/open-screen.ts"),"--emit-overview",process.cwd(),...flags])
+        if (check.exitCode !== 0) throw Error(check.stderr.toString() || "Interface refused")
+        return
+      }
+      const source = join(dir, file === "exact.ts" ? "../src/lib/exact.ts" : file)
+      if (!existsSync(source)) throw Error("Missing Studio source: " + file)
+      const tmp = "." + file + ".tmp"
+      if (file === "app.ts" && (mode === "stage" || mode === "pack" || mode === "proof" || mode === "check" || (mode === "dev" && process.env.EXACT_LOCAL_PREVIEW === "1"))) {
+        const app = readFileSync(source, "utf8")
+        const live = "net.fetch https://studio.example.invalid"
+        if (app.split(live).length !== 2) throw Error("Unexpected Studio grant")
+        writeFileSync(tmp, app.replace(live, "net.fetch http://127.0.0.1:8765"))
+      } else if (file === "app.ts" && process.env.EXACT_STUDIO_ORIGIN) {
+        const parsed = new URL(process.env.EXACT_STUDIO_ORIGIN)
+        if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.username || parsed.password) {
+          throw Error("EXACT_STUDIO_ORIGIN must be a bare http(s) origin")
+        }
+        const origin = parsed.origin
+        const app = readFileSync(source, "utf8")
+        const live = "https://studio.example.invalid"
+        if (!app.includes(live)) throw Error("Unexpected Studio origin")
+        writeFileSync(tmp, app.split(live).join(origin))
+      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts") {
+        writeFileSync(tmp, readFileSync(source, "utf8").replace("../src/lib/exact.ts", "./exact.ts"))
+      } else {
+        copyFileSync(source, tmp)
+      }
+      if (existsSync(file) && readFileSync(tmp).equals(readFileSync(file))) {
+        unlinkSync(tmp)
+      } else {
+        renameSync(tmp, file)
+      }
+    }
+    sync("exact.ts")
+    for (const file of files) sync(file)
+    if (mode !== "dev") process.exit(0)
+    const timers = new Map()
+    function changed(file) {
+      clearTimeout(timers.get(file))
+      timers.set(file, setTimeout(() => {
+        timers.delete(file)
+        try { sync(file) } catch (error) { console.error(error.message) }
+      }, 40))
+    }
+    const numbers = watch(join(dir, "../src/lib"), (_, file) => {
+      if (file === "exact.ts") changed(file)
+    })
+    const pack = watch(join(dir,"../../../packs/studio-ui/exact"), () => changed("app.contract"))
+    const definitions = watch(join(dir, "../scripts"), (_, file) => {
+      if (file && (file.endsWith("-admission.ts") || file === "open-screen.ts")) changed("app.contract")
+    })
+    const watcher = watch(dir, (_, file) => {
+      if (["ontology.ts","navigation.ts","cardinality.ts","bindings.ts"].includes(file)) changed("app.contract")
+      if (file && (files.includes(file) || file === "app.contract" || file.endsWith(".norn.ts"))) changed(file)
+    })
+    const web = Bun.spawn(["bun", "exact.mjs", "web", "--port", process.env.EXACT_PORT, ...flags], { stdout: "inherit", stderr: "inherit" })
+    for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => web.kill())
+    const status = await web.exited
+    pack.close()
+    definitions.close()
+    watcher.close()
+    numbers.close()
+    process.exitCode = status
+' "$mode" "$source_dir" registry.contract app.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
+if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
+if [[ "$mode" == dev ]]; then exit 0; fi
+if [[ "$mode" == pack ]]; then
+
+  generation=$(mktemp -d "$home/build.XXXXXXXX")
+  trap 'rm -rf -- "$generation"' EXIT
+  reader=$checkout/target/debug/exact-web-js
+  (cd "$checkout" && cargo build --locked -p exact-web-js -p contract)
+  export EXACT_WEB_COMPILER="$reader"
+  bun "$checkout/host/web-js/build.mjs" "$PWD" --dev --out "$generation/dist"
+  test -s "$generation/dist/.gen/dev-design.json"
+  mkdir -p "$generation/source" "$generation/contract/cli"
+
+  cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
+  cp -R assets strings "$generation/source/"
+  cp app.contract registry.contract app.forma app.json "$generation/source/"
+  cp "$reader" "$generation/reader"
+  EXACT_ROOT="$generation" "$generation/reader" design "$generation/source/app.contract" - < app.forma >/dev/null
+  if command -v strip >/dev/null; then strip -S "$generation/reader"; fi
+  cp "$checkout/host/web-js/dev-inline.mjs" "$checkout/LICENSE" "$generation/"
+  bun build "$source_dir/../scripts/exact-ui.ts" --target=bun --outfile="$generation/ui.js"
+  pack_dir="$source_dir/../../../packs/studio-ui"
+  mkdir -p "$generation/definitions/studio-ui/exact"
+  cp "$pack_dir/norn.json" "$generation/definitions/studio-ui/"
+  cp "$pack_dir"/exact/*.norn.ts "$generation/definitions/studio-ui/exact/"
+  cp ui-build.json "$source_dir/app.contract" "$source_dir"/*.norn.ts "$source_dir"/*.screen.ts "$generation/definitions/"
+  printf '%s\n' "${generation##*/}" > "$home/.current-$$"
+  mv "$home/.current-$$" "$home/current"
+  trap - EXIT
+  echo "Ready in $home"
+  exit 0
+fi
+bun exact.mjs forma check .
+bun exact.mjs contract types app.contract -o app.contract.d.ts
+if [[ "$mode" == release ]]; then
+  bun "$checkout/host/web-js/build.mjs" "$PWD" --production --out "$work/dist"
+  test -s "$work/dist/index.html"
+  release_parent=$(dirname "$output")
+  mkdir -p "$release_parent"
+  release_stage=$(mktemp -d "$release_parent/.exact-stage.XXXXXXXX")
+  release_backup="$release_parent/.exact-backup.$$"
+  release_has_backup=0
+  cleanup_release() {
+    if (( release_has_backup )) && [[ -e "$release_backup" || -L "$release_backup" ]]; then
+      if [[ ! -e "$output" && ! -L "$output" ]]; then
+        mv "$release_backup" "$output" || true
+      else
+        rm -rf -- "$release_backup"
+      fi
+    fi
+    [[ -z "$release_stage" || ! -d "$release_stage" ]] || rm -rf -- "$release_stage"
+  }
+  trap cleanup_release EXIT
+  cp -a "$work/dist/." "$release_stage/"
+  test -s "$release_stage/index.html"
+  if [[ -e "$output" || -L "$output" ]]; then
+    [[ ! -e "$release_backup" && ! -L "$release_backup" ]] || { echo "Release backup path already exists" >&2; exit 1; }
+    mv "$output" "$release_backup"
+    release_has_backup=1
+  fi
+  if ! mv "$release_stage" "$output"; then
+    if (( release_has_backup )); then
+      mv "$release_backup" "$output"
+      release_has_backup=0
+    fi
+    echo "Could not promote the staged Exact release" >&2
+    exit 1
+  fi
+  release_stage=""
+  if (( release_has_backup )); then rm -rf -- "$release_backup"; release_has_backup=0; fi
+  trap - EXIT
+  exit 0
+fi
+bun exact.mjs web-build
+case "$mode" in
+  proof) bun "$source_dir/../scripts/check-exact-ui.ts" "$PWD/target/web-dist" ;;
+  check) bun "$source_dir/../scripts/check-exact-ui.ts" "$PWD/target/web-dist" --contract ;;
+esac

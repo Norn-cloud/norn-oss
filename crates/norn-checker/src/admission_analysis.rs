@@ -1,22 +1,186 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use norn_ir::{ArtifactEnvelope, PropertyTypeName};
+use norn_ir::{ArtifactEnvelope, ArtifactPayload, EntityRoot, PropertyTypeName};
 use serde_json::{Value, json};
 
 use crate::entity_scopes::{ScopedViews, scope_key};
 
 fn analyze(
-    _candidates: &[ArtifactEnvelope],
-    _base: &[ArtifactEnvelope],
+    candidates: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
     pool: &[ArtifactEnvelope],
 ) -> Value {
     json!({
         "redTeam": crate::red_team::analyze_red_team(pool).to_json_value(),
+        "anchoring": anchoring_report(candidates, base, pool),
         "governance": {"status": "no_declared_facts"},
         "dependencyMarkings": crate::markings::dependency_markings(pool),
         "ontologyLint": {"format":"norn-checker/ontology-lint@1","count":0,"findings":[]},
         "derivedChecks": []
     })
+}
+
+#[derive(Default)]
+struct Ancestry {
+    parents: BTreeMap<String, Vec<String>>,
+    base_names: BTreeSet<String>,
+    candidate_names: BTreeSet<String>,
+    candidates: Vec<(String, String)>,
+}
+
+fn anchoring_report(
+    candidates: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+    pool: &[ArtifactEnvelope],
+) -> Value {
+    let mut ancestry = Ancestry::default();
+    let mut definitions = BTreeMap::new();
+    let base_ids: BTreeSet<_> = base
+        .iter()
+        .map(|artifact| artifact.artifact_id.as_str())
+        .collect();
+    let candidate_ids: BTreeSet<_> = candidates
+        .iter()
+        .map(|artifact| artifact.artifact_id.as_str())
+        .collect();
+    for artifact in pool {
+        let ArtifactPayload::Entity(payload) = &artifact.payload else {
+            continue;
+        };
+        let Some(entity_version) = payload.0.get("entityVersion").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if entity_version != norn_ir::ENTITY_IR_V2_VERSION {
+            continue;
+        }
+        if let Some(previous) = definitions.insert(&artifact.artifact_id, artifact)
+            && previous != artifact
+        {
+            return json!({
+                "format": "norn-checker/anchoring@1",
+                "status": "unavailable",
+                "error": format!("conflicting entity definitions for {}", artifact.artifact_id),
+                "count": 0,
+                "findings": [],
+            });
+        }
+        let Ok(root) = payload.to_json_value().decode::<EntityRoot>() else {
+            return json!({
+                "format": "norn-checker/anchoring@1",
+                "status": "unavailable",
+                "error": format!("could not decode entity ancestry for {}", artifact.artifact_id),
+                "count": 0,
+                "findings": [],
+            });
+        };
+        let is_base = base_ids.contains(artifact.artifact_id.as_str());
+        match root {
+            EntityRoot::V2(root) => {
+                let name = root.object_type.name.as_str().to_owned();
+                let synthesized_stub = is_synthesized_stub(root.extensions.as_ref());
+                let mut parents: Vec<_> = root
+                    .object_type
+                    .implements
+                    .iter()
+                    .map(|name| name.as_str().to_owned())
+                    .collect();
+                if let Some(parent) = root.object_type.extends {
+                    parents.push(parent.as_str().to_owned());
+                }
+                if is_base && !synthesized_stub {
+                    ancestry.base_names.insert(name.clone());
+                } else if !is_base {
+                    ancestry.candidate_names.insert(name.clone());
+                }
+                if !synthesized_stub {
+                    ancestry.parents.insert(name.clone(), parents);
+                }
+                if !is_base && candidate_ids.contains(artifact.artifact_id.as_str()) {
+                    ancestry
+                        .candidates
+                        .push((artifact.artifact_id.clone(), name));
+                }
+            }
+            EntityRoot::V2Interface(root) => {
+                let name = root.interface.name.as_str().to_owned();
+                let synthesized_stub = is_synthesized_stub(root.extensions.as_ref());
+                if is_base && !synthesized_stub {
+                    ancestry.base_names.insert(name.clone());
+                } else if !is_base && !synthesized_stub {
+                    ancestry.candidate_names.insert(name.clone());
+                }
+                if !synthesized_stub {
+                    ancestry.parents.insert(
+                        name,
+                        root.interface
+                            .extends
+                            .iter()
+                            .map(|name| name.as_str().to_owned())
+                            .collect(),
+                    );
+                }
+            }
+            EntityRoot::V2Extension(_)
+            | EntityRoot::V2PropertyTypes(_)
+            | EntityRoot::V2Markings(_) => {}
+        }
+    }
+
+    complete_anchoring_report(ancestry)
+}
+
+fn complete_anchoring_report(mut ancestry: Ancestry) -> Value {
+    let reachable = reachable_types(&ancestry);
+    ancestry.candidates.sort();
+    let findings: Vec<_> = ancestry.candidates.into_iter()
+        .filter(|(_, object_type)| !reachable.contains(object_type))
+        .map(|(artifact_id, object_type)| json!({
+            "code": "anchoring.domain.unanchored_object",
+            "artifactId": artifact_id,
+            "pointer": "/payload/objectType/implements",
+            "message": format!("domain object type {object_type} has no resolved ancestry into independently admitted base definitions"),
+        })).collect();
+    json!({
+        "format": "norn-checker/anchoring@1",
+        "status": "complete",
+        "count": findings.len(),
+        "findings": findings,
+    })
+}
+
+fn reachable_types(ancestry: &Ancestry) -> BTreeSet<String> {
+    let mut descendants = BTreeMap::<String, Vec<String>>::new();
+    for (child, parents) in &ancestry.parents {
+        for parent in parents {
+            descendants
+                .entry(parent.clone())
+                .or_default()
+                .push(child.clone());
+        }
+    }
+    let mut reachable: BTreeSet<_> = ancestry
+        .base_names
+        .difference(&ancestry.candidate_names)
+        .cloned()
+        .collect();
+    let mut pending: VecDeque<_> = reachable.iter().cloned().collect();
+    while let Some(parent) = pending.pop_front() {
+        for child in descendants.get(&parent).into_iter().flatten() {
+            if reachable.insert(child.clone()) {
+                pending.push_back(child.clone());
+            }
+        }
+    }
+    reachable
+}
+
+fn is_synthesized_stub(extensions: Option<&norn_ir::JsonObject>) -> bool {
+    extensions
+        .and_then(|extensions| extensions.get("norn.v2/1.0.0"))
+        .and_then(|extension| extension.as_object())
+        .and_then(|extension| extension.get("synthesizedStub"))
+        .and_then(norn_ir::JsonValue::as_bool)
+        == Some(true)
 }
 
 #[must_use]
@@ -42,4 +206,151 @@ pub fn scope_reports(
             json!({"scope": artifact.scope, "checks": analyze(&candidates, &installed, &pool)})
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::anchoring_report;
+    use norn_ir::ArtifactEnvelope;
+    use serde_json::{Value, json};
+
+    fn artifact(id: &str, name: &str, payload: &Value) -> ArtifactEnvelope {
+        serde_json::from_value(json!({
+            "irVersion": "0.1",
+            "artifactId": id,
+            "kind": "entity",
+            "namespace": name.split('.').next().unwrap_or("sample"),
+            "name": name.rsplit('.').next().unwrap_or(name),
+            "version": "1.0.0",
+            "lifecycle": "draft",
+            "scope": {"orgId":"org_demo","environmentId":"dev"},
+            "dependencies": [],
+            "provenance": {"source":"authoring_sdk"},
+            "payload": payload,
+        }))
+        .expect("valid synthetic artifact envelope")
+    }
+
+    fn interface(name: &str, extends: &[&str], synthesized_stub: bool) -> ArtifactEnvelope {
+        let mut payload = json!({
+            "entityVersion":"2.0",
+            "interface":{"name":name,"extends":extends},
+        });
+        if synthesized_stub {
+            payload["extensions"] = json!({"norn.v2/1.0.0":{"synthesizedStub":true}});
+        }
+        artifact(&format!("{name}.interface"), name, &payload)
+    }
+
+    fn object(name: &str, implements: &[&str]) -> ArtifactEnvelope {
+        artifact(
+            &format!("{name}.entity"),
+            name,
+            &json!({
+                "entityVersion":"2.0",
+                "objectType":{"name":name,"implements":implements},
+            }),
+        )
+    }
+
+    #[test]
+    fn only_independently_resolved_base_ancestry_anchors_candidate_objects() {
+        let base = interface("core.Party", &[], false);
+        let valid_bridge = interface("sample.Person", &["core.Party"], false);
+        let valid = object("sample.Employee", &["sample.Person"]);
+        let direct = object("sample.Asset", &["core.Party"]);
+        let forged_stub = interface("sample.NonexistentAnchor", &[], true);
+        let forged = object("sample.Unanchored", &["sample.NonexistentAnchor"]);
+        let stripped = interface("sample.MarkerStripped", &[], false);
+        let stripped_forgery = object("sample.MarkerStrippedObject", &["sample.MarkerStripped"]);
+        let base_stub = interface("foundation.Placeholder", &[], true);
+        let base_stub_reference = object("sample.BaseStubReference", &["foundation.Placeholder"]);
+        let base = [base, base_stub];
+        let candidates = [
+            valid_bridge,
+            valid,
+            direct,
+            forged_stub,
+            forged,
+            stripped,
+            stripped_forgery,
+            base_stub_reference,
+        ];
+        let mut pool = base.to_vec();
+        pool.extend(candidates.iter().cloned());
+
+        let report = anchoring_report(&candidates, &base, &pool);
+        assert_eq!(report["status"], "complete");
+        assert_eq!(report["count"], 3);
+        assert_eq!(
+            report["findings"][0]["artifactId"],
+            "sample.BaseStubReference.entity"
+        );
+        assert_eq!(
+            report["findings"][1]["artifactId"],
+            "sample.MarkerStrippedObject.entity"
+        );
+        assert_eq!(
+            report["findings"][2]["artifactId"],
+            "sample.Unanchored.entity"
+        );
+    }
+
+    #[test]
+    fn stub_objects_cannot_bridge_ancestry_or_borrow_another_version() {
+        let root = interface("core.Party", &[], false);
+        let stub = artifact(
+            "core.Stub.entity",
+            "core.Stub",
+            &json!({
+                "entityVersion":"2.0",
+                "objectType":{"name":"core.Stub","implements":["core.Party"]},
+                "extensions":{"norn.v2/1.0.0":{"synthesizedStub":true}},
+            }),
+        );
+        let child = artifact(
+            "sample.Child.entity",
+            "sample.Child",
+            &json!({
+                "entityVersion":"2.0","objectType":{"name":"sample.Child","extends":"core.Stub"},
+            }),
+        );
+        let base = [root, stub];
+        let candidates = [child];
+        let mut pool = base.to_vec();
+        pool.extend(candidates.iter().cloned());
+        assert_eq!(anchoring_report(&candidates, &base, &pool)["count"], 1);
+
+        let mut other = interface("core.Party", &[], true);
+        other.version = "2.0.0".into();
+        let mut conflicting = base.to_vec();
+        conflicting.push(other.clone());
+        pool.push(other);
+        assert_eq!(
+            anchoring_report(&candidates, &conflicting, &pool)["status"],
+            "unavailable"
+        );
+    }
+
+    #[test]
+    fn candidate_shadowing_does_not_replace_a_base_root() {
+        let base = interface("core.Party", &[], false);
+        let shadow = artifact(
+            "sample.Shadow.interface",
+            "core.Party",
+            &json!({
+                "entityVersion":"2.0",
+                "interface":{"name":"core.Party"},
+            }),
+        );
+        let candidate = object("sample.Asset", &["core.Party"]);
+        let base = [base];
+        let candidates = [shadow, candidate];
+        let mut pool = base.to_vec();
+        pool.extend(candidates.iter().cloned());
+
+        let report = anchoring_report(&candidates, &base, &pool);
+        assert_eq!(report["count"], 1);
+        assert_eq!(report["findings"][0]["artifactId"], "sample.Asset.entity");
+    }
 }

@@ -156,11 +156,10 @@ if ((warm_mbx)); then
     (cd "$source_root" && bun scripts/ci/task-env.ts with-checks-cache wasm-target cargo check --locked -p norn-checker-wasm --target wasm32-unknown-unknown)
     # Match the checks producer's feature set and code generation. Metadata
     # from cargo check alone cannot satisfy a native build.
-    (cd "$source_root" && cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host)
+    (cd "$source_root" && cargo build --locked -p norn-cli --bin norn)
     # Seed the three native parity builds. CI still executes every test.
     (cd "$source_root" && bun scripts/ci/task-env.ts with-checks-cache checker cargo test --locked --profile dev -p norn-checker-wasm --test parity --no-run)
     (cd "$source_root" && bun scripts/ci/task-env.ts with-checks-cache cell cargo test --locked --profile dev -p norn-cell-wasm --no-run)
-    (cd "$source_root" && bun scripts/ci/task-env.ts with-checks-cache demo cargo test --locked --profile dev -p norn-cell-do --test suites --no-run)
     if [[ -n \${MBX_REMOTE_URL:-} ]]; then
       export MBX_REMOTE_NAMESPACE="norn-oss-native-2"
     fi

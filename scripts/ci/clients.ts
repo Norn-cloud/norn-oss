@@ -6,7 +6,6 @@ import {
   ScriptError,
   currentEnv,
   currentProcess,
-  isRegularFile,
   readFileBytes,
   runChecked,
   runInherit,
@@ -18,13 +17,13 @@ import {
 } from "./lib/runtime.ts"
 import { defaultCargoTargetDir } from "./task-env.ts"
 
-export function runClientParallelBranches(
+function validateOpenApi(
   upstream: string,
   specPath: string,
   cwd: string,
   env: EnvMap,
 ): Effect.Effect<number, AppError> {
-  const validateSpec = Effect.gen(function* () {
+  return Effect.gen(function* () {
     const venvDir = join(upstream, "openapi-venv")
     const venvPy = join(venvDir, "bin/python")
     if (which("uv", env)) {
@@ -46,15 +45,6 @@ export function runClientParallelBranches(
     }
     return yield* runInherit([venvPy, "-m", "openapi_spec_validator", specPath], { cwd, env })
   })
-
-  const runDemo = env.NORN_DEV_HOST_BIN && isRegularFile(env.NORN_DEV_HOST_BIN)
-    ? runInherit(["bun", "sdks/python/run-demo.ts", join(upstream, "python-client")], { cwd, env })
-    : Effect.succeed(0)
-
-  return Effect.map(
-    Effect.all([runDemo, validateSpec], { concurrency: "unbounded" }),
-    ([demoCode, validatorCode]) => (demoCode !== 0 ? demoCode : validatorCode),
-  )
 }
 
 export function runClients(): Effect.Effect<number, AppError> {
@@ -67,7 +57,6 @@ export function runClients(): Effect.Effect<number, AppError> {
       CI: "true",
       CARGO_TARGET_DIR: defaultCargoTargetDir(cwd, baseEnv),
       NORN_BIN: nornBin,
-      NORN_DEV_HOST_BIN: join(cwd, "target/moon/native/norn-dev-host"),
     }
 
     const irSchema = yield* readFileBytes(join(cwd, "crates/norn-ir/schema/artifact_envelope.schema.json"))
@@ -97,7 +86,7 @@ export function runClients(): Effect.Effect<number, AppError> {
           { cwd: join(cwd, "packages/norn-sdk"), env },
         )
         yield* runInheritChecked(["diff", "-u", "packages/norn-sdk/src/generated/norn-api.ts", apiTsPath], { cwd, env })
-        return yield* runClientParallelBranches(upstream, specPath, cwd, env)
+        return yield* validateOpenApi(upstream, specPath, cwd, env)
       }),
     )
   })

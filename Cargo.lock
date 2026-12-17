@@ -3429,13 +3429,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "norn-cell-do"
-version = "0.1.0"
-dependencies = [
- "norn-api",
-]
-
-[[package]]
 name = "norn-cell-wasm"
 version = "0.1.0"
 dependencies = [

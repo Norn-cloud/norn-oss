@@ -436,10 +436,6 @@
     "fix": "Run `norn setup` (or `bun scripts/dev/fetch-local-runtime.ts`) to fetch prebuilt `norn-checker-abi/2` runtime artifacts and `unset NORN_CHECKER_WASM_PKG` to clear any invalid override before retrying, or build from source from the repository root with `bun crates/norn-checker-wasm/scripts/build-pkg.ts \"$PWD/target/norn-checker-wasm/pkg\"` and `export NORN_CHECKER_WASM_PKG=\"$PWD/target/norn-checker-wasm/pkg\"`."
   },
   {
-    "code": "cli.setup.host_unavailable",
-    "fix": "Run `cargo build --release -p norn-cell-do --bin norn-dev-host` in the Norn repository: for a released CLI, in a clone checked out at the commit `norn --version` prints; in a checkout, in that checkout. Then set NORN_DEV_HOST_BIN to the binary's absolute path, for example `export NORN_DEV_HOST_BIN=\"$PWD/target/release/norn-dev-host\"` from the repository root."
-  },
-  {
     "code": "cli.setup.unpublished",
     "fix": "Run norn init from a repository checkout until a published distribution is available."
   },

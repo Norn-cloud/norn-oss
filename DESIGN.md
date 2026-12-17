@@ -1,3 +1,16 @@
-# Norn Design System
+# Norn UI
 
-`norn-oss` houses the embedded Apache-2.0 Rust core, typed TypeScript authoring toolchain (`tools/norn-ts`), Ring-1 UI checker (`crates/norn-ui-checker`, `WidgetIR`, `W.*`), and generated SDKs (`packages/norn-sdk`, `sdks/`). The full Studio visual design system (`apps/studio/DESIGN.md`) lives in the Studio application repository.
+[Exact Studio](apps/studio/README.md) contains the desktop UI, preview tools and examples.
+Use the [Forma theme](apps/studio/exact/app.forma) for tokens and the
+[component registry](apps/studio/exact/registry.contract) for shared controls.
+
+Keep spaces, pinned apps and declared destinations in the shell. Put records in the page.
+Choose a presentation from the [binding cardinality](apps/studio/exact/cardinality.ts)
+before fetching data. An empty page and a page with three records are both collections.
+Use a list with details, table, gallery, picker or bounded graph for a collection.
+Reserve inline controls for small declared sets.
+
+Derive ontology edges from in-scope declarations. Keep each object's color across views.
+Label the direction of each relationship and attach both ends to visible nodes.
+Keep history, field evidence and mapping definitions distinct. Missing evidence cannot
+establish a field's origin. Never replace a failed authenticated read with sample data.

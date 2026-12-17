@@ -165,8 +165,8 @@ pub trait ActionAuthorizer {
         false
     }
 
-    fn declassifies_marking(&self, actor: &str, marking_id: &str) -> bool {
-        self.reveals_marking(actor, marking_id)
+    fn declassifies_marking(&self, _actor: &str, _marking_id: &str) -> bool {
+        false
     }
 
     fn authorize_read_type(

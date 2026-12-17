@@ -1,0 +1,42 @@
+import { E, Norn, T } from "@norn/authoring/v2"
+const studio = Norn.domain({
+  namespace: "studio",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "studio.bindings_author",
+})
+
+const author = Norn.access(studio, { id: "bindings_author", roles: ["designer"] })
+
+export const BindingCatalog = Norn.object(studio, {
+  name: "BindingCatalog",
+  implements: ["studio.BindingsRevision"],
+  properties: {
+    operations: T.list(T.record({
+      id: T.text({ maxBytes: 64 }),
+      name: T.text({ maxBytes: 48 }),
+      effect: T.enum(["read", "action", "local"]),
+      arity: T.int({ lo: 0, hi: 6 }),
+      min_arity: T.int({ lo: 0, hi: 6 }),
+      arguments: T.list(T.enum(["text", "number", "boolean", "unknown"]), { maxLen: 6 }),
+      surfaces: T.list(T.enum(["preview", "web", "native"]), { maxLen: 3 }),
+    }), { maxLen: 64 }),
+  },
+  invariants: {
+    argument_arity: catalog => E.fold(catalog.operations, E.bool(true), (ok, operation) =>
+      ok && E.and(E.eq(operation.arity, E.len(operation.arguments)), E.le(operation.min_arity, operation.arity))),
+    operation_identity: catalog => E.fold(catalog.operations, E.bool(true), (ok, operation) =>
+      ok && E.and(E.gt(E.len(operation.id), 0), E.gt(E.len(operation.name), 0))),
+    operation_surface: catalog => E.fold(catalog.operations, E.bool(true), (ok, operation) =>
+      ok && E.and(E.gt(E.len(operation.surfaces), 0), E.le(E.len(operation.surfaces), 3))),
+    effect_arity: catalog => E.fold(catalog.operations, E.bool(true), (ok, operation) =>
+      ok && E.or(E.ne(operation.effect, "action"), E.gt(operation.arity, 0))),
+  },
+})
+
+export const configureBindings = Norn.action(studio, {
+  id: "configure_bindings",
+  produces: { change: BindingCatalog },
+  input: { operations: BindingCatalog.properties.operations },
+  decide: ctx => ({ write: { change: { operations: ctx.input.operations } } }),
+})

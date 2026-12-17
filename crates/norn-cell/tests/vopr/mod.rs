@@ -49,7 +49,7 @@ pub(super) enum VoprStep {
     HostileOutbox,
     GovernedDisclosure,
     PoisonAndIsolation,
-    NativeDoRefinement,
+    NativeCallbackRefinement,
 }
 
 const ALL_STEPS: [VoprStep; 6] = [
@@ -58,7 +58,7 @@ const ALL_STEPS: [VoprStep; 6] = [
     VoprStep::HostileOutbox,
     VoprStep::GovernedDisclosure,
     VoprStep::PoisonAndIsolation,
-    VoprStep::NativeDoRefinement,
+    VoprStep::NativeCallbackRefinement,
 ];
 
 pub(super) struct Run<'a> {
@@ -110,7 +110,7 @@ fn run_oracle_steps(
             VoprStep::HostileOutbox => run.hostile_outbox(),
             VoprStep::GovernedDisclosure => run.check_governed_disclosure(),
             VoprStep::PoisonAndIsolation => run.check_poison_and_isolation(),
-            VoprStep::NativeDoRefinement => run.native_do_refinement(),
+            VoprStep::NativeCallbackRefinement => run.native_callback_refinement(),
         };
         res.map_err(|err| format!("step={step:?}: {err}"))?;
     }

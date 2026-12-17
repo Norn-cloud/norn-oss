@@ -29,8 +29,34 @@ pub enum ClaimOutcome<C, I> {
 }
 
 impl<E, C: DeserializeOwned, I: DeserializeOwned, S: SqlEngine> SqliteCell<E, C, I, S> {
+    pub fn claim_head(
+        &mut self,
+        id: &CommandId,
+        generation: Generation,
+    ) -> Result<ClaimOutcome<C, I>, CellError> {
+        self.claim_matching_head(Some((id, generation)))
+    }
+
     pub fn claim_perform(&mut self) -> Result<ClaimOutcome<C, I>, CellError> {
-        let Some(row) = self.store.read().head_command()? else {
+        self.claim_matching_head(None)
+    }
+
+    fn claim_matching_head(
+        &mut self,
+        expected: Option<(&CommandId, Generation)>,
+    ) -> Result<ClaimOutcome<C, I>, CellError> {
+        let row = self.store.read().head_command()?;
+        if let Some((id, generation)) = expected
+            && !row.as_ref().is_some_and(|head| {
+                head.command.command_id == id.0 && head.command.generation == generation.0
+            })
+        {
+            return Err(CellError::PerformClaimNotPending {
+                command_id: id.0.clone(),
+                generation: generation.0,
+            });
+        }
+        let Some(row) = row else {
             return Ok(ClaimOutcome::Empty);
         };
         let generation = row.command.generation;

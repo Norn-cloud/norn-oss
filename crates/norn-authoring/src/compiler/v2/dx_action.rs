@@ -125,7 +125,15 @@ pub(super) fn action(
     };
     let lowered = lower(scope, &env, &action_id, targets, refuses, moves)?;
     let read = read_aliases(&lowered);
-    let slice = slice(registry, &bindings, &read);
+    let written = lowered
+        .writes
+        .iter()
+        .chain(&lowered.links)
+        .map(|(target, _)| target.binding.as_str())
+        .chain(bound.iter().map(|link| link.alias.as_str()))
+        .chain(owned_rows.iter().map(|row| row.binding.as_str()))
+        .collect();
+    let slice = slice(registry, &bindings, &read, &written);
     let access = parse_action_access(scope, &record, domain)?;
     let commands = super::dx_effects::commands(scope, &record, &inputs, &bindings)?;
     let finished = finish(lowered, &params, &slice);
@@ -812,6 +820,7 @@ fn slice(
     registry: &Registry,
     bindings: &[ResourceBinding],
     read: &BTreeSet<String>,
+    written: &BTreeSet<&str>,
 ) -> Vec<SliceDeclaration> {
     let trigger = bindings
         .iter()
@@ -829,15 +838,19 @@ fn slice(
     for (id, link) in trigger_decl.into_iter().flat_map(|decl| &decl.links) {
         links.entry(&link.target).or_default().push(id);
     }
-    let readable: BTreeMap<&str, &ObjectTypeName> = bindings
-        .iter()
-        .filter(|resource| resource.mode != BindingMode::Produce)
-        .map(|resource| (resource.name.as_str(), &resource.object_type))
-        .collect();
-    let mut peers: BTreeMap<&ObjectTypeName, usize> = BTreeMap::new();
-    for object_type in read.iter().filter_map(|name| readable.get(name.as_str())) {
-        let count = peers.entry(object_type).or_default();
-        *count = count.saturating_add(1);
+    let mut peers = BTreeMap::<_, (usize, usize)>::new();
+    let mut candidates = BTreeMap::new();
+    for resource in bindings {
+        if resource.mode == BindingMode::Produce || resource.name == trigger.name {
+            continue;
+        }
+        let reads = read.contains(&resource.name);
+        if reads || written.contains(resource.name.as_str()) {
+            let (readers, total) = peers.entry(&resource.object_type).or_default();
+            *readers = readers.saturating_add(usize::from(reads));
+            *total = total.saturating_add(1);
+            candidates.insert(&resource.name, (resource, reads));
+        }
     }
     let mut out = vec![SliceDeclaration {
         name: trigger.name.clone(),
@@ -845,33 +858,36 @@ fn slice(
         key: SliceKey::TriggerObject,
         optional: false,
     }];
-    let by_name: BTreeMap<&str, &ResourceBinding> = bindings
-        .iter()
-        .map(|resource| (resource.name.as_str(), resource))
-        .collect();
-    for name in read {
-        let Some(resource) = by_name.get(name.as_str()) else {
-            continue;
-        };
-        if resource.name == trigger.name {
-            continue;
-        }
+    for (resource, reads) in candidates.into_values() {
         let named = trigger_decl
             .and_then(|decl| decl.links.get_key_value(&resource.name))
             .filter(|(_, link)| link.target == resource.object_type)
             .map(|(id, _)| id);
         let unambiguous = resource.object_type != trigger.object_type
-            && peers.get(&resource.object_type) == Some(&1);
+            && peers
+                .get(&resource.object_type)
+                .is_some_and(
+                    |&(readers, total)| {
+                        if reads { readers == 1 } else { total == 1 }
+                    },
+                );
         let by_type = links
             .get(&resource.object_type)
             .filter(|ids| unambiguous && ids.len() == 1)
             .and_then(|ids| ids.first().copied());
-        let key = match named.or(by_type) {
+        let selected = named.or(by_type).filter(|id| {
+            reads
+                || trigger_decl
+                    .and_then(|decl| decl.links.get(*id))
+                    .is_some_and(|link| link.cardinality.to == norn_ir::Multiplicity::One)
+        });
+        let key = match selected {
             Some(link) => SliceKey::Link {
                 from: trigger.name.clone(),
                 link: link.clone(),
             },
-            None => SliceKey::TriggerObject,
+            None if reads => SliceKey::TriggerObject,
+            None => continue,
         };
         out.push(SliceDeclaration {
             name: resource.name.clone(),

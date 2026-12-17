@@ -6,14 +6,13 @@
   },
   "domain": "authoring-and-cli",
   "title": "Native Authoring & CLI Surface",
-  "summary": "All native Rust `norn` CLI subcommands (`crates/norn-cli/src/`) and TypeScript authoring CLI subcommands (`tools/norn-ts/src/cli.ts`): in-process TypeScript authoring compilation, formatting, profiling, checker admission, explain, dev/init/seed/setup/codegen, offline eval, OpenAPI/source-digest contracts, hosted cell plan/apply, source pull, and MCP.",
+  "summary": "Native Rust `norn` CLI subcommands for authoring, admission, local cells, hosted cell operations and MCP, plus TypeScript SDK declaration generation through `norn-ts codegen`.",
   "features": [
     {
       "id": "cli-authoring-compile-and-format",
       "title": "Native TypeScript authoring compile, format, profile, question, and dashboard CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
-        "tools/norn-ts/profile/norn-authoring.d.ts",
         "docs/spec/core/06-composition-config.md"
       ],
       "status": "implemented",
@@ -23,27 +22,21 @@
         "cli:norn dashboard",
         "cli:norn fmt",
         "cli:norn profile",
-        "cli:norn question",
-        "cli:norn-ts compile",
-        "cli:norn-ts dashboard",
-        "cli:norn-ts fmt",
-        "cli:norn-ts profile",
-        "cli:norn-ts question"
+        "cli:norn question"
       ],
       "sourcePaths": [
         "crates/norn-cli/src/main.rs",
         "crates/norn-cli/src/authoring/mod.rs",
         "crates/norn-cli/src/authoring/ts.rs",
         "crates/norn-cli/src/authoring/fmt.rs",
-        "crates/norn-authoring/src/lib.rs",
-        "tools/norn-ts/src"
+        "crates/norn-authoring/src/lib.rs"
       ],
       "invariants": [
         "checker:crates/norn-authoring/src/profile.rs"
       ],
       "probe": {
-        "drive": "Exercise both CLIs explicitly against the same fixtures: (1) Rust `norn`: run `norn compile tools/norn-ts/fixtures/quickstart --org example --env local --out <tmp>/rust-task.json`, `norn fmt --check <file>`, `norn profile <file>`, and `norn question <file>` / `norn dashboard <file>`; (2) TypeScript `norn-ts`: run `bun run tools/norn-ts/src/cli.ts compile tools/norn-ts/fixtures/quickstart --org example --env local --out <tmp>/ts-task.json`, `bun run tools/norn-ts/src/cli.ts fmt --check <file>`, `bun run tools/norn-ts/src/cli.ts profile <file>`, and `bun run tools/norn-ts/src/cli.ts question <file>` / `bun run tools/norn-ts/src/cli.ts dashboard <file>`.",
-        "observableEndState": "Both native Rust `norn` and TypeScript `norn-ts` (`tools/norn-ts/src/cli.ts`) emit identical canonical JSON IR deterministically; both `fmt --check` and `profile` exit 0 on conformant files and refuse non-serializable callbacks or restricted imports.",
+        "drive": "Using the native `norn` CLI, compile `fixtures/authoring_v2/commerce/commerce.ts` with `norn compile --org example --env local --out <tmp>/commerce.json`, run `norn fmt --check` on an authoring source, and exercise `norn profile`, `norn question` or `norn dashboard` on their respective declarations.",
+        "observableEndState": "The native CLI emits canonical JSON IR deterministically; formatting and profiling accept conformant authoring files and refuse unsupported source constructs.",
         "gotchas": [
           "Downstream Norn apps run with zero CI: `norn check --source` refuses `.github/workflows/` inside `norn.json` app directories."
         ]
@@ -51,7 +44,7 @@
     },
     {
       "id": "cli-cell-and-source-ops",
-      "title": "Governed hosted cell plan/apply and sealed source pull CLI",
+      "title": "Governed hosted cell plan/apply CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
         "docs/spec/core/06-composition-config.md",
@@ -61,30 +54,21 @@
       "evidenceTier": "runtime-enforced",
       "surfaces": [
         "cli:norn cell apply",
-        "cli:norn cell plan",
-        "cli:norn source pull",
-        "cli:norn-ts apply",
-        "cli:norn-ts plan"
+        "cli:norn cell plan"
       ],
       "sourcePaths": [
         "crates/norn-cli/src/cell.rs",
-        "crates/norn-cli/src/source.rs",
-        "crates/norn-cell-do/src/dev/http.rs",
-        "crates/norn-cell-do/tests/hosted_install.rs",
-        "tools/norn-ts/src"
+        "crates/norn-api/tests/host_perimeter.rs"
       ],
       "invariants": [
-        "artifact-governance-lean",
-        "ontology-mapping-provenance-lean"
+        "artifact-governance-lean"
       ],
       "probe": {
-        "drive": "Target a provisioned hosted cell / Rivet endpoint with two fresh cell baselines and a scope-matched bearer token per org/env so neither CLI replays an already-installed pack: (1) Rust `norn` (each input file is one artifact envelope): run `norn compile tools/norn-ts/fixtures/quickstart --org <org-rust> --env <env-rust> --out <tmp>/artifacts.json`, split that JSON array into one artifact-envelope JSON file per element under `<tmp>/rust-pack/`, then run `norn cell plan --url <hosted-url> --org <org-rust> --env <env-rust> --token-env NORN_HOST_TOKEN_RUST <tmp>/rust-pack` followed by `norn cell apply --url <hosted-url> --org <org-rust> --env <env-rust> --token-env NORN_HOST_TOKEN_RUST <tmp>/rust-pack`; (2) TypeScript `norn-ts` (compiles typed sources directly via `worker.ts`): run `bun run tools/norn-ts/src/cli.ts plan tools/norn-ts/fixtures/quickstart --url <hosted-url> --org <org-ts> --env <env-ts> --token-env NORN_HOST_TOKEN_TS` followed by `bun run tools/norn-ts/src/cli.ts apply tools/norn-ts/fixtures/quickstart --url <hosted-url> --org <org-ts> --env <env-ts> --token-env NORN_HOST_TOKEN_TS`; (3) test `norn source pull --crosswalk-env <VAR> --connector <connector.json> --extracted-at-ms <ms>` against a loopback mock/ERPNext endpoint.",
-        "observableEndState": "Against each fresh hosted cell baseline, both Rust `norn cell plan` and TS `norn-ts plan` print a non-empty diff proposing `plan.nextVersion` over the observed provisioned baseline without mutating cell state, and `norn cell apply` / `norn-ts apply` atomically install `plan.nextVersion` (replaying the same pack reports `unchanged`); against `norn dev`, both fail closed with `409 defs.dev_sources_only`; `norn source pull` issues GET-only reads (`SRC-READ-1`), binds identity solely via the reviewed crosswalk (`SRC-IDENT-1`), and fails closed on read errors (`SRC-LIVE-1`).",
+        "drive": "Compile a typed pack with `norn compile`, split its JSON array into one artifact file per element, then run `norn cell plan` and `norn cell apply` against a provisioned cell using a scope-matched bearer token.",
+        "observableEndState": "Against a fresh hosted cell baseline, `norn cell plan` reports a non-empty diff without mutating state and `norn cell apply` installs it atomically; replay reports `unchanged`..",
         "gotchas": [
-          "`norn compile` emits a JSON array, whereas `norn cell plan|apply` wraps each input `.json` file as one element of the request `artifacts` array — split compiled output into one artifact-envelope file per element before passing the directory to `norn cell`; `norn-ts plan|apply` compiles typed `.ts` pack/project sources directly.",
-          "Provisioning already installs baseline revision 1, so assert `plan.nextVersion` over the observed baseline; use a distinct org/env baseline and scope-matched bearer token (`NORN_HOST_TOKEN_RUST` vs `NORN_HOST_TOKEN_TS`) per CLI so the second run does not return `unchanged` or fail org-scope auth.",
-          "`norn dev` explicitly rejects `/v1/cell/definitions:plan` and `/v1/cell/definitions:apply` with `409 defs.dev_sources_only` (`DEV-ONE-AUTHORITY-1`, `crates/norn-cell-do/src/dev/http.rs`); never target `norn dev` to prove hosted plan/apply.",
-          "Never pass bearer tokens or passwords directly as CLI arguments; `cell` and `source` intentionally accept `--token-env` / `--crosswalk-env` only."
+          "`norn compile` emits a JSON array, whereas `norn cell plan|apply` wraps each input `.json` file as one element of the request `artifacts` array; split the compiled output into one artifact-envelope file per element.",
+          "Provisioning already installs baseline revision 1, so assert `plan.nextVersion` over the observed baseline and use a distinct org/env baseline with a scope-matched bearer token."
         ]
       }
     },
@@ -101,32 +85,29 @@
       "surfaces": [
         "cli:norn check",
         "cli:norn explain",
-        "cli:norn test",
-        "cli:norn-ts check",
-        "cli:norn-ts explain"
+        "cli:norn test"
       ],
       "sourcePaths": [
         "crates/norn-cli/src/main.rs",
         "crates/norn-cli/src/explain.rs",
         "crates/norn-checker/src/artifact_set.rs",
-        "crates/norn-checker/src/explain.rs",
-        "tools/norn-ts/src"
+        "crates/norn-cli/src/explain_support.rs"
       ],
       "invariants": [
         "checker-certificates-correspondence",
         "artifact-governance-checker-receipt-lean"
       ],
       "probe": {
-        "drive": "Exercise both CLIs explicitly: (1) Rust `norn`: run `norn check --source tools/norn-ts/fixtures/quickstart --org example --env local` (and `--artifacts <json> --context <ctx>`), then `norn explain concept <id> --defs <json> --format json`; (2) TypeScript `norn-ts`: with `NORN_CHECKER_WASM_PKG` set, run `bun run tools/norn-ts/src/cli.ts check tools/norn-ts/fixtures/quickstart --org example --env local`, and inside a `norn.json` project run `bun run tools/norn-ts/src/cli.ts explain concept <id> --json`.",
-        "observableEndState": "Both Rust `norn check` and TS `norn-ts check` print a canonical report with `admitted`, diagnostics, and `receiptSha256` without installing definitions; both Rust `norn explain` and TS `norn-ts explain` render the shared `norn/explain@2` JSON/text explanation with honest proof status.",
+        "drive": "Run `norn check --source fixtures/authoring_v2/commerce/commerce.ts --org example --env local`, then `norn explain concept <id> --defs <json> --format json` against a checked definition set.",
+        "observableEndState": "`norn check` prints the canonical report with `admitted`, diagnostics and `receiptSha256` without installing definitions; `norn explain` renders the shared `norn/explain@2` explanation with honest proof status.",
         "gotchas": [
-          "`--artifacts` and `--source` are mutually exclusive in Rust `norn check`; `--org` and `--env` must be passed together or both omitted for `norn.json` projects; TS `norn-ts check` and `norn-ts explain` load the checker ABI via `NORN_CHECKER_WASM_PKG`."
+          "`--artifacts` and `--source` are mutually exclusive in Rust `norn check`; `--org` and `--env` must be passed together or both omitted for `norn.json` projects."
         ]
       }
     },
     {
       "id": "cli-dev-and-project-lifecycle",
-      "title": "Authoring CLI project init, local dev host, seed, setup, and TypeScript codegen",
+      "title": "Native local development, durable self-hosting, and TypeScript SDK codegen",
       "domain": "authoring-and-cli",
       "specContracts": [
         "crates/norn-cli/cli.contract.json",
@@ -139,30 +120,28 @@
         "cli:norn dev",
         "cli:norn perform",
         "cli:norn version",
-        "cli:norn-ts codegen",
-        "cli:norn-ts dev",
-        "cli:norn-ts init",
-        "cli:norn-ts seed",
-        "cli:norn-ts setup"
+        "cli:norn-ts codegen"
       ],
       "sourcePaths": [
-        "tools/norn-ts/src",
-        "crates/norn-cell-do/src/dev/http.rs"
+        "crates/norn-cli/src/local/dev_server.rs",
+        "crates/norn-cli/src/local/serve.rs",
+        "crates/norn-cli/src/local/perform.rs",
+        "tools/norn-ts/src/codegen/v2.ts"
       ],
       "invariants": [
         "authorization-scope-exactness-lean"
       ],
       "probe": {
-        "drive": "In a disposable temp directory, run `bun run tools/norn-ts/src/cli.ts init <tmp-dir>`, start `norn dev --port <free-port>` (verifying `.norn/dev.json` with `format: \"norn-dev/1\"` and `GET /v1/definitions?orgId=<orgId>&environmentId=<environmentId>`), run `norn seed --json`, run `norn codegen --ts <pack-dir> --check`, and verify `norn setup` against a local/cached runtime release.",
-        "observableEndState": "`init` scaffolds a zero-CI `norn.json` project (no `.github/workflows/`); `dev` serves admitted project sources on loopback with scoped bearer tokens and refuses `/v1/cell/definitions:plan|apply` with `409 defs.dev_sources_only`; `seed` commits fixture data idempotently; `codegen` emits deterministic `.d.ts` bindings.",
+        "drive": "Run `norn dev --source fixtures/authoring_v2/commerce/commerce.ts --org example --env local --bind 127.0.0.1:4040` for an ephemeral loopback cell; use `norn serve --source <path> --org <org> --env <env> --data-dir <dir>` for durable state and restart recovery. Generate SDK declarations with `bun tools/norn-ts/src/cli.ts codegen --ts <artifact-dir> --out <tmp>/client.d.ts`.",
+        "observableEndState": "`norn dev` serves a loopback source-backed cell; `norn serve` persists its cell state and exposes operator-authenticated routes; `norn-ts codegen` emits deterministic `.d.ts` bindings.",
         "gotchas": [
-          "`norn dev` installs definitions exclusively from project sources (`DEV-ONE-AUTHORITY-1`); never share a running user dev cell during verification."
+          "Use `norn dev` for disposable local work and `norn serve` when state must survive a restart; do not treat local development as hosted-cell evidence."
         ]
       }
     },
     {
       "id": "cli-mcp-and-remote",
-      "title": "Local stdio MCP server, capabilities paging, and remote MCP client CLI",
+      "title": "Local stdio MCP server and capabilities paging CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
         "docs/spec/core/07-world-boundary.md"
@@ -171,20 +150,17 @@
       "evidenceTier": "runtime-enforced",
       "surfaces": [
         "cli:norn capabilities",
-        "cli:norn mcp",
-        "cli:norn remote call",
-        "cli:norn remote list"
+        "cli:norn mcp"
       ],
       "sourcePaths": [
-        "crates/norn-cli/src/mcp.rs",
-        "crates/norn-cli/src/remote.rs"
+        "crates/norn-cli/src/mcp.rs"
       ],
       "invariants": [
         "authorization-scope-exactness-lean"
       ],
       "probe": {
-        "drive": "Run `norn capabilities`, send a bounded JSON-RPC `tools/list` line over stdio to `norn mcp`, and drive `norn remote list --url <mcp-url> --org <org> --env <env> --token-env <VAR>` plus `norn remote call <tool> --idempotency-key <key>`.",
-        "observableEndState": "`capabilities` returns paginated tool definitions (`<= 32` per page) and `catalogDigest`; `mcp` serves bounded stdio JSON-RPC; `remote list/call` mirrors the live server catalog and forwards trace/idempotency metadata.",
+        "drive": "Run `norn capabilities`, then send a bounded JSON-RPC `tools/list` line over stdio to `norn mcp`.",
+        "observableEndState": "`capabilities` returns paginated tool definitions (`<= 32` per page) and `catalogDigest`; `mcp` serves bounded stdio JSON-RPC.",
         "gotchas": [
           "A `capabilities` cursor is bound to the working directory and catalog digest; restart pagination without `--cursor` after revisions."
         ]
@@ -192,7 +168,7 @@
     },
     {
       "id": "cli-offline-eval-and-contracts",
-      "title": "Offline decision evaluation, OpenAPI contract emission, and HOST-TREE-1 source digest CLI",
+      "title": "OpenAPI contract emission and HOST-TREE-1 source digest CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
         "docs/spec/core/03-query-compute.md",
@@ -201,22 +177,17 @@
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
       "surfaces": [
-        "cli:norn eval",
         "cli:norn openapi",
         "cli:norn source-digest"
       ],
       "sourcePaths": [
         "crates/norn-cli/src/main.rs",
-        "crates/norn-cli/src/eval.rs",
-        "crates/norn-api/src/openapi.rs",
-        "crates/norn-ir/src/source_tree.rs"
+        "crates/norn-api/src/openapi.rs"
       ],
-      "invariants": [
-        "kernel-decider-correspondence"
-      ],
+      "invariants": [],
       "probe": {
-        "drive": "Run `norn openapi` and diff against `sdks/openapi/norn-api.openapi.json`, run `norn source-digest crates/norn-ir`, and run `norn eval --defs <dir> --org <org> --env <env> --rule <id>` over sample JSON-lines stdin.",
-        "observableEndState": "`norn openapi` matches the checked-in OpenAPI document byte-for-byte; `norn source-digest` returns deterministic `{digest, files}` skipping hidden entries and `target/` while refusing symlinks; `norn eval` evaluates admitted closures within `--units` budget.",
+        "drive": "Run `norn openapi` and diff against `sdks/openapi/norn-api.openapi.json`, then run `norn source-digest crates/norn-ir`.",
+        "observableEndState": "`norn openapi` prints the current generated API components; `norn source-digest` returns deterministic `{digest, files}` while skipping hidden entries and `target/` and refusing symlinks.",
         "gotchas": [
           "`norn source-digest` refuses visible symlinks, sockets/FIFOs, and non-UTF-8 filenames by contract (`HOST-TREE-1`)."
         ]

@@ -27,11 +27,11 @@ import {
 export const REPO = repoRootFromScript(import.meta.dir, 2)
 export const GROUPS = ["native-1", "native-2", "checks"] as const
 export const CHECKS_LINT = new Set(["rust:clippy", "guard:clippy", "wasm:target"])
-export const CHECKS_CELL = new Set(["wasm:demo", "wasm:compare-cell"])
+export const CHECKS_CELL = new Set(["wasm:compare-cell"])
 
 export const ARCHIVE_SUBSETS: Readonly<Record<"lint" | "cell", ReadonlySet<string>>> = {
   lint: CHECKS_LINT,
-  cell: new Set([...CHECKS_CELL, "wasm:cell", "wasm:cell-conformance", "wasm:cell-oracle", "wasm:demo-build"]),
+  cell: new Set([...CHECKS_CELL, "wasm:cell", "wasm:cell-conformance", "wasm:cell-oracle"]),
 }
 
 export const EXPLICIT_GROUPS = ["duckdb", "docs"] as const
@@ -109,10 +109,7 @@ function hasNonEmptyCollection(value: unknown): boolean {
 }
 
 export function splitCell(targets: readonly string[]): boolean {
-  if (targets.includes("authoring:dev-host")) return false
-  const demo = targets.includes("wasm:demo") && targets.some(t => t === "authoring:suite" || t === "scripts:clients")
-  const oracles = targets.includes("wasm:compare-checker") && targets.some(t => CHECKS_CELL.has(t))
-  return demo || oracles
+  return targets.includes("wasm:compare-checker") && targets.some(t => CHECKS_CELL.has(t))
 }
 
 export function shardPackages(
@@ -389,11 +386,9 @@ export class Plan {
           targets.includes("wasm:target") &&
           targets.some(
             t =>
-              t === "wasm:demo" ||
               t === "wasm:compare-checker" ||
               t === "wasm:compare-cell" ||
-              t === "authoring:suite" ||
-              t === "authoring:dev-host",
+              t === "authoring:suite",
           )
         ) {
           groups.splice(groups.indexOf("checks"), 1)

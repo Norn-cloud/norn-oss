@@ -437,10 +437,6 @@
       "message": "حزمة WASM الخاصة بالمدقِّق غير متاحة؛ ابنِها واضبط NORN_CHECKER_WASM_PKG.",
       "review": "needs_review"
     },
-    "cli.setup.host_unavailable": {
-      "message": "لا يوجد مضيف Norn محلي؛ ابنِ norn-dev-host من مستودع Norn (لواجهة سطر أوامر منشورة: عند الإيداع الذي يطبعه `norn --version`) واضبط NORN_DEV_HOST_BIN على مساره المطلق.",
-      "review": "needs_review"
-    },
     "cli.setup.unpublished": {
       "message": "التوزيعة المنشورة غير متاحة؛ شغّل init من المستودع.",
       "review": "needs_review"

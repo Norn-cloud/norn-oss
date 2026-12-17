@@ -52,6 +52,7 @@ pub struct V2Policy {
     pub objects: BTreeMap<ObjectTypeName, Vec<MarkingId>>,
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
     pub reveals: BTreeMap<String, BTreeSet<String>>,
+    pub declassifies: BTreeMap<String, BTreeSet<String>>,
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
     pub sources: Sources,
     pub laws: BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>,
@@ -205,7 +206,7 @@ impl V2Policy {
         };
         for artifact in artifacts {
             if artifact.kind() == ArtifactKind::Policy {
-                policy.reveal_rules(artifact)?;
+                policy.marking_rules(artifact)?;
                 continue;
             }
             if artifact.kind() == ArtifactKind::Setting {
@@ -302,34 +303,40 @@ impl V2Policy {
         super::inherit::resolve(policy, artifacts)
     }
 
-    fn reveal_rules(&mut self, artifact: &ArtifactEnvelope) -> Result<(), String> {
+    fn marking_rules(&mut self, artifact: &ArtifactEnvelope) -> Result<(), String> {
         let wire: PolicyWire = decode(artifact.payload.to_json_value())
             .map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
         let Some(id) = wire.policy_id else {
             return Ok(());
         };
-        let mut rules = decode_policy_reveal_rules(artifact)?;
-        rules.extend(decode_policy_declassify_rules(artifact)?);
-        let granted = self.reveals.entry(id).or_default();
-        for rule in &rules {
-            let (mut named, mut marked) = (false, Vec::new());
-            for condition in &rule.all_of {
-                if let AccessCondition::Role(role) = condition {
-                    named |= !role.any_of.is_empty();
+        for (index, rules) in [
+            (&mut self.reveals, decode_policy_reveal_rules(artifact)?),
+            (
+                &mut self.declassifies,
+                decode_policy_declassify_rules(artifact)?,
+            ),
+        ] {
+            let granted = index.entry(id.clone()).or_default();
+            for rule in &rules {
+                let (mut named, mut marked) = (false, Vec::new());
+                for condition in &rule.all_of {
+                    if let AccessCondition::Role(role) = condition {
+                        named |= !role.any_of.is_empty();
+                    }
+                    if let AccessCondition::Marking(marking) = condition {
+                        marked.extend(marking.any_of.iter().map(|id| id.as_str().to_owned()));
+                    }
                 }
-                if let AccessCondition::Marking(marking) = condition {
-                    marked.extend(marking.any_of.iter().map(|id| id.as_str().to_owned()));
+                if named {
+                    granted.extend(marked);
                 }
-            }
-            if named {
-                granted.extend(marked);
             }
         }
         Ok(())
     }
 
-    fn reveal_granted(&self, access: Option<&str>, marking: &str) -> bool {
-        let Some(granted) = access.and_then(|id| self.reveals.get(id)) else {
+    fn declassify_granted(&self, access: Option<&str>, marking: &str) -> bool {
+        let Some(granted) = access.and_then(|id| self.declassifies.get(id)) else {
             return false;
         };
         marking
@@ -808,7 +815,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         .filter(|rule| {
             law_flow::canonical_declassify_rule(rule).is_some_and(|(marking, _)| {
                 declared.contains_key(marking)
-                    && policy.reveal_granted(decl.access.as_deref(), marking)
+                    && policy.declassify_granted(decl.access.as_deref(), marking)
             })
         })
         .map(|rule| (rule.clone(), LabelSet::default()))

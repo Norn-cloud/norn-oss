@@ -873,14 +873,6 @@
       "tier": "T0"
     },
     {
-      "code": "cli.setup.host_unavailable",
-      "fix": "Run `cargo build --release -p norn-cell-do --bin norn-dev-host` in the Norn repository: for a released CLI, in a clone checked out at the commit `norn --version` prints; in a checkout, in that checkout. Then set NORN_DEV_HOST_BIN to the binary's absolute path, for example `export NORN_DEV_HOST_BIN=\"$PWD/target/release/norn-dev-host\"` from the repository root.",
-      "message": "No native Norn host; build norn-dev-host from the Norn repository (for a released CLI, at the commit `norn --version` prints) and set NORN_DEV_HOST_BIN to its absolute path.",
-      "no_fix": null,
-      "severity": "error",
-      "tier": "T0"
-    },
-    {
       "code": "cli.setup.unpublished",
       "fix": "Run norn init from a repository checkout until a published distribution is available.",
       "message": "Published distribution is unavailable; run init from the repository.",

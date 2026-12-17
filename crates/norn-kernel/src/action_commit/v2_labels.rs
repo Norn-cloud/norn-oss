@@ -264,7 +264,14 @@ pub fn clear<S: SnapshotMarkings + ?Sized>(
     clearance: &LabelSet,
     sinks: &BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
 ) -> Result<ClearedLabels, LabelRefusal<S::Error>> {
-    clear_with_declassify(summary, snapshot, catalog, clearance, clearance, sinks)
+    clear_with_declassify(
+        summary,
+        snapshot,
+        catalog,
+        clearance,
+        &LabelSet::default(),
+        sinks,
+    )
 }
 
 pub fn clear_with_declassify<S: SnapshotMarkings + ?Sized>(
@@ -637,10 +644,11 @@ mod tests {
                 endorse: vec![],
             };
             let code = |from: &str| {
-                clear(
+                clear_with_declassify(
                     &site(from),
                     &Snap(Some(BTreeSet::new())),
                     &cat,
+                    &label("pii"),
                     &label("pii"),
                     &BTreeMap::new(),
                 )
@@ -650,6 +658,11 @@ mod tests {
             assert_eq!(
                 [code("pii.salary"), code("pii")],
                 [Some("ifc.v2.declassify_uncovered"), None]
+            );
+            assert_eq!(
+                clear(&site("pii"), &Snap(Some(BTreeSet::new())), &cat, &label("pii"), &BTreeMap::new())
+                    .err().map(|r| r.code()),
+                Some("ifc.v2.uncleared")
             );
             let blind = |from: &str, grant: Option<&str>| {
                 clear_with_declassify(
@@ -743,8 +756,8 @@ mod tests {
         );
     }
     fn check_reveal_policies() {
-        let policy = |all_of: serde_json::Value| {
-            from_value::<norn_ir::ArtifactEnvelope>(json!({"artifactId": "t.p.policy", "dependencies": [], "irVersion": "0.1", "kind": "policy", "lifecycle": "draft", "name": "p", "namespace": "t", "version": "1.0.0", "provenance": {"source": "authoring_sdk"}, "scope": {"orgId": "o", "environmentId": "dev"}, "payload": {"accessVersion": "0.1", "policyId": "t.p", "rules": [{"ruleId": "r", "actions": ["norn.reveal"], "resourceType": "norn.Marking", "scope": {"dimensions": ["org", "environment"]}, "allOf": all_of}]}})).expect("policy")
+        let policy = |action: &str, all_of: serde_json::Value| {
+            from_value::<norn_ir::ArtifactEnvelope>(json!({"artifactId": "t.p.policy", "dependencies": [], "irVersion": "0.1", "kind": "policy", "lifecycle": "draft", "name": "p", "namespace": "t", "version": "1.0.0", "provenance": {"source": "authoring_sdk"}, "scope": {"orgId": "o", "environmentId": "dev"}, "payload": {"accessVersion": "0.1", "policyId": "t.p", "rules": [{"ruleId": "r", "actions": [action], "resourceType": "norn.Marking", "scope": {"dimensions": ["org", "environment"]}, "allOf": all_of}]}})).expect("policy")
         };
         let marking = json!({"marking": {"anyOf": ["pii"]}});
         for (all_of, revealed) in [
@@ -752,19 +765,26 @@ mod tests {
             (json!([marking]), false),
             (json!([{"role": {"anyOf": ["auditor"]}}, marking]), true),
         ] {
-            let reveals = V2Policy::from_artifacts(&[policy(all_of)])
-                .expect("decoded")
-                .reveals;
-            assert_eq!(
-                reveals
-                    .get("t.p")
-                    .is_some_and(|granted| granted.contains("pii")),
-                revealed
-            );
+            for action in ["norn.reveal", "norn.declassify"] {
+                let compiled =
+                    V2Policy::from_artifacts(&[policy(action, all_of.clone())]).expect("decoded");
+                let grants = |map: &BTreeMap<String, BTreeSet<String>>| {
+                    map.get("t.p").is_some_and(|ids| ids.contains("pii"))
+                };
+                assert_eq!(
+                    grants(&compiled.reveals),
+                    revealed && action == "norn.reveal"
+                );
+                assert_eq!(
+                    grants(&compiled.declassifies),
+                    revealed && action == "norn.declassify"
+                );
+            }
         }
         assert_eq!(
             ["untrusted.web", "untrusted", "pii", "untrustedish"].map(|id| {
                 V2Policy::from_artifacts(&[policy(
+                    "norn.reveal",
                     json!([{"role": {"anyOf": ["clerk"]}}, {"marking": {"anyOf": [id]}}]),
                 )])
                 .expect("decoded")

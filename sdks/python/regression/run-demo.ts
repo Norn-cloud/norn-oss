@@ -28,8 +28,9 @@ export function runRegressionDemo(argv: readonly string[]): Effect.Effect<number
       return yield* Effect.fail(new ScriptError({ message: "usage: run-demo.ts WORKDIR", exitCode: 2 }))
     }
     const env = currentEnv()
-    if (!env.NORN_DEV_HOST_BIN) {
-      return yield* Effect.fail(new ScriptError({ message: "NORN_DEV_HOST_BIN must name a built norn-dev-host", exitCode: 1 }))
+    const cli = env.NORN_V1_CLI
+    if (!cli) {
+      return yield* Effect.fail(new ScriptError({ message: "This v1 demo requires NORN_V1_CLI pointing to a compatible v1 CLI with init and dev", exitCode: 1 }))
     }
     const work = resolve(rawWork)
     yield* ensureDir(work)
@@ -67,7 +68,7 @@ export function runRegressionDemo(argv: readonly string[]): Effect.Effect<number
 
     const project = join(work, "lab")
     yield* removePath(project)
-    yield* runChecked(["bun", join(repo, "tools/norn-ts/src/cli.ts"), "init", project, "--no-install"], { env: pyEnv })
+    yield* runChecked([cli, "init", project, "--no-install"], { env: pyEnv })
     yield* Effect.sync(() => {
       copyFileSync(join(here, "definitions/lab.ts"), join(project, "src/lab.ts"))
       copyFileSync(join(here, "definitions/regression.ts"), join(project, "src/regression.ts"))
@@ -77,7 +78,7 @@ export function runRegressionDemo(argv: readonly string[]): Effect.Effect<number
       Effect.gen(function* () {
         const outChunks: string[] = []
         const errChunks: string[] = []
-        const child = spawn("bun", [join(repo, "tools/norn-ts/src/cli.ts"), "dev", "--json", "--port", "0"], {
+        const child = spawn(cli, ["dev", "--json", "--port", "0"], {
           cwd: project,
           env: pyEnv,
           stdio: ["ignore", "pipe", "pipe"],

@@ -6,8 +6,8 @@ use norn_cell::cell_identity::CellId;
 use norn_cell::classification::{ClassificationLabel, ClassificationLevel};
 use norn_cell::disclosure::{AuthorityGrants, CallerAuthority, DisclosureError, DisclosureRole};
 use norn_cell::engine::{
-    DoEngine, DoStorageEmulator, EngineFault, EngineFaultKind, FaultEngine, FaultSwitch,
-    NativeEngine, SqlEngine,
+    CallbackEngine, CallbackStorageEmulator, EngineFault, EngineFaultKind, FaultEngine,
+    FaultSwitch, NativeEngine, SqlEngine,
 };
 use norn_cell::{
     ClaimOutcome, HostStore, JournalMode, LedgerHead, Model, SqliteCell, StoreOptions,
@@ -349,25 +349,25 @@ impl Run<'_> {
         )
     }
 
-    pub(super) fn native_do_refinement(&mut self) -> VoprResult {
+    pub(super) fn native_callback_refinement(&mut self) -> VoprResult {
         let (_d1, p1) = tmp("nat.sqlite")?;
-        let (_d2, p2) = tmp("do.sqlite")?;
+        let (_d2, p2) = tmp("callback.sqlite")?;
         let m = base_model()?;
         let mut nat = open_cell(open_native(&p1, self.j, self.sync_full)?, m.clone())?;
-        let do_eng = DoEngine::new(DoStorageEmulator::new(open_native(
+        let callback_engine = CallbackEngine::new(CallbackStorageEmulator::new(open_native(
             &p2,
             self.j,
             self.sync_full,
         )?));
-        let mut durable = open_cell(do_eng, m)?;
+        let mut callback = open_cell(callback_engine, m)?;
         for (i, bal) in [(0_u64, 10_i64), (1, 20), (2, 30)] {
             let b = acct_b("a", i, bal, "s")?;
             eq(
-                "nat vs do",
+                "native vs callback",
                 &ok(nat.commit(b.clone()))?.seq,
-                &ok(durable.commit(b))?.seq,
+                &ok(callback.commit(b))?.seq,
             )?;
         }
-        eq("nat vs do dump", &snap(&nat)?, &snap(&durable)?)
+        eq("native vs callback dump", &snap(&nat)?, &snap(&callback)?)
     }
 }
