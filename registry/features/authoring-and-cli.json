@@ -13,7 +13,7 @@
       "title": "Native TypeScript authoring compile, format, profile, question, and dashboard CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
-        "docs/spec/core/06-composition-config.md"
+        "crates/norn-cli/cli.contract.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
@@ -47,8 +47,7 @@
       "title": "Governed hosted cell plan/apply CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
-        "docs/spec/core/06-composition-config.md",
-        "docs/spec/core/07-world-boundary.md"
+        "crates/norn-cli/cli.contract.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
@@ -77,8 +76,7 @@
       "title": "Shared checker admission (`norn check`) and explanation (`norn explain`) CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
-        "docs/spec/core/05-laws-authority.md",
-        "docs/spec/core/06-composition-config.md"
+        "crates/norn-cli/cli.contract.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
@@ -91,7 +89,10 @@
         "crates/norn-cli/src/main.rs",
         "crates/norn-cli/src/explain.rs",
         "crates/norn-checker/src/artifact_set.rs",
-        "crates/norn-cli/src/explain_support.rs"
+        "crates/norn-cli/src/explain_support.rs",
+        "crates/norn-cli/src/authoring/relationship_reachability.rs",
+        "crates/norn-checker/src/admission_analysis.rs",
+        "crates/norn-cli/src/red_team.rs"
       ],
       "invariants": [
         "checker-certificates-correspondence",
@@ -110,9 +111,7 @@
       "title": "Native local development, durable self-hosting, and TypeScript SDK codegen",
       "domain": "authoring-and-cli",
       "specContracts": [
-        "crates/norn-cli/cli.contract.json",
-        "docs/spec/core/06-composition-config.md",
-        "docs/spec/core/07-world-boundary.md"
+        "crates/norn-cli/cli.contract.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
@@ -144,7 +143,7 @@
       "title": "Local stdio MCP server and capabilities paging CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
-        "docs/spec/core/07-world-boundary.md"
+        "crates/norn-cli/cli.contract.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
@@ -171,8 +170,7 @@
       "title": "OpenAPI contract emission and HOST-TREE-1 source digest CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
-        "docs/spec/core/03-query-compute.md",
-        "docs/spec/core/07-world-boundary.md"
+        "crates/norn-cli/cli.contract.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",

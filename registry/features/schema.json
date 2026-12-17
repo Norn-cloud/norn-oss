@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://norn.cloud/schema/feature-map/1",
-  "title": "Norn stop-gap auto-extracted feature map: one domain file",
-  "description": "Interim registry: each registry/features/<domain>.json maps auto-extracted live surfaces (HTTP routes, CLI subcommands, IR artifact kinds, Studio routes, promoted gates) to verifiable features with spec contracts, source paths, invariants, and 1-by-1 probes. To be retired once TARGET Norn authoring (concept({ ... }), pinned packs) hosts this ontology natively in a Norn cell.",
+  "title": "Norn feature map by domain",
+  "description": "Each domain records intended behavior, related source files and acceptance probes. A source link does not establish that a workflow works. Partial features may retain historical destinations and probes until their replacements are exercised.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "stopGap", "domain", "title", "summary", "features"],

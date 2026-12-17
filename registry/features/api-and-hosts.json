@@ -6,15 +6,14 @@
   },
   "domain": "api-and-hosts",
   "title": "HTTP API & Cell Host Surface",
-  "summary": "All OpenAPI v1 HTTP routes served by norn-api / norn-cell hosts: provisioning, governed definitions, objects, actions, runs, decisions, inbox, questions, transforms, datasets, privacy guard, and MCP.",
+  "summary": "Selected OpenAPI v1 HTTP routes served by norn-api / norn-cell hosts: provisioning, governed definitions, objects, actions, runs, decisions, inbox, questions, transforms, datasets, privacy guard, and MCP.",
   "features": [
     {
       "id": "api-actions-and-runs",
       "title": "Action invocation and multi-step flow runs API",
       "domain": "api-and-hosts",
       "specContracts": [
-        "sdks/openapi/norn-api.openapi.json",
-        "docs/spec/core/07-world-boundary.md"
+        "sdks/openapi/norn-api.openapi.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
@@ -26,11 +25,9 @@
       ],
       "sourcePaths": [
         "crates/norn-api/src/actions.rs",
-        "crates/norn-api/src/action_catalog.rs",
-        "crates/norn-api/src/action_admission.rs",
-        "crates/norn-api/src/run_routes.rs",
-        "crates/norn-api/src/flow_driver.rs",
-        "sdks/openapi/norn-api.openapi.json"
+        "sdks/openapi/norn-api.openapi.json",
+        "crates/norn-cell/src/flow_run.rs",
+        "crates/norn-kernel/src/action_commit/v2_commit.rs"
       ],
       "invariants": [
         "kernel-commit-order-correspondence",
@@ -49,8 +46,7 @@
       "title": "Cell provisioning and governed definition plan/apply/install API",
       "domain": "api-and-hosts",
       "specContracts": [
-        "docs/spec/core/06-composition-config.md",
-        "docs/spec/core/07-world-boundary.md"
+        "sdks/openapi/norn-api.openapi.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
@@ -68,12 +64,12 @@
       "sourcePaths": [
         "crates/norn-api/src/provision.rs",
         "crates/norn-api/src/cell_definitions.rs",
-        "crates/norn-api/src/definition_routes.rs",
         "crates/norn-api/src/routes.rs",
-        "crates/norn-cell/src/provision.rs",
         "sdks/openapi/norn-api.openapi.json",
         "crates/norn-cli/src/local/dev_server.rs",
-        "crates/norn-api/tests/host_perimeter.rs"
+        "crates/norn-api/tests/host_perimeter.rs",
+        "crates/norn-api/src/host/definition_cache.rs",
+        "crates/norn-api/src/host/install_backfill.rs"
       ],
       "invariants": [
         "artifact-governance-lean",
@@ -94,8 +90,7 @@
       "title": "Human approvals, decision queue, and inbox API",
       "domain": "api-and-hosts",
       "specContracts": [
-        "sdks/openapi/norn-api.openapi.json",
-        "docs/spec/core/05-laws-authority.md"
+        "sdks/openapi/norn-api.openapi.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
@@ -106,12 +101,9 @@
         "http:POST /v1/decisions/{id}:decide"
       ],
       "sourcePaths": [
-        "crates/norn-api/src/decisions.rs",
-        "crates/norn-api/src/approvals.rs",
-        "crates/norn-api/src/approval_identity.rs",
-        "crates/norn-api/src/inbox.rs",
-        "crates/norn-cell/src/decision_ledger.rs",
-        "sdks/openapi/norn-api.openapi.json"
+        "sdks/openapi/norn-api.openapi.json",
+        "crates/norn-kernel/src/decision_commit.rs",
+        "crates/norn-kernel/src/action_commit/approval.rs"
       ],
       "invariants": [
         "approval-fencing-quint",
@@ -131,7 +123,7 @@
       "title": "Hosted HTTP MCP JSON-RPC endpoint",
       "domain": "api-and-hosts",
       "specContracts": [
-        "docs/spec/core/07-world-boundary.md"
+        "sdks/openapi/norn-api.openapi.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
@@ -140,7 +132,6 @@
       ],
       "sourcePaths": [
         "crates/norn-api/src/mcp.rs",
-        "crates/norn-api/src/tool_catalog.rs",
         "crates/norn-projections/src/mcp.rs",
         "sdks/openapi/norn-api.openapi.json"
       ],
@@ -160,9 +151,7 @@
       "title": "Object query, detail, facets, profile, links, lineage, history, quarantine, and export API",
       "domain": "api-and-hosts",
       "specContracts": [
-        "docs/spec/core/02-concept-graph.md",
-        "docs/spec/core/07-world-boundary.md",
-        "docs/spec/core/08-worlds-projections.md"
+        "sdks/openapi/norn-api.openapi.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
@@ -181,12 +170,10 @@
       "sourcePaths": [
         "crates/norn-api/src/object_routes.rs",
         "crates/norn-api/src/object_query.rs",
-        "crates/norn-api/src/object_facets.rs",
-        "crates/norn-api/src/object_profile.rs",
-        "crates/norn-api/src/object_links.rs",
-        "crates/norn-api/src/object_review.rs",
-        "crates/norn-api/src/analytics_routes.rs",
-        "sdks/openapi/norn-api.openapi.json"
+        "sdks/openapi/norn-api.openapi.json",
+        "crates/norn-api/src/object_routes/indexed_grid.rs",
+        "crates/norn-cell/src/read/links.rs",
+        "crates/norn-cell/src/link_lineage.rs"
       ],
       "invariants": [
         "ontology-runtime-rust",
@@ -205,8 +192,7 @@
       "title": "Marked property reveal and LLM privacy guard prompt/restore API",
       "domain": "api-and-hosts",
       "specContracts": [
-        "docs/spec/core/05-laws-authority.md",
-        "docs/spec/core/08-worlds-projections.md"
+        "sdks/openapi/norn-api.openapi.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
@@ -217,10 +203,11 @@
       ],
       "sourcePaths": [
         "crates/norn-api/src/privacy.rs",
-        "crates/norn-api/src/privacy_guard.rs",
         "crates/norn-ir/src/marking.rs",
         "crates/norn-checker/src/markings.rs",
-        "sdks/openapi/norn-api.openapi.json"
+        "sdks/openapi/norn-api.openapi.json",
+        "crates/norn-api/src/policy.rs",
+        "crates/norn-api/src/privacy/disclosure.rs"
       ],
       "invariants": [
         "authorization-scope-exactness-lean",
@@ -239,8 +226,7 @@
       "title": "Questions, metrics catalog, evaluation, and numeric trace API",
       "domain": "api-and-hosts",
       "specContracts": [
-        "docs/spec/core/03-query-compute.md",
-        "docs/spec/core/08-worlds-projections.md"
+        "sdks/openapi/norn-api.openapi.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
@@ -253,11 +239,11 @@
         "http:POST /v1/questions:trace"
       ],
       "sourcePaths": [
-        "crates/norn-api/src/question_routes.rs",
-        "crates/norn-api/src/answers.rs",
         "crates/norn-cell/src/compute.rs",
-        "crates/norn-checker/src/metric.rs",
-        "sdks/openapi/norn-api.openapi.json"
+        "sdks/openapi/norn-api.openapi.json",
+        "crates/norn-ir/src/metric.rs",
+        "crates/norn-checker/src/metric_interchange.rs",
+        "crates/norn-api/src/view_routes.rs"
       ],
       "invariants": [
         "assurance-ivm-composition-lean",
@@ -276,7 +262,7 @@
       "title": "Scenario forks: what-if worlds under the live rules",
       "domain": "api-and-hosts",
       "specContracts": [
-        "docs/spec/core/07-world-boundary.md"
+        "sdks/openapi/norn-api.openapi.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
@@ -294,12 +280,10 @@
         "http:POST /v1/scenarios:fork"
       ],
       "sourcePaths": [
-        "crates/norn-api/src/scenarios.rs",
-        "crates/norn-api/src/scenarios/diff.rs",
-        "crates/norn-api/src/scenarios/paths.rs",
         "crates/norn-cell/src/fork.rs",
         "packages/norn-sdk/src/scenarios.ts",
-        "sdks/openapi/norn-api.openapi.json"
+        "sdks/openapi/norn-api.openapi.json",
+        "crates/norn-cli/src/local/scenario_run.rs"
       ],
       "invariants": [],
       "probe": {
@@ -316,9 +300,7 @@
       "title": "Declarative transforms, dataset loads, and row lineage API",
       "domain": "api-and-hosts",
       "specContracts": [
-        "docs/spec/core/03-query-compute.md",
-        "docs/spec/core/07-world-boundary.md",
-        "docs/spec/core/08-worlds-projections.md"
+        "sdks/openapi/norn-api.openapi.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
@@ -332,12 +314,10 @@
         "http:POST /v1/transforms:compile"
       ],
       "sourcePaths": [
-        "crates/norn-api/src/transform_routes.rs",
-        "crates/norn-api/src/analytics_routes.rs",
-        "crates/norn-cell/src/dataset_laws.rs",
         "crates/norn-cell/src/dataset_manifest.rs",
-        "crates/norn-checker/src/transform.rs",
-        "sdks/openapi/norn-api.openapi.json"
+        "sdks/openapi/norn-api.openapi.json",
+        "crates/norn-cell/src/mapping_bundle.rs",
+        "crates/norn-cell/src/compute/lineage.rs"
       ],
       "invariants": [
         "data-lineage-lean",

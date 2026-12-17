@@ -14,7 +14,7 @@
       "domain": "core-engine",
       "specContracts": [
         "crates/norn-kernel/src/timer_schedule.rs",
-        "docs/spec/core/07-world-boundary.md"
+        "crates/norn-ir/schema/action.schema.json"
       ],
       "status": "implemented",
       "evidenceTier": "bounded",
@@ -41,7 +41,8 @@
         "crates/norn-kernel/src/timer_schedule.rs",
         "crates/norn-cell/src/engine.rs",
         "crates/norn-cell/src/outbox_ledger.rs",
-        "crates/norn-cell/src/decision_ledger.rs"
+        "crates/norn-kernel/src/action_commit/approval.rs",
+        "crates/norn-checker/src/v2_ext/action_timers.rs"
       ],
       "invariants": [
         "approval-fencing-quint",
@@ -75,7 +76,7 @@
       "title": "Governed artifact lifecycle, settings, packs, and labels",
       "domain": "core-engine",
       "specContracts": [
-        "docs/spec/core/06-composition-config.md"
+        "crates/norn-ir/schema/artifact_envelope.schema.json"
       ],
       "status": "implemented",
       "evidenceTier": "checked-proof",
@@ -96,13 +97,12 @@
       "sourcePaths": [
         "crates/norn-ir/src/artifact_governance.rs",
         "crates/norn-ir/src/lib.rs",
-        "crates/norn-ir/src/business_pack.rs",
-        "crates/norn-ir/src/customization.rs",
         "crates/norn-ir/src/labels.rs",
         "crates/norn-ir/src/setting.rs",
         "crates/norn-checker/src/parameter.rs",
         "crates/norn-checker/src/labels.rs",
-        "crates/norn-checker/src/receipt.rs"
+        "crates/norn-checker/src/receipt.rs",
+        "crates/norn-api/src/cell_definitions.rs"
       ],
       "invariants": [
         "artifact-direct-write-predicate-runtime",
@@ -129,7 +129,7 @@
       "domain": "core-engine",
       "specContracts": [
         "crates/norn-ir/src/action.rs",
-        "docs/spec/core/07-world-boundary.md"
+        "crates/norn-ir/schema/action.schema.json"
       ],
       "status": "implemented",
       "evidenceTier": "checked-proof",
@@ -146,11 +146,11 @@
       ],
       "sourcePaths": [
         "crates/norn-ir/src/action.rs",
-        "crates/norn-kernel/src/commit_check.rs",
-        "crates/norn-kernel/src/commit_order.rs",
         "crates/norn-kernel/src/commit_versions.rs",
         "crates/norn-kernel/src/version_check.rs",
-        "crates/norn-cell/src/engine.rs"
+        "crates/norn-cell/src/engine.rs",
+        "crates/norn-kernel/src/action_commit/v2_commit.rs",
+        "crates/norn-cell/src/host/v2_commit.rs"
       ],
       "invariants": [
         "kernel-binding-correspondence",
@@ -175,7 +175,7 @@
       "title": "Fail-closed scope and action authorization",
       "domain": "core-engine",
       "specContracts": [
-        "docs/spec/core/05-laws-authority.md"
+        "crates/norn-ir/schema/policy.schema.json"
       ],
       "status": "implemented",
       "evidenceTier": "checked-proof",
@@ -196,8 +196,9 @@
         "crates/norn-authz/src/admit.rs",
         "crates/norn-authz/src/grants.rs",
         "crates/norn-kernel/src/authz.rs",
-        "crates/norn-kernel/src/authz_action.rs",
-        "crates/norn-ir/src/access.rs"
+        "crates/norn-ir/src/access.rs",
+        "crates/norn-api/src/policy.rs",
+        "crates/norn-kernel/src/action_commit/v2_labels.rs"
       ],
       "invariants": [
         "authority-quint",
@@ -223,8 +224,7 @@
       "title": "Derived views, predictive models, and checked UI widgets",
       "domain": "core-engine",
       "specContracts": [
-        "docs/spec/core/03-query-compute.md",
-        "docs/spec/core/08-worlds-projections.md"
+        "crates/norn-ir/schema/metric_ir.schema.json"
       ],
       "status": "implemented",
       "evidenceTier": "bounded",
@@ -236,13 +236,11 @@
         "ir:widget"
       ],
       "sourcePaths": [
-        "crates/norn-ir/src/view.rs",
-        "crates/norn-ir/src/model.rs",
-        "crates/norn-ir/src/widget.rs",
-        "crates/norn-ir/src/widget_ux.rs",
         "crates/norn-ui-checker/src/lib.rs",
-        "crates/norn-checker/src/model.rs",
-        "crates/norn-projections/src/lib.rs"
+        "crates/norn-projections/src/lib.rs",
+        "crates/norn-api/src/view_routes.rs",
+        "crates/norn-ir/src/v2/view.rs",
+        "crates/norn-checker/src/v2_ext/view.rs"
       ],
       "invariants": [
         "kernel-v2-projection-trust",
@@ -262,10 +260,10 @@
       "title": "Scoped temporal laws, deontic norms, and exception precedence",
       "domain": "core-engine",
       "specContracts": [
-        "docs/spec/core/05-laws-authority.md"
+        "crates/norn-ir/schema/action.schema.json"
       ],
-      "status": "implemented",
-      "evidenceTier": "checked-proof",
+      "status": "partial",
+      "evidenceTier": "unverified",
       "surfaces": [
         "gate:law-exceptions-correspondence",
         "gate:norm-precedence-decision-correspondence",
@@ -273,13 +271,9 @@
         "ir:law"
       ],
       "sourcePaths": [
-        "crates/norn-ir/src/verification.rs",
-        "crates/norn-ir/src/deontic.rs",
-        "crates/norn-checker/src/verification.rs",
-        "crates/norn-checker/src/deontic.rs",
-        "crates/norn-checker/src/law_exceptions.rs",
-        "crates/norn-checker/src/norm_precedence.rs",
-        "crates/norn-kernel/src/governing_laws.rs"
+        "crates/norn-checker/src/law_honesty.rs",
+        "crates/norn-checker/src/v2_ext/law_flow.rs",
+        "crates/norn-kernel/src/action_commit/v2_write_laws.rs"
       ],
       "invariants": [
         "law-exceptions-correspondence",
@@ -287,7 +281,7 @@
         "preservation-correspondence"
       ],
       "probe": {
-        "drive": "Compile and check a pack defining `Norn.law`, `Norn.obligation`, `Norn.prohibition`, and `Norn.permission` via `norn check --source <pack>`, then inspect `norn explain law <id> --defs <artifacts> --format json`.",
+        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. Compile and check a pack defining `Norn.law`, `Norn.obligation`, `Norn.prohibition`, and `Norn.permission` via `norn check --source <pack>`, then inspect `norn explain law <id> --defs <artifacts> --format json`.",
         "observableEndState": "Checker admits sound laws and rejects weakened inherited interface laws (`law.model.weakens_inherited`); `norn explain` reports explicit proof status without fabricating verified claims.",
         "gotchas": [
           "Defeasible `unless` runtime commit evaluation and `severity: { override }` remain explicitly tracked engine gaps (`core.laws.unsupported_semantics`); report them honestly."
@@ -299,8 +293,7 @@
       "title": "Concept graph, relations, connectors, source schemas, and mappings",
       "domain": "core-engine",
       "specContracts": [
-        "docs/spec/core/02-concept-graph.md",
-        "docs/spec/core/07-world-boundary.md"
+        "crates/norn-ir/schema/interface_def.schema.json"
       ],
       "status": "implemented",
       "evidenceTier": "checked-proof",
@@ -323,15 +316,11 @@
         "ir:source_schema"
       ],
       "sourcePaths": [
-        "crates/norn-ir/src/entity.rs",
-        "crates/norn-ir/src/defined_concept.rs",
-        "crates/norn-ir/src/connector.rs",
-        "crates/norn-ir/src/source_schema.rs",
         "crates/norn-ir/src/mapping.rs",
-        "crates/norn-checker/src/ontology.rs",
-        "crates/norn-checker/src/mapping.rs",
-        "crates/norn-checker/src/source_schema.rs",
-        "crates/norn-cell/src/mapping_process.rs"
+        "crates/norn-cell/src/mapping_process.rs",
+        "crates/norn-checker/src/entity_model.rs",
+        "crates/norn-cell/src/mapping_bundle.rs",
+        "crates/norn-cli/src/authoring/relationship_reachability.rs"
       ],
       "invariants": [
         "ontology-authority-lean",
@@ -397,7 +386,6 @@
         "crates/norn-checker/src/quantity_ledger.rs",
         "crates/norn-checker/src/unit_admission.rs",
         "crates/norn-kernel/src/quantity.rs",
-        "crates/norn-kernel/src/action_quantity.rs",
         "crates/norn-cell/src/quantity.rs"
       ],
       "invariants": [
@@ -440,7 +428,7 @@
       "title": "Deterministic RuleIR decision tables and ZEN expression evaluation",
       "domain": "core-engine",
       "specContracts": [
-        "docs/spec/core/03-query-compute.md"
+        "crates/norn-ir/src/rule.rs"
       ],
       "status": "implemented",
       "evidenceTier": "checked-proof",
