@@ -116,8 +116,16 @@ backend. The build excludes the preview's recorded explorer catalog.
 
 ## Browser agents
 
-Exact exposes web tools through `document.modelContext` in supporting secure
-contexts. Its root actions read the same navigation and order book as the page.
+The [agent catalog](../../packs/studio-ui/exact/agents.norn.ts) constrains each
+tool’s source, effect, inputs and audience. Studio runs native Norn admission
+and projects that decision into Exact declarations, web intents and a read-only
+remote catalog. A new shell page appears in page discovery automatically.
+A new capability needs an admitted binding and a matching handler.
+
+Exact registers the tools on `document.modelContext`. The pinned W3C polyfill
+loads from the same origin before the app and leaves a native implementation
+intact. Use HTTPS or localhost. A compatible agent or client bridge is still
+needed. The tools share the page’s navigation, object catalog and order book.
 Discovery follows the current session, applets and dashboard stream. Navigation
 accepts only a listed ID. Changing account, opening preferences or signing out
 withdraws the tools. The browser supplies the agent.
@@ -127,6 +135,8 @@ withdraws the tools. The browser supplies the agent.
 | `norn_pages` | List current destinations across both spaces |
 | `norn_open_page` | Open one of those destinations |
 | `norn_order_metrics` | Read connected order totals, receipts, outstanding balances and open count |
+| `norn_search_types` | Find matching IDs in Objects or Knowledge graph |
+| `norn_type_detail` | Read field counts and visible incoming and outgoing links there |
 | `norn_dashboard` | Inspect a local dashboard layout in the preview pack |
 | `norn_preview_page` | Stage a new or replacement page in the preview pack |
 
@@ -137,8 +147,30 @@ To change it, send the complete revised declaration with the same source ID
 and the listed revision. **Discard** restores the saved version. **Apply update**
 commits the reviewed source and decision together. A stale revision or ticket
 fails. Neither save nor business mutations are exposed as browser tools.
-The hosted build omits the two local dashboard tools. An unsupported browser
-retains manual controls and the preview CLI.
+The hosted build omits both draft tools. To inspect an ontology, call
+`norn_open_page` with destination `Objects`, discover the tools again, then
+call `norn_search_types` with a query and pass one returned ID as `type` to
+`norn_type_detail`. Leaving the explorer withdraws both readers.
+
+## Headless agents
+
+`bun run build` emits a separate server module in `dist/studio-mcp.js`.
+`bun run build:mcp` produces just that module from the admitted UI. Keep it
+outside the static asset directory. In the authenticated MCP gateway, import
+its default export as `withStudioTools` and supply `withStudioTools(host)`
+as the host binding for the existing OAuth handler. The handler must verify
+the grant and current membership and mint a scoped host bearer on every request.
+The adapter accepts internally forwarded POST requests for
+`https://norn-host/v1/mcp` with one orgId and environmentId. Keep the public
+endpoint on the OAuth gateway.
+
+The adapter asks the cell for its authorized catalog before each Studio call.
+It adds the session page directory, purchasing metrics and the two ontology
+readers to a single native catalog of up to 100 tools. A larger native catalog
+or name collision preserves native discovery and refuses Studio calls.
+Page discovery lists declared navigation, independent of data availability.
+Queries require successful scoped reads. The remote interface cannot drive
+a browser tab, preview drafts, save pages or grant business permissions.
 
 ## Checks and boundaries
 

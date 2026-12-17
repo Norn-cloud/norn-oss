@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { chromium } from "playwright-core"
-import { checkBrowserTools, registerBrowserProbe } from "./check-web-tools.ts"
+import { checkBrowserTools } from "./check-web-tools.ts"
 
 const dist = process.argv[2]!
 const temp = mkdtempSync(join(process.cwd(), ".screen-test-"))
@@ -180,7 +180,6 @@ async function checkPreview(url: string) {
       await recordSamples(browser, url, generation)
     }
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
-    await registerBrowserProbe(page)
     const errors: string[] = []
     let documents = 0
     page.on("pageerror", e => errors.push(e.message))

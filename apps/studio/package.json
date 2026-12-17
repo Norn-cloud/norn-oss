@@ -11,6 +11,7 @@
     "live": "bash scripts/exact-studio.sh live",
     "ui": "bash scripts/exact-studio.sh ui",
     "dev": "bash scripts/exact-studio.sh dev",
+    "build:mcp": "bun scripts/emit-mcp.ts",
     "build": "bash scripts/exact-studio.sh release"
   },
   "dependencies": {
@@ -23,7 +24,8 @@
   },
   "devDependencies": {
     "@types/bun": "1.4.5",
-    "typescript": "6.0.3",
-    "playwright-core": "1.56.1"
+    "@w3c/webmcp-polyfill": "0.2.2",
+    "playwright-core": "1.56.1",
+    "typescript": "6.0.3"
   }
 }

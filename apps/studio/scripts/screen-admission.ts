@@ -64,10 +64,10 @@ function load(dir: string, name: string) {
     throw Error("Missing screen law enforcement")
   if (name === "pack") {
     const ids = new Set(artifacts.map(artifact => artifact.artifactId))
-    for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels"]) {
+    for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels","configure_agents"]) {
       if (!ids.has("studio." + action + ".action")) throw Error("Missing UI action " + action)
     }
-    if (!laws?.total || laws.total < 75 || laws.byEnforcement?.enforced !== laws.total)
+    if (!laws?.total || laws.total < 86 || laws.byEnforcement?.enforced !== laws.total)
       throw Error("Missing UI pack enforcement")
   }
   return { artifacts, receipt: String(checked.receiptSha256), laws:checked.lawHonestySummary }

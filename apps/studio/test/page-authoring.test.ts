@@ -5,7 +5,7 @@ import { present } from "../exact/screens.ts"
 import receivables from "../exact/receivables.screen.ts"
 import { catalog, compileSource, pageReview } from "../scripts/exact-ui.ts"
 import { admission } from "../scripts/screen-admission.ts"
-import { webTools } from "../scripts/web-tools.ts"
+import { admitInterface } from "../scripts/interface-admission.ts"
 
 const dir = join(import.meta.dir,"../exact")
 const input = readFileSync(join(dir,"receivables.screen.ts"),"utf8")
@@ -26,9 +26,12 @@ test("typed pages lower without executing user code and reproduce the registered
 })
 
 test("only the preview pack exposes dashboard inspection and proposals", () => {
-  expect(Object.keys(webTools(false))).toEqual(["norn_pages","norn_open_page","norn_order_metrics"])
-  expect(Object.keys(webTools(true))).toEqual([...Object.keys(webTools(false)),"norn_dashboard","norn_preview_page"])
-  for (const tool of Object.values(webTools(true))) expect(tool.doors).toEqual(["web"])
+  const release = admitInterface(dir)
+  const pack = admitInterface(dir,undefined,true)
+  expect(Object.keys(release.faces)).toEqual(["norn_pages","norn_open_page","norn_order_metrics","norn_search_types","norn_type_detail"])
+  expect(Object.keys(pack.faces)).toEqual([...Object.keys(release.faces),"norn_dashboard","norn_preview_page"])
+  expect(release.contract).not.toContain("tool norn_preview_page")
+  for (const tool of Object.values(pack.faces)) expect(tool.doors).toEqual(["web"])
 })
 
 test("proposals need an exact revision and current ticket, with no writes before acceptance", () => {

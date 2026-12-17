@@ -356,18 +356,15 @@ component App
     nav = back(nav)
   derive agentReady = current(identity) and !identity.signedOut and !changing and !preferencesOpen and current(c)
   derive agentPreview = agentReady and watchingDashboards and current(previews)
+  derive exploring = nav.tab == "studio" and (data == "@route.objects" or data == "@route.graph") and current(identity) and !identity.signedOut and !changing
+  resource typeIndex = ontology(identity.pin) when exploring as shape OntologyIndex else empty()
+  action retryTypes
+    refresh typeIndex
   state agentReply = ""
   state invalidDestination = false
   mutation proposedPage as shape LocalScreen
-  tool norn_pages reads "List page IDs in the current Studio workspace, including local dashboard revisions. Use an ID with norn_open_page." = listDestinations
-    returns agentReply
-    available when agentReady
   action listDestinations
     agentReply = workPages.filter(p => !p.id.startsWith("dashboard-")).map(p => `${p.id} (${p.owner})`).concat(c.pages.map(p => `${p.id} (${p.owner})`)).concat(previews.map(d => `${d.page.id} (${d.title}) revision ${d.revision} ${d.ticket == "" ? "saved" : "pending review"}`)).join("\n")
-  tool norn_open_page writes closed "Navigate this tab to an available Studio page by ID. Does not perform a business action." = navigateDestination
-    returns agentReply
-    fails when invalidDestination
-    available when agentReady
   action navigateDestination(destination: string)
     invalidDestination = false
     agentReply = destination
@@ -378,15 +375,22 @@ component App
     else
       invalidDestination = true
       agentReply = "Unknown page. List available pages first."
-  tool norn_order_metrics reads "Read current workspace purchase order totals in USD and the open order count. No profit, cost or customer breakdown is available." = readOrderMetrics
-    returns agentReply
-    available when agentReady and current(b) and b.connected
   action readOrderMetrics
     agentReply = (b.local ? "Local sample" : "Workspace") + " · USD · " + b.range + " · " + b.metrics.map(m => `${m.label} ${m.value}`).join(" · ")
-  tool norn_dashboard reads "Describe a local dashboard by its listed destination ID. Returns its current visible components, without tickets or source code." = describeDashboard
-    returns agentReply
-    fails when invalidDestination
-    available when agentPreview
+  action searchTypes(query: string)
+    invalidDestination = query.trim() == "" or query.length > 256
+    if invalidDestination
+      agentReply = "Enter a search term of up to 256 characters."
+    else
+      agentReply = typeIndex.items.filter(t => t.id.toLowerCase().includes(query.toLowerCase()) or t.label.toLowerCase().includes(query.toLowerCase())).slice(0, 20).map(t => t.id).join("\n")
+  action describeType(type: string)
+    match first(typeIndex.items.filter(t => t.id == type))
+      case some(t)
+        invalidDestination = false
+        agentReply = `${t.id} · ${t.fieldCount} fields` + "\n" + t.incoming.slice(0, 10).map(l => `Incoming · ${l.label} · ${l.targetType}`).concat(t.outgoing.slice(0, 10).map(l => `Outgoing · ${l.label} · ${l.targetType}`)).join("\n")
+      case none
+        invalidDestination = true
+        agentReply = "Unknown or unavailable type."
   action describeDashboard(destination: string)
     match first(previews.filter(d => d.page.id == destination))
       case some(d)
@@ -395,10 +399,6 @@ component App
       case none
         invalidDestination = true
         agentReply = "Unknown dashboard."
-  tool norn_preview_page writes closed "Stage a local dashboard for human review. Only registered UI.metrics (total, received, due, unpaid), chart, orders (open, flagged, all), review, heading, note and columns are supported. Open the returned page ID. Only a person can save it." = proposePage
-    returns failed(proposedPage) ? "Preview refused" : match proposedPage { case some(p) => `dashboard-${p.id}`, case none => "Preview unavailable" }
-    fails when failed(proposedPage)
-    available when agentPreview and !pending(kept)
   action proposePage(source: string, revision: number)
     send proposedPage = previewPage(source, revision)
   view
@@ -448,7 +448,7 @@ component App
                     if e.id == top(nav).id and nav.tab == t.name
                       row flex=1 min-height=0 background-color=tint
                         if e.name == "studioPage" and (e.params.page == "@route.objects" or e.params.page == "@route.graph") and nav.tab == "studio" and current(identity) and !changing
-                          ObjectSpace(width=viewport.width, expected=identity.pin, map=(e.params.page == "@route.graph"), pick=chooseData, selected=studioObject, remember=rememberObject)
+                          ObjectSpace(catalog=typeIndex, loading=pending(typeIndex), unavailable=failed(typeIndex), retry=retryTypes, width=viewport.width, expected=identity.pin, map=(e.params.page == "@route.graph"), pick=chooseData, selected=studioObject, remember=rememberObject)
                         if !compact and e.name == "work" and current(b) and b.connected and b.rows.length > 0 and (e.params.page == "@route.orders" or e.params.page == "@route.flagged" or e.params.page == "@route.paid" or e.params.page == "@route.outstanding")
                           for queue in [e.params.page] key=queue
                             OrderInbox(book=b, page=queue, flag=flag, reviewing=reviewing, status=reviewStatus)
@@ -1789,13 +1789,16 @@ shape OntologyIndex
 
 component ObjectSpace
   props
+    catalog: OntologyIndex
+    loading: bool
+    unavailable: bool
+    retry: action
     expected: string
     width: number
     map: bool
     pick: action
     selected: string
     remember: action
-  resource catalog = ontology(expected) as shape OntologyIndex else empty()
   state tab = "Relationships"
   state term = ""
   state filter = ""
@@ -1835,14 +1838,12 @@ component ObjectSpace
     hidden = []
     filter = ""
     isolate = false
-  action retry
-    refresh catalog
   view
     column flex=1 min-width=0 min-height=0 gap=8 padding=(width < 820 ? "0" : "8px 8px 8px 0")
-      if pending(catalog)
+      if loading
         column class=Island flex=1 padding=24
           LoadingRows(still=true)
-      else if failed(catalog)
+      else if unavailable
         column class=Island flex=1 justify-content="center" align-items="center" gap=12
           text "Object definitions unavailable in this workspace." font="type.row"
           button class=PillAction press=retry
