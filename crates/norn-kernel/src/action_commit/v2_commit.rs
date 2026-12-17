@@ -33,7 +33,7 @@ pub fn v2_contract_digest(
     summary: &IfcSummary,
     delta: &ClaimDelta,
 ) -> Result<String, norn_ir::canonical::CanonicalJsonError> {
-    norn_ir::canonical::domain_hash_hex(
+    let digest = norn_ir::canonical::domain_hash_hex(
         V2_ADMITTED_CONTRACT_DOMAIN,
         &(
             record.action_id.as_str(),
@@ -49,7 +49,13 @@ pub fn v2_contract_digest(
             summary,
             delta,
         ),
-    )
+    )?;
+    match &record.principal_inputs {
+        Some(inputs) => {
+            norn_ir::canonical::domain_hash_hex(b"norn.v2.mandate-contract/1\0", &(digest, inputs))
+        }
+        None => Ok(digest),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

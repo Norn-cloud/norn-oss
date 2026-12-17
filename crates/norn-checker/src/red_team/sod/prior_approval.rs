@@ -794,7 +794,7 @@ fn check_two_object_replay_and_cycle(
     Ok(())
 }
 
-fn has_explicit_execution_grant(set: &ExtractedSet, action_id: &str) -> bool {
+pub(super) fn has_explicit_execution_grant(set: &ExtractedSet, action_id: &str) -> bool {
     set.policies.iter().any(|p| {
         p.rules.iter().any(|r| {
             r.actions.iter().any(|a| a == action_id)

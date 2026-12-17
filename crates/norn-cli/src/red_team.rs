@@ -457,6 +457,52 @@ mod tests {
     }
 
     #[test]
+    fn decision_basis_requires_pins_and_limits_recording_effects()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let direct = include_str!("../tests/fixtures/decision_basis.ts.txt");
+        let routine = direct
+            .replace("branchMandate", "recordObservation")
+            .replace(", mandate: Mandate", "");
+        let mut opts = EnvelopeOptions::default();
+        opts.scope.insert("orgId".into(), "org_demo".into());
+        opts.scope.insert("environmentId".into(), "dev".into());
+        for (src, want) in [
+            (direct.to_owned(), true),
+            (routine.clone(), true),
+            (direct.replace(", mandate: Mandate", ""), false),
+            (
+                direct.replace(r#"decisionBasis: "branchMandate", "#, ""),
+                false,
+            ),
+            (routine.replace("recorded", "approved"), false),
+            (
+                routine.replace(
+                    r#"status: "recorded""#,
+                    r#"status: "recorded", company_id: "other""#,
+                ),
+                false,
+            ),
+        ] {
+            let v2::Outcome::Ok(out) =
+                v2::compile_source("basis.ts", &src, &v2::Options::default())?
+            else {
+                return Err("decision fixture failed to compile".into());
+            };
+            let envs = serde_json::to_string(&v2::envelopes(&out, &opts)?)?;
+            let (report, ok) = check_with_red_team(&envs, "{}")?;
+            assert_eq!(ok, want, "{report}");
+            if !ok {
+                assert!(
+                    report.contains("decisionBasis")
+                        || report.contains("self_ratifiable_transition"),
+                    "{report}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn reopening_requires_a_fresh_revision_and_independent_approval()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut parts =

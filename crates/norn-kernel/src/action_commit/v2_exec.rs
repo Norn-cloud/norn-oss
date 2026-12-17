@@ -27,6 +27,8 @@ use super::v2_labels::HostSnapshot;
 mod confidential;
 #[path = "v2_effects.rs"]
 pub(crate) mod effects;
+#[path = "v2_mandate.rs"]
+mod mandate;
 #[path = "review.rs"]
 pub mod review;
 #[path = "v2_rules.rs"]
@@ -458,7 +460,26 @@ where
         .iter()
         .any(|alloc| alloc.binding == trigger_row.name);
     let fixed_trigger = (!trigger_generated).then(|| trigger_row.key.clone());
+    if let Some(basis) = decl.decision_basis {
+        if clauses.has_confidential_disallowed_effects() || has_series {
+            return Err(invalid("decisionBasis"));
+        }
+        record.principal_inputs = Some(
+            mandate::evidence(basis, decl, call, &bound, today)
+                .ok_or_else(|| denied(String::new()))?,
+        );
+    }
     let authorize = |record: &ActionCallRecord| {
+        if decl
+            .decision_basis
+            .is_some_and(|basis| basis != norn_ir::v2::decision::DecisionBasis::RecordObservation)
+            && !record
+                .principal_inputs
+                .as_ref()
+                .is_some_and(|inputs| authorizer.verifies_mandate(&call.actor, &inputs.values))
+        {
+            return Err(String::new());
+        }
         authorizer
             .authorize(&ActionAuthzRequest {
                 action: call.action,

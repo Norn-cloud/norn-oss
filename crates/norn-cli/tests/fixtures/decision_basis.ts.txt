@@ -1,0 +1,15 @@
+import { Norn, T } from "@norn/authoring/v2"
+export const d = Norn.domain({ namespace: "ops", version: "1.0.0", scope: ["org", "environment"], access: "ops.desk" })
+export const Entry = Norn.object(d, {
+ name: "Entry", implements: ["finance.CashContainer"],
+ properties: { created_by: T.text({ maxBytes: 64 }), company_id: T.text({ maxBytes: 64 }), branch_id: T.text({ maxBytes: 64 }) },
+ lifecycle: { states: ["pending", "recorded"], initial: "pending", endings: { recorded: "completed" } },
+})
+export const Mandate = Norn.object(d, {
+ name: "Mandate", implements: ["finance.CashContainer"],
+ properties: { company_id: T.text({ maxBytes: 64 }), branch_id: T.text({ maxBytes: 64 }), principal_id: T.text({ maxBytes: 64 }), action_id: T.text({ maxBytes: 64 }), grant_state: T.text({ maxBytes: 64 }), valid_from: T.text({ maxBytes: 10 }), valid_until: T.text({ maxBytes: 10 }) },
+})
+export const bad = Norn.refusal(d, { code: "bad_state", status: "precondition" })
+export const create = Norn.action(d, { id: "create", produces: { entry: Entry }, decide: (ctx) => ({ refuse: [], write: { entry: { created_by: ctx.actor.id, company_id: ctx.input.company, branch_id: ctx.input.branch, status: "pending" } } }) })
+export const finish = Norn.action(d, { id: "finish", decisionBasis: "branchMandate", pins: { entry: Entry, mandate: Mandate }, refusal: [bad], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.entry.status !== "pending", bad)], write: { entry: { status: "recorded" } } }) })
+export const desk = Norn.access(d, { id: "desk", roles: ["staff"] })

@@ -143,6 +143,10 @@ pub enum ActionDenial {
 }
 
 pub trait ActionAuthorizer {
+    fn verifies_mandate(&self, _actor: &str, _evidence: &norn_ir::RuntimeObject) -> bool {
+        false
+    }
+
     fn supports_action_reference_lineage(&self, _action: &ActionRoot) -> bool {
         false
     }

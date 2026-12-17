@@ -515,7 +515,10 @@ fn check_v2_stop_writes(
     Ok(())
 }
 
-fn policy_resource_props<'a>(set: &'a ExtractedSet, object_type: &str) -> BTreeSet<&'a str> {
+pub(super) fn policy_resource_props<'a>(
+    set: &'a ExtractedSet,
+    object_type: &str,
+) -> BTreeSet<&'a str> {
     let mut out = BTreeSet::new();
     for policy in &set.policies {
         for rule in &policy.rules {

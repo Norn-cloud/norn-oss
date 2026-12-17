@@ -1,6 +1,36 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DecisionBasis {
+    CompanyMandate,
+    BranchMandate,
+    RecordObservation,
+}
+
+impl DecisionBasis {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::CompanyMandate => "companyMandate",
+            Self::BranchMandate => "branchMandate",
+            Self::RecordObservation => "recordObservation",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        [
+            Self::CompanyMandate,
+            Self::BranchMandate,
+            Self::RecordObservation,
+        ]
+        .into_iter()
+        .find(|basis| basis.name() == name)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Recourse {

@@ -400,6 +400,8 @@ pub(super) struct ActionDecl {
     pub(super) confidential_outcome: Option<Vec<MarkingId>>,
     #[serde(default)]
     pub(super) review: Option<norn_ir::v2::review::ReviewMapping>,
+    #[serde(default)]
+    pub(super) decision_basis: Option<norn_ir::v2::decision::DecisionBasis>,
 }
 
 #[derive(Deserialize)]
