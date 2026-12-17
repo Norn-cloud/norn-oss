@@ -240,7 +240,9 @@ test("ontology arrows and link properties preserve each authorized declaration",
   const owners = holding.neighborhood.outgoing.filter(node => node.id === party.id)
   expect(owners).toHaveLength(1)
   expect(owners[0]?.fieldCount).toBe(party.fields.length)
-  expect(holding.datasets).toEqual(["Warehouse Lot Balance","InventoryLevel"])
+  expect(holding.datasets.map(d=>[d.system,d.source,d.count])).toEqual([
+    ["ERPNext","Warehouse Lot Balance",14],["Shopify","InventoryLevel",14],
+  ])
   expect(holding.mappingLimit).toBe(6)
   expect(holding.mappings.map(m => m.rank).sort((a,b)=>a-b)).toEqual(holding.mappings.map((_,i)=>i))
   const quantity = holding.mappings.filter(m => m.to === "canon.Holding.quantity")

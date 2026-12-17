@@ -46,7 +46,7 @@ export const Explorer = Norn.object(studio, {
     relationships_tab: config => E.eq(E.fold(config.tabs, 0, (n, item) => n + (item.id === "Relationships" && item.label === "Relationships" ? 1 : 0)), 1),
     fields_tab: config => E.eq(E.fold(config.tabs, 0, (n, item) => n + (item.id === "Fields" && item.label === "Fields" ? 1 : 0)), 1),
     records_tab: config => E.eq(E.fold(config.tabs, 0, (n, item) => n + (item.id === "Records" && item.label === "Records" ? 1 : 0)), 1),
-    lineage_tab: config => E.eq(E.fold(config.tabs, 0, (n, item) => n + (item.id === "Lineage" && item.label === "Lineage" ? 1 : 0)), 1),
+    lineage_tab: config => E.eq(E.fold(config.tabs, 0, (n, item) => n + (item.id === "Lineage" && item.label === "Mappings" ? 1 : 0)), 1),
     grouping_count: config => E.eq(E.len(config.groupings), 2),
     links_group: config => E.eq(E.fold(config.groupings, 0, (n, item) => n + (item.id === "Links" && item.label === "By links" && item.short === "Links" ? 1 : 0)), 1),
     source_group: config => E.eq(E.fold(config.groupings, 0, (n, item) => n + (item.id === "Source" && item.label === "By source" && item.short === "Source" ? 1 : 0)), 1),

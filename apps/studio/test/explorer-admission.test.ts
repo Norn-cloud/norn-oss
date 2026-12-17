@@ -31,6 +31,7 @@ test("Exact consumes admitted explorer tabs, grouping, palette, and selection po
   const view = exploreOntology(types,uiLimits(),{},config)
   expect(view.modes.items.map(x => x.id)).toEqual(["Types","Map"])
   expect(view.initial).toBe("asset.B")
+  expect(view.tabs.items.find(x => x.id === "Lineage")?.label).toBe("Mappings")
   expect(view.tabs.items.map(x => x.id)).toEqual(["Relationships","Fields","Records","Lineage"])
   expect(view.groupings.items.map(x => x.id)).toEqual(["Links","Source"])
   expect(view.layouts[0]?.windows[0]?.islands[0]?.tone).toBe(config.palette[3])
@@ -39,6 +40,12 @@ test("Exact consumes admitted explorer tabs, grouping, palette, and selection po
   const custom = {...config,palette:[...config.palette].reverse()}
   expect(exploreOntology(types,uiLimits(),{},custom).items.find(x => x.id === "asset.A")?.tone).toBe(custom.palette[6]!)
   expect(objectTone("asset.A",explorerColors(custom))).toBe(custom.palette[6]!)
+})
+
+test("mapping definitions cannot be labeled as record lineage", () => {
+  const facts = structuredClone(explorerDefaults)
+  facts.tabs[3]!.label = "Lineage"
+  expect(() => admitExplorer(dir,facts)).toThrow("Native admission refused")
 })
 
 test("a second map cannot replace the type directory", () => {

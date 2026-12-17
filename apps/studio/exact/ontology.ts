@@ -1,4 +1,4 @@
-import type { OntologyType } from "./objects.ts"
+import { systemName, type OntologyType } from "./objects.ts"
 import { fixedOptions, requirePresentation, type Limits } from "./cardinality.ts"
 import { choice } from "./navigation.ts"
 
@@ -24,7 +24,7 @@ export const explorerDefaults: ExplorerConfig = {
     {id:"Relationships",label:"Relationships",icon:"layers",tone:"violet"},
     {id:"Fields",label:"Fields",icon:"layers",tone:"violet"},
     {id:"Records",label:"Records",icon:"layers",tone:"violet"},
-    {id:"Lineage",label:"Lineage",icon:"layers",tone:"violet"},
+    {id:"Lineage",label:"Mappings",icon:"layers",tone:"violet"},
   ],
   groupings: [
     {id:"Links",label:"By links",short:"Links",icon:"layers",tone:"violet"},
@@ -87,7 +87,17 @@ function predicate(label: string) {
   }
 }
 
-type DirectedLink = {id:string; targetType:string; name:string; fieldCount:number; tone:Tone; label:string; statement:string}
+const symbols = new Map([
+  ["core.Agent","person"],["core.AgentRole","people"],["core.EconomicEvent","activity"],
+  ["core.Commitment","document"],["core.LedgerEffect","book"],["core.Resource","package"],
+])
+
+function typeIcon(type:OntologyType) {
+  for (const facet of type.interfaces) if (symbols.has(facet)) return "symbol:" + symbols.get(facet)
+  return type.incoming.length && !type.outgoing.length ? "symbol:bookmark" : "symbol:layers"
+}
+
+type DirectedLink = {icon:string; id:string; targetType:string; name:string; fieldCount:number; tone:Tone; label:string; statement:string}
 
 function neighborhood(incoming:DirectedLink[], outgoing:DirectedLink[], limit:number) {
   const group = (links:DirectedLink[]) => {
@@ -111,7 +121,7 @@ function neighborhood(incoming:DirectedLink[], outgoing:DirectedLink[], limit:nu
       const d = inbound ? `M148 ${y} C200 ${y} 200 ${center} 252 ${center}`
         : `M428 ${center} C480 ${center} 480 ${y} 532 ${y}`
       const tip = inbound ? {x:252,y:center} : {x:532,y}
-      return {id:target.targetType, label:target.name, tone:target.tone, fieldCount:target.fieldCount, y, d, labelY:(center + y) / 2,
+      return {id:target.targetType, label:target.name, icon:target.icon, tone:target.tone, fieldCount:target.fieldCount, y, d, labelY:(center + y) / 2,
         arrow:arrow(tip,{x:tip.x-1,y:tip.y}), title:links.map(link => link.statement).join(" · "),
         roles:links.slice(0,2).map(({id,label}) => ({id,label})), extra:Math.max(0,links.length-2)}
     })
@@ -280,7 +290,7 @@ export function exploreOntology(types: OntologyType[], limits: Limits, colors: O
       !Number.isSafeInteger(config.graph_limit) || config.graph_limit < 1 || config.graph_limit > 200) throw Error("Invalid graph window")
   const graphLimit = Math.min(limits.graph,config.graph_limit)
   const activeColors = explorerColors(config,colors)
-  const index = new Map(types.map(t => [t.id,t]))
+  const index = new Map(types.map(t => [t.id,{...t,icon:typeIcon(t)}]))
   const items = types.map(t => {
     const related = (target: string) => index.get(target)?.label ?? shortName(target)
     const links = (edges: OntologyType["incoming"], incoming:boolean) => {
@@ -288,16 +298,16 @@ export function exploreOntology(types: OntologyType[], limits: Limits, colors: O
       return shown.map(edge => {
         const name = related(edge.targetType)
         const label = predicate(edge.label)
-        return {...edge, label, name, fieldCount:index.get(edge.targetType)!.fields.length, property:edge.label, tone:objectTone(edge.targetType,activeColors),
+        return {...edge, label, name, icon:index.get(edge.targetType)!.icon, fieldCount:index.get(edge.targetType)!.fields.length, property:edge.label, tone:objectTone(edge.targetType,activeColors),
           statement:incoming ? `${name} → ${label} → ${t.label}` : `${t.label} → ${label} → ${name}`}
       })
     }
     const incoming = links(t.incoming,true), outgoing = links(t.outgoing,false)
     const counts = new Map<string,number>()
-    for (const m of t.mappings) counts.set(m.to,(counts.get(m.to) ?? 0) + 1)
+    for (const m of t.mappings) if (!m.gap) counts.set(m.to,(counts.get(m.to) ?? 0) + 1)
     const fields = t.fields.map(field => ({...field, mapped:counts.get(t.id + "." + field.id) ?? 0, label:displayName(field.label),
       kind:displayName(field.type.split(".").at(-1) || field.type)}))
-    const datasets = [...new Set(t.mappings.map(m => m.source))]
+    const origins = new Map<string,{id:string; system:string; source:string; count:number}>()
     const mappingOrder = new Map([...t.mappings].sort((a,b) => a.to.localeCompare(b.to)).map((m,i) => [m.id,i]))
     const fieldIndex = new Map(fields.map(field => [field.id,field]))
     const tones = new Map<string,Tone>()
@@ -305,12 +315,18 @@ export function exploreOntology(types: OntologyType[], limits: Limits, colors: O
       const field = m.to.startsWith(t.id + ".") ? m.to.slice(t.id.length + 1) : m.to
       const target = fieldIndex.get(field)
       if (!tones.has(m.to)) tones.set(m.to,tone(tones.size,config.palette))
-      return {...m, position, target:target?.label ?? displayName(field), kind:target?.kind ?? "",
+      const system = systemName(m.system ?? "")
+      const origin = JSON.stringify([m.system ?? "",m.source])
+      const dataset = origins.get(origin) ?? {id:origin,system,source:m.source,count:0}
+      dataset.count++
+      origins.set(origin,dataset)
+      return {...m, system, origin, gap:m.gap === true, position, target:target?.label ?? displayName(field), kind:target?.kind ?? "",
         rank:mappingOrder.get(m.id)!, tone:tones.get(m.to)!}
     })
     const summary = t.description.split(/(?<=[.!?])\s+|\n/u,1)[0] ?? ""
     return {...t, fields, summary, mappings, mappingLimit:Math.min(6,limits.preview),
-      datasets:datasets.slice(0,Math.min(2,limits.preview)), owner:t.owner && index.has(t.owner) ? related(t.owner) : "", manager:t.manager && index.has(t.manager) ? related(t.manager) : "",
+      icon:index.get(t.id)!.icon, sourceCount:origins.size,
+      datasets:[...origins.values()].slice(0,Math.min(2,limits.preview)), owner:t.owner && index.has(t.owner) ? related(t.owner) : "", manager:t.manager && index.has(t.manager) ? related(t.manager) : "",
       tone:objectTone(t.id,activeColors), incoming, outgoing,
       neighborhood:neighborhood(incoming,outgoing,graphLimit),
       previewFields:fields.slice(0,limits.preview),

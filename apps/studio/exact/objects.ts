@@ -75,6 +75,10 @@ export async function installedMaps(send: (path:string, init:RequestInit)=>Promi
 }
 
 export function projectMaps(artifacts: unknown[]) {
+  return mappedDatasets(artifacts).map(entry => entry.dataset)
+}
+
+function mappedDatasets(artifacts: unknown[]) {
   const name = (v:unknown) => {
     if (!valid(v) || v.length > 256) throw Error("Invalid mapping identity")
     return v
@@ -120,16 +124,25 @@ export function projectMaps(artifacts: unknown[]) {
       const words = (value:string) => value.replace(/_/g," ").replace(/\b[a-z]/g, c => c.toUpperCase())
       const title = words(name(map.id))
       const owner = schema.split(".")[0]!.toUpperCase()
-      datasets.push({id,title,caption:owner+" · "+file,file,target,kind:"definition",summary:title,explanation:"",count:0,columns:fields.length,
-        fields,mappings,marks:[],records:[]})
+      datasets.push({schema, dataset:{id,title,caption:owner+" · "+file,file,target,kind:"definition",summary:title,explanation:"",count:0,columns:fields.length,
+        fields,mappings,marks:[],records:[]}})
     }
   }
   return datasets
 }
 
+export function systemName(domain:string) {
+  switch (domain.toLowerCase()) {
+    case "erpnext": return "ERPNext"
+    case "shopify": return "Shopify"
+    case "odoo": return "Odoo"
+    default: return domain.replace(/[_-]/g," ").replace(/^./, c => c.toUpperCase())
+  }
+}
+
 export type OntologyField = { id: string; label: string; type: string }
 export type OntologyRelation = { id: string; label: string; targetType: string; description: string }
-export type OntologyMapping = { id: string; source: string; from: string; to: string; rule: string }
+export type OntologyMapping = { system?: string; gap?: boolean; id: string; source: string; from: string; to: string; rule: string }
 export type OntologyType = {
   id: string
   label: string
@@ -245,24 +258,21 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
 
   const mapped = new Map<string, OntologyMapping[]>()
   const domains = new Map<string, Set<string>>()
-  for (const dataset of projectMaps(artifacts)) {
+  for (const {schema,dataset} of mappedDatasets(artifacts)) {
     const target = dataset.target.replace(/\.entity$/, "")
     if (!objectTypes.has(target)) continue
     const mappings = mapped.get(target) ?? []
+    const domain = schema.split(".")[0] ?? ""
     for (const field of dataset.fields) mappings.push({
       id: dataset.id + ":" + field.id,
+      system: domain,
+      gap: field.type === "Gap",
       source: dataset.file,
       from: field.from,
       to: field.to,
       rule: field.rule,
     })
     mapped.set(target, mappings)
-    const artifactId = dataset.id.slice(dataset.id.lastIndexOf(" · ") + 3)
-    const mapping = artifacts.find(raw => dict(raw) && (dict(raw.artifact) ? raw.artifact.artifactId : raw.artifactId) === artifactId)
-    const artifact = dict(mapping) && dict(mapping.artifact) ? mapping.artifact : mapping
-    const payload = dict(artifact) && dict(artifact.payload) ? artifact.payload : null
-    const source = payload && dict(payload.source) && ontologyName(payload.source.schemaId) ? payload.source.schemaId : ""
-    const domain = source.includes(".") ? source.slice(0, source.indexOf(".")) : source
     if (domain) {
       const sources = domains.get(target) ?? new Set<string>()
       sources.add(domain)
@@ -282,8 +292,7 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
       id: link.id, label: humanizeType(link.id), targetType, description: link.description,
     })
     const fields = propertyFields(spec, implemented)
-    const domainNames = [...(domains.get(id) ?? [])].sort().map(domain => domain === "erpnext" ? "ERPNext" :
-      domain.replace(/[_-]/g, " ").replace(/^./, c => c.toUpperCase()))
+    const domainNames = [...(domains.get(id) ?? [])].sort().map(systemName)
     const ownerLink = links.find(link => ["owner", "owned_by", "ownedby"].includes(link.id.toLowerCase()))
     const managerLink = links.find(link => ["manager", "managed_by", "managedby"].includes(link.id.toLowerCase()))
     return {

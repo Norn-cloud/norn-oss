@@ -5,6 +5,13 @@ Studio uses Exact contracts for the shell, lists and Ontology. Switch between Ob
 compose registered components and readings. The preview can change these compositions
 without rebuilding. New components, bindings and shell code require a new build.
 
+In Ontology, Relationships shows links between types. Mappings shows how a source
+field can populate a field on that type. Open a record and choose Lineage to
+inspect a specific value. Mapping definitions alone cannot establish its origin.
+The [ERPNext](https://frappe.io/erpnext), [Shopify](https://www.shopify.com/brand-assets)
+and [Odoo](https://odoocdn.com/openerp_website/static/src/img/assets/svg/odoo_logo.svg)
+marks identify declared source systems. They do not indicate sync status.
+
 ## Try a screen
 
 Run from this directory with Bun and a native Norn CLI that supports v2 actions.

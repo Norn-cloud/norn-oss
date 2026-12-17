@@ -1705,6 +1705,7 @@ shape LinkRole
   label: string
 
 shape RelatedType
+  icon: string
   id: string
   label: string
   tone: string
@@ -1725,6 +1726,7 @@ shape Neighborhood
   outgoing: RelatedType[]
 
 shape TypeLink
+  icon: string
   fieldCount: number
   statement: string
   property: string
@@ -1742,7 +1744,16 @@ shape TypeField
   label: string
   type: string
 
+shape MappingSource
+  id: string
+  system: string
+  source: string
+  count: number
+
 shape TypeTransform
+  system: string
+  origin: string
+  gap: bool
   position: number
   rank: number
   target: string
@@ -1755,6 +1766,7 @@ shape TypeTransform
   rule: string
 
 shape ObjectType
+  icon: string
   summary: string
   fieldCount: number
   interfaces: string[]
@@ -1773,7 +1785,8 @@ shape ObjectType
   neighborhood: Neighborhood
   previewFields: TypeField[]
   fields: TypeField[]
-  datasets: string[]
+  datasets: MappingSource[]
+  sourceCount: number
   mappingLimit: number
   mappings: TypeTransform[]
 
@@ -1839,6 +1852,7 @@ component ObjectSpace
   state mode = ""
   state tab = "Relationships"
   state traceTarget = ""
+  state sourceId = ""
   state term = ""
   state filter = ""
   state grouping = "Links"
@@ -1857,19 +1871,28 @@ component ObjectSpace
     filter = value
   action focusType(id: string)
     traceTarget = ""
+    sourceId = ""
     if map and active != id
       term = ""
     remember(id)
   action inspect(id: string)
+    sourceId = ""
+    traceTarget = ""
     remember(id)
     term = ""
     if map
       mode = "Types"
       tab = "Relationships"
+  action sourceMappings(id: string)
+    sourceId = id
+    traceTarget = ""
+    tab = "Lineage"
   action traceMapping(target: string)
+    sourceId = ""
     traceTarget = target
     tab = "Lineage"
   action changeTab(value: string)
+    sourceId = ""
     traceTarget = ""
     tab = value
   action regroup(value: string)
@@ -1932,29 +1955,33 @@ component ObjectSpace
                       if results.length == 0
                         text "No matching types" padding=12 font="type.row" color="ink.muted"
                       for t in results key=t.id
-                        button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? softColor(t.tone) : "transparent") box-sizing="border-box" min-height=37 height="auto" padding="8px 11px" gap=11
-                          view height=8 width=8 flex-shrink=0 border-radius=4 background-color=vizColor(t.tone)
+                        button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? softColor(t.tone) : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
+                          row width=25 height=25 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=(active == t.id ? tagInk(t.tone) : softColor(t.tone))
+                            image t.icon font-size=15 color=(active == t.id ? "surface.island" : tagInk(t.tone)) aria-hidden=true
                           text t.label flex=1 min-width=0 font=(active == t.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
                   if expected != ""
                     text "Workspace definitions" padding="14px 22px" font="type.meta" color="ink.muted"
                 scroll flex=1 min-height=0 min-width=0
                   column padding=(width < 1260 ? 14 : 22) gap=14
                     row gap=12 align-items="center" flex-wrap="wrap"
-                      row height=40 width=40 border-radius=12 background-color=softColor(item.tone) align-items="center" justify-content="center"
-                        image "symbol:layers" font-size=22 color=tagInk(item.tone) aria-hidden=true
-                      text item.label role="heading" aria-level=1 font="type.stat" testId="object-title" flex=1 overflow-wrap="anywhere"
-                      if tab == "Fields"
-                        text item.id color="ink.muted" font="type.mono" overflow-wrap="anywhere"
-                    if item.description != ""
+                      row height=46 width=46 border-radius=14 background-color=tagInk(item.tone) background-image="linear-gradient(145deg, cover.glow, transparent 70%)" box-shadow="shadow.action" align-items="center" justify-content="center"
+                        image item.icon font-size=26 color="surface.island" aria-hidden=true
+                      column flex=1 gap=4 min-width=120
+                        text item.label role="heading" aria-level=1 font="type.hero" testId="object-title" overflow-wrap="anywhere"
+                        row gap=12 align-items="center" flex-wrap="wrap"
+                          if item.owner != ""
+                            TypeFact(label="Owned by", value=item.owner)
+                          if item.manager != ""
+                            TypeFact(label="Managed by", value=item.manager)
+                          if tab == "Fields"
+                            text item.id color="ink.muted" font="type.mono" overflow-wrap="anywhere"
+                      if item.sourceCount > 0 and tab != "Lineage"
+                        button class=PillAction press=changeTab("Lineage") testId="all-source-mappings" gap=7
+                          image "symbol:link" font-size=14 color=tagInk(item.tone) aria-hidden=true
+                          text `${item.mappings.length} ${item.mappings.length == 1 ? "mapping" : "mappings"}` font="type.strong"
+                          image "symbol:forward-chevron" font-size=12 aria-hidden=true
+                    if item.description != "" and (tab == "Relationships" or tab == "Fields")
                       text (tab == "Fields" ? item.description : item.summary) font="type.row" color="ink.muted" overflow-wrap="anywhere"
-                    if item.sourceDomain != "" or item.owner != "" or item.manager != ""
-                      row gap=18 align-items="center" flex-wrap="wrap"
-                        if item.owner != ""
-                          TypeFact(label="Owned by", value=item.owner)
-                        if item.manager != ""
-                          TypeFact(label="Managed by", value=item.manager)
-                        if item.sourceDomain != ""
-                          TypeFact(label="Source", value=item.sourceDomain)
                     if catalog.tabs.pills
                       row role="radiogroup" aria-label="Object view" testId="object-view" gap=20 flex-wrap="wrap" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
                         for option in catalog.tabs.items key=option.id
@@ -1962,6 +1989,17 @@ component ObjectSpace
                             text option.label font=(tab == option.id ? "type.strong" : "type.row") color=(tab == option.id ? "ink.primary" : "ink.muted")
                     else
                       OptionControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
+                    if (tab == "Relationships" or (tab == "Lineage" and traceTarget == "")) and item.datasets.length > 0
+                      row gap=10 flex-wrap="wrap"
+                        for src in item.datasets key=src.id
+                          button class=SourceTile press=sourceMappings(sourceId == src.id ? "" : src.id) aria-pressed=(sourceId == src.id) border-color=(sourceId == src.id ? tagInk(item.tone) : "line.border") background-color=(sourceId == src.id ? softColor(item.tone) : "surface.well") testId=`source-dataset-${src.system}-${src.source}` aria-label=`Open mappings for ${src.system} ${src.source}`
+                            row width=44 height=44 border-radius=13 background-color="surface.island" box-shadow="shadow.control" align-items="center" justify-content="center"
+                              SystemMark(system=src.system, size=27)
+                            column flex=1 min-width=0 gap=4
+                              text (src.system == "" ? src.source : src.system) font="type.strong" class=RecordLabel
+                              text (src.system == "" ? "Source dataset" : src.source) font="type.row" color="ink.muted" class=RecordLabel
+                            text `${src.count} ${src.count == 1 ? "rule" : "rules"}` font="type.meta" color="ink.muted"
+                            image (sourceId == src.id ? "symbol:checkmark" : "symbol:forward-chevron") font-size=14 color="ink.muted" aria-hidden=true
                     if tab == "Relationships"
                       TypeRelationships(item=item, inspect=inspect, openTab=changeTab, wide=(width >= 1200))
                       if item.previewFields.length > 0
@@ -1978,7 +2016,28 @@ component ObjectSpace
                       text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}` font="type.strong"
                       TypeFields(fields=item.fields, technical=true, typeId=item.id, trace=traceMapping)
                     else
-                      TypeLineage(item=item, target=traceTarget, embedded=false, dismiss=traceMapping)
+                      for scope in [item.id + ":" + traceTarget + ":" + sourceId] key=scope
+                        TypeMappings(item=item, target=traceTarget, origin=sourceId, dismiss=traceMapping)
+
+component SystemMark
+  props
+    system: string
+    size: number
+  view
+    if system == "ERPNext"
+      image "assets/erpnext.svg" width=size height=size object-fit="contain" aria-hidden=true
+    else if system == "Shopify"
+      image "assets/shopify.svg" width=size height=size object-fit="contain" aria-hidden=true
+    else if system == "Odoo"
+      image "assets/odoo.svg" width=(size + 12) height=size object-fit="contain" aria-hidden=true
+    else
+      image "symbol:document" font-size=size color="ink.muted" aria-hidden=true
+
+style SourceTile
+  display="flex" flex-direction="row" flex=1 align-items="center" min-width=240 gap=12 cursor="pointer" padding="14px 16px"
+  color="ink.primary" border-width=1 border-style="solid" border-color="line.border" border-radius=16 background-color="surface.well"
+  :hover
+    box-shadow="shadow.control" background-color="surface.raised"
 
 component TypeFact
   props
@@ -2030,21 +2089,22 @@ component TypeRelationships
               image (details ? "symbol:layers" : "symbol:list") font-size=14 aria-hidden=true
               text (details ? "Diagram" : scene.more ? "View all links" : "Link details") font="type.meta"
         if canDraw and !details
-          column class=Well padding="14px 0" align-items="center" overflow="hidden"
+          column class=Well padding="18px 0" align-items="center" overflow="hidden" background-image="radial-gradient(ellipse 52% 105% at 50% 50%, viz.indigo.soft, transparent 95%)"
             view position="relative" left=(scene.incoming.length == 0 ? -126 : scene.outgoing.length == 0 ? 126 : 0) width=680 height=scene.height testId="type-diagram" direction="ltr"
               TypeNeighbors(nodes=scene.incoming, inspect=inspect, incoming=true, height=scene.height)
               TypeNeighbors(nodes=scene.outgoing, inspect=inspect, incoming=false, height=scene.height)
+              view position="absolute" left=246 top=(scene.height / 2 - 74) width=188 height=148 border-radius=21 background-color=softColor(item.tone) pointer-events="none"
               button class=GraphNode press=openTab(item.mappings.length > 0 ? "Lineage" : "Fields") aria-label=(item.mappings.length > 0 ? t("Open source mappings") : t("Open type fields")) cursor="pointer" display="flex" flex-direction="column" justify-content="center" gap=9 position="absolute" left=252 top=(scene.height / 2 - 68) box-sizing="border-box" width=176 height=136 padding="10px 12px" border-radius=15 border-color=tagInk(item.tone) background-color="surface.island" box-shadow="shadow.panel" testId="type-center"
                 row gap=8 align-items="center"
                   row width=26 height=26 flex-shrink=0 border-radius=8 align-items="center" justify-content="center" background-color=softColor(item.tone)
-                    image "symbol:layers" font-size=16 color=tagInk(item.tone) aria-hidden=true
+                    image item.icon font-size=16 color=tagInk(item.tone) aria-hidden=true
                   text item.label class=RecordLabel font="type.strong" color="ink.primary"
                 if item.datasets.length > 0
                   column gap=4
-                    for dataset in item.datasets key=dataset
-                      row gap=6 align-items="center"
-                        image "symbol:document" font-size=12 color=tagInk(item.tone) aria-hidden=true
-                        text dataset class=RecordLabel font="type.meta" color="ink.primary" title=dataset
+                    for dataset in item.datasets key=dataset.id
+                      row gap=7 align-items="center"
+                        SystemMark(system=dataset.system, size=15)
+                        text (dataset.system == "" ? dataset.source : dataset.system) class=RecordLabel font="type.row" color="ink.primary" title=dataset.source
                 row gap=6 align-items="center" padding="4px 8px" border-radius=8 background-color=softColor(item.tone)
                   text (item.mappings.length > 0 ? `${item.mappings.length} ${item.mappings.length == 1 ? "mapping" : "mappings"}` : `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}`) font="type.meta" color=tagInk(item.tone) flex=1 text-align="start"
                   image "symbol:forward-chevron" font-size=12 color=tagInk(item.tone) aria-hidden=true
@@ -2088,9 +2148,10 @@ component TypeNeighbors
     for node in nodes key=node.id
       button class=GraphNode press=inspect(node.id) title=node.title aria-label=node.title testId=`neighbor-${incoming ? "in" : "out"}-${node.id}` display="flex" flex-direction="column" cursor="pointer" gap=7 justify-content="center" position="absolute" left=(incoming ? 0 : 532) top=(node.y - 36) height=72 width=148 box-sizing="border-box" padding="0 12px" border-radius=13 box-shadow="shadow.control" background-color="surface.island" overflow="visible"
         row gap=7 align-items="center"
-          view width=9 height=9 flex-shrink=0 border-radius=4 background-color=vizColor(node.tone)
+          row width=24 height=24 flex-shrink=0 border-radius=8 background-color=softColor(node.tone) align-items="center" justify-content="center"
+            image node.icon color=tagInk(node.tone) font-size=16 aria-hidden=true
           text node.label class=RecordLabel font="type.strong" color="ink.primary"
-        text `${node.fieldCount} ${node.fieldCount == 1 ? "field" : "fields"}` font="type.meta" color="ink.muted" text-align="start"
+        text `${node.fieldCount} ${node.fieldCount == 1 ? "field" : "fields"}` padding-left=31 font="type.meta" color="ink.muted" text-align="start"
         column position="absolute" left=(incoming ? 153 : -99) top=(node.labelY - node.y + 35) width=92 height=56 margin-top=-28 justify-content="center" align-items="center" gap=2
           for role in node.roles key=role.id
             text role.label class=RecordLabel flex-shrink=0 padding="2px 6px" border-radius=12 background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" font="type.meta" color=tagInk(node.tone) max-width=78 testId=`relation-${role.id}`
@@ -2099,11 +2160,11 @@ component TypeNeighbors
 
 fn wire(start: number, end: number): string = `M0 ${start * 46 + 23} C48 ${start * 46 + 23} 48 ${end * 46 + 23} 96 ${end * 46 + 23}`
 
-component TypeLineage
+component TypeMappings
   props
+    origin: string
     item: ObjectType
     target: string
-    embedded: bool
     dismiss: action
   state selected = ""
   state keyword = ""
@@ -2119,16 +2180,17 @@ component TypeLineage
     selected = ""
   action exitFilter
     search("")
-    dismiss(embedded ? "Overview" : "")
+    dismiss("")
   derive needle = keyword.trim().toLowerCase()
-  derive scoped = target == "" ? item.mappings : item.mappings.filter(m => m.to == target)
-  derive results = needle == "" ? scoped : scoped.filter(m => (m.from + " " + m.to + " " + m.target + " " + m.source).toLowerCase().includes(needle))
+  derive scoped = origin != "" ? item.mappings.filter(m => m.origin == origin) : target == "" ? item.mappings : item.mappings.filter(m => m.to == target)
+  derive results = needle == "" ? scoped : scoped.filter(m => (m.from + " " + m.to + " " + m.target + " " + m.source + " " + m.system).toLowerCase().includes(needle))
   derive start = pagingFor == item.id and offset < results.length ? offset : 0
   derive visible = results.slice(start, start + item.mappingLimit)
   derive targets = sortBy(visible.filter(m => visible.filter(v => v.to == m.to and v.rank < m.rank).length == 0), m => m.rank, "asc")
   derive shift = (visible.length - targets.length) / 2
   derive source = match first(visible) { case some(m) => m.source, case none => "" }
-  derive shared = visible.filter(m => m.source != source).length == 0
+  derive brand = match first(visible) { case some(m) => m.system, case none => "" }
+  derive shared = visible.filter(m => m.source != source or m.system != brand).length == 0
   derive chosen = match first(visible.filter(m => m.id == selected)) { case some(m) => m.id, case none => match first(visible) { case some(m) => m.id, case none => "" } }
   derive activeTarget = match first(visible.filter(m => m.id == chosen)) { case some(m) => m.to, case none => "" }
   derive selectedPosition = match first(visible.filter(m => m.id == chosen)) { case some(m) => m.position, case none => -1 }
@@ -2147,17 +2209,14 @@ component TypeLineage
   view
     column gap=12 min-width=0
       row gap=10 align-items="center" flex-wrap="wrap"
-        text t("Source mappings") font="type.strong"
-        view flex=1
-        if target != ""
+        column flex=1 gap=4 min-width=156
+          text t("Source mappings") font="type.strong"
+          text "Choose a field to see how it gets populated." font="type.row" color="ink.muted"
+        if target != "" or origin != ""
           button class=PillAction press=exitFilter testId="mapping-clear" gap=5
-            if embedded
-              image "symbol:back" font-size=12 aria-hidden=true
-            text (embedded ? t("Back to record") : t("Show all")) font="type.meta"
-            if !embedded
-              image "symbol:close" font-size=11 aria-hidden=true
-        if !embedded or scoped.length > item.mappingLimit
-          input value=keyword input=search aria-label="Search transformations" placeholder="Find field or source" height=34 width=162 padding="0 12px" border-width=0 border-radius=11 background-color="surface.well" color="ink.primary" font="type.row"
+            text t("Show all") font="type.meta"
+            image "symbol:close" font-size=11 aria-hidden=true
+        input value=keyword input=search aria-label="Search transformations" placeholder="Find field or source" height=34 width=162 padding="0 12px" border-width=0 border-radius=11 background-color="surface.well" color="ink.primary" font="type.row"
         if results.length > item.mappingLimit
           text `${start + 1}–${start + visible.length} / ${results.length}` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
           button class=PageStep press=move(start - item.mappingLimit) disabled=(start == 0) testId="mapping-prev" aria-label=t("Previous page")
@@ -2172,22 +2231,24 @@ component TypeLineage
         row class=Well padding=12 min-width=0 align-items="center" testId="mapping-weave" direction="ltr"
           column class=Island flex=1 padding="0 0 6px"
             row height=40 padding="0 14px" gap=8 align-items="center"
-              image "symbol:document" font-size=15 color="ink.muted" aria-hidden=true
-              text (shared ? source : "Source field") class=RecordLabel font="type.strong"
+              SystemMark(system=(shared ? brand : ""), size=21)
+              text (shared ? (brand == "" ? source : brand + " · " + source) : "Source field") class=RecordLabel font="type.strong"
             for m in visible key=m.id
               button class=MappingRow press=select(m.id) aria-label=`${m.source} · ${m.from} to ${m.to}` aria-pressed=(m.id == chosen) background-color=(m.id == chosen ? softColor(m.tone) : "transparent") testId=`mapping-path-${m.position}`
+                if !shared
+                  SystemMark(system=m.system, size=20)
                 column flex=1 min-width=0 gap=2
-                  text m.from class=RecordLabel font="type.strong" color=tagInk(m.tone)
+                  text m.from class=RecordLabel font="type.tag" color=tagInk(m.tone)
                   if !shared
                     text m.source class=RecordLabel color="ink.muted" font="type.meta"
                 view height=8 width=8 border-radius=4 background-color=vizColor(m.tone)
           column padding="40px 0 6px" flex-shrink=0
             svg width=96 height=(visible.length * 46) aria-hidden=true pointer-events="none"
-              for m in visible key=m.id
+              for m in visible.filter(x => !x.gap) key=m.id
                 path d=wire(visible.filter(v => v.position < m.position).length, shift + targets.filter(v => v.rank < m.rank and v.to != m.to).length) fill="none" stroke=vizColor(m.tone) stroke-width=(m.id == chosen ? 2 : 1.5) opacity=(m.id == chosen ? 1 : 0.55)
           column class=Island flex=1 padding="0 0 6px"
             row height=40 padding="0 14px" gap=8 align-items="center"
-              image "symbol:layers" font-size=15 color=tagInk(item.tone) aria-hidden=true
+              image item.icon font-size=19 color=tagInk(item.tone) aria-hidden=true
               text item.label class=RecordLabel font="type.strong"
             for m in targets key=m.id
               button class=MappingRow press=selectTarget(m.to) aria-label=`Inspect sources for ${m.to}` aria-pressed=(m.to == activeTarget) background-color=(m.to == activeTarget ? softColor(m.tone) : "transparent") testId=`mapping-target-${m.position}`
@@ -2196,14 +2257,13 @@ component TypeLineage
                 if m.kind != "" and m.kind != m.target
                   text m.kind class=RecordLabel font="type.meta" color="ink.muted"
         for m in visible.filter(x => x.id == chosen) key=m.id
-          column padding="4px 8px" gap=8 testId="mapping-detail"
-            row gap=8 align-items="center" flex-wrap="wrap"
-              text m.from font="type.tag" color=tagInk(m.tone) background-color=softColor(m.tone) padding="4px 8px" border-radius=7 overflow-wrap="anywhere"
-              text "→" font="type.row" color="ink.muted" aria-hidden=true
-              text m.to font="type.tag" overflow-wrap="anywhere"
-              view flex=1
-              text t("Mapping definition") font="type.meta" color="ink.muted"
-            text m.rule font="type.row" overflow-wrap="anywhere"
+          row padding="14px 16px" background-color=softColor(m.tone) border-radius=14 gap=12 align-items="center" testId="mapping-detail"
+            row width=36 height=36 align-items="center" justify-content="center" background-color="surface.island" box-shadow="shadow.control" border-radius=11
+              SystemMark(system=m.system, size=21)
+            column gap=4 flex=1 min-width=0
+              text (m.gap ? "No source mapped" : (m.system == "" ? m.source : m.system) + " → " + item.label + " · " + m.target) font="type.strong" overflow-wrap="anywhere"
+              text m.rule font="type.row" overflow-wrap="anywhere"
+            text t("Mapping definition") font="type.meta" color=tagInk(m.tone)
 
 style MappingRow
   display="flex" flex-direction="row" gap=10 align-items="center" height=46 border-width=0 cursor="pointer" padding="0 14px"
@@ -2658,9 +2718,22 @@ component RecordExplorer
                       else if section == "Lineage"
                         if focusField != ""
                           FieldTrace(page=page, item=item, detail=detail, field=focusField, definitions=current, history=openSection)
-                        else if !page.sample
-                          Evidence(page=page, item=item, section=section, selectedField=focusField)
-                      for tab in detail.tabs.filter(t => t.id == section and (page.sample or (section != "History" and section != "Lineage")) and (!page.sample or section != "Lineage" or focusField == "" or focusField == "Received" or focusField == "Outstanding")) key=tab.id
+                        else
+                          if !page.sample
+                            Evidence(page=page, item=item, section=section, selectedField=focusField)
+                          for overview in detail.tabs.filter(t => t.id == "Overview") key=overview.id
+                            column gap=6
+                              text t("Where did these values come from?") font="type.stat"
+                              text t("Select a field to see its source and mapping rules.") font="type.row" color="ink.muted"
+                              if overview.values.length == 0
+                                text t("Record value unavailable") font="type.row" color="ink.muted"
+                              for v in overview.values key=v.id
+                                button class=RailView press=openFieldLineage(v.id) testId=`pick-trace-${v.id}` min-height=46 padding="8px 10px" gap=12
+                                  image "symbol:link" font-size=15 color=tagInk(page.tone) aria-hidden=true
+                                  text (match first(members.filter(f => f.id == v.id)) { case some(f) => f.label, case none => v.id }) class=RecordLabel flex=1 font="type.row"
+                                  text v.value class=RecordLabel max-width="48%" font="type.strong"
+                                  image "symbol:forward-chevron" font-size=13 color="ink.muted" aria-hidden=true
+                      for tab in detail.tabs.filter(t => t.id == section and (page.sample or (section != "History" and section != "Lineage")) and (!page.sample or section != "Lineage" or (page.id == "Order" and t.values.length > 0 and (focusField == "" or focusField == "Received" or focusField == "Outstanding")))) key=tab.id
                         column gap=5
                           text (section == "Overview" ? "Details" : section) font="type.strong" padding-bottom=7
                           if section == "Overview"
@@ -2690,7 +2763,7 @@ component RecordExplorer
                         text "The sample includes the order date only. No commit time was recorded." font="type.meta" color="ink.muted"
                       if section == "Overview" and !page.sample and !graph
                         RecordLinks(page=page, item=item, openLinked=browseLinked)
-                      if detail.note != "" and section == "Lineage" and (focusField == "" or focusField == "Received" or focusField == "Outstanding")
+                      if page.sample and page.id == "Order" and detail.note != "" and section == "Lineage" and (focusField == "" or focusField == "Received" or focusField == "Outstanding")
                         text detail.note font="type.row"
               if chat
                 RecordAssistant(item=item, detail=detail, page=page, solo=solo, close=toggleChat, follow=openSection)
@@ -2873,7 +2946,7 @@ component Evidence
         else
           match first(fieldFacts)
             case none
-              text "No field attribution is available for this value." font="type.row" color="ink.muted"
+              text t("No source was recorded for this value.") font="type.row" color="ink.muted"
             case some(trace)
               row class=Line
                 text "Source" width="32%" font="type.meta" color="ink.muted"
@@ -2883,13 +2956,13 @@ component Evidence
                 text trace.mapping font="type.row" flex=1 overflow-wrap="anywhere"
               row class=Line
                 text "Transform" width="32%" font="type.meta" color="ink.muted"
-                text trace.transform font="type.row" flex=1 overflow-wrap="anywhere"
+                text (trace.transform == "" ? "Unavailable" : trace.transform) font="type.row" flex=1 overflow-wrap="anywhere"
               row class=Line
                 text "Source fields" width="32%" font="type.meta" color="ink.muted"
                 text (trace.sourceFields.length > 0 ? trace.sourceFields.join(", ") : "Unavailable") font="type.row" flex=1 overflow-wrap="anywhere"
               row class=Line
                 text "Observed at source" width="32%" font="type.meta" color="ink.muted"
-                text trace.observedAt font="type.mono" flex=1 overflow-wrap="anywhere"
+                text (trace.observedAt == "" ? "Unavailable" : trace.observedAt) font="type.mono" flex=1 overflow-wrap="anywhere"
               row class=Line
                 text "Recorded by Norn" width="32%" font="type.meta" color="ink.muted"
                 text trace.recordedAt font="type.mono" flex=1 overflow-wrap="anywhere"
@@ -2916,31 +2989,72 @@ component FieldTrace
   derive label = match first(definitions) { case some(d) => match first(d.fields.filter(f => f.id == field)) { case some(f) => f.label, case none => field }, case none => field }
   view
     column gap=16
-      column gap=8 padding=16 border-radius=16 background-color="surface.well"
-        row gap=8 align-items="center" flex-wrap="wrap"
-          text (t("Record value") + " · " + label) font="type.strong" flex=1
-          text item.name font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-        match first(detail.tabs.filter(t => t.id == "Overview"))
-          case none
-            text t("Record value unavailable") font="type.row" color="ink.muted"
-          case some(overview)
-            match first(overview.values.filter(v => v.id == field))
+      row align-items="center" gap=10 flex-wrap="wrap"
+        text t("Where did this value come from?") font="type.stat" flex=1
+        button class=PillAction press=history("Lineage") testId="trace-fields" gap=6
+          image "symbol:list" font-size=14 aria-hidden=true
+          text t("Other fields") font="type.meta"
+      column gap=10 padding=18 border-radius=16 background-color=softColor(page.tone)
+        row align-items="center" flex-wrap="wrap" gap=12
+          column flex=1 gap=6 min-width=120
+            text label font="type.strong" color=tagInk(page.tone)
+            match first(detail.tabs.filter(t => t.id == "Overview"))
               case none
                 text t("Record value unavailable") font="type.row" color="ink.muted"
-              case some(value)
-                text value.value font="type.stat" overflow-wrap="anywhere" testId="trace-record-value"
+              case some(overview)
+                match first(overview.values.filter(v => v.id == field))
+                  case none
+                    text t("Record value unavailable") font="type.row" color="ink.muted"
+                  case some(value)
+                    text value.value font="type.hero" overflow-wrap="anywhere" testId="trace-record-value"
+          if page.sample and page.id != "Order"
+            row gap=6 align-items="center" padding="5px 10px" border-radius=18 background-color="surface.island"
+              view height=7 width=7 border-radius=4 background-color="viz.amber"
+              text t("Source unknown") font="type.strong" testId="trace-source-unknown"
         if page.sample and page.id == "Order" and field == "Outstanding"
           text "Order value less receipts recorded in the ledger." font="type.row" color="ink.muted"
+        else if page.sample and page.id != "Order"
+          text t("This sample doesn’t say which source supplied this value.") font="type.row"
       if !page.sample
         Evidence(page=page, item=item, section="Lineage", selectedField=field)
-      else if page.id != "Order"
-        text t("This sample doesn’t say which source supplied this value.") font="type.row" color="ink.muted"
-      for definition in definitions.filter(d => d.mappings.filter(m => m.to == item.objectType + "." + field).length > 0) key=definition.id
-        TypeLineage(item=definition, target=item.objectType + "." + field, embedded=true, dismiss=history)
+      for definition in definitions.filter(d => d.mappings.filter(m => !m.gap and m.to == item.objectType + "." + field).length > 0) key=definition.id
+        FieldRules(item=definition, field=field)
+      button class=PillAction press=history("Overview") testId="mapping-clear" align-self="flex-start" gap=6
+        image "symbol:back" font-size=14 aria-hidden=true
+        text t("Back to record") font="type.meta"
       if detail.tabs.filter(t => t.id == "History" and (!page.sample or t.values.length > 0)).length > 0
         button class=PillAction press=history("History") testId="trace-record-history" align-self="flex-start" gap=6
           image "symbol:timer" font-size=14 aria-hidden=true
           text t("View record history") font="type.meta"
+
+component FieldRules
+  props
+    item: ObjectType
+    field: string
+  state expanded = ""
+  derive rules = item.mappings.filter(m => !m.gap and m.to == item.id + "." + field)
+  action toggle(id: string)
+    expanded = expanded == id ? "" : id
+  view
+    column gap=8
+      row gap=8 align-items="center"
+        text t("Mapping rules") font="type.strong"
+        text `${rules.length}` color="ink.muted" font="type.meta" background-color="surface.well" padding="2px 6px" border-radius=8
+      text t("These rules show how the field can be filled. They don’t identify which rule ran.") font="type.row" color="ink.muted"
+      scroll max-height=262
+        column gap=8 padding="4px 2px"
+          for rule in rules key=rule.id
+            column class=Well
+              button class=SourceTile press=toggle(rule.id) aria-expanded=(expanded == rule.id) testId=`mapping-path-${rule.position}` min-width=0
+                row width=42 height=42 border-radius=12 background-color="surface.island" box-shadow="shadow.control" align-items="center" justify-content="center"
+                  SystemMark(system=rule.system, size=26)
+                column gap=4 flex=1 min-width=0
+                  text (rule.system == "" ? rule.source : rule.system) class=RecordLabel font="type.strong"
+                  text rule.source class=RecordLabel font="type.row" color="ink.muted"
+                text rule.from class=RecordLabel font="type.tag" max-width="30%" color=tagInk(item.tone)
+                image "symbol:forward-chevron" rotate=(expanded == rule.id ? "90deg" : "0deg") font-size=14 color="ink.muted" aria-hidden=true
+              if expanded == rule.id
+                text rule.rule padding="10px 16px 14px" font="type.row" overflow-wrap="anywhere" testId="trace-rule"
 
 component HistoryTimeline
   props

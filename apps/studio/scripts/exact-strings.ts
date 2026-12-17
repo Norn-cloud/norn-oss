@@ -10,7 +10,14 @@ function messageId(source: string) {
 
 const messages = {
   "This sample doesn’t say which source supplied this value.": "لا يحتوي هذا المثال على مصدر موثّق لهذه القيمة.",
-  "Record value": "قيمة السجل",
+  "Where did these values come from?": "من أين جاءت هذه القيم؟",
+  "Select a field to see its source and mapping rules.": "اختر حقلاً لعرض مصدره وقواعد تعيينه.",
+  "Where did this value come from?": "من أين جاءت هذه القيمة؟",
+  "Other fields": "حقول أخرى",
+  "Source unknown": "المصدر غير معروف",
+  "No source was recorded for this value.": "لم يُسجَّل مصدر لهذه القيمة.",
+  "Mapping rules": "قواعد التعيين",
+  "These rules show how the field can be filled. They don’t identify which rule ran.": "توضح هذه القواعد كيفية تعبئة الحقل، ولا تُحدّد أيّها نُفِّذ.",
   "Record value unavailable": "قيمة السجل غير متاحة",
   "View record history": "عرض سجل التغييرات",
   "Open source mappings": "عرض تعيينات المصدر",
