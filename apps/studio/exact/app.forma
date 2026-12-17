@@ -85,3 +85,9 @@ theme
   radius.well: length = 21px
   radius.row: length = 16px
   radius.search: length = 14px
+  radius.segmentTrack: length = 14px
+  radius.segment: length = 11px
+  segment.inset: length = 3px
+  segment.desktop: length = 32px
+  segment.compact: length = 44px
+  segment.active = light-dark(#ffffff, #37343e)

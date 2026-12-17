@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { chromium } from "playwright-core"
+import { admitInteraction, measureControl } from "./control-admission.ts"
 
 const dist = process.argv[2]!
 const temp = mkdtempSync(join(process.cwd(), ".screen-test-"))
@@ -445,10 +446,53 @@ async function checkPreview(url: string) {
     assert.equal(await page.getByTestId("object-title").innerText(), "Holding")
     await page.getByTestId("relation-owner").waitFor()
     await page.getByTestId("relation-custodian").waitFor()
+    const dir = join(import.meta.dir, "../exact")
+    async function exercise(purpose: "panel" | "choice", requested: string) {
+      const panel = purpose === "panel"
+      const group = panel ? "object-view" : "graph-group"
+      const prefix = panel ? "object-panel-" : "graph-layout-"
+      const content = page.locator(`[data-testid^="${prefix}"]`).filter({visible:true})
+      const subject = async () => panel ? page.getByTestId("object-key").innerText() :
+        (await page.locator('[data-testid^="graph-focus-"]').getAttribute("data-testid"))!.slice("graph-focus-".length)
+      const before = await content.innerText()
+      const original = await subject()
+      await page.getByTestId(group + "-" + requested).click()
+      await page.getByTestId(prefix + requested).waitFor()
+      if (requested === "Records") await page.getByTestId("record-count").waitFor()
+      const observation = {
+        ...await page.getByTestId(group).evaluate(measureControl),
+        purpose, requested, displayed:(await content.getAttribute("data-testid"))!.slice(prefix.length),
+        subject:original, displayed_subject:await subject(), before, after:await content.innerText(),
+      }
+      admitInteraction(dir,observation)
+    }
+    for (const width of [622,1440]) {
+      await page.setViewportSize({width,height:900})
+      const track = page.getByTestId("object-view")
+      for (const tab of ["Fields","Records","Lineage","Relationships"]) {
+        await exercise("panel",tab)
+        assert.equal(await track.getByRole("tab",{selected:true}).innerText(),tab)
+      }
+      const hits = await page.locator('button[data-testid^="relation-"]').evaluateAll(nodes => nodes.map(node => {
+        const r = node.getBoundingClientRect()
+        return node.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+      }))
+      assert.deepEqual(hits,[true,true,true,true,true])
+      await page.getByTestId("relation-owner").click()
+      assert.equal(await page.getByTestId("object-key").innerText(),"canon.Party")
+      await exercise("panel","Records")
+      await page.getByTestId("open-directory").click()
+      await page.getByTestId("object-type-canon.Holding").click()
+      assert.equal(await page.getByTestId("object-key").innerText(),"canon.Holding")
+      assert.equal(await page.getByTestId("record-count").innerText(),"2")
+      await exercise("panel","Relationships")
+    }
+    await page.setViewportSize({width:1440,height:1000})
     await page.getByTestId("open-graph").click()
     await page.getByTestId("node-canon.Holding").waitFor()
-    for (const grouping of ["By links","By source","By links"]) {
-      await page.getByRole("radio", {name:grouping,exact:true}).click()
+    for (const grouping of ["Links","Source","Links"]) {
+      if (await page.getByTestId("graph-group-" + grouping).getAttribute("aria-checked") !== "true")
+        await exercise("choice",grouping)
       const geometry = await page.evaluate(() => {
         const nodes = [...document.querySelectorAll('button[data-testid^="node-"]')].map(n => n.firstElementChild!.getBoundingClientRect())
         const paths = [...document.querySelectorAll<SVGPathElement>("svg path[d]")].filter(p => /^M[\d.]+ [\d.]+ [QC]/.test(p.getAttribute("d")!))
@@ -465,6 +509,8 @@ async function checkPreview(url: string) {
     await page.getByTestId("show-canon.Delivery").click()
     assert.equal(await page.getByTestId("node-canon.Delivery").count(), 0)
     await page.getByTestId("graph-reset").click()
+    await page.getByTestId("node-canon.Delivery").waitFor()
+    assert.equal(await page.getByTestId("graph-reset").count(),0)
     await page.getByTestId("graph-filters").click()
     await page.getByTestId("graph-isolate").click()
     await page.getByTestId("node-canon.Item").waitFor()
