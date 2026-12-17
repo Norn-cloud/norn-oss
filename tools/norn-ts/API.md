@@ -62,7 +62,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`NamingSeries`](src/v2/define.ts#L73) | Interface | Required fields: `prefix`. Optional fields: `pad`, `reset`, `property`. |
 | [`Native`](src/v2/builders.ts#L24) | TypeAlias | — |
 | [`NoOverlapDef`](src/v2/define.ts#L382) | Interface | Required fields: `kind`, `id`, `on`, `partitionBy`, `start`, `end`. |
-| [`Norn`](src/v2/builders.ts#L174) | Variable | — |
+| [`Norn`](src/v2/builders.ts#L196) | Variable | — |
 | [`ObjectDef`](src/v2/define.ts#L116) | Interface | Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`. |
 | [`ObjectId`](src/v2/brand.ts#L8) | TypeAlias | `` string & { readonly [objectIdBrand]: T } `` |
 | [`ObjectTypeName`](src/v2/brand.ts#L29) | TypeAlias | `` `${string}.${Capitalize<string>}` `` |
@@ -174,7 +174,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`NamingSeries`](src/v2/define.ts#L73) | Interface | Required fields: `prefix`. Optional fields: `pad`, `reset`, `property`. |
 | [`Native`](src/v2/builders.ts#L24) | TypeAlias | — |
 | [`NoOverlapDef`](src/v2/define.ts#L382) | Interface | Required fields: `kind`, `id`, `on`, `partitionBy`, `start`, `end`. |
-| [`Norn`](src/v2/builders.ts#L174) | Variable | — |
+| [`Norn`](src/v2/builders.ts#L196) | Variable | — |
 | [`ObjectDef`](src/v2/define.ts#L116) | Interface | Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`. |
 | [`ObjectId`](src/v2/brand.ts#L8) | TypeAlias | `` string & { readonly [objectIdBrand]: T } `` |
 | [`ObjectTypeName`](src/v2/brand.ts#L29) | TypeAlias | `` `${string}.${Capitalize<string>}` `` |

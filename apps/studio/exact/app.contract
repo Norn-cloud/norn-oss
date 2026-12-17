@@ -354,6 +354,53 @@ component App
     nav = push(nav, path("order", id))
   action closeOrder
     nav = back(nav)
+  derive agentReady = current(identity) and !identity.signedOut and !changing and !preferencesOpen and current(c)
+  derive agentPreview = agentReady and watchingDashboards and current(previews)
+  state agentReply = ""
+  state invalidDestination = false
+  mutation proposedPage as shape LocalScreen
+  tool norn_pages reads "List page IDs in the current Studio workspace, including local dashboard revisions. Use an ID with norn_open_page." = listDestinations
+    returns agentReply
+    available when agentReady
+  action listDestinations
+    agentReply = workPages.filter(p => !p.id.startsWith("dashboard-")).map(p => `${p.id} (${p.owner})`).concat(c.pages.map(p => `${p.id} (${p.owner})`)).concat(previews.map(d => `${d.page.id} (${d.title}) revision ${d.revision} ${d.ticket == "" ? "saved" : "pending review"}`)).join("\n")
+  tool norn_open_page writes closed "Navigate this tab to an available Studio page by ID. Does not perform a business action." = navigateDestination
+    returns agentReply
+    fails when invalidDestination
+    available when agentReady
+  action navigateDestination(destination: string)
+    invalidDestination = false
+    agentReply = destination
+    if workPages.map(p => p.id).includes(destination)
+      chooseWork(destination)
+    else if c.pages.map(p => p.id).includes(destination)
+      chooseData(destination)
+    else
+      invalidDestination = true
+      agentReply = "Unknown page. List available pages first."
+  tool norn_order_metrics reads "Read current workspace purchase order totals in USD and the open order count. No profit, cost or customer breakdown is available." = readOrderMetrics
+    returns agentReply
+    available when agentReady and current(b) and b.connected
+  action readOrderMetrics
+    agentReply = (b.local ? "Local sample" : "Workspace") + " · USD · " + b.range + " · " + b.metrics.map(m => `${m.label} ${m.value}`).join(" · ")
+  tool norn_dashboard reads "Describe a local dashboard by its listed destination ID. Returns its current visible components, without tickets or source code." = describeDashboard
+    returns agentReply
+    fails when invalidDestination
+    available when agentPreview
+  action describeDashboard(destination: string)
+    match first(previews.filter(d => d.page.id == destination))
+      case some(d)
+        invalidDestination = false
+        agentReply = `${d.title} · revision ${d.revision} · ${d.drawer ? "cash desk" : "purchase orders"}` + "\n" + d.bands.map(band => band.blocks.map(block => block.kind == "row" ? "metrics " + block.tiles.map(tile => tile.id).join(", ") : block.kind + " " + block.text).join(" | ")).join("\n")
+      case none
+        invalidDestination = true
+        agentReply = "Unknown dashboard."
+  tool norn_preview_page writes closed "Stage a local dashboard for human review. Only registered UI.metrics (total, received, due, unpaid), chart, orders (open, flagged, all), review, heading, note and columns are supported. Open the returned page ID. Only a person can save it." = proposePage
+    returns failed(proposedPage) ? "Preview refused" : match proposedPage { case some(p) => `dashboard-${p.id}`, case none => "Preview unavailable" }
+    fails when failed(proposedPage)
+    available when agentPreview and !pending(kept)
+  action proposePage(source: string, revision: number)
+    send proposedPage = previewPage(source, revision)
   view
     main color-scheme=(dark ? "dark" : "light") navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%"
       display="flex" flex-direction="column" color="ink.primary" font-family="family.sans" letter-spacing="-0.003em"
@@ -430,12 +477,14 @@ component App
                                         column gap=16
                                           row align-items="center" gap=12 flex-wrap="wrap"
                                             text draft.title role="heading" aria-level=2 font="type.stat" letter-spacing="-0.025em" flex=1
+                                            if draft.ticket != ""
+                                              text (draft.revision == 1 ? t("New draft") : t("Proposed update")) font="type.meta" color="ink.amber"
                                             text (draft.drawer ? t("Practice mode") : t("Sample data")) font="type.meta" color="ink.muted" testId=`screen-revision-${draft.revision}`
                                             if draft.ticket != ""
                                               button class=PillAction press=keep(draft.id, draft.ticket, false) disabled=pending(kept)
                                                 text "Discard"
                                               button class=PrimaryAction press=keep(draft.id, draft.ticket, true) disabled=pending(kept) testId="save-page"
-                                                text "Save page"
+                                                text (draft.revision == 1 ? t("Save page") : t("Apply update"))
                                           if failed(kept) and lastTicket == draft.ticket
                                             text "The page changed. Refresh before saving." role="alert" font="type.row" color="ink.rose"
                                           if draft.drawer

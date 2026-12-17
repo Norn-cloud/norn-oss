@@ -25,10 +25,32 @@ The CLI parses a restricted TypeScript expression tree. It rejects arbitrary exe
 The local preview stores revisions in SQLite and uses Loro for document edits.
 Keep the preview directory private. It can contain local cell data.
 
-Use typed screen builders for new pages and agent edits. The built-in overview
-uses the same builders and the composer saves restricted TypeScript source.
-OpenUI remains an optional input syntax for literal screens. Both paths lower
-to one plan before admission. Partial output and dynamic properties are refused.
+Use [Receivables](exact/receivables.screen.ts) as the starting point for an
+agent edit. Studio imports the authoring SDK from `../../tools/norn-ts` at
+install time. Keep that directory in source archives used to build the preview.
+
+```ts
+import { Norn } from "@norn/authoring/v2"
+import { Order } from "./purchasing.norn.ts"
+import { UI } from "./screens.ts"
+
+export default Norn.page({
+  id: "receivables",
+  title: "Receivables",
+  source: Order,
+  accent: "norn",
+  view: [UI.metrics("received", "due"), UI.chart(), UI.orders("open")],
+})
+```
+
+The composer emits the same syntax. The Studio CLI parses these three imports
+as references without loading user modules. The SDK uses Effect Schema to
+check the page data. Studio binds `Order` to the admitted purchasing definition,
+checks the registered components and passes the plan to the native screen action.
+This first adapter supports purchase order dashboards. Use `bun run ui check`
+for page files. Reserve `norn compile` for the underlying domain and UI packs.
+Existing `screen()` sources and literal OpenUI use the same plan and admission.
+Partial output and dynamic properties are refused.
 
 The same commands accept a literal OpenUI file. For example, save this as
 `receipts.openui` outside the source tree.
@@ -92,6 +114,32 @@ For a web build, run `EXACT_STUDIO_ORIGIN=https://studio.example.org bun run bui
 with your own HTTPS origin. The output in `dist/exact` needs a same-origin authenticated
 backend. The build excludes the preview's recorded explorer catalog.
 
+## Browser agents
+
+Exact exposes web tools through `document.modelContext` in supporting secure
+contexts. Its root actions read the same navigation and order book as the page.
+Discovery follows the current session, applets and dashboard stream. Navigation
+accepts only a listed ID. Changing account, opening preferences or signing out
+withdraws the tools. The browser supplies the agent.
+
+| Tool | Scope |
+| --- | --- |
+| `norn_pages` | List current destinations across both spaces |
+| `norn_open_page` | Open one of those destinations |
+| `norn_order_metrics` | Read connected order totals, receipts, outstanding balances and open count |
+| `norn_dashboard` | Inspect a local dashboard layout in the preview pack |
+| `norn_preview_page` | Stage a new or replacement page in the preview pack |
+
+For a local trial, open the packed preview and ask a WebMCP agent to list
+pages, preview the example above at revision 0 and open the returned
+`dashboard-receivables` destination. Look over the draft and choose **Save page**.
+To change it, send the complete revised declaration with the same source ID
+and the listed revision. **Discard** restores the saved version. **Apply update**
+commits the reviewed source and decision together. A stale revision or ticket
+fails. Neither save nor business mutations are exposed as browser tools.
+The hosted build omits the two local dashboard tools. An unsupported browser
+retains manual controls and the preview CLI.
+
 ## Checks and boundaries
 
 ```sh
@@ -118,7 +166,7 @@ The [Studio UI pack](../../packs/studio-ui) defines the shell, explorer, host
 operations, preferences and screen changes. Run `norn check --source packs/studio-ui`
 from the repository root to check them together. Studio also checks the pack
 automatically before generating the Exact contract and on preview activation.
-The pack contains 74 runtime-enforced invariants. Its proof grade is structural.
+The pack contains 75 runtime-enforced invariants. Its proof grade is structural.
 
 The shell groups two registered spaces, eight applets and fourteen routes.
 The native actions check audience, data source, presentation and summary bindings.

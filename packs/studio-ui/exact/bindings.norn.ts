@@ -29,6 +29,11 @@ export const BindingCatalog = Norn.object(studio, {
       ok && E.and(E.gt(E.len(operation.id), 0), E.gt(E.len(operation.name), 0))),
     operation_surface: catalog => E.fold(catalog.operations, E.bool(true), (ok, operation) =>
       ok && E.and(E.gt(E.len(operation.surfaces), 0), E.le(E.len(operation.surfaces), 3))),
+    local_page_writes: catalog => E.fold(catalog.operations, E.bool(true), (ok, operation) =>
+      ok && (operation.name === "previewPage" || operation.name === "compose" || operation.name === "keepPage"
+        ? operation.effect === "action" && E.eq(E.len(operation.surfaces), 1) &&
+          E.fold(operation.surfaces, true, (local, surface) => local && surface === "preview")
+        : true)),
     effect_arity: catalog => E.fold(catalog.operations, E.bool(true), (ok, operation) =>
       ok && E.or(E.ne(operation.effect, "action"), E.gt(operation.arity, 0))),
   },

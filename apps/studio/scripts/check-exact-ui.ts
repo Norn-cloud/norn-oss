@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { chromium } from "playwright-core"
+import { checkBrowserTools, registerBrowserProbe } from "./check-web-tools.ts"
 
 const dist = process.argv[2]!
 const temp = mkdtempSync(join(process.cwd(), ".screen-test-"))
@@ -179,6 +180,7 @@ async function checkPreview(url: string) {
       await recordSamples(browser, url, generation)
     }
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
+    await registerBrowserProbe(page)
     const errors: string[] = []
     let documents = 0
     page.on("pageerror", e => errors.push(e.message))
@@ -720,9 +722,10 @@ async function checkPreview(url: string) {
     await page.getByTestId("empty-orders").waitFor()
     assert.equal(await page.getByTestId("screen-list").count(), 0)
     assert.equal(documents, 1)
+    await checkBrowserTools(page,!!pack)
     assert.deepEqual(errors, [])
     assert.equal(digest(), before)
-    console.log(JSON.stringify({ chrome: browser.version(), documents, createVisibleMs, updateVisibleMs, assetsSha256: before,
+    console.log(JSON.stringify({ chrome: browser.version(), documents, webTools:true, createVisibleMs, updateVisibleMs, assetsSha256: before,
       revisions: [1,2], rejected: ["stale", "unknown binding", "fetch", "extra statement", "duplicate nested table"],
       secondScreen: true, navigation: true, compactWidth: 390, theme, buttonStyle, pageErrors: errors }))
   } finally { await browser.close() }

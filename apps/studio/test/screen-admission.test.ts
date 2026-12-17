@@ -32,7 +32,7 @@ test("the built-in composer produces typed source and native output preserves ev
   const rules = admission(dir)
   for (const open of [false,true]) for (const chart of [false,true]) {
     const code = composeSource(title,open,chart)
-    expect(code).toStartWith("import { screen,")
+    expect(code).toContain("export default Norn.page(")
     const plan = compileSource(code)
     const result = rules.check(plan)
     expect(result.projection).toEqual(plan)

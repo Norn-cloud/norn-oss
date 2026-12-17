@@ -126,6 +126,7 @@ if [[ $mode == stage || $mode == pack || $mode == proof || $mode == check || ( $
   maps=(--include-samples)
 fi
 bun "$source_dir/../scripts/open-screen.ts" --emit-overview "$PWD" "${maps[@]}"
+bun "$source_dir/../scripts/web-tools.ts" "$PWD" "$mode"
 mkdir -p assets
 for family in geist geist-mono manrope; do
   package="$source_dir/../node_modules/@fontsource-variable/$family"
