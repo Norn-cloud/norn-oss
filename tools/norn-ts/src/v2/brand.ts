@@ -1,3 +1,6 @@
+declare const rowCountBrand: unique symbol
+export type RowCount<T extends string> = number & { readonly [rowCountBrand]: T }
+
 declare const objectIdBrand: unique symbol
 declare const currencyBrand: unique symbol
 declare const decimalBrand: unique symbol

@@ -27,6 +27,8 @@ use super::v2_labels::HostSnapshot;
 mod confidential;
 #[path = "v2_effects.rs"]
 pub(crate) mod effects;
+#[path = "review.rs"]
+pub mod review;
 #[path = "v2_rules.rs"]
 mod rules;
 
@@ -84,6 +86,7 @@ struct Bound {
 type Refused<X> = ActionRefusal<X>;
 
 struct V2AttemptContext<'a> {
+    review: Option<&'a review::Admission<'a>>,
     raw: &'a JsonValue,
     ext: &'a ActionExt,
     clauses: &'a effects::Clauses,
@@ -221,12 +224,29 @@ fn cached_admitted_rules<X>(
     Ok(admitted)
 }
 
+pub fn replay_action<H>(
+    host: &mut H,
+    catalog: &TypeCatalog<'_>,
+    call: &ActionCall<'_>,
+    authorizer: &dyn ActionAuthorizer,
+) -> Result<ActionOutcome, ActionRefusal<H::Error>>
+where
+    H: CellHost + ?Sized,
+    H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
+{
+    let mut captured = None;
+    commit_v2_action(host, catalog, call, authorizer, Some(&mut captured), None)
+}
+
 pub(super) fn commit_v2_action<H>(
     host: &mut H,
     catalog: &TypeCatalog<'_>,
     call: &ActionCall<'_>,
     authorizer: &dyn ActionAuthorizer,
     mut capture: Option<&mut Option<PreparedIntent>>,
+    review: Option<&review::Admission<'_>>,
 ) -> Result<ActionOutcome, Refused<H::Error>>
 where
     H: CellHost + ?Sized,
@@ -247,6 +267,9 @@ where
         .v2_policy()
         .ok_or_else(|| unwired("the host supplies no v2 definitions"))?;
     let decl = &ext.action;
+    if decl.review.is_some() && review.is_none() {
+        return Err(invalid("review"));
+    }
     let (ids, input) = split_input(call)?;
     effects::Clauses::refuse_spoofed(&input)?;
     let mut inputs = inputs(decl, &input)?;
@@ -282,6 +305,7 @@ where
     );
     let today = clauses.today(call.turn.now.as_millis())?;
     let ctx = V2AttemptContext {
+        review,
         raw,
         ext,
         clauses,
@@ -336,6 +360,7 @@ where
     H::Input: From<JsonObject>,
 {
     let V2AttemptContext {
+        review,
         raw,
         ext,
         clauses,
@@ -383,6 +408,23 @@ where
             recorded,
         } => (bound, deferred, allocations, recorded),
     };
+    if let Some(admission) = review {
+        admission.check_bound(&bound)?;
+    }
+    if bound.iter().any(|row| {
+        row.mode != BindingMode::Produce
+            && !policy.evidence_fields.is_empty()
+            && catalog
+                .lineage(&row.key.object_type)
+                .iter()
+                .any(|ty| policy.evidence_fields.contains_key(ty))
+    }) && (bound.len() != 1
+        || bound.iter().any(|row| row.mode != BindingMode::Pin)
+        || clauses.has_confidential_disallowed_effects()
+        || outcome_label.is_some())
+    {
+        return Err(invalid("review.evidence"));
+    }
     let alias_key: Vec<String> = bound
         .iter()
         .filter(|row| row.mode != BindingMode::Produce)
@@ -406,6 +448,9 @@ where
         .ok_or_else(|| invalid("$ids"))?;
     let (delta, claim_reads) = claims(&*host, &bound)?;
     let mut record = record(call, &bound, trigger, decl, writes, inputs, &delta)?;
+    if let Some(admission) = review {
+        admission.bind_turn(&mut record.turn);
+    }
     let trigger_row = bound.get(trigger).ok_or_else(|| invalid("$ids"))?;
     record.effective_input =
         bind::resolved_series_input(&call.input, &allocations, &trigger_row.name);
@@ -602,6 +647,9 @@ where
         &constrained,
     )?;
     owned.summarize(policy, &mut summaries.main, &mut sinks, labels);
+    if let Some(admission) = review {
+        admission.attach(&mut snapshot, &mut summaries.main, labels)?;
+    }
     let at = HostSnapshot {
         host: &*host,
         rows: &snapshot.0,
@@ -726,6 +774,7 @@ where
             let Some(after) = pending.get_mut(&key) else {
                 continue;
             };
+            review::check_correction(catalog, &policy.evidence_fields, first, after)?;
             let moved = transitions(policy, call, first, after)?;
             for row in rows {
                 gate.check(&row.name, &row.key, Some(&authorized(row, after, &moved)))?;
@@ -755,6 +804,7 @@ where
         });
         link_writes.extend(std::mem::take(&mut staged.links));
         owned.stage(
+            catalog,
             (policy, call, gate),
             &mut pending,
             (&mut fact_writes, &mut events, &mut link_writes),
@@ -872,6 +922,16 @@ where
         )?;
         commit.consumes = Some(consumed);
     }
+    if review.is_some()
+        && (!staged.effects.is_empty()
+            || staged.quantity.is_some()
+            || !commit.links.is_empty()
+            || commit.consumes.is_some()
+            || !owned.rows.is_empty()
+            || has_series)
+    {
+        return Err(invalid("review"));
+    }
     let mut intent_reads = commit.reads.clone();
     intent_reads.extend(admitted.fences().iter().map(|fence| FactExpectation {
         key: FactKey::new(
@@ -920,6 +980,21 @@ where
         lineage::proof(catalog, &commit, &snapshot.0, &summaries.main, &targets)
     };
     let proof = confidential::attach_outcome_markings(decl, outcome_label, proof)?;
+    let proof = if let Some(admission) = review {
+        Some(
+            proof
+                .ok_or_else(|| invalid("review.lineage"))?
+                .with_action_call_markings(
+                    admission
+                        .markings
+                        .iter()
+                        .map(|m| m.as_str().to_owned())
+                        .collect(),
+                ),
+        )
+    } else {
+        proof
+    };
     let target = trigger_row.key.clone();
     match owned.commit(host, catalog, commit, &admitted, (proof, quantity))? {
         Ok(receipt) => {

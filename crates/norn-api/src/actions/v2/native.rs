@@ -1,3 +1,6 @@
+pub(super) mod capacity;
+pub(super) mod review;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -29,7 +32,11 @@ pub(super) fn http<E: SqlEngine>(
     now: u64,
     preview: bool,
 ) -> (StatusCode, Value) {
-    match run(host, actor, action, body, now, preview, None) {
+    response(run(host, actor, action, body, now, preview, None))
+}
+
+fn response(result: Result<Option<ActionReceipt>, Refusal>) -> (StatusCode, Value) {
+    match result {
         Ok(Some(done)) => (
             StatusCode::OK,
             json!({"ok":true,"output":done.output,"receiptHash":done.receipt.receipt_hash}),
@@ -223,15 +230,10 @@ fn pinned_receipt<E: SqlEngine>(
     })
 }
 
-pub(crate) fn run<E: SqlEngine>(
+fn verified_subject<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
-    action_id: &str,
-    body: &str,
-    now: u64,
-    preview: bool,
-    version: Option<u64>,
-) -> Result<Option<ActionReceipt>, Refusal> {
+) -> Result<String, Refusal> {
     let actor = actor
         .and_then(|id| host.authorizer.verified_principal(id))
         .filter(|principal| !crate::principal::is_reserved_principal(&principal.subject))
@@ -243,10 +245,64 @@ pub(crate) fn run<E: SqlEngine>(
                 "sign in before calling an action",
             )
         })?;
+    Ok(actor.subject)
+}
+
+pub(crate) fn run<E: SqlEngine>(
+    host: &DevHost<E>,
+    actor: Option<&str>,
+    action_id: &str,
+    body: &str,
+    now: u64,
+    preview: bool,
+    version: Option<u64>,
+) -> Result<Option<ActionReceipt>, Refusal> {
+    let subject = verified_subject(host, actor)?;
     let msg = request(action_id, body, preview)?;
-    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
+    execute(
+        host,
+        subject,
+        msg,
+        now,
+        if preview {
+            Execution::Preview
+        } else {
+            Execution::Commit
+        },
+        version,
+        None,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Execution {
+    Preview,
+    Replay,
+    Commit,
+}
+
+type Snapshot = (u64, Option<(u64, u64)>);
+
+fn execute<E: SqlEngine>(
+    host: &DevHost<E>,
+    subject: String,
+    msg: ActionMsg,
+    now: u64,
+    mode: Execution,
+    version: Option<u64>,
+    expected: Option<Snapshot>,
+) -> Result<Option<ActionReceipt>, Refusal> {
+    let name = msg.action_id.clone();
+    let action_id = name.as_str();
     let _epoch = host.definition_read()?;
+    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
     let mut cell = host.cell()?;
+    if let Some(snapshot) = expected
+        && (mount.pinned.is_some()
+            || crate::object_routes::version_of(&cell.owner().read())? != snapshot)
+    {
+        return Err(crate::object_routes::snapshot_moved());
+    }
     let retained = installed(&mut mount, &cell, version)?;
     let key = zeroize::Zeroizing::new(super::handle_key(&mount.key().map_err(Refusal::host)?));
     drop(mount);
@@ -259,8 +315,8 @@ pub(crate) fn run<E: SqlEngine>(
             "use an installed action id",
         )
     })?;
-    let call = build_call(host, artifact, action, msg, actor.subject, now);
-    if !preview {
+    let call = build_call(host, artifact, action, msg, subject, now);
+    if matches!(mode, Execution::Commit) {
         cell.advance_to(call.turn.now);
     }
     let model = cell.owner().model().clone();
@@ -273,13 +329,16 @@ pub(crate) fn run<E: SqlEngine>(
         Some(&retained.policy),
     );
     let result = cell
-        .with_definitions_version(retained.version, |cell| {
-            if preview {
+        .with_definitions_version(retained.version, |cell| match mode {
+            Execution::Preview => {
                 norn_kernel::action_commit::preflight_action(cell, &catalog, &call, &authority)
                     .map(|()| None)
-            } else {
-                commit_action(cell, &catalog, &call, &authority).map(Some)
             }
+            Execution::Replay => norn_kernel::action_commit::v2_exec::replay_action(
+                cell, &catalog, &call, &authority,
+            )
+            .map(Some),
+            Execution::Commit => commit_action(cell, &catalog, &call, &authority).map(Some),
         })
         .map_err(Refusal::host)?
         .map_err(|err| {

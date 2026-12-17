@@ -125,7 +125,15 @@ const fn build_object_descriptor(_obj: &Value) -> ViewObjectDescriptor {
     ViewObjectDescriptor
 }
 
+#[derive(Default)]
+struct DecisionSlot {
+    actor: String,
+    view: String,
+    cache: norn_checker::decision::DecisionCache,
+}
+
 pub(crate) struct ViewIndex {
+    decision: std::sync::Mutex<DecisionSlot>,
     #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     receipt: String,
     views: BTreeMap<String, ViewIrV2>,
@@ -216,6 +224,7 @@ impl ViewIndex {
         Ok(Self {
             #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
             receipt: receipt.to_owned(),
+            decision: std::sync::Mutex::default(),
             views,
             objects,
             declared_object_types,
@@ -286,14 +295,120 @@ pub fn query_view<E: SqlEngine>(
     limit: Option<&str>,
     access: &dyn ObjectAccess,
 ) -> Result<NornViewRows, Refusal> {
+    with_view(
+        host,
+        (scope, actor),
+        view_id,
+        limit,
+        access,
+        |_, _, rows| Ok(rows),
+    )
+}
+
+#[utoipa::path(post, path = "/v1/views/{viewId}/decision", operation_id = "query_decision", params(("viewId" = String, Path), ScopeQuery), request_body = Object, responses((status = 200, description = "Read-only seasonal count forecast and bounded capacity frontier or analytical blocker", body = Object), (status = 400, description = "Invalid goal", body = Refusal), (status = 403, description = "Read denied", body = Refusal)))]
+pub fn query_decision<E: SqlEngine>(
+    host: &DevHost<E>,
+    caller: (&ScopeQuery, Option<&str>),
+    view_id: &str,
+    body: &str,
+    access: &dyn ObjectAccess,
+) -> Result<Value, Refusal> {
+    if body.len() > crate::actions::MAX_ACTION_BODY_BYTES {
+        return Err(Refusal::invalid("capacity goal too large"));
+    }
+    let goal: norn_ir::v2::decision::CapacityGoal =
+        serde_json::from_str(body).map_err(|_error| Refusal::invalid("invalid capacity goal"))?;
+    let actionable = goal.target.is_some();
+    #[cfg(not(target_arch = "wasm32"))]
+    let unsupported = actionable && crate::actions::v2::pinned(host)?.is_some();
+    #[cfg(target_arch = "wasm32")]
+    let unsupported = actionable;
+    if unsupported {
+        return Err(Refusal::invalid(
+            "actionable capacity planning requires a live native host snapshot",
+        ));
+    }
+    with_view(host, caller, view_id, None, access, |index, view, rows| {
+        let actor = caller.1.ok_or_else(crate::authz::read_denied)?;
+        let mut slot = std::mem::take(&mut *index.decision.lock().map_err(Refusal::host)?);
+        if slot.actor != actor || slot.view != view_id {
+            slot = DecisionSlot {
+                actor: actor.to_owned(),
+                view: view_id.to_owned(),
+                cache: norn_checker::decision::DecisionCache::default(),
+            };
+        }
+        let evaluated = slot.cache.evaluate(&goal, view, &rows.rows);
+        *index.decision.lock().map_err(Refusal::host)? = slot;
+        let (forecast, blocker) = match evaluated {
+            Ok(forecast) => (Some(forecast), None),
+            Err(blocker) => (None, Some(blocker)),
+        };
+        let series = norn_ir::canonical::canonical_json_exact_of(&(
+            "seasonal-block-v1",
+            host.scope().key(),
+            actor,
+            view,
+            &rows.field_markings,
+            &rows.reveal_purposes,
+            &goal.period,
+            &goal.count,
+            goal.horizon,
+            goal.history_blocks,
+        ))
+        .map_err(Refusal::host)?;
+        let series_id = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(series));
+        let binding = norn_ir::canonical::canonical_json_exact_of(&(
+            "norn.capacity/1",
+            &series_id,
+            host.scope().key(),
+            actor,
+            &rows.view_id,
+            rows.snapshot_version,
+            &rows.field_markings,
+            &rows.reveal_purposes,
+            &goal,
+            &forecast,
+            &blocker,
+        ))
+        .map_err(Refusal::host)?;
+        let certificate_id = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(binding));
+        Ok(serde_json::json!({
+            "format": "norn.capacity/1",
+            "certificateId": certificate_id,
+            "seriesId": series_id,
+            "actor": actor,
+            "scope": host.scope().key(),
+            "model": "seasonal-block-v1",
+            "viewId": rows.view_id,
+            "snapshotVersion": rows.snapshot_version.to_string(),
+            "fieldMarkings": rows.field_markings,
+            "revealPurposes": rows.reveal_purposes,
+            "population": goal.population,
+            "blocker": blocker,
+            "forecast": forecast,
+        }))
+    })
+}
+
+pub(crate) struct AuthorizedView<'a> {
+    epoch: std::sync::RwLockReadGuard<'a, ()>,
+    actor: String,
+    def_version: u64,
+    index_foreign: Option<u64>,
+    index: std::sync::Arc<ViewIndex>,
+}
+
+pub(crate) fn authorize_view<'a, E: SqlEngine>(
+    host: &'a DevHost<E>,
+    (scope, actor): (&ScopeQuery, Option<&str>),
+    view_id: &str,
+    access: &dyn ObjectAccess,
+) -> Result<AuthorizedView<'a>, Refusal> {
     let actor_raw = actor.ok_or_else(crate::authz::read_denied)?;
     host.scope()
         .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
         .map_err(|_denied| crate::authz::read_denied())?;
-    let limit = limit
-        .map(str::parse::<u32>)
-        .transpose()
-        .map_err(|_bad| Refusal::invalid("limit must be a positive integer"))?;
     let initial = host.view_index()?.ok_or_else(crate::authz::read_denied)?;
     let Some((provisional_view, _)) = initial.view(view_id) else {
         let types = initial.declared_object_types();
@@ -308,31 +423,69 @@ pub fn query_view<E: SqlEngine>(
         });
     };
     let object_type = provisional_view.from.0.clone();
-    let (_epoch, actor) =
+    let (epoch, actor) =
         crate::object_routes::collection(host, scope, Some(actor_raw), &object_type, access)?;
     let (def_version, index_foreign, index) = host
         .view_index_under_epoch()?
         .ok_or_else(|| not_found(view_id))?;
-    let (view, object) = index.view(view_id).ok_or_else(|| not_found(view_id))?;
+    let (view, _) = index.view(view_id).ok_or_else(|| not_found(view_id))?;
     if view.from.0 != object_type {
         return Err(crate::object_routes::snapshot_moved());
     }
+    Ok(AuthorizedView {
+        epoch,
+        actor,
+        def_version,
+        index_foreign,
+        index,
+    })
+}
+
+fn with_view<E: SqlEngine, T>(
+    host: &DevHost<E>,
+    (scope, actor): (&ScopeQuery, Option<&str>),
+    view_id: &str,
+    limit: Option<&str>,
+    access: &dyn ObjectAccess,
+    project: impl FnOnce(&ViewIndex, &ViewIrV2, NornViewRows) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    let AuthorizedView {
+        epoch: _epoch,
+        actor,
+        def_version,
+        index_foreign,
+        index,
+    } = authorize_view(host, (scope, actor), view_id, access)?;
+    let (view, object) = index.view(view_id).ok_or_else(|| not_found(view_id))?;
+    let limit = limit
+        .map(str::parse::<u32>)
+        .transpose()
+        .map_err(|_bad| Refusal::invalid("limit must be a positive integer"))?;
     #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
     {
-        let _ = (actor, def_version, index_foreign, view, object, limit);
+        let _ = (
+            actor,
+            def_version,
+            index_foreign,
+            view,
+            object,
+            limit,
+            project,
+        );
         Err(views_unavailable())
     }
     #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     {
-        run_datafusion_view(
+        let rows = run_datafusion_view(
             host,
             access,
             &actor,
-            &object_type,
+            &view.from.0,
             (def_version, index_foreign, &index),
             (view, object),
             limit,
-        )
+        )?;
+        project(&index, view, rows)
     }
 }
 

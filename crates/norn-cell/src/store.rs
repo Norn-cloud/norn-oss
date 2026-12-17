@@ -406,10 +406,31 @@ fn reveal_roles(canonical_set: &str) -> Result<BTreeMap<String, BTreeSet<String>
 }
 
 fn preflight_reveal_policy_changes(
+    previous_model: &Model,
+    candidate_model: &Model,
     previous: Option<&str>,
     candidate: &str,
 ) -> Result<(), CellError> {
     let Some(prev) = previous else { return Ok(()) };
+    let prior = crate::observation_quality::fields(prev)?;
+    let next = crate::observation_quality::fields(candidate)?;
+    let loses_fields = |old: &crate::observation_quality::EvidenceFields,
+                        new: &crate::observation_quality::EvidenceFields| {
+        old.iter().any(|(ty, properties)| {
+            new.get(ty)
+                .is_none_or(|current| !properties.is_subset(current))
+        })
+    };
+    if loses_fields(&prior, &next)
+        || loses_fields(
+            &crate::observation_quality::effective_fields(previous_model, &prior),
+            &crate::observation_quality::effective_fields(candidate_model, &next),
+        )
+    {
+        return Err(CellError::DefinitionMigrationRefused(
+            "cannot remove the quarantine of a review evidence type".into(),
+        ));
+    }
     let old = reveal_roles(prev)?;
     for (marking, new_roles) in reveal_roles(candidate)? {
         if new_roles
@@ -419,6 +440,87 @@ fn preflight_reveal_policy_changes(
             return Err(CellError::DefinitionMigrationRefused(format!(
                 "install widens reveal roles for marking `{marking}`"
             )));
+        }
+    }
+    Ok(())
+}
+
+fn preflight_new_evidence_values<E: SqlEngine>(
+    engine: &E,
+    previous_model: &Model,
+    candidate_model: &Model,
+    previous_set: Option<&str>,
+    candidate_set: &str,
+) -> Result<(), CellError> {
+    let prior = previous_set
+        .map(crate::observation_quality::fields)
+        .transpose()?
+        .unwrap_or_default();
+    let candidate = crate::observation_quality::fields(candidate_set)?;
+    let prior = crate::observation_quality::effective_fields(previous_model, &prior);
+    let candidate = crate::observation_quality::effective_fields(candidate_model, &candidate);
+    let reader = crate::HostReader::new(engine, previous_model);
+    for (object_type, properties) in candidate {
+        if !previous_model.has_type(object_type.as_str()) {
+            continue;
+        }
+        let newly_quarantined: Vec<_> = properties
+            .into_iter()
+            .filter(|property| {
+                !prior
+                    .get(&object_type)
+                    .is_some_and(|existing| existing.contains(property))
+            })
+            .collect();
+        if newly_quarantined.is_empty() {
+            continue;
+        }
+        let table = previous_model.table(object_type.as_str())?;
+        let worlds = engine
+            .query(
+                &format!(
+                    "SELECT DISTINCT {} FROM {} ORDER BY {}",
+                    norn_projections::sqlite_ddl::quote_identifier(
+                        norn_projections::sqlite_ddl::WORLD_COLUMN,
+                    ),
+                    norn_projections::sqlite_ddl::quote_identifier(&table.table),
+                    norn_projections::sqlite_ddl::quote_identifier(
+                        norn_projections::sqlite_ddl::WORLD_COLUMN,
+                    ),
+                ),
+                &[],
+            )?
+            .into_iter()
+            .map(|row| crate::engine::SqlRow(row).get::<String>(0))
+            .collect::<Result<Vec<_>, _>>()?;
+        for world in &worlds {
+            let mut after = None;
+            loop {
+                let rows = reader.list_after(world, object_type.as_str(), after.as_deref(), 128)?;
+                if rows.is_empty() {
+                    break;
+                }
+                for row in &rows {
+                    for property in &newly_quarantined {
+                        if let Some(value) = row.values.get(property.as_str())
+                            && norn_kernel::action_commit::v2_exec::review::validate_evidence_value(
+                                value,
+                                &row.id,
+                                &norn_ir::ObjectTypeName(row.object_type.clone()),
+                            )
+                            .is_err()
+                        {
+                            return Err(CellError::DefinitionMigrationRefused(
+                                "existing rows contain invalid review evidence; repair them before installing this mapping".into(),
+                            ));
+                        }
+                    }
+                }
+                after = rows.last().map(|row| row.id.clone());
+                if rows.len() < 128 {
+                    break;
+                }
+            }
         }
     }
     Ok(())

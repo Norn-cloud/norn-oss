@@ -2,3 +2,9 @@
 mod norn_authoring;
 #[path = "../../norn-testkit/tests/suites.rs"]
 mod norn_testkit;
+
+#[cfg(feature = "native")]
+mod review_journey;
+
+#[cfg(feature = "native")]
+mod capacity_journey;

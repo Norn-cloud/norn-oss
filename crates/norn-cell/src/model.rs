@@ -366,6 +366,7 @@ struct ModelInner {
     setting_artifacts: Arc<[ArtifactEnvelope]>,
     definition_work: Arc<norn_kernel::DefinitionWork>,
     pack_dict: std::sync::OnceLock<crate::compression::PackDictionary>,
+    observations: crate::observation_quality::ObservationCache,
     has_normalized_keys: bool,
 }
 
@@ -468,6 +469,7 @@ impl Model {
                 setting_artifacts,
                 definition_work,
                 pack_dict: std::sync::OnceLock::new(),
+                observations: crate::observation_quality::ObservationCache::default(),
                 has_normalized_keys,
             }),
         })
@@ -505,6 +507,11 @@ impl Model {
             &[],
             true,
         )
+    }
+
+    #[must_use]
+    pub(crate) fn observation_cache(&self) -> &crate::observation_quality::ObservationCache {
+        &self.inner.observations
     }
 
     #[must_use]

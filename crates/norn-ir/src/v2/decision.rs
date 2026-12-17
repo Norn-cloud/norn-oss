@@ -1,0 +1,94 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Recourse {
+    pub after: u16,
+    pub at_least: u32,
+    pub units: Vec<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CapacityTarget {
+    pub action_id: String,
+    pub ids: std::collections::BTreeMap<String, String>,
+    pub input: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CapacityGoal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<CapacityTarget>,
+    #[serde(default)]
+    pub advance: bool,
+    #[serde(default)]
+    pub recourse: Vec<Option<Recourse>>,
+    pub population: String,
+    pub period: String,
+    pub count: String,
+    pub through: i32,
+    pub horizon: u16,
+    pub history_blocks: u16,
+    pub max_mae: u32,
+    pub min_coverage_bps: u16,
+    pub capacity_per_unit: u32,
+    pub unit_cost: u32,
+    pub change_cost: u32,
+    pub max_cost: u32,
+    pub current: Vec<u16>,
+    pub committed: Vec<Option<u16>>,
+    pub alternatives: Vec<Vec<u16>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Blocker {
+    AnticipatoryPlan,
+    InvalidGoal,
+    PopulationMismatch,
+    InvalidGrain,
+    IncompleteHistory,
+    AmbiguousPeriod,
+    InvalidObservation,
+    UnqualifiedForecast,
+    NoFeasiblePlan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Alternative {
+    pub index: u16,
+    pub cost: u64,
+    pub changes: u64,
+    pub uncovered: u64,
+    pub worst_shortfall: u64,
+    pub covered_paths: u32,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Validation {
+    pub predictions: u32,
+    pub absolute_error: u64,
+    pub seasonal_naive_error: u64,
+    pub inside_p10_p90: u32,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Forecast {
+    pub by_step: Vec<Validation>,
+    pub evidence_digest: String,
+    pub through: i32,
+    pub paths: Vec<Vec<u32>>,
+    pub p10: Vec<u32>,
+    pub p50: Vec<u32>,
+    pub p90: Vec<u32>,
+    pub validation: Validation,
+    pub frontier: Vec<Alternative>,
+    pub feasible: u16,
+    pub blocker: Option<Blocker>,
+}

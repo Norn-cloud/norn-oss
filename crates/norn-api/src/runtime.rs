@@ -530,6 +530,26 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
+    pub fn query_decision(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        view_id: &str,
+        body: &str,
+    ) -> Result<serde_json::Value, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        with_actor(actor, || {
+            crate::view_routes::query_decision(
+                &self.host,
+                (scope, actor_id),
+                view_id,
+                body,
+                &PolicyObjectAccess,
+            )
+        })
+    }
+
     pub fn query_view(
         &self,
         scope: &ScopeQuery,
@@ -820,6 +840,15 @@ impl<E: SqlEngine> CellRuntime<E> {
             return self.dispatch_issues(req, scope, params, actor);
         }
         if let Some(raw_view) = path.strip_prefix(VIEW_PREFIX) {
+            if let Some(id) = raw_view.strip_suffix("/decision") {
+                if method != "POST" {
+                    return HttpResponse::method_not_allowed("POST");
+                }
+                return match percent_decode_path(id) {
+                    Ok(id) => encode_json_result(self.query_decision(scope, actor, &id, &req.body)),
+                    Err(err) => HttpResponse::refusal(&Refusal::invalid(err)),
+                };
+            }
             return if method == "GET" {
                 let view_id = match percent_decode_path(raw_view) {
                     Ok(id) => id,
@@ -1185,7 +1214,14 @@ impl<E: SqlEngine> CellRuntime<E> {
             Ok(tool) => tool,
             Err(refusal) => return HttpResponse::refusal(&refusal),
         };
-        let mut session = match crate::mcp::Session::new(vec![tool], &binding) {
+        let mut tools = vec![tool];
+        if cfg!(all(feature = "datafusion", not(target_arch = "wasm32"))) {
+            match crate::mcp::capacity_tool() {
+                Ok(tool) => tools.push(tool),
+                Err(refusal) => return HttpResponse::refusal(&refusal),
+            }
+        }
+        let mut session = match crate::mcp::Session::new(tools, &binding) {
             Ok(s) => s
                 .stateless()
                 .with_instructions(crate::mcp::ISSUE_MCP_INSTRUCTIONS),
@@ -1221,6 +1257,19 @@ impl<E: SqlEngine> crate::mcp::Backend for RuntimeMcpBackend<'_, E> {
         arguments: norn_ir::RuntimeObject,
         _metadata: norn_ir::RuntimeObject,
     ) -> Result<crate::mcp::CallOutput, Refusal> {
+        if name == crate::mcp::CAPACITY_TOOL {
+            let request: crate::mcp::CapacityRequest =
+                norn_ir::runtime::decode(&norn_ir::RuntimeValue::Object(arguments))
+                    .map_err(|_error| Refusal::invalid("invalid capacity request"))?;
+            let body = serde_json::to_string(&request.goal).map_err(Refusal::host)?;
+            let answer =
+                self.runtime
+                    .query_decision(self.scope, self.actor, &request.view_id, &body)?;
+            return Ok(crate::mcp::CallOutput {
+                value: norn_ir::runtime::encode(&answer).map_err(Refusal::host)?,
+                is_error: false,
+            });
+        }
         if name == REPORT_ISSUE_TOOL {
             let request: ReportIssueRequest =
                 norn_ir::runtime::decode(&norn_ir::RuntimeValue::Object(arguments)).map_err(

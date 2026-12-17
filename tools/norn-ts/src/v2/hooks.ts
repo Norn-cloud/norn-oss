@@ -102,7 +102,7 @@ export interface PendingDecision {
 }
 
 export type SubmitResult<Out> =
-  | { readonly ok: true; readonly status: "committed" | "replayed"; readonly output: Out; readonly receiptHash: string }
+  | { readonly ok: true; readonly status: "accepted" | "committed" | "replayed"; readonly output: Out; readonly receiptHash: string }
   | { readonly ok: false; readonly status: "pending"; readonly decision: PendingDecision; readonly refusal: Refusal }
   | { readonly ok: false; readonly status: "refused"; readonly refusal: Refusal }
 
@@ -113,7 +113,7 @@ export interface SubmitOptions {
 
 export type Settlement<Out> =
   | { readonly status: "pending"; readonly idempotencyKey: string }
-  | { readonly status: "committed"; readonly receiptHash: string; readonly output: Out; readonly previewMatched: boolean | null }
+  | { readonly status: "accepted" | "committed"; readonly receiptHash: string; readonly output: Out; readonly previewMatched: boolean | null }
   | { readonly status: "refused"; readonly refusal: Refusal }
   | { readonly status: "unknown"; readonly idempotencyKey: string; readonly message: string }
 
@@ -135,6 +135,7 @@ interface HookFields<Out> {
 export type ActionHookState<In, Out, Id extends string = string> =
   | (HookFields<Out> & {
       readonly canRun: true
+      readonly recoverReceipt?: () => Promise<SubmitResult<Out>>
       readonly refusal: null
       readonly proof: RunProof<Id>
       readonly submit: (input: In, proof: RunProof<Id>, options?: SubmitOptions) => Promise<SubmitResult<Out>>

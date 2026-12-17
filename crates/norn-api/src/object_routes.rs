@@ -1,7 +1,7 @@
 mod indexed_grid;
 mod snapshot;
 
-pub(crate) use snapshot::{locked, locked_store};
+pub(crate) use snapshot::{locked, locked_store, version_of};
 
 use crate::{
     authz::{

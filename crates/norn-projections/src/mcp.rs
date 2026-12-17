@@ -561,6 +561,16 @@ fn check_answerable_input_schema() -> JsonObject {
             string_array("Requested object type names from the effective catalog."),
         ),
         (
+            "rowCounts".to_owned(),
+            JsonValue::Object(JsonObject::from([
+                ("type".to_owned(), JsonValue::String("object".to_owned())),
+                ("additionalProperties".to_owned(), JsonValue::Object(JsonObject::from([
+                    ("type".to_owned(), JsonValue::String("string".to_owned())),
+                ]))),
+                ("description".to_owned(), JsonValue::String("Map metric IDs to required row types. Each entry requests a direct row count. Property counts, distinct values and derived proxies cannot establish row identity. Filters and time coverage require separate checks.".to_owned())),
+            ])),
+        ),
+        (
             "metrics".to_owned(),
             string_array("Requested metric identifiers from declared metric definitions."),
         ),
@@ -697,6 +707,7 @@ mod tests {
         for expected in [
             "objectTypes",
             "metrics",
+            "rowCounts",
             "dimensions",
             "equalityFilters",
             "filterDimensions",

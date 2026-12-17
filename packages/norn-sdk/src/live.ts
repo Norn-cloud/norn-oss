@@ -33,8 +33,9 @@ export type LiveState = "idle" | "connecting" | "open" | "unavailable"
 
 export type LiveListener = (snapshot: LiveSnapshot) => void
 
-/** Optional fields: `onRefused`. */
+/** Optional fields: `onStale`, `onRefused`. */
 export interface LiveSubscribeOptions {
+  readonly onStale?: () => void
   readonly onRefused?: (refusal: LiveRefusal) => void
 }
 
@@ -57,9 +58,8 @@ export interface LiveOptions {
   readonly onRefused?: (refusal: LiveClientRefusal) => void
 }
 
-interface Subscriber {
+interface Subscriber extends LiveSubscribeOptions {
   readonly listener: LiveListener
-  readonly onRefused?: (refusal: LiveRefusal) => void
 }
 
 const decodeMessage = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
@@ -115,7 +115,7 @@ export class LiveClient {
       this.#entries.set(path, entry)
       this.#byId.set(entry.id, entry)
     }
-    const subscriber: Subscriber = options?.onRefused ? { listener, onRefused: options.onRefused } : { listener }
+    const subscriber: Subscriber = { ...options, listener }
     entry.subscribers.add(subscriber)
     if (entry.last) listener(entry.last)
     if (entry.refused) subscriber.onRefused?.(entry.refused)
@@ -145,7 +145,16 @@ export class LiveClient {
     const socket = this.#socket
     this.#socket = null
     socket?.close(1000, "done")
+    this.#forgetSnapshots()
     this.#setState("idle")
+  }
+
+  #forgetSnapshots() {
+    for (const entry of this.#entries.values()) {
+      if (!entry.last) continue
+      entry.last = undefined
+      for (const subscriber of entry.subscribers) subscriber.onStale?.()
+    }
   }
 
   #setState(state: LiveState) {
@@ -232,6 +241,7 @@ export class LiveClient {
         const entry = id !== null ? this.#byId.get(id) : undefined
         const refusal: LiveRefusal = { code: message.code, message: message.message }
         if (entry) {
+          entry.last = undefined
           entry.refused = refusal
           for (const subscriber of entry.subscribers) subscriber.onRefused?.(refusal)
         }
@@ -257,6 +267,7 @@ export class LiveClient {
   }
 
   #lost(code: number) {
+    this.#forgetSnapshots()
     if (this.#entries.size === 0) return this.#setState("idle")
     if (code === 4401) {
       this.#authRetries += 1

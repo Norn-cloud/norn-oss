@@ -156,7 +156,7 @@ impl Emitter<'_> {
             .collect()
     }
 
-    fn object(&mut self, index: usize, table: &TableProfile) -> Result<(), String> {
+    fn object(&mut self, index: usize, table: &TableProfile) -> Result<bool, String> {
         let ns = self.draft.namespace;
         let linked = self.single_linked_columns(index);
         let lifecycle = table.lifecycle.as_ref();
@@ -174,6 +174,24 @@ impl Emitter<'_> {
             "  implements: [\"source.Synced\"],".to_owned(),
             "  properties: {".to_owned(),
         ]);
+        let row_markings: BTreeSet<_> = marked
+            .iter()
+            .filter_map(|(&i, &id)| {
+                let column = table.columns.get(i)?;
+                (table.key_index == Some(i)
+                    || table.primary_key.contains(&column.name)
+                    || self
+                        .links_of(index)
+                        .any(|link| link.source_columns.contains(&i)))
+                .then_some(id)
+            })
+            .collect();
+        if !row_markings.is_empty() {
+            lines.insert(
+                lines.len().saturating_sub(1),
+                format!("  markings: {},", literal(&row_markings)?),
+            );
+        }
         let mut has_id = false;
         for (column_index, column) in table.columns.iter().enumerate() {
             if BTreeSet::contains(&linked, &column_index)
@@ -234,7 +252,7 @@ impl Emitter<'_> {
         }
         lines.push("})".to_owned());
         self.out.push(lines.join("\n"));
-        Ok(())
+        Ok(row_markings.is_empty())
     }
 
     fn quarantine(&mut self) -> Result<(), String> {
@@ -349,7 +367,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn actions_and_view(&mut self, index: usize, table: &TableProfile) {
+    fn actions_and_view(&mut self, table: &TableProfile, allow_summary: bool) {
         let entity = table.snake_entity();
         let mut select = Vec::new();
         let mut grouping = String::new();
@@ -365,18 +383,10 @@ impl Emitter<'_> {
             select.push("status: (row) => row.status".to_owned());
             "groupBy: [\"status\"], ".clone_into(&mut grouping);
         }
-        select.push("rows: Agg.count()".to_owned());
-        let linked = self.single_linked_columns(index);
-        if let Some(column) = table.columns.iter().enumerate().find_map(|(i, c)| {
-            (c.kind.numeric()
-                && !c.nullable()
-                && Some(i) != table.key_index
-                && !linked.contains(&i)
-                && !self.draft.markings.iter().any(|m| m.source == (index, i)))
-            .then_some(c)
-        }) {
-            select.push(format!("sum_{0}: Agg.sum(\"{0}\")", column.property));
+        if !allow_summary {
+            return;
         }
+        select.push("rows: Agg.count()".to_owned());
         let order = if grouping.is_empty() {
             String::new()
         } else {
@@ -391,23 +401,9 @@ impl Emitter<'_> {
         ));
     }
 
-    fn access(&mut self) -> Result<(), String> {
-        let markings: BTreeSet<&str> = self
-            .draft
-            .markings
-            .iter()
-            .map(|m| m.marking.as_str())
-            .collect();
+    fn access(&mut self) {
         let binding = self.binding("operator_access");
-        self.out.push(if markings.is_empty() {
-            format!("export const {binding} = Norn.access(domain, {{ id: \"operator\", roles: [\"operator\"] }})")
-        } else {
-            format!(
-                "export const {binding} = Norn.access(domain, {{ id: \"operator\", roles: [\"operator\", \"auditor\"], reveal: {{ auditor: {} }} }})",
-                literal(&markings)?
-            )
-        });
-        Ok(())
+        self.out.push(format!(r#"export const {binding} = Norn.access(domain, {{ id: "operator", roles: ["operator"] }})"#));
     }
 }
 
@@ -436,16 +432,17 @@ pub(super) fn emit(draft: &Draft<'_>) -> Result<String, String> {
         bindings,
         ids: BTreeSet::from(["quarantine_row_summary".to_owned()]),
     };
+    let mut summaries = Vec::with_capacity(draft.tables.len());
     for (index, table) in draft.tables.iter().enumerate() {
-        emitter.object(index, table)?;
+        summaries.push(emitter.object(index, table)?);
     }
     emitter.quarantine()?;
     emitter.link_reviews();
     emitter.laws();
-    for (index, table) in draft.tables.iter().enumerate() {
-        emitter.actions_and_view(index, table);
+    for (table, allow_summary) in draft.tables.iter().zip(summaries) {
+        emitter.actions_and_view(table, allow_summary);
     }
-    emitter.access()?;
+    emitter.access();
     let mut text = emitter.out.join("\n\n");
     text.push('\n');
     Ok(text)

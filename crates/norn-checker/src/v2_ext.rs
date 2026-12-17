@@ -460,6 +460,15 @@ impl World {
                 .and_then(|id| self.declassifies.get(id))
                 .unwrap_or(&none),
         };
+        if let Some(raw) = action.get("review")
+            && let Err(reason) = self.review(action, raw)
+        {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{SLOT}/action/review"),
+                format!("{action_id}: {reason}"),
+            );
+        }
         let aliases = aliases(action);
         let core_env = snapshot_env(aliases.keys().cloned());
         let outcome = confidential_outcome::resolve(self, site, action_id, action)
@@ -609,6 +618,32 @@ impl World {
             }),
             LabelExpr::Endorsed { label } => LabelCatalog::endorse(&self.floor(label, schema)),
         }
+    }
+
+    fn review(&self, action: &Value, raw: &Value) -> Result<(), String> {
+        let mapping: norn_ir::v2::review::ReviewMapping =
+            serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+        let contract =
+            serde_json::from_value(at(action, "/contract").clone()).map_err(|e| e.to_string())?;
+        for &name in norn_ir::v2::review::EXCLUDED_REVIEW_EFFECTS {
+            if action.get(name).is_some() {
+                return Err(format!("review does not support {name}"));
+            }
+        }
+        let inputs = action
+            .get("inputSchema")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|m| m.keys());
+        mapping.validate(&contract, inputs, |ty, prop| {
+            self.objects
+                .get(ty.as_str())
+                .and_then(|object| object.get("properties"))
+                .and_then(|fields| fields.get(prop.as_str()))
+                .and_then(|field| field.pointer("/type/kind"))
+                .and_then(Value::as_str)
+                == Some("text")
+        })
     }
 
     fn sink(&self, object_type: &str, property: &str) -> Result<LabelSet, String> {

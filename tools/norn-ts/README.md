@@ -22,3 +22,45 @@ when output differs. For typed authoring modules, prefer native `norn compile
 
 Authoring references: the [v2 guide](../../crates/norn-authoring/README.md) and
 the [agent handbook](../../docs/authoring/agent-handbook.md).
+
+## Exports
+
+- `@norn/authoring/v2` (`src/v2/index.ts`): typed Core domain/object/rule/action/access/view/lexicon builders and nominal brands (see [v2 guide](../../crates/norn-authoring/README.md)).
+- `@norn/authoring/client` and `@norn/authoring/client/effect`: runtime client for `norn compile --client-out` modules.
+
+Configure the HTTP client with an absolute HTTPS base URL without credentials, query parameters or a fragment. Local development also accepts HTTP on `localhost`, `127.0.0.1` and `[::1]`. The transport requests redirect rejection. Custom fetch implementations must honor it.
+
+### Capacity decision panel
+
+`mountCapacityDecisionPanel` from `src/client/decision-panel.ts` mounts an accessible plain-DOM review for a capacity result. Bind the goal's `target` to the action id, exact pinned object ids and integer input property. The caller maps the chosen schedule to its action input. The panel displays the forecast and Pareto options, asks the server to check a selected option, then requires a separate click to submit the first assignment. It never submits when a view updates or a schedule is selected. Stop it when its containing screen is disposed.
+
+```ts
+const stop = mountCapacityDecisionPanel({
+  root: panelElement,
+  client,
+  view: view.attendance(),
+  goal,
+  action: assignShift,
+  input: "units",
+  makeCall: (schedule) => ({
+    ids: { shift: shift.id },
+    input: { units: schedule[0] },
+  }),
+})
+
+stop()
+```
+
+The host re-reads the authorized view and checks the recommendation against the declared target before action preflight. Existing action laws and authority remain in force. A stale certificate disables the prior choice through the live update. The panel uses semantic headings, a polite status region and labeled buttons. Styling remains with the application.
+
+To compare forecasts with later outcomes, pass an optional `history` to the panel. Create it from an authenticated identity and a caller-managed, non-extractable AES-GCM key. Dispose the panel and discard access to the key on logout or any change in scope, purpose or clearance. Use the same key on a later authorized session to reopen local history.
+
+```ts
+const history = new ForecastHistory({
+  cellScope, orgId, environmentId, actor, purpose, clearanceDigest, encryptionKey,
+}, new EncryptedIndexedDbForecastHistory())
+```
+
+Actionable capacity plans require a live native host. On WebAssembly and pinned mounts, omit the target for read-only forecasts. After a lost response, use `recoverReceipt()` on the checked capacity state. It reuses the selection, certificate and idempotency key and cannot submit a new write. A new certificate represents a new decision.
+
+The client retains the first forecast for each series and closed period. Subsequent governed snapshots supply realized counts, and corrections append a new outcome. `trackCapacity` subscribes without a panel. `recordCapacity` records a single returned certificate. Business periods and snapshot versions are independent clocks. Pass both to `history.score(period, snapshotVersion)` for a historical cutoff. History is local to this browser and key. Offline periods outside the returned observation window remain missing. Clearing site data removes local history. Use the returned per-series report when a history contains several models.

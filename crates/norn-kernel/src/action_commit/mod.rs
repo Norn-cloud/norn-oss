@@ -60,7 +60,7 @@ where
     H::Input: From<crate::cell_host::JsonObject>,
 {
     if v2_exec::declares_v2(call) {
-        return v2_exec::commit_v2_action(host, catalog, call, authorizer, None);
+        return v2_exec::commit_v2_action(host, catalog, call, authorizer, None, None);
     }
     Err(ActionRefusal::UnsupportedEffect {
         action_id: call.action.action_id.clone(),
@@ -85,7 +85,7 @@ where
         });
     }
     let mut captured = None;
-    match v2_exec::commit_v2_action(host, catalog, call, authorizer, Some(&mut captured)) {
+    match v2_exec::commit_v2_action(host, catalog, call, authorizer, Some(&mut captured), None) {
         Err(ActionRefusal::TargetNotFound) if captured.is_some() => Ok(()),
         result => result.map(|_| ()),
     }

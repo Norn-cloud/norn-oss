@@ -599,6 +599,25 @@ pub const ISSUE_RUNTIME_GUIDANCE: &[(&str, &str, &str)] = &[
     ),
 ];
 
+pub(crate) const CAPACITY_TOOL: &str = "norn_plan_capacity";
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CapacityRequest {
+    pub view_id: String,
+    pub goal: norn_ir::v2::decision::CapacityGoal,
+}
+
+pub(crate) fn capacity_tool() -> Result<McpTool, Refusal> {
+    serde_json::from_value(serde_json::json!({
+        "name": CAPACITY_TOOL,
+        "title": "Plan capacity from a governed count view",
+        "description": "Evaluate closed, consecutive periods in an authorized view. The period is the integer group key. Horizon is the repeating block length. Supply schedules in units per period and costs in a common minor unit. A frontier is conditional on visible evidence and supplied assumptions. No action is committed.",
+        "inputSchema": schemars::schema_for!(CapacityRequest),
+        "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+    })).map_err(Refusal::host)
+}
+
 pub fn report_issue_tool() -> Result<McpTool, Refusal> {
     use crate::issue_routes::{
         MAX_ARTIFACT_ID_BYTES, MAX_CALLER_MODEL_BYTES, MAX_RECEIPT_ID_BYTES, MAX_TOOL_BYTES,

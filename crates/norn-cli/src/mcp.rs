@@ -465,6 +465,36 @@ mod tests {
     }
 
     #[test]
+    fn mcp_row_counts_require_the_requested_population() {
+        let ws = TempWorkspace::new("row-counts-mcp").unwrap();
+        let mut artifacts = marked_order_artifacts();
+        artifacts[1]["payload"]["objectType"]["properties"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"ordered_at","type":{"kind":"timestamp","timezone":"utc"}}));
+        ws.write("artifacts.json", &artifacts.to_string()).unwrap();
+        ws.write("metrics.json", &json!([{
+            "name":"commerce.orders","label":"Orders","type":"simple",
+            "type_params":{"expr":"*","metric_aggregation_params":{
+                "semantic_model":"commerce.Order","agg":"count","agg_time_dimension":"ordered_at"}},
+            "x-norn":{"irVersion":"0.1","additivity":{"kind":"additive"},"owner":"analytics","certified":true}
+        }]).to_string()).unwrap();
+        let mut session = super::serving_session_for(ws.path()).unwrap().stateless();
+        let mut user = Human::with_workspace(ws.path().to_path_buf());
+        let mut ask = |id, ty: &str| {
+            let req = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"norn_check_answerable","arguments":{
+                "rowCounts":{"commerce.orders":ty},"requireClosedWorld":false
+            }}});
+            handle_json(&mut session, &mut user, &req)["result"]["structuredContent"].clone()
+        };
+        assert_eq!(ask(1, "commerce.Order")["answerable"], true);
+        let rejected = ask(2, "commerce.Customer");
+        assert_eq!(rejected["answerable"], false);
+        assert_eq!(rejected["blockers"][0]["kind"], "population_mismatch");
+    }
+
+    #[test]
     fn mcp_dispatches_norn_check_answerable_with_server_filled_clearance() {
         let ws = TempWorkspace::new("check-answerable-mcp").unwrap();
         ws.write("artifacts.json", &marked_order_artifacts().to_string())

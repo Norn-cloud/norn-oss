@@ -17,6 +17,8 @@ mod quantity_support;
 mod cell_host;
 #[path = "dpor_cell_interleavings.rs"]
 mod dpor_cell_interleavings;
+#[cfg(feature = "native")]
+mod extraction_review;
 #[path = "read_envelope.rs"]
 mod read_envelope;
 #[cfg(feature = "native")]
