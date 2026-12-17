@@ -183,8 +183,9 @@ fn check_with_effective_objects_in(
     let effective = match state.prepare() {
         Ok(()) => {
             state.check_registered();
-            let out = std::mem::take(&mut state.out);
-            return (out, Ok(state.effective_objects()));
+            let objects = state.effective_objects();
+            state.check_interface_properties(&objects);
+            return (state.out, Ok(objects));
         }
         Err(refusal) => {
             state.out.push(refusal.diagnostic());
@@ -307,6 +308,43 @@ impl<'a, 'r> State<'a, 'r> {
         })?;
         self.cyclic = classification.cyclic;
         Ok(())
+    }
+
+    fn check_interface_properties(&mut self, objects: &EffectiveObjects) {
+        for (idx, (object, _)) in objects {
+            if object.interfaces.is_empty() {
+                continue;
+            }
+            let ids: BTreeSet<_> = object.properties.iter().map(|p| &p.id).collect();
+            let mut pending: Vec<_> = object.interfaces.iter().collect();
+            let mut visited = BTreeSet::new();
+            while let Some(name) = pending.pop() {
+                if !visited.insert(name) {
+                    continue;
+                }
+                let Some(entry) = self.interfaces.get(name) else {
+                    continue;
+                };
+                pending.extend(&entry.def.extends);
+                for required in &entry.def.properties {
+                    if !ids.contains(&required.id) {
+                        self.out.push(error(
+                            codes::MISSING_INTERFACE_PROPERTY,
+                            format!(
+                                "interface '{}' requires property '{}' on '{}'",
+                                name.as_str(),
+                                required.id.as_str(),
+                                object.name.as_str()
+                            ),
+                            span_at(
+                                &pointer(self.roots.object_types, &idx.to_string()),
+                                &["implements"],
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     fn check_registered(&mut self) {
@@ -562,6 +600,44 @@ impl<'a, 'r> State<'a, 'r> {
             })
             .collect()
     }
+}
+
+#[test]
+fn required_interface_properties_follow_both_inheritance_chains() -> Result<(), serde_json::Error> {
+    use serde_json::json;
+    let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
+        {"name":"demo.Actor","properties":[{"id":"kind","type":{"kind":"text"}}]},
+        {"name":"demo.Member","extends":["demo.Actor"]}
+    ]))?;
+    let context = EntityContext {
+        catalog: &[],
+        registry: &BTreeSet::new(),
+        base: EntityModel {
+            interfaces: &interfaces,
+            ..EntityModel::EMPTY
+        },
+        tenant: None,
+    };
+    for (field, missing) in [("entity_kind", true), ("kind", false)] {
+        let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([
+            {"name":"demo.Parent","properties":[{"id":field,"type":{"kind":"text"}}]},
+            {"name":"demo.Child","extends":"demo.Parent","implements":["demo.Member"]}
+        ]))?;
+        let findings = check_entity_model(
+            &EntityModel {
+                object_types: &objects,
+                ..EntityModel::EMPTY
+            },
+            &context,
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .any(|d| d.code.as_str() == codes::MISSING_INTERFACE_PROPERTY),
+            missing
+        );
+    }
+    Ok(())
 }
 
 fn pointer<'a>(root: &'a [&'a str], index: &'a str) -> Vec<&'a str> {

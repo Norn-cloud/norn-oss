@@ -92,7 +92,12 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
         assert_eq!(pf, srv_reference.preflight);
         Ok(srv_reference)
     };
+    let cleared_cashier = Principal {
+        clearance: sup.clearance.clone(),
+        ..cal.clone()
+    };
     for (w, a, want) in [
+        (&cleared_cashier, "reconcile_count", "ifc.uncleared"),
         (&ivy, "reconcile_count", "authz.denied"),
         (&cal, "reconcile_count", "ifc.uncleared"),
         (&sup, "begin_count", "treasury.shift_not_open"),
@@ -101,6 +106,7 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
         assert!(!pf.can_run && rcode(&pf) == Some(want));
     }
     let ok = assert_differential(&cell, &sup, &msg("reconcile_count", "t1"))?;
+    assert!(ok.preflight.can_run, "{:?}", ok.preflight.refusal);
     let (prev, com) = (
         ok.preflight.optimistic_preview.ok_or("p")?,
         ok.commit.ok_or("c")?,

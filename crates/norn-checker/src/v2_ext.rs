@@ -299,14 +299,13 @@ impl World {
             {
                 actions.insert(id.to_owned(), action.clone());
             }
-            if let Some(id) = at(payload, "/policyId").as_str()
-                && let Ok(mut rules) = decode_policy_reveal_rules(artifact)
-            {
-                policies.insert(id.to_owned(), grants(&rules));
-                if let Ok(extra) = decode_policy_declassify_rules(artifact) {
-                    rules.extend(extra);
+            if let Some(id) = at(payload, "/policyId").as_str() {
+                if let Ok(rules) = decode_policy_reveal_rules(artifact) {
+                    policies.insert(id.to_owned(), grants(&rules));
                 }
-                declassifies.insert(id.to_owned(), grants(&rules));
+                if let Ok(rules) = decode_policy_declassify_rules(artifact) {
+                    declassifies.insert(id.to_owned(), grants(&rules));
+                }
             }
         }
         let catalog = LabelCatalog::new(markings.values());

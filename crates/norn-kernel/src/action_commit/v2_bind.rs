@@ -288,15 +288,18 @@ pub(super) fn resolve_clearance<X>(
     authorizer: &dyn ActionAuthorizer,
     catalog: &LabelCatalog,
     policy: &V2Policy,
-    include_declassify: bool,
+    for_declassification: bool,
 ) -> Result<LabelSet, Refused<X>> {
     let allowed: Vec<MarkingId> = policy
         .markings
         .iter()
         .filter(|marking| {
             let id = marking.id.as_str();
-            authorizer.reveals_marking(&call.actor, id)
-                || (include_declassify && authorizer.declassifies_marking(&call.actor, id))
+            if for_declassification {
+                authorizer.declassifies_marking(&call.actor, id)
+            } else {
+                authorizer.reveals_marking(&call.actor, id)
+            }
         })
         .map(|marking| marking.id.clone())
         .collect();

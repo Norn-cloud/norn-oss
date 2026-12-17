@@ -201,7 +201,16 @@ fn attach_scope_checks(
     for scope in verification {
         for name in ["structural", "anchoring", "ontologyLint"] {
             if let Some(report) = scope.get("checks").and_then(|checks| checks.get(name)) {
-                merge_scope_report(object.entry(name).or_insert(Value::Null), report)?;
+                let total = object.entry(name).or_insert(Value::Null);
+                if name == "anchoring"
+                    && report.get("status").and_then(Value::as_str) == Some("unavailable")
+                {
+                    total.clone_from(report);
+                } else if name != "anchoring"
+                    || total.get("status").and_then(Value::as_str) != Some("unavailable")
+                {
+                    merge_scope_report(total, report)?;
+                }
             }
         }
     }
@@ -254,67 +263,86 @@ pub(crate) fn refuse_report(report: &mut Value, added: Vec<Value>) {
 
 fn enforce_strict_anchoring(mut output: CommandOutput) -> CommandOutput {
     if output.stdout.is_empty() {
+        if output.exit_code == 0 {
+            output.exit_code = 1;
+            "strict anchoring analysis failed closed: command output is empty"
+                .clone_into(&mut output.stderr);
+        }
         return output;
     }
     let Ok(mut report) = serde_json::from_str::<Value>(&output.stdout) else {
+        if output.exit_code == 0 {
+            output.exit_code = 1;
+            "strict anchoring analysis failed closed: command report is invalid JSON"
+                .clone_into(&mut output.stderr);
+        }
         return output;
     };
-    let Some(anchoring) = report.get("anchoring").cloned() else {
-        return output;
-    };
-    let added: Vec<Value> =
-        if anchoring.get("status").and_then(Value::as_str) == Some("unavailable") {
+    let anchoring = report.get("anchoring");
+    let complete =
+        anchoring.filter(|a| a.get("status").and_then(Value::as_str) == Some("complete"));
+    let items = complete
+        .and_then(|a| a.get("findings"))
+        .and_then(Value::as_array);
+    let added: Vec<Value> = match (anchoring, items) {
+        (None, _) => vec![anchoring_unavailable(
+            "anchoring analysis report is missing",
+        )],
+        (Some(anchoring), _)
+            if anchoring.get("status").and_then(Value::as_str) == Some("unavailable") =>
+        {
             let reason = anchoring
                 .get("error")
                 .and_then(Value::as_str)
                 .unwrap_or("anchoring analysis unavailable");
-            vec![serde_json::json!({
-                "severity": "error",
-                "code": "anchoring.domain.unanchored_object",
-                "artifactId": Value::Null,
-                "message": format!("strict anchoring analysis failed closed: {reason}"),
-            })]
-        } else if let Some(diags) = anchoring.get("diagnostics").and_then(Value::as_array)
-            && !diags.is_empty()
-        {
-            diags.clone()
-        } else if let Some(items) = anchoring.get("findings").and_then(Value::as_array)
-            && !items.is_empty()
-        {
-            items
-                .iter()
-                .map(|item| {
-                    let code = item
-                        .get("code")
-                        .and_then(Value::as_str)
-                        .unwrap_or("anchoring.domain.unanchored_object");
-                    let message = item
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("capability or domain anchoring violation");
-                    let pointer = item
-                        .get("pointer")
-                        .and_then(Value::as_str)
-                        .unwrap_or("/payload");
-                    serde_json::json!({
-                        "severity": "error",
-                        "code": code,
-                        "artifactId": item.get("artifactId").cloned().unwrap_or(Value::Null),
-                        "span": { "pointer": pointer, "source": Value::Null },
-                        "message": message,
-                        "fix": item.get("remediation").cloned().unwrap_or(Value::Null),
-                    })
+            vec![anchoring_unavailable(reason)]
+        }
+        (_, Some(items)) => items
+            .iter()
+            .map(|item| {
+                let code = item
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("anchoring.domain.unanchored_object");
+                let message = item
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("capability or domain anchoring violation");
+                let pointer = item
+                    .get("pointer")
+                    .and_then(Value::as_str)
+                    .unwrap_or("/payload");
+                serde_json::json!({
+                    "severity": "error",
+                    "code": code,
+                    "artifactId": item.get("artifactId").cloned().unwrap_or(Value::Null),
+                    "span": { "pointer": pointer, "source": Value::Null },
+                    "message": message,
+                    "fix": item.get("remediation").cloned().unwrap_or(Value::Null),
                 })
-                .collect()
-        } else {
-            return output;
-        };
-    refuse_report(&mut report, added);
-    if let Ok(encoded) = serde_json::to_string(&report) {
-        output.stdout = encoded;
+            })
+            .collect(),
+        (Some(_), None) => vec![anchoring_unavailable(
+            "anchoring analysis report is incomplete",
+        )],
+    };
+    if !added.is_empty() {
+        refuse_report(&mut report, added);
+        if let Ok(encoded) = serde_json::to_string(&report) {
+            output.stdout = encoded;
+        }
         output.exit_code = 1;
     }
     output
+}
+
+fn anchoring_unavailable(reason: &str) -> Value {
+    serde_json::json!({
+        "severity": "error",
+        "code": "anchoring.analysis.unavailable",
+        "artifactId": Value::Null,
+        "message": format!("strict anchoring analysis failed closed: {reason}"),
+    })
 }
 
 fn structural_duplicate_diagnostic(item: &Value) -> Value {
@@ -401,10 +429,53 @@ fn enforce_structural_duplicates(mut output: CommandOutput) -> CommandOutput {
 
 #[cfg(test)]
 mod tests {
-    use super::check_with_red_team;
+    use super::{check_with_red_team, enforce_strict_anchoring};
+    use crate::authoring::CommandOutput;
     use crate::test_support::{flag, rx};
     use norn_authoring::{EnvelopeOptions, v2};
     use serde_json::json;
+
+    #[test]
+    fn unavailable_ancestry_survives_scope_order_and_only_refuses_strict_checks()
+    -> Result<(), String> {
+        let complete = json!({"checks":{"anchoring":{"status":"complete","findings":[]}}});
+        let missing = json!({"checks":{"anchoring":{"status":"unavailable","error":"missing sample.Entity"}}});
+        for scopes in [[complete.clone(), missing.clone()], [missing, complete]] {
+            let mut report = serde_json::Map::new();
+            super::attach_scope_checks(&mut report, &scopes, serde_json::Value::Null)?;
+            assert_eq!(report["anchoring"]["error"], "missing sample.Entity");
+            let checked = enforce_strict_anchoring(CommandOutput::ok(
+                json!({
+                    "admitted":true, "anchoring":report["anchoring"]
+                })
+                .to_string(),
+            ));
+            assert_eq!(checked.exit_code, 1);
+            assert!(checked.stdout.contains("missing sample.Entity"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn strict_anchoring_requires_a_complete_analysis_and_accepts_empty_findings() {
+        let complete = CommandOutput::ok(
+            json!({"admitted":true,"anchoring":{"status":"complete","findings":[]}}).to_string(),
+        );
+        let checked = enforce_strict_anchoring(complete);
+        let report: serde_json::Value = serde_json::from_str(&checked.stdout).unwrap();
+        assert_eq!(checked.exit_code, 0);
+        assert_eq!(report["admitted"], true);
+
+        let missing = CommandOutput::ok(json!({"admitted":true}).to_string());
+        let checked = enforce_strict_anchoring(missing);
+        let report: serde_json::Value = serde_json::from_str(&checked.stdout).unwrap();
+        assert_eq!(checked.exit_code, 1);
+        assert_eq!(report["admitted"], false);
+        assert_eq!(
+            report["diagnostics"][0]["code"],
+            "anchoring.analysis.unavailable"
+        );
+    }
 
     #[test]
     fn check_with_red_team_omits_refused_sets_and_enforces_read_policy_over_base_pool()

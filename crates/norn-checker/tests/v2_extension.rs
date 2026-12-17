@@ -8,12 +8,24 @@ fn marked_treasury_writes_require_a_reveal_grant() {
             serde_json::from_str(include_str!("fixtures/v2/treasury.json")).expect("fx");
         *doc.pointer_mut("/6/payload/rules/5/allOf/0/role/anyOf")
             .expect("r") = json!(roles);
-        let arts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_value(doc).expect("fx");
-        let diags = norn_checker::v2_ext::check(&arts, &[]);
-        assert_eq!(
-            diags.iter().any(|d| d.code.as_str() == "v2.ifc.flow"),
-            roles.is_empty()
-        );
+        for granted in [false, true] {
+            if granted {
+                let mut release = doc[6]["payload"]["rules"][5].clone();
+                release["ruleId"] = json!("release_band");
+                release["actions"] = json!(["norn.declassify"]);
+                doc[6]["payload"]["rules"]
+                    .as_array_mut()
+                    .expect("rules")
+                    .push(release);
+            }
+            let arts: Vec<norn_ir::ArtifactEnvelope> =
+                serde_json::from_value(doc.clone()).expect("fx");
+            let diags = norn_checker::v2_ext::check(&arts, &[]);
+            assert_eq!(
+                diags.iter().any(|d| d.code.as_str() == "v2.ifc.flow"),
+                !granted || roles.is_empty()
+            );
+        }
     });
 }
 fn patch_hi(v: &mut Value, hi: i64) {
