@@ -201,7 +201,16 @@ fn attach_scope_checks(
     for scope in verification {
         for name in ["structural", "anchoring", "ontologyLint"] {
             if let Some(report) = scope.get("checks").and_then(|checks| checks.get(name)) {
-                merge_scope_report(object.entry(name).or_insert(Value::Null), report)?;
+                let total = object.entry(name).or_insert(Value::Null);
+                if name == "anchoring"
+                    && report.get("status").and_then(Value::as_str) == Some("unavailable")
+                {
+                    total.clone_from(report);
+                } else if name != "anchoring"
+                    || total.get("status").and_then(Value::as_str) != Some("unavailable")
+                {
+                    merge_scope_report(total, report)?;
+                }
             }
         }
     }
@@ -426,6 +435,27 @@ mod tests {
     use crate::test_support::{flag, rx};
     use norn_authoring::{EnvelopeOptions, v2};
     use serde_json::json;
+
+    #[test]
+    fn unavailable_ancestry_survives_scope_order_and_only_refuses_strict_checks()
+    -> Result<(), String> {
+        let complete = json!({"checks":{"anchoring":{"status":"complete","findings":[]}}});
+        let missing = json!({"checks":{"anchoring":{"status":"unavailable","error":"missing sample.Entity"}}});
+        for scopes in [[complete.clone(), missing.clone()], [missing, complete]] {
+            let mut report = serde_json::Map::new();
+            super::attach_scope_checks(&mut report, &scopes, serde_json::Value::Null)?;
+            assert_eq!(report["anchoring"]["error"], "missing sample.Entity");
+            let checked = enforce_strict_anchoring(CommandOutput::ok(
+                json!({
+                    "admitted":true, "anchoring":report["anchoring"]
+                })
+                .to_string(),
+            ));
+            assert_eq!(checked.exit_code, 1);
+            assert!(checked.stdout.contains("missing sample.Entity"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn strict_anchoring_requires_a_complete_analysis_and_accepts_empty_findings() {

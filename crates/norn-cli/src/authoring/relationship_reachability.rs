@@ -136,25 +136,29 @@ impl Policy {
                 }
             }
         }
-        let isolated: Vec<_> = candidate_names
-            .iter()
-            .filter(|name| {
-                self.namespaces
-                    .iter()
-                    .any(|namespace| in_namespace(name, namespace))
-            })
-            .filter(|name| !reached.contains(*name))
-            .cloned()
-            .collect();
-        for namespace in &self.namespaces {
-            if !candidate_names
-                .iter()
-                .any(|name| in_namespace(name, namespace))
-            {
-                return Err(format!(
-                    "relationship namespace {namespace} matched no object types"
-                ));
+        let configured: BTreeSet<_> = self.namespaces.iter().map(String::as_str).collect();
+        let mut matched = BTreeSet::new();
+        let mut isolated = Vec::new();
+        for name in &candidate_names {
+            let mut selected = false;
+            for (dot, _) in name.match_indices('.') {
+                if let Some(prefix) = name.get(..dot).and_then(|prefix| configured.get(prefix)) {
+                    matched.insert(*prefix);
+                    selected = true;
+                }
             }
+            if selected && !reached.contains(name) {
+                isolated.push(name.as_str());
+            }
+        }
+        if let Some(namespace) = self
+            .namespaces
+            .iter()
+            .find(|ns| !matched.contains(ns.as_str()))
+        {
+            return Err(format!(
+                "relationship namespace {namespace} matched no object types"
+            ));
         }
         if isolated.is_empty() {
             Ok(())
@@ -253,12 +257,6 @@ fn namespace_name(value: &str) -> bool {
     value.split('.').all(member_name)
 }
 
-fn in_namespace(object: &str, namespace: &str) -> bool {
-    object
-        .strip_prefix(namespace)
-        .is_some_and(|suffix| suffix.starts_with('.') && suffix.len() > 1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Direction, Policy};
@@ -280,6 +278,12 @@ mod tests {
         let entry = entity("sample.Entry", &[("schedule", "sample.Schedule")]);
         let candidates = json!([entry, schedule]).to_string();
         policy.check(&candidates, &base)?;
+        policy.namespaces = vec!["sample".into(), "sample.deep".into(), "sample".into()];
+        let nested =
+            json!([entity("sample.deep.Entry", &[("employee", "org.Employee")])]).to_string();
+        policy.check(&nested, &base)?;
+        assert!(policy.check(&candidates, &base).is_err());
+        policy.namespaces = vec!["sample".into()];
         let mut foundation = root.clone();
         foundation["scope"] = json!({});
         policy.check(&candidates, &json!({"base":[foundation]}).to_string())?;

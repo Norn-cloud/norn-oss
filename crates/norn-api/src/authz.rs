@@ -121,8 +121,8 @@ pub trait Authorizer: Send + Sync {
         false
     }
 
-    fn declassify(&self, actor: &str, marking_id: &str) -> bool {
-        self.reveal(actor, marking_id)
+    fn declassify(&self, _actor: &str, _marking_id: &str) -> bool {
+        false
     }
 
     fn disclose_refusal_detail(&self, _request: &RefusalDetailRequest<'_>) -> bool {

@@ -323,9 +323,11 @@ mod tests {
 
         let mut other = interface("core.Party", &[], true);
         other.version = "2.0.0".into();
+        let mut conflicting = base.to_vec();
+        conflicting.push(other.clone());
         pool.push(other);
         assert_eq!(
-            anchoring_report(&candidates, &pool[..2], &pool)["status"],
+            anchoring_report(&candidates, &conflicting, &pool)["status"],
             "unavailable"
         );
     }

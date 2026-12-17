@@ -249,7 +249,7 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
 pub fn check_v2_commit<H: CellHost + ?Sized>(
     plan: &V2CommitPlan<'_, H>,
 ) -> Result<V2Admitted, V2Stop<H::Error>> {
-    check_v2_commit_with_declassify(plan, plan.clearance)
+    check_v2_commit_with_declassify(plan, &LabelSet::default())
 }
 
 pub(crate) fn check_v2_commit_with_declassify<H: CellHost + ?Sized>(
