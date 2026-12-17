@@ -64,7 +64,7 @@ test("headless tools use the session catalog, keep native calls and bind cursors
   expect(rest.result.tools.map((t:{name:string}) => t.name)).toEqual(["norn_order_metrics","norn_search_types","norn_type_detail"])
   expect((await rpc("tools/call",{name:"native"})).result.native).toBe(true)
   const pages = (await rpc("tools/call",{name:"norn_pages"})).result.structuredContent.pages
-  expect(pages).toContainEqual({id:"Objects",owner:"ontology"})
+  expect(pages.filter((p:{owner:string}) => p.owner === "ontology")).toEqual([{id:"Ontology",owner:"ontology"}])
   expect(pages).not.toContainEqual({id:"Dashboards",owner:"dashboards"})
   change("second")
   expect((await rpc("tools/list",{cursor})).error.code).toBe(-32602)

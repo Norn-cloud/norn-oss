@@ -130,7 +130,7 @@ test("a second writer updates the open stream and a refused edit keeps the prior
 },10000)
 
 test("only bounded, single-segment deep links receive the application shell", () => {
-  for (const path of ["/","/studio","/studio/Knowledge%20graph","/operations/Orders","/orders/ORD-123","/dashboards/cash-desk"])
+  for (const path of ["/","/studio","/studio/Ontology","/studio/Objects","/studio/Knowledge%20graph","/operations/Orders","/orders/ORD-123","/dashboards/cash-desk"])
     expect(previewRoute(path)).toBe(true)
   for (const path of ["/studio/../.gen","/dashboards/","/orders/x","/studio/%2F","/operations/example.js","/dashboards/"+"x".repeat(41)])
     expect(previewRoute(path)).toBe(false)

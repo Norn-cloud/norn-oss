@@ -9,6 +9,7 @@ export type ExplorerTab = { id: "Relationships" | "Fields" | "Records" | "Lineag
 export type ExplorerGrouping = { id: "Links" | "Source"; label: string; short: string; icon: "layers"; tone: "violet" }
 export type ExplorerSelection = "owned_or_managed" | "connected_then_first" | "first"
 export type ExplorerConfig = {
+  modes: ["Object types","Map"] | ["Map","Object types"]
   tabs: ExplorerTab[]
   groupings: ExplorerGrouping[]
   palette: Tone[]
@@ -18,6 +19,7 @@ export type ExplorerConfig = {
 }
 
 export const explorerDefaults: ExplorerConfig = {
+  modes: ["Object types","Map"],
   tabs: [
     {id:"Relationships",label:"Relationships",icon:"layers",tone:"violet"},
     {id:"Fields",label:"Fields",icon:"layers",tone:"violet"},
@@ -278,7 +280,8 @@ export function exploreOntology(types: OntologyType[], limits: Limits, colors: O
       windows.push(layout(types.slice(i, i + graphLimit), id === "Source", i, activeColors, config.palette))
     return { id, windows }
   }
-  return {initial:initial?.id ?? "", items, layouts:[grouped("Links"),grouped("Source")],
+  const mode = (label: ExplorerConfig["modes"][number]) => choice(label,"layers","violet",label,label === "Map" ? "Map" : "Types")
+  return {modes:fixedOptions(limits,mode(config.modes[0]),mode(config.modes[1])),initial:initial?.id ?? "", items, layouts:[grouped("Links"),grouped("Source")],
     tabs:fixedOptions(limits, ...(config.tabs.map(item => choice(item.label,item.icon,item.tone,item.label,item.id)) as [ReturnType<typeof choice>,ReturnType<typeof choice>,ReturnType<typeof choice>,ReturnType<typeof choice>])),
     groupings:fixedOptions(limits, ...(config.groupings.map(item => choice(item.label,item.icon,item.tone,item.short,item.id)) as [ReturnType<typeof choice>,ReturnType<typeof choice>]))}
 }

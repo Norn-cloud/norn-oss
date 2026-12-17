@@ -279,7 +279,9 @@ component App
     setScheme(dark ? "light" : "dark")
   derive contextRoute = top(nav).name == "order" ? top(back(nav)) : top(nav)
   derive work = contextRoute.name == "work" ? contextRoute.params.page : contextRoute.name == "dashboard" ? "@route.drafts" : "@route.summary"
-  derive data = top(nav).name == "studioPage" ? top(nav).params.page : "@route.datasets"
+  derive requestedData = top(nav).name == "studioPage" ? top(nav).params.page : "@route.datasets"
+  derive legacyMap = requestedData == "Knowledge graph"
+  derive data = requestedData == "Objects" or legacyMap ? "@route.ontology" : requestedData
   state studioDataset = ""
   state studioField = ""
   state studioObject = ""
@@ -356,7 +358,7 @@ component App
     nav = back(nav)
   derive agentReady = current(identity) and !identity.signedOut and !changing and !preferencesOpen and current(c)
   derive agentPreview = agentReady and watchingDashboards and current(previews)
-  derive exploring = nav.tab == "studio" and (data == "@route.objects" or data == "@route.graph") and current(identity) and !identity.signedOut and !changing
+  derive exploring = nav.tab == "studio" and data == "@route.ontology" and current(identity) and !identity.signedOut and !changing
   resource typeIndex = ontology(identity.pin) when exploring as shape OntologyIndex else empty()
   action retryTypes
     refresh typeIndex
@@ -378,8 +380,9 @@ component App
   action readOrderMetrics
     agentReply = (b.local ? "Local sample" : "Workspace") + " · USD · " + b.range + " · " + b.metrics.map(m => `${m.label} ${m.value}`).join(" · ")
   action searchTypes(query: string)
-    invalidDestination = query.trim() == "" or query.length > 256
-    if invalidDestination
+    let invalid = query.trim() == "" or query.length > 256
+    invalidDestination = invalid
+    if invalid
       agentReply = "Enter a search term of up to 256 characters."
     else
       agentReply = typeIndex.items.filter(t => t.id.toLowerCase().includes(query.toLowerCase()) or t.label.toLowerCase().includes(query.toLowerCase())).slice(0, 20).map(t => t.id).join("\n")
@@ -387,7 +390,7 @@ component App
     match first(typeIndex.items.filter(t => t.id == type))
       case some(t)
         invalidDestination = false
-        agentReply = `${t.id} · ${t.fieldCount} fields` + "\n" + t.incoming.slice(0, 10).map(l => `Incoming · ${l.label} · ${l.targetType}`).concat(t.outgoing.slice(0, 10).map(l => `Outgoing · ${l.label} · ${l.targetType}`)).join("\n")
+        agentReply = `${t.id} · ${t.fieldCount} ${t.fieldCount == 1 ? "field" : "fields"}` + "\n" + t.incoming.slice(0, 10).map(l => `Incoming · ${l.label} · ${l.targetType}`).concat(t.outgoing.slice(0, 10).map(l => `Outgoing · ${l.label} · ${l.targetType}`)).join("\n")
       case none
         invalidDestination = true
         agentReply = "Unknown or unavailable type."
@@ -438,7 +441,7 @@ component App
                 else if t.name == "operations"
                   SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=!c.work.local, items=workPages, pins=workBook.pins, title=workBook.title, spaces=workBook.spaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
                 else
-                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=(data == "@route.objects" and !c.work.local), items=c.pages, pins=c.pins, title=c.title, spaces=c.spaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
+                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=(data == "@route.ontology" and !c.work.local), items=c.pages, pins=c.pins, title=c.title, spaces=c.spaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
               column role="tabpanel" id=`panel-${t.name}` position="relative" flex=1 min-width=0 min-height=0
                 for e in t.stack key=e.id
                   column navigationKey=`${e.id}` navigationScroll=`content-${e.id}` position="absolute" inset=0
@@ -447,13 +450,13 @@ component App
                         text "Order details" role="heading" aria-level=2
                     if e.id == top(nav).id and nav.tab == t.name
                       row flex=1 min-height=0 background-color=tint
-                        if e.name == "studioPage" and (e.params.page == "@route.objects" or e.params.page == "@route.graph") and nav.tab == "studio" and current(identity) and !changing
-                          ObjectSpace(catalog=typeIndex, loading=pending(typeIndex), unavailable=failed(typeIndex), retry=retryTypes, width=viewport.width, expected=identity.pin, map=(e.params.page == "@route.graph"), pick=chooseData, selected=studioObject, remember=rememberObject)
+                        if exploring
+                          ObjectSpace(catalog=typeIndex, loading=pending(typeIndex), unavailable=failed(typeIndex), retry=retryTypes, width=viewport.width, expected=identity.pin, initialMap=legacyMap, selected=studioObject, remember=rememberObject)
                         if !compact and e.name == "work" and current(b) and b.connected and b.rows.length > 0 and (e.params.page == "@route.orders" or e.params.page == "@route.flagged" or e.params.page == "@route.paid" or e.params.page == "@route.outstanding")
                           for queue in [e.params.page] key=queue
                             OrderInbox(book=b, page=queue, flag=flag, reviewing=reviewing, status=reviewStatus)
                         else
-                          scroll id=`content-${e.id}` class=Workspace flex=1 min-width=0 min-height=0 display=(e.name == "studioPage" and (e.params.page == "@route.objects" or e.params.page == "@route.graph") ? "none" : "flex")
+                          scroll id=`content-${e.id}` class=Workspace flex=1 min-width=0 min-height=0 display=(exploring ? "none" : "flex")
                             column class=Canvas
                               if compact and c.work.local
                                 text "Sample workspace · Local changes only" font="type.meta" color="ink.muted"
@@ -512,14 +515,14 @@ component App
                                 else if c.id == ""
                                   text "No datasets"
                                 else
-                                  if e.name == "studioPage" and !c.pages.map(p => p.id).includes(e.params.page)
+                                  if e.name == "studioPage" and !c.pages.map(p => p.id).includes(data)
                                     text "This page isn’t available in this workspace." font="type.row"
                                   else if e.name == "studioPage" and e.params.page == "@route.flows"
                                     Automation(expected=identity.pin, datasets=c.datasets)
                                   else if e.name == "studioPage" and e.params.page == "@route.connectors"
                                     Connectors()
-                                  else if e.name != "studioPage" or (e.params.page != "@route.objects" and e.params.page != "@route.graph")
-                                    Studio(catalog=c, page=(e.name == "studioPage" ? e.params.page : "@route.datasets"), pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
+                                  else if !exploring
+                                    Studio(catalog=c, page=data, pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
         if switching
           column flex=1 min-height=0 background-color=(nav.tab == "studio" ? "space.studio" : "space.operations") padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=12 testId="mobile-overview"
             row align-items="center" gap=10
@@ -1401,8 +1404,8 @@ component Studio
                         text m.zen font="type.meta" color="ink.muted"
                   text (ds.kind == "definition" ? (expected == "" ? "Sample definition only. No records are included." : "Select an object to inspect its authorized records and history.") : "Source records") font="type.strong"
                   if ds.kind == "definition" and expected != ""
-                    button class=PillAction press=pick("@route.objects") align-self="flex-start"
-                      text "Browse objects"
+                    button class=PillAction press=pick("@route.ontology") align-self="flex-start"
+                      text "Open ontology"
                   scroll max-height=360
                     column gap=8
                       for record in ds.records key=record.id
@@ -1465,7 +1468,7 @@ component FieldExplorer
                   text `${f.from} → ${f.to}` font="type.mono" color="ink.indigo" overflow-wrap="anywhere"
                   text f.rule font="type.row"
               if trace
-                text (ds.kind == "definition" ? (live ? "Open a record in Objects to trace its values and recorded time." : "This sample describes the rule only. No record history is included.") : "Source times and commit history are unavailable for this sample.") font="type.meta" color="ink.muted"
+                text (ds.kind == "definition" ? (live ? "Open a record in Ontology to trace its values and recorded time." : "This sample describes the rule only. No record history is included.") : "Source times and commit history are unavailable for this sample.") font="type.meta" color="ink.muted"
 
 component SheetEditor
   props
@@ -1784,6 +1787,7 @@ shape OntologyIndex
   initial: string
   items: ObjectType[]
   layouts: GraphLayout[]
+  modes: Options
   tabs: Options
   groupings: Options
 
@@ -1795,10 +1799,10 @@ component ObjectSpace
     retry: action
     expected: string
     width: number
-    map: bool
-    pick: action
+    initialMap: bool
     selected: string
     remember: action
+  state mode = ""
   state tab = "Relationships"
   state term = ""
   state filter = ""
@@ -1807,10 +1811,13 @@ component ObjectSpace
   state isolate = false
   state controls = false
   derive needle = term.toLowerCase()
+  derive map = mode == "Map" or (mode == "" and initialMap)
   derive results = catalog.items.filter(t => t.search.includes(needle))
   derive active = match first(catalog.items.filter(t => t.id == selected)) { case some(t) => t.id, case none => catalog.initial }
   action find(value: string)
     term = value
+  action chooseMode(value: string)
+    mode = value
   action searchNodes(value: string)
     filter = value
   action focusType(id: string)
@@ -1819,7 +1826,7 @@ component ObjectSpace
     remember(id)
     term = ""
     if map
-      pick("@route.objects")
+      mode = "Types"
       tab = "Relationships"
   action changeTab(value: string)
     tab = value
@@ -1856,9 +1863,12 @@ component ObjectSpace
           case none
             text "Select an object type" font="type.row"
           case some(item)
+            row align-items="center" padding="8px 12px" gap=12 flex-wrap="wrap"
+              text "Ontology" role="heading" aria-level=1 font="type.stat" flex=1 testId="ontology-title"
+              OptionControl(options=catalog.modes, selected=(map ? "Map" : "Types"), pick=chooseMode, label="Ontology view", tid="ontology-view")
             if map
               for plan in catalog.layouts.filter(p => p.id == grouping) key=plan.id
-                KnowledgeGraph(catalog=catalog, plan=plan, item=item, focus=focusType, inspect=inspect, group=regroup, hidden=hidden, toggle=toggleNode, isolate=isolate, toggleFocus=toggleFocus, controls=controls, toggleControls=toggleControls, clearFilters=clearFilters, term=filter, search=searchNodes, sample=(expected == ""))
+                OntologyMap(catalog=catalog, plan=plan, item=item, focus=focusType, inspect=inspect, group=regroup, hidden=hidden, toggle=toggleNode, isolate=isolate, toggleFocus=toggleFocus, controls=controls, toggleControls=toggleControls, clearFilters=clearFilters, term=filter, search=searchNodes, sample=(expected == ""))
             else if tab == "Records"
               row class=Island padding="10px 18px" align-items="center" gap=12 flex-wrap="wrap"
                 button class=RailView press=changeTab("Relationships") aria-label="Back to object types" height=36
@@ -1873,7 +1883,7 @@ component ObjectSpace
                 column width=(width < 1050 ? 205 : 260) min-height=0 border-right-width=1 border-right-style="solid" border-right-color="line.hairline"
                   column padding="24px 18px 14px" gap=16
                     row align-items="center" gap=10
-                      text "Objects" role="heading" aria-level=1 font="type.stat" flex=1
+                      text "Object types" role="heading" aria-level=2 font="type.strong" flex=1
                       text `${results.length}` color="ink.muted" font="type.meta"
                     row padding="0 12px" height=38 border-radius=12 background-color="surface.well" gap=8 align-items="center"
                       image "symbol:search" color="ink.muted" font-size=14 aria-hidden=true
@@ -1896,9 +1906,6 @@ component ObjectSpace
                       column gap=4 flex=1
                         text item.label role="heading" aria-level=2 font="type.stat" testId="object-title"
                         text item.id color="ink.muted" font="type.meta"
-                      button class=PillAction gap=7 press=pick("@route.graph") testId="open-graph"
-                        image "symbol:layers" font-size=15 aria-hidden=true
-                        text "Knowledge graph"
                     OptionControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
                     if tab == "Relationships"
                       TypeRelationships(item=item, inspect=inspect)
@@ -2040,7 +2047,7 @@ component TypeLineage
                 text m.from color="ink.muted" font="type.meta" overflow-wrap="anywhere"
               text m.source font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
-component KnowledgeGraph
+component OntologyMap
   props
     catalog: OntologyIndex
     plan: GraphLayout
@@ -2074,13 +2081,12 @@ component KnowledgeGraph
     column class=Island flex=1 min-height=0
       row gap=12 padding="20px 24px 12px" align-items="center" flex-wrap="wrap"
         column gap=4 flex=1
-          text "Knowledge graph" role="heading" aria-level=1 font="type.stat"
           text `${visible.length} of ${catalog.items.length} types · ${lines.length} ${lines.length == 1 ? "relationship" : "relationships"}` testId="graph-count" color="ink.muted" font="type.meta"
         if windows.length > 1
-          button class=Tool press=move(index - 1) disabled=(index == 0) aria-label="Previous graph page"
+          button class=Tool press=move(index - 1) disabled=(index == 0) aria-label="Previous map page"
             image "symbol:back" font-size=15 aria-hidden=true
           text `${index + 1} / ${windows.length}` font="type.meta" color="ink.muted"
-          button class=Tool press=move(index + 1) disabled=(index + 1 >= windows.length) aria-label="Next graph page"
+          button class=Tool press=move(index + 1) disabled=(index + 1 >= windows.length) aria-label="Next map page"
             image "symbol:forward-chevron" font-size=15 aria-hidden=true
         OptionControl(options=catalog.groupings, selected=plan.id, pick=group, label="Group objects", tid="graph-group")
         button class=PillAction gap=7 press=toggleControls aria-expanded=controls testId="graph-filters"
@@ -2088,7 +2094,7 @@ component KnowledgeGraph
           text (hidden.length > 0 ? `Filters · ${hidden.length} hidden` : "Filters")
       if controls or term != "" or hidden.length > 0 or isolate
         row gap=12 align-items="center" padding="0 22px 10px" flex-wrap="wrap"
-          input value=term input=search aria-label="Filter graph" placeholder="Find objects or fields" flex=1 height=36 padding="0 12px" font="type.row" color="ink.primary" border-width=0 border-radius=12 background-color="surface.well"
+          input value=term input=search aria-label="Filter map" placeholder="Find objects or fields" flex=1 height=36 padding="0 12px" font="type.row" color="ink.primary" border-width=0 border-radius=12 background-color="surface.well"
           button class=PillAction press=clearFilters testId="graph-reset"
             text "Reset filters"
         if controls
@@ -2110,8 +2116,8 @@ component KnowledgeGraph
             case none
               text "No objects on this page" font="type.row"
             case some(window)
-              column align-items="center" min-width=908
-                view position="relative" width=908 height=window.height
+              column align-items="center" justify-content="center" min-width=908 min-height="100%"
+                view position="relative" width=908 height=window.height flex-shrink=0
                   for zone in window.islands key=zone.id
                     view position="absolute" left=zone.x top=zone.y width=426 height=zone.h border-radius=42 background-color=softColor(zone.tone)
                       row gap=8 padding="16px 22px" align-items="center"
@@ -2141,7 +2147,7 @@ component KnowledgeGraph
           button class=PillAction press=toggleFocus aria-pressed=isolate testId="graph-isolate"
             text (isolate ? "Show network" : "Only neighbors")
           button class=PrimaryAction press=inspect(item.id) testId="graph-inspect"
-            text "Open object"
+            text "Open type"
         else
           text "Select a visible node to inspect its relationships." font="type.row" color="ink.muted"
         if sample
@@ -2357,7 +2363,7 @@ component RecordExplorer
               text (reverse ? "↑" : "↓") font-size=18
             if !small and (!page.sample or page.id == "Order")
               button class=PillAction press=toggleGraph aria-pressed=graph testId="toggle-object-graph"
-                text (graph ? "List" : "Graph") font="type.meta"
+                text (graph ? "List" : "Links") font="type.meta"
             button class=Tool press=toggleFilter aria-label="Filter by status" aria-expanded=filters
               image "symbol:adjust" font-size=17 aria-hidden=true color=(stage == "" ? "ink.primary" : "ink.violet")
           if menu
@@ -2573,7 +2579,7 @@ component LiveObjectGraph
         row align-items="center" gap=8
           text "Object connections" font="type.strong" flex=1
           text "Authorized cell links" font="type.meta" color="ink.muted"
-        text "One hop from the selected object. Open a node to continue through the graph." font="type.meta" color="ink.muted"
+        text "One hop from the selected object. Open a linked record to continue." font="type.meta" color="ink.muted"
         column gap=10 align-items="stretch" max-width=720 align-self="center" width="100%"
           column class=GraphNode gap=4
             text item.name font="type.strong"

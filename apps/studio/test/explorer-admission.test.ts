@@ -12,8 +12,8 @@ const dir = join(import.meta.dir,"../exact")
 test("the native explorer object admits every rendered control and preserves its config", () => {
   const result = admitExplorer(dir)
   expect(result.projection).toEqual(explorerDefaults)
-  expect(result.laws.total).toBe(28)
-  expect(result.laws.byEnforcement.enforced).toBe(28)
+  expect(result.laws.total).toBe(30)
+  expect(result.laws.byEnforcement.enforced).toBe(30)
   expect(explorerDefaults.families.find(x => x.id === "timeentry")?.tone).toBe("emerald")
   expect(explorerDefaults.families.find(x => x.id === "expense")?.tone).toBe("amber")
 })
@@ -29,6 +29,7 @@ test("Exact consumes admitted explorer tabs, grouping, palette, and selection po
       fields:[],fieldCount:0,interfaces:[],incoming:[],outgoing:[],mappings:[]},
   ] satisfies OntologyType[]
   const view = exploreOntology(types,uiLimits(),{},config)
+  expect(view.modes.items.map(x => x.id)).toEqual(["Types","Map"])
   expect(view.initial).toBe("asset.B")
   expect(view.tabs.items.map(x => x.id)).toEqual(["Relationships","Fields","Records","Lineage"])
   expect(view.groupings.items.map(x => x.id)).toEqual(["Links","Source"])
@@ -38,6 +39,12 @@ test("Exact consumes admitted explorer tabs, grouping, palette, and selection po
   const custom = {...config,palette:[...config.palette].reverse()}
   expect(exploreOntology(types,uiLimits(),{},custom).items.find(x => x.id === "asset.A")?.tone).toBe(custom.palette[6]!)
   expect(objectTone("asset.A",explorerColors(custom))).toBe(custom.palette[6]!)
+})
+
+test("a second map cannot replace the type directory", () => {
+  const facts = structuredClone(explorerDefaults)
+  facts.modes.fill("Map")
+  expect(() => admitExplorer(dir,facts)).toThrow("Native admission refused")
 })
 
 test("duplicate fixed tabs are refused by the native object invariants", () => {

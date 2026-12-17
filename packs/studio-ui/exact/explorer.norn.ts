@@ -31,6 +31,7 @@ export const Explorer = Norn.object(studio, {
   name: "Explorer",
   implements: ["studio.ExplorerRevision"],
   properties: {
+    modes: T.list(T.enum(["Object types", "Map"]), { maxLen: 2 }),
     tabs: T.list(tab, { maxLen: 4 }),
     groupings: T.list(grouping, { maxLen: 2 }),
     palette: T.list(T.enum(["violet", "emerald", "indigo", "amber", "rose", "sky", "gold"]), { maxLen: 7 }),
@@ -39,6 +40,8 @@ export const Explorer = Norn.object(studio, {
     graph_limit: T.int({ lo: 1, hi: 200 }),
   },
   invariants: {
+    types_mode: config => E.eq(E.fold(config.modes, 0, (n, mode) => n + (mode === "Object types" ? 1 : 0)), 1),
+    map_mode: config => E.eq(E.fold(config.modes, 0, (n, mode) => n + (mode === "Map" ? 1 : 0)), 1),
     tab_count: config => E.eq(E.len(config.tabs), 4),
     relationships_tab: config => E.eq(E.fold(config.tabs, 0, (n, item) => n + (item.id === "Relationships" && item.label === "Relationships" ? 1 : 0)), 1),
     fields_tab: config => E.eq(E.fold(config.tabs, 0, (n, item) => n + (item.id === "Fields" && item.label === "Fields" ? 1 : 0)), 1),
@@ -74,6 +77,7 @@ export const configureExplorer = Norn.action(studio, {
   id: "configure_explorer",
   produces: { change: Explorer },
   input: {
+    modes: Explorer.properties.modes,
     tabs: Explorer.properties.tabs,
     groupings: Explorer.properties.groupings,
     palette: Explorer.properties.palette,
@@ -84,6 +88,7 @@ export const configureExplorer = Norn.action(studio, {
   decide: ctx => ({
     write: {
       change: {
+        modes: ctx.input.modes,
         tabs: ctx.input.tabs,
         groupings: ctx.input.groupings,
         palette: ctx.input.palette,

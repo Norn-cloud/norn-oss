@@ -6,7 +6,7 @@ export function agentDefinition() {
     { name:"norn_pages", source:"catalog", effect:"read", input:"none", preview_only:false, remote:true,
       title:"List accessible pages", description:"List Studio page IDs and their owning applets in the current workspace." },
     { name:"norn_open_page", source:"catalog", effect:"navigate", input:"destination", preview_only:false, remote:false,
-      title:"Open a page", description:"Navigate this tab to a listed page ID. Open Objects to search types or read relationships." },
+      title:"Open a page", description:"Navigate this tab to a listed page ID. Open Ontology to search types or read relationships." },
     { name:"norn_order_metrics", source:"orderBook", effect:"read", input:"none", preview_only:false, remote:true,
       title:"Read purchase order totals", description:"Read USD order value, received, outstanding and open count. Does not report profit." },
     { name:"norn_search_types", source:"ontology", effect:"read", input:"query", preview_only:false, remote:true,

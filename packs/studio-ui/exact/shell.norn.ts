@@ -23,11 +23,11 @@ export const Shell = Norn.object(studio, {
           id:T.text({maxBytes:64}), label:T.text({maxBytes:128}), short:T.text({maxBytes:48}),
           icon:T.enum(["chart","layers","list","timer","checkmark","bookmark","adjust","activity","link"]),
           tone:T.enum(["indigo","violet","sky","emerald","amber","rose"]),
-          view:T.enum(["summary","orders","flagged","outstanding","paid","drafts","saved","datasets","objects","graph","mappings","lineage","flows","connectors"]),
+          view:T.enum(["summary","orders","flagged","outstanding","paid","drafts","saved","datasets","ontology","mappings","lineage","flows","connectors"]),
           source:T.enum(["orderBook","localScreens","saved","workspaceMaps","ontology","automationCatalog","connectorCatalog"]),
-          presentation:T.enum(["dashboard","list-detail","gallery","graph","timeline"]),
+          presentation:T.enum(["dashboard","list-detail","gallery","timeline"]),
           audience:T.enum(["both","preview","session"]),
-        }),{maxLen:14}),
+        }),{maxLen:13}),
       }),{maxLen:8}),
     }),{maxLen:2}),
     record_sections:T.list(T.enum(["Overview","History","Lineage","Rules"]),{maxLen:4}),
@@ -49,14 +49,19 @@ export const Shell = Norn.object(studio, {
     app_scope:s => E.fold(s.spaces,E.bool(true),(ok,space) => E.and(ok,
       E.fold(space.apps,true,(ready,app) => ready && ((space.id === "operations") ===
         (app.id === "purchasing" || app.id === "collections" || app.id === "dashboards"))))),
+    ontology_app:s => E.eq(E.fold(s.spaces,0,(n,space) =>
+      n + E.fold(space.apps,0,(m,app) => m + (app.id === "ontology" ? 1 : 0))),1),
+    ontology_destination:s => E.fold(s.spaces,E.bool(true),(ok,space) => E.and(ok,
+      E.fold(space.apps,true,(ready,app) => ready &&
+        (app.id !== "ontology" || E.eq(E.len(app.pages),1)) &&
+        E.fold(app.pages,true,(valid,page) => valid && ((app.id === "ontology") === (page.view === "ontology")))))),
     collection_views:s => E.fold(s.spaces,E.bool(true),(ok,space) => E.and(ok,
       E.fold(space.apps,E.bool(true),(ready,app) => E.and(ready,
         E.fold(app.pages,true,(valid,page) => valid && (page.presentation === "dashboard" ?
           page.view === "summary" || page.view === "drafts" || page.view === "saved" :
-          page.presentation === "graph" ? page.view === "graph" :
           page.presentation === "gallery" ? page.view === "datasets" :
           page.presentation === "timeline" ? page.view === "lineage" :
-          page.view === "objects" || page.view === "orders" || page.view === "flagged" || page.view === "outstanding" ||
+          page.view === "ontology" || page.view === "orders" || page.view === "flagged" || page.view === "outstanding" ||
           page.view === "paid" || page.view === "mappings" || page.view === "connectors" || page.view === "flows")))))),
     audience:s => E.fold(s.spaces,E.bool(true),(ok,space) => E.and(ok,
       E.fold(space.apps,E.bool(true),(ready,app) => E.and(ready,
@@ -66,7 +71,7 @@ export const Shell = Norn.object(studio, {
       E.fold(space.apps,E.bool(true),(ready,app) => E.and(ready,
         E.fold(app.pages,true,(valid,page) => valid && (page.view === "drafts" ? page.source === "localScreens" :
           page.view === "saved" ? page.source === "saved" :
-          page.view === "objects" || page.view === "graph" ? page.source === "ontology" :
+          page.view === "ontology" ? page.source === "ontology" :
           page.view === "datasets" || page.view === "lineage" || page.view === "mappings" ? page.source === "workspaceMaps" :
           page.view === "flows" ? page.source === "automationCatalog" :
           page.view === "connectors" ? page.source === "connectorCatalog" : page.source === "orderBook")))))),

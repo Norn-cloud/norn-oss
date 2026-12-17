@@ -1,6 +1,6 @@
 # Exact Studio
 
-Studio uses Exact contracts for the shell, lists, object explorer and graph.
+Studio uses Exact contracts for the shell, lists and Ontology. Switch between Object types and Map in Ontology to explore the same selection.
 [Forma](exact/app.forma) defines the theme. [Typed screen definitions](exact/screens.ts)
 compose registered components and readings. The preview can change these compositions
 without rebuilding. New components, bindings and shell code require a new build.
@@ -105,7 +105,7 @@ Open [Studio](http://127.0.0.1:8765/studio) or [Operations](http://127.0.0.1:876
 Use the same preview directory for the server and CLI. Keep this development service on loopback.
 
 Use Exact routes to link to a list, a record or a Studio tool. Examples include
-`/operations/Orders`, `/orders/ORD-1045`, `/studio/Mappings` and `/studio/Knowledge%20graph`.
+`/operations/Orders`, `/orders/ORD-1045`, `/studio/Mappings` and `/studio/Ontology`.
 The shell keeps each space's sidebar outside page content. Once a tab reaches
 24 retained entries, the next page selection opens its declared route chain.
 Opening an order pushes a detail entry so Back can return to the originating list.
@@ -135,7 +135,7 @@ withdraws the tools. The browser supplies the agent.
 | `norn_pages` | List current destinations across both spaces |
 | `norn_open_page` | Open one of those destinations |
 | `norn_order_metrics` | Read connected order totals, receipts, outstanding balances and open count |
-| `norn_search_types` | Find matching IDs in Objects or Knowledge graph |
+| `norn_search_types` | Find matching IDs in Ontology |
 | `norn_type_detail` | Read field counts and visible incoming and outgoing links there |
 | `norn_dashboard` | Inspect a local dashboard layout in the preview pack |
 | `norn_preview_page` | Stage a new or replacement page in the preview pack |
@@ -148,7 +148,7 @@ and the listed revision. **Discard** restores the saved version. **Apply update*
 commits the reviewed source and decision together. A stale revision or ticket
 fails. Neither save nor business mutations are exposed as browser tools.
 The hosted build omits both draft tools. To inspect an ontology, call
-`norn_open_page` with destination `Objects`, discover the tools again, then
+`norn_open_page` with destination `Ontology`, discover the tools again, then
 call `norn_search_types` with a query and pass one returned ID as `type` to
 `norn_type_detail`. Leaving the explorer withdraws both readers.
 

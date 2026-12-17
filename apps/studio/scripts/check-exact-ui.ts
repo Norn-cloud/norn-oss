@@ -167,7 +167,7 @@ async function checkPreview(url: string) {
   assert.equal((await fetch(endpoint, { method: "POST" })).status, 403)
   assert.equal((await fetch(endpoint, { headers: { Origin: "https://example.org" } })).status, 403)
   assert.equal((await fetch(url + ".gen/modules.json")).status, 404)
-  for (const route of ["studio", "operations/Orders", "studio/Mappings", "studio/Knowledge%20graph", "orders/ORD-1045", "dashboards/receivables"]) {
+  for (const route of ["studio", "operations/Orders", "studio/Mappings", "studio/Ontology", "studio/Objects", "studio/Knowledge%20graph", "orders/ORD-1045", "dashboards/receivables"]) {
     assert.match((await fetch(url + route)).headers.get("content-type") ?? "", /^text\/html/)
   }
   assert.equal((await fetch(url + "unknown")).status, 404)
@@ -446,7 +446,11 @@ async function checkPreview(url: string) {
     assert.equal(await page.getByTestId("object-title").innerText(), "Holding")
     await page.getByTestId("relation-owner").waitFor()
     await page.getByTestId("relation-custodian").waitFor()
-    await page.getByTestId("open-graph").click()
+    assert.equal(await page.getByTestId("rail-studio").getByText("Ontology", {exact:true}).count(), 1)
+    const ontologyPath = new URL(page.url()).pathname
+    assert.match(ontologyPath,/\/studio\/Ontology$/)
+    await page.getByTestId("ontology-view-Map").click()
+    assert.equal(new URL(page.url()).pathname, ontologyPath)
     await page.getByTestId("node-canon.Holding").waitFor()
     for (const grouping of ["By links","By source","By links"]) {
       await page.getByRole("radio", {name:grouping,exact:true}).click()

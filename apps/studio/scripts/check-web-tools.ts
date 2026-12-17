@@ -44,7 +44,7 @@ export async function checkBrowserTools(page:Page,pack:boolean) {
 
   const pages = await invoke(page,"norn_pages")
   assert.equal(pages.ok,true,valueText(pages))
-  assert.match(valueText(pages.value),/Objects \(ontology\)/)
+  assert.match(valueText(pages.value),/Ontology \(ontology\)/)
   const metrics = await invoke(page,"norn_order_metrics")
   assert.equal(metrics.ok,true,valueText(metrics))
   assert.match(valueText(metrics.value),/Local sample.*USD.*\$172,100/)
@@ -67,8 +67,8 @@ export async function checkBrowserTools(page:Page,pack:boolean) {
     return names.every(name => available.some(tool => tool.name === name))
   },expected)
 
-  const openedObjects = await invoke(page,"norn_open_page",{destination:"Objects"})
-  assert.equal(openedObjects.ok,true)
+  const openedOntology = await invoke(page,"norn_open_page",{destination:"Ontology"})
+  assert.equal(openedOntology.ok,true)
   await page.waitForFunction(async () => {
     const context = (document as DocumentWithModelContext).modelContext
     return !!context && (await context.getTools()).some(t => t.name === "norn_type_detail")

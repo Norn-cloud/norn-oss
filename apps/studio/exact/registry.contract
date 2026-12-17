@@ -443,7 +443,7 @@ component SpaceRail
                     row position="absolute" top=0 right=0 padding="1px 5px" background-color="action.fill" border-radius=8
                       text pin.badge font="type.meta" color="action.text"
             if !narrow
-              for active in pins.filter(pin => pin.pageIds.includes(destination)) key=active.id
+              for active in pins.filter(pin => pin.pageIds.includes(destination) and pin.pageIds.length > 1) key=active.id
                 row gap=11 align-items="center" padding="9px 11px"
                   view height=12 width=12 border-radius=6 background-color=vizColor(active.tone)
                   text active.label font="type.strong" color="space.caption"
