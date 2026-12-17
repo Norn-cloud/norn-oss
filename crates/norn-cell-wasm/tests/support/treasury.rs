@@ -7,8 +7,6 @@ use serde_json::{Value, from_str, from_value, json};
 use std::collections::BTreeMap;
 pub(crate) type Cell = SqliteCell<norn_kernel::FactEvent, (), ()>;
 pub(crate) const SCOPE: &str = "example/dev";
-#[allow(dead_code, reason = "used by norn-cell-do v2_routes")]
-pub(crate) const BLIND: &str = "treasury.blind_count";
 const COMPILED: &str = include_str!("../../../../fixtures/authoring_v2/treasury/compiled.json");
 const CEDAR: &str = "namespace treasury { entity CashShift = { scope: Norn::Scope }; }\nnamespace Norn {\n  entity Actor in [Role] = { scope: Scope };\n  action \"treasury.reconcile_count\", \"treasury.begin_count\" appliesTo { principal: [Actor], resource: [treasury::CashShift], context: { scope: Scope } };\n}";
 const ACCESS: &str = r#"[{"accessVersion":"0.1","policyId":"treasury.cash_office","rules":[{"ruleId":"count","actions":["treasury.reconcile_count","treasury.begin_count"],"resourceType":"treasury.CashShift","scope":{"dimensions":["org"]},"allOf":[{"role":{"anyOf":["cashier","supervisor"]}}]}]}]"#;

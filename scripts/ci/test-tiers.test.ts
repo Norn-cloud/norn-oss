@@ -9,7 +9,7 @@ import {
   checkProperty,
   literals,
 } from "../../tools/norn-ts/test/property.ts"
-import { SHARD_1_CRATES } from "./affected.ts"
+import { SHARD_1_CRATES, workspacePackages } from "./affected.ts"
 import { Result } from "./lib/runtime.ts"
 import { activePackagesFromScope } from "./rust-nextest.ts"
 import {
@@ -133,11 +133,13 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
         "workspace inventory and workflow parity",
         [REPO] as const,
         root => verifyInventoryAndParity(root, { checkWorkflows: true }),
-        (_root, report) =>
-          Effect.sync(() => {
+        (root, report) =>
+          Effect.map(workspacePackages(root), packages => {
             assert.deepEqual(report.errors, [])
             assert.equal(report.ok, true)
-            assert.ok(report.summary.rustPackages >= 25)
+            assert.ok(packages.length > 0)
+            assert.deepEqual(inventory.rustPackages, packages)
+            assert.equal(report.summary.rustPackages, packages.length)
             assert.ok(report.summary.rustFastOnly > 0)
             assert.ok(report.summary.rustHeavyOnly > 0)
             assert.ok(report.summary.rustLibBinHeavy > 0)

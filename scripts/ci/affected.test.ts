@@ -68,11 +68,9 @@ const CHECKS_MEMBERS = [
   "rust:clippy",
   "guard:clippy",
   "wasm:target",
-  "wasm:demo",
   "wasm:compare-checker",
   "wasm:compare-cell",
   "authoring:suite",
-  "authoring:dev-host",
   "scripts:clients",
 ] as const
 const ALL_TASKS = [
@@ -137,8 +135,8 @@ function buildSyntheticTasks(opts?: { readonly sharedRunInCI?: boolean; readonly
     guard: { clippy: makeTask() },
     "rivet-rust": { check: makeTask() },
     sdk: { test: makeTask([], opts?.sdkHasFiles ?? true) },
-    wasm: { target: makeTask(), demo: makeTask(), "compare-checker": makeTask(), "compare-cell": makeTask() },
-    authoring: { suite: makeTask(), "dev-host": makeTask() },
+    wasm: { target: makeTask(), "compare-checker": makeTask(), "compare-cell": makeTask() },
+    authoring: { suite: makeTask() },
   }
 }
 
@@ -570,7 +568,7 @@ describe("CacheIsolationAndTrust", () => {
         Arbitrary.all({
           entries: Arbitrary.array(
             Arbitrary.all({
-              target: literals(["rust:clippy", "wasm:target", "wasm:demo-build", "wasm:cell", "rust:native", "scripts:guards"]),
+              target: literals(["rust:clippy", "wasm:target", "wasm:cell-conformance", "wasm:cell", "rust:native", "scripts:guards"]),
               state: literals(["valid", "failed-exit", "wrong-target", "bad-hash", "missing-tar", "corrupt-json"]),
               digestSeed: matching(/^[0-9a-f]{4}$/),
             }),
@@ -886,7 +884,7 @@ describe("GraphDrift", () => {
         {
           oracle: ({ edgeMask, devMask }) =>
             Effect.sync(() => {
-              const crates = ["norn-ir", "norn-api", "norn-cell", "norn-cell-do", "norn-cli"] as const
+              const crates = ["norn-ir", "norn-api", "norn-cell", "norn-checker", "norn-cli"] as const
               const prod = new Map<string, Set<string>>(crates.map(c => [c, new Set()]))
               const dev = new Map<string, Set<string>>(crates.map(c => [c, new Set()]))
               let bit = 0
@@ -925,7 +923,7 @@ describe("GraphDrift", () => {
           subject: ({ edgeMask, devMask }) =>
             withTempDir("mc-fg-", root =>
               Effect.gen(function* () {
-                const crates = ["norn-ir", "norn-api", "norn-cell", "norn-cell-do", "norn-cli"] as const
+                const crates = ["norn-ir", "norn-api", "norn-cell", "norn-checker", "norn-cli"] as const
                 writeFile(root, "Cargo.toml", `[workspace]\nmembers = [${crates.map(c => JSON.stringify(`crates/${c}`)).join(", ")}]\n`)
                 let bit = 0
                 const prod = new Map<string, string[]>(crates.map(c => [c, []]))

@@ -34,7 +34,7 @@ export interface FileGroupSpec {
 
 export const CRATE_FILE_GROUPS: Readonly<Record<string, FileGroupSpec>> = {
   "crates-features": {
-    roots: ["norn-canonical", "norn-ir", "norn-checker", "norn-ui-checker", "norn-cell", "norn-cell-do"],
+    roots: ["norn-canonical", "norn-ir", "norn-checker", "norn-ui-checker", "norn-cell", "norn-api"],
     includeRootDev: true,
     extra: [],
   },
@@ -81,28 +81,18 @@ export const CRATE_FILE_GROUPS: Readonly<Record<string, FileGroupSpec>> = {
     includeRootDev: false,
     extra: ["/crates/norn-cell-wasm/tests/**/*"],
   },
-  "crates-demo": {
-    roots: ["norn-cell-do"],
-    includeRootDev: true,
-    extra: [],
-  },
-  "crates-authoring": {
-    roots: ["norn-cli", "norn-cell-do", "norn-checker-wasm", "norn-cell-wasm"],
-    includeRootDev: false,
-    extra: ["/crates/norn-cell-do/tests/**/*", "!/crates/norn-cell-do/tests/**/*.rs"],
-  },
   "crates-cli": {
     roots: ["norn-cli"],
     includeRootDev: false,
     extra: [],
   },
   "crates-native": {
-    roots: ["norn-cli", "norn-cell-do"],
+    roots: ["norn-cli"],
     includeRootDev: false,
     extra: [],
   },
   "crates-rivet": {
-    roots: ["norn-api", "norn-cell", "norn-cell-do"],
+    roots: ["norn-api", "norn-cell"],
     includeRootDev: false,
     extra: [
       "/crates/norn-cell-rivet/**/*",

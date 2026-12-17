@@ -1,9 +1,8 @@
 # norn-cell-rivet
 
 Ring 1. One tenant cell per Rivet actor: the canonical hosted actor runtime
-behind the `SqlEngine` + `CellHost` seam (alongside the native local dev host
-and the legacy Durable Object adapter in `norn-cell-do`). It uses Rivet's native
-Rust SDK, RivetKit 3.1.1 with `sqlite-local`. The cell's SQLite runs in this
+behind the `SqlEngine` + `CellHost` seam. It uses Rivet's native Rust SDK,
+RivetKit 3.1.1 with `sqlite-local`. The cell's SQLite runs in this
 process on Rivet's VFS. A commit returns once it is fsynced on a majority of the
 control plane's instances.
 
@@ -45,9 +44,9 @@ See the [actor](src/actor.rs), [transaction adapter](src/engine.rs) and
 
 This crate is its own Cargo workspace, excluded from the root. Rivet's
 `sqlite-embedded` links `libsqlite3-sys` 0.30, and `norn-cell`'s native engine
-links 0.39. Cargo allows one `links = "sqlite3"` per lockfile, so `norn-cell`,
-`norn-api` and `norn-cell-do` build here without native SQLite, just as on the
-legacy Durable Object host. Enabling native SQLite here fails to resolve.
+links 0.41. Cargo allows one `links = "sqlite3"` per lockfile, so this crate
+uses a separate workspace and builds `norn-cell` without its native feature.
+Enabling native SQLite here fails to resolve.
 `.cargo/config.toml` sets the SQLite compile options Rivet's VFS requires.
 
 ```sh

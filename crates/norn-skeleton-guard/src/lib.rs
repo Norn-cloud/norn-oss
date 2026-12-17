@@ -54,7 +54,6 @@ const RING0_HOST_PREFIXES: &str = "tokio async-std smol mio rquickjs reqwest hyp
 const RING0_IO_LIST: &str = "tokio mio socket2 axum axum-core hyper hyper-util tower tower-http reqwest rusqlite libsqlite3-sys";
 const RING0_EVALUATORS: &str = "zen-engine zen-expression zen-tmpl zen-types zen-macros rhai cel-interpreter cel-parser boa_engine deno_core v8 mlua rlua starlark jsonlogic evalexpr";
 const SINGLE_OWNER: &[(&str, &str)] = &[
-    ("worker", "norn-cell-do"),
     ("rusqlite", "norn-cell"),
     ("cedar-policy", "norn-authz"),
     ("helix-db", "norn-retrieval"),
@@ -464,6 +463,13 @@ fn check_norn_edge(rule: &CrateRule, dep: &str, kind: DependencyKind, out: &mut 
 
 fn check_third_party(rule: &CrateRule, dep: &str, kind: DependencyKind, out: &mut Vec<Violation>) {
     let (name, kl) = (rule.name.as_str(), kind_label(kind));
+    if dep == "worker" {
+        push(
+            out,
+            "single-owner",
+            format!("retired worker dependency in `{name}`"),
+        );
+    }
     if let Some((_, owner)) = SINGLE_OWNER.iter().find(|(k, _)| *k == dep)
         && *owner != name
     {

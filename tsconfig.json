@@ -101,7 +101,6 @@
     "crates/norn-authoring/tests/fixtures/v2/graph/lost.ts",
     "crates/norn-authoring/tests/fixtures/v2/refused.ts",
     "crates/norn-authoring/tests/fixtures/wave3-spec.ts",
-    "crates/norn-cell-do/tests/v2_dev_host.ts",
     "crates/norn-cell-wasm/tests/parity/demo.ts",
     "crates/norn-cell-wasm/tests/parity/parity.mjs",
     "crates/norn-checker-wasm/scripts/build-pkg.ts",

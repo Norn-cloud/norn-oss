@@ -62,18 +62,3 @@ tasks:
     options:
       cache: false
       runDepsInParallel: true
-  dev-host:
-    command: "bun scripts/ci/authoring-tests.ts --dev-host"
-    inputs:
-      - "group://rust-shared"
-      - "group://crates-authoring"
-      - "group://wasm-package-options"
-      - "!/tools/norn-ts/src/cli.ts"
-      - "!/tools/norn-ts/test/**/*"
-      - "/scripts/ci/authoring-tests.ts"
-      - "/scripts/ci/wasm-build.ts"
-      - "/crates/norn-checker-wasm/scripts/build-pkg.ts"
-      - "/crates/norn-cell-do/tests/v2_dev_host.ts"
-    deps: ["~:install", "rust:native", "wasm:cell"]
-    options:
-      runFromWorkspaceRoot: true

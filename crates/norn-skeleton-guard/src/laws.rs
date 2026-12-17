@@ -211,8 +211,8 @@ fn check_evidence(
     {
         return Err("enabled test or proof function not found".to_owned());
     }
-    if ev.path.starts_with("crates/norn-cell-do/") && mocks {
-        return Err("norn-cell-do witness must not mock Policy/Authorizer".to_owned());
+    if ev.path.starts_with("crates/norn-api/") && mocks {
+        return Err("norn-api witness must not mock Policy/Authorizer".to_owned());
     }
     Ok(())
 }

@@ -6,7 +6,6 @@ import {
   ScriptError,
   currentEnv,
   currentProcess,
-  isRegularFile,
   readFileText,
   runInherit,
   runInheritChecked,
@@ -102,9 +101,9 @@ export function runAuthoringTests(argv: readonly string[]): Effect.Effect<number
     if (mode === "--smoke") {
       return yield* domainSmoke(cwd)
     }
-    if (mode !== "--suite" && mode !== "--dev-host" && mode !== "all") {
+    if (mode !== "--suite" && mode !== "all") {
       return yield* Effect.fail(
-        new ScriptError({ message: "expected --suite, --dev-host, --smoke or all", exitCode: 2 }),
+        new ScriptError({ message: "expected --suite, --smoke or all", exitCode: 2 }),
       )
     }
 
@@ -118,73 +117,58 @@ export function runAuthoringTests(argv: readonly string[]): Effect.Effect<number
       CI: "true",
       CARGO_TARGET_DIR: defaultCargoTargetDir(cwd, baseEnv),
       NORN_BIN: baseEnv.NORN_BIN || join(cwd, "target/moon/native/norn"),
-      NORN_DEV_HOST_BIN: baseEnv.NORN_DEV_HOST_BIN || join(cwd, "target/moon/native/norn-dev-host"),
       NORN_SKIP_RUNNABLE_STATUS: baseEnv.NORN_SKIP_RUNNABLE_STATUS || "1",
     }
 
     return yield* withTempDir("norn-moon.", upstream =>
       Effect.gen(function* () {
-        if (mode !== "--dev-host") {
-          const toolDir = join(cwd, "tools/norn-ts")
-          const inventory = yield* scanWorkspaceTests(cwd)
-          const tests = [...selectTsTestFiles(inventory, "authoring", tier)]
-          if (tests.length === 0) {
-            if (tier === "fast") {
-              yield* writeLine(
-                `::notice::authoring suite tier=${tier} profile=${profile} selects no test files; skipping`,
-              )
-            } else {
-              return yield* Effect.fail(
-                new ScriptError({ message: `no authoring tests discovered for tier=${tier}`, exitCode: 1 }),
-              )
-            }
+        const toolDir = join(cwd, "tools/norn-ts")
+        const inventory = yield* scanWorkspaceTests(cwd)
+        const tests = [...selectTsTestFiles(inventory, "authoring", tier)]
+        if (tests.length === 0) {
+          if (tier === "fast") {
+            yield* writeLine(
+              `::notice::authoring suite tier=${tier} profile=${profile} selects no test files; skipping`,
+            )
           } else {
-            yield* writeLine(`::notice::authoring suite tier=${tier} profile=${profile} files=${tests.length}`)
-            const cpus = Math.max(1, availableParallelism())
-            const workers = cpus <= 4 ? Math.max(1, Math.floor(cpus / 2)) : Math.min(8, cpus)
-            const timingsPath = join(upstream, "authoring-timings.json")
-            const junitPath = join(upstream, "authoring.xml")
-            yield* writeFileText(
-              timingsPath,
-              '{"version":1,"files":{"test/dev-loop.test.ts":90000,"test/fmt.test.ts":60000,"test/registry-packs.test.ts":50000}}\n',
+            return yield* Effect.fail(
+              new ScriptError({ message: `no authoring tests discovered for tier=${tier}`, exitCode: 1 }),
             )
-            const suiteCode = yield* runInherit(
-              [
-                "bun",
-                "test",
-                `--parallel=${workers}`,
-                `--timings=${timingsPath}`,
-                "--timeout",
-                "60000",
-                "--reporter=junit",
-                `--reporter-outfile=${junitPath}`,
-                ...tests,
-              ],
-              {
-                cwd: toolDir,
-                env: {
-                  ...env,
-                  LC_ALL: "C",
-                  NORN_CHECKER_WASM_PKG: baseEnv.NORN_CHECKER_WASM_PKG || join(cwd, "target/moon/wasm/checker"),
-                },
-              },
-            )
-            if (suiteCode !== 0) return suiteCode
-            const xmlText = yield* readFileText(junitPath)
-            yield* verifyAuthoringJunit(xmlText, tests)
           }
-        }
-
-        if (mode !== "--suite") {
-          const devHostScript = join(cwd, "crates/norn-cell-do/tests/v2_dev_host.ts")
-          if (!isRegularFile(devHostScript)) {
-            return 0
-          }
-          const hostCode = yield* runInherit(
-            ["bun", "crates/norn-cell-do/tests/v2_dev_host.ts", join(cwd, "target/moon/wasm/cell")],
-            { cwd, env },
+        } else {
+          yield* writeLine(`::notice::authoring suite tier=${tier} profile=${profile} files=${tests.length}`)
+          const cpus = Math.max(1, availableParallelism())
+          const workers = cpus <= 4 ? Math.max(1, Math.floor(cpus / 2)) : Math.min(8, cpus)
+          const timingsPath = join(upstream, "authoring-timings.json")
+          const junitPath = join(upstream, "authoring.xml")
+          yield* writeFileText(
+            timingsPath,
+            '{"version":1,"files":{"test/dev-loop.test.ts":90000,"test/fmt.test.ts":60000,"test/registry-packs.test.ts":50000}}\n',
           )
-          if (hostCode !== 0) return hostCode
+          const suiteCode = yield* runInherit(
+            [
+              "bun",
+              "test",
+              `--parallel=${workers}`,
+              `--timings=${timingsPath}`,
+              "--timeout",
+              "60000",
+              "--reporter=junit",
+              `--reporter-outfile=${junitPath}`,
+              ...tests,
+            ],
+            {
+              cwd: toolDir,
+              env: {
+                ...env,
+                LC_ALL: "C",
+                NORN_CHECKER_WASM_PKG: baseEnv.NORN_CHECKER_WASM_PKG || join(cwd, "target/moon/wasm/checker"),
+              },
+            },
+          )
+          if (suiteCode !== 0) return suiteCode
+          const xmlText = yield* readFileText(junitPath)
+          yield* verifyAuthoringJunit(xmlText, tests)
         }
         return 0
       }),

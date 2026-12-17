@@ -139,58 +139,9 @@ tasks:
       mutex: oracle-cargo
       priority: high
       runFromWorkspaceRoot: true
-  # Cache the test binary separately from the browser client and WASM
-  # packages. Building it requires neither oracle output nor wasm-bindgen.
-  demo-build:
-    command: "bun scripts/ci/wasm-parity.ts --build-demo"
-    inputs:
-      - "group://wasm-shared"
-      - "group://crates-demo"
-      - "/registry/**/*"
-      - "/tools/norn-ts/fixtures/**/*"
-      - "/tools/norn-ts/src/builder/fixtures/**/*"
-      - "/scripts/ci/wasm-parity.ts"
-      - "$NORN_PARITY_PROFILE"
-      - "$CARGO_PROFILE_DEV_DEBUG"
-      - "$CARGO_PROFILE_TEST_DEBUG"
-      - "!/crates/norn-cell-do/tests/v2_dev_host.ts"
-      - "!/crates/norn-cell-wasm/tests/parity/**/*.ts"
-      - "!/crates/norn-cell-wasm/tests/parity/**/*.mjs"
-    deps: ["rust:refresh"]
-    options:
-      mutex: native-cargo
-      runFromWorkspaceRoot: true
-  demo:
-    command: "bun scripts/ci/wasm-parity.ts --demo"
-    inputs:
-      - "group://wasm-shared"
-      - "group://crates-demo"
-      - "group://wasm-parity-inputs"
-      - "group://wasm-package-options"
-      # The demo consumes the cell cases and runs its own Bun client.
-      - "/tools/norn-ts/src/client/**/*"
-      - "/tools/norn-ts/src/v2/brand.ts"
-      - "/tools/norn-ts/src/v2/hooks.ts"
-      - "/tools/norn-ts/package.json"
-      - "/tools/norn-ts/tsconfig.json"
-      - "!/crates/norn-cell-do/tests/v2_dev_host.ts"
-      - "!/crates/norn-cell-wasm/tests/parity/**/*.mjs"
-      - "group://authoring-dependencies"
-      - "/tools/norn-ts/src/file-system.ts"
-      - "/tools/norn-ts/src/runtime-process.ts"
-      - "/tools/norn-ts/src/script-runtime.ts"
-      - "/tools/norn-ts/src/environment.ts"
-    deps:
-      - "authoring:install"
-      - "~:cell"
-      - "~:cell-oracle"
-      - "~:demo-build"
-    options:
-      runFromWorkspaceRoot: true
-      runDepsInParallel: true
   parity:
     command: "noop"
-    deps: ["~:demo", "~:compare-checker", "~:compare-cell"]
+    deps: ["~:compare-checker", "~:compare-cell"]
     options:
       cache: false
       runDepsInParallel: true

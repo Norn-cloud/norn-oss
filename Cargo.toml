@@ -6,7 +6,6 @@ members = [
   "crates/norn-builtins",
   "crates/norn-canonical",
   "crates/norn-cell",
-  "crates/norn-cell-do",
   "crates/norn-cell-wasm",
   "crates/norn-cert",
   "crates/norn-checker",
@@ -33,7 +32,6 @@ default-members = [
   "crates/norn-builtins",
   "crates/norn-canonical",
   "crates/norn-cell",
-  "crates/norn-cell-do",
   "crates/norn-cell-wasm",
   "crates/norn-cert",
   "crates/norn-checker",
@@ -218,9 +216,6 @@ opt-level = 1
 opt-level = 1
 
 [profile.test.package.norn-cell]
-opt-level = 1
-
-[profile.test.package.norn-cell-do]
 opt-level = 1
 
 # Optimize all non-workspace dependencies in test builds (SQLite, crypto, JSON,

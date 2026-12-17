@@ -21,7 +21,6 @@ decls! {
     "cli.project.usage", T0, Error, "Usage: norn init <dir> [--namespace NS] [--org ID] [--env ID] [--template starter|empty] [--no-install] [--json]", "0.2.0";
     "cli.setup.authoring_version_mismatch", T0, Warning, "The project's installed @norn/authoring version differs from this CLI's; admission uses the CLI's own authoring types.", "0.2.0";
     "cli.setup.checker_unavailable", T0, Error, "The checker WASM package is unavailable; build it and set NORN_CHECKER_WASM_PKG.", "0.2.0";
-    "cli.setup.host_unavailable", T0, Error, "No native Norn host; build norn-dev-host from the Norn repository (for a released CLI, at the commit `norn --version` prints) and set NORN_DEV_HOST_BIN to its absolute path.", "0.2.0";
     "cli.setup.unpublished", T0, Error, "Published distribution is unavailable; run init from the repository.", "0.2.0";
     "connector.effect.invalid", T2, Error, "a tool binding's effect must be {kind: query} or {kind: command} with only providerKey and reconcile", "0.2.0";
     "connector.effect.key_fixed", T2, Error, "a command's providerKey must not be fixed by the binding; the cell fills it for each operation", "0.2.0";

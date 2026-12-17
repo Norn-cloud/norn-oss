@@ -46,7 +46,7 @@ function installPythonEnv(
 }
 
 function withDevServer<A, E>(
-  repo: string,
+  cli: string,
   project: string,
   work: string,
   env: Record<string, string>,
@@ -60,7 +60,7 @@ function withDevServer<A, E>(
       yield* writeFileText(errPath, "")
       const outChunks: string[] = []
       const errChunks: string[] = []
-      const child = spawn("bun", [join(repo, "tools/norn-ts/src/cli.ts"), "dev", "--json", "--port", "0"], {
+      const child = spawn(cli, ["dev", "--json", "--port", "0"], {
         cwd: project,
         env,
         stdio: ["ignore", "pipe", "pipe"],
@@ -113,8 +113,9 @@ export function runPythonClientDemo(argv: readonly string[]): Effect.Effect<numb
       return yield* Effect.fail(new ScriptError({ message: "usage: run-demo.ts WORKDIR", exitCode: 2 }))
     }
     const env = currentEnv()
-    if (!env.NORN_DEV_HOST_BIN) {
-      return yield* Effect.fail(new ScriptError({ message: "NORN_DEV_HOST_BIN must name a built norn-dev-host", exitCode: 1 }))
+    const cli = env.NORN_V1_CLI
+    if (!cli) {
+      return yield* Effect.fail(new ScriptError({ message: "This v1 demo requires NORN_V1_CLI pointing to a compatible v1 CLI with init and dev", exitCode: 1 }))
     }
     const work = resolve(rawWork)
     yield* ensureDir(work)
@@ -143,10 +144,10 @@ export function runPythonClientDemo(argv: readonly string[]): Effect.Effect<numb
 
     const project = join(work, "shop")
     yield* removePath(project)
-    yield* runChecked(["bun", join(repo, "tools/norn-ts/src/cli.ts"), "init", project, "--no-install"], { env })
+    yield* runChecked([cli, "init", project, "--no-install"], { env })
     yield* Effect.sync(() => copyFileSync(join(here, "examples/demo-project/order.ts"), join(project, "src/order.ts")))
 
-    return yield* withDevServer(repo, project, work, env, () =>
+    return yield* withDevServer(cli, project, work, env, () =>
       Effect.gen(function* () {
         const devJsonRaw = yield* readFileText(join(project, ".norn/dev.json"))
         const devJson = yield* Effect.try({

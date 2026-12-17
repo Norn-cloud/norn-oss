@@ -18,7 +18,6 @@ projects:
   norn-builtins: "crates/norn-builtins"
   norn-canonical: "crates/norn-canonical"
   norn-cell: "crates/norn-cell"
-  norn-cell-do: "crates/norn-cell-do"
   norn-cell-wasm: "crates/norn-cell-wasm"
   norn-cert: "crates/norn-cert"
   norn-checker: "crates/norn-checker"

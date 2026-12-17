@@ -1012,6 +1012,6 @@ pub use native::{NativeEngine, WalCheckpoint};
 #[cfg(feature = "fault-injection")]
 mod fault;
 #[cfg(all(feature = "fault-injection", feature = "native"))]
-pub use fault::{DoEngine, DoStorage, DoStorageEmulator, Thrown};
+pub use fault::{CallbackEngine, CallbackStorage, CallbackStorageEmulator, Thrown};
 #[cfg(feature = "fault-injection")]
 pub use fault::{EngineFault, EngineFaultKind, FaultEngine, FaultSwitch};

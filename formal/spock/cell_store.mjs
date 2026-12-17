@@ -35,7 +35,7 @@ export function runStore(spock, driver, archive = () => {}) {
     const steps = [...prefix, trigger].flatMap((step) => [request(step), ["reopen", []]]);
     const rows = run(driver, [], JSON.stringify(steps)).trim().split("\n").map((line) => JSON.parse(line));
     const native = rows.splice(0, steps.length + 1);
-    assert.deepEqual(rows, native, "DO and SQLite diverged");
+    assert.deepEqual(rows, native, "Transaction callback and SQLite diverged");
     const events = native.map(({ event }) => event);
     assert.deepEqual(events.slice(1).map((e) => e.args), steps.map(([, args]) => args));
     const actual = events.at(-2).action;
