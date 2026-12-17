@@ -331,7 +331,9 @@ fn verify_single_object(
             }
         }
     }
-    if let Some((from, to, tr_id)) = &graph.reopen_edge {
+    if let Some((from, to, tr_id)) = &graph.reopen_edge
+        && spec.cycle.field.is_none()
+    {
         return Err(violation(format!(
             "reopened cycle `{tr_id}` ({from} -> {to}) invalidates prior-approval credit for `{}`",
             spec.action
@@ -347,14 +349,33 @@ fn verify_single_object(
                 spec.resource_type
             )));
         }
-        check_prop_immutable_post_approval(
-            &ctx.term_ctx(),
-            &spec.term_target(),
-            lc.property.as_str(),
-            cycle_prop,
-            &graph.unapproved_reachable,
-            true,
-        )?;
+        if graph.reopen_edge.is_some() {
+            if cont_transitions.iter().any(|id| {
+                tr_by_id
+                    .get(id.as_str())
+                    .is_none_or(|tr| graph.unapproved_reachable.contains_key(&tr.to))
+            }) {
+                return Err(violation(
+                    "continuation cannot reopen its own approval".to_owned(),
+                ));
+            }
+            verify_cycle_field_monotonicity(
+                &ctx.term_ctx(),
+                spec.resource_type,
+                lc,
+                cycle_prop,
+                Some(&graph),
+            )?;
+        } else {
+            check_prop_immutable_post_approval(
+                &ctx.term_ctx(),
+                &spec.term_target(),
+                lc.property.as_str(),
+                cycle_prop,
+                &graph.unapproved_reachable,
+                true,
+            )?;
+        }
     }
     check_immutable_terms(
         &ctx.term_ctx(),
@@ -751,7 +772,13 @@ fn check_two_object_replay_and_cycle(
             )));
         }
         if target_has_cycle {
-            verify_cycle_field_monotonicity(&tctx, target.ty.name.as_str(), target.lc, cycle_prop)?;
+            verify_cycle_field_monotonicity(
+                &tctx,
+                target.ty.name.as_str(),
+                target.lc,
+                cycle_prop,
+                None,
+            )?;
         } else if !is_immutable_after_produce(&tctx, target.ty.name.as_str(), cycle_prop) {
             return Err(violation(format!(
                 "cycle binding `{}.{cycle_prop}` is mutable after creation",

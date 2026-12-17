@@ -236,11 +236,62 @@ pub(super) fn approval_is_single_use(
     })
 }
 
+fn revision_boundaries<'a>(
+    lc: &'a Lifecycle,
+    graph: &ApprovalGraph,
+) -> Result<BTreeSet<&'a str>, SodRejection> {
+    let mut approved_out = BTreeMap::<&str, Vec<(&str, &str)>>::new();
+    let mut boundaries = BTreeSet::new();
+    let approved = |state: &str| {
+        graph.post_approval_states.contains(state)
+            && !graph.unapproved_reachable.contains_key(state)
+    };
+    for tr in &lc.transitions {
+        for from in &tr.from {
+            if !approved(from) {
+                continue;
+            }
+            if graph.unapproved_reachable.contains_key(&tr.to) {
+                if !tr.from.iter().all(|s| approved(s)) {
+                    return Err(unproven(format!(
+                        "mixed approval sources for reopen transition `{}`",
+                        tr.id.as_str()
+                    )));
+                }
+                boundaries.insert(tr.id.as_str());
+            } else if approved(&tr.to) {
+                approved_out
+                    .entry(from.as_str())
+                    .or_default()
+                    .push((tr.to.as_str(), tr.id.as_str()));
+            } else {
+                return Err(unproven(format!(
+                    "unknown approval region after `{}`",
+                    tr.id.as_str()
+                )));
+            }
+        }
+    }
+    if boundaries.is_empty()
+        || approved_out.iter().any(|(from, edges)| {
+            edges
+                .iter()
+                .any(|(to, _)| can_reach(to, from, &approved_out))
+        })
+    {
+        return Err(violation(
+            "reopened cycle without a fresh approval boundary".to_owned(),
+        ));
+    }
+    Ok(boundaries)
+}
+
 pub(super) fn verify_cycle_field_monotonicity(
     ctx: &TermContext<'_>,
     object_type: &str,
     lc: &Lifecycle,
     cycle_prop: &str,
+    approval: Option<&ApprovalGraph>,
 ) -> Result<(), SodRejection> {
     let related = ctx.related.get(object_type);
     let is_related =
@@ -263,12 +314,15 @@ pub(super) fn verify_cycle_field_monotonicity(
                 .push((tr.to.as_str(), tr.id.as_str()));
         }
     }
-    let cycle_trs: BTreeSet<&str> = lc
-        .transitions
-        .iter()
-        .filter(|tr| transition_is_in_cycle(tr, &out))
-        .map(|tr| tr.id.as_str())
-        .collect();
+    let cycle_trs: BTreeSet<&str> = if let Some(graph) = approval {
+        revision_boundaries(lc, graph)?
+    } else {
+        lc.transitions
+            .iter()
+            .filter(|tr| transition_is_in_cycle(tr, &out))
+            .map(|tr| tr.id.as_str())
+            .collect()
+    };
     let mut covered_cycle_trs: BTreeSet<String> = BTreeSet::new();
     for act in &ctx.set.actions {
         if BTreeSet::contains(ctx.ambiguous, act.action_id.as_str()) {
@@ -352,6 +406,12 @@ fn check_v2_action_cycle_monotonicity(
     for (b_name, trs) in &by_binding {
         for tr_id in trs {
             if BTreeSet::contains(cycle_trs, tr_id.as_str()) {
+                if trs.len() != 1 {
+                    return Err(unproven(format!(
+                        "ambiguous cycle transition in `{}`",
+                        act.action_id
+                    )));
+                }
                 cycle_bindings.insert(b_name.as_str());
                 covered_cycle_trs.insert(tr_id.clone());
             }

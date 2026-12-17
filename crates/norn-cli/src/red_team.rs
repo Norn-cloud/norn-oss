@@ -457,6 +457,53 @@ mod tests {
     }
 
     #[test]
+    fn reopening_requires_a_fresh_revision_and_independent_approval()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut parts =
+            include_str!("../tests/fixtures/sod_typed_cases.ts.txt").split("===CASE===");
+        let template = parts.next().ok_or("template")?;
+        let policy = parts
+            .next()
+            .and_then(|s| s.split_once("||"))
+            .ok_or("policy")?
+            .1;
+        let base = template.replace("__SOD__", policy.trim())
+            .replace("properties: { created_by:", "properties: { revision: T.int({ lo: 0, hi: 1000000 }), created_by:")
+            .replace("created_by: ctx.actor.id", "revision: 0, created_by: ctx.actor.id")
+            .replace("immutableTerms:", r#"cycleField: "revision", immutableTerms:"#)
+            .replace("export const desk", r#"export const reopen = Norn.action(d, { id: "reopen", pins: { r: Req }, refusal: [badState], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.r.status !== "approved", badState)], write: { r: { status: "pending", revision: ctx.r.revision + 1 } } }) })
+export const desk"#);
+        let mut opts = EnvelopeOptions::default();
+        opts.scope.insert("orgId".into(), "org_demo".into());
+        opts.scope.insert("environmentId".into(), "dev".into());
+        for (src, allowed) in [
+            (base.clone(), true),
+            (base.replace("ctx.r.revision + 1", "ctx.r.revision"), false),
+            (base.replace(r#"cycleField: "revision", "#, ""), false),
+            (
+                base.replace(
+                    r#"status: "pending", revision:"#,
+                    r#"status: "pending", amount: 12, revision:"#,
+                ),
+                false,
+            ),
+        ] {
+            let v2::Outcome::Ok(out) =
+                v2::compile_source("revision.ts", &src, &v2::Options::default())?
+            else {
+                return Err("revision fixture failed to compile".into());
+            };
+            let envs = serde_json::to_string(&v2::envelopes(&out, &opts)?)?;
+            let (report, admitted) = check_with_red_team(&envs, "{}")?;
+            assert_eq!(admitted, allowed, "{report}");
+            if !allowed {
+                assert!(report.contains("self_ratifiable_transition"), "{report}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn strict_anchoring_requires_a_complete_analysis_and_accepts_empty_findings() {
         let complete = CommandOutput::ok(
             json!({"admitted":true,"anchoring":{"status":"complete","findings":[]}}).to_string(),
