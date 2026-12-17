@@ -372,6 +372,7 @@ fn merge_extra_base_layers(
             combined.push(raw);
         }
     }
+    crate::authoring::base_packs::remove_shadowed_base_stubs(&mut combined);
     Ok(LoadedBaseLayers {
         questions: questions.retained,
         standalone_questions: questions.standalone,
@@ -419,6 +420,7 @@ fn load_base_layers_with_budget(
             base_artifacts.push(raw);
         }
     }
+    crate::authoring::base_packs::remove_shadowed_base_stubs(&mut base_artifacts);
     Ok(LoadedBaseLayers {
         questions: questions.retained,
         standalone_questions: questions.standalone,

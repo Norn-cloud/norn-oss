@@ -53,7 +53,7 @@ pub(crate) fn expand_foundation_base(foundation: bool, base: &[PathBuf]) -> Vec<
     out
 }
 
-fn is_shadowed_v2_stub(artifact: &Value, base_names: &BTreeSet<String>) -> bool {
+fn is_synthesized_entity(artifact: &Value) -> bool {
     artifact.get("kind").and_then(Value::as_str) == Some("entity")
         && artifact
             .get("payload")
@@ -62,6 +62,10 @@ fn is_shadowed_v2_stub(artifact: &Value, base_names: &BTreeSet<String>) -> bool 
             .and_then(|v2| v2.get("synthesizedStub"))
             .and_then(Value::as_bool)
             == Some(true)
+}
+
+fn is_shadowed_v2_stub(artifact: &Value, base_names: &BTreeSet<String>) -> bool {
+    is_synthesized_entity(artifact)
         && artifact
             .pointer("/payload/interface/name")
             .and_then(Value::as_str)
@@ -665,6 +669,33 @@ fn validate_base_artifact_envelope(display_path: &Path, raw: &str) -> Result<(),
     Ok(())
 }
 
+pub(crate) fn remove_shadowed_base_stubs(base: &mut Vec<Box<RawValue>>) {
+    if !base.iter().any(|raw| raw.get().contains("synthesizedStub")) {
+        return;
+    }
+    let names: BTreeSet<String> = base
+        .iter()
+        .filter_map(|raw| {
+            let value: Value = serde_json::from_str(raw.get()).ok()?;
+            if value.get("kind")?.as_str()? != "entity" || is_synthesized_entity(&value) {
+                return None;
+            }
+            Some(
+                value
+                    .pointer("/payload/interface/name")?
+                    .as_str()?
+                    .to_owned(),
+            )
+        })
+        .collect();
+    base.retain(|raw| {
+        !raw.get().contains("synthesizedStub")
+            || serde_json::from_str::<Value>(raw.get())
+                .ok()
+                .is_none_or(|value| !is_shadowed_v2_stub(&value, &names))
+    });
+}
+
 fn merge_raw_base_artifacts(
     context_json: &str,
     extra_base: Vec<Box<RawValue>>,
@@ -700,6 +731,7 @@ fn merge_raw_base_artifacts(
         unique.push(item);
     }
 
+    remove_shadowed_base_stubs(&mut unique);
     let base_array_json =
         serde_json::to_string(&unique).map_err(|err| format!("serialize context.base: {err}"))?;
     let base_raw = RawValue::from_string(base_array_json)
@@ -905,6 +937,25 @@ mod tests {
             }
             Ok(())
         });
+    }
+
+    #[test]
+    fn only_real_installed_interfaces_replace_base_stubs() -> TestResult {
+        let stub = json!({"kind":"entity","payload":{"interface":{"name":"demo.Item"},"extensions":{"norn.v2/1.0.0":{"synthesizedStub":true}}}});
+        let real = json!({"kind":"entity","payload":{"interface":{"name":"demo.Item"}}});
+        for (entries, expected) in [
+            (json!([stub, real]), &real),
+            (json!([real, stub]), &real),
+            (json!([stub]), &stub),
+        ] {
+            let raw = serde_json::from_str(&entries.to_string())?;
+            let merged = super::merge_raw_base_artifacts("{}", raw)?;
+            assert_eq!(
+                serde_json::from_str::<Value>(&merged)?["base"],
+                json!([expected])
+            );
+        }
+        Ok(())
     }
 
     #[test]
