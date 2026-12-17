@@ -265,17 +265,16 @@ fn enforce_strict_anchoring(mut output: CommandOutput) -> CommandOutput {
     if output.stdout.is_empty() {
         if output.exit_code == 0 {
             output.exit_code = 1;
-            output.stderr =
-                "strict anchoring analysis failed closed: command output is empty".to_owned();
+            "strict anchoring analysis failed closed: command output is empty"
+                .clone_into(&mut output.stderr);
         }
         return output;
     }
     let Ok(mut report) = serde_json::from_str::<Value>(&output.stdout) else {
         if output.exit_code == 0 {
             output.exit_code = 1;
-            output.stderr =
-                "strict anchoring analysis failed closed: command report is invalid JSON"
-                    .to_owned();
+            "strict anchoring analysis failed closed: command report is invalid JSON"
+                .clone_into(&mut output.stderr);
         }
         return output;
     };
