@@ -456,6 +456,22 @@ mod tests {
         Ok(())
     }
 
+    fn fixture_envelopes(path: &str, src: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let v2::Outcome::Ok(out) = v2::compile_source(path, src, &v2::Options::default())? else {
+            return Err(format!("{path} failed to compile").into());
+        };
+        let opts = EnvelopeOptions {
+            scope: [
+                ("orgId".into(), "org_demo".into()),
+                ("environmentId".into(), "dev".into()),
+            ]
+            .into(),
+            source_path: path.into(),
+            ..EnvelopeOptions::default()
+        };
+        Ok(serde_json::to_string(&v2::envelopes(&out, &opts)?)?)
+    }
+
     #[test]
     fn decision_basis_requires_pins_and_limits_recording_effects()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -463,9 +479,6 @@ mod tests {
         let routine = direct
             .replace("branchMandate", "recordObservation")
             .replace(", mandate: Mandate", "");
-        let mut opts = EnvelopeOptions::default();
-        opts.scope.insert("orgId".into(), "org_demo".into());
-        opts.scope.insert("environmentId".into(), "dev".into());
         for (src, want) in [
             (direct.to_owned(), true),
             (routine.clone(), true),
@@ -495,12 +508,7 @@ mod tests {
                 false,
             ),
         ] {
-            let v2::Outcome::Ok(out) =
-                v2::compile_source("basis.ts", &src, &v2::Options::default())?
-            else {
-                return Err("decision fixture failed to compile".into());
-            };
-            let envs = serde_json::to_string(&v2::envelopes(&out, &opts)?)?;
+            let envs = fixture_envelopes("basis.ts", &src)?;
             let (report, ok) = check_with_red_team(&envs, "{}")?;
             assert_eq!(ok, want, "{report}");
             if want {
@@ -538,9 +546,6 @@ mod tests {
             .replace("immutableTerms:", r#"cycleField: "revision", immutableTerms:"#)
             .replace("export const desk", r#"export const reopen = Norn.action(d, { id: "reopen", pins: { r: Req }, refusal: [badState], decide: (ctx) => ({ refuse: [Norn.refuseIf(ctx.r.status !== "approved", badState)], write: { r: { status: "pending", revision: ctx.r.revision + 1 } } }) })
 export const desk"#);
-        let mut opts = EnvelopeOptions::default();
-        opts.scope.insert("orgId".into(), "org_demo".into());
-        opts.scope.insert("environmentId".into(), "dev".into());
         let editing = base
             .replace(
                 r#""pending", "approved""#,
@@ -572,12 +577,7 @@ export const desk"#);
                 false,
             ),
         ] {
-            let v2::Outcome::Ok(out) =
-                v2::compile_source("revision.ts", &src, &v2::Options::default())?
-            else {
-                return Err("revision fixture failed to compile".into());
-            };
-            let envs = serde_json::to_string(&v2::envelopes(&out, &opts)?)?;
+            let envs = fixture_envelopes("revision.ts", &src)?;
             let (report, admitted) = check_with_red_team(&envs, "{}")?;
             assert_eq!(admitted, allowed, "{report}");
             if !allowed {
@@ -630,18 +630,11 @@ export const desk"#);
         });
         let mut it = include_str!("../tests/fixtures/sod_typed_cases.ts.txt").split("===CASE===");
         let tmpl = it.next().ok_or("tmpl")?;
-        let mut opts = EnvelopeOptions::default();
-        opts.scope.insert("orgId".into(), "org_demo".into());
-        opts.scope.insert("environmentId".into(), "dev".into());
         for i in [1usize, 2, 3] {
             let mut seg = it.next().ok_or("case")?.trim().splitn(3, '|');
             let (want, msg) = (seg.next() == Some("1"), seg.next().ok_or("m")?);
             let src = tmpl.replace("__SOD__", seg.next().ok_or("s")?);
-            let res = v2::compile_source("sod.ts", &src, &v2::Options::default())?;
-            let v2::Outcome::Ok(out) = res else {
-                return Err("compile".into());
-            };
-            let envs = serde_json::to_string(&v2::envelopes(&out, &opts)?)?;
+            let envs = fixture_envelopes("sod.ts", &src)?;
             let (rep, ok) = check_with_red_team(&envs, "{}")?;
             assert!(ok == want && rep.contains(msg), "{i}: {rep}");
             assert!(!want || envs.contains(r#""requesterField":"created_by""#));
