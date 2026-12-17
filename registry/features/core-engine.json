@@ -224,7 +224,7 @@
       "title": "Derived views, predictive models, and checked UI widgets",
       "domain": "core-engine",
       "specContracts": [
-        "crates/norn-ir/schema/metric_ir.schema.json"
+        "crates/norn-ir/src/v2/view.rs"
       ],
       "status": "implemented",
       "evidenceTier": "bounded",
@@ -260,7 +260,8 @@
       "title": "Scoped temporal laws, deontic norms, and exception precedence",
       "domain": "core-engine",
       "specContracts": [
-        "crates/norn-ir/schema/action.schema.json"
+        "crates/norn-ir/src/v2/closure.rs",
+        "crates/norn-kernel/src/action_commit/v2_commit.rs"
       ],
       "status": "partial",
       "evidenceTier": "unverified",
