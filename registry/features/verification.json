@@ -13,12 +13,11 @@
       "title": "Formal assurance certificates, OWL-Time Allen algebra, bi-additivity, and semantics proofs",
       "domain": "verification",
       "specContracts": [
-        "docs/spec/core/README.md",
-        "docs/spec/core/03-query-compute.md",
-        "docs/spec/core/05-laws-authority.md"
+        "crates/norn-cert/README.md",
+        "crates/norn-skeleton-guard/src/laws/registry.rs"
       ],
-      "status": "implemented",
-      "evidenceTier": "checked-proof",
+      "status": "partial",
+      "evidenceTier": "unverified",
       "surfaces": [
         "gate:assurance-ivm-composition-lean",
         "gate:assurance-linear-conservation-lean",
@@ -31,9 +30,9 @@
         "gate:semantics-v1-lean"
       ],
       "sourcePaths": [
-        "verification/coverage-v1/assurance-certificate-obligations.json",
-        "verification/coverage-v1/promoted-gates.json",
-        "verification/coverage-v1/trusted-assumptions.json"
+        "crates/norn-cert/src/cert_core.rs",
+        "crates/norn-cert/src/proof_log.rs",
+        "crates/norn-ir/src/v2/proof.rs"
       ],
       "invariants": [
         "assurance-ivm-composition-lean",
@@ -47,7 +46,7 @@
         "semantics-v1-lean"
       ],
       "probe": {
-        "drive": "Inspect `verification/coverage-v1/assurance-certificate-obligations.json` and `verification/coverage-v1/promoted-gates.json` locally; execute the Lean formal gates in CI or a disposable sandbox (`bash scripts/verify-promoted-subsystems.sh`), never via local `cargo`/`rustc` on shared hosts.",
+        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. Inspect `verification/coverage-v1/assurance-certificate-obligations.json` and `verification/coverage-v1/promoted-gates.json` locally; execute the Lean formal gates in CI or a disposable sandbox (`bash scripts/verify-promoted-subsystems.sh`), never via local `cargo`/`rustc` on shared hosts.",
         "observableEndState": "Every assurance-certificates gate records zero proof holes (`sorry`/`axiom` outside `trusted-assumptions.json`) and passes its correspondence harness on exact HEAD.",
         "gotchas": [
           "Reference proofs over a model do not constitute an implementation proof without the corresponding translation/evaluator correspondence gate."

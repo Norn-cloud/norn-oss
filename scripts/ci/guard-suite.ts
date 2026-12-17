@@ -406,6 +406,61 @@ export function runGuardBranches(ops: GuardSuiteOps): Effect.Effect<number, AppE
   })
 }
 
+export function checkFeaturePaths(): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const tracked = new Set((yield* runChecked(["git", "ls-files", "-z"])).stdout.split("\0").filter(Boolean))
+    const read = (path: string) => Effect.gen(function* () {
+      const text = yield* readFileText(path)
+      return yield* Effect.try({
+        try: () => JSON.parse(text) as unknown,
+        catch: () => new ScriptError({ message: `Invalid JSON in ${path}`, exitCode: 1 }),
+      })
+    })
+    const schema = yield* read("registry/features/schema.json")
+    const api = yield* read("sdks/openapi/norn-api.openapi.json")
+    const fail = (message: string) => Effect.fail(new ScriptError({ message: `Feature registry: ${message}`, exitCode: 1 }))
+    if (!isRecord(schema) || !isRecord(schema.$defs) || !isRecord(schema.$defs.domain) ||
+        !Array.isArray(schema.$defs.domain.enum) || !schema.$defs.domain.enum.length || !isRecord(api) || !isRecord(api.paths)) {
+      return yield* fail("missing domains or OpenAPI paths")
+    }
+    const ids = new Set<string>()
+    for (const domain of schema.$defs.domain.enum) {
+      const path = `registry/features/${domain}.json`
+      const file = yield* read(path)
+      if (!tracked.has(path) || !isRecord(file) || file.domain !== domain || !Array.isArray(file.features) || !file.features.length) {
+        return yield* fail(`invalid domain in ${path}`)
+      }
+      for (const feature of file.features) {
+        if (!isRecord(feature) || feature.domain !== domain || typeof feature.id !== "string" || ids.has(feature.id)) {
+          return yield* fail(`invalid or duplicate feature in ${path}`)
+        }
+        ids.add(feature.id)
+        for (const field of ["sourcePaths", "specContracts"] as const) {
+          const paths = feature[field]
+          if (!Array.isArray(paths) || (!paths.length && feature.status !== "planned")) {
+            return yield* fail(`${feature.id} needs ${field}`)
+          }
+          for (const ref of paths) {
+            if (typeof ref !== "string" || !tracked.has(ref) || !existsSync(ref)) {
+              return yield* fail(`${feature.id} has missing ${field} entry ${ref}`)
+            }
+          }
+        }
+        if (!Array.isArray(feature.surfaces)) return yield* fail(`${feature.id} needs surfaces`)
+        for (const surface of feature.surfaces) {
+          if (typeof surface !== "string") return yield* fail(`${feature.id} has invalid surface`)
+          if (!surface.startsWith("http:") || feature.status === "planned") continue
+          const [method, route, extra] = surface.slice(5).split(" ")
+          const operations = route && api.paths[route]
+          if (extra !== undefined || !method || !isRecord(operations) || !isRecord(operations[method.toLowerCase()])) {
+            return yield* fail(`${feature.id} has no OpenAPI operation for ${surface}`)
+          }
+        }
+      }
+    }
+  })
+}
+
 export function runGuardSuite(argv: readonly string[]): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
     const cwd = currentProcess().cwd()
@@ -427,6 +482,7 @@ export function runGuardSuite(argv: readonly string[]): Effect.Effect<number, Ap
         if ((env.CI === "true" || env.GITHUB_ACTIONS === "true") && !env.NORN_CI_BASE) {
           return yield* Effect.fail(new ScriptError({ message: "guards: NORN_CI_BASE must be set in CI", exitCode: 1 }))
         }
+        yield* checkFeaturePaths()
         const baseRef = env.NORN_CI_BASE || "origin/main"
         const baseRes = yield* runCapture(["git", "rev-parse", "--verify", `${baseRef}^{commit}`], { cwd, env })
         if (baseRes.exitCode !== 0) {
