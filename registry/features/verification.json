@@ -64,7 +64,7 @@
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
       "surfaces": [
-        "guard:laws"
+        "gate:laws"
       ],
       "sourcePaths": [
         "crates/norn-skeleton-guard/src/laws.rs",

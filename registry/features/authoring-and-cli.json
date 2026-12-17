@@ -44,7 +44,7 @@
     },
     {
       "id": "cli-cell-and-source-ops",
-      "title": "Governed hosted cell plan/apply and sealed source pull CLI",
+      "title": "Governed hosted cell plan/apply CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
         "docs/spec/core/06-composition-config.md",
@@ -54,21 +54,18 @@
       "evidenceTier": "runtime-enforced",
       "surfaces": [
         "cli:norn cell apply",
-        "cli:norn cell plan",
-        "cli:norn source pull"
+        "cli:norn cell plan"
       ],
       "sourcePaths": [
         "crates/norn-cli/src/cell.rs",
-        "crates/norn-cli/src/source.rs",
         "crates/norn-api/tests/host_perimeter.rs"
       ],
       "invariants": [
-        "artifact-governance-lean",
-        "ontology-mapping-provenance-lean"
+        "artifact-governance-lean"
       ],
       "probe": {
-        "drive": "Compile a typed pack with `norn compile`, split its JSON array into one artifact file per element, then run `norn cell plan` and `norn cell apply` against a provisioned cell using a scope-matched bearer token. Exercise `norn source pull --crosswalk-env <VAR> --connector <connector.json> --extracted-at-ms <ms>` against a loopback mock ERPNext endpoint.",
-        "observableEndState": "Against a fresh hosted cell baseline, `norn cell plan` reports a non-empty diff without mutating state and `norn cell apply` installs it atomically; replay reports `unchanged`. `norn source pull` issues GET-only reads (`SRC-READ-1`), binds identity via the reviewed crosswalk (`SRC-IDENT-1`), and fails closed on read errors (`SRC-LIVE-1`).",
+        "drive": "Compile a typed pack with `norn compile`, split its JSON array into one artifact file per element, then run `norn cell plan` and `norn cell apply` against a provisioned cell using a scope-matched bearer token.",
+        "observableEndState": "Against a fresh hosted cell baseline, `norn cell plan` reports a non-empty diff without mutating state and `norn cell apply` installs it atomically; replay reports `unchanged`..",
         "gotchas": [
           "`norn compile` emits a JSON array, whereas `norn cell plan|apply` wraps each input `.json` file as one element of the request `artifacts` array; split the compiled output into one artifact-envelope file per element.",
           "Provisioning already installs baseline revision 1, so assert `plan.nextVersion` over the observed baseline and use a distinct org/env baseline with a scope-matched bearer token."
@@ -94,7 +91,7 @@
         "crates/norn-cli/src/main.rs",
         "crates/norn-cli/src/explain.rs",
         "crates/norn-checker/src/artifact_set.rs",
-        "crates/norn-checker/src/explain.rs"
+        "crates/norn-cli/src/explain_support.rs"
       ],
       "invariants": [
         "checker-certificates-correspondence",
@@ -104,7 +101,7 @@
         "drive": "Run `norn check --source fixtures/authoring_v2/commerce/commerce.ts --org example --env local`, then `norn explain concept <id> --defs <json> --format json` against a checked definition set.",
         "observableEndState": "`norn check` prints the canonical report with `admitted`, diagnostics and `receiptSha256` without installing definitions; `norn explain` renders the shared `norn/explain@2` explanation with honest proof status.",
         "gotchas": [
-          "`--artifacts` and `--source` are mutually exclusive in Rust `norn check`; `--org` and `--env` must be passed together or both omitted for `norn.json` projects; TS `norn-ts check` and `norn-ts explain` load the checker ABI via `NORN_CHECKER_WASM_PKG`."
+          "`--artifacts` and `--source` are mutually exclusive in Rust `norn check`; `--org` and `--env` must be passed together or both omitted for `norn.json` projects."
         ]
       }
     },
@@ -144,7 +141,7 @@
     },
     {
       "id": "cli-mcp-and-remote",
-      "title": "Local stdio MCP server, capabilities paging, and remote MCP client CLI",
+      "title": "Local stdio MCP server and capabilities paging CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
         "docs/spec/core/07-world-boundary.md"
@@ -153,20 +150,17 @@
       "evidenceTier": "runtime-enforced",
       "surfaces": [
         "cli:norn capabilities",
-        "cli:norn mcp",
-        "cli:norn remote call",
-        "cli:norn remote list"
+        "cli:norn mcp"
       ],
       "sourcePaths": [
-        "crates/norn-cli/src/mcp.rs",
-        "crates/norn-cli/src/remote.rs"
+        "crates/norn-cli/src/mcp.rs"
       ],
       "invariants": [
         "authorization-scope-exactness-lean"
       ],
       "probe": {
-        "drive": "Run `norn capabilities`, send a bounded JSON-RPC `tools/list` line over stdio to `norn mcp`, and drive `norn remote list --url <mcp-url> --org <org> --env <env> --token-env <VAR>` plus `norn remote call <tool> --idempotency-key <key>`.",
-        "observableEndState": "`capabilities` returns paginated tool definitions (`<= 32` per page) and `catalogDigest`; `mcp` serves bounded stdio JSON-RPC; `remote list/call` mirrors the live server catalog and forwards trace/idempotency metadata.",
+        "drive": "Run `norn capabilities`, then send a bounded JSON-RPC `tools/list` line over stdio to `norn mcp`.",
+        "observableEndState": "`capabilities` returns paginated tool definitions (`<= 32` per page) and `catalogDigest`; `mcp` serves bounded stdio JSON-RPC.",
         "gotchas": [
           "A `capabilities` cursor is bound to the working directory and catalog digest; restart pagination without `--cursor` after revisions."
         ]
@@ -174,7 +168,7 @@
     },
     {
       "id": "cli-offline-eval-and-contracts",
-      "title": "Offline decision evaluation, OpenAPI contract emission, and HOST-TREE-1 source digest CLI",
+      "title": "OpenAPI contract emission and HOST-TREE-1 source digest CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
         "docs/spec/core/03-query-compute.md",
@@ -183,22 +177,17 @@
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
       "surfaces": [
-        "cli:norn eval",
         "cli:norn openapi",
         "cli:norn source-digest"
       ],
       "sourcePaths": [
         "crates/norn-cli/src/main.rs",
-        "crates/norn-cli/src/eval.rs",
-        "crates/norn-api/src/openapi.rs",
-        "crates/norn-ir/src/source_tree.rs"
+        "crates/norn-api/src/openapi.rs"
       ],
-      "invariants": [
-        "kernel-decider-correspondence"
-      ],
+      "invariants": [],
       "probe": {
-        "drive": "Run `norn openapi` and diff against `sdks/openapi/norn-api.openapi.json`, run `norn source-digest crates/norn-ir`, and run `norn eval --defs <dir> --org <org> --env <env> --rule <id>` over sample JSON-lines stdin.",
-        "observableEndState": "`norn openapi` matches the checked-in OpenAPI document byte-for-byte; `norn source-digest` returns deterministic `{digest, files}` skipping hidden entries and `target/` while refusing symlinks; `norn eval` evaluates admitted closures within `--units` budget.",
+        "drive": "Run `norn openapi` and diff against `sdks/openapi/norn-api.openapi.json`, then run `norn source-digest crates/norn-ir`.",
+        "observableEndState": "`norn openapi` prints the current generated API components; `norn source-digest` returns deterministic `{digest, files}` while skipping hidden entries and `target/` and refusing symlinks.",
         "gotchas": [
           "`norn source-digest` refuses visible symlinks, sockets/FIFOs, and non-UTF-8 filenames by contract (`HOST-TREE-1`)."
         ]

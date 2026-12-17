@@ -298,7 +298,6 @@
         "crates/norn-api/src/scenarios/diff.rs",
         "crates/norn-api/src/scenarios/paths.rs",
         "crates/norn-cell/src/fork.rs",
-        "crates/norn-cell/src/fork.rs",
         "packages/norn-sdk/src/scenarios.ts",
         "sdks/openapi/norn-api.openapi.json"
       ],
