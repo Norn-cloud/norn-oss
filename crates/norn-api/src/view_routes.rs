@@ -392,7 +392,7 @@ pub fn query_decision<E: SqlEngine>(
 }
 
 pub(crate) struct AuthorizedView<'a> {
-    _epoch: std::sync::RwLockReadGuard<'a, ()>,
+    epoch: std::sync::RwLockReadGuard<'a, ()>,
     actor: String,
     def_version: u64,
     index_foreign: Option<u64>,
@@ -423,7 +423,7 @@ pub(crate) fn authorize_view<'a, E: SqlEngine>(
         });
     };
     let object_type = provisional_view.from.0.clone();
-    let (_epoch, actor) =
+    let (epoch, actor) =
         crate::object_routes::collection(host, scope, Some(actor_raw), &object_type, access)?;
     let (def_version, index_foreign, index) = host
         .view_index_under_epoch()?
@@ -433,7 +433,7 @@ pub(crate) fn authorize_view<'a, E: SqlEngine>(
         return Err(crate::object_routes::snapshot_moved());
     }
     Ok(AuthorizedView {
-        _epoch,
+        epoch,
         actor,
         def_version,
         index_foreign,
@@ -450,7 +450,7 @@ fn with_view<E: SqlEngine, T>(
     project: impl FnOnce(&ViewIndex, &ViewIrV2, NornViewRows) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
     let AuthorizedView {
-        _epoch,
+        epoch: _epoch,
         actor,
         def_version,
         index_foreign,

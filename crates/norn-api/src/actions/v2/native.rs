@@ -274,6 +274,7 @@ pub(crate) fn run<E: SqlEngine>(
     )
 }
 
+#[derive(Clone, Copy)]
 enum Execution {
     Preview,
     Replay,
