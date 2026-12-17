@@ -146,3 +146,46 @@ fn pack_json_manifest_scope_and_lazy_standalone_questions() {
         Ok(())
     });
 }
+
+#[test]
+fn write_only_pin_uses_the_linked_target() -> Result<(), Box<dyn Error>> {
+    let ws = TempWorkspace::new("linked-target")?;
+    ws.write(
+        "linked.ts",
+        include_str!("../../tests/fixtures/v2/linked.ts"),
+    )?;
+    let actor = json!({"userId":"c","roles":["clerk"]});
+    let action = |name: &str, ids: Value, expect: Value| {
+        json!({
+            "op":"action","actor":actor,"actionId":format!("store.{name}"),
+            "idempotencyKey":format!("{name}-{ids}"),"input":{"ids":ids,"input":{}},"expect":expect
+        })
+    };
+    let check = |id: &str, ready: bool| {
+        json!({
+            "op":"get_object","actor":actor,"type":"store.Item","id":id,"expect":{"fields":{"ready":ready}}
+        })
+    };
+    let receipt = json!({"assertReceipt":true});
+    let steps = [
+        action("add", json!({"item":"a"}), receipt.clone()),
+        action("add", json!({"item":"b"}), receipt.clone()),
+        action("tag", json!({"item":"a","tag":"t"}), receipt.clone()),
+        action(
+            "mark",
+            json!({"item":"b","tag":"t"}),
+            json!({"refusalCode":"action.target_not_found"}),
+        ),
+        check("a", false),
+        check("b", false),
+        action("mark", json!({"tag":"t"}), receipt.clone()),
+        check("a", true),
+        action("mark", json!({"item":"a","tag":"t"}), receipt),
+        check("b", false),
+    ];
+    let doc = json!({"name":"linked","org":"org_demo","env":"dev","pack":{"source":"linked.ts"},"steps":steps});
+    let path = ws.write("linked.json", &doc.to_string())?;
+    let output = execute_test(&args_for(vec![path]));
+    assert_eq!(output.exit_code, 0, "{output:?}");
+    Ok(())
+}
