@@ -34,6 +34,7 @@ fn anchoring_report(
     pool: &[ArtifactEnvelope],
 ) -> Value {
     let mut ancestry = Ancestry::default();
+    let mut definitions = BTreeMap::new();
     let base_ids: BTreeSet<_> = base
         .iter()
         .map(|artifact| artifact.artifact_id.as_str())
@@ -51,6 +52,17 @@ fn anchoring_report(
         };
         if entity_version != norn_ir::ENTITY_IR_V2_VERSION {
             continue;
+        }
+        if let Some(previous) = definitions.insert(&artifact.artifact_id, artifact)
+            && previous != artifact
+        {
+            return json!({
+                "format": "norn-checker/anchoring@1",
+                "status": "unavailable",
+                "error": format!("conflicting entity definitions for {}", artifact.artifact_id),
+                "count": 0,
+                "findings": [],
+            });
         }
         let Ok(root) = payload.to_json_value().decode::<EntityRoot>() else {
             return json!({
@@ -80,7 +92,9 @@ fn anchoring_report(
                 } else if !is_base {
                     ancestry.candidate_names.insert(name.clone());
                 }
-                ancestry.parents.insert(name.clone(), parents);
+                if !synthesized_stub {
+                    ancestry.parents.insert(name.clone(), parents);
+                }
                 if !is_base && candidate_ids.contains(artifact.artifact_id.as_str()) {
                     ancestry
                         .candidates
@@ -200,13 +214,13 @@ mod tests {
     use norn_ir::ArtifactEnvelope;
     use serde_json::{Value, json};
 
-    fn artifact(id: &str, name: &str, payload: Value) -> ArtifactEnvelope {
+    fn artifact(id: &str, name: &str, payload: &Value) -> ArtifactEnvelope {
         serde_json::from_value(json!({
             "irVersion": "0.1",
             "artifactId": id,
             "kind": "entity",
             "namespace": name.split('.').next().unwrap_or("sample"),
-            "name": name.split('.').last().unwrap_or(name),
+            "name": name.rsplit('.').next().unwrap_or(name),
             "version": "1.0.0",
             "lifecycle": "draft",
             "scope": {"orgId":"org_demo","environmentId":"dev"},
@@ -225,14 +239,14 @@ mod tests {
         if synthesized_stub {
             payload["extensions"] = json!({"norn.v2/1.0.0":{"synthesizedStub":true}});
         }
-        artifact(&format!("{name}.interface"), name, payload)
+        artifact(&format!("{name}.interface"), name, &payload)
     }
 
     fn object(name: &str, implements: &[&str]) -> ArtifactEnvelope {
         artifact(
             &format!("{name}.entity"),
             name,
-            json!({
+            &json!({
                 "entityVersion":"2.0",
                 "objectType":{"name":name,"implements":implements},
             }),
@@ -283,12 +297,46 @@ mod tests {
     }
 
     #[test]
+    fn stub_objects_cannot_bridge_ancestry_or_borrow_another_version() {
+        let root = interface("core.Party", &[], false);
+        let stub = artifact(
+            "core.Stub.entity",
+            "core.Stub",
+            &json!({
+                "entityVersion":"2.0",
+                "objectType":{"name":"core.Stub","implements":["core.Party"]},
+                "extensions":{"norn.v2/1.0.0":{"synthesizedStub":true}},
+            }),
+        );
+        let child = artifact(
+            "sample.Child.entity",
+            "sample.Child",
+            &json!({
+                "entityVersion":"2.0","objectType":{"name":"sample.Child","extends":"core.Stub"},
+            }),
+        );
+        let base = [root, stub];
+        let candidates = [child];
+        let mut pool = base.to_vec();
+        pool.extend(candidates.iter().cloned());
+        assert_eq!(anchoring_report(&candidates, &base, &pool)["count"], 1);
+
+        let mut other = interface("core.Party", &[], true);
+        other.version = "2.0.0".into();
+        pool.push(other);
+        assert_eq!(
+            anchoring_report(&candidates, &pool[..2], &pool)["status"],
+            "unavailable"
+        );
+    }
+
+    #[test]
     fn candidate_shadowing_does_not_replace_a_base_root() {
         let base = interface("core.Party", &[], false);
         let shadow = artifact(
             "sample.Shadow.interface",
             "core.Party",
-            json!({
+            &json!({
                 "entityVersion":"2.0",
                 "interface":{"name":"core.Party"},
             }),

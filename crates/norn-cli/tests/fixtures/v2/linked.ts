@@ -8,6 +8,16 @@ export const Item = Norn.object(store, {
 export const Tag = Norn.object(store, {
   name: "Tag", implements: ["inventory.Tag"], properties: { active: T.bool() }, links: { item: T.link(Item, "one") },
 })
+export const Batch = Norn.object(store, {
+  name: "Batch", implements: ["inventory.Batch"], properties: { active: T.bool() }, links: { item: T.link(Item, "many") },
+})
+export const openBatch = Norn.action(store, {
+  id: "open_batch", produces: { batch: Batch }, decide: (_ctx) => ({ write: { batch: { active: true } } }),
+})
+export const markBatch = Norn.action(store, {
+  id: "mark_batch", pins: { batch: Batch, item: Item },
+  decide: (ctx) => ({ write: { item: { ready: ctx.batch.active } } }),
+})
 export const add = Norn.action(store, {
   id: "add", produces: { item: Item }, decide: (_ctx) => ({ write: { item: { ready: false } } }),
 })

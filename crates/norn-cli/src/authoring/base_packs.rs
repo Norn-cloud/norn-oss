@@ -270,7 +270,7 @@ pub(crate) fn read_manifest_check_options_from_dir(
     app_root: &TrustedDir,
     budget: &mut InvocationBudget,
 ) -> Result<(Vec<PathBuf>, bool), String> {
-    read_check_manifest(app_root, budget).map(|(packs, strict, _)| (packs, strict))
+    read_manifest_options(app_root, budget).map(|(packs, strict, _)| (packs, strict))
 }
 
 pub(super) fn read_check_manifest(
@@ -284,6 +284,19 @@ pub(super) fn read_check_manifest(
     ),
     String,
 > {
+    let (packs, strict, parsed) = read_manifest_options(app_root, budget)?;
+    let policy = parsed
+        .as_ref()
+        .map(super::relationship_reachability::Policy::from_manifest)
+        .transpose()?
+        .flatten();
+    Ok((packs, strict, policy))
+}
+
+fn read_manifest_options(
+    app_root: &TrustedDir,
+    budget: &mut InvocationBudget,
+) -> Result<(Vec<PathBuf>, bool, Option<Value>), String> {
     let Some(raw) = app_root.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
         return Ok((Vec::new(), false, None));
     };
@@ -296,7 +309,7 @@ pub(super) fn read_check_manifest(
     Ok((
         expand_foundation_base(foundation, &base_packs),
         strict_anchoring,
-        super::relationship_reachability::Policy::from_manifest(&parsed)?,
+        Some(parsed),
     ))
 }
 
@@ -659,29 +672,36 @@ fn merge_raw_base_artifacts(
     let mut fields: BTreeMap<String, Box<RawValue>> = serde_json::from_str(context_json)
         .map_err(|err| format!("invalid context JSON object: {err}"))?;
 
-    let mut merged: Vec<Box<RawValue>> = match fields.remove("base") {
+    let merged: Vec<Box<RawValue>> = match fields.remove("base") {
         Some(existing) => serde_json::from_str(existing.get())
             .map_err(|err| format!("invalid context.base array: {err}"))?,
         None => Vec::new(),
     };
 
-    let mut seen_exact: BTreeSet<(String, String, String)> = BTreeSet::new();
-    for item in &merged {
-        if let Some(key) = exact_artifact_key(item.get()) {
-            seen_exact.insert(key);
+    let mut seen = BTreeMap::new();
+    let mut unique = Vec::new();
+    for item in merged.into_iter().chain(extra_base) {
+        if let Some((id, canonical)) = exact_artifact_key(item.get()) {
+            match seen.entry(id) {
+                std::collections::btree_map::Entry::Occupied(previous) => {
+                    if previous.get() != &canonical {
+                        return Err(format!(
+                            "conflicting base definitions for {}",
+                            previous.key()
+                        ));
+                    }
+                    continue;
+                }
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(canonical);
+                }
+            }
         }
-    }
-    for item in extra_base {
-        if let Some(key) = exact_artifact_key(item.get())
-            && !seen_exact.insert(key)
-        {
-            continue;
-        }
-        merged.push(item);
+        unique.push(item);
     }
 
     let base_array_json =
-        serde_json::to_string(&merged).map_err(|err| format!("serialize context.base: {err}"))?;
+        serde_json::to_string(&unique).map_err(|err| format!("serialize context.base: {err}"))?;
     let base_raw = RawValue::from_string(base_array_json)
         .map_err(|err| format!("wrap context.base: {err}"))?;
     fields.insert("base".to_owned(), base_raw);
@@ -695,12 +715,12 @@ fn merge_raw_base_artifacts(
     Ok(out)
 }
 
-fn exact_artifact_key(raw: &str) -> Option<(String, String, String)> {
+fn exact_artifact_key(raw: &str) -> Option<(String, String)> {
     let value: Value = serde_json::from_str(raw).ok()?;
     let id = value.get("artifactId").and_then(Value::as_str)?.to_owned();
-    let version = value.get("version").and_then(Value::as_str)?.to_owned();
+    value.get("version").and_then(Value::as_str)?;
     let canonical = norn_authoring::compact_canonical_json(&value).ok()?;
-    Some((id, version, canonical))
+    Some((id, canonical))
 }
 
 fn open_rel_source_target(app_root: &TrustedDir, rel: &Path) -> Result<PinnedSourceTarget, String> {
@@ -768,6 +788,28 @@ mod tests {
     use crate::{CheckArgs, run_check_args};
 
     type TestResult = Result<(), Box<dyn Error>>;
+
+    #[test]
+    fn base_identity_conflicts_are_not_shadowed_by_order() -> TestResult {
+        let one = json!({"artifactId":"core.Party.interface","version":"1.0.0"});
+        let context = json!({"base":[one]}).to_string();
+        let same = serde_json::value::to_raw_value(&one)?;
+        let merged = super::merge_raw_base_artifacts(&context, vec![same])?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&merged)?["base"],
+            json!([one])
+        );
+        let mut other = one;
+        other["version"] = json!("2.0.0");
+        assert!(
+            super::merge_raw_base_artifacts(
+                &context,
+                vec![serde_json::value::to_raw_value(&other)?]
+            )
+            .is_err()
+        );
+        Ok(())
+    }
 
     const SHARED_TAG_TS: &str = "import { Schema } from \"effect\"; import { Norn } from \"@norn/authoring\";\nexport const SharedTag = Norn.type({ name: \"shared.Tag\", title: \"Shared Tag\", version: \"0.1.0\", properties: Schema.Struct({ id: Schema.String }), identity: [{ name: \"primary\", properties: [\"id\"] }] });\n";
     const APP_ITEM_TS: &str = "import { Schema } from \"effect\"; import { Norn } from \"@norn/authoring\";\nexport const Item = Norn.type({ name: \"app.Item\", title: \"Item\", version: \"0.1.0\", properties: Schema.Struct({ id: Schema.String }), identity: [{ name: \"primary\", properties: [\"id\"] }] });\n";

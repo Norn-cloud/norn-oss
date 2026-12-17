@@ -180,8 +180,11 @@ fn write_only_pin_uses_the_linked_target() -> Result<(), Box<dyn Error>> {
         check("b", false),
         action("mark", json!({"tag":"t"}), receipt.clone()),
         check("a", true),
-        action("mark", json!({"item":"a","tag":"t"}), receipt),
+        action("mark", json!({"item":"a","tag":"t"}), receipt.clone()),
         check("b", false),
+        action("open_batch", json!({"batch":"group"}), receipt.clone()),
+        action("mark_batch", json!({"batch":"group","item":"b"}), receipt),
+        check("b", true),
     ];
     let doc = json!({"name":"linked","org":"org_demo","env":"dev","pack":{"source":"linked.ts"},"steps":steps});
     let path = ws.write("linked.json", &doc.to_string())?;

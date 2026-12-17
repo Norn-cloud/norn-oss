@@ -287,12 +287,7 @@ fn run_artifact_check(
     if let Some(policy) = miss.relationship_reachability
         && let Err(error) = policy.check(&artifacts_json, &context_json)
     {
-        return Ok(CommandOutput {
-            stdout: String::new(),
-            stderr: format!("norn: {error}"),
-            exit_code: 1,
-        }
-        .into());
+        return Ok(super::relationship_reachability::refusal(&error).into());
     }
     let output = match miss
         .policy

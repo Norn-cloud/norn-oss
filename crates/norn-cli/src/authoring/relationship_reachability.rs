@@ -28,6 +28,14 @@ enum Direction {
     TowardRoot,
 }
 
+pub(super) fn refusal(message: &str) -> super::CommandOutput {
+    super::CommandOutput {
+        stdout: String::new(),
+        stderr: format!("norn: {message}"),
+        exit_code: 1,
+    }
+}
+
 impl Policy {
     pub(super) fn from_manifest(value: &Value) -> Result<Option<Self>, String> {
         let Some(raw) = value.get("relationshipReachability") else {
@@ -71,7 +79,7 @@ impl Policy {
             serde_json::from_str(context).map_err(|e| format!("invalid context: {e}"))?;
         let mut objects = BTreeMap::new();
         let mut scope = None;
-        collect_objects(&candidates, &mut scope, &mut objects)?;
+        collect_objects(&candidates, &mut scope, &mut objects, false)?;
         let candidate_names: BTreeSet<_> = objects.keys().cloned().collect();
         let roots: BTreeSet<_> = self.roots.iter().cloned().collect();
         if !roots.is_disjoint(&candidate_names) {
@@ -80,7 +88,7 @@ impl Policy {
             );
         }
         if let Some(base) = context.get("base").and_then(Value::as_array) {
-            collect_objects(base, &mut scope, &mut objects)?;
+            collect_objects(base, &mut scope, &mut objects, true)?;
         }
         for root in &roots {
             if !objects.contains_key(root) {
@@ -159,10 +167,23 @@ impl Policy {
     }
 }
 
+fn visible(consumer: &norn_ir::ScopeRef, target: &norn_ir::ScopeRef) -> bool {
+    [
+        (&consumer.org_id, &target.org_id),
+        (&consumer.tenant_id, &target.tenant_id),
+        (&consumer.workspace_id, &target.workspace_id),
+        (&consumer.environment_id, &target.environment_id),
+        (&consumer.business_unit_id, &target.business_unit_id),
+    ]
+    .into_iter()
+    .all(|(source, base)| base.is_none() || source == base)
+}
+
 fn collect_objects(
     artifacts: &[Value],
-    scope: &mut Option<Value>,
+    scope: &mut Option<norn_ir::ScopeRef>,
     objects: &mut BTreeMap<String, BTreeMap<String, String>>,
+    installed: bool,
 ) -> Result<(), String> {
     for artifact in artifacts {
         if artifact.get("kind").and_then(Value::as_str) != Some("entity") {
@@ -177,7 +198,16 @@ fn collect_objects(
         let Some(current) = artifact.get("scope").filter(|v| v.is_object()) else {
             return Err("missing object scope in relationship analysis".to_owned());
         };
-        if scope.get_or_insert_with(|| current.clone()) != current {
+        let current: norn_ir::ScopeRef = serde_json::from_value(current.clone())
+            .map_err(|e| format!("invalid object scope: {e}"))?;
+        if installed {
+            let Some(consumer) = scope.as_ref() else {
+                continue;
+            };
+            if !visible(consumer, &current) {
+                continue;
+            }
+        } else if scope.get_or_insert_with(|| current.clone()) != &current {
             return Err("relationship analysis requires one object scope".to_owned());
         }
         let norn_ir::EntityRoot::V2(root) = serde_json::from_value(payload.clone())
@@ -250,6 +280,15 @@ mod tests {
         let entry = entity("sample.Entry", &[("schedule", "sample.Schedule")]);
         let candidates = json!([entry, schedule]).to_string();
         policy.check(&candidates, &base)?;
+        let mut foundation = root.clone();
+        foundation["scope"] = json!({});
+        policy.check(&candidates, &json!({"base":[foundation]}).to_string())?;
+        foundation["scope"] = json!({"orgId":"other"});
+        assert!(
+            policy
+                .check(&candidates, &json!({"base":[foundation]}).to_string())
+                .is_err()
+        );
         assert!(policy.check(&candidates, "{}").is_err());
         assert!(
             policy

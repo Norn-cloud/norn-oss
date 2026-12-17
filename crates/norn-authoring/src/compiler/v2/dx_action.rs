@@ -838,7 +838,7 @@ fn slice(
         key: SliceKey::TriggerObject,
         optional: false,
     }];
-    for (name, (resource, reads)) in candidates {
+    for (resource, reads) in candidates.into_values() {
         let named = trigger_decl
             .and_then(|decl| decl.links.get_key_value(&resource.name))
             .filter(|(_, link)| link.target == resource.object_type)
@@ -855,7 +855,13 @@ fn slice(
             .get(&resource.object_type)
             .filter(|ids| unambiguous && ids.len() == 1)
             .and_then(|ids| ids.first().copied());
-        let key = match named.or(by_type) {
+        let selected = named.or(by_type).filter(|id| {
+            reads
+                || trigger_decl
+                    .and_then(|decl| decl.links.get(*id))
+                    .is_some_and(|link| link.cardinality.to == norn_ir::Multiplicity::One)
+        });
+        let key = match selected {
             Some(link) => SliceKey::Link {
                 from: trigger.name.clone(),
                 link: link.clone(),
