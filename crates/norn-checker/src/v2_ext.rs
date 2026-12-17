@@ -1003,7 +1003,32 @@ pub(crate) fn observation_only(action: &Value) -> bool {
                                 && path.property.as_str() == "status"
                         }
                         Op::Const { .. } | Op::Bin { .. } | Op::Un { .. } => true,
-                        _ => false,
+                        Op::Param { .. }
+                        | Op::Exists { .. }
+                        | Op::Div { .. }
+                        | Op::DateAddMonths { .. }
+                        | Op::IntervalsOverlap { .. }
+                        | Op::StartsWith { .. }
+                        | Op::Take { .. }
+                        | Op::Tokens { .. }
+                        | Op::DaysBetween { .. }
+                        | Op::SecondsBetween { .. }
+                        | Op::AddDays { .. }
+                        | Op::AddSeconds { .. }
+                        | Op::ResolveLocalTimestamp { .. }
+                        | Op::ListConcat { .. }
+                        | Op::ScaledBinary { .. }
+                        | Op::Tally { .. }
+                        | Op::If { .. }
+                        | Op::Match { .. }
+                        | Op::Fold { .. }
+                        | Op::Unwrap { .. }
+                        | Op::Record { .. }
+                        | Op::List { .. }
+                        | Op::Field { .. }
+                        | Op::Declassify { .. }
+                        | Op::Endorse { .. }
+                        | Op::ReadSetting { .. } => false,
                     })
             })
         })
