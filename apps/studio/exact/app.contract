@@ -1871,7 +1871,7 @@ component ObjectSpace
     filter = ""
     isolate = false
   view
-    column flex=1 min-width=0 min-height=0 gap=8 padding=(width < 820 ? "0" : "8px 8px 8px 0")
+    column role="region" aria-label="Ontology" flex=1 min-width=0 min-height=0 gap=8 padding=(width < 820 ? "0" : "8px 8px 8px 0")
       if loading
         column class=Island flex=1 padding=24
           LoadingRows(still=true)
@@ -1888,14 +1888,12 @@ component ObjectSpace
           case none
             text "Select an object type" font="type.row"
           case some(item)
-            row align-items="center" padding="8px 12px" gap=12 flex-wrap="wrap"
-              text "Ontology" role="heading" aria-level=1 font="type.stat" flex=1 testId="ontology-title"
-              OptionControl(options=catalog.modes, selected=(map ? "Map" : "Types"), pick=chooseMode, label="Ontology view", tid="ontology-view")
             if map
               for plan in catalog.layouts.filter(p => p.id == grouping) key=plan.id
-                OntologyMap(catalog=catalog, plan=plan, item=item, focus=focusType, inspect=inspect, group=regroup, hidden=hidden, toggle=toggleNode, isolate=isolate, toggleFocus=toggleFocus, controls=controls, toggleControls=toggleControls, clearFilters=clearFilters, term=filter, search=searchNodes, sample=(expected == ""))
+                OntologyMap(catalog=catalog, chooseMode=chooseMode, plan=plan, item=item, focus=focusType, inspect=inspect, group=regroup, hidden=hidden, toggle=toggleNode, isolate=isolate, toggleFocus=toggleFocus, controls=controls, toggleControls=toggleControls, clearFilters=clearFilters, term=filter, search=searchNodes, sample=(expected == ""))
             else if tab == "Records"
-              row class=Island padding="10px 18px" align-items="center" gap=12 flex-wrap="wrap"
+              row class=Island padding="12px 14px" align-items="center" gap=12 flex-wrap="wrap"
+                OptionControl(options=catalog.modes, selected="Types", pick=chooseMode, label="Ontology view", tid="ontology-view")
                 button class=RailView press=changeTab("Relationships") aria-label="Back to object types" height=36
                   image "symbol:back" font-size=14 aria-hidden=true
                   view height=9 width=9 border-radius=5 background-color=tagInk(item.tone)
@@ -1904,15 +1902,14 @@ component ObjectSpace
                 OptionControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
               ObjectBrowser(width=width, initial=item.id)
             else
-              row class=Island flex=1 min-width=0 min-height=0
+              row class=Island flex=1 min-width=0 min-height=0 testId="ontology-surface"
                 column width=(width < 1050 ? 205 : 242) min-height=0 border-right-width=1 border-right-style="solid" border-right-color="line.hairline"
-                  column padding="20px 14px 12px" gap=16
-                    row align-items="center" gap=10 padding="0 5px"
-                      text "Types" role="heading" aria-level=2 font="type.strong" flex=1
-                      text `${results.length}` color="ink.muted" font="type.meta"
+                  column padding="12px 14px 10px" gap=10
+                    OptionControl(options=catalog.modes, selected="Types", pick=chooseMode, label="Ontology view", tid="ontology-view")
                     row padding="0 12px" height=38 border-radius=12 background-color="surface.well" gap=8 align-items="center"
                       image "symbol:search" color="ink.muted" font-size=14 aria-hidden=true
-                      input value=term input=find placeholder="Find a type or field" aria-label="Find object types" flex=1 min-width=0 font="type.row" color="ink.primary" border-width=0 background-color="transparent"
+                      input value=term input=find placeholder="Type or field" aria-label="Find object types" flex=1 min-width=0 font="type.row" color="ink.primary" border-width=0 background-color="transparent"
+                      text `${results.length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums"
                   scroll flex=1 min-height=0
                     column padding="0 10px 12px" gap=3
                       if results.length == 0
@@ -1928,7 +1925,7 @@ component ObjectSpace
                     row gap=12 align-items="center" flex-wrap="wrap"
                       row height=40 width=40 border-radius=12 background-color=softColor(item.tone) align-items="center" justify-content="center"
                         image "symbol:layers" font-size=22 color=tagInk(item.tone) aria-hidden=true
-                      text item.label role="heading" aria-level=2 font="type.stat" testId="object-title" flex=1 overflow-wrap="anywhere"
+                      text item.label role="heading" aria-level=1 font="type.stat" testId="object-title" flex=1 overflow-wrap="anywhere"
                       if tab == "Fields"
                         text item.id color="ink.muted" font="type.mono" overflow-wrap="anywhere"
                     if item.description != ""
@@ -2102,6 +2099,7 @@ component TypeLineage
 component OntologyMap
   props
     catalog: OntologyIndex
+    chooseMode: action
     plan: GraphLayout
     item: ObjectType
     focus: action
@@ -2131,7 +2129,8 @@ component OntologyMap
     pagingFor = item.id
   view
     column class=Island flex=1 min-height=0
-      row gap=12 padding="20px 24px 12px" align-items="center" flex-wrap="wrap"
+      row gap=12 padding="12px 14px" align-items="center" flex-wrap="wrap"
+        OptionControl(options=catalog.modes, selected="Map", pick=chooseMode, label="Ontology view", tid="ontology-view")
         column gap=4 flex=1
           text `${visible.length} of ${catalog.items.length} types · ${lines.length} ${lines.length == 1 ? "relationship" : "relationships"}` testId="graph-count" color="ink.muted" font="type.meta"
         if windows.length > 1

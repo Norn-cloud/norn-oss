@@ -481,6 +481,9 @@ async function checkPreview(url: string) {
     await checkDiagram(3)
     await page.getByTestId("object-type-canon.Holding").click()
     assert.equal(await page.getByTestId("rail-studio").getByText("Ontology", {exact:true}).count(), 1)
+    const surface = await page.getByTestId("ontology-surface").boundingBox()
+    assert.ok(surface && surface.y <= 10, "Ontology should use the top of the workspace")
+    await page.getByTestId("ontology-surface").getByTestId("ontology-view").waitFor()
     const ontologyPath = new URL(page.url()).pathname
     assert.match(ontologyPath,/\/studio\/Ontology$/)
     await page.getByTestId("ontology-view-Map").click()
