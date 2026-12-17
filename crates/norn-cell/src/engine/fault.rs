@@ -282,7 +282,7 @@ impl<S: SqlEngine> SqlEngine for FaultEngine<S> {
 }
 
 #[cfg(feature = "native")]
-mod do_native {
+mod callback_native {
     use super::{CellError, FaultSwitch, ReadIsolation, SqlEngine, SqlValue};
     use std::cell::Cell;
 
@@ -314,7 +314,7 @@ mod do_native {
         clippy::missing_errors_doc,
         reason = "storage trait methods return CellError on SQL failure"
     )]
-    pub trait DoStorage: super::super::Transact {
+    pub trait CallbackStorage: super::super::Transact {
         fn exec(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError>;
         fn exec_batch(&self, sql: &str) -> Result<(), CellError>;
         fn definition_writes<T>(
@@ -326,13 +326,13 @@ mod do_native {
     }
 
     #[derive(Debug)]
-    pub struct DoStorageEmulator {
+    pub struct CallbackStorageEmulator {
         native: super::super::NativeEngine,
         in_transaction: Cell<bool>,
         faults: Option<FaultSwitch>,
     }
 
-    impl DoStorageEmulator {
+    impl CallbackStorageEmulator {
         #[must_use]
         pub const fn new(native: super::super::NativeEngine) -> Self {
             Self {
@@ -348,7 +348,7 @@ mod do_native {
         }
     }
 
-    impl super::super::Transact for DoStorageEmulator {
+    impl super::super::Transact for CallbackStorageEmulator {
         type Thrown = Thrown;
         fn transaction_sync<F: FnMut() -> Result<(), Thrown>>(
             &self,
@@ -389,11 +389,11 @@ mod do_native {
             Thrown::Callback("transaction callback reused".to_owned())
         }
         fn engine_error(&self, thrown: &Thrown) -> CellError {
-            CellError::Engine(format!("DO SQLite: {thrown:?}"))
+            CellError::Engine(format!("Callback SQLite: {thrown:?}"))
         }
     }
 
-    impl DoStorage for DoStorageEmulator {
+    impl CallbackStorage for CallbackStorageEmulator {
         fn exec(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
             self.native.query(sql, params)
         }
@@ -409,13 +409,13 @@ mod do_native {
     }
 
     #[derive(Debug)]
-    pub struct DoEngine<S = DoStorageEmulator> {
+    pub struct CallbackEngine<S = CallbackStorageEmulator> {
         storage: S,
         active: Cell<bool>,
         revision: super::super::WriteRevision,
     }
 
-    impl<S: DoStorage> DoEngine<S> {
+    impl<S: CallbackStorage> CallbackEngine<S> {
         #[must_use]
         pub const fn new(storage: S) -> Self {
             Self {
@@ -430,7 +430,7 @@ mod do_native {
         }
     }
 
-    impl<S: DoStorage> SqlEngine for DoEngine<S> {
+    impl<S: CallbackStorage> SqlEngine for CallbackEngine<S> {
         fn platform_table_globs(&self) -> &'static [&'static str] {
             &["_cf_*", "__cf_*", "_litestream_*", "__miniflare_*"]
         }
@@ -469,4 +469,4 @@ mod do_native {
 }
 
 #[cfg(feature = "native")]
-pub use do_native::{DoEngine, DoStorage, DoStorageEmulator, Thrown};
+pub use callback_native::{CallbackEngine, CallbackStorage, CallbackStorageEmulator, Thrown};

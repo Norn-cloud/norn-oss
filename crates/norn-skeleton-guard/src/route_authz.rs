@@ -14,7 +14,7 @@ pub(crate) const TABLE: &str = "crates/norn-api/src/route_table.rs";
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 
 pub(crate) fn scans(krate: &str) -> bool {
-    matches!(krate, "norn-api" | "norn-cell-do" | "norn-cell-rivet")
+    matches!(krate, "norn-api" | "norn-cell-rivet")
 }
 
 type Routes = BTreeSet<(String, String)>;

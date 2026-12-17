@@ -11,8 +11,8 @@ use super::common::{self, delegate_sql_engine};
 use crate::hegel_support::{assert_hegel, draw, gs};
 use norn_cell::cell_identity::CellId;
 use norn_cell::engine::{
-    DefaultEngine, DoEngine, DoStorage, DoStorageEmulator, EngineFault, EngineFaultKind,
-    FaultEngine, FaultSwitch, NativeEngine, SqlEngine, SqlValue, Thrown, Transact,
+    CallbackEngine, CallbackStorage, CallbackStorageEmulator, DefaultEngine, EngineFault,
+    EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine, SqlValue, Thrown, Transact,
     validate_bindings, validate_value,
 };
 use norn_cell::{CellError, ClaimOutcome, HostStore, Model, SqliteCell, StoreOptions};
@@ -273,30 +273,30 @@ impl<S: SqlEngine> SqlEngine for Restricted<S> {
     }
 }
 
-trait OpenDo: DoStorage + Debug + Sized + 'static {
+trait OpenCallbackStorage: CallbackStorage + Debug + Sized + 'static {
     fn over(n: NativeEngine, f: &FaultSwitch) -> Self;
 }
-impl OpenDo for DoStorageEmulator {
+impl OpenCallbackStorage for CallbackStorageEmulator {
     fn over(n: NativeEngine, f: &FaultSwitch) -> Self {
         Self::new(n).with_faults(f.clone())
     }
 }
-impl<S: OpenDo> LawEngine for DoEngine<S> {
+impl<S: OpenCallbackStorage> LawEngine for CallbackEngine<S> {
     const COMMIT_FAULTS: bool = true;
     fn open_law_engine(p: Option<&Path>, f: &FaultSwitch) -> Result<Self, CellError> {
         NativeEngine::open_law_engine(p, f).map(|n| Self::new(S::over(n, f)))
     }
 }
-type DoLawEngine<S = DoStorageEmulator> = Restricted<DoEngine<S>>;
+type CallbackLawEngine<S = CallbackStorageEmulator> = Restricted<CallbackEngine<S>>;
 
 #[derive(Debug)]
-struct RollbackMutant<const BUG: u8>(DoStorageEmulator);
-impl<const BUG: u8> OpenDo for RollbackMutant<BUG> {
+struct RollbackMutant<const BUG: u8>(CallbackStorageEmulator);
+impl<const BUG: u8> OpenCallbackStorage for RollbackMutant<BUG> {
     fn over(n: NativeEngine, f: &FaultSwitch) -> Self {
-        Self(DoStorageEmulator::over(n, f))
+        Self(CallbackStorageEmulator::over(n, f))
     }
 }
-impl<const BUG: u8> DoStorage for RollbackMutant<BUG> {
+impl<const BUG: u8> CallbackStorage for RollbackMutant<BUG> {
     fn exec(&self, s: &str, p: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         self.0.exec(s, p)
     }
@@ -605,7 +605,7 @@ fn sqlite_and_durable_object_hosts_refine_the_cell_model() {
             || check_cell_host::<LawSqlite<true>>(&laws(256)),
             || check_cell_host::<LawSqlite<false, RestrictedEngine>>(&laws(256)),
             || check_cell_host::<LawSqlite<true, RestrictedEngine>>(&laws(256)),
-            || check_cell_host::<LawSqlite<false, DoLawEngine>>(&laws(256)),
+            || check_cell_host::<LawSqlite<false, CallbackLawEngine>>(&laws(256)),
         ],
     );
 }
@@ -615,29 +615,29 @@ fn faulted_hosts_refine_the_cell_model() {
     type MemoryFault = LawSqlite<false, FaultEngine<NativeEngine>>;
     const IO: &[&str] = &["cell:fault.io_error"];
     const NET_CRASH: &[&str] = &["cell:fault.crash"];
-    const NET_DO: &[&str] = &["cell:fault.crash", "cell:fault.commit_failed"];
+    const NET_CALLBACK: &[&str] = &["cell:fault.crash", "cell:fault.commit_failed"];
     const CRASH: &[&str] = &["cell:fault.crash", "cell:fault.io_error"];
-    const DO: &[&str] = &[
+    const CALLBACK: &[&str] = &[
         "cell:fault.crash",
         "cell:fault.io_error",
         "cell:fault.commit_failed",
     ];
     assert_host_oracle_cases(
         CELL_FAULT_LABELS,
-        &[CRASH, CRASH, DO, IO],
+        &[CRASH, CRASH, CALLBACK, IO],
         &[
             || check_cell_host::<FaultHost<NativeEngine>>(&laws(16)),
             || check_cell_host::<FaultHost<RestrictedEngine>>(&laws(16)),
-            || check_cell_host::<FaultHost<DoLawEngine>>(&laws(16)),
+            || check_cell_host::<FaultHost<CallbackLawEngine>>(&laws(16)),
             || check_cell_host::<MemoryFault>(&laws(norn_testkit::DEFAULT_CASES)),
         ],
     );
     assert_host_oracle_cases(
         CELL_NETWORK_LABELS,
-        &[NET_CRASH, NET_DO],
+        &[NET_CRASH, NET_CALLBACK],
         &[
             || check_cell_host::<FaultHost<NativeEngine, true>>(&laws(12)),
-            || check_cell_host::<FaultHost<DoLawEngine, true>>(&laws(12)),
+            || check_cell_host::<FaultHost<CallbackLawEngine, true>>(&laws(12)),
         ],
     );
 }
@@ -675,7 +675,7 @@ fn admission_trace<S: LawEngine>(requests: &[u64]) -> Vec<u64> {
 fn admission_across_hosts() {
     let compare = |requests: &[u64]| {
         let native = admission_trace::<NativeEngine>(requests);
-        assert_eq!(native, admission_trace::<DoLawEngine>(requests));
+        assert_eq!(native, admission_trace::<CallbackLawEngine>(requests));
         native
     };
     hegel(move |tc| {
@@ -860,25 +860,27 @@ fn rollback_and_result_mutants_violate_the_model() {
         },
         || {
             assert_mutant(
-                run_cell_host::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<SWALLOW>>>>>(
-                    &mutant(),
-                ),
+                run_cell_host::<
+                    LawSqlite<true, FaultEngine<CallbackLawEngine<RollbackMutant<SWALLOW>>>>,
+                >(&mutant()),
                 &[LOST, REFINES],
                 |o| matches!(o, CellOp::Faulted(_)),
             );
         },
         || {
             assert_mutant(
-                run_cell_host::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<HIDE>>>>>(
-                    &mutant(),
-                ),
+                run_cell_host::<
+                    LawSqlite<true, FaultEngine<CallbackLawEngine<RollbackMutant<HIDE>>>>,
+                >(&mutant()),
                 &[LOST, FAULTED_COMMIT],
                 |o| matches!(o, CellOp::Faulted(f) if f.plan.kind == FaultKind::CommitFails),
             );
         },
         || {
             assert_mutant(
-                run_cell_host::<LawSqlite<false, DoLawEngine<RollbackMutant<MISREAD>>>>(&mutant()),
+                run_cell_host::<LawSqlite<false, CallbackLawEngine<RollbackMutant<MISREAD>>>>(
+                    &mutant(),
+                ),
                 &["commit outcome differs"],
                 |_| true,
             );

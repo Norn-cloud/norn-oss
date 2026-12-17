@@ -115,7 +115,7 @@
         "artifact-governance-quint-typecheck"
       ],
       "probe": {
-        "drive": "Inspect `direct_artifact_write_allowed` in `crates/norn-ir/src/artifact_governance.rs`, run `norn check --source tools/norn-ts/fixtures/quickstart --org example --env local`, and verify direct Approved/Active writes are refused unless routed through governed admission and install.",
+        "drive": "Inspect `direct_artifact_write_allowed` in `crates/norn-ir/src/artifact_governance.rs`, run `norn check --source fixtures/authoring_v2/commerce/commerce.ts --org example --env local`, and verify direct Approved/Active writes are refused unless routed through governed admission and install.",
         "observableEndState": "Checker returns `admitted: true` with a deterministic `receiptSha256` for draft/proposed definitions, while direct persistence of Approved/Active authority-bearing artifacts is refused.",
         "gotchas": [
           "Numeric settings (`valueType: \"number\"`) require exact `DecimalLiteral` strings (`PARAM-EXACT-1`), never binary64 numbers.",
@@ -346,7 +346,7 @@
         "ontology-semantic-differential"
       ],
       "probe": {
-        "drive": "Compile `tools/norn-ts/fixtures/core` with `norn compile tools/norn-ts/fixtures/core --org org_demo --env dev --out <tmp>/core.json` and run `norn check --artifacts <tmp>/core.json --context <tmp>/context.json`.",
+        "drive": "Compile `fixtures/authoring_v2/business_treasury/business_treasury.ts` with `norn compile fixtures/authoring_v2/business_treasury/business_treasury.ts --org org_demo --env dev --out <tmp>/core.json` and run `norn check --artifacts <tmp>/core.json --context <tmp>/context.json`.",
         "observableEndState": "Entity, relation, defined_concept, connector, source_schema, and mapping artifacts match canonical JSON IR (`fixtures/ir/synthetic-contact.source_schema.json`, `fixtures/ir/synthetic-rows.mapping.json`) and pass checker admission.",
         "gotchas": [
           "Imported source rows remain evidence until promoted by a checked mapping/action; invalid rows quarantine as replay-stable `DataQualityFinding` records."

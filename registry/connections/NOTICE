@@ -21,6 +21,5 @@ repository; see ../../LICENSE). Its NOTICE reads:
   sponsorship, partnership, certification, or verification by the third-party
   owner.
 
-The cross-origin redirect header list in
-crates/norn-cell-do/src/connections/egress.rs follows the same release's
+Norn's cross-origin redirect header allowlist follows the same release's
 src/core/guarded-fetch.ts (crossOriginSafeHeaders).

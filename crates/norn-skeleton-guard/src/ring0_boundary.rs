@@ -31,7 +31,7 @@ pub const RING1_UI_SEALED_IDENTS: &[&str] = &[
     "UiValidator",
 ];
 
-const HOST_ADAPTERS: &str = "norn-cell norn-cell-do norn-cell-rivet norn-api norn-cli norn-checker-wasm norn-dataplane rusqlite libsqlite3-sys axum tokio worker rivetkit hyper tower reqwest sqlx mio socket2 async-std smol ureq wasmtime rquickjs helix-db";
+const HOST_ADAPTERS: &str = "norn-cell norn-cell-rivet norn-api norn-cli norn-checker-wasm norn-dataplane rusqlite libsqlite3-sys axum tokio worker rivetkit hyper tower reqwest sqlx mio socket2 async-std smol ureq wasmtime rquickjs helix-db";
 const OLAP_LAKE: &str = "duckdb libduckdb-sys datafusion arrow parquet polars object_store iceberg deltalake clickhouse lance vortex norn-analytics";
 const UI_FRAMEWORKS: &str = "norn-ui-checker yew leptos dioxus egui iced tauri";
 const DIRECT_UI: &str = "wasm-bindgen web-sys js-sys";

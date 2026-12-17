@@ -166,7 +166,6 @@ tasks:
       - "group://crates-features"
       - "!/crates/norn-cell-wasm/tests/parity/**/*.mjs"
       - "!/crates/norn-cell-wasm/tests/parity/demo.ts"
-      - "!/crates/norn-cell-do/tests/v2_dev_host.ts"
       - "/scripts/ci/features.ts"
       - "$NORN_CI_CRATES"
       - "$NORN_CI_FEATURES_MODE"

@@ -29,7 +29,7 @@ const refusalCodes = {
 
 const artifacts = execFileSync("cargo", [
   "build", "--locked", "--message-format=json", "-p", "norn-testkit", "-p", "norn-cell",
-  "-p", "norn-cell-do", "--example", "cell_store", "--example", "cell_write", "--example", "protocol_trace",
+  "--example", "cell_store", "--example", "cell_write", "--example", "protocol_trace",
 ], { encoding: "utf8", maxBuffer: 64 << 20 }).trim().split("\n").map((line) => JSON.parse(line));
 function example(name) {
   const target = artifacts.find((item) => item.target?.name === name && item.executable);

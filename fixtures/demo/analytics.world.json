@@ -1,5 +1,5 @@
 {
-  "note": "The analytics world the demo cell answers demo.yield_week from (norn-cell-do analytics.rs): the demo.Conversion entity (pinned to Norn Core's core.units catalog, copied from registry/core/artifacts so the world checks as a whole set), its recorded metric definitions, and the admitted question as an example. Studio's assistant admits proposed questions against it.",
+  "note": "The analytics world the demo cell answers demo.yield_week from: the demo.Conversion entity (pinned to Norn Core's core.units catalog, copied from registry/core/artifacts so the world checks as a whole set), its recorded metric definitions, and the admitted question as an example. Studio's assistant admits proposed questions against it.",
   "artifacts": [
     {
       "irVersion": "0.1",

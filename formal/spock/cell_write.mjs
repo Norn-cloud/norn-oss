@@ -24,7 +24,7 @@ export function runWrites(spock, driver, archive = () => {}) {
     assert.equal(lines.length, 3 * length);
     const memory = lines.slice(0, length);
     assert.deepEqual(lines.slice(length, 2 * length), memory, "SQLite diverged");
-    assert.deepEqual(lines.slice(2 * length), memory, "DO diverged");
+    assert.deepEqual(lines.slice(2 * length), memory, "Transaction callback diverged");
     const trace = memory.join("\n") + "\n";
     const events = memory.map((line) => JSON.parse(line));
     assert.equal(events.length, steps.length + 1);

@@ -154,8 +154,6 @@ tasks:
     command: "noop"
     deps:
       - "authoring:suite"
-      - "authoring:dev-host"
-      - "wasm:demo"
       - "wasm:compare-checker"
       - "wasm:compare-cell"
       - "~:clients"

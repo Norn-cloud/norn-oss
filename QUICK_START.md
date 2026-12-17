@@ -1,66 +1,41 @@
 # Install
 
-Nothing is on npm, PyPI or crates.io yet. Prebuilt archives for the Rust `norn`,
-the checker WASM, the local dev host, `@norn/sdk`, and the Python client attach
-to each `drop-*` release, or you can build from a checkout of this repository.
+Nothing is on npm, PyPI or crates.io yet. Install the Rust `norn` CLI from a
+release or build it from this repository. TypeScript authoring and generated
+SDK types are available from the source checkout.
 
 ## Which CLI (`norn` vs `norn-ts`)
 
 Two distinct CLIs ship in this repository:
 
-| | `norn` (native Rust binary) | `norn-ts` (TypeScript project & SDK CLI) |
+| | `norn` (native Rust CLI) | `norn-ts` (TypeScript SDK codegen) |
 |---|---|---|
 | Source | `crates/norn-cli` | `tools/norn-ts` (`src/cli.ts`) |
-| Run it as | `$XDG_CACHE_HOME/norn/runtime/bin/norn`, `target/release/norn`, or `cargo run -p norn-cli --` | `bun tools/norn-ts/src/cli.ts`, or `bunx norn-ts` inside a project made by `norn-ts init` |
-| Commands | Authoring: `check` (`--source`/`--artifacts`), `compile` (`--client-out`), `fmt`, `profile`, `question`, `dashboard`, `i18n`. Verify/explain: `verify`, `explain`, `completeness`, `test` (`--explore`). Cells/packs: `dev`, `serve`, `perform`, `apply`, `pack`, `add`, `cell`. Agent/compute: `mcp` (`--explore`), `mount`, `remote`, `capabilities`, `eval`, `optimize`, `source`, `analyze`, `science`, `resolve`, `intake`, `worker`, `openapi`, `source-digest`, `version` | `setup`, `init`, `codegen --ts`, `seed`, `plan`, `apply`, plus TS-wrapped `dev`, `fmt`, `check`, `compile`, `profile`, `question`, `dashboard`, `explain` |
-| Use it to | compile (`@norn/authoring/v2` typed Core: `RuleIR v3`, `ActionContract v2`, `EntityIR v2`), check, test, explore, explain, verify, manage locked packs, serve MCP/nornfs, and run local or self-hosted cells natively | fetch prebuilt runtime binaries, scaffold projects, generate `@norn/sdk` types, seed/load exports, and run the `norn-dev-host` wrapper |
+| Run it as | `target/release/norn`, `cargo run -p norn-cli --`, or an installed release | `bun tools/norn-ts/src/cli.ts codegen --ts <artifacts>` |
+| Commands | Authoring: `check`, `compile`, `fmt`, `profile`, `question`, `dashboard`, `i18n`. Verify/explain: `verify`, `explain`, `completeness`, `test`. Cells/packs: `dev`, `serve`, `perform`, `apply`, `pack`, `add`, `cell`. Agent/compute: `mcp`, `mount`, `remote`, `capabilities`, `eval`, `optimize`, `source`, `analyze`, `science`, `resolve`, `intake`, `worker`, `openapi`, `source-digest`, `version` | `codegen --ts`, `--version`, `--help` |
+| Use it to | compile (`@norn/authoring/v2` typed Core: `RuleIR v3`, `ActionContract v2`, `EntityIR v2`), check, test, explain, manage packs, and run local or self-hosted cells | generate deterministic TypeScript SDK declarations from admitted artifacts |
 
 Authoring references: [authoring handbook](docs/authoring/agent-handbook.md), [`@norn/authoring/v2` typed Core API](tools/norn-ts/src/v2/index.ts), and [v2 guide](crates/norn-authoring/README.md).
 
-## Fastest setup from a checkout (`norn-ts setup`)
-
-`norn-ts setup` downloads and SHA-256 verifies the prebuilt checker WASM, dev host, and Rust
-`norn` from a GitHub release into `$XDG_CACHE_HOME/norn/runtime/`, so you do not need
-a local Rust toolchain just to author and run definitions:
-
-```sh
-git clone https://github.com/Norn-cloud/norn-oss && cd norn-oss
-(cd tools/norn-ts && bun install --frozen-lockfile && bun src/cli.ts setup)
-```
-
-Or run `bun scripts/dev/fetch-local-runtime.ts` from the repo root.
-When `NORN_CHECKER_WASM_PKG` and `NORN_DEV_HOST_BIN` are unset, `norn-ts` uses that cache automatically.
-
 ## From source
 
-Prerequisites: `RUSTUP_TOOLCHAIN=1.100.0` with `wasm32-unknown-unknown`, `wasm-bindgen-cli` 0.2.129, Bun 1.4.5,
-Node with `npx` (`NORN_WASM_OPT=0` skips `wasm-opt`), and `sha256sum` (macOS: `brew install coreutils`). Paths follow `CARGO_TARGET_DIR`.
+Use the Rust toolchain pinned by the repository and build the native CLI:
 
 ```sh
 git clone https://github.com/Norn-cloud/norn-oss && cd norn-oss
-rustup target add wasm32-unknown-unknown
-cargo install --locked wasm-bindgen-cli --version 0.2.129
-
-# checker WASM for norn-ts
-bun crates/norn-checker-wasm/scripts/build-pkg.ts
-TARGET="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)"
-export NORN_CHECKER_WASM_PKG="$TARGET/norn-checker-wasm/pkg"
-
-# native `norn` CLI and local `norn-dev-host` for `norn-ts dev`
 cargo build --locked --release -p norn-cli
-cargo build --locked --release -p norn-cell-do --bin norn-dev-host
-export NORN_DEV_HOST_BIN="$TARGET/release/norn-dev-host"
-
-# TypeScript `norn-ts` CLI
-(cd tools/norn-ts && bun install --frozen-lockfile)
 ```
 
-Install only the native `norn` binary from a tag:
+The binary is at `target/release/norn` (or under `CARGO_TARGET_DIR`). You can
+also install a tagged CLI with
 `cargo install --locked --git https://github.com/Norn-cloud/norn-oss --tag TAG norn-cli`.
+
+For TypeScript SDK declarations, install Bun dependencies in `tools/norn-ts`
+and run its `codegen` command.
 
 ## From a release (`cli-<sha>` and `drop-*`)
 
-Every `main` push publishes a `cli-<sha>` release on GitHub containing `norn-linux-x86_64.tar.gz`, `norn-registry.tar.gz`, and `SHA256SUMS` ([`.github/workflows/release.yml`](.github/workflows/release.yml)). Tagged `drop-*` releases also attach `norn-dev-host`, checker WASM, `@norn/sdk`, Python client, `install.sh`, and `SHA256SUMS`.
+Every `main` push publishes a `cli-<sha>` release on GitHub containing the native CLI archive, registry archive, and `SHA256SUMS` ([`.github/workflows/release.yml`](.github/workflows/release.yml)). Tagged `drop-*` releases publish the supported CLI and SDK artifacts.
 
 ```sh
 TAG=drop-29
@@ -94,12 +69,4 @@ Load foundation packs and `privacy` markings with `--base std` on `norn serve`. 
 
 For local execution:
 - Native `norn dev --source <path> --org <org> --env <env> [--foundation]` runs a loopback HTTP cell (auth via `NORN_DEV_TOKEN` or ephemeral token); `norn serve` adds durable WAL storage, probes, and operator auth.
-- `norn-ts init --template three-systems` + `norn-ts dev` serves the hosted product packs (canon, ERPNext, Shopify, Odoo, sources, Arabic locale) with synthetic exports through `norn-dev-host`:
-
-```sh
-# Requires cached runtime (`norn-ts setup`) or NORN_DEV_HOST_BIN from "From source" above.
-bun tools/norn-ts/src/cli.ts init /tmp/packs --template three-systems
-cd /tmp/packs && bunx norn-ts dev --load data/erpnext.json --load data/shopify.json --load data/odoo.json
-```
-
-Each `--load` export replays `snapshot` then `incremental` rows through admitted mappings with source-row lineage (refusals or quarantined rows exit 3). While running, `POST /v1/observations:load` accepts further slices (<=100 rows, <=8 page commits). `norn-ts dev` writes two local principal tokens: actor (`.norn/dev.token`) and reviewer (`.norn/dev.reviewer.token`) for approval gates against hosted roles (`viewer`, `member`, `admin`, `owner`). Action `access` policies apply to both principals as on a hosted cell. See the [authoring handbook](docs/authoring/agent-handbook.md).
+Run an ephemeral loopback cell with `norn dev --source <path> --org <org> --env <env> [--foundation]`. Use `norn serve --source <path> --org <org> --env <env> --data-dir <path>` when the cell needs durable local state, restart recovery, probes, and operator authentication. Use `norn cell plan|apply` against a provisioned hosted cell for governed hosted pack changes. See the [authoring handbook](docs/authoring/agent-handbook.md).

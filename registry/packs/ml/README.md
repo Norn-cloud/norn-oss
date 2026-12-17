@@ -43,9 +43,7 @@ pack holds what happens to a trained model:
 - **ml.access**: members register, accept authenticated evaluation receipts,
   request promotion and record prediction batches; admins and owners retire.
 
-`bun sdks/python/models/run-demo.ts` (`e2e_promotion.py`, `e2e_apply.py`)
-needs host-retained evaluation receipts (`NORN_EVALUATION_RECEIPT_1` and
-`NORN_EVALUATION_RECEIPT_10`; wiring supervisor receipt intake into
-`norn-dev-host` is tracked). The approval gate needs a hosted
-cell's roles (a dev host declares none); `crates/norn-cell-do/tests/ml_approval.rs`
-admits the definition against the hosted grant table.
+The Python promotion examples require host-retained evaluation receipts
+(`NORN_EVALUATION_RECEIPT_1` and `NORN_EVALUATION_RECEIPT_10`). Run approval
+flows against a hosted or self-hosted cell whose grant table contains the
+required roles; a local development cell is not evidence of hosted approval.

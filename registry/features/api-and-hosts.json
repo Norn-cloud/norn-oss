@@ -71,9 +71,9 @@
         "crates/norn-api/src/definition_routes.rs",
         "crates/norn-api/src/routes.rs",
         "crates/norn-cell/src/provision.rs",
-        "crates/norn-cell-do/src/dev/http.rs",
-        "crates/norn-cell-do/tests/hosted_install.rs",
-        "sdks/openapi/norn-api.openapi.json"
+        "sdks/openapi/norn-api.openapi.json",
+        "crates/norn-cli/src/local/dev_server.rs",
+        "crates/norn-api/tests/host_perimeter.rs"
       ],
       "invariants": [
         "artifact-governance-lean",
@@ -81,11 +81,11 @@
         "artifact-governance-checker-receipt-lean"
       ],
       "probe": {
-        "drive": "Target a provisioned hosted cell / Rivet instance (or run the hosted tenant integration suite `crates/norn-cell-do/tests/hosted_install.rs` in CI or a disposable sandbox) for `POST /v1/cell:provision`, `POST /v1/cell/definitions:plan`, `POST /v1/cell/definitions:apply` (with `expectedVersion`), `POST /v1/definitions:install`, and `POST /v1/definitions/{id}:retire`; read back via `GET /v1/definitions?orgId=<orgId>&environmentId=<environmentId>`, `GET /v1/definitions:list`, and `GET /v1/definitions/{id}` (read and `:admit` routes are also served on `norn dev`).",
-        "observableEndState": "On a hosted cell, plan reports exact diff without mutating cell state, apply advances definition revision atomically via CAS on `expectedVersion`, and catalog endpoints return the newly active definitions with matching digest; on `norn dev`, definition-mutating routes fail closed with `409 defs.dev_sources_only`.",
+        "drive": "Target a provisioned hosted cell / Rivet instance for `POST /v1/cell:provision`, `POST /v1/cell/definitions:plan`, `POST /v1/cell/definitions:apply` (with `expectedVersion`), `POST /v1/definitions:install`, and `POST /v1/definitions/{id}:retire`; read back via `GET /v1/definitions?orgId=<orgId>&environmentId=<environmentId>`, `GET /v1/definitions:list`, and `GET /v1/definitions/{id}` (read and `:admit` routes are also served on `norn dev`).",
+        "observableEndState": "On a provisioned hosted cell, plan reports the exact diff without mutating state, apply advances the definition revision atomically via CAS on `expectedVersion`, and catalog endpoints return the active definitions with matching digest. Use `norn serve` for a durable self-hosted cell and `norn dev` for a loopback development cell.",
         "gotchas": [
-          "`norn dev` intentionally rejects `POST /v1/cell/definitions:plan`, `POST /v1/cell/definitions:apply`, `POST /v1/definitions:install`, and `POST /v1/definitions/{id}:retire` with `409 defs.dev_sources_only` (`DEV-ONE-AUTHORITY-1` in `crates/norn-cell-do/src/dev/http.rs`); never target `norn dev` to prove hosted plan/apply.",
-          "Applying against a stale `expectedVersion` or as a non-admin/non-owner principal must fail closed."
+          "Applying against a stale `expectedVersion` or as a non-admin/non-owner principal must fail closed.",
+          "Use a provisioned hosted cell or durable self-hosted `norn serve` when validating hosted plan/apply behavior; `norn dev` is an ephemeral source-backed development cell."
         ]
       }
     },
@@ -297,7 +297,7 @@
         "crates/norn-api/src/scenarios.rs",
         "crates/norn-api/src/scenarios/diff.rs",
         "crates/norn-api/src/scenarios/paths.rs",
-        "crates/norn-cell-do/src/scenarios.rs",
+        "crates/norn-cell/src/fork.rs",
         "crates/norn-cell/src/fork.rs",
         "packages/norn-sdk/src/scenarios.ts",
         "sdks/openapi/norn-api.openapi.json"
@@ -307,7 +307,7 @@
         "drive": "On `norn dev`, fork with `POST /v1/scenarios:fork?orgId=<orgId>&environmentId=<environmentId>` (`{\"name\":\"what-if\"}`), call an action through `POST /v1/scenarios/{id}/actions/{actionId}`, read the record through `GET /v1/scenarios/{id}/objects/{type}/{objectId}` and on live through `GET /v1/objects/{type}/{objectId}`, then `GET /v1/scenarios/{id}:diff`, `POST /v1/scenarios/{id}:propose` and `POST /v1/scenarios/{id}:discard`.",
         "observableEndState": "The scenario holds the committed record and live does not; the diff lists it as `added`; a call refused on live is refused identically inside the scenario; propose parks each call as a pending live decision when an approval gates its action and refuses `scenario.approval_required` otherwise, committing nothing on live; after discard the scenario answers `404 scenario.not_found`.",
         "gotchas": [
-          "Only a host given a forker serves scenarios; the Rivet and Durable Object tenants answer `501 scenario.forks_unavailable` until the Rivet copy-on-write forker lands.",
+          "A host without a forker answers `501 scenario.forks_unavailable`.",
           "Scenarios live in host memory: a restart or a definitions reload on `norn dev` drops them."
         ]
       }

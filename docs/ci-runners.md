@@ -13,10 +13,7 @@ for self-hosted jobs and baked VMs, and `local` elsewhere. Override with
 | Main / Nightly | `norn-main` | `NORN_MAIN_RUNNER` / `NORN_NIGHTLY_RUNNER` | merge groups & `main`/`staging` pushes (`NORN_MAIN_RUNNER`), nightly heavy verification (`NORN_NIGHTLY_RUNNER`); release heavy verification runs on hosted `ubuntu-24.04` | 1, max 2 |
 
 Each pool uses one size. Native jobs reuse the exact tested main gate or
-rebuild it. Lint restores lint archives. Cell restores cell/demo archives
-or full main checks. Up to six PR jobs can run. Split cell for demo/CLI
-or cell/checker oracle contention only without `authoring:dev-host` so
-`wasm:cell` is never compiled twice.
+rebuild it. Lint restores lint archives. Cell jobs run the native and WebAssembly comparisons.
 
 ### Who reaches a pool
 

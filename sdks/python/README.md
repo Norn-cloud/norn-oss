@@ -4,14 +4,11 @@ A Python client for a Norn cell, generated from the frozen OpenAPI document
 (`../openapi/norn-api.openapi.json`). It is generated in CI and never checked
 in, so it cannot drift from the document.
 
-```sh
-bun sdks/python/run-demo.ts WORKDIR # generate WORKDIR/client, type-check, run demo
-```
+The generated package is `norn_client`; configure its client with the base URL
+and bearer token for a running Norn cell. The package is generated from the
+frozen OpenAPI document and is not published to a package index yet.
 
-`run-demo.ts` needs Python 3.11 or later, Bun and a built `norn-dev-host`
-(`NORN_DEV_HOST_BIN`). The generated package is `WORKDIR/client/norn_client`;
-put `WORKDIR/client` on `PYTHONPATH`. It is not published to a package index
-yet.
+The historical v1 demos require an external `NORN_V1_CLI` executable with `init` and `dev` support. The current CLI targets v2.
 
 ## Generator
 

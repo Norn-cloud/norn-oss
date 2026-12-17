@@ -57,7 +57,7 @@ wildcards = "deny"
 # Workspace path dependencies (norn-ir etc.) carry no version; that is fine.
 allow-wildcard-paths = true
 deny = [
-  { crate = "worker", wrappers = ["norn-cell-do"], reason = "workers-rs is confined to the Cloudflare host adapter" },
+  { crate = "worker", reason = "The workers-rs host adapter is retired" },
   { crate = "rusqlite", wrappers = ["norn-cell"], reason = "only norn-cell (native test driver) may use rusqlite" },
   { crate = "cedar-policy", wrappers = ["norn-authz"], reason = "cedar-policy is confined to norn-authz and is never an expression evaluator" },
   { crate = "zen-engine", reason = "retired: decision graphs run on the Norn-owned engine in norn-core and norn-expr; zen-engine may never return" },

@@ -124,9 +124,9 @@ jobs:
       - name: Build native binaries and checker WASM for heavy TS authoring suites
         run: |
           set -euo pipefail
-          cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host
+          cargo build --locked -p norn-cli --bin norn
           mkdir -p target/moon/native
-          install -m 755 target/debug/norn target/debug/norn-dev-host target/moon/native/
+          install -m 755 target/debug/norn target/moon/native/
           bun scripts/ci/wasm-build.ts checker
       - name: Run high-budget TS authoring and SDK property suites
         run: |
