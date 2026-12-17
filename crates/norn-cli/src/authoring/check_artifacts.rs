@@ -182,7 +182,10 @@ fn check_artifacts(
     let raw_context = read_context(req.context, scope.is_some());
     let snapshot = match (&raw_context, format) {
         (Ok(context), Some(format))
-            if cache::active() && !has_manifest_base_packs && !policy.gates_data_paths() =>
+            if cache::active()
+                && !has_manifest_base_packs
+                && project.relationship_reachability.is_none()
+                && !policy.gates_data_paths() =>
         {
             RawInputs {
                 policy: &policy,
@@ -211,6 +214,7 @@ fn check_artifacts(
             manifest_base_packs: &manifest_base_packs,
             base: &effective_base,
             policy: policy.with_manifest(strict_anchoring),
+            relationship_reachability: project.relationship_reachability.as_ref(),
             format,
             legacy_input,
             scope: &scope,
@@ -232,6 +236,7 @@ struct ArtifactCheckMiss<'a, 'r> {
     manifest_base_packs: &'a [PathBuf],
     base: &'a [PathBuf],
     policy: CheckPolicy,
+    relationship_reachability: Option<&'a super::relationship_reachability::Policy>,
     format: Option<CheckFormat>,
     legacy_input: bool,
     scope: &'a CheckScope,
@@ -279,6 +284,16 @@ fn run_artifact_check(
     let artifacts_json =
         base_packs::strip_shadowed_v2_interface_stubs(&artifacts_json, &context_json)
             .map_err(AuthoringFailure::Io)?;
+    if let Some(policy) = miss.relationship_reachability
+        && let Err(error) = policy.check(&artifacts_json, &context_json)
+    {
+        return Ok(CommandOutput {
+            stdout: String::new(),
+            stderr: format!("norn: {error}"),
+            exit_code: 1,
+        }
+        .into());
+    }
     let output = match miss
         .policy
         .check(&artifacts_json, &context_json, &base_scope.scope)
@@ -464,6 +479,7 @@ struct ProjectCheckOptions {
     base_packs: Vec<PathBuf>,
     app_root: Option<Arc<TrustedDir>>,
     manifest_hash: Option<String>,
+    relationship_reachability: Option<super::relationship_reachability::Policy>,
 }
 
 fn read_project_options(
@@ -497,6 +513,8 @@ fn read_project_options(
         &manifest_display,
     )?);
     let base_packs = base_packs::parse_manifest_base_packs(&parsed, &manifest_display)?;
+    let relationship_reachability =
+        super::relationship_reachability::Policy::from_manifest(&parsed)?;
     Ok(ProjectCheckOptions {
         scope,
         anchoring,
@@ -504,6 +522,7 @@ fn read_project_options(
         base_packs,
         app_root: Some(root_arc),
         manifest_hash: cache::json_key(&raw),
+        relationship_reachability,
     })
 }
 

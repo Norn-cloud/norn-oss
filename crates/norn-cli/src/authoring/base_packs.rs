@@ -270,8 +270,22 @@ pub(crate) fn read_manifest_check_options_from_dir(
     app_root: &TrustedDir,
     budget: &mut InvocationBudget,
 ) -> Result<(Vec<PathBuf>, bool), String> {
+    read_check_manifest(app_root, budget).map(|(packs, strict, _)| (packs, strict))
+}
+
+pub(super) fn read_check_manifest(
+    app_root: &TrustedDir,
+    budget: &mut InvocationBudget,
+) -> Result<
+    (
+        Vec<PathBuf>,
+        bool,
+        Option<super::relationship_reachability::Policy>,
+    ),
+    String,
+> {
     let Some(raw) = app_root.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), false, None));
     };
     let manifest_display = app_root.display_path().join("norn.json");
     let parsed: Value = serde_json::from_str(&raw)
@@ -282,6 +296,7 @@ pub(crate) fn read_manifest_check_options_from_dir(
     Ok((
         expand_foundation_base(foundation, &base_packs),
         strict_anchoring,
+        super::relationship_reachability::Policy::from_manifest(&parsed)?,
     ))
 }
 

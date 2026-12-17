@@ -3,6 +3,7 @@ mod check_artifacts;
 mod compile_scope;
 mod fmt;
 mod fs_io;
+mod relationship_reachability;
 #[cfg(test)]
 mod security_tests;
 #[cfg(test)]
@@ -835,15 +836,14 @@ pub(crate) fn execute_check_source_run(
     };
 
     let mut budget = InvocationBudget::new();
-    let (manifest_base_packs, manifest_strict_anchoring) = match app_root.as_ref() {
-        Some(matched) => match base_packs::read_manifest_check_options_from_dir(
-            matched.as_dir(start_dir),
-            &mut budget,
-        ) {
-            Ok(options) => options,
-            Err(err) => return CommandOutput::usage_or_io_error(&err).into(),
-        },
-        None => (Vec::new(), false),
+    let (manifest_base_packs, manifest_strict_anchoring, reachability) = match app_root.as_ref() {
+        Some(matched) => {
+            match base_packs::read_check_manifest(matched.as_dir(start_dir), &mut budget) {
+                Ok(options) => options,
+                Err(err) => return CommandOutput::usage_or_io_error(&err).into(),
+            }
+        }
+        None => (Vec::new(), false, None),
     };
     let (resolved_org, resolved_env, manifest) =
         match resolve_check_source_scope(&target, app_root.as_ref(), req, &mut budget) {
@@ -900,6 +900,11 @@ pub(crate) fn execute_check_source_run(
         Err(failure) => return failure.into_output().into(),
     };
 
+    if let Some(policy) = reachability
+        && let Err(error) = policy.check(&artifacts_json, &context_json)
+    {
+        return CommandOutput::usage_or_io_error(&error).into();
+    }
     let effective_policy = policy.with_manifest(manifest_strict_anchoring);
     base_packs::run_checked_with_context(
         &effective_policy,
