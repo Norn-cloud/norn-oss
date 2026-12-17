@@ -224,6 +224,22 @@ fn cached_admitted_rules<X>(
     Ok(admitted)
 }
 
+pub fn replay_action<H>(
+    host: &mut H,
+    catalog: &TypeCatalog<'_>,
+    call: &ActionCall<'_>,
+    authorizer: &dyn ActionAuthorizer,
+) -> Result<ActionOutcome, ActionRefusal<H::Error>>
+where
+    H: CellHost + ?Sized,
+    H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
+{
+    let mut captured = None;
+    commit_v2_action(host, catalog, call, authorizer, Some(&mut captured), None)
+}
+
 pub(super) fn commit_v2_action<H>(
     host: &mut H,
     catalog: &TypeCatalog<'_>,

@@ -359,9 +359,11 @@ export class ForecastHistory {
     return events
   }
 
-  async append(event: ForecastHistoryEvent): Promise<ReadonlyArray<ForecastHistoryEvent>> {
+  async append(event: ForecastHistoryEvent, signal?: AbortSignal): Promise<ReadonlyArray<ForecastHistoryEvent>> {
+    signal?.throwIfAborted()
     validateEvent(event)
     let existing = await this.read()
+    signal?.throwIfAborted()
     let next = appendForecastHistory(existing, event)
     if (next === existing) return existing
     const eventId = event.kind === "forecast" ? event.forecast.id : event.outcome.id
@@ -373,6 +375,7 @@ export class ForecastHistory {
       const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv,
         additionalData: textEncoder.encode(`${canonicalScope(this.scope)}\u0000${id}\u0000${expectedSequence + 1}`) },
       this.encryptionKey, textEncoder.encode(canonicalEvent(event)))
+      signal?.throwIfAborted()
       const sequence = await this.backend.append({ namespace, id, iv: iv.buffer, ciphertext }, expectedSequence)
       if (sequence !== null) return next
       existing = await this.read()

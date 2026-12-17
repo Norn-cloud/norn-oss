@@ -23,12 +23,17 @@ interface PanelElement {
   disabled: boolean
   id: string
   setAttribute(name: string, value: string): void
+  getAttribute(name: string): string | null
+  contains(node: PanelElement): boolean
+  focus(): void
+  querySelector(selector: string): PanelElement | null
   append(...nodes: PanelElement[]): void
   replaceChildren(...nodes: PanelElement[]): void
   addEventListener(name: string, listener: () => void): void
 }
 
 interface PanelDocument {
+  activeElement: PanelElement | null
   createElement(tag: string): PanelElement
 }
 
@@ -50,9 +55,12 @@ function render<Row, Id extends string, In, Out>(
   titleId: string,
   history: ForecastHistoryReport | null,
   archiveFailed: boolean,
+  recovery: { readonly index: number; readonly state: Extract<ActionHookState<In, Out, Id>, { canRun: true }> } | null,
+  recovering: boolean,
   onSelect: (index: number) => void,
   onCheck: (index: number, certificate: DecisionCertificate) => void,
   onConfirm: (index: number, state: ActionHookState<In, Out, Id>) => void,
+  onRecover: (state: Extract<ActionHookState<In, Out, Id>, { canRun: true }>) => void,
 ): void {
   const { goal } = options
   const root = options.root as PanelElement
@@ -63,11 +71,23 @@ function render<Row, Id extends string, In, Out>(
   heading.id = titleId
   section.append(heading)
   const live = text(document, "p", "Updating the capacity forecast…")
+  live.setAttribute("data-capacity-control", "status")
+  live.setAttribute("tabindex", "-1")
   live.setAttribute("role", "status")
   live.setAttribute("aria-live", "polite")
   section.append(live)
   if (submitting) section.append(text(document, "p", "Submitting first assignment…"))
   if (submitMessage !== null) section.append(text(document, "p", submitMessage))
+  if (recovery !== null) {
+    section.append(text(document, "p", "The submission outcome is unknown. Recover its receipt using the original selection before making another assignment."))
+    const recover = document.createElement("button")
+    recover.type = "button"
+    recover.setAttribute("data-capacity-control", "recover")
+    recover.textContent = recovering ? "Checking original submission…" : "Recover original submission receipt"
+    recover.disabled = recovering
+    recover.addEventListener("click", () => onRecover(recovery.state))
+    section.append(recover)
+  }
 
   if (result === null) {
     root.replaceChildren(section)
@@ -121,8 +141,9 @@ function render<Row, Id extends string, In, Out>(
     const item = document.createElement("li")
     const button = document.createElement("button")
     button.type = "button"
+    button.setAttribute("data-capacity-control", `schedule-${alternative.index}`)
     button.setAttribute("aria-pressed", String(selected === alternative.index))
-    button.disabled = submitting
+    button.disabled = submitting || recovery !== null
     button.textContent = `Select schedule ${alternative.index + 1} · ${goal.alternatives[alternative.index]?.join(", ") ?? "unavailable"} units. Cost ${alternative.cost} · changes ${alternative.changes} · covered ${alternative.coveredPaths} of ${forecast.paths.length} historical paths · worst shortfall ${alternative.worstShortfall}`
     const branch = goal.recourse?.[alternative.index]
     if (branch) item.append(text(document, "p", `If step ${branch.after} reaches ${branch.atLeast}, switch to ${branch.units.slice(branch.after).join(", ")} units for the remaining steps.`))
@@ -139,6 +160,7 @@ function render<Row, Id extends string, In, Out>(
   if (selected !== null && checked === null && targetMatches) {
     const button = document.createElement("button")
     button.type = "button"
+    button.setAttribute("data-capacity-control", `check-${selected}`)
     button.textContent = "Check selected schedule"
     button.addEventListener("click", () => onCheck(selected, certificate))
     section.append(button)
@@ -153,6 +175,7 @@ function render<Row, Id extends string, In, Out>(
       section.append(text(document, "p", "Action preflight passed. Review the first scheduled assignment before confirming."))
       const button = document.createElement("button")
       button.type = "button"
+      button.setAttribute("data-capacity-control", `submit-${selected}`)
       button.textContent = submitting ? "Submitting first assignment…" : "Confirm and submit first assignment"
       button.disabled = submitting
       button.addEventListener("click", () => {
@@ -173,12 +196,19 @@ export function mountCapacityDecisionPanel<Row, Id extends string, In, Out>(
   let history: ForecastHistoryReport | null = null
   let archiveFailed = false
   let submitting = false
+  let recovery: { readonly index: number; readonly state: Extract<ActionHookState<In, Out, Id>, { canRun: true }> } | null = null
+  let recovering = false
   let preflightToken = 0
   let submitMessage: string | null = null
   let active = true
   const titleId = `norn-capacity-title-${nextTitleId++}`
   const draw = () => {
-    if (active) render(options, current, selected, checked, submitting, submitMessage, titleId, history, archiveFailed,
+    if (active) {
+      const root = options.root as PanelElement
+      const currentFocus = root.ownerDocument.activeElement
+      const focused = currentFocus && root.contains(currentFocus) ? currentFocus.getAttribute("data-capacity-control") : null
+      render(options, current, selected, checked, submitting, submitMessage, titleId, history, archiveFailed,
+      recovery, recovering,
       index => { preflightToken++; selected = index; checked = null; submitMessage = null; draw() },
       (index, certificate) => {
         const token = ++preflightToken
@@ -209,18 +239,69 @@ export function mountCapacityDecisionPanel<Row, Id extends string, In, Out>(
             checked = null
             selected = null
           }
-          submitMessage = result.ok ? `Submitted. Receipt ${result.receiptHash}.` : `Submission stopped (${result.refusal.code}).`
+          if (result.ok) {
+            recovery = null
+            submitMessage = `Submitted. Receipt ${result.receiptHash}.`
+          } else if (result.refusal.code === "norn.submit.unknown") {
+            recovery = { index, state }
+            submitMessage = "The submission outcome is unknown. Recover its receipt before trying another assignment."
+          } else {
+            submitMessage = `Submission stopped (${result.refusal.code}).`
+          }
           options.onSubmit?.(result)
           draw()
         }, () => {
           if (!active) return
           submitting = false
+          recovery = { index, state }
           submitMessage = "Submission outcome is unknown. Check the action receipt before retrying."
           draw()
         })
+      },
+      state => {
+        if (!active || recovering || state.recoverReceipt === undefined) return
+        recovering = true
+        draw()
+        void state.recoverReceipt().then(result => {
+          if (!active) return
+          recovering = false
+          if (result.ok) {
+            recovery = null
+            submitMessage = `Recovered submission receipt ${result.receiptHash}.`
+          } else {
+            submitMessage = `Receipt recovery is still unresolved (${result.refusal.code}). Retry the original receipt check.`
+          }
+          options.onSubmit?.(result)
+          draw()
+        }, () => {
+          if (!active) return
+          recovering = false
+          submitMessage = "Receipt recovery is unavailable. Retry the original receipt check."
+          draw()
+        })
       })
+      if (focused != null) {
+        const focusedIndex = /^(?:schedule|check|submit)-(\d+)$/u.exec(focused)?.[1]
+        let fallback = focused
+        if (focused.startsWith("schedule-") && focusedIndex !== undefined) fallback = "check-" + focusedIndex
+        else if (focused.startsWith("check-") && focusedIndex !== undefined) {
+          fallback = checked?.canRun ? "submit-" + focusedIndex : focused
+        } else if (focused.startsWith("submit-")) fallback = recovery === null ? "status" : "recover"
+        else if (focused === "recover" && recovery === null) fallback = "status"
+        const find = (key: string) => root.querySelector('[data-capacity-control="' + key + '"]')
+        const next = find(fallback) ?? find(focused)
+        if (next && !next.disabled) next.focus()
+        else find("status")?.focus()
+      }
+    }
   }
   const receive = (result: DecisionResult, report: ForecastHistoryReport | null = null, failed = false) => {
+    if (result === current) {
+      history = report
+      archiveFailed = failed
+      draw()
+      return
+    }
     preflightToken++
     history = report
     archiveFailed = failed

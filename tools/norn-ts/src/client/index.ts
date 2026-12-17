@@ -300,8 +300,13 @@ export function hostedTransport(base: string, send: Send = (url, init) => fetch(
     }
     return mint<A>(answer)
   }))
+  const hosted = transportFor({ baseUrl: base, fetch: (url, init) => send(url, init) }, {})
   return {
-    ...transportFor({ baseUrl: base, fetch: (url, init) => send(url, init) }, {}),
+    ...hosted,
+    submit: async (actionId, body, options) => {
+      const result = await hosted.submit(actionId, body, options)
+      return result.ok ? { ...result, status: "committed" as const } : result
+    },
     authorize: (actionId, body) => post<CapabilityToken>(route(actionId, "/capability"), body),
   }
 }
@@ -511,9 +516,9 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
   const notify = (): void => {
     for (const listener of listeners) listener()
   }
-  let latestDecision: symbol | undefined
+  const planning = new Map<string, symbol>()
   const clearChecks = (): void => {
-    latestDecision = undefined
+    planning.clear()
     checks.clear()
     calls.clear()
     latest.clear()
@@ -522,6 +527,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
   const invalidate = (scope: InvalidateScope = {}): void => {
     if (scope.actionId === undefined || scope.objectType !== undefined) clearChecks()
     else {
+      planning.delete(scope.actionId)
       latest.delete(scope.actionId)
       for (const key of checks.keys()) if (key.startsWith(`${scope.actionId}\u0000`)) checks.delete(key)
       for (const [key, entry] of calls) if (entry.actionId === scope.actionId) calls.delete(key)
@@ -562,6 +568,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
     selection?: CapacitySelection,
   ): ActionHookState<In, Out, Id> => {
     const keys = new Map<string, string>()
+    let recoveryKey: string | null = null
     const preview = mint<ActionHookState<In, Out, Id>["optimisticPreview"]>(local?.optimisticPreview ?? null)
     const submitWire = (body: string, requestedKey?: string): Promise<SubmitResult<Out>> => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<SubmitResult<Out>> {
         if (body !== checkedBody) return { ok: false, status: "refused", refusal: stale() }
@@ -577,8 +584,9 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
           selection === undefined ? transport.submit(action.actionId, wireBody, { idempotencyKey }) :
             transport.applyCapacity!(action.actionId, wireBody, { idempotencyKey }, selection)))
         const result = Option.isSome(submitted) ? mint<SubmitResult<Out>>(submitted.value) : null
-        if (result === null) {
-          const unknown = clientRefusal("norn.submit.unknown", UNKNOWN, "internal")
+        if (result === null || (!result.ok && result.refusal.code === "norn.submit.unknown")) {
+          if (selection) recoveryKey = idempotencyKey
+          const unknown = result?.refusal ?? clientRefusal("norn.submit.unknown", UNKNOWN, "internal")
           if (local !== null && checks.get(key) === ticket) settleAction(key, action.actionId, state, { status: "unknown", idempotencyKey, message: UNKNOWN })
           return { ok: false, status: "refused", refusal: unknown }
         }
@@ -587,7 +595,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
           if (result.ok) {
             objects.clear()
             clearChecks()
-          } else if (result.refusal.code !== "norn.submit.unknown") checks.delete(key)
+          } else checks.delete(key)
           settleAction(
             key,
             action.actionId,
@@ -597,7 +605,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
               : { status: "refused", refusal: result.refusal },
           )
         } else if (result.ok) invalidate()
-        else if (checks.get(key) === ticket && result.refusal.code !== "norn.submit.unknown") {
+        else if (checks.get(key) === ticket) {
           checks.delete(key)
           calls.set(key, { actionId: action.actionId, state: blocked(result.refusal) })
           notify()
@@ -608,8 +616,21 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       canRun: true,
       refusal: null,
       proof: mint<RunProof<Id>>({ run: action.actionId }),
+      ...(selection === undefined ? {} : {
+        recoverReceipt: async (): Promise<SubmitResult<Out>> => {
+          const idempotencyKey = recoveryKey
+          if (!idempotencyKey || !checkedBody || !transport.applyCapacity) return { ok: false, status: "refused", refusal: stale() }
+          const recovered = await transport.applyCapacity(action.actionId, JSON.parse(checkedBody), { idempotencyKey },
+            { ...selection, recoverOnly: true })
+          if (recovered.ok) {
+            recoveryKey = null
+            invalidate()
+          }
+          return mint<SubmitResult<Out>>(recovered)
+        },
+      }),
       submit: (input, proof, submitOptions) => Effect.runPromise(Effect.suspend(() => {
-        if (checks.get(key) !== ticket || proof !== state.proof) return Effect.succeed<SubmitResult<Out>>({ ok: false, status: "refused", refusal: stale() })
+        if (recoveryKey !== null || checks.get(key) !== ticket || proof !== state.proof) return Effect.succeed<SubmitResult<Out>>({ ok: false, status: "refused", refusal: stale() })
         const encoded = action.encode(input)
         if (!encoded.ok) return Effect.succeed<SubmitResult<Out>>({ ok: false, status: "refused", refusal: invalidInput(encoded) })
         return Effect.promise(() => submitWire(canonical(encoded.value), submitOptions?.idempotencyKey))
@@ -619,12 +640,12 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       optimisticPreview: preview,
       settlement: null,
     }
-    frozenSubmitters.set(state, submitWire)
+    if (!selection) frozenSubmitters.set(state, submitWire)
     return state
   }
   const check = <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In, selection?: CapacitySelection): Promise<ActionHookState<In, Out, Id>> => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<ActionHookState<In, Out, Id>> {
       if (action.reviewSubject !== undefined) return blocked<In, Out, Id>(reviewRequired())
-      const key = callKey(action, call)
+      const key = selection === undefined ? callKey(action, call) : action.actionId + "\u0000capacity"
       const ticket = Symbol()
       checks.set(key, ticket)
       calls.delete(key)
@@ -642,6 +663,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
             }))
       if (checks.get(key) !== ticket) return blocked<In, Out, Id>(stale())
       const state: ActionHookState<In, Out, Id> = verdict.ok ? runnable(action, key, ticket, checkedBody, checkedKey, local, selection) : blocked(verdict.refusal, local)
+      if (selection !== undefined) return state
       calls.set(key, { actionId: action.actionId, state })
       latest.set(action.actionId, key)
       notify()
@@ -697,7 +719,8 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       update({ status: "error", row: null, error: "Live reads are unavailable on this transport." })
       return () => { active = false }
     }
-    update({ status: "loading", row: null, error: null })
+    const loading: ObjectState<Row> = { status: "loading", row: null, error: null }
+    update(loading)
     const stop = transport.watch(decoder.objectType, id, raw => {
       const envelope = decodeEnvelope(raw, decoder.objectType, id)
       if (!envelope || envelope.objectType !== decoder.objectType || envelope.id !== id ||
@@ -711,6 +734,10 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       if (!active) return
       active = false
       stop()
+      if (objects.get(key)?.state === loading) {
+        objects.delete(key)
+        notify()
+      }
     }
   }
   const useNornObject = <T extends string, Row>(decoder: ObjectDecoder<T, Row>, id: ObjectId<T>): ObjectState<Row> => {
@@ -787,12 +814,12 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       notify()
     }),
     checkCapacity: (view, goal, certificate, index, action, call, input) => Effect.runPromise(Effect.gen(function* () {
-      invalidate({ actionId: action.actionId })
+      checks.delete(action.actionId + "\u0000capacity")
       const ticket = Symbol()
-      latestDecision = ticket
+      planning.set(action.actionId, ticket)
       const requested = canonical(goal)
       const current = yield* Effect.promise(() => planCapacity(transport, view, goal))
-      if (latestDecision !== ticket || canonical(goal) !== requested) return blocked(stale())
+      if (planning.get(action.actionId) !== ticket || canonical(goal) !== requested) return blocked(stale())
       if (!current.ok) return blocked(current.refusal)
       const { forecast, snapshotVersion } = current.certificate
       const encoded = action.encode(call)

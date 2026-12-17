@@ -91,6 +91,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
     )?;
     preflight_marking_definition_changes(previous_model, candidate)?;
     preflight_reveal_policy_changes(previous_model, candidate, prev_set, cand_set)?;
+    super::preflight_new_evidence_values(engine, previous_model, candidate, prev_set, cand_set)?;
     let version = actual_version
         .unwrap_or(0)
         .checked_add(1)

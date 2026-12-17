@@ -16,7 +16,7 @@ const seriesEvents = (events: ReadonlyArray<ForecastHistoryEvent>, series: strin
   return events.filter(event => forecasts.has(event.kind === "forecast" ? event.forecast.id : event.outcome.forecastId))
 }
 
-export function recordCapacity(history: ForecastHistory, certificate: DecisionCertificate): Promise<ForecastHistoryReport> {
+export function recordCapacity(history: ForecastHistory, certificate: DecisionCertificate, signal?: AbortSignal): Promise<ForecastHistoryReport> {
   return Effect.runPromise(Effect.gen(function* () {
     const { forecast, actor, scope, snapshotVersion, seriesId } = certificate
     const recordedAt = Number(snapshotVersion)
@@ -24,12 +24,13 @@ export function recordCapacity(history: ForecastHistory, certificate: DecisionCe
         !Number.isSafeInteger(recordedAt) || recordedAt < 0 || !/^[0-9a-f]{64}$/u.test(seriesId))
       return yield* Effect.fail(new Error("Cannot record this forecast in the current history scope"))
     const read = yield* Effect.tryPromise(() => history.read())
+    if (signal?.aborted) return yield* Effect.fail(new Error("Forecast tracking stopped"))
     const prior = seriesEvents(read, seriesId)
     if (prior.some(e => e.recordedAt > recordedAt || (e.kind === "forecast" && e.forecast.issuedAt > forecast.through)))
       return yield* Effect.fail(new Error("The capacity snapshot is older than its history"))
     const observations = forecast.paths.flat()
     const first = forecast.through - observations.length + 1
-    const append = (event: ForecastHistoryEvent) => Effect.tryPromise(() => history.append(event))
+    const append = (event: ForecastHistoryEvent) => Effect.tryPromise(() => history.append(event, signal))
     const revisions = new Map<string, string>()
     const last = new Map<string, number>()
     for (const e of prior) {
@@ -72,27 +73,25 @@ export function trackCapacity<Row>(
   client: NornClient, view: ViewRead<string, Row>, goal: CapacityGoal<NoInfer<Row>>, history: ForecastHistory,
   receive: (result: DecisionResult, report: ForecastHistoryReport | null, archiveFailed: boolean) => void,
 ): () => void {
-  let disposed = false
+  const tracking = new AbortController()
   let generation = 0
   let queue = Promise.resolve()
   const stop = client.watchCapacity(view, goal, result => {
-    if (disposed) return
+    if (tracking.signal.aborted) return
     const revision = ++generation
-    if (!result.ok || result.certificate.forecast === null) {
-      receive(result, null, false)
-      return
-    }
+    receive(result, null, false)
+    if (!result.ok || result.certificate.forecast === null || generation !== revision) return
     const before = queue
     queue = Effect.runPromise(Effect.gen(function* () {
       yield* Effect.promise(() => before)
-      if (disposed) return
-      const score = yield* Effect.result(Effect.tryPromise(() => recordCapacity(history, result.certificate)))
+      if (tracking.signal.aborted) return
+      const score = yield* Effect.result(Effect.tryPromise(() => recordCapacity(history, result.certificate, tracking.signal)))
       if (generation === revision) receive(result, Result.isSuccess(score) ? score.success : null, Result.isFailure(score))
     }))
   })
   return () => {
-    if (disposed) return
-    disposed = true
+    if (tracking.signal.aborted) return
+    tracking.abort()
     generation++
     stop()
   }

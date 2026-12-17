@@ -1,13 +1,17 @@
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pandas as pd
 
 from norn_regression.study import RegressionStudy
+from norn_regression.suite import Check
 
 
 RECEIPT = "sha256:" + "1" * 64
+
+
+def diagnostic(status):
+    return Check("normality", "Jarque-Bera", "residuals", status, "n/a", None, "", "", "")
 
 
 class Fixture:
@@ -58,11 +62,11 @@ class StudyTest(unittest.TestCase):
         self.study.preregister(self.cell, "study", "owner")
         self.assertEqual(self.cell.calls[0], self.cell.calls[1])
         for status in ("warn", "fail", "not_applicable"):
-            suite.return_value = ([SimpleNamespace(status=status)], {"n": 1})
+            suite.return_value = ([diagnostic(status)], {"n": 1})
             with self.assertRaises(ValueError):
                 self.study.evaluate(self.cell, "study", RECEIPT)
         self.assertEqual(len(self.cell.calls), 2)
-        suite.return_value = ([SimpleNamespace(status="pass")], {"n": 1})
+        suite.return_value = ([diagnostic("pass")], {"n": 1})
         self.study.evaluate(self.cell, "study", RECEIPT)
         self.assertEqual(suite.call_args.args[0].id.tolist(), ["a"])
         self.assertEqual(self.cell.calls[-1][:2], ("analytics.study.evaluate", {"id": "study", "receipt": RECEIPT}))
@@ -73,7 +77,7 @@ class StudyTest(unittest.TestCase):
 
     @patch("norn_regression.study.assumption_suite")
     def test_publication_requires_current_population_and_stored_evaluation(self, suite):
-        suite.return_value = ([SimpleNamespace(status="pass")], {"n": 1})
+        suite.return_value = ([diagnostic("pass")], {"n": 1})
         self.study.preregister(self.cell, "study", "owner")
         with self.assertRaises(ValueError):
             self.study.publish(self.cell, "study", RECEIPT)

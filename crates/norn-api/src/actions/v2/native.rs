@@ -259,7 +259,25 @@ pub(crate) fn run<E: SqlEngine>(
 ) -> Result<Option<ActionReceipt>, Refusal> {
     let subject = verified_subject(host, actor)?;
     let msg = request(action_id, body, preview)?;
-    execute(host, subject, msg, now, preview, version, None)
+    execute(
+        host,
+        subject,
+        msg,
+        now,
+        if preview {
+            Execution::Preview
+        } else {
+            Execution::Commit
+        },
+        version,
+        None,
+    )
+}
+
+enum Execution {
+    Preview,
+    Replay,
+    Commit,
 }
 
 type Snapshot = (u64, Option<(u64, u64)>);
@@ -269,14 +287,14 @@ fn execute<E: SqlEngine>(
     subject: String,
     msg: ActionMsg,
     now: u64,
-    preview: bool,
+    mode: Execution,
     version: Option<u64>,
     expected: Option<Snapshot>,
 ) -> Result<Option<ActionReceipt>, Refusal> {
     let name = msg.action_id.clone();
     let action_id = name.as_str();
-    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
     let _epoch = host.definition_read()?;
+    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
     let mut cell = host.cell()?;
     if let Some(snapshot) = expected
         && (mount.pinned.is_some()
@@ -297,7 +315,7 @@ fn execute<E: SqlEngine>(
         )
     })?;
     let call = build_call(host, artifact, action, msg, subject, now);
-    if !preview {
+    if matches!(mode, Execution::Commit) {
         cell.advance_to(call.turn.now);
     }
     let model = cell.owner().model().clone();
@@ -310,13 +328,16 @@ fn execute<E: SqlEngine>(
         Some(&retained.policy),
     );
     let result = cell
-        .with_definitions_version(retained.version, |cell| {
-            if preview {
+        .with_definitions_version(retained.version, |cell| match mode {
+            Execution::Preview => {
                 norn_kernel::action_commit::preflight_action(cell, &catalog, &call, &authority)
                     .map(|()| None)
-            } else {
-                commit_action(cell, &catalog, &call, &authority).map(Some)
             }
+            Execution::Replay => norn_kernel::action_commit::v2_exec::replay_action(
+                cell, &catalog, &call, &authority,
+            )
+            .map(Some),
+            Execution::Commit => commit_action(cell, &catalog, &call, &authority).map(Some),
         })
         .map_err(Refusal::host)?
         .map_err(|err| {

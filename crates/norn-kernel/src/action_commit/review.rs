@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::provenance::FactRef;
 use norn_ir::v2::claims::BindingMode;
-use norn_ir::v2::owa::{OpenWorldFrontier, OwaClaim, OwaClaimGraph};
+use norn_ir::v2::owa::{OpenWorldFrontier, OwaClaim, OwaClaimGraph, OwaEdgeKind};
 use norn_ir::v2::review::{KeySource, ReviewMapping};
 use norn_ir::{MarkingId, ObjectTypeName, PropertyId, RuntimeValue, SliceReadPolicy};
 use serde::Serialize;
@@ -178,6 +178,12 @@ fn checked_history(
             return Err(Finding::InvalidEvidence);
         }
     }
+    let superseded = graph.superseded_claim_ids();
+    if graph.edges.iter().any(|edge| {
+        edge.kind == OwaEdgeKind::Supersedes && !superseded.contains(edge.to_claim_id.as_str())
+    }) {
+        return Err(Finding::InvalidEvidence);
+    }
     let mut rows: Vec<_> = claims.into_values().cloned().collect();
     rows.sort_by_key(|row| {
         norn_expr::temporal::timestamp_ordering_key(row.recorded_at.as_str()).ok()
@@ -186,6 +192,14 @@ fn checked_history(
         claims: rows,
         edges: graph.edges.clone(),
     })
+}
+
+pub fn validate_evidence_value(
+    value: &RuntimeValue,
+    subject_id: &str,
+    subject_type: &ObjectTypeName,
+) -> Result<(), Finding> {
+    checked_history(&decode_graph_value(value)?, subject_id, subject_type).map(|_| ())
 }
 
 fn unique<'a>(
@@ -738,10 +752,11 @@ pub fn evidence_fields(artifacts: &[norn_ir::ArtifactEnvelope]) -> Result<Eviden
 }
 
 fn decode_graph(row: &JsonObject, property: &PropertyId) -> Result<OwaClaimGraph, Finding> {
-    let text = row
-        .get(property.as_str())
-        .and_then(RuntimeValue::as_str)
-        .ok_or(Finding::InvalidEvidence)?;
+    decode_graph_value(row.get(property.as_str()).ok_or(Finding::InvalidEvidence)?)
+}
+
+fn decode_graph_value(value: &RuntimeValue) -> Result<OwaClaimGraph, Finding> {
+    let text = value.as_str().ok_or(Finding::InvalidEvidence)?;
     let encoded = RuntimeValue::from_json_text(text).map_err(|_error| Finding::InvalidEvidence)?;
     norn_ir::runtime::decode(&encoded).map_err(|_error| Finding::InvalidEvidence)
 }
@@ -816,4 +831,60 @@ pub(super) fn check_delete<X>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod history_validation_tests {
+    use super::{Finding, checked_history};
+    use norn_ir::ObjectTypeName;
+    use norn_ir::RuntimeValue;
+    use norn_ir::provenance::{SourceRecordRef, UtcTimestamp};
+    use norn_ir::v2::owa::{OwaClaim, OwaClaimGraph, OwaEdge, OwaEdgeKind};
+
+    fn claim(claim_id: &str, recorded_at: &str) -> OwaClaim {
+        OwaClaim {
+            claim_id: claim_id.to_owned(),
+            subject_type: "example.Scan".to_owned(),
+            subject_id: "scan-1".to_owned(),
+            predicate: "amount".to_owned(),
+            value: RuntimeValue::String("720.00".to_owned()),
+            occurred_on: UtcTimestamp("2026-01-01T10:00:00Z".to_owned()),
+            recorded_at: UtcTimestamp(recorded_at.to_owned()),
+            evidence_digest: format!("digest-{claim_id}"),
+            source_ref: SourceRecordRef::new("ocr", format!("page-{claim_id}")),
+            confidence_bps: 8_000,
+        }
+    }
+
+    fn edge(from: &str, to: &str) -> OwaEdge {
+        OwaEdge {
+            from_claim_id: from.to_owned(),
+            to_claim_id: to.to_owned(),
+            kind: OwaEdgeKind::Supersedes,
+            rationale: None,
+            recorded_at: None,
+        }
+    }
+
+    #[test]
+    fn history_rejects_supersession_cycles_and_accepts_acyclic_corrections() {
+        let subject = ObjectTypeName("example.Scan".to_owned());
+        let cyclic = OwaClaimGraph {
+            claims: vec![
+                claim("first", "2026-01-01T10:01:00Z"),
+                claim("second", "2026-01-01T10:02:00Z"),
+            ],
+            edges: vec![edge("second", "first"), edge("first", "second")],
+        };
+        assert_eq!(
+            checked_history(&cyclic, "scan-1", &subject),
+            Err(Finding::InvalidEvidence)
+        );
+
+        let acyclic = OwaClaimGraph {
+            claims: cyclic.claims,
+            edges: vec![edge("second", "first")],
+        };
+        assert!(checked_history(&acyclic, "scan-1", &subject).is_ok());
+    }
 }

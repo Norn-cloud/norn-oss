@@ -155,6 +155,7 @@ test("live certificates score each origin once and preserve what was known befor
   await assert.rejects(recordCapacity(history, { ...next, actor: "different" }))
 
   const queued = certificate(7, "24", 10)
+  let published = 0
   let reads = 0
   const archive = Object.assign(new ForecastHistory(await identity(), new MemoryBackend()), {
     read: async () => { reads++; return [] },
@@ -164,8 +165,27 @@ test("live certificates score each origin once and preserve what was known befor
       receive({ ok: true, certificate: queued })
       return () => {}
     },
-  } as never, {} as never, {} as never, archive, () => assert.fail("disposed listener"))
+  } as never, {} as never, {} as never, archive, (result, report) => {
+    assert(result.ok && result.certificate === queued)
+    assert.equal(report, null)
+    published++
+  })
+  assert.equal(published, 1)
   stop()
   await new Promise<void>(resolve => setTimeout(resolve, 0))
   assert.equal(reads, 0)
+  assert.equal(published, 1)
+
+  const waiting = Promise.withResolvers<ReadonlyArray<ForecastHistoryEvent>>()
+  const entered = Promise.withResolvers<void>()
+  const controller = new AbortController()
+  const delayed = Object.assign(new ForecastHistory(await identity(), new MemoryBackend()), {
+    read: () => { entered.resolve(); return waiting.promise },
+  })
+  const saving = recordCapacity(delayed, queued, controller.signal)
+  await entered.promise
+  controller.abort()
+  waiting.resolve([])
+  await assert.rejects(saving, /tracking stopped/)
+
 })

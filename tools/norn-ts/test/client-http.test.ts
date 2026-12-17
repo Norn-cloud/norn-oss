@@ -203,6 +203,11 @@ test("live reads invalidate outstanding checks and never retain a refused snapsh
   receive(row)
   assert.equal(read().status, "withheld")
   assert.equal(stopped, 1)
+  const loaded = Promise.withResolvers<void>()
+  const fallback = createNornClient({ ...transport, watch: () => () => {}, load: async () => { loaded.resolve(); return row } })
+  fallback.watchObject(Count, id)()
+  fallback.useNornObject(Count, id)
+  await loaded.promise
 })
 
 test("invalidating a pending host check prevents a late grant", async () => {
@@ -268,6 +273,30 @@ test("capacity plans re-read governed evidence and preflight only the selected i
     goal, certificateId: certificate.certificateId, index: 1, viewId: view.viewId,
     call: { ...call, actionId: action.actionId, idempotencyKey: "c1" },
   })
+  const ordinary = host([[200, { ok: true }], [200, certificate], [200, { ok: true }], [200, receipt]])
+  assert((await ordinary.client.check(action, call)).canRun)
+  const intent = ordinary.client.prepare(action, call)
+  assert(intent.ok)
+  assert((await ordinary.client.checkCapacity(view, goal, plan.certificate, 1, action, call, "units")).canRun)
+  assert((await ordinary.client.submit(action, intent.intent.intentId, call)).ok)
+  assert.equal(ordinary.sent[3]?.url.pathname, "/v2/actions/demo.staff")
+  const planning = Promise.withResolvers<unknown>()
+  const started = Promise.withResolvers<void>()
+  const interruptedPlan = createNornClient({ ...ordinary.transport, decision: () => { started.resolve(); return planning.promise } })
+  const checking = interruptedPlan.checkCapacity(view, goal, plan.certificate, 1, action, call, "units")
+  await started.promise
+  interruptedPlan.invalidate({ actionId: action.actionId })
+  planning.resolve(certificate)
+  assert.equal((await checking).canRun, false)
+  assert.equal(ordinary.sent.length, 4)
+  const lost = host([[200, certificate], [200, { ok: true }], [200, null], [200, receipt]])
+  const pending = await lost.client.checkCapacity(view, goal, plan.certificate, 1, action, call, "units")
+  assert(pending.canRun && pending.recoverReceipt)
+  const unknown = await pending.submit(call, pending.proof)
+  assert(!unknown.ok && unknown.refusal.code === "norn.submit.unknown")
+  lost.client.invalidate()
+  assert((await pending.recoverReceipt()).ok)
+  assert.deepEqual(lost.sent[3]?.body, { ...bound.sent[2]?.body as object, recoverOnly: true })
   let changed = () => {}
   let disconnect = () => {}
   let stopped = 0

@@ -4,6 +4,7 @@ import type { CapabilityToken } from "./local-cell.ts"
 import { clientRefusal, decodePending, decodeRefusal, field, isRecord } from "./wire.ts"
 
 export type CapacitySelection = {
+  readonly recoverOnly?: boolean
   readonly viewId: string
   readonly goal: unknown
   readonly certificateId: string

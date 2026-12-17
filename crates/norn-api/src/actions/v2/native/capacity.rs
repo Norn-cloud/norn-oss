@@ -17,6 +17,8 @@ struct Selection {
     certificate_id: String,
     goal: CapacityGoal,
     index: u16,
+    #[serde(default)]
+    recover_only: bool,
     call: Box<RawValue>,
 }
 
@@ -83,6 +85,34 @@ fn checked<E: SqlEngine>(
         ),
     )
     .map_err(Refusal::host)?;
+    let record_key = format!("{action}/{}", msg.idempotency_key);
+    let scope = ScopeQuery {
+        org_id: Some(host.scope().org_id.clone()),
+        environment_id: Some(host.scope().environment_id.clone()),
+    };
+    crate::view_routes::authorize_view(host, (&scope, actor), &selection.view_id, access)?;
+    let prior_version = {
+        let cell = host.cell()?;
+        let read = cell.owner().read();
+        read.version(MAIN_WORLD, norn_kernel::ACTION_CALL_TYPE, &record_key)
+            .map_err(Refusal::host)?
+    };
+    if prior_version > 0 {
+        return super::execute(
+            host,
+            subject,
+            msg,
+            now,
+            super::Execution::Replay,
+            None,
+            None,
+        );
+    }
+    if selection.recover_only {
+        return Err(Refusal::invalid(
+            "no committed capacity receipt matches this selection",
+        ));
+    }
     {
         let mount = host.hosted_v2.lock().map_err(Refusal::host)?;
         if mount.pinned.is_some() {
@@ -91,11 +121,6 @@ fn checked<E: SqlEngine>(
             ));
         }
     }
-    let record_key = format!("{action}/{}", msg.idempotency_key);
-    let scope = ScopeQuery {
-        org_id: Some(host.scope().org_id.clone()),
-        environment_id: Some(host.scope().environment_id.clone()),
-    };
     let snapshot = version_of(&host.cell()?.owner().read())?;
     let answer = crate::view_routes::query_decision(
         host,
@@ -104,15 +129,6 @@ fn checked<E: SqlEngine>(
         &serde_json::to_string(&selection.goal).map_err(Refusal::host)?,
         access,
     )?;
-    let prior_version = {
-        let cell = host.cell()?;
-        let read = cell.owner().read();
-        read.version(MAIN_WORLD, norn_kernel::ACTION_CALL_TYPE, &record_key)
-            .map_err(Refusal::host)?
-    };
-    if prior_version > 0 {
-        return super::execute(host, subject, msg, now, false, None, Some(snapshot));
-    }
     if answer.get("certificateId").and_then(Value::as_str)
         != Some(selection.certificate_id.as_str())
         || !answer
@@ -126,5 +142,13 @@ fn checked<E: SqlEngine>(
     {
         return Err(snapshot_moved());
     }
-    super::execute(host, subject, msg, now, false, None, Some(snapshot))
+    super::execute(
+        host,
+        subject,
+        msg,
+        now,
+        super::Execution::Commit,
+        None,
+        Some(snapshot),
+    )
 }

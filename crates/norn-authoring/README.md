@@ -45,6 +45,8 @@ The [synthetic allocation example](tests/fixtures/v2/dx/review.ts) stores an OWA
 
 Declare `review` on the action whose existing checks should run. Map each binding to a claim predicate or `"$subject"` and each input to one predicate. The independent object's binding determines its type. In the example the extractor provides a payment reference and amount in minor units. Only the stored payment supplies the available balance. If the proposed amount is 7,200,000 and the balance is 72,000, the payment invariant rejects the proposal.
 
+Drain or reconcile pending timers before converting their target to review-only execution. Removing a timer declaration or making its target review-only causes pending deliveries to end with a refusal. They do not automatically become review proposals.
+
 Upgrade every definition reader before installing a set containing a review mapping. Older readers can reject the entire set, including unrelated actions. Check parsing with each deployed reader and retain a compatible definition set for rollback. A rollback must preserve the evidence quarantine, including inherited mappings. Keep a compatible reader in service if an older set would drop that protection.
 
 After installing definitions and regenerating the client, call `reviewEvidence(transport, allocate, scanKey, scanVersion, definitionsVersion)` from the client package. The native endpoint accepts a versioned reference only.

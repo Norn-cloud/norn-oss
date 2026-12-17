@@ -61,6 +61,6 @@ const history = new ForecastHistory({
 }, new EncryptedIndexedDbForecastHistory())
 ```
 
-Actionable capacity plans require a live native host. On WebAssembly and pinned mounts, omit the target for read-only forecasts. Retry a lost submission response with the same selection, certificate and idempotency key. A new certificate represents a new decision.
+Actionable capacity plans require a live native host. On WebAssembly and pinned mounts, omit the target for read-only forecasts. After a lost response, use `recoverReceipt()` on the checked capacity state. It reuses the selection, certificate and idempotency key and cannot submit a new write. A new certificate represents a new decision.
 
 The client retains the first forecast for each series and closed period. Subsequent governed snapshots supply realized counts, and corrections append a new outcome. `trackCapacity` subscribes without a panel. `recordCapacity` records a single returned certificate. Business periods and snapshot versions are independent clocks. Pass both to `history.score(period, snapshotVersion)` for a historical cutoff. History is local to this browser and key. Offline periods outside the returned observation window remain missing. Clearing site data removes local history. Use the returned per-series report when a history contains several models.

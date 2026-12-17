@@ -171,7 +171,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/views/{viewId}/decision",
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        max_body_bytes: crate::actions::MAX_ACTION_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Reads,
     },

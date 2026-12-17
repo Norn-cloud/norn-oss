@@ -313,6 +313,9 @@ pub fn query_decision<E: SqlEngine>(
     body: &str,
     access: &dyn ObjectAccess,
 ) -> Result<Value, Refusal> {
+    if body.len() > crate::actions::MAX_ACTION_BODY_BYTES {
+        return Err(Refusal::invalid("capacity goal too large"));
+    }
     let goal: norn_ir::v2::decision::CapacityGoal =
         serde_json::from_str(body).map_err(|_error| Refusal::invalid("invalid capacity goal"))?;
     let actionable = goal.target.is_some();
@@ -388,22 +391,24 @@ pub fn query_decision<E: SqlEngine>(
     })
 }
 
-fn with_view<E: SqlEngine, T>(
-    host: &DevHost<E>,
+pub(crate) struct AuthorizedView<'a> {
+    _epoch: std::sync::RwLockReadGuard<'a, ()>,
+    actor: String,
+    def_version: u64,
+    index_foreign: Option<u64>,
+    index: std::sync::Arc<ViewIndex>,
+}
+
+pub(crate) fn authorize_view<'a, E: SqlEngine>(
+    host: &'a DevHost<E>,
     (scope, actor): (&ScopeQuery, Option<&str>),
     view_id: &str,
-    limit: Option<&str>,
     access: &dyn ObjectAccess,
-    project: impl FnOnce(&ViewIndex, &ViewIrV2, NornViewRows) -> Result<T, Refusal>,
-) -> Result<T, Refusal> {
+) -> Result<AuthorizedView<'a>, Refusal> {
     let actor_raw = actor.ok_or_else(crate::authz::read_denied)?;
     host.scope()
         .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
         .map_err(|_denied| crate::authz::read_denied())?;
-    let limit = limit
-        .map(str::parse::<u32>)
-        .transpose()
-        .map_err(|_bad| Refusal::invalid("limit must be a positive integer"))?;
     let initial = host.view_index()?.ok_or_else(crate::authz::read_denied)?;
     let Some((provisional_view, _)) = initial.view(view_id) else {
         let types = initial.declared_object_types();
@@ -423,10 +428,39 @@ fn with_view<E: SqlEngine, T>(
     let (def_version, index_foreign, index) = host
         .view_index_under_epoch()?
         .ok_or_else(|| not_found(view_id))?;
-    let (view, object) = index.view(view_id).ok_or_else(|| not_found(view_id))?;
+    let (view, _) = index.view(view_id).ok_or_else(|| not_found(view_id))?;
     if view.from.0 != object_type {
         return Err(crate::object_routes::snapshot_moved());
     }
+    Ok(AuthorizedView {
+        _epoch,
+        actor,
+        def_version,
+        index_foreign,
+        index,
+    })
+}
+
+fn with_view<E: SqlEngine, T>(
+    host: &DevHost<E>,
+    (scope, actor): (&ScopeQuery, Option<&str>),
+    view_id: &str,
+    limit: Option<&str>,
+    access: &dyn ObjectAccess,
+    project: impl FnOnce(&ViewIndex, &ViewIrV2, NornViewRows) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    let AuthorizedView {
+        _epoch,
+        actor,
+        def_version,
+        index_foreign,
+        index,
+    } = authorize_view(host, (scope, actor), view_id, access)?;
+    let (view, object) = index.view(view_id).ok_or_else(|| not_found(view_id))?;
+    let limit = limit
+        .map(str::parse::<u32>)
+        .transpose()
+        .map_err(|_bad| Refusal::invalid("limit must be a positive integer"))?;
     #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
     {
         let _ = (
@@ -446,7 +480,7 @@ fn with_view<E: SqlEngine, T>(
             host,
             access,
             &actor,
-            &object_type,
+            &view.from.0,
             (def_version, index_foreign, &index),
             (view, object),
             limit,

@@ -7,28 +7,40 @@ class Element {
   readonly children: Element[] = []
   readonly attributes = new Map<string, string>()
   readonly listeners = new Map<string, () => void>()
-  readonly ownerDocument: { createElement(tag: string): Element }
+  readonly ownerDocument: { activeElement: Element | null; createElement(tag: string): Element }
   textContent: string | null = null
   type = ""
   disabled = false
   id = ""
-  constructor(document: { createElement(tag: string): Element }) { this.ownerDocument = document }
+  constructor(document: { activeElement: Element | null; createElement(tag: string): Element }) { this.ownerDocument = document }
   setAttribute(name: string, value: string) { this.attributes.set(name, value) }
+  getAttribute(name: string) { return this.attributes.get(name) ?? null }
+  contains(node: Element) { return this.all().includes(node) }
+  focus() { this.ownerDocument.activeElement = this }
   append(...nodes: Element[]) { this.children.push(...nodes) }
   replaceChildren(...nodes: Element[]) { this.children.splice(0, this.children.length, ...nodes) }
   addEventListener(name: string, listener: () => void) { this.listeners.set(name, listener) }
-  click() { this.listeners.get("click")?.() }
+  click() { if (this.disabled) return; this.focus(); this.listeners.get("click")?.() }
   all(): Element[] { return [this, ...this.children.flatMap(child => child.all())] }
+  querySelector(selector: string) {
+    const key = selector.match(/^\[data-capacity-control="(.+)"\]$/u)?.[1]
+    return this.all().find(node => node.getAttribute("data-capacity-control") === key) ?? null
+  }
   text(): string { return [this.textContent ?? "", ...this.children.map(child => child.text())].join(" ") }
 }
 
 function fixture() {
-  const document = { createElement: (_tag: string) => new Element(document) }
+  const document: { activeElement: Element | null; createElement(tag: string): Element } = {
+    activeElement: null,
+    createElement: (_tag: string) => new Element(document),
+  }
   const root = new Element(document)
   const callback: { current?: (result: never) => void } = {}
   let checks = 0
   let submissions = 0
   let acknowledgments = 0
+  let recoveries = 0
+  let unknownSubmission = false
   let runCheck: () => Promise<unknown> = async () => ready
   const forecast = {
     evidenceDigest: "a".repeat(64), through: 5, paths: [[1], [1], [1], [1], [1]],
@@ -44,7 +56,13 @@ function fixture() {
   }
   const ready = {
     canRun: true, refusal: null, proof: {},
-    submit: async () => { submissions++; return { ok: true, status: "accepted", output: {}, receiptHash: "receipt-1" } },
+    recoverReceipt: async () => { recoveries++; return { ok: true, status: "accepted", output: {}, receiptHash: "receipt-recovered" } },
+    submit: async () => {
+      submissions++
+      return unknownSubmission
+        ? { ok: false, status: "refused", refusal: { code: "norn.submit.unknown", message: "unknown", category: "internal" } }
+        : { ok: true, status: "accepted", output: {}, receiptHash: "receipt-1" }
+    },
   }
   const client = {
     watchCapacity: (_view: unknown, _goal: unknown, receive: (result: never) => void) => {
@@ -69,7 +87,9 @@ function fixture() {
     makeCall: (schedule: ReadonlyArray<number>) => ({ ids: { shift: "shift-1" }, input: { units: schedule[0] } }) as never,
   })
   return { root, callback, certificate, acknowledgments: () => acknowledgments, checks: () => checks, submissions: () => submissions,
-    setCheck: (check: () => Promise<unknown>) => { runCheck = check }, stop }
+    recoveries: () => recoveries,
+    setCheck: (check: () => Promise<unknown>) => { runCheck = check },
+    setUnknownSubmission: (value: boolean) => { unknownSubmission = value }, stop }
 }
 
 function deferred<T>() {
@@ -132,5 +152,31 @@ test("capacity panel ignores preflight results from a refreshed certificate", as
   await Promise.resolve()
   assert.match(panel.root.text(), /Action preflight passed/)
   assert.doesNotMatch(panel.root.text(), /old.refusal/)
+  panel.stop()
+})
+
+test("capacity panel keeps the original intent available for receipt recovery", async () => {
+  const panel = fixture()
+  const buttons = () => panel.root.all().filter(node => node.type === "button")
+  panel.setUnknownSubmission(true)
+  const select = buttons().find(button => button.textContent?.startsWith("Select schedule"))!
+  select.click()
+  assert.equal(panel.root.ownerDocument.activeElement?.textContent, "Check selected schedule")
+  buttons().find(button => button.textContent === "Check selected schedule")?.click()
+  await Promise.resolve()
+  await Promise.resolve()
+  buttons().find(button => button.textContent === "Confirm and submit first assignment")?.click()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.match(panel.root.text(), /outcome is unknown/u)
+  assert.equal(buttons().find(button => button.textContent?.startsWith("Select schedule"))?.disabled, true)
+  panel.callback.current?.({ ok: false, refusal: { code: "decision.refreshing" } } as never)
+  const recover = buttons().find(button => button.textContent === "Recover original submission receipt")
+  assert.ok(recover)
+  recover.click()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(panel.recoveries(), 1)
+  assert.match(panel.root.text(), /Recovered submission receipt receipt-recovered/u)
   panel.stop()
 })

@@ -41,7 +41,7 @@ const viaHost: Send = (url, init) => Effect.runPromise(Effect.gen(function* () {
   }))
 const hosted = hostedTransport("https://cell.local", viaHost)
 const offline: NornTransport = hostedTransport("https://cell.local", () => Promise.reject(new Error("offline")))
-const dropped: NornTransport = { ...hosted, submit: () => Promise.reject(new Error("connection reset")) }
+const dropped: NornTransport = { ...hosted, submit: offline.submit }
 const reconcile = actionCaller<{ ids: Record<string, string>; input: { counted: string } }, unknown>(
   "treasury.reconcile_count",
   { shift: "treasury.CashShift", drawer: "treasury.CashDrawer", count: "treasury.CashCount" },

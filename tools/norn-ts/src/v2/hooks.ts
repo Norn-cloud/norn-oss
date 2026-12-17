@@ -135,6 +135,7 @@ interface HookFields<Out> {
 export type ActionHookState<In, Out, Id extends string = string> =
   | (HookFields<Out> & {
       readonly canRun: true
+      readonly recoverReceipt?: () => Promise<SubmitResult<Out>>
       readonly refusal: null
       readonly proof: RunProof<Id>
       readonly submit: (input: In, proof: RunProof<Id>, options?: SubmitOptions) => Promise<SubmitResult<Out>>
