@@ -476,6 +476,18 @@ mod tests {
             ),
             (routine.replace("recorded", "approved"), false),
             (
+                routine
+                    .replace(
+                        r#"id: "finish","#,
+                        r#"id: "finish", input: { code: Entry.properties.company_id },"#,
+                    )
+                    .replace(
+                        r#"ctx.entry.status !== "pending""#,
+                        r#"ctx.entry.status !== "pending" || ctx.input.code === "yes""#,
+                    ),
+                false,
+            ),
+            (
                 routine.replace(
                     r#"status: "recorded""#,
                     r#"status: "recorded", company_id: "other""#,
@@ -491,6 +503,13 @@ mod tests {
             let envs = serde_json::to_string(&v2::envelopes(&out, &opts)?)?;
             let (report, ok) = check_with_red_team(&envs, "{}")?;
             assert_eq!(ok, want, "{report}");
+            if want {
+                let stripped =
+                    envs.replace(norn_ir::v2::decision::DECISION_CAPABILITY, "__norn_unused");
+                assert_ne!(envs, stripped);
+                let (report, admitted) = check_with_red_team(&stripped, "{}")?;
+                assert!(!admitted && report.contains("decisionBasis"), "{report}");
+            }
             if !ok {
                 assert!(
                     report.contains("decisionBasis")
@@ -522,8 +541,27 @@ export const desk"#);
         let mut opts = EnvelopeOptions::default();
         opts.scope.insert("orgId".into(), "org_demo".into());
         opts.scope.insert("environmentId".into(), "dev".into());
+        let editing = base
+            .replace(
+                r#""pending", "approved""#,
+                r#""pending", "editing", "approved""#,
+            )
+            .replace(
+                r#"status: "pending", revision:"#,
+                r#"status: "editing", revision:"#,
+            )
+            .replacen(
+                r#"ctx.r.status !== "pending""#,
+                r#"ctx.r.status !== "pending" && ctx.r.status !== "editing""#,
+                1,
+            );
         for (src, allowed) in [
             (base.clone(), true),
+            (editing.clone(), true),
+            (
+                editing.replace("ctx.r.revision + 1", "ctx.r.revision"),
+                false,
+            ),
             (base.replace("ctx.r.revision + 1", "ctx.r.revision"), false),
             (base.replace(r#"cycleField: "revision", "#, ""), false),
             (

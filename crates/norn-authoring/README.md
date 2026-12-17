@@ -125,7 +125,7 @@ independent reviews on `independentActor` and do not combine the two policies.
 For `"companyMandate"` or `"branchMandate"`, pin the subject first and a distinct
 object named `mandate` second. Only the subject's status may change. The subject
 and mandate carry the same unmarked text `company_id`. Branch mandates also
-require matching `branch_id`. Company mandates omit that field on the grant.
+require matching `branch_id`. Company mandates require an absent or null branch on the grant.
 
 Store `principal_id` (the authenticated subject), `action_id` (the qualified
 action), `grant_state` (`active`), `valid_from` and `valid_until` on the mandate
@@ -145,8 +145,10 @@ Issue credentials for one mandate at a time. Never copy those attributes from
 request input. Updating the pinned grant invalidates the old version. Custom
 hosts must verify the same binding or direct decisions are denied. The action
 record stores the basis, policy, subject version and mandate evidence in
-`principalInputs`. Use a runtime that enforces these checks before installing
-an action that depends on them.
+`principalInputs`. The compiler reserves the boolean system parameter
+`__norn_decision_basis_v1` for these actions. Native hosts that reject unknown
+system parameters refuse them after rollback. WebAssembly can load the pack
+but refuses these actions locally.
 
 Use `"recordObservation"` for the final status write on a dedicated one-step
 record ending in `recorded`. Keep measured values on the original observation.

@@ -550,7 +550,11 @@ fn decision_credit(set: &ExtractedSet, action: &ActionRoot, ty: &str, lc: &str, 
     let Some(ext) = super::action_v2_ext(action) else {
         return false;
     };
-    if lc != "status"
+    let Ok(raw) = serde_json::to_value(decl).map(crate::v2_ext::exact) else {
+        return false;
+    };
+    if !crate::v2_ext::valid_decision_capability(&raw)
+        || lc != "status"
         || !prior_approval::has_explicit_execution_grant(set, &action.action_id)
         || set
             .policies
@@ -606,6 +610,7 @@ fn decision_credit(set: &ExtractedSet, action: &ActionRoot, ty: &str, lc: &str, 
         DecisionBasis::CompanyMandate | DecisionBasis::BranchMandate => true,
         DecisionBasis::RecordObservation => {
             state == "recorded"
+                && crate::v2_ext::observation_only(&raw)
                 && life.initial.len() == 1
                 && life.transitions.len() == 1
                 && life

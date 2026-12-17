@@ -9,6 +9,8 @@ pub enum DecisionBasis {
     RecordObservation,
 }
 
+pub const DECISION_CAPABILITY: &str = "__norn_decision_basis_v1";
+
 impl DecisionBasis {
     #[must_use]
     pub const fn name(self) -> &'static str {

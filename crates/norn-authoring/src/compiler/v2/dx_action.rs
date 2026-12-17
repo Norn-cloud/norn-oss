@@ -177,6 +177,12 @@ pub(super) fn action(
             })
             .transpose()?,
     };
+    if decl.decision_basis.is_some() {
+        decl.system_params.insert(
+            norn_ir::v2::decision::DECISION_CAPABILITY.into(),
+            CoreType::Bool,
+        );
+    }
     decl.review = super::dx_review::review(scope, registry, &record, &decl)?;
     Ok((action_id, decl, finished.cores))
 }

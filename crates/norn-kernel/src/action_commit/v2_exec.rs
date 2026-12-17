@@ -275,7 +275,12 @@ where
     let (ids, input) = split_input(call)?;
     effects::Clauses::refuse_spoofed(&input)?;
     let mut inputs = inputs(decl, &input)?;
-    clauses.bind_system(call, &decl.input_schema, &mut inputs)?;
+    clauses.bind_system(
+        call,
+        &decl.input_schema,
+        &mut inputs,
+        decl.decision_basis.is_some(),
+    )?;
     let written_props: BTreeSet<(&str, &PropertyId)> = decl
         .writes
         .iter()

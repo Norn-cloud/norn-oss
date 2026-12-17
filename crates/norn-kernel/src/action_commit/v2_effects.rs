@@ -229,7 +229,13 @@ impl Clauses {
         call: &super::ActionCall<'_>,
         schema: &BTreeMap<String, CoreType>,
         inputs: &mut BTreeMap<String, Value>,
+        decision: bool,
     ) -> Result<(), Refused<X>> {
+        use norn_ir::v2::decision::DECISION_CAPABILITY;
+        match (decision, self.action.system_params.get(DECISION_CAPABILITY)) {
+            (true, Some(CoreType::Bool)) | (false, None) => {}
+            _ => return Err(unwired("invalid decision capability")),
+        }
         for name in self.action.system_params.keys() {
             if schema.contains_key(name) {
                 return Err(unwired(&format!(
@@ -237,6 +243,7 @@ impl Clauses {
                 )));
             }
             let value = match name.as_str() {
+                DECISION_CAPABILITY => continue,
                 ACTOR_ID => Value::Text(call.actor.clone()),
                 NOW => i128::from(call.turn.now.as_millis())
                     .checked_mul(NANOS_PER_MILLI)

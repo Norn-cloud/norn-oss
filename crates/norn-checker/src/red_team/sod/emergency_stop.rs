@@ -519,10 +519,18 @@ pub(super) fn policy_resource_props<'a>(
     set: &'a ExtractedSet,
     object_type: &str,
 ) -> BTreeSet<&'a str> {
+    let mut lineage = BTreeSet::from([object_type, "*"]);
+    let mut current = set.object_types.get(object_type);
+    while let Some(parent) = current.and_then(|def| super::super::parent_object_type(set, def)) {
+        if !lineage.insert(parent.name.as_str()) {
+            break;
+        }
+        current = Some(parent);
+    }
     let mut out = BTreeSet::new();
     for policy in &set.policies {
         for rule in &policy.rules {
-            if rule.resource_type.as_str() != object_type {
+            if !lineage.contains(rule.resource_type.as_str()) {
                 continue;
             }
             for cond in &rule.all_of {

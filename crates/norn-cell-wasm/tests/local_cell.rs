@@ -8,6 +8,33 @@ use std::collections::BTreeSet;
 mod treasury;
 use treasury::{SCOPE, fixture, msg, seeded};
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
+#[test]
+fn decision_actions_load_but_cannot_run_locally() -> Res {
+    let (definitions, _) = fixture(&SigningKey::from_bytes(&[7; 32]));
+    let mut bundle: Value = from_str(&definitions)?;
+    let actions = bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .ok_or("definitions")?;
+    let payload = &mut actions
+        .iter_mut()
+        .find(|def| def["binding"] == "beginCount")
+        .ok_or("action")?["payload"];
+    payload["decisionBasis"] = json!("companyMandate");
+    payload["systemParams"] =
+        json!({(norn_ir::v2::decision::DECISION_CAPABILITY): {"kind":"bool"}});
+    let defs = Definitions::from_json(&bundle.to_string())?;
+    assert!(defs.actions.contains_key("treasury.reconcile_count"));
+    assert_eq!(
+        defs.actions
+            .get("treasury.begin_count")
+            .ok_or("begin")?
+            .def
+            .unsupported_wasm_clause(),
+        Some("decisionBasis")
+    );
+    Ok(())
+}
+
 const DQ: &str = r#"{"objectType":"treasury.CashDrawer","select":["expected_balance"]}"#;
 const MANIFEST: &str = include_str!("../../../fixtures/v2_conformance/manifest.json");
 const KEYS: &str = r#"[["treasury.CashShift","s1"],["treasury.CashDrawer","d1"],["treasury.CashCount","c-t1"],["norn.ActionCall","treasury.reconcile_count/t1"],["treasury.CashCount","c-t2"],["norn.ActionCall","treasury.reconcile_count/t2"],["treasury.CashCount","c-t3"],["norn.ActionCall","treasury.reconcile_count/t3"]]"#;

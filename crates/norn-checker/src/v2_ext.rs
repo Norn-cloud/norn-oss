@@ -460,6 +460,13 @@ impl World {
                 .and_then(|id| self.declassifies.get(id))
                 .unwrap_or(&none),
         };
+        if !valid_decision_capability(action) {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{SLOT}/action/decisionBasis"),
+                format!("{action_id}: invalid decision capability"),
+            );
+        }
         if let Some(raw) = action.get("decisionBasis")
             && let Err(reason) = self.decision_basis(action, raw)
         {
@@ -669,20 +676,8 @@ impl World {
             {
                 return Err("recording needs one subject and a constant recorded state".into());
             }
-            for program in programs(action) {
-                let rule: RulePayloadV3 =
-                    serde_json::from_value(program.rule.clone()).map_err(|e| e.to_string())?;
-                if !rule.program.tables.is_empty()
-                    || rule.program.read_paths().iter().any(|path| {
-                        path.alias != subject.name
-                            || !path.hops.is_empty()
-                            || path.property.as_str() != "status"
-                    })
-                {
-                    return Err(
-                        "recording cannot inspect another binding or a business value".into(),
-                    );
-                }
+            if !observation_only(action) {
+                return Err("recording can only inspect the subject status".into());
             }
             return Ok(());
         }
@@ -980,6 +975,38 @@ fn granted(grants: &Grants, marking: &str) -> bool {
         .filter_map(|(dot, _)| marking.get(..dot))
         .chain([marking])
         .any(|prefix| grants.contains_key(prefix))
+}
+
+pub(crate) fn valid_decision_capability(action: &Value) -> bool {
+    let capability = at(action, "/systemParams").get(norn_ir::v2::decision::DECISION_CAPABILITY);
+    match action.get("decisionBasis") {
+        None => capability.is_none(),
+        Some(_) => capability == Some(&serde_json::json!({"kind":"bool"})),
+    }
+}
+
+pub(crate) fn observation_only(action: &Value) -> bool {
+    let Some(subject) = at(action, "/contract/bindings/0/name").as_str() else {
+        return false;
+    };
+    action
+        .get("inputSchema")
+        .is_none_or(|schema| schema.as_object().is_some_and(serde_json::Map::is_empty))
+        && programs(action).iter().all(|program| {
+            RulePayloadV3::decode(program.rule.clone()).is_ok_and(|rule| {
+                rule.program.params.is_empty()
+                    && rule.program.tables.is_empty()
+                    && rule.program.body.lets.iter().all(|entry| match &entry.op {
+                        Op::Read { path } => {
+                            path.alias == subject
+                                && path.hops.is_empty()
+                                && path.property.as_str() == "status"
+                        }
+                        Op::Const { .. } | Op::Bin { .. } | Op::Un { .. } => true,
+                        _ => false,
+                    })
+            })
+        })
 }
 
 fn programs(action: &Value) -> Vec<Program<'_>> {

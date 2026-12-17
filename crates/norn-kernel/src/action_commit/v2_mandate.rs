@@ -115,7 +115,7 @@ fn active_scope<'a>(
             return None;
         }
         return Some((company, Some(branch)));
-    } else if grant.contains_key("branch_id") {
+    } else if !matches!(grant.get("branch_id"), None | Some(RuntimeValue::Null)) {
         return None;
     }
 
@@ -178,6 +178,25 @@ mod tests {
             )
             .is_none()
         );
+        for (value, allowed) in [
+            (RuntimeValue::Null, true),
+            (RuntimeValue::String(String::new()), false),
+        ] {
+            grant.insert("branch_id".into(), value);
+            assert!(!permits(&grant));
+            assert_eq!(
+                active_scope(
+                    DecisionBasis::CompanyMandate,
+                    &row,
+                    &grant,
+                    "user:1",
+                    "sample.finish",
+                    day
+                )
+                .is_some(),
+                allowed
+            );
+        }
         grant.remove("branch_id");
         assert!(!permits(&grant));
         assert!(

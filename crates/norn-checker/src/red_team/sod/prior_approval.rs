@@ -300,7 +300,13 @@ fn verify_single_object(
         )));
     }
     let valid_approvals = verify_single_object_approvals(ctx, spec)?;
-    let graph = build_approval_graph(ctx.set, spec.resource_type, lc, &valid_approvals)?;
+    let graph = build_approval_graph(
+        ctx.set,
+        spec.resource_type,
+        lc,
+        &valid_approvals,
+        spec.cycle.field.is_some(),
+    )?;
 
     let tr_by_id: BTreeMap<&str, &norn_ir::Transition> =
         lc.transitions.iter().map(|t| (t.id.as_str(), t)).collect();
@@ -429,7 +435,7 @@ fn verify_two_object(
 
     let valid_approvals =
         verify_two_object_approvals(ctx, spec, app_type, app_lc.property.as_str())?;
-    let app_graph = build_approval_graph(ctx.set, app_type, app_lc, &valid_approvals)?;
+    let app_graph = build_approval_graph(ctx.set, app_type, app_lc, &valid_approvals, false)?;
     if let Some((from, to, tr_id)) = &app_graph.reopen_edge {
         return Err(violation(format!(
             "approval resource `{app_type}` has reopened cycle `{tr_id}` ({from} -> {to})"

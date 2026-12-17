@@ -29,6 +29,7 @@ pub(super) fn build_approval_graph(
     object_type: &str,
     lc: &Lifecycle,
     valid_approvals: &BTreeSet<(String, String)>,
+    revision_bound: bool,
 ) -> Result<ApprovalGraph, SodRejection> {
     let lc_prop = lc.property.as_str();
     let tr_ids: BTreeMap<&str, &str> = lc
@@ -76,12 +77,21 @@ pub(super) fn build_approval_graph(
             }
         }
     }
-    let unapproved_reachable = bfs_paths(&lc.initial, &non_gate_out);
     let mut all_out = non_gate_out.clone();
     for &(from, to, tr_id) in &gate_edges {
         all_out.entry(from).or_default().push((to, tr_id));
     }
     let reachable_from_init = bfs_paths(&lc.initial, &all_out);
+    let mut seeds = lc.initial.clone();
+    if revision_bound {
+        seeds.extend(
+            gate_edges
+                .iter()
+                .filter(|(from, _, _)| reachable_from_init.contains_key(*from))
+                .map(|(from, _, _)| (*from).to_owned()),
+        );
+    }
+    let unapproved_reachable = bfs_paths(&seeds, &non_gate_out);
     let entry_states: Vec<String> = gate_edges
         .iter()
         .filter(|(from, _, _)| reachable_from_init.contains_key(*from))
