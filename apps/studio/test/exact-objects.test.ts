@@ -237,7 +237,32 @@ test("ontology arrows and link properties preserve each authorized declaration",
   expect(holding.outgoing.some(link=>link.label==="Managed by")).toBe(false)
   const party = catalog.items.find(t => t.id==="canon.Party")!
   expect(party.incoming).toHaveLength(10)
-  expect(party.incoming.at(-1)?.x).toBe(276)
+  const owners = holding.neighborhood.outgoing.filter(node => node.id === party.id)
+  expect(owners).toHaveLength(1)
+  expect(owners[0]!.roles.map(role => role.label)).toEqual(["In custody of","Owned by"])
+  expect(holding.neighborhood.incoming.map(node => node.id).sort()).toEqual(["canon.Delivery","canon.OrderLine"])
+  expect(party.neighborhood.more).toBe(true)
+  expect(party.neighborhood.incoming).toHaveLength(3)
+  for(const item of catalog.items) {
+    for(const node of item.neighborhood.incoming) {
+      expect(node.d.startsWith(`M176 ${node.y} `)).toBe(true)
+      expect(node.arrow.startsWith("M232 ")).toBe(true)
+    }
+    for(const node of item.neighborhood.outgoing) {
+      expect(node.d.startsWith("M388 ")).toBe(true)
+      expect(node.arrow.startsWith(`M444 ${node.y} `)).toBe(true)
+    }
+  }
+  const limited = exploreOntology(types,uiLimits({NORN_UI_GRAPH_NODES:"1",NORN_UI_PREVIEW_ROWS:"2"}))
+  const narrow = limited.items.find(t => t.id === holding.id)!
+  expect(narrow.neighborhood.diagram).toBe(false)
+  expect(narrow.neighborhood.outgoing).toHaveLength(0)
+  expect(narrow.outgoing).toEqual(holding.outgoing)
+  expect(narrow.previewFields).toEqual(holding.fields.slice(0,2))
+  expect(holding.fields.find(f => f.id === "quantity_basis")?.label).toBe("Quantity basis")
+  expect(holding.fields.find(f => f.id === "quantity")?.kind).toBe("Quantity")
+  expect(holding.fields.find(f => f.id === "quantity")?.type).toBe("core.quantity")
+  expect(holding.search).toContain("quantity basis")
   for(const plan of catalog.layouts) {
     const window = plan.windows[0]!
     expect(window.paths).toHaveLength(16)
@@ -260,6 +285,7 @@ test("ontology arrows and link properties preserve each authorized declaration",
   expect(new Set(paths.map(p=>p.d)).size).toBe(3)
   expect(paths.every(p=>!p.d.includes("NaN"))).toBe(true)
   expect(mixed.items[0]?.neighbors).not.toContain("C")
+  expect(mixed.items[0]?.neighborhood.outgoing.map(link => link.id)).toEqual(["B","A"])
 })
 
 test("graph windows retain all types and never draw an edge to an absent endpoint", async () => {

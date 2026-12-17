@@ -73,6 +73,10 @@ export function objectTone(id: string, colors: ObjectColors = {}): Tone {
   return colorsPalette[hash % colorsPalette.length]!
 }
 
+function displayName(value:string) {
+  return value.replace(/_/g," ").replace(/([a-z])([A-Z])/g,"$1 $2").replace(/^./, c => c.toUpperCase())
+}
+
 function predicate(label: string) {
   const field = label.replace(/_/g," ")
   switch (field.toLowerCase()) {
@@ -83,15 +87,38 @@ function predicate(label: string) {
   }
 }
 
-function port(i: number, count: number, incoming: boolean) {
-  const slots = Math.min(3, count - i + i % 3)
-  const x = Math.round(276 + ((i % 3) - (slots - 1) / 2) * (slots === 3 ? 184 : 236))
-  const center = 276 + (x - 276) * 0.35
-  const to = incoming ? center : x
-  const y = incoming ? 140 : 92
-  const d = incoming ? `M${x} 48 V88 C${x} 114 ${center} 106 ${center} 135 V140`
-    : `M${center} 0 C${center} 33 ${x} 26 ${x} 52 V92`
-  return {x, d, arrow:`M${to-5} ${y-8} L${to} ${y} L${to+5} ${y-8} Z`}
+type DirectedLink = {id:string; targetType:string; name:string; tone:Tone; label:string; statement:string}
+
+function neighborhood(incoming:DirectedLink[], outgoing:DirectedLink[], limit:number) {
+  const group = (links:DirectedLink[]) => {
+    const groups = new Map<string,DirectedLink[]>()
+    for (const edge of links) {
+      const bucket = groups.get(edge.targetType)
+      if (bucket) bucket.push(edge)
+      else groups.set(edge.targetType,[edge])
+    }
+    return [...groups.values()]
+  }
+  const left = group(incoming), right = group(outgoing)
+  const rows = Math.min(3,Math.max(left.length,right.length))
+  const height = Math.max(168,rows * 84)
+  const side = (groups:DirectedLink[][], inbound:boolean) => {
+    const shown = groups.slice(0,rows)
+    return shown.map((links,i) => {
+      const target = links[0]!
+      const y = height / 2 + (i - (shown.length - 1) / 2) * 84
+      const center = height / 2 + (y - height / 2) * 0.22
+      const d = inbound ? `M176 ${y} C206 ${y} 202 ${center} 232 ${center}`
+        : `M388 ${center} C418 ${center} 414 ${y} 444 ${y}`
+      const tip = inbound ? {x:232,y:center} : {x:444,y}
+      return {id:target.targetType, label:target.name, tone:target.tone, y, d,
+        arrow:arrow(tip,{x:tip.x-1,y:tip.y}), title:links.map(link => link.statement).join(" · "),
+        roles:links.slice(0,2).map(({id,label}) => ({id,label})), extra:Math.max(0,links.length-2)}
+    })
+  }
+  const diagram = left.length + right.length + 1 <= limit
+  return {height, diagram, incoming:diagram ? side(left,true) : [], outgoing:diagram ? side(right,false) : [],
+    more:left.length > rows || right.length > rows || [...left,...right].some(group => group.length > 2)}
 }
 
 type Point = { x:number; y:number }
@@ -258,18 +285,22 @@ export function exploreOntology(types: OntologyType[], limits: Limits, colors: O
     const related = (target: string) => index.get(target)?.label ?? shortName(target)
     const links = (edges: OntologyType["incoming"], incoming:boolean) => {
       const shown = edges.filter(edge => index.has(edge.targetType))
-      return shown.map((edge,i) => {
+      return shown.map(edge => {
         const name = related(edge.targetType)
         const label = predicate(edge.label)
         return {...edge, label, name, property:edge.label, tone:objectTone(edge.targetType,activeColors),
-          statement:incoming ? `${name} → ${label} → ${t.label}` : `${t.label} → ${label} → ${name}`,
-          ...port(i, shown.length, incoming)}
+          statement:incoming ? `${name} → ${label} → ${t.label}` : `${t.label} → ${label} → ${name}`}
       })
     }
     const incoming = links(t.incoming,true), outgoing = links(t.outgoing,false)
-    return {...t, owner:t.owner && index.has(t.owner) ? related(t.owner) : "", manager:t.manager && index.has(t.manager) ? related(t.manager) : "",
+    const fields = t.fields.map(field => ({...field, label:displayName(field.label),
+      kind:displayName(field.type.split(".").at(-1) || field.type)}))
+    const summary = t.description.split(/(?<=[.!?])\s+|\n/u,1)[0] ?? ""
+    return {...t, fields, summary, owner:t.owner && index.has(t.owner) ? related(t.owner) : "", manager:t.manager && index.has(t.manager) ? related(t.manager) : "",
       tone:objectTone(t.id,activeColors), incoming, outgoing,
-      search:[t.id, t.label, t.sourceDomain, ...t.interfaces, ...t.fields.map(f => f.label), ...outgoing.map(e => e.label)].join(" ").toLowerCase(),
+      neighborhood:neighborhood(incoming,outgoing,graphLimit),
+      previewFields:fields.slice(0,limits.preview),
+      search:[t.id, t.label, t.sourceDomain, ...t.interfaces, ...fields.flatMap(f => [f.label,f.id]), ...incoming.flatMap(e => [e.name,e.label]), ...outgoing.flatMap(e => [e.name,e.label])].join(" ").toLowerCase(),
       neighbors:[t.id, ...incoming.map(e=>e.targetType), ...outgoing.map(e=>e.targetType)]}
   })
   const initial = (config.selection === "owned_or_managed" ? items.find(t => t.owner || t.manager) : undefined) ??

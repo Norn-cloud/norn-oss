@@ -446,6 +446,40 @@ async function checkPreview(url: string) {
     assert.equal(await page.getByTestId("object-title").innerText(), "Holding")
     await page.getByTestId("relation-owner").waitFor()
     await page.getByTestId("relation-custodian").waitFor()
+    const checkDiagram = async (count:number) => {
+      const offsets = await page.getByTestId("type-diagram").evaluate(diagram => {
+        const center = diagram.querySelector('[data-testid="type-center"]')!.getBoundingClientRect()
+        const points:number[] = []
+        for (const direction of ["in","out"]) {
+          const nodes = [...diagram.querySelectorAll(`[data-testid^="neighbor-${direction}-"]`)]
+          const layer = diagram.querySelectorAll("svg[aria-hidden=true]")[direction === "in" ? 0 : 1]!
+          const paths = [...layer.querySelectorAll<SVGPathElement>("path")].filter(p => p.getAttribute("d")?.includes(" C"))
+          paths.forEach((path,i) => {
+            const node = nodes[i]!.getBoundingClientRect()
+            const [source,target] = direction === "in" ? [node,center] : [center,node]
+            for (const [bounds,length,x] of [[source,0,source.right],[target,path.getTotalLength(),target.left]] as const) {
+              const point = path.getPointAtLength(length).matrixTransform(path.getScreenCTM()!)
+              points.push(Math.hypot(point.x-x,Math.max(bounds.top-point.y,point.y-bounds.bottom,0)))
+            }
+          })
+        }
+        return points
+      })
+      assert.equal(offsets.length,count*2)
+      assert.ok(Math.max(...offsets)<1,"Detached type diagram endpoint")
+    }
+    await checkDiagram(4)
+    const party = page.getByTestId("neighbor-out-canon.Party")
+    assert.equal(await party.count(),1)
+    assert.equal(await party.getByTestId("relation-owner").innerText(),"Owned by")
+    assert.equal(await party.getByTestId("relation-custodian").innerText(),"In custody of")
+    await page.getByTestId("link-presentation").click()
+    await button("Holding → Owned by → Party").waitFor()
+    await page.getByTestId("link-presentation").click()
+    await party.click()
+    assert.equal(await page.getByTestId("object-title").innerText(),"Party")
+    await checkDiagram(3)
+    await page.getByTestId("object-type-canon.Holding").click()
     assert.equal(await page.getByTestId("rail-studio").getByText("Ontology", {exact:true}).count(), 1)
     const ontologyPath = new URL(page.url()).pathname
     assert.match(ontologyPath,/\/studio\/Ontology$/)
