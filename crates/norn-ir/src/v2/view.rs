@@ -116,6 +116,30 @@ pub enum SortDirection {
     Desc,
 }
 
+#[must_use]
+pub fn is_view_scalar(ty: &CoreType) -> bool {
+    let scalar = match ty {
+        CoreType::Option { inner } => inner.as_ref(),
+        other => other,
+    };
+    match scalar {
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Decimal(_)
+        | CoreType::Quantity(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Date
+        | CoreType::Instant => true,
+        CoreType::Option { .. }
+        | CoreType::Duration
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => false,
+    }
+}
+
 impl ViewIrV2 {
     #[must_use]
     pub fn rules(&self) -> Vec<(String, &RulePayloadV3)> {

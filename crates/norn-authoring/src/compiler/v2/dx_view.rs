@@ -5,6 +5,7 @@ use norn_ir::v2::proof::OriginMap;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
 use norn_ir::v2::view::{
     AggFn, DeclaredLinkJoin, OrderSpec, SortDirection, ViewColumn, ViewIrV2, ViewPath, ViewValue,
+    is_view_scalar,
 };
 use norn_ir::{DecimalLiteral, ObjectTypeName, PropertyId};
 use tsrs_ast::Node;
@@ -156,7 +157,7 @@ fn group_keys(
         let groupable = object
             .properties
             .get(name)
-            .is_some_and(|property| orderable(&property.ty));
+            .is_some_and(|property| is_view_scalar(&property.ty));
         if !groupable || !seen.insert(name) {
             return Err(refused(
                 item,
@@ -191,7 +192,7 @@ fn column(
     let rule_id = format!("{view_id}.select.{name}");
     let (payload, core, _) = row_program(scope, registry, &rule_id, from, value)?;
     let ty = payload.output.clone();
-    if !orderable(&ty) {
+    if !is_view_scalar(&ty) {
         return Err(refused(
             value,
             format!(
@@ -295,7 +296,7 @@ fn aggregate(
 fn aggregate_type(fun: AggFn, ty: &CoreType) -> Option<CoreType> {
     match fun {
         AggFn::Count => None,
-        AggFn::Min | AggFn::Max => orderable(ty).then(|| {
+        AggFn::Min | AggFn::Max => is_view_scalar(ty).then(|| {
             if matches!(ty, CoreType::Option { .. }) {
                 ty.clone()
             } else {
@@ -354,27 +355,6 @@ fn widened(decimal: &DecimalTy) -> DecimalTy {
     }
 }
 
-fn orderable(ty: &CoreType) -> bool {
-    match ty {
-        CoreType::Bool
-        | CoreType::Int(_)
-        | CoreType::Decimal(_)
-        | CoreType::Quantity(_)
-        | CoreType::Currency
-        | CoreType::Text { .. }
-        | CoreType::Enum { .. }
-        | CoreType::Date
-        | CoreType::Instant => true,
-        CoreType::Option { inner } => {
-            !matches!(inner.as_ref(), CoreType::Option { .. }) && orderable(inner)
-        }
-        CoreType::Duration
-        | CoreType::List { .. }
-        | CoreType::Record { .. }
-        | CoreType::JsonExt => false,
-    }
-}
-
 fn shaped(group_by: &[PropertyId], column: &ViewColumn, at: P<Node>) -> Result<(), CompileError> {
     if group_by.is_empty() {
         return Ok(());
@@ -410,7 +390,7 @@ fn order(
 ) -> Result<Vec<OrderSpec>, CompileError> {
     let sortable: BTreeSet<&str> = select
         .iter()
-        .filter(|selected| orderable(&selected.ty))
+        .filter(|selected| is_view_scalar(&selected.ty))
         .map(|selected| selected.name.as_str())
         .collect();
     let mut out = Vec::new();

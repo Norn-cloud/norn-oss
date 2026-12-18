@@ -822,6 +822,33 @@ mod tests {
     type TestResult = Result<(), Box<dyn Error>>;
 
     #[test]
+    fn temporal_columns_admit_from_source_and_compiled_artifacts() -> TestResult {
+        use crate::authoring::{AuthoringFailure, compile_source_to_json};
+        let scratch = TempWorkspace::new("temporal-views")?;
+        let source = include_str!("../../../norn-authoring/tests/fixtures/v2/dx/temporal_views.ts");
+        let file = scratch.write("events.ts", source)?;
+        let docs =
+            compile_source_to_json(&file, "org_demo", "dev", false, None).map_err(|error| {
+                match error {
+                    AuthoringFailure::Diagnostics(message) | AuthoringFailure::Io(message) => {
+                        message
+                    }
+                }
+            })?;
+        let compiled = scratch.write("events.json", &docs)?;
+        for (source, artifacts) in [(Some(file), None), (None, Some(compiled))] {
+            admitted(|args| {
+                args.source_input.source = source;
+                args.artifact_input.artifacts = artifacts;
+                args.artifact_input.foundation.foundation = true;
+                args.strict_anchoring = true;
+                scope(args, "org_demo", "dev");
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn base_identity_conflicts_are_not_shadowed_by_order() -> TestResult {
         let one = json!({"artifactId":"core.Party.interface","version":"1.0.0"});
         let context = json!({"base":[one]}).to_string();

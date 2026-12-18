@@ -59,6 +59,20 @@ fn stored_time_extrema_follow_visible_chronology() -> TestResult<()> {
     let optional = |ty| CoreType::Option {
         inner: Box::new(ty),
     };
+    for unsupported in [
+        CoreType::Duration,
+        CoreType::JsonExt,
+        optional(CoreType::Date),
+        CoreType::List {
+            elem: Box::new(CoreType::Instant),
+            max_len: 2,
+        },
+        CoreType::Record {
+            members: std::collections::BTreeMap::new(),
+        },
+    ] {
+        assert!(!norn_ir::v2::view::is_view_scalar(&optional(unsupported)));
+    }
     let columns = |time_label: &LabelSet| {
         [
             (
