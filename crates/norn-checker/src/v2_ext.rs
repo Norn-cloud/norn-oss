@@ -691,7 +691,12 @@ impl World {
         let field = |ty: &str, name: &str| -> Result<(), String> {
             let obj = self.objects.get(ty).ok_or("unknown authority object")?;
             let prop = member(at(obj, "/properties"), name);
-            if at(prop, "/type/kind").as_str() != Some("text")
+            let kind = at(prop, "/type/kind").as_str();
+            let optional_branch = ty == mandate.object_type.as_str()
+                && name == "branch_id"
+                && kind == Some("option")
+                && at(prop, "/type/inner/kind").as_str() == Some("text");
+            if (kind != Some("text") && !optional_branch)
                 || !array(at(prop, "/markings")).is_empty()
                 || !array(at(obj, "/markings")).is_empty()
             {
