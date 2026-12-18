@@ -1,0 +1,244 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Norn } from "@norn/authoring/v2"
+import { type AppDesign, type Blueprint } from "../exact/blueprint.ts"
+import { recordPage, recordsAdapter } from "../exact/records.ts"
+import { interaction, workQueue, type WorkPage } from "../exact/work-pages.ts"
+import { modelSource } from "./model-source.ts"
+import { hash, type load } from "./screen-admission.ts"
+import { checkBlueprint, namespaceOf, pack, type Person, type LiveVersion } from "./studio-project.ts"
+import { admitPage, declaredPage, modules } from "./work-admission.ts"
+
+export type DefinitionsPlan = {
+  baseVersion: number; nextVersion: number; unchanged: boolean
+  added: { artifactId:string }[]; changed: { artifactId:string }[]
+  newObjectTypes: string[]; checkedObjects: number; receiptSha256: string
+  diagnostics: { code:string; message:string }[]
+}
+export type NativeRequest = (operation: "plan" | "apply", artifacts: string, version?: number) => Promise<DefinitionsPlan>
+export type Compilation = { report: unknown; artifacts: string; receipt: string; pages: WorkPage[] }
+export type Target = { id:string; environmentId:string }
+
+export function typedSource(dir: string, app: AppDesign) {
+  if (app.kind === "records") return modelSource(app)
+  return readFileSync(join(dir,modules[app.kind]!.file + ".norn.ts"),"utf8")
+}
+
+export function pageActions(dir: string, app: AppDesign) {
+  const page = app.kind === "records" ?
+    recordPage(app,"0".repeat(64)).bindings : declaredPage(dir,pack(app.kind)).actions
+  return page.map(({action,scope,after}) => interaction(action,scope,
+    Object.hasOwn(app.destinations,action) ? app.destinations[action]! : after))
+}
+
+function pageFor(dir: string, app: AppDesign, artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
+  const adapter = app.kind === "records" ? recordsAdapter(app) : pack(app.kind)
+  const name = app.kind === "records" ? "Record" : modules[app.kind]!.source
+  const actions = pageActions(dir,app)
+  if (Object.keys(app.destinations).some(key => !actions.some(a => a.action === key)))
+    throw Error("Remove an action destination that no longer exists.")
+  const { id,title,accent,size } = app
+  const page = Norn.page({ id,title,accent,source:{kind:"object",objectType:`${adapter.namespace}.${name}` as const},
+    view:[workQueue(size),...actions] })
+  return admitPage(dir,adapter,{ id:page.id, title:page.title, accent:page.accent, size, source:page.source, actions },
+    artifacts,receipt).projection
+}
+
+export type InstalledCatalog = {
+  receiptSha256: string
+  version: number
+  artifacts: ReturnType<typeof load>["artifacts"]
+}
+
+export function installedPages(dir: string, release: LiveVersion, catalog: InstalledCatalog) {
+  return release.blueprint.apps.map(app => {
+    const page = release.pages.find(p => p.id === app.id)
+    if (!page) throw Error("Installed app missing its checked page.")
+    return pageFor(dir,app,catalog.artifacts,page.definition)
+  })
+}
+
+function missingCompiler(): never {
+  throw Error("The native Norn compiler is unavailable.")
+}
+
+export function compileProject(dir: string, target: Target, project: Blueprint, people: Person[]) {
+  checkBlueprint(project,people,true)
+  const binary = Bun.which("norn") ?? missingCompiler()
+  const staging = mkdtempSync(join(tmpdir(),"norn-draft-"))
+  try {
+    for (const app of project.apps) {
+      writeFileSync(join(staging,namespaceOf(app) + ".norn.ts"),typedSource(dir,app),{ flag:"wx",mode:0o600 })
+    }
+    function run(...args: string[]) {
+      const result = Bun.spawnSync([binary,...args,"--org",target.id,"--env",target.environmentId],
+        {timeout:20_000,cwd:staging})
+      if (result.exitCode !== 0) {
+        const cause = (result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"draft").slice(0,480)
+        throw Error("Check the draft definitions. " + cause)
+      }
+      return result.stdout.toString().trim()
+    }
+    const artifacts = run("compile",staging)
+    if (Buffer.byteLength(artifacts) + Buffer.byteLength('{"artifacts":,"expectedVersion":9007199254740991}') > 1_048_576) throw Error("The application definitions exceed the installation limit.")
+    const definitions: ReturnType<typeof load>["artifacts"] = JSON.parse(artifacts)
+    if (!Array.isArray(definitions) || !definitions.length) throw Error("The draft has no compiled definitions.")
+    const file = join(staging,"admitted.json")
+    writeFileSync(file,artifacts,{mode:0o600,flag:"wx"})
+    const check = JSON.parse(run("check","--artifacts",file,"--json"))
+    if (check.admitted !== true || !/^[a-f0-9]{64}$/.test(check.receiptSha256))
+      throw Error("The native checker refused this definition set.")
+    const receipt = String(check.receiptSha256)
+    const pages = project.apps.map(app => pageFor(dir,app,definitions,receipt))
+    return { artifacts, receipt, pages, report:check }
+  } finally { rmSync(staging,{recursive:true,force:true}) }
+}
+
+export function impact(live: Blueprint, draft: Blueprint): string[] {
+  const items = (value: Blueprint) => new Map(value.apps.map(a => [a.id,a]))
+  const old = items(live), next = items(draft)
+  const changes: string[] = []
+  const text = (value: string, limit = 64) => value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, "").slice(0,limit) || "Unnamed"
+  const fieldLabel = (app: AppDesign, key: string) => text(app.model.fields.find(field => field.key === key)?.label ?? key,48)
+  const typeName = (kind: string) => ({text:"Text",int:"Whole number",bool:"Yes/no",date:"Date"}[kind] ?? "Unknown type")
+  const opName = (operator: string) => ({eq:"equals",ne:"does not equal",gt:"greater than",ge:"at least",lt:"less than",le:"at most",present:"is present"}[operator] ?? "matches")
+  const comparison = (app: AppDesign, condition: {field:string;operator:string;value:string}) => {
+    const field=app.model.fields.find(candidate => candidate.key === condition.field)
+    const limit=(field?.kind === "int" || ["gt","ge","lt","le"].includes(condition.operator)) && condition.operator !== "present" && /^-?\d{1,10}$/.test(condition.value)
+      ? " " + condition.value : ""
+    return fieldLabel(app,condition.field) + " " + opName(condition.operator) + limit
+  }
+  const comparisonSet = (app: AppDesign, values: {field:string;operator:string;value:string}[] = [], combine = "all") =>
+    values.length ? values.map(value => comparison(app,value)).slice(0,4).join(combine === "any" ? " or " : " and ") + (values.length > 4 ? " …" : "") : "none"
+  const mappingSource = (value: {column:string;transform:string}) =>
+    value.transform === "constant" ? "constant (literal hidden)" : "column “" + text(value.column,40) + "”"
+  const moved = (before: {key:string}[], after: {key:string}[]) => {
+    const ids = new Set(before.map(item => item.key))
+    const retained = new Set(after.map(item => item.key))
+    return before.filter(item => retained.has(item.key)).map(item => item.key).join("/") !==
+      after.filter(item => ids.has(item.key)).map(item => item.key).join("/")
+  }
+  const add = (value: string) => { if (changes.length < 100) changes.push(value); else if (changes.length === 100) changes[99] = "Additional release changes omitted." }
+  if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of apps in Work.")
+  for (const app of draft.apps) {
+    const before = old.get(app.id)
+    if (!before) {
+      add("Install " + text(app.title) + " in " + text(app.space))
+      if (app.kind === "records") {
+        add(app.model.fields.length + " fields · " + app.model.rules.length + " rules · " + app.model.steps.length + " workflow steps · " + (app.views?.length ?? 0) + " saved views")
+        if (app.sampleCsv || app.scenario?.length) add("Test inputs will be retained in the release history of " + text(app.title) + ".")
+      }
+      if (app.history) add("Completed workflow steps will be recorded for " + text(app.title) + ".")
+    }
+    else {
+      const title=text(app.title)
+      if (before.icon !== app.icon || before.title !== app.title || before.size !== app.size || before.accent !== app.accent || before.space !== app.space ||
+          before.titleField !== app.titleField || before.summaryField !== app.summaryField)
+        add("Update the " + title + " page layout or placement.")
+      if (hash(before.destinations) !== hash(app.destinations)) add("Change action destinations in " + title + ".")
+      for (const [label,left,right] of [
+        ["fields",before.model.fields,app.model.fields],["duties",before.model.roles,app.model.roles],
+        ["rules",before.model.rules,app.model.rules],["workflow steps",before.model.steps,app.model.steps],
+        ["import steps",before.pipeline?.steps ?? [],app.pipeline?.steps ?? []],
+      ] as const) if (moved(left,right)) add("Change the order of " + label + " in " + title + ".")
+      const beforeFields=new Map(before.model.fields.map(field => [field.key,field]))
+      const draftFields=new Map(app.model.fields.map(field => [field.key,field]))
+      for (const field of app.model.fields) {
+        const prior=beforeFields.get(field.key), name=text(field.label,48)
+        if (!prior) add("Add field " + name + " (" + typeName(field.kind) + (field.required ? ", required" : ", optional") + ").")
+        else {
+          if (prior.kind !== field.kind) add("Change field " + name + " type from " + typeName(prior.kind) + " to " + typeName(field.kind) + ". Existing values need a compatible migration.")
+          if (prior.required !== field.required) add("Change " + name + " from " + (prior.required ? "required" : "optional") + " to " + (field.required ? "required" : "optional") + (field.required ? ". Existing records must satisfy this requirement." : "."))
+          if (prior.label !== field.label) add("Rename field label " + text(prior.label,48) + " to " + name + ".")
+        }
+      }
+      for (const field of before.model.fields) if (!draftFields.has(field.key)) add("Remove field " + text(field.label,48) + " (" + typeName(field.kind) + "). Existing records may still contain this field.")
+      const rolesBefore=new Map(before.model.roles.map(role => [role.key,role]))
+      const rolesNext=new Map(app.model.roles.map(role => [role.key,role]))
+      for (const role of app.model.roles) {
+        const prior=rolesBefore.get(role.key), label=text(role.label,48)
+        const rights=(value:typeof role) => [value.create ? "create" : "",value.edit ? "edit" : ""].filter(Boolean).join(" and ") || "no create/edit access"
+        if (!prior) add("Add role " + label + " (" + rights(role) + ").")
+        else if (prior.create !== role.create || prior.edit !== role.edit || prior.label !== role.label)
+          add("Change role " + text(prior.label,48) + " to " + label + " · " + rights(prior) + " → " + rights(role) + ".")
+      }
+      for (const role of before.model.roles) if (!rolesNext.has(role.key)) add("Remove role " + text(role.label,48) + ". Review assignments to this duty.")
+      const rulesBefore=new Map(before.model.rules.map(rule => [rule.key,rule]))
+      const rulesNext=new Map(app.model.rules.map(rule => [rule.key,rule]))
+      const ruleDescription=(owner:AppDesign,rule:AppDesign["model"]["rules"][number]) => {
+        const actor=rule.kind && rule.kind !== "condition" ? rule.kind.replaceAll("_"," ") : "condition"
+        const trigger=rule.on === "all" ? "all actions" : rule.on === "create" || rule.on === "edit" ? rule.on : "route " + text(owner.model.steps.find(step => step.key === rule.on)?.label ?? rule.on,40)
+        const constraints=rule.kind && rule.kind !== "condition" ? "actor check · " + actor : comparisonSet(owner,[rule,...rule.conditions ?? []],rule.combine)
+        const when=rule.when?.length ? " · when " + comparisonSet(owner,rule.when) : ""
+        return trigger + " · " + constraints + when
+      }
+      for (const rule of app.model.rules) {
+        const prior=rulesBefore.get(rule.key), label=text(rule.label,48), nextDescription=ruleDescription(app,rule)
+        if (!prior) add("Add rule " + label + " (" + nextDescription + ").")
+        else if (hash(prior) !== hash(rule)) add("Change rule " + text(prior.label,48) + " to " + label + " · " + ruleDescription(before,prior) + " → " + nextDescription + ".")
+      }
+      for (const rule of before.model.rules) if (!rulesNext.has(rule.key)) add("Remove rule " + text(rule.label,48) + " (" + ruleDescription(before,rule) + ").")
+      if (before.model.initial !== app.model.initial) add("Change initial stage from " + text(before.model.initial,32) + " to " + text(app.model.initial,32) + ". Stored records remain in their current stage.")
+      if (!!before.history !== !!app.history)
+        add("Change completed workflow step history in " + title + " from " + (before.history ? "recorded" : "not recorded") + " to " + (app.history ? "recorded" : "not recorded") + ".")
+      const stepsBefore=new Map(before.model.steps.map(step => [step.key,step]))
+      const stepsNext=new Map(app.model.steps.map(step => [step.key,step]))
+      const route=(owner:AppDesign,step:AppDesign["model"]["steps"][number]) => {
+        const role=owner.model.roles.find(candidate => candidate.key === step.role)?.label ?? step.role
+        return text(step.from,32) + " → " + text(step.to,32) + " · " + text(step.label,40) + " · duty " + text(role || "none",40) + " · then " + (step.after === "queue" ? "queue" : "record") +
+          (step.independent ? " · independent review" : "") + (step.when?.length ? " · when " + comparisonSet(owner,step.when) : "")
+      }
+      for (const step of app.model.steps) {
+        const prior=stepsBefore.get(step.key), label=text(step.label,40), nextRoute=route(app,step)
+        if (!prior) add("Add workflow route " + nextRoute + ".")
+        else if (hash(prior) !== hash(step)) {
+          const moved=prior.from !== step.from || prior.to !== step.to
+          add((moved ? "Move workflow route " : "Change workflow route ") + text(prior.label,40) + " · " + route(before,prior) + " → " + nextRoute + (moved ? ". Stored records remain in their current stage." : "."))
+        }
+      }
+      for (const step of before.model.steps) if (!stepsNext.has(step.key)) add("Remove workflow route " + route(before,step) + ".")
+      if (hash(before.views ?? []) !== hash(app.views ?? [])) add("Change saved queue views in " + title + ".")
+      if (hash(before.vocabulary ?? []) !== hash(app.vocabulary ?? [])) add("Update rule and workflow wording in " + title + ".")
+      if (hash(before.blocks ?? []) !== hash(app.blocks ?? [])) add("Change page components in " + title + ".")
+      if (hash(before.scenario ?? []) !== hash(app.scenario ?? [])) add("Change the scenario in " + title + ".")
+      if (before.sampleCsv !== app.sampleCsv) add("Replace the saved import example in " + title + " (contents are not shown).")
+      if (hash(before.pipeline) !== hash(app.pipeline)) {
+        if (!before.pipeline && app.pipeline) add("Add import mapping “" + text(app.pipeline.name,48) + "” from column “" + text(app.pipeline.keyColumn,48) + "” as the record key.")
+        else if (before.pipeline && !app.pipeline) add("Remove import mapping “" + text(before.pipeline.name,48) + "”. Future imports will use different mappings.")
+        else if (before.pipeline && app.pipeline) {
+          if (before.pipeline.name !== app.pipeline.name || before.pipeline.keyColumn !== app.pipeline.keyColumn)
+            add("Change import mapping “" + text(before.pipeline.name,40) + "” to “" + text(app.pipeline.name,40) + "” (record key column “" + text(before.pipeline.keyColumn,32) + "” → “" + text(app.pipeline.keyColumn,32) + "”).")
+          const mapBefore=new Map(before.pipeline.fields.map(mapping => [mapping.field,mapping]))
+          const mapNext=new Map(app.pipeline.fields.map(mapping => [mapping.field,mapping]))
+          for (const mapping of app.pipeline.fields) {
+            const prior=mapBefore.get(mapping.field), destination=fieldLabel(app,mapping.field)
+            const describe=(value:typeof mapping) => mappingSource(value) + " → field “" + fieldLabel(app,value.field) + "”" + (value.transform === "constant" ? "" : " (" + value.transform + ")")
+            if (!prior) add("Add import mapping " + describe(mapping) + ".")
+            else if (hash(prior) !== hash(mapping)) add("Change import mapping for " + destination + " · " + describe(prior) + " → " + describe(mapping) + ".")
+          }
+          for (const mapping of before.pipeline.fields) if (!mapNext.has(mapping.field)) add("Remove import mapping for " + fieldLabel(before,mapping.field) + " (" + mappingSource(mapping) + ").")
+          const stepBefore=new Map((before.pipeline.steps ?? []).map(step => [step.key,step]))
+          const stepNext=new Map((app.pipeline.steps ?? []).map(step => [step.key,step]))
+          const describeStep=(owner:AppDesign,step:NonNullable<AppDesign["pipeline"]>["steps"] extends (infer S)[] | undefined ? S : never) =>
+            text(step.label,40) + " · " + step.operation + " · field “" + fieldLabel(owner,step.field) + "”" + (["replace","prefix","suffix","require","reject"].includes(step.operation) ? " · configured text hidden" : "")
+          for (const step of app.pipeline.steps ?? []) {
+            const prior=stepBefore.get(step.key)
+            if (!prior) add("Add import transform " + describeStep(app,step) + ".")
+            else if (hash(prior) !== hash(step)) add("Change import transform " + text(prior.label,40) + " · " + describeStep(before,prior) + " → " + describeStep(app,step) + ".")
+          }
+          for (const step of before.pipeline.steps ?? []) if (!stepNext.has(step.key)) add("Remove import transform " + describeStep(before,step) + ".")
+        }
+      }
+    }
+  }
+  for (const group of draft.groups ?? []) {
+    const old = live.groups?.find(g => g.key === group.key)
+    if (!old || hash(old) !== hash(group))
+      add((old ? "Update" : "Create") + " group " + text(group.label) + " · Members " + group.members.length + " · Duties " + group.duties.length)
+  }
+  for (const group of live.groups ?? [])
+    if (!draft.groups?.some(g => g.key === group.key)) add("Remove group " + text(group.label) + ".")
+  for (const app of live.apps) if (!next.has(app.id)) add("Unpublish " + text(app.title) + " and retain its records.")
+  return changes
+}

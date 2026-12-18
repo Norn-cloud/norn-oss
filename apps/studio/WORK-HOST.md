@@ -1,6 +1,6 @@
 # Work host and qualification
 
-The loopback host runs one durable native Norn cell per configured workspace. Each cell is bound to the identity provider, organization, environment and practice setting. The sample launcher offers two fictional people with fixed duties. Anyone who can reach the sample can use either one. Keep sample and hosted data separate.
+The loopback host runs one durable native Norn cell per configured workspace. Each cell is bound to the identity provider, organization, environment and practice setting. The sample launcher offers three fictional people. Alex builds apps in a fresh workspace. Sam and Kim have fixed duties in separate finance samples. Anyone who can reach the sample can choose any of them. Keep sample and hosted data separate.
 
 ## Account contract
 
@@ -10,6 +10,14 @@ A hosted package is mounted at `/work/` on the existing HTTPS account origin. Th
 - Profile checks and writes also read `/api/auth/get-session` to bind the authentication method and session revision. For concurrent record reads, the host reuses that binding for up to 30 seconds only for the same cookie, profile scope and caller pin. A queue load checks the full profile at both ends. No cookie, session token or client-supplied actor header reaches the cell. The host signs a short-lived token scoped to the current assignment.
 - `/work/api/me` projects the profile and available pages. `/work/api/host/*` forwards the supported native operations. The browser uses the root account routes `/api/workspaces`, `/api/workspaces/{id}/activate` and `/api/auth/sign-out` directly.
 - A session change can interrupt a response after a commit. Reload the authoritative record before retrying. Check the existing account service’s request limits when importing multiple rows. Each row has its own preflight and commit.
+
+## Studio release boundary
+
+In a managed workspace the host exposes the Studio editor through `/work/api/studio`. A read projects one form for the active author. A write accepts the current draft stamp, one available command, its ordered form values and a review digest when publishing. The host checks the session and reconstructs the form. It validates choices, the resulting model and grants. An app address, a person selected for testing or a browser-supplied duty never grants access to the live cell.
+
+Drafts and release metadata live in `studio.sqlite` alongside the native cell. Each release includes the blueprint, admitted pages, author, definition receipt and native version. The host generates typed source, invokes the native compiler and checker, asks the cell for a definition plan and displays the impact. Publication repeats those steps, checks the review digest and applies to the expected version. After an interrupted apply, startup compares the pending release with the installed receipt and version before serving it. Work clients reload on a changed release.
+
+The host creates temporary cells for app tests and test imports. A test session expires after 30 minutes. Saved test inputs and scenarios persist with the private draft and its releases. Only use invented examples. A mapping preview does not exercise permissions. A test import runs native actions with draft duties. Test examples exercise generated values and can miss untested cases. A named scenario records intended outcomes for specific people and inputs.
 
 ## Reproduce the journey
 
@@ -22,7 +30,7 @@ Record the client and executable hashes from `release.json`. Its pages include h
 | Need | Local web host |
 | --- | --- |
 | Identity and workspace | Sign in, list memberships, activate a workspace and sign out. A change rotates the session pin. |
-| Installed definitions | The host loads typed sources with `norn serve --source`. A changed domain requires a migration. Page revisions are independent of domain migrations. |
+| Installed definitions | Fixed installations load typed sources with `norn serve --source`. Managed workspaces use the native plan and apply endpoints through the host. Their app changes take effect on refresh. |
 | Work queue and history | Read authorized `/v1/objects` pages and project the state and related observations. Read up to 50 pages of 200 per object type. Withheld records, uncertain totals and inconsistent pages cannot produce a complete balance or an actionable offer. |
 | Proposed changes | Use the installed v2 action’s preflight and commit endpoints. Bank evidence, matching, requesting review, deciding and applying are separate typed transitions. A decision alone never allocates money. |
 | Independent review | The native review endpoint rejects a pinned mount. Work uses a typed proposal, a different reviewer and the original requester. Applying the decision updates the receivable, credit and proposal in one action. |
@@ -30,7 +38,7 @@ Record the client and executable hashes from `release.json`. Its pages include h
 | Recovery | Refresh the authoritative record. The original actor can resubmit the same completed allocation or most recent closed shift with its original operation key to retrieve the receipt. |
 | Optional surfaces | Requests to `/v1/inbox`, `/v1/decisions`, `/v1/runs`, `/v1/history` and `/v1/subscribe` through the gateway return 404. Changes refresh the initiating screen. Other users choose **Refresh**. |
 
-Writes require matching session and revision pins. The host checks membership, role, environment and revision before forwarding requests and again before returning the response. Bodies are limited to 1 MiB and native calls time out after 10 seconds. The existing account service governs sign-in methods, session lifetime and rate limits.
+Writes require matching session and revision pins. The host checks membership, role, environment and revision before forwarding requests and again before returning the response. The definition endpoints accept up to 1 MiB including the request envelope. Definition calls time out after 20 seconds. Work actions use a 10-second timeout. The existing account service governs sign-in methods, session lifetime and rate limits.
 
 ## Local observations
 
@@ -43,6 +51,7 @@ On 2026-12-18, the Linux x64 package used Bun 1.4.5 and native Norn [1cd038d2](h
 | Sampled account integration | A simulated service and a real native cell exercised the sign-in handoff, user ID matching, an owner without duties, mismatched sessions, environment changes, revoked membership and isolation from the sample. No production session was used to write a record. |
 | Sampled native journey | Losing the request left zero received. Losing the response after commit and retrieving the receipt after restart preserved the original receipt and record version. Two separate credits for $12,345.67 and $7,654.33 also left $28,200 outstanding on a $48,200 order. |
 | Sampled signed web journey | Practice and empty workspaces used separate cells. Import held an unknown order. A corrected upload succeeded and a duplicate statement was unchanged. Decline left the balance unchanged. Approval followed by allocation left $20,000 received and $28,200 outstanding. The control order added $1,200 to the outstanding total. |
+| Sampled Studio journey | An author published a record app with two approval routes and the finance templates in an empty workspace. The native cell refused self-approval. Two users completed both routes, corrected a returned request and recovered finance receipts after restart. A required field incompatible with stored records prevented publication. |
 | Sampled navigation and recovery | The only discrepancy among 201 orders appeared in the queue. Keyboard navigation, a 375-pixel viewport, returning to the selected row, a stale open tab after publication and restart recovery were exercised. Cash count recovered the same closing receipt after restart without another commit. |
 
 There is no exhaustive or formal proof of this journey. No first-time operators have participated. Unaided completion, elapsed times, errors, help and manual identifier transfers are unknown. For a usability session, give a new pair of participants the synthetic files and the goal of investigating the reported payment. Withhold the walkthrough. Record starts, unaided completions, time to the case, active time to the result excluding waits for the other person, errors, requests for help and identifiers copied. Report each measure with its denominator and the release revision. A successful browser exercise alone cannot establish unaided completion.

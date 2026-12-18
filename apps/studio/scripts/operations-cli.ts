@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { delimiter, dirname, join, relative, resolve, sep } from "node:path"
 import { runOperationsHost, type OperationsHostUser } from "./operations-host.ts"
+import { studioMembers, type StudioAccess } from "./studio-project.ts"
 import { openReleases } from "./operations-release.ts"
 import { adapters } from "../exact/operations.ts"
 import { admitWorkPage, modules } from "./work-admission.ts"
@@ -23,7 +24,7 @@ const usage = [
   "bun work.js rollback DATA REVISION DIGEST CURRENT_REVISION HASH",
 ].join("\n")
 
-type WorkspaceSpec = { id: string; name: string; environmentId: string; practice: boolean; apps: string[] }
+type WorkspaceSpec = { id: string; name: string; environmentId: string; practice: boolean; apps: string[]; studio?: StudioAccess }
 type Config = { users: OperationsHostUser[]; workspaces: WorkspaceSpec[] }
 
 function sample(): Config {
@@ -32,11 +33,13 @@ function sample(): Config {
     ["kim","Kim",["reviewer","supervisor"]],
   ]
   return {
-    users: members.map(([id,name,roles]) => ({ id, name,
-      workspaceRoles: { practice: roles, connected: roles } })),
+    users: [...members.map(([id,name,roles]) => ({ id, name,
+      workspaceRoles: { practice: roles, connected: roles } })),{id:"alex",name:"Alex",workspaceRoles:{}}],
     workspaces: [
       { id: "practice", name: "Beacon Foods", environmentId: "local", practice: true, apps: adapters.map(a => a.id) },
       { id: "connected", name: "Empty sample", environmentId: "local", practice: false, apps: adapters.map(a => a.id) },
+      { id:"team", name:"New company", environmentId:"local", practice:true, apps:[],
+        studio:{members:["sam","kim","alex"],authors:["alex"],publishers:["alex"],managers:["alex"]} },
     ],
   }
 }
@@ -48,7 +51,13 @@ function checkedConfig(file: string) {
   const config: Config = JSON.parse(readFileSync(file,"utf8"))
   if (!Array.isArray(config.workspaces) || !Array.isArray(config.users) || !config.users.length ||
       !config.workspaces.length || config.workspaces.length > 12) throw Error("Missing users or workspaces")
-  const workspaces = config.workspaces.map(({id,name,environmentId,practice,apps}) => {
+  const workspaces = config.workspaces.map(({id,name,environmentId,practice,apps,studio}) => {
+    if (studio) {
+      studioMembers(studio,config.users)
+      if (!Array.isArray(apps) || apps.length || config.users.some(u => Object.hasOwn(u.workspaceRoles,id)))
+        throw Error("Set up apps and duties in Studio for " + name)
+      return {id,name,environmentId,practice,apps,studio,sourcePaths:{} as Record<string,string>}
+    }
     if (!Array.isArray(apps) || !apps.length || apps.length !== new Set(apps).size) throw Error("Choose the apps for each workspace")
     const enabled = apps.map(app => {
       const adapter = adapters.find(a => a.id === app)
@@ -137,7 +146,7 @@ async function main([command, data, ...args]: string[]) {
     if (command === "inspect") return print({ ...releases.snapshot(), interface: policy.receipt,
       workspaces: workspaces.map(({id,apps,environmentId,practice}) => ({id,apps,environmentId,practice})) })
     const host = await runOperationsHost({
-      home,assets,binary,users,workspaces,revision: releases.revision,
+      home,assets,binary,users,workspaces,definitions:dir,revision: releases.revision,
       identity: release.origin ? { kind:"studio", origin:release.origin } : { kind:"sample" },
       pages: workspaceId => {
         const workspace = workspaces.find(w => w.id === workspaceId)
@@ -147,7 +156,7 @@ async function main([command, data, ...args]: string[]) {
     })
     console.log("Norn Work · " + (release.origin ? release.origin + "/work/" : host.url) + " · revision " + host.revision)
     if (release.origin) console.log("Forward /work/ to " + host.url + " with the original host and path.")
-    else console.log("Local sample only. Choose Sam for collection and counting, or Kim for review.")
+    else console.log("Local sample only. Choose Alex to build apps, Sam to enter records or Kim to review.")
     const stopped = Promise.withResolvers<void>()
     for (const signal of ["SIGINT","SIGTERM"] as const) process.once(signal, () => stopped.resolve())
     await stopped.promise

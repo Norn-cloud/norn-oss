@@ -1,0 +1,122 @@
+import type { TestImport } from "./studio-import.ts"
+import { effectiveAssignments } from "./studio-project.ts"
+import type { DataStep, FieldMap } from "../exact/blueprint.ts"
+import { checkPipeline, clearTestInput, mappingPreview, saveTestInput} from "../exact/pipeline.ts"
+import { choice, entry, keyFor, names, options, type Active, type Form } from "./studio-form.ts"
+
+const transforms = [choice("copy","As supplied"),choice("trim","Trim spaces"),choice("lower","Lowercase"),
+  choice("upper","Uppercase"),choice("constant","Constant")]
+const operations = [...options("trim","lower","upper","replace","prefix","suffix"),choice("copy","Copy field"),
+  choice("require","Require value"),choice("reject","Reject value")]
+
+function example({app}: Active) {
+  const csv = app.pipeline!
+  const columns = [...new Set([csv.keyColumn,...csv.fields.filter(m => m.transform !== "constant").map(m => m.column)])]
+  const sample = (column: string) => {
+    if (column === csv.keyColumn) return "EX-001"
+    const key = csv.fields.find(m => m.column === column)?.field
+    const field = app.model.fields.find(f => f.key === key)
+    if (field) return ({int:"120",text:"Example",date:"2026-03-01",bool:"true"})[field.kind]
+    return "Sample"
+  }
+  const format = (values: string[]) => values.map(v => /[",]/.test(v) ? '"' + v.replaceAll('"','""') + '"' : v).join(",")
+  return format(columns) + "\n" + format(columns.map(sample))
+}
+
+export function data(f: Form, ctx: Active, trial:TestImport) {
+  const {app} = ctx
+  const flow = app.pipeline!
+  const fieldLabel = (key: string) => app.model.fields.find(field => field.key === key)?.label ?? names(key)
+  const key = f.list("Data","Map incoming columns, apply steps in order, then check rows before importing them from Work.","Pipeline",[
+    entry("@",flow.name,"CSV source · key " + flow.keyColumn),
+    ...flow.fields.map(m => entry("field/" + m.field,fieldLabel(m.field),m.column + " → " + m.field,m.transform)),
+    ...(flow.steps ?? []).map((s,i) => entry("step/" + s.key,(i+1) + ". " + s.label,fieldLabel(s.field),s.operation)),
+    entry("records","Typed records"),
+    entry("+","+ Add data step"),
+    entry("?","Test mapping","Preview rows without writing"),
+  ])
+  if (key === "@") {
+    f.heading("Source and key","The key identifies a row across retries. The file stays local until you ask to check it.")
+    f.field("name","Import name",flow.name)
+    f.field("keyColumn","Key column",flow.keyColumn,[],"Enter a header exactly as it appears in the source file.")
+    f.action("save","Save source",v => {
+      flow.name = v.name
+      flow.keyColumn = v.keyColumn
+      checkPipeline(app)
+      return {}
+    })
+    f.note("Expected header", example(ctx).split("\n")[0]!)
+    return
+  }
+  if (key === "?" || key === "records") {
+    const saved = app.sampleCsv ?? ""
+    f.heading(key === "records" ? "Saved sample trace" : "Test mapping","Preview runs once. Save a sample to inspect each step and reuse it after changes.")
+    f.field("csv","CSV with headers",saved || example(ctx),[], "Use invented data. Saved samples stay in drafts and release history. Limit saved files to 12 KiB and 10 rows.",true)
+    if (saved) f.note("Saved test input",`${new TextEncoder().encode(saved).length} bytes · ${saved.replace(/\r?\n+$/g, "").split(/\r?\n/).length-1} rows`)
+    const imports = new Set(effectiveAssignments(ctx.project).filter(grant => grant.app === app.id &&
+      (app.kind === "receivables" || app.model.roles.some(role => role.key === grant.role && role.create))).map(grant => grant.user))
+    const primary = ctx.people.find(person => imports.has(person.id))
+    f.select("testAs","Test as",ctx.people.map(person => choice(person.id,person.name)),primary?.id,
+      "Run up to 10 rows with this person’s draft duties in a fresh test workspace. Live data stays separate.")
+    f.action("check","Preview rows",v => {
+      const {rows} = mappingPreview(app,v.csv)
+      const held = rows.filter(r => r.error).length
+      return { readOnly:true,message:(rows.length-held) + " mapped · " + held + " held · Mapping only. Run a test import to check rules and access.",
+        lines:rows.slice(0,10).map(row => {
+          const stages = row.steps.map(step => step.label + ": " + step.input.slice(0,60) + " → " + step.output.slice(0,60) + (step.error ? " · " + step.error : "")).join(" | ")
+          return ("Row " + row.line + " · " + row.key + " · " + (row.error || row.values.map(pair => pair.field + " = " + pair.value.slice(0,80)).join(" · ")) + (stages ? " · " + stages : "")).slice(0,640)
+        }).concat(rows.length > 10 ? ["Showing the first 10 rows."] : []) }
+    })
+    f.action("run","Run test import",async v => ({
+      readOnly:true,...await trial(f.panel.stamp,app.id,v.testAs!,v.csv!),
+    }))
+    f.action("save-sample","Save test input",v => {
+      const saved = saveTestInput(app,v.csv)
+      return {item:"?",message:`Saved ${saved.rows} test rows (${saved.bytes} bytes) to this draft.`}
+    },"quiet")
+    if (app.sampleCsv) f.action("clear-sample","Clear test input",() => {
+      clearTestInput(app)
+      return {item:"?",message:"Saved test input cleared from this draft."}
+    },"quiet")
+    return
+  }
+  const mapping = flow.fields.find(map => "field/" + map.field === key)
+  if (mapping) {
+    f.heading("Map " + fieldLabel(mapping.field),"Destination · " + mapping.field)
+    f.field("column","Source column or constant",mapping.column)
+    f.select("transform","Transform",transforms,mapping.transform)
+    f.action("save","Save mapping",v => {
+      mapping.column = v.column
+      mapping.transform = v.transform as FieldMap["transform"]
+      checkPipeline(app)
+      return {}
+    })
+    f.note("This describes how a future import will run. To inspect an actual write, open its receipt in Work.")
+    return
+  }
+  const steps = flow.steps ?? []
+  const step = steps.find(s => key === "step/" + s.key)
+  f.heading(step?.label ?? "New data step","Steps run after mapping. A row that fails a condition is held for correction.")
+  f.field("label","Step label",step?.label)
+  if (!step) f.field("key","Step key","",[],"Optional. A stable key is generated from the label.")
+  f.select("field","Target field",flow.fields.map(m => choice(m.field,fieldLabel(m.field))),step?.field)
+  f.select("operation","Operation",operations,step?.operation)
+  f.field("value","Value or source field",step?.value,[],"For Copy field, use the field key. Leave Require value blank to require nonempty text.")
+  f.field("replacement","Replace with",step?.replacement,[],"Only for the Replace operation.")
+  f.action("save",step ? "Save data step" : "Add data step",v => {
+    const next = {key:step?.key ?? (v.key || keyFor(v.label)),label:v.label,field:v.field,
+      operation:v.operation as DataStep["operation"],value:v.value,replacement:v.replacement}
+    if (step) steps[steps.indexOf(step)] = next
+    else steps.push(next)
+    flow.steps = steps
+    checkPipeline(app)
+    return {item:"step/" + next.key}
+  })
+  if (step) {
+    f.reorder(steps,step,"Step")
+    f.action("remove","Remove step",() => {
+      steps.splice(steps.indexOf(step),1)
+      return { item:"@" }
+    },"danger")
+  }
+}

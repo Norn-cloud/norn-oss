@@ -1,0 +1,89 @@
+shape AccessAction
+  id: string
+  label: string
+  detail: string
+
+shape AccessCell
+  id: string
+  state: string
+  label: string
+  detail: string
+
+shape AccessRow
+  id: string
+  label: string
+  detail: string
+  tag: string
+  cells: AccessCell[]
+
+shape AccessMatrix
+  title: string
+  caption: string
+  scope: string
+  count: string
+  selected: string
+  empty: bool
+  actions: AccessAction[]
+  rows: AccessRow[]
+
+component AccessMatrixView
+  props
+    matrix: AccessMatrix
+    pick: action
+    compact: bool
+  state query = ""
+  state columnId = ""
+  action search(term: string)
+    query = term
+  action explain(id: string)
+    columnId = id == columnId ? "" : id
+  derive peopleRows = matrix.rows.filter(person => (person.label + " " + person.detail).toLowerCase().includes(query.toLowerCase()))
+  derive span = compact ? 122 : 170
+  view
+    column gap=11 min-width=0
+      row gap=12 align-items="center" flex-wrap="wrap"
+        column gap=4 flex=1 min-width=160
+          text matrix.title font="type.strong" color="ink.primary"
+          text matrix.scope font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        text matrix.count font="type.meta" color="ink.muted"
+        if matrix.rows.length > 6
+          input value=query input=search placeholder="Filter by name or duty" aria-label="Filter access" width=210 box-sizing="border-box" font="type.row" padding="8px 10px" border-radius=10 border-width=1 border-style="solid" border-color="line.input" background-color="surface.island" color="ink.primary"
+      if peopleRows.length == 0
+        column gap=5 align-items="center" padding="24px 12px" border-radius=14 background-color="surface.well"
+          text (matrix.empty ? "No people or duties to show yet" : "No results. Try another name or duty.") font="type.strong"
+      else
+        scroll max-height=(compact ? 290 : 376) min-width=0 border-radius=15 background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" testId="access-matrix"
+          column min-width="max-content"
+            row gap=0 position="sticky" top=0 z-index=2 align-items="stretch" background-color="surface.well"
+              row width=span min-width=span padding="8px 15px" position="sticky" left=0 z-index=1 align-items="center" box-sizing="border-box" background-color="surface.well"
+                text "Access" font="type.meta" color="ink.muted"
+              for action in matrix.actions key=action.id
+                button width=110 min-width=110 padding="9px 5px" min-height=43 justify-content="center" align-items="center" display="flex" text-align="center" border-width=0 cursor="pointer"
+                  background-color=(columnId == action.id ? "space.studio.selected" : "transparent") press=explain(action.id) aria-label=("Explain " + action.label) aria-pressed=(columnId == action.id)
+                  text action.label font="type.meta" color="ink.primary" overflow-wrap="anywhere"
+            for row in peopleRows key=row.id
+              button press=pick(row.id) aria-label=(row.label + " · " + row.detail) aria-pressed=(row.id == matrix.selected) testId=("access-row-" + row.id) display="flex" align-items="stretch" gap=0 width="100%" min-height=53 padding=0 text-align="start" border-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.well" cursor="pointer" background-color=(row.id == matrix.selected ? "space.studio" : "surface.island") color="ink.primary"
+                column width=span min-width=span padding="8px 15px" box-sizing="border-box" position="sticky" left=0 z-index=1 justify-content="center" gap=2 background-color=(row.id == matrix.selected ? "space.studio" : "surface.island")
+                  text row.label font="type.strong" overflow-wrap="anywhere"
+                  text row.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                for cell in row.cells key=cell.id
+                  row width=110 min-width=110 justify-content="center" align-items="center" background-color=(columnId == cell.id ? "space.studio" : "transparent")
+                    if cell.state == "none"
+                      text "—" font="type.row" color="ink.faint"
+                    else
+                      row gap=4 align-items="center" border-radius=9 padding="5px 8px" background-color=(cell.state == "constrained" ? "space.gold" : "space.credit")
+                        image (cell.state == "constrained" ? "symbol:lock" : "symbol:checkmark") font-size=13 color=(cell.state == "constrained" ? "ink.amber" : "ink.emerald") aria-hidden=true
+                        text (cell.state == "constrained" ? "Checked" : "Allowed") font="type.meta" color=(cell.state == "constrained" ? "ink.amber" : "ink.emerald")
+      match first(matrix.actions.filter(a => a.id == columnId))
+        case some(chosen)
+          column padding=13 gap=6 background-color="surface.well" border-radius=12 role="status"
+            text chosen.label font="type.strong"
+            text chosen.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            for person in peopleRows key=person.id
+              for right in person.cells.filter(c => c.id == chosen.id) key=right.id
+                row gap=10 align-items="center" flex-wrap="wrap"
+                  text person.label font="type.row" min-width=86 overflow-wrap="anywhere"
+                  text (right.state == "none" ? "No access" : right.state == "granted" ? "Allowed" : right.detail) flex=1 min-width=114 font="type.row" overflow-wrap="anywhere" color=(right.state == "none" ? "ink.muted" : right.state == "granted" ? "ink.emerald" : "ink.amber")
+        case none
+          text "Choose a column to inspect its rules. Checked actions have additional requirements." font="type.meta" color="ink.muted"
+      text "Direct and group grants both provide access. Removing one source keeps a duty while another source still grants it." font="type.meta" color="ink.muted" overflow-wrap="anywhere"

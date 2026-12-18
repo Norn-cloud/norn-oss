@@ -1,15 +1,18 @@
-use Well, StatusPill, tagInk, softColor, vizColor from "./registry.contract"
+use WorkspaceFrame, PublishedSpace, Choice, Well, StatusPill, tagInk, softColor, vizColor from "./registry.contract"
 
 shape WorkApp
   id: string
   title: string
   accent: string
+  space: string
+  group: string
 
 shape Membership
   id: string
   name: string
   active: bool
   practice: bool
+  managed: bool
 
 shape WorkDatum
   id: string
@@ -44,11 +47,27 @@ shape WorkOption
   id: string
   name: string
 
+shape WorkFormField
+  key: string
+  label: string
+  kind: string
+  required: bool
+  value: string
+
+shape WorkFormAnswer
+  key: string
+  value: string
+
+shape WorkFormValue
+  value: string
+  answers: WorkFormAnswer[]
+
 shape WorkStep
   id: string
   label: string
   consequence: string
   field: string
+  inputs: WorkFormField[]
   recovery: bool
   reveal: bool
   choices: WorkOption[]
@@ -60,7 +79,16 @@ shape WorkResult
   after: string
   receipt: string
 
+shape WorkBlock
+  id: string
+  kind: string
+  label: string
+  value: string
+  detail: string
+
 shape WorkQueue
+  blocks: WorkBlock[]
+  sampleImport: bool
   available: bool
   hideAfter: number
   title: string
@@ -160,81 +188,132 @@ component WorkspacePicker
             for option in options key=option.id
               button class=WorkRowButton press=choose(pin, option.id) testId=`choose-${option.id}`
                 row align-items="center" gap=12
-                  text (sample ? option.practice ? "Try sample data" : "Start with an empty sample" : option.name) font="type.strong" flex=1
+                  text (sample ? option.managed ? option.name : option.practice ? "Try sample data" : "Start with an empty sample" : option.name) font="type.strong" flex=1
                   image "symbol:forward-chevron" font-size=14 aria-hidden=true
                 if sample
-                  text (option.practice ? "Investigate a reported deposit for Beacon Foods." : "Practice importing sample files into a separate workspace.") font="type.row" color="ink.muted"
+                  text (option.managed ? "Build apps in Studio or use the ones published for you." : option.practice ? "Investigate a reported deposit for Beacon Foods." : "Practice importing sample files into a separate workspace.") font="type.row" color="ink.muted"
 
 component WorkSpace
   props
     apps: WorkApp[]
+    spaces: Choice[]
+    groups: PublishedSpace[]
     tint: string
     pin: string
     org: string
     account: string
-    studio: string
+    testing: string
     sample: bool
     practice: bool
     page: string
     selected: string
+    compact: bool
+    narrow: bool
+    dark: bool
+    pillLimit: number
     settings: action
+    toggleRail: action
+    toggleTheme: action
     visit: action
+    switchSpace: action
     returnToList: action
-  action openStudio
-    if studio != ""
-      openURL(studio)
+  resource inboxes = workInbox(pin) when page == "@inbox" and pin != "" as shape InboxGroup[] else empty()
+  action refreshInbox
+    refresh inboxes
+  derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.group, case none => "inbox" }
+  action pick(id: string)
+    visit(id, "")
   view
-    row flex=1 min-height=0 background-color=tint
-      @media (max-width: 819px)
-        flex-direction="column"
-      column width=222 padding="24px 14px 14px" gap=18
-        @media (max-width: 819px)
-          width="auto" padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=10
-        row align-items="center" gap=10 padding="0 6px"
-          image "assets/norn.png" width=26 height=26 aria-hidden=true
-          text "Work" font="type.strong" flex=1
-          if studio != ""
-            button class=WorkButton press=openStudio aria-label="Open Studio" testId="open-studio"
-              text "Studio"
-          button class=WorkButton press=settings aria-label="Account and settings" width=40 height=40 padding=0 testId="work-settings"
-            image "symbol:settings" font-size=18 aria-hidden=true
-        column gap=4 padding="0 7px"
-          row align-items="center" gap=7 flex-wrap="wrap"
-            text org font="type.strong" overflow-wrap="anywhere"
-            if sample or practice
-              text (sample ? "Local sample" : "Practice") font="type.meta" color="ink.amber"
-          text account font="type.meta" color="space.caption" overflow-wrap="anywhere"
-        column gap=6
-          @media (max-width: 819px)
-            flex-direction="row" flex-wrap="wrap"
-          for entry in apps key=entry.id
-            button class=WorkButton press=visit(entry.id, "") aria-current=(page == entry.id ? "page" : "false") background-color=(page == entry.id ? "surface.island" : "transparent") box-shadow=(page == entry.id ? "shadow.control" : "none") justify-content="flex-start" testId=`app-${entry.id}`
-              view width=9 height=9 border-radius=4 background-color=vizColor(entry.accent) aria-hidden=true
-              text entry.title font="type.strong" overflow-wrap="anywhere"
-        view flex=1
-          @media (max-width: 819px)
-            display="none"
-        button class=WorkButton press=settings testId="work-account"
-          @media (max-width: 819px)
-            display="none"
-          image "symbol:person" font-size=15 aria-hidden=true
-          text "Account and settings" font="type.row" overflow-wrap="anywhere"
-      column background-color="surface.island" flex=1 min-width=0 min-height=0 margin="8px 8px 8px 0" border-radius="radius.island" box-shadow="shadow.island" overflow="hidden"
-        @media (max-width: 819px)
-          margin=0 border-radius=0
-        match first(apps.filter(a => a.id == page))
-          case none
-            column class=WorkCanvas
-              if apps.length == 0
-                text "No apps available here" font="type.stat" role="heading" aria-level=1
-                text "Choose another workspace or ask for access to an app." font="type.row" color="ink.muted"
-                button class=WorkButton press=settings align-self="flex-start"
-                  text "Switch workspace"
-              else
-                text "Page unavailable" font="type.stat" role="heading" aria-level=1
-                text "Choose an available app or check your workspace permissions." font="type.row" color="ink.muted"
-          case some(app)
-            WorkBoard(app=app, pin=pin, selected=selected, practice=practice, visit=visit, returnToList=returnToList)
+    match first(groups.filter(g => g.id == spaceId))
+      case none
+        text "This space is unavailable." font="type.row"
+      case some(group)
+        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=group.pins, pick=pick, switchSpace=switchSpace, account=account, org=org, compact=compact, narrow=narrow, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme)
+          if testing != ""
+            row align-items="center" background-color="space.gold" gap=12 padding="10px 24px" flex-wrap="wrap"
+              text ("Testing as " + testing + " · Separate data") flex=1 min-width=144 color="ink.amber" font="type.strong" overflow-wrap="anywhere"
+              button class=WorkButton press=switchSpace("studio") testId="manage-test"
+                text "Manage test"
+          else if sample or practice
+            row align-items="center" background-color="space.gold" padding="8px 20px" gap=7
+              text (sample ? "Local sample" : "Practice workspace") color="ink.amber" font="type.meta"
+              text ("· " + org) color="space.caption" font="type.meta" overflow-wrap="anywhere"
+          if page == "@inbox" and apps.length > 0
+            scroll flex=1 min-height=0 min-width=0
+              column class=WorkCanvas
+                column gap=7
+                  text "My work" font="type.hero" role="heading" aria-level=1
+                  text "Records waiting for you across your apps." font="type.row" color="ink.muted"
+                if failed(inboxes)
+                  button class=WorkButton press=refreshInbox align-self="flex-start"
+                    text "Retry loading your inbox"
+                else if !current(inboxes)
+                  text "Checking…" role="status" font="type.row" color="ink.muted"
+                else
+                  for inbox in inboxes key=inbox.id
+                    AppInbox(inbox=inbox, visit=visit, retry=refreshInbox)
+          else
+            match first(apps.filter(a => a.id == page))
+              case none
+                column class=WorkCanvas
+                  if apps.length == 0
+                    text "No apps assigned" font="type.stat" role="heading" aria-level=1
+                    text "An app will appear here when someone assigns you a duty in it." font="type.row" color="ink.muted"
+                    if spaces.map(s => s.id).includes("studio")
+                      button class=WorkButton press=switchSpace("studio") align-self="flex-start"
+                        text "Open Studio"
+                    button class=WorkButton press=settings align-self="flex-start"
+                      text "Switch workspace"
+                  else
+                    text "Page unavailable" font="type.stat" role="heading" aria-level=1
+                    text "Choose an available app or check your workspace permissions." font="type.row" color="ink.muted"
+              case some(app)
+                WorkBoard(app=app, pin=pin, selected=selected, practice=practice, visit=visit, returnToList=returnToList)
+
+shape InboxGroup
+  id: string
+  available: bool
+  title: string
+  space: string
+  accent: string
+  incomplete: bool
+  all: number
+  waiting: number
+  rows: WorkRow[]
+
+component AppInbox
+  props
+    inbox: InboxGroup
+    visit: action
+    retry: action
+  view
+    column class=WorkSection
+      row align-items="center" gap=11 flex-wrap="wrap"
+        view width=10 height=10 border-radius=5 background-color=vizColor(inbox.accent) aria-hidden=true
+        column gap=3 flex=1 min-width=120
+          text inbox.space font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          text inbox.title font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere"
+        button class=WorkButton press=visit(inbox.id, "") aria-label=("Open " + inbox.title + " queue")
+          text "Open app"
+          image "symbol:forward-chevron" font-size=13 aria-hidden=true
+      if !inbox.available
+        button class=WorkButton press=retry align-self="flex-start"
+          text "Retry loading this queue"
+      else if inbox.incomplete
+        text "Some records are unavailable. Open the app to review the queue." font="type.row" color="ink.amber"
+      else if inbox.waiting == 0
+        text (inbox.all == 0 ? "No records yet." : "Nothing needs your attention.") font="type.row" color="ink.muted"
+      else
+        for record in inbox.rows.slice(0,4) key=record.id
+          button class=WorkRowButton padding=14 press=visit(inbox.id, record.id)
+            row align-items="center" gap=11 flex-wrap="wrap"
+              text record.title font="type.strong" flex=1 min-width=110 overflow-wrap="anywhere"
+              text record.amount font="type.strong" overflow-wrap="anywhere"
+              image "symbol:forward-chevron" font-size=13 aria-hidden=true
+            text (record.id + " · " + record.reason) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+        if inbox.waiting > 4 or inbox.waiting > inbox.rows.length
+          button class=WorkButton press=visit(inbox.id, "") align-self="flex-start"
+            text `View all ${inbox.waiting} waiting`
 
 component WorkBoard
   props
@@ -331,7 +410,7 @@ component WorkBoard
     forRecord = selected
     refresh board
     if after == "queue" and selected != ""
-      returnToList(app.id)
+      visit(app.id, "")
   view
     scroll flex=1 min-width=0 min-height=0 testId="work-scroll"
       column class=WorkCanvas id="work-top"
@@ -372,16 +451,25 @@ component WorkBoard
                     text (showReceipt ? "Hide receipt" : "View receipt")
               if receipt != "" and showReceipt
                 text receipt font="type.mono" color="ink.muted" overflow-wrap="anywhere" testId="work-receipt"
+          if board.blocks.length > 0
+            row gap=12 flex-wrap="wrap" testId="work-blocks"
+              for block in board.blocks key=block.id
+                if block.kind != "field" or selected != ""
+                  column class=Well flex=1 min-width=180 gap=6 padding=16
+                    text block.label font="type.strong" overflow-wrap="anywhere"
+                    text block.value font=(block.kind == "instruction" ? "type.row" : "type.stat") overflow-wrap="anywhere"
+                    if block.detail != ""
+                      text block.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           if board.incomplete
             text "Some records are unavailable. Totals and changes are paused until the workspace can be read in full." font="type.row" color="ink.amber" role="alert"
           if selected == ""
             if board.imports and (importing or board.all == 0)
-              ImportRecords(page=app.id, pin=pin, practice=practice, hint=board.importHint, refreshWork=afterImport)
+              ImportRecords(page=app.id, pin=pin, practice=board.sampleImport, hint=board.importHint, refreshWork=afterImport)
             if board.metrics.length > 0 and board.all > 0
               row gap=12 flex-wrap="wrap" testId="work-metrics"
                 @media (max-width: 600px)
                   gap=6
-                for metric in board.metrics key=metric.id
+                for metric in board.metrics.filter(m => !m.id.startsWith("view:")) key=metric.id
                   button class=WorkRowButton flex=1 min-width=100 gap=6 background-color=(filter == metric.id ? "space.operations.selected" : "surface.well") padding=15 border-radius=14 press=chooseFilter(metric.id) aria-pressed=(filter == metric.id) testId=("metric-" + metric.id)
                     @media (max-width: 600px)
                       min-width=86 padding=9
@@ -397,6 +485,9 @@ component WorkBoard
                   text (board.incomplete ? "Needs attention" : `Needs attention · ${board.waiting}`)
                 button class=WorkButton press=chooseFilter("all") aria-pressed=(filter == "all") background-color=(filter == "all" ? "space.operations.selected" : "surface.island") testId="all-work"
                   text (board.incomplete ? "All records" : `All records · ${board.all}`)
+                for saved in board.metrics.filter(m => m.id.startsWith("view:")) key=saved.id
+                  button class=WorkButton press=chooseFilter(saved.id) aria-pressed=(filter == saved.id) background-color=(filter == saved.id ? "space.operations.selected" : "surface.island") testId=("saved-" + saved.id)
+                    text `${saved.label} · ${saved.value}` overflow-wrap="anywhere"
                 row flex=1 min-width=206 align-items="center" gap=8
                   input class=WorkInput value=query input=typeSearch submit=search flex=1 placeholder="Name, reference or status" aria-label="Search records" testId="work-search"
                   button class=WorkButton press=search disabled=(query.trim().length > 200)
@@ -496,6 +587,7 @@ component WorkSteps
   state chosen = ""
   state chosenAt = ""
   state entry = ""
+  state answers: WorkFormAnswer[] = []
   mutation prepared as shape WorkResult
   mutation applied as shape WorkResult then settle
   derive busy = pending(prepared) or pending(applied)
@@ -505,6 +597,7 @@ component WorkSteps
     chosen = ""
     chosenAt = ""
     entry = ""
+    answers = []
     prepared = none
     applied = none
   task currentRecord when true key=stamp
@@ -513,17 +606,30 @@ component WorkSteps
     chosenAt = stamp
     chosen = id
     entry = ""
+    answers = match first(steps.filter(step => step.id == id)) {
+      case some(step) => step.inputs.map(field => WorkFormAnswer(key=field.key, value=field.value)),
+      case none => [],
+    }
     prepared = none
     applied = none
   action edit(value: string)
     entry = value
     prepared = none
+  action editField(key: string, value: string)
+    answers = answers.map(item => item.key == key ? WorkFormAnswer(item, value=value) : item)
+    prepared = none
+  action toggleField(key: string)
+    match first(answers.filter(item => item.key == key))
+      case some(item)
+        editField(key, item.value != "true" ? "true" : "false")
+      case none
+        editField(key, "true")
   action check
     if !busy and chosen != ""
-      send prepared = checkStep(page, pin, recordId, chosen, entry, stamp)
+      send prepared = checkStep(page, pin, recordId, chosen, WorkFormValue(value=entry, answers=answers), stamp)
   action confirm
     if !busy and ready and chosenAt == stamp
-      send applied = submitStep(page, pin, recordId, chosen, entry, proof)
+      send applied = submitStep(page, pin, recordId, chosen, WorkFormValue(value=entry, answers=answers), proof)
   action disclose
     if !busy and chosen != ""
       send applied = showProtected(page, pin, recordId, chosen, stamp)
@@ -533,10 +639,12 @@ component WorkSteps
         case some(result)
           chosen = ""
           entry = ""
+          answers = []
           prepared = none
           done(result.message, result.receipt, result.after)
         case none
           chosen = ""
+          answers = []
           done("Couldn’t confirm the outcome. Refresh and check the record before retrying.", "", "")
   view
     column class=WorkSection testId="work-steps"
@@ -549,7 +657,24 @@ component WorkSteps
         for step in steps.filter(s => s.id == chosen) key=step.id
           text step.label font="type.stat" overflow-wrap="anywhere"
           text step.consequence font="type.row" color="ink.muted" overflow-wrap="anywhere"
-          if step.field != ""
+          if step.inputs.length > 0
+            for arg in step.inputs key=arg.key
+              text (arg.required ? arg.label : arg.label + " (optional)") font="type.strong"
+              if arg.kind == "bool"
+                match first(answers.filter(item => item.key == arg.key))
+                  case some(answer)
+                    button class=WorkButton role="checkbox" aria-checked=(answer.value == "true") press=toggleField(arg.key) disabled=(ready or busy)
+                      text (answer.value == "true" ? "Yes" : "No")
+                  case none
+                    button class=WorkButton role="checkbox" aria-checked=false press=toggleField(arg.key) disabled=(ready or busy)
+                      text "No"
+              else
+                match first(answers.filter(item => item.key == arg.key))
+                  case some(answer)
+                    input class=WorkInput placeholder=(arg.kind == "date" ? "YYYY-MM-DD" : arg.kind == "int" ? "Whole number" : "") value=answer.value input=editField(arg.key) aria-label=arg.label disabled=(ready or busy) testId=`step-${arg.key}`
+                  case none
+                    input class=WorkInput placeholder=(arg.kind == "date" ? "YYYY-MM-DD" : arg.kind == "int" ? "Whole number" : "") value=arg.value input=editField(arg.key) aria-label=arg.label disabled=(ready or busy) testId=`step-${arg.key}`
+          else if step.field != ""
             text step.field font="type.strong"
             if step.choices.length > 0
               row flex-wrap="wrap" gap=8
@@ -643,7 +768,7 @@ component ImportRecords
       text (practice ? "Practice records" : "Bring in your records") font="type.stat" role="heading" aria-level=2
       if hint != ""
         text hint font="type.row" overflow-wrap="anywhere"
-      text "Choose a CSV file or paste rows using examples/template.csv from the package. Review them before anything is recorded." font="type.row" color="ink.muted"
+      text "Choose a CSV file or paste rows with headers. Review them before anything is recorded." font="type.row" color="ink.muted"
       row align-items="center" flex-wrap="wrap" gap=10
         if practice
           button class=WorkPrimary press=useSample disabled=waiting testId="try-sample"

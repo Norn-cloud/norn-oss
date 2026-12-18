@@ -74,7 +74,8 @@ export function validatePage(raw: unknown, adapter: WorkAdapter): WorkPage {
 }
 
 export function bindCommand(page: WorkPage, scope: WorkScope, command: Command) {
-  const binding = page.bindings.find(b => b.action === command.action && b.scope === scope)
+  const binding = page.bindings.find(b => b.action === command.action && (b.scope === scope ||
+    (scope === "import" && b.scope === "setup" && b.action.endsWith(".create") && page.source.endsWith(".Record"))))
   if (!binding || Object.keys(command.ids).length !== binding.ids.length ||
       !binding.ids.every(id => Object.hasOwn(command.ids,id) && typeof command.ids[id] === "string" &&
         command.ids[id]!.trim() && command.ids[id]!.length <= 256) ||

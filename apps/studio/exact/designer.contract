@@ -1,0 +1,306 @@
+use WorkspaceFrame, WorkspaceViews, Choice, vizColor, Well from "./registry.contract"
+
+use StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioField, IntentLine from "./intent.contract"
+use LayoutPreview, LayoutCanvas from "./layout.contract"
+use FlowCanvas, FlowGraph from "./flow.contract"
+use AccessMatrix, AccessMatrixView from "./permissions.contract"
+
+shape StudioTool
+  id: string
+  label: string
+  count: string
+
+shape StudioEntry
+  id: string
+  label: string
+  detail: string
+  tag: string
+
+shape StudioButton
+  id: string
+  label: string
+  tone: string
+
+shape StudioPanel
+  rail: WorkspaceViews
+  stamp: string
+  app: string
+  section: string
+  item: string
+  release: string
+  state: string
+  stale: bool
+  saved: bool
+  apps: StudioEntry[]
+  tools: StudioTool[]
+  title: string
+  caption: string
+  group: string
+  rows: StudioEntry[]
+  heading: string
+  description: string
+  fields: StudioInput[]
+  terms: StudioTerm[]
+  vocabulary: CompanyTerm[]
+  graphs: FlowGraph[]
+  layouts: LayoutPreview[]
+  matrices: AccessMatrix[]
+  controls: StudioButton[]
+  notes: string[]
+  review: string
+  testing: string
+
+shape StudioCommand
+  command: string
+  values: string[]
+  digest: string
+
+shape StudioResult
+  ok: bool
+  message: string
+  lines: string[]
+  app: string
+  section: string
+  item: string
+  restart: bool
+
+component Designer
+  props
+    pin: string
+    org: string
+    account: string
+    testing: string
+    compact: bool
+    screenWidth: number
+    screenHeight: number
+    narrow: bool
+    dark: bool
+    tint: string
+    spaces: Choice[]
+    switchSpace: action
+    toggleRail: action
+    toggleTheme: action
+    pillLimit: number
+    settings: action
+    work: action
+  state app = ""
+  state section = ""
+  state item = ""
+  state edited: StudioInput[] = []
+  state locale = "en"
+  state notice = ""
+  state error = false
+  state output: string[] = []
+  state showApps = false
+  state leaving = false
+  state command = ""
+  derive tool = section != "" ? section : testing != "" ? "test" : ""
+  resource panel = studioView(pin, app, tool, item) as shape StudioPanel else empty()
+  mutation answer as shape StudioResult then applyAnswer
+  derive busy = pending(answer)
+  derive values = edited.length > 0 ? edited : panel.fields
+  derive title = match first(panel.apps.filter(a => a.id == panel.app)) { case some(a) => a.label, case none => org }
+  derive hasIntent = panel.section == "rules" or panel.section == "views" or (panel.section == "workflow" and panel.fields.filter(f => f.key == "role").length > 0)
+  resource sentence = studioIntent(panel.section, locale, title, panel.terms, values, panel.vocabulary) when current(panel) and hasIntent as shape StudioIntent else empty()
+  derive displayed = hasIntent ? sentence.fields : values
+  derive separate = panel.section == "rules" and values.filter(v => v.key == "kind" and v.value.startsWith("different_")).length > 0
+  derive actions = hasIntent ? panel.controls.filter(c => c.id != "check") : panel.controls
+  action language(id: string)
+    locale = id
+  action pickItem(id: string)
+    goTo(panel.app, panel.section, id)
+  action toggleApps
+    showApps = !showApps
+  action pickTool(id: string)
+    goTo(panel.app, id, "")
+  action visitSpace(id: string)
+    if edited.length > 0
+      leaving = true
+    else if !busy and id != "studio"
+      switchSpace(id)
+  action changeValue(index: number, value: string)
+    edited = values.map(v => StudioInput(v, value=v.index == index ? value : v.value))
+    error = false
+    notice = ""
+    output = []
+    leaving = false
+  action reset
+    edited = []
+    notice = ""
+    output = []
+    error = false
+    leaving = false
+  action goTo(target: string, area: string, entry: string)
+    if !busy
+      if edited.length > 0
+        leaving = true
+      else
+        showApps = false
+        app = target
+        section = area
+        item = entry
+        reset()
+  action retry
+    reset()
+    refresh panel
+  action run(id: string)
+    if !busy and current(panel)
+      command = id
+      notice = ""
+      output = []
+      leaving = false
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=values.map(v => v.value), digest=panel.review))
+  action applyAnswer
+    match answer
+      case some(result)
+        error = !result.ok
+        notice = result.message
+        output = result.lines
+        if result.ok
+          if result.restart
+            work(command == "stop" ? "@studio" : panel.app)
+          else if command != "check" and command != "run"
+            edited = []
+            app = result.app
+            section = result.section
+            item = result.item
+            refresh panel
+      case none
+        error = true
+        notice = "Couldn’t confirm the change. Reload before retrying."
+  view
+    WorkspaceFrame(title="Norn Studio", tint=tint, space="studio", spaces=spaces, selected=panel.section, items=panel.rail.pages, pins=panel.rail.pins, pick=pickTool, switchSpace=visitSpace, account=account, org=org, compact=compact, narrow=narrow, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme)
+      column flex=1 min-width=0 min-height=0 testId="studio-editor"
+        if !current(panel)
+          column padding=28 align-items="flex-start" gap=16
+            if failed(panel)
+              text "Couldn’t open Studio. Check your account and workspace." font="type.row" role="alert"
+              button class=StudioPress press=retry
+                text "Reload Studio"
+            else
+              text "Opening Studio…" font="type.row" color="ink.muted" role="status"
+        else
+          row align-items="center" padding="15px 26px" gap=12 flex-wrap="wrap"
+            @media (max-width: 819px)
+              padding="12px 16px" gap=7
+            if panel.apps.length > 0
+              button class=StudioPress press=toggleApps disabled=busy aria-expanded=showApps aria-label=("Choose app · " + title) testId="studio-app-switch"
+                view width=8 height=8 border-radius=4 background-color="viz.violet" aria-hidden=true
+                text title font="type.strong" overflow-wrap="anywhere"
+                image "symbol:forward-chevron" font-size=12 aria-hidden=true
+            else
+              text org font="type.strong" overflow-wrap="anywhere"
+            view flex=1
+            if testing != ""
+              button class=StudioPress background-color="space.gold" press=goTo(panel.app, "test", "") disabled=busy
+                text ("Testing as " + testing) color="ink.amber"
+            text (edited.length > 0 ? "Unsaved" : panel.state) font="type.meta" color=(edited.length > 0 or panel.stale ? "ink.amber" : "ink.muted")
+            if panel.apps.length > 0 and panel.section != "test" and testing == "" and (!compact or !panel.saved)
+              button class=StudioPress press=goTo(panel.app, "test", "") disabled=busy testId="studio-test-app"
+                text "Test app"
+            if panel.saved and panel.section != "releases"
+              button class=StudioPress background-color="action.fill" color="action.text" press=goTo(panel.app, "releases", "@") disabled=busy testId="studio-review"
+                text "Review"
+            else if !compact and !panel.saved and panel.release != "Unpublished"
+              button class=StudioPress press=visitSpace("inbox") disabled=busy
+                text "My work"
+          if showApps
+            row gap=7 flex-wrap="wrap" align-items="center" padding="0 24px 12px"
+              for appItem in panel.apps key=appItem.id
+                button class=StudioLink press=goTo(appItem.id, "page", "@") disabled=busy background-color=(appItem.id == panel.app ? "space.studio" : "surface.well")
+                  view width=8 height=8 border-radius=4 background-color=vizColor(appItem.tag) aria-hidden=true
+                  text appItem.label font="type.strong" overflow-wrap="anywhere"
+              button class=StudioPress press=goTo("", "apps", "+records") disabled=busy testId="studio-new"
+                text "+ New app"
+          view height=1 background-color="line.hairline"
+          if leaving
+            row gap=12 flex-wrap="wrap" align-items="center" padding="12px 22px" background-color="space.gold"
+              text "Save your edits below or reset this form before switching." color="ink.amber" font="type.row" flex=1
+              button class=StudioPress press=reset
+                text "Reset form"
+          if panel.stale or notice != "" or busy
+            column padding="11px 24px" gap=5 background-color=(error or panel.stale ? "space.gold" : "space.credit")
+              if panel.stale
+                text "A newer release is live. Open Releases to compare your draft." font="type.row" color="ink.amber"
+              if busy
+                text "Checking…" font="type.row" role="status" color="ink.emerald"
+              else if notice != ""
+                text notice font="type.row" role="status" overflow-wrap="anywhere" color=(error ? "ink.amber" : "ink.emerald")
+                if error
+                  button class=StudioPress press=retry align-self="flex-start"
+                    text "Reload draft"
+          scroll flex=1 min-width=0 min-height=0
+            column padding="28px 32px 48px" gap=23 min-width=0 box-sizing="border-box" max-width="76rem" width="100%" margin-left="auto" margin-right="auto"
+              @media (max-width: 999px)
+                padding="20px 17px 36px" gap=17
+              column gap=7
+                text panel.title font="type.hero" role="heading" aria-level=1
+                text panel.caption font="type.row" color="ink.muted" max-width="46rem"
+              for matrix in panel.matrices key=matrix.title
+                AccessMatrixView(matrix=matrix, pick=pickItem, compact=compact)
+              row gap=28 align-items="flex-start" min-width=0
+                @media (max-width: 999px)
+                  gap=16
+                @media (max-width: 719px)
+                  flex-direction="column" align-items="stretch"
+                if panel.graphs.length > 0 or panel.layouts.length > 0
+                  column width="55%" min-width=0 position="relative" z-index=1
+                    @media (max-width: 999px)
+                      width="49%"
+                    @media (max-width: 719px)
+                      width="100%"
+                    match first(panel.layouts)
+                      case some(layout)
+                        LayoutCanvas(layout=layout, inputs=values, pick=pickItem, compact=compact)
+                      case none
+                        for graph in panel.graphs key=graph.title
+                          FlowCanvas(graph=graph, pick=pickItem, compact=compact, screenWidth=screenWidth, screenHeight=screenHeight)
+                else
+                  column width="32%" gap=6 min-width=0
+                    @media (max-width: 719px)
+                      width="100%" max-height=230 overflow="auto"
+                    text panel.group font="type.strong" padding="0 6px 6px" color="ink.muted"
+                    for rowItem in panel.rows key=rowItem.id
+                      button class=StudioLink flex-direction="column" align-items="stretch" gap=5 min-height=40 flex-shrink=0 padding="12px 13px"
+                        background-color=(rowItem.id == panel.item ? "space.studio" : "transparent")
+                        border-width=1 border-color=(rowItem.id == panel.item ? "space.studio.selected" : "line.hairline") border-style="solid"
+                        aria-pressed=(rowItem.id == panel.item) press=goTo(panel.app, panel.section, rowItem.id) disabled=busy testId=("studio-item-" + rowItem.id)
+                        row align-items="center" gap=6 flex-wrap="wrap"
+                          text rowItem.label font="type.strong" flex=1 min-width=84 overflow-wrap="anywhere" color=(rowItem.id.startsWith("+") ? "ink.violet" : "ink.primary")
+                          if rowItem.tag != ""
+                            text rowItem.tag font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                        if rowItem.detail != ""
+                          text rowItem.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                column flex=1 gap=18 min-width=0 padding="4px 0 0"
+                  @media (max-width: 719px)
+                    flex="none"
+                  column gap=6
+                    text panel.heading font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere"
+                    if panel.description != ""
+                      text panel.description font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                  if hasIntent
+                    if failed(sentence)
+                      text "Couldn’t load the sentence. Reload this editor." role="alert" font="type.row" color="ink.amber"
+                    else if sentence.label != ""
+                      IntentLine(intent=sentence, locale=locale, setLanguage=language, changeValue=changeValue, busy=busy)
+                  if hasIntent and panel.controls.filter(c => c.id == "check").length > 0
+                    row gap=12 flex-wrap="wrap" align-items="center"
+                      button class=StudioPress press=run("check") disabled=(busy or !current(sentence)) testId="studio-action-check"
+                        text (panel.section == "workflow" ? "Test this path" : separate ? "Test separation" : "Test examples") color="ink.violet"
+                      text (panel.section == "workflow" ? "Follow this branch with the people assigned in the draft." : separate ? "Try two simulated people with all duties. No data is saved." : "Try an allowed change and a refusal without saving data.") font="type.meta" color="ink.muted" flex=1 min-width=164
+                  if output.length > 0
+                    column class=Well padding=16 gap=7 role="status"
+                      text output.join("\n") font="type.row" overflow-wrap="anywhere" white-space="pre-wrap"
+                  if panel.notes.length > 0
+                    column class=Well padding=16 gap=8
+                      text panel.notes.join("\n") font=(panel.section == "source" ? "type.mono" : "type.row") overflow-wrap="anywhere" white-space="pre-wrap" color="ink.primary"
+                  for field in displayed key=field.key
+                    StudioField(field=field, changeValue=changeValue, busy=busy)
+                  row flex-wrap="wrap" gap=9 align-items="center"
+                    for ctl in actions key=ctl.id
+                      button class=StudioPress press=run(ctl.id) disabled=(busy or (hasIntent and !current(sentence))) background-color=(ctl.tone == "primary" ? "action.fill" : "surface.island")
+                        color=(ctl.tone == "primary" ? "action.text" : ctl.tone == "danger" ? "ink.rose" : "ink.primary") testId=("studio-action-" + ctl.id)
+                        text ctl.label overflow-wrap="anywhere"
+                    if edited.length > 0
+                      button class=StudioLink press=reset disabled=busy
+                        text "Reset form" color="ink.muted"

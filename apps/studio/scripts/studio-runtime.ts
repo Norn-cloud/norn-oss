@@ -1,0 +1,199 @@
+import { randomUUID } from "node:crypto"
+import { mkdtemp, rm } from "node:fs/promises"
+import { join } from "node:path"
+import { type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
+import { mappingPreview } from "../exact/pipeline.ts"
+import { testImport } from "./studio-import.ts"
+import type { Compilation } from "./studio-compile.ts"
+import { studioEditor, type TestSession } from "./studio-editor.ts"
+import { openStudioStore } from "./studio-store.ts"
+import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
+import type { StudioSession } from "./studio-session.ts"
+
+type Runtime = {
+  root:string; dir:string; target:Target; authority:StudioAccess; users:Person[]; origin:string
+  launch:(home:string) => Promise<{ origin:string; close:() => Promise<void> }>
+  sign:(session:StudioSession | null) => string
+  signAs:(session:StudioSession,user:string,roles:string[]) => string
+}
+
+type Trial = Installation & {
+  stamp:string; id:string; person:Person; origin:string
+  timer: ReturnType<typeof setTimeout>; close:() => Promise<void>
+}
+
+export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs}: Runtime) {
+  const people = studioMembers(authority,users)
+  const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
+  async function catalog(): Promise<InstalledCatalog> {
+    const result = await fetch(origin + "/v1/definitions?" + query,{
+      method:"GET",headers:{authorization:"Bearer " + sign(null)},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(20_000),
+    })
+    if (!result.ok) throw Error("Could not read the installed cell definitions.")
+    const data = await result.json() as InstalledCatalog & {admitted:boolean}
+    if (!data.admitted || !Number.isSafeInteger(data.version) || !Array.isArray(data.artifacts) ||
+        !/^[0-9a-f]{64}$/.test(data.receiptSha256)) throw Error("The cell did not return admitted definitions.")
+    return data
+  }
+  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog)
+  const trials = new Map<string,Trial>()
+  const starting = new Set<string>()
+  let closing = false
+
+  function native(cell: string, session: StudioSession | null): NativeRequest {
+    return async (op,artifacts,version) => {
+      if (op === "apply" && (!session || !Number.isSafeInteger(version))) throw Error("A checked publication is required.")
+      const response = await fetch(cell + "/v1/cell/definitions:" + op + "?" + query,{
+        method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(20000),
+        headers:{authorization:"Bearer " + sign(session),"content-type":"application/json"},
+        body:'{"artifacts":' + artifacts + (version === undefined ? "" : ',"expectedVersion":' + version) + "}",
+      })
+      const data = await response.json() as Record<string,unknown>
+      if (!response.ok) {
+        if (data.code === "defs.live_data_refused")
+          throw Error("Stored records fail a new requirement. Review required fields and workflow stages before publishing. Your draft is saved and live records are unchanged.")
+        if (data.code === "defs.migration_refused")
+          throw Error("Stored records cannot move to this model. Review field types and required values before publishing.")
+        if (data.code === "defs.stale")
+          throw Error("The installed definitions changed. Compare the latest release and review the draft again.")
+        const cause = typeof data.message === "string" ? data.message.slice(0,480) : "Review the model and the installed data."
+        throw Error("The cell declined this definition change. " + cause)
+      }
+      const plan = (op === "apply" ? data.plan : data) as Awaited<ReturnType<NativeRequest>>
+      if (!plan || !Number.isSafeInteger(plan.baseVersion) || !Number.isSafeInteger(plan.nextVersion) ||
+          typeof plan.unchanged !== "boolean" || !/^[0-9a-f]{64}$/.test(plan.receiptSha256) ||
+          !Array.isArray(plan.added) || !Array.isArray(plan.changed) || !Array.isArray(plan.diagnostics) ||
+          (op === "apply" && (data.definitionsVersion !== plan.nextVersion || data.receiptSha256 !== plan.receiptSha256 ||
+            plan.baseVersion !== version || !["installed","unchanged"].includes(String(data.outcome)))))
+        throw Error("The cell returned an incomplete definition receipt.")
+      return plan
+    }
+  }
+
+  try { await store.recover() }
+  catch (error) { store.close(); throw error }
+
+  async function stop(pin: string) {
+    const trial = trials.get(pin)
+    if (!trial) return
+    trials.delete(pin)
+    clearTimeout(trial.timer)
+    await trial.close()
+  }
+  function timer(pin: string) {
+    return setTimeout(() => { void stop(pin) },30*60*1000).unref()
+  }
+  function testSession(session: StudioSession, current: () => Promise<boolean>): TestSession {
+    const {pin} = session
+    const active = trials.get(pin)
+    async function runInDraft<T>(stamp:string,compiled:Compilation,
+      run:(trial:Installation & { origin:string;close:() => Promise<void> }) => Promise<T>) {
+      if (closing || starting.has(pin) || trials.size + starting.size >= 8) throw Error("Close another test before starting a new one.")
+      starting.add(pin)
+      let home = ""
+      let cell: Awaited<ReturnType<typeof launch>> | undefined
+      const close = async () => {
+        if (cell) await cell.close()
+        if (home) await rm(home,{recursive:true,force:true})
+      }
+      try {
+        home = await mkdtemp(join(root,"cache","trial-"))
+        cell = await launch(home)
+        const admit = native(cell.origin,session)
+        const plan = await admit("plan",compiled.artifacts)
+        await admit("apply",compiled.artifacts,plan.baseVersion)
+        if (closing || !await current()) throw Error("The workspace changed. Try again.")
+        const editor = asEditor(authority,session)
+        if (!editor) throw Error("Access to this test changed.")
+        const {project} = store.assertCurrent(editor,stamp)
+        return await run({origin:cell.origin,blueprint:project,pages:compiled.pages,close})
+      } finally {
+        starting.delete(pin)
+        if (trials.get(pin)?.close !== close) await close()
+      }
+    }
+    return {
+      person:active?.person.id ?? "",stamp:active?.stamp ?? "",
+      stop:() => stop(pin),
+      switch:(person: Person) => {
+        if (!active || active !== trials.get(pin)) throw Error("Start a fresh test first.")
+        active.person = person
+        active.id = randomUUID()
+        clearTimeout(active.timer)
+        active.timer = timer(pin)
+      },
+      start:async (stamp,person,compiled) => {
+        await runInDraft(stamp,compiled,async trial => {
+          await stop(pin)
+          if (closing) throw Error("The workspace is closing.")
+          trials.set(pin,{stamp,id:randomUUID(),person,...trial,timer:timer(pin)})
+        })
+      },
+      import:async (stamp,appId,user,csv) => {
+        const editor = asEditor(authority,session)
+        const person = people.find(p => p.id === user)
+        if (!editor || !person) throw Error("Check who can run this test.")
+        const {project} = store.assertCurrent(editor,stamp)
+        const app = project.apps.find(a => a.id === appId)
+        if (!app?.pipeline) throw Error("Choose an app with an import.")
+        if (mappingPreview(app,csv).rows.length > 10) throw Error("Run at most 10 rows at a time in the test workspace.")
+        const compiled = store.compilation(project)
+        return runInDraft(stamp,compiled,async trial => {
+          const page = trial.pages.find(p => p.id === appId)
+          if (!page) throw Error("Check the draft app and try again.")
+          const roles = assignedRoles(trial.blueprint,user)
+          const token = signAs(session,user,roles)
+          const result = await testImport(app,page,person,roles,csv,(path,init) => {
+            if (init.method !== "POST" || !/^\/v2\/actions\/[a-z0-9_]+\.[a-z0-9_]+(?:\/preflight)?$/.test(path))
+              throw Error("Unsupported test action.")
+            return fetch(trial.origin + path + "?" + query,{...init,signal:AbortSignal.timeout(10_000),
+              headers:{"content-type":"application/json",authorization:"Bearer " + token}})
+          })
+          store.assertCurrent(editor,stamp)
+          return result
+        })
+      },
+    }
+  }
+  function context(session: StudioSession) {
+    const member = people.find(p => p.id === session.user.id)
+    if (!member) return null
+    const editor = asEditor(authority,session)
+    const test = editor ? trials.get(session.pin) : undefined
+    const person = test?.person ?? member
+    const live = store.active()
+    const {blueprint,pages} = test ?? live
+    const release = test ? "test-" + test.id : "live-" + live.revision + "-" + live.digest
+    const roles = assignedRoles(blueprint,person.id)
+    const assigned = assignedApps({blueprint,pages},person.id)
+    const assignees = roles.includes("supervisor") ?
+      people.filter(p => p.id !== person.id && assignedRoles(blueprint,p.id).includes("cashier")) : []
+    const allowed = (endpoint: string) => {
+      const action = /^\/v2\/actions\/([a-z0-9_]+\.[a-z0-9_]+)(?:\/|$)/.exec(endpoint)
+      if (action) return assigned.pages.some(p => p.bindings.some(b => b.action === action[1] && b.roles.some(r => roles.includes(r))))
+      const object = /^\/v1\/objects\/([a-z][a-z0-9_]*)\.[A-Z][A-Za-z0-9_]*(?:\/|$)/.exec(endpoint)
+      return !!object && assigned.pages.some(p => p.source.startsWith(object[1] + "."))
+    }
+    return { person,roles,editor,assignees,...assigned,allowed,revision:release,testing:!!test,origin:test?.origin ?? origin }
+  }
+  async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {
+    const editor = asEditor(authority,session)
+    if (!editor) throw Error("You do not have permission to edit this workspace.")
+    const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
+    const view = studioEditor({dir,editor,people,store,current,test:testSession(session,current),native:native(origin,session)},
+      {app:param("app"),section:param("section"),item:param("item")})
+    if (!body) return view.panel
+    let command
+    try { command = JSON.parse(new TextDecoder().decode(body)) } catch { throw Error("Invalid Studio action.") }
+    if (!command || Object.keys(command).sort().join() !== "input,stamp") throw Error("Expected one Studio action.")
+    return view.submit(command.stamp,command.input)
+  }
+  async function close() {
+    closing = true
+    await Promise.all([...trials.keys()].map(stop))
+    store.close()
+  }
+  return {context,handle,close,beginWrite:store.beginWrite,blocked:store.blocked}
+}
+
+export type StudioRuntime = Awaited<ReturnType<typeof studioRuntime>>

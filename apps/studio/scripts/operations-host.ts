@@ -1,4 +1,7 @@
 import { createHash, createPublicKey, generateKeyPairSync, sign as signBytes } from "node:crypto"
+import { cellWrites, inspectReveal, revealTarget } from "./work-reveals.ts"
+import { studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
+import type { StudioAccess } from "./studio-project.ts"
 import { sampleSessions } from "./operations-sample.ts"
 import { studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
@@ -42,11 +45,13 @@ export type OperationsWorkspace = {
   environmentId: string
   practice: boolean
   sourcePaths: Record<string, string>
+  studio?: StudioAccess
 }
 
 export type OperationsHostOptions = {
   home: string
   assets: string
+  definitions?: string
   users: OperationsHostUser[]
   workspaces: OperationsWorkspace[]
   revision: () => string
@@ -82,10 +87,12 @@ function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: St
   }
 }
 
-function signJwt(privateKey: string, issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], lifetime: number) {
+function signJwt(privateKey: string, issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], lifetime: number, definitions = false) {
   const now = Math.floor(Date.now() / 1000)
   const head = b64url(JSON.stringify({ alg: "RS256", typ: "JWT", kid: "local-studio" }))
-  const body = b64url(JSON.stringify(tokenClaims(issuer, workspace, session, roles, now, lifetime)))
+  const claims = tokenClaims(issuer, workspace, session, roles, now, lifetime)
+  if (definitions) claims.norn.role = "admin"
+  const body = b64url(JSON.stringify(claims))
   const value = head + "." + body
   return value + "." + signBytes("RSA-SHA256", Buffer.from(value), privateKey).toString("base64url")
 }
@@ -93,7 +100,7 @@ function signJwt(privateKey: string, issuer: string, workspace: OperationsWorksp
 async function bindWorkspace(data: string, workspace: OperationsWorkspace, authority: string) {
   await mkdir(data, { recursive: true, mode: 0o700 })
   if (await realpath(data) !== data) throw Error("Use a private cell directory without symbolic links")
-  const binding = JSON.stringify({ authority, id: workspace.id, environmentId: workspace.environmentId, practice: workspace.practice })
+  const binding = JSON.stringify({ authority, id: workspace.id, environmentId: workspace.environmentId, practice: workspace.practice, ...(workspace.studio ? {managed:true} : {}) })
   const marker = join(data, "workspace.json")
   if (!(await readdir(data)).length) await writeFile(marker, binding, { mode: 0o600, flag: "wx" })
   if (!(await lstat(marker)).isFile() || await readFile(marker, "utf8") !== binding)
@@ -145,7 +152,7 @@ async function launchCell(options: OperationsHostOptions, workspace: OperationsW
   const data = join(root, "cells", workspace.id)
   const sources = await bindWorkspace(data, workspace, options.identity.kind === "studio" ? options.identity.origin : "sample")
   const child = Bun.spawn([binary, "serve", "--org", workspace.id, "--env", workspace.environmentId, "--bind", "127.0.0.1:0",
-    "--source", sources, "--data-dir", data, "--oidc-issuer", issuer], {
+    ...(workspace.studio ? [] : ["--source", sources]), "--data-dir", data, "--oidc-issuer", issuer], {
     env: { HOME: root, XDG_CACHE_HOME: join(root, "cache"), PATH: process.env.PATH ?? "/usr/bin:/bin", RUSTUP_TOOLCHAIN: "1.100.0" },
     stdout: "pipe",
     stderr: "pipe",
@@ -203,7 +210,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         Object.entries(user.workspaceRoles).some(([id, roles]) => !workspaceById.has(id) || !Array.isArray(roles) || !roles.length ||
           new Set(roles).size !== roles.length || roles.some(role => typeof role !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/.test(role)))) ||
       options.workspaces.some(workspace => !safeSegment(workspace.id) || !safeSegment(workspace.environmentId) ||
-        !workspace.name || typeof workspace.practice !== "boolean" || !Object.keys(workspace.sourcePaths).length))
+        !workspace.name || typeof workspace.practice !== "boolean" ||
+        (workspace.studio ? (!options.definitions || !!Object.keys(workspace.sourcePaths).length ||
+          options.users.some(u => Object.hasOwn(u.workspaceRoles,workspace.id))) : !Object.keys(workspace.sourcePaths).length)))
     throw Error("Invalid operations host identity registry")
 
   await mkdir(root, { recursive: true, mode: 0o700 })
@@ -225,14 +234,16 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const sample = options.identity.kind === "sample" ? sampleSessions(userById, workspaceById) : null
   const readSession = async (request: Request, readPin?: string | null) =>
     shared ? shared(request, readPin) : sample!.read(request)
+  const reserve = cellWrites()
   const cells = new Map<string, Cell>()
+  const runtimes = new Map<string, StudioRuntime>()
   let issuer = ""
   const tokenLifetime = Math.min(300, Math.max(30, options.tokenLifetimeSeconds ?? 240))
   const binary = options.binary ?? Bun.which("norn") ?? join(homedir(), ".local/bin/norn")
   const server = Bun.serve({
     hostname: host,
     port,
-    idleTimeout: 15,
+    idleTimeout: 60,
     maxRequestBodySize: 1_048_576,
     async fetch(request) {
       const url = new URL(request.url)
@@ -262,43 +273,68 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (local) return local
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
-      if (path.startsWith("/api/") && !profile && !gateway) return denied(404)
-      const bodyBytes = gateway && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
+      const authoring = path === "/api/studio"
+      if (path.startsWith("/api/") && !profile && !gateway && !authoring) return denied(404)
+      const bodyBytes = (gateway || authoring) && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
       if (bodyBytes === null) return denied(413)
       const readPin = gateway && request.method === "GET" ? request.headers.get("x-norn-session") : null
       let session: StudioSession | null = null
-      if (profile || gateway) {
+      if (profile || gateway || authoring) {
         try { session = await readSession(request, readPin) } catch { return denied(503) }
         if (!session) return denied(401)
       }
       const activeUser = session && userById.get(session.user.id)
       const assigned = session?.organization && workspaceById.get(session.organization.id)
       const workspace = assigned && assigned.environmentId === session?.environmentId ? assigned : null
-      const userRoles = workspace && activeUser && Object.hasOwn(activeUser.workspaceRoles, workspace.id)
-        ? activeUser.workspaceRoles[workspace.id] ?? [] : []
+      const runtime = workspace && runtimes.get(workspace.id)
+      const managed = runtime && session ? runtime.context(session) : null
+      const userRoles = managed?.roles ?? (workspace && activeUser && !runtime && Object.hasOwn(activeUser.workspaceRoles, workspace.id)
+        ? activeUser.workspaceRoles[workspace.id] ?? [] : [])
+      const currentRevision = managed?.revision ?? options.revision()
+      const currentPin = session?.pin
+      const sameAccount = async () => {
+        if (!activeUser || !workspace) return false
+        const latest = await readSession(request, readPin).catch(() => null)
+        return latest?.pin === currentPin && latest?.user.id === activeUser.id &&
+          latest.organization?.id === workspace.id && latest.environmentId === workspace.environmentId
+      }
+      if (authoring) {
+        if (!runtime || !managed?.editor || !session) return denied(403)
+        if (!["GET","POST"].includes(request.method)) return denied(405)
+        if (request.headers.get("x-norn-session") !== currentPin) return json({status:"stale"},409)
+        if (request.method === "POST" && request.headers.get("content-type") !== "application/json") return denied(415)
+        try {
+          const result = await runtime.handle(session,url,bodyBytes,sameAccount)
+          if (!await sameAccount()) return json({status:"stale"},409)
+          return json(result)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "The change could not be completed."
+          return json({ok:false,message:message.slice(0,800)},422)
+        }
+      }
       if (profile && session) {
-        const assignees = workspace && activeUser && userRoles.includes("supervisor")
+        const assignees = managed?.assignees ?? (workspace && activeUser && userRoles.includes("supervisor")
           ? options.users.filter(user => user.id !== activeUser.id && Object.hasOwn(user.workspaceRoles, workspace.id) &&
             user.workspaceRoles[workspace.id]?.includes("cashier"))
             .map(user => ({ id: user.id, name: user.name }))
-          : []
+          : [])
         return json({
           user: session.user,
           organization: session.organization,
           environmentId: session.environmentId,
           roles: userRoles,
-          practice: workspace?.practice ?? false,
+          practice: managed?.testing || (workspace?.practice ?? false),
           operations: true,
-          revision: options.revision(),
+          revision: currentRevision,
           sessionPin: session.pin,
           assignees,
-          operationPages: workspace && userRoles.length && options.pages ? options.pages(workspace.id) : [],
+          ...(managed ? { studio:!!managed.editor, designs:managed.designs, testing:managed.testing ? managed.person : null } : {}),
+          operationPages: managed?.pages ?? (workspace && userRoles.length && options.pages ? options.pages(workspace.id) : []),
         })
       }
 
       if (gateway) {
         if (!activeUser || !workspace || !session) return denied(403)
-        const currentRevision = options.revision()
         const revisionPin = request.headers.get("x-norn-revision")
         const sessionPin = request.headers.get("x-norn-session")
         const pinned = revisionPin !== null || sessionPin !== null
@@ -313,41 +349,57 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (!cell) return json({ status: "unavailable" }, 503)
         const endpoint = path.slice("/api/host".length)
         if (!allowedNativeRoute(request.method, endpoint)) return denied(404)
-        if (!userRoles.length) return denied(403)
-        const currentPin = session.pin
+        if (!userRoles.length || (runtime && !managed?.allowed(endpoint))) return denied(403)
+        if (runtime?.blocked() && !managed?.testing) return json({status:"stale"},409)
         const currentRoles = JSON.stringify(userRoles)
         const stillCurrent = async () => {
-          const latest = await readSession(request, readPin).catch(() => null)
-          return latest?.pin === currentPin && latest.user.id === activeUser.id &&
-            latest.organization?.id === workspace.id && latest.environmentId === workspace.environmentId &&
-            options.revision() === currentRevision && Object.hasOwn(activeUser.workspaceRoles, workspace.id) &&
+          if (!await sameAccount()) return false
+          if (runtime) {
+            const now = runtime.context(session)
+            return now?.revision === currentRevision && JSON.stringify(now.roles) === currentRoles
+          }
+          return options.revision() === currentRevision && Object.hasOwn(activeUser.workspaceRoles, workspace.id) &&
             JSON.stringify(activeUser.workspaceRoles[workspace.id]) === currentRoles
         }
         const headers = forwardHeaders(request)
-        const latestBearer = signJwt(privateKey, issuer, workspace, session, userRoles, tokenLifetime)
+        const actor = managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session
+        const latestBearer = signJwt(privateKey, issuer, workspace, actor, userRoles, tokenLifetime)
         headers.set("authorization", "Bearer " + latestBearer)
-        const response = await fetch(cell.origin + endpoint + url.search, {
-          method: request.method,
-          headers,
-          body: bodyBytes,
-          redirect: "error",
-          signal: AbortSignal.timeout(10_000),
-        }).catch(() => null)
-        if (!response) return json({ status: "unavailable" }, 503)
-        if (!await stillCurrent()) {
-          await response.body?.cancel()
-          return json({ status: "stale" }, 409)
-        }
-        const resultHeaders = new Headers(response.headers)
-        resultHeaders.set("cache-control", "no-store")
-        resultHeaders.delete("set-cookie")
-        return new Response(response.body, { status: response.status, headers: resultHeaders })
+        const origin = managed?.origin ?? cell.origin
+        const target = request.method === "POST" ? revealTarget(endpoint) : null
+        const release = request.method === "POST" ? reserve(origin,!!target) : undefined
+        if (release === null) return json({status:"busy"},409)
+        let done: (() => void) | undefined
+        try {
+          if (request.method === "POST" && !managed?.testing) done = runtime?.beginWrite()
+          if (target) {
+            const status = await inspectReveal(origin,target,url.search,headers).catch(() => 503)
+            if (status !== 200) return denied(status)
+            if (!await stillCurrent()) return json({status:"stale"},409)
+          }
+          const response = await fetch(origin + endpoint + url.search, {
+            method: request.method,
+            headers,
+            body: bodyBytes,
+            redirect: "error",
+            signal: AbortSignal.timeout(10_000),
+          }).catch(() => null)
+          if (!response) return json({ status: "unavailable" }, 503)
+          if (!await stillCurrent()) {
+            await response.body?.cancel()
+            return json({ status: "stale" }, 409)
+          }
+          const resultHeaders = new Headers(response.headers)
+          resultHeaders.set("cache-control", "no-store")
+          resultHeaders.delete("set-cookie")
+          return new Response(response.body, { status: response.status, headers: resultHeaders })
+        } finally { done?.(); release?.() }
       }
 
       if (request.method !== "GET" && request.method !== "HEAD") return denied(405)
       const found = await fileBody(path, assets)
       const extension = /(?:^|\/)[^/]+\.[A-Za-z0-9]{2,8}$/.test(path)
-      const fallback = path === "/" || (found === null && !extension && /^\/apps(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))
+      const fallback = path === "/" || path === "/studio" || path === "/my-work" || (found === null && !extension && /^\/apps(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))
       const body = found ?? (fallback ? await fileBody("/", assets) : null)
       if (!body) return denied(404)
       const ext = fallback ? "html" : path.slice(path.lastIndexOf(".") + 1).toLowerCase()
@@ -362,9 +414,27 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   try {
     for (const workspace of options.workspaces) {
       if (!Object.keys(workspace.sourcePaths).every(namespace => safeSegment(namespace))) throw Error("Invalid typed source registry")
-      cells.set(workspace.id, await launchCell(options, workspace, issuer, binary))
+      const cell = await launchCell(options,workspace,issuer,binary)
+      cells.set(workspace.id,cell)
+      if (workspace.studio) {
+        const recovery: StudioSession = {
+          user:{id:"studio-recovery",name:"Studio",email:""}, organization:null,
+          environmentId:workspace.environmentId,amr:"password",pin:"",
+        }
+        const runtime = await studioRuntime({
+          root,dir:options.definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,
+          signAs:(session,id,roles) => signJwt(privateKey,issuer,workspace,{...session,user:{...session.user,id}},roles,tokenLifetime),
+          sign:session => signJwt(privateKey,issuer,workspace,session ?? recovery,[],30,true),
+          launch:async home => {
+            const trial = await launchCell({...options,home},workspace,issuer,binary)
+            return { origin:trial.origin,close:async () => { trial.child.kill(); await trial.child.exited } }
+          },
+        })
+        runtimes.set(workspace.id,runtime)
+      }
     }
   } catch (error) {
+    await Promise.all([...runtimes.values()].map(runtime => runtime.close()))
     for (const cell of cells.values()) cell.child.kill()
     server.stop(true)
     await Promise.all([...cells.values()].map(cell => cell.child.exited))
@@ -376,6 +446,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     revision: options.revision(),
     close: async () => {
       server.stop(true)
+      await Promise.all([...runtimes.values()].map(runtime => runtime.close()))
       for (const cell of cells.values()) cell.child.kill()
       await Promise.all([...cells.values()].map(cell => cell.child.exited))
       cells.clear()

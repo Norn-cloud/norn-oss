@@ -1,6 +1,6 @@
 # Norn Work
 
-Use this local package to resolve a reported deposit and run a blind cash count. The package includes Studio, its two app definitions, the UI pack, a matching native Norn executable and CSV examples. It needs Bun 1.4.5 on the matching OS and CPU. The bundled launcher runs on loopback. Keep the data directory private. The local sample uses fictional people and synthetic records. An installation under Studio uses the existing Norn account and workspace.
+Build and publish a record app in Studio, resolve a reported deposit and run a blind cash count in Work. The package includes Studio, two domain templates, the UI pack, a matching native Norn executable and CSV examples. It needs Bun 1.4.5 on the matching OS and CPU. The bundled launcher runs on loopback. Keep the data directory private. The local sample uses fictional people and synthetic records. An installation under Studio uses the existing Norn account and workspace.
 
 ## Start with synthetic data
 
@@ -13,7 +13,35 @@ bun work.js demo "$HOME/.local/share/norn/work-demo"
 
 The first command checks the packaged files against the manifest and re-admits the pages using the bundled executable. Verify the archive checksum separately against a trusted copy before running the launcher.
 
-Open [Norn Work](http://127.0.0.1:8791/) in a browser. Use the exact address printed by the launcher. In a regular window choose **Sam**. In a private window choose **Kim**. Choose **Try sample data** in both windows. The separate **Start with an empty sample** choice starts empty and has its own durable cell. Anyone with local access can choose either person. Use synthetic data only.
+Open [Norn Work](http://127.0.0.1:8791/) in a browser. Use the exact address printed by the launcher. Anyone with local access can choose any sample person. Use synthetic data only.
+
+## Build a leave request app
+
+1. Choose **Alex** and **New company**. Open **Apps**, select **Record app**, name it **Leave requests**, set the space to **People** and create it. The draft belongs to Alex. Choose a queue title and summary, an icon, a color and a page size. Choose where to land after each action.
+2. Open **Model and rules** and add a required **Days** field of type **Whole number**. The first field is **Name**. Choose **Rules** and add a rule on every change. Require **Days** to be at least 1, add a second condition for **Days** at most 30 and choose **and**. Use **Choose between 1 and 30 days** as the refusal message. Choose **Test examples** and inspect the accepted and refused cases, then save.
+3. In **Workflow**, open **Approve** and set **Require a different person** to **No** in this private draft. Under **Rules**, add **Exclude creator** on **Approve**. Enter **Ask someone else to approve this leave request**, choose **Test separation**, then save. This narrows the original check on both creator and last editor to the creator alone. Keep the original check if both people must sit out the decision. In **Vocabulary**, supply the company’s terms. Use **EN**, **FR**, **ES** or **AR** to read the same rule. Select a phrase or edit its matching form field. The stored rule uses stable keys.
+4. In **People and duties**, assign Sam the Editor duty. Give Sam and Kim the Reviewer duty. Add a Senior reviewer duty with no create or edit rights. Make a group called **People leads**, add Kim and grant it the Senior reviewer duty for this app. The effective access view includes both direct and group grants.
+5. On **Approve**, choose **Only when** and require **Days** at most 10. Add **Approve extended leave** from `pending` to `approved`, assign Senior reviewer, require a different person and set **Days** above 10. Add a **Request changes** step for Reviewer from `pending` to `draft` with a different person. Try **Test this path** on each approval route. Under **Scenarios**, generate a sequence, change a person or expected outcome, and run it.
+6. In **Page blocks**, add a total of Days in `approved`, a count of records in `pending` and a Days field on the selected record. Under **Saved views**, add a queue filtered to Days above 10. These filters operate within the records a person may read.
+7. In **Data**, map the `name` column to Name and change its case to uppercase. Keep `reference` as the stable key. Paste the following invented data into **Test mapping**, preview the rows, then run **Run test import** as Sam. Two rows should be accepted. A malformed number and a zero-day request should be held. Save the input only if it can remain in draft and release history.
+
+```csv
+reference,name,days
+L-15, sam voyage ,8
+L-16,Alex,twelve
+L-17,Maya,12
+L-18,Carmen,0
+```
+
+8. Choose **Test app** and try the draft with each person's assigned duties. Test records stay in a temporary cell. End the test. Open **Definitions** to inspect the typed source, then **Review release**. Check the people gaining or losing access, stored record checks, definition changes and **Check details** before publishing.
+9. In a second browser session choose **Sam** and **New company**. Import the same rows into **Leave requests**. Submit the eight-day request. Sam cannot approve it. As Kim, use **My work** to send it back. As Sam, refresh and resubmit. As Kim, approve. Submit and approve the twelve-day request through the other route. The record history shows the handoff and approved days sum to 20.
+10. As Alex, add a required text field, then review the change. The existing records have no value for it. Inspect the refusal, remove that field from the draft and refresh Work to confirm the published records are intact.
+
+To build the other two apps in the same workspace, choose **Apps** and install **Receivables** and **Cash count**. Give Sam Collector and Cashier and give Kim Reviewer and Supervisor. Publish, return to **Finance** and follow the steps below. These apps use packaged typed domain definitions. Their evidence, allocation, blind counting and reveal logic still lives in those sources.
+
+## Try the installed finance apps
+
+In a regular window choose **Sam**. In a private window choose **Kim**. Choose **Try sample data** in both windows. The separate **Start with an empty sample** choice starts empty and has its own durable cell.
 
 1. As Sam, open **Receivables**. Choose **Try sample data** and review the two orders and buyer report. Import the ready rows. The reported deposit leaves the full $48,200 outstanding on Beacon Foods.
 2. Open the case and request evidence. Check the change and confirm it. Reloading the page preserves the request.
@@ -53,6 +81,31 @@ bun dist/work/work.js serve DATA
 
 Before running the last command, create a private directory with mode 0700 and supply the file `workspaces.json` there. Replace `DATA` with that directory. Use the actual user, workspace and environment IDs from the existing account service. The names below are examples. The subject ID determines assignments. An email address, display name or workspace owner title grants no app access.
 
+For a new Studio workspace, supply the directory and initial authoring permissions in the host configuration. Set `apps` to an empty list. Enrolled members can receive app duties from Studio. Authors can open Studio and test drafts. Managers can change access and the rules that govern it. Publishers can apply reviewed releases. At least one author must be able to manage access and publish the first app. These permissions do not assign any business duties.
+
+```json
+{
+  "workspaces": [
+    {
+      "id":"company","name":"Company","environmentId":"live","practice":false,"apps":[],
+      "studio":{
+        "members":["alex","sam","kim"],
+        "authors":["alex"],
+        "managers":["alex"],
+        "publishers":["alex"]
+      }
+    }
+  ],
+  "users": [
+    {"id":"alex","name":"Alex","workspaceRoles":{}},
+    {"id":"sam","name":"Sam","workspaceRoles":{}},
+    {"id":"kim","name":"Kim","workspaceRoles":{}}
+  ]
+}
+```
+
+For a fixed installation of the two finance templates, the host configures apps and assignments directly.
+
 ```json
 {
   "workspaces": [
@@ -69,11 +122,19 @@ Route `/work` and `/work/*` to `127.0.0.1:8791` on that host. Preserve the full 
 
 Open `/work/`. A signed-in person goes straight to the active workspace. A signed-out person chooses **Open Norn** and completes the existing sign-in flow, then returns to the original tab and chooses **I’ve signed in**. Opening a record link before signing in keeps that destination. Use **Account and settings** to switch workspaces or sign out of Norn.
 
-Keep the account service origin, workspace ID, environment and practice flag stable for the lifetime of a cell. To change assignments, stop the host, edit the configuration and restart. Reload open pages. The sample and hosted packages reject each other’s launch modes. Use a new directory when trying the sample or migrating from an earlier launcher.
+Keep the account service origin, workspace ID, environment and practice flag stable for the lifetime of a cell. For a managed workspace, publish changes to app duties from Studio. Changes to the initial directory, authoring permissions or a fixed installation require stopping the host, editing the configuration and restarting. Reload open pages. The sample and hosted packages reject each other’s launch modes. Use a new directory when trying the sample or migrating from an earlier launcher.
 
 Use only installed apps and their roles. Each app needs independent people. Grant cashier and supervisor to different people. Missing sources, incompatible definitions, unsupported roles and incomplete assignments stop setup. Keep the data directory separate from the web assets. Authority to run the CLI and read the private directory is administrative authority.
 
-## Publish a page change
+## Review and restore a Studio release
+
+Studio keeps a private draft per author. If another author publishes, **Releases** shows the changes. **Update draft** carries forward compatible edits. Conflicting edits stay in the original draft for comparison. Publication rechecks the reviewed plan against the live cell and the signed-in person. Keep a backup of the full private data directory while the host is stopped.
+
+Open an earlier release, choose **Restore to draft**, inspect the resulting definitions and current assignments and publish it as another release. A restore retains compatible assignments from today. Stored records stay in the cell. The checker can reject a change if older definitions cannot represent them. Removing an app from navigation retains the underlying records.
+
+A mapping explains how Studio would transform a row. Check the actual action result and receipt when investigating a write. Neither the mapping nor a successful example establishes the provenance of a stored value.
+
+## Publish a page change in a fixed installation
 
 Start from a copy of `definitions/receivables.screen.ts` or `definitions/cash-count.screen.ts` outside the package. Edit the title, accent, queue size or an action's allowed return destination. For example, change the destination of `request_evidence` from `record` to `queue`. The page parser reads literal declarations without executing the supplied TypeScript.
 

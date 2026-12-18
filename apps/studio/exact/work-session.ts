@@ -1,3 +1,7 @@
+import type { AppDesign } from "./blueprint.ts"
+import { viewMetrics } from "./record-views.ts"
+import { recordsAdapter } from "./records.ts"
+import { planPipeline } from "./pipeline.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 import { scopedPath } from "./installed.ts"
 import type { CellRow, WorkAdapter, WorkContext } from "./work-items.ts"
@@ -17,17 +21,25 @@ const readOptions: RequestInit = { cache: "no-store", credentials: "same-origin"
 const pageSize = 200
 const maxPages = 50
 
-export async function digest(value: unknown) {
-  const bytes = new TextEncoder().encode(JSON.stringify(value))
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
-  return Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("")
-}
-
 export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   if (!record(me) || !record(me.user) || !record(me.organization) ||
       !Array.isArray(me.roles) || !me.roles.length || !Array.isArray(me.operationPages) ||
       typeof me.practice !== "boolean" || me.operationPages.length > 24) throw Error("No active workspace")
-  const org = text(me.organization.id), env = text(me.environmentId), actor = "user:" + text(me.user.id)
+  const org = text(me.organization.id), env = text(me.environmentId)
+  const actor = "user:" + text(me.studio === true && record(me.testing) ? me.testing.id : me.user.id)
+  const designs = Array.isArray(me.designs) ? me.designs as AppDesign[] : []
+  if (designs.length > 12 || (Array.isArray(me.designs) && designs.length !== me.operationPages.length))
+    throw Error("Inconsistent installation")
+  const installed: readonly WorkAdapter[] = designs.length ? designs.map((app): WorkAdapter => {
+    const base = app.kind === "records" ? recordsAdapter(app) : adapters.find(a => a.id === app.kind)
+    if (!base || base.id !== app.id) throw Error("Unavailable application")
+    const adapter: WorkAdapter = app.views?.length && app.kind === "records" ? {...base,async load(context) {
+      const result = await base.load(context)
+      result.metrics.push(...viewMetrics(app,result.rows,result.records ?? []))
+      return result
+    }} : base
+    return app.pipeline ? {...adapter,planImport:(context,source,sample) => planPipeline(app,context,source,sample)} : adapter
+  }) : adapters
   const roles = me.roles.map(text).sort()
   const assignees = roles.includes("supervisor") && Array.isArray(me.assignees) ? me.assignees.map(item => {
     if (!record(item)) throw Error("Invalid workspace member")
@@ -38,22 +50,24 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   const pages: WorkPage[] = []
   const ids = new Set<string>()
   for (const raw of me.operationPages) {
-    const adapter = adapters.find(a => record(raw) && a.id === raw.id)
+    const adapter = installed.find(a => record(raw) && a.id === raw.id)
     if (!adapter || ids.has(adapter.id)) throw Error("Unknown or duplicate application")
     const page = validatePage(raw, adapter)
     if (adapter.roles.some(role => roles.includes(role))) pages.push(page)
     ids.add(adapter.id)
   }
-  return { pin, org, env, actor, roles, revision, session, practice: me.practice, pages, assignees }
+  return { pin, org, env, actor, roles, revision, session, practice: me.practice, pages, assignees, designs, installed }
 }
 
-export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string) {
+export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string) {
   if (!/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type)) throw Error("Invalid object type")
   const seen = new Set<string>(), cursors = new Set<string>()
   const rows: CellRow[] = []
+  const where = timeline === undefined ? "" : "&sort=revision:desc&filter=" +
+    encodeURIComponent(JSON.stringify({all:[{property:"record_ref",op:"eq",value:timeline}]}))
   let after = "", count = 0, approximate = false, incomplete = false
   for (let page = 0; page < maxPages; page++) {
-    const path = "/v1/objects/" + type + "?limit=" + pageSize + (after ? "&after=" + encodeURIComponent(after) : "")
+    const path = "/v1/objects/" + type + "?limit=" + pageSize + where + (after ? "&after=" + encodeURIComponent(after) : "")
     const { document: data, numbers } = readDocument<unknown>(await get(path), "live")
     if (!record(data) || data.objectType !== type || !Array.isArray(data.records) ||
         data.records.length > pageSize || !Number.isSafeInteger(data.quarantineCount) ||
@@ -101,6 +115,7 @@ export async function readRows(get: (path: string) => Promise<string>, scope: st
       if (approximate ? seen.size < count : seen.size !== count) throw Error("Incomplete record page")
       return { rows, incomplete: incomplete || approximate, approximate }
     }
+    if (timeline !== undefined) return {rows,incomplete:true,approximate}
     after = text(data.next)
     if (!data.records.length || cursors.has(after)) throw Error("Invalid page cursor")
     cursors.add(after)
@@ -117,7 +132,7 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
   const { objectType, id, version, property } = field
   const key = revealKey(active.pin,objectType,id,version,property)
   const response = await request("/v1/objects/" + encodeURIComponent(objectType) + "/" + encodeURIComponent(id) + "/reveal", {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST", headers: { "content-type": "application/json", "if-match": `"${version}"` },
     body: JSON.stringify({ property, purpose: "Review submitted count", idempotencyKey: crypto.randomUUID() }),
   })
   if (!response.ok) throw Error("Reveal unavailable")
@@ -134,16 +149,20 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
   return receipt.receiptHash
 }
 
-export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string) {
-  async function check() {
-    const response = await send("/api/me", readOptions)
-    if (!response.ok) throw Error("Session expired")
-    const active = workSession(await response.json(), adapters)
-    if (expected !== active.pin) throw Error("Workspace changed")
-    return active
-  }
-  const active = await check()
-  const adapter = adapters.find(a => a.id === id)
+export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string) {
+  const response = await send("/api/me",readOptions)
+  if (!response.ok) throw Error("Session expired")
+  const active = workSession(await response.json(),adapters)
+  if (expected !== active.pin) throw Error("Workspace changed")
+  return active
+}
+
+export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
+  snapshot?: ReturnType<typeof workSession>) {
+  const check = () => currentWork(send,adapters,expected)
+  const active = snapshot ?? await check()
+  if (active.pin !== expected) throw Error("Workspace changed")
+  const adapter = active.installed.find(a => a.id === id)
   const page = active.pages.find(p => p.id === id)
   if (!adapter || !page) throw Error("Application unavailable")
   const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
@@ -180,6 +199,9 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
       return data.rows
     },
   }
-  return { active, page, adapter, context, check, request, get incomplete() { return incomplete },
+  const timeline = async (reference:string) => {
+    return readRows(read,active.org + "/" + active.env,adapter.namespace + ".StepEvent",reference)
+  }
+  return { active, page, adapter, context, check, request, timeline, get incomplete() { return incomplete },
     get hideAfter() { return hideAt ? Math.max(1,hideAt - Date.now()) : 0 } }
 }

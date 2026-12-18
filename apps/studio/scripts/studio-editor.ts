@@ -1,0 +1,219 @@
+import type { Outcome, Selection, StudioPanel } from "../exact/studio-view.ts"
+import type { Compilation, NativeRequest } from "./studio-compile.ts"
+import { impact } from "./studio-compile.ts"
+import { describeGrants, effectiveAssignments, rolesOf, type Editor, type Person } from "./studio-project.ts"
+import type { StudioStore } from "./studio-store.ts"
+import { entry, form, choice, type Context, type Form } from "./studio-form.ts"
+import { modelFields, modelWorkflow } from "./studio-model.ts"
+import { groups } from "./studio-groups.ts"
+import { modelRoles, people, accessMatrix } from "./studio-access.ts"
+import { modelRules } from "./studio-rules.ts"
+import { layoutPreview } from "../exact/layout-preview.ts"
+import { workflowGraph } from "../exact/flow-graph.ts"
+import { scenarios } from "./studio-tests.ts"
+import { views } from "./studio-views.ts"
+import { vocabulary, pruneVocabulary } from "./studio-vocabulary.ts"
+import { blocks } from "./studio-blocks.ts"
+import type { TestImport } from "./studio-import.ts"
+import { data } from "./studio-data.ts"
+import { apps, definitions, page } from "./studio-pages.ts"
+
+export type TestSession = {
+  person: string
+  stamp: string
+  import: TestImport
+  start: (stamp:string,user:Person,compiled:Compilation) => Promise<void>
+  switch: (user:Person) => void
+  stop: () => Promise<void>
+}
+
+export type StudioHost = {
+  dir: string
+  people: Person[]
+  editor: Editor
+  store: StudioStore
+  native: NativeRequest
+  current: () => Promise<boolean>
+  test: TestSession
+}
+
+function preview(f: Form, ctx: Context, {store,test}: StudioHost) {
+  const {editor,people,project} = ctx
+  const {stamp} = f.panel
+  const effective = effectiveAssignments(project)
+  const id = f.list("Test as","Try the draft in a separate workspace with fresh data. Switch people to test a handoff without changing live records.","Workspace members",
+    people.map(p => {
+      const grants = effective.filter(g => g.user === p.id)
+      return entry(p.id,p.name,grants.length ? grants.length + " assignments" : "No apps assigned",p.id === test.person ? "In test" : "")
+    }),test.person)
+  const person = people.find(p => p.id === id)!
+  const grants = effective.filter(g => g.user === id)
+  f.heading(person.name,"Uses this person’s draft assignments. Your signed-in account stays the same.")
+  f.note(...describeGrants(project,people,grants))
+  if (test.person && test.stamp === stamp) f.action("switch","Continue as " + person.name,() => {
+    test.switch(person)
+    return {readOnly:true,restart:true}
+  })
+  f.action("test",test.person ? "Start fresh test" : "Test as " + person.name,async () => {
+    const compiled = store.compilation(project)
+    store.assertCurrent(editor,stamp)
+    await test.start(stamp,person,compiled)
+    return {readOnly:true,restart:true}
+  },test.person ? "quiet" : "primary")
+  if (test.person) f.action("stop","End test",async () => {
+    await test.stop()
+    return {readOnly:true,restart:true,section:"page"}
+  },"quiet")
+}
+
+function releases(f: Form, {project,people,editor}: Context, {store,native,current,test}: StudioHost) {
+  const live = store.active()
+  const history = store.history()
+  const review = store.reviewed(editor.id)
+  const {stamp,stale,saved} = f.panel
+  const id = f.list("Releases","Review the effect on definitions, stored records and people. Every release has its own receipt.","Version history",[
+    entry("@","Current draft",saved ? "Private to you" : "Matches live release",stale ? "Outdated" : ""),
+    ...(review ? [entry("details","Check details","Access, object lineage and checker findings")] : []),
+    ...history.map(h => entry(String(h.revision),"Release " + h.revision,h.at.slice(0,10) + " · " +
+      (people.find(p => p.id === h.author)?.name ?? "Former member"),h.revision === live.revision ? "Live" : "")),
+  ])
+  if (id === "details" && review) {
+    f.heading("Check details","Static checks describe the definitions under review. Test with the assigned people to confirm who can act.")
+    f.note(...review.details,"Definition receipt · " + review.plan.receiptSha256)
+    return
+  }
+  const previous = history.find(h => String(h.revision) === id)
+  if (previous) {
+    f.heading("Release " + id,previous.titles.join(" · "))
+    f.note("Released " + previous.at,"Definition receipt · " + previous.receipt)
+    if (previous.revision < live.revision) {
+      f.note("Restoring copies the earlier apps to your draft. Current assignments are retained where compatible. Stored records stay in place.")
+      f.action("restore","Restore to draft",() => {
+        if (saved) throw Error("Discard or publish your draft before restoring a release.")
+        const restored = store.previous(previous.revision)
+        project.apps = restored.apps
+        project.assignments = restored.assignments
+        project.groups = restored.groups
+        return {item:"@",message:"Restored to a draft. Review access and compatibility before publishing."}
+      })
+    }
+    return
+  }
+  if (stale) {
+    const {changes,conflicts} = store.compareDraft(editor,stamp)
+    f.heading("A newer release is live","Your private draft is based on an earlier version. Compare your changes with release " + live.revision + ".")
+    f.note(...changes.slice(0,20))
+    if (changes.length > 20) f.note((changes.length-20) + " more changes.")
+    if (conflicts.length) {
+      f.note("Your edits overlap published changes. Your original draft is still available.",...conflicts.slice(0,20))
+    } else {
+      f.note("Update the draft to include the new release and keep your edits. You can review it again before publishing.")
+      f.action("rebase","Update draft",() => {
+        store.rebase(editor,stamp)
+        return {readOnly:true,section:"releases",item:"@",message:"Draft updated to release " + live.revision + "."}
+      })
+    }
+  }
+  else if (!saved) f.heading("Up to date","Make a change to an app to prepare another release.")
+  else if (review) {
+    f.heading("Review release " + (live.revision+1),"The checked plan is tied to this draft and the current workspace.")
+    f.panel.review = review.digest
+    f.note(...review.lines,"Definition receipt · " + review.plan.receiptSha256)
+  } else f.heading("Draft changes","Review the current definition set and access changes before publishing.")
+  if (saved && !review && !stale) f.note(...impact(live.blueprint,project))
+  if (test.person) f.note("End your test before publishing.")
+  if (review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
+    const result = await store.publish(editor,stamp,review.digest,native,current)
+    return {readOnly:true,message:"Release " + result.revision + " is live.",item:String(result.revision)}
+  })
+  if (saved) {
+    f.action("review",review ? "Check again" : "Review release",async () => {
+      await store.review(editor,stamp,native)
+      return {readOnly:true,message:"Native checks complete. Review the changes below."}
+    },review ? "quiet" : "primary")
+    f.select("discard","Discard draft",[choice("keep","Keep changes"),choice("confirm","Discard all changes")])
+    f.action("discard","Discard draft",v => {
+      if (v.discard !== "confirm") throw Error("Select Discard all changes to clear this draft.")
+      store.save(editor,stamp,null)
+      return {readOnly:true,message:"Draft discarded.",section:"apps",item:"",app:""}
+    },"danger")
+  }
+}
+
+export function studioEditor(host: StudioHost, selection: Selection) {
+  const {editor,dir,store,people:members,test} = host
+  const draft = store.draft(editor.id)
+  const {stamp,project,saved} = draft
+  const active = store.active()
+  const app = project.apps.find(a => a.id === selection.app) ?? project.apps[0]
+  const records = app?.kind === "records"
+  const stale = draft.base !== active.revision
+  const tools: StudioPanel["tools"] = []
+  const tool = (id: string, label: string, count?: number) => tools.push({id,label,count:count === undefined ? "" : String(count)})
+  tool("apps","Apps",project.apps.length)
+  if (app) {
+    tool("page","Page")
+    if (records) {
+      tool("blocks","Page blocks",app.blocks?.length ?? 0)
+      tool("views","Saved views",app.views?.length ?? 0)
+      tool("model","Model",app.model.fields.length)
+    }
+    if (app.pipeline) tool("data","Data",app.pipeline.fields.length)
+    if (records) {
+      tool("rules","Rules",app.model.rules.length)
+      tool("vocabulary","Vocabulary",app.vocabulary?.length ?? 0)
+      tool("workflow","Workflow",app.model.steps.length)
+    }
+    tool("roles","Duties",rolesOf(app).length)
+    tool("people","People",effectiveAssignments(project).filter(g => g.app === app.id).length)
+    tool("groups","Groups",project.groups?.length ?? 0)
+    if (records) tool("scenarios","Scenarios",app.scenario?.length ?? 0)
+    tool("source","Definitions")
+    tool("test","Test as")
+  }
+  if (project.apps.length || active.revision || saved) tool("releases","Releases",active.revision)
+  const section = tools.some(t => t.id === selection.section) ? selection.section : app ? "page" : "apps"
+  const panel: StudioPanel = {
+    stamp,saved,stale,tools,section,app:app?.id ?? "",item:selection.item,
+    release:active.revision ? "Release " + active.revision : "Unpublished",
+    state:stale ? "Outdated draft" : saved ? "Private draft" : active.revision ? "Published" : "New workspace",
+    apps:project.apps.map(a => entry(a.id,a.title,a.space,a.accent)),title:"",caption:"",group:"",rows:[],
+    heading:"",description:"",fields:[],controls:[],notes:[],review:"",testing:test.person,
+    graphs:[],layouts:[],terms:[],vocabulary:app?.vocabulary ?? [],matrices:[],
+  }
+  const f = form(panel)
+  const ctx = {editor,dir,people:members,project}
+  if (section === "releases") releases(f,ctx,host)
+  else if (section === "test") preview(f,ctx,host)
+  else if (app && section !== "apps") {
+    const forms = {page,blocks,views,vocabulary,scenarios,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,source:definitions}
+    const show = forms[section as keyof typeof forms]
+    const selected = {...ctx,app}
+    if (section === "data") data(f,selected,test.import)
+    else show(f,selected)
+    if (section === "blocks") panel.layouts.push(layoutPreview(app,panel.item))
+    if (section === "people" || section === "roles") {
+      const current = project.assignments.filter(g => g.app === app.id).find((_,i) => String(i) === panel.item)
+      const id = section === "roles" ? "role:" + panel.item : current ? "user:" + current.user : panel.item
+      panel.matrices.push(accessMatrix(selected,section,id))
+    }
+    if (section === "workflow" || section === "data") panel.graphs.push(workflowGraph(app,section,panel.item))
+    if (section === "workflow" || section === "rules" || section === "views") panel.terms = [
+      ...app.model.fields.map(field => ({id:field.key,kind:field.kind,flag:field.required})),
+      ...app.model.steps.map(step => ({id:step.key,kind:"step",flag:step.independent})),
+      {id:panel.item,kind:"current",flag:false},
+    ]
+  } else apps(f,ctx)
+
+  async function submit(expected: string, input: unknown): Promise<Outcome> {
+    if (expected !== stamp || !await host.current()) throw Error("This draft or your access changed. Reload before continuing.")
+    const result = await f.submit(input)
+    if (!result.readOnly) {
+      if (app && (section === "model" || section === "roles" || section === "workflow")) pruneVocabulary(app)
+      store.save(editor,stamp,project)
+    }
+    return {ok:true,message:result.message ?? "Saved to your draft.",app:result.app ?? panel.app,
+      section:result.section ?? panel.section,item:result.item ?? panel.item,lines:result.lines ?? [],restart:result.restart ?? false}
+  }
+  return {panel,submit}
+}

@@ -233,7 +233,7 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract work.contract app.ts operations.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract layout.contract app.ts layout-preview.ts blueprint.ts intent.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ "$mode" == pack ]]; then
@@ -251,7 +251,7 @@ if [[ "$mode" == pack ]]; then
 
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
   cp -R assets strings "$generation/source/"
-  cp app.contract registry.contract work.contract app.forma app.json "$generation/source/"
+  cp app.contract registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract layout.contract app.forma app.json "$generation/source/"
   cp "$reader" "$generation/reader"
   EXACT_ROOT="$generation" "$generation/reader" design "$generation/source/app.contract" - < app.forma >/dev/null
   if command -v strip >/dev/null; then strip -S "$generation/reader"; fi

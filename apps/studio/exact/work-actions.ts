@@ -1,17 +1,21 @@
+import { recordBlocks } from "./record-blocks.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
-import { digest, openWork, revealField, type Send } from "./work-session.ts"
+import { digest } from "./work-items.ts"
+import { currentWork, openWork, revealField, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
-type ActionInput = [page: string, pin: string, id: string, offer: string, value: string, expected: string]
+type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
 type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string]
 
 function response(status: string, message: string, receipt = "", proof = "", after = "") {
   return { status, message, receipt, proof, after }
 }
 
-function refused(code: string) {
+function refused(code: string, adapter?: WorkAdapter) {
+  const explanation = adapter?.refusalMessage?.(code)
+  if (explanation) return response("refused", explanation)
   if (code.startsWith("authz.") || code.endsWith("permission_denied") || code.endsWith("self_review") ||
       code.endsWith("cashier_cannot_reconcile"))
     return response("denied", "This step needs a different authorized person. Refresh to see who can act.")
@@ -32,12 +36,14 @@ export async function identity(work: Workspace, command: Command) {
 }
 
 export function permit(work: Workspace, action: string, scope: WorkScope) {
-  return work.page.bindings.some(b => b.action === action && b.scope === scope && b.roles.some(r => work.active.roles.includes(r)))
+  return work.page.bindings.some(b => b.action === action && b.roles.some(r => work.active.roles.includes(r)) &&
+    (b.scope === scope || (scope === "import" && !!work.adapter.planImport && b.scope === "setup" &&
+      action.endsWith(".create") && work.page.source.endsWith(".Record"))))
 }
 
 function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
   return offers.filter(o => permit(work, o.action, scope)).map(o => ({
-    id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", choices: o.choices ?? [],
+    id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: o.fields ?? [], choices: o.choices ?? [],
     recovery: !!o.recovery, reveal: false,
   }))
 }
@@ -51,13 +57,58 @@ function summary(row: WorkItem, work: Workspace) {
     next: work.incomplete ? "" : next?.label ?? "" }
 }
 
+async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
+  const values = list.records?.find(row => row.id === selected.id)?.values
+  if (typeof values?.reference !== "string" || !Number.isSafeInteger(values.revision)) return selected.history
+  const unavailable = {label:"Step history unavailable",value:"Refresh the record to check its latest revision."}
+  try {
+    const {rows,incomplete} = await work.timeline(values.reference)
+    if (!rows.length) return [...selected.history,{label:"No recorded steps",value:"History starts with the next change."}]
+    const events:Fact[] = []
+    let expected = Number(values.revision)
+    for (const {values:entry} of rows.slice(0,40)) {
+      if (entry.record_ref !== values.reference || entry.revision !== expected ||
+          typeof entry.step_label !== "string" || typeof entry.actor_id !== "string" ||
+          typeof entry.from_stage !== "string" || typeof entry.to_stage !== "string" ||
+          typeof entry.occurred_at !== "string") return [unavailable]
+      const path = entry.from_stage && entry.from_stage !== entry.to_stage ?
+        entry.from_stage + " → " + entry.to_stage : entry.to_stage
+      events.push({label:entry.step_label,value:entry.actor_id.replace(/^user:/,"") + " · " +
+        path.replaceAll("_"," ") + " · " + entry.occurred_at.slice(0,16).replace("T"," ") + " UTC"})
+      expected--
+    }
+    if (incomplete || rows.length > 40 || expected > 0) events.push({label:"Earlier changes",value:
+      "Showing recorded steps from revision " + (expected + 1) + "."})
+    return events
+  } catch { return [unavailable] }
+}
+
 async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
   return digest([work.active.pin, work.page, selected ?? [list.rows.map(r => [r.id, r.version]), list.offers]])
 }
 
+export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string) {
+  const snapshot = await currentWork(send,adapters,pin)
+  const entries = []
+  for (const {id,title,accent,size} of snapshot.pages) {
+    const space = snapshot.designs.find(d => d.id === id)?.space ?? "Finance"
+    try {
+      const work = await openWork(send,adapters,id,pin,snapshot)
+      const list = await work.adapter.load(work.context)
+      const waiting = list.rows.filter(row => row.attention)
+      const rows = work.incomplete ? [] : waiting.slice(0,Math.min(4,size)).map(row => summary(row,work))
+      entries.push({id,title,accent,space,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length})
+    } catch {
+      entries.push({id,title,accent,space,available:false,incomplete:true,rows:[],waiting:0,all:0})
+    }
+  }
+  await currentWork(send,adapters,pin)
+  return entries
+}
+
 export function unavailableQueue() {
   return { available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
-    count: 0, all: 0, waiting: 0, rows: [], metrics: [], empty: "", detail: [], offers: [], stamp: "", next: "", imports: false, importHint: "" }
+    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], sampleImport:false, empty: "", detail: [], offers: [], stamp: "", next: "", imports: false, importHint: "" }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
@@ -73,7 +124,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const { size, title, accent } = work.page
   const start = Math.max(0, Math.min(Math.floor(offset / size), Math.ceil(matching.length / size) - 1) * size)
   const rows = matching.slice(start, start + size).map(r => ({
-    ...summary(r,work), amount: metric ? r.contributions[metric.id]! : r.amount,
+    ...summary(r,work), amount: metric && !metric.id.startsWith("view:") && !metric.id.startsWith("stage:") ? r.contributions[metric.id]! : r.amount,
   }))
   const selected = id ? list.rows.find(r => r.id === id) : undefined
   const incomplete = work.incomplete
@@ -81,18 +132,23 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     presented(selected ? selected.offers : list.offers,work,selected ? "record" : "setup")
   if (selected && !incomplete) {
     for (const [i, field] of (selected.reveals ?? []).entries())
-      offers.push({ id: "reveal-" + i, label: field.label, field: "", recovery: false, choices: [], reveal: true,
+      offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: [], reveal: true,
         consequence: "This opens the protected value for this review. Access is recorded." })
   }
   const position = matching.findIndex(r => r.id === id)
   const next = (matching.slice(position + 1).find(r => r.attention) ??
     matching.slice(0, Math.max(0, position)).find(r => r.attention))?.id ?? ""
+  const design = work.active.designs.find(a => a.id === page)
+  const history = selected && design?.history && design.kind === "records" ?
+    await recordHistory(work,list,selected) : selected?.history ?? []
   const result = {
+    blocks:design?.kind === "records" ? recordBlocks(design,list.records ?? [],incomplete,id) : [],
+    sampleImport:work.active.practice && page === "receivables",
     title, accent, incomplete, size, start, end: start + rows.length, count: matching.length, rows,
     all: list.rows.length, waiting: list.rows.filter(row => row.attention).length,
     metrics: incomplete ? [] : list.metrics,
-    empty: query ? "No records match this search." : metric ? "No records contribute to this total." : list.empty,
-    detail: selected ? [{ ...summary(selected,work), facts: facts(selected.facts), history: facts(selected.history) }] : [],
+    empty: query ? "No records match this search." : metric ? "No records match this view." : list.empty,
+    detail: selected ? [{ ...summary(selected,work), facts: facts(selected.facts), history: facts(history) }] : [],
     offers, stamp: await stamp(work,list,selected), next,
     importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
@@ -101,17 +157,36 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   return { ...result, available: true, hideAfter: work.hideAfter }
 }
 
-async function candidate(work: Workspace, id: string, key: string, value: string) {
+function formValue(raw: unknown) {
+  if (typeof raw === "string") return { value: raw, answers: {} as Record<string, string> }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Invalid form values")
+  const form = raw as { value?: unknown; answers?: unknown }
+  if (typeof form.value !== "string" || !Array.isArray(form.answers) || form.answers.length > 32)
+    throw Error("Invalid form values")
+  const answers: Record<string, string> = {}
+  for (const rawAnswer of form.answers) {
+    if (!rawAnswer || typeof rawAnswer !== "object" || Array.isArray(rawAnswer)) throw Error("Invalid form values")
+    const answer = rawAnswer as { key?: unknown; value?: unknown }
+    if (typeof answer.key !== "string" || !/^[a-z][a-z0-9_]{0,47}$/.test(answer.key) ||
+        typeof answer.value !== "string" || new TextEncoder().encode(answer.value).length > 4096 ||
+        Object.hasOwn(answers, answer.key)) throw Error("Invalid form values")
+    answers[answer.key] = answer.value
+  }
+  return { value: form.value, answers }
+}
+
+async function candidate(work: Workspace, id: string, key: string, rawValue: unknown) {
+  const { value, answers } = formValue(rawValue)
   const list = await work.adapter.load(work.context)
   const row = id ? list.rows.find(item => item.id === id) : undefined
   if ((id && !row) || work.incomplete) throw Error("Unavailable selection")
   const current = await stamp(work, list, row)
   const offer = (row ? row.offers : list.offers).find(o => o.id === key)
-  if (!offer || (!offer.field && value) || (offer.choices && !offer.choices.some(item => item.id === value)))
-    throw Error("Unavailable input")
+  if (!offer || (!offer.field && !offer.fields?.length && !offer.choices?.length && value) ||
+      (offer.choices && !offer.choices.some(item => item.id === value))) throw Error("Unavailable input")
   const scope = row ? "record" : "setup"
   if (!permit(work, offer.action, scope)) throw Error("Unavailable action")
-  const command = offer.command(value)
+  const command = offer.commandFields ? offer.commandFields(answers) : offer.command(value)
   if (command.action !== offer.action) throw Error("Wrong action")
   const binding = bindCommand(work.page, scope, command)
   const token = await identity(work, command)
@@ -129,7 +204,7 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return uncertain()
-    if (result.kind === "refused") return refused(result.code)
+    if (result.kind === "refused") return refused(result.code, work.adapter)
     return response("ready", offer.consequence, "", proof)
   } catch (error) {
     const message = error instanceof Error ? error.message : ""
@@ -152,11 +227,13 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     const result = await installedAction(submit, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return uncertain()
-    if (result.kind === "refused") return refused(result.code)
+    if (result.kind === "refused") return refused(result.code, work.adapter)
     const list = await work.adapter.load(work.context).catch(() => null)
     await work.check()
     const updated = row && list?.rows.find(item => item.id === id)
-    if (!list || work.incomplete || (row && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
+    const created = !row && offer.id === "create-record" && list?.rows.some(item => item.id === command.ids.record)
+    if (!list || work.incomplete || (offer.id === "create-record" && !created) ||
+        (row && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
       return response("updating", "A receipt arrived. Refresh to confirm the new record.", result.receipt)
     return response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
       result.receipt, "", binding.after)

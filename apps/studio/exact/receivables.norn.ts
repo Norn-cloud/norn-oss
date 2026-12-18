@@ -19,7 +19,7 @@ const Selection = T.int({ lo: 0, hi: 1000000000 })
 
 export const Receivable = Norn.object(receivables, {
   name: "Receivable",
-  implements: ["rea.Commitment"],
+  implements: ["receivables.PaymentClaim"],
   properties: {
     order_ref: Reference,
     customer: Reference,
@@ -60,7 +60,7 @@ export const BuyerReport = Norn.object(receivables, {
 
 export const BankCredit = Norn.object(receivables, {
   name: "BankCredit",
-  implements: ["finance.Observation"],
+  implements: ["receivables.StatementEntry"],
   properties: {
     credit_code: Reference,
     source_system: Reference,
@@ -89,7 +89,7 @@ export const BankCredit = Norn.object(receivables, {
 
 export const CreditSource = Norn.object(receivables, {
   name: "CreditSource",
-  implements: ["finance.Observation"],
+  implements: ["receivables.SourceCursor"],
   properties: {
     source_system: Reference,
     source_ref: Reference,

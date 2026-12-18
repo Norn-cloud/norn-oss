@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runOperationsHost } from "./operations-host.ts"
+import { cellWrites } from "./work-reveals.ts"
 import { checkWorkRecovery } from "./check-work-recovery.ts"
 import { checkStudioSession } from "./check-studio-session.ts"
 import { admitWorkPage } from "./work-admission.ts"
@@ -231,6 +232,19 @@ async function checkShift(host: string, cashier: Identity, supervisor: Identity)
     const result = await action(host, actor, "treasury." + name, ids, input)
     assert(result.response.ok, "Could not record " + name + " " + JSON.stringify(result.value.refusal ?? result.value.code))
   }
+  const reserve = cellWrites()
+  const finish = reserve("first",false)
+  assert(finish && !reserve("first",true),"A reveal overlapped a pending write.")
+  finish()
+  const release = reserve("first",true)
+  assert(release && !reserve("first",false) && !reserve("first",true),"Concurrent disclosure.")
+  release()
+  const reveal = (actor:Identity, account:string, version?:number) =>
+    fetch(host + "/api/host/v1/objects/treasury.CashAccount/" + account + "/reveal?" + query,{
+      method:"POST",headers:headers(host,{cookie:actor.cookie,"content-type":"application/json",
+        "x-norn-session":actor.pin,"x-norn-revision":actor.revision,...(version ? {"if-match":'"' + version + '"'} : {})}),
+      body:JSON.stringify({property:"expected_balance",purpose:"Review submitted count",idempotencyKey:"reveal-"+account}),
+    })
   for (const account of ["front", "rear"]) {
     await accepted(supervisor, "register_account", {account}, {
       assigned_cashier_id: "user:collector-one", currency:"USD", account_kind:"cash_till", resource_code: account,
@@ -243,6 +257,12 @@ async function checkShift(host: string, cashier: Identity, supervisor: Identity)
     await accepted(cashier, "submit_count", handoff, {counted_amount:"299.99",shift_number:1})
     await expectRefusal(host, cashier, "treasury.submit_count", {account,count:count+"-again"},
       {counted_amount:"299.99",shift_number:1}, "treasury.shift_not_open")
+    assert((await reveal(supervisor,account)).status === 428,"Missing reveal version.")
+    assert((await reveal(supervisor,account,2)).status === 412,"Stale reveal version.")
+    assert((await reveal(cashier,account,3)).status === 403,"Cashier saw the protected value.")
+    const current = await reveal(supervisor,account,3)
+    const result = await json(current)
+    assert(current.ok && object(result.receipt) && result.receipt.version === 3,"Wrong disclosure receipt.")
     const review = { ...handoff, review: "review-" + count, variance: "difference-" + count }
     await expectRefusal(host, cashier, "treasury.reconcile_count", review, {}, "action.permission_denied")
     await accepted(supervisor, "reconcile_count", review, {})

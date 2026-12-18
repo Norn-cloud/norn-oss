@@ -1,6 +1,7 @@
-import { installedAction } from "./installed.ts"
+import { installedAction, preflightAction } from "./installed.ts"
 import type { ImportRow, WorkAdapter } from "./work-items.ts"
-import { digest, openWork, type Send } from "./work-session.ts"
+import { digest } from "./work-items.ts"
+import { openWork, type Send } from "./work-session.ts"
 import { bindCommand } from "./work-pages.ts"
 import { identity, permit } from "./work-actions.ts"
 
@@ -19,9 +20,18 @@ export async function importData(send: Send, adapters: readonly WorkAdapter[], p
     if (new TextEncoder().encode(contents).length > 262144) throw Error("Oversized upload")
     const entries = await work.adapter.planImport(work.context,contents,sample)
     if (work.incomplete) throw Error("Incomplete source")
-    for (const { command } of entries) if (command) {
+    for (const row of entries) if (row.command) {
+      const {command} = row
       bindCommand(work.page, "import", command)
       if (!permit(work,command.action,"import")) throw Error("Unavailable action")
+      if (work.page.source.endsWith(".Record")) {
+        const check = await preflightAction(work.request,command.action,command.ids,command.input,await identity(work,command))
+        if (check.kind !== "ready") {
+          row.status = "Held"
+          row.reason = check.kind === "refused" ? work.adapter.refusalMessage?.(check.code) ?? check.code : "Could not check this row."
+          delete row.command
+        }
+      }
     }
     const proof = await digest([pin,page,sample,contents,entries])
     await work.check()

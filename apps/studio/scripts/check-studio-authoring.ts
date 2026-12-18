@@ -1,0 +1,294 @@
+import assert from "node:assert/strict"
+import { mkdir, mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Database } from "bun:sqlite"
+import { runOperationsHost } from "./operations-host.ts"
+import { adapters, studioIdentity, studioPath } from "../exact/operations.ts"
+import { loadInbox, loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
+import { importData } from "../exact/work-import.ts"
+import type { Outcome, StudioPanel } from "../exact/studio-view.ts"
+import type { Send } from "../exact/work-session.ts"
+
+type Host = Awaited<ReturnType<typeof runOperationsHost>> & { account?: ReturnType<typeof accountService> }
+function accountService() {
+  const origin = "https://studio.example.com"
+  const sessions = new Map(users.map(user => ["example=" + crypto.randomUUID(),user]))
+  const cookie = (id: string) => [...sessions.entries()].find(([,user]) => user.id === id)![0]
+  let version = 1
+  const rotate = () => { version++ }
+  const dispatch = async (request: Request) => {
+    assert.equal(request.method,"GET")
+    assert.equal(request.headers.has("authorization") || request.headers.has("x-norn-roles"),false)
+    const member = sessions.get(request.headers.get("cookie") ?? "")
+    if (!member) return new Response(null,{status:401})
+    const user = {id:member.id,name:member.name,email:"member@example.org"}
+    if (request.url === origin + "/api/me") return Response.json({
+      user,organization:{id:"company",name:"Test company",role:"owner"},environmentId:"dev",roles:["admin"]})
+    assert.equal(request.url,origin + "/api/auth/get-session")
+    return Response.json({user,session:{id:"session-" + user.id,userId:user.id,authMethod:"oauth",
+      activeOrganizationId:"company",updatedAt:"generation-" + version}})
+  }
+  return {origin,cookie,dispatch,rotate}
+}
+const members = ["sam","kim","alex","jo","pat"]
+const users = members.map(id => ({id,name:id.toUpperCase(),workspaceRoles:{}}))
+const workspaces = [{
+  name:"Test company",id:"company",environmentId:"dev",practice:false,sourcePaths:{},
+  studio:{members,authors:["alex","jo"],publishers:["alex"],managers:["alex","jo"]},
+}]
+const scope = "?orgId=company&environmentId=dev"
+const panelUrl = (app: string,section: string,item: string) => "/api/studio?" + new URLSearchParams({app,section,item})
+
+async function login(host: Host, id: string) {
+  const origin = host.account?.origin ?? host.url
+  const headers = {origin,host:new URL(origin).host,"content-type":"application/json","sec-fetch-site":"same-origin"}
+  const cookie = host.account ? host.account.cookie(id) :
+    (await fetch(host.url + "/api/demo/actors/" + id,{method:"POST",headers,body:"{}"})).headers.get("set-cookie")?.split(";")[0]
+  assert(cookie,"Test account unavailable.")
+  const send: Send = (path,init) => fetch(host.url + studioPath(origin,path),{...init,headers:{cookie,...headers,...init.headers}})
+  const me = async () => (await send("/api/me",{})).json() as Promise<{sessionPin:string;revision:string;roles:string[]}>
+  const initial = await me()
+  if (!host.account) assert((await send("/api/workspaces/company/activate",{method:"POST",headers:{"x-norn-session":initial.sessionPin},body:"{}"})).ok)
+  const session = (await me()).sessionPin
+  const pin = {"x-norn-session":session}
+  const profile = () => studioIdentity(send,origin)
+  const get = async (section: string,item = "",app = "expenses") => {
+    const response = await send(panelUrl(app,section,item),{headers:pin})
+    if (!response.ok) throw Error("Studio " + response.status + " " + await response.text())
+    return await response.json() as StudioPanel
+  }
+  async function submit(panel: StudioPanel, command: string, changes: Record<string,string> = {}, digest = panel.review) {
+    for (const key of Object.keys(changes)) assert(panel.fields.some(f => f.key === key),"Missing form field " + key)
+    const input = {command,digest,values:panel.fields.map(f => changes[f.key] ?? f.value)}
+    const response = await send(panelUrl(panel.app,panel.section,panel.item),{
+      method:"POST",headers:pin,body:JSON.stringify({stamp:panel.stamp,input}),
+    })
+    if (!response.ok) throw Error("Studio " + response.status + " " + await response.text())
+    const answer = await response.json() as Outcome
+    assert(answer.ok,answer.message)
+    return answer
+  }
+  const run = async (section: string,item: string,command: string,fields: Record<string,string> = {},app = "expenses") =>
+    submit(await get(section,item,app),command,fields)
+  const release = async () => {
+    await run("releases","@","review")
+    const review = await get("releases","@")
+    assert.match(review.review,/^[a-f0-9]{64}$/)
+    await assert.rejects(submit(review,"publish",{},"wrong"),/review/i)
+    return submit(review,"publish")
+  }
+  const queue = async (id="",app="expenses",filter="all") => loadQueue(send,adapters,app,(await profile()).workPin,id,"",0,filter)
+  async function act(id: string,key: string,values: Record<string,string> = {},refusal = "") {
+    const {workPin} = await profile()
+    const {offers,stamp} = await queue(id)
+    assert(offers.some(o => o.id === key),"Unavailable " + key + " · " + offers.map(o => o.id).join())
+    const input = {value:"",answers:Object.entries(values).map(([key,value]) => ({key,value}))}
+    const preview = await prepareStep(send,adapters,"expenses",workPin,id,key,input,stamp)
+    if (refusal) {
+      assert.equal(preview.status,"refused",preview.message)
+      assert(preview.message.includes(refusal),preview.message)
+      return ""
+    }
+    assert.equal(preview.status,"ready",preview.message)
+    const answer = await submitStep(send,adapters,"expenses",workPin,id,key,input,preview.proof)
+    assert.equal(answer.status,"confirmed",answer.message)
+    assert.match(answer.receipt,/^sha256:[0-9a-f]{64}$/)
+    return answer.receipt
+  }
+  return {pin,send,me,profile,get,run,submit,release,queue,act}
+}
+
+async function setup(host: Host) {
+  const alex = await login(host,"alex")
+  const sam = await login(host,"sam")
+  const jo = await login(host,"jo")
+  const first = await alex.get("apps","+records")
+  assert.equal(first.apps.length,0)
+  assert((await alex.profile()).designer)
+  assert.equal((await sam.profile()).designer,false)
+  await assert.rejects(sam.get("apps"),/403/)
+  assert.equal((await alex.send("/api/studio",{method:"POST",headers:alex.pin,body:"{}"})).status,422)
+  await alex.submit(first,"create",{title:"Expenses"})
+  await assert.rejects(alex.submit(first,"create",{title:"Stale"}),/access changed/)
+  assert.equal((await jo.get("apps")).apps.length,0)
+  await jo.run("apps","+records","create",{title:"Private"})
+  await assert.rejects(jo.run("releases","@","publish"),/review/)
+  await alex.run("model","+","save",{label:"Amount",kind:"int"})
+  await alex.run("page","@","save",{size:"8",summaryField:"amount",accent:"violet"})
+  await alex.run("rules","+","save",{key:"positive",label:"Use a positive amount",field:"amount",operator:"gt",value:"0"})
+  await alex.run("views","+","save",{key:"large",label:"High value",stage:"",condition1_field:"amount",condition1_operator:"gt",condition1_value:"100"})
+  await alex.run("vocabulary","record","save",{en:"the expense",fr:"la dépense",es:"el gasto",ar:"المصروف"})
+  assert.equal((await alex.get("rules","positive")).vocabulary[0]?.ar,"المصروف")
+  await alex.run("workflow","+","save",{label:"Return",key:"return_draft",from:"pending",to:"draft",role:"reviewer",independent:"yes"})
+  await alex.run("data","field/name","save",{column:"memo",transform:"trim"})
+  await alex.run("data","+","save",{label:"Normalize",operation:"upper",field:"name"})
+  const csv = "reference,memo,amount\nE-01, train ,120\nE-02,negative,-30"
+  const sample = await alex.run("data","?","check",{csv})
+  assert(sample.lines[0]?.includes("TRAIN"),sample.lines.join())
+  await alex.run("blocks","+","save",{label:"Approved spend",kind:"total",stage:"approved",field:"amount"})
+  for (const [kind,roles,title] of [
+    ["records",["editor","reviewer"],"Expenses"],
+    ["receivables",["collector","reviewer"],"Receivables"],
+    ["cash-count",["cashier","supervisor"],"Cash count"],
+  ] as const) {
+    if (kind !== "records") await alex.run("apps","+" + kind,"create",{title})
+    const app = kind === "records" ? "expenses" : kind
+    await alex.run("people","+","save",{user:"sam",role:roles[0]},app)
+    await alex.run("people","+","save",{user:"kim",role:roles[1]},app)
+  }
+  await assert.rejects(alex.run("people","+","save",{user:"sam",role:"supervisor"},"cash-count"),/different people/)
+  assert.equal((await alex.get("apps")).apps.length,3)
+  await alex.run("groups","+","save",{key:"backups",label:"Relief reviewers"})
+  await alex.run("groups","backups","add-member",{member:"pat"})
+  await alex.run("groups","backups","add-duty",{duty:JSON.stringify(["expenses","reviewer"])})
+  const probe = await alex.run("data","?","run",{csv,testAs:"sam"})
+  assert.match(probe.message,/1 accepted · 1 held/)
+  assert.match(probe.lines.join(),/Use a positive amount/)
+  const denied = await alex.run("data","?","run",{csv,testAs:"kim"})
+  assert.match(denied.message,/0 accepted · 2 held/)
+  assert.equal((await alex.profile()).testing,"")
+  assert.equal((await sam.profile()).workApps.length,0)
+  await alex.run("scenarios","@","generate")
+  const scenario = await alex.run("scenarios","@","run")
+  assert(scenario.lines.some(line => line.includes("approve as kim")))
+  await alex.run("scenarios","+create","save",{user:"kim",expect:"denied",in_name:"Denied",in_amount:"12"})
+  assert((await alex.run("scenarios","@","run")).lines.at(-1)?.includes("permission denied"))
+  await alex.run("test","sam","test")
+  assert.equal((await alex.profile()).testing,"SAM")
+  assert.equal((await sam.profile()).workApps.length,0)
+  await alex.act("","create-record",{reference:"T-1",name:"Test",amount:"250"})
+  await alex.act("T-1","submit")
+  await alex.run("test","kim","switch")
+  assert.equal((await alex.profile()).testing,"KIM")
+  await alex.act("T-1","approve")
+  assert.equal((await alex.queue()).blocks[0]?.value,"250")
+  assert.equal((await alex.queue("","expenses","view:large")).count,1)
+  await alex.run("test","kim","stop")
+  assert.equal((await alex.profile()).testing,"")
+  await alex.release()
+  assert.equal((await alex.profile()).workApps.length,0)
+  assert.equal((await sam.profile()).workApps.length,3)
+  assert.deepEqual(Object.keys((await sam.profile()).workApps[0]!).sort(),["accent","group","id","space","title"])
+  assert.equal((await sam.queue()).all,0)
+  assert((await jo.get("apps")).stale)
+  const outdated = await jo.get("releases","@")
+  assert(outdated.controls.some(c => c.id === "rebase"),outdated.notes.join())
+  assert(!outdated.controls.some(c => c.id === "review"))
+  await jo.submit(outdated,"rebase")
+  await assert.rejects(jo.submit(outdated,"discard",{discard:"confirm"}),/access changed/)
+  const rebased = await jo.get("apps")
+  assert(!rebased.stale && rebased.saved)
+  assert.equal(rebased.apps.length,4)
+  assert(rebased.apps.some(a => a.label === "Private"))
+  assert.equal((await alex.get("apps")).apps.length,3)
+  await jo.run("releases","@","discard",{discard:"confirm"})
+  assert.equal((await jo.get("apps")).apps.length,3)
+  const kim = await login(host,"kim")
+  const pat = await login(host,"pat")
+  assert((await pat.me()).roles.includes("app_expenses_reviewer"))
+  const ownerHeaders = {...alex.pin,"x-norn-revision":(await alex.me()).revision}
+  assert.equal((await alex.send("/api/host/v1/objects/app_expenses.Record" + scope,{headers:ownerHeaders})).status,403)
+  assert.equal((await alex.send("/api/host/v1/objects/treasury.CashAccount/main-till/reveal" + scope,{
+    method:"POST",headers:{...ownerHeaders,"if-match":'"1"'},body:"{}"})).status,403)
+  const pin = (await sam.profile()).workPin
+  const preview = await importData(sam.send,adapters,"expenses",pin,csv,false,"")
+  assert.equal(preview.ready,1,JSON.stringify(preview))
+  assert.equal(preview.rows[1]?.status,"Held")
+  assert.equal((await importData(sam.send,adapters,"expenses",pin,csv,false,preview.proof)).created,1)
+  assert.equal((await importData(sam.send,adapters,"expenses",pin,csv,false,"")).ready,0)
+  assert.equal((await sam.queue("E-01")).detail[0]?.title,"TRAIN")
+  await sam.act("","create-record",{reference:"E-3",name:"Bus",amount:"0"},"Use a positive amount")
+  const receipt = await sam.act("","create-record",{reference:"E-3",name:"Bus",amount:"34"})
+  await sam.act("E-3","edit-record",{name:"Coach",amount:"35"})
+  await sam.act("E-3","submit")
+  assert(!(await sam.queue("E-3")).offers.some(o => o.id === "approve"))
+  const inbox = await loadInbox(kim.send,adapters,(await kim.profile()).workPin)
+  assert.equal(inbox.find(app => app.id === "expenses")?.rows[0]?.id,"E-3")
+  assert.equal((await loadInbox(sam.send,adapters,pin)).find(app => app.id === "expenses")?.rows.some(row => row.id === "E-3"),false)
+  await kim.act("E-3","return_draft")
+  await sam.act("E-3","submit")
+  await kim.act("E-3","approve")
+  assert.equal((await kim.queue()).blocks[0]?.value,"35")
+  const large = await kim.queue("","expenses","view:large")
+  assert.deepEqual(large.rows.map(row => [row.id,row.amount]),[["E-01","120"]])
+  assert.equal(large.metrics.find(m => m.id === "view:large")?.value,"1")
+  assert(!JSON.stringify(await kim.me()).includes("المصروف"))
+  const history = (await kim.queue("E-3")).detail[0]?.history ?? []
+  assert.deepEqual(history.map(entry => entry.label),["Approve","Submit for review","Return","Submit for review","Edited","Created"])
+  assert.match(history[0]?.value ?? "",/kim · pending → approved/)
+  assert.match(history[2]?.value ?? "",/kim · pending → draft/)
+  assert.match(history.at(-1)?.value ?? "",/sam · draft/)
+  const protectedEndpoint = "/api/host/v1/cell/definitions:apply" + scope
+  const revision = (await sam.me()).revision
+  const headers = {...sam.pin,"x-norn-revision":revision}
+  assert.equal((await sam.send(protectedEndpoint,{method:"POST",headers,body:"{}"})).status,404)
+  assert.equal((await sam.send("/api/host/v2/actions/app_expenses.approve"+scope,{method:"POST",headers,body:"{}"})).status,403)
+  await alex.run("model","+","save",{label:"Required destination",kind:"text"})
+  await assert.rejects(alex.run("releases","@","review"),/declined|incompatible|required|stored/i)
+  assert.equal((await alex.get("releases")).review,"")
+  assert.equal((await kim.queue("E-3")).blocks[0]?.value,"35")
+  await alex.run("releases","@","discard",{discard:"confirm"})
+  await alex.run("groups","backups","remove",{removeTarget:JSON.stringify(["member","pat"])})
+  await alex.run("page","@","save",{title:"Travel expenses"})
+  await alex.run("rules","positive","save",{value:"4"})
+  await alex.run("workflow","approve","save",{when1_field:"amount",when1_operator:"ge",when1_value:"10"})
+  await alex.run("people","0","save",{user:"pat",role:"editor"})
+  await alex.release()
+  assert.equal((await sam.send("/api/host/v1/objects/app_expenses.Record" + scope,{headers})).status,409)
+  assert.equal((await sam.send("/api/host/v1/objects/app_expenses.Record" + scope,{})).status,403)
+  assert.equal((await sam.profile()).workApps.length,2)
+  assert(!(await pat.me()).roles.includes("app_expenses_reviewer"))
+  await pat.act("","create-record",{reference:"E-4",name:"Small",amount:"4"},"Use a positive amount")
+  assert.equal((await pat.queue("E-3")).detail[0]?.title,"Coach")
+  await alex.run("releases","1","restore")
+  await alex.release()
+  assert.equal((await sam.profile()).workApps.length,2)
+  assert.equal((await kim.profile()).workApps[0]?.title,"Expenses")
+  assert(!(await pat.me()).roles.includes("app_expenses_reviewer"))
+  assert((await pat.me()).roles.includes("app_expenses_editor"))
+  return receipt
+}
+
+export async function checkStudioAuthoring(shared = false) {
+  const home = await mkdtemp(join(tmpdir(),"studio-authoring-"))
+  const assets = join(home,"web")
+  await mkdir(assets)
+  const account = shared ? accountService() : undefined
+  const identity = account ? {kind:"studio" as const,origin:account.origin,dispatch:account.dispatch} : {kind:"sample" as const}
+  const options = {home,assets,users,workspaces,identity,port:0,definitions:join(import.meta.dir,"../exact"),revision:() => "fixed"}
+  const start = async () => ({...await runOperationsHost(options),account})
+  let host: Host | undefined
+  try {
+    host = await start()
+    if (account) {
+      const first = await login(host,"alex")
+      const panel = await first.get("apps","+records")
+      account.rotate()
+      await assert.rejects(first.submit(panel,"create",{title:"Expired"}),/409/)
+      assert.equal((await first.send("/api/demo/actors/alex",{method:"POST",body:"{}"})).status,404)
+    }
+    const receipt = await setup(host)
+    await host.close()
+    host = undefined
+    const db = new Database(join(home,"cells/company/studio.sqlite"))
+    assert.equal((db.query("SELECT COUNT(*) AS count FROM release WHERE active=1").get() as {count:number}).count,3)
+    db.query("UPDATE release SET active=0 WHERE revision=3").run()
+    db.close()
+    host = await start()
+    const pat = await login(host,"pat")
+    const recovered = await pat.queue("E-3")
+    assert.equal(recovered.all,2)
+    assert.equal(recovered.detail[0]?.history.length,6)
+    assert.equal(recovered.detail[0]?.title,"Coach")
+    assert.equal(recovered.blocks[0]?.value,"35")
+    const alex = await login(host,"alex")
+    assert.equal((await alex.get("releases")).release,"Release 3")
+    console.log(shared ? "Simulated account" : "Sample workspace","· Studio authoring · 3 apps · 3 releases · isolated test and recovery ·",receipt)
+  } finally {
+    await host?.close()
+    await rm(home,{recursive:true,force:true})
+  }
+}
+
+if (import.meta.main) await checkStudioAuthoring(process.argv.includes("--account"))

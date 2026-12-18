@@ -1,5 +1,6 @@
+use Designer from "./designer.contract"
 use WorkspacePicker, WorkSpace, WorkApp, Membership from "./work.contract"
-use RailView, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, SpaceRail, StatusPill, vizColor, Well from "./registry.contract"
+use Workspace, MobilePages, PublishedSpace, RailView, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, SpaceRail, StatusPill, vizColor, Well from "./registry.contract"
 
 font "Manrope" = "assets/manrope.woff2"
 font "Geist" = "assets/geist.woff2"
@@ -9,6 +10,7 @@ routes nav
   tab operations "/"
     order "/orders/:id"
     work "/operations/:page"
+    inbox "/my-work"
     installedApp "/apps/:page"
     workDetail "/apps/:page/records/:id"
     dashboard "/dashboards/:id"
@@ -182,12 +184,6 @@ shape Catalog
   spaces: Choice[]
   pages: Choice[]
 
-style Workspace
-  margin="8px 8px 8px 0" background-color="surface.island" border-radius="radius.island"
-  border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.island"
-  @media (max-width: 819px)
-    margin=0 border-radius=0 border-width=0
-
 style Canvas
   width="100%" max-width="70rem" margin-left="auto" margin-right="auto" box-sizing="border-box"
   gap=20 padding="34px 48px"
@@ -226,6 +222,10 @@ shape Profile
   practice: bool
   workHome: string
   workApps: WorkApp[]
+  spaces: Choice[]
+  workspaces: PublishedSpace[]
+  designer: bool
+  testing: string
   signedOut: bool
   name: string
   email: string
@@ -364,10 +364,22 @@ component App
     nav = push(nav, path("order", id))
   action closeOrder
     nav = back(nav)
-  derive installedPage = top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
+  derive installedPage = top(nav).name == "inbox" ? "@inbox" : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
   derive installedRecord = top(nav).name == "workDetail" ? top(nav).params.id : ""
+  action openPublished(page: string)
+    nav = open(nav, page == "@studio" ? "/studio" : page == "@inbox" ? "/my-work" : page == "" ? "/" : path("installedApp", page))
+    refresh identity
+  action choosePublishedSpace(id: string)
+    if id == "studio"
+      follow("/studio")
+    else
+      match first(identity.workspaces.filter(group => group.id == id))
+        case some(group)
+          visitWork(group.home, "")
+        case none
+          openPublished("@inbox")
   action visitWork(page: string, id: string)
-    follow(id == "" ? path("installedApp", page) : path("workDetail", page, id))
+    follow(page == "@inbox" ? "/my-work" : id == "" ? path("installedApp", page) : path("workDetail", page, id))
   action workList(page: string)
     nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
   derive agentReady = current(identity) and !identity.signedOut and !identity.operations and !changing and !preferencesOpen and current(c)
@@ -446,8 +458,10 @@ component App
             text t("Loading…") font="type.row"
       else if identity.operations and identity.org == ""
         WorkspacePicker(pin=identity.pin, account=identity.name, sample=identity.sample, choose=switchAccount)
+      else if identity.operations and identity.designer and (nav.tab == "studio" or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox"))
+        Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=narrow, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "space.studio" : tint), pin=identity.pin, org=identity.org, account=identity.name, testing=identity.testing, work=openPublished)
       else if identity.operations
-        WorkSpace(apps=identity.workApps, tint=tint, pin=identity.workPin, org=identity.org, account=identity.name, studio=identity.accountUrl, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, settings=openPreferences, visit=visitWork, returnToList=workList)
+        WorkSpace(compact=compact, narrow=narrow, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=tint, pin=identity.workPin, org=identity.org, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList)
       else
         column flex=1 min-height=0 position="relative" display=(switching ? "none" : "flex")
           for t in nav.tabs key=t.name
@@ -621,7 +635,7 @@ component Preferences
                   image "symbol:layers" font-size=16 color="ink.violet" aria-hidden=true
                   text option.name font="type.row" flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap" text-align="start"
                   if profile.sample
-                    text (option.practice ? "Practice" : "Empty sample") font="type.meta" color="ink.muted"
+                    text (option.managed ? "Studio" : option.practice ? "Practice" : "Empty sample") font="type.meta" color="ink.muted"
                   if option.active
                     image "symbol:checkmark" font-size=16 color="ink.violet" aria-hidden=true
         column gap=12
@@ -679,23 +693,6 @@ component LoadingRows
           view height=16 width="15%" border-radius=6 background-color="viz.track"
       if !still
         view position="absolute" inset=0 background-image="linear-gradient(100deg, transparent 38%, surface.island 50%, transparent 62%)" opacity=0.8 animation="sweep 1.6s linear infinite" aria-hidden=true
-
-component MobilePages
-  props
-    limit: number
-    items: Choice[]
-    selected: string
-    pick: action
-    studio: bool
-  derive owner = match first(items.filter(item => item.id == selected)) { case some(page) => page.owner, case none => "" }
-  derive siblings = items.filter(tab => tab.owner == owner)
-  derive accent = studio ? "ink.violet" : "ink.indigo"
-  view
-    row flex=1 min-width=0 gap=2 padding=4 border-radius=28 background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.panel"
-      for item in (siblings.length > limit ? siblings.filter(tab => tab.id == selected) : siblings) key=item.id
-        button press=pick(item.id) aria-label=item.label aria-current=(selected == item.id ? "page" : "false") testId=`mobile-${item.id}` flex=1 min-width=0 min-height=46 padding="4px 0" border-width=0 border-radius=23 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=3 background-color=(selected == item.id ? (studio ? "space.studio.selected" : "space.operations.selected") : "surface.island")
-          image item.icon font-size=18 color=(selected == item.id ? accent : "ink.muted") aria-hidden=true
-          text item.short font="type.meta" color=(selected == item.id ? accent : "ink.muted")
 
 component SavedDashboards
   props
@@ -953,6 +950,11 @@ component AccountEntry
               text "Choose a sample person" font="type.stat" role="heading" aria-level=1
               text "Switch people in Settings or open a private window for a second person. Use sample records only." font="type.row" color="ink.muted"
             column gap=10
+              button class=PillAction height="auto" padding=16 border-radius=14 align-self="stretch" justify-content="space-between" press=choose("alex") disabled=pending(started) testId="sample-alex"
+                column align-items="flex-start" gap=5
+                  text "Alex" font="type.strong"
+                  text "Build apps and workflows in Studio" font="type.row" color="ink.muted" text-align="start"
+                image "symbol:forward-chevron" font-size=15 aria-hidden=true
               button class=PillAction height="auto" padding=16 border-radius=14 align-self="stretch" justify-content="space-between" press=choose("sam") disabled=pending(started) testId="sample-sam"
                 column align-items="flex-start" gap=5
                   text "Sam" font="type.strong"

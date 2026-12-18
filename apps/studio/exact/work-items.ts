@@ -1,3 +1,9 @@
+export async function digest(value: unknown) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value))
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
+  return Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("")
+}
+
 export type CellRow = {
   id: string
   version: number
@@ -20,15 +26,28 @@ export type Command = {
   input: Record<string, string | number | boolean>
 }
 
+export type WorkFormField = {
+  key: string
+  label: string
+  kind: "text" | "int" | "bool" | "date"
+  required: boolean
+  value: string
+}
+
+export type WorkFormAnswer = { key: string; value: string }
+export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
+
 export type Offer = {
   action: string
   id: string
   label: string
   consequence: string
   field?: string
+  fields?: WorkFormField[]
   choices?: { id: string; name: string }[]
   recovery?: boolean
   command: (value: string) => Command
+  commandFields?: (values: Record<string, string>) => Command
 }
 
 export type Fact = { label: string; value: string }
@@ -53,6 +72,7 @@ export type WorkItem = {
 }
 
 export type WorkList = {
+  records?: CellRow[]
   rows: WorkItem[]
   metrics: (Fact & { id: string })[]
   empty: string
@@ -68,5 +88,6 @@ export type WorkAdapter = {
   roles: readonly string[]
   actions: readonly string[]
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
+  refusalMessage?: (code: string) => string | undefined
   load: (context: WorkContext) => Promise<WorkList>
 }

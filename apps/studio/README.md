@@ -18,7 +18,7 @@ Maintaining the system is work too. A collector can resolve one payment. A maint
 
 ## Run Work
 
-The [local Work package](WORK.md) runs Receivables and Cash count side by side.
+The [local Work package](WORK.md) includes the Studio space, My work and the Receivables and Cash count templates.
 It serves Studio and a durable native cell per workspace. Use the same Exact checkout
 and build prerequisites as Studio, with the target platform’s native Norn CLI on PATH.
 
@@ -28,9 +28,9 @@ bun dist/work/work.js verify
 bun dist/work/work.js demo "$HOME/.local/share/norn/work-demo"
 ```
 
-Open the printed loopback address. Choose Sam or Kim to try the synthetic CSVs.
+Open the printed loopback address. Choose Alex and New company to [build and publish an app](WORK.md#build-a-leave-request-app). Choose Sam or Kim to try the synthetic CSVs.
 For an existing Norn session, [build a separate package for the account origin](WORK.md#use-an-existing-norn-account) and mount it at `/work/`. Page revisions take effect on refresh.
-Use `bun scripts/verify-operations.ts` to run a signed journey against a fresh local cell, including a simulated account service, refused changes and restart recovery.
+Use `bun run verify:work` for a signed journey against a fresh local cell, including a simulated account service, refused changes and restart recovery. Use `bun run check:authoring` for editor and draft checks and `bun run verify:authoring` for native scenarios, publication, access changes and recovery. These checks use the native `norn` on PATH.
 
 ## Try a screen
 

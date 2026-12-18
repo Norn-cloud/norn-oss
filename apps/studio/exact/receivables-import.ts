@@ -1,4 +1,4 @@
-import { digest } from "./work-session.ts"
+import { digest } from "./work-items.ts"
 import type { CellRow, Command, ImportRow, WorkContext } from "./work-items.ts"
 import { usd } from "./receivables.ts"
 

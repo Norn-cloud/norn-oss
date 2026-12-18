@@ -1,0 +1,248 @@
+import type { AppDesign, AppField, AppStep, Comparison, DataStep } from "./blueprint.ts"
+import { pipelineTrace } from "./pipeline.ts"
+
+export type FlowNode = {
+  id: string
+  kind: "state" | "action" | "source" | "mapping" | "transform" | "records" | "add" | "test"
+  title: string
+  detail: string
+  context: string
+  tone: string
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type FlowEdge = { id: string; d: string; arrow: string; tone: string; active: boolean; label:string; labelX:number; labelY:number }
+export type FlowGraph = { title: string; caption: string; width: number; height: number; selected: string; empty: boolean; nodes: FlowNode[]; edges: FlowEdge[] }
+
+const comparison = (condition: Comparison, app: AppDesign) => {
+  const field = app.model.fields.find(item => item.key === condition.field)?.label ?? condition.field
+  const operator: Record<string,string> = {eq:"=",ne:"≠",gt:">",ge:"≥",lt:"<",le:"≤",present:"has a value"}
+  return `${field} ${operator[condition.operator] ?? condition.operator}${condition.operator === "present" ? "" : ` ${condition.value}`}`
+}
+
+const conditions = (values: Comparison[] | undefined, app: AppDesign) => values?.length ? values.map(value => comparison(value,app)).join(" · ") : ""
+const node = (id: string,kind: FlowNode["kind"],title: string,detail: string,context: string,tone: string,x: number,y: number,width = 220,height = 72): FlowNode => ({id,kind,title,detail,context,tone,x,y,width,height})
+const arrow = (tip: {x:number;y:number},direction: {x:number;y:number}) => {
+  const length=Math.hypot(direction.x,direction.y)||1,x=direction.x/length,y=direction.y/length
+  const base={x:tip.x-12*x,y:tip.y-12*y},side={x:-y*5,y:x*5}
+  return `M${tip.x} ${tip.y} L${base.x+side.x} ${base.y+side.y} L${base.x-side.x} ${base.y-side.y} Z`
+}
+const edge = (id: string,from: FlowNode,to: FlowNode,tone: string,fromPort = 0,toPort = 0,active = false,label = "",labelX = 0,labelY = 0): FlowEdge => {
+  let start: {x:number;y:number},end: {x:number;y:number},control: string,tangent: {x:number;y:number}
+  if (from.x === to.x) {
+    start={x:from.x+from.width/2+fromPort,y:from.y+from.height}; end={x:to.x+to.width/2+toPort,y:to.y-9}
+    const bend=Math.max(26,(end.y-start.y)*0.42)
+    control=`C${start.x} ${start.y+bend} ${end.x} ${end.y-bend}`; tangent={x:0,y:1}
+  } else if (from.x < to.x) {
+    start={x:from.x+from.width,y:from.y+from.height/2+fromPort}; end={x:to.x-9,y:to.y+to.height/2+toPort}
+    const bend=Math.max(34,(end.x-start.x)*0.45)
+    control=`C${start.x+bend} ${start.y} ${end.x-bend} ${end.y}`; tangent={x:1,y:0}
+  } else {
+    start={x:from.x,y:from.y+from.height/2+fromPort}; end={x:to.x+to.width+9,y:to.y+to.height/2+toPort}
+    const bend=Math.max(34,(start.x-end.x)*0.45)
+    control=`C${start.x-bend} ${start.y} ${end.x+bend} ${end.y}`; tangent={x:-1,y:0}
+  }
+  return {id,tone,active,label,labelX,labelY,d:`M${start.x} ${start.y} ${control} ${end.x} ${end.y}`,arrow:arrow(end,tangent)}
+}
+
+function workflow(app: AppDesign,item: string): FlowGraph {
+  const steps = app.model.steps
+  const stages = [...new Set([app.model.initial,...steps.flatMap(step => [step.from,step.to])])]
+  const branchCount = new Map<string,number>()
+  const incomingCount = new Map<string,number>()
+  for (const step of steps) {
+    branchCount.set(step.from,(branchCount.get(step.from) ?? 0)+1)
+    incomingCount.set(step.to,(incomingCount.get(step.to) ?? 0)+1)
+  }
+  const stageHeight = new Map(stages.map(stage => [stage,Math.max(96,24+(Math.max(branchCount.get(stage) ?? 0,incomingCount.get(stage) ?? 0)-1)*18)]))
+  const stageY = new Map<string,number>()
+  let nextStageY=42
+  for (const stage of stages) { stageY.set(stage,nextStageY); nextStageY+=stageHeight.get(stage)!+72 }
+  const stageId = (stage: string) => stage === app.model.initial ? "@" : `path/${stage}`
+  const nodes: FlowNode[] = stages.map(stage => node(stageId(stage),"state",stage,stage === app.model.initial ? "New record" : "Record stage","Add branch",stage === app.model.initial ? "indigo" : "sky",24,stageY.get(stage)!,252,stageHeight.get(stage)!))
+  const roles = new Map(app.model.roles.map(role => [role.key,role.label]))
+  const edges: FlowEdge[] = []
+  const occupied: { y:number; height:number }[] = []
+  const branchIndex = new Map<string,number>()
+  const incomingIndex = new Map<string,number>()
+  for (const step of steps) {
+    const sourceY = stageY.get(step.from) ?? 36
+    const targetY = stageY.get(step.to) ?? sourceY+154
+    const n = branchIndex.get(step.from) ?? 0
+    branchIndex.set(step.from,n+1)
+    const incoming = incomingIndex.get(step.to) ?? 0
+    incomingIndex.set(step.to,incoming+1)
+    const branches = branchCount.get(step.from) ?? 1
+    const arrivals = incomingCount.get(step.to) ?? 1
+    const sourceCenter=sourceY+(stageHeight.get(step.from) ?? 96)/2
+    const targetCenter=targetY+(stageHeight.get(step.to) ?? 96)/2
+    const ideal = Math.max(36,Math.round((sourceCenter+targetCenter)/2 + (n-(branches-1)/2)*56))
+    const persisted = app.model.rules.filter(rule => rule.on === step.key).map(rule => rule.label).join(" · ")
+    const conditionsText = conditions(step.when,app)
+    const context = [roles.get(step.role) ?? step.role,step.independent ? "Independent review" : "",step.after === "queue" ? "Queue next work" : "Return to record",conditionsText || persisted].filter(Boolean).join(" · ")
+    const detail = `${step.from} → ${step.to}`
+    const lines = Math.ceil(step.label.length/22)+Math.ceil(detail.length/30)+Math.ceil(context.length/30)
+    const height = Math.max(84,42+lines*17)
+    const candidates = Array.from({length:steps.length*5+12},(_,slot)=>[Math.max(36,ideal-slot*18),Math.max(36,ideal+slot*18)]).flat().sort((a,b)=>Math.abs(a-ideal)-Math.abs(b-ideal))
+    const y = candidates.find(candidate => occupied.every(previous => candidate+height+10 <= previous.y || previous.y+previous.height+10 <= candidate)) ?? (Math.max(36,...occupied.map(previous=>previous.y+previous.height+12)))
+    occupied.push({y,height})
+    const action = node(step.key,"action",step.label,detail,context,"violet",492,y,304,height)
+    nodes.push(action)
+    const source = nodes.find(candidate => candidate.id === stageId(step.from))!
+    const target = nodes.find(candidate => candidate.id === stageId(step.to))!
+    const fromPort=(n-(branches-1)/2)*18
+    const toPort=(incoming-(arrivals-1)/2)*18
+    const fullLabel=conditionsText ? `When ${conditionsText}` : "Always"
+    const routeLabel=fullLabel.length>56 ? fullLabel.slice(0,53)+"…" : fullLabel
+    edges.push(edge(`${step.key}/from`,source,action,"indigo",fromPort,0,step.key === item,routeLabel,300,y+height/2-12))
+    edges.push(edge(`${step.key}/to`,action,target,"sky",0,toPort,step.key === item))
+  }
+  const last = Math.max(36,...nodes.map(candidate => candidate.y + candidate.height))
+  const addY = last+24
+  const add = node("+","add","Add transition","Create a new state change","","neutral",492,addY,304,58)
+  nodes.push(add)
+  return {title:"Workflow",caption:"Follow each labeled route from its starting stage to the next stage",width:840,height:addY+82,selected:item,empty:steps.length===0,nodes,edges}
+}
+
+function pipeline(app: AppDesign,item: string): FlowGraph {
+  const flow = app.pipeline!
+  const steps: DataStep[] = flow.steps ?? []
+  const nodes: FlowNode[] = []
+  const edges: FlowEdge[] = []
+  const x = 132, width = 250, gap = 126, start = 28
+  const trace = app.sampleCsv ? pipelineTrace(app,app.sampleCsv) : undefined
+  const sampleRows = trace?.rows ?? []
+  const heldRows = sampleRows.filter(row => row.held)
+  const selectedIndex = item === "records" ? flow.fields.length + steps.length :
+    item.startsWith("field/") ? flow.fields.findIndex(mapping => `field/${mapping.field}` === item) :
+    item.startsWith("step/") ? flow.fields.length + steps.findIndex(step => `step/${step.key}` === item) : -1
+  let segment = 0
+  const sourcePreview = trace ? `Mapping sample · ${sampleRows.length} rows · ${heldRows.length} held` : "File stays local until saved"
+  const source = node("@","source",flow.name,`CSV source · key ${flow.keyColumn}`,sourcePreview,"indigo",x,start,width,98)
+  nodes.push(source)
+  let prev = source
+  for (const [index,mapping] of flow.fields.entries()) {
+    const field = app.model.fields.find(candidate => candidate.key === mapping.field)
+    const example = sampleRows.find(row => row.mappings.some(item => item.field === mapping.field))?.mappings.find(item => item.field === mapping.field)
+    const preview = example ? `Sample: ${example.input.slice(0,42)} → ${example.output.slice(0,42)}` : `Column mapping · ${mapping.transform}`
+    const map = node(`field/${mapping.field}`,"mapping",field?.label ?? mapping.field,`${mapping.column} → ${mapping.field}`,preview,"violet",x,start+(index+1)*gap,width,98)
+    nodes.push(map); edges.push(edge(`map/${mapping.field}`,prev,map,"violet",0,0,segment <= selectedIndex)); prev=map; segment++
+  }
+  for (const [index,step] of steps.entries()) {
+    const field = app.model.fields.find(candidate => candidate.key === step.field)
+    const detail = `${field?.label ?? step.field} · ${step.operation}`
+    const stepExample = sampleRows.find(row => row.steps.some(item => item.key === step.key))?.steps.find(item => item.key === step.key)
+    const configured = step.operation === "replace" ? `${step.value} → ${step.replacement}` : step.value
+    const context = stepExample ? `Sample: ${stepExample.input.slice(0,32)} → ${stepExample.output.slice(0,32)}${stepExample.error ? ` · ${stepExample.error}` : ""}` : configured
+    const transform = node(`step/${step.key}`,"transform",step.label,detail,context,"amber",x,start+(flow.fields.length+index+1)*gap,width,98)
+    nodes.push(transform); edges.push(edge(`data/${step.key}`,prev,transform,"amber",0,0,segment <= selectedIndex)); prev=transform; segment++
+  }
+  const heldSummary = heldRows.slice(0,2).map(row => `Row ${row.line}: ${row.error.slice(0,120)}`).join(" · ")
+  const recordPreview = trace ? `Mapping sample · ${sampleRows.length-heldRows.length} rows pass · ${heldRows.length} held${heldSummary ? ` · ${heldSummary}` : ""}` : "No records are written by this preview"
+  const records = node("records","records","Typed records","Check rows and rules before saving",recordPreview,"emerald",x,start+(flow.fields.length+steps.length+1)*gap,width,98)
+  nodes.push(records); edges.push(edge("records",prev,records,"emerald",0,0,item === "records"))
+  const addY = start+(flow.fields.length+steps.length+2)*gap
+  nodes.push(node("+","add","Add data step","Insert a transformation","","neutral",x,addY,width,54))
+  nodes.push(node("?","test","Test mapping","Preview rows without writing","Checks mapping and row problems","indigo",x,addY+70,width,54))
+  return {title:"Data pipeline",caption:"Source columns → typed fields → ordered transformations",width:520,height:addY+148,selected:item,empty:flow.fields.length===0, nodes,edges}
+}
+
+export function workflowGraph(app: AppDesign,section: string,item: string): FlowGraph {
+  return section.toLowerCase() === "data" ? pipeline(app,item) : workflow(app,item)
+}
+
+function conditionMatches(value: unknown,field:AppField,condition:Comparison) {
+  if (condition.operator === "present") return field.kind === "text" ? typeof value === "string" && value.trim() !== "" : field.required || (field.kind === "bool" ? value === true : value !== 0)
+  const expected=field.kind === "int" ? Number(condition.value) : field.kind === "bool" ? condition.value === "true" : condition.value
+  if (condition.operator === "eq") return value === expected
+  if (condition.operator === "ne") return value !== expected
+  if (typeof value !== "number" || typeof expected !== "number") return false
+  return condition.operator === "gt" ? value > expected : condition.operator === "ge" ? value >= expected : condition.operator === "lt" ? value < expected : condition.operator === "le" && value <= expected
+}
+
+function candidates(field:AppField,conditions:Comparison[]):unknown[] {
+  if (field.kind === "bool") return [false,true]
+  if (field.kind === "int") {
+    const values=new Set<number>([0,1,-1])
+    for (const condition of conditions) {
+      const value=Number(condition.value)
+      if (Number.isSafeInteger(value) && Math.abs(value)<=1_000_000_000) for (const candidate of [value-1,value,value+1])
+        if (Number.isSafeInteger(candidate) && Math.abs(candidate)<=1_000_000_000) values.add(candidate)
+    }
+    return [...values].sort((a,b)=>a-b)
+  }
+  if (field.kind === "date") {
+    const values=new Set(conditions.map(condition=>condition.value))
+    for (let day=1;day<=conditions.length+2;day++) {
+      const candidate=`2026-01-${String(day).padStart(2,"0")}`
+      if (!values.has(candidate)) { values.add(candidate); if (values.size>conditions.length) break }
+    }
+    return [...values]
+  }
+  const values=new Set<string>(["",...conditions.map(condition=>condition.value)])
+  let sample="Example"
+  while (values.has(sample)) sample += " value"
+  values.add(sample)
+  return [...values]
+}
+
+function sampleFor(fields:AppField[],conditions:Comparison[]):Record<string,unknown>|undefined {
+  const values:Record<string,unknown>={}
+  for (const field of fields) {
+    const relevant=conditions.filter(condition=>condition.field===field.key)
+    const candidate=candidates(field,relevant).find(value=>relevant.every(condition=>conditionMatches(value,field,condition)))
+    if (candidate===undefined) return undefined
+    values[field.key]=candidate
+  }
+  return values
+}
+
+function exampleText(app:AppDesign,values:Record<string,unknown>) {
+  return app.model.fields.filter(field=>Object.hasOwn(values,field.key)).slice(0,3)
+    .map(field=>`${field.label} = ${String(values[field.key]).slice(0,32)}`).join(", ") || "unconditional"
+}
+
+export function workflowDiagnostics(app:AppDesign,stage:string):string[] {
+  const steps=app.model.steps
+  const outgoing=steps.filter(step=>step.from===stage)
+  const notes:string[]=[]
+  if (!outgoing.length) notes.push("No outgoing transitions are defined. This stage is currently a stopping point.")
+  for (const step of outgoing) {
+    if (!step.role || !app.model.roles.some(role=>role.key===step.role)) notes.push(`Transition ${step.label} has no assigned duty. Choose an existing role.`)
+  }
+  const reachable=new Set<string>([app.model.initial])
+  for (let pass=0;pass<steps.length;pass++) for (const step of steps) if (reachable.has(step.from)) reachable.add(step.to)
+  for (const step of outgoing) if (!reachable.has(step.from)) notes.push(`Transition ${step.label} starts at an unreachable stage (${stage}). Connect a route from ${app.model.initial}, or keep this as an intentional future stage.`)
+  const pairs:Array<[AppStep,AppStep]>=[]
+  for (let left=0;left<outgoing.length;left++) for (let right=left+1;right<outgoing.length;right++) pairs.push([outgoing[left]!,outgoing[right]!])
+  for (const [left,right] of pairs.slice(0,6)) {
+    const conditions=[...(left.when ?? []),...(right.when ?? [])]
+    const sample=sampleFor(app.model.fields,conditions)
+    if (sample) notes.push(`Possible branch overlap: ${left.label} and ${right.label} both match ${exampleText(app,sample)}. Add distinguishing conditions, or keep these as intentional parallel options.`)
+  }
+  if (pairs.length>6) notes.push("Additional branch pairs were not analyzed in this preview.")
+  if (outgoing.length>1 && outgoing.every(step=>(step.when ?? []).length>0)) {
+    const conditions=outgoing.flatMap(step=>step.when ?? [])
+    const used=app.model.fields.filter(field=>conditions.some(condition=>condition.field===field.key))
+    let checks=1
+    for (const field of used) checks*=candidates(field,conditions.filter(condition=>condition.field===field.key)).length
+    if (checks>4096) notes.push("Branch coverage is unclear: the candidate space exceeds this preview's analysis bound.")
+    else {
+      const options=used.map(field=>candidates(field,conditions.filter(condition=>condition.field===field.key)))
+      let gap:Record<string,unknown>|undefined
+      const explore=(index:number,values:Record<string,unknown>):boolean=>{
+        if (index===used.length) { if (!outgoing.some(step=>(step.when ?? []).every(condition=>conditionMatches(values[condition.field],app.model.fields.find(field=>field.key===condition.field)!,condition)))) { gap={...values}; return true } return false }
+        const field=used[index]!
+        for (const value of options[index]!) { values[field.key]=value; if (explore(index+1,values)) return true }
+        delete values[field.key]
+        return false
+      }
+      if (explore(0,{})) notes.push(`Possible branch gap: no listed transition matches ${exampleText(app,gap!)}. Add a fallback branch or broaden a condition.`)
+      else notes.push("No uncovered example appeared in the bounded branch sample. This is static guidance, not an authorization or exhaustive proof.")
+    }
+  }
+  return notes.slice(0,8)
+}

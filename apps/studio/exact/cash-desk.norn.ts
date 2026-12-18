@@ -49,7 +49,7 @@ export const CashAccount = Norn.object(treasury, {
 
 export const CashCount = Norn.object(treasury, {
   name: "CashCount",
-  implements: ["gov.Inspection"],
+  implements: ["treasury.CountEvidence"],
   properties: {
     account_code: T.text({ maxBytes: 64 }),
     shift_number: T.int({ lo: 1, hi: 1000000000 }),
@@ -67,7 +67,7 @@ export const CashCount = Norn.object(treasury, {
 
 export const CountReview = Norn.object(treasury, {
   name: "CountReview",
-  implements: ["gov.Inspection"],
+  implements: ["treasury.ReconciliationDecision"],
   properties: {
     account_code: T.text({ maxBytes: 64 }),
     shift_number: T.int({ lo: 1, hi: 1000000000 }),

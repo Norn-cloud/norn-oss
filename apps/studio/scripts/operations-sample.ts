@@ -39,10 +39,10 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
     const session = read(request)
     if (!session) return null
     const person = users.get(session.user.id)!
-    const assigned = (id: string) => Object.hasOwn(person.workspaceRoles, id)
+    const assigned = (id: string) => Object.hasOwn(person.workspaceRoles, id) || workspaces.get(id)?.studio?.members.includes(person.id)
     if (request.method === "GET" && path === "/api/workspaces")
       return reply({ workspaces: [...workspaces.values()].filter(item => assigned(item.id)).map(item =>
-        ({ id: item.id, name: item.name, practice: item.practice, active: item.id === session.organization?.id })) })
+        ({ id: item.id, name: item.name, practice: item.practice, managed:!!item.studio, active: item.id === session.organization?.id })) })
     const activate = /^\/api\/workspaces\/([^/]+)\/activate$/.exec(path)
     if (!post || (!activate && path !== "/api/auth/sign-out")) return null
     if (request.headers.get("x-norn-session") !== session.pin) return reply({ status: "stale" }, 409)

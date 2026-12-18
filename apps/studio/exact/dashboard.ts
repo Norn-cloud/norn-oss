@@ -56,7 +56,7 @@ export async function memberships(send: Transport, pin: string) {
     const id = text(item.id)
     if (item.active !== (id === active) || seen.has(id) || id === "." || id === ".." || /[\\/]/.test(id)) throw Error("Invalid workspace")
     seen.add(id)
-    return { id, name: text(item.name), active: item.active, practice: item.practice === true }
+    return { id, name: text(item.name), active: item.active, practice: item.practice === true, managed:item.managed === true }
   })
 }
 

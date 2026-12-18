@@ -1,0 +1,45 @@
+import type { AppDesign } from "../exact/blueprint.ts"
+import type { WorkPage } from "../exact/work-pages.ts"
+import type { Send } from "../exact/work-session.ts"
+import { bindCommand } from "../exact/work-pages.ts"
+import { installedAction } from "../exact/installed.ts"
+import { planPipeline } from "../exact/pipeline.ts"
+import { recordsAdapter } from "../exact/records.ts"
+import type { Person } from "./studio-project.ts"
+
+export type TestImport = (stamp:string, app:string, user:string, csv:string) => Promise<{message:string;lines:string[]}>
+
+export async function testImport(app:AppDesign, page:WorkPage, user:Person, roles:string[], csv:string, send:Send) {
+  const rows = await planPipeline(app,{actor:"user:" + user.id,roles,practice:true,read:async () => []},csv,false)
+  if (rows.length > 10) throw Error("Run at most 10 rows at a time in the test workspace.")
+  const records = app.kind === "records" ? recordsAdapter(app) : undefined
+  let accepted = 0, held = 0
+  const lines = ["Test as " + user.name + " · Empty workspace · No live records are read or changed."]
+  for (const row of rows) {
+    const prefix = "Row " + row.line + " · " + row.label + " · "
+    const command = row.command
+    if (!command) {
+      if (row.status === "Held") held++
+      lines.push(prefix + row.status + " · " + row.reason)
+      continue
+    }
+    const binding = bindCommand(page,"import",command)
+    if (!binding.roles.some(role => roles.includes(role))) {
+      held++
+      lines.push(prefix + "Held · This person cannot perform the import action.")
+      continue
+    }
+    const answer = await installedAction(send,command.action,command.ids,command.input,"studio-import-" + row.line)
+    if (answer.kind === "unknown") throw Error("The test import did not return a decision. Run it again.")
+    if (answer.kind === "refused") {
+      held++
+      const rule = records?.refusalMessage?.(answer.code)
+      lines.push(prefix + "Held · " + (rule ? rule + " · " : "") + answer.code)
+      continue
+    }
+    accepted++
+    lines.push(prefix + "Accepted · " + command.action + " · Test receipt " + answer.receipt.slice(7,19))
+  }
+  const skipped = rows.length-held-accepted
+  return {message:accepted + " accepted · " + held + " held" + (skipped ? " · " + skipped + " unchanged" : "") + " · Test data discarded",lines}
+}

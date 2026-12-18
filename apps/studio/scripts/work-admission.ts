@@ -84,6 +84,18 @@ export function admitWorkPage(dir: string, adapter: WorkAdapter, code?: string) 
   const contents = code ?? readFileSync(join(dir, adapter.id + ".screen.ts"),"utf8")
   const { actions, ...page } = parsePage(contents, module, adapter)
   const { artifacts, receipt } = load(dir, module.file)
+  return admitPage(dir, adapter, { ...page, actions }, artifacts, receipt)
+}
+
+export function declaredPage(dir: string, adapter: WorkAdapter) {
+  const module = modules[adapter.id]
+  if (!module) throw Error("Unregistered application")
+  return parsePage(readFileSync(join(dir,adapter.id + ".screen.ts"),"utf8"),module,adapter)
+}
+
+export function admitPage(dir: string, adapter: WorkAdapter, plan: ReturnType<typeof parsePage>,
+  artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
+  const { actions, ...page } = plan
   const sources = artifacts.filter(a => a.artifactId === page.source + ".entity")
   const object = sources[0]?.payload.extensions?.["norn.v2/1.0.0"]?.object
   if (sources.length !== 1 || object?.name !== page.source || !isDeepStrictEqual(object.scope, ["org","environment"]))
