@@ -150,6 +150,9 @@
         "crates/norn-kernel/src/version_check.rs",
         "crates/norn-cell/src/engine.rs",
         "crates/norn-kernel/src/action_commit/v2_commit.rs",
+        "crates/norn-core/src/abs.rs",
+        "crates/norn-kernel/src/action_commit/v2_rules.rs",
+        "crates/norn-cell-wasm/src/decide.rs",
         "crates/norn-cell/src/host/v2_commit.rs"
       ],
       "invariants": [
@@ -163,9 +166,10 @@
         "transition-lean"
       ],
       "probe": {
-        "drive": "Submit an action to a local `norn dev` cell (`POST /v1/actions/{actionId}?orgId=<orgId>&environmentId=<environmentId>` with `idempotencyKey` in the JSON body), replay the same `idempotencyKey` with identical and conflicting payloads, and verify stale-version CAS refusal; inspect Lean/Verus/Aeneas proof gates in `verification/coverage-v1/promoted-gates.json` (run formal gates in CI or a disposable sandbox).",
-        "observableEndState": "First call commits atomically and returns a receipt; identical replay returns the original receipt without duplicate effects; conflicting payload or stale revision refuses with state unchanged; all linked Lean/Verus/Aeneas gates hold without proof holes.",
+        "drive": "Submit a signed action through POST /v2/actions/{actionId}?orgId=<orgId>&environmentId=<environmentId> with a pinned object, an optional output and an idempotency key. Read the stored value. Retry the same request, then try a conflicting payload and a stale version with a fresh key. Check proof scope in verification/coverage-v1/promoted-gates.json.",
+        "observableEndState": "The first call commits atomically and returns a receipt with the in-range stamp stored exactly once. Identical replay returns the same receipt without duplicate effects. A conflicting payload or stale revision leaves state unchanged. The linked Lean, Verus and Aeneas obligations must also pass without proof holes.",
         "gotchas": [
+          "The optional output cases in crates/norn-core/tests/cases.rs exercise value bounds. A workflow run on the same revision does not prove that either host executed those cases.",
           "Bounded Quint checks for approval fencing, hosted timers, and v2 commit admission live under `core-approval-fencing-and-timers` (`bounded`), separate from these unbounded Lean/Verus proofs."
         ]
       }
@@ -339,6 +343,7 @@
         "drive": "Compile `fixtures/authoring_v2/business_treasury/business_treasury.ts` with `norn compile fixtures/authoring_v2/business_treasury/business_treasury.ts --org org_demo --env dev --out <tmp>/core.json` and run `norn check --artifacts <tmp>/core.json --context <tmp>/context.json`.",
         "observableEndState": "Entity, relation, defined_concept, connector, source_schema, and mapping artifacts match canonical JSON IR (`fixtures/ir/synthetic-contact.source_schema.json`, `fixtures/ir/synthetic-rows.mapping.json`) and pass checker admission.",
         "gotchas": [
+          "Resolving a base interface establishes ancestry. Check the inherited property types and nullability separately. A string enum can narrow plain text, while a boolean cannot.",
           "Imported source rows remain evidence until promoted by a checked mapping/action; invalid rows quarantine as replay-stable `DataQualityFinding` records."
         ]
       }
