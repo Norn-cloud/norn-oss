@@ -50,10 +50,6 @@ async fn export_prefix(
 }
 
 impl HostStore<NativeEngine> {
-    #[allow(
-        clippy::too_many_lines,
-        reason = "verified replay and atomic no-clobber publication"
-    )]
     pub async fn restore_from(
         exporter: &mut Exporter,
         path: &Path,
@@ -61,6 +57,22 @@ impl HostStore<NativeEngine> {
         scope: &str,
         bindings: &BTreeMap<String, String>,
         options: StoreOptions,
+    ) -> Result<RestoreReport, RestoreError> {
+        Self::restore_with_key(exporter, path, model, scope, bindings, options, None).await
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "verified replay and atomic no-clobber publication"
+    )]
+    async fn restore_with_key(
+        exporter: &mut Exporter,
+        path: &Path,
+        model: Model,
+        scope: &str,
+        bindings: &BTreeMap<String, String>,
+        options: StoreOptions,
+        receipt_key: Option<zeroize::Zeroizing<[u8; 32]>>,
     ) -> Result<RestoreReport, RestoreError> {
         let expected_id = crate::cell_identity::from_bindings(bindings)
             .map_err(|_err| RestoreError::IdentityMismatch)?
@@ -172,6 +184,9 @@ impl HostStore<NativeEngine> {
                 ledger_head.commits,
             )?;
         }
+        if let Some(key) = receipt_key {
+            store.insert_receipt_key(&key)?;
+        }
         store.conn.close()?;
         file.as_file().sync_all()?;
         refuse_existing(path)?;
@@ -200,7 +215,10 @@ impl HostStore<NativeEngine> {
         through: Option<u64>,
         options: StoreOptions,
     ) -> Result<PrefixRestore, RestoreError> {
-        let (diagnosis, records) = diagnose(&NativeEngine::open_read_only(source)?)?;
+        let ((diagnosis, records), receipt_key) = {
+            let engine = NativeEngine::open_read_only(source)?;
+            engine.read_snapshot(|| Ok((diagnose(&engine)?, Self::read_receipt_key(&engine)?)))?
+        };
         let ack = match through {
             None => {
                 diagnosis.proven_through == diagnosis.head_commit
@@ -220,13 +238,14 @@ impl HostStore<NativeEngine> {
         if model.model_hash() != manifest.model_hash {
             return Err(RestoreError::ModelDefinitionsMismatch);
         }
-        let report = Self::restore_from(
+        let report = Self::restore_with_key(
             &mut exporter,
             target,
             model,
             &manifest.scope,
             &manifest.bindings,
             options,
+            receipt_key,
         )
         .await?;
         Ok(PrefixRestore { diagnosis, report })
