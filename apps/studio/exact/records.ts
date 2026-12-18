@@ -116,8 +116,9 @@ function stepOffer(app: AppDesign, step: AppStep, row: { id: string; version: nu
   const separation = separationReason(app,step.key,row.values,context,step.independent)
   if (separation) return separation
   const action = modelNamespace(app.id) + "." + step.key
+  const duty = app.model.roles.find(role => role.key === step.role)?.label ?? step.role
   return {
-    action, id: step.key, label: step.label, consequence: "Move this record from " + step.from + " to " + step.to + ".",
+    action, id: step.key, label: step.label, consequence: "Move this record from " + step.from + " to " + step.to + " using the " + duty + " duty.",
     ...(step.task === false ? {optional:true} : {}),
     command: () => command(app, step.key, row.id, { previous: revision }),
   }
@@ -156,21 +157,21 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
     } else if (offer) offers.push(offer)
   }
   const title = fieldValue(titleField, row.values[titleField.key]) || row.id
-  const amount = summaryField ? fieldValue(summaryField, row.values[summaryField.key]) : ""
+  const amount = summaryField && summaryField.key !== titleField.key ? fieldValue(summaryField, row.values[summaryField.key]) : ""
   const stageSteps = app.model.steps.filter(step => step.from === stage)
   const taskSteps = stageSteps.filter(step => step.task !== false)
   const taskOffers = offers.filter(offer => !offer.optional)
   const optionalOffers = offers.filter(offer => offer.optional)
   const taskLabels = taskOffers.map(offer => offer.label)
   const taskAvailable = taskOffers.length > 0
-  const owner = taskAvailable ? app.model.roles.find(role => context.roles.includes(modelRole(app.id, role.key)) &&
+  const owner = taskAvailable ? app.model.roles.filter(role => context.roles.includes(modelRole(app.id, role.key)) &&
     (taskSteps.some(step => step.role === role.key && taskOffers.some(offer => offer.id === step.key)) ||
-      (role.edit && taskOffers.some(offer => offer.id === "edit-record"))))?.label ?? "" : ""
+      (role.edit && taskOffers.some(offer => offer.id === "edit-record")))).map(role => role.label).join(" / ") : ""
   const reason = taskAvailable ? taskLabels.join(" · ") : waiting[0] ??
     (optionalOffers.length ? "Optional actions are available." : taskSteps.length ? "Waiting for the next person." :
       stageSteps.length ? "Optional actions may be available to another person." : "Workflow complete.")
   return {
-    id: row.id, version: row.version, title, amount, status: status(app, stage),
+    id: row.id, version: row.version, title, amount, amountLabel: amount && summaryField ? summaryField.label : "", status: status(app, stage),
     tone: taskAvailable ? "amber" : "indigo",
     owner,
     reason,

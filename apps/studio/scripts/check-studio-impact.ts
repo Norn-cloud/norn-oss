@@ -33,6 +33,11 @@ const legacy = structuredClone(before)
 delete legacy.apps[0]!.history
 assert(impact(legacy,before).some(line => line.includes("not recorded to recorded")))
 assert(!impact({apps:[],assignments:[]},legacy).some(line => line.includes("will be recorded")))
+const visibility = structuredClone(before)
+visibility.apps[0]!.model.steps[0]!.task=false
+assert.deepEqual(impact(before,visibility),["Expenses · Approve · in My work → on record only."])
+visibility.apps[0]!.model.steps[0]!.task=true
+assert.deepEqual(impact(before,visibility),[])
 const lines=impact(before,after)
 assert(lines.some(line => line.includes("Whole number to Text") && line.includes("compatible migration")))
 assert(lines.some(line => line.includes("required to optional")))

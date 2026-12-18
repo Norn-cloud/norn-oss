@@ -461,7 +461,11 @@ async function setup(host: Host) {
   await sam.act("E-3","submit")
   assert(!(await sam.queue("E-3")).offers.some(o => o.id === "approve"))
   const inbox = await loadInbox(kim.send,adapters,(await kim.profile()).workPin)
-  assert.equal(inbox.find(app => app.id === "expenses")?.rows[0]?.id,"E-3")
+  const review = inbox.find(app => app.id === "expenses")?.rows[0]
+  assert.equal(review?.id,"E-3")
+  assert.equal(review?.next,"Approve · Return")
+  assert.equal(review?.amountLabel,"Amount")
+  assert.equal(review?.amount,"35")
   assert.equal((await loadInbox(sam.send,adapters,pin)).find(app => app.id === "expenses")?.rows.some(row => row.id === "E-3"),false)
   assert.deepEqual(inbox.filter(app=>app.rows.some(row=>row.id==="E-3")).map(app=>app.id),["expenses"],"shared pages do not duplicate My work items")
   const firstProjection = await kim.queue("E-3","expense-review")
@@ -480,7 +484,7 @@ async function setup(host: Host) {
   assert.equal((await kim.queue("E-3","expense-review")).detail[0]?.status,"Approved")
   assert.equal((await kim.queue()).blocks[0]?.value,"35")
   const large = await kim.queue("","expenses","view:large")
-  assert.deepEqual(large.rows.map(row => [row.id,row.amount]),[["E-01","120"]])
+  assert.deepEqual(large.rows.map(row => [row.id,row.amountLabel,row.amount]),[["E-01","Amount","120"]])
   assert.equal(large.metrics.find(m => m.id === "view:large")?.value,"1")
   assert(!JSON.stringify(await kim.me()).includes("المصروف"))
   const history = (await kim.queue("E-3")).detail[0]?.history ?? []

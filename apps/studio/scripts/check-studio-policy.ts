@@ -88,9 +88,9 @@ const namedRefuse = namedRuleApp("policy-named-refuse")
 const namedRefuseCases = [create("alice"), { action: "review", user: "alice", expect: code("policy-named-refuse", "different_creator"), values: { previous: "1" } }]
 assert.equal(runScenario(namedRefuse, namedRefuseCases, people).length, namedRefuseCases.length)
 
-async function projected(design: AppDesign, actor: string, amount: number, stage = "draft") {
+async function projected(design: AppDesign, actor: string, amount: number, stage = "draft", roles = ["editor"]) {
   const rows = await recordsAdapter(design).load({
-    actor:"user:" + actor,roles:[modelRole(design.id,"editor")],practice:false,
+    actor:"user:" + actor,roles:roles.map(role => modelRole(design.id,role)),practice:false,
     read:async () => [{id:"r1",version:2,state:"draft",values:{name:"Initial",amount,stage,active:false,
       created_by:"user:alice",updated_by:"user:bob",revision:2}}],
   })
@@ -113,6 +113,15 @@ const requiredAndOptional = app("policy-mixed",[],[{...step},{...step,key:"edit_
 const mixedRow = await projected(requiredAndOptional,"alice",1)
 assert.equal(mixedRow.attention,true,"required work remains in My work when optional actions also exist")
 assert.equal(mixedRow.reason,"Submit")
+const dual = app("two-duties",[],[step,{...step,key:"request_changes",role:"reviewer",label:"Request changes",to:"changes"}])
+dual.model.roles.push({key:"reviewer",label:"Reviewer",create:false,edit:false})
+checkModel(dual)
+const both = await projected(dual,"alice",1,"draft",["editor","reviewer"])
+assert.equal(both.owner,"Editor / Reviewer")
+assert(both.offers.find(offer=>offer.id==="request_changes")?.consequence.includes("Reviewer duty"))
+assert.equal((await projected(dual,"alice",1)).owner,"Editor")
+dual.model.steps[1]!.task=false
+assert.equal((await projected(dual,"alice",1,"draft",["editor","reviewer"])).owner,"Editor")
 assert(mixedRow.offers.some(o=>o.id==="submit" && !o.optional))
 assert(mixedRow.offers.some(o=>o.id==="edit_later" && o.optional))
 assert.equal((await projected(optional,"alice",1,"pending")).reason,"Workflow complete.")

@@ -26,6 +26,7 @@ shape WorkRow
   id: string
   title: string
   amount: string
+  amountLabel: string
   status: string
   tone: string
   owner: string
@@ -37,6 +38,7 @@ shape WorkDetail
   id: string
   title: string
   amount: string
+  amountLabel: string
   status: string
   tone: string
   owner: string
@@ -157,7 +159,7 @@ style WorkCanvas
   flex=1 min-width=0 width="100%" max-width="72rem" margin-left="auto" margin-right="auto" box-sizing="border-box"
   gap=24 padding="34px 42px"
   @media (max-width: 819px)
-    padding="max(16px, env(safe-area-inset-top)) 16px 32px" gap=18
+    padding="max(16px, env(safe-area-inset-top)) 16px 32px" gap=14
 
 style WorkSection
   gap=14 padding=20 box-sizing="border-box" min-width=0 background-color="surface.island" border-radius="radius.island"
@@ -325,20 +327,6 @@ component AppInbox
         button class=WorkButton press=visit(inbox.id, "") aria-label=("Open " + inbox.title + " queue")
           text "Open app"
           image "symbol:forward-chevron" font-size=13 aria-hidden=true
-      if !inbox.available
-        button class=WorkButton press=retry align-self="flex-start"
-          text "Retry loading this queue"
-      else if inbox.incomplete
-        text "Some records are unavailable. Open the app to review the queue." font="type.row" color="ink.amber"
-      else if inbox.waiting == 0
-        if inbox.incoming == 0 and !inbox.sourceUnavailable
-          text (inbox.all == 0 ? "No records yet." : "Nothing needs your attention.") font="type.row" color="ink.muted"
-      else
-        for record in inbox.rows.slice(0,4) key=record.id
-          ReviewRow(itemId=record.id, title=(record.title + (record.amount == "" ? "" : " · " + record.amount)), subtitle=(record.id + " · " + record.next), icon="symbol:document", tone=inbox.accent, accent=inbox.accent, active=false, complete=false, busy=false, select=inspect, tid=`inbox-${inbox.id}-${record.id}`)
-        if inbox.waiting > 4 or inbox.waiting > inbox.rows.length
-          button class=WorkButton press=visit(inbox.id, "") align-self="flex-start"
-            text `Open queue · ${inbox.waiting} waiting for you`
       if inbox.sourceUnavailable
         text "Source records unavailable. Refresh to check for new records." font="type.row" color="ink.amber" role="status"
       else if inbox.incoming > 0
@@ -350,6 +338,20 @@ component AppInbox
               text (inbox.incoming == 1 ? "1 new record to review" : `${inbox.incoming} new records to review`) font="type.row" color="ink.muted"
             button class=WorkButton press=reviewSource(inbox.id) aria-label=("Review source records for " + inbox.title)
               text "Review source records"
+      if !inbox.available
+        button class=WorkButton press=retry align-self="flex-start"
+          text "Retry loading this queue"
+      else if inbox.incomplete
+        text "Some records are unavailable. Open the app to review the queue." font="type.row" color="ink.amber"
+      else if inbox.waiting == 0
+        if inbox.incoming == 0 and !inbox.sourceUnavailable
+          text (inbox.all == 0 ? "No records yet." : "Nothing needs your attention.") font="type.row" color="ink.muted"
+      else
+        for record in inbox.rows.slice(0,4) key=record.id
+          ReviewRow(itemId=record.id, title=(record.title + (record.amount == "" ? "" : " · " + (record.amountLabel == "" ? "" : record.amountLabel + " ") + record.amount)), subtitle=(record.id + " · " + record.next), icon="symbol:document", tone=inbox.accent, accent=inbox.accent, active=false, complete=false, busy=false, select=inspect, tid=`inbox-${inbox.id}-${record.id}`)
+        if inbox.waiting > 4 or inbox.waiting > inbox.rows.length
+          button class=WorkButton press=visit(inbox.id, "") align-self="flex-start"
+            text `Open queue · ${inbox.waiting} waiting for you`
 
 component SourceReview
   props
@@ -450,7 +452,7 @@ component WorkBoard
     if selected != ""
       focus("work-back")
       scrollIntoView("work-top", block="start", behavior="instant")
-    else if last != "" and board.rows.filter(r => r.id == last).length > 0
+    else if notice == "" and last != "" and board.rows.filter(r => r.id == last).length > 0
       focus("work-item-" + last)
       scrollIntoView("work-item-" + last, block="nearest", behavior="instant")
     else
@@ -506,6 +508,7 @@ component WorkBoard
     notice = message
     receipt = hash
     forRecord = selected
+    scrollIntoView("work-top", block="start", behavior="instant")
     refresh board
     if after == "queue" and selected != ""
       visit(app.id, "")
@@ -551,9 +554,13 @@ component WorkBoard
                 text receipt font="type.mono" color="ink.muted" overflow-wrap="anywhere" testId="work-receipt"
           if board.blocks.length > 0
             row gap=12 flex-wrap="wrap" testId="work-blocks"
+              @media (max-width: 600px)
+                gap=8
               for block in board.blocks key=block.id
                 if block.kind != "field" or selected != ""
-                  column class=Well flex=1 min-width=180 gap=6 padding=16
+                  column class=Well flex=(block.kind == "instruction" ? "1 1 100%" : "1 1 0") min-width=180 gap=6 padding=16
+                    @media (max-width: 600px)
+                      min-width=134 gap=4 padding=10
                     text block.label font="type.strong" overflow-wrap="anywhere"
                     text block.value font=(block.kind == "instruction" ? "type.row" : "type.stat") overflow-wrap="anywhere"
                     if block.detail != ""
@@ -612,9 +619,13 @@ component WorkBoard
                         text item.id font="type.mono" color="ink.muted"
                         text item.title font="type.strong" flex=1 min-width=85 overflow-wrap="anywhere"
                         if item.amount != ""
-                          text item.amount font="type.strong" font-variant-numeric="tabular-nums"
+                          row align-items="baseline" flex-wrap="wrap" min-width=0 gap=6
+                            if item.amountLabel != ""
+                              text item.amountLabel font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                            text item.amount font="type.strong" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
                         StatusPill(label=item.status, tone=item.tone, tid=`state-${item.id}`)
-                      text item.reason font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                      if item.reason != item.next
+                        text item.reason font="type.row" color="ink.muted" overflow-wrap="anywhere"
                       row align-items="center" flex-wrap="wrap" gap=8
                         text (item.owner == "" ? "View record" : `With ${item.owner}`) font="type.meta" color="space.caption"
                         view flex=1
@@ -642,7 +653,8 @@ component WorkBoard
                     if record.owner != ""
                       text `With ${record.owner}` font="type.meta" color="space.caption"
                   text record.title role="heading" aria-level=1 font="type.hero" overflow-wrap="anywhere"
-                  text record.reason font="type.unit" overflow-wrap="anywhere"
+                  if record.reason != record.next
+                    text record.reason font="type.unit" overflow-wrap="anywhere"
                 row gap=20 align-items="flex-start"
                   @media (max-width: 819px)
                     flex-direction="column" align-items="stretch"
@@ -697,6 +709,7 @@ component WorkSteps
   mutation prepared as shape WorkResult
   mutation applied as shape WorkResult then settle
   derive busy = pending(prepared) or pending(applied)
+  derive singleSetup = recordId == "" and steps.length == 1 and (chosen == "" or chosenAt != stamp)
   derive proof = match prepared { case some(r) => r.proof, case none => "" }
   derive ready = proof != "" and !failed(prepared)
   action resetStep
@@ -753,8 +766,9 @@ component WorkSteps
           answers = []
           done("Couldn’t confirm the outcome. Refresh and check the record before retrying.", "", "")
   view
-    column class=WorkSection testId="work-steps"
-      text "Next step" role="heading" aria-level=2 font="type.strong"
+    column class=Well gap=14 min-width=0 box-sizing="border-box" background-color="surface.island" testId="work-steps" padding=(singleSetup ? 0 : 16) border-width=(singleSetup ? 0 : 1)
+      if !singleSetup
+        text "Next step" role="heading" aria-level=2 font="type.strong"
       if chosen == "" or chosenAt != stamp
         for step in steps key=step.id
           button class=WorkPrimary press=choose(step.id) disabled=busy testId=`offer-${step.id}`

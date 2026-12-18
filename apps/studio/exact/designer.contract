@@ -487,14 +487,14 @@ component MappingReview
     column gap=13 id="mapping-preview"
       text (fresh ? "Mapping preview" : "Saved test input") font="type.stat" role="heading" aria-level=2
       text "Compare the supplied cells with mapped fields before data steps. This preview does not write records or check permissions." color="ink.muted" font="type.row"
-      row gap=7 flex-wrap="wrap"
-        for option in samples key=option.line
-          button class=StudioPress disabled=false aria-pressed=(activeLine == option.line) press=pick(option.line) background-color=(activeLine == option.line ? "space.studio" : "surface.island") testId=("sample-" + option.line)
-            text ("Row " + option.line + (option.error == "" ? "" : " · Held")) color=(option.error == "" ? "ink.primary" : "ink.rose")
       match first(samples.filter(s => s.line == activeLine))
         case none
           view height=0
         case some(sample)
+          row gap=7 flex-wrap="wrap"
+            for option in samples key=option.line
+              button class=StudioPress disabled=false aria-pressed=(sample.line == option.line) press=pick(option.line) background-color=(sample.line == option.line ? "space.studio" : "surface.island") testId=("sample-" + option.line)
+                text ("Row " + option.line + (option.error == "" ? "" : " · Held")) color=(option.error == "" ? "ink.primary" : "ink.rose")
           EvidenceMap(region="mapping-example", source=sample.source, title="Mapped fields", status=sample.reference, emptyTitle="No mapped fields", emptyHint="Check the source columns and quoting.", marks=true, selected=selected, point=point)
             if sample.error != ""
               text sample.error role="status" color="ink.rose" overflow-wrap="anywhere" font="type.row" padding=13

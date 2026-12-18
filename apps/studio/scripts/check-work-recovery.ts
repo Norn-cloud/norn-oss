@@ -66,7 +66,7 @@ export async function checkWorkRecovery(collector: Send, reviewer: Send) {
   assert.equal((await execute(reviewer,reviewPin,"Match ")).status,"confirmed")
   assert.equal((await execute(collector,pin,"Request approval")).status,"confirmed")
   assert(!(await inbox(collector,pin))?.rows.some(row => row.id === order))
-  assert((await inbox(reviewer,reviewPin))?.rows.some(row => row.id === order && row.next === "Approve allocation"))
+  assert((await inbox(reviewer,reviewPin))?.rows.some(row => row.id === order && row.next === "Approve allocation · Decline"))
   assert.equal((await execute(reviewer,reviewPin,"Decline","Check the other credit")).status,"confirmed")
   assert.equal((await record(reviewer,reviewPin,csv(sampleCredit.replace("DEP-8841","OTHER-2045")))).created,1)
   assert.equal((await execute(reviewer,reviewPin,"Match ")).status,"confirmed")

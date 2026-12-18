@@ -60,6 +60,7 @@ export type WorkItem = {
   version: number
   title: string
   amount: string
+  amountLabel?: string
   status: string
   tone: "amber" | "emerald" | "indigo" | "rose" | "neutral"
   owner: string

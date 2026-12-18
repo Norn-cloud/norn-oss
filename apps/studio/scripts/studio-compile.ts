@@ -208,15 +208,21 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
         add("Change completed workflow step history in " + title + " from " + (before.history ? "recorded" : "not recorded") + " to " + (app.history ? "recorded" : "not recorded") + ".")
       const stepsBefore=new Map(before.model.steps.map(step => [step.key,step]))
       const stepsNext=new Map(app.model.steps.map(step => [step.key,step]))
+      const visibility = (task?:boolean) => task === false ? "on record only" : "in My work"
       const route=(owner:AppDesign,step:AppDesign["model"]["steps"][number]) => {
         const role=owner.model.roles.find(candidate => candidate.key === step.role)?.label ?? step.role
         return text(step.from,32) + " → " + text(step.to,32) + " · " + text(step.label,40) + " · duty " + text(role || "none",40) + " · then " + (step.after === "queue" ? "queue" : "record") +
-          (step.task === false ? " · on record only" : " · in My work") + (step.independent ? " · independent review" : "") + (step.when?.length ? " · when " + comparisonSet(owner,step.when) : "")
+          " · " + visibility(step.task) + (step.independent ? " · independent review" : "") + (step.when?.length ? " · when " + comparisonSet(owner,step.when) : "")
       }
       for (const step of app.model.steps) {
         const prior=stepsBefore.get(step.key), label=text(step.label,40), nextRoute=route(app,step)
         if (!prior) add("Add workflow route " + nextRoute + ".")
         else if (hash(prior) !== hash(step)) {
+          if (hash({...prior,task:undefined}) === hash({...step,task:undefined})) {
+            if (visibility(prior.task) !== visibility(step.task))
+              add(title + " · " + label + " · " + visibility(prior.task) + " → " + visibility(step.task) + ".")
+            continue
+          }
           const moved=prior.from !== step.from || prior.to !== step.to
           add((moved ? "Move workflow route " : "Change workflow route ") + text(prior.label,40) + " · " + route(before,prior) + " → " + nextRoute + (moved ? ". Stored records remain in their current stage." : "."))
         }

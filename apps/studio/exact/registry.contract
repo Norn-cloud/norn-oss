@@ -362,7 +362,6 @@ component MobileApplets
   action search(value: string)
     query = value
   derive results = items.filter(item => item.label.toLowerCase().includes(query.toLowerCase()))
-  derive activeApp = match first(items.filter(page => page.id == selected)) { case some(page) => page.owner, case none => "" }
   derive apps = pins.filter(pin => pin.label.toLowerCase().includes(query.toLowerCase()))
   view
     column flex=1 min-height=0 gap=12
@@ -371,14 +370,14 @@ component MobileApplets
           if query == ""
             row flex-wrap="wrap" align-items="flex-start" gap=12
               for pin in pins key=pin.id
-                column flex="1 1 43%" max-width="48%" min-width=0 box-sizing="border-box" padding=4 border-radius=22 background-color="surface.island" border-width=2 border-style="solid" border-color=(activeApp == pin.id ? vizColor(pin.tone) : "surface.island") box-shadow="shadow.panel"
-                  button press=pick(activeApp == pin.id ? selected : pin.home) aria-label=`Open ${pin.label}` aria-current=(activeApp == pin.id ? "true" : "false") testId=`applet-${pin.id}` display="flex" flex-direction="column" gap=12 padding=12 border-width=0 border-radius=16 background-color=softColor(pin.tone) color="ink.primary" text-align="start"
+                column flex="1 1 43%" max-width="48%" min-width=0 box-sizing="border-box" padding=4 border-radius=22 background-color="surface.island" border-width=2 border-style="solid" border-color=(pin.pageIds.includes(selected) ? vizColor(pin.tone) : "surface.island") box-shadow="shadow.panel"
+                  button press=pick(pin.pageIds.includes(selected) ? selected : pin.home) aria-label=`Open ${pin.label}` aria-current=(pin.pageIds.includes(selected) ? "true" : "false") testId=`applet-${pin.id}` display="flex" flex-direction="column" gap=12 padding=12 border-width=0 border-radius=16 background-color=softColor(pin.tone) color="ink.primary" text-align="start"
                     row align-items="center" gap=6
                       image pin.icon font-size=25 color=tagInk(pin.tone) aria-hidden=true
                       view flex=1
                       if pin.badge != ""
                         text pin.badge font="type.strong" color=tagInk(pin.tone)
-                      if activeApp == pin.id
+                      if pin.pageIds.includes(selected)
                         image "symbol:checkmark" font-size=17 color=tagInk(pin.tone) aria-hidden=true
                     text pin.label font="type.strong"
                     if pin.caption != ""
@@ -388,7 +387,7 @@ component MobileApplets
                             for mark in pin.marks key=mark.id
                               view flex=1 height=mark.height background-color=vizColor(pin.tone) border-radius=4
                         text pin.caption font="type.meta" color=tagInk(pin.tone)
-                  for item in items.filter(page => page.owner == pin.id) key=item.id
+                  for item in pin.pages key=item.id
                     button press=pick(item.id) testId=`shortcut-${item.id}` aria-label=`Go to ${item.label}` aria-current=(selected == item.id ? "page" : "false") class=RailAction height=44 padding="0 8px" gap=7
                       image item.icon font-size=15 color=tagInk(pin.tone) aria-hidden=true
                       text item.label font="type.meta" flex=1 text-align="start"

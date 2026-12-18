@@ -19,7 +19,6 @@ component DecisionTable
     edit: action
     busy: bool
   derive stoppedCheck = first(rows.filter(row => outcome == "blocked" and row.code == stopped))
-  derive stoppedId = match stoppedCheck { case some(row) => row.id, case none => "" }
   derive stoppedScope = match stoppedCheck { case some(row) => row.scope, case none => "" }
   derive stoppedReason = match stoppedCheck { case some(row) => row.reason, case none => "" }
   view
@@ -28,7 +27,7 @@ component DecisionTable
         column gap=5 padding=13 border-radius=13 background-color="space.credit" role="status" testId="decision-outcome"
           text "Action allowed for these inputs" font="type.strong" color="ink.emerald"
           text "This result confirms the selected person could complete this action with the supplied values. The checks below describe the configured requirements." font="type.meta" color="ink.primary" overflow-wrap="anywhere"
-      else if outcome == "blocked" and stoppedId != ""
+      else if outcome == "blocked" and stoppedScope != ""
         column gap=5 padding=13 border-radius=13 background-color="space.gold" role="status" testId="decision-outcome"
           text ("Action stopped · " + stoppedScope) font="type.strong" color="ink.amber" overflow-wrap="anywhere"
           text stoppedReason font="type.row" color="ink.primary" overflow-wrap="anywhere"
@@ -57,13 +56,13 @@ component DecisionTable
             text "If refused" font="type.meta" color="ink.muted" flex=1 min-width=0
           for check in rows key=check.id
             row min-width=0 gap=12 padding=14 border-top-width=1 border-top-style="solid" border-top-color="line.well" align-items="flex-start"
-              background-color=(outcome == "blocked" and stoppedId == check.id ? "space.gold" : "surface.island")
+              background-color=(outcome == "blocked" and stopped == check.code ? "space.gold" : "surface.island")
               @media (max-width: 999px)
                 flex-direction="column" align-items="stretch" gap=8
               column width="23%" min-width=0 gap=7 align-items="flex-start"
                 @media (max-width: 999px)
                   width="100%" flex-direction="row" flex-wrap="wrap" align-items="center"
-                text check.scope font="type.strong" color=(stoppedId == check.id ? "ink.amber" : "ink.primary") overflow-wrap="anywhere"
+                text check.scope font="type.strong" color=(outcome == "blocked" and stopped == check.code ? "ink.amber" : "ink.primary") overflow-wrap="anywhere"
                 if check.section != ""
                   button class=StudioLink padding="5px 9px" min-height=31 background-color="space.studio" press=edit(check.section,check.item) disabled=busy aria-label=("Edit " + check.scope + " · " + check.requirement) testId=("edit-decision-" + check.id)
                     text "Edit" font="type.meta" color="ink.violet"

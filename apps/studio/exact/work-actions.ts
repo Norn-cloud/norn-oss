@@ -75,15 +75,16 @@ const facts = (values: Fact[]) => values.map(({ label, value }, i) => ({ id: Str
 
 function assignedStep(row: WorkItem, work: Workspace) {
   if (work.incomplete) return ""
-  const action = row.offers.find(o => !o.recovery && !o.optional && permit(work, o.action, "record"))
-  if (action) return action.label
+  const actions = row.offers.filter(o => !o.recovery && !o.optional && permit(work, o.action, "record"))
+  if (actions.length > 2) return actions.length + " actions available"
+  if (actions.length) return actions.map(action => action.label).join(" · ")
   if (row.intake && permit(work,row.intake.action,"import")) return row.intake.label
   return row.reveals?.[0]?.label ?? ""
 }
 
 function summary(row: WorkItem, work: Workspace) {
   const { id, title, amount, status, tone, owner, reason, attention } = row
-  return { id, title, amount, status, tone, owner: owner.replace(/^user:/,""), reason, attention,
+  return { id, title, amount, amountLabel:row.amountLabel ?? "", status, tone, owner: owner.replace(/^user:/,""), reason, attention,
     next: assignedStep(row,work) }
 }
 
