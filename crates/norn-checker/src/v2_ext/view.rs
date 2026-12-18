@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+mod money;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::MarkingId;
 use norn_ir::entity_v2::object::PropertyId;
@@ -55,7 +57,15 @@ fn validate_view_shape(site: &mut Site<'_>, pointer: &str, view: &ViewIrV2) {
             ),
         );
     }
+    let mut names = BTreeSet::new();
     for (col_index, column) in view.select.iter().enumerate() {
+        if !names.insert(&column.name) {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{pointer}/select/{col_index}/name"),
+                format!("{}: duplicate output column {}", view.view_id, column.name),
+            );
+        }
         if !supported_column_ty(&column.ty) {
             site.push(
                 codes::CORE_ADMIT,
@@ -91,7 +101,14 @@ fn validate_view_shape(site: &mut Site<'_>, pointer: &str, view: &ViewIrV2) {
 }
 
 impl World {
-    pub(super) fn view(&self, site: &mut Site<'_>, index: usize, raw: &Value, owner: Option<&str>) {
+    pub(super) fn view(
+        &self,
+        site: &mut Site<'_>,
+        index: usize,
+        raw: &Value,
+        owner: Option<&str>,
+        catalog: &crate::EffectiveCatalog,
+    ) {
         let pointer = format!("{SLOT}/views/{index}");
         let view: ViewIrV2 = match serde_json::from_value(raw.clone()) {
             Ok(view) => view,
@@ -118,6 +135,7 @@ impl World {
             return;
         }
         validate_view_shape(site, &pointer, &view);
+        money::check(site, &pointer, &view, catalog);
         let none = Grants::new();
         let access = view.access.as_deref();
         let grants = access.and_then(|id| self.policies.get(id)).unwrap_or(&none);

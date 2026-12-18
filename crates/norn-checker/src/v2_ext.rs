@@ -29,6 +29,7 @@ use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3};
 use norn_ir::{ArtifactEnvelope, DiagnosticSeverity, MarkingId};
 use serde_json::Value;
 
+use crate::entity_scopes::ScopedViews;
 use crate::ifc::v2::admission::{ActionFlows, AdmissionRefusal, ProgramFacts};
 use crate::ifc::v2::lattice::LabelCatalog;
 use crate::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
@@ -97,6 +98,15 @@ fn is_v2_candidate(artifact: &ArtifactEnvelope, payload: &Value) -> bool {
 
 #[must_use]
 pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
+    let views = ScopedViews::new(artifacts, base, &BTreeSet::new());
+    check_scoped(artifacts, base, &views)
+}
+
+pub(crate) fn check_scoped(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+    views: &ScopedViews<'_>,
+) -> Vec<Diagnostic> {
     let has_connector = artifacts
         .iter()
         .any(|a| a.kind() == norn_ir::ArtifactKind::Connector);
@@ -145,7 +155,13 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
             world.action(&mut site, payload, action, None);
         }
         for (index, view) in array(at(ext, "/views")).iter().enumerate() {
-            world.view(&mut site, index, view, at(ext, "/object/name").as_str());
+            world.view(
+                &mut site,
+                index,
+                view,
+                at(ext, "/object/name").as_str(),
+                views.known(artifact).catalog(),
+            );
         }
         for (pointer, rule) in laws(payload) {
             if let Some((payload, facts)) = site.admit_self_env(&pointer, &rule) {

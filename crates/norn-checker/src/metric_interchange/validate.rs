@@ -240,22 +240,22 @@ fn currency_property(property: &EffectiveProperty) -> bool {
         )
 }
 
-pub(crate) fn valid_currency_source(
-    catalog: &EffectiveCatalog,
+pub(crate) fn currency_source<'a>(
+    catalog: &'a EffectiveCatalog,
     root: &str,
     source: &DimensionPath,
-) -> bool {
-    Checker::new(catalog)
-        .path(root, source, "/currencySource")
-        .is_some_and(|path| {
-            !path.partial
-                && !path.is_fan_out()
-                && !path.properties.is_empty()
-                && path
-                    .properties
-                    .iter()
-                    .all(|p| !p.nullable && currency_property(p))
-        })
+) -> Option<&'a EffectiveProperty> {
+    let path = Checker::new(catalog).path(root, source, "/currencySource")?;
+    if path.partial
+        || path.is_fan_out()
+        || path
+            .properties
+            .iter()
+            .any(|p| p.nullable || !currency_property(p))
+    {
+        return None;
+    }
+    path.properties.first().copied()
 }
 
 fn is_scalar(property: &EffectiveProperty) -> bool {
