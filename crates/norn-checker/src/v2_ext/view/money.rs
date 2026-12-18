@@ -53,6 +53,20 @@ fn fixed_currencies(view: &ViewIrV2) -> BTreeSet<&PropertyId> {
     fixed
 }
 
+fn labelled_or_fixed(view: &ViewIrV2) -> BTreeSet<&PropertyId> {
+    let mut keys = fixed_currencies(view);
+    let groups: BTreeSet<_> = view.group_by.iter().collect();
+    for column in &view.select {
+        if let ViewValue::Field { path } = &column.value
+            && path.hops.is_empty()
+            && groups.contains(&path.property)
+        {
+            keys.insert(&path.property);
+        }
+    }
+    keys
+}
+
 fn sum_refusal(ty: &PropertyType) -> Option<&'static str> {
     match ty.additivity() {
         PropertyAdditivity::Ratio { .. } => Some(metric::RATIO_AGGREGATION),
@@ -80,7 +94,7 @@ pub(super) fn check(
     view: &ViewIrV2,
     catalog: &EffectiveCatalog,
 ) {
-    let fixed = fixed_currencies(view);
+    let keys = std::cell::OnceCell::new();
     let root = view.from.as_str();
     let object = catalog.object_type_named(root).and_then(Result::ok);
     for (index, column) in view.select.iter().enumerate() {
@@ -150,10 +164,7 @@ pub(super) fn check(
             continue;
         }
         let code = &path.property;
-        let labelled = view.group_by.contains(code) && view.select.iter().any(|output| {
-            matches!(&output.value, ViewValue::Field { path } if path.hops.is_empty() && path.property == *code)
-        });
-        if !labelled && !fixed.contains(code) {
+        if !keys.get_or_init(|| labelled_or_fixed(view)).contains(code) {
             site.push(metric::CURRENCY_SOURCE_MISMATCH, &at, format!("{}: group by and select {root}.{} or filter it to one currency before aggregating {root}.{id}", view.view_id, code.as_str()));
         }
     }
