@@ -1,16 +1,14 @@
 use std::collections::BTreeMap;
 
-use norn_core::{Value, persisted::rescale};
-use norn_ir::calendar::civil_from_days;
+use norn_core::{
+    Value,
+    persisted::{format_instant_nanos, rescale},
+};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{JsonValue, RuntimeValue};
 use serde::de::{DeserializeOwned, IntoDeserializer};
 
 use super::{Refused, unwired};
-
-const NANOS_PER_SEC: i128 = 1_000_000_000;
-const SECS_PER_DAY: i128 = 86_400;
-const NANOS_PER_DAY: i128 = SECS_PER_DAY * NANOS_PER_SEC;
 
 pub(super) fn runtime<X>(value: &Value, ty: &CoreType) -> Result<RuntimeValue, Refused<X>> {
     let fail = || unwired("a v2 value has no stored form");
@@ -85,31 +83,6 @@ pub(crate) fn present(ty: &CoreType) -> &CoreType {
         | CoreType::List { .. }
         | CoreType::Record { .. }
         | CoreType::JsonExt => ty,
-    }
-}
-
-fn format_instant_nanos(nanos: i128) -> Option<String> {
-    let days = i64::try_from(nanos.div_euclid(NANOS_PER_DAY)).ok()?;
-    let rem_day = nanos.rem_euclid(NANOS_PER_DAY);
-    let secs = rem_day.div_euclid(NANOS_PER_SEC);
-    let sub_nanos = rem_day.rem_euclid(NANOS_PER_SEC);
-    let (year, month, day) = civil_from_days(days)?;
-    if !(1..=9999).contains(&year) {
-        return None;
-    }
-    let hour = secs.div_euclid(3600);
-    let minute = secs.rem_euclid(3600).div_euclid(60);
-    let second = secs.rem_euclid(60);
-    if sub_nanos == 0 {
-        Some(format!(
-            "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
-        ))
-    } else {
-        let frac = format!("{sub_nanos:09}");
-        let trimmed = frac.trim_end_matches('0');
-        Some(format!(
-            "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{trimmed}Z"
-        ))
     }
 }
 

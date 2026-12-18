@@ -196,7 +196,7 @@ fn column(
             value,
             format!(
                 "view column {name:?} must return a scalar view type \
-                 (bool, int, decimal, quantity, currency, text, enum)"
+                 (bool, int, decimal, quantity, currency, text, enum, date, instant)"
             ),
         ));
     }
@@ -295,11 +295,15 @@ fn aggregate(
 fn aggregate_type(fun: AggFn, ty: &CoreType) -> Option<CoreType> {
     match fun {
         AggFn::Count => None,
-        AggFn::Min | AggFn::Max => {
-            (orderable(ty) && !matches!(ty, CoreType::Option { .. })).then(|| CoreType::Option {
-                inner: Box::new(ty.clone()),
-            })
-        }
+        AggFn::Min | AggFn::Max => orderable(ty).then(|| {
+            if matches!(ty, CoreType::Option { .. }) {
+                ty.clone()
+            } else {
+                CoreType::Option {
+                    inner: Box::new(ty.clone()),
+                }
+            }
+        }),
         AggFn::Sum => match ty {
             CoreType::Int(_) => Some(CoreType::Int(IntRange {
                 lo: -MAX_EXACT,
@@ -358,11 +362,13 @@ fn orderable(ty: &CoreType) -> bool {
         | CoreType::Quantity(_)
         | CoreType::Currency
         | CoreType::Text { .. }
-        | CoreType::Enum { .. } => true,
-        CoreType::Option { inner } => orderable(inner),
-        CoreType::Date
-        | CoreType::Instant
-        | CoreType::Duration
+        | CoreType::Enum { .. }
+        | CoreType::Date
+        | CoreType::Instant => true,
+        CoreType::Option { inner } => {
+            !matches!(inner.as_ref(), CoreType::Option { .. }) && orderable(inner)
+        }
+        CoreType::Duration
         | CoreType::List { .. }
         | CoreType::Record { .. }
         | CoreType::JsonExt => false,
