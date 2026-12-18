@@ -787,7 +787,7 @@ impl HostStore<NativeEngine> {
         let encoded = zeroize::Zeroizing::new(value);
         let mut key = zeroize::Zeroizing::new([0_u8; 32]);
         hex::decode_to_slice(encoded.as_bytes(), key.as_mut_slice())
-            .map_err(|_| CellError::Encoding("invalid receipt handle key".into()))?;
+            .map_err(|_decode_error| CellError::Encoding("invalid receipt handle key".into()))?;
         Ok(Some(key))
     }
 
