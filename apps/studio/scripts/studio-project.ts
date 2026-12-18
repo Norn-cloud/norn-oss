@@ -1,6 +1,7 @@
 import type { AppDesign, Assignment, Blueprint, Group } from "../exact/blueprint.ts"
 import { modelNamespace, modelRole } from "../exact/blueprint.ts"
 import { adapters } from "../exact/operations.ts"
+import { checkFeeds } from "./studio-feeds.ts"
 import { checkSurfaces } from "./studio-surfaces.ts"
 import { checkTemplateRules } from "./studio-template-limits.ts"
 import { checkModel, starterModel } from "./model-source.ts"
@@ -94,11 +95,13 @@ export function assignedRoles(blueprint: Blueprint, user: string) {
 export function assignedApps(install: Installation, user: string) {
   const grants = effectiveAssignments(install.blueprint).filter(g => g.user === user)
   const granted = new Set(grants.map(g => g.app))
-  const designs = install.blueprint.apps.filter(app => granted.has(app.id)).map(({scenario: _, sampleCsv: __, vocabulary: ___, surfaces, ...app}) => {
-    if (!surfaces?.length) return app
+  const designs: Omit<AppDesign,"scenario" | "sampleCsv" | "vocabulary">[] = install.blueprint.apps.filter(app => granted.has(app.id)).map(({scenario: _, sampleCsv: __, vocabulary: ___, surfaces, feed, ...app}) => {
+    const canCreate = app.model.roles.some(r=>r.create && grants.some(g=>g.app===app.id && g.role===r.key))
+    const shared = feed && canCreate && granted.has(feed.app) ? {...app,feed} : app
+    if (!surfaces?.length) return shared
     const visible = surfaces.filter(page => !page.role || grants.some(g => g.app === app.id && g.role === page.role))
     for (const page of visible) granted.add(page.id)
-    return {...app,surfaces:visible}
+    return {...shared,surfaces:visible}
   })
   return {designs,pages:install.pages.filter(page => granted.has(page.id))}
 }
@@ -123,7 +126,8 @@ export function makeDesign(kind: string, title: string, space: string, key: stri
 }
 
 function accessSignature(blueprint: Blueprint) {
-  return JSON.stringify([blueprint.assignments,blueprint.groups ?? [],blueprint.apps.map(a => [a.id,a.kind,a.history,a.model.roles,
+  return JSON.stringify([blueprint.assignments,blueprint.groups ?? [],blueprint.apps.map(a => [a.id,a.kind,a.history,a.model.roles,a.feed,
+    a.feed ? a.pipeline : null,blueprint.apps.some(other=>other.feed?.app===a.id) ? a.views : null,
     a.model.initial,a.model.fields.map(field => [field.key,field.kind,field.required]),
     a.model.rules.map(rule => [rule.key,rule.on,rule.kind,rule.combine,rule.conditions,rule.when,rule.field,rule.operator,rule.value]),
     a.model.steps.map(step => [step.key,step.from,step.to,step.role,step.independent,step.when])])])
@@ -225,6 +229,7 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
     if (app.pipeline && publishing) checkPipeline(app)
   }
   checkSurfaces(blueprint)
+  checkFeeds(blueprint)
 }
 
 export function describeGrants(blueprint: Blueprint, people: Person[], grants: Assignment[]) {

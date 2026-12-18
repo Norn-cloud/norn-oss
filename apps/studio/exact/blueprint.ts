@@ -85,6 +85,12 @@ export type PageBlock = {
 
 export type ScenarioAction = { action: string; user: string; expect: string; values: Record<string,string> }
 
+export type RecordFeed = {
+  app: string
+  view: string
+  columns: { column: string; field: string }[]
+}
+
 export type SharedPage = {
   id: string
   title: string
@@ -101,6 +107,7 @@ export type SharedPage = {
 
 export type AppDesign = {
   surfaces?: SharedPage[]
+  feed?: RecordFeed
   history?: boolean
   icon?: string
   blocks?: PageBlock[]

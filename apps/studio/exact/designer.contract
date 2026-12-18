@@ -125,7 +125,10 @@ component Designer
   action language(id: string)
     locale = id
   action pickItem(id: string)
-    goTo(panel.app, panel.section, id)
+    if panel.section == "data" and id == "feed"
+      goTo(panel.app, "feeds", "")
+    else
+      goTo(panel.app, panel.section, id)
   action toggleApps
     showApps = !showApps
   action pickTool(id: string)

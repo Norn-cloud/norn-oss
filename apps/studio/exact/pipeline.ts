@@ -1,7 +1,7 @@
 import { csvHeader, planReceivables } from "./receivables-import.ts"
 import type { AppDesign, AppField, DataPipeline, DataStep, FieldMap } from "./blueprint.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
-import type { Command, ImportRow, WorkContext } from "./work-items.ts"
+import type { CellRow, Command, ImportRow, WorkContext } from "./work-items.ts"
 
 const MAX_BYTES = 262144
 const MAX_ROWS = 250
@@ -83,7 +83,7 @@ function parseCsv(source: string): Csv {
   return { headers, rows }
 }
 
-function validKey(value: unknown): value is string {
+export function validKey(value: unknown): value is string {
   return typeof value === "string" && RECORD_KEY.test(value)
 }
 
@@ -221,6 +221,12 @@ export function checkPipeline(app: AppDesign): void {
       throw Error("Receivables requires all 11 columns in examples/template.csv.")
     checkSteps(app.pipeline.steps ?? [], new Set(RECEIVABLES))
   }
+}
+
+export function feedColumns(app: AppDesign): string[] {
+  const pipeline = app.pipeline
+  if (!pipeline) return []
+  return [...new Set(pipeline.fields.filter(m => m.transform !== "constant" && m.column !== pipeline.keyColumn).map(m => m.column))]
 }
 
 export function defaultPipeline(app: AppDesign): DataPipeline {
@@ -376,10 +382,13 @@ export async function planPipeline(app: AppDesign, context: WorkContext, source:
     })
   }
   if (sample) throw Error("This app has no built-in sample records. Use a CSV in a practice workspace.")
-  const mapped = mapCsv(app, source)
-  const rows: ImportRow[] = mapped.rows.map(row => ({ line: row.line, label: row.key || "Row " + row.line,
+  return planRecords(app,context,mapCsv(app,source).rows)
+}
+
+async function planRecords(app:AppDesign,context:WorkContext,previews:PreviewRow[]) {
+  const rows: ImportRow[] = previews.map(row => ({ line: row.line, label: row.key || "Row " + row.line,
     status: row.error ? "Held" : "Pending", reason: row.error }))
-  if (!mapped.rows.some(row => !row.error)) return rows
+  if (!previews.some(row => !row.error)) return rows
   const createRoles = app.model.roles.filter(role => role.create)
   const allowed = createRoles.some(role => context.roles.includes(modelRole(app.id, role.key)))
   if (!allowed) {
@@ -393,7 +402,7 @@ export async function planPipeline(app: AppDesign, context: WorkContext, source:
   const accepted = new Map<string, Record<string, string | number | boolean>>()
   for (const row of rows) {
     if (row.status !== "Pending") continue
-    const preview = mapped.rows.find(item => item.line === row.line)!
+    const preview = previews.find(item => item.line === row.line)!
     const fields = app.model.fields
     const input: Record<string, string | number | boolean> = { reference: preview.key }
     let invalid = ""
@@ -431,4 +440,41 @@ export async function planPipeline(app: AppDesign, context: WorkContext, source:
     row.command = { action: namespace + ".create", ids: recordTargets(app,record), input } satisfies Command
   }
   return rows
+}
+
+export async function planFeed(app: AppDesign, source: AppDesign, selected: CellRow[], context: WorkContext) {
+  checkPipeline(app)
+  const {feed,pipeline} = app
+  if (app.kind !== "records" || !pipeline || !feed || source.kind !== "records" || source.id !== feed.app || feed.app === app.id)
+    throw Error("Invalid record source")
+  const keys = feedColumns(app)
+  const columns = keys.map(key => feed.columns.find(m => m.column === key)?.field)
+  const valid = new Set(["reference",...source.model.fields.map(field => field.key)])
+  if (keys.length !== feed.columns.length || columns.some(key => !key || !valid.has(key))) throw Error("Invalid source field")
+  const headers = [pipeline.keyColumn,...keys]
+  const records = [...selected].sort((a,b)=>a.id<b.id ? -1 : a.id>b.id ? 1 : 0)
+  if (records.length > MAX_ROWS) throw Error("Too many selected records")
+  const previews = records.map((row,index) => {
+    if (row.id !== row.values.reference || !Number.isSafeInteger(row.version) || row.version < 1)
+      throw Error("Invalid record identity")
+    const cells = columns.map(key => {
+      const value = row.values[key!]
+      if (!Object.hasOwn(row.values,key!) || !["string","boolean","number"].includes(typeof value))
+        throw Error("Unavailable source field")
+      return String(value)
+    })
+    return mappingForRow(app,headers,[row.id,...cells],String(index+1),true)
+  })
+  const snapshot = records.map((r,i) => [r.id,r.version,previews[i]!.values])
+  if (new TextEncoder().encode(JSON.stringify(snapshot)).length > MAX_BYTES) throw Error("Too much data selected")
+  const entries = await planRecords(app,context,previews)
+  return entries.map((entry,i) => {
+    const row=records[i]!
+    const values=app.model.fields.map(field => {
+      const value = previews[i]!.values.find(pair=>pair.field===field.key)?.value
+      const shown = value || (field.kind === "int" ? "0" : field.kind === "bool" ? "false" : "—")
+      return field.label + " · " + shown
+    })
+    return {...entry,sourceVersion:row.version,detail:[source.title + " · " + row.id + " · Version " + row.version,...values].join("\n")}
+  })
 }

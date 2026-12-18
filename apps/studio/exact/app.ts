@@ -5,7 +5,7 @@ import { studioIntent } from "./intent.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue } from "./work-actions.ts"
-import { importData } from "./work-import.ts"
+import { importData, transferRecords } from "./work-import.ts"
 import { choice, workspaceNavigation } from "./navigation.ts"
 import { assertHostBinding } from "./bindings.ts"
 import { openDrawer, purchasingRead, scopedPath } from "./installed.ts"
@@ -220,7 +220,11 @@ async function pickedText(storage: Storage, path: string, limit: number, kind: s
   return new TextDecoder("utf-8", {fatal:true}).decode(bytes)
 }
 
-async function importFile(storage: Storage, page: string, pin: string, path: string, contents: string, sample: boolean, approval: string) {
+async function importRecords(storage: Storage, page: string, pin: string, path: string, contents: string, kind: string, approval: string) {
+  if (kind !== "file" && (path || contents)) throw Error("Choose one import source")
+  if (kind === "records") return transferRecords(send,adapters,page,pin,approval)
+  if (kind !== "file" && kind !== "sample") throw Error("Unknown import source")
+  const sample = kind === "sample"
   if (path) {
     if (contents || sample) throw Error("Pick one CSV file")
     contents = await pickedText(storage,path,262144,"CSV")
@@ -263,8 +267,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "checkStep") return prepareStep(send,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(send,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "showProtected") return showProtected(send,adapters,...args as [string,string,string,string,string])
-  if (name === "inspectImport") return importFile(storage,...args as [string,string,string,string,boolean],"")
-  if (name === "recordImport" && args[5]) return importFile(storage,...args as [string,string,string,string,boolean,string])
+  if (name === "inspectImport") return importRecords(storage,...args as [string,string,string,string,string],"")
+  if (name === "recordImport" && args[5]) return importRecords(storage,...args as [string,string,string,string,string,string])
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
   if (name === "profile" && args.length === 0) {
     if (preview) return { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary }

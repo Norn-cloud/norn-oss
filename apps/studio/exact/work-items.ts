@@ -81,7 +81,7 @@ export type WorkList = {
   offers: Offer[]
 }
 
-export type ImportRow = { afterOrder?: string; line: string; label: string; status: string; reason: string; command?: Command }
+export type ImportRow = { sourceVersion?: number; detail?: string; afterOrder?: string; line: string; label: string; status: string; reason: string; command?: Command }
 
 export type WorkAdapter = {
   id: string

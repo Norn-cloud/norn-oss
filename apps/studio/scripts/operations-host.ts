@@ -1,6 +1,8 @@
 import { createHash, createPublicKey, generateKeyPairSync, sign as signBytes } from "node:crypto"
-import { cellWrites, inspectReveal, revealTarget } from "./work-reveals.ts"
+import { cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
+import { modelNamespace } from "../exact/blueprint.ts"
+import { validKey } from "../exact/pipeline.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { sampleSessions } from "./operations-sample.ts"
 import { studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
@@ -367,13 +369,54 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         headers.set("authorization", "Bearer " + latestBearer)
         const origin = managed?.origin ?? cell.origin
         const target = request.method === "POST" ? revealTarget(endpoint) : null
-        const release = request.method === "POST" ? reserve(origin,!!target) : undefined
+        const sourceVersionHeader = request.headers.get("x-norn-source-version")
+        const guardedAction = sourceVersionHeader !== null && request.method === "POST"
+          ? /^\/v2\/actions\/(app_[a-z0-9_]+\.create)$/.exec(endpoint) : null
+        if (sourceVersionHeader !== null && (!guardedAction || !managed)) return denied(400)
+        let sourceCheck: { type:string; id:string; version:number } | undefined
+        if (sourceVersionHeader !== null && guardedAction && managed) {
+          if (!/^[1-9]\d*$/.test(sourceVersionHeader) ||
+              request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return denied(400)
+          const version = Number(sourceVersionHeader)
+          if (!Number.isSafeInteger(version) || !bodyBytes) return denied(400)
+          let command: unknown
+          try { command = JSON.parse(new TextDecoder().decode(bodyBytes)) } catch { return denied(400) }
+          if (!command || typeof command !== "object" || Array.isArray(command)) return denied(400)
+          const payload = command as Record<string,unknown>
+          const ids = payload.ids && typeof payload.ids === "object" && !Array.isArray(payload.ids)
+            ? payload.ids as Record<string,unknown> : null
+          const input = payload.input && typeof payload.input === "object" && !Array.isArray(payload.input)
+            ? payload.input as Record<string,unknown> : null
+          const recordId = ids?.record
+          if (!ids || !input || !validKey(recordId) || input.reference !== recordId) return denied(400)
+          const targets = managed.designs.filter(app => app.kind === "records" && modelNamespace(app.id) + ".create" === guardedAction[1])
+          if (targets.length !== 1) return denied(403)
+          const destination = targets[0]!
+          const feed = destination.feed
+          if (!feed || typeof feed.app !== "string" || feed.app === destination.id) return denied(403)
+          const sources = managed.designs.filter(app => app.kind === "records" && app.id === feed.app)
+          if (sources.length !== 1) return denied(403)
+          const sourceType = modelNamespace(sources[0]!.id) + ".Record"
+          if (modelNamespace(sources[0]!.id) === modelNamespace(destination.id)) return denied(403)
+          const sourcePath = "/v1/objects/" + encodeURIComponent(sourceType) + "/" + encodeURIComponent(recordId)
+          if (!managed.allowed(sourcePath)) return denied(403)
+          sourceCheck = {type:sourceType,id:recordId,version}
+        }
+        const release = request.method === "POST" ? reserve(origin,!!target || !!sourceCheck) : undefined
         if (release === null) return json({status:"busy"},409)
         let done: (() => void) | undefined
         try {
           if (request.method === "POST" && !managed?.testing) done = runtime?.beginWrite()
           if (target) {
             const status = await inspectReveal(origin,target,url.search,headers).catch(() => 503)
+            if (status !== 200) return denied(status)
+            if (!await stillCurrent()) return json({status:"stale"},409)
+          }
+          if (sourceCheck) {
+            if (!await stillCurrent()) return json({status:"stale"},409)
+            const status = await inspectSourceVersion(origin,sourceCheck.type,sourceCheck.id,url.search,
+              workspace.id + "/" + workspace.environmentId,sourceCheck.version,headers).catch(() => 503)
+            if (status === 412) return json({code:"source.changed"},412)
             if (status !== 200) return denied(status)
             if (!await stillCurrent()) return json({status:"stale"},409)
           }

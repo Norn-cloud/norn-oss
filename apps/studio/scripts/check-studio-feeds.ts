@@ -1,0 +1,99 @@
+import assert from "node:assert/strict"
+import type { AppDesign, Blueprint, RecordFeed } from "../exact/blueprint.ts"
+import type { StudioPanel } from "../exact/studio-view.ts"
+import { feedColumns } from "../exact/pipeline.ts"
+import { blank, makeDesign } from "./studio-project.ts"
+import { feeds, checkFeeds } from "./studio-feeds.ts"
+import { form } from "./studio-form.ts"
+
+const people=[{id:"alex",name:"Alex"},{id:"sam",name:"Sam"},{id:"kim",name:"Kim"}]
+const editor={id:"alex",publish:true,assign:true}
+const panelFor=(app:AppDesign):StudioPanel=>({
+  app:app.id,section:"feeds",item:"",stamp:"test",release:"Unpublished",state:"Private draft",stale:false,saved:true,
+  apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",fields:[],controls:[],notes:[],
+  review:"",testing:"",matrices:[],graphs:[],layouts:[],terms:[],vocabulary:[],
+})
+function makeProject() {
+  const source=makeDesign("records","Accounts","Finance","accounts")
+  source.model.fields.push({key:"region",label:"Region",kind:"text",required:false})
+  source.views=[{key:"open_only",label:"Open only",stage:"",combine:"all",conditions:[]}]
+  const target=makeDesign("records","Cases","Support","cases")
+  target.model.fields.push({key:"age",label:"Age",kind:"int",required:true})
+  target.pipeline!.name="Case import"
+  target.pipeline!.keyColumn="case id"
+  target.pipeline!.fields=[
+    {column:"Client name",field:"name",transform:"trim"},
+    {column:"Client region",field:"age",transform:"copy"},
+    {column:"case id",field:"reference",transform:"copy"},
+  ]
+  const project:Blueprint={apps:[source,target],assignments:[
+    {app:"accounts",user:"sam",role:"editor"},
+    {app:"cases",user:"sam",role:"editor"},
+    {app:"accounts",user:"kim",role:"editor"},
+  ],groups:[]}
+  return {source,target,project}
+}
+function validFeed(source:AppDesign):RecordFeed {
+  return {app:source.id,view:"open_only",columns:[{column:"Client name",field:"name"},{column:"Client region",field:"region"}]}
+}
+
+const {source,target,project}=makeProject()
+target.feed=validFeed(source)
+assert.deepEqual(feedColumns(target),["Client name","Client region"],"source columns follow non-constant target mapping order and omit its key")
+checkFeeds(project)
+
+const rejects=(feed:unknown,pattern:RegExp)=>assert.throws(()=>checkFeeds({...project,apps:[source,{...target,feed:feed as RecordFeed}]}),pattern)
+rejects({...validFeed(source),extra:true},/unsupported or missing property/)
+rejects({...validFeed(source),app:"missing"},/existing record app/)
+rejects({...validFeed(source),app:"cases"},/another record app/)
+rejects({...validFeed(source),view:"missing"},/saved source view/)
+rejects({...validFeed(source),columns:[{column:"Client name",field:"name"}]},/map every non-key source column/)
+rejects({...validFeed(source),columns:[{column:"Client name",field:"name"},{column:"Client name",field:"region"}]},/distinct target source column/)
+rejects({...validFeed(source),columns:[{column:"Client name",field:"reference"},{column:"Client region",field:"made_up"}]},/existing source field/)
+rejects({...validFeed(source),columns:[{column:"Client name",field:"name"},{column:"Unknown",field:"region"}]},/distinct target source column/)
+assert.throws(()=>checkFeeds({...project,apps:[source,{...target,kind:"cash-count",feed:validFeed(source)}]}),/record app with a data pipeline/)
+const noPipeline={...target,pipeline:null,feed:validFeed(source)} as unknown as AppDesign
+assert.throws(()=>checkFeeds({...project,apps:[source,noPipeline]}),/record app with a data pipeline/)
+const other=makeDesign("receivables","Receivables","Finance","")
+assert.throws(()=>checkFeeds({...project,apps:[other,target]}),/existing record app/)
+const noFeed={...target}
+delete noFeed.feed
+assert.doesNotThrow(()=>checkFeeds({...project,apps:[source,noFeed]}))
+
+const panel=panelFor(target),editorForm=form(panel)
+feeds(editorForm,{app:target,project,people,editor,dir:""})
+assert.equal(panel.item,"accounts","the current source selection is restored")
+assert.equal(panel.fields.find(field=>field.key==="view")?.options.some(option=>option.id==="open_only"),true)
+assert.equal(panel.fields.find(field=>field.key==="column0")?.label,"Client name","headers, not generated keys, label source fields")
+assert.equal(panel.fields.find(field=>field.key==="column0")?.value,"name","matching destination field suggests the equivalent source field")
+assert.equal(panel.fields.some(field=>field.key==="column2"),false,"the record key is supplied by the source reference")
+assert(panel.notes.some(note=>note.includes("2 can read from Accounts") && note.includes("1 can create in Cases")))
+assert(panel.notes.some(note=>note.includes("People with both duties · Sam")))
+const values=panel.fields.map(field=>({
+  view:"open_only",column0:"name",column1:"region",
+}[field.key] ?? field.value))
+await editorForm.submit({command:"save",digest:"",values})
+assert.deepEqual(target.feed,validFeed(source))
+checkFeeds(project)
+
+const restrictedPanel=panelFor(target),restrictedForm=form(restrictedPanel)
+feeds(restrictedForm,{app:target,project,people,editor:{...editor,assign:false},dir:""})
+assert(!restrictedPanel.controls.some(control=>control.id==="save"||control.id==="remove"),"read-only authors cannot change a feed")
+assert(restrictedPanel.notes.some(note=>note.includes("Assign permission is required")))
+
+const noSource={...target,id:"standalone",feed:undefined}
+const emptyPanel=panelFor(noSource),emptyForm=form(emptyPanel)
+feeds(emptyForm,{app:noSource,project:{...project,apps:[noSource]},people,editor,dir:""})
+assert(emptyPanel.heading.includes("No source app available"))
+assert(!emptyPanel.controls.some(control=>control.id==="save"))
+
+const brokenTarget={...target,feed:undefined}
+brokenTarget.pipeline!.fields=brokenTarget.pipeline!.fields.filter(field=>field.field!=="age")
+const brokenPanel=panelFor(brokenTarget),brokenForm=form(brokenPanel)
+feeds(brokenForm,{app:brokenTarget,project:{...project,apps:[source,brokenTarget]},people,editor,dir:""})
+assert(brokenPanel.notes.some(note=>note.includes("Map required target fields in Data before importing: Age")))
+await assert.rejects(brokenForm.submit({command:"save",digest:"",values:brokenPanel.fields.map(field=>({view:"open_only",column0:"name",column1:"region"}[field.key]??field.value))}),/Map required target fields in Data first/)
+
+const template=makeDesign("cash-count","Cash count","Finance","")
+assert.throws(()=>checkFeeds({apps:[template,{...target,feed:{...validFeed(source),app:template.id}}],assignments:[],groups:[]}),/existing record app/)
+process.stdout.write("Studio record feed checks passed for typed source references, view and field validation, source-key handling, audience visibility and editor controls.\n")

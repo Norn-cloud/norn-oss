@@ -51,7 +51,19 @@ Choose **Apps → Reuse app**. Choose **Duplicate app** for another record app i
 
 In a destination workspace, choose **Reuse app → Import design**. Choose a UTF-8 Studio file of up to 128 KB or paste the JSON. Choose a new name, address and space. Run **Check design**, then **Import app**. A finance template uses its original address, `receivables` or `cash-count`, and appears at most once in a workspace.
 
-The draft includes the model, duties, rules, workflow, page layout, views, vocabulary and mappings. It omits records, people, grants, test inputs, scenarios and shared pages. Assign duties, test the draft and review a release before use. A new record app gets its own namespace. A reference such as `T-1` can exist in two apps independently.
+The draft includes the model, duties, rules, workflow, page layout, views, vocabulary and mappings. It omits records, people, grants, test inputs, scenarios, shared pages and record source connections. Assign duties, test the draft and review a release before use. A new record app gets its own namespace. A reference such as `T-1` can exist in two apps independently.
+
+## Import a saved queue into a separate app
+
+Use a shared page if two teams work on the same record. To start a new process with a separate draft and its own history, duplicate **Leave requests** as **Study leave**, give Sam Editor and give Kim the review duties. Then follow these steps.
+
+1. Open **Study leave → Data → Record source** in Studio. Choose **Leave requests** and select **Extended leave**. Map the source fields Name and Days to the corresponding columns. The record reference supplies the key.
+2. Save the source. Open **Data** to see how the file and record inputs share the mapping and transformations. Select a field to inspect its source. Select the record source to edit the connection.
+3. Review who can import and who can read the copies. Confirm the release. A saved view filters candidates. Access to the source records and the destination create duty are both required.
+4. In Work as Sam, open **Study leave** and choose **Review source records**. Check the original references and versions, the transformed values and the destination before confirming the ready rows. If the queue is populated, choose **Import records** to reveal the review controls.
+5. Refresh, then review the same source again. Equal values are unchanged. Different values for an existing reference are held. Neither case overwrites a record. If the source changes, review it again. The copies become independent drafts and keep their own action receipts. Later changes to either app are independent.
+
+Each manual import handles at most 250 records and 256 KB of selected data. Narrow the saved view for a larger source. Disconnect the source before removing a referenced field, view or app or changing the set of input columns.
 
 ## Configure the finance templates in Studio
 

@@ -46,6 +46,7 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
       checkPipeline(app)
       return {}
     })
+    if (app.feed) f.note("A record source also uses this key. Disconnect it under Record source before changing which columns are mapped.")
     f.note("Expected header", example(ctx).split("\n")[0]!)
     return
   }
@@ -95,6 +96,13 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
       checkPipeline(app)
       return {}
     })
+    const source = ctx.project.apps.find(other => other.id === app.feed?.app)
+    const from = app.feed?.columns.find(column => column.column === mapping.column)
+    if (source && from && mapping.transform !== "constant") {
+      const field = source.model.fields.find(field => field.key === from.field)
+      f.note("Record source",source.title + " · " + (field?.label || "Reference") + " → " + fieldLabel(mapping.field))
+      f.note("To change which columns are mapped, disconnect the record source and reconnect it after editing.")
+    }
     f.note("This describes how a future import will run. To inspect an actual write, open its receipt in Work.")
     return
   }

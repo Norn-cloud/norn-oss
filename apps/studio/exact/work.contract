@@ -109,9 +109,11 @@ shape WorkQueue
   stamp: string
   next: string
   imports: bool
+  linkedSource: string
   importHint: string
 
 shape FileRow
+  detail: string
   line: string
   label: string
   status: string
@@ -478,7 +480,7 @@ component WorkBoard
             text "Some records are unavailable. Totals and changes are paused until the workspace can be read in full." font="type.row" color="ink.amber" role="alert"
           if selected == ""
             if board.imports and (importing or board.all == 0)
-              ImportRecords(page=app.id, pin=pin, practice=board.sampleImport, hint=board.importHint, refreshWork=afterImport)
+              ImportRecords(page=app.id, pin=pin, practice=board.sampleImport, linkedSource=board.linkedSource, hint=board.importHint, refreshWork=afterImport)
             if board.metrics.length > 0 and board.all > 0
               row gap=12 flex-wrap="wrap" testId="work-metrics"
                 @media (max-width: 600px)
@@ -733,11 +735,12 @@ component ImportRecords
     pin: string
     practice: bool
     hint: string
+    linkedSource: string
     refreshWork: action
+  state sourceKind = "file"
   state pathName = ""
   state fileName = ""
   state pasted = ""
-  state sample = false
   state pasteMode = false
   mutation plan as shape FileResult
   mutation saved as shape FileResult then complete
@@ -748,22 +751,33 @@ component ImportRecords
       case some(file)
         pathName = file.path
         fileName = file.name
-        sample = false
+        sourceKind = "file"
         pasted = ""
         saved = none
-        send plan = inspectImport(page, pin, file.path, "", false)
+        send plan = inspectImport(page, pin, file.path, "", "file")
       case none
         pathName = ""
+        fileName = ""
+        plan = none
+  action useSource
+    if !waiting and linkedSource != ""
+      sourceKind = "records"
+      pasteMode = false
+      pathName = ""
+      fileName = ""
+      pasted = ""
+      saved = none
+      send plan = inspectImport(page, pin, "", "", "records")
   action useSample
-    sample = true
+    sourceKind = "sample"
     pathName = ""
     fileName = ""
     pasted = ""
     saved = none
-    send plan = inspectImport(page, pin, "", "", true)
+    send plan = inspectImport(page, pin, "", "", "sample")
   action changeMode
     pasteMode = !pasteMode
-    sample = false
+    sourceKind = "file"
     pathName = ""
     fileName = ""
     pasted = ""
@@ -771,22 +785,31 @@ component ImportRecords
     plan = none
   action edit(value: string)
     pasted = value
-    sample = false
+    sourceKind = "file"
     saved = none
     plan = none
   action inspectRows
     if !waiting and pasted.trim() != ""
       saved = none
-      send plan = inspectImport(page, pin, "", pasted, false)
+      send plan = inspectImport(page, pin, "", pasted, "file")
   action save
     if !waiting and approval != ""
-      send saved = recordImport(page, pin, pathName, pasted, sample, approval)
+      send saved = recordImport(page, pin, pathName, pasted, sourceKind, approval)
   action complete
     plan = none
     refreshWork()
   view
     column class=WorkSection gap=14 testId="work-import"
       text (practice ? "Practice records" : "Bring in your records") font="type.stat" role="heading" aria-level=2
+      if linkedSource != ""
+        column class=Well padding=16 gap=10
+          row gap=10 align-items="center" flex-wrap="wrap"
+            image "symbol:link" width=20 height=20 color="ink.violet" aria-hidden=true
+            text linkedSource font="type.strong" flex=1 min-width=134 overflow-wrap="anywhere"
+            button class=WorkButton press=useSource disabled=waiting testId="review-source"
+              text "Review source records"
+          text "Copy records you can read. Existing references are checked for changes and never overwritten." font="type.row" color="ink.muted"
+        text "Import a file" font="type.strong"
       if hint != ""
         text hint font="type.row" overflow-wrap="anywhere"
       text "Choose a CSV file or paste rows with headers. Review them before anything is recorded." font="type.row" color="ink.muted"
@@ -803,9 +826,9 @@ component ImportRecords
         button class=WorkButton press=inspectRows disabled=(waiting or pasted.trim() == "") align-self="flex-start"
           text "Review rows"
       if waiting
-        text (pending(saved) ? "Recording rows…" : "Checking the file…") role="status" font="type.row"
+        text (pending(saved) ? "Recording rows…" : sourceKind == "records" ? "Checking source records…" : "Checking the file…") role="status" font="type.row"
       else if failed(plan) or failed(saved)
-        text "Couldn’t confirm the import. Check your file and refresh the workspace." role="alert" font="type.row" color="ink.rose"
+        text "Couldn’t confirm the import. Check the source and refresh the workspace." role="alert" font="type.row" color="ink.rose"
       else
         if fileName != ""
           text fileName font="type.strong" overflow-wrap="anywhere"
@@ -836,4 +859,6 @@ component ImportResults
                 row gap=10 align-items="center" flex-wrap="wrap"
                   text `${line.line} · ${line.label}` font="type.strong" overflow-wrap="anywhere" flex=1 min-width=140
                   text line.status font="type.strong" color=(line.status == "Held" or line.status == "Unconfirmed" ? "ink.amber" : "ink.emerald")
+                if line.detail != ""
+                  text line.detail font="type.row" white-space="pre-wrap" color="ink.primary" overflow-wrap="anywhere"
                 text line.reason font="type.meta" color="ink.muted" overflow-wrap="anywhere"

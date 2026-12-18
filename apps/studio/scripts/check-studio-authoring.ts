@@ -7,7 +7,7 @@ import { runOperationsHost } from "./operations-host.ts"
 import { adapters, studioIdentity, studioPath } from "../exact/operations.ts"
 import { loadInbox, loadQueue, prepareStep, showProtected, submitStep } from "../exact/work-actions.ts"
 import { csvHeader, sampleControl, sampleOrder, sampleReport } from "../exact/receivables-import.ts"
-import { importData } from "../exact/work-import.ts"
+import { importData, transferRecords } from "../exact/work-import.ts"
 import type { Outcome, StudioPanel } from "../exact/studio-view.ts"
 import type { Send } from "../exact/work-session.ts"
 
@@ -181,11 +181,59 @@ async function setup(host: Host) {
   await alex.run("transfer","import","import",copy)
   assert((await alex.get("people","+","travel")).notes.some(line=>line.includes("No effective assignee")))
   await alex.run("people","+","save",{user:"sam",role:"editor"},"travel")
+  await alex.run("people","+","save",{user:"kim",role:"reviewer"},"travel")
+  await alex.run("people","+","save",{user:"jo",role:"editor"},"travel")
+  await alex.run("feeds","expenses","save",{view:"large",column0:"name",column1:"amount"},"travel")
   await alex.run("test","sam","test")
   assert.equal((await alex.profile()).testing,"SAM")
   assert.equal((await sam.profile()).workApps.length,0)
+  await alex.act("","create-record",{reference:"F-1",name:"Ready",amount:"150"},"","expenses")
+  await alex.act("","create-record",{reference:"F-2",name:"Below view",amount:"50"},"","expenses")
+  const feedPin = (await alex.profile()).workPin
+  const firstFeed = await transferRecords(alex.send,adapters,"travel",feedPin,"")
+  assert.equal(firstFeed.rows.length,1,JSON.stringify(firstFeed))
+  assert.equal(firstFeed.ready,1,JSON.stringify(firstFeed))
+  await alex.act("F-1","edit-record",{name:"Ready",amount:"151"},"","expenses")
+  const changedFeed = await transferRecords(alex.send,adapters,"travel",feedPin,firstFeed.proof)
+  assert.equal(changedFeed.ready,0,JSON.stringify(changedFeed))
+  assert.match(changedFeed.message,/review|changed/i)
+  assert.equal((await alex.queue("F-1","travel")).all,0)
+  const guardedFeed = await transferRecords(alex.send,adapters,"travel",feedPin,"")
+  assert.equal(guardedFeed.ready,1,JSON.stringify(guardedFeed))
+  let staleStatus = 0
+  const staleSourceSend:Send = async (path,init) => {
+    if (path.includes("/v2/actions/app_travel.create") && !path.includes("/preflight") && init.method === "POST") {
+      const response = await alex.send(path,{...init,headers:{...init.headers,"x-norn-source-version":"1"}})
+      staleStatus = response.status
+      return response
+    }
+    return alex.send(path,init)
+  }
+  const staleFeed = await transferRecords(staleSourceSend,adapters,"travel",feedPin,guardedFeed.proof)
+  assert.equal(staleStatus,412,JSON.stringify(staleFeed))
+  assert.equal(staleFeed.ready,0,JSON.stringify(staleFeed))
+  assert.equal(staleFeed.rows[0]?.status,"Held",JSON.stringify(staleFeed))
+  assert.match(staleFeed.rows[0]?.reason ?? "",/source record changed/i)
+  assert.equal((await alex.queue("F-1","travel")).all,0)
+  const currentFeed = await transferRecords(alex.send,adapters,"travel",feedPin,"")
+  assert.equal(currentFeed.ready,1,JSON.stringify(currentFeed))
+  const recordedFeed = await transferRecords(alex.send,adapters,"travel",feedPin,currentFeed.proof)
+  assert.equal(recordedFeed.created,1,JSON.stringify(recordedFeed))
+  assert.equal((await alex.queue("F-1","travel")).detail[0]?.title,"READY")
+  const repeatedFeed = await transferRecords(alex.send,adapters,"travel",feedPin,"")
+  assert.equal(repeatedFeed.ready,0,JSON.stringify(repeatedFeed))
+  assert.equal(repeatedFeed.rows[0]?.status,"Unchanged",JSON.stringify(repeatedFeed))
+  await alex.act("F-1","edit-record",{name:"Ready",amount:"152"},"","expenses")
+  const conflictedFeed = await transferRecords(alex.send,adapters,"travel",feedPin,"")
+  assert.equal(conflictedFeed.ready,0,JSON.stringify(conflictedFeed))
+  assert.equal(conflictedFeed.rows[0]?.status,"Held",JSON.stringify(conflictedFeed))
+  assert.match(conflictedFeed.rows[0]?.reason ?? "",/different values|conflict|changed/i)
+  await alex.act("F-1","edit-record",{name:"Ready",amount:"52"},"","expenses")
+  const excluded = await transferRecords(alex.send,adapters,"travel",feedPin,"")
+  assert.equal(excluded.rows.length,0)
+  assert.equal((await alex.queue("F-1","travel")).detail[0]?.title,"READY")
   const copied = await alex.act("","create-record",{reference:"T-1",name:"Separate",amount:"30"},"","travel")
-  assert.equal((await alex.queue()).all,0)
+  assert.equal((await alex.queue()).all,2)
   assert.equal((await alex.queue("T-1","travel")).detail[0]?.title,"Separate")
   const original = await alex.act("","create-record",{reference:"T-1",name:"Test",amount:"250"})
   assert.notEqual(copied,original)
@@ -193,9 +241,21 @@ async function setup(host: Host) {
   await alex.act("T-1","submit")
   await alex.run("test","kim","switch")
   assert.equal((await alex.profile()).testing,"KIM")
+  const kimFeed = await transferRecords(alex.send,adapters,"travel",(await alex.profile()).workPin,"")
+  assert.equal(kimFeed.ready,0,JSON.stringify(kimFeed))
+  assert(kimFeed.rows.every(row=>row.status !== "Ready"),JSON.stringify(kimFeed))
   await alex.act("T-1","approve")
   assert.equal((await alex.queue()).blocks[0]?.value,"250")
   assert.equal((await alex.queue("","expenses","view:large")).count,1)
+  await alex.run("test","jo","switch")
+  const joFeed = await transferRecords(alex.send,adapters,"travel",(await alex.profile()).workPin,"")
+  assert.equal(joFeed.ready,0,JSON.stringify(joFeed))
+  await assert.rejects(alex.queue("T-1","expenses"),/Application unavailable/)
+  await alex.run("test","pat","switch")
+  assert.equal((await alex.profile()).testing,"PAT")
+  const patFeed = await transferRecords(alex.send,adapters,"travel",(await alex.profile()).workPin,"")
+  assert.equal(patFeed.ready,0,JSON.stringify(patFeed))
+  assert(patFeed.rows.every(row=>row.status !== "Ready"),JSON.stringify(patFeed))
   await assert.rejects(alex.queue("T-1","travel"),/Application unavailable/)
   await alex.run("test","kim","stop")
   await alex.run("apps","travel","remove")

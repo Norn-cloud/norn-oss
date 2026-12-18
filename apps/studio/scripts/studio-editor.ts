@@ -19,6 +19,7 @@ import { blocks } from "./studio-blocks.ts"
 import type { TestImport } from "./studio-import.ts"
 import { data } from "./studio-data.ts"
 import { reuse } from "./studio-reuse.ts"
+import { feeds } from "./studio-feeds.ts"
 import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
 
@@ -165,6 +166,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       tool("model","Model",app.model.fields.length)
     }
     if (app.pipeline) tool("data","Data",app.pipeline.fields.length)
+    if (records && app.pipeline) tool("feeds","Record source",app.feed ? 1 : 0)
     tool("rules","Rules",app.model.rules.length)
     if (records) tool("vocabulary","Vocabulary",app.vocabulary?.length ?? 0)
     tool("workflow","Workflow",records ? app.model.steps.length : undefined)
@@ -191,7 +193,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app)
   else if (app && section !== "apps") {
-    const forms = {page,surfaces,blocks,views,vocabulary,scenarios,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,source:definitions}
+    const forms = {page,surfaces,feeds,blocks,views,vocabulary,scenarios,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,source:definitions}
     const show = forms[section as keyof typeof forms]
     const selected = {...ctx,app}
     if (section === "data") data(f,selected,test.import)
@@ -206,7 +208,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       const id = section === "roles" ? "role:" + panel.item : current ? "user:" + current.user : panel.item
       panel.matrices.push(accessMatrix(selected,section,id))
     }
-    if ((records && section === "workflow") || section === "data") panel.graphs.push(workflowGraph(app,section,panel.item))
+    if ((records && section === "workflow") || section === "data") panel.graphs.push(
+      workflowGraph(app,section,panel.item,project.apps.find(source => source.id === app.feed?.app)))
     if (records && (section === "workflow" || section === "rules" || section === "views")) panel.terms = [
       ...app.model.fields.map(field => ({id:field.key,kind:field.kind,flag:field.required})),
       ...app.model.steps.map(step => ({id:step.key,kind:"step",flag:step.independent})),

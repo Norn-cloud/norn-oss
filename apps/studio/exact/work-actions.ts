@@ -139,7 +139,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
 
 export function unavailableQueue() {
   return { available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
-    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], sampleImport:false, empty: "", detail: [], offers: [], stamp: "", next: "", imports: false, importHint: "" }
+    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], sampleImport:false, empty: "", detail: [], offers: [], stamp: "", next: "", imports: false, linkedSource:"", importHint: "" }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
@@ -170,6 +170,10 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const next = (matching.slice(position + 1).find(r => r.attention) ??
     matching.slice(0, Math.max(0, position)).find(r => r.attention))?.id ?? ""
   const design = work.active.designs.find(a => a.id === page)
+  const origin = design?.feed && work.active.designs.find(d=>d.id===design.feed!.app && d.id===d.sourceId)
+  const selector = origin?.views?.find(view=>view.key===design?.feed?.view)
+  const linkedSource = origin && permit(work,work.adapter.namespace+".create","import")
+    ? origin.title + (selector ? " · " + selector.label : "") : ""
   const history = selected && design?.history && design.kind === "records" ?
     await recordHistory(work,list,selected) : selected?.history ?? []
   const result = {
@@ -183,7 +187,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
       intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
       facts: facts(selected.facts), evidence: comparison(selected.facts), history: facts(history) }] : [],
     offers, stamp: await stamp(work,list,selected), next,
-    importHint: list.importHint ?? "",
+    linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
   }
   await work.check()

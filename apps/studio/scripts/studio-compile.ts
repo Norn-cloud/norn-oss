@@ -127,6 +127,13 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
   if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of apps in Work.")
   for (const app of draft.apps) {
     const before = old.get(app.id)
+    if (app.feed && (!before?.feed || hash(before.feed)!==hash(app.feed))) {
+      const source=next.get(app.feed.app)!
+      const view=source.views?.find(v=>v.key===app.feed?.view)
+      add("Allow manual import from " + text(source.title) + (view ? " · " + text(view.label) : " · All readable records") +
+        " into " + text(app.title) + ". People with access to the destination will see the copies.")
+      for (const column of app.feed.columns) add(fieldLabel(source,column.field) + " → " + text(column.column))
+    } else if (before?.feed && !app.feed) add("Disconnect the record source for " + text(app.title) + ". Keep previously imported records.")
     for (const page of app.surfaces ?? []) {
       const current = before?.surfaces?.find(p => p.id === page.id)
       if (!current || hash(current) !== hash(page)) {
