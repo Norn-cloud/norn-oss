@@ -7,6 +7,7 @@
     "stage": "bash scripts/exact-studio.sh stage",
     "check": "bash scripts/exact-studio.sh check",
     "proof": "bash scripts/exact-studio.sh proof",
+    "pack:operations": "bash scripts/exact-studio.sh operations",
     "pack:preview": "bash scripts/exact-studio.sh pack",
     "live": "bash scripts/exact-studio.sh live",
     "ui": "bash scripts/exact-studio.sh ui",

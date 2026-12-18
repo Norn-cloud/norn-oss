@@ -12,6 +12,21 @@ The [ERPNext](https://frappe.io/erpnext), [Shopify](https://www.shopify.com/bran
 and [Odoo](https://odoocdn.com/openerp_website/static/src/img/assets/svg/odoo_logo.svg)
 marks identify declared source systems. They do not indicate sync status.
 
+## Run Operations
+
+The [local Operations package](OPERATIONS.md) runs Receivables and Cash count side by side.
+It serves Studio and a durable native cell per workspace. Use the same Exact checkout
+and build prerequisites as Studio, with the target platform’s native Norn CLI on PATH.
+
+```sh
+bun run pack:operations
+bun dist/operations/operations.js demo "$HOME/.local/share/norn/operations-demo"
+```
+
+Open the printed loopback address. Sign-in codes appear in the terminal.
+The package includes synthetic CSVs. Page revisions take effect on refresh.
+Use `bun scripts/verify-receivables.ts` to exercise a signed native journey in isolation.
+
 ## Try a screen
 
 Run from this directory with Bun and a native Norn CLI that supports v2 actions.
@@ -20,8 +35,8 @@ Use an empty preview directory for the first apply.
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 export EXACT_PREVIEW_HOME="$(mktemp -d)"
-bun run ui check exact/receivables.screen.ts
-bun run ui apply exact/receivables.screen.ts 0
+bun run ui check exact/orders.screen.ts
+bun run ui apply exact/orders.screen.ts 0
 bun run ui inspect
 bun run ui source receivables
 bun run ui verify
@@ -32,7 +47,7 @@ The CLI parses a restricted TypeScript expression tree. It rejects arbitrary exe
 The local preview stores revisions in SQLite and uses Loro for document edits.
 Keep the preview directory private. It can contain local cell data.
 
-Use [Receivables](exact/receivables.screen.ts) as the starting point for an
+Use the [purchase order dashboard](exact/orders.screen.ts) as the starting point for an
 agent edit. Studio imports the authoring SDK from `../../tools/norn-ts` at
 install time. Keep that directory in source archives used to build the preview.
 

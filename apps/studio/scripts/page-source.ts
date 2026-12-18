@@ -21,8 +21,8 @@ export function memberCall(x:ts.Expression, owner:string) {
   return { name:x.expression.name.text, args:[...x.arguments] }
 }
 
-export function pageInput(source:ts.SourceFile) {
-  const imports = new Map<string,string>(pageImports)
+export function pageInput(source:ts.SourceFile, sourceType:readonly [string,string] = pageImports[1]) {
+  const imports = new Map<string,string>([pageImports[0],sourceType,pageImports[2]])
   for (const statement of source.statements.slice(0,-1)) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) ||
       statement.attributes || statement.importClause?.name || statement.importClause?.isTypeOnly)
@@ -46,8 +46,8 @@ export function pageInput(source:ts.SourceFile) {
     fields.set(field.name.text,field.initializer)
   }
   const target = fields.get("source"), view = fields.get("view")
-  if (fields.size !== 5 || !target || !ts.isIdentifier(target) || target.text !== "Order" ||
-    !view || !ts.isArrayLiteralExpression(view)) throw Error("Expected Order and a literal page view")
+  if (fields.size !== 5 || !target || !ts.isIdentifier(target) || target.text !== sourceType[0] ||
+    !view || !ts.isArrayLiteralExpression(view)) throw Error("Expected the registered source and a literal page view")
   const id = fields.get("id"), title = fields.get("title"), accent = fields.get("accent")
   if (!id || !title || !accent) throw Error("Missing page field")
   return [id,title,accent,...view.elements] as const

@@ -16,7 +16,7 @@ type Definition = {
   object?: {name: string; scope: string[]; properties: Record<string,{ type:{kind:string}; markings?:unknown }> }
   views?: View[]
   action?: {access: string; scope:string[]; contract:{ actionId:string; bindings: unknown[] }; inputSchema: Record<string,{kind:string}>}
-  access?: {policyId:string; roles:string[]}
+  access?: {policyId:string; roles?:string[]; grants?:Record<string,string[]>}
 }
 type Artifact = { artifactId:string; payload:{ extensions?:Record<string,Definition> } }
 
@@ -34,7 +34,9 @@ export function uiPack(dir: string) {
 }
 
 function run(args: string[], cwd?:string) {
-  const result = Bun.spawnSync(["norn", ...args, "--org", "local", "--env", "dev"], {cwd,timeout: 10000})
+  const binary = Bun.which("norn", { PATH: process.env.PATH })
+  if (!binary) throw Error("Install the native Norn CLI")
+  const result = Bun.spawnSync([binary, ...args, "--org", "local", "--env", "dev"], {cwd,timeout: 10000})
   if (result.exitCode !== 0) {
     const code = /refused \(\d+\) ([a-z0-9._]+):/i.exec(result.stdout.toString() + result.stderr.toString())?.[1]
     throw Error("Native admission refused" + (code ? " (" + code + ")" : ""))
@@ -51,8 +53,8 @@ function compiled<T>(artifacts: Artifact[], use: (file: string) => T) {
   } finally { rmSync(dir, {recursive:true, force:true}) }
 }
 
-function load(dir: string, name: string) {
-  const domain = name === "purchasing" || name === "cash-desk"
+export function load(dir: string, name: string) {
+  const domain = name === "purchasing" || name === "cash-desk" || name === "receivables"
   const file = name === "pack" ? "exact" : join("exact",name + ".norn.ts")
   const artifacts: Artifact[] = domain ? run(["compile", join(dir,name + ".norn.ts")]) : run(["compile",file],uiPack(dir))
   if (!Array.isArray(artifacts) || !artifacts.length) throw Error("No compiled definitions")
@@ -64,7 +66,7 @@ function load(dir: string, name: string) {
     throw Error("Missing screen law enforcement")
   if (name === "pack") {
     const ids = new Set(artifacts.map(artifact => artifact.artifactId))
-    for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels","configure_agents"]) {
+    for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels","configure_agents","admit_work_page"]) {
       if (!ids.has("studio." + action + ".action")) throw Error("Missing UI action " + action)
     }
     if (!laws?.total || laws.total < 90 || laws.byEnforcement?.enforced !== laws.total)

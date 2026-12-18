@@ -1,0 +1,96 @@
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { basename, dirname, join, resolve } from "node:path"
+import { createHash } from "node:crypto"
+import { adapters } from "../exact/operations.ts"
+import { csvHeader, sampleControl, sampleCredit, sampleOrder, sampleReport } from "../exact/receivables-import.ts"
+import { admitWorkPage, modules } from "./work-admission.ts"
+import { load } from "./screen-admission.ts"
+
+const [web,output] = process.argv.slice(2)
+if (!web || !output || !process.env.EXACT_CHECKOUT) throw Error("Provide the Studio web directory, package destination and EXACT_CHECKOUT")
+const app = resolve(import.meta.dir,"..")
+const repo = resolve(app,"../..")
+const bundleDir = resolve(output)
+const parent = dirname(bundleDir)
+mkdirSync(parent,{recursive:true})
+const stage = mkdtempSync(join(parent,".operations-"))
+const files: string[] = []
+function copy(from: string, to: string) {
+  if (!lstatSync(from).isFile()) throw Error("Expected a regular release file")
+  const target = join(stage,to)
+  mkdirSync(dirname(target),{recursive:true})
+  copyFileSync(from,target)
+  files.push(to)
+}
+function assets(base: string, prefix: string) {
+  for (const entry of readdirSync(base,{ withFileTypes:true })) {
+    if (entry.name.startsWith(".")) continue
+    const path = join(base,entry.name)
+    if (entry.isDirectory()) assets(path,prefix + entry.name + "/")
+    else copy(path,prefix + entry.name)
+  }
+}
+try {
+  if (!lstatSync(join(web,"index.html")).isFile()) throw Error("Missing packaged client")
+  assets(web,"web/")
+  const definitions = join(stage,"definitions")
+  for (const adapter of adapters) {
+    for (const file of [adapter.id + ".screen.ts",modules[adapter.id]!.file + ".norn.ts"])
+      copy(join(app,"exact",file),"definitions/" + file)
+  }
+  const pack = join(repo,"packs","studio-ui")
+  copy(join(pack,"norn.json"),"definitions/studio-ui/norn.json")
+  for (const name of readdirSync(join(pack,"exact")).filter(name => name.endsWith(".norn.ts")))
+    copy(join(pack,"exact",name),"definitions/studio-ui/exact/" + name)
+  const policy = load(definitions,"pack")
+  const pages = adapters.map(adapter => {
+    const {projection,receipt} = admitWorkPage(definitions,adapter)
+    return { id: adapter.id, definition: projection.definition, receipt }
+  })
+  const build = await Bun.build({ entrypoints:[join(import.meta.dir,"operations-cli.ts")], target:"bun", minify:true })
+  if (!build.success || build.outputs.length !== 1) throw Error("Operations launcher failed to bundle. " + build.logs.join("\n"))
+  await Bun.write(join(stage,"operations.js"),build.outputs[0]!)
+  files.push("operations.js")
+  const binary = Bun.which("norn")
+  if (!binary) throw Error("Expected the matching native Norn CLI on PATH")
+  copy(binary,"bin/norn")
+  chmodSync(join(stage,"bin/norn"),0o755)
+  copy(join(repo,"LICENSE"),"LICENSE")
+  copy(join(repo,"NOTICE"),"NOTICE")
+  copy(join(app,"OPERATIONS.md"),"README.md")
+  copy(join(app,"OPERATIONS-HOST.md"),"OPERATIONS-HOST.md")
+  for (const name of ["LICENSE","NOTICE"])
+    copy(join(process.env.EXACT_CHECKOUT,name),"licenses/exact-"+name)
+  for (const name of ["LICENSE.txt","ThirdPartyNoticeText.txt"])
+    copy(join(app,"node_modules/typescript",name),"licenses/typescript-"+name)
+  copy(join(repo,"tools/norn-ts/node_modules/effect/LICENSE"),"licenses/effect-LICENSE")
+  const samples = {
+    "orders.csv":[sampleOrder,sampleControl],
+    "buyer-report.csv":[sampleReport],
+    "statement.csv":[sampleCredit],
+    "report-to-correct.csv":[sampleReport.replace("ORD-1045","ORD-1054")],
+    "template.csv":[],
+  }
+  mkdirSync(join(stage,"examples"))
+  for (const [name,rows] of Object.entries(samples)) {
+    const file = "examples/" + name
+    writeFileSync(join(stage,file),[csvHeader,...rows,""].join("\n"))
+    files.push(file)
+  }
+  const hashes: Record<string,string> = {}
+  for (const file of files.sort())
+    hashes[file] = createHash("sha256").update(new Uint8Array(await Bun.file(join(stage,file)).arrayBuffer())).digest("hex")
+  writeFileSync(join(stage,"release.json"),JSON.stringify({ version:1, platform:process.platform, arch:process.arch,
+    interface: policy.receipt, pages, hashes },null,2) + "\n")
+  if (existsSync(bundleDir)) {
+    if (!lstatSync(bundleDir).isDirectory() || !existsSync(join(bundleDir,"release.json")))
+      throw Error("Choose an empty destination or an existing Operations release")
+    const backup = join(parent,"." + basename(bundleDir) + "-previous-" + process.pid)
+    if (existsSync(backup)) throw Error("A previous release is still being promoted")
+    renameSync(bundleDir,backup)
+    try { renameSync(stage,bundleDir) }
+    catch (error) { renameSync(backup,bundleDir); throw error }
+    rmSync(backup,{recursive:true,force:true})
+  } else renameSync(stage,bundleDir)
+  console.log("Packaged Operations in " + bundleDir)
+} finally { rmSync(stage,{recursive:true,force:true}) }

@@ -1,0 +1,667 @@
+use Well, StatusPill, tagInk, softColor, vizColor from "./registry.contract"
+
+shape WorkApp
+  id: string
+  title: string
+  accent: string
+
+shape Membership
+  id: string
+  name: string
+  active: bool
+  practice: bool
+
+shape WorkDatum
+  id: string
+  label: string
+  value: string
+
+shape WorkRow
+  id: string
+  title: string
+  amount: string
+  status: string
+  tone: string
+  owner: string
+  reason: string
+  attention: bool
+  next: string
+
+shape WorkDetail
+  id: string
+  title: string
+  amount: string
+  status: string
+  tone: string
+  owner: string
+  reason: string
+  attention: bool
+  next: string
+  facts: WorkDatum[]
+  history: WorkDatum[]
+
+shape WorkOption
+  id: string
+  name: string
+
+shape WorkStep
+  id: string
+  label: string
+  consequence: string
+  field: string
+  recovery: bool
+  reveal: bool
+  choices: WorkOption[]
+
+shape WorkResult
+  status: string
+  message: string
+  proof: string
+  after: string
+  receipt: string
+
+shape WorkQueue
+  available: bool
+  hideAfter: number
+  title: string
+  accent: string
+  incomplete: bool
+  size: number
+  start: number
+  end: number
+  count: number
+  all: number
+  waiting: number
+  rows: WorkRow[]
+  metrics: WorkDatum[]
+  empty: string
+  detail: WorkDetail[]
+  offers: WorkStep[]
+  stamp: string
+  next: string
+  imports: bool
+  importHint: string
+
+shape FileRow
+  line: string
+  label: string
+  status: string
+  reason: string
+
+shape FileResult
+  message: string
+  proof: string
+  created: number
+  ready: number
+  rows: FileRow[]
+
+style WorkButton
+  display="flex" flex-direction="row" align-items="center" justify-content="center"
+  gap=7 box-sizing="border-box" min-width=0 min-height=40 padding="8px 15px" border-radius=999 cursor="pointer"
+  font="type.strong" color="ink.primary" background-color="surface.island" box-shadow="shadow.control"
+  border-width=1 border-style="solid" border-color="line.hairline"
+  :hover
+    background-color="surface.well"
+
+style WorkPrimary
+  display="flex" align-items="center" justify-content="center" box-sizing="border-box" min-width=0 min-height=42 padding="9px 18px"
+  border-radius=999 cursor="pointer" font="type.strong" color="action.text" background-color="action.fill"
+  border-width=1 border-style="solid" border-color="action.fill" box-shadow="shadow.action"
+  :hover
+    opacity=0.86
+
+style WorkInput
+  font="type.row" color="ink.primary" background-color="surface.island" border-radius=12
+  border-width=1 border-style="solid" border-color="line.input" padding="11px 13px" min-width=0
+
+style WorkRowButton
+  display="flex" flex-direction="column" gap=9 min-width=0 box-sizing="border-box" cursor="pointer" text-align="start"
+  font="type.row" color="ink.primary" background-color="surface.island" padding=18 border-radius=14
+  border-width=1 border-color="line.border" border-style="solid"
+  :hover
+    background-color="space.operations"
+    border-color="rail.focus"
+
+style WorkCanvas
+  flex=1 min-width=0 width="100%" max-width="72rem" margin-left="auto" margin-right="auto" box-sizing="border-box"
+  gap=24 padding="34px 42px"
+  @media (max-width: 819px)
+    padding="max(16px, env(safe-area-inset-top)) 16px 32px" gap=18
+
+style WorkSection
+  gap=14 padding=20 box-sizing="border-box" min-width=0 background-color="surface.island" border-radius="radius.island"
+  border-width=1 border-color="line.border" border-style="solid"
+  @media (max-width: 819px)
+    padding=14
+
+component WorkspacePicker
+  props
+    pin: string
+    account: string
+    choose: action
+  resource options = accounts(pin) as shape Membership[] else empty()
+  view
+    scroll flex=1 min-height=0 background-color="space.operations"
+      column flex=1 min-height=0 align-items="center" justify-content="center" padding=18
+        column class=WorkSection width=530 max-width="100%" padding=28 gap=18 box-shadow="shadow.panel"
+          row align-items="center" gap=12
+            image "assets/norn.png" height=32 width=32 aria-hidden=true
+            text "Norn Operations" font="type.strong" flex=1
+            button class=WorkButton press=choose(pin, "")
+              text "Sign out"
+          text "Choose a workspace" role="heading" aria-level=1 font="type.hero"
+          text account font="type.row" color="ink.muted" overflow-wrap="anywhere"
+          if !current(options)
+            text (failed(options) ? "Couldn’t load your workspaces. Sign in again." : "Loading workspaces…") font="type.row" role="status"
+          else if options.length == 0
+            text "Ask your administrator to assign a workspace." font="type.row"
+          else
+            for option in options key=option.id
+              button class=WorkRowButton press=choose(pin, option.id) testId=`choose-${option.id}`
+                row align-items="center" gap=12
+                  text (option.practice ? "Try sample data" : "Connect my workspace") font="type.strong" flex=1
+                  image "symbol:forward-chevron" font-size=14 aria-hidden=true
+                text option.name font="type.row" color="ink.indigo"
+                text (option.practice ? "Work through a sample case. Changes stay in practice." : "Use your own records. No sample data will be added.") font="type.row" color="ink.muted"
+
+component WorkSpace
+  props
+    apps: WorkApp[]
+    pin: string
+    org: string
+    account: string
+    role: string
+    environment: string
+    practice: bool
+    page: string
+    selected: string
+    settings: action
+    visit: action
+    returnToList: action
+  view
+    row flex=1 min-height=0 background-color="space.operations"
+      @media (max-width: 819px)
+        flex-direction="column"
+      column width=222 padding="24px 14px 14px" gap=18
+        @media (max-width: 819px)
+          width="auto" padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=10
+        row align-items="center" gap=10 padding="0 6px"
+          image "assets/norn.png" width=26 height=26 aria-hidden=true
+          text "Operations" font="type.strong" flex=1
+          button class=WorkButton press=settings aria-label="Account and settings" width=40 height=40 padding=0 testId="work-settings"
+            image "symbol:settings" font-size=18 aria-hidden=true
+        column gap=4 padding="0 7px"
+          row align-items="center" gap=7 flex-wrap="wrap"
+            text org font="type.strong" overflow-wrap="anywhere"
+            text (practice ? "Practice" : "Connected") font="type.meta" color=(practice ? "ink.amber" : "ink.emerald")
+          text `${environment} · ${role}` font="type.meta" color="space.caption" overflow-wrap="anywhere"
+        column gap=6
+          @media (max-width: 819px)
+            flex-direction="row" flex-wrap="wrap"
+          for entry in apps key=entry.id
+            button class=WorkButton press=visit(entry.id, "") aria-current=(page == entry.id ? "page" : "false") background-color=(page == entry.id ? "surface.island" : "transparent") box-shadow=(page == entry.id ? "shadow.control" : "none") justify-content="flex-start" testId=`app-${entry.id}`
+              view width=9 height=9 border-radius=4 background-color=vizColor(entry.accent) aria-hidden=true
+              text entry.title font="type.strong" overflow-wrap="anywhere"
+        view flex=1
+          @media (max-width: 819px)
+            display="none"
+        button class=WorkButton press=settings testId="work-account"
+          @media (max-width: 819px)
+            display="none"
+          image "symbol:person" font-size=15 aria-hidden=true
+          text account font="type.row" overflow-wrap="anywhere"
+      column background-color="surface.island" flex=1 min-width=0 min-height=0 margin="8px 8px 8px 0" border-radius="radius.island" box-shadow="shadow.island" overflow="hidden"
+        @media (max-width: 819px)
+          margin=0 border-radius=0
+        match first(apps.filter(a => a.id == page))
+          case none
+            column class=WorkCanvas
+              text "Page unavailable" font="type.stat" role="heading" aria-level=1
+              text "Choose an available app or check your workspace permissions." font="type.row" color="ink.muted"
+          case some(app)
+            WorkBoard(app=app, pin=pin, selected=selected, practice=practice, visit=visit, returnToList=returnToList)
+
+component WorkBoard
+  props
+    app: WorkApp
+    pin: string
+    selected: string
+    practice: bool
+    visit: action
+    returnToList: action
+  state query = ""
+  state term = ""
+  state start = 0
+  state attention = true
+  state last = ""
+  state notice = ""
+  state receipt = ""
+  state showReceipt = false
+  state forPage = ""
+  state forRecord = ""
+  state importing = false
+  resource board = workQueue(app.id, pin, selected, term, start, attention) as shape WorkQueue else empty()
+  action refreshWork
+    notice = ""
+    receipt = ""
+    refresh board
+  action afterImport
+    importing = true
+    refresh board
+  action switchPage
+    query = ""
+    term = ""
+    last = ""
+    start = 0
+    attention = true
+    notice = ""
+    receipt = ""
+    importing = false
+  task followPage when true key=app.id
+    change(switchPage)
+  task conceal when current(board) and board.available and board.hideAfter > 0 key=board.stamp
+    after(board.hideAfter, refreshWork)
+  action positionRecord
+    if selected != ""
+      focus("work-back")
+      scrollIntoView("work-top", block="start", behavior="instant")
+    else if last != "" and board.rows.filter(r => r.id == last).length > 0
+      focus("work-item-" + last)
+      scrollIntoView("work-item-" + last, block="nearest", behavior="instant")
+    else
+      scrollIntoView("work-top", block="start", behavior="instant")
+  task restore when current(board) and board.available key=selected
+    change(positionRecord)
+  action reloadApp
+    reload()
+  action openRecord(id: string)
+    last = id
+    importing = false
+    notice = ""
+    receipt = ""
+    visit(app.id, id)
+  action chooseFilter(openOnly: bool)
+    attention = openOnly
+    start = 0
+  action pageAt(position: number)
+    start = position
+  action typeSearch(value: string)
+    query = value
+  action search
+    term = query.trim()
+    start = 0
+  action clearFilters
+    query = ""
+    term = ""
+    attention = false
+    start = 0
+  action toggleImport
+    importing = !importing
+    notice = ""
+    receipt = ""
+  action toggleReceipt
+    showReceipt = !showReceipt
+  action done(message: string, hash: string, after: string)
+    showReceipt = false
+    forPage = app.id
+    notice = message
+    receipt = hash
+    forRecord = selected
+    refresh board
+    if after == "queue" and selected != ""
+      returnToList(app.id)
+  view
+    scroll flex=1 min-width=0 min-height=0 testId="work-scroll"
+      column class=WorkCanvas id="work-top"
+        row align-items="center" gap=12 flex-wrap="wrap"
+          @media (max-width: 600px)
+            gap=8
+          if selected != ""
+            button id="work-back" class=WorkButton press=returnToList(app.id) aria-label=("Back to " + app.title) testId="back-to-list"
+              image "symbol:back" font-size=13 aria-hidden=true
+              text app.title overflow-wrap="anywhere"
+            view flex=1
+          else
+            text app.title role="heading" aria-level=1 font="type.hero" flex=1 min-width=180 overflow-wrap="anywhere"
+              @media (max-width: 600px)
+                flex="none" width="100%"
+          if current(board) and board.available and board.imports and board.all > 0
+            button class=WorkButton press=toggleImport testId="show-import"
+              text (importing ? "Close import" : "Import records")
+          button class=WorkButton press=refreshWork disabled=pending(board) testId="work-refresh"
+            image "symbol:refresh" font-size=15 aria-hidden=true
+            text "Refresh"
+        if failed(board) or !current(board) or !board.available
+          if failed(board) or (current(board) and !board.available)
+            column class=WorkSection
+              text "Records unavailable" role="alert" font="type.stat"
+              text "Your session, workspace or app may have changed. Reload to check your access." font="type.row" color="ink.muted"
+              button class=WorkButton press=reloadApp align-self="flex-start"
+                text "Reload workspace"
+          else
+            text "Loading records…" role="status" font="type.row" color="ink.muted"
+        else
+          if notice != "" and forPage == app.id and (selected == forRecord or selected == "")
+            column class=Well padding=16 gap=6 testId="work-result" role="status"
+              row align-items="center" gap=10 flex-wrap="wrap"
+                text notice font="type.strong" flex=1 min-width=150 overflow-wrap="anywhere"
+                if receipt != ""
+                  button class=WorkButton press=toggleReceipt aria-expanded=showReceipt testId="toggle-receipt"
+                    text (showReceipt ? "Hide receipt" : "View receipt")
+              if receipt != "" and showReceipt
+                text receipt font="type.mono" color="ink.muted" overflow-wrap="anywhere" testId="work-receipt"
+          if board.incomplete
+            text "Some records are unavailable. Totals and changes are paused until the workspace can be read in full." font="type.row" color="ink.amber" role="alert"
+          if selected == ""
+            if board.imports and (importing or board.all == 0)
+              ImportRecords(page=app.id, pin=pin, practice=practice, hint=board.importHint, refreshWork=afterImport)
+            if board.metrics.length > 0 and board.all > 0
+              row gap=12 flex-wrap="wrap" testId="work-metrics"
+                @media (max-width: 600px)
+                  gap=6
+                for metric in board.metrics key=metric.id
+                  column flex=1 min-width=100 gap=6 background-color="surface.well" padding=15 border-radius=14
+                    @media (max-width: 600px)
+                      min-width=86 padding=9
+                    text metric.label font="type.meta" color="ink.muted"
+                    text metric.value font="type.stat" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+                      @media (max-width: 600px)
+                        font-size=15
+            if board.offers.length > 0
+              WorkSteps(page=app.id, pin=pin, recordId="", stamp=board.stamp, steps=board.offers, done=done)
+            if board.all > 0 or board.incomplete
+              row align-items="center" flex-wrap="wrap" gap=8
+                button class=WorkButton press=chooseFilter(true) aria-pressed=attention background-color=(attention ? "space.operations.selected" : "surface.island") testId="needs-attention"
+                  text (board.incomplete ? "Needs attention" : `Needs attention · ${board.waiting}`)
+                button class=WorkButton press=chooseFilter(false) aria-pressed=!attention background-color=(!attention ? "space.operations.selected" : "surface.island") testId="all-work"
+                  text (board.incomplete ? "All records" : `All records · ${board.all}`)
+                row flex=1 min-width=206 align-items="center" gap=8
+                  input class=WorkInput value=query input=typeSearch submit=search flex=1 placeholder="Name, reference or status" aria-label="Search records" testId="work-search"
+                  button class=WorkButton press=search
+                    text "Search"
+              if term != ""
+                row align-items="center" gap=12
+                  text `Results for “${term}”` flex=1 font="type.row" overflow-wrap="anywhere"
+                  button class=WorkButton press=clearFilters
+                    text "Clear search"
+              if board.rows.length == 0
+                column class=Well padding=20 gap=12
+                  text (board.incomplete ? "No matching records are visible in this partial result." : board.empty) font="type.strong" role="status"
+                  button class=WorkButton press=clearFilters align-self="flex-start"
+                    text "Show all records"
+              else
+                column gap=10
+                  for item in board.rows key=item.id
+                    button class=WorkRowButton id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(last == item.id ? "true" : "false") border-color=(last == item.id ? "rail.focus" : "line.border")
+                      row align-items="center" flex-wrap="wrap" gap=10
+                        text item.id font="type.mono" color="ink.muted"
+                        text item.title font="type.strong" flex=1 min-width=85 overflow-wrap="anywhere"
+                        if item.amount != ""
+                          text item.amount font="type.strong" font-variant-numeric="tabular-nums"
+                        StatusPill(label=item.status, tone=item.tone, tid=`state-${item.id}`)
+                      text item.reason font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                      row align-items="center" flex-wrap="wrap" gap=8
+                        text (item.owner == "" ? "View record" : `With ${item.owner}`) font="type.meta" color="space.caption"
+                        view flex=1
+                        if item.next != ""
+                          text item.next font="type.strong" color=tagInk(app.accent) overflow-wrap="anywhere"
+                        image "symbol:forward-chevron" font-size=12 color="ink.muted" aria-hidden=true
+              if board.count > board.size
+                row align-items="center" gap=10 flex-wrap="wrap"
+                  button class=WorkButton press=pageAt(board.start - board.size) disabled=(board.start == 0)
+                    text "Previous"
+                  text `${board.start + 1}–${board.end} of ${board.count}` font="type.meta" flex=1
+                  button class=WorkButton press=pageAt(board.end) disabled=(board.end >= board.count)
+                    text "Next"
+            else if !board.imports
+              text board.empty font="type.row" color="ink.muted"
+          else
+            match first(board.detail)
+              case none
+                text "This record is unavailable. Return to the queue to see your current work." role="status" font="type.row"
+              case some(record)
+                column gap=10
+                  row gap=12 flex-wrap="wrap" align-items="center"
+                    text record.id font="type.mono" color="ink.muted"
+                    StatusPill(label=record.status, tone=record.tone, tid="work-status")
+                    if record.owner != ""
+                      text `With ${record.owner}` font="type.meta" color="space.caption"
+                  text record.title role="heading" aria-level=1 font="type.hero" overflow-wrap="anywhere"
+                  text record.reason font="type.unit" overflow-wrap="anywhere"
+                row gap=20 align-items="flex-start"
+                  @media (max-width: 819px)
+                    flex-direction="column" align-items="stretch"
+                  column flex=1 min-width=0 gap=18
+                    @media (max-width: 819px)
+                      flex="none"
+                    column class=WorkSection
+                      text "Record details" font="type.strong" role="heading" aria-level=2
+                      for fact in record.facts key=fact.id
+                        row gap=10 align-items="flex-start" flex-wrap="wrap"
+                          text fact.label font="type.row" color="ink.muted" flex=1 min-width=105
+                          text fact.value font="type.strong" text-align="end" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+                    if board.offers.length > 0
+                      WorkSteps(page=app.id, pin=pin, recordId=record.id, stamp=board.stamp, steps=board.offers, done=done)
+                    if board.next != ""
+                      button class=WorkButton press=openRecord(board.next) align-self="flex-start"
+                        text "Next case"
+                        image "symbol:forward-chevron" font-size=14 aria-hidden=true
+                  column class=Well width="38%" min-width=0 gap=16 padding=20
+                    @media (max-width: 819px)
+                      width="auto"
+                    text "History" role="heading" aria-level=2 font="type.strong"
+                    if record.history.length == 0
+                      text "No events to show." font="type.row" color="ink.muted"
+                    for event in record.history key=event.id
+                      row gap=10 align-items="flex-start"
+                        view width=8 height=8 border-radius=4 margin-top=6 background-color=(event.id == "0" ? vizColor(app.accent) : "viz.remainder") aria-hidden=true
+                        column flex=1 min-width=0 gap=3
+                          text event.label font="type.strong"
+                          text event.value font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+
+component WorkSteps
+  props
+    page: string
+    pin: string
+    recordId: string
+    stamp: string
+    steps: WorkStep[]
+    done: action
+  state chosen = ""
+  state chosenAt = ""
+  state entry = ""
+  mutation prepared as shape WorkResult
+  mutation applied as shape WorkResult then settle
+  derive busy = pending(prepared) or pending(applied)
+  derive proof = match prepared { case some(r) => r.proof, case none => "" }
+  derive ready = proof != "" and !failed(prepared)
+  action resetStep
+    chosen = ""
+    chosenAt = ""
+    entry = ""
+    prepared = none
+    applied = none
+  task currentRecord when true key=stamp
+    change(resetStep)
+  action choose(id: string)
+    chosenAt = stamp
+    chosen = id
+    entry = ""
+    prepared = none
+    applied = none
+  action edit(value: string)
+    entry = value
+    prepared = none
+  action check
+    if !busy and chosen != ""
+      send prepared = checkStep(page, pin, recordId, chosen, entry, stamp)
+  action confirm
+    if !busy and ready and chosenAt == stamp
+      send applied = submitStep(page, pin, recordId, chosen, entry, proof)
+  action disclose
+    if !busy and chosen != ""
+      send applied = showProtected(page, pin, recordId, chosen, stamp)
+  action settle
+    if chosenAt == stamp
+      match applied
+        case some(result)
+          chosen = ""
+          entry = ""
+          prepared = none
+          done(result.message, result.receipt, result.after)
+        case none
+          chosen = ""
+          done("Couldn’t confirm the outcome. Refresh and check the record before retrying.", "", "")
+  view
+    column class=WorkSection testId="work-steps"
+      text "Next step" role="heading" aria-level=2 font="type.strong"
+      if chosen == "" or chosenAt != stamp
+        for step in steps key=step.id
+          button class=WorkPrimary press=choose(step.id) disabled=busy testId=`offer-${step.id}`
+            text step.label overflow-wrap="anywhere"
+      else
+        for step in steps.filter(s => s.id == chosen) key=step.id
+          text step.label font="type.stat" overflow-wrap="anywhere"
+          text step.consequence font="type.row" color="ink.muted" overflow-wrap="anywhere"
+          if step.field != ""
+            text step.field font="type.strong"
+            if step.choices.length > 0
+              row flex-wrap="wrap" gap=8
+                for person in step.choices key=person.id
+                  button class=WorkButton press=edit(person.id) aria-pressed=(entry == person.id) disabled=(busy or ready) background-color=(entry == person.id ? "space.operations.selected" : "surface.island")
+                    text person.name
+            else
+              input class=WorkInput value=entry input=edit aria-label=step.field disabled=(ready or busy) testId="step-entry"
+          if !busy and failed(prepared)
+            text "Couldn’t check the change. Refresh the record and try again." role="alert" font="type.row" color="ink.rose"
+          else if !busy and ready
+            text "Ready to confirm" role="status" font="type.strong" color="ink.emerald"
+          else if !busy
+            match prepared
+              case some(r)
+                text r.message role="alert" font="type.row" color="ink.amber"
+              case none
+                view height=0
+          row align-items="center" flex-wrap="wrap" gap=10
+            button class=WorkButton press=choose("") disabled=busy
+              text "Cancel"
+            if step.reveal
+              button class=WorkPrimary press=disclose disabled=busy testId="work-disclose"
+                text (busy ? "Opening…" : "Reveal for review")
+            else if ready
+              button class=WorkPrimary press=confirm disabled=busy testId="work-confirm"
+                text (busy ? "Checking…" : step.recovery ? "Get receipt" : "Confirm")
+            else
+              button class=WorkPrimary press=check disabled=(busy or (step.field != "" and entry.trim() == "")) testId="work-check"
+                text (busy ? "Checking…" : step.recovery ? "Check receipt" : "Check change")
+
+component ImportRecords
+  props
+    page: string
+    pin: string
+    practice: bool
+    hint: string
+    refreshWork: action
+  state pathName = ""
+  state fileName = ""
+  state pasted = ""
+  state sample = false
+  state pasteMode = false
+  mutation plan as shape FileResult
+  mutation saved as shape FileResult then complete
+  derive waiting = pending(plan) or pending(saved)
+  derive approval = match plan { case some(result) => result.proof, case none => "" }
+  action picked(files: Picked[])
+    match files.at(0)
+      case some(file)
+        pathName = file.path
+        fileName = file.name
+        sample = false
+        pasted = ""
+        saved = none
+        send plan = inspectImport(page, pin, file.path, "", false)
+      case none
+        pathName = ""
+  action useSample
+    sample = true
+    pathName = ""
+    fileName = ""
+    pasted = ""
+    saved = none
+    send plan = inspectImport(page, pin, "", "", true)
+  action changeMode
+    pasteMode = !pasteMode
+    sample = false
+    pathName = ""
+    fileName = ""
+    pasted = ""
+    saved = none
+    plan = none
+  action edit(value: string)
+    pasted = value
+    sample = false
+    saved = none
+    plan = none
+  action inspectRows
+    if !waiting and pasted.trim() != ""
+      saved = none
+      send plan = inspectImport(page, pin, "", pasted, false)
+  action save
+    if !waiting and approval != ""
+      send saved = recordImport(page, pin, pathName, pasted, sample, approval)
+  action complete
+    plan = none
+    refreshWork()
+  view
+    column class=WorkSection gap=14 testId="work-import"
+      text (practice ? "Practice records" : "Bring in your records") font="type.stat" role="heading" aria-level=2
+      if hint != ""
+        text hint font="type.row" overflow-wrap="anywhere"
+      text "Choose a CSV file or paste rows using examples/template.csv from the package. Review them before anything is recorded." font="type.row" color="ink.muted"
+      row align-items="center" flex-wrap="wrap" gap=10
+        if practice
+          button class=WorkPrimary press=useSample disabled=waiting testId="try-sample"
+            text "Try sample data"
+        if !pasteMode
+          input type="file" id="source-file" change=picked disabled=waiting aria-label="Choose a CSV file" testId="upload-records" min-width=0 max-width="100%"
+        button class=WorkButton press=changeMode disabled=waiting
+          text (pasteMode ? "Choose a file" : "Paste CSV")
+      if pasteMode
+        textarea class=WorkInput value=pasted input=edit aria-label="CSV rows" rows=4 disabled=waiting font="type.mono" testId="paste-rows"
+        button class=WorkButton press=inspectRows disabled=(waiting or pasted.trim() == "") align-self="flex-start"
+          text "Review rows"
+      if waiting
+        text (pending(saved) ? "Recording rows…" : "Checking the file…") role="status" font="type.row"
+      else if failed(plan) or failed(saved)
+        text "Couldn’t confirm the import. Check your file and refresh the workspace." role="alert" font="type.row" color="ink.rose"
+      else
+        if fileName != ""
+          text fileName font="type.strong" overflow-wrap="anywhere"
+        match plan
+          case some(result)
+            ImportResults(result=result)
+            if result.ready > 0
+              button class=WorkPrimary press=save testId="record-import" align-self="flex-start"
+                text `Import ready rows · ${result.ready}`
+          case none
+            match saved
+              case some(result)
+                ImportResults(result=result)
+              case none
+                view height=0
+
+component ImportResults
+  props
+    result: FileResult
+  view
+    column gap=10
+      text result.message font="type.row" role="status"
+      if result.rows.length > 0
+        scroll max-height=276
+          column gap=10
+            for line in result.rows key=line.line
+              column class=Well padding=12 gap=5
+                row gap=10 align-items="center" flex-wrap="wrap"
+                  text `${line.line} · ${line.label}` font="type.strong" overflow-wrap="anywhere" flex=1 min-width=140
+                  text line.status font="type.strong" color=(line.status == "Held" or line.status == "Unconfirmed" ? "ink.amber" : "ink.emerald")
+                text line.reason font="type.meta" color="ink.muted" overflow-wrap="anywhere"

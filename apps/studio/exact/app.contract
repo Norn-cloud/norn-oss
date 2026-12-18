@@ -1,3 +1,4 @@
+use WorkspacePicker, WorkSpace, WorkApp, Membership from "./work.contract"
 use RailView, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, SpaceRail, StatusPill, vizColor, Well from "./registry.contract"
 
 font "Manrope" = "assets/manrope.woff2"
@@ -8,6 +9,7 @@ routes nav
   tab operations "/"
     order "/orders/:id"
     work "/operations/:page"
+    workDetail "/operations/:page/records/:id"
     dashboard "/dashboards/:id"
   tab studio "/studio"
     studioPage "/studio/:page"
@@ -215,16 +217,18 @@ keyframes sweep
   to translate="100% 0"
 
 shape Profile
+  operations: bool
+  workPin: string
+  role: string
+  environment: string
+  practice: bool
+  workHome: string
+  workApps: WorkApp[]
   signedOut: bool
   name: string
   email: string
   org: string
   pin: string
-
-shape Membership
-  id: string
-  name: string
-  active: bool
 
 shape SessionResult
   confirmed: bool
@@ -241,7 +245,7 @@ style SettingChoice
 
 component App
   resource viewport = exactViewport() as shape Viewport
-  resource b = orderBook() when current(identity) and !identity.signedOut as shape Book else empty()
+  resource b = orderBook() when current(identity) and !identity.signedOut and !identity.operations as shape Book else empty()
   resource c = catalog() as shape Catalog else empty()
   state narrow = false
   state scheme = "system" persist
@@ -307,7 +311,7 @@ component App
   state selected = ""
   state scope = ""
   derive workBook = current(b) ? b : c.work
-  derive watchingDashboards = !changing and current(identity) and !identity.signedOut and current(c) and c.work.local
+  derive watchingDashboards = !changing and current(identity) and !identity.signedOut and !identity.operations and current(c) and c.work.local
   resource previews = localScreens() when watchingDashboards as shape PreviewScreen[] else empty()
   derive dashboards = previews.map(d => d.page)
   derive workPages = dashboards.length == 0 ? workBook.pages : workBook.pages.filter(p => p.id != "@route.drafts").concat(dashboards)
@@ -356,9 +360,15 @@ component App
     nav = push(nav, path("order", id))
   action closeOrder
     nav = back(nav)
-  derive agentReady = current(identity) and !identity.signedOut and !changing and !preferencesOpen and current(c)
+  derive installedPage = top(nav).name == "work" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
+  derive installedRecord = top(nav).name == "workDetail" ? top(nav).params.id : ""
+  action visitWork(page: string, id: string)
+    follow(id == "" ? path("work", page) : path("workDetail", page, id))
+  action workList(page: string)
+    nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("work", page))
+  derive agentReady = current(identity) and !identity.signedOut and !identity.operations and !changing and !preferencesOpen and current(c)
   derive agentPreview = agentReady and watchingDashboards and current(previews)
-  derive exploring = nav.tab == "studio" and data == "@route.ontology" and current(identity) and !identity.signedOut and !changing
+  derive exploring = !identity.operations and nav.tab == "studio" and data == "@route.ontology" and current(identity) and !identity.signedOut and !changing
   resource typeIndex = ontology(identity.pin) when exploring as shape OntologyIndex else empty()
   action retryTypes
     refresh typeIndex
@@ -421,7 +431,7 @@ component App
           button class=PillAction press=restartSession
             text "Try again"
       else if identity.signedOut
-        Login()
+        Login(localCode=identity.operations)
       else if changing
         column flex=1 align-items="center" justify-content="center" gap=12 background-color="surface.island"
           if failed(changed)
@@ -430,6 +440,10 @@ component App
               text t("Reload")
           else
             text t("Loading…") font="type.row"
+      else if identity.operations and identity.org == ""
+        WorkspacePicker(pin=identity.pin, account=identity.email, choose=switchAccount)
+      else if identity.operations
+        WorkSpace(apps=identity.workApps, pin=identity.workPin, org=identity.org, account=identity.name, role=identity.role, environment=identity.environment, practice=identity.practice, page=installedPage, selected=installedRecord, settings=openPreferences, visit=visitWork, returnToList=workList)
       else
         column flex=1 min-height=0 position="relative" display=(switching ? "none" : "flex")
           for t in nav.tabs key=t.name
@@ -895,6 +909,8 @@ shape ActionResult
   status: string
 
 component Login
+  props
+    localCode: bool
   state email = ""
   state code = ""
   state step = false
@@ -929,10 +945,10 @@ component Login
         image "assets/norn.png" height=36 width=36 aria-hidden=true
         text "Sign in to Norn" font="type.stat" role="heading" aria-level=1
         if !step
-          text "Use your invited work email." font="type.row" color="ink.muted"
+          text (localCode ? "Enter the email for your local workspace. Your sign-in code will appear in the terminal." : "Use your invited work email.") font="type.row" color="ink.muted"
           input value=email input=editEmail placeholder="name@company.com" aria-label="Work email" disabled=pending(login) font="type.row" color="ink.primary" background-color="surface.island" border-radius=12 border-width=1 border-color="line.input" border-style="solid" padding=12
         else
-          text `Enter the six-digit code sent to ${email}.` font="type.row" color="ink.muted"
+          text (localCode ? "Enter the six-digit code from the terminal running Norn." : `Enter the six-digit code sent to ${email}.`) font="type.row" color="ink.muted"
           input value=code input=editCode placeholder="Six-digit code" aria-label="Verification code" disabled=pending(login) font="type.row" color="ink.primary" background-color="surface.island" border-radius=12 border-width=1 border-color="line.input" border-style="solid" padding=12
         button class=PrimaryAction align-self="stretch" press=submit disabled=(pending(login) or email == "" or (step and code == "")) testId="sign-in"
           text (pending(login) ? "Please wait…" : step ? "Sign in" : "Send code")

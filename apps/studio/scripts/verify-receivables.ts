@@ -1,5 +1,5 @@
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
-import { homedir } from "node:os"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runOperationsHost } from "./operations-host.ts"
 
@@ -7,7 +7,7 @@ type Identity = { email: string; cookie: string; revision: string; pin: string }
 type JsonRecord = Record<string, unknown>
 type Host = Awaited<ReturnType<typeof runOperationsHost>>
 
-const scratchRoot = join(homedir(), ".cache/agent-scratch/norn-operations-verify")
+const expires = new Date(Date.now() + 604800000).toISOString().slice(0,10)
 const namespace = "receivables-lab"
 const environment = "dev"
 const query = `orgId=${namespace}&environmentId=${environment}`
@@ -86,8 +86,8 @@ async function action(host: string, identity: Identity, name: string, ids: Recor
 
 async function expectRefusal(host: string, identity: Identity, name: string, ids: Record<string, string>, input: JsonRecord, code: string) {
   const { response, value } = await action(host, identity, name, ids, input)
-  assert(!response.ok && object(value.refusal) && value.refusal.code === code,
-    `${name} did not refuse with ${code}`)
+  assert(!response.ok && (object(value.refusal) ? value.refusal.code : value.code) === code,
+    `${name} expected ${code}, got ${response.status} ${object(value.refusal) ? value.refusal.code : value.code}`)
 }
 
 async function read(host: string, identity: Identity, type: string, key: string) {
@@ -110,7 +110,7 @@ async function addCredit(host: string, actor: Identity, order: string, code: str
     credit_code: code,
     source_system: "statement-file",
     source_ref: reference,
-    source_version: "1",
+    source_version: 1,
     digest: "sha256:0123456789abcdef",
     order_ref: order,
     customer: "Northwind Trading",
@@ -134,7 +134,7 @@ async function report(host: string, actor: Identity, order: string, code: string
 async function propose(host: string, actor: Identity, order: string, credit: string, sourceId: string, code: string, amount: number) {
   const result = await action(host, actor, "propose_allocation", {
     receivable: order, credit, source: sourceId, proposal: code,
-  }, { proposal_code: code, amount_minor: amount, expires_on: "2026-12-31" })
+  }, { proposal_code: code, amount_minor: amount, expires_on: expires })
   assert(result.response.ok, "Could not propose the allocation")
 }
 
@@ -146,8 +146,7 @@ async function decide(host: string, actor: Identity, order: string, credit: stri
 }
 
 async function verify() {
-  await mkdir(scratchRoot, { recursive: true, mode: 0o700 })
-  const run = await mkdtemp(join(scratchRoot, "journey-"))
+  const run = await mkdtemp(join(tmpdir(), "receivables-"))
   const home = join(run, "host")
   const assets = join(run, "assets")
   await mkdir(assets, { mode: 0o700 })
@@ -173,7 +172,7 @@ async function verify() {
 
     const order = "ORD-1045"
     const credit = "credit-ORD-1045-v1"
-    const sourceId = "source-statement-1045"
+    const sourceId = "statement-1045"
     const proposalId = "proposal-ORD-1045-v1"
     await open(host.url, collector, order, 4820000)
     await report(host.url, collector, order, "report-1045-v1", 2000000, "PO-7781 deposit")
@@ -191,7 +190,7 @@ async function verify() {
     await propose(host.url, collector, order, credit, sourceId, proposalId, 2000000)
     await expectRefusal(host.url, collector, "decide_allocation", { proposal: proposalId, receivable: order, credit, source: sourceId }, {
       decision: "approved", reason: "Self-review should fail",
-    }, "receivables.self_review")
+    }, "action.permission_denied")
     await decide(host.url, reviewer, order, credit, sourceId, proposalId)
     const applied = await action(host.url, collector, "apply_allocation", { receivable: order, proposal: proposalId, source: sourceId, credit }, {})
     assert(applied.response.ok, "Could not apply the reviewed allocation")
@@ -215,7 +214,7 @@ async function verify() {
     const privateRead = await read(host.url, outsider, "Receivable", order)
     assert(privateRead.response.status === 403, "An ungranted identity read a receivable")
 
-    const staleOrder = "ORD-1046", staleCredit = "credit-ORD-1046-v1", staleSource = "source-statement-1046", staleProposal = "proposal-ORD-1046-v1"
+    const staleOrder = "ORD-1046", staleCredit = "credit-ORD-1046-v1", staleSource = "statement-1046", staleProposal = "proposal-ORD-1046-v1"
     await open(host.url, collector, staleOrder, 1000000)
     await report(host.url, collector, staleOrder, "report-1046-v1", 500000, "PO-7782 deposit")
     await addCredit(host.url, reviewer, staleOrder, staleCredit, "statement-1046", 500000)
@@ -232,11 +231,12 @@ async function verify() {
 
     const conflictOrder = "ORD-1047"
     await open(host.url, collector, conflictOrder, 1000000)
+    await report(host.url, collector, conflictOrder, "report-1047-v1", 500000, "PO-7783 deposit")
     await addCredit(host.url, reviewer, conflictOrder, "credit-1047-a", "statement-1047-a", 500000)
     await addCredit(host.url, reviewer, conflictOrder, "credit-1047-b", "statement-1047-b", 500000)
     await expectRefusal(host.url, collector, "propose_allocation", {
       receivable: conflictOrder, credit: "credit-1047-a", source: "statement-1047-a", proposal: "proposal-1047-before-match",
-    }, { proposal_code: "proposal-1047-before-match", amount_minor: 500000, expires_on: "2026-12-31" }, "receivables.not_eligible")
+    }, { proposal_code: "proposal-1047-before-match", amount_minor: 500000, expires_on: expires }, "receivables.not_eligible")
     const resolved = await action(host.url, reviewer, "choose_credit", {
       receivable: conflictOrder, credit: "credit-1047-a", source: "statement-1047-a",
     }, {})

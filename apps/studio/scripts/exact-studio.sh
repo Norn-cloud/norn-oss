@@ -50,6 +50,10 @@ case "$mode" in
     ;;
 esac
 case "$mode" in
+  operations)
+    output="$PWD/dist/operations"
+    export EXACT_STUDIO_ORIGIN="http://127.0.0.1:8791"
+    ;;
   release)
     output="$PWD/dist/exact"
     origin=${EXACT_STUDIO_ORIGIN:?Set EXACT_STUDIO_ORIGIN to your HTTPS host}
@@ -70,7 +74,7 @@ case "$mode" in
     adb reverse "tcp:$port" "tcp:$port"
     exec adb shell am start -W -S -n "$id/dev.exact.app.DevLoop" --es x_dev_plan "http://127.0.0.1:$port/"
     ;;
-  *) echo "Usage: $0 [stage|pack|live|ui|prepare-native|dev [--ios|--android]|attach-android PACKAGE|check|proof]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [operations|stage|pack|live|ui|prepare-native|dev [--ios|--android]|attach-android PACKAGE|check|proof]" >&2; exit 2 ;;
 esac
 checkout=$(cd "${EXACT_CHECKOUT:?Set EXACT_CHECKOUT to the expo/exact checkout}" && pwd)
 revision=bd65cc14719c60eec5823098dd8f2d532248ff55
@@ -166,8 +170,9 @@ bun -e '
         const app = readFileSync(source, "utf8")
         const live = "https://studio.example.invalid"
         if (!app.includes(live)) throw Error("Unexpected Studio origin")
-        writeFileSync(tmp, app.split(live).join(origin))
-      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts") {
+        const configured = app.split(live).join(origin)
+        writeFileSync(tmp, mode === "operations" ? configured.replace("net.fetch " + origin, "net.fetch " + origin + "\\nfs.read app:/tmp/picked") : configured)
+      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "work-session.ts") {
         writeFileSync(tmp, readFileSync(source, "utf8").replace("../src/lib/exact.ts", "./exact.ts"))
       } else {
         copyFileSync(source, tmp)
@@ -208,7 +213,7 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract app.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract work.contract app.ts operations.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ "$mode" == pack ]]; then
@@ -226,7 +231,7 @@ if [[ "$mode" == pack ]]; then
 
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
   cp -R assets strings "$generation/source/"
-  cp app.contract registry.contract app.forma app.json "$generation/source/"
+  cp app.contract registry.contract work.contract app.forma app.json "$generation/source/"
   cp "$reader" "$generation/reader"
   EXACT_ROOT="$generation" "$generation/reader" design "$generation/source/app.contract" - < app.forma >/dev/null
   if command -v strip >/dev/null; then strip -S "$generation/reader"; fi
@@ -245,6 +250,12 @@ if [[ "$mode" == pack ]]; then
 fi
 bun exact.mjs forma check .
 bun exact.mjs contract types app.contract -o app.contract.d.ts
+if [[ "$mode" == operations ]]; then
+  bun "$checkout/host/web-js/build.mjs" "$PWD" --production --out "$work/dist"
+  test -s "$work/dist/index.html"
+  bun "$source_dir/../scripts/pack-operations.ts" "$work/dist" "$output"
+  exit 0
+fi
 if [[ "$mode" == release ]]; then
   bun "$checkout/host/web-js/build.mjs" "$PWD" --production --out "$work/dist"
   test -s "$work/dist/index.html"

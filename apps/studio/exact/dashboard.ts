@@ -40,10 +40,10 @@ export async function signIn(send: Transport, email: unknown, otp: unknown) {
     typeof me.user.email === "string" && me.user.email.toLowerCase() === email ? "confirmed" : "unknown" }
 }
 
-async function sessionData(send: Transport, path: string, write = false) {
+async function sessionData(send: Transport, path: string, write = false, token = "") {
   const response = await send(path, {
     credentials: "same-origin", cache: "no-store", redirect: "error",
-    ...(write ? { method: "POST", headers: { "content-type": "application/json" }, body: "{}" } : {}),
+    ...(write ? { method: "POST", headers: { "content-type": "application/json", ...(token ? { "x-norn-session": token } : {}) }, body: "{}" } : {}),
   })
   if (!response.ok) throw Error("Session unavailable")
   const data: unknown = await response.json()
@@ -52,12 +52,12 @@ async function sessionData(send: Transport, path: string, write = false) {
 }
 
 export async function accountProfile(send: Transport) {
-  const { user, organization } = await sessionData(send, "/api/me")
+  const { user, organization, operations, sessionPin } = await sessionData(send, "/api/me")
   if (!record(user) || (organization !== null && !record(organization))) throw Error("Invalid session")
   const name = text(user.name || user.email)
   return {
     name, email: text(user.email), org: organization ? text(organization.name) : "",
-    pin: JSON.stringify([text(user.id), organization ? text(organization.id) : null]),
+    pin: JSON.stringify([text(user.id), organization ? text(organization.id) : null, ...(operations === true ? [text(sessionPin)] : [])]),
   }
 }
 
@@ -72,23 +72,25 @@ export async function memberships(send: Transport, pin: string) {
     const id = text(item.id)
     if (item.active !== (id === active) || seen.has(id) || id === "." || id === ".." || /[\\/]/.test(id)) throw Error("Invalid workspace")
     seen.add(id)
-    return { id, name: text(item.name), active: item.active }
+    return { id, name: text(item.name), active: item.active, practice: item.practice === true }
   })
 }
 
 export async function changeSession(send: Transport, pin: string, destination: string) {
   if (!pin) throw Error("Missing session")
+  const [actor,,token] = JSON.parse(pin)
   if (destination === "") {
     if ((await accountProfile(send)).pin !== pin) throw Error("Session changed")
-    const result = await sessionData(send, "/api/auth/sign-out", true)
+    const result = await sessionData(send, "/api/auth/sign-out", true, token)
     if (result.success !== true) throw Error("Sign out unconfirmed")
   } else {
     const choices = await memberships(send, pin)
     if (!choices.some(w => w.id === destination && !w.active)) throw Error("Unavailable workspace")
-    const result = await sessionData(send, "/api/workspaces/" + encodeURIComponent(destination) + "/activate", true)
+    const result = await sessionData(send, "/api/workspaces/" + encodeURIComponent(destination) + "/activate", true, token)
     if (result.activeOrganizationId !== destination) throw Error("Workspace unconfirmed")
     const fresh = await accountProfile(send)
-    if (fresh.pin !== JSON.stringify([JSON.parse(pin)[0], destination])) throw Error("Session changed")
+    const [user,workspace,next] = JSON.parse(fresh.pin)
+    if (user !== actor || workspace !== destination || (token && (!next || token === next))) throw Error("Session changed")
   }
   return { confirmed: true }
 }

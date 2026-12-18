@@ -1,5 +1,5 @@
-import { createPublicKey, generateKeyPairSync, randomBytes, randomInt, sign as signBytes, timingSafeEqual } from "node:crypto"
-import { chmod, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomInt, sign as signBytes, timingSafeEqual } from "node:crypto"
+import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { homedir } from "node:os"
 
@@ -58,7 +58,7 @@ export type OperationsHostOptions = {
   users: OperationsHostUser[]
   workspaces: OperationsWorkspace[]
   revision: () => string
-  pages?: () => unknown
+  pages?: (workspaceId: string) => unknown
   publicOrigin?: string
   host?: string
   port?: number
@@ -101,8 +101,29 @@ function signJwt(privateKey: string, issuer: string, workspace: OperationsWorksp
   return value + "." + signBytes("RSA-SHA256", Buffer.from(value), privateKey).toString("base64url")
 }
 
-function localSourceEntry(home: string, sources: Record<string, string>) {
-  return { path: join(home, "sources"), sources: Object.entries(sources) }
+async function bindWorkspace(data: string, workspace: OperationsWorkspace) {
+  await mkdir(data, { recursive: true, mode: 0o700 })
+  if (await realpath(data) !== data) throw Error("Use a private cell directory without symbolic links")
+  const binding = JSON.stringify({ id: workspace.id, environmentId: workspace.environmentId, practice: workspace.practice })
+  const marker = join(data, "workspace.json")
+  if (!(await readdir(data)).length) await writeFile(marker, binding, { mode: 0o600, flag: "wx" })
+  if (!(await lstat(marker)).isFile() || await readFile(marker, "utf8") !== binding)
+    throw Error("Cannot change a cell’s workspace, environment or practice setting")
+  const dir = join(data, "sources")
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  if (await realpath(dir) !== dir) throw Error("Unexpected source directory")
+  const files = new Set(await readdir(dir))
+  for (const [namespace, source] of Object.entries(workspace.sourcePaths)) {
+    if (!safeSegment(namespace) || !isAbsolute(source) || !source.endsWith(".ts")) throw Error("Invalid typed source registry")
+    const name = namespace + ".norn.ts"
+    const file = join(dir, name)
+    const contents = await readFile(source)
+    if (!files.delete(name)) await writeFile(file, contents, { mode: 0o600, flag: "wx" })
+    else if (!(await lstat(file)).isFile() || !(await readFile(file)).equals(contents))
+      throw Error("The installed domain changed. Migrate the cell before updating the source.")
+  }
+  if (files.size) throw Error("Unexpected installed sources. Migrate the cell before removing an app.")
+  return dir
 }
 
 function allowedNativeRoute(method: string, path: string) {
@@ -117,7 +138,7 @@ async function fileBody(path: string, assets: string) {
   let pathname: string
   try { pathname = decodeURIComponent(new URL("http://127.0.0.1" + path).pathname) }
   catch { return null }
-  if (pathname.includes("\0") || pathname.split("/").some(part => part === "." || part === "..")) return null
+  if (pathname.includes("\0") || pathname.split("/").some(part => part.startsWith("."))) return null
   const rel = pathname === "/" ? "index.html" : pathname.slice(1)
   let base: string
   let target: string
@@ -133,16 +154,9 @@ async function fileBody(path: string, assets: string) {
 async function launchCell(options: OperationsHostOptions, workspace: OperationsWorkspace, issuer: string, binary: string): Promise<Cell> {
   const root = resolve(options.home)
   const data = join(root, "cells", workspace.id)
-  await mkdir(data, { recursive: true, mode: 0o700 })
-  const entry = localSourceEntry(data, workspace.sourcePaths)
-  await rm(entry.path, { recursive: true, force: true })
-  await mkdir(entry.path, { recursive: true, mode: 0o700 })
-  for (const [namespace, source] of entry.sources) {
-    if (!safeSegment(namespace) || !isAbsolute(source) || !source.endsWith(".ts")) throw Error("Invalid typed source registry")
-    await writeFile(join(entry.path, namespace + ".norn.ts"), await readFile(source), { mode: 0o600 })
-  }
+  const sources = await bindWorkspace(data, workspace)
   const child = Bun.spawn([binary, "serve", "--org", workspace.id, "--env", workspace.environmentId, "--bind", "127.0.0.1:0",
-    "--source", entry.path, "--data-dir", data, "--oidc-issuer", issuer], {
+    "--source", sources, "--data-dir", data, "--oidc-issuer", issuer], {
     env: { HOME: root, XDG_CACHE_HOME: join(root, "cache"), PATH: process.env.PATH ?? "/usr/bin:/bin", RUSTUP_TOOLCHAIN: "1.100.0" },
     stdout: "pipe",
     stderr: "pipe",
@@ -185,7 +199,7 @@ function forwardHeaders(request: Request) {
 
 export async function runOperationsHost(options: OperationsHostOptions) {
   const host = options.host ?? "127.0.0.1"
-  const port = options.port ?? 8767
+  const port = options.port ?? 8791
   if (host !== "127.0.0.1") throw Error("Operations host is loopback only")
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error("Invalid operations host port")
   if (options.publicOrigin) {
@@ -201,7 +215,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const userById = new Map(options.users.map(value => [value.id, value]))
   if (workspaceById.size !== options.workspaces.length || userByEmail.size !== options.users.length || userById.size !== options.users.length ||
       options.users.some(user => !safeSegment(user.id) || !user.email.includes("@") || !user.name ||
-        Object.entries(user.workspaceRoles).some(([id, roles]) => !workspaceById.has(id) || !Array.isArray(roles) ||
+        Object.entries(user.workspaceRoles).some(([id, roles]) => !workspaceById.has(id) || !Array.isArray(roles) || !roles.length ||
           new Set(roles).size !== roles.length || roles.some(role => typeof role !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/.test(role)))) ||
       options.workspaces.some(workspace => !safeSegment(workspace.id) || !safeSegment(workspace.environmentId) ||
         !workspace.name || typeof workspace.practice !== "boolean" || !Object.keys(workspace.sourcePaths).length))
@@ -257,7 +271,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const session = cookie ? serverState.sessions.get(cookie) : undefined
       const activeUser = session && session.expires > Date.now() ? userById.get(session.userId) : undefined
       const workspace = session?.workspaceId ? workspaceById.get(session.workspaceId) : undefined
-      const userRoles = workspace && activeUser ? activeUser.workspaceRoles[workspace.id] ?? [] : []
+      const userRoles = workspace && activeUser && Object.hasOwn(activeUser.workspaceRoles, workspace.id)
+        ? activeUser.workspaceRoles[workspace.id] ?? [] : []
       const maxBody = request.headers.get("content-length")
       if (maxBody && Number(maxBody) > 1_048_576) return denied(413)
       if (path.startsWith("/api/")) {
@@ -323,7 +338,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (path === "/api/me" && request.method === "GET") {
         if (!activeUser) return denied(401)
         const assignees = workspace && userRoles.includes("supervisor")
-          ? options.users.filter(user => user.id !== activeUser.id && user.workspaceRoles[workspace.id]?.includes("cashier"))
+          ? options.users.filter(user => user.id !== activeUser.id && Object.hasOwn(user.workspaceRoles, workspace.id) &&
+            user.workspaceRoles[workspace.id]?.includes("cashier"))
             .map(user => ({ id: user.id, name: user.name }))
           : []
         return json({
@@ -336,7 +352,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           revision: options.revision(),
           sessionPin: session!.pin,
           assignees,
-          ...(workspace && options.pages ? { operationPages: options.pages() } : {}),
+          ...(workspace && options.pages ? { operationPages: options.pages(workspace.id) } : {}),
         })
       }
 
@@ -376,25 +392,18 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (!cell) return json({ status: "unavailable" }, 503)
         const endpoint = path.slice("/api/host".length)
         if (!allowedNativeRoute(request.method, endpoint)) return denied(404)
-        const currentMembership = userById.get(session.userId)
-        const currentRoles = currentMembership?.workspaceRoles[workspace.id]
-        if (!currentMembership || !Array.isArray(currentRoles) || !currentRoles.length) return denied(403)
-        const bearer = signJwt(privateKey, issuer, workspace, activeUser, userRoles, tokenLifetime)
+        if (!userRoles.length) return denied(403)
+        const currentPin = session.pin
+        const currentRoles = JSON.stringify(userRoles)
+        const stillCurrent = () => session.expires > Date.now() && serverState.sessions.get(session.id) === session &&
+          userById.get(session.userId) === activeUser && session.workspaceId === workspace.id && session.pin === currentPin &&
+          options.revision() === currentRevision && Object.hasOwn(activeUser.workspaceRoles, workspace.id) &&
+          JSON.stringify(activeUser.workspaceRoles[workspace.id]) === currentRoles
         const headers = forwardHeaders(request)
-        headers.set("authorization", "Bearer " + bearer)
         const body = ["GET", "HEAD"].includes(request.method) ? undefined : await boundedBytes(request, 1_048_576)
         if (body === null) return denied(413)
-        const writing = !["GET", "HEAD"].includes(request.method)
-        if (session.expires <= Date.now() || serverState.sessions.get(session.id) !== session ||
-            session.userId !== activeUser.id || session.workspaceId !== workspace.id ||
-            options.revision() !== currentRevision ||
-            (writing && (request.headers.get("x-norn-revision") !== currentRevision || request.headers.get("x-norn-session") !== session.pin)) ||
-            (!writing && pinned && (request.headers.get("x-norn-revision") !== currentRevision || request.headers.get("x-norn-session") !== session.pin)))
-          return json({ status: "stale" }, 409)
-        const latestUser = userById.get(session.userId)
-        const latestRoles = latestUser?.workspaceRoles[workspace.id]
-        if (!latestUser || latestUser !== activeUser || !Array.isArray(latestRoles) || !latestRoles.length) return denied(403)
-        const latestBearer = signJwt(privateKey, issuer, workspace, latestUser, latestRoles, tokenLifetime)
+        if (!stillCurrent()) return json({ status: "stale" }, 409)
+        const latestBearer = signJwt(privateKey, issuer, workspace, activeUser, userRoles, tokenLifetime)
         headers.set("authorization", "Bearer " + latestBearer)
         const response = await fetch(cell.origin + endpoint + url.search, {
           method: request.method,
@@ -404,6 +413,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           signal: AbortSignal.timeout(10_000),
         }).catch(() => null)
         if (!response) return json({ status: "unavailable" }, 503)
+        if (!stillCurrent()) {
+          await response.body?.cancel()
+          return json({ status: "stale" }, 409)
+        }
         const resultHeaders = new Headers(response.headers)
         resultHeaders.set("cache-control", "no-store")
         resultHeaders.delete("set-cookie")
@@ -414,12 +427,14 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (request.method !== "GET" && request.method !== "HEAD") return denied(405)
       const found = await fileBody(path, assets)
       const extension = /(?:^|\/)[^/]+\.[A-Za-z0-9]{2,8}$/.test(path)
-      const fallback = path === "/" || (found === null && (!extension || path === "/operations" || path.startsWith("/operations/") && !extension))
+      const fallback = path === "/" || (found === null && !extension && /^\/operations(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))
       const body = found ?? (fallback ? await fileBody("/", assets) : null)
       if (!body) return denied(404)
       const ext = fallback ? "html" : path.slice(path.lastIndexOf(".") + 1).toLowerCase()
       const type = ({ html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", mjs: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", woff2: "font/woff2", ttf: "font/ttf", wasm: "application/wasm", json: "application/json" } as Record<string, string>)[ext] ?? "application/octet-stream"
-      return new Response(request.method === "HEAD" ? null : body, { headers: { "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "cross-origin-resource-policy": "same-origin", "cache-control": ext === "html" ? "no-store" : "private, max-age=3600", "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" } })
+      const scheme = ext === "html" ? /<script data-exact-scheme>([^<]*)<\/script>/.exec(body.toString("utf8"))?.[1] : ""
+      const schemeHash = scheme ? " 'sha256-" + createHash("sha256").update(scheme).digest("base64") + "'" : ""
+      return new Response(request.method === "HEAD" ? null : body, { headers: { "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "cross-origin-resource-policy": "same-origin", "cache-control": ext === "html" ? "no-store" : "private, max-age=3600", "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'" + schemeHash + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" } })
     },
   })
 

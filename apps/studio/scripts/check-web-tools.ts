@@ -85,7 +85,7 @@ export async function checkBrowserTools(page:Page,pack:boolean) {
     return !!context && !(await context.getTools()).some(t => t.name === "norn_type_detail")
   })
   if (!pack) return
-  const source = readFileSync(join(import.meta.dir,"../exact/receivables.screen.ts"),"utf8")
+  const source = readFileSync(join(import.meta.dir,"../exact/orders.screen.ts"),"utf8")
   const proposal = await invoke(page,"norn_preview_page",{source,revision:0})
   assert.equal(proposal.ok,true,valueText(proposal))
   assert.match(valueText(proposal.value),/dashboard-receivables/)

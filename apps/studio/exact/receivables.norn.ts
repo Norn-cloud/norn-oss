@@ -14,6 +14,8 @@ const Principal = T.text({ maxBytes: 256 })
 const AmountMinor = T.int({ lo: 0, hi: 10000000000 })
 const PositiveMinor = T.int({ lo: 1, hi: 10000000000 })
 const Currency = T.currency()
+const SourceVersion = T.int({ lo: 1, hi: 999999999 })
+const Selection = T.int({ lo: 0, hi: 1000000000 })
 
 export const Receivable = Norn.object(receivables, {
   name: "Receivable",
@@ -31,6 +33,7 @@ export const Receivable = Norn.object(receivables, {
     status: T.enum(["open", "part_paid", "paid"]),
     last_credit_code: Reference,
     last_applied_by: Principal,
+    selection: Selection,
     selected_credit_code: Reference,
     selected_credit_by: Principal,
     selected_credit_at: T.instant(),
@@ -62,7 +65,7 @@ export const BankCredit = Norn.object(receivables, {
     credit_code: Reference,
     source_system: Reference,
     source_ref: Reference,
-    source_version: Reference,
+    source_version: SourceVersion,
     digest: T.text({ maxBytes: 128 }),
     order_ref: Reference,
     customer: Reference,
@@ -91,7 +94,7 @@ export const CreditSource = Norn.object(receivables, {
     source_system: Reference,
     source_ref: Reference,
     current_credit_code: Reference,
-    current_version: Reference,
+    current_version: SourceVersion,
   },
   links: { credit: T.link(BankCredit, "one") },
   unique: [["source_system", "source_ref"]],
@@ -110,6 +113,9 @@ export const EvidenceRequest = Norn.object(receivables, {
     account_ref: Reference,
     currency: Currency,
     status: T.enum(["open", "resolved"]),
+    resolved_by: Principal,
+    resolved_at: T.instant(),
+    resolved_reference: Reference,
   },
   unique: [["request_code"]],
 })
@@ -123,7 +129,7 @@ export const AllocationProposal = Norn.object(receivables, {
     credit_code: Reference,
     source_system: Reference,
     source_ref: Reference,
-    source_version: Reference,
+    source_version: SourceVersion,
     source_digest: T.text({ maxBytes: 128 }),
     amount_minor: PositiveMinor,
     definition_version: Reference,
@@ -139,6 +145,7 @@ export const AllocationProposal = Norn.object(receivables, {
     order_reported_minor: AmountMinor,
     order_report_reference: Reference,
     order_report_code: Reference,
+    order_selection: Selection,
   },
   links: {
     receivable: T.link(Receivable, "one"),
@@ -183,6 +190,7 @@ export const openReceivable = Norn.action(receivables, {
       status: "open",
       last_credit_code: "",
       last_applied_by: "",
+      selection: 0,
       selected_credit_code: "",
       selected_credit_by: "",
       selected_credit_at: ctx.now,
@@ -230,6 +238,9 @@ export const requestEvidence = Norn.action(receivables, {
       requested_by: ctx.actor.id,
       requested_at: ctx.now,
       reason: ctx.input.reason,
+      resolved_by: "",
+      resolved_at: ctx.now,
+      resolved_reference: "",
       customer: ctx.receivable.customer,
       account_ref: ctx.receivable.account_ref,
       currency: ctx.receivable.currency,
@@ -248,7 +259,9 @@ export const resolveEvidenceRequest = Norn.action(receivables, {
       Norn.refuseIf(E.or(ctx.credit.order_ref !== ctx.request.order_ref, E.or(ctx.credit.customer !== ctx.request.customer, E.or(ctx.credit.account_ref !== ctx.request.account_ref, E.or(ctx.credit.currency !== ctx.request.currency, E.or(ctx.credit.direction !== "credit", ctx.credit.status !== "current"))))), NotEligible),
       Norn.refuseIf(E.or(ctx.source.current_credit_code !== ctx.credit.credit_code, E.or(ctx.source.current_version !== ctx.credit.source_version, ctx.source.credit.credit_code !== ctx.credit.credit_code)), NotCurrentCredit),
     ],
-    write: { request: { status: "resolved" } },
+    write: { request: {
+      status: "resolved", resolved_by: ctx.actor.id, resolved_at: ctx.now, resolved_reference: ctx.credit.source_ref,
+    } },
   }),
 })
 
@@ -259,7 +272,7 @@ export const recordCredit = Norn.action(receivables, {
     credit_code: Reference,
     source_system: Reference,
     source_ref: Reference,
-    source_version: Reference,
+    source_version: SourceVersion,
     digest: T.text({ maxBytes: 128 }),
     order_ref: Reference,
     customer: Reference,
@@ -273,7 +286,10 @@ export const recordCredit = Norn.action(receivables, {
   refusal: [MissingReference, NotEligible],
   decide: ctx => ({
     refuse: [
-      Norn.refuseIf(E.or(E.eq(E.len(ctx.input.credit_code), 0), E.or(E.eq(E.len(ctx.input.source_system), 0), E.or(E.eq(E.len(ctx.input.source_ref), 0), E.or(E.eq(E.len(ctx.input.source_version), 0), E.or(E.eq(E.len(ctx.input.digest), 0), E.or(E.eq(E.len(ctx.input.order_ref), 0), E.or(E.eq(E.len(ctx.input.customer), 0), E.eq(E.len(ctx.input.account_ref), 0)))))))), MissingReference),
+      Norn.refuseIf(E.eq(E.len(ctx.input.credit_code), 0) || E.eq(E.len(ctx.input.digest), 0), MissingReference),
+      Norn.refuseIf(E.eq(E.len(ctx.input.source_system), 0) || E.eq(E.len(ctx.input.source_ref), 0), MissingReference),
+      Norn.refuseIf(E.eq(E.len(ctx.input.order_ref), 0) || E.eq(E.len(ctx.input.customer), 0) ||
+        E.eq(E.len(ctx.input.account_ref), 0), MissingReference),
       Norn.refuseIf(ctx.input.observed_at > ctx.now, NotEligible),
       Norn.refuseIf(E.gt(ctx.input.booking_date, ctx.today), NotEligible),
     ],
@@ -318,7 +334,7 @@ export const correctCredit = Norn.action(receivables, {
   produces: { corrected: BankCredit },
   input: {
     credit_code: Reference,
-    source_version: Reference,
+    source_version: SourceVersion,
     digest: T.text({ maxBytes: 128 }),
     direction: BankCredit.properties.direction,
     amount_minor: PositiveMinor,
@@ -328,12 +344,14 @@ export const correctCredit = Norn.action(receivables, {
   refusal: [MissingReference, NotCurrentCredit, NotEligible, CreditUsed],
   decide: ctx => ({
     refuse: [
+      Norn.refuseIf(ctx.credit.status === "allocated", CreditUsed),
       Norn.refuseIf(ctx.credit.status !== "current" || ctx.source.current_credit_code !== ctx.credit.credit_code || ctx.source.current_version !== ctx.credit.source_version || ctx.source.credit.credit_code !== ctx.credit.credit_code, NotCurrentCredit),
       Norn.refuseIf(ctx.source.source_system !== ctx.credit.source_system || ctx.source.source_ref !== ctx.credit.source_ref, NotCurrentCredit),
       Norn.refuseIf(ctx.credit.order_ref !== ctx.receivable.order_ref, NotEligible),
       Norn.refuseIf(ctx.input.observed_at > ctx.now, NotCurrentCredit),
-      Norn.refuseIf(E.or(E.eq(E.len(ctx.input.credit_code), 0), E.or(E.eq(E.len(ctx.input.source_version), 0), E.eq(E.len(ctx.input.digest), 0))), MissingReference),
-      Norn.refuseIf(ctx.credit.status === "allocated", CreditUsed),
+      Norn.refuseIf(ctx.input.booking_date > ctx.today, NotEligible),
+      Norn.refuseIf(E.eq(E.len(ctx.input.credit_code), 0) || E.eq(E.len(ctx.input.digest), 0), MissingReference),
+      Norn.refuseIf(ctx.input.source_version <= ctx.source.current_version, NotCurrentCredit),
     ],
     write: {
       receivable: { selected_credit_code: E.if(E.eq(ctx.receivable.selected_credit_code, ctx.credit.credit_code), "", ctx.receivable.selected_credit_code) },
@@ -384,8 +402,10 @@ export const chooseCredit = Norn.action(receivables, {
       Norn.refuseIf(ctx.credit.currency !== ctx.receivable.currency, NotEligible),
       Norn.refuseIf(ctx.credit.direction !== "credit", NotEligible),
       Norn.refuseIf(ctx.credit.amount_minor > ctx.receivable.amount_minor - ctx.receivable.received_minor, NotEligible),
+      Norn.refuseIf(ctx.credit.amount_minor > ctx.receivable.reported_minor - ctx.receivable.received_minor, NotEligible),
     ],
     write: { receivable: {
+      selection: ctx.receivable.selection + 1,
       selected_credit_code: ctx.credit.credit_code,
       selected_credit_by: ctx.actor.id,
       selected_credit_at: ctx.now,
@@ -409,6 +429,7 @@ export const proposeAllocation = Norn.action(receivables, {
       Norn.refuseIf(ctx.source.source_system !== ctx.credit.source_system, NotCurrentCredit),
       Norn.refuseIf(ctx.source.source_ref !== ctx.credit.source_ref, NotCurrentCredit),
       Norn.refuseIf(ctx.receivable.selected_credit_code !== ctx.credit.credit_code, NotEligible),
+      Norn.refuseIf(ctx.input.amount_minor > ctx.receivable.reported_minor - ctx.receivable.received_minor, NotEligible),
       Norn.refuseIf(E.or(ctx.credit.direction !== "credit", E.or(ctx.credit.order_ref !== ctx.receivable.order_ref, E.or(ctx.credit.customer !== ctx.receivable.customer, E.or(ctx.credit.account_ref !== ctx.receivable.account_ref, E.or(ctx.credit.currency !== ctx.receivable.currency, E.or(ctx.input.amount_minor !== ctx.credit.amount_minor, E.or(ctx.input.amount_minor > ctx.receivable.amount_minor - ctx.receivable.received_minor, E.or(ctx.input.expires_on < ctx.today, E.eq(E.len(ctx.credit.source_ref), 0))))))))), NotEligible),
     ],
     write: { proposal: {
@@ -433,6 +454,7 @@ export const proposeAllocation = Norn.action(receivables, {
       order_reported_minor: ctx.receivable.reported_minor,
       order_report_reference: ctx.receivable.report_reference,
       order_report_code: ctx.receivable.report_code,
+      order_selection: ctx.receivable.selection,
       receivable: ctx.receivable,
       source: ctx.source,
       credit: ctx.credit,
@@ -449,6 +471,12 @@ export const decideAllocation = Norn.action(receivables, {
     refuse: [
       Norn.refuseIf(ctx.proposal.status !== "pending", AlreadyDecided),
       Norn.refuseIf(ctx.proposal.definition_version !== ReceivablesVersion, NotCurrentCredit),
+      Norn.refuseIf(ctx.proposal.order_amount_minor !== ctx.receivable.amount_minor, NotCurrentCredit),
+      Norn.refuseIf(ctx.proposal.order_received_minor !== ctx.receivable.received_minor, NotCurrentCredit),
+      Norn.refuseIf(ctx.proposal.order_reported_minor !== ctx.receivable.reported_minor, NotCurrentCredit),
+      Norn.refuseIf(ctx.proposal.order_report_reference !== ctx.receivable.report_reference, NotCurrentCredit),
+      Norn.refuseIf(ctx.proposal.order_report_code !== ctx.receivable.report_code, NotCurrentCredit),
+      Norn.refuseIf(ctx.proposal.order_selection !== ctx.receivable.selection, NotCurrentCredit),
       Norn.refuseIf(ctx.actor.id === ctx.proposal.requested_by, SelfReview),
       Norn.refuseIf(E.eq(E.len(ctx.input.reason), 0), MissingReference),
       Norn.refuseIf(ctx.proposal.expires_on < ctx.today, ProposalExpired),
@@ -482,10 +510,16 @@ export const applyAllocation = Norn.action(receivables, {
     refuse: [
       Norn.refuseIf(E.or(ctx.proposal.status !== "approved", E.or(ctx.proposal.reviewer === "", ctx.proposal.reviewer === ctx.proposal.requested_by)), NotApproved),
       Norn.refuseIf(ctx.proposal.definition_version !== ReceivablesVersion, NotApproved),
+      Norn.refuseIf(ctx.credit.status === "allocated", CreditUsed),
       Norn.refuseIf(ctx.receivable.selected_credit_code !== ctx.credit.credit_code, NotApproved),
       Norn.refuseIf(ctx.actor.id !== ctx.proposal.requested_by, NotApproved),
       Norn.refuseIf(ctx.proposal.order_ref !== ctx.receivable.order_ref, NotApproved),
-      Norn.refuseIf(E.or(ctx.proposal.order_amount_minor !== ctx.receivable.amount_minor, E.or(ctx.proposal.order_received_minor !== ctx.receivable.received_minor, E.or(ctx.proposal.order_reported_minor !== ctx.receivable.reported_minor, E.or(ctx.proposal.order_report_reference !== ctx.receivable.report_reference, ctx.proposal.order_report_code !== ctx.receivable.report_code)))), NotApproved),
+      Norn.refuseIf(ctx.proposal.order_amount_minor !== ctx.receivable.amount_minor, NotApproved),
+      Norn.refuseIf(ctx.proposal.order_received_minor !== ctx.receivable.received_minor, NotApproved),
+      Norn.refuseIf(ctx.proposal.order_reported_minor !== ctx.receivable.reported_minor, NotApproved),
+      Norn.refuseIf(ctx.proposal.order_report_reference !== ctx.receivable.report_reference, NotApproved),
+      Norn.refuseIf(ctx.proposal.order_report_code !== ctx.receivable.report_code, NotApproved),
+      Norn.refuseIf(ctx.proposal.order_selection !== ctx.receivable.selection, NotApproved),
       Norn.refuseIf(ctx.proposal.expires_on < ctx.today, ProposalExpired),
       Norn.refuseIf(ctx.credit.credit_code !== ctx.proposal.credit_code, NotCurrentCredit),
       Norn.refuseIf(ctx.credit.source_system !== ctx.proposal.source_system, NotCurrentCredit),
@@ -499,8 +533,6 @@ export const applyAllocation = Norn.action(receivables, {
       Norn.refuseIf(ctx.source.current_credit_code !== ctx.credit.credit_code, NotCurrentCredit),
       Norn.refuseIf(ctx.source.credit.credit_code !== ctx.credit.credit_code, NotCurrentCredit),
       Norn.refuseIf(ctx.credit.direction !== "credit" || E.or(ctx.credit.order_ref !== ctx.receivable.order_ref, E.or(ctx.credit.customer !== ctx.receivable.customer, E.or(ctx.credit.account_ref !== ctx.receivable.account_ref, E.or(ctx.credit.currency !== ctx.receivable.currency, E.or(ctx.credit.digest !== ctx.proposal.source_digest, E.or(ctx.credit.source_version !== ctx.proposal.source_version, E.or(ctx.credit.amount_minor !== ctx.proposal.amount_minor, ctx.proposal.amount_minor > ctx.receivable.amount_minor - ctx.receivable.received_minor))))))), NotEligible),
-      Norn.refuseIf(E.or(ctx.proposal.order_amount_minor !== ctx.receivable.amount_minor, E.or(ctx.proposal.order_received_minor !== ctx.receivable.received_minor, E.or(ctx.proposal.order_reported_minor !== ctx.receivable.reported_minor, E.or(ctx.proposal.order_report_reference !== ctx.receivable.report_reference, ctx.proposal.order_report_code !== ctx.receivable.report_code)))), NotEligible),
-      Norn.refuseIf(ctx.credit.status === "allocated", CreditUsed),
     ],
     write: {
       receivable: {

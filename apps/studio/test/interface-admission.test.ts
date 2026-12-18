@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { workspaceNavigation } from "../exact/navigation.ts"
 import { admitShell, renderRoutes, shellDefinition } from "../scripts/shell-admission.ts"
 import { admitInterface } from "../scripts/interface-admission.ts"
-import { admission, uiPack } from "../scripts/screen-admission.ts"
+import { admission, load, uiPack } from "../scripts/screen-admission.ts"
 
 const dir = join(import.meta.dir,"../exact")
 const template = readFileSync(join(dir,"app.contract"),"utf8")
@@ -13,7 +13,7 @@ const template = readFileSync(join(dir,"app.contract"),"utf8")
 test("the complete pack admits together and the renderer covers every mounted page and operation", () => {
   const ui = admitInterface(dir)
   const policy = admission(dir)
-  const total = Object.values(ui.evidence).reduce((n,section) => n + section.laws.total,policy.laws.total)
+  const total = Object.values(ui.evidence).reduce((n,section) => n + section.laws.total,policy.laws.total + load(dir,"work-page").laws.total)
   expect(policy.pack.laws.total).toBe(total)
   expect(policy.pack.laws.byEnforcement.enforced).toBe(total)
   expect(ui.contract).not.toMatch(/@(route|panel|space)\./)

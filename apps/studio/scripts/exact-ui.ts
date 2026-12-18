@@ -1,6 +1,8 @@
 import { benchmark, sampleWindow } from "./exact-benchmark.ts"
 import { admitInterface } from "./interface-admission.ts"
 import { admission, hash } from "./screen-admission.ts"
+import { adapters } from "../exact/operations.ts"
+import { admitWorkPage } from "./work-admission.ts"
 import { draftStep, historyLimit, lastRevision, revisionStep, screenLimit } from "./screen-state.ts"
 import { exploreScreens } from "./explore-screens.ts"
 import { checkScreenChanges } from "./check-screen-changes.ts"
@@ -569,6 +571,12 @@ function verifyOverview() {
   return overview.map(({id,title,accent,blocks}) => policy().check(screen(id,title,accent,...blocks)))
 }
 
+function checkPage(file: string) {
+  const code = loadSource(file)
+  const adapter = adapters.find(a => basename(file) === a.id + ".screen.ts")
+  return adapter ? admitWorkPage(definitions,adapter,code) : policy().check(compileSource(code))
+}
+
 function main([cmd, file, db, rev, ...extra]: string[]) {
   if (!extra.length && file) {
     if (cmd === "seed-orders" && !db) return provisionOrders(file)
@@ -583,12 +591,12 @@ function main([cmd, file, db, rev, ...extra]: string[]) {
       })
     }
     if (cmd === "check" && !db) {
-      const {projection,...admission} = policy().check(compileSource(loadSource(file)))
+      const {projection,...admission} = checkPage(file)
       return {...projection,admission}
     }
     if (cmd === "verify" && !db) {
       const examples = readdirSync(definitions).filter(f => f.endsWith(".screen.ts")).sort()
-        .map(f => policy().check(compileSource(loadSource(join(definitions,f)))))
+        .map(f => checkPage(join(definitions,f)))
       const saved = catalog(file)
       try {
         return {pack:policy().pack, interface:admitInterface(definitions,policy().limits).evidence, laws:policy().laws, lifecycle:exploreScreens(), native:checkScreenChanges(definitions), builtins:verifyOverview(), examples, saved:saved.verify()}

@@ -7,6 +7,7 @@ function context(actor: string, roles: string[], rows: Record<string, CellRow[]>
     actor,
     roles,
     practice: false,
+    assignees: [{ id: "cashier", name: "Cashier" }],
     read: async objectType => rows[objectType] ?? [],
   }
 }
@@ -59,6 +60,7 @@ describe("cash count work adapter", () => {
     const rows = { "treasury.CashAccount": [{ ...account("open"), revealable: ["expected_balance"] }] }
     const assigned = await cashCount.load(context("cashier", ["cashier"], rows))
     expect(assigned.rows[0]?.reveals).toBeUndefined()
+    expect(assigned.rows[0]?.attention).toBe(true)
     expect(assigned.rows[0]?.offers[0]?.action).toBe("treasury.submit_count")
     expect(assigned.rows[0]?.offers[0]?.command("995.5")).toEqual({
       action: "treasury.submit_count",
@@ -87,7 +89,7 @@ describe("cash count work adapter", () => {
       "treasury.CashAccount": [{ ...account("counted"), values: { ...account("counted").values, expected_balance: "1000.00" } }],
       "treasury.CashCount": [count(true)],
     }))
-    expect(revealed.rows[0]?.facts).toContainEqual({ label: "Variance", value: "$-5.00" })
+    expect(revealed.rows[0]?.facts).toContainEqual({ label: "Variance", value: "-$5.00" })
     expect(revealed.rows[0]?.offers[0]?.action).toBe("treasury.reconcile_count")
     expect(revealed.rows[0]?.offers[0]?.command("")).toEqual({
       action: "treasury.reconcile_count",

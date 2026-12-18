@@ -67,29 +67,47 @@ export async function purchasingRead(get: (path: string) => Promise<string>, sco
 type Send = (path: string, init: RequestInit) => Promise<Response>
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
 
-export async function installedAction(send: Send, action: string, ids: Record<string, string>,
+function actionRequest(action: string, ids: Record<string, string>,
   input: Record<string, string | number | boolean>, idempotencyKey: string) {
   if (!/^[a-zA-Z][\w.-]*$/.test(action) || !idempotencyKey || !Object.keys(ids).length) throw Error("Invalid action binding")
   const path = "/v2/actions/" + encodeURIComponent(action)
   const init: RequestInit = { method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",
     headers: { "content-type": "application/json" }, body: JSON.stringify({ ids, input, idempotencyKey }) }
-  for (const verb of ["/preflight", ""]) {
-    const response = await send(path + verb, init)
-    const result: unknown = await response.json()
-    if (!object(result)) throw Error("Unknown result")
-    const reason = result.ok === false ? result.refusal : !response.ok ? result : null
-    if (object(reason) && typeof reason.code === "string" && reason.code) {
-      if (reason.code === "action.receipt_unavailable") return { kind: "unknown" as const, code: reason.code }
-      if (verb && reason.code === "commit.v2.replayed") continue
-      return { kind: "refused" as const, code: reason.code }
-    }
-    if (!response.ok || result.ok !== true) throw Error("No decision")
-    if (verb) continue
-    if (!object(result.output) || typeof result.receiptHash !== "string" ||
-        !/^sha256:[a-f0-9]{64}$/.test(result.receiptHash)) throw Error("Missing receipt")
-    return { kind: "committed" as const, receipt: result.receiptHash, output: result.output, snapshot: () => send(path + "/snapshot", init) }
+  return { path, init }
+}
+
+async function actionReply(response: Response) {
+  const result: unknown = await response.json()
+  if (!object(result)) throw Error("Unknown result")
+  const reason = result.ok === false ? result.refusal : !response.ok ? result : null
+  if (object(reason) && typeof reason.code === "string" && reason.code) {
+    if (reason.code === "action.receipt_unavailable") return { kind: "unknown" as const, code: reason.code }
+    return { kind: "refused" as const, code: reason.code }
   }
-  throw Error("No commit attempted")
+  if (!response.ok || result.ok !== true) throw Error("No decision")
+  return { kind: "ok" as const, result }
+}
+
+export async function preflightAction(send: Send, action: string, ids: Record<string, string>,
+  input: Record<string, string | number | boolean>, idempotencyKey: string) {
+  const { path, init } = actionRequest(action, ids, input, idempotencyKey)
+  const result = await actionReply(await send(path + "/preflight", init))
+  if (result.kind === "ok") return { kind: "ready" as const, replay: false }
+  if (result.kind === "refused" && result.code === "commit.v2.replayed") return { kind: "ready" as const, replay: true }
+  return result
+}
+
+export async function installedAction(send: Send, action: string, ids: Record<string, string>,
+  input: Record<string, string | number | boolean>, idempotencyKey: string) {
+  const check = await preflightAction(send, action, ids, input, idempotencyKey)
+  if (check.kind !== "ready") return check
+  const { path, init } = actionRequest(action, ids, input, idempotencyKey)
+  const reply = await actionReply(await send(path, init))
+  if (reply.kind !== "ok") return reply
+  const { result } = reply
+  if (!object(result.output) || typeof result.receiptHash !== "string" ||
+      !/^sha256:[a-f0-9]{64}$/.test(result.receiptHash)) throw Error("Missing receipt")
+  return { kind: "committed" as const, receipt: result.receiptHash, output: result.output, snapshot: () => send(path + "/snapshot", init) }
 }
 
 export async function openDrawer(send: Send, drawer: string, currency: string) {

@@ -1,0 +1,139 @@
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { delimiter, dirname, join, relative, resolve, sep } from "node:path"
+import { runOperationsHost, type OperationsHostUser } from "./operations-host.ts"
+import { openReleases } from "./operations-release.ts"
+import { adapters } from "../exact/operations.ts"
+import { modules } from "./work-admission.ts"
+import { load } from "./screen-admission.ts"
+
+const root = dirname(realpathSync(process.argv[1]!))
+const dir = join(root,"definitions")
+const assets = join(root,"web")
+const print = (value: unknown) => console.log(JSON.stringify(value,null,2))
+const usage = [
+  "bun operations.js demo DATA",
+  "bun operations.js serve DATA",
+  "bun operations.js inspect DATA",
+  "bun operations.js preview DATA APP FILE",
+  "bun operations.js publish DATA APP FILE DIGEST REVISION HASH",
+  "bun operations.js history DATA",
+  "bun operations.js preview-rollback DATA REVISION",
+  "bun operations.js rollback DATA REVISION DIGEST CURRENT_REVISION HASH",
+].join("\n")
+
+type WorkspaceSpec = { id: string; name: string; environmentId: string; practice: boolean; apps: string[] }
+type Config = { users: OperationsHostUser[]; workspaces: WorkspaceSpec[] }
+
+function sample(): Config {
+  const members: [string,string,string[]][] = [
+    ["sam","Sam",["collector","cashier"]],
+    ["kim","Kim",["reviewer","supervisor"]],
+  ]
+  return {
+    users: members.map(([id,name,roles]) => ({ id, name, email: id + "@example.org",
+      workspaceRoles: { practice: roles, connected: roles } })),
+    workspaces: [
+      { id: "practice", name: "Beacon Foods", environmentId: "local", practice: true, apps: adapters.map(a => a.id) },
+      { id: "connected", name: "My workspace", environmentId: "local", practice: false, apps: adapters.map(a => a.id) },
+    ],
+  }
+}
+
+function checkedConfig(file: string) {
+  if (!existsSync(file)) throw Error("Provide DATA/workspaces.json with named users, roles and app sources. Use demo for a separate local example.")
+  const stat = lstatSync(file)
+  if (!stat.isFile() || stat.size > 1048576) throw Error("Expected a small workspace configuration file")
+  const config: Config = JSON.parse(readFileSync(file,"utf8"))
+  if (!Array.isArray(config.workspaces) || !Array.isArray(config.users) || !config.users.length ||
+      !config.workspaces.length || config.workspaces.length > 12) throw Error("Missing users or workspaces")
+  const workspaces = config.workspaces.map(({id,name,environmentId,practice,apps}) => {
+    if (!Array.isArray(apps) || !apps.length || apps.length !== new Set(apps).size) throw Error("Choose the apps for each workspace")
+    const enabled = apps.map(app => {
+      const adapter = adapters.find(a => a.id === app)
+      if (!adapter || !Object.hasOwn(modules,app)) throw Error("Missing app source")
+      return adapter
+    })
+    for (const user of config.users) {
+      const roles = Object.hasOwn(user.workspaceRoles,id) ? user.workspaceRoles[id] : undefined
+      if (roles && (!Array.isArray(roles) || !roles.length || !roles.every(role => enabled.some(a => a.roles.includes(role)))))
+        throw Error("An assigned role has no matching application in " + name)
+      if (roles?.includes("cashier") && roles.includes("supervisor"))
+        throw Error("Assign cashier and supervisor to different people in " + name)
+    }
+    for (const app of enabled) {
+      const identities = app.roles.map(role => config.users.filter(user => Object.hasOwn(user.workspaceRoles,id) && user.workspaceRoles[id]?.includes(role)).map(u => u.id))
+      if (identities.some(group => !group.length) || new Set(identities.flat()).size < 2)
+        throw Error(name + " needs separate users with these roles — " + app.roles.join(", "))
+    }
+    const sourcePaths = Object.fromEntries(enabled.map(a => [a.namespace,join(dir,modules[a.id]!.file + ".norn.ts")]))
+    return { id,name,environmentId,practice,apps,sourcePaths }
+  })
+  return { users: config.users,workspaces }
+}
+
+function source(path: string) {
+  const stat = lstatSync(path)
+  if (!stat.isFile() || stat.size > 16384) throw Error("Expected a page declaration up to 16 KiB")
+  return readFileSync(path,"utf8")
+}
+
+async function main([command, data, ...args]: string[]) {
+  if (!command || command === "help" || command === "--help") return console.log(usage)
+  const count = new Map([["demo",0],["serve",0],["inspect",0],["preview",2],["publish",5],
+    ["history",0],["preview-rollback",1],["rollback",4]])
+  if (!data || count.get(command) !== args.length) throw Error(usage)
+  const binary = join(root,"bin","norn")
+  if (!existsSync(binary) || !lstatSync(binary).isFile()) throw Error("Missing packaged Norn CLI")
+  process.env.PATH = dirname(binary) + delimiter + (process.env.PATH ?? "")
+  if (Bun.which("norn",{ PATH: process.env.PATH }) !== binary) throw Error("The packaged Norn CLI is not executable")
+  if (!existsSync(join(assets,"index.html")) || !existsSync(join(dir,"studio-ui","norn.json")))
+    throw Error("Missing Studio assets or interface definitions")
+  const home = resolve(data)
+  if (home === root || !relative(root,home).startsWith(".." + sep) || home === dirname(home))
+    throw Error("Choose a private data directory outside the package")
+  if (!existsSync(home)) {
+    if (command !== "demo") throw Error("Create the private data directory and provide workspaces.json first")
+    mkdirSync(home,{ recursive: true, mode: 0o700 })
+  }
+  if (realpathSync(home) !== home || !lstatSync(home).isDirectory() || (lstatSync(home).mode & 0o077))
+    throw Error("Use a private directory with mode 0700 and no symbolic links")
+  const configuration = join(home,"workspaces.json")
+  if (command === "demo" && !existsSync(configuration)) {
+    writeFileSync(configuration,JSON.stringify(sample(),null,2) + "\n",{ mode: 0o600, flag: "wx" })
+    chmodSync(configuration,0o600)
+  }
+  const { users,workspaces } = checkedConfig(configuration)
+  const policy = load(dir,"pack")
+  const releases = openReleases(home,dir,adapters)
+  const [a,b,c,d,e] = args as [string,string,string,string,string]
+  try {
+    if (command === "preview") return print(releases.preview(a,source(b)))
+    if (command === "publish") return print(releases.publish(a,source(b),c,d,e))
+    if (command === "history") return print(releases.history())
+    if (command === "preview-rollback") return print(releases.previewRollback(a))
+    if (command === "rollback") return print(releases.rollback(a,b,c,d))
+    if (command === "inspect") return print({ ...releases.snapshot(), interface: policy.receipt,
+      workspaces: workspaces.map(({id,apps,environmentId,practice}) => ({id,apps,environmentId,practice})) })
+    const host = await runOperationsHost({
+      home,assets,binary,users,workspaces,revision: releases.revision,
+      pages: workspaceId => {
+        const workspace = workspaces.find(w => w.id === workspaceId)
+        const pages = releases.pages()
+        return adapters.filter(a => workspace?.apps.includes(a.id)).map(a => pages.find(p => p.id === a.id)!)
+      },
+      onOtp: ({email,code}) => console.error("Sign-in code for " + email + " · " + code + " · expires in five minutes"),
+    })
+    console.log("Norn Operations · " + host.url + " · revision " + host.revision)
+    console.log("Sign-in codes appear in this terminal. Keep it private.")
+    if (command === "demo") console.log("Use sam@example.org for collection and counting. Use kim@example.org in a private window for review.")
+    const stopped = Promise.withResolvers<void>()
+    for (const signal of ["SIGINT","SIGTERM"] as const) process.once(signal, () => stopped.resolve())
+    await stopped.promise
+    await host.close()
+  } finally { releases.close() }
+}
+
+main(process.argv.slice(2)).catch(error => {
+  console.error(error instanceof Error ? error.message : "Could not start Operations")
+  process.exitCode = 1
+})

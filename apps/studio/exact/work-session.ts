@@ -1,0 +1,185 @@
+import { readDocument, member } from "../src/lib/exact.ts"
+import { scopedPath } from "./installed.ts"
+import type { CellRow, WorkAdapter, WorkContext } from "./work-items.ts"
+import type { WorkPage } from "./work-pages.ts"
+import { validatePage } from "./work-pages.ts"
+
+export type Send = (path: string, init: RequestInit) => Promise<Response>
+export const record = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+
+function text(value: unknown): string {
+  if (typeof value !== "string" || !value.trim() || /[\u0000-\u001f\u007f]/.test(value)) throw Error("Invalid workspace")
+  return value
+}
+
+const readOptions: RequestInit = { cache: "no-store", credentials: "same-origin", redirect: "error" }
+const pageSize = 200
+const maxPages = 50
+
+export async function digest(value: unknown) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value))
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
+  return Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("")
+}
+
+export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
+  if (!record(me) || !record(me.user) || !record(me.organization) ||
+      !Array.isArray(me.roles) || !me.roles.length || !Array.isArray(me.operationPages) ||
+      typeof me.practice !== "boolean" || me.operationPages.length > 24) throw Error("No Operations workspace")
+  const org = text(me.organization.id), env = text(me.environmentId), actor = "user:" + text(me.user.id)
+  const roles = me.roles.map(text).sort()
+  const assignees = roles.includes("supervisor") && Array.isArray(me.assignees) ? me.assignees.map(item => {
+    if (!record(item)) throw Error("Invalid workspace member")
+    return { id: "user:" + text(item.id), name: text(item.name) }
+  }) : []
+  const revision = text(me.revision), session = text(me.sessionPin)
+  const pin = JSON.stringify([actor, org, env, roles, revision, session, me.practice])
+  const pages: WorkPage[] = []
+  const ids = new Set<string>()
+  for (const raw of me.operationPages) {
+    const adapter = adapters.find(a => record(raw) && a.id === raw.id)
+    if (!adapter || ids.has(adapter.id)) throw Error("Unknown or duplicate application")
+    const page = validatePage(raw, adapter)
+    if (adapter.roles.some(role => roles.includes(role))) pages.push(page)
+    ids.add(adapter.id)
+  }
+  return { pin, org, env, actor, roles, revision, session, practice: me.practice, pages, assignees }
+}
+
+export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string) {
+  if (!/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type)) throw Error("Invalid object type")
+  const seen = new Set<string>(), cursors = new Set<string>()
+  const rows: CellRow[] = []
+  let after = "", count = 0, approximate = false, incomplete = false
+  for (let page = 0; page < maxPages; page++) {
+    const path = "/v1/objects/" + type + "?limit=" + pageSize + (after ? "&after=" + encodeURIComponent(after) : "")
+    const { document: data, numbers } = readDocument<unknown>(await get(path), "live")
+    if (!record(data) || data.objectType !== type || !Array.isArray(data.records) ||
+        data.records.length > pageSize || !Number.isSafeInteger(data.quarantineCount) ||
+        Number(data.quarantineCount) < 0) throw Error("Invalid record page")
+    if (data.quarantineCount !== 0) incomplete = true
+    if (!page) {
+      if (!record(data.total) || !Number.isSafeInteger(data.total.count) || Number(data.total.count) < 0 ||
+          typeof data.total.approximate !== "boolean") throw Error("Missing record count")
+      count = Number(data.total.count)
+      approximate = data.total.approximate
+    }
+    for (const [index, raw] of data.records.entries()) {
+      if (!record(raw) || raw.objectType !== type || raw.scope !== scope || typeof raw.withheld !== "boolean")
+        throw Error("Record outside collection")
+      const id = text(raw.id)
+      if (seen.has(id)) throw Error("Repeated record")
+      seen.add(id)
+      if (raw.withheld || raw.suppressed) {
+        incomplete = true
+        continue
+      }
+      if (!Number.isSafeInteger(raw.version) || Number(raw.version) < 1 || !record(raw.values) ||
+          !Array.isArray(raw.withheldProperties) || (raw.masked !== undefined && !record(raw.masked)))
+        throw Error("Invalid visible record")
+      const masked = raw.masked ?? {}
+      const withheld = raw.withheldProperties.map(text)
+      if (withheld.length) incomplete = true
+      const hidden = new Set([...withheld, ...Object.keys(masked)])
+      const revealable = Object.entries(masked).flatMap(([key, info]) =>
+        record(info) && info.revealable === true && !withheld.includes(key) ? [key] : [])
+      const values = Object.fromEntries(Object.entries(raw.values).flatMap(([key, value]) => {
+        if (hidden.has(key)) return []
+        const number = numbers.get("/records/" + index + "/values/" + member(key))
+        if (number !== undefined) {
+          if (/^-?(0|[1-9]\d*)$/.test(number) && Number.isSafeInteger(value)) return [[key, value]]
+          if (/^-?(0|[1-9]\d*)\.\d+$/.test(number)) return [[key, number]]
+          throw Error("Unrepresentable number")
+        }
+        return [[key, value]]
+      }))
+      rows.push({ id, version: Number(raw.version), values, revealable,
+        state: typeof values.status === "string" ? values.status : "" })
+    }
+    if (data.next === null) {
+      if (approximate ? seen.size < count : seen.size !== count) throw Error("Incomplete record page")
+      return { rows, incomplete: incomplete || approximate, approximate }
+    }
+    after = text(data.next)
+    if (!data.records.length || cursors.has(after)) throw Error("Invalid page cursor")
+    cursors.add(after)
+  }
+  throw Error("Too many records for this workspace")
+}
+
+const revealed = new Map<string, { until: number; value: string }>()
+const revealKey = (pin: string, type: string, id: string, version: number, property: string) =>
+  JSON.stringify([pin,type,id,version,property])
+
+export async function revealField(work: Awaited<ReturnType<typeof openWork>>, field: import("./work-items.ts").Reveal) {
+  const { active, request, check } = work
+  const { objectType, id, version, property } = field
+  const key = revealKey(active.pin,objectType,id,version,property)
+  const response = await request("/v1/objects/" + encodeURIComponent(objectType) + "/" + encodeURIComponent(id) + "/reveal", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ property, purpose: "Review submitted count", idempotencyKey: crypto.randomUUID() }),
+  })
+  if (!response.ok) throw Error("Reveal unavailable")
+  const { document, numbers } = readDocument<unknown>(await response.text(), "live")
+  const value = numbers.get("/value")
+  const receipt = record(document) && document.receipt
+  if (!record(receipt) || receipt.objectType !== objectType || receipt.id !== id || receipt.version !== version ||
+      receipt.actor !== active.actor || receipt.property !== property || !value || !/^-?\d+(\.\d+)?$/.test(value) ||
+      typeof receipt.receiptHash !== "string") throw Error("Unconfirmed disclosure")
+  await check()
+  for (const [k,v] of revealed) if (v.until < Date.now() || !k.startsWith("[" + JSON.stringify(active.pin) + ",")) revealed.delete(k)
+  if (revealed.size >= 16) revealed.clear()
+  revealed.set(key, { value, until: Date.now() + 120000 })
+  return receipt.receiptHash
+}
+
+export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string) {
+  async function check() {
+    const response = await send("/api/me", readOptions)
+    if (!response.ok) throw Error("Session expired")
+    const active = workSession(await response.json(), adapters)
+    if (expected !== active.pin) throw Error("Workspace changed")
+    return active
+  }
+  const active = await check()
+  const adapter = adapters.find(a => a.id === id)
+  const page = active.pages.find(p => p.id === id)
+  if (!adapter || !page) throw Error("Application unavailable")
+  const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
+  const headers = { "x-norn-session": active.session, "x-norn-revision": active.revision }
+  const request: Send = (path, init) => send("/api/host" + scopedPath(path, query), {
+    ...init, ...readOptions, headers: { ...init.headers, ...headers },
+  })
+  async function read(path: string) {
+    const response = await request(path, {})
+    if (!response.ok) throw Error("Read unavailable")
+    return response.text()
+  }
+  let incomplete = false, hideAt = 0
+  const context: WorkContext = {
+    actor: active.actor, roles: active.roles, practice: active.practice, assignees: active.assignees,
+    read: async type => {
+      if (!type.startsWith(adapter.namespace + ".")) throw Error("Wrong application")
+      const data = await readRows(read, active.org + "/" + active.env, type)
+      incomplete ||= data.incomplete
+      for (const row of data.rows) {
+        row.revealable = row.revealable?.filter(property => {
+          const key = revealKey(active.pin, type, row.id, row.version, property)
+          const fact = revealed.get(key)
+          if (!fact) return true
+          if (fact.until <= Date.now()) {
+            revealed.delete(key)
+            return true
+          }
+          hideAt = Math.min(hideAt || fact.until, fact.until)
+          row.values[property] = fact.value
+          return false
+        })
+      }
+      return data.rows
+    },
+  }
+  return { active, page, adapter, context, check, request, get incomplete() { return incomplete },
+    get hideAfter() { return hideAt ? Math.max(1,hideAt - Date.now()) : 0 } }
+}

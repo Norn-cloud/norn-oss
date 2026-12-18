@@ -2,13 +2,13 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { present } from "../exact/screens.ts"
-import receivables from "../exact/receivables.screen.ts"
+import receivables from "../exact/orders.screen.ts"
 import { catalog, compileSource, pageReview } from "../scripts/exact-ui.ts"
 import { admission } from "../scripts/screen-admission.ts"
 import { admitInterface } from "../scripts/interface-admission.ts"
 
 const dir = join(import.meta.dir,"../exact")
-const input = readFileSync(join(dir,"receivables.screen.ts"),"utf8")
+const input = readFileSync(join(dir,"orders.screen.ts"),"utf8")
 
 test("typed pages lower without executing user code and reproduce the registered plan", () => {
   const page = compileSource(input,true)

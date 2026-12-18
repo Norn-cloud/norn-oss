@@ -10,6 +10,12 @@ const b = "boolean" as const
 const u = "unknown" as const
 
 export const hostBindings: HostBinding[] = [
+  {id:"workQueue",name:"workQueue",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,n,b],surfaces:web},
+  {id:"checkStep",name:"checkStep",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web},
+  {id:"submitStep",name:"submitStep",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web},
+  {id:"showProtected",name:"showProtected",effect:"action",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web},
+  {id:"inspectImport",name:"inspectImport",effect:"read",arity:5,min_arity:5,arguments:[t,t,t,t,b],surfaces:web},
+  {id:"recordImport",name:"recordImport",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,b,t],surfaces:web},
   {id:"ontology",name:"ontology",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:["preview","web"]},
   {id:"workspaceMaps",name:"workspaceMaps",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web},
   {id:"connectorCatalog",name:"connectorCatalog",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:["preview","web","native"]},

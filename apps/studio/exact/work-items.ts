@@ -3,12 +3,14 @@ export type CellRow = {
   version: number
   values: Record<string, unknown>
   state: string
+  revealable?: string[]
 }
 
 export type WorkContext = {
   actor: string
   roles: readonly string[]
   practice: boolean
+  assignees?: readonly { id: string; name: string }[]
   read: (objectType: string) => Promise<CellRow[]>
 }
 
@@ -19,14 +21,20 @@ export type Command = {
 }
 
 export type Offer = {
+  action: string
   id: string
   label: string
   consequence: string
   field?: string
+  choices?: { id: string; name: string }[]
+  repeatable?: boolean
+  recovery?: boolean
   command: (value: string) => Command
 }
 
 export type Fact = { label: string; value: string }
+
+export type Reveal = { label: string; objectType: string; id: string; version: number; property: string }
 
 export type WorkItem = {
   id: string
@@ -39,6 +47,7 @@ export type WorkItem = {
   reason: string
   attention: boolean
   facts: Fact[]
+  reveals?: Reveal[]
   history: Fact[]
   offers: Offer[]
 }
@@ -47,13 +56,17 @@ export type WorkList = {
   rows: WorkItem[]
   metrics: Fact[]
   empty: string
+  importHint?: string
   offers: Offer[]
 }
+
+export type ImportRow = { line: string; label: string; status: string; reason: string; command?: Command }
 
 export type WorkAdapter = {
   id: string
   namespace: string
   roles: readonly string[]
   actions: readonly string[]
+  planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
   load: (context: WorkContext) => Promise<WorkList>
 }

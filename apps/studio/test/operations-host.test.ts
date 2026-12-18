@@ -1,22 +1,20 @@
 import { afterEach, expect, test } from "bun:test"
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
-import { homedir } from "node:os"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runOperationsHost } from "../scripts/operations-host.ts"
 
-const root = join(homedir(), ".cache/agent-scratch/norn-operations-host-tests")
+const root = tmpdir()
 const running: Array<{ close: () => Promise<void> }> = []
 const scratch: string[] = []
 
 afterEach(async () => {
   await Promise.all(running.splice(0).map(host => host.close()))
   await Promise.all(scratch.splice(0).map(path => rm(path, { recursive: true, force: true })))
-  await rm(root, { recursive: true, force: true })
 })
 
 async function setup() {
-  await mkdir(root, { recursive: true })
-  const home = await mkdtemp(join(root, "run-"))
+  const home = await mkdtemp(join(root, "operations-host-"))
   scratch.push(home)
   const assets = join(home, "assets")
   await mkdir(assets)

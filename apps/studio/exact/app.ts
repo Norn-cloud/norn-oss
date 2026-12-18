@@ -1,6 +1,9 @@
 import { connectors, requirements, manage } from "./connectors.ts"
 import { overview as defaultOverview, shell, explorer, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
-import { signIn, signInProfile } from "./dashboard.ts"
+import { signIn } from "./dashboard.ts"
+import { adapters, ordinary, studioIdentity } from "./operations.ts"
+import { loadQueue, prepareStep, submitStep, showProtected, unavailableQueue } from "./work-actions.ts"
+import { importData } from "./work-import.ts"
 import { choice, workspaceNavigation } from "./navigation.ts"
 import { assertHostBinding } from "./bindings.ts"
 import { openDrawer, purchasingRead, scopedPath } from "./installed.ts"
@@ -11,11 +14,11 @@ import { automationCatalog, readAutomationRun, startAutomationRun } from "./auto
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { accountProfile, changeSession, memberships, savedDashboard, workspace } from "./dashboard.ts"
-import type { Result } from "./app.contract.d.ts"
+import type { Result, Storage } from "./app.contract.d.ts"
 
 export const grants = "net.fetch https://studio.example.invalid"
 
-const preview = grants.includes("127.0.0.1")
+const preview = grants.includes("http://127.0.0.1:8765")
 function localScreens() {
   if (!preview) throw Error("Local preview only")
   return fetch("http://127.0.0.1:8765/__norn/screens?stream=1", {
@@ -202,7 +205,18 @@ function send(path: string, init: RequestInit) {
   return fetch((preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid") + path, init)
 }
 
-export function answer(name: string, args: readonly unknown[]) {
+async function importFile(storage: Storage, page: string, pin: string, path: string, contents: string, sample: boolean, approval: string) {
+  if (path) {
+    if (!/^app:\/tmp\/picked\/[A-Za-z0-9._-]+$/.test(path) || path.endsWith("/..") || path.endsWith("/.") || contents || sample)
+      throw Error("Pick one CSV file")
+    const info = await storage.fs.stat(path)
+    if (!info.isFile || info.size > 262144) throw Error("Pick a CSV under 256 KB")
+    contents = new TextDecoder("utf-8", { fatal: true }).decode(await storage.fs.readFile(path))
+  }
+  return importData(send,adapters,page,pin,contents,sample,approval)
+}
+
+export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
   if (name === "ontology" && typeof args[0] === "string") {
     if (preview) {
@@ -224,11 +238,17 @@ export function answer(name: string, args: readonly unknown[]) {
     return requirements(send,args[0],args[1])
   if (!preview && name === "connectorChange" && args.length === 5 && args.every(x => typeof x === "string"))
     return manage(send,...args as [string,string,string,string,string])
+  if (name === "workQueue") return loadQueue(send,adapters,...args as [string,string,string,string,number,boolean]).catch(unavailableQueue)
+  if (name === "checkStep") return prepareStep(send,adapters,...args as [string,string,string,string,string,string])
+  if (name === "submitStep") return submitStep(send,adapters,...args as [string,string,string,string,string,string])
+  if (name === "showProtected") return showProtected(send,adapters,...args as [string,string,string,string,string])
+  if (name === "inspectImport") return importFile(storage,...args as [string,string,string,string,boolean],"")
+  if (name === "recordImport" && args[5]) return importFile(storage,...args as [string,string,string,string,boolean,string])
   if (name === "signIn" && args.length === 2 && !preview) return signIn(send, args[0], args[1])
   if (name === "profile" && args.length === 0) {
-    if (preview) return { name: "", email: "", org: "", pin: "", signedOut: false }
+    if (preview) return { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary }
     if (exactHost() !== "web") throw Error("A Studio web session is required")
-    return signInProfile(send)
+    return studioIdentity(send,grants.includes("fs.read app:/tmp/picked"))
   }
   if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
     return memberships(send, args[0])

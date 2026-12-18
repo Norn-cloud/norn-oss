@@ -1,0 +1,18 @@
+import { Norn } from "@norn/authoring/v2"
+import { CashAccount } from "./cash-desk.norn.ts"
+import { UI } from "./screens.ts"
+
+export default Norn.page({
+  id: "cash-count",
+  title: "Cash count",
+  source: CashAccount,
+  accent: "amber",
+  view: [
+    UI.workQueue(12),
+    UI.interaction("treasury.register_account", "setup", "queue"),
+    UI.interaction("treasury.open_shift", "record", "record"),
+    UI.interaction("treasury.submit_count", "record", "record"),
+    UI.interaction("treasury.reconcile_count", "record", "record"),
+    UI.interaction("treasury.close_shift", "record", "record"),
+  ],
+})
