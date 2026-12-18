@@ -5,6 +5,10 @@ Studio uses Exact contracts for the shell, lists and Ontology. Switch between Ob
 compose registered components and readings. The preview can change these compositions
 without rebuilding. New components, bindings and shell code require a new build.
 
+[Compose a review](REVIEW.md) with the shared source map, search, decisions and
+composer. Use the same controls in an existing Studio screen or stage them in
+a separate Exact app.
+
 In Ontology, Relationships shows links between types. Mappings shows how a source
 field can populate a field on that type. Open a record and choose Lineage to
 inspect a specific value. Mapping definitions alone cannot establish its origin.
