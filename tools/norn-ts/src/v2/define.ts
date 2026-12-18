@@ -132,17 +132,17 @@ export interface ObjectDef<
   readonly links: Links
   readonly lifecycle: Lifecycle<State> | null
   readonly markings: ReadonlyArray<string>
-  readonly extends: ObjectDef | null
+  readonly extends: ObjectRef | null
   readonly unique: ReadonlyArray<ReadonlyArray<string>>
   readonly catalog?: Catalog<Props>
   readonly namingSeries: NamingSeries | null
   readonly ownedRows: Rows
 }
 
-type BaseRows<B> = B extends ObjectDef ? B["ownedRows"] : NoSpecs
-type BaseProps<B> = B extends ObjectDef<string, infer Props> ? Props : NoSpecs
-type BaseLinks<B> = B extends ObjectDef<string, PropertySpecs, infer Links> ? Links : NoSpecs
-type BaseState<B> = B extends ObjectDef<string, PropertySpecs, LinkSpecs, infer State> ? State : never
+type BaseRows<B> = Bound<B> extends ObjectDef ? Bound<B>["ownedRows"] : NoSpecs
+type BaseProps<B> = Bound<B> extends ObjectDef<string, infer Props> ? Props : NoSpecs
+type BaseLinks<B> = Bound<B> extends ObjectDef<string, PropertySpecs, infer Links> ? Links : NoSpecs
+type BaseState<B> = Bound<B> extends ObjectDef<string, PropertySpecs, LinkSpecs, infer State> ? State : never
 type Merged<Base, Own> = Omit<Base, keyof Own> & Own
 
 export interface ObjectBindings {
@@ -482,6 +482,11 @@ export const link = <const Target extends ObjectRef, const C extends Cardinality
 
 const none = <Shape>(): Shape => mint<Shape>(Dict.empty())
 
+const inheritance = ({ extends: ref = null }: { readonly extends?: ObjectRef | null }) => ({
+  ref,
+  base: typeof ref === "object" ? ref : null,
+})
+
 export const Define = {
   domain: <const NS extends string>(spec: Omit<DomainDef<NS>, "kind">): DomainDef<NS> => ({ kind: "domain", ...spec }),
   object: <
@@ -489,7 +494,7 @@ export const Define = {
     const Name extends string,
     const Props extends PropertySpecs,
     const Links extends LinkSpecs = NoSpecs,
-    const Base extends ObjectDef | null = null,
+    const Base extends ObjectRef | null = null,
     const State extends string = BaseState<Base>,
     const Rows extends Collections = NoSpecs,
   >(
@@ -515,21 +520,24 @@ export const Define = {
         >
       >
     },
-  ): ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State, Merged<BaseRows<Base>, Rows>> => ({
-    kind: "object",
-    objectType: `${domain.namespace}.${spec.name}`,
-    implements: spec.implements ?? spec.extends?.implements ?? mint<readonly [InterfaceName]>([]),
-    consumption: spec.consumption ?? spec.extends?.consumption ?? "unrestricted",
-    properties: mint<Merged<BaseProps<Base>, Props>>({ ...spec.extends?.properties, ...spec.properties }),
-    links: mint<Merged<BaseLinks<Base>, Links>>({ ...spec.extends?.links, ...spec.links }),
-    lifecycle: spec.lifecycle ?? mint<Lifecycle<State> | null>(spec.extends?.lifecycle ?? null),
-    markings: [...(spec.extends?.markings ?? []), ...(spec.markings ?? [])],
-    extends: spec.extends ?? null,
-    unique: spec.unique ?? [],
-    ...(spec.catalog === undefined ? {} : { catalog: spec.catalog }),
-    namingSeries: spec.namingSeries ?? spec.extends?.namingSeries ?? null,
-    ownedRows: mint<Merged<BaseRows<Base>, Rows>>({ ...spec.extends?.ownedRows, ...spec.ownedRows }),
-  }),
+  ): ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State, Merged<BaseRows<Base>, Rows>> => {
+    const { ref, base } = inheritance(spec)
+    return {
+      kind: "object",
+      objectType: `${domain.namespace}.${spec.name}`,
+      implements: spec.implements ?? base?.implements ?? mint<readonly [InterfaceName]>([]),
+      consumption: spec.consumption ?? base?.consumption ?? "unrestricted",
+      properties: mint<Merged<BaseProps<Base>, Props>>({ ...base?.properties, ...spec.properties }),
+      links: mint<Merged<BaseLinks<Base>, Links>>({ ...base?.links, ...spec.links }),
+      lifecycle: spec.lifecycle ?? mint<Lifecycle<State> | null>(base?.lifecycle ?? null),
+      markings: [...(base?.markings ?? []), ...(spec.markings ?? [])],
+      extends: ref,
+      unique: spec.unique ?? [],
+      ...(spec.catalog === undefined ? {} : { catalog: spec.catalog }),
+      namingSeries: spec.namingSeries ?? base?.namingSeries ?? null,
+      ownedRows: mint<Merged<BaseRows<Base>, Rows>>({ ...base?.ownedRows, ...spec.ownedRows }),
+    }
+  },
   refusal: <const NS extends string, const Code extends string, const Payload extends ValueSpecs = NoSpecs>(
     domain: DomainDef<NS>,
     spec: { readonly code: Code; readonly status?: RefusalCategory; readonly payload?: Payload },

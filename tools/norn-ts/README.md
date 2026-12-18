@@ -46,7 +46,8 @@ declare module "@norn/authoring/v2" {
 ```
 
 The qualified name must match the declared object. The SDK can then check
-field names, writes and owned row inputs. The declaration has no runtime
+field names, writes, owned row inputs and inherited fields for a qualified
+`extends` name. The declaration has no runtime
 effect. The native compiler still resolves the actual object in the pack.
 
 ## Exports
