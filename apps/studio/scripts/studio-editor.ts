@@ -73,15 +73,27 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost) {
 
 function releases(f: Form, {project,people,editor}: Context, {store,native,current,test}: StudioHost) {
   const live = store.active()
-  const history = store.history()
+  const history = store.history(f.panel.item)
   const review = store.reviewed(editor.id)
   const {stamp,stale,saved} = f.panel
   const id = f.list("Releases","Review the effect on definitions, stored records and people. Every release has its own receipt.","Version history",[
     entry("@","Current draft",saved ? "Private to you" : "Matches live release",stale ? "Outdated" : ""),
     ...(review ? [entry("details","Check details","Access, object lineage and checker findings")] : []),
+    ...(live.revision ? [entry("find","Find a release","Look up any published revision")] : []),
     ...history.map(h => entry(String(h.revision),"Release " + h.revision,h.at.slice(0,10) + " · " +
       (people.find(p => p.id === h.author)?.name ?? "Former member"),h.revision === live.revision ? "Live" : "")),
   ])
+  if (id === "find") {
+    f.heading("Find a release","Open any release from 1 to " + live.revision + ". The list shows the latest 32 by default.")
+    f.field("revision","Release number","")
+    f.action("find","Open release",({revision}) => {
+      const value = Number(revision)
+      if (!/^[1-9][0-9]*$/.test(revision) || !Number.isSafeInteger(value) || value > live.revision)
+        throw Error("Enter a published release number from 1 to " + live.revision + ".")
+      return {readOnly:true,item:revision}
+    })
+    return
+  }
   if (id === "details" && review) {
     f.heading("Check details","Static checks describe the definitions under review. Test with the assigned people to confirm who can act.")
     f.note(...review.details,"Definition receipt · " + review.plan.receiptSha256)
@@ -94,12 +106,8 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     if (previous.revision < live.revision) {
       f.note("Restoring copies the earlier apps to your draft. Current assignments are retained where compatible. Stored records stay in place.")
       f.action("restore","Restore to draft",() => {
-        if (saved) throw Error("Discard or publish your draft before restoring a release.")
-        const restored = store.previous(previous.revision)
-        project.apps = restored.apps
-        project.assignments = restored.assignments
-        project.groups = restored.groups
-        return {item:"@",message:"Restored to a draft. Review access and compatibility before publishing."}
+        store.restore(editor,stamp,previous.revision)
+        return {readOnly:true,item:"@",message:"Restored to a draft. Review access and compatibility before publishing."}
       })
     }
     return
@@ -191,7 +199,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const ctx = {editor,dir,people:members,project}
   if (section === "releases") releases(f,ctx,host)
   else if (section === "test") preview(f,ctx,host)
-  else if (section === "transfer") reuse(f,ctx,app)
+  else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,scenarios,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,source:definitions}
     const show = forms[section as keyof typeof forms]

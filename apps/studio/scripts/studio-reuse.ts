@@ -1,9 +1,10 @@
-import type { AppDesign } from "../exact/blueprint.ts"
+import type { AppDesign, Blueprint } from "../exact/blueprint.ts"
 import { entry, type Context, type Form, type Values } from "./studio-form.ts"
 import { checkBlueprint, rolesOf } from "./studio-project.ts"
 import { exportStudioApp, importStudioApp } from "./studio-transfer.ts"
 
-export function reuse(f: Form,{project,editor,people}: Context,app?:AppDesign) {
+export function reuse(f: Form,{project,editor,people}: Context,app:AppDesign|undefined,
+  checkAddresses:(before:Blueprint,next:Blueprint)=>void) {
   const personal = "Records, people, grants, shared pages and test inputs stay in the original workspace."
   const mode = f.list("Reuse app","Start a new app from a design. To work on the same records, use Shared pages instead.","Designs",[
     ...(app?.kind === "records" ? [entry("copy","Duplicate app",app.title)] : []),
@@ -37,7 +38,9 @@ export function reuse(f: Form,{project,editor,people}: Context,app?:AppDesign) {
     const id = v.id || v.title.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")
     const design = importStudioApp(copying ? exportStudioApp(app) : v.importText,
       {id,title:v.title,space:v.space,existingIds:project.apps.flatMap(a=>[a.id,...(a.surfaces ?? []).map(p=>p.id)])},people)
-    checkBlueprint({...project,apps:[...project.apps,design]},people)
+    const next = {...project,apps:[...project.apps,design]}
+    checkBlueprint(next,people)
+    checkAddresses(project,next)
     return design
   }
   f.action("run","Check design",v=>{

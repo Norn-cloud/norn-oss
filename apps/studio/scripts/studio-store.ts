@@ -33,6 +33,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   const pending = db.query<Row,[]>("SELECT revision,content,digest FROM release WHERE active=0 ORDER BY revision DESC LIMIT 1")
   const saved = db.query<DraftRow,[string]>("SELECT base,stamp,content FROM draft WHERE actor=?")
   const previews = new Map<string,Review>()
+  const directory = hash(people)
   const decode = (row: Row): LiveVersion => {
     const value = JSON.parse(row.content)
     if (hash(value) !== row.digest || value.revision !== row.revision || value.digest !== hash([value.blueprint,value.pages]))
@@ -48,15 +49,51 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   function draft(actor: string): Draft {
     const row = saved.get(actor)
-    return row ? { base:row.base, stamp:hash([row.stamp,live.revision,live.digest]), project:JSON.parse(row.content), saved:true }
-      : { base:live.revision, stamp:hash([actor,live.revision,live.digest]), project:structuredClone(live.blueprint), saved:false }
+    return row ? { base:row.base, stamp:hash([row.stamp,live.revision,live.digest,directory]), project:JSON.parse(row.content), saved:true }
+      : { base:live.revision, stamp:hash([actor,live.revision,live.digest,directory]), project:structuredClone(live.blueprint), saved:false }
   }
-  function history() {
-    return db.query<Row,[]>("SELECT revision,content,digest FROM release WHERE active=1 ORDER BY revision DESC LIMIT 32").all()
-      .map(row => {
-        const {revision,author,at,blueprint,receipt} = decode(row)
-        return {revision,author,at,receipt,titles:blueprint.apps.map(a => a.title)}
-      })
+  const addresses = new Map<string,{owner:string;revision:number}>()
+  let indexed = 0
+  function releasedAddresses() {
+    if (indexed < live.revision) {
+      const after = db.query<Row,[number]>("SELECT revision,content,digest FROM release WHERE active=1 AND revision>? ORDER BY revision")
+      for (const row of after.iterate(indexed)) {
+        const {revision,blueprint} = decode(row)
+        for (const app of blueprint.apps) {
+          addresses.set(app.id,{owner:app.id,revision})
+          for (const page of app.surfaces ?? []) addresses.set(page.id,{owner:app.id,revision})
+        }
+        indexed = revision
+      }
+    }
+    return addresses
+  }
+  function checkAddresses(before: Blueprint, next: Blueprint) {
+    for (const app of next.apps) {
+      const current = before.apps.find(a => a.id === app.id)
+      if (!current) {
+        const prior = releasedAddresses().get(app.id)
+        if (prior) throw Error("The address " + app.id + " is reserved by release " + prior.revision +
+          ". Choose another address or restore the original release to work with its retained records.")
+      }
+      for (const page of app.surfaces ?? []) if (!current?.surfaces?.some(p => p.id === page.id)) {
+        const prior = releasedAddresses().get(page.id)
+        if (prior && prior.owner !== app.id)
+          throw Error("The address " + page.id + " belongs to a different app in release " + prior.revision + ". Choose another page address.")
+      }
+    }
+  }
+  function history(item = "") {
+    const rows = db.query<Row,[]>("SELECT revision,content,digest FROM release WHERE active=1 ORDER BY revision DESC LIMIT 32").all()
+    const requested = Number(item)
+    if (Number.isSafeInteger(requested) && requested > 0 && requested < (rows.at(-1)?.revision ?? 0)) {
+      const row = db.query<Row,[number]>("SELECT revision,content,digest FROM release WHERE active=1 AND revision=?").get(requested)
+      if (row) rows.push(row)
+    }
+    return rows.map(row => {
+      const {revision,author,at,blueprint,receipt} = decode(row)
+      return {revision,author,at,receipt,titles:blueprint.apps.map(a => a.title)}
+    })
   }
   function previous(revision: number) {
     const row = db.query<Row,[number]>("SELECT revision,content,digest FROM release WHERE active=1 AND revision=?").get(revision)
@@ -75,12 +112,15 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     if (busy || pending.get()) throw Error("Studio is finishing a release. Refresh before continuing.")
     return current
   }
-  const save = db.transaction((editor: Editor, stamp: string, project: Blueprint | null) => {
-    const current = assertCurrent(editor,stamp,project === null)
+  const save = db.transaction((editor: Editor, stamp: string, input: Blueprint | number | null) => {
+    const current = assertCurrent(editor,stamp,input === null)
+    if (typeof input === "number" && current.saved) throw Error("Discard or publish your draft before restoring a release.")
+    const project = typeof input === "number" ? previous(input) : input
     if (project === null) db.query("DELETE FROM draft WHERE actor=?").run(editor.id)
     else {
       checkAccessChange(current.project,project,editor)
       checkBlueprint(project,people)
+      if (typeof input !== "number") checkAddresses(current.project,project)
       const content = JSON.stringify(project)
       if (Buffer.byteLength(content) > 400_000) throw Error("This draft is too large to save.")
       db.query("INSERT OR REPLACE INTO draft VALUES (?,?,?,?)").run(editor.id,current.base,randomUUID(),content)
@@ -98,6 +138,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       try {
         checkAccessChange(live.blueprint,result.project,editor)
         checkBlueprint(result.project,people)
+        checkAddresses(live.blueprint,result.project)
       } catch (error) {
         result.conflicts.push(error instanceof Error ? error.message : "The combined changes cannot be saved.")
       }
@@ -214,7 +255,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     writes++
     return () => { writes-- }
   }
-  return { active, draft, history, previous, compareDraft,
+  return { active, draft, history, checkAddresses, compareDraft,
+    restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, recover, beginWrite,
     reviewed:(actor: string) => previews.get(actor),
     blocked:() => busy || !!pending.get(), save:(actor: Editor,stamp:string,project:Blueprint|null) => save.immediate(actor,stamp,project),
