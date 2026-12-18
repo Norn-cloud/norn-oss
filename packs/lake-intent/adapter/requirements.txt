@@ -1,0 +1,4 @@
+pillow==13.0.0
+pocketsphinx==5.1.1
+pypdfium2==5.15.2
+tesserocr==2.13.0

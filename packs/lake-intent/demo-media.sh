@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+: "${TESSDATA:?Set TESSDATA to the directory containing eng.traineddata}"
+export work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+python - <<'PY'
+from PIL import Image, ImageFont, ImageDraw
+from os import environ
+image = Image.new("RGB", (960,540), "white")
+ImageDraw.Draw(image).text((55,165), "Ahmed sent 5000", fill="black", font=ImageFont.load_default(size=72))
+for ext in ("png","pdf"):
+    image.save(environ["work"] + "/demo." + ext)
+PY
+ffmpeg -v error -f lavfi -i "flite=text='go forward ten meters':voice=slt" -ar 16000 "$work/demo.wav"
+ffmpeg -v error -loop 1 -framerate 1 -i "$work/demo.png" -i "$work/demo.wav" -t 2 -c:v libx264 -threads 1 -pix_fmt yuv420p -movflags +faststart -c:a aac "$work/demo.mp4"
+for entry in image:png pdf:pdf audio:wav video:mp4; do
+  kind="${entry%:*}"
+  python adapter/media.py "$kind" "$work/demo.${entry#*:}" --tessdata "$TESSDATA" --with-audio >"$work/media.json"
+  bun inbox.ts --media "$work/media.json" >"$work/result.json"
+  python - "$kind" <<'PY'
+import os, json, sys
+from pathlib import Path
+work = Path(os.environ["work"])
+kind = sys.argv[1]
+segments = json.loads((work / "media.json").read_text())["segments"]
+result = json.loads((work / "result.json").read_text())
+print(kind, [segment["text"] for segment in segments], result["reason"])
+if not any(s["kind"] == kind for s in segments):
+    raise ValueError("Missing extraction")
+if kind == "video" and not any(s["kind"] == "audio" for s in segments):
+    raise ValueError("Missing soundtrack")
+if result["reason"] != ("unresolved" if kind == "audio" else "ambiguous"):
+    raise ValueError("Unexpected match")
+PY
+done
