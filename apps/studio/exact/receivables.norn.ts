@@ -325,7 +325,7 @@ export const correctCredit = Norn.action(receivables, {
     booking_date: T.date(),
     observed_at: T.instant(),
   },
-  refusal: [MissingReference, NotCurrentCredit, NotEligible, CreditUsed]
+  refusal: [MissingReference, NotCurrentCredit, NotEligible, CreditUsed],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.credit.status !== "current" || ctx.source.current_credit_code !== ctx.credit.credit_code || ctx.source.current_version !== ctx.credit.source_version || ctx.source.credit.credit_code !== ctx.credit.credit_code, NotCurrentCredit),
