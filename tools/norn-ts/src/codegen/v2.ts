@@ -12,7 +12,9 @@ export class CodegenError extends Data.TaggedError("CodegenError")<{ message: st
   }
 }
 
-type Json = null | boolean | number | RawJSON | string | ReadonlyArray<Json> | { readonly [key: string]: Json }
+type Json = null | boolean | number | string | ReadonlyArray<Json> | { readonly [key: string]: Json }
+const isRawNumber = (value: object): value is { readonly rawJSON: string } =>
+  "isRawJSON" in JSON && typeof JSON.isRawJSON === "function" && JSON.isRawJSON(value) === true
 type Node = { readonly [key: string]: unknown }
 const record = (value: unknown): value is Node => typeof value === "object" && value !== null && !Array.isArray(value)
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
@@ -29,7 +31,7 @@ function toJson(value: unknown, path = "$", seen: Set<object> = new Set()): Json
         if (!Number.isFinite(value)) return yield* Result.fail(new CodegenError(path, `non-finite number ${value}`))
         return Object.is(value, -0) ? 0 : value
       case "object": {
-        if (value === null || JSON.isRawJSON?.(value)) return value
+        if (value === null || isRawNumber(value)) return value
         if (seen.has(value)) return yield* Result.fail(new CodegenError(path, "cycle in artifact JSON"))
         seen.add(value)
         return yield* Effect.runSync(Effect.ensuring(Effect.sync(() => Result.gen(function* () {
@@ -54,9 +56,14 @@ const canonicalJson = (value: unknown): string => `${JSON.stringify(toJson(value
 const same = (a: unknown, b: unknown): boolean => canonicalJson(a) === canonicalJson(b)
 
 function parseArtifactJson(text: string): unknown {
-  return JSON.parse(text, (_key: string, value: unknown, context: { source?: string }) => {
-    if (typeof value !== "number" || context.source === undefined) return value
-    return Number.isFinite(value) && String(value) === context.source ? value : JSON.rawJSON(context.source)
+  return JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }): unknown => {
+    if (typeof value !== "number") return value
+    const source = context?.source
+    if (source !== undefined) {
+      if (Number.isFinite(value) && String(value) === source) return value
+      if ("rawJSON" in JSON && typeof JSON.rawJSON === "function") return JSON.rawJSON(source)
+    }
+    throw new CodegenError("$", "this runtime cannot preserve the original JSON number")
   })
 }
 

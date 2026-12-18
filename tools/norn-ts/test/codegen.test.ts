@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { Result } from "effect"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { CodegenError, codegenCli, generateTypes } from "../src/codegen/v2.ts"
+import { CodegenError, codegenCli, generateTypes, readArtifactSet } from "../src/codegen/v2.ts"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "../src/file-system.ts"
 import { Effect, checkContract, checkProperty, shuffled } from "./property.ts"
 
@@ -113,6 +113,15 @@ test("norn-ts codegen --ts writes and drift-checks generated .d.ts files", () =>
       const text = readFileSync(outFile, "utf8")
       writeFileSync(outFile, `${text}// drift\n`)
       const drifted = yield* Effect.promise(() => codegenCli(["--ts", setFile, "--base", baseFile, "--out", outFile, "--check"]))
+      const withSequence = (sequence: string) => {
+        const payload = { ...invoice.payload, extensions: { "audit/1.0.0": { sequence: "number_here" } } }
+        const raw = JSON.stringify([{ ...invoice, payload }]).replace('"number_here"', sequence)
+        writeFileSync(setFile, raw)
+        const artifacts = readArtifactSet(setFile)
+        assert.equal(JSON.stringify(artifacts), raw)
+        return generateTypes(artifacts, { base: [catalog] })
+      }
+      assert.notEqual(withSequence("9007199254740992"), withSequence("9007199254740993"))
       return { wrote, checked, drifted, text }
     }),
     dir => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),

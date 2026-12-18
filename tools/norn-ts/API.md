@@ -355,7 +355,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | Export | Declaration | Contract |
 | --- | --- | --- |
 | [`CodegenError`](src/codegen/v2.ts#L8) | Class | — |
-| [`GenerateOptions`](src/codegen/v2.ts#L589) | Interface | Optional fields: `base`. |
-| [`codegenCli`](src/codegen/v2.ts#L666) | Function | `` Promise<number> `` |
-| [`generateTypes`](src/codegen/v2.ts#L593) | Function | `` string `` |
-| [`readArtifactSet`](src/codegen/v2.ts#L643) | Function | `` unknown[] `` |
+| [`GenerateOptions`](src/codegen/v2.ts#L596) | Interface | Optional fields: `base`. |
+| [`codegenCli`](src/codegen/v2.ts#L673) | Function | `` Promise<number> `` |
+| [`generateTypes`](src/codegen/v2.ts#L600) | Function | `` string `` |
+| [`readArtifactSet`](src/codegen/v2.ts#L650) | Function | `` unknown[] `` |
