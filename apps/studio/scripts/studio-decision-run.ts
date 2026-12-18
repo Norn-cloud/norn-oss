@@ -8,7 +8,7 @@ import { nativeInput } from "./studio-scenario.ts"
 type DecisionResult = { message:string; lines:string[]; outcome:"allowed"|"blocked"|"earlier"; stopped:string }
 export type TestDecision = (stamp:string, app:string, cases:ScenarioAction[]) => Promise<DecisionResult>
 
-function explain(app:AppDesign, code:string) {
+export function explainDecision(app:AppDesign, code:string) {
   const builtins = new Map([
     ["action.permission_denied","The selected person does not have the duty for this action."],
     ["independent_step","The reviewer must be different from the creator and last editor."],
@@ -44,7 +44,7 @@ export async function testDecision(trial:Installation, people:Person[], appId:st
     const refuse = (code:string,source:string):DecisionResult => {
       const earlier = index+1 !== cases.length
       return {outcome:earlier ? "earlier" : "blocked",stopped:code,
-        message:(earlier ? "Stopped before the selected action. " : "")+explain(app,code),
+        message:(earlier ? "Stopped before the selected action. " : "")+explainDecision(app,code),
         lines:[...lines,prefix+" · "+source+" · "+code]}
     }
     const binding = page.bindings.find(binding=>binding.action===action)

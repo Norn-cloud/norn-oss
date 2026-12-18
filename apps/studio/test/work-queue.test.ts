@@ -57,6 +57,24 @@ test("a single exception after the first native page is visible and totals cover
   expect((await loadQueue(send,programs,page.id,pin,"","",0,"outstanding")).count).toBe(201)
 })
 
+test("next case follows the current filter across page boundaries and wraps to the first match", async () => {
+  const records = Array.from({length:16},(_,i) => {
+    const row = order(i+1)
+    return {...row,values:{...row.values,reported_minor:3000,report_reference:"Payment " + (i+1)}}
+  })
+  const {send} = transport({records,next:null,total:{count:records.length,approximate:false}})
+  const read = (id:string,offset:number,term = "") => loadQueue(send,programs,page.id,pin,id,term,offset,"attention")
+  const lastOnPage = await read("ORD-012",0)
+  expect([lastOnPage.next,lastOnPage.nextStart]).toEqual(["ORD-013",12])
+  const next = await read(lastOnPage.next,lastOnPage.nextStart)
+  expect(next.rows[0]?.id).toBe(next.detail[0]?.id)
+  const last = await read("ORD-016",12)
+  expect([last.next,last.nextStart]).toEqual(["ORD-001",0])
+  const filtered = await read("ORD-016",0,"ORD-01")
+  expect([filtered.next,filtered.nextStart]).toEqual(["ORD-010",0])
+  expect((await read("ORD-016",0,"ORD-016")).next).toBe("")
+})
+
 test("uncertain counts, quarantined sources and withheld data cannot claim a complete queue or permit a write", async () => {
   for (const patch of [
     {total:{count:200,approximate:true}},

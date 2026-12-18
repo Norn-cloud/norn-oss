@@ -32,7 +32,7 @@ export async function studioView(send: Send,...args: Route) {
   if (typeof panel.stamp !== "string" || !Array.isArray(panel.fields) || !Array.isArray(panel.controls))
     throw Error("Open this workspace in Studio again.")
   const view = panel as StudioPanel
-  return {...view,samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
+  return {...view,releaseGroups:view.releaseGroups ?? [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
 }
 
 export async function studioEdit(send: Send,...args: [...Route,stamp:string,input:unknown]): Promise<Outcome> {

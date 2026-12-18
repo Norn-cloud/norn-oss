@@ -32,6 +32,17 @@ for (const kind of ["receivables","cash-count"]) {
   assert.equal(actions.length,kind==="receivables"?10:5)
   const graph=panel.graphs[0]!
   assert(graph.edges.some(edge=>edge.active))
+  function touches(id:string,x:number,y:number) {
+    const node=graph.nodes.find(item=>item.id===id)
+    assert(node)
+    const right=node.x+node.width,bottom=node.y+node.height
+    return (x===node.x||x===right)&&y>=node.y&&y<=bottom||(y===node.y||y===bottom)&&x>=node.x&&x<=right
+  }
+  for (const edge of graph.edges) {
+    const [from,to]=edge.id.split("/handoff/")
+    assert(touches(from,edge.startX,edge.startY),"handoff starts on its source action")
+    assert(touches(to,edge.endX,edge.endY),"handoff ends on its destination action")
+  }
   for (const {labelX:x,labelY:y} of graph.edges) {
     assert(!graph.nodes.some(node=>x+100>node.x&&x<node.x+node.width&&y+25>node.y&&y<node.y+node.height),"handoff labels clear action cards")
   }
@@ -41,10 +52,11 @@ cash.model.rules.push({key:"shift_cap",label:"Maximum opening",on:"open_shift",f
 const cashPanel=makePanel(cash,"treasury.open_shift"),cashForm=form(cashPanel)
 templateWorkflow(cashForm,context(cash))
 assert(cashPanel.fields.some(field=>field.key==="after"),"record actions can edit their declared destination")
-assert(cashPanel.notes.some(note=>note.includes("Required records · Account · Cash account")),"inspector exposes typed pinned objects")
-assert(cashPanel.notes.some(note=>note.includes("Effect · Updates Cash account · Status, Shift number, Expected balance, Closed by.")),"inspector explains state writes")
-assert(cashPanel.notes.some(note=>note.includes("Open shift · amount at most 12.50 in the till currency")),"amount limits use the shared business-readable condition")
-assert(!cashPanel.notes.some(note=>note.includes("Limit shift cap")),"internal refusal identifiers are replaced by the rule description")
+const cashFacts=new Map(cashPanel.graphs[0]!.facts.map(fact=>[fact.label,fact.value]))
+assert(cashFacts.get("Required records")?.includes("Account · Cash account"),"inspector exposes typed pinned objects")
+assert(cashFacts.get("Effect")?.includes("Updates Cash account · Status, Shift number, Expected balance, Closed by."),"inspector explains state writes")
+assert(cashFacts.get("Checks before saving")?.includes("Open shift · amount at most 12.50 in the till currency"),"amount limits use the shared business-readable condition")
+assert(!cashFacts.get("Checks before saving")?.includes("Limit shift cap"),"internal refusal identifiers are replaced by the rule description")
 const destinationValues=cashPanel.fields.map(field=>field.key==="after"?"queue":field.value)
 await cashForm.submit({command:"save",digest:"",values:destinationValues})
 assert.equal(cash.destinations["treasury.open_shift"],"queue")
@@ -53,9 +65,10 @@ templateWorkflow(setupForm,context(cash))
 assert(!setupPanel.fields.some(field=>field.key==="after"),"fixed setup destinations are not offered as editable")
 const submitPanel=makePanel(cash,"treasury.submit_count"),submitForm=form(submitPanel)
 templateWorkflow(submitForm,context(cash))
-assert(submitPanel.notes.some(note=>note.includes("Who can act · Cashier")),"native policy roles are surfaced")
-assert(submitPanel.notes.some(note=>note.includes("Checks before saving")),"native refusal checks are surfaced")
-assert(submitPanel.notes.some(note=>note.includes("Creates Cash count.")),"produced evidence is surfaced")
+const submitFacts=new Map(submitPanel.graphs[0]!.facts.map(fact=>[fact.label,fact.value]))
+assert.equal(submitFacts.get("Who can act"),"Cashier","native policy roles are surfaced")
+assert(submitFacts.get("Checks before saving"),"native refusal checks are surfaced")
+assert(submitFacts.get("Effect")?.includes("Creates Cash count."),"produced evidence is surfaced")
 const cashEdges=cashPanel.graphs[0]!.edges
 for (const [from,to] of [["register_account","open_shift"],["open_shift","submit_count"],["submit_count","reconcile_count"],["reconcile_count","close_shift"]])
   assert(cashEdges.some(edge=>edge.id.includes(from)&&edge.id.includes(to)),"the next declared action consumes the typed output")

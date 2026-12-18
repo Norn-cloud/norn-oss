@@ -113,6 +113,22 @@ function allocation(ids: Command["ids"], value: string, remaining: string) {
   return offer("apply_allocation", "Apply " + value, "Record " + value + " received and leave " + remaining + " outstanding.", ids)
 }
 
+const receivableMilestones = [
+  { id:"order", label:"Order" },
+  { id:"report", label:"Report" },
+  { id:"evidence", label:"Evidence" },
+  { id:"approval", label:"Approval" },
+  { id:"allocation", label:"Allocation" },
+]
+
+function progress(row: WorkItem, current: string) {
+  const index = receivableMilestones.findIndex(step => step.id === current)
+  row.progress = receivableMilestones.map((step,position) => ({
+    ...step,
+    state:position === 0 || index < 0 || position < index ? "done" as const : position === index ? "current" as const : "upcoming" as const,
+  }))
+}
+
 function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, reports: Row[],
   requests: Row[], credits: Row[], proposals: Row[], today: string, expiry: string): WorkItem {
   const values = order.values, ref = text(order, "order_ref")
@@ -131,6 +147,7 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
   const customer = text(order,"customer"), account = text(order,"account_ref")
   const row: WorkItem = {
     id: order.id, version: order.version, title: customer, amount: usd(due), attention: pending,
+    highlights:[{id:"3",label:"Outstanding",value:usd(due)},{id:"2",label:"Recorded received",value:usd(received)}],
     contributions: { ordered: usd(total), ...(received ? {received:usd(received)} : {}), ...(due ? {outstanding:usd(due)} : {}) },
     owner: pending ? "Collector" : "", reason: !due ? "Paid in full." : "No unresolved deposit report.",
     status: !due ? "Paid" : received ? "Part paid" : "Open", tone: !due ? "emerald" : "indigo",
@@ -152,7 +169,10 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
         c.account_ref === account && amount(credit,"amount_minor") > 0)
       evidence.push({ credit, source })
   }
-  if (!pending) return row
+  if (!pending) {
+    progress(row,due === 0 ? "" : "report")
+    return row
+  }
   const collector = context.roles.includes("collector"), reviewer = context.roles.includes("reviewer")
   const request = requests.find(r => r.state === "open")
   const eligible = request ? evidence : evidence.filter(({credit}) =>
@@ -160,6 +180,7 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
   const selected = eligible.find(pair => pair.credit.values.credit_code === values.selected_credit_code)
   row.tone = "amber"
   if (!eligible.length) {
+    progress(row,"evidence")
     row.status = request ? "Waiting for evidence" : "Missing evidence"
     row.reason = credits.some(c => c.state === "current")
       ? "No current credit matches the customer, order, account, currency and available balance. Review the statement."
@@ -176,6 +197,7 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
     return row
   }
   if (!selected || request) {
+    progress(row,"evidence")
     row.status = eligible.length > 1 ? "Multiple credits" : "Check statement"
     row.owner = "Reviewer"
     row.reason = eligible.length > 1 ? "Several credits could match. Check each reference before choosing one."
@@ -205,6 +227,7 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
     p.values.order_amount_minor === total && p.values.amount_minor === minor && text(p,"expires_on") >= today &&
     (p.state === "pending" || p.state === "approved"))
   if (current.length > 1) {
+    progress(row,"approval")
     row.status = "Conflicting requests"
     row.reason = "Several active requests cover this credit. Review the case history before continuing."
     return row
@@ -212,6 +235,7 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
   const latest = current[0]
   const pins = { source: source.id, credit: credit.id }
   if (!latest) {
+    progress(row,"approval")
     const last = proposals.toSorted((a,b) => text(a,"requested_at").localeCompare(text(b,"requested_at"))).at(-1)
     const declined = last?.state === "declined" && last.values.credit_code === credit.values.credit_code
     const stale = last && ["approved","pending"].includes(last.state)
@@ -238,12 +262,14 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
     const requester = text(latest,"requested_by")
     facts.push({ label: "Requested by", value: person(requester) + " · Valid through " + text(latest,"expires_on") })
     if (latest.state === "approved") {
+      progress(row,"allocation")
       row.status = "Approved"
       row.owner = requester
       row.reason = "Approved by " + person(text(latest,"reviewer")) + ". Only the requester can apply the payment."
       if (collector && requester === context.actor)
         offers.unshift(allocation({ receivable: order.id, proposal: latest.id, ...pins }, value, remaining))
     } else {
+      progress(row,"approval")
       row.status = "Awaiting decision"
       row.owner = "Reviewer"
       row.reason = "Approval allows " + person(requester) + " to apply this exact credit. A decision alone leaves the balance unchanged."

@@ -9,7 +9,7 @@ import { currentWork, openWork, revealField, type Send } from "./work-session.ts
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
-type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string]
+export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string]
 
 function response(status: string, message: string, receipt = "", proof = "", after = "") {
   return { status, message, receipt, proof, after }
@@ -65,9 +65,12 @@ function people(choices: Offer["choices"]) {
 }
 
 function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
-  return offers.filter(o => permit(work, o.action, scope)).map(o => ({
+  const allowed = offers.filter(o => permit(work, o.action, scope))
+  const direct = allowed.filter(o => !o.recovery && !o.optional)
+  const primary = direct.length === 1 ? direct[0]!.id : undefined
+  return allowed.map(o => ({
     id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: o.fields ?? [], choices: people(o.choices),
-    recovery: !!o.recovery, reveal: false,
+    recovery: !!o.recovery, reveal: false, primary: o.id === primary,
   }))
 }
 
@@ -82,10 +85,16 @@ function assignedStep(row: WorkItem, work: Workspace) {
   return row.reveals?.[0]?.label ?? ""
 }
 
-function summary(row: WorkItem, work: Workspace) {
+function summary(row: WorkItem, work: Workspace, detail = false, metric?: string) {
   const { id, title, amount, status, tone, owner, reason, attention } = row
-  return { id, title, amount, amountLabel:row.amountLabel ?? "", status, tone, owner: owner.replace(/^user:/,""), reason, attention,
-    next: assignedStep(row,work) }
+  const initials = title.normalize("NFC").trim().split(/\s+/).flatMap(word => {
+    const first = word.match(/\p{L}\p{M}*/u)?.[0]
+    const initial = first?.toLocaleUpperCase().match(/^\p{L}\p{M}*/u)?.[0]
+    return initial ? [initial] : []
+  }).slice(0,2).join("")
+  const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
+  return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
+    owner:owner.replace(/^user:/,""), reason, attention, next:assignedStep(row,work) }
 }
 
 async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
@@ -115,7 +124,9 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
 }
 
 async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
-  return digest([work.active.pin, work.page, selected ?? [list.rows.map(r => [r.id, r.version]), list.offers]])
+  if (!selected) return digest([work.active.pin, work.page, [list.rows.map(r => [r.id, r.version]), list.offers]])
+  const { highlights: _highlights, progress: _progress, amountDetailOnly: _amountDetailOnly, ...current } = selected
+  return digest([work.active.pin, work.page, current])
 }
 
 export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string) {
@@ -164,7 +175,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
 
 export function unavailableQueue() {
   return { available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
-    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], sampleImport:false, empty: "", detail: [], offers: [], stamp: "", next: "", imports: false, linkedSource:"", importHint: "" }
+    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], sampleImport:false, empty: "", detail: [], offers: [], stamp: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "" }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
@@ -179,9 +190,8 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     (!query || [row.title,row.id,row.status,row.owner].some(item => item.toLowerCase().includes(query))))
   const { size, title, accent } = work.page
   const start = Math.max(0, Math.min(Math.floor(offset / size), Math.ceil(matching.length / size) - 1) * size)
-  const rows = matching.slice(start, start + size).map(r => ({
-    ...summary(r,work), amount: metric && !metric.id.startsWith("view:") && !metric.id.startsWith("stage:") ? r.contributions[metric.id]! : r.amount,
-  }))
+  const measure = metric && !metric.id.startsWith("view:") && !metric.id.startsWith("stage:") ? metric.id : undefined
+  const rows = matching.slice(start, start + size).map(r => summary(r,work,false,measure))
   const selected = id ? list.rows.find(r => r.id === id) : undefined
   const incomplete = work.incomplete
   const offers = incomplete || (id && !selected) ? [] :
@@ -189,11 +199,13 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   if (selected && !incomplete) {
     for (const [i, field] of (selected.reveals ?? []).entries())
       offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true,
-        consequence: "This opens the protected value for this review. Access is recorded." })
+        consequence: "This opens the protected value for this review. Access is recorded.", primary: false })
   }
   const position = matching.findIndex(r => r.id === id)
-  const next = (matching.slice(position + 1).find(r => r.attention) ??
-    matching.slice(0, Math.max(0, position)).find(r => r.attention))?.id ?? ""
+  const following = matching.findIndex((row,index) => index > position && row.attention)
+  const target = following >= 0 ? following : matching.findIndex((row,index) => index < position && row.attention)
+  const next = matching[target]?.id ?? ""
+  const nextStart = target < 0 ? start : Math.floor(target / size) * size
   const design = work.active.designs.find(a => a.id === page)
   const origin = design?.feed && work.active.designs.find(d=>d.id===design.feed!.app && d.id===d.sourceId)
   const selector = origin?.views?.find(view=>view.key===design?.feed?.view)
@@ -208,10 +220,12 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     all: list.rows.length, waiting: list.rows.filter(row => row.attention).length,
     metrics: incomplete ? [] : list.metrics,
     empty: query ? "No records match this search." : metric ? "No records match this view." : list.empty,
-    detail: selected ? [{ ...summary(selected,work),
+    detail: selected ? [{ ...summary(selected,work,true),
       intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
-      facts: facts(selected.facts), evidence: comparison(selected.facts), history: facts(history) }] : [],
-    offers, stamp: await stamp(work,list,selected), next,
+      facts: facts(selected.facts), progress:selected.progress ?? [],
+      highlights:(selected.highlights ?? []).map(({id,label,value},i) => ({id:String(i),fact:id,label,value})),
+      evidence: comparison(selected.facts), history: facts(history) }] : [],
+    offers, stamp: await stamp(work,list,selected), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
   }

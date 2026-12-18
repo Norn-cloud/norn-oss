@@ -59,8 +59,8 @@ export function dutyGrid(f:Form,ctx:Active) {
   const {app,people,editor}=ctx
   f.panel.item="@"
   f.panel.title="Assign duties"
-  f.panel.caption="Review direct app duties across the workspace. Changes stay in your draft until publication."
-  f.heading("Review and save","Preview who gains or loses access, including changes on other pages of this list.")
+  f.panel.caption="Changes take effect when you publish this app."
+  f.heading("Review and save","Review changes across all pages before saving.")
   if (!editor.assign) {
     f.note("Access management permission required.")
     return
@@ -71,8 +71,8 @@ export function dutyGrid(f:Form,ctx:Active) {
   }
   const {roles,owners,base,build}=proposed(ctx)
   const matrix:AccessMatrix={
-    title:"Direct app duties",caption:"Select cells to grant or revoke direct duties. Change inherited access in Groups.",
-    scope:app.title+" · "+app.space+" · other apps are unchanged.",
+    title:"Direct app duties",caption:"Select a cell to grant or revoke a duty. Edit inherited access in Groups.",
+    scope:app.title+" · "+app.space,
     count:people.length+(people.length===1?" person · ":" people · ")+roles.length+(roles.length===1?" duty":" duties"),selected:"",empty:people.length===0,
     actions:roles.map(role=>({id:role.key,label:role.label,detail:"Direct duty for "+app.title})),
     rows:people.map(person=>({id:person.id,label:person.name,detail:person.id,

@@ -52,6 +52,8 @@ export type Offer = {
 }
 
 export type Fact = { label: string; value: string; reading?: string }
+export type WorkHighlight = { id: string; label: string; value: string }
+export type WorkProgress = { id: string; label: string; state: "done" | "current" | "upcoming" }
 
 export type Reveal = { label: string; objectType: string; id: string; version: number; property: string }
 
@@ -61,6 +63,7 @@ export type WorkItem = {
   title: string
   amount: string
   amountLabel?: string
+  amountDetailOnly?: boolean
   status: string
   tone: "amber" | "emerald" | "indigo" | "rose" | "neutral"
   owner: string
@@ -69,6 +72,8 @@ export type WorkItem = {
   intake?: { action: string; label: string }
   contributions: Record<string, string>
   facts: Fact[]
+  highlights?: WorkHighlight[]
+  progress?: WorkProgress[]
   reveals?: Reveal[]
   history: Fact[]
   offers: Offer[]

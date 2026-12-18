@@ -1,4 +1,4 @@
-use StudioLink from "./intent.contract"
+use StudioPress from "./intent.contract"
 
 shape DecisionRow
   id: string
@@ -22,21 +22,25 @@ component DecisionTable
   derive stoppedScope = match stoppedCheck { case some(row) => row.scope, case none => "" }
   derive stoppedReason = match stoppedCheck { case some(row) => row.reason, case none => "" }
   view
-    column gap=13 min-width=0
+    column gap=11 min-width=0
       if outcome == "allowed"
-        column gap=5 padding=13 border-radius=13 background-color="space.credit" role="status" testId="decision-outcome"
+        column gap=5 padding="9px 0 11px 12px" position="relative" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="decision-outcome"
+          view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius=2 background-color="ink.emerald"
           text "Action allowed for these inputs" font="type.strong" color="ink.emerald"
           text "This result confirms the selected person could complete this action with the supplied values. The checks below describe the configured requirements." font="type.meta" color="ink.primary" overflow-wrap="anywhere"
       else if outcome == "blocked" and stoppedScope != ""
-        column gap=5 padding=13 border-radius=13 background-color="space.gold" role="status" testId="decision-outcome"
+        column gap=5 padding="9px 0 11px 12px" position="relative" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="decision-outcome"
+          view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius=2 background-color="ink.amber"
           text ("Action stopped · " + stoppedScope) font="type.strong" color="ink.amber" overflow-wrap="anywhere"
           text stoppedReason font="type.row" color="ink.primary" overflow-wrap="anywhere"
       else if outcome == "blocked"
-        column gap=5 padding=13 border-radius=13 background-color="space.gold" role="status" testId="decision-outcome"
+        column gap=5 padding="9px 0 11px 12px" position="relative" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="decision-outcome"
+          view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius=2 background-color="ink.amber"
           text "Action refused" font="type.strong" color="ink.amber"
           text "The native result did not match a named check below. Review the current draft definitions." font="type.meta" color="ink.primary" overflow-wrap="anywhere"
       else if outcome == "earlier"
-        column gap=5 padding=13 border-radius=13 background-color="space.gold" role="status" testId="decision-outcome"
+        column gap=5 padding="9px 0 11px 12px" position="relative" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="decision-outcome"
+          view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius=2 background-color="ink.amber"
           text "The path stopped before this action" font="type.strong" color="ink.amber"
           text "An earlier step was refused. The checks below were not identified as the cause." font="type.meta" color="ink.primary" overflow-wrap="anywhere"
       else
@@ -44,31 +48,42 @@ component DecisionTable
           text "Decision checks" font="type.strong" color="ink.primary"
           text "Choose people and sample values, then test the decision." font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       if rows.length == 0
-        column padding=16 gap=5 border-radius=12 background-color="surface.well"
+        column padding="14px 0" gap=5 border-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
           text "No decision checks are configured for this action." font="type.row" color="ink.muted" overflow-wrap="anywhere"
       else
-        column gap=0 max-height=524 overflow="auto" border-radius=14 background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" testId="decision-checks"
-          row padding="11px 14px" gap=12 background-color="surface.well" position="sticky" top=0 z-index=1
+        column gap=0 max-height=600 overflow="auto" background-color="surface.island" border-width=0 border-top-width=1 border-bottom-width=1 border-style="solid" border-color="line.hairline" testId="decision-checks"
+          @media (max-width: 719px)
+            max-height="none" overflow="visible"
+          row padding="10px 14px" gap=12 background-color="surface.well" position="sticky" top=0 z-index=1 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
             @media (max-width: 999px)
               display="none"
             text "Check" font="type.meta" color="ink.muted" width="23%"
             text "Requirement" font="type.meta" color="ink.muted" flex=1 min-width=0
             text "If refused" font="type.meta" color="ink.muted" flex=1 min-width=0
           for check in rows key=check.id
-            row min-width=0 gap=12 padding=14 border-top-width=1 border-top-style="solid" border-top-color="line.well" align-items="flex-start"
+            row min-width=0 gap=12 padding="12px 14px" border-top-width=1 border-top-style="solid" border-top-color="line.well" align-items="flex-start"
               background-color=(outcome == "blocked" and stopped == check.code ? "space.gold" : "surface.island")
               @media (max-width: 999px)
                 flex-direction="column" align-items="stretch" gap=8
               column width="23%" min-width=0 gap=7 align-items="flex-start"
                 @media (max-width: 999px)
-                  width="100%" flex-direction="row" flex-wrap="wrap" align-items="center"
-                text check.scope font="type.strong" color=(outcome == "blocked" and stopped == check.code ? "ink.amber" : "ink.primary") overflow-wrap="anywhere"
-                if check.section != ""
-                  button class=StudioLink padding="5px 9px" min-height=31 background-color="space.studio" press=edit(check.section,check.item) disabled=busy aria-label=("Edit " + check.scope + " · " + check.requirement) testId=("edit-decision-" + check.id)
-                    text "Edit" font="type.meta" color="ink.violet"
+                  width="100%" gap=5
+                text "Check" font="type.meta" color="ink.muted" display="none"
+                  @media (max-width: 999px)
+                    display="block"
+                row align-items="center" gap=8 min-width=0 width="100%"
+                  text check.scope font="type.strong" color=(outcome == "blocked" and stopped == check.code ? "ink.amber" : "ink.primary") overflow-wrap="anywhere" flex=1 min-width=0
+                  if check.section != ""
+                    button class=StudioPress padding="6px 11px" min-height=38 press=edit(check.section,check.item) disabled=busy aria-label=("Edit " + check.scope + " · " + check.requirement) testId=("edit-decision-" + check.id)
+                      @media (max-width: 719px)
+                        min-height=44 padding="7px 12px"
+                      text "Edit" font="type.meta"
               column flex=1 min-width=0 gap=6
                 @media (max-width: 999px)
                   flex="none"
+                text "Requirement" font="type.meta" color="ink.muted" display="none"
+                  @media (max-width: 999px)
+                    display="block"
                 if check.when != ""
                   text ("When " + check.when) font="type.meta" color="ink.violet" overflow-wrap="anywhere" white-space="pre-wrap"
                 text check.requirement font="type.row" color="ink.primary" overflow-wrap="anywhere" white-space="pre-wrap"

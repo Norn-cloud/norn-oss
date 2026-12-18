@@ -21,7 +21,7 @@ export function blocks(f: Form, ctx: Active) {
     ...saved.map(block => entry(block.key,block.label,block.kind,block.stage || "All stages")),
     entry("+","+ Add block"),
     ...addItems.map(kind => entry("+"+kind,"+ Quick add · " + kind.replace(/^./,letter => letter.toUpperCase()))),
-  ],"+")
+  ],saved[0]?.key ?? "+")
   const block = saved.find(candidate => candidate.key === selected)
   const quickKind = selected.startsWith("+") && selected !== "+" ? selected.slice(1) : ""
   f.heading(block?.label ?? "New page block",block ? "Block key · " + block.key : "Blocks appear in the Work queue and selected record preview.")
@@ -30,13 +30,16 @@ export function blocks(f: Form, ctx: Active) {
   const kind = (block?.kind ?? quickKind) || "field"
   f.select("kind","Type",kinds,kind)
   const fields = [choice("",kind === "count" ? "No field filter" : "Choose a field"),...app.model.fields.map(field => choice(field.key,field.label))]
-  f.select("field","Field",fields,block?.field ?? (kind === "count" || kind === "instruction" ? "" : undefined))
+  const candidate = kind === "total" ? app.model.fields.find(field => field.kind === "int") : app.model.fields[0]
+  f.select("field","Field",fields,block?.field ?? (kind === "count" || kind === "instruction" ? "" : candidate?.key))
   f.select("stage","Stage",stages(ctx),block?.stage ?? "")
   f.field("text","Instruction text",block?.text ?? (quickKind === "instruction" ? "A concise instruction for this team." : ""),[],"Used by the Instruction block.")
   f.action("save",block ? "Save block" : "Add block",values => {
     const next: PageBlock = {
       key:saveKey(values,block),label:values.label,kind:values.kind as PageBlock["kind"],
-      field:values.field ?? "",stage:values.stage ?? "",text:values.text ?? "",
+      field:values.kind === "instruction" ? "" : values.field ?? "",
+      stage:values.kind === "instruction" || values.kind === "field" ? "" : values.stage ?? "",
+      text:values.kind === "instruction" ? values.text ?? "" : "",
     }
     if (!next.label.trim() || next.label.length > 80 || controls.test(next.label) ||
         next.text.length > 240 || controls.test(next.text)) throw Error("Use a short label and text without control characters.")
@@ -57,5 +60,6 @@ export function blocks(f: Form, ctx: Active) {
       return { item:"",message:"Page block removed from the draft." }
     },"danger")
   }
-  f.note("Counts show a lower bound when the record collection is incomplete. Totals stay unavailable until every matching record is loaded.")
+  if (kind === "count" || kind === "total")
+    f.note("With partial data, counts are lower bounds and totals are unavailable.")
 }

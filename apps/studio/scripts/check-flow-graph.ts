@@ -28,6 +28,7 @@ const provisional=workflowGraph(app,"workflow",connectionId)
 assert(provisional.selected===connectionId,"provisional route selection remains visible")
 assert(provisional.nodes.some(node=>node.id===connectionId && node.detail==="draft → pending"),"a valid route renders a provisional action card")
 assert(provisional.edges.filter(edge=>edge.active).length===2,"provisional source and destination edges are highlighted")
+assert(provisional.edges.every(edge=>edge.label === ""),"provisional routes do not show ambiguous floating endpoint labels")
 assert(provisional.edges.some(edge=>edge.id===connectionId+"/from") && provisional.edges.some(edge=>edge.id===connectionId+"/to"),"the provisional action connects both existing stages")
 assert(provisional.nodes.find(node=>node.id==="+")!.y>=provisional.nodes.find(node=>node.id===connectionId)!.y+76,"the add-step card follows the provisional route")
 const invalidConnection=workflowGraph(app,"workflow","connect/draft/absent")
@@ -46,16 +47,13 @@ arrowheadsFaceEdges(workflow.edges)
 assert(workflow.nodes.some(node => node.id === workflow.selected),"workflow selection is retained")
 assert(workflow.nodes.some(node => node.id === "@"),"new record maps to the initial state")
 assert(workflow.width >= 800,"workflow graph provides a wider route lane")
-assert(workflow.edges.some(edge => edge.id === "submit/from" && edge.label === "Always"),"unconditional transitions have a visible route label")
-const submitLabel=workflow.edges.find(edge=>edge.id==="submit/from")!
-const submitCard=workflow.nodes.find(node=>node.id==="submit")!
-assert(submitLabel.labelX+184<=submitCard.x,"branch label stays between the source and transition card")
+assert(workflow.edges.every(edge => edge.label === ""),"route meaning stays in its transition card instead of floating labels")
 assert(workflow.nodes.find(node => node.id === "approve")?.context.includes("Name = Ready"),"conditions appear on the transition")
 model.steps.push({key:"send_back",label:"Return this record to the owner for a detailed correction",from:"pending",to:"draft",role:"reviewer",independent:true,after:"record",
   when:[{field:"name",operator:"ne",value:"Ready after detailed validation"}]})
 const branched = workflowGraph(app,"workflow","send_back")
 arrowheadsFaceEdges(branched.edges)
-assert(branched.edges.some(edge => edge.id === "send_back/from" && edge.label.startsWith("When Name ≠ Ready")),"guarded transitions label their branch predicate")
+assert(branched.edges.some(edge => edge.id === "send_back/from" && edge.label === ""),"guard conditions stay in the transition card instead of floating labels")
 const actions = branched.nodes.filter(node => node.kind === "action")
 for (let i=0;i<actions.length;i++) for (let j=i+1;j<actions.length;j++) {
   const a=actions[i]!,b=actions[j]!
@@ -64,12 +62,18 @@ for (let i=0;i<actions.length;i++) for (let j=i+1;j<actions.length;j++) {
 assert(branched.height >= Math.max(...branched.nodes.map(node => node.y+node.height)),"canvas contains long action cards")
 const pipeline = workflowGraph(app,"data","field/name")
 arrowheadsFaceEdges(pipeline.edges)
+const selectedCsv = workflowGraph(app,"data","@")
+assert(selectedCsv.edges.filter(edge => edge.active).length === 1 && selectedCsv.edges.find(edge => edge.active)?.id === `map/${model.fields[0]!.key}`,
+  "selecting the CSV source highlights its first outgoing mapping")
 const origin: AppDesign = {...app,id:"source",title:"Expenses",views:[{key:"open",label:"Unpaid",stage:"",combine:"all",conditions:[]}]}
 const connected = workflowGraph({...app,feed:{app:"source",view:"open",columns:[{column:"name",field:"name"}]}},"data","field/name",origin)
 const linked = connected.nodes.find(node => node.id === "feed")
 assert(linked?.title === "Expenses" && linked.detail === "Unpaid","record sources retain the selected app and view")
+const selectedFeed = workflowGraph({...app,feed:{app:"source",view:"open",columns:[{column:"name",field:"name"}]}},"data","feed",origin)
+assert(selectedFeed.edges.filter(edge => edge.active).length === 1 && selectedFeed.edges.find(edge => edge.active)?.id === "feed/name",
+  "selecting a record source highlights its linked mapping")
 assert(connected.edges.filter(edge => edge.active).length === 2,"both inputs reach the selected mapping")
-assert(connected.nodes[0]!.x+connected.nodes[0]!.width < linked.x,"the two sources remain distinct")
+assert(connected.nodes[0]!.y+connected.nodes[0]!.height <= linked.y || linked.y+linked.height <= connected.nodes[0]!.y,"the two sources remain distinct")
 assert(connected.edges[0]!.arrow !== connected.edges[1]!.arrow,"record and file input ports are distinct")
 arrowheadsFaceEdges(connected.edges)
 assert(pipeline.nodes.some(node => node.id === "field/name"),"pipeline mappings retain inspector ids")
@@ -106,9 +110,9 @@ assert(gated.nodes.find(node=>node.id==="skip/conditional")?.context==="Conditio
 assert(gated.selected==="step/conditional"&&gated.nodes.find(node=>node.id==="step/conditional")?.id===gated.selected,"existing step selection remains stable and editable")
 assert(gated.edges.filter(edge=>edge.active).length===conditional.pipeline!.fields.length+5,"selecting a conditional step highlights the gate and both possible lanes")
 const skippedNode=gated.nodes.find(node=>node.id==="skip/conditional")!
-assert(checked.y===skippedNode.y && checked.x+checked.width<skippedNode.x,"outcomes sit on opposite sides")
+assert(checked.x===skippedNode.x && (checked.y+checked.height<=skippedNode.y || skippedNode.y+skippedNode.height<=checked.y),"branch outcomes occupy separate vertical lanes")
 assert(gated.nodes.every(node=>node.x>=0&&node.x+node.width<=gated.width),"every branch card fits on the diagram")
-assert(gated.width>connected.width,"only branching diagrams need the extra width")
+assert(gated.width===connected.width && gated.height>pipeline.height,"conditional paths use a taller compact grid without widening the canvas")
 for(const edge of gated.edges) for(const node of gated.nodes) if(edge.label){
   const end=edge.labelX+90
   assert(end<=node.x||edge.labelX>=node.x+node.width||edge.labelY+28<=node.y||edge.labelY>=node.y+node.height,

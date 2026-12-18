@@ -5,7 +5,7 @@ import type { Active } from "./studio-form.ts"
 import { form } from "./studio-form.ts"
 import { vocabulary as editVocabulary } from "./studio-vocabulary.ts"
 import { checkVocabulary, pruneVocabulary } from "./studio-vocabulary.ts"
-import { studioIntent } from "../exact/intent.ts"
+import { phraseView, studioIntent } from "../exact/intent.ts"
 
 const pick = (id: string, label = id): StudioPick => ({id,label})
 const terms: StudioTerm[] = [
@@ -89,6 +89,10 @@ assert.deepEqual(moneyOperatorToken.options.map(option => option.id),moneyOperat
 assert.equal(moneyOperatorToken.options.find(option => option.id === "le")?.label,"au plus")
 
 
+for (const [locale,placeholder] of [["en","choose a comparison"],["fr","choisir une comparaison"],["es","elige una comparación"],["ar","اختر المقارنة"]] as const) {
+  const view=studioIntent("rules",locale,"Requests",terms,ruleFields({operator:"present"}))
+  assert(view.warning && view.words.some(word=>word.text===placeholder && word.input[0]?.key==="operator"))
+}
 const initial = ruleFields({field:"department",operator:"eq",value:"Finance",condition1_field:"approved",condition1_operator:"eq",condition1_value:"true"})
 const english = studioIntent("rules","en","Leave Request",terms,initial)
 const french = studioIntent("rules","fr","Leave Request",terms,initial)
@@ -233,6 +237,12 @@ assert.match(termsAsText(unassignedArabic),/وفقًا لقواعد التطبي
 assert.match(termsAsText(workflow),/A person with the role Manager may perform Approve leave from Submitted to approved only if they are neither the creator nor last editor of the record/)
 const guardedWorkflow = studioIntent("workflow","fr","Demande de congé",terms,workflowFields.map(field => field.key === "when1_field" ? {...field,value:"amount"} : field.key === "when1_value" ? {...field,value:"10"} : field))
 assert.match(termsAsText(guardedWorkflow),/^Uniquement si Amount vaut au moins 10 , une personne/)
+for (const intent of [guardedWorkflow,arabicWorkflow,workflow,english,french]) {
+  const displayed = phraseView(intent).words
+  assert.deepEqual(displayed.flatMap(w => w.input),intent.words.flatMap(w => w.input))
+  assert.equal(displayed.map(w => w.text + w.suffix).join(" "),termsAsText(intent).replace(/ ([.,،])/g,"$1"))
+  assert(!displayed.some(w => !w.input.length && [".",",","،"].includes(w.text)))
+}
 const incompleteWorkflow = studioIntent("workflow","en","Leave Request",terms,workflowFields.map(field => field.key === "role" ? {...field,value:""} : field))
 assert.match(incompleteWorkflow.warning,/Complete this sentence/)
 const connectionTerms: StudioTerm[]=[{id:"connect/approved/draft",kind:"current",flag:false}]

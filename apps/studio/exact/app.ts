@@ -1,10 +1,10 @@
 import { connectors, requirements, manage } from "./connectors.ts"
 import { overview as defaultOverview, shell, explorer, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
 import { studioLayout } from "./layout-preview.ts"
-import { studioIntent } from "./intent.ts"
+import { phraseView, studioIntent } from "./intent.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
-import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue } from "./work-actions.ts"
+import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, type QueueInput } from "./work-actions.ts"
 import { importData, transferRecords } from "./work-import.ts"
 import { choice, workspaceNavigation } from "./navigation.ts"
 import { assertHostBinding } from "./bindings.ts"
@@ -258,12 +258,12 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (name === "studioAppFile" && typeof args[0] === "string")
       return pickedText(storage,args[0],128000,"Studio app").then(text => ({text}))
     if (name === "studioLayout") return studioLayout(...args as Parameters<typeof studioLayout>)
-    if (name === "studioIntent") return studioIntent(...args as Parameters<typeof studioIntent>)
+    if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
     if (name === "studioView") return studioView(send,...args as [string,string,string,string])
     if (name === "studioEdit") return studioEdit(send,...args as [string,string,string,string,string,unknown])
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(send,adapters,args[0])
-  if (name === "workQueue") return loadQueue(send,adapters,...args as [string,string,string,string,number,string]).catch(unavailableQueue)
+  if (name === "workQueue") return loadQueue(send,adapters,...args as QueueInput).catch(unavailableQueue)
   if (name === "checkStep") return prepareStep(send,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(send,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "showProtected") return showProtected(send,adapters,...args as [string,string,string,string,string])

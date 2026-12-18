@@ -1,8 +1,7 @@
 import type { Outcome, Selection, StudioPanel } from "../exact/studio-view.ts"
 import type { Compilation, NativeRequest } from "./studio-compile.ts"
-import { impact } from "./studio-compile.ts"
 import { describeGrants, effectiveAssignments, rolesOf, type Editor, type Person } from "./studio-project.ts"
-import type { StudioStore } from "./studio-store.ts"
+import { releaseGroup, type StudioStore } from "./studio-store.ts"
 import { entry, form, choice, type Context, type Form } from "./studio-form.ts"
 import { modelFields, modelWorkflow } from "./studio-model.ts"
 import { groups } from "./studio-groups.ts"
@@ -100,13 +99,13 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   }
   if (id === "details" && review) {
     f.heading("Check details","Static checks describe the definitions under review. Test with the assigned people to confirm who can act.")
-    f.note(...review.details,"Definition receipt · " + review.plan.receiptSha256)
+    f.panel.releaseGroups = [releaseGroup("Findings",review.details),releaseGroup("Definition receipt",[review.plan.receiptSha256],"receipt")].filter(group=>group.rows.length)
     return
   }
   const previous = history.find(h => String(h.revision) === id)
   if (previous) {
     f.heading("Release " + id,previous.titles.join(" · "))
-    f.note("Released " + previous.at,"Definition receipt · " + previous.receipt)
+    f.panel.releaseGroups = [releaseGroup("Published",[previous.at]),releaseGroup("Definition receipt",[previous.receipt],"receipt")]
     if (previous.revision < live.revision) {
       f.note("Restoring copies the earlier apps to your draft. Current assignments are retained where compatible. Stored records stay in place.")
       f.action("restore","Restore to draft",() => {
@@ -135,9 +134,9 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   else if (review) {
     f.heading("Review release " + (live.revision+1),"The checked plan is tied to this draft and the current workspace.")
     f.panel.review = review.digest
-    f.note(...review.lines,"Definition receipt · " + review.plan.receiptSha256)
+    f.panel.releaseGroups = [...review.groups,releaseGroup("Definition receipt",[review.plan.receiptSha256],"receipt")]
   } else f.heading("Draft changes","Review the current definition set and access changes before publishing.")
-  if (saved && !review && !stale) f.note(...store.caseSummary(editor.id,project),...impact(live.blueprint,project))
+  if (saved && !review && !stale) f.panel.releaseGroups = store.draftGroups(editor.id,project)
   if (saved && !stale) for (const app of project.apps) if (app.examples?.length)
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
@@ -220,7 +219,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       panel.terms = [{id:"amount",kind:"money",flag:true}]
     } else if (!records && section === "workflow") templateWorkflow(f,selected)
     else show(f,selected)
-    if (section === "blocks") panel.layouts.push(layoutPreview(app,panel.item))
+    if (records && (section === "blocks" || section === "page"))
+      panel.layouts.push(layoutPreview(app,section === "blocks" ? panel.item : ""))
     if (section === "people" || section === "roles") {
       const current = project.assignments.filter(g => g.app === app.id).find((_,i) => String(i) === panel.item)
       const id = section === "roles" ? "role:" + panel.item : current ? "user:" + current.user : panel.item

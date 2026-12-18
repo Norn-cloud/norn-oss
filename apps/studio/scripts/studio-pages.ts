@@ -13,7 +13,7 @@ export function apps(f: Form, {project,editor}: Context) {
     ...(!has("cash-count") ? [entry("+cash-count","Cash count","Count, reconcile and close a till","Finance")] : []),
   ]
   const key = f.list("Apps","Build an app, choose where it belongs, and decide how people will use it.","Start with",[
-    ...templates,...project.apps.map(app => entry(app.id,app.title,app.space,"In draft")),
+    ...templates,...project.apps.map(app => entry(app.id,app.title,app.space,app.kind === "records" ? "Custom" : "Template")),
   ])
   const existing = project.apps.find(a => a.id === key)
   if (existing) {
@@ -51,8 +51,9 @@ export function apps(f: Form, {project,editor}: Context) {
 export function page(f: Form, {app,dir}: Active) {
   const actions = pageActions(dir,app)
   const id = f.list("Page","Configure the record queue and where people land after each action.","Layout and actions",[
-    entry("@","Record queue",app.size + " rows · " + app.space),
-    ...actions.map(a => entry(a.action,names(a.action.split(".")[1]!),a.scope + " → " + a.after)),
+    entry("@","Record queue",app.size + (app.size === 1 ? " row · " : " rows · ") + app.space),
+    ...actions.map(a => entry(a.action,app.model.steps.find(step => namespaceOf(app) + "." + step.key === a.action)?.label ??
+      names(a.action.split(".")[1]!),a.scope + " → " + a.after)),
   ])
   if (id === "@") {
     f.heading("Record queue","/apps/" + app.id)
@@ -63,7 +64,7 @@ export function page(f: Form, {app,dir}: Active) {
     f.field("size","Rows per page",String(app.size),[],"Choose between 1 and 24.")
     if (app.kind === "records") {
       const fields = app.model.fields.map(option)
-      f.select("titleField","Record title",[choice("","First field"),...fields],app.titleField ?? "")
+      f.select("titleField","Record title",[choice("","Automatic"),...fields],app.titleField ?? "")
       f.select("summaryField","Summary",[choice("","Automatic"),...fields],app.summaryField ?? "")
     }
     f.action("save","Save page",v => {

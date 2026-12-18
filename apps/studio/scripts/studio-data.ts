@@ -54,7 +54,7 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
   }
   if (key === "?" || key === "records") {
     const saved = app.sampleCsv ?? ""
-    f.heading(key === "records" ? "Saved sample trace" : "Test mapping","Preview runs once. Save a sample to inspect each step and reuse it after changes.")
+    f.heading(key === "records" ? "Saved sample trace" : "Test mapping","Preview how fields map, then test the import with a person’s draft duties.")
     f.field("csv","CSV with headers",saved || example(ctx),[], "Use invented data. Saved samples stay in drafts and release history. Limit saved files to 12 KiB and 10 rows.",true)
     if (saved && key === "records") f.panel.samples = mappingSamples(app,saved)
     if (saved) f.note("Saved test input",`${new TextEncoder().encode(saved).length} bytes · ${saved.replace(/\r?\n+$/g, "").split(/\r?\n/).length-1} rows`)
@@ -76,7 +76,7 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
     })
     f.action("run","Run test import",async v => ({
       readOnly:true,...await trial(f.panel.stamp,app.id,v.testAs!,v.csv!),
-    }))
+    }),"quiet")
     f.action("save-sample","Save test input",v => {
       const saved = saveTestInput(app,v.csv)
       return {item:"?",message:`Saved ${saved.rows} test rows (${saved.bytes} bytes) to this draft.`}

@@ -113,10 +113,12 @@ function connector(from:FlowNode,to:FlowNode,type:string,selected:string):FlowEd
   const gap=(to.y-y)/2
   let d=`M${x} ${y} L${x} ${to.y-9}`,arrow=`M${x} ${to.y-1} l-6 -11 h12 Z`
   let labelX=x+10,labelY=y+gap-13
+  let ports={startX:x,startY:y,endX:x,endY:to.y}
   if (from.y===to.y) {
     const sign=from.x<to.x?1:-1,start=sign===1?from.x+from.width:from.x,end=sign===1?to.x:to.x+to.width
     d=`M${start} ${mid} L${end-sign*9} ${mid}`
     arrow=`M${end-sign} ${mid} l${-11*sign} -6 v12 Z`
+    ports={startX:start,startY:mid,endX:end,endY:mid}
     labelX=Math.min(start,end)+14
     labelY=mid-34
   } else if (from.x!==to.x||to.y-y>from.height) {
@@ -125,13 +127,14 @@ function connector(from:FlowNode,to:FlowNode,type:string,selected:string):FlowEd
     const entry=to.y+to.height/2,exit=mid+(bypass?0:26)
     d=`M${start} ${exit} C${rail} ${exit} ${rail} ${exit} ${rail} ${exit+36} L${rail} ${entry-36} C${rail} ${entry} ${rail} ${entry} ${end+9} ${entry}`
     arrow=`M${end+1} ${entry} l11 -6 v12 Z`
+    ports={startX:start,startY:exit,endX:end,endY:entry}
     labelX=rail-44
     labelY=(mid+entry)/2-13
   }
-  return {id:from.id+"/handoff/"+to.id,d,arrow,tone:from.tone,active:from.id===selected||to.id===selected,label:prettyKey(type),labelX,labelY}
+  return {...ports,id:from.id+"/handoff/"+to.id,d,arrow,tone:from.tone,active:from.id===selected||to.id===selected,label:prettyKey(type),labelX,labelY}
 }
 
-function graphFor(app:Active["app"],actions:ReturnType<typeof pageActions>,info:Map<string,ActionInfo>,selected:string):FlowGraph {
+function graphFor(app:Active["app"],actions:ReturnType<typeof pageActions>,info:Map<string,ActionInfo>,selected:string,facts:FlowGraph["facts"]):FlowGraph {
   if (app.kind==="records") throw Error("Use the record workflow for this app.")
   const lanes=paths[app.kind],width=lanes.length===1?520:938,cardWidth=lanes.length===1?378:312,top=20,row=146,cardHeight=96
   const byKey=new Map<string,FlowNode>()
@@ -152,7 +155,7 @@ function graphFor(app:Active["app"],actions:ReturnType<typeof pageActions>,info:
       throw Error("Missing typed handoff · "+source+" to "+target+" · "+type)
     return connector(from,to,type,selected)
   })
-  return {title:app.title+" workflow",caption:"Template-defined actions and checks · Arrows show possible handoffs. The engine determines what can run.",width,
+  return {title:app.title+" workflow",facts,caption:"Template-defined actions and checks · Arrows show possible handoffs. The engine determines what can run.",width,
     height:Math.max(...nodes.map(node=>node.y+node.height))+top,selected,empty:actions.length===0,canConnect:false,nodes,edges}
 }
 
@@ -169,27 +172,32 @@ export function templateWorkflow(f:Form,ctx:Active) {
   const action=actions.find(candidate=>candidate.action===selected)
   const declaredAction=declared.actions.find(candidate=>candidate.action===selected)
   const data=metadata.get(selected)
+  const facts:FlowGraph["facts"]=[]
   if (action&&declaredAction&&data) {
     f.heading(actionLabel(selected),selected)
-    f.note("Available from · "+(action.scope==="record"?"the selected record":action.scope==="import"?"the import list":"account setup"))
-    f.note("Who can act · "+(data.roles.map(prettyKey).join(", ")||"Defined by the template"))
-    f.note("Required records · "+([...data.pins].map(([name,type])=>`${prettyKey(name)} · ${prettyKey(type)}`).join(", ")||"none"))
-    f.note("Information requested · "+(data.inputs.map(prettyKey).join(", ")||"none"))
+    facts.push(
+      {label:"Available from",value:action.scope==="record"?"Selected record":action.scope==="import"?"Import list":"Account setup"},
+      {label:"Who can act",value:data.roles.map(prettyKey).join(", ")||"Defined by the template"},
+      {label:"Required records",value:[...data.pins].map(([name,type])=>`${prettyKey(name)} · ${prettyKey(type)}`).join("\n")||"None"},
+      {label:"Information requested",value:data.inputs.map(prettyKey).join(", ")||"None"}
+    )
     const actionKey=selected.slice(selected.indexOf(".")+1)
     const limitRules=app.model.rules.filter(rule=>rule.on===actionKey)
     const limits=limitRules.map(rule=>{ try { return templateCondition(app,rule) } catch { return "Amount limit · "+prettyKey(rule.key) } })
     const refusals=data.checks.filter(check=>!/^Limit_/.test(check)).map(prettyKey)
     const checks=[...limits,...refusals]
-    f.note("Checks before saving · "+(checks.join(" · ")||"No refusal checks declared")+` · ${data.guardCount} ${data.guardCount===1?"check":"checks"}`)
-    f.note("Effect · "+(data.effects.join(" ")||"No writes declared."))
+    facts.push(
+      {label:"Checks before saving",value:[...checks,`${data.guardCount} ${data.guardCount===1?"check":"checks"}`].join("\n")},
+      {label:"Effect",value:data.effects.join("\n")||"No writes declared."}
+    )
     if (action.scope==="record") {
       f.select("after","After completion",directions,action.after)
       f.action("save","Save destination",values=>{
         app.destinations[action.action]=values.after as WorkDestination
         return {item:action.action,message:"Action destination saved in the draft."}
       })
-    } else f.note("After completion · Return to the queue")
+    } else facts.push({label:"After completion",value:"Return to the queue"})
     if (declaredAction.after!==action.after) f.note("The saved destination overrides the template page declaration.")
   }
-  f.panel.graphs.push(graphFor(app,actions,metadata,selected))
+  f.panel.graphs.push(graphFor(app,actions,metadata,selected,facts))
 }

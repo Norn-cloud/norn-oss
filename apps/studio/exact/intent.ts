@@ -12,6 +12,16 @@ export type Intent = {
   fields: Input[]
 }
 
+export function phraseView(intent: Intent) {
+  const words: (IntentWord & { suffix:string })[] = []
+  for (const word of intent.words) {
+    const previous = words.at(-1)
+    if (previous && !word.input.length && [".",",","،"].includes(word.text)) previous.suffix += word.text
+    else words.push({...word,suffix:""})
+  }
+  return {...intent,words}
+}
+
 type Wording = typeof english
 const english = {
   label:"Intent",check:"require that",choose:"choose an action",subject:"No one may",scope:"For",all:"every change",
@@ -21,7 +31,7 @@ const english = {
   when:"only when",and:"and",or:"or",positive:"true",negative:"false",
   taskLead:"Show this step",taskOptions:{yes:"in My work and Needs attention",no:"only on the record"},
   actionRequired:"Name this action to complete the connection.",destinationRequired:"Choose a destination stage.",
-  condition:"Add condition",guard:"Only when",remove:"Remove",value:"value",editing:"edit",
+  condition:"Add condition",guard:"Only when",remove:"Remove",comparison:"choose a comparison",value:"value",editing:"edit",
   roleLead:"A person with the role",can:"may perform",from:"from",to:"to",step:"name this action",stage:"next stage",
   assign:"Assign the",duty:"duty to",inApp:"in",person:"Choose a person and duty.",
   independent:"only if they are neither the creator nor last editor of the record",assigned:"subject to the app’s rules",
@@ -45,7 +55,7 @@ const french: Wording = {
   when:"uniquement si",and:"et",or:"ou",positive:"vrai",negative:"faux",
   taskLead:"Afficher cette étape",taskOptions:{yes:"dans Mon travail et À traiter",no:"uniquement sur le dossier"},
   actionRequired:"Nommez cette action pour terminer la connexion.",destinationRequired:"Choisissez une étape de destination.",
-  condition:"Ajouter une condition",guard:"Uniquement si",remove:"Retirer",value:"valeur",editing:"modifier",
+  condition:"Ajouter une condition",guard:"Uniquement si",remove:"Retirer",comparison:"choisir une comparaison",value:"valeur",editing:"modifier",
   roleLead:"Une personne avec le rôle",can:"peut exécuter",from:"de l’étape",to:"à l’étape",step:"nommer cette action",stage:"étape suivante",
   assign:"Attribuer le rôle",duty:"à",inApp:"dans",person:"Choisissez une personne et un rôle.",
   independent:"à condition de ne pas avoir créé le dossier ni l’avoir modifié en dernier",assigned:"selon les règles de l’application",
@@ -69,7 +79,7 @@ const spanish: Wording = {
   when:"solo si",and:"y",or:"o",positive:"verdadero",negative:"falso",
   taskLead:"Mostrar este paso",taskOptions:{yes:"en Mi trabajo y Pendientes",no:"solo en el registro"},
   actionRequired:"Asigna un nombre a la acción para completar la conexión.",destinationRequired:"Elige una etapa de destino.",
-  condition:"Añadir condición",guard:"Solo si",remove:"Quitar",value:"valor",editing:"editar",
+  condition:"Añadir condición",guard:"Solo si",remove:"Quitar",comparison:"elige una comparación",value:"valor",editing:"editar",
   roleLead:"Una persona con el rol",can:"puede ejecutar",from:"desde la etapa",to:"hasta la etapa",step:"nombra esta acción",stage:"siguiente etapa",
   assign:"Asignar el rol",duty:"a",inApp:"en",person:"Elige una persona y un rol.",
   independent:"solo si no creó ni modificó el registro por última vez",assigned:"según las reglas de la aplicación",
@@ -93,7 +103,7 @@ const arabic: Wording = {
   when:"فقط عندما",and:"و",or:"أو",positive:"نعم",negative:"لا",
   taskLead:"اعرض هذه الخطوة",taskOptions:{yes:"في عملي والمهام المطلوبة",no:"في السجل فقط"},
   actionRequired:"سمّ هذا الإجراء لإكمال الربط.",destinationRequired:"اختر مرحلة وجهة.",
-  condition:"إضافة شرط",guard:"فقط عندما",remove:"إزالة",value:"قيمة",editing:"التعديل",
+  condition:"إضافة شرط",guard:"فقط عندما",remove:"إزالة",comparison:"اختر المقارنة",value:"قيمة",editing:"التعديل",
   roleLead:"يحقّ للدور",can:"تنفيذ",from:"من المرحلة",to:"إلى المرحلة",step:"سمّ هذا الإجراء",stage:"المرحلة التالية",
   assign:"إسناد واجب",duty:"إلى",inApp:"في",person:"اختر شخصًا وواجبًا.",
   independent:"بشرط ألا يكون منفّذ الإجراء منشئ السجل أو آخر من عدّله",assigned:"وفقًا لقواعد التطبيق",
@@ -166,7 +176,7 @@ export function studioIntent(section: string, locale: string, title: string, ter
     const selectedOperator = get(operator)
     if (!selectedOperator) warn(t.incomplete)
     else if (!ops.some(o => o.id === selectedOperator)) warn(t.unsupported)
-    choose(operator,ops.map(o => option(o.id,t.operators[o.id as keyof Wording["operators"]])))
+    choose(operator,ops.map(o => option(o.id,t.operators[o.id as keyof Wording["operators"]])),t.comparison)
     if (selectedOperator === "present") return
     if (!selectedOperator || !ops.some(o => o.id === selectedOperator)) return
     if (term?.kind === "bool") {

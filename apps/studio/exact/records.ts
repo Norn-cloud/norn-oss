@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppStep, Comparison } from "./blueprint.ts"
-import { checkModel, conditionMatches } from "./record-model.ts"
+import { checkModel, conditionMatches, recordDisplayFields } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem, WorkList } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
@@ -129,12 +129,41 @@ function status(app: AppDesign, key: unknown) {
   return selected.replaceAll("_"," ").replace(/^./, c => c.toUpperCase())
 }
 
+function progressForRecord(app: AppDesign, stage: string) {
+  const stages = new Set([app.model.initial, ...app.model.steps.flatMap(step => [step.from, step.to])])
+  if (stages.size < 2 || stages.size > 5) return []
+  const outgoing = new Map<string,string>()
+  const incoming = new Set<string>()
+  for (const step of app.model.steps) {
+    if (step.when?.length) return []
+    if (outgoing.has(step.from) || incoming.has(step.to)) return []
+    outgoing.set(step.from,step.to)
+    incoming.add(step.to)
+  }
+  const path: string[] = []
+  const visited = new Set<string>()
+  let current = app.model.initial
+  while (!visited.has(current)) {
+    visited.add(current)
+    path.push(current)
+    const next = outgoing.get(current)
+    if (!next) break
+    current = next
+  }
+  if ((visited.has(current) && outgoing.has(current)) || path.length !== stages.size || !stages.has(stage)) return []
+  const currentIndex = path.indexOf(stage)
+  if (currentIndex < 0) return []
+  return path.map((key,index) => ({
+    id:key,
+    label:status(app,key),
+    state:index < currentIndex ? "done" as const : index === currentIndex ? "current" as const : "upcoming" as const,
+  }))
+}
+
 function recordItem(app: AppDesign, fields: AppField[], row: { id: string; version: number; values: Record<string, unknown>; state: string }, context: WorkContext): WorkItem {
   const stage = rawText(row.values.stage) || app.model.initial
-  const titleField = fields.find(field => field.key === app.titleField) ??
-    fields.find(field => field.kind === "text") ?? fields[0]!
-  const summaryField = fields.find(field => field.key === app.summaryField) ?? fields.find(f => f.kind === "int" && f.key !== titleField.key)
-  const detailFields = [titleField, ...(summaryField && summaryField.key !== titleField.key ? [summaryField] : []),
+  const { titleField, summaryField } = recordDisplayFields(app,fields)
+  const detailFields = [titleField, ...(summaryField ? [summaryField] : []),
     ...fields.filter(field => field.key !== titleField.key && field.key !== summaryField?.key)]
   const facts: Fact[] = detailFields.map(field => ({ label: field.label, value: fieldValue(field, row.values[field.key]) || "—" }))
   facts.push({ label: "Created by", value: actor(row.values.created_by) || "Unknown" },
@@ -157,7 +186,16 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
     } else if (offer) offers.push(offer)
   }
   const title = fieldValue(titleField, row.values[titleField.key]) || row.id
-  const amount = summaryField && summaryField.key !== titleField.key ? fieldValue(summaryField, row.values[summaryField.key]) : ""
+  const amount = summaryField ? fieldValue(summaryField, row.values[summaryField.key]) : ""
+  const highlightField = summaryField ?? fields.find(field => field.key !== titleField.key)
+  const featured = app.blocks?.filter(b => b.kind === "field") ?? []
+  const highlights = featured.length ? featured.map(block => {
+    const index = detailFields.findIndex(field => field.key === block.field)
+    return { id:String(index), label:block.label, value:facts[index]?.value || "—" }
+  }) : [
+    ...(highlightField ? [{ id:String(detailFields.findIndex(field => field.key === highlightField.key)), label:highlightField.label, value:fieldValue(highlightField,row.values[highlightField.key]) || "—" }] : []),
+    { id:"stage", label:"Stage", value:status(app,stage) },
+  ].filter(item => item.value !== "—")
   const stageSteps = app.model.steps.filter(step => step.from === stage)
   const taskSteps = stageSteps.filter(step => step.task !== false)
   const taskOffers = offers.filter(offer => !offer.optional)
@@ -176,6 +214,8 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
     owner,
     reason,
     attention: taskAvailable, contributions: { ["stage:" + stage]: "" }, facts,
+    highlights,
+    progress:progressForRecord(app,stage),
     history: [
       { label: "Created", value: actor(row.values.created_by) || "Unknown" },
       { label: "Last updated", value: (actor(row.values.updated_by) || "Unknown") +

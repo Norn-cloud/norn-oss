@@ -15,6 +15,16 @@ The first command checks the files against the manifest, re-admits the installed
 
 Open [Norn Work](http://127.0.0.1:8791/) in a browser. Use the exact address printed by the launcher. Anyone with local access can choose any sample person. Use synthetic data only.
 
+## Navigate the workspace
+
+Use the Norn mark at the top left to expand the sidebar. The search button finds views and spaces. The upper shortcuts open apps in this space. The lower shortcuts switch spaces or open settings. On a phone, use the button beside the bottom tabs to see the other apps and spaces.
+
+In **Studio**, select an app, open a tool such as **Model and rules**, then choose a section such as **Rules**. Select a phrase to edit it or change the same value in the form. A draft can be tested before publication. In **Workflow** and **Data**, select a step to edit it, use **Fit** to see the full diagram, or expand the diagram for more room.
+
+In **My work**, select a task to review the record beside the queue. Open its app to see other records. Use **Filter records** for saved views, **Queue overview** for totals and **Import records** to review a file. The available controls depend on the app and your duties. On a phone, open a record and use the app name above its details to return to the list.
+
+**Overview** shows the recorded values and any applicable steps. **Evidence** appears for records with supporting readings. **History** shows recorded events. Opening a record does not confirm an action or reveal protected amounts.
+
 ## Build a leave request app
 
 1. Choose **Alex** and **New company**. Open **Apps**, select **Record app**, name it **Leave requests**, set the space to **People** and create it. The draft belongs to Alex. Choose a queue title and summary, an icon, a color and a page size. Choose where to land after each action.
@@ -113,7 +123,7 @@ For a new shift, try a starting float above the limit, correct it and confirm. T
 
 In a regular window choose **Sam**. In a private window choose **Kim**. Choose **Try sample data** in both windows. The separate **Start with an empty sample** choice starts empty and has its own durable cell.
 
-1. As Sam, open **Receivables**. Choose **Try sample data** and review the two orders and buyer report. Import the ready rows. The reported deposit leaves the full $48,200 outstanding on Beacon Foods.
+1. As Sam, open **Receivables**. Choose **Try sample data** and review the two orders and buyer report. Import the ready rows, then choose **Open queue**. The reported deposit leaves the full $48,200 outstanding on Beacon Foods.
 2. Open the case and request evidence. Check the change and confirm it. Reloading the page preserves the request.
 3. As Kim, use **Import records** and **Try sample data** to review and record the statement credit. Open the case, confirm the evidence request and match the credit. Evidence and matching leave the balance unchanged.
 4. As Sam, refresh the case. Check the proposed received and outstanding amounts, then request approval.
@@ -127,7 +137,7 @@ Stop with Ctrl+C. Run the same command with the same data directory to resume. S
 
 ## Import files into the empty sample
 
-Choose **Start with an empty sample** in both windows. Bring in one CSV file at a time. Review each row, then record the ready rows. For the reference journey, Sam imports `examples/orders.csv`, then `examples/buyer-report.csv`. Kim imports `examples/statement.csv` later. To exercise a hold, use `examples/report-to-correct.csv` before the buyer report. Correct the missing order reference to ORD-1045 in the file and preview it again.
+Choose **Start with an empty sample** in both windows. Choose **CSV file** to upload one file at a time or **Paste CSV** to enter rows with headers. Review each row, then record the ready rows. **Needs review** filters the preview. The import still records every ready row. For the reference journey, Sam imports `examples/orders.csv`, then `examples/buyer-report.csv`. Kim imports `examples/statement.csv` later. To exercise a hold, use `examples/report-to-correct.csv` before the buyer report. Correct the missing order reference to ORD-1045 in the file and preview it again.
 
 Use the header in `examples/template.csv`. Files are UTF-8, at most 256 KiB and 250 data rows. Use one line per record, comma separators, doubled quotes within quoted fields and no thousands separators in amounts. Leave unused columns blank.
 

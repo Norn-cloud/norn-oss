@@ -175,6 +175,27 @@ function item(account: Row, counts: Row[], reviews: Row[], context: WorkContext)
     ...(review ? [{ label: "Reconciler", value: person(text(value(review, "reconciler_principal"))) || "Recorded" }] : []),
     ...(review ? [{ label: "Outcome", value: outcome }] : []),
   ]
+  const progress = currentState === "open" ? [
+    { id:"opening", label:"Opening", state:"done" as const },
+    { id:"count", label:"Count", state:"current" as const },
+    { id:"review", label:"Review", state:"upcoming" as const },
+    { id:"close", label:"Close", state:"upcoming" as const },
+  ] : currentState === "counted" ? [
+    { id:"opening", label:"Opening", state:"done" as const },
+    { id:"count", label:"Count", state:"done" as const },
+    { id:"review", label:"Review", state:"current" as const },
+    { id:"close", label:"Close", state:"upcoming" as const },
+  ] : currentState === "reconciled" ? [
+    { id:"opening", label:"Opening", state:"done" as const },
+    { id:"count", label:"Count", state:"done" as const },
+    { id:"review", label:"Review", state:"done" as const },
+    { id:"close", label:"Close", state:"current" as const },
+  ] : currentState === "closed" ? [
+    { id:"opening", label:"Opening", state:"current" as const },
+    { id:"count", label:"Count", state:"upcoming" as const },
+    { id:"review", label:"Review", state:"upcoming" as const },
+    { id:"close", label:"Close", state:"upcoming" as const },
+  ] : []
   const reveals = canReveal ? [
     ...(account.revealable?.includes("expected_balance") ? [{
       label: "Reveal opening float",
@@ -196,6 +217,7 @@ function item(account: Row, counts: Row[], reviews: Row[], context: WorkContext)
     version: account.version,
     title,
     amount: expected ? unit + expected : observed ? unit + observed : "",
+    amountDetailOnly:true,
     status,
     tone: currentState === "counted" ? "amber" : currentState === "reconciled" ? "emerald" : "indigo",
     owner: currentState === "open" ? person(cashier) : "Supervisor",
@@ -212,6 +234,11 @@ function item(account: Row, counts: Row[], reviews: Row[], context: WorkContext)
       currentState === "counted" || currentState === "reconciled" ||
       (currentState === "open" && cashier === context.actor),
     facts,
+    highlights:[
+      { id:"0", label:"Currency", value:currency },
+      { id:"1", label:"Shift", value:String(shift) },
+    ],
+    progress,
     ...(reveals.length ? { reveals } : {}),
     history: [
       ...(shift > 0 ? [{ label: "Shift opened", value: "Opening float recorded" }] : []),

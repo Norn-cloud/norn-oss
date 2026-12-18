@@ -1,5 +1,5 @@
 import type { AppStep, DecisionCase, ScenarioAction } from "../exact/blueprint.ts"
-import type { TestDecision } from "./studio-decision-run.ts"
+import { explainDecision, type TestDecision } from "./studio-decision-run.ts"
 import { effectiveAssignments, namespaceOf, safeName } from "./studio-project.ts"
 import { sampleScenario, runScenario } from "./studio-scenario.ts"
 import { choice, entry, names, option, type Active, type Form } from "./studio-form.ts"
@@ -30,7 +30,7 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
   const tests = app.examples ?? []
   const last = (test:DecisionCase) => test.steps.at(-1)!
   const expected = (test:DecisionCase) => last(test).expect === "ok" ? "Allowed" :
-    last(test).expect === "action.permission_denied" ? "Missing duty" : "Refused · " + names(last(test).expect.split(".").at(-1)!)
+    last(test).expect === "action.permission_denied" ? "Missing duty" : "Refused · "+explainDecision(app,last(test).expect)
   async function replay(test:DecisionCase) {
     const result = await run(f.panel.stamp,app.id,test.steps).catch(error=>{
       observed(test.key,"unavailable")
@@ -71,7 +71,7 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
   }
   const test = tests.find(test=>"case/"+test.key===key)
   if (test) {
-    f.heading(test.label,"Expected result · "+expected(test)+". Rerun this sample with the current draft’s rules, routes and assignments.")
+    f.heading(test.label,"Expected result · "+expected(test))
     f.note(...test.steps.map((step,i)=>{
       const fields=Object.entries(step.values).filter(([field])=>field!=="previous"&&field!=="reference")
         .map(([key,value])=>(app.model.fields.find(field=>field.key===key)?.label ?? key)+" = "+(value||"(blank)"))

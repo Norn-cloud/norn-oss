@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite"
 import { chmodSync, existsSync, lstatSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { randomUUID } from "node:crypto"
+import type { ReleaseGroup } from "../exact/studio-view.ts"
 import type { Blueprint, Assignment } from "../exact/blueprint.ts"
 import { rebaseDraft } from "./studio-rebase.ts"
 import { advisorySummary, findings } from "./studio-findings.ts"
@@ -10,7 +11,11 @@ import { type DefinitionsPlan, type NativeRequest, type Target, type InstalledCa
 import { checkAccessChange, checkBlueprint, describeGrants, effectiveAssignments, rolesOf, initial, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
-export type Review = { digest: string; lines: string[]; details: string[]; plan: DefinitionsPlan }
+export type Review = { digest: string; groups: ReleaseGroup[]; details: string[]; plan: DefinitionsPlan }
+
+export function releaseGroup(label:string,lines:string[],tone:ReleaseGroup["tone"]="normal"):ReleaseGroup {
+  return {label,tone,rows:lines.map((text,index)=>({id:String(index),label:text}))}
+}
 type Row = { revision: number; content: string; digest: string }
 type DraftRow = { base: number; stamp: string; content: string }
 
@@ -207,6 +212,10 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
         count("unavailable")+" could not run · "+count(undefined)+" untested"]
     })
   }
+  function draftGroups(actor:string,project:Blueprint) {
+    return [releaseGroup("Changes",impact(live.blueprint,project)),releaseGroup("Saved tests",caseSummary(actor,project))]
+      .filter(group=>group.rows.length)
+  }
   async function inspect(editor: Editor, stamp: string, native: NativeRequest) {
     const {project} = assertCurrent(editor,stamp)
     if (hash(live.blueprint) === hash(project)) throw Error("Make a change before reviewing a release.")
@@ -228,18 +237,15 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       return warn
     })
     const details = findings(compiled.report, JSON.parse(compiled.artifacts), plan.diagnostics)
-    const lines = [
-      ...caseSummary(editor.id,project),
-      ...impact(live.blueprint,project),
-      ...describeGrants(project,people,different(assignments,before)).map(s => "Grant " + s),
-      ...describeGrants(live.blueprint,people,different(before,assignments)).map(s => "Remove " + s),
-      plan.added.length + " new definitions · " + plan.changed.length + " replacements · " + plan.checkedObjects + " stored records checked",
-      ...coverage,
-      ...plan.diagnostics.map(advisorySummary),
-      "Open Check details to inspect access and object lineage.",
-    ]
-    const digest = hash([target.id,target.environmentId,editor.id,stamp,live.digest,hash(compiled.artifacts),compiled.pages,plan,lines,details])
-    return { reviewed:{ digest,lines,details,plan }, compiled, project }
+    const groups = [
+      ...draftGroups(editor.id,project),
+      releaseGroup("Access granted",describeGrants(project,people,different(assignments,before)),"grant"),
+      releaseGroup("Access removed",describeGrants(live.blueprint,people,different(before,assignments)),"remove"),
+      releaseGroup("Definitions",[plan.added.length + " new definitions · " + plan.changed.length + " replacements · " + plan.checkedObjects + " stored records checked"]),
+      releaseGroup("Check before publishing",[...coverage,...plan.diagnostics.map(advisorySummary)],"warning"),
+    ].filter(group=>group.rows.length)
+    const digest = hash([target.id,target.environmentId,editor.id,stamp,live.digest,hash(compiled.artifacts),compiled.pages,plan,groups,details])
+    return { reviewed:{ digest,groups,details,plan }, compiled, project }
   }
   async function review(editor: Editor, stamp: string, native: NativeRequest) {
     const {reviewed} = await inspect(editor,stamp,native)
@@ -278,7 +284,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     writes++
     return () => { writes-- }
   }
-  return { active, draft, history, checkAddresses, compareDraft, recordCase, caseSummary,
+  return { active, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, recover, beginWrite,
     reviewed:(actor: string) => previews.get(actor),

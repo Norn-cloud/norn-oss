@@ -1,5 +1,12 @@
 import type { AppDesign, AppField, AppRule, AppRole, AppStep, Comparison, RecordModel } from "./blueprint.ts"
 
+export function recordDisplayFields(app: AppDesign, fields = app.model.fields) {
+  const titleField = fields.find(field => field.key === app.titleField) ??
+    fields.find(field => field.kind === "text") ?? fields[0]!
+  const summaryField = fields.find(field => field.key === app.summaryField) ?? fields.find(f => f.kind === "int" && f.key !== titleField.key)
+  return { titleField, summaryField: summaryField?.key === titleField.key ? undefined : summaryField }
+}
+
 function fail(path: string, message: string): never {
   throw Error(`${path}: ${message}`)
 }

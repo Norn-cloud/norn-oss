@@ -15,7 +15,8 @@ export function workNavigation(apps: AuthorizedApp[],designer: boolean) {
   const groups = spaceNames.map(name => {
     const pages = apps.filter(a => a.space === name)
     const home = pages[0]!
-    return {name,pages,home,space:choice(name,home.icon,home.accent,name,"group-" + home.id)}
+    const short = Array.from(name.trim())[0]?.toUpperCase() ?? ""
+    return {name,pages,home,space:choice(name,home.icon,home.accent,short,"group-" + home.id)}
   })
   const spaces = [choice("My work","list","indigo","My work","inbox"),...groups.map(g => g.space),
     ...(designer ? [choice("Studio","layers","violet","Studio","studio")] : [])]

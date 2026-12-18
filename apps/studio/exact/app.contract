@@ -1,5 +1,5 @@
 use Designer from "./designer.contract"
-use WorkspacePicker, WorkSpace, WorkApp, Membership from "./work.contract"
+use EntryOption, WorkspacePicker, WorkSpace, WorkApp, Membership from "./work.contract"
 use Workspace, MobilePages, PublishedSpace, RailView, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, SpaceRail, StatusPill, vizColor, Well from "./registry.contract"
 
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
@@ -244,6 +244,10 @@ component App
   resource b = orderBook() when current(identity) and !identity.signedOut and !identity.operations as shape Book else empty()
   resource c = catalog() as shape Catalog else empty()
   state narrow = false
+  state sidebarOpen = false persist
+  state peeking = false
+  derive floating = viewport.width >= 820 and viewport.width < 1020
+  derive slim = floating ? !peeking : !sidebarOpen
   state scheme = "system" persist
   state accent = "auto" persist
   derive tint = accent == "mint" ? "space.credit" : accent == "honey" ? "space.gold" : accent == "iris" ? "space.studio" : accent == "sky" ? "space.operations" : nav.tab == "studio" ? "space.studio" : "space.operations"
@@ -275,7 +279,12 @@ component App
   task reset when changing and confirmed and !pending(changed) and !failed(changed)
     after(1, restartSession)
   action toggleRail
-    narrow = !narrow
+    if identity.operations and floating
+      peeking = !peeking
+    else if identity.operations
+      sidebarOpen = !sidebarOpen
+    else
+      narrow = !narrow
   action toggleTheme
     scheme = dark ? "light" : "dark"
     setScheme(dark ? "light" : "dark")
@@ -453,9 +462,9 @@ component App
       else if identity.operations and identity.org == ""
         WorkspacePicker(pin=identity.pin, account=identity.name, sample=identity.sample, choose=switchAccount)
       else if identity.operations and identity.designer and (nav.tab == "studio" or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox"))
-        Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=narrow, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "space.studio" : tint), pin=identity.pin, org=identity.org, account=identity.name, testing=identity.testing, work=openPublished)
+        Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.pin, org=identity.org, account=identity.name, testing=identity.testing, work=openPublished)
       else if identity.operations
-        WorkSpace(compact=compact, narrow=narrow, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=tint, pin=identity.workPin, org=identity.org, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList)
+        WorkSpace(compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.workPin, org=identity.org, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList)
       else
         column flex=1 min-height=0 position="relative" display=(switching ? "none" : "flex")
           for t in nav.tabs key=t.name
@@ -465,9 +474,9 @@ component App
                   button class=PillAction press=switchSpace(t.name == "operations" ? "studio" : "operations")
                     text (t.name == "operations" ? "@space.studio.label" : "@space.operations.label")
                 else if t.name == "operations"
-                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=!c.work.local, items=workPages, pins=workBook.pins, title=workBook.title, spaces=workBook.spaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
+                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", sectionTabs=false, readOnly=!c.work.local, items=workPages, pins=workBook.pins, title=workBook.title, spaces=workBook.spaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
                 else
-                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=(data == "@route.ontology" and !c.work.local), items=c.pages, pins=c.pins, title=c.title, spaces=c.spaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
+                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", sectionTabs=false, readOnly=(data == "@route.ontology" and !c.work.local), items=c.pages, pins=c.pins, title=c.title, spaces=c.spaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
               column role="tabpanel" id=`panel-${t.name}` position="relative" flex=1 min-width=0 min-height=0
                 for e in t.stack key=e.id
                   column navigationKey=`${e.id}` navigationScroll=`content-${e.id}` position="absolute" inset=0
@@ -569,9 +578,9 @@ component App
         else if compact and top(nav).name != "order"
           row background-color="surface.island" padding="6px 12px max(10px, env(safe-area-inset-bottom))" align-items="center" gap=9
             if nav.tab == "operations" and current(c)
-              MobilePages(limit=c.pillLimit, items=workPages, selected=currentWork, pick=chooseWork, studio=false)
+              MobilePages(limit=c.pillLimit, items=workPages, selected=currentWork, pick=chooseWork, studio=false, published=false)
             else if nav.tab == "studio" and current(c)
-              MobilePages(limit=c.pillLimit, items=c.pages, selected=data, pick=chooseData, studio=true)
+              MobilePages(limit=c.pillLimit, items=c.pages, selected=data, pick=chooseData, studio=true, published=false)
             button press=toggleSpaces testId="switch-spaces" aria-label="Switch spaces" width=54 height=54 padding=0 border-width=1 border-style="solid" border-color="line.border" background-color=(nav.tab == "studio" ? "space.studio" : "space.operations") border-radius=27 box-shadow="shadow.control" display="flex" justify-content="center" align-items="center"
               row position="relative" width=25 height=25 aria-hidden=true
                 view position="absolute" top=0 right=0 width=20 height=20 border-width=1.5 border-style="solid" border-color=(nav.tab == "studio" ? "ink.violet" : "ink.indigo") border-radius=6
@@ -929,9 +938,9 @@ component AccountEntry
   task enter when ready and !pending(started) and !failed(started)
     after(1, resume)
   view
-    scroll flex=1 min-height=0 background-color="space.operations"
+    scroll flex=1 min-height=0 background-color="surface.ground"
       column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
-        column class=Island width=518 max-width="100%" gap=20 padding=28 box-sizing="border-box" flex-shrink=0
+        column class=Island width=510 max-width="100%" gap=23 padding=28 box-sizing="border-box" flex-shrink=0
           @media (max-width: 499px)
             padding=18 gap=16
           row align-items="center" gap=12
@@ -942,23 +951,14 @@ component AccountEntry
           if sample
             column gap=8
               text "Choose a sample person" font="type.stat" role="heading" aria-level=1
-              text "Switch people in Settings or open a private window for a second person. Use sample records only." font="type.row" color="ink.muted"
-            column gap=10
-              button class=PillAction height="auto" padding=16 border-radius=14 align-self="stretch" justify-content="space-between" press=choose("alex") disabled=pending(started) testId="sample-alex"
-                column align-items="flex-start" gap=5
-                  text "Alex" font="type.strong"
-                  text "Build apps and workflows in Studio" font="type.row" color="ink.muted" text-align="start"
-                image "symbol:forward-chevron" font-size=15 aria-hidden=true
-              button class=PillAction height="auto" padding=16 border-radius=14 align-self="stretch" justify-content="space-between" press=choose("sam") disabled=pending(started) testId="sample-sam"
-                column align-items="flex-start" gap=5
-                  text "Sam" font="type.strong"
-                  text "Collect payments and count cash" font="type.row" color="ink.muted" text-align="start"
-                image "symbol:forward-chevron" font-size=15 aria-hidden=true
-              button class=PillAction height="auto" padding=16 border-radius=14 align-self="stretch" justify-content="space-between" press=choose("kim") disabled=pending(started) testId="sample-kim"
-                column align-items="flex-start" gap=5
-                  text "Kim" font="type.strong"
-                  text "Review payments and close tills" font="type.row" color="ink.muted" text-align="start"
-                image "symbol:forward-chevron" font-size=15 aria-hidden=true
+              text "Use sample records only. Switch people in Settings to try another part of the workflow." font="type.row" color="ink.muted"
+            column
+              view height=1 background-color="line.hairline"
+              EntryOption(title="Alex", note="Build apps and workflows in Studio", mark="A", icon="", item="alex", tid="sample-alex", busy=pending(started), choose=choose)
+              view height=1 background-color="line.hairline"
+              EntryOption(title="Sam", note="Collect payments and count cash", mark="S", icon="", item="sam", tid="sample-sam", busy=pending(started), choose=choose)
+              view height=1 background-color="line.hairline"
+              EntryOption(title="Kim", note="Review payments and close tills", mark="K", icon="", item="kim", tid="sample-kim", busy=pending(started), choose=choose)
             if failed(started)
               text "Couldn’t open the sample. Try again." font="type.row" color="ink.rose" role="alert"
           else
