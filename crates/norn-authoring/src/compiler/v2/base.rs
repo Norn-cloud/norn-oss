@@ -144,7 +144,7 @@ fn parse_base_object(
             if let Some(id) = property.get("id").and_then(Value::as_str)
                 && let Some(field) = schema.properties.get_mut(id)
             {
-                field.named = property.get("type").and_then(named_type);
+                field.contract = serde_json::from_value(property.get("type")?.clone()).ok()?;
             }
         }
         return Some(schema);
@@ -227,7 +227,7 @@ fn parse_v2_extension_object(
             properties.insert(
                 id.clone(),
                 PropertyDecl {
-                    named: None,
+                    contract: super::PropertyContract::default(),
                     ty,
                     markings: prop_markings,
                     collaborative: parse_v2_collaborative(prop),
@@ -323,15 +323,6 @@ fn parse_v2_collaborative(prop: &Value) -> Option<CollaborativeDecl> {
     })
 }
 
-fn named_type(ty: &Value) -> Option<norn_ir::PropertyTypeName> {
-    if ty.get("kind")?.as_str()? != "ref" {
-        return None;
-    }
-    Some(norn_ir::PropertyTypeName(
-        ty.get("name")?.as_str()?.to_owned(),
-    ))
-}
-
 fn parse_entity_properties(
     raw: Option<&Value>,
     catalog: &BTreeMap<String, Value>,
@@ -347,6 +338,9 @@ fn parse_entity_properties(
         let Some(ty_val) = prop.get("type") else {
             continue;
         };
+        let Ok(contract) = serde_json::from_value(ty_val.clone()) else {
+            continue;
+        };
         let mut markings: Vec<MarkingId> = string_list(prop.get("markings"))
             .into_iter()
             .map(MarkingId)
@@ -355,7 +349,7 @@ fn parse_entity_properties(
         out.insert(
             id.to_owned(),
             PropertyDecl {
-                named: named_type(ty_val),
+                contract,
                 ty,
                 markings,
                 collaborative: None,
@@ -613,7 +607,10 @@ fn reloaded_subtype_keeps_the_named_parent_and_its_local_bound() -> Result<(), &
         .and_then(|object| object.properties.get("code"))
         .ok_or("lost inherited property")?;
     assert_eq!(
-        code.named.as_ref().map(norn_ir::PropertyTypeName::as_str),
+        code.contract
+            .named
+            .as_ref()
+            .map(norn_ir::PropertyTypeName::as_str),
         Some("demo.code")
     );
     assert_eq!(code.ty, CoreType::Text { max_bytes: 16 });
@@ -650,8 +647,15 @@ fn resolve_one(
     };
     for (id, prop) in parent.properties {
         if let Some(inherited) = schema.properties.get_mut(&id) {
-            if inherited.named.is_none() {
-                inherited.named = prop.named;
+            let contract = &mut inherited.contract;
+            if contract.named.is_none() {
+                contract.named = prop.contract.named;
+            }
+            if contract.currency_source.is_none() {
+                contract.currency_source = prop.contract.currency_source;
+            }
+            if contract.additivity.is_undeclared() {
+                contract.additivity = prop.contract.additivity;
             }
         } else {
             schema.properties.insert(id, prop);

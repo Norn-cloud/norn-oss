@@ -207,7 +207,13 @@ fn setting_value(scope: &Scope, ty: &CoreType, node: P<Node>) -> Result<Value, C
                 .then(|| Value::String(text.to_owned()))
                 .ok_or_else(out_of_type)
         }
-        CoreType::Currency | CoreType::Instant | CoreType::Duration => scope
+        CoreType::Currency => {
+            let text = scope.string(node)?;
+            norn_ir::is_currency_code(text)
+                .then(|| Value::String(text.to_owned()))
+                .ok_or_else(out_of_type)
+        }
+        CoreType::Instant | CoreType::Duration => scope
             .string(node)
             .map(|text| Value::String(text.to_owned())),
         CoreType::Quantity(_)
@@ -258,12 +264,11 @@ fn ledger(
     let object_type = object_ref(scope, registry, record.require("on")?)?;
     let quantity_node = record.require("quantity")?;
     let quantity = scope.string(quantity_node)?;
-    let ty = registry
+    let property = registry
         .objects
         .get(&object_type.0)
         .and_then(|decl| decl.properties.get(quantity))
-        .map(|prop| prop.ty.clone())
-        .filter(|ty| matches!(ty, CoreType::Int(_) | CoreType::Decimal(_)))
+        .filter(|prop| matches!(prop.ty, CoreType::Int(_) | CoreType::Decimal(_)))
         .ok_or_else(|| {
             CompileError::new(
                 "NORN-V2-LEDGER",
@@ -274,6 +279,17 @@ fn ledger(
                 quantity_node,
             )
         })?;
+    if !matches!(
+        property.contract.additivity,
+        norn_ir::PropertyAdditivity::Undeclared {} | norn_ir::PropertyAdditivity::Additive {}
+    ) {
+        return Err(CompileError::new(
+            "NORN-V2-LEDGER",
+            "a ledger quantity requires additive aggregation",
+            quantity_node,
+        ));
+    }
+    let ty = property.ty.clone();
     let unit = match record.get("unit") {
         Some(node) => {
             let unit = scope.string(node)?;

@@ -247,6 +247,9 @@ fn compatible(property: &EffectiveProperty, ty: &CoreType) -> bool {
         (CoreType::Text { max_bytes: 0 }, PropertyType::Text { format: None }) => {
             accepts(RuntimeValue::from(""))
         }
+        (CoreType::Currency, PropertyType::Enum { .. }) => norn_ir::ISO_4217
+            .iter()
+            .all(|code| accepts(RuntimeValue::from(*code))),
         (CoreType::Enum { values }, PropertyType::Text { .. } | PropertyType::Enum { .. }) => {
             !values.is_empty()
                 && values

@@ -410,7 +410,7 @@ fn members(
             ));
         }
         let status = PropertyDecl {
-            named: None,
+            contract: super::PropertyContract::default(),
             ty,
             markings: Vec::new(),
             collaborative: None,
@@ -510,11 +510,11 @@ fn property(
         }
         break;
     }
-    let (named, ty) = super::types::property_type(scope, ty_node)?;
+    let (contract, ty) = super::types::property_type(scope, ty_node)?;
     decl.properties.insert(
         member.to_owned(),
         PropertyDecl {
-            named,
+            contract,
             ty,
             markings,
             collaborative,

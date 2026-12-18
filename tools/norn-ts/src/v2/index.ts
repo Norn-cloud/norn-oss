@@ -39,6 +39,7 @@ export type {
   MatchArm,
   NamingSeries,
   NoOverlapDef,
+  ObjectBindings,
   ObjectDef,
   ObjectView,
   OwnedRows,

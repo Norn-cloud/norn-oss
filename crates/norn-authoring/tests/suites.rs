@@ -88,6 +88,44 @@ fn review_uses_the_action_contract_and_a_declared_evidence_property() -> Result<
 }
 
 #[test]
+fn enum_text_comparisons_are_exact_and_do_not_widen_writes() -> Result<(), String> {
+    let source = include_str!("fixtures/v2/dx/typing.ts").replace("{ Norn,", "{ E, Norn,");
+    let compare = |expr: &str| source.replace(r#"ticket.note === "hold""#, expr);
+    let compile = |text: &str| {
+        v2::compile_source("/ticket.ts", text, &v2::Options::default())
+            .map_err(|e| format!("{e:?}"))
+    };
+    for expr in [
+        "ticket.note === ticket.grade",
+        "ticket.grade !== ticket.note",
+        "E.eq<string>(ticket.grade, ticket.note)",
+        "E.ne<string>(ticket.note, ticket.grade)",
+    ] {
+        assert!(
+            matches!(compile(&compare(expr))?, v2::Outcome::Ok(_)),
+            "{expr}"
+        );
+    }
+    for text in [
+        compare("ticket.grade < ticket.note"),
+        compare(r#"ticket.grade === "typo""#),
+        compare(r#"ticket.grade !== E.text("c")"#),
+        compare("ticket.grade === ticket.note")
+            .replace("maxBytes: 32", "maxBytes: 1")
+            .replace(r#""a""#, r#""aa""#)
+            .replace(r#""b""#, r#""bb""#),
+        source.replace("score: null", "grade: ticket.note"),
+        source.replace("score: null", "note: ticket.grade"),
+    ] {
+        assert!(
+            matches!(compile(&text)?, v2::Outcome::Err { diagnostics } if diagnostics.iter().any(|d| d.code == "NORN-V2-TYPE")),
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn inferred_inputs_are_independent_of_write_order() -> Result<(), String> {
     let source = include_str!("fixtures/v2/dx/review.ts");
     for writes in [

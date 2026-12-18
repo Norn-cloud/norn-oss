@@ -47,7 +47,7 @@ impl<'a> Core<'a> {
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let lhs = self.retype(lhs, &rhs.1);
                 let rhs = self.retype(rhs, &lhs.1);
-                if !comparable(&lhs.1, &rhs.1, ordered) {
+                if !comparable(&self.lets, &lhs, &rhs, ordered) {
                     return Err(ill_typed(at, "a comparison"));
                 }
                 if let (CoreType::Enum { values }, CoreType::Enum { values: other }) =
@@ -199,7 +199,27 @@ fn optional(ty: &CoreType) -> CoreType {
     }
 }
 
-fn comparable(a: &CoreType, b: &CoreType, ordered: bool) -> bool {
+fn comparable(lets: &[Let], lhs: &Lowered, rhs: &Lowered, ordered: bool) -> bool {
+    if let ((id, CoreType::Text { max_bytes }), (_, CoreType::Enum { values }))
+    | ((_, CoreType::Enum { values }), (id, CoreType::Text { max_bytes })) = (lhs, rhs)
+    {
+        if ordered {
+            return false;
+        }
+        if let Some(Let {
+            op: Op::Const {
+                value: Literal::Text(text),
+            },
+            ..
+        }) = lets.iter().rev().find(|binding| binding.id == *id)
+        {
+            return values.contains(text);
+        }
+        return values
+            .iter()
+            .any(|text| u32::try_from(text.len()).is_ok_and(|len| len <= *max_bytes));
+    }
+    let (a, b) = (&lhs.1, &rhs.1);
     if matches!(a, CoreType::JsonExt) || matches!(b, CoreType::JsonExt) {
         return true;
     }

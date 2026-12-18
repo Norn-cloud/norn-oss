@@ -334,7 +334,10 @@ fn keeps(own: &PropertyDecl, inherited: &PropertyDecl) -> bool {
         .markings
         .iter()
         .all(|marking| own.markings.contains(marking))
-        && (inherited.named.is_none() || own.named == inherited.named)
+        && (inherited.contract.named.is_none() || own.contract.named == inherited.contract.named)
+        && own.contract.currency_source == inherited.contract.currency_source
+        && (inherited.contract.additivity.is_undeclared()
+            || own.contract.additivity == inherited.contract.additivity)
         && (inherited.collaborative.is_none() || own.collaborative.is_some())
 }
 
