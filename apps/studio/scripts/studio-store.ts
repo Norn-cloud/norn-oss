@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite"
 import { chmodSync, existsSync, lstatSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { randomUUID } from "node:crypto"
+import { quantity } from "./studio-form.ts"
 import type { ReleaseGroup } from "../exact/studio-view.ts"
 import type { Blueprint, Assignment } from "../exact/blueprint.ts"
 import { rebaseDraft } from "./studio-rebase.ts"
@@ -204,17 +205,22 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     results.set(editor.id,tests)
   }
   function caseSummary(actor:string,project:Blueprint) {
-    return project.apps.flatMap(app=>{
+    let caution=false
+    const rows=project.apps.flatMap(app=>{
       if (!app.examples?.length) return []
       const states=app.examples.map(test=>results.get(actor)?.get(app.id+"/"+test.key))
-      const count=(state:typeof states[number])=>states.filter(item=>item===state).length
-      return [app.title+" · Saved tests for this draft · "+count("matched")+" matched · "+count("changed")+" changed · "+
-        count("unavailable")+" could not run · "+count(undefined)+" untested"]
+      if (states.some(state=>state!=="matched")) caution=true
+      const counts=([["matched","matched"],["changed","changed"],["unavailable","could not run"],[undefined,"untested"]] as const)
+        .flatMap(([state,label])=>{
+          const count=states.filter(item=>item===state).length
+          return count ? [count+" "+label] : []
+        })
+      return [[app.title,...counts].join(" · ")]
     })
+    return releaseGroup("Saved tests",rows,caution ? "caution" : "normal")
   }
   function draftGroups(actor:string,project:Blueprint) {
-    return [releaseGroup("Changes",impact(live.blueprint,project)),releaseGroup("Saved tests",caseSummary(actor,project))]
-      .filter(group=>group.rows.length)
+    return [releaseGroup("Changes",impact(live.blueprint,project)),caseSummary(actor,project)].filter(group=>group.rows.length)
   }
   async function inspect(editor: Editor, stamp: string, native: NativeRequest) {
     const {project} = assertCurrent(editor,stamp)
@@ -241,8 +247,10 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       ...draftGroups(editor.id,project),
       releaseGroup("Access granted",describeGrants(project,people,different(assignments,before)),"grant"),
       releaseGroup("Access removed",describeGrants(live.blueprint,people,different(before,assignments)),"remove"),
-      releaseGroup("Definitions",[plan.added.length + " new definitions · " + plan.changed.length + " replacements · " + plan.checkedObjects + " stored records checked"]),
-      releaseGroup("Check before publishing",[...coverage,...plan.diagnostics.map(advisorySummary)],"warning"),
+      releaseGroup("Definitions",[plan.added.length || plan.changed.length || plan.checkedObjects ?
+        quantity(plan.added.length,"new definition") + " · " + quantity(plan.changed.length,"replacement") + " · " + quantity(plan.checkedObjects,"stored record") + " checked" :
+        "The installed definitions are unchanged."]),
+      releaseGroup("Advisories",[...coverage,...plan.diagnostics.map(advisorySummary)],"warning"),
     ].filter(group=>group.rows.length)
     const digest = hash([target.id,target.environmentId,editor.id,stamp,live.digest,hash(compiled.artifacts),compiled.pages,plan,groups,details])
     return { reviewed:{ digest,groups,details,plan }, compiled, project }

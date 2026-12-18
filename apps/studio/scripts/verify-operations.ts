@@ -1,7 +1,11 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
+import { rejects } from "node:assert/strict"
+import { existsSync } from "node:fs"
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runOperationsHost } from "./operations-host.ts"
+import { copyDemo } from "./operations-copy.ts"
+import { openReleases } from "./operations-release.ts"
 import { cellWrites } from "./work-reveals.ts"
 import { checkWorkRecovery } from "./check-work-recovery.ts"
 import { checkStudioSession } from "./check-studio-session.ts"
@@ -463,6 +467,27 @@ async function verify() {
     assert(durable.value.version === receivable.value.version, "Recovery wrote a new order version")
     assert(durable.response.ok && object(durable.value.values) && durable.value.values.received_minor === 2000000 &&
       durable.value.values.status === "part_paid", "The committed allocation did not survive host restart")
+    openReleases(home,join(import.meta.dir,"../exact"),adapters).close()
+    const target=join(run,"copy")
+    const copy=()=>copyDemo(assets,home,target,workspaces,"{}")
+    await rejects(copy(),/Stop the previous sample/)
+    assert(!existsSync(target),"Busy sample left a partial copy")
+    await stopHost(host)
+    const sourceFile=join(home,"cells",namespace,"sources","treasury.norn.ts")
+    const typedSource=await readFile(sourceFile,"utf8")
+    await writeFile(sourceFile,typedSource.replace("stale_count","another_refusal"))
+    await rejects(copy(),/domain migration/)
+    assert(!existsSync(target),"Changed definitions left a partial copy")
+    await writeFile(sourceFile,typedSource+"\n")
+    await copy()
+    await rejects(copy(),/EEXIST/)
+    assert(await readFile(sourceFile,"utf8")===typedSource+"\n","Copy changed the original source")
+    const copied=await runOperationsHost({...configuration,home:target})
+    activeHosts.push(copied)
+    const person=await enterSample(copied.url,"collector-one")
+    const preserved=await read(copied.url,person,"Receivable",order)
+    assert(preserved.value.version===durable.value.version && object(preserved.value.values) &&
+      preserved.value.values.received_minor===2000000,"The copied workspace lost the allocation")
     process.stdout.write("Signed host journey passed for partial allocation, self-review refusal, request and response loss, receipt replay, split receipts, ineligible credit refusal, stale report refusal, explicit conflict selection, competing reviews, version rollback refusal, denied reads, session rotation, actor attribution, till and shift checks, and restart recovery.\n")
   } finally {
     await Promise.all(activeHosts.splice(0).map(host => host.close()))

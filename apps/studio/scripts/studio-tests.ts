@@ -41,7 +41,7 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
     const detail = passed ? expected(test) : "Expected " + expected(test) + ". " +
       (result.outcome === "allowed" ? "The action is now allowed." : result.message)
     observed(test.key,passed?"matched":"changed")
-    return {passed,detail,lines:result.lines}
+    return {passed,detail,lines:result.lines,checks:result.checks,stopped:result.stopped}
   }
   const key = f.list("Scenarios","Exercise real actions in order on one sample record. Each step must match the outcome you choose.","Test sequence",[
     ...(tests.length ? [entry("saved","Saved tests",tests.length+(tests.length===1?" case":" cases")),
@@ -81,7 +81,7 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
     f.field("label","Case name",test.label)
     f.action("run","Run saved test",async ()=>{
       const result=await replay(test)
-      return {readOnly:true,lines:result.lines,outcome:result.passed?"matched":"changed",message:(result.passed?"Matched · ":"Changed · ")+result.detail}
+      return {readOnly:true,lines:result.lines,checks:result.checks,stopped:result.stopped,outcome:result.passed?"matched":"changed",message:(result.passed?"Matched · ":"Changed · ")+result.detail}
     })
     f.action("open","Open in decision table",()=>({readOnly:true,section:"decisions",item:key,message:""}),"quiet")
     f.action("rename","Rename",v=>{

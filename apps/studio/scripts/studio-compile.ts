@@ -1,9 +1,10 @@
+import { quantity } from "./studio-form.ts"
 import { nativeCli } from "./native-cli.ts"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Norn } from "@norn/authoring/v2"
-import { type AppDesign, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
+import { appIcon, type AppDesign, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
 import { recordPage, recordsAdapter } from "../exact/records.ts"
 import { interaction, workQueue, type WorkPage } from "../exact/work-pages.ts"
 import { applyTemplateRules, templateCondition } from "./studio-template-limits.ts"
@@ -147,18 +148,28 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
     if (!before) {
       add("Install " + text(app.title) + " in " + text(app.space))
       if (app.kind === "records") {
-        add(app.model.fields.length + " fields · " + app.model.rules.length + " rules · " + app.model.steps.length + " workflow steps · " + (app.views?.length ?? 0) + (app.views?.length === 1 ? " saved view" : " saved views"))
+        add([quantity(app.model.fields.length,"field"),
+          ...(app.model.rules.length ? [quantity(app.model.rules.length,"rule")] : []),
+          app.model.steps.length ? quantity(app.model.steps.length,"workflow step") : "Records only",
+          ...(app.views?.length ? [quantity(app.views.length,"saved view")] : []),
+        ].join(" · "))
       } else {
         for (const rule of app.model.rules) add("Add rule " + text(rule.label,48) + " (" + templateCondition(app,rule) + ").")
       }
       if (app.sampleCsv || app.scenario?.length || app.examples?.length) add("Test inputs will be retained in the release history of " + text(app.title) + ".")
-      if (app.history) add("Completed workflow steps will be recorded for " + text(app.title) + ".")
+      if (app.history) add("Record history will be saved for " + text(app.title) + ".")
     }
     else {
       const title=text(app.title)
-      if (before.icon !== app.icon || before.title !== app.title || before.size !== app.size || before.accent !== app.accent || before.space !== app.space ||
-          before.titleField !== app.titleField || before.summaryField !== app.summaryField)
-        add("Update the " + title + " page layout or placement.")
+      if (before.title !== app.title) add("Rename " + text(before.title) + " to " + title + ".")
+      if (before.space !== app.space) add(title + " · Space · " + text(before.space) + " → " + text(app.space))
+      if (before.size !== app.size) add(title + " · Rows per page · " + before.size + " → " + app.size)
+      if (appIcon(before) !== appIcon(app)) add(title + " · Icon · " + text(appIcon(before)) + " → " + text(appIcon(app)))
+      if (before.accent !== app.accent) add(title + " · Accent · " + text(before.accent) + " → " + text(app.accent))
+      for (const [field,label] of [["titleField","Record title"],["summaryField","Summary"]] as const) {
+        const from=before[field], to=app[field]
+        if ((from || "") !== (to || "")) add(title + " · " + label + " · " + (from ? fieldLabel(before,from) : "Automatic") + " → " + (to ? fieldLabel(app,to) : "Automatic"))
+      }
       if (hash(before.destinations) !== hash(app.destinations)) add("Change action destinations in " + title + ".")
       for (const [label,left,right] of [
         ["fields",before.model.fields,app.model.fields],["duties",before.model.roles,app.model.roles],

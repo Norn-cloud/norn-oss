@@ -32,12 +32,24 @@ const after:Blueprint={apps:[changed],assignments:[]}
 const legacy = structuredClone(before)
 delete legacy.apps[0]!.history
 assert(impact(legacy,before).some(line => line.includes("not recorded to recorded")))
-assert(!impact({apps:[],assignments:[]},legacy).some(line => line.includes("will be recorded")))
+assert(!impact({apps:[],assignments:[]},legacy).some(line => line.includes("Record history will be saved")))
 const visibility = structuredClone(before)
 visibility.apps[0]!.model.steps[0]!.task=false
 assert.deepEqual(impact(before,visibility),["Expenses · Approve · in My work → on record only."])
 visibility.apps[0]!.model.steps[0]!.task=true
 assert.deepEqual(impact(before,visibility),[])
+const placement=structuredClone(before)
+placement.apps[0]!.icon="list"
+assert.deepEqual(impact(before,placement),[])
+Object.assign(placement.apps[0]!,{title:"Travel expenses",space:"Travel",size:5,icon:"chart",titleField:"name",summaryField:"amount"})
+assert.deepEqual(impact(before,placement),[
+  "Rename Expenses to Travel expenses.",
+  "Travel expenses · Space · Finance → Travel",
+  "Travel expenses · Rows per page · 12 → 5",
+  "Travel expenses · Icon · list → chart",
+  "Travel expenses · Record title · Automatic → Requester",
+  "Travel expenses · Summary · Automatic → Amount",
+])
 const lines=impact(before,after)
 assert(lines.some(line => line.includes("Whole number to Text") && line.includes("compatible migration")))
 assert(lines.some(line => line.includes("required to optional")))

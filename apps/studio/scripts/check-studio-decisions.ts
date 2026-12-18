@@ -33,7 +33,7 @@ let callCount=0
 const run=async (_stamp:string,_app:string,cases:typeof lastCases)=>{
   callCount++
   lastCases=cases
-  return {outcome:"blocked" as const,stopped:"app_leave_requests.missing_field",message:"A required field has no value.",lines:["Create · refused"]}
+  return {checks:[],outcome:"blocked" as const,stopped:"app_leave_requests.missing_field",message:"A required field has no value.",lines:["Create · refused"]}
 }
 decisions(create,ctx,run)
 const createRows=create.panel.decisions!

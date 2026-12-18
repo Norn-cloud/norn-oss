@@ -1,3 +1,4 @@
+import { copyDemo } from "./operations-copy.ts"
 import { nativeCli } from "./native-cli.ts"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { delimiter, dirname, join, relative, resolve, sep } from "node:path"
@@ -18,6 +19,7 @@ const print = (value: unknown) => console.log(JSON.stringify(value,null,2))
 const usage = [
   "bun work.js verify",
   "bun work.js demo DATA",
+  "bun work.js copy-demo PREVIOUS NEW_DIRECTORY",
   "bun work.js serve DATA",
   "bun work.js inspect DATA",
   "bun work.js preview DATA APP FILE",
@@ -93,7 +95,7 @@ function source(path: string) {
 
 async function main([command, data, ...args]: string[]) {
   if (!command || command === "help" || command === "--help") return console.log(usage)
-  const count = new Map([["demo",0],["serve",0],["inspect",0],["preview",2],["publish",5],
+  const count = new Map([["demo",0],["copy-demo",1],["serve",0],["inspect",0],["preview",2],["publish",5],
     ["history",0],["preview-rollback",1],["rollback",4]])
   const verify = command === "verify" && data === undefined
   if (!verify && (!data || count.get(command) !== args.length)) throw Error(usage)
@@ -119,7 +121,8 @@ async function main([command, data, ...args]: string[]) {
     runScenario(app,sampleScenario(app,people),people)
     return print(release)
   }
-  if (command === "demo" && release.origin) throw Error("A Studio installation cannot run sample accounts")
+  const localSample = command === "demo" || command === "copy-demo"
+  if (localSample && release.origin) throw Error("A Studio installation cannot run sample accounts")
   if (command === "serve" && !release.origin) throw Error("Build with EXACT_STUDIO_ORIGIN to serve Work under Studio")
   const home = resolve(data!)
   if (home === root || !relative(root,home).startsWith(".." + sep) || home === dirname(home))
@@ -131,9 +134,9 @@ async function main([command, data, ...args]: string[]) {
   if (realpathSync(home) !== home || !lstatSync(home).isDirectory() || (lstatSync(home).mode & 0o077))
     throw Error("Use a private directory with mode 0700 and no symbolic links")
   const configuration = join(home,"workspaces.json")
-  if (command === "demo") {
+  if (localSample) {
     const expected = JSON.stringify(sample(),null,2) + "\n"
-    if (!existsSync(configuration)) {
+    if (command === "demo" && !existsSync(configuration)) {
       if (readdirSync(home).length) throw Error("Use an empty directory for the sample")
       writeFileSync(configuration,expected,{ mode: 0o600, flag: "wx" })
       chmodSync(configuration,0o600)
@@ -141,6 +144,8 @@ async function main([command, data, ...args]: string[]) {
     const stat = lstatSync(configuration)
     if (!stat.isFile() || stat.size !== Buffer.byteLength(expected) || readFileSync(configuration,"utf8") !== expected)
       throw Error("Sample accounts are available only in the original sample workspace")
+    if (command === "copy-demo")
+      return print(await copyDemo(root,home,resolve(args[0]!),checkedConfig(configuration).workspaces,expected))
   }
   const { users,workspaces } = checkedConfig(configuration)
   const releases = openReleases(home,dir,adapters)

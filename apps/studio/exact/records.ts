@@ -1,17 +1,11 @@
 import type { AppDesign, AppField, AppStep, Comparison } from "./blueprint.ts"
-import { checkModel, conditionMatches, recordDisplayFields } from "./record-model.ts"
+import { checkModel, conditionMatches, fieldValue, progressForRecord, recordDisplayFields, recordHighlights, stageLabel } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem, WorkList } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
 
 const actor = (value: unknown) => typeof value === "string" && value.startsWith("user:") ? value.slice(5) : ""
 const rawText = (value: unknown) => typeof value === "string" ? value : ""
-
-function fieldValue(field: AppField, value: unknown): string {
-  if (field.kind === "bool") return value === true ? "true" : "false"
-  if (field.kind === "int") return typeof value === "number" && Number.isSafeInteger(value) ? String(value) : ""
-  return typeof value === "string" ? value : ""
-}
 
 function blankValue(field: AppField) {
   return field.kind === "bool" ? "false" : field.kind === "int" ? "0" : ""
@@ -67,7 +61,7 @@ function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
   const action = modelNamespace(app.id) + ".create"
   return {
     action, id: "create-record", label: "Create " + app.title.replace(/s$/, ""),
-    consequence: "Create a record in " + app.model.initial + ".",
+    consequence: "The new record starts in " + stageLabel(app.model.initial) + ".",
     fields: [{ key: "reference", label: "Reference", kind: "text", required: true, value: "" }, ...fieldInputs(fields)],
     command: () => { throw Error("Enter the record fields") },
     commandFields: ({reference: raw, ...values}) => {
@@ -85,7 +79,7 @@ function editOffer(app: AppDesign, row: { id: string; version: number; values: R
   const action = modelNamespace(app.id) + ".edit"
   return {
     action, id: "edit-record", label: "Edit record", consequence: "Update the record fields and record who made this change.",
-    ...(app.model.steps.length ? {optional:true} : {}),
+    optional:true,
     fields: fieldInputs(app.model.fields, row.values), command: () => { throw Error("Enter the record fields") },
     commandFields: values => command(app, "edit", row.id, { previous: revision, ...inputRecord(app.model.fields, values) }),
   }
@@ -118,46 +112,10 @@ function stepOffer(app: AppDesign, step: AppStep, row: { id: string; version: nu
   const action = modelNamespace(app.id) + "." + step.key
   const duty = app.model.roles.find(role => role.key === step.role)?.label ?? step.role
   return {
-    action, id: step.key, label: step.label, consequence: "Move this record from " + step.from + " to " + step.to + " using the " + duty + " duty.",
+    action, id: step.key, label: step.label, consequence: "Move this record from " + stageLabel(step.from) + " to " + stageLabel(step.to) + " using the " + duty + " duty.",
     ...(step.task === false ? {optional:true} : {}),
     command: () => command(app, step.key, row.id, { previous: revision }),
   }
-}
-
-function status(app: AppDesign, key: unknown) {
-  const selected = typeof key === "string" ? key : app.model.initial
-  return selected.replaceAll("_"," ").replace(/^./, c => c.toUpperCase())
-}
-
-function progressForRecord(app: AppDesign, stage: string) {
-  const stages = new Set([app.model.initial, ...app.model.steps.flatMap(step => [step.from, step.to])])
-  if (stages.size < 2 || stages.size > 5) return []
-  const outgoing = new Map<string,string>()
-  const incoming = new Set<string>()
-  for (const step of app.model.steps) {
-    if (step.when?.length) return []
-    if (outgoing.has(step.from) || incoming.has(step.to)) return []
-    outgoing.set(step.from,step.to)
-    incoming.add(step.to)
-  }
-  const path: string[] = []
-  const visited = new Set<string>()
-  let current = app.model.initial
-  while (!visited.has(current)) {
-    visited.add(current)
-    path.push(current)
-    const next = outgoing.get(current)
-    if (!next) break
-    current = next
-  }
-  if ((visited.has(current) && outgoing.has(current)) || path.length !== stages.size || !stages.has(stage)) return []
-  const currentIndex = path.indexOf(stage)
-  if (currentIndex < 0) return []
-  return path.map((key,index) => ({
-    id:key,
-    label:status(app,key),
-    state:index < currentIndex ? "done" as const : index === currentIndex ? "current" as const : "upcoming" as const,
-  }))
 }
 
 function recordItem(app: AppDesign, fields: AppField[], row: { id: string; version: number; values: Record<string, unknown>; state: string }, context: WorkContext): WorkItem {
@@ -175,9 +133,7 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   const waiting: string[] = []
   if (edit) {
     const reason = separationReason(app,"edit",row.values,context)
-    if (reason) {
-      if (!edit.optional) waiting.push(reason)
-    } else offers.push(edit)
+    if (!reason) offers.push(edit)
   }
   for (const step of app.model.steps) {
     const offer = stepOffer(app, step, row, context)
@@ -187,15 +143,9 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   }
   const title = fieldValue(titleField, row.values[titleField.key]) || row.id
   const amount = summaryField ? fieldValue(summaryField, row.values[summaryField.key]) : ""
-  const highlightField = summaryField ?? fields.find(field => field.key !== titleField.key)
-  const featured = app.blocks?.filter(b => b.kind === "field") ?? []
-  const highlights = featured.length ? featured.map(block => {
-    const index = detailFields.findIndex(field => field.key === block.field)
-    return { id:String(index), label:block.label, value:facts[index]?.value || "—" }
-  }) : [
-    ...(highlightField ? [{ id:String(detailFields.findIndex(field => field.key === highlightField.key)), label:highlightField.label, value:fieldValue(highlightField,row.values[highlightField.key]) || "—" }] : []),
-    { id:"stage", label:"Stage", value:status(app,stage) },
-  ].filter(item => item.value !== "—")
+  const highlights=recordHighlights(app,row.values,stage).map(item=>({
+    ...item,id:item.id==="stage" ? item.id : String(detailFields.findIndex(field=>field.key===item.id)),
+  }))
   const stageSteps = app.model.steps.filter(step => step.from === stage)
   const taskSteps = stageSteps.filter(step => step.task !== false)
   const taskOffers = offers.filter(offer => !offer.optional)
@@ -203,13 +153,12 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   const taskLabels = taskOffers.map(offer => offer.label)
   const taskAvailable = taskOffers.length > 0
   const owner = taskAvailable ? app.model.roles.filter(role => context.roles.includes(modelRole(app.id, role.key)) &&
-    (taskSteps.some(step => step.role === role.key && taskOffers.some(offer => offer.id === step.key)) ||
-      (role.edit && taskOffers.some(offer => offer.id === "edit-record")))).map(role => role.label).join(" / ") : ""
-  const reason = taskAvailable ? taskLabels.join(" · ") : waiting[0] ??
+    taskSteps.some(step => step.role === role.key && taskOffers.some(offer => offer.id === step.key))).map(role => role.label).join(" / ") : ""
+  const reason = !app.model.steps.length ? "" : taskAvailable ? taskLabels.join(" · ") : waiting[0] ??
     (optionalOffers.length ? "Optional actions are available." : taskSteps.length ? "Waiting for the next person." :
       stageSteps.length ? "Optional actions may be available to another person." : "Workflow complete.")
   return {
-    id: row.id, version: row.version, title, amount, amountLabel: amount && summaryField ? summaryField.label : "", status: status(app, stage),
+    id: row.id, version: row.version, title, amount, amountLabel: amount && summaryField ? summaryField.label : "", status: stageLabel(stage),
     tone: taskAvailable ? "amber" : "indigo",
     owner,
     reason,
@@ -245,8 +194,8 @@ export function recordsAdapter(app: AppDesign): WorkAdapter {
         ? initialRecord(app, fields) : undefined
       if (create) offers.push(create)
       const stages = new Set([app.model.initial, ...app.model.steps.map(step => step.to)])
-      const metrics = [...stages].map(stage => ({ id: "stage:" + stage,
-        label: status(app, stage), value: String(items.filter(item => item.contributions["stage:" + stage] !== undefined).length) }))
+      const metrics = stages.size < 2 ? [] : [...stages].map(stage => ({ id: "stage:" + stage,
+        label: stageLabel(stage), value: String(items.filter(item => item.contributions["stage:" + stage] !== undefined).length) }))
       return { rows: items, records:rows, metrics, offers,
         empty: rows.length ? "No records need attention." : "Create the first record to start this app.",
         importHint: app.pipeline ? app.pipeline.name + " · Expected columns · " + [...new Set([app.pipeline.keyColumn,

@@ -197,7 +197,7 @@ export const reconcileCount = Norn.action(treasury, {
   produces: { review: CountReview, variance: CountVariance },
   refusal: [ShiftNotCounted, StaleCount, CashierCannotReconcile],
   decide: ctx => {
-    const variance = ctx.count.counted_amount - ctx.account.expected_balance
+    const variance = E.sub(ctx.count.counted_amount, ctx.account.expected_balance)
     const outcome = Norn.match(
       [E.eq(variance, E.dec("0.00"))],
       [

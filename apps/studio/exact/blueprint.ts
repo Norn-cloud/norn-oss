@@ -137,6 +137,10 @@ export type Assignment = { app: string; user: string; role: string }
 export type Group = { key: string; label: string; members: string[]; duties: { app: string; role: string }[] }
 export type Blueprint = { apps: AppDesign[]; assignments: Assignment[]; groups?: Group[] }
 
+export function appIcon(app:Pick<AppDesign,"icon"|"kind">) {
+  return app.icon ?? (app.kind === "receivables" ? "timer" : app.kind === "cash-count" ? "chart" : "list")
+}
+
 export function amountInMinorUnits(value: string) {
   if (typeof value !== "string" || !/^(?:0|[1-9]\d{0,8})(?:\.\d{1,2})?$/.test(value)) return undefined
   const [whole, fraction = ""] = value.split(".")

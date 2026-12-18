@@ -244,18 +244,18 @@ export const ${prefix}permissions = Norn.access(${prefix}domain, {
 `
 }
 
-export function starterModel(): RecordModel {
+export function starterModel(label="Name",review=true): RecordModel {
   return {
-    fields: [{ key: "name", label: "Name", kind: "text", required: true }],
+    fields: [{ key: "name", label, kind: "text", required: true }],
     roles: [
       { key: "editor", label: "Editor", create: true, edit: true },
-      { key: "reviewer", label: "Reviewer", create: false, edit: false },
+      ...(review ? [{ key: "reviewer", label: "Reviewer", create: false, edit: false }] : []),
     ],
     rules: [],
-    initial: "draft",
-    steps: [
+    initial: review ? "draft" : "active",
+    steps: review ? [
       { key: "submit", label: "Submit for review", from: "draft", to: "pending", role: "editor", independent: false, after: "record" },
       { key: "approve", label: "Approve", from: "pending", to: "approved", role: "reviewer", independent: true, after: "queue" },
-    ],
+    ] : [],
   }
 }

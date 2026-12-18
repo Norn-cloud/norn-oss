@@ -1,3 +1,4 @@
+import { appIcon } from "./blueprint.ts"
 import { workNavigation, type AuthorizedApp } from "./workspace-navigation.ts"
 import { signInProfile } from "./dashboard.ts"
 import { receivables } from "./receivables.ts"
@@ -49,7 +50,7 @@ export async function studioIdentity(send: Send, origin = "", accountOrigin = or
   const active = workSession(data,adapters)
   const listed = active.pages.map(({id,title,accent}) => {
     const design = active.designs.find(d => d.id === id)
-    return {id,title,accent,initialFilter:design?.initialFilter ?? "attention",space:design?.space ?? "Finance",icon:design?.icon ?? (id === "receivables" ? "timer" : id === "cash-count" ? "chart" : "list")}
+    return {id,title,accent,initialFilter:design?.initialFilter ?? "attention",space:design?.space ?? "Finance",icon:appIcon(design ?? {kind:id === "receivables" || id === "cash-count" ? id : "records"})}
   })
   const navigation = workNavigation(listed,designer)
   const workApps = listed.map(({icon: _,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&

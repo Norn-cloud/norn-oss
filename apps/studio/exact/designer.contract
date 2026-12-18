@@ -54,6 +54,7 @@ shape ReleaseGroup
   rows: StudioChoice[]
 
 shape StudioPanel
+  starters: StudioEntry[]
   releaseGroups: ReleaseGroup[]
   decisions: DecisionRow[]
   samples: MappingSample[]
@@ -157,6 +158,11 @@ component Designer
       pickItem(id)
   state inspecting = false
   state showHelp = false
+  action pickDestination(id: string)
+    if panel.section == "page"
+      pickItem(id)
+    else
+      goTo(panel.app, "page", id)
   action selectSample(id: string)
     sampleRow = id
   action previewCanvas
@@ -181,11 +187,13 @@ component Designer
   derive tabsBelow = panel.apps.length > 0 and screenWidth < ((narrow or floating) ? 1160 : 1350) and !compact
   derive editorWidth = screenWidth - (compact ? 0 : (narrow or floating) ? 64 : 256)
   derive inspectorWidth = editorWidth < 960 ? 332 : 392
+  derive beside = panel.starters.length > 0 and editorWidth >= 1110
   derive directory = !canvas and panel.section != "decisions" and panel.section != "grants" and panel.matrices.length == 0
   derive withDirectory = directory and !compact
   derive fullHeight = withDirectory or splitCanvas
   derive modified = edited.length > 0
   derive values = edited.length > 0 ? edited : panel.fields
+  derive firstAppId = match first(panel.apps) { case some(a) => a.id, case none => "" }
   derive title = match first(panel.apps.filter(a => a.id == panel.app)) { case some(a) => a.label, case none => org }
   derive mapped = samples.length > 0 ? samples : !modified ? panel.samples : []
   derive trial = panel.section == "data" and command == "run" and output.length > 0
@@ -260,7 +268,7 @@ component Designer
     if panel.app != target
       sampleRow = ""
     if panel.section != area or panel.app != target
-      inspecting = compact and area == "blocks" and entry != ""
+      inspecting = compact and entry != "" and (area == "blocks" or (area == "page" and entry != "@"))
       rowQuery = ""
       showHelp = false
     showApps = false
@@ -360,7 +368,10 @@ component Designer
                   text "/" font="type.row" color="ink.faint"
                   text "Studio" font="type.row" color="ink.muted" padding="0 5px"
               else
-                text org font="type.strong" overflow-wrap="anywhere"
+                text org font="type.strong" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                if !compact
+                  text "/" font="type.row" color="ink.faint" padding="0 6px"
+                  text "Studio" font="type.row" color="ink.muted"
             if panel.apps.length > 0 and !tabsBelow and !compact
               StudioSections(rail=panel.rail, section=panel.section, busy=busy, pickTool=pickTool)
             row align-items="center" justify-content="flex-end" flex=(compact ? "none" : "1") gap=9
@@ -377,10 +388,6 @@ component Designer
               if panel.saved and panel.section != "releases"
                 button class=StudioPress background-color="action.fill" color="action.text" press=goTo(panel.app, "releases", "@") disabled=busy testId="studio-review" border-radius=19
                   text "Review"
-              else if !compact and !panel.saved and panel.release != "Unpublished"
-                button class=StudioLink press=visitSpace("inbox") disabled=busy padding="6px 7px"
-                  text "My work" font="type.row"
-                  image "symbol:forward-chevron" font-size=11 color="ink.muted" aria-hidden=true
           if tabsBelow
             row justify-content="center" padding="0 12px 9px" flex-shrink=0
               StudioSections(rail=panel.rail, section=panel.section, busy=busy, pickTool=pickTool)
@@ -448,10 +455,8 @@ component Designer
                       @media (max-width: 819px)
                         width="100%"
                       DecisionTable(rows=panel.decisions, outcome=outcome, stopped=stopped, edit=editDecision, busy=busy)
-                      if output.length > 0
-                        column class=Well padding=14 gap=6
-                          text "Test run" font="type.strong"
-                          text output.join("\n") font="type.meta" overflow-wrap="anywhere" white-space="pre-wrap"
+                      if checks.length > 0
+                        DecisionTrace(steps=checks)
                   else if panel.graphs.length > 0 or panel.layouts.length > 0
                     column flex=1 min-width=0 min-height=0 position="relative" z-index=1 display=(mobileCanvas and inspecting ? "none" : "flex")
                       background-color="surface.island" border-radius=(splitCanvas ? "radius.island" : 0) overflow=(splitCanvas ? "hidden" : "visible")
@@ -476,7 +481,7 @@ component Designer
                       else
                         match first(panel.layouts)
                           case some(layout)
-                            LayoutCanvas(layout=layout, inputs=values, pick=pickBlock, compact=compact, layered=(compact or editorWidth - inspectorWidth < 620), recordId=sampleRow, selectRecord=selectSample)
+                            LayoutCanvas(layout=layout, inputs=values, pick=pickBlock, compact=compact, layered=(compact or editorWidth - inspectorWidth < 620), recordId=sampleRow, selectRecord=selectSample, destination=pickDestination)
                           case none
                             for graph in panel.graphs key=graph.title
                               FlowCanvas(graph=graph, pick=pickItem, compact=compact, screenWidth=screenWidth, screenHeight=screenHeight, canvasWidth=(compact ? screenWidth - 34 : max(200, editorWidth - inspectorWidth - 10)), canvasHeight=(compact ? max(300,min(650,screenHeight - 392)) : max(200, graphHeight)), canConnect=(!busy and !modified), connectKey=panel.app + "|" + panel.stamp + "|" + panel.item)
@@ -490,7 +495,7 @@ component Designer
                               text "?" font="type.meta" color="ink.muted"
                         if showHelp
                           text panel.caption font="type.row" color="ink.muted" padding="0 18px 15px"
-                      if panel.group != panel.title
+                      if panel.group != panel.title and (panel.section != "apps" or panel.apps.length == 0)
                         text panel.group font="type.meta" padding="5px 18px 10px" color="ink.muted"
                       if panel.rows.length > 6 or rowQuery != ""
                         column padding="0 13px 10px"
@@ -499,6 +504,8 @@ component Designer
                       if results.length == 0
                         text "No matching items" color="ink.muted" font="type.row"
                       for rowItem in results key=rowItem.id
+                        if panel.section == "apps" and panel.apps.length > 0 and rowQuery == "" and rowItem.id == firstAppId
+                          text "Your apps" padding="16px 18px 8px" font="type.meta" color="ink.muted"
                         button class=StudioLink flex-direction="column" align-items="stretch" gap=4 min-height=54 flex-shrink=0 padding="12px 18px"
                           background-color=(rowItem.id == panel.item ? "surface.well" : "transparent")
                           position="relative" border-width=0 border-radius=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
@@ -506,6 +513,8 @@ component Designer
                           if rowItem.id == panel.item
                             view position="absolute" width=2 top=9 bottom=9 inset-inline-start=0 border-radius=2 background-color="ink.primary"
                           row align-items="center" gap=6 flex-wrap="wrap"
+                            if panel.section == "apps"
+                              image (rowItem.id == "+records" ? "symbol:add" : rowItem.id == "+cash-count" ? "symbol:chart" : rowItem.id == "+receivables" ? "symbol:timer" : "symbol:list") color="ink.muted" font-size=14 aria-hidden=true
                             text rowItem.label font="type.strong" flex=1 min-width=84 overflow-wrap="anywhere" color="ink.primary"
                             if rowItem.tag != ""
                               text rowItem.tag font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -543,7 +552,9 @@ component Designer
                         button class=StudioPress press=run("check") disabled=(busy or !current(sentence)) testId="studio-action-check"
                           text (panel.section == "workflow" ? "Test this path" : separate ? "Test separation" : "Test examples") color="ink.primary"
                         text (panel.section == "workflow" ? "Follow this branch with the people assigned in the draft." : amountRule ? "Test amounts on either side of the limit in isolation. Use Test as to check assignments." : separate ? "Compare two people with all duties. Use Test this path in Workflow to check assignments." : "Test the rule with all duties. Use Workflow to check a real assignment.") font="type.meta" color="ink.muted" flex=1 min-width=164
-                    if checks.length > 0 and !trial
+                    if checks.length > 0 and panel.section == "scenarios" and panel.item.startsWith("case/")
+                      DecisionTrace(steps=checks)
+                    else if checks.length > 0 and !trial and panel.section != "decisions"
                       column gap=9 role="status"
                         for check in checks key=check.id
                           button class=StudioLink padding=14 gap=13 align-items="flex-start" background-color=(check.tag == "Matched" ? "space.credit" : "space.gold") disabled=busy press=pickItem(check.id) testId=("saved-" + check.id)
@@ -556,7 +567,7 @@ component Designer
                             image "symbol:forward-chevron" font-size=14 aria-hidden=true
                               @media (max-width: 999px)
                                 display="none"
-                    if output.length > 0 and panel.section != "decisions" and !trial
+                    if output.length > 0 and panel.section != "decisions" and !trial and checks.length == 0
                       column class=Well padding=16 gap=7 role="status"
                         text output.join("\n") font="type.row" overflow-wrap="anywhere" white-space="pre-wrap"
                     for graph in panel.graphs key=graph.title
@@ -576,7 +587,7 @@ component Designer
                       if field.key == "exportText"
                         ExportApp(body=field.value, app=panel.app, busy=busy)
                       else
-                        StudioField(field=field, changeValue=changeValue, busy=busy, inspector=splitCanvas, inline=(splitCanvas or (withDirectory and editorWidth >= 920)))
+                        StudioField(field=field, changeValue=changeValue, busy=busy, inspector=splitCanvas, inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside)))
                     if panel.section == "decisions" and canSave
                       text "Saving keeps these people and sample values in the draft and its release history. Use invented data." font="type.meta" color="ink.muted"
                     row flex-wrap="wrap" gap=9 align-items="center"
@@ -605,6 +616,51 @@ component Designer
                         case none
                           view height=0
 
+                    if panel.starters.length > 0 and !beside
+                      StarterPreview(steps=panel.starters, fields=values, beside=false)
+                  if beside
+                    column width=320 flex-shrink=0 box-sizing="border-box" min-height=0 overflow="auto" border-left-width=1 border-left-style="solid" border-left-color="line.hairline" padding="28px 22px"
+                      StarterPreview(steps=panel.starters, fields=values, beside=true)
+
+component StarterPreview
+  props
+    steps: StudioEntry[]
+    fields: StudioInput[]
+    beside: bool
+  derive title = match first(fields.filter(f => f.key == "title")) { case some(f) => f.value.trim(), case none => "" }
+  derive space = match first(fields.filter(f => f.key == "space")) { case some(f) => f.value.trim(), case none => "" }
+  derive label = match first(fields.filter(f => f.key == "firstField")) { case some(f) => f.value.trim(), case none => "" }
+  derive workflow = match first(fields.filter(f => f.key == "workflow")) { case some(f) => f.value, case none => "" }
+  derive route = steps.filter(s => s.id.startsWith(workflow + "/"))
+  view
+    column min-width=0 gap=17 testId="studio-starter-preview" padding-top=(beside ? 0 : 20) border-top-width=(beside ? 0 : 1) border-top-style="solid" border-top-color="line.hairline"
+      row gap=11 align-items="center" min-width=0
+        row align-items="center" justify-content="center" width=38 height=38 border-radius=12 flex-shrink=0 background-color="surface.well"
+          image "symbol:list" font-size=19 color="ink.muted" aria-hidden=true
+        column gap=2 flex=1 min-width=0
+          text (title == "" ? "New record app" : title) font="type.strong" overflow-wrap="anywhere" testId="studio-starter-title"
+          text (space == "" ? "Work" : "Work / " + space) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      column gap=10
+        text "New record" font="type.strong" role="heading" aria-level=2
+        column gap=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
+          row align-items="center" gap=9 padding="10px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+            text "Reference" font="type.row" flex=1
+            text "Unique ID" font="type.meta" color="ink.muted"
+          row align-items="center" gap=9 padding="10px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+            text (label == "" ? "First field" : label) font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
+            text "Required text" font="type.meta" color="ink.muted"
+      column gap=3
+        text "Workflow" font="type.strong" padding-bottom=6 role="heading" aria-level=2
+        for step in route key=step.id
+          row gap=11 align-items="flex-start" padding="6px 0" min-width=0
+            row width=25 height=25 border-radius=8 flex-shrink=0 background-color="surface.well" align-items="center" justify-content="center"
+              image (step.id == "approval/approve" ? "symbol:checkmark" : step.id == "approval/submit" ? "symbol:forward-chevron" : "symbol:add") font-size=13 color="ink.muted" aria-hidden=true
+            column gap=3 flex=1 min-width=0
+              text step.label font="type.row" overflow-wrap="anywhere"
+              text step.tag font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            text step.detail font="type.meta" color="ink.muted" padding-top=3
+      text (workflow == "approval" ? "Assign people after creating the app. A different person must approve each record." : "Assign editors after creating the app. You can add review steps later.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+
 component ReleaseSummary
   props
     groups: ReleaseGroup[]
@@ -618,9 +674,13 @@ component ReleaseSummary
         row min-width=0 flex-direction=(compact ? "column" : "row") align-items="flex-start" gap=(compact ? 8 : 20) padding="14px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
           row width=(compact ? "100%" : "27%") max-width=202 gap=8 align-items="center"
             if group.tone != "normal"
-              image (group.tone == "warning" ? "symbol:adjust" : group.tone == "grant" ? "symbol:add" : group.tone == "remove" ? "symbol:close" : "symbol:document") font-size=14 color=(group.tone == "warning" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.muted") aria-hidden=true
-            text group.label font="type.strong" color=(group.tone == "warning" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.primary") role="heading" aria-level=3 overflow-wrap="anywhere"
+              image (group.tone == "warning" or group.tone == "caution" ? "symbol:adjust" : group.tone == "grant" ? "symbol:add" : group.tone == "remove" ? "symbol:close" : "symbol:document") font-size=14 color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.muted") aria-hidden=true
+            text group.label font="type.strong" color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.primary") role="heading" aria-level=3 overflow-wrap="anywhere"
           column flex=(compact ? "none" : "1") gap=6 min-width=0 max-width="100%"
+            if group.tone == "warning"
+              text "You can publish with these findings. Review them with the people responsible for this app." font="type.row" color="ink.muted"
+            if group.tone == "caution"
+              text "Inspect the saved tests before you decide whether to publish." font="type.row" color="ink.muted"
             for line in group.rows key=line.id
               text line.label font=(group.tone == "receipt" ? "type.mono" : "type.row") color=(group.tone == "receipt" ? "ink.muted" : "ink.primary") overflow-wrap="anywhere"
       if canInspect
@@ -682,6 +742,21 @@ component ExportApp
       if status != ""
         text status font="type.row" role="status" overflow-wrap="anywhere"
       textarea class=StudioText rows=13 value=body readonly=true aria-label="Studio app design" font="type.mono"
+
+component DecisionTrace
+  props
+    steps: StudioEntry[]
+  view
+    column min-width=0 gap=9 role="status" testId="studio-decision-trace"
+      text "Test run" font="type.strong" role="heading" aria-level=3
+      column border-color="line.hairline" border-width=1 border-style="solid" border-radius=13 background-color="surface.subtle" padding="0 14px" min-width=0
+        for step in steps key=step.id
+          row gap=11 min-width=0 align-items="center" padding="10px 0" border-top-width=(step.id == "1" ? 0 : 1) border-top-style="solid" border-top-color="line.hairline"
+            view width=7 height=7 border-radius=4 flex-shrink=0 background-color=(step.tag == "Allowed" ? "ink.emerald" : "ink.amber") aria-hidden=true
+            row flex=1 min-width=0 gap=9 align-items="baseline" flex-wrap="wrap"
+              text step.label font="type.row" flex="1 1 190px" min-width=0 overflow-wrap="anywhere"
+              text step.detail font="type.meta" color="ink.muted" flex="1 1 156px" min-width=0 overflow-wrap="anywhere"
+            text step.tag font="type.meta" color=(step.tag == "Allowed" ? "ink.emerald" : "ink.amber") min-width=62 max-width=82 text-align="end" overflow-wrap="anywhere"
 
 component ImportResults
   props

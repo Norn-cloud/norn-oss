@@ -41,12 +41,12 @@ export async function testImport(app:AppDesign, page:WorkPage, user:Person, role
     if (answer.kind === "refused") {
       held++
       const rule = records?.refusalMessage?.(answer.code) ?? templateRefusal(app,answer.code)
-      result("Held",(rule ? rule + " · " : "") + answer.code)
+      result("Held",rule ?? "Check this row against the current rules and the selected person’s duties.")
       continue
     }
     if (command.action === "receivables.open_receivable" && command.ids.receivable) acceptedOrders.add(command.ids.receivable)
     accepted++
-    result("Accepted",command.action + " · Test receipt " + answer.receipt.slice(7,19))
+    result("Accepted",row.reason + " · Test receipt " + answer.receipt.slice(7,19))
   }
   const lines = ["Test as " + user.name + " · Empty workspace · No live records are read or changed.",
     ...checks.map(row => "Row " + row.id + " · " + row.label + " · " + row.tag + " · " + row.detail)]

@@ -15,6 +15,17 @@ The first command checks the files against the manifest, re-admits the installed
 
 Open [Norn Work](http://127.0.0.1:8791/) in a browser. Use the exact address printed by the launcher. Anyone with local access can choose any sample person. Use synthetic data only.
 
+### Reopen an older local sample
+
+Stop the old sample first. If the launcher reports a source change, use the new package to copy the sample into a new directory.
+
+```sh
+bun work.js copy-demo "$HOME/.local/share/norn/work-demo" "$HOME/.local/share/norn/work-next"
+bun work.js demo "$HOME/.local/share/norn/work-next"
+```
+
+This command requires the original sample configuration and matching compiled definitions for both fixed workspaces. It locks the sample databases for the copy, compares the database bytes and leaves the original directory in place. The copy gets a fresh local signing key when it starts. A changed domain requires a migration. Hosted workspaces use the normal release process.
+
 ## Navigate the workspace
 
 Use the Norn mark at the top left to expand the sidebar. The search button finds views and spaces. The upper shortcuts open apps in this space. The lower shortcuts switch spaces or open settings. On a phone, use the button beside the bottom tabs to see the other apps and spaces.
@@ -25,9 +36,15 @@ In **My work**, select a task to review the record beside the queue. Open its ap
 
 **Overview** shows the recorded values and any applicable steps. **Evidence** appears for records with supporting readings. **History** shows recorded events. Opening a record does not confirm an action or reveal protected amounts.
 
+## Set up a record app
+
+Open **Apps → Record app**. Choose a name and a space, then label the first required text field. The preview shows what a person will enter and which duties each step uses. **Independent approval** starts with an Editor and a Reviewer. **Records only** starts with an Editor and an Active stage. A directory such as **Suppliers** can use **Supplier** as the first field. Editing a directory entry leaves it out of **My work**. You can add workflow steps later.
+
+The Page preview uses generated records. Select an action in the preview to set where it takes people, or select a block to edit it. Use **Test app** to exercise permissions and rules with a specific person.
+
 ## Build a leave request app
 
-1. Choose **Alex** and **New company**. Open **Apps**, select **Record app**, name it **Leave requests**, set the space to **People** and create it. The draft belongs to Alex. Choose a queue title and summary, an icon, a color and a page size. Choose where to land after each action.
+1. Choose **Alex** and **New company**. Open **Apps**, select **Record app**, name it **Leave requests**, set the space to **People** and keep **Independent approval**. Select **Create app**. The draft belongs to Alex. Choose a queue title and summary, an icon, a color and a page size. Choose where to land after each action.
 2. Open **Model and rules** and add a required **Days** field of type **Whole number**. The first field is **Name**. Choose **Rules** and add a rule on every change. Require **Days** to be at least 1, add a second condition for **Days** at most 30 and choose **and**. Use **Choose between 1 and 30 days** as the refusal message. Choose **Test examples** and inspect the accepted and refused cases, then save.
 3. In **Workflow**, open **Approve** and set **Require a different person** to **No** in this private draft. Under **Rules**, add **Exclude creator** on **Approve**. Enter **Ask someone else to approve this leave request**, choose **Test separation**, then save. This narrows the original check on both creator and last editor to the creator alone. Keep the original check if both people must sit out the decision. In **Vocabulary**, supply the company’s terms. Use **EN**, **FR**, **ES** or **AR** to read the same rule. Select a phrase or edit its matching form field. The stored rule uses stable keys.
 4. In **People and duties**, assign Sam the Editor duty. Give Sam and Kim the Reviewer duty. Add a Senior reviewer duty with no create or edit rights. Make a group called **People leads**, add Kim and grant it the Senior reviewer duty for this app. The effective access view includes both direct and group grants.

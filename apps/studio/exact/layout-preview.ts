@@ -1,19 +1,21 @@
 import type { AppDesign, AppField, AppStep, Comparison, PageBlock } from "./blueprint.ts"
-import { conditionMatches, recordDisplayFields } from "./record-model.ts"
+import { appIcon, modelNamespace } from "./blueprint.ts"
+import { recordInitials, type WorkProgress } from "./work-items.ts"
+import { conditionMatches, progressForRecord, recordDisplayFields, recordHighlights, stageLabel } from "./record-model.ts"
 import { recordBlocks, type BlockRow } from "./record-blocks.ts"
 import type { Input } from "./studio-view.ts"
 
 export type LayoutField = { id:string; label:string; kind:string; required:boolean }
 export type LayoutCondition = { field:string; operator:string; value:string }
-export type LayoutStep = { id:string; label:string; from:string; to:string; when:LayoutCondition[] }
+export type LayoutStep = { id:string; target:string; label:string; from:string; to:string; when:LayoutCondition[] }
 export type LayoutDatum = { id:string; value:string }
 export type LayoutBlock = { id:string; key:string; kind:string; label:string; value:string; detail:string; field:string; stage:string; text:string; selected:boolean; location:string }
-export type LayoutRow = { id:string; title:string; stage:string; amount:string; amountLabel:string; selected:boolean; values:LayoutDatum[] }
+export type LayoutRow = { id:string; title:string; initials:string; status:string; stage:string; amount:string; amountLabel:string; selected:boolean; values:LayoutDatum[] }
 export type LayoutFact = { id:string; label:string; value:string }
-export type LayoutAction = { id:string; label:string }
+export type LayoutAction = { id:string; target:string; label:string }
 export type LayoutQuickAdd = { id:string; label:string }
-export type LayoutPreview = { title:string; icon:string; accent:string; space:string; size:number; subtitle:string; selected:string; initial:string; fields:LayoutField[]; steps:LayoutStep[]; blocks:LayoutBlock[]; rows:LayoutRow[]; quickAdds:LayoutQuickAdd[]; ghost:string }
-export type LayoutScreen = { title:string; icon:string; accent:string; space:string; size:number; blocks:LayoutBlock[]; rows:LayoutRow[]; facts:LayoutFact[]; actions:LayoutAction[]; start:number; previous:string; next:string }
+export type LayoutPreview = { title:string; icon:string; accent:string; space:string; size:number; titleField:string; summaryField:string; subtitle:string; selected:string; initial:string; fields:LayoutField[]; steps:LayoutStep[]; blocks:LayoutBlock[]; rows:LayoutRow[]; quickAdds:LayoutQuickAdd[]; ghost:string }
+export type LayoutScreen = { title:string; icon:string; accent:string; space:string; size:number; blocks:LayoutBlock[]; rows:LayoutRow[]; facts:LayoutFact[]; highlights:LayoutFact[]; progress:WorkProgress[]; actions:LayoutAction[]; start:number; previous:string; next:string }
 
 function comparisons(app:AppDesign,field:string) {
   return [...app.model.rules.flatMap(rule => [rule,...rule.conditions ?? [],...rule.when ?? []]),...app.model.steps.flatMap(step => step.when ?? [])]
@@ -29,6 +31,11 @@ function samples(field:AppField,app:AppDesign):unknown[] {
     for (const test of limits) {
       const limit=Number(test.value)
       if (Number.isSafeInteger(limit)) { values.add(limit); values.add(limit-1); values.add(limit+1) }
+    }
+    if (limits.length === 1 && (limits[0]!.operator === "ge" || limits[0]!.operator === "gt")) {
+      const first=Number(limits[0]!.value)+(limits[0]!.operator==="gt" ? 1 : 0)
+      values.add(first+1)
+      values.add(first+2)
     }
     const candidates=[...values].filter(value => Number.isSafeInteger(value) && Math.abs(value) <= 1_000_000_000)
     const universal=app.model.rules.filter(rule => rule.on === "all" && (!rule.kind || rule.kind === "condition"))
@@ -91,19 +98,22 @@ function rawRows(layout:LayoutPreview):BlockRow[] {
 }
 
 function previewIdentity(app:AppDesign) {
-  return {title:app.title,icon:app.icon ?? "list",accent:app.accent,space:app.space,size:app.size}
+  return {title:app.title,icon:appIcon(app),accent:app.accent,space:app.space,size:app.size,titleField:app.titleField ?? "",summaryField:app.summaryField ?? ""}
 }
 
 function queueRows(rows:BlockRow[],app:AppDesign) {
   const {titleField,summaryField}=recordDisplayFields(app)
-  return rows.map(row => ({title:String(row.values[titleField.key] ?? "Sample record"),
-    amount:summaryField ? String(row.values[summaryField.key] ?? "") : "",amountLabel:summaryField?.label ?? ""}))
+  return rows.map(row => {
+    const title=String(row.values[titleField.key] ?? "Sample record")
+    return {title,initials:recordInitials(title),status:stageLabel(String(row.values.stage ?? app.model.initial)),
+      amount:summaryField ? String(row.values[summaryField.key] ?? "") : "",amountLabel:summaryField?.label ?? ""}
+  })
 }
 
 export function layoutPreview(app:AppDesign,item:string):LayoutPreview {
   const rows=previewRows(app),configured=app.blocks ?? [],ghost=ghostBlock(app,item,configured)
   const fields:LayoutField[]=app.model.fields.map(field => ({id:field.key,label:field.label,kind:field.kind,required:field.required}))
-  const steps:LayoutStep[]=app.model.steps.map(step => ({id:step.key,label:step.label,from:step.from,to:step.to,
+  const steps:LayoutStep[]=app.model.steps.map(step => ({id:step.key,target:modelNamespace(app.id)+"."+step.key,label:step.label,from:step.from,to:step.to,
     when:(step.when ?? []).map(condition => ({field:condition.field,operator:condition.operator,value:condition.value}))}))
   const definitions=[...configured,...(ghost ? [ghost] : [])]
   const baseLayout={...previewIdentity(app),initial:app.model.initial,fields,steps,rows:[],blocks:[],quickAdds:[],selected:item,ghost:"",subtitle:""}
@@ -163,12 +173,14 @@ export function studioLayout(layout:LayoutPreview,inputs:Input[],recordId:string
   })
   const facts:LayoutFact[]=layout.fields.map(field => ({id:field.id,label:field.label,value:String(record?.values[field.id] ?? "—")}))
   const stage=String(record?.values.stage ?? "")
-  const actions:LayoutAction[]=model.model.steps.filter(step => step.from === stage && (step.when ?? []).every(condition => {
+  const actions:LayoutAction[]=layout.steps.filter(step => step.from === stage && step.when.every(condition => {
     const field=model.model.fields.find(f => f.key === condition.field)
-    return field && conditionMatches(record?.values[condition.field],field,condition)
-  })).map(step => ({id:step.key,label:step.label}))
-  const changed=values.has("titleField") || values.has("summaryField")
-    ? queueRows(rows,{...model,titleField:values.get("titleField"),summaryField:values.get("summaryField")}) : []
+    return field && conditionMatches(record?.values[condition.field],field,condition as Comparison)
+  })).map(step => ({id:step.id,target:step.target,label:step.label}))
+  const display={...model,titleField:values.get("titleField") ?? layout.titleField,summaryField:values.get("summaryField") ?? layout.summaryField}
+  const changed=values.has("titleField") || values.has("summaryField") ? queueRows(rows,display) : []
+  const highlights=blocks.some(block=>block.kind==="field") ? [] : recordHighlights({...display,blocks:[]},record?.values ?? {},stage)
+  const progress=progressForRecord(model,stage)
   const inputSize=values.get("size") ?? ""
   const size=/^[1-9][0-9]?$/.test(inputSize) && Number(inputSize)<=24 ? Number(inputSize) : layout.size
   const start=Math.floor(Math.max(0,rows.findIndex(row => row.id === recordKey))/size)*size
@@ -177,5 +189,5 @@ export function studioLayout(layout:LayoutPreview,inputs:Input[],recordId:string
   const icon=values.get("icon") ?? layout.icon
   const accent=values.get("accent") ?? layout.accent
   return {title,icon,accent,space,size,blocks,start,previous:rows[start-size]?.id ?? "",next:rows[start+size]?.id ?? "",
-    rows:layout.rows.slice(start,start+size).map((row,index) => ({...row,...changed[start+index],selected:row.id === recordKey})),facts,actions}
+    rows:layout.rows.slice(start,start+size).map((row,index) => ({...row,...changed[start+index],selected:row.id === recordKey})),facts,highlights,progress,actions}
 }

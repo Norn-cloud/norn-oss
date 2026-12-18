@@ -96,6 +96,14 @@ async function projected(design: AppDesign, actor: string, amount: number, stage
   })
   return rows.rows[0]!
 }
+const directory = app("suppliers")
+directory.model.initial="active"
+const supplier=await projected(directory,"alice",1,"active")
+assert.equal(supplier.attention,false)
+assert.equal(supplier.owner,"")
+assert.equal(supplier.reason,"")
+assert.deepEqual(supplier.offers.map(offer => [offer.id,offer.optional]),[["edit-record",true]])
+assert(!supplier.highlights?.some(field=>field.id==="stage"))
 const optionalId = "policy-optional"
 const optional = app(optionalId,[],[{...step,task:false}])
 checkModel(optional)

@@ -8,6 +8,7 @@ export type Submit = (values: Values, digest:string) => Result | Promise<Result>
 export type Context = { dir: string; project: Blueprint; people: Person[]; editor: Editor }
 export type Active = Context & { app: AppDesign }
 
+export const quantity = (n:number,label:string,plural=label+"s") => n+" "+(n===1 ? label : plural)
 export const choice = (id: string, label = id): Pick => ({ id, label })
 export const entry = (id: string, label: string, detail = "", tag = ""): Entry => ({ id,label,detail,tag })
 export const option = ({key,label}: {key:string;label:string}) => choice(key,label)

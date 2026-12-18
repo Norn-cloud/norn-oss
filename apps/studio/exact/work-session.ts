@@ -22,7 +22,8 @@ const pageSize = 200
 const maxPages = 50
 
 function authorizedDesigns(app: AppDesign, roles: string[]) {
-  const designs = [{...app,sourceId:app.id,initialFilter:"attention"}]
+  const directory = app.kind === "records" && !app.model.steps.some(step => step.task !== false)
+  const designs = [{...app,sourceId:app.id,initialFilter:directory ? "all" : "attention"}]
   for (const page of app.surfaces ?? []) {
     if (page.role && !roles.includes(app.kind === "records" ? modelRole(app.id,page.role) : page.role))
       throw Error("Page duty is no longer assigned")

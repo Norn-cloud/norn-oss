@@ -7,6 +7,59 @@ export function recordDisplayFields(app: AppDesign, fields = app.model.fields) {
   return { titleField, summaryField: summaryField?.key === titleField.key ? undefined : summaryField }
 }
 
+export function fieldValue(field: AppField, value: unknown): string {
+  if (field.kind === "bool") return value === true ? "true" : "false"
+  if (field.kind === "int") return typeof value === "number" && Number.isSafeInteger(value) ? String(value) : ""
+  return typeof value === "string" ? value : ""
+}
+
+export function stageLabel(key:string) {
+  return key.replaceAll("_"," ").replace(/^./, c => c.toUpperCase())
+}
+
+export function recordHighlights(app:AppDesign, values:Record<string,unknown>, stage:string) {
+  const {titleField,summaryField}=recordDisplayFields(app)
+  const featured=app.blocks?.filter(block=>block.kind==="field") ?? []
+  const highlight=(field:AppField,label:string)=>({id:field.key,label,value:fieldValue(field,values[field.key]) || "—"})
+  if (featured.length) return featured.map(block=>highlight(app.model.fields.find(field=>field.key===block.field)!,block.label))
+  const field=summaryField ?? app.model.fields.find(field=>field.key!==titleField.key)
+  return [
+    ...(field ? [highlight(field,field.label)] : []),
+    ...(app.model.steps.length ? [{id:"stage",label:"Stage",value:stageLabel(stage)}] : []),
+  ].filter(item=>item.value!=="—")
+}
+
+export function progressForRecord(app: AppDesign, stage: string) {
+  const stages = new Set([app.model.initial, ...app.model.steps.flatMap(step => [step.from, step.to])])
+  if (stages.size < 2 || stages.size > 5) return []
+  const outgoing = new Map<string,string>()
+  const incoming = new Set<string>()
+  for (const step of app.model.steps) {
+    if (step.when?.length) return []
+    if (outgoing.has(step.from) || incoming.has(step.to)) return []
+    outgoing.set(step.from,step.to)
+    incoming.add(step.to)
+  }
+  const path: string[] = []
+  const visited = new Set<string>()
+  let current = app.model.initial
+  while (!visited.has(current)) {
+    visited.add(current)
+    path.push(current)
+    const next = outgoing.get(current)
+    if (!next) break
+    current = next
+  }
+  if ((visited.has(current) && outgoing.has(current)) || path.length !== stages.size || !stages.has(stage)) return []
+  const currentIndex = path.indexOf(stage)
+  if (currentIndex < 0) return []
+  return path.map((key,index) => ({
+    id:key,
+    label:stageLabel(key),
+    state:index < currentIndex ? "done" as const : index === currentIndex ? "current" as const : "upcoming" as const,
+  }))
+}
+
 function fail(path: string, message: string): never {
   throw Error(`${path}: ${message}`)
 }

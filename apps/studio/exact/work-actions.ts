@@ -1,10 +1,11 @@
 import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } from "./review.ts"
+import { stageLabel } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
-import { digest } from "./work-items.ts"
+import { digest, recordInitials } from "./work-items.ts"
 import { currentWork, openWork, revealField, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
@@ -87,11 +88,7 @@ function assignedStep(row: WorkItem, work: Workspace) {
 
 function summary(row: WorkItem, work: Workspace, detail = false, metric?: string) {
   const { id, title, amount, status, tone, owner, reason, attention } = row
-  const initials = title.normalize("NFC").trim().split(/\s+/).flatMap(word => {
-    const first = word.match(/\p{L}\p{M}*/u)?.[0]
-    const initial = first?.toLocaleUpperCase().match(/^\p{L}\p{M}*/u)?.[0]
-    return initial ? [initial] : []
-  }).slice(0,2).join("")
+  const initials = recordInitials(title)
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
   return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
     owner:owner.replace(/^user:/,""), reason, attention, next:assignedStep(row,work) }
@@ -112,9 +109,9 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
           typeof entry.from_stage !== "string" || typeof entry.to_stage !== "string" ||
           typeof entry.occurred_at !== "string") return [unavailable]
       const path = entry.from_stage && entry.from_stage !== entry.to_stage ?
-        entry.from_stage + " → " + entry.to_stage : entry.to_stage
+        stageLabel(entry.from_stage) + " → " + stageLabel(entry.to_stage) : stageLabel(entry.to_stage)
       events.push({label:entry.step_label,value:entry.actor_id.replace(/^user:/,"") + " · " +
-        path.replaceAll("_"," ") + " · " + entry.occurred_at.slice(0,16).replace("T"," ") + " UTC"})
+        path + " · " + entry.occurred_at.slice(0,16).replace("T"," ") + " UTC"})
       expected--
     }
     if (incomplete || rows.length > 40 || expected > 0) events.push({label:"Earlier changes",value:

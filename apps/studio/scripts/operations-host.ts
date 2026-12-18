@@ -99,10 +99,14 @@ function signJwt(privateKey: string, issuer: string, workspace: OperationsWorksp
   return value + "." + signBytes("RSA-SHA256", Buffer.from(value), privateKey).toString("base64url")
 }
 
+export function workspaceBinding(workspace:OperationsWorkspace,authority:string) {
+  return JSON.stringify({ authority, id: workspace.id, environmentId: workspace.environmentId, practice: workspace.practice, ...(workspace.studio ? {managed:true} : {}) })
+}
+
 async function bindWorkspace(data: string, workspace: OperationsWorkspace, authority: string) {
   await mkdir(data, { recursive: true, mode: 0o700 })
   if (await realpath(data) !== data) throw Error("Use a private cell directory without symbolic links")
-  const binding = JSON.stringify({ authority, id: workspace.id, environmentId: workspace.environmentId, practice: workspace.practice, ...(workspace.studio ? {managed:true} : {}) })
+  const binding = workspaceBinding(workspace,authority)
   const marker = join(data, "workspace.json")
   if (!(await readdir(data)).length) await writeFile(marker, binding, { mode: 0o600, flag: "wx" })
   if (!(await lstat(marker)).isFile() || await readFile(marker, "utf8") !== binding)
@@ -118,7 +122,8 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
     const contents = await readFile(source)
     if (!files.delete(name)) await writeFile(file, contents, { mode: 0o600, flag: "wx" })
     else if (!(await lstat(file)).isFile() || !(await readFile(file)).equals(contents))
-      throw Error("The installed domain changed. Migrate the cell before updating the source.")
+      throw Error(authority==="sample" ? "The sample source changed. Stop the old sample and run bun work.js copy-demo PREVIOUS NEW_DIRECTORY to check compatibility." :
+        "The installed domain changed. Migrate the cell before updating the source.")
   }
   if (files.size) throw Error("Unexpected installed sources. Migrate the cell before removing an app.")
   return dir

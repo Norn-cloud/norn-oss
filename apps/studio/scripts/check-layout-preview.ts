@@ -17,6 +17,16 @@ const app:AppDesign = {id:"layout-check",title:"Time off",space:"People",accent:
 app.model.fields.push({key:"amount",label:"Days",kind:"int",required:true})
 assert.deepEqual(layoutPreview(app,"").rows.map(row=>row.amount),["1","2","3"])
 app.model.rules.push({key:"valid_days",label:"Use 1 to 30 days",on:"all",field:"amount",operator:"ge",value:"1",conditions:[{field:"amount",operator:"le",value:"30"}]})
+const ordered=studioLayout(layoutPreview({...app,blocks:[]},""),[],"sample-002")
+assert.deepEqual(ordered.highlights.map(item=>[item.label,item.value]),[["Days","2"],["Stage","Pending"]])
+assert.deepEqual(ordered.progress.map(phase=>phase.state),["done","current","upcoming"])
+assert.equal(ordered.actions[0]?.target,"app_layout_check.approve")
+const lowerBound=structuredClone(app)
+lowerBound.model.rules[0]!.conditions=[]
+assert.deepEqual(layoutPreview(lowerBound,"").rows.map(row=>row.amount),["1","2","3"])
+const recordsOnly=studioLayout(layoutPreview({...app,model:starterModel("Supplier",false),blocks:[]},""),[],"")
+assert.equal(recordsOnly.rows[0]?.status,"Active")
+assert.deepEqual([recordsOnly.highlights,recordsOnly.progress,recordsOnly.actions],[[],[],[]])
 app.model.steps[0]!.when = [{field:"name",operator:"eq",value:"Sample 1"}]
 
 const preview = layoutPreview(app,"name_value")
@@ -31,6 +41,7 @@ assert(preview.blocks.some(block => block.kind === "count" && block.detail.inclu
 assert(preview.blocks.some(block => block.kind === "total" && block.value !== "Unavailable"))
 assert(preview.blocks.some(block => block.kind === "instruction" && block.value === "Check your dates."))
 const firstRecord = studioLayout(preview,[],"sample-001")
+assert.deepEqual([firstRecord.highlights,firstRecord.progress],[[],[]])
 assert.equal(firstRecord.actions[0]?.label,"Submit for review")
 assert.equal(studioLayout(preview,[],"sample-003").actions.length,0)
 assert.equal(studioLayout(preview,[],"sample-002").actions[0]?.label,"Approve")

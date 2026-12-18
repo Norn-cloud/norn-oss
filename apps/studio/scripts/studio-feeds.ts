@@ -1,7 +1,7 @@
 import type { AppDesign, Blueprint, RecordFeed } from "../exact/blueprint.ts"
 import { feedColumns } from "../exact/pipeline.ts"
 import { effectiveAssignments, rolesOf, type Person } from "./studio-project.ts"
-import { choice, entry, type Active, type Form, type Values, yesNo } from "./studio-form.ts"
+import { choice, entry, quantity, type Active, type Form, type Values, yesNo } from "./studio-form.ts"
 
 const feedKeys = ["app","view","columns"] as const
 
@@ -70,7 +70,7 @@ function requiredMappings(app: AppDesign) {
 export function feeds(f: Form, {app,project,people,editor}: Active) {
   const sources = project.apps.filter(source => source.id !== app.id && source.kind === "records")
   const existing = app.feed
-  const options = sources.map(source => entry(source.id,source.title,source.space + " · " + source.model.fields.length + " fields",
+  const options = sources.map(source => entry(source.id,source.title,source.space + " · " + quantity(source.model.fields.length,"field"),
     existing?.app === source.id ? "Connected" : "Record app"))
   const selected = f.list("Record source","Choose a source and map its fields. A person with access to both apps reviews and confirms each import.","Available apps",
     options.length ? options : [entry("","No other record apps","Create another record app in this workspace")],
@@ -92,7 +92,7 @@ export function feeds(f: Form, {app,project,people,editor}: Active) {
   const source = sources.find(item => item.id === selected)
   if (!source) return
   f.heading(existing?.app === source.id ? "Edit record source" : "Connect record source",source.title + " · " + source.space)
-  f.note("Source records · " + source.title + " · " + source.model.fields.length + " fields")
+  f.note("Source records · " + source.title + " · " + quantity(source.model.fields.length,"field"))
   f.note("The source app’s assigned duties control which records a person can read. The target app’s existing create duty controls who can import them.")
   f.select("view","Start with this saved view",[choice("","All readable source records"),...(source.views ?? []).map(view=>choice(view.key,view.label))],
     existing?.app === source.id ? existing.view : "")

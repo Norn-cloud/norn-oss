@@ -112,13 +112,13 @@ export function safeName(value: string, label: string, max = 64) {
   return value.trim()
 }
 
-export function makeDesign(kind: string, title: string, space: string, key: string): AppDesign {
+export function makeDesign(kind: string, title: string, space: string, key: string, start?:{label:string;review:boolean}): AppDesign {
   if (kind !== "records" && kind !== "receivables" && kind !== "cash-count") throw Error("Select an app type.")
   const id = kind === "records" ? (key || title.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")) : kind
   const app: AppDesign = {
     id, title:safeName(title,"title"), space:safeName(space,"space name",32), kind,
     size:12, accent:kind === "cash-count" ? "emerald" : "indigo",
-    model:kind === "records" ? starterModel() : { fields:[], roles:[], rules:[], steps:[], initial:"" },
+    model:kind === "records" ? starterModel(start?.label,start?.review) : { fields:[], roles:[], rules:[], steps:[], initial:"" },
     destinations:{}, pipeline:null, ...(kind === "records" ? {history:true} : {}),
   }
   if (kind !== "cash-count") app.pipeline = defaultPipeline(app)

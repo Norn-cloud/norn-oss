@@ -27,7 +27,7 @@ component DecisionTable
         column gap=5 padding="9px 0 11px 12px" position="relative" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="decision-outcome"
           view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius=2 background-color="ink.emerald"
           text "Action allowed for these inputs" font="type.strong" color="ink.emerald"
-          text "This result confirms the selected person could complete this action with the supplied values. The checks below describe the configured requirements." font="type.meta" color="ink.primary" overflow-wrap="anywhere"
+          text "The selected person completed this action on the sample record." font="type.meta" color="ink.primary" overflow-wrap="anywhere"
       else if outcome == "blocked" and stoppedScope != ""
         column gap=5 padding="9px 0 11px 12px" position="relative" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="decision-outcome"
           view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius=2 background-color="ink.amber"
@@ -37,12 +37,12 @@ component DecisionTable
         column gap=5 padding="9px 0 11px 12px" position="relative" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="decision-outcome"
           view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius=2 background-color="ink.amber"
           text "Action refused" font="type.strong" color="ink.amber"
-          text "The native result did not match a named check below. Review the current draft definitions." font="type.meta" color="ink.primary" overflow-wrap="anywhere"
+          text "Review the draft definitions for the reason this action was refused." font="type.meta" color="ink.primary" overflow-wrap="anywhere"
       else if outcome == "earlier"
         column gap=5 padding="9px 0 11px 12px" position="relative" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="decision-outcome"
           view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius=2 background-color="ink.amber"
           text "The path stopped before this action" font="type.strong" color="ink.amber"
-          text "An earlier step was refused. The checks below were not identified as the cause." font="type.meta" color="ink.primary" overflow-wrap="anywhere"
+          text "See the test run for the earlier step that was refused." font="type.meta" color="ink.primary" overflow-wrap="anywhere"
       else
         column gap=4
           text "Decision checks" font="type.strong" color="ink.primary"

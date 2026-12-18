@@ -1,5 +1,5 @@
 import type { AppDesign, Blueprint } from "../exact/blueprint.ts"
-import { entry, type Context, type Form, type Values } from "./studio-form.ts"
+import { entry, quantity, type Context, type Form, type Values } from "./studio-form.ts"
 import { checkBlueprint, rolesOf } from "./studio-project.ts"
 import { exportStudioApp, importStudioApp } from "./studio-transfer.ts"
 
@@ -48,7 +48,7 @@ export function reuse(f: Form,{project,editor,people}: Context,app:AppDesign|und
     const {rules,fields,steps} = draft.model
     const lines = [
       draft.title + " · " + draft.space + " · /apps/" + draft.id,
-      draft.kind === "records" ? fields.length + " fields · " + steps.length + " workflow steps" : "Managed template · " + draft.kind,
+      draft.kind === "records" ? quantity(fields.length,"field") + " · " + quantity(steps.length,"workflow step") : "Managed template · " + draft.kind,
       rules.length + " rules · " + (draft.pipeline?.fields.length ?? 0) + " mappings",
       "Unassigned duties · " + rolesOf(draft).map(role=>role.label).join(", "),
     ]

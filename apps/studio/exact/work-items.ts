@@ -1,3 +1,11 @@
+export function recordInitials(title:string) {
+  return title.normalize("NFC").trim().split(/\s+/).flatMap(word => {
+    const first = word.match(/\p{L}\p{M}*/u)?.[0]
+    const initial = first?.toLocaleUpperCase().match(/^\p{L}\p{M}*/u)?.[0]
+    return initial ? [initial] : []
+  }).slice(0,2).join("")
+}
+
 export async function digest(value: unknown) {
   const bytes = new TextEncoder().encode(JSON.stringify(value))
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))

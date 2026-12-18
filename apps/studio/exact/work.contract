@@ -798,11 +798,12 @@ component WorkBoard
                   image "symbol:filter" font-size=16 aria-hidden=true
             if query.trim().length > 200
               text "Use up to 200 characters to search." role="alert" color="ink.rose" font="type.meta" padding="0 17px 9px"
-            row gap=1 padding="0 13px 10px" flex-wrap="wrap" align-items="center"
-              button class=WorkLink padding="5px 9px" min-height=30 press=chooseFilter("attention") aria-pressed=(filter == "attention") background-color=(filter == "attention" ? "surface.well" : "transparent") color=(filter == "attention" ? "ink.primary" : "ink.muted") testId="needs-attention"
-                text (board.incomplete ? "Needs attention" : `Needs attention · ${board.waiting}`) font="type.meta"
-              button class=WorkLink padding="5px 9px" min-height=30 press=chooseFilter("all") aria-pressed=(filter == "all") background-color=(filter == "all" ? "surface.well" : "transparent") color=(filter == "all" ? "ink.primary" : "ink.muted") testId="all-work"
-                text (board.incomplete ? "All records" : `All records · ${board.all}`) font="type.meta"
+            if app.initialFilter == "attention" or board.waiting > 0 or filter == "attention" or board.incomplete
+              row gap=1 padding="0 13px 10px" flex-wrap="wrap" align-items="center"
+                button class=WorkLink padding="5px 9px" min-height=30 press=chooseFilter("attention") aria-pressed=(filter == "attention") background-color=(filter == "attention" ? "surface.well" : "transparent") color=(filter == "attention" ? "ink.primary" : "ink.muted") testId="needs-attention"
+                  text (board.incomplete ? "Needs attention" : `Needs attention · ${board.waiting}`) font="type.meta"
+                button class=WorkLink padding="5px 9px" min-height=30 press=chooseFilter("all") aria-pressed=(filter == "all") background-color=(filter == "all" ? "surface.well" : "transparent") color=(filter == "all" ? "ink.primary" : "ink.muted") testId="all-work"
+                  text (board.incomplete ? "All records" : `All records · ${board.all}`) font="type.meta"
             if activeMetric != ""
               row align-items="center" gap=5 padding="0 14px 6px 19px"
                 text (board.count == 1 ? activeMetric + " · 1 record" : `${activeMetric} · ${board.count} records`) role="status" font="type.meta" flex=1
@@ -835,16 +836,7 @@ component WorkBoard
                     button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)
                       if activeId == item.id
                         view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius=2 background-color="ink.primary"
-                      WorkMark(initials=item.initials, large=false)
-                      column flex=1 min-width=0 gap=2
-                        row gap=8 align-items="baseline" min-width=0
-                          text item.title font="type.strong" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                          if item.amount != ""
-                            text (item.amountLabel == "" ? item.amount : item.amountLabel + " " + item.amount) font="type.row" font-variant-numeric="tabular-nums" white-space="nowrap" max-width="48%" overflow="hidden" text-overflow="ellipsis"
-                        row align-items="center" min-width=0 gap=6
-                          view width=6 height=6 border-radius=3 background-color=vizColor(item.tone) flex-shrink=0 aria-hidden=true
-                          text item.status class=WorkMuted testId=`state-${item.id}` flex=1
-                          text item.id class=WorkMuted max-width="46%"
+                      WorkListLabel(initials=item.initials, title=item.title, amount=item.amount, amountLabel=item.amountLabel, status=item.status, tone=item.tone, reference=item.id)
           if current(board) and board.count > board.size
             view class=WorkRule
             row align-items="center" gap=3 padding="9px 13px 9px 19px"
@@ -980,34 +972,69 @@ component WorkStageSummary
             view width=6 height=6 border-radius=3 background-color=(phase.state == "upcoming" ? "line.border" : phase.state == "current" ? "ink.primary" : "ink.muted")
             text phase.label font="type.meta" color=(phase.state == "current" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere"
 
-component WorkSummary
+component WorkListLabel
   props
-    record: WorkDetail
-    blocks: WorkBlock[]
-    showAll: action
-  derive shortPath = record.progress.filter(p => p.label.length > 10).length == 0
-  derive other = record.facts.filter(f => !record.highlights.map(h => h.fact).includes(f.id))
+    initials: string
+    title: string
+    amount: string
+    amountLabel: string
+    status: string
+    tone: string
+    reference: string
   view
-    if record.highlights.length > 0
-      row min-width=0 gap=14 flex-wrap="wrap"
-        @media (max-width: 819px)
-          gap=8
-        for fact in record.highlights key=fact.id
-          column flex="1 1 152px" min-width=112 max-width="100%" gap=6 padding="17px 19px" border-radius=15 box-sizing="border-box" background-color="surface.subtle" border-width=1 border-style="solid" border-color="line.hairline"
-            @media (max-width: 819px)
-              padding="12px 13px"
-            text fact.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
-            text fact.value font="type.stat" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
-    if record.progress.length > 0
+    row flex=1 min-width=0 gap=11 align-items="center"
+      WorkMark(initials=initials, large=false)
+      column flex=1 min-width=0 gap=2
+        row gap=8 align-items="baseline" min-width=0
+          text title font="type.strong" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+          if amount != ""
+            text (amountLabel == "" ? amount : amountLabel + " " + amount) font="type.row" font-variant-numeric="tabular-nums" white-space="nowrap" max-width="48%" overflow="hidden" text-overflow="ellipsis"
+        row align-items="center" min-width=0 gap=6
+          view width=6 height=6 border-radius=3 background-color=vizColor(tone) flex-shrink=0 aria-hidden=true
+          text status class=WorkMuted testId=`state-${reference}` flex=1
+          text reference class=WorkMuted max-width="46%"
+
+component WorkRecordLabel
+  props
+    initials: string
+    title: string
+    reference: string
+    tone: string
+    status: string
+    owner: string
+    sample: bool
+  view
+    row gap=13 align-items="center" flex=1 min-width=212
+      WorkMark(initials=initials, large=true)
+      column gap=4 flex=1 min-width=0
+        text title role="heading" aria-level=(sample ? 2 : 1) font="type.stat" overflow-wrap="anywhere"
+        row align-items="center" flex-wrap="wrap" gap=7
+          text reference font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          view width=6 height=6 border-radius=3 background-color=vizColor(tone) aria-hidden=true
+          text status font="type.meta" color="ink.muted" testId=(sample ? "layout-record-status" : "work-status")
+          if owner != ""
+            text ("· With " + owner) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+
+style WorkHighlightBox
+  flex="1 1 152px" min-width=112 max-width="100%" gap=6 padding="17px 19px" border-radius=15 box-sizing="border-box" background-color="surface.subtle" border-width=1 border-style="solid" border-color="line.hairline"
+  @media (max-width: 819px)
+    padding="12px 13px"
+
+component WorkProgress
+  props
+    progress: WorkPhase[]
+  derive shortPath = progress.filter(p => p.label.length > 10).length == 0
+  view
+    if progress.length > 0
       column gap=7 min-width=0 aria-label="Progress" testId="work-progress"
         row gap=7 min-width=0
-          for phase in record.progress key=phase.id
+          for phase in progress key=phase.id
             view flex=1 min-width=0 height=5 border-radius=4 aria-current=(phase.state == "current" ? "step" : "false") aria-label=phase.label background-color=(phase.state == "upcoming" ? "line.border" : phase.state == "current" ? "ink.primary" : "ink.muted")
         if shortPath
           row gap=7 min-width=0
             @media (max-width: 383px)
               display="none"
-            for phase in record.progress key=phase.id
+            for phase in progress key=phase.id
               row flex=1 gap=5 align-items="center" min-width=0
                 if phase.state == "done"
                   image "symbol:checkmark" font-size=11 color="ink.muted" aria-hidden=true
@@ -1015,14 +1042,14 @@ component WorkSummary
           column display="none"
             @media (max-width: 383px)
               display="flex"
-            WorkStageSummary(progress=record.progress)
+            WorkStageSummary(progress=progress)
         else
-          WorkStageSummary(progress=record.progress)
-    if record.reason != "" and record.reason != record.next
-      row gap=11 padding="4px 0" align-items="flex-start"
-        view width=3 border-radius=2 background-color=vizColor(record.tone) align-self="stretch" flex-shrink=0
-        text record.reason font="type.row" overflow-wrap="anywhere" flex=1
-    WorkBlocks(blocks=blocks)
+          WorkStageSummary(progress=progress)
+
+component WorkFacts
+  props
+    other: WorkDatum[]
+  view
     if other.length > 0
       column gap=12
         text "Record details" font="type.strong" role="heading" aria-level=2
@@ -1030,6 +1057,29 @@ component WorkSummary
           row align-items="flex-start" gap=14
             text fact.label font="type.row" color="ink.muted" width="36%" max-width=148 overflow-wrap="anywhere"
             text fact.value font="type.row" color="ink.primary" flex=1 min-width=0 font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+
+component WorkSummary
+  props
+    record: WorkDetail
+    blocks: WorkBlock[]
+    showAll: action
+  derive other = record.facts.filter(f => !record.highlights.map(h => h.fact).includes(f.id))
+  view
+    if record.highlights.length > 0
+      row min-width=0 gap=14 flex-wrap="wrap"
+        @media (max-width: 819px)
+          gap=8
+        for fact in record.highlights key=fact.id
+          column class=WorkHighlightBox
+            text fact.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            text fact.value font="type.stat" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+    WorkProgress(progress=record.progress)
+    if record.reason != "" and record.reason != record.next
+      row gap=11 padding="4px 0" align-items="flex-start"
+        view width=3 border-radius=2 background-color=vizColor(record.tone) align-self="stretch" flex-shrink=0
+        text record.reason font="type.row" overflow-wrap="anywhere" flex=1
+    WorkBlocks(blocks=blocks)
+    WorkFacts(other=other)
     if record.history.length > 0
       column gap=10
         row align-items="center"
@@ -1128,16 +1178,7 @@ component WorkRecord
                 text "Return to queue"
             case some(record)
               row gap=14 align-items="center" min-width=0 flex-wrap="wrap"
-                row gap=13 align-items="center" flex=1 min-width=212
-                  WorkMark(initials=record.initials, large=true)
-                  column gap=4 flex=1 min-width=0
-                    text record.title role="heading" aria-level=1 font="type.stat" overflow-wrap="anywhere"
-                    row align-items="center" flex-wrap="wrap" gap=7
-                      text record.id font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                      view width=6 height=6 border-radius=3 background-color=vizColor(record.tone) aria-hidden=true
-                      text record.status font="type.meta" color="ink.muted" testId="work-status"
-                      if record.owner != ""
-                        text ("· With " + record.owner) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                WorkRecordLabel(initials=record.initials, title=record.title, reference=record.id, tone=record.tone, status=record.status, owner=record.owner, sample=false)
                 row gap=9 align-items="center" flex-wrap="wrap" min-width=0
                   if !importing and (offer == "" or chosenAt != info.stamp)
                     if record.intake != ""

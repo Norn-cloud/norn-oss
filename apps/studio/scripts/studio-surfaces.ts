@@ -1,4 +1,4 @@
-import type { AppDesign, Blueprint, SharedPage } from "../exact/blueprint.ts"
+import { appIcon, type AppDesign, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
 import { checkViews } from "../exact/record-views.ts"
 import { checkBlocks } from "../exact/record-blocks.ts"
 import { appIcons, effectiveAssignments, namespaceOf, rolesOf, safeName } from "./studio-project.ts"
@@ -112,7 +112,7 @@ export function surfaces(f: Form, {app,project,editor}: Active) {
   if (!target) f.field("id","Page address","",[],"Optional. Generated from the name, up to 24 lowercase letters, digits and hyphens.")
   f.field("space","Space",target?.space ?? app.space,[],"Shared pages can live beside other work in a space.")
   f.select("accent","Accent",accents.map(value=>choice(value,value[0]!.toUpperCase()+value.slice(1))),target?.accent ?? app.accent)
-  f.select("icon","App icon",appIcons.map(value=>choice(value,value[0]!.toUpperCase()+value.slice(1))),target?.icon ?? app.icon ?? "list")
+  f.select("icon","App icon",appIcons.map(value=>choice(value,value[0]!.toUpperCase()+value.slice(1))),target?.icon ?? appIcon(app))
   f.field("size","Rows per page",String(target?.size ?? app.size),[],"Choose between 1 and 24.")
   f.select("role","Visible to",editor.assign?duties:duties.filter(duty=>duty.id===target?.role),target?.role ?? "")
   if (app.kind === "records") {

@@ -32,9 +32,10 @@ export type Input = {
   multiline: boolean
 }
 export type Control = Pick & { tone: "primary" | "quiet" | "danger" }
-export type ReleaseGroup = { label:string; tone:"normal"|"warning"|"grant"|"remove"|"receipt"; rows:Pick[] }
+export type ReleaseGroup = { label:string; tone:"normal"|"warning"|"caution"|"grant"|"remove"|"receipt"; rows:Pick[] }
 export type StudioPanel = Selection & {
   releaseGroups?: ReleaseGroup[]
+  starters?: Entry[]
   stamp: string
   release: string
   state: string

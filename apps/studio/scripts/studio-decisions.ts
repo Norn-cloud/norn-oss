@@ -6,6 +6,7 @@ import { pathTo, sampleValues } from "./studio-examples.ts"
 import { sampleScenario } from "./studio-scenario.ts"
 import { hash } from "./screen-admission.ts"
 import { choice, entry, type Active, type Form, type Values } from "./studio-form.ts"
+import { stageLabel } from "../exact/record-model.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
 
 const code = (app: AppDesign, refusal: string) => modelNamespace(app.id)+"."+refusal
@@ -37,9 +38,9 @@ function decisionRows(app:AppDesign, action:string):DecisionRow[] {
   rows.push({id:"duty",action:actionLabel,scope:"Duty",when:"",
     requirement:roles.length ? roles.map(role=>role.label).join(" or ") : "No duty grants this action",
     reason:"No matching duty",section:roles.length?"people":"roles",item:"+",code:"action.permission_denied"})
-  if (action==="edit") rows.push({id:"edit-locked",action:actionLabel,scope:"Stage",when:"",requirement:"The record must be in "+app.model.initial,reason:"Only records in the starting stage can be edited",section:"workflow",item:"@",code:code(app,"edit_locked")})
+  if (action==="edit") rows.push({id:"edit-locked",action:actionLabel,scope:"Stage",when:"",requirement:"The record must be in "+stageLabel(app.model.initial),reason:"Only records in the starting stage can be edited",section:"workflow",item:"@",code:code(app,"edit_locked")})
   if (step) {
-    rows.push({id:"wrong-stage",action:step.label,scope:"Stage",when:"",requirement:"The record must be in "+step.from,reason:"This action is unavailable from the current stage",section:"workflow",item:step.key,code:code(app,"wrong_stage")})
+    rows.push({id:"wrong-stage",action:step.label,scope:"Stage",when:"",requirement:"The record must be in "+stageLabel(step.from),reason:"This action is unavailable from the current stage",section:"workflow",item:step.key,code:code(app,"wrong_stage")})
     if (step.independent) rows.push({id:"independent",action:step.label,scope:"Independent review",when:"",requirement:"The acting person must be neither the creator nor the last editor",reason:"A different person must review this record",section:"workflow",item:step.key,code:code(app,"independent_step")})
     if (step.when?.length) rows.push({id:"route",action:step.label,scope:"Route condition",when:"",requirement:clause(app,step.when),reason:"The route conditions are not met",section:"workflow",item:step.key,code:code(app,"route_condition")})
   }
@@ -86,7 +87,7 @@ export function decisions(f:Form, ctx:Active, run:TestDecision) {
   if (step) try { fullPath=pathTo(app,step) } catch(error) { pathError=error instanceof Error?error.message:"Connect this action to the starting stage." }
   const earlier=step?fullPath.slice(0,-1):[]
   f.panel.decisions=decisionRows(app,action)
-  f.heading("Try "+(step?.label ?? (action==="edit"?"Edit":"Create")),"Only test records are used. Nothing here changes the live workspace.")
+  f.heading("Test inputs","Try “"+(step?.label ?? (action==="edit"?"Edit":"Create"))+"” on a separate sample record.")
   if (pathError) f.note(pathError,"Connect this action to the starting stage before testing it.")
   const people=peopleWithRoles(ctx)
   if (!people.length) return f.note("Enroll a workspace person before running a what-if test.")

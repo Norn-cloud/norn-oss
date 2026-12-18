@@ -956,9 +956,9 @@ component AccountEntry
               view height=1 background-color="line.hairline"
               EntryOption(title="Alex", note="Build apps and workflows in Studio", mark="A", icon="", item="alex", tid="sample-alex", busy=pending(started), choose=choose)
               view height=1 background-color="line.hairline"
-              EntryOption(title="Sam", note="Collect payments and count cash", mark="S", icon="", item="sam", tid="sample-sam", busy=pending(started), choose=choose)
+              EntryOption(title="Sam", note="Enter records and submit work for review", mark="S", icon="", item="sam", tid="sample-sam", busy=pending(started), choose=choose)
               view height=1 background-color="line.hairline"
-              EntryOption(title="Kim", note="Review payments and close tills", mark="K", icon="", item="kim", tid="sample-kim", busy=pending(started), choose=choose)
+              EntryOption(title="Kim", note="Review requests and confirm payments", mark="K", icon="", item="kim", tid="sample-kim", busy=pending(started), choose=choose)
             if failed(started)
               text "Couldn’t open the sample. Try again." font="type.row" color="ink.rose" role="alert"
           else
