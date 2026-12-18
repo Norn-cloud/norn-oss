@@ -11,7 +11,7 @@ use norn_cell::compute::lineage::keyed_receipt_handle;
 use norn_cell::{InstalledDefinitionSet, MAIN_WORLD, SqliteCell, engine::SqlEngine};
 use norn_cell_wasm::{
     ActionMsg, Authorize, CapabilityToken, Ctx, Decision, Definitions, Grant, Policies, Principal,
-    REFUSAL_FORMAT, RefusalV2, Snapshot, decide,
+    REFUSAL_FORMAT, RefusalV2, Snapshot, decide_with_catalog,
 };
 use norn_ir::RuntimeObject;
 use norn_ir::access::AccessIr;
@@ -862,7 +862,8 @@ impl HostedCell {
             now_ms: caller.now_ms,
             authz: &scoped_policies,
         };
-        Ok(decide(&ctx, msg))
+        let catalog = cell.owner().model().type_catalog();
+        Ok(decide_with_catalog(&ctx, msg, Some(&catalog)))
     }
 
     pub fn dispatch<S: SqlEngine>(

@@ -35,6 +35,70 @@ fn decision_actions_load_but_cannot_run_locally() -> Res {
     Ok(())
 }
 
+#[test]
+fn named_writes_need_the_server_catalog_before_preview_or_commit() -> Res {
+    let (definitions, policies) = fixture(&SigningKey::from_bytes(&[7; 32]));
+    let mut bundle: Value = from_str(&definitions)?;
+    let count = bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .ok_or("definitions")?
+        .iter_mut()
+        .find(|def| def["binding"] == "CashCount")
+        .ok_or("count")?;
+    count["payload"]["properties"]["counted"]["named"] = json!("treasury.total");
+    let defs = Definitions::from_json(&bundle.to_string())?;
+    let cell = seeded()?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let ctx = Ctx {
+        defs: &defs,
+        host: &cell,
+        principal: &sup,
+        consumed: &BTreeSet::new(),
+        now_ms: 10,
+        authz: &policies,
+    };
+    let request = msg("reconcile_count", "t1");
+    let local = wasm::decide(&ctx, &request);
+    assert!(
+        !local.preflight.can_run
+            && local.preflight.optimistic_preview.is_none()
+            && local.commit.is_none()
+    );
+    assert_eq!(
+        local.preflight.refusal.ok_or("local refusal")?.code,
+        "v2.wasm.unsupported_clause"
+    );
+    let plain = serde_json::from_value(json!({"name":"treasury.CashCount","properties":[
+        {"id":"counted","type":{"kind":"decimal","scale":2}}
+    ]}))?;
+    let unrelated = norn_kernel::TypeCatalog::new([&plain]);
+    let mismatched = wasm::decide_with_catalog(&ctx, &request, Some(&unrelated));
+    assert!(!mismatched.preflight.can_run && mismatched.commit.is_none());
+    let object = serde_json::from_value(json!({"name":"treasury.CashCount","properties":[
+        {"id":"counted","type":{"kind":"ref","name":"treasury.total"}}
+    ]}))?;
+    for (max, ok) in [("990.00", true), ("989.99", false)] {
+        let types = [serde_json::from_value(json!({"name":"treasury.total",
+            "type":{"kind":"decimal","scale":2},"constraints":{"max":max}}))?];
+        let catalog = norn_kernel::TypeCatalog::new([&object]).with_property_types(&types);
+        let result = wasm::decide_with_catalog(&ctx, &request, Some(&catalog));
+        assert_eq!(
+            result.preflight.can_run, ok,
+            "{max}: {:?}",
+            result.preflight.refusal
+        );
+        assert_eq!(result.preflight.optimistic_preview.is_some(), ok);
+        assert_eq!(result.commit.is_some(), ok);
+        if !ok {
+            assert_eq!(
+                result.preflight.refusal.ok_or("server refusal")?.code,
+                "core.out_of_range"
+            );
+        }
+    }
+    Ok(())
+}
+
 const DQ: &str = r#"{"objectType":"treasury.CashDrawer","select":["expected_balance"]}"#;
 const MANIFEST: &str = include_str!("../../../fixtures/v2_conformance/manifest.json");
 const KEYS: &str = r#"[["treasury.CashShift","s1"],["treasury.CashDrawer","d1"],["treasury.CashCount","c-t1"],["norn.ActionCall","treasury.reconcile_count/t1"],["treasury.CashCount","c-t2"],["norn.ActionCall","treasury.reconcile_count/t2"],["treasury.CashCount","c-t3"],["norn.ActionCall","treasury.reconcile_count/t3"]]"#;

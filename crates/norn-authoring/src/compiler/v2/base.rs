@@ -592,6 +592,34 @@ fn string_list(raw: Option<&Value>) -> Vec<String> {
     })
 }
 
+#[test]
+fn reloaded_subtype_keeps_the_named_parent_and_its_local_bound() -> Result<(), &'static str> {
+    use serde_json::json;
+    let base = base_objects_from_envelopes(&[
+        json!({"kind":"entity","payload":{"propertyTypes":[
+            {"name":"demo.code","type":{"kind":"text"}}
+        ],"objectType":{"name":"demo.Parent","properties":[
+            {"id":"code","type":{"kind":"ref","name":"demo.code"}}
+        ]}}}),
+        json!({"kind":"entity","payload":{
+            "objectType":{"name":"demo.Child","extends":"demo.Parent","properties":[]},
+            "extensions":{(EXTENSION_KEY):{"object":{"name":"demo.Child","extends":"demo.Parent",
+                "properties":{"code":{"type":{"kind":"text","maxBytes":16}}}}}}
+        }}),
+        json!({"kind":"entity","payload":{"objectType":{"name":"demo.Leaf","extends":"demo.Child"}}}),
+    ]);
+    let code = base
+        .get(&ObjectTypeName("demo.Leaf".to_owned()))
+        .and_then(|object| object.properties.get("code"))
+        .ok_or("lost inherited property")?;
+    assert_eq!(
+        code.named.as_ref().map(|name| name.as_str()),
+        Some("demo.code")
+    );
+    assert_eq!(code.ty, CoreType::Text { max_bytes: 16 });
+    Ok(())
+}
+
 fn resolve_inheritance(
     raw: &BTreeMap<ObjectTypeName, BaseObjectSchema>,
 ) -> BTreeMap<ObjectTypeName, BaseObjectSchema> {
@@ -621,7 +649,13 @@ fn resolve_one(
         return Some(schema);
     };
     for (id, prop) in parent.properties {
-        schema.properties.entry(id).or_insert(prop);
+        if let Some(inherited) = schema.properties.get_mut(&id) {
+            if inherited.named.is_none() {
+                inherited.named = prop.named;
+            }
+        } else {
+            schema.properties.insert(id, prop);
+        }
     }
     for (id, link) in parent.links {
         schema.links.entry(id).or_insert(link);

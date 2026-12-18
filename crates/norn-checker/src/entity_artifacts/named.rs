@@ -46,7 +46,12 @@ pub(super) fn check(
             let ty = field
                 .and_then(|prop| prop.get("type"))
                 .and_then(|ty| ty.decode::<CoreType>().ok());
-            let issue = if !ty.as_ref().is_some_and(|ty| compatible(property, ty)) {
+            let reference = field
+                .and_then(|prop| prop.get("named"))
+                .and_then(JsonValue::as_str);
+            let issue = if reference != Some(name.as_str()) {
+                "must preserve its registry reference"
+            } else if !ty.as_ref().is_some_and(|ty| compatible(property, ty)) {
                 "needs a compatible bounded Core type"
             } else if property
                 .markings
@@ -94,11 +99,12 @@ fn compiled_references_match_units_rounding_and_classifications() -> Result<(), 
         registry: &std::collections::BTreeSet::new(),
         tenant: None,
     };
-    for (code, mode, marked, ok) in [
-        ("g", "refuse", true, true),
-        ("kg", "refuse", true, false),
-        ("g", "half_even", true, false),
-        ("g", "refuse", false, false),
+    for (code, mode, marked, named, ok) in [
+        ("g", "refuse", true, "demo.weight", true),
+        ("kg", "refuse", true, "demo.weight", false),
+        ("g", "half_even", true, "demo.weight", false),
+        ("g", "refuse", false, "demo.weight", false),
+        ("g", "refuse", true, "demo.other", false),
     ] {
         let candidate = entity(
             "Item",
@@ -107,7 +113,7 @@ fn compiled_references_match_units_rounding_and_classifications() -> Result<(), 
                     {"id":"mass","type":{"kind":"ref","name":"demo.weight"}}
                 ]},
                 "extensions":{(EXTENSION_KEY):{"object":{"name":"demo.Item","properties":{"mass":{
-                    "markings":if marked {vec!["demo.secret"]} else {Vec::new()},
+                    "named":named, "markings":if marked {vec!["demo.secret"]} else {Vec::new()},
                     "type":{"kind":"quantity","unit":{"system":"ucum","code":code},
                         "amount":{"scale":2,"lo":"0.00","hi":"10.00","rounding":mode}}
                 }}}}}
@@ -121,6 +127,46 @@ fn compiled_references_match_units_rounding_and_classifications() -> Result<(), 
             !ok,
             "{code} {mode} {marked}: {findings:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn instant_and_empty_text_respect_the_registry_domain() -> Result<(), serde_json::Error> {
+    use serde_json::json;
+    let property =
+        serde_json::from_value(json!({"id":"field","type":{"kind":"ref","name":"demo.value"}}))?;
+    for (ty, constraints, local, ok) in [
+        (
+            json!({"kind":"timestamp","timezone":"utc"}),
+            json!({}),
+            CoreType::Instant,
+            true,
+        ),
+        (
+            json!({"kind":"timestamp","timezone":"offset"}),
+            json!({}),
+            CoreType::Instant,
+            true,
+        ),
+        (
+            json!({"kind":"text"}),
+            json!({}),
+            CoreType::Text { max_bytes: 0 },
+            true,
+        ),
+        (
+            json!({"kind":"text"}),
+            json!({"minLength":1}),
+            CoreType::Text { max_bytes: 0 },
+            false,
+        ),
+    ] {
+        let catalog = [serde_json::from_value(
+            json!({"name":"demo.value","type":ty,"constraints":constraints}),
+        )?];
+        let field = EffectiveProperty::from_declared_property(&property, &catalog);
+        assert_eq!(compatible(&field, &local), ok, "{ty} {constraints}");
     }
     Ok(())
 }
@@ -156,13 +202,16 @@ fn compatible(property: &EffectiveProperty, ty: &CoreType) -> bool {
         | (
             CoreType::Instant,
             PropertyType::Timestamp {
-                timezone: norn_ir::TimezonePolicy::Utc,
+                timezone: norn_ir::TimezonePolicy::Utc | norn_ir::TimezonePolicy::Offset,
             },
         )
         | (
             CoreType::Currency | CoreType::Text { max_bytes: 1.. },
             PropertyType::Text { format: None },
         ) => true,
+        (CoreType::Text { max_bytes: 0 }, PropertyType::Text { format: None }) => {
+            accepts(RuntimeValue::from(""))
+        }
         (CoreType::Enum { values }, PropertyType::Text { .. } | PropertyType::Enum { .. }) => {
             !values.is_empty()
                 && values

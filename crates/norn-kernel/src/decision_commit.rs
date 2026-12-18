@@ -247,6 +247,56 @@ impl<'a> TypeCatalog<'a> {
             .collect()
     }
 
+    #[must_use]
+    pub fn named_fields_in_range<'t>(
+        &self,
+        object_type: &ObjectTypeName,
+        submitted: &JsonObject,
+        expected: Option<&BTreeMap<String, norn_ir::PropertyTypeName>>,
+        refinement: Option<impl Fn(&str) -> Option<&'t norn_ir::v2::ty::CoreType>>,
+    ) -> bool {
+        let Ok(model) = self.effective_model() else {
+            return false;
+        };
+        let Some(object) = model.object_types.get(object_type) else {
+            return expected.is_none();
+        };
+        if let Some(names) = expected
+            && names.iter().any(|(id, name)| {
+                object
+                    .property(id)
+                    .and_then(|field| field.named_type.as_ref())
+                    != Some(name)
+            })
+        {
+            return false;
+        }
+        if object.referenced_property_types.is_empty() {
+            return true;
+        }
+        let Ok(stored) = self.effective_object_values(object_type, submitted) else {
+            return false;
+        };
+        object
+            .properties
+            .iter()
+            .filter(|field| field.named_type.is_some() && !field.is_computed())
+            .all(|field| {
+                let id = field.id.as_str();
+                let Some(value) = stored.get(id) else {
+                    return false;
+                };
+                field.check_runtime_value(value).is_ok()
+                    && refinement.as_ref().is_none_or(|lookup| {
+                        lookup(id).is_some_and(|ty| {
+                            norn_core::persisted::core(ty, value).is_some_and(|v| {
+                                norn_core::Abs::of(ty).is_ok_and(|bounds| bounds.contains(&v))
+                            })
+                        })
+                    })
+            })
+    }
+
     pub fn effective_object_values(
         &self,
         object_type: &ObjectTypeName,

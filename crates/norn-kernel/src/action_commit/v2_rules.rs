@@ -366,39 +366,16 @@ impl V2Policy {
         pending: &BTreeMap<FactKey, JsonObject>,
     ) -> Result<(), Refused<X>> {
         for (key, values) in pending {
-            let Some(object) = catalog.effective_type(&key.object_type) else {
-                continue;
-            };
-            if object.referenced_property_types.is_empty() {
-                continue;
-            }
-            let refuse = || {
-                typed(
+            let refinement = self
+                .field_types
+                .get(&key.object_type)
+                .map(|types| move |id: &str| types.get(id));
+            if !catalog.named_fields_in_range(&key.object_type, values, None, refinement) {
+                return Err(typed(
                     "core.out_of_range",
                     RefusalCategory::Precondition,
                     "a named property is outside its contract",
-                )
-            };
-            let stored = catalog
-                .effective_object_values(&key.object_type, values)
-                .map_err(|_error| refuse())?;
-            for field in &object.properties {
-                if field.named_type.is_none() || field.is_computed() {
-                    continue;
-                }
-                let id = field.id.as_str();
-                let value = stored.get(id).ok_or_else(refuse)?;
-                field
-                    .check_runtime_value(value)
-                    .map_err(|_error| refuse())?;
-                if let Some(types) = self.field_types.get(&key.object_type) {
-                    let ty = types.get(id).ok_or_else(refuse)?;
-                    if !core(ty, value)
-                        .is_some_and(|v| Abs::of(ty).is_ok_and(|bounds| bounds.contains(&v)))
-                    {
-                        return Err(refuse());
-                    }
-                }
+                ));
             }
         }
         Ok(())

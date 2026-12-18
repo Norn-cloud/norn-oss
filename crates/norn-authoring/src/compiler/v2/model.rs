@@ -38,7 +38,7 @@ pub struct CollaborativeDecl {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PropertyDecl {
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub named: Option<norn_ir::PropertyTypeName>,
     #[serde(rename = "type")]
     pub ty: CoreType,
