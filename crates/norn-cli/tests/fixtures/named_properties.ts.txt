@@ -1,0 +1,35 @@
+import { Norn, T, marking } from "@norn/authoring/v2"
+
+export const demo = Norn.domain({ namespace: "demo", version: "1.0.0", scope: ["org", "environment"], access: "demo.read", timezone: "UTC" })
+export const Member = Norn.object(demo, {
+  name: "Member", implements: ["core.Agent"],
+  properties: { display_name: T.named("core.display_name", T.text({ maxBytes: 96 })), kind: T.enum(["person"]) },
+})
+export const Posting = Norn.object(demo, {
+  name: "Posting", implements: ["core.AgentRole"],
+  properties: {
+    role: T.named("core.code", T.enum(["clerk"])),
+    valid_from: T.option(T.named("iso8601.date", T.date())),
+    valid_to: T.named("iso8601.date", T.option(T.date())),
+  },
+  links: { agent: T.link(Member, "one"), counterparty: T.link(Member, "one") },
+})
+export const Interval = Norn.object(demo, {
+  name: "Interval", implements: ["core.TimeInterval"],
+  properties: {
+    starts_at: T.named("core.time.instant", T.instant()),
+    ends_at: T.named("core.time.instant", T.instant()),
+    timezone: T.option(T.named("core.time.iana_timezone", T.text({ maxBytes: 32 }))),
+  },
+})
+export const Lot = Norn.object(demo, {
+  name: "Lot", implements: ["core.Resource"],
+  properties: {
+    resource_code: T.named("core.code", T.text({ maxBytes: 36 })),
+    quantity: marking("demo.secret", T.named("core.quantity", T.decimal({ scale: 6, lo: "1.000000", hi: "4.000000" }))),
+    unit: T.named("ucum.unit_code", T.enum(["g"])),
+    currency: T.option(T.named("core.code", T.text({ maxBytes: 3 }))),
+    valuation_method: T.option(T.enum(["fifo", "moving_average"])),
+  },
+})
+export const Read = Norn.access(demo, { id: "read", roles: ["viewer"] })

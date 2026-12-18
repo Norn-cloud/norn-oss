@@ -835,6 +835,7 @@ where
             &mut pending,
             (&mut fact_writes, &mut events, &mut link_writes),
         )?;
+        policy.check_named(catalog, &pending)?;
         let deleted: BTreeSet<FactKey> = fact_writes
             .iter()
             .filter(|write| matches!(write.mutation, FactMutation::Delete))

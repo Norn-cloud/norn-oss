@@ -134,7 +134,20 @@ fn parse_base_object(
         if v2.get("invariants").is_some() {
             return None;
         }
-        return parse_v2_extension_object(v2, invariants);
+        let mut schema = parse_v2_extension_object(v2, invariants)?;
+        for property in obj
+            .get("properties")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = property.get("id").and_then(Value::as_str)
+                && let Some(field) = schema.properties.get_mut(id)
+            {
+                field.named = property.get("type").and_then(named_type);
+            }
+        }
+        return Some(schema);
     }
     let name = ObjectTypeName(obj.get("name")?.as_str()?.to_owned());
     let extends = obj
@@ -214,6 +227,7 @@ fn parse_v2_extension_object(
             properties.insert(
                 id.clone(),
                 PropertyDecl {
+                    named: None,
                     ty,
                     markings: prop_markings,
                     collaborative: parse_v2_collaborative(prop),
@@ -309,6 +323,15 @@ fn parse_v2_collaborative(prop: &Value) -> Option<CollaborativeDecl> {
     })
 }
 
+fn named_type(ty: &Value) -> Option<norn_ir::PropertyTypeName> {
+    if ty.get("kind")?.as_str()? != "ref" {
+        return None;
+    }
+    Some(norn_ir::PropertyTypeName(
+        ty.get("name")?.as_str()?.to_owned(),
+    ))
+}
+
 fn parse_entity_properties(
     raw: Option<&Value>,
     catalog: &BTreeMap<String, Value>,
@@ -332,6 +355,7 @@ fn parse_entity_properties(
         out.insert(
             id.to_owned(),
             PropertyDecl {
+                named: named_type(ty_val),
                 ty,
                 markings,
                 collaborative: None,
@@ -457,12 +481,20 @@ fn parse_decimal_core(ty: &Value, constraints: Option<&Value>) -> CoreType {
     let rounding = ty
         .get("rounding")
         .and_then(|v| serde_json::from_value::<Rounding>(v.clone()).ok());
-    CoreType::Decimal(Box::new(DecimalTy {
+    let amount = DecimalTy {
         scale,
         lo: DecimalLiteral(lo),
         hi: DecimalLiteral(hi),
         rounding,
-    }))
+    };
+    if let Some(unit) = ty
+        .get("unit")
+        .and_then(|u| serde_json::from_value(u.clone()).ok())
+    {
+        CoreType::Quantity(Box::new(norn_ir::v2::ty::QuantityTy { amount, unit }))
+    } else {
+        CoreType::Decimal(Box::new(amount))
+    }
 }
 
 fn parse_bound_i64(constraints: Option<&Value>, key: &str) -> Option<i64> {

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
+use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
 use norn_ir::{DecimalLiteral, Rounding};
 use serde_json::Value;
 use tsrs_ast::Node;
@@ -14,6 +14,72 @@ pub(super) const MAX_DECIMAL_SCALE: u8 = 28;
 
 pub(super) fn core_type(scope: &Scope, input: P<Node>) -> Result<CoreType, CompileError> {
     nested(scope, input, 0)
+}
+
+pub(super) fn property_type(
+    scope: &Scope,
+    input: P<Node>,
+) -> Result<(Option<norn_ir::PropertyTypeName>, CoreType), CompileError> {
+    let outer = scope.deref(input);
+    let optional = scope
+        .builder_call(outer)
+        .and_then(|(namespace, name, call)| {
+            match (
+                namespace,
+                name,
+                call.as_call_expression().arguments().nodes(),
+            ) {
+                (Namespace::Type, "option", [inner]) => Some(scope.deref(*inner)),
+                _ => None,
+            }
+        });
+    let Some((Namespace::Type, "named", call)) = scope.builder_call(optional.unwrap_or(outer))
+    else {
+        return Ok((None, core_type(scope, input)?));
+    };
+    let [id, spec] = call.as_call_expression().arguments().nodes() else {
+        return Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "T.named takes a property type name and a bounded T.* type",
+            call,
+        ));
+    };
+    let name = scope.string(*id)?;
+    if !super::syntax::is_dotted_id(name, 1) {
+        return Err(CompileError::new(
+            "NORN-V2-NAME",
+            "expected a registry property type name",
+            *id,
+        ));
+    }
+    let ty = nested(scope, *spec, usize::from(optional.is_some()))?;
+    let ty = if optional.is_some() {
+        CoreType::Option {
+            inner: Box::new(ty),
+        }
+    } else {
+        ty
+    };
+    let scalar = if let CoreType::Option { inner } = &ty {
+        inner.as_ref()
+    } else {
+        &ty
+    };
+    if matches!(
+        scalar,
+        CoreType::List { .. }
+            | CoreType::Record { .. }
+            | CoreType::Option { .. }
+            | CoreType::Duration
+            | CoreType::JsonExt
+    ) {
+        return Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "T.named requires a supported scalar or optional scalar",
+            *spec,
+        ));
+    }
+    Ok((Some(norn_ir::PropertyTypeName(name.to_owned())), ty))
 }
 
 fn nested(scope: &Scope, input: P<Node>, depth: usize) -> Result<CoreType, CompileError> {
@@ -41,7 +107,7 @@ fn nested(scope: &Scope, input: P<Node>, depth: usize) -> Result<CoreType, Compi
         ("date", []) => CoreType::Date,
         ("duration", []) => CoreType::Duration,
         ("int", [spec]) => int(scope, *spec)?,
-        ("decimal", [spec]) => CoreType::Decimal(Box::new(decimal(scope, *spec)?)),
+        ("decimal", [spec]) => decimal(scope, *spec)?,
         ("text", [spec]) => {
             let spec = scope.record(*spec, &["maxBytes"], &["maxBytes"])?;
             CoreType::Text {
@@ -98,10 +164,10 @@ fn int(scope: &Scope, spec: P<Node>) -> Result<CoreType, CompileError> {
     Ok(CoreType::Int(IntRange { lo, hi }))
 }
 
-fn decimal(scope: &Scope, spec: P<Node>) -> Result<DecimalTy, CompileError> {
+fn decimal(scope: &Scope, spec: P<Node>) -> Result<CoreType, CompileError> {
     let record = scope.record(
         spec,
-        &["scale", "lo", "hi", "rounding"],
+        &["scale", "lo", "hi", "rounding", "unit"],
         &["scale", "lo", "hi"],
     )?;
     let scale_node = record.require("scale")?;
@@ -126,12 +192,37 @@ fn decimal(scope: &Scope, spec: P<Node>) -> Result<DecimalTy, CompileError> {
         .get("rounding")
         .map(|node| rounding(scope, node))
         .transpose()?;
-    Ok(DecimalTy {
+    let amount = DecimalTy {
         scale,
         lo,
         hi,
         rounding: mode,
-    })
+    };
+    let Some(node) = record.get("unit") else {
+        return Ok(CoreType::Decimal(Box::new(amount)));
+    };
+    let unit = scope.record(node, &["system", "code"], &["system", "code"])?;
+    let system = match scope.string(unit.require("system")?)? {
+        "ucum" => norn_ir::UnitSystem::Ucum,
+        "qudt" => norn_ir::UnitSystem::Qudt,
+        _ => {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                "expected a ucum or qudt unit",
+                node,
+            ));
+        }
+    };
+    let code = scope.string(unit.require("code")?)?.to_owned();
+    if code.trim().is_empty() {
+        return Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "expected a nonempty unit code",
+            node,
+        ));
+    }
+    let unit = norn_ir::UnitRef { system, code };
+    Ok(CoreType::Quantity(Box::new(QuantityTy { amount, unit })))
 }
 
 fn cmp_decimal(lhs: &str, rhs: &str) -> std::cmp::Ordering {

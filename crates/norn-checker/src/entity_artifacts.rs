@@ -7,7 +7,7 @@ use norn_ir::{
 };
 
 use crate::entity_model::{
-    EffectiveObjects, EffectiveViewRefused, EntityContext, EntityModel, check_entity_model,
+    EffectiveObjects, EffectiveViewRefused, EntityContext, EntityModel,
     check_with_effective_objects,
 };
 use crate::entity_scopes::{
@@ -15,6 +15,8 @@ use crate::entity_scopes::{
     is_redundant_unknown_after_scope, scope_key, scope_visible, scoped_path_equation_findings,
 };
 use crate::{Diagnostic, DiagnosticCode, Span};
+
+mod named;
 
 pub mod codes {
     pub const LAYER_SCOPE_MISMATCH: &str = "entity.validation.layer_scope_mismatch";
@@ -144,22 +146,21 @@ fn check_decoded_model(
             base: base.as_model(),
             tenant: context.tenant.map(|tenant| tenant.namespace),
         };
-        let group_findings = if full.is_some() {
-            full_findings.get_or_insert_with(|| {
-                let (model, objects) =
-                    check_with_effective_objects(&local.as_model(), &entity_context);
+        let mut analyze = || {
+            let (model, objects) = check_with_effective_objects(&local.as_model(), &entity_context);
+            let mut result = group_findings(&catalog, context, &base, local, artifacts, model);
+            if let Ok(types) = &objects {
+                named::check(types, local, artifacts, &mut result);
+            }
+            if full.is_some() {
                 effective = Some(objects);
-                group_findings(&catalog, context, &base, local, artifacts, model)
-            })
+            }
+            result
+        };
+        let group_findings = if full.is_some() {
+            full_findings.get_or_insert_with(analyze)
         } else {
-            &group_findings(
-                &catalog,
-                context,
-                &base,
-                local,
-                artifacts,
-                check_entity_model(&local.as_model(), &entity_context),
-            )
+            &analyze()
         };
         findings.extend(
             group_findings
@@ -352,6 +353,12 @@ pub fn dedupe_findings(findings: impl IntoIterator<Item = Diagnostic>) -> Vec<Di
                 && diagnostic.message.starts_with("UI law:"))
                 || diagnostic.code.as_str() == "consistency.normative.conflict"
                 || diagnostic.code.as_str() == "labels.lint.missing_label"
+                || matches!(
+                    diagnostic.code.as_str(),
+                    crate::object_types::codes::MISSING_INTERFACE_PROPERTY
+                        | crate::object_types::codes::INTERFACE_PROPERTY_TYPE_MISMATCH
+                        | crate::object_types::codes::INTERFACE_PROPERTY_WIDENS_NULLABILITY
+                )
                 || STATE_FINDINGS.contains(&diagnostic.code.as_str())
                 || diagnostic.witness.is_some())
             .then(|| diagnostic.message.clone()),

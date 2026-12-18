@@ -895,6 +895,99 @@ mod tests {
     }
 
     #[test]
+    fn named_fields_bind_the_scoped_registry_and_report_all_bad_sites() -> TestResult {
+        let scratch = TempWorkspace::new("named-properties")?;
+        let source = include_str!("../../tests/fixtures/named_properties.ts.txt");
+        let file = scratch.write("model.ts", source)?;
+        let mut args = CheckArgs::default();
+        args.output.format = crate::check_render::CheckFormat::Json;
+        args.source_input.source = Some(file.clone());
+        args.artifact_input.foundation.foundation = true;
+        args.strict_anchoring = true;
+        scope(&mut args, "org_demo", "dev");
+        let check = |text: &str| -> Result<Value, Box<dyn Error>> {
+            std::fs::write(&file, text)?;
+            let out = run_check_args(&args);
+            let report: Value = serde_json::from_str(&out.stdout)?;
+            assert_eq!(out.exit_code == 0, report["admitted"] == true, "{report}");
+            Ok(report)
+        };
+        let report = check(source)?;
+        assert_eq!(report["admitted"], true, "{report}");
+        for (old, new) in [
+            ("T.text({ maxBytes: 96 })", "T.bool()"),
+            ("T.enum([\"g\"])", "T.enum([\"g\", \" \"])"),
+            ("T.instant()", "T.date()"),
+            ("scale: 6", "scale: 7"),
+            ("core.display_name", "demo.unknown"),
+        ] {
+            let refused = check(&source.replace(old, new))?;
+            assert_eq!(refused["admitted"], false, "{new}: {refused}");
+        }
+        let missing = check(&source.replace(
+            r#"display_name: T.named("core.display_name", T.text({ maxBytes: 96 })), kind: T.enum(["person"])"#,
+            "other: T.bool()",
+        ))?;
+        let missing = missing
+            .pointer("/diagnostics/diagnostics")
+            .and_then(Value::as_array)
+            .ok_or("missing diagnostics")?;
+        assert_eq!(
+            missing
+                .iter()
+                .filter(|d| d["code"] == "object_type.validation.missing_interface_property")
+                .count(),
+            2,
+            "{missing:?}"
+        );
+        let inline = source
+            .replace("T.named(\"core.time.instant\", T.instant())", "T.instant()")
+            .replace(
+                "T.named(\"core.code\", T.enum([\"clerk\"]))",
+                "T.enum([\"clerk\"])",
+            )
+            .replace("T.named(\"iso8601.date\", T.date())", "T.date()")
+            .replace(
+                "T.named(\"iso8601.date\", T.option(T.date()))",
+                "T.option(T.date())",
+            );
+        let report = check(&inline)?;
+        let sites = report
+            .pointer("/diagnostics/diagnostics")
+            .and_then(Value::as_array)
+            .ok_or("missing diagnostics")?
+            .iter()
+            .filter(|d| d["code"] == "object_type.validation.interface_property_type_mismatch")
+            .map(|d| (d["artifactId"].as_str(), d["span"]["pointer"].as_str()))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(sites.len(), 5, "{report}");
+        assert!(
+            sites
+                .iter()
+                .all(|(_, p)| p.is_some_and(|s| s.ends_with("/type")))
+        );
+        let inherited = source
+            .replace(
+                "name: \"Member\",",
+                "name: \"Member\", extends: \"party.Organization\",",
+            )
+            .replace(
+                "display_name: T.named(\"core.display_name\", T.text({ maxBytes: 96 })), ",
+                "",
+            )
+            .replace("\"person\"", "\"organization\"");
+        let report = check(&format!(
+            r#"{inherited}
+export const add = Norn.action(demo, {{
+  id: "add", produces: {{ row: Member }},
+  decide: (ctx) => ({{ write: {{ row: {{ display_name: "Example", id: "x", kind: "organization" }} }} }}),
+}})"#
+        ))?;
+        assert_eq!(report["admitted"], true, "{report}");
+        Ok(())
+    }
+
+    #[test]
     fn foundation_shorthand_and_manifest_flag_load_standard_packs() {
         use crate::test_support::rx;
         crate::test_support::assert_hegel(4, |tc| {

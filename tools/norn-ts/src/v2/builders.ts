@@ -47,10 +47,16 @@ const type = <V>(kind: string, spec?: unknown): TypeSpec<V> => (spec === undefin
 const expr = <V>(op: string, ...args: ReadonlyArray<unknown>): Expr<V> => ({ op, args })
 
 export const T = {
+  named: <V>(name: string, value: TypeSpec<V>): TypeSpec<V> => type("named", [name, value]),
   bool: (): TypeSpec<boolean> => type("bool"),
   int: (range: { readonly lo: number; readonly hi: number }): TypeSpec<number> => type("int", range),
-  decimal: (spec: { readonly scale: number; readonly lo: DecimalString; readonly hi: DecimalString; readonly rounding?: Rounding }): TypeSpec<Decimal> =>
-    type("decimal", spec),
+  decimal: (spec: {
+    readonly scale: number
+    readonly lo: DecimalString
+    readonly hi: DecimalString
+    readonly rounding?: Rounding
+    readonly unit?: { readonly system: "ucum" | "qudt"; readonly code: string }
+  }): TypeSpec<Decimal> => type("decimal", spec),
   currency: <C extends string = string>(): TypeSpec<Currency<C>> => type("currency"),
   text: (spec: { readonly maxBytes: number }): TypeSpec<string> => type("text", spec),
   enum: <const V extends readonly [string, ...string[]]>(values: V): TypeSpec<V[number]> => type("enum", values),

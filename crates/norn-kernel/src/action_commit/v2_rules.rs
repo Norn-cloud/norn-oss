@@ -51,6 +51,7 @@ pub struct V2Policy {
     pub markings: Vec<MarkingIr>,
     pub objects: BTreeMap<ObjectTypeName, Vec<MarkingId>>,
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
+    field_types: BTreeMap<ObjectTypeName, BTreeMap<String, CoreType>>,
     pub reveals: BTreeMap<String, BTreeSet<String>>,
     pub declassifies: BTreeMap<String, BTreeSet<String>>,
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
@@ -60,6 +61,54 @@ pub struct V2Policy {
     pub settings: BTreeMap<String, Vec<V2Setting>>,
     pub no_overlap: BTreeMap<ObjectTypeName, Vec<V2NoOverlap>>,
     pub timezones: BTreeMap<ObjectTypeName, String>,
+}
+
+#[test]
+fn named_writes_intersect_registry_constraints_with_core_refinements()
+-> Result<(), serde_json::Error> {
+    use crate::decision_commit::TypeCatalog;
+    use norn_ir::{ObjectTypeDef, PropertyTypeDef};
+    use serde_json::json;
+
+    let types: Vec<PropertyTypeDef> = serde_json::from_value(json!([
+        {"name":"demo.code","type":{"kind":"text"},"constraints":{"minLength":1,"pattern":"^[A-Z]+$"}},
+        {"name":"demo.amount","type":{"kind":"decimal","scale":2},"constraints":{"min":"0.00","max":"5.00"}}
+    ]))?;
+    let item: ObjectTypeDef = serde_json::from_value(json!({"name":"demo.Item","properties":[
+        {"id":"code","type":{"kind":"ref","name":"demo.code"}},
+        {"id":"amount","type":{"kind":"ref","name":"demo.amount"},"constraints":{"nullable":true}}
+    ]}))?;
+    let catalog = TypeCatalog::new([&item]).with_property_types(&types);
+    let mut policy = V2Policy::default();
+    policy.object_policy(&item.name, serde_json::from_value(json!({"properties":{
+        "code":{"type":{"kind":"text","maxBytes":3}},
+        "amount":{"type":{"kind":"option","inner":{"kind":"decimal","scale":2,"lo":"0.00","hi":"4.00"}}}
+    }}))?);
+    for (code, amount, ok) in [
+        ("USD", None, true),
+        ("A", Some("4.00"), true),
+        ("", None, false),
+        ("usd", None, false),
+        ("LONG", None, false),
+        ("USD", Some("4.01"), false),
+        ("USD", Some("-1.00"), false),
+    ] {
+        let row: JsonObject = [
+            ("code".to_owned(), code.into()),
+            (
+                "amount".to_owned(),
+                amount.map_or(RuntimeValue::Null, RuntimeValue::from),
+            ),
+        ]
+        .into();
+        let pending = [(FactKey::new("demo.Item", "sample"), row)].into();
+        assert_eq!(
+            policy.check_named::<()>(&catalog, &pending).is_ok(),
+            ok,
+            "{code} {amount:?}"
+        );
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -184,6 +233,8 @@ struct ObjectExt {
 
 #[derive(Deserialize)]
 struct MarkedWire {
+    #[serde(default, rename = "type")]
+    ty: Option<JsonValue>,
     #[serde(default)]
     markings: Vec<MarkingId>,
 }
@@ -259,21 +310,7 @@ impl V2Policy {
                         .extend(ext.no_overlap);
                 }
                 if let Some(declared) = ext.object {
-                    if let Some(tz) = declared.timezone {
-                        policy.timezones.insert(object.name.clone(), tz);
-                    }
-                    policy
-                        .objects
-                        .entry(object.name.clone())
-                        .or_default()
-                        .extend(declared.markings);
-                    for (id, property) in declared.properties {
-                        policy
-                            .properties
-                            .entry((object.name.clone(), id))
-                            .or_default()
-                            .extend(property.markings);
-                    }
+                    policy.object_policy(&object.name, declared);
                 }
             }
             for invariant in object.invariants {
@@ -301,6 +338,70 @@ impl V2Policy {
             }
         }
         super::inherit::resolve(policy, artifacts)
+    }
+
+    fn object_policy(&mut self, name: &ObjectTypeName, declared: ObjectExt) {
+        if let Some(tz) = declared.timezone {
+            self.timezones.insert(name.clone(), tz);
+        }
+        self.objects
+            .entry(name.clone())
+            .or_default()
+            .extend(declared.markings);
+        let types = self.field_types.entry(name.clone()).or_default();
+        for (id, property) in declared.properties {
+            if let Some(ty) = property.ty.and_then(|value| decode(value).ok()) {
+                types.insert(id.clone(), ty);
+            }
+            self.properties
+                .entry((name.clone(), id))
+                .or_default()
+                .extend(property.markings);
+        }
+    }
+
+    pub(super) fn check_named<X>(
+        &self,
+        catalog: &crate::decision_commit::TypeCatalog<'_>,
+        pending: &BTreeMap<FactKey, JsonObject>,
+    ) -> Result<(), Refused<X>> {
+        for (key, values) in pending {
+            let Some(object) = catalog.effective_type(&key.object_type) else {
+                continue;
+            };
+            if object.referenced_property_types.is_empty() {
+                continue;
+            }
+            let refuse = || {
+                typed(
+                    "core.out_of_range",
+                    RefusalCategory::Precondition,
+                    "a named property is outside its contract",
+                )
+            };
+            let stored = catalog
+                .effective_object_values(&key.object_type, values)
+                .map_err(|_error| refuse())?;
+            for field in &object.properties {
+                if field.named_type.is_none() || field.is_computed() {
+                    continue;
+                }
+                let id = field.id.as_str();
+                let value = stored.get(id).ok_or_else(refuse)?;
+                field
+                    .check_runtime_value(value)
+                    .map_err(|_error| refuse())?;
+                if let Some(types) = self.field_types.get(&key.object_type) {
+                    let ty = types.get(id).ok_or_else(refuse)?;
+                    if !core(ty, value)
+                        .is_some_and(|v| Abs::of(ty).is_ok_and(|bounds| bounds.contains(&v)))
+                    {
+                        return Err(refuse());
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn marking_rules(&mut self, artifact: &ArtifactEnvelope) -> Result<(), String> {
