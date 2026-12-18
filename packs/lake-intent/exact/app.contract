@@ -1,0 +1,287 @@
+font "Manrope" = "assets/manrope.woff2"
+font "Geist" = "assets/geist.woff2"
+font "Geist Mono" = "assets/geist-mono.woff2"
+
+shape MenuItem
+  id: string
+  title: string
+  channel: string
+  done: bool
+
+shape Part
+  id: string
+  text: string
+  field: string
+
+shape Highlight
+  id: string
+  label: string
+  quote: string
+  span: string
+
+shape Day
+  id: string
+  day: string
+  value: string
+  marked: bool
+
+shape Line
+  point: string
+  highlights: Highlight[]
+  id: string
+  locator: string
+  chunks: Part[]
+
+shape Option
+  week: Day[]
+  id: string
+  title: string
+  detail: string
+  chip: string
+
+shape Reading
+  id: string
+  label: string
+  value: string
+
+shape Prompt
+  phrase: string
+  title: string
+
+shape Desk
+  original: string
+  ref: string
+  title: string
+  channel: string
+  kind: string
+  revision: string
+  menu: MenuItem[]
+  prompt: string
+  note: string
+  options: Option[]
+  lines: Line[]
+  readings: Reading[]
+  hints: Prompt[]
+  canPredict: bool
+  live: bool
+  done: string
+  selected: string
+  receipt: string
+  button: string
+  evidence: string
+  time: string
+
+shape Reply
+  ref: string
+
+shape Hint
+  label: string
+  completion: string
+
+style RailItem
+  display="flex" flex-direction="row" gap=12 padding=11 align-items="center" text-align="left"
+  cursor="pointer" border-width=0 border-radius=14 background-color="transparent" color="ink.primary"
+  :hover
+    background-color="rail.wash"
+
+style Primary
+  display="flex" flex-direction="row" padding="10px 19px" justify-content="center" align-items="center"
+  background-color="action.fill" color="action.text" border-radius=24 font="type.strong" box-shadow="shadow.action"
+  cursor="pointer" border-width=0 gap=8
+  :hover
+    opacity=0.86
+
+style Minor
+  display="flex" flex-direction="row" padding="7px 13px" gap=7 align-items="center"
+  background-color="surface.island" color="ink.primary" border-radius=22 font="type.strong" box-shadow="shadow.control"
+  cursor="pointer" border-width=1 border-color="line.border" border-style="solid"
+  :hover
+    background-color="surface.well"
+
+component App
+  state active = "transfer"
+  state choice = ""
+  state draft = ""
+  state generation = 0
+  state writing = false
+  state trace = false
+  resource page = desk(active, generation) as shape Desk else empty()
+  resource tip = hint(draft, page.hints) as shape Hint else empty()
+  mutation saved as shape Reply then finish
+  derive busy = pending(saved)
+  derive selected = match saved { case some(result) => result.ref, case none => "" }
+  action pick(id: string)
+    choice = id
+    saved = none
+  action openItem(id: string)
+    active = id
+    choice = ""
+    trace = false
+    saved = none
+  action update(value: string)
+    if failed(saved)
+      saved = none
+    draft = value
+  action completeDraft
+    draft = draft.trim() + tip.completion
+  action correct
+    draft = page.original
+  action details
+    trace = !trace
+  action retry
+    generation = generation + 1
+    saved = none
+    choice = ""
+  action finish
+    if selected != ""
+      active = selected
+      generation = generation + 1
+      choice = ""
+      if writing
+        draft = ""
+  action compose
+    if !busy and draft.trim() != ""
+      writing = true
+      trace = false
+      send saved = change("compose", "", "", draft)
+  action predict
+    writing = false
+    send saved = change("predict", active, page.revision, "")
+  action confirm
+    if !busy and choice != "" and current(page)
+      writing = false
+      send saved = change("confirm", active, page.revision, choice)
+  view
+    main display="flex" flex-direction="column" width="100%" height="100%" background-color="space.studio" color="ink.primary" font="type.row"
+      row flex=1 min-height=0 gap=10 padding=10
+        column width=240 min-height=0 gap=16 padding="12px 4px"
+          row gap=10 align-items="center" padding="0 10px"
+            image "assets/norn.png" width=26 height=26 aria-hidden=true
+            text "Norn" font="type.strong"
+            text "Inbox" color="space.caption"
+          row align-items="center" gap=8 padding="4px 10px 0"
+            text "Review queue" color="space.caption" flex=1 font="type.meta"
+            text page.menu.length.toString() font="type.meta" color="space.caption"
+          scroll flex=1 min-height=0
+            column gap=4
+              for item in page.menu key=item.id
+                button class=RailItem press=openItem(item.id) disabled=busy background-color=(item.id == active ? "rail.current" : "transparent") box-shadow=(item.id == active ? "shadow.control" : "none") testId=`item-${item.id}`
+                  column width=34 height=34 align-items="center" justify-content="center" border-radius=11 background-color=(item.channel == "People" or item.channel == "AUDIO" ? "viz.emerald.soft" : item.channel == "Support" or item.channel == "VIDEO" ? "viz.gold.soft" : "viz.indigo.soft")
+                    image (item.channel == "People" or item.channel == "AUDIO" ? "symbol:person" : item.channel == "Support" or item.channel == "VIDEO" ? "symbol:layers" : item.channel == "Message" ? "symbol:mail" : "symbol:document") font-size=17 color=(item.channel == "People" or item.channel == "AUDIO" ? "ink.emerald" : item.channel == "Support" or item.channel == "VIDEO" ? "ink.gold" : "ink.indigo") aria-hidden=true
+                  column flex=1 min-width=0 gap=2
+                    text item.title font="type.strong" overflow-wrap="anywhere"
+                    text (item.done ? "Reviewed" : item.channel) font="type.meta" color=(item.done ? "ink.emerald" : "space.caption")
+          row align-items="center" padding="0 10px" gap=8
+            column width=7 height=7 border-radius=5 background-color="viz.emerald"
+            text "Local demo · Synthetic data" color="space.caption" font="type.meta"
+        column flex=1 min-width=0 min-height=0 border-radius=21 background-color="surface.island" border-color="line.border" border-style="solid" border-width=1 box-shadow="shadow.island"
+          if failed(page)
+            column flex=1 justify-content="center" align-items="center" gap=12
+              text "This item is unavailable. Check access and try again."
+              button class=Minor press=retry
+                text "Try again"
+          else if !current(page)
+            column flex=1 justify-content="center" align-items="center"
+              text "Opening source…" color="ink.muted"
+          else
+            scroll flex=1 min-height=0
+              column padding="32px 38px" gap=24 max-width=990
+                row align-items="center" gap=14
+                  column flex=1 min-width=0 gap=5
+                    text page.title font="type.hero" testId="heading" overflow-wrap="anywhere"
+                    text `${page.channel} · ${page.evidence}` font="type.meta" color="ink.muted"
+                  button class=Minor press=details testId="source"
+                    image "symbol:layers" font-size=15 color="ink.indigo" aria-hidden=true
+                    text (trace ? "Hide evidence" : "Evidence")
+                column gap=12 padding=21 border-radius=18 background-color="surface.well"
+                  for line in page.lines key=line.id
+                    column gap=6
+                      text line.locator font="type.meta" color="ink.muted"
+                      row align-items="center" flex-wrap="wrap" gap=5
+                        for chunk in line.chunks key=chunk.id
+                          if chunk.field == ""
+                            text chunk.text font="type.strong" overflow-wrap="anywhere"
+                          else
+                            column padding="3px 8px" border-radius=8 background-color=(chunk.field == "name" ? "viz.violet.soft" : chunk.field == "amount" ? "viz.indigo.soft" : "viz.emerald.soft")
+                              text chunk.text font="type.strong" color=(chunk.field == "name" ? "ink.violet" : chunk.field == "amount" ? "ink.indigo" : "ink.emerald")
+                  if trace
+                    column height=1 background-color="line.border"
+                    text `Captured ${page.time} · ${page.evidence}` font="type.meta" color="ink.muted"
+                    for evidence in page.lines key=evidence.id
+                      for h in evidence.highlights key=h.id
+                        row align-items="center" gap=12 flex-wrap="wrap"
+                          text h.label font="type.meta" color="ink.muted" width=66
+                          text h.quote font="type.strong" color=(h.label == "Person" ? "ink.violet" : h.label == "Amount" ? "ink.indigo" : "ink.emerald") width=95
+                          text `${evidence.locator} · ${h.span}${evidence.point}` font="type.meta" color="ink.muted"
+                    button class=Minor press=correct disabled=busy align-self="flex-start" testId="correct"
+                      text "Edit as new message"
+                    if page.receipt != ""
+                      text page.receipt font="type.mono" overflow-wrap="anywhere"
+                row gap=15 align-items="center" flex-wrap="wrap"
+                  for value in page.readings key=value.id
+                    column flex=1 min-width=100 gap=5
+                      text value.label font="type.meta" color="ink.muted"
+                      row gap=7 align-items="center"
+                        column width=7 height=7 border-radius=4 background-color=(value.value == "Unclear" ? "dot.quiet" : value.value == "Urgent" ? "viz.rose" : "viz.indigo")
+                        text value.value font="type.strong"
+                  if page.canPredict
+                    button class=Minor press=predict disabled=busy testId="predict"
+                      text "Ask Clef" color="ink.indigo"
+                  else
+                    text (page.live ? "Clef Omni" : "Local rules") font="type.meta" color="ink.muted"
+                column height=1 background-color="line.hairline"
+                if page.done != ""
+                  column padding=18 border-radius=14 gap=6 background-color="viz.emerald.soft" testId="result"
+                    text (page.kind == "transfer" ? "Ready for review" : "Submitted") font="type.strong" color="ink.emerald"
+                    text page.done
+                else
+                  column gap=7
+                    text page.prompt font="type.stat"
+                    text page.note color="ink.muted"
+                  row gap=14 flex-wrap="wrap"
+                    for option in page.options key=option.id
+                      button press=pick(option.id) aria-pressed=(choice == option.id) disabled=busy testId=`choice-${option.id}` flex=1 min-width=224 text-align="left" display="flex" flex-direction="column" gap=8 padding=17 border-radius=16 border-width=1 border-style="solid" border-color=(choice == option.id ? "viz.indigo" : "line.border") background-color=(choice == option.id ? "viz.indigo.soft" : "surface.raised") box-shadow="shadow.control" cursor="pointer" color="ink.primary"
+                        row gap=10 align-items="center"
+                          column width=16 height=16 align-items="center" justify-content="center" border-radius=12 border-style="solid" border-width=1 border-color=(choice == option.id ? "viz.indigo" : "line.input")
+                            if choice == option.id
+                              column width=10 height=10 border-radius=6 background-color="viz.indigo"
+                          text option.title flex=1 font="type.strong"
+                        text option.detail color="ink.muted" font="type.row"
+                        if option.week.length > 0
+                          row gap=3
+                            for d in option.week key=d.id
+                              column flex=1 align-items="center" gap=3 padding="5px 0" border-radius=9 background-color=(d.marked ? "ink.indigo" : "transparent")
+                                text d.day font="type.meta" color=(d.marked ? "surface.island" : "ink.muted")
+                                text d.value font="type.strong" color=(d.marked ? "surface.island" : "ink.primary")
+                        else
+                          text option.chip color="ink.indigo" font="type.meta"
+                  if page.options.length == 0
+                    button class=Minor press=correct disabled=busy align-self="flex-start" testId="edit"
+                      text "Edit as new message"
+                  if page.options.length > 0
+                    row gap=16 justify-content="flex-end" align-items="center"
+                      if page.kind == "transfer"
+                        text "Saves a proposal only" font="type.meta" color="ink.muted"
+                      button class=Primary press=confirm disabled=(choice == "" or busy) opacity=(choice == "" ? 0.45 : 1) testId="confirm"
+                        text page.button
+          column padding="10px 34px 26px" gap=8
+            if busy
+              text "Checking…" font="type.meta" color="ink.muted"
+            else if failed(saved)
+              text (writing ? "Message wasn’t saved. Use up to 750 characters and 20 drafts per session." : "Couldn’t confirm this change. Refresh the source and check your selection.") color="ink.rose" role="alert" testId="refusal"
+              if !writing
+                button class=Minor press=retry align-self="flex-start"
+                  text "Refresh source"
+            else if current(tip) and tip.label != ""
+              row gap=6 align-items="center" testId="hint"
+                image "symbol:layers" font-size=14 color="ink.indigo" aria-hidden=true
+                text tip.label font="type.strong" color="ink.indigo"
+                if tip.completion != ""
+                  button class=Minor press=completeDraft testId="complete"
+                    text (draft.trim() + tip.completion) font="type.meta"
+                else
+                  text "· Review before sending" font="type.meta" color="ink.muted"
+            row padding="7px 8px 7px 18px" border-radius=26 background-color="surface.raised" border-color="line.border" border-width=1 border-style="solid" box-shadow="shadow.panel" align-items="center" gap=12
+              input value=draft disabled=busy input=update submit=compose placeholder="Write a message to review…" aria-label="Message" testId="composer" flex=1 min-width=0 background-color="transparent" font="type.row" color="ink.primary" border-width=0
+              button class=Primary press=compose disabled=(busy or draft.trim() == "") testId="compose"
+                text "Review"

@@ -2,6 +2,8 @@
 
 A message can describe a transaction without identifying it uniquely. Keep the original in its source system. Retain its digest and locator immediately, then reconsider the same observation when more authorized records arrive. Only a reviewer selection creates evidence for a specific target.
 
+[Open the Exact review inbox](INBOX.md) to try message completion, source evidence, transfer proposals, calendar choices and signed requests.
+
 ## Run locally
 
 Use Bun and a Norn CLI with native action review. The example was exercised with CLI revision `a51039039f3851646f8ab5acc354c3cc8472f4ab`. Install the client dependencies once from the repository root.

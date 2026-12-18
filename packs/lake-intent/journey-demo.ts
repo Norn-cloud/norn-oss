@@ -1,0 +1,78 @@
+import assert from "node:assert/strict"
+import { cell } from "./cell.ts"
+import { journey } from "./journey.ts"
+
+await cell(async (...args) => {
+  let calls = 0
+  const app = await journey(args, async () => {
+    calls++
+    throw Error("Unexpected inference")
+  })
+  try {
+    const [, transport] = args
+    const open = await app.detail("transfer")
+    const confirm = (item: typeof open, choice: string) => app.change("confirm", item.ref, item.revision, choice)
+    const compose = (text: string) => app.change("compose", "", "", text)
+    assert.deepEqual(
+      open.options.map((o) => o.id),
+      ["east", "west"],
+    )
+    assert.equal(open.selected, "")
+    assert.deepEqual(
+      open.lines[0]!.highlights.map((h) => h.quote),
+      ["Ahmed", "5k"],
+    )
+    await assert.rejects(app.detail("private"), /Unavailable/)
+    await assert.rejects(confirm(open, ""), /Choose/)
+    await assert.rejects(confirm(open, "other"), /Choose/)
+    await assert.rejects(confirm({ ...open, revision: "stale" }, "east"), /Stale/)
+    assert.equal((await app.detail(open.ref)).done, "")
+    const before = await transport.load("inbox.Target", "west")
+    await confirm(open, "west")
+    const proposal = await app.detail(open.ref)
+    assert.ok(proposal.receipt)
+    assert.equal(proposal.selected, "west")
+    await confirm(open, "west")
+    await assert.rejects(confirm(open, "east"), /Already submitted/)
+    assert.equal((await app.detail(open.ref)).receipt, proposal.receipt)
+    assert.deepEqual(await transport.load("inbox.Target", "west"), before)
+    const leave = await app.detail("leave")
+    assert.deepEqual(
+      leave.options.map((o) => o.week.filter((d) => d.marked).map((d) => d.value)),
+      [
+        ["18", "19"],
+        ["25", "26"],
+      ],
+    )
+    await assert.rejects(confirm(leave, "2026-12-22"), /Choose/)
+    await confirm(leave, "2026-12-25")
+    assert.match((await app.detail("leave")).done, /25 Dec.*26 Dec/)
+    const help = await app.detail("help")
+    await confirm(help, "urgent")
+    assert.match((await app.detail("help")).done, /Urgent ticket/)
+    assert.equal(app.queue().filter((item) => item.done).length, 3)
+    const draft = await app.detail(await compose("Ahmed"))
+    assert.equal(draft.options.length, 0)
+    assert.equal(await compose("Ahmed"), draft.ref)
+    assert.equal(draft.canPredict, false)
+    await assert.rejects(app.change("predict", draft.ref, draft.revision, ""), /Unavailable/)
+    assert.equal(calls, 0)
+    const corrected = await app.detail(await compose("Sent Ahmed 5k for east site expenses"))
+    assert.deepEqual(
+      corrected.options.map((o) => o.id),
+      ["east"],
+    )
+    assert.notEqual(corrected.ref, draft.ref)
+    assert.equal((await app.detail(draft.ref)).original, "Ahmed")
+    assert.equal(
+      (await app.detail(await compose("Sent Ahmed 5k and need time off next weekend"))).options.length,
+      0,
+    )
+    await assert.rejects(compose("x".repeat(751)), /Message unavailable/)
+    console.log(
+      "Scoped selection, proposal replay, unchanged target, explicit leave, support, correction and egress denial passed.",
+    )
+  } finally {
+    app.close()
+  }
+})

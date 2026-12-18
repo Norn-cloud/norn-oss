@@ -1,0 +1,64 @@
+import { join, resolve } from "node:path"
+import { cell } from "./cell.ts"
+import { configuredGateway } from "./adapter/gateway.ts"
+import { journey } from "./journey.ts"
+
+const host = "127.0.0.1:8793"
+const origin = "http://" + host
+const web = resolve(Bun.argv[2] ?? "")
+if (!(await Bun.file(join(web, "index.html")).exists())) throw Error("Supply the compiled Exact web directory.")
+const live = Bun.argv[3] === "--live"
+await cell(async (...args) => {
+  const app = await journey(args, live ? configuredGateway() : undefined)
+  const headers = {
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "no-referrer",
+  }
+  const error = (status: number) => Response.json({ error: "Unavailable" }, { headers, status })
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 8793,
+    maxRequestBodySize: 8192,
+    idleTimeout: 45,
+    async fetch(req) {
+      const url = new URL(req.url)
+      if (req.headers.get("host") !== host || url.origin !== origin) return error(403)
+      if (req.method === "GET") {
+        const path = url.pathname === "/" ? "index.html" : url.pathname.slice(1)
+        if (!/^(?:assets\/)?[a-zA-Z0-9_-]+\.(?:html|css|js|json|woff2|png|svg)$/.test(path)) return error(404)
+        const file = Bun.file(join(web, path))
+        return (await file.exists()) ? new Response(file, { headers }) : error(404)
+      }
+      if (
+        req.method !== "POST" ||
+        req.headers.get("origin") !== origin ||
+        req.headers.get("content-type") !== "application/json"
+      )
+        return error(403)
+      try {
+        const body = await req.json()
+        if (!Array.isArray(body) || !body.every((x) => typeof x === "string")) return error(400)
+        if (url.pathname === "/queue" && body.length === 0)
+          return Response.json(app.queue(), { headers })
+        if (url.pathname === "/desk" && body.length === 1)
+          return Response.json(await app.detail(body[0]!), { headers })
+        if (url.pathname === "/change" && body.length === 4) {
+          const ref = await app.change(body[0]!, body[1]!, body[2]!, body[3]!)
+          return Response.json({ ref }, { headers })
+        }
+        return error(400)
+      } catch {
+        return error(409)
+      }
+    },
+  })
+  console.log("Norn Inbox", origin, live ? "Synthetic gateway enabled" : "Local decisions only")
+  await new Promise<void>((resolve) => {
+    process.once("SIGTERM", () => resolve())
+    process.once("SIGINT", () => resolve())
+  })
+  await server.stop(true)
+  app.close()
+})
