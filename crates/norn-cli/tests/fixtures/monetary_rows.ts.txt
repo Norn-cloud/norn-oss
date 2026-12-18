@@ -11,21 +11,25 @@ export const Line = Norn.object(rows, {
   links: { document: T.link("rows.Invoice", "one") },
   properties: {
     row_id: T.text({ maxBytes: 32 }), position: T.int({ lo: 1, hi: 10 }),
-    currency: T.enum(["EGP"]), amount: money,
+    currency: T.currency(), amount: money,
   },
 })
 export const Invoice = Norn.object(rows, {
   name: "Invoice", implements: ["canon.ItemizedDocument"],
-  properties: { currency: T.enum(["EGP"]), total: money },
+  properties: { currency: T.currency(), total: money },
   ownedRows: { lines: { of: Line, max: 10 } },
 })
+export const mixed = Norn.refusal(rows, { code: "mixed_currency", status: "precondition" })
 export const mismatch = Norn.refusal(rows, { code: "total_mismatch", status: "precondition" })
 export const issue = Norn.action(rows, {
-  id: "issue", produces: { invoice: Invoice }, input: { total: Invoice.properties.total },
-  ownedRows: { invoice: { lines: "lines" } }, refusal: [mismatch],
+  id: "issue", produces: { invoice: Invoice }, input: { currency: Invoice.properties.currency, total: Invoice.properties.total },
+  ownedRows: { invoice: { lines: "lines" } }, refusal: [mixed, mismatch],
   decide: (ctx) => ({
-    refuse: [Norn.refuseIf(E.fold(ctx.input.lines, E.dec("0.00"), (sum, line) => sum + line.amount) !== ctx.input.total, mismatch)],
-    write: { invoice: { currency: "EGP", total: ctx.input.total } },
+    refuse: [
+      Norn.refuseIf(E.fold(ctx.input.lines, false, (bad, line) => bad || line.currency !== ctx.input.currency), mixed),
+      Norn.refuseIf(E.fold(ctx.input.lines, E.dec("0.00"), (sum, line) => sum + line.amount) !== ctx.input.total, mismatch),
+    ],
+    write: { invoice: { currency: ctx.input.currency, total: ctx.input.total } },
   }),
 })
 export const desk = Norn.access(rows, { id: "desk", roles: ["clerk"] })

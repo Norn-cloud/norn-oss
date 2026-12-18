@@ -207,7 +207,13 @@ fn setting_value(scope: &Scope, ty: &CoreType, node: P<Node>) -> Result<Value, C
                 .then(|| Value::String(text.to_owned()))
                 .ok_or_else(out_of_type)
         }
-        CoreType::Currency | CoreType::Instant | CoreType::Duration => scope
+        CoreType::Currency => {
+            let text = scope.string(node)?;
+            norn_ir::is_currency_code(text)
+                .then(|| Value::String(text.to_owned()))
+                .ok_or_else(out_of_type)
+        }
+        CoreType::Instant | CoreType::Duration => scope
             .string(node)
             .map(|text| Value::String(text.to_owned())),
         CoreType::Quantity(_)

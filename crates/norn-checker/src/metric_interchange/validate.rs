@@ -214,10 +214,6 @@ fn valid_name(name: &str) -> bool {
     })
 }
 
-fn currency_code(code: &str) -> bool {
-    code.len() == 3 && code.bytes().all(|c| c.is_ascii_uppercase())
-}
-
 const fn is_time(property: &EffectiveProperty) -> bool {
     matches!(
         property.kind,
@@ -240,7 +236,7 @@ fn currency_property(property: &EffectiveProperty) -> bool {
     is_iso_currency(property)
         || matches!(
             &property.kind, EffectiveKind::Base(PropertyType::Enum {values})
-                if !values.is_empty() && values.iter().all(|v| currency_code(&v.value))
+                if !values.is_empty() && values.iter().all(|v| norn_ir::is_currency_code(&v.value))
         )
 }
 
@@ -790,7 +786,7 @@ impl<'a> Checker<'a> {
             if nullable {
                 self.reject(codes::INVALID_CURRENCY, at);
             }
-            if !currency_code(&conversion.target) {
+            if !norn_ir::is_currency_code(&conversion.target) {
                 self.reject(
                     codes::INVALID_CONVERSION,
                     &format!("{at}/conversion/target"),
@@ -839,7 +835,7 @@ impl<'a> Checker<'a> {
             let nullable = path.partial || property.nullable;
             let literal = if is_iso_currency(property) {
                 match &filter.value {
-                    RuntimeValue::String(code) => currency_code(code),
+                    RuntimeValue::String(code) => norn_ir::is_currency_code(code),
                     RuntimeValue::Null => nullable,
                     RuntimeValue::Bool(_)
                     | RuntimeValue::Number(_)

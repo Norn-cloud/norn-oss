@@ -453,7 +453,7 @@ fn value_matches_kind(value: &str, kind: Kind, date_format: Option<DateFormat>) 
             || exact::instant_key(value).is_some(),
             |format| exact::parse_temporal(value, format).is_some(),
         ),
-        Kind::Currency => value.len() == 3 && value.bytes().all(|b| b.is_ascii_uppercase()),
+        Kind::Currency => norn_ir::is_currency_code(value),
         Kind::Text => true,
     }
 }

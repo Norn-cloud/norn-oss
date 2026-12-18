@@ -921,7 +921,8 @@ mod tests {
         let line = "amount: money";
         let invoice = "total: money";
         let through_document = fee(line, r#""document""#, "currency");
-        for text in [source, &through_document] {
+        let narrow = source.replace("T.currency()", r#"T.enum(["EGP"])"#);
+        for text in [source, &through_document, &narrow] {
             let report = strict_source(&scratch, text)?;
             assert_eq!(report["admitted"], true, "{report}");
         }
@@ -938,6 +939,11 @@ mod tests {
             ),
             (fee(line, r#""unknown""#, "currency"), invalid),
             (fee(line, "", "amount"), invalid),
+            (
+                fee(line, "", "denomination")
+                    .replace("row_id:", r#"denomination: T.enum(["ZZZ"]), row_id:"#),
+                invalid,
+            ),
             (fee(invoice, r#""lines""#, "currency"), invalid),
         ] {
             let report = strict_source(&scratch, &text)?;

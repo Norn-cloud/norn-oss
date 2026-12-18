@@ -817,7 +817,14 @@ fn property_value(id: &str, property: &PropertyDecl, ledgered: bool) -> Value {
         CoreType::Instant => json!({ "kind": "timestamp", "timezone": "utc" }),
         CoreType::Date => json!({ "kind": "date" }),
         CoreType::Duration => json!({ "kind": "duration" }),
-        CoreType::Currency | CoreType::Text { .. } => json!({ "kind": "text" }),
+        CoreType::Currency => {
+            let values: Vec<_> = norn_ir::ISO_4217
+                .iter()
+                .map(|value| json!({"value": value}))
+                .collect();
+            json!({ "kind": "enum", "values": values })
+        }
+        CoreType::Text { .. } => json!({ "kind": "text" }),
         CoreType::List { .. }
         | CoreType::Record { .. }
         | CoreType::JsonExt

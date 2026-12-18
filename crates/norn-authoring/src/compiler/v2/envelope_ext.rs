@@ -524,11 +524,10 @@ fn input_schema(ty: &CoreType) -> Value {
             })
         }
         CoreType::JsonExt => json!({ "type": "object" }),
-        CoreType::Currency
-        | CoreType::Text { .. }
-        | CoreType::Instant
-        | CoreType::Date
-        | CoreType::Duration => json!({ "type": "string" }),
+        CoreType::Currency => json!({ "type":"string", "enum":norn_ir::ISO_4217.as_slice() }),
+        CoreType::Text { .. } | CoreType::Instant | CoreType::Date | CoreType::Duration => {
+            json!({ "type": "string" })
+        }
     }
 }
 

@@ -86,6 +86,12 @@ properties: {
 }
 ```
 
+Use `T.currency()` for the full set of codes in the published
+`iso4217.currency_code` registry. Use a smaller enum such as
+`T.enum(["EGP", "USD"])` when the application only accepts those currencies.
+For a multi-currency document, check the currency of every line before adding
+amounts. A currency path alone does not enforce equality or convert values.
+
 A linked source such as `{ links: ["document"], property: "currency" }` must
 resolve to one required currency field. A fixed unit and a currency source
 are mutually exclusive. An additive amount can be summed within each currency.
