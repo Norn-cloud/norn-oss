@@ -18,6 +18,8 @@ marks identify declared source systems. They do not indicate sync status.
 
 ## Work and Studio
 
+[Shared pages](WORK.md#give-another-team-a-page-over-the-same-records) use existing records and permissions. [Design files](WORK.md#start-an-independent-app-from-a-design) start a new draft without records or assignments.
+
 Maintaining the system is work too. A collector can resolve one payment. A maintainer can set a limit for future allocations. The same person can do both when authorized. Studio provides the tools for inspecting definitions and reviewing changes. A workspace title or a navigation choice never grants a business action. The installed definition and the person’s assignments determine which records and actions are available.
 
 ## Run Work

@@ -1,6 +1,7 @@
 import type { AppDesign, Assignment, Blueprint, Group } from "../exact/blueprint.ts"
 import { modelNamespace, modelRole } from "../exact/blueprint.ts"
 import { adapters } from "../exact/operations.ts"
+import { checkSurfaces } from "./studio-surfaces.ts"
 import { checkTemplateRules } from "./studio-template-limits.ts"
 import { checkModel, starterModel } from "./model-source.ts"
 import { checkViews } from "../exact/record-views.ts"
@@ -91,11 +92,15 @@ export function assignedRoles(blueprint: Blueprint, user: string) {
 }
 
 export function assignedApps(install: Installation, user: string) {
-  const granted = new Set(effectiveAssignments(install.blueprint).filter(g => g.user === user).map(g => g.app))
-  return {
-    designs: install.blueprint.apps.filter(app => granted.has(app.id)).map(({scenario: _, sampleCsv: __, vocabulary: ___, ...app}) => app),
-    pages: install.pages.filter(page => granted.has(page.id)),
-  }
+  const grants = effectiveAssignments(install.blueprint).filter(g => g.user === user)
+  const granted = new Set(grants.map(g => g.app))
+  const designs = install.blueprint.apps.filter(app => granted.has(app.id)).map(({scenario: _, sampleCsv: __, vocabulary: ___, surfaces, ...app}) => {
+    if (!surfaces?.length) return app
+    const visible = surfaces.filter(page => !page.role || grants.some(g => g.app === app.id && g.role === page.role))
+    for (const page of visible) granted.add(page.id)
+    return {...app,surfaces:visible}
+  })
+  return {designs,pages:install.pages.filter(page => granted.has(page.id))}
 }
 
 export function safeName(value: string, label: string, max = 64) {
@@ -219,6 +224,7 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
     } else checkTemplateRules(app)
     if (app.pipeline && publishing) checkPipeline(app)
   }
+  checkSurfaces(blueprint)
 }
 
 export function describeGrants(blueprint: Blueprint, people: Person[], grants: Assignment[]) {

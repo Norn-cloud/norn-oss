@@ -7,7 +7,7 @@ import { record, workSession, type Send } from "./work-session.ts"
 
 export const adapters = [{ ...receivables, planImport: planReceivables }, cashCount]
 export const ordinary = { operations: false, workPin: "", environment: "", practice: false, sample: false, accountUrl: "",
-  designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string})[], ...workNavigation([],false) }
+  designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string})[], ...workNavigation([],false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
 export function studioPath(origin: string, path: string) {
@@ -49,7 +49,7 @@ export async function studioIdentity(send: Send, origin = "", accountOrigin = or
   const active = workSession(data,adapters)
   const listed = active.pages.map(({id,title,accent}) => {
     const design = active.designs.find(d => d.id === id)
-    return {id,title,accent,space:design?.space ?? "Finance",icon:design?.icon ?? (id === "receivables" ? "timer" : id === "cash-count" ? "chart" : "list")}
+    return {id,title,accent,initialFilter:design?.initialFilter ?? "attention",space:design?.space ?? "Finance",icon:design?.icon ?? (id === "receivables" ? "timer" : id === "cash-count" ? "chart" : "list")}
   })
   const navigation = workNavigation(listed,designer)
   const workApps = listed.map(({icon: _,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&

@@ -1,0 +1,84 @@
+import assert from "node:assert/strict"
+import type { AppDesign, Blueprint, SharedPage } from "../exact/blueprint.ts"
+import type { StudioPanel } from "../exact/studio-view.ts"
+import { checkSurfaces, surfaces } from "./studio-surfaces.ts"
+import { blank, makeDesign } from "./studio-project.ts"
+import { form } from "./studio-form.ts"
+
+const memberIds=["alex","sam","kim"]
+const people=memberIds.map(id=>({id,name:id}))
+const editor={id:"alex",publish:true,assign:true}
+const panelFor=(app:AppDesign):StudioPanel=>({
+  app:app.id,section:"surfaces",item:"+",stamp:"test",release:"Unpublished",state:"Private draft",stale:false,saved:true,
+  apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",fields:[],controls:[],notes:[],
+  review:"",testing:"",matrices:[],graphs:[],layouts:[],terms:[],vocabulary:[],
+})
+function appDesign():AppDesign {
+  const app=makeDesign("records","Leave requests","People","leave-requests")
+  app.model.fields.push({key:"days",label:"Days",kind:"int",required:true})
+  app.model.roles=[{key:"editor",label:"Editor",create:true,edit:true},{key:"reviewer",label:"Reviewer",create:false,edit:false}]
+  app.model.initial="draft"
+  app.model.steps=[{key:"submit",label:"Submit",from:"draft",to:"pending",role:"reviewer",independent:true,after:"queue"}]
+  app.views=[{key:"awaiting_review",label:"Awaiting review",stage:"pending",combine:"all",conditions:[]}]
+  app.blocks=[
+    {key:"days_total",label:"Requested days",kind:"total",field:"days",stage:"",text:""},
+    {key:"how_to",label:"Review guidance",kind:"instruction",field:"",stage:"pending",text:"Check the dates."},
+  ]
+  return app
+}
+function page(app:AppDesign,overrides:Partial<SharedPage>={}):SharedPage {
+  return {id:"my-approvals",title:"My approvals",space:"People",accent:"indigo",icon:"checkmark",size:12,
+    role:"reviewer",view:"awaiting_review",titleField:"name",summaryField:"days",blocks:["how_to","days_total"],...overrides}
+}
+function projectWith(app:AppDesign):Blueprint {
+  return {apps:[app],assignments:[{app:app.id,user:"sam",role:"editor"}],groups:[
+    {key:"review_team",label:"Review team",members:["kim"],duties:[{app:app.id,role:"reviewer"}]},
+  ]}
+}
+
+const app=appDesign(),project=projectWith(app)
+app.surfaces=[page(app)]
+checkSurfaces(project)
+assert.equal(app.surfaces[0]?.blocks.length,2)
+for (const [invalid,message] of [
+  [page(app,{id:app.id}),/distinct route/],
+  [page(app,{title:app.title}),/distinct title/],
+  [page(app,{role:"missing"}),/existing app duty/],
+  [page(app,{view:"missing"}),/saved view/],
+  [page(app,{titleField:"missing"}),/refer to a field/],
+  [page(app,{summaryField:"missing"}),/refer to a field/],
+  [page(app,{blocks:["removed"]}),/saved blocks/],
+  [page(app,{blocks:["how_to","how_to"]}),/distinct existing page blocks/],
+  [page(app,{space:"Studio"}),/distinct name/],
+  [({...page(app),unsafe:true} as unknown as SharedPage),/unsupported or missing property/],
+] as Array<[SharedPage,RegExp]>) {
+  assert.throws(()=>checkSurfaces({...project,apps:[{...app,surfaces:[invalid]}]}),message)
+}
+assert.throws(()=>checkSurfaces({...project,apps:[{...app,surfaces:Array.from({length:24},(_,index)=>page(app,{id:"shared-"+index,title:"Shared "+index}))}]}),/24 app and shared page routes/)
+assert.doesNotThrow(()=>checkSurfaces({...project,apps:[{...app,surfaces:Array.from({length:23},(_,index)=>page(app,{id:"shared-"+index,title:"Shared "+index}))}]}))
+
+const panel=panelFor(app),formForApp=form(panel)
+surfaces(formForApp,{app,project,people,editor,dir:"",} as Parameters<typeof surfaces>[1])
+assert.equal(panel.fields.filter(field=>field.key.startsWith("block")).length,2,"only existing blocks receive ordering controls")
+assert.deepEqual(panel.fields.find(field=>field.key==="titleField")?.options.map(option=>option.id),["","name","days"],"a shared page can title records with any model field")
+assert(panel.notes.some(note=>note.includes("Current audience · 2 assigned people")),"audience count includes group and direct assignments")
+assert(panel.notes.some(note=>note.includes("app_leave_requests.Record")),"the shared page names its canonical source object")
+const values=panel.fields.map(field=>({
+  title:"My queue",id:"",space:"Team",accent:"indigo",icon:"list",size:"10",role:"reviewer",view:"awaiting_review",
+  titleField:"name",summaryField:"days",block1:"days_total",block2:"how_to",
+}[field.key] ?? field.value))
+await formForApp.submit({command:"save",digest:"",values})
+const created=app.surfaces?.find(surface=>surface.id==="my-queue")
+assert.equal(created?.role,"reviewer")
+assert.deepEqual(created?.blocks,["days_total","how_to"])
+checkSurfaces(project)
+
+const template=makeDesign("cash-count","Cash count","Finance","")
+template.surfaces=[page(template,{id:"cash-review",title:"Cash review",role:"supervisor",view:"",titleField:"",summaryField:"",blocks:[]})]
+checkSurfaces({apps:[template],assignments:[{app:template.id,user:"kim",role:"supervisor"}],groups:[]})
+assert.throws(()=>checkSurfaces({apps:[{...template,surfaces:[page(template,{id:"bad-template",title:"Invalid page",role:"supervisor",view:"today"})]}],assignments:[],groups:[]}),/record-only/)
+
+const duplicates=blank()
+duplicates.apps=[appDesign(),makeDesign("records","Leave requests","Finance","other-leaves")]
+assert.throws(()=>checkSurfaces(duplicates),/distinct title/)
+process.stdout.write("Shared page checks passed for typed source, audience counts, existing duties and record fields, template limits, unique routes and titles, and save/remove-safe drafts.\n")

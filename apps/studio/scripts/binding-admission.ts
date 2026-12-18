@@ -16,6 +16,7 @@ const layoutArity: Required<Parameters<typeof studioLayout>>["length"] = 3
 export const hostBindings: HostBinding[] = [
   {id:"studioLayout",name:"studioLayout",effect:"local",arity:layoutArity,min_arity:layoutArity,arguments:[u,u,t],surfaces:web},
   {id:"studioIntent",name:"studioIntent",effect:"local",arity:intentArity,min_arity:intentArity,arguments:[t,t,t,u,u,u],surfaces:web},
+  {id:"studioAppFile",name:"studioAppFile",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web},
   {id:"studioView",name:"studioView",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:web},
   {id:"studioEdit",name:"studioEdit",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,u],surfaces:web},
   {id:"workInbox",name:"workInbox",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web},

@@ -1,0 +1,70 @@
+import assert from "node:assert/strict"
+import { makeDesign } from "./studio-project.ts"
+import { modelNamespace } from "../exact/blueprint.ts"
+import { exportStudioApp, importStudioApp } from "./studio-transfer.ts"
+
+const source=makeDesign("records","Leave requests","People","leave-requests")
+source.model.fields.push({key:"days",label:"Days",kind:"int",required:true})
+source.model.rules.push({key:"separate_reviewer",label:"Ask someone else",on:"approve",field:"",operator:"present",value:"",kind:"different_both"})
+source.destinations[modelNamespace(source.id)+".approve"]="queue"
+source.titleField="name"
+source.summaryField="days"
+source.icon="timer"
+source.history=true
+source.blocks=[{key:"pending_count",kind:"count",label:"Awaiting review",field:"",stage:"pending",text:""}]
+source.views=[{key:"extended",label:"Extended leave",stage:"",combine:"all",conditions:[{field:"days",operator:"gt",value:"10"}]}]
+source.vocabulary=[{key:"record",en:"the leave request",fr:"la demande de congé",es:"la solicitud de permiso",ar:"طلب الإجازة"}]
+source.pipeline!.fields.push({column:"days",field:"days",transform:"copy"})
+source.pipeline!.steps=[{key:"trim_name",label:"Trim name",field:"name",operation:"trim",value:"",replacement:""}]
+source.scenario=[{action:"app_leave_requests.approve",user:"private-person",expect:"allow",values:{name:"A"}}]
+source.sampleCsv="name,days\nPrivate,4"
+
+const exported=exportStudioApp(source)
+assert.equal(exported,exportStudioApp(source),"exports use canonical key order")
+assert(!exported.includes("leave-requests")&&!exported.includes("private-person")&&!exported.includes("Private,4"),"export omits source app identity, assignments and private examples")
+const imported=importStudioApp(exported,{id:"leave-requests-copy",title:"Leave requests copy",space:"People",existingIds:[]})
+assert.equal(imported.id,"leave-requests-copy")
+assert.equal(imported.title,"Leave requests copy")
+assert.equal(imported.space,"People")
+assert.equal(imported.model.rules[0]?.kind,"different_both")
+assert.equal(imported.views?.[0]?.key,"extended")
+assert.equal(imported.blocks?.[0]?.label,"Awaiting review")
+assert.equal(imported.vocabulary?.[0]?.ar,"طلب الإجازة")
+assert.equal(imported.pipeline?.steps?.[0]?.operation,"trim")
+assert.equal(imported.destinations[modelNamespace(imported.id)+".approve"],"queue","record destinations are rebound to the new app identity")
+assert(!("scenario" in imported)&&!("sampleCsv" in imported),"private test inputs do not enter the imported design")
+assert.throws(()=>importStudioApp(exported,{id:"leave-requests-copy",title:"Duplicate",space:"People",existingIds:["leave-requests-copy"]}),/already in use/)
+
+const finance=makeDesign("receivables","Receivables","Finance","")
+finance.model.rules.push({key:"order_ceiling",label:"Order cap",on:"open_receivable",field:"amount",operator:"le",value:"50000.00"})
+finance.destinations["receivables.propose_allocation"]="queue"
+const financialExport=exportStudioApp(finance)
+const template=JSON.parse(financialExport)
+const fixed=(candidate:unknown) => importStudioApp(JSON.stringify(candidate),{id:"receivables",title:"New desk",space:"Finance",existingIds:[]})
+assert.throws(()=>fixed({...template,app:{...template.app,model:{...template.app.model,fields:source.model.fields}}}))
+assert.throws(()=>fixed({...template,app:{...template.app,destinations:{"receivables.open_receivable":"record"}}}))
+assert.throws(()=>fixed({...template,app:{...template.app,pipeline:null}}))
+assert.throws(()=>importStudioApp(financialExport,{id:"receivables",title:"New desk",space:"Finance",existingIds:["receivables"]}),/already in use/)
+const financeImport=importStudioApp(financialExport,{id:"receivables",title:"Receivables review",space:"Finance",existingIds:[]})
+assert.equal(financeImport.model.rules[0]?.value,"50000.00")
+assert.equal(financeImport.destinations["receivables.propose_allocation"],"queue")
+assert.throws(()=>importStudioApp(financialExport,{id:"cash-count",title:"Receivables review",space:"Finance",existingIds:[]}),/different installed template/)
+const cash=makeDesign("cash-count","Cash count","Finance","")
+assert.equal(importStudioApp(exportStudioApp(cash),{id:"cash-count",title:"Till",space:"Finance",existingIds:[]}).kind,"cash-count")
+
+const reject=(input:unknown) => assert.throws(()=>importStudioApp(typeof input==="string"?input:JSON.stringify(input),{id:"copy",title:"Copy",space:"People",existingIds:[]}))
+const parsed=JSON.parse(exported) as Record<string,any>
+reject({...parsed,version:99})
+reject({...parsed,extra:"ignored?"})
+reject({...parsed,app:{...parsed.app,scenario:[]}})
+reject({...parsed,app:{...parsed.app,assignments:[]}})
+reject({...parsed,app:{...parsed.app,surfaces:[]}})
+reject({...parsed,app:{...parsed.app,destinations:{approve:["queue"]}}})
+reject({...parsed,app:{...parsed.app,destinations:{create:"record"}}})
+reject({...parsed,app:{...parsed.app,destinations:{"app_other.approve":"queue"}}})
+reject({...parsed,app:{...parsed.app,model:{...parsed.app.model,steps:[{...parsed.app.model.steps[0],source:"evil"}]}}})
+reject(JSON.stringify({format:"norn-studio-app",version:1,app:JSON.parse('{"kind":"records","destinations":{"__proto__":"queue"}}')}))
+assert.throws(()=>importStudioApp(" ".repeat(128_001),{id:"copy",title:"Copy",space:"People",existingIds:[]}),/under 128 KB/)
+assert.throws(()=>importStudioApp(exported,{id:"../escape",title:"Copy",space:"People",existingIds:[]}))
+
+process.stdout.write("Studio app transfer checks passed for canonical record exports, finance templates, identity rebinding and rejected inputs.\n")

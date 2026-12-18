@@ -8,6 +8,7 @@ shape WorkApp
   accent: string
   space: string
   group: string
+  initialFilter: string
 
 shape Membership
   id: string
@@ -331,7 +332,7 @@ component WorkBoard
   state query = ""
   state term = ""
   state start = 0
-  state filter = "attention"
+  state requestedFilter = ""
   state last = ""
   state notice = ""
   state receipt = ""
@@ -339,6 +340,7 @@ component WorkBoard
   state forPage = ""
   state forRecord = ""
   state importing = false
+  derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
   resource board = workQueue(app.id, pin, selected, term, start, filter) as shape WorkQueue else empty()
   action refreshWork
     notice = ""
@@ -352,7 +354,7 @@ component WorkBoard
     term = ""
     last = ""
     start = 0
-    filter = "attention"
+    requestedFilter = ""
     notice = ""
     receipt = ""
     importing = false
@@ -381,7 +383,7 @@ component WorkBoard
     visit(app.id, id)
   action chooseFilter(name: string)
     last = ""
-    filter = name
+    requestedFilter = name
     term = ""
     query = ""
     start = 0
@@ -399,7 +401,7 @@ component WorkBoard
     last = ""
     query = ""
     term = ""
-    filter = "all"
+    requestedFilter = "all"
     start = 0
   action startIntake
     importing = true

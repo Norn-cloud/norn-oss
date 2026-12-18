@@ -104,7 +104,8 @@ export function definitions(f: Form, {app,dir}: Active) {
       if (!variable.initializer || !ts.isCallExpression(variable.initializer)) return []
       const type = variable.initializer.expression.getText(source)
       if (!type.startsWith("Norn.")) return []
-      const symbol = variable.name.getText(source)
+      const name = variable.name.getText(source)
+      const symbol = app.kind === "records" ? name.slice(namespaceOf(app).length + 2) : name
       return [{symbol,kind:type.slice(5),text:node.getText(source)}]
     })
   })

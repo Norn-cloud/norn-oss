@@ -120,7 +120,9 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
   const snapshot = await currentWork(send,adapters,pin)
   const entries = []
   for (const {id,title,accent,size} of snapshot.pages) {
-    const space = snapshot.designs.find(d => d.id === id)?.space ?? "Finance"
+    const design = snapshot.designs.find(d => d.id === id)
+    if (design && design.id !== design.sourceId) continue
+    const space = design?.space ?? "Finance"
     try {
       const work = await openWork(send,adapters,id,pin,{snapshot})
       const list = await work.adapter.load(work.context)
@@ -172,7 +174,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     await recordHistory(work,list,selected) : selected?.history ?? []
   const result = {
     blocks:design?.kind === "records" ? recordBlocks(design,list.records ?? [],incomplete,id) : [],
-    sampleImport:work.active.practice && page === "receivables",
+    sampleImport:work.active.practice && (design?.sourceId ?? page) === "receivables",
     title, accent, incomplete, size, start, end: start + rows.length, count: matching.length, rows,
     all: list.rows.length, waiting: list.rows.filter(row => row.attention).length,
     metrics: incomplete ? [] : list.metrics,

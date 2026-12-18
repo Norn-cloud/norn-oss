@@ -209,13 +209,21 @@ function send(path: string, init: RequestInit) {
   return fetch((preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid") + endpoint, init)
 }
 
+async function pickedText(storage: Storage, path: string, limit: number, kind: string) {
+  if (!/^app:\/tmp\/picked\/[A-Za-z0-9._-]+$/.test(path) || path.endsWith("/..") || path.endsWith("/."))
+    throw Error("Pick one " + kind + " file.")
+  const check = () => Error("Choose a smaller " + kind + " file.")
+  const info = await storage.fs.stat(path)
+  if (!info.isFile || info.size > limit) throw check()
+  const bytes = await storage.fs.readFile(path)
+  if (bytes.byteLength > limit) throw check()
+  return new TextDecoder("utf-8", {fatal:true}).decode(bytes)
+}
+
 async function importFile(storage: Storage, page: string, pin: string, path: string, contents: string, sample: boolean, approval: string) {
   if (path) {
-    if (!/^app:\/tmp\/picked\/[A-Za-z0-9._-]+$/.test(path) || path.endsWith("/..") || path.endsWith("/.") || contents || sample)
-      throw Error("Pick one CSV file")
-    const info = await storage.fs.stat(path)
-    if (!info.isFile || info.size > 262144) throw Error("Pick a CSV under 256 KB")
-    contents = new TextDecoder("utf-8", { fatal: true }).decode(await storage.fs.readFile(path))
+    if (contents || sample) throw Error("Pick one CSV file")
+    contents = await pickedText(storage,path,262144,"CSV")
   }
   return importData(send,adapters,page,pin,contents,sample,approval)
 }
@@ -243,6 +251,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (!preview && name === "connectorChange" && args.length === 5 && args.every(x => typeof x === "string"))
     return manage(send,...args as [string,string,string,string,string])
   if (operationsOrigin && !preview && exactHost() === "web") {
+    if (name === "studioAppFile" && typeof args[0] === "string")
+      return pickedText(storage,args[0],128000,"Studio app").then(text => ({text}))
     if (name === "studioLayout") return studioLayout(...args as Parameters<typeof studioLayout>)
     if (name === "studioIntent") return studioIntent(...args as Parameters<typeof studioIntent>)
     if (name === "studioView") return studioView(send,...args as [string,string,string,string])

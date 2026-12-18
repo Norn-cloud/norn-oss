@@ -1,4 +1,4 @@
-import { templateRefusal, type AppDesign } from "./blueprint.ts"
+import { modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
 import { viewMetrics } from "./record-views.ts"
 import { recordsAdapter } from "./records.ts"
 import { planPipeline } from "./pipeline.ts"
@@ -21,16 +21,37 @@ const readOptions: RequestInit = { cache: "no-store", credentials: "same-origin"
 const pageSize = 200
 const maxPages = 50
 
+function authorizedDesigns(app: AppDesign, roles: string[]) {
+  const designs = [{...app,sourceId:app.id,initialFilter:"attention"}]
+  for (const page of app.surfaces ?? []) {
+    if (page.role && !roles.includes(app.kind === "records" ? modelRole(app.id,page.role) : page.role))
+      throw Error("Page duty is no longer assigned")
+    if (page.view && !app.views?.some(v => v.key === page.view)) throw Error("Missing page view")
+    const blocks = page.blocks.map(key => {
+      const block = app.blocks?.find(b => b.key === key)
+      if (!block) throw Error("Missing page block")
+      return block
+    })
+    designs.push({...app,id:page.id,title:page.title,accent:page.accent,space:page.space,icon:page.icon,size:page.size,
+      titleField:page.titleField,summaryField:page.summaryField,blocks,sourceId:app.id,initialFilter:page.view ? "view:" + page.view : "all"})
+  }
+  return designs
+}
+
 export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   if (!record(me) || !record(me.user) || !record(me.organization) ||
       !Array.isArray(me.roles) || !me.roles.length || !Array.isArray(me.operationPages) ||
       typeof me.practice !== "boolean" || me.operationPages.length > 24) throw Error("No active workspace")
   const org = text(me.organization.id), env = text(me.environmentId)
   const actor = "user:" + text(me.studio === true && record(me.testing) ? me.testing.id : me.user.id)
-  const designs = Array.isArray(me.designs) ? me.designs as AppDesign[] : []
-  if (designs.length > 12 || (Array.isArray(me.designs) && designs.length !== me.operationPages.length))
+  const roles = me.roles.map(text).sort()
+  const sources = Array.isArray(me.designs) ? me.designs as AppDesign[] : []
+  if (sources.length > 12) throw Error("Too many installed apps")
+  const designs = sources.flatMap(app => authorizedDesigns(app,roles))
+  if (new Set(designs.map(app => app.id)).size !== designs.length || (Array.isArray(me.designs) && designs.length !== me.operationPages.length))
     throw Error("Inconsistent installation")
-  const installed: readonly WorkAdapter[] = designs.length ? designs.map((app): WorkAdapter => {
+  const installed: readonly WorkAdapter[] = designs.length ? designs.map((design): WorkAdapter => {
+    const app = {...design,id:design.sourceId}
     const base = app.kind === "records" ? recordsAdapter(app) : adapters.find(a => a.id === app.kind)
     if (!base || base.id !== app.id) throw Error("Unavailable application")
     const adapter: WorkAdapter = app.kind !== "records" && app.model.rules.length
@@ -40,9 +61,8 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
       result.metrics.push(...viewMetrics(app,result.rows,result.records ?? []))
       return result
     }} : base
-    return app.pipeline ? {...adapter,planImport:(context,source,sample) => planPipeline(app,context,source,sample)} : adapter
+    return {...adapter,id:design.id,...(app.pipeline ? {planImport:(context,source,sample) => planPipeline(app,context,source,sample)} : {})}
   }) : adapters
-  const roles = me.roles.map(text).sort()
   const assignees = roles.includes("supervisor") && Array.isArray(me.assignees) ? me.assignees.map(item => {
     if (!record(item)) throw Error("Invalid workspace member")
     return { id: "user:" + text(item.id), name: text(item.name) }

@@ -18,6 +18,8 @@ import { vocabulary, pruneVocabulary } from "./studio-vocabulary.ts"
 import { blocks } from "./studio-blocks.ts"
 import type { TestImport } from "./studio-import.ts"
 import { data } from "./studio-data.ts"
+import { reuse } from "./studio-reuse.ts"
+import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
 
 export type TestSession = {
@@ -153,8 +155,10 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const tools: StudioPanel["tools"] = []
   const tool = (id: string, label: string, count?: number) => tools.push({id,label,count:count === undefined ? "" : String(count)})
   tool("apps","Apps",project.apps.length)
+  tool("transfer","Reuse app")
   if (app) {
     tool("page","Page")
+    tool("surfaces","Shared pages",app.surfaces?.length ?? 0)
     if (records) {
       tool("blocks","Page blocks",app.blocks?.length ?? 0)
       tool("views","Saved views",app.views?.length ?? 0)
@@ -185,8 +189,9 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const ctx = {editor,dir,people:members,project}
   if (section === "releases") releases(f,ctx,host)
   else if (section === "test") preview(f,ctx,host)
+  else if (section === "transfer") reuse(f,ctx,app)
   else if (app && section !== "apps") {
-    const forms = {page,blocks,views,vocabulary,scenarios,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,source:definitions}
+    const forms = {page,surfaces,blocks,views,vocabulary,scenarios,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,source:definitions}
     const show = forms[section as keyof typeof forms]
     const selected = {...ctx,app}
     if (section === "data") data(f,selected,test.import)

@@ -48,7 +48,7 @@ function conditionRule(rule: AppRule, fields: AppField[], source: string) {
   const expressions = comparisons.map(comparison => checkedComparison(comparison, fields, source))
   return rule.combine === "any" ? any(expressions) : all(expressions)
 }
-function ruleViolation(rule: AppRule, fields: AppField[], record: boolean) {
+function ruleViolation(prefix: string, rule: AppRule, fields: AppField[], record: boolean) {
   const source = record ? "ctx.record" : "ctx.input"
   const enabled = all((rule.when ?? []).map(comparison => checkedComparison(comparison, fields, source)))
   let violated: string
@@ -60,20 +60,20 @@ function ruleViolation(rule: AppRule, fields: AppField[], record: boolean) {
     ].map(person => `ctx.actor.id === ${person}`)
     violated = any(checks)
   }
-  return `Norn.refuseIf((${enabled}) && (${violated}), ${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule)`
+  return `Norn.refuseIf((${enabled}) && (${violated}), ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule)`
 }
 
-function actionRules(model: RecordModel, action: "create" | "edit" | AppStep["key"], record: boolean) {
+function actionRules(prefix: string, model: RecordModel, action: "create" | "edit" | AppStep["key"], record: boolean) {
   const applicable = model.rules.filter(rule => rule.on === "all" || rule.on === action)
-  return applicable.map(rule => ruleViolation(rule, model.fields, record))
+  return applicable.map(rule => ruleViolation(prefix, rule, model.fields, record))
 }
 
-function requiredChecks(fields: AppField[]) {
+function requiredChecks(prefix: string, fields: AppField[]) {
   return fields.filter(field => field.required && field.kind === "text")
-    .map(field => `Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.${field.key})), 0), MissingField)`)
+    .map(field => `Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.${field.key})), 0), ${prefix}MissingField)`)
 }
 
-function grants(app: AppDesign) {
+function grants(prefix: string, app: AppDesign) {
   const model = app.model
   const entries = model.roles.flatMap(role => {
     const actions = [
@@ -81,13 +81,13 @@ function grants(app: AppDesign) {
       ...(role.edit ? ["edit"] : []),
       ...model.steps.filter(step => step.role === role.key).map(step => step.key),
     ]
-    return actions.length ? `${quote(modelRole(app.id, role.key))}: [${actions.join(", ")}]` : null
+    return actions.length ? `${quote(modelRole(app.id, role.key))}: [${actions.map(key => prefix + key).join(", ")}]` : null
   })
   const roles = model.roles.map(role => quote(modelRole(app.id, role.key)))
   return { entries: entries.filter((entry): entry is string => entry !== null), roles }
 }
 
-const eventDefinition = `export const StepEvent = Norn.object(domain, {
+const eventDefinition = (prefix: string) => `export const ${prefix}StepEvent = Norn.object(${prefix}domain, {
   name: "StepEvent",
   implements: ["work.StepExecution"],
   properties: {
@@ -100,16 +100,27 @@ const eventDefinition = `export const StepEvent = Norn.object(domain, {
     actor_id: T.text({ maxBytes: 256 }),
     occurred_at: T.instant(),
   },
-  links: { record: T.link(Record, "one") },
+  links: { record: T.link(${prefix}Record, "one") },
   unique: [["record_ref", "revision"]],
 })
 
 `
 
 export function modelSource(app: AppDesign): string {
+  return modelProgram([app])
+}
+
+export function modelProgram(apps: AppDesign[]): string {
+  return `import { E, Norn, T } from "@norn/authoring/v2"
+
+${[...apps].sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0).map(modelDeclarations).join("\n")}`
+}
+
+function modelDeclarations(app: AppDesign) {
   checkModel(app)
   const { id, model } = app
   const namespace = modelNamespace(id)
+  const prefix = namespace + "__"
   const titleField = model.fields.find(field => field.key === app.titleField && field.kind === "text") ??
     model.fields.find(field => field.kind === "text")
   const catalogLabel = (source: string) => titleField ? `${source}.${titleField.key}` : `${source}.reference`
@@ -119,7 +130,7 @@ export function modelSource(app: AppDesign): string {
     ...model.fields.filter(field => field.required && field.kind === "text")
       .map(field => `require_${field.key}: row => ${present(field,"row")}`),
   ]
-  const { entries, roles } = grants(app)
+  const { entries, roles } = grants(prefix, app)
   const log = (key:string,label:string,to:string) => {
     if (!app.history) return ""
     const creating = key === "create"
@@ -130,36 +141,36 @@ export function modelSource(app: AppDesign): string {
       from_stage: ${creating ? '""' : "ctx.record.stage"}, to_stage: ${quote(to)}, actor_id: ctx.actor.id, occurred_at: ctx.now,
     }`
   }
-  const events = app.history ? "\n  produces: { event: StepEvent }," : ""
+  const events = app.history ? `\n  produces: { event: ${prefix}StepEvent },` : ""
   const writes = (selected: AppField[]) => selected.map(field => `${field.key}: ctx.input.${field.key}`)
-  const declarations = model.rules.map(rule => `export const ${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule = Norn.refusal(domain, { code: ${quote(rule.key)}, status: "precondition" })`)
-  const createRefusals = actionRules(model, "create", false)
+  const declarations = model.rules.map(rule => `export const ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule = Norn.refusal(${prefix}domain, { code: ${quote(rule.key)}, status: "precondition" })`)
+  const createRefusals = actionRules(prefix,model, "create", false)
   const editRefusals = [
-    `Norn.refuseIf(ctx.record.revision !== ctx.input.previous, StaleRevision)`,
-    `Norn.refuseIf(ctx.record.stage !== ${quote(model.initial)}, EditLocked)`,
-    `Norn.refuseIf(ctx.record.revision >= 2000000000, RevisionExhausted)`,
-    ...requiredChecks(model.fields),
-    ...actionRules(model, "edit", false),
+    `Norn.refuseIf(ctx.record.revision !== ctx.input.previous, ${prefix}StaleRevision)`,
+    `Norn.refuseIf(ctx.record.stage !== ${quote(model.initial)}, ${prefix}EditLocked)`,
+    `Norn.refuseIf(ctx.record.revision >= 2000000000, ${prefix}RevisionExhausted)`,
+    ...requiredChecks(prefix,model.fields),
+    ...actionRules(prefix,model, "edit", false),
   ]
   const createDecisions = [
-    ...requiredChecks(model.fields),
+    ...requiredChecks(prefix,model.fields),
     ...createRefusals,
   ]
   const stepActions = model.steps.map(step => {
     const refusals = [
-      `Norn.refuseIf(ctx.record.revision !== ctx.input.previous, StaleRevision)`,
-      `Norn.refuseIf(ctx.record.stage !== ${quote(step.from)}, WrongStage)`,
-      `Norn.refuseIf(ctx.record.revision >= 2000000000, RevisionExhausted)`,
-      ...(step.independent ? [`Norn.refuseIf(E.or(ctx.actor.id === ctx.record.created_by, ctx.actor.id === ctx.record.updated_by), IndependentStep)`] : []),
-      ...(step.when?.length ? [`Norn.refuseIf(!(${all(step.when.map(comparison => checkedComparison(comparison, model.fields, "ctx.record")))}), RouteCondition)`] : []),
-      ...actionRules(model, step.key, true),
+      `Norn.refuseIf(ctx.record.revision !== ctx.input.previous, ${prefix}StaleRevision)`,
+      `Norn.refuseIf(ctx.record.stage !== ${quote(step.from)}, ${prefix}WrongStage)`,
+      `Norn.refuseIf(ctx.record.revision >= 2000000000, ${prefix}RevisionExhausted)`,
+      ...(step.independent ? [`Norn.refuseIf(E.or(ctx.actor.id === ctx.record.created_by, ctx.actor.id === ctx.record.updated_by), ${prefix}IndependentStep)`] : []),
+      ...(step.when?.length ? [`Norn.refuseIf(!(${all(step.when.map(comparison => checkedComparison(comparison, model.fields, "ctx.record")))}), ${prefix}RouteCondition)`] : []),
+      ...actionRules(prefix,model, step.key, true),
     ]
-    return `export const ${step.key} = Norn.action(domain, {
+    return `export const ${prefix}${step.key} = Norn.action(${prefix}domain, {
   id: ${quote(step.key)},
   access: ${quote(namespace + ".permissions")},
-  pins: { record: Record },${events}
+  pins: { record: ${prefix}Record },${events}
   input: { previous: T.int({ lo: 1, hi: 2000000000 }) },
-  refusal: [StaleRevision, WrongStage, RevisionExhausted${step.independent ? ", IndependentStep" : ""}${step.when?.length ? ", RouteCondition" : ""}${model.rules.filter(rule => rule.on === "all" || rule.on === step.key).map(rule => `, ${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule`).join("")}],
+  refusal: [${prefix}StaleRevision, ${prefix}WrongStage, ${prefix}RevisionExhausted${step.independent ? `, ${prefix}IndependentStep` : ""}${step.when?.length ? `, ${prefix}RouteCondition` : ""}${model.rules.filter(rule => rule.on === "all" || rule.on === step.key).map(rule => `, ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule`).join("")}],
   decide: ctx => ({
     refuse: [${refusals.join(",\n      ")}],
     write: { record: { stage: ${quote(step.to)}, revision: ctx.record.revision + 1, updated_by: ctx.actor.id, updated_at: ctx.now }${log(step.key,step.label,step.to)} },
@@ -167,25 +178,23 @@ export function modelSource(app: AppDesign): string {
 })`
   })
   const ruleDecls = declarations.length ? declarations.join("\n") + "\n" : ""
-  return `import { E, Norn, T } from "@norn/authoring/v2"
-
-export const domain = Norn.domain({
+  return `export const ${prefix}domain = Norn.domain({
   namespace: ${quote(namespace)},
   version: "1.0.0",
   scope: ["org", "environment"],
   access: ${quote(namespace + ".reader")},
 })
 
-export const reader = Norn.access(domain, { id: "reader", roles: [${roles.join(", ")}] })
-${ruleDecls}export const StaleRevision = Norn.refusal(domain, { code: "stale_revision", status: "conflict" })
-export const WrongStage = Norn.refusal(domain, { code: "wrong_stage", status: "precondition" })
-export const EditLocked = Norn.refusal(domain, { code: "edit_locked", status: "precondition" })
-export const RevisionExhausted = Norn.refusal(domain, { code: "revision_exhausted", status: "conflict" })
-export const IndependentStep = Norn.refusal(domain, { code: "independent_step", status: "permission" })
-export const MissingField = Norn.refusal(domain, { code: "missing_field", status: "invalid" })
-export const RouteCondition = Norn.refusal(domain, { code: "route_condition", status: "precondition" })
+export const ${prefix}reader = Norn.access(${prefix}domain, { id: "reader", roles: [${roles.join(", ")}] })
+${ruleDecls}export const ${prefix}StaleRevision = Norn.refusal(${prefix}domain, { code: "stale_revision", status: "conflict" })
+export const ${prefix}WrongStage = Norn.refusal(${prefix}domain, { code: "wrong_stage", status: "precondition" })
+export const ${prefix}EditLocked = Norn.refusal(${prefix}domain, { code: "edit_locked", status: "precondition" })
+export const ${prefix}RevisionExhausted = Norn.refusal(${prefix}domain, { code: "revision_exhausted", status: "conflict" })
+export const ${prefix}IndependentStep = Norn.refusal(${prefix}domain, { code: "independent_step", status: "permission" })
+export const ${prefix}MissingField = Norn.refusal(${prefix}domain, { code: "missing_field", status: "invalid" })
+export const ${prefix}RouteCondition = Norn.refusal(${prefix}domain, { code: "route_condition", status: "precondition" })
 
-export const Record = Norn.object(domain, {
+export const ${prefix}Record = Norn.object(${prefix}domain, {
   name: "Record",
   implements: ["canon.Catalog"],
   properties: {
@@ -195,12 +204,12 @@ export const Record = Norn.object(domain, {
   invariants: { ${invariants.join(", ")} },
 })
 
-${app.history ? eventDefinition : ""}export const create = Norn.action(domain, {
+${app.history ? eventDefinition(prefix) : ""}export const ${prefix}create = Norn.action(${prefix}domain, {
   id: "create",
   access: ${quote(namespace + ".permissions")},
-  produces: { record: Record${app.history ? ", event: StepEvent" : ""} },
+  produces: { record: ${prefix}Record${app.history ? `, event: ${prefix}StepEvent` : ""} },
   input: { reference: T.text({ maxBytes: 120 }), ${model.fields.map(field => `${field.key}: ${fieldType(field)}`).join(", ")} },
-  refusal: [MissingField${model.rules.filter(rule => rule.on === "all" || rule.on === "create").map(rule => `, ${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule`).join("")}],
+  refusal: [${prefix}MissingField${model.rules.filter(rule => rule.on === "all" || rule.on === "create").map(rule => `, ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule`).join("")}],
   decide: ctx => ({
     refuse: [${createDecisions.join(",\n      ")}],
     write: { record: {
@@ -212,12 +221,12 @@ ${app.history ? eventDefinition : ""}export const create = Norn.action(domain, {
   }),
 })
 
-export const edit = Norn.action(domain, {
+export const ${prefix}edit = Norn.action(${prefix}domain, {
   id: "edit",
   access: ${quote(namespace + ".permissions")},
-  pins: { record: Record },${events}
+  pins: { record: ${prefix}Record },${events}
   input: { previous: T.int({ lo: 1, hi: 2000000000 }), ${model.fields.map(field => `${field.key}: ${fieldType(field)}`).join(", ")} },
-  refusal: [StaleRevision, EditLocked, RevisionExhausted, MissingField${model.rules.filter(rule => rule.on === "all" || rule.on === "edit").map(rule => `, ${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule`).join("")}],
+  refusal: [${prefix}StaleRevision, ${prefix}EditLocked, ${prefix}RevisionExhausted, ${prefix}MissingField${model.rules.filter(rule => rule.on === "all" || rule.on === "edit").map(rule => `, ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule`).join("")}],
   decide: ctx => ({
     refuse: [${editRefusals.join(",\n      ")}],
     write: { record: { ${writes(model.fields).join(", ")}, label: ${catalogLabel("ctx.input")}, revision: ctx.record.revision + 1, updated_by: ctx.actor.id, updated_at: ctx.now }${log("edit","Edited",model.initial)} },
@@ -226,7 +235,7 @@ export const edit = Norn.action(domain, {
 
 ${stepActions.join("\n\n")}
 
-export const permissions = Norn.access(domain, {
+export const ${prefix}permissions = Norn.access(${prefix}domain, {
   id: "permissions",
   grants: {
     ${entries.join(",\n    ")},

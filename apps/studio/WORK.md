@@ -37,6 +37,22 @@ L-18,Carmen,0
 9. In a second browser session choose **Sam** and **New company**. Import the same rows into **Leave requests**. Submit the eight-day request. Sam cannot approve it. As Kim, use **My work** to send it back. As Sam, refresh and resubmit. As Kim, approve. Submit and approve the twelve-day request through the other route. The record history shows the handoff and approved days sum to 20.
 10. As Alex, add a required text field, then review the change. The existing records have no value for it. Inspect the refusal, remove that field from the draft and refresh Work to confirm the published records are intact.
 
+## Give another team a page over the same records
+
+In **Leave requests**, choose **Apps → Shared pages**. Create **Extended leave review** in **Approvals** for the **Senior reviewer** duty. Choose **Extended leave** as the starting saved view. Choose the title, summary and page blocks for this team, then save and review the release.
+
+In Work, submit a 14-day request as Sam. As Kim, open **Approvals → Extended leave review** and approve it. Refresh Sam’s original request to see the same revision, action and history. **My work** lists a task once regardless of how many pages show the record.
+
+The extra page uses the source app’s definitions and actions. Its audience only controls who receives that page. It grants no read or write permission. A starting view is a filter that someone can clear. To restrict an action, change the duty or the rule on the source.
+
+## Start an independent app from a design
+
+Choose **Apps → Reuse app**. Choose **Duplicate app** for another record app in this workspace, or **Export design** and **Save app file** to reuse a design elsewhere. Read the file before sharing it. Labels, conditions, descriptions and mapping constants may contain private information.
+
+In a destination workspace, choose **Reuse app → Import design**. Choose a UTF-8 Studio file of up to 128 KB or paste the JSON. Choose a new name, address and space. Run **Check design**, then **Import app**. A finance template uses its original address, `receivables` or `cash-count`, and appears at most once in a workspace.
+
+The draft includes the model, duties, rules, workflow, page layout, views, vocabulary and mappings. It omits records, people, grants, test inputs, scenarios and shared pages. Assign duties, test the draft and review a release before use. A new record app gets its own namespace. A reference such as `T-1` can exist in two apps independently.
+
 ## Configure the finance templates in Studio
 
 Choose **Apps** and install **Receivables** and **Cash count**. Give Sam Collector and Cashier and give Kim Reviewer and Supervisor. The templates supply the object definitions, required evidence, independent decisions, blind counting and protected values. Studio can add amount limits, map incoming data, change record destinations and assign existing people and groups.

@@ -35,7 +35,7 @@ export const BindingCatalog = Norn.object(studio, {
           E.fold(operation.surfaces, true, (local, surface) => local && surface === "preview")
         : true)),
     signed_in_interactions: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
-      ok && (op.name === "studioView" || op.name === "studioEdit" || op.name === "trySample" ||
+      ok && (op.name === "studioAppFile" || op.name === "studioView" || op.name === "studioEdit" || op.name === "trySample" ||
         op.name === "workInbox" || op.name === "workQueue" || op.name === "checkStep" || op.name === "inspectImport" ||
         op.name === "recordImport" || op.name === "submitStep" || op.name === "showProtected"
         ? E.eq(E.len(op.surfaces), 1) && E.fold(op.surfaces, true, (web, surface) => web && surface === "web") &&

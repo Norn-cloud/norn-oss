@@ -85,7 +85,22 @@ export type PageBlock = {
 
 export type ScenarioAction = { action: string; user: string; expect: string; values: Record<string,string> }
 
+export type SharedPage = {
+  id: string
+  title: string
+  space: string
+  accent: WorkPage["accent"]
+  icon: string
+  size: number
+  role: string
+  view: string
+  titleField: string
+  summaryField: string
+  blocks: string[]
+}
+
 export type AppDesign = {
+  surfaces?: SharedPage[]
   history?: boolean
   icon?: string
   blocks?: PageBlock[]

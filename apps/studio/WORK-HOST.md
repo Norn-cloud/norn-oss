@@ -1,5 +1,9 @@
 # Work host and qualification
 
+Studio checks each shared page against the source app’s action signatures. Authorization comes from the signed-in person’s existing duties. The host includes only eligible pages in that person’s workspace. The inbox enumerates source apps once. A saved view can be cleared, so do not use a filter to protect rows.
+
+Multiple authored record apps are compiled in one typed module. Each declares its own domain, duties and actions. Shared interfaces occur once in the compiled definition set. An exported design contains declarative settings. Import accepts no executable source or access grants and always enters the private draft.
+
 The loopback host runs one durable native Norn cell per configured workspace. Each cell is bound to the identity provider, organization, environment and practice setting. The sample launcher offers three fictional people. Alex builds apps in a fresh workspace. Sam and Kim have fixed duties in separate finance samples. Anyone who can reach the sample can choose any of them. Keep sample and hosted data separate.
 
 ## Account contract

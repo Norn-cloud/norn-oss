@@ -9,7 +9,7 @@ const dir = join(import.meta.dir,"../exact")
 test("all Exact host bindings receive native Norn admission and round trip", () => {
   const result = admitBindings(dir)
   expect(result.projection).toEqual(hostBindings)
-  expect(result.projection.length).toBe(41)
+  expect(result.projection.length).toBe(42)
   expect(result.projection.some(binding => binding.name === "signIn")).toBe(false)
   expect(result.projection.map(binding => binding.id)).toHaveLength(new Set(result.projection.map(binding => binding.id)).size)
   expect(new Set(result.projection.flatMap(binding => binding.surfaces))).toEqual(new Set(["preview","web","native"]))
@@ -39,6 +39,9 @@ test("web-only server operations and typed argument positions fail closed", () =
   expect(assertHostBinding(projection,"studioLayout",[{},[],"active"],false,"web").effect).toBe("local")
   expect(assertHostBinding(projection,"studioIntent",["rules","en","Test",[],[],[]],false,"web").effect).toBe("local")
   expect(() => assertHostBinding(projection,"studioIntent",["rules","en","Test",[],[]],false,"web")).toThrow("Norn denied")
+  expect(assertHostBinding(projection,"studioAppFile",["app:/tmp/picked/design.json"],false,"web").effect).toBe("read")
+  expect(() => assertHostBinding(projection,"studioAppFile",["app:/tmp/picked/design.json"],true,"web")).toThrow("Norn denied")
+  expect(() => assertHostBinding(projection,"studioAppFile",["app:/tmp/picked/design.json"],false,"native")).toThrow("Norn denied")
   expect(assertHostBinding(projection,"studioView",["pin","app","model","name"],false,"web").effect).toBe("read")
   const edit = ["pin","app","model","name","stamp",{ command:"save", values:[] }]
   expect(assertHostBinding(projection,"studioEdit",edit,false,"web").effect).toBe("action")

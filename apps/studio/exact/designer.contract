@@ -1,6 +1,6 @@
 use WorkspaceFrame, WorkspaceViews, Choice, vizColor, Well from "./registry.contract"
 
-use StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioField, IntentLine from "./intent.contract"
+use StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioField, IntentLine, StudioText from "./intent.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph from "./flow.contract"
 use EvidenceMap, ReviewSource, ReviewReading, ReviewReadings, ReviewSearch from "./review.contract"
@@ -328,8 +328,16 @@ component Designer
                   if panel.notes.length > 0
                     column class=Well padding=16 gap=8
                       text panel.notes.join("\n") font=(panel.section == "source" ? "type.mono" : "type.row") overflow-wrap="anywhere" white-space="pre-wrap" color="ink.primary"
-                  for field in displayed key=field.key
-                    StudioField(field=field, changeValue=changeValue, busy=busy)
+                  match first(displayed.filter(v => v.key == "importText"))
+                    case some(pickedField)
+                      ImportApp(field=pickedField, changeValue=changeValue, busy=busy)
+                    case none
+                      view height=0
+                  for field in displayed.filter(v => v.key != "importText") key=field.key
+                    if field.key == "exportText"
+                      ExportApp(body=field.value, app=panel.app, busy=busy)
+                    else
+                      StudioField(field=field, changeValue=changeValue, busy=busy)
                   row flex-wrap="wrap" gap=9 align-items="center"
                     for ctl in actions key=ctl.id
                       button class=StudioPress press=run(ctl.id) disabled=(busy or (hasIntent and !current(sentence))) background-color=(ctl.tone == "primary" ? "action.fill" : "surface.island")
@@ -338,6 +346,61 @@ component Designer
                     if edited.length > 0
                       button class=StudioLink press=reset disabled=busy
                         text "Reset form" color="ink.muted"
+
+shape AppFile
+  text: string
+
+component ImportApp
+  props
+    field: StudioInput
+    changeValue: action
+    busy: bool
+  mutation file as shape AppFile then loaded
+  action pick(files: Picked[])
+    match files.at(0)
+      case some(selected)
+        changeValue(field.index, "")
+        send file = studioAppFile(selected.path)
+      case none
+        file = none
+  action loaded
+    match file
+      case some(data)
+        changeValue(field.index, data.text)
+      case none
+        changeValue(field.index, "")
+  view
+    column gap=9 min-width=0
+      input type="file" id="design-file" change=pick disabled=(busy or pending(file)) aria-label="Choose a Studio app file" min-width=0 max-width="100%"
+      if failed(file)
+        text "Choose a UTF-8 Studio app file up to 128 KB or paste the design." color="ink.rose" role="alert" font="type.row"
+      StudioField(field=field, changeValue=changeValue, busy=(busy or pending(file)))
+
+component ExportApp
+  props
+    body: string
+    app: string
+    busy: bool
+  state status = ""
+  action download
+    saveFile("save-design", text=body, suggestedName=(app + ".norn-app.json"))
+  action copy
+    copyText(body)
+  action saved(name: string)
+    status = "Saved " + name
+  action cancelled
+    status = "Save cancelled"
+  view
+    column gap=12 min-width=0
+      input id="save-design" display="none" change=saved cancel=cancelled
+      row gap=9 flex-wrap="wrap"
+        button class=StudioPress press=download disabled=busy background-color="action.fill" color="action.text"
+          text "Save app file"
+        button class=StudioPress press=copy disabled=busy
+          text "Copy design"
+      if status != ""
+        text status font="type.row" role="status" overflow-wrap="anywhere"
+      textarea class=StudioText rows=13 value=body readonly=true aria-label="Studio app design" font="type.mono"
 
 component MappingReview
   props

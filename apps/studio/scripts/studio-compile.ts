@@ -2,13 +2,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Norn } from "@norn/authoring/v2"
-import { type AppDesign, type Blueprint } from "../exact/blueprint.ts"
+import { type AppDesign, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
 import { recordPage, recordsAdapter } from "../exact/records.ts"
 import { interaction, workQueue, type WorkPage } from "../exact/work-pages.ts"
 import { applyTemplateRules, templateCondition } from "./studio-template-limits.ts"
-import { modelSource } from "./model-source.ts"
+import { modelProgram, modelSource } from "./model-source.ts"
 import { hash, type load } from "./screen-admission.ts"
-import { checkBlueprint, namespaceOf, pack, type Person, type LiveVersion } from "./studio-project.ts"
+import { checkBlueprint, namespaceOf, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
 import { admitPage, declaredPage, modules } from "./work-admission.ts"
 
 export type DefinitionsPlan = {
@@ -33,17 +33,19 @@ export function pageActions(dir: string, app: AppDesign) {
     Object.hasOwn(app.destinations,action) ? app.destinations[action]! : after))
 }
 
-function pageFor(dir: string, app: AppDesign, artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
+function pagesFor(dir: string, app: AppDesign, artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
   const adapter = app.kind === "records" ? recordsAdapter(app) : pack(app.kind)
   const name = app.kind === "records" ? "Record" : modules[app.kind]!.source
   const actions = pageActions(dir,app)
   if (Object.keys(app.destinations).some(key => !actions.some(a => a.action === key)))
     throw Error("Remove an action destination that no longer exists.")
-  const { id,title,accent,size } = app
-  const page = Norn.page({ id,title,accent,source:{kind:"object",objectType:`${adapter.namespace}.${name}` as const},
-    view:[workQueue(size),...actions] })
-  return admitPage(dir,adapter,{ id:page.id, title:page.title, accent:page.accent, size, source:page.source, actions },
-    artifacts,receipt).projection
+  function project({id,title,accent,size}: AppDesign | SharedPage) {
+    const page = Norn.page({ id,title,accent,source:{kind:"object",objectType:`${adapter.namespace}.${name}` as const},
+      view:[workQueue(size),...actions] })
+    return admitPage(dir,{...adapter,id},{ id:page.id, title:page.title, accent:page.accent, size, source:page.source, actions },
+      artifacts,receipt).projection
+  }
+  return [project(app),...(app.surfaces ?? []).map(project)]
 }
 
 export type InstalledCatalog = {
@@ -53,10 +55,10 @@ export type InstalledCatalog = {
 }
 
 export function installedPages(dir: string, release: LiveVersion, catalog: InstalledCatalog) {
-  return release.blueprint.apps.map(app => {
+  return release.blueprint.apps.flatMap(app => {
     const page = release.pages.find(p => p.id === app.id)
     if (!page) throw Error("Installed app missing its checked page.")
-    return pageFor(dir,app,catalog.artifacts,page.definition)
+    return pagesFor(dir,app,catalog.artifacts,page.definition)
   })
 }
 
@@ -69,9 +71,10 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
   const binary = Bun.which("norn") ?? missingCompiler()
   const staging = mkdtempSync(join(tmpdir(),"norn-draft-"))
   try {
-    for (const app of project.apps) {
-      writeFileSync(join(staging,namespaceOf(app) + ".norn.ts"),typedSource(dir,app),{ flag:"wx",mode:0o600 })
-    }
+    const records = project.apps.filter(app => app.kind === "records")
+    const write = (name:string,body:string) => writeFileSync(join(staging,name + ".norn.ts"),body,{flag:"wx",mode:0o600})
+    if (records.length) write("records",modelProgram(records))
+    for (const app of project.apps) if (app.kind !== "records") write(namespaceOf(app),typedSource(dir,app))
     function run(...args: string[]) {
       const result = Bun.spawnSync([binary,...args,"--org",target.id,"--env",target.environmentId],
         {timeout:20_000,cwd:staging})
@@ -91,7 +94,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     if (check.admitted !== true || !/^[a-f0-9]{64}$/.test(check.receiptSha256))
       throw Error("The native checker refused this definition set.")
     const receipt = String(check.receiptSha256)
-    const pages = project.apps.map(app => pageFor(dir,app,definitions,receipt))
+    const pages = project.apps.flatMap(app => pagesFor(dir,app,definitions,receipt))
     return { artifacts, receipt, pages, report:check }
   } finally { rmSync(staging,{recursive:true,force:true}) }
 }
@@ -124,10 +127,21 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
   if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of apps in Work.")
   for (const app of draft.apps) {
     const before = old.get(app.id)
+    for (const page of app.surfaces ?? []) {
+      const current = before?.surfaces?.find(p => p.id === page.id)
+      if (!current || hash(current) !== hash(page)) {
+        const duty = page.role ? rolesOf(app).find(role => role.key === page.role)!.label : "all assigned people"
+        const view = app.views?.find(v => v.key === page.view)
+        add((current ? "Update " : "Add ") + text(page.title) + " in " + text(page.space) + " for " + text(duty) +
+          " · Shares " + text(app.title) + " records and actions" + (view ? " · Opens " + text(view.label) : ""))
+      }
+    }
+    for (const page of before?.surfaces ?? []) if (!app.surfaces?.some(p => p.id === page.id))
+      add("Remove the " + text(page.title) + " page and keep " + text(app.title) + " records and access.")
     if (!before) {
       add("Install " + text(app.title) + " in " + text(app.space))
       if (app.kind === "records") {
-        add(app.model.fields.length + " fields · " + app.model.rules.length + " rules · " + app.model.steps.length + " workflow steps · " + (app.views?.length ?? 0) + " saved views")
+        add(app.model.fields.length + " fields · " + app.model.rules.length + " rules · " + app.model.steps.length + " workflow steps · " + (app.views?.length ?? 0) + (app.views?.length === 1 ? " saved view" : " saved views"))
       } else {
         for (const rule of app.model.rules) add("Add rule " + text(rule.label,48) + " (" + templateCondition(app,rule) + ").")
       }

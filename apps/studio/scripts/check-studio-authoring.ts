@@ -80,19 +80,19 @@ async function login(host: Host, id: string) {
     return submit(review,"publish")
   }
   const queue = async (id="",app="expenses",filter="all") => loadQueue(send,adapters,app,(await profile()).workPin,id,"",0,filter)
-  async function act(id: string,key: string,values: Record<string,string> = {},refusal = "") {
+  async function act(id: string,key: string,values: Record<string,string> = {},refusal = "",app = "expenses") {
     const {workPin} = await profile()
-    const {offers,stamp} = await queue(id)
+    const {offers,stamp} = await queue(id,app)
     assert(offers.some(o => o.id === key),"Unavailable " + key + " · " + offers.map(o => o.id).join())
     const input = {value:"",answers:Object.entries(values).map(([key,value]) => ({key,value}))}
-    const preview = await prepareStep(send,adapters,"expenses",workPin,id,key,input,stamp)
+    const preview = await prepareStep(send,adapters,app,workPin,id,key,input,stamp)
     if (refusal) {
       assert.equal(preview.status,"refused",preview.message)
       assert(preview.message.includes(refusal),preview.message)
       return ""
     }
     assert.equal(preview.status,"ready",preview.message)
-    const answer = await submitStep(send,adapters,"expenses",workPin,id,key,input,preview.proof)
+    const answer = await submitStep(send,adapters,app,workPin,id,key,input,preview.proof)
     assert.equal(answer.status,"confirmed",answer.message)
     assert.match(answer.receipt,/^sha256:[0-9a-f]{64}$/)
     return answer.receipt
@@ -140,6 +140,12 @@ async function setup(host: Host) {
     await alex.run("people","+","save",{user:"sam",role:roles[0]},app)
     await alex.run("people","+","save",{user:"kim",role:roles[1]},app)
   }
+  await alex.run("surfaces","+","save",{
+    id:"expense-review",title:"Expense review",space:"Finance review",accent:"violet",icon:"checkmark",size:"8",
+    role:"reviewer",view:"large",titleField:"name",summaryField:"amount",
+  })
+  const shared = await alex.get("surfaces","expense-review")
+  assert.equal(shared.heading,"Edit shared page")
   const orders = [csvHeader,sampleOrder,sampleReport,sampleControl].join("\n")
   const orderLimit = {key:"order_limit",label:"Request a larger order limit",on:"open_receivable",operator:"le",value:"1200.00"}
   const floatLimit = {key:"float_limit",label:"Use a float of 500 or less",on:"open_shift",operator:"le",value:"500.00"}
@@ -166,23 +172,43 @@ async function setup(host: Host) {
   assert(scenario.lines.some(line => line.includes("approve as kim")))
   await alex.run("scenarios","+create","save",{user:"kim",expect:"denied",in_name:"Denied",in_amount:"12"})
   assert((await alex.run("scenarios","@","run")).lines.at(-1)?.includes("permission denied"))
+  const design=(await alex.get("transfer","export")).fields.find(f=>f.key==="exportText")!.value
+  for (const privateKey of ["scenario","sampleCsv","surfaces","assignments","expense-review"]) assert(!design.includes(privateKey))
+  const copy={title:"Travel",id:"travel",space:"Finance",importText:design}
+  await assert.rejects(alex.run("transfer","import","import",{...copy,importText:"{}"}),/unsupported or missing property/)
+  assert((await alex.run("transfer","import","run",copy)).lines.some(line=>line.includes("Unassigned duties")))
+  assert.equal((await alex.get("apps")).apps.length,3)
+  await alex.run("transfer","import","import",copy)
+  assert((await alex.get("people","+","travel")).notes.some(line=>line.includes("No effective assignee")))
+  await alex.run("people","+","save",{user:"sam",role:"editor"},"travel")
   await alex.run("test","sam","test")
   assert.equal((await alex.profile()).testing,"SAM")
   assert.equal((await sam.profile()).workApps.length,0)
-  await alex.act("","create-record",{reference:"T-1",name:"Test",amount:"250"})
+  const copied = await alex.act("","create-record",{reference:"T-1",name:"Separate",amount:"30"},"","travel")
+  assert.equal((await alex.queue()).all,0)
+  assert.equal((await alex.queue("T-1","travel")).detail[0]?.title,"Separate")
+  const original = await alex.act("","create-record",{reference:"T-1",name:"Test",amount:"250"})
+  assert.notEqual(copied,original)
+  assert.equal((await alex.queue("T-1","travel")).detail[0]?.title,"Separate")
   await alex.act("T-1","submit")
   await alex.run("test","kim","switch")
   assert.equal((await alex.profile()).testing,"KIM")
   await alex.act("T-1","approve")
   assert.equal((await alex.queue()).blocks[0]?.value,"250")
   assert.equal((await alex.queue("","expenses","view:large")).count,1)
+  await assert.rejects(alex.queue("T-1","travel"),/Application unavailable/)
   await alex.run("test","kim","stop")
+  await alex.run("apps","travel","remove")
   assert.equal((await alex.profile()).testing,"")
   await alex.release()
   assert.equal((await alex.profile()).workApps.length,0)
   assert.equal((await sam.profile()).workApps.length,3)
   assert.equal((await sam.profile()).workHome,"@inbox")
-  assert.deepEqual(Object.keys((await sam.profile()).workApps[0]!).sort(),["accent","group","id","space","title"])
+  assert.deepEqual(Object.keys((await sam.profile()).workApps[0]!).sort(),["accent","group","id","initialFilter","space","title"])
+  const samMe = await (await sam.send("/api/me",{})).json() as {designs:{id:string;surfaces?:{id:string}[]}[];operationPages:{id:string}[]}
+  assert.equal(samMe.designs.find(app=>app.id==="expenses")?.surfaces?.length,0,"the expense review page is absent without its duty")
+  assert(!samMe.operationPages.some(page=>page.id==="expense-review"),"an unassigned person cannot use the page through the host")
+  await assert.rejects(loadQueue(sam.send,adapters,"expense-review",(await sam.profile()).workPin,"","",0,"all"),/Application unavailable/)
   assert.equal((await sam.queue()).all,0)
   assert((await jo.get("apps")).stale)
   const outdated = await jo.get("releases","@")
@@ -198,6 +224,10 @@ async function setup(host: Host) {
   await jo.run("releases","@","discard",{discard:"confirm"})
   assert.equal((await jo.get("apps")).apps.length,3)
   const kim = await login(host,"kim")
+  const kimMe = await (await kim.send("/api/me",{})).json() as {designs:{id:string;surfaces?:{id:string}[]}[];operationPages:{id:string;title:string}[]}
+  assert.deepEqual(kimMe.designs.find(app=>app.id==="expenses")?.surfaces?.map(page=>page.id),["expense-review"])
+  assert.equal(kimMe.operationPages.find(page=>page.id==="expense-review")?.title,"Expense review")
+  assert.deepEqual((await kim.profile()).workApps.filter(page=>page.id==="expense-review").map(page=>page.initialFilter),["view:large"])
   const pat = await login(host,"pat")
   assert((await pat.me()).roles.includes("app_expenses_reviewer"))
   const ownerHeaders = {...alex.pin,"x-norn-revision":(await alex.me()).revision}
@@ -254,9 +284,17 @@ async function setup(host: Host) {
   const inbox = await loadInbox(kim.send,adapters,(await kim.profile()).workPin)
   assert.equal(inbox.find(app => app.id === "expenses")?.rows[0]?.id,"E-3")
   assert.equal((await loadInbox(sam.send,adapters,pin)).find(app => app.id === "expenses")?.rows.some(row => row.id === "E-3"),false)
-  await kim.act("E-3","return_draft")
+  assert.deepEqual(inbox.filter(app=>app.rows.some(row=>row.id==="E-3")).map(app=>app.id),["expenses"],"shared pages do not duplicate My work items")
+  const firstProjection = await kim.queue("E-3","expense-review")
+  assert.equal(firstProjection.detail[0]?.title,"Coach")
+  assert(firstProjection.offers.some(offer=>offer.id==="return_draft"),"shared page uses the source app's assigned reviewer action")
+  await kim.act("E-3","return_draft",{},"","expense-review")
+  assert.equal((await sam.queue("E-3","expenses")).detail[0]?.status,"Draft")
   await sam.act("E-3","submit")
-  await kim.act("E-3","approve")
+  const reviewedReceipt = await kim.act("E-3","approve",{},"","expense-review")
+  assert.match(reviewedReceipt,/^sha256:[0-9a-f]{64}$/)
+  assert.equal((await kim.queue("E-3","expenses")).detail[0]?.status,"Approved")
+  assert.equal((await kim.queue("E-3","expense-review")).detail[0]?.status,"Approved")
   assert.equal((await kim.queue()).blocks[0]?.value,"35")
   const large = await kim.queue("","expenses","view:large")
   assert.deepEqual(large.rows.map(row => [row.id,row.amount]),[["E-01","120"]])
