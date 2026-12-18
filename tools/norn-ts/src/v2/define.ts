@@ -145,10 +145,21 @@ type BaseLinks<B> = B extends ObjectDef<string, PropertySpecs, infer Links> ? Li
 type BaseState<B> = B extends ObjectDef<string, PropertySpecs, LinkSpecs, infer State> ? State : never
 type Merged<Base, Own> = Omit<Base, keyof Own> & Own
 
+export interface ObjectBindings {
+  readonly [name: ObjectTypeName]: ObjectDef
+}
+
+type Registered<Name extends ObjectTypeName, Def> =
+  Def extends { readonly objectType: infer Id }
+    ? string extends Id ? Name : Id extends Name ? Def : never
+    : never
+type Bound<D> = D extends ObjectTypeName ? Registered<D, ObjectBindings[D]> : D
+
 type FieldView<S> =
   S extends LinkSpec<infer Target> ? ObjectView<Target> : Native<Unwrapped<S>>
 
-export type ObjectView<D> =
+export type ObjectView<D> = ReadFields<Bound<D>>
+type ReadFields<D> =
   D extends ObjectDef<string, infer Props, infer Links, infer State>
     ? { readonly [K in keyof Props]: FieldView<Props[K]> } & { readonly [K in keyof Links]: FieldView<Links[K]> } & ([State] extends [never]
           ? unknown
@@ -166,7 +177,8 @@ type Relinkable<Links> = {
     : never
 }
 
-export type WriteShape<D> =
+export type WriteShape<D> = WriteFields<Bound<D>>
+type WriteFields<D> =
   D extends ObjectDef<string, infer Props, infer Links, infer State>
     ? Writable<Props> & Relinkable<Links> & ([State] extends [never] ? unknown : { readonly status?: Operand<State> })
     : Readonly<Record<string, Operand<never>>>
@@ -320,7 +332,7 @@ type CollectionFields<R, W> = {
   [P in keyof W & keyof R]: { name: W[P]; row: RowInput<R[P]> }
 }[keyof W & keyof R]
 type RowFields<B, W> = {
-  [K in keyof W & keyof B]: B[K] extends ObjectDef ? CollectionFields<B[K]["ownedRows"], W[K]> : never
+  [K in keyof W & keyof B]: Bound<B[K]> extends ObjectDef ? CollectionFields<Bound<B[K]>["ownedRows"], W[K]> : never
 }[keyof W & keyof B]
 type RowInputs<B, W> = {
   readonly [F in RowFields<B, W> as F["name"] & string]: TypeSpec<ReadonlyArray<F["row"]>>
@@ -655,5 +667,5 @@ export const Define = {
     scrutinees: ReadonlyArray<Expr<unknown>>,
     arms: ReadonlyArray<MatchArm<V>>,
     options?: { readonly hitPolicy?: "unique" | "first" | "collect" },
-  ): Expr<V> => ({ op: "match", args: [scrutinees, arms, options ?? {}] }),
+  ): Native<V> => mint<Native<V>>({ op: "match", args: [scrutinees, arms, options ?? {}] }),
 } as const

@@ -34,6 +34,28 @@ const suites = [
   },
   {
     prelude: [
+      `import { E, Norn, T, type Decimal, type Operand, type ObjectView, type WriteShape } from ${at("src/v2/index.ts")}`,
+      'const rows = Norn.domain({ namespace: "rows", version: "1.0.0", scope: ["org"], access: "rows.ops" })',
+      'const Invoice = Norn.object(rows, { name: "Invoice", properties: { total: T.decimal({scale:2,lo:"0",hi:"10.00"}), currency: T.enum(["EGP"]) } })',
+      `declare module ${at("src/v2/index.ts")} { interface ObjectBindings { readonly "rows.Invoice": typeof Invoice } }`,
+      'declare const row: ObjectView<"rows.Invoice">',
+      'const ok = row.total < E.dec("1.00") && row.currency === "EGP"',
+      'const near = E.le(E.abs(row.total - E.dec("1.00")), E.dec("0.01"))',
+    ].join("\n"),
+    cases: [
+      control,
+      { name: "Qualified reads check field names.", source: "void row.totla" },
+      { name: "Qualified writes check field names.", source: 'const update: WriteShape<"rows.Invoice"> = { totla: 1 }' },
+      { name: "Decimal expressions cannot pass as integer literals.", source: 'const count: Operand<number> = E.dec("1.00")' },
+      { name: "Integer expressions cannot pass as decimal literals.", source: "const amount: Operand<Decimal> = E.int(1)" },
+      { name: "Nullable expressions require handling absence.", source: 'void (E.read<Decimal | null>("row","amount") + E.dec("1.00"))' },
+      { name: "Date comparisons reject numeric operands.", source: 'void E.le(E.date("2026-01-01"), E.dec("1.00"))' },
+      { name: "Numeric comparisons reject dates.", source: 'void E.lt(E.int(1), E.date("2026-01-01"))' },
+      { name: "Numeric helpers reject text.", source: 'void E.add(E.text("no"), E.dec("1.00"))' },
+    ],
+  },
+  {
+    prelude: [
       `import { Norn, T } from ${at("src/v2/index.ts")}`,
       `const passes = Norn.domain({ namespace: "passes", version: "1.0.0", scope: ["org", "environment"], access: "passes.ops", timezone: "America/New_York" })`,
       `const DayPass = Norn.object(passes, { name: "DayPass", implements: ["commerce.Entitlement"], consumption: "affine", properties: { valid_through: T.date(), maybe_date: T.option(T.date()), note: T.text({ maxBytes: 32 }) }, lifecycle: { states: ["active", "redeemed", "expired"], initial: "active" } })`,

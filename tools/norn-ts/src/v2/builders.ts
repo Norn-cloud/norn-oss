@@ -33,18 +33,16 @@ export type Native<V> = Expr<V> &
           : V extends object
             ? { readonly [K in keyof V]: Native<V[K]> }
             : unknown)
-export type Operand<V> =
-  | Expr<V>
-  | (V extends boolean ? boolean : never)
-  | (V extends number | Decimal ? number : never)
-  | (V extends string ? string : never)
-  | (null extends V ? null : never)
+type Literal<V> = (V extends boolean ? boolean : V extends number | Decimal ? number : V extends string ? string : never)
+  & { readonly [valueType]?: never }
+export type Operand<V> = Expr<V> | Literal<V> | (null extends V ? null : never)
 
 type ValueOf<S> = S extends TypeSpec<infer V> ? V : never
 type Numeric = number | Decimal
+type OrderedPeer<V> = [V] extends [never] ? Numeric | CalendarDate : V extends Numeric ? Numeric : CalendarDate
 
 const type = <V>(kind: string, spec?: unknown): TypeSpec<V> => (spec === undefined ? { kind } : { kind, spec })
-const expr = <V>(op: string, ...args: ReadonlyArray<unknown>): Expr<V> => ({ op, args })
+const expr = <Out extends Expr<unknown>>(op: string, ...args: ReadonlyArray<unknown>): Out => mint<Out>({ op, args })
 
 export const T = {
   named: <V>(name: string, value: TypeSpec<V>): TypeSpec<V> => type("named", [name, value]),
@@ -76,46 +74,46 @@ export const T = {
 } as const
 
 export const E = {
-  param: <V = unknown>(name: string): Expr<V> => expr("param", name),
-  read: <V = unknown>(alias: string, ...path: readonly [string, ...string[]]): Expr<V> => expr("read", alias, ...path),
-  exists: (alias: string, ...path: readonly [string, ...string[]]): Expr<boolean> => expr("exists", alias, ...path),
-  record: <V extends Readonly<Record<string, unknown>>>(ty: TypeSpec<V>, fields: { readonly [K in keyof V]: Operand<V[K]> }): Expr<V> =>
+  param: <V = unknown>(name: string): Native<V> => expr("param", name),
+  read: <V = unknown>(alias: string, ...path: readonly [string, ...string[]]): Native<V> => expr("read", alias, ...path),
+  exists: (alias: string, ...path: readonly [string, ...string[]]): Native<boolean> => expr("exists", alias, ...path),
+  record: <V extends Readonly<Record<string, unknown>>>(ty: TypeSpec<V>, fields: { readonly [K in keyof V]: Operand<V[K]> }): Native<V> =>
     expr("record", ty, fields),
-  list: <V>(ty: TypeSpec<ReadonlyArray<V>>, items: ReadonlyArray<Operand<V>>): Expr<ReadonlyArray<V>> =>
+  list: <V>(ty: TypeSpec<ReadonlyArray<V>>, items: ReadonlyArray<Operand<V>>): Native<ReadonlyArray<V>> =>
     expr("list", ty, items),
-  bool: (value: boolean): Expr<boolean> => expr("bool", value),
-  int: (value: number): Expr<number> => expr("int", value),
-  dec: (value: DecimalString): Expr<Decimal> => expr("dec", value),
-  text: (value: string): Expr<string> => expr("text", value),
-  date: (value: IsoDate): Expr<CalendarDate> => expr("date", value),
-  add: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Expr<V> => expr("add", lhs, rhs),
-  sub: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Expr<V> => expr("sub", lhs, rhs),
-  mul: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<Numeric>): Expr<V> => expr("mul", lhs, rhs),
-  div: (num: Operand<Numeric>, den: Operand<Numeric>, spec: { readonly scale: number; readonly rounding: Rounding }): Expr<Decimal> =>
+  bool: (value: boolean): Native<boolean> => expr("bool", value),
+  int: (value: number): Native<number> => expr("int", value),
+  dec: (value: DecimalString): Native<Decimal> => expr("dec", value),
+  text: (value: string): Native<string> => expr("text", value),
+  date: (value: IsoDate): Native<CalendarDate> => expr("date", value),
+  add: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Native<V> => expr("add", lhs, rhs),
+  sub: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Native<V> => expr("sub", lhs, rhs),
+  mul: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<Numeric>): Native<V> => expr("mul", lhs, rhs),
+  div: (num: Operand<Numeric>, den: Operand<Numeric>, spec: { readonly scale: number; readonly rounding: Rounding }): Native<Decimal> =>
     expr("div", num, den, spec),
-  round: (value: Operand<Numeric>, scale: number, mode: Rounding): Expr<Decimal> => expr("round", value, scale, mode),
-  min: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Expr<V> => expr("min", lhs, rhs),
-  max: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Expr<V> => expr("max", lhs, rhs),
-  neg: <V extends Numeric>(value: Operand<V>): Expr<V> => expr("neg", value),
-  abs: <V extends Numeric>(value: Operand<V>): Expr<V> => expr("abs", value),
-  eq: <V>(lhs: Operand<V>, rhs: Operand<V>): Expr<boolean> => expr("eq", lhs, rhs),
-  ne: <V>(lhs: Operand<V>, rhs: Operand<V>): Expr<boolean> => expr("ne", lhs, rhs),
-  lt: <V extends Numeric | CalendarDate>(lhs: Operand<V>, rhs: Operand<V>): Expr<boolean> => expr("lt", lhs, rhs),
-  le: <V extends Numeric | CalendarDate>(lhs: Operand<V>, rhs: Operand<V>): Expr<boolean> => expr("le", lhs, rhs),
-  gt: <V extends Numeric | CalendarDate>(lhs: Operand<V>, rhs: Operand<V>): Expr<boolean> => expr("gt", lhs, rhs),
-  ge: <V extends Numeric | CalendarDate>(lhs: Operand<V>, rhs: Operand<V>): Expr<boolean> => expr("ge", lhs, rhs),
-  and: (lhs: Operand<boolean>, rhs: Operand<boolean>): Expr<boolean> => expr("and", lhs, rhs),
-  or: (lhs: Operand<boolean>, rhs: Operand<boolean>): Expr<boolean> => expr("or", lhs, rhs),
-  not: (value: Operand<boolean>): Expr<boolean> => expr("not", value),
-  isSome: <V>(value: Expr<V | null>): Expr<boolean> => expr("isSome", value),
-  orElse: <V>(value: Expr<V | null>, fallback: Operand<V>): Expr<V> => expr("orElse", value, fallback),
-  len: (value: Expr<string | ReadonlyArray<unknown>>): Expr<number> => expr("len", value),
-  if: <V>(cond: Operand<boolean>, then: Operand<V>, otherwise: Operand<V>): Expr<V> => expr("if", cond, then, otherwise),
-  dateAddMonths: (date: Operand<CalendarDate>, months: Operand<number>, mode: "clamp" | "reject"): Expr<CalendarDate> =>
+  round: (value: Operand<Numeric>, scale: number, mode: Rounding): Native<Decimal> => expr("round", value, scale, mode),
+  min: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Native<V> => expr("min", lhs, rhs),
+  max: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Native<V> => expr("max", lhs, rhs),
+  neg: <V extends Numeric>(value: Operand<V>): Native<V> => expr("neg", value),
+  abs: <V extends Numeric>(value: Operand<V>): Native<V> => expr("abs", value),
+  eq: <V>(lhs: Operand<V>, rhs: Operand<V>): Native<boolean> => expr("eq", lhs, rhs),
+  ne: <V>(lhs: Operand<V>, rhs: Operand<V>): Native<boolean> => expr("ne", lhs, rhs),
+  lt: <V extends Numeric | CalendarDate>(lhs: Operand<V>, rhs: Operand<OrderedPeer<V>>): Native<boolean> => expr("lt", lhs, rhs),
+  le: <V extends Numeric | CalendarDate>(lhs: Operand<V>, rhs: Operand<OrderedPeer<V>>): Native<boolean> => expr("le", lhs, rhs),
+  gt: <V extends Numeric | CalendarDate>(lhs: Operand<V>, rhs: Operand<OrderedPeer<V>>): Native<boolean> => expr("gt", lhs, rhs),
+  ge: <V extends Numeric | CalendarDate>(lhs: Operand<V>, rhs: Operand<OrderedPeer<V>>): Native<boolean> => expr("ge", lhs, rhs),
+  and: (lhs: Operand<boolean>, rhs: Operand<boolean>): Native<boolean> => expr("and", lhs, rhs),
+  or: (lhs: Operand<boolean>, rhs: Operand<boolean>): Native<boolean> => expr("or", lhs, rhs),
+  not: (value: Operand<boolean>): Native<boolean> => expr("not", value),
+  isSome: <V>(value: Expr<V | null>): Native<boolean> => expr("isSome", value),
+  orElse: <V>(value: Expr<V | null>, fallback: Operand<V>): Native<V> => expr("orElse", value, fallback),
+  len: (value: Expr<string | ReadonlyArray<unknown>>): Native<number> => expr("len", value),
+  if: <V>(cond: Operand<boolean>, then: Operand<V>, otherwise: Operand<V>): Native<V> => expr("if", cond, then, otherwise),
+  dateAddMonths: (date: Operand<CalendarDate>, months: Operand<number>, mode: "clamp" | "reject"): Native<CalendarDate> =>
     expr("dateAddMonths", date, months, mode),
-  intervalsOverlap: (aStart: Operand<string>, aEnd: Operand<string>, bStart: Operand<string>, bEnd: Operand<string>): Expr<boolean> =>
+  intervalsOverlap: (aStart: Operand<string>, aEnd: Operand<string>, bStart: Operand<string>, bEnd: Operand<string>): Native<boolean> =>
     expr("intervalsOverlap", aStart, aEnd, bStart, bEnd),
-  fold: <A, El>(list: Expr<ReadonlyArray<El>>, init: Operand<A>, step: (acc: Native<A>, elem: Native<El>) => Operand<A>): Expr<A> =>
+  fold: <A, El>(list: Expr<ReadonlyArray<El>>, init: Operand<A>, step: (acc: Native<A>, elem: Native<El>) => Operand<A>): Native<A> =>
     expr("fold", list, init, step),
 } as const
 
@@ -200,8 +198,8 @@ export const Norn = {
     produces: handles(spec.produces, "produce"),
     pins: handles(spec.pins, "pin"),
   }),
-  declassify: <V>(value: Expr<V>, marking: string, purpose: string): Expr<V> => expr("declassify", value, marking, purpose),
-  endorse: <V>(value: Expr<V>, boundary: "schema" | "signature" | "approval", justification: string): Expr<V> =>
+  declassify: <V>(value: Expr<V>, marking: string, purpose: string): Native<V> => expr("declassify", value, marking, purpose),
+  endorse: <V>(value: Expr<V>, boundary: "schema" | "signature" | "approval", justification: string): Native<V> =>
     expr("endorse", value, boundary, justification),
   domain: Define.domain,
   object: Define.object,
