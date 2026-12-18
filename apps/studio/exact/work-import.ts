@@ -20,16 +20,25 @@ export async function importData(send: Send, adapters: readonly WorkAdapter[], p
     if (new TextEncoder().encode(contents).length > 262144) throw Error("Oversized upload")
     const entries = await work.adapter.planImport(work.context,contents,sample)
     if (work.incomplete) throw Error("Incomplete source")
+    const newOrders = new Map<string,string>()
     for (const row of entries) if (row.command) {
       const {command} = row
       bindCommand(work.page, "import", command)
       if (!permit(work,command.action,"import")) throw Error("Unavailable action")
-      if (work.page.source.endsWith(".Record")) {
+      if (row.afterOrder && !newOrders.has(row.afterOrder)) {
+        row.status = "Held"
+        row.reason = "Resolve the held order before recording this row."
+        delete row.command
+      } else if (row.afterOrder && command.ids.receivable) {
+        row.reason += " Checked after the order on row " + newOrders.get(row.afterOrder) + " is recorded."
+      } else {
         const check = await preflightAction(work.request,command.action,command.ids,command.input,await identity(work,command))
         if (check.kind !== "ready") {
           row.status = "Held"
           row.reason = check.kind === "refused" ? work.adapter.refusalMessage?.(check.code) ?? check.code : "Could not check this row."
           delete row.command
+        } else if (command.action === "receivables.open_receivable" && command.ids.receivable) {
+          newOrders.set(command.ids.receivable,row.line)
         }
       }
     }
@@ -57,7 +66,8 @@ export async function importData(send: Send, adapters: readonly WorkAdapter[], p
       } else {
         interrupted = true
         entry.status = answer.kind === "unknown" ? "Unconfirmed" : "Held"
-        entry.reason = answer.kind === "unknown" ? "Refresh and check this row before retrying." : "Check the current source and permissions."
+        entry.reason = answer.kind === "unknown" ? "Refresh and check this row before retrying." :
+          work.adapter.refusalMessage?.(answer.code) ?? "Check the current source and permissions."
       }
     }
     await work.check()

@@ -64,6 +64,7 @@ export type WorkItem = {
   owner: string
   reason: string
   attention: boolean
+  intake?: { action: string; label: string }
   contributions: Record<string, string>
   facts: Fact[]
   reveals?: Reveal[]
@@ -80,7 +81,7 @@ export type WorkList = {
   offers: Offer[]
 }
 
-export type ImportRow = { line: string; label: string; status: string; reason: string; command?: Command }
+export type ImportRow = { afterOrder?: string; line: string; label: string; status: string; reason: string; command?: Command }
 
 export type WorkAdapter = {
   id: string

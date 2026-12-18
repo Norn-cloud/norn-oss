@@ -27,11 +27,8 @@ function value(field: AppField, source: string) {
 }
 
 function present(field: AppField, source: string) {
-  const selected = value(field, source)
-  if (field.kind === "text") return `E.gt(E.len(E.trim(${selected})), 0)`
-  if (!field.required && field.kind === "int") return `${selected} !== 0`
-  if (!field.required && field.kind === "bool") return `${selected} === true`
-  return "true"
+  if (field.kind !== "text") throw Error("Only text fields can be blank.")
+  return `E.gt(E.len(E.trim(${value(field,source)})), 0)`
 }
 
 function checkedComparison(comparison: Comparison, fields: AppField[], source: string) {

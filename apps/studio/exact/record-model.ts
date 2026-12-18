@@ -1,4 +1,4 @@
-import type { AppDesign, AppField, AppRule, AppRole, AppStep, RecordModel } from "./blueprint.ts"
+import type { AppDesign, AppField, AppRule, AppRole, AppStep, Comparison, RecordModel } from "./blueprint.ts"
 
 function fail(path: string, message: string): never {
   throw Error(`${path}: ${message}`)
@@ -68,14 +68,31 @@ function appRole(value: unknown, path: string): AppRole {
   return value as unknown as AppRole
 }
 
+export function supportsComparison(kind:string,operator:string) {
+  if (operator === "present") return kind === "text"
+  if (operator === "eq" || operator === "ne") return true
+  return kind === "int" && ["gt","ge","lt","le"].includes(operator)
+}
+
+export function conditionMatches(value: unknown,field:AppField,condition:Comparison) {
+  if (value === undefined || value === null || !supportsComparison(field.kind,condition.operator)) return false
+  if (condition.operator === "present") return typeof value === "string" && value.trim() !== ""
+  const expected=field.kind === "int" ? Number(condition.value) : field.kind === "bool" ? condition.value === "true" : condition.value
+  if (condition.operator === "eq") return value === expected
+  if (condition.operator === "ne") return value !== expected
+  if (typeof value !== "number" || typeof expected !== "number") return false
+  return condition.operator === "gt" ? value > expected : condition.operator === "ge" ? value >= expected : condition.operator === "lt" ? value < expected : condition.operator === "le" && value <= expected
+}
+
 function ruleValue(rule: AppRule, field: AppField, path: string) {
   const { operator, value } = rule
+  if (!supportsComparison(field.kind,operator)) fail(`${path}.operator`,operator === "present"
+    ? "Has a value is for text. Compare numbers, dates and switches with a specific value."
+    : "ordered comparisons are supported for integer fields only")
   if (operator === "present") {
     if (value !== "") fail(`${path}.value`, "leave value empty for the present rule")
     return
   }
-  if (["gt", "ge", "lt", "le"].includes(operator) && field.kind !== "int")
-    fail(`${path}.operator`, "ordered comparisons are supported for integer fields only")
   if (field.kind === "text") {
     label(value, `${path}.value`)
     return

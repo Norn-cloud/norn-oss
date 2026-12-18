@@ -110,6 +110,21 @@ export type Assignment = { app: string; user: string; role: string }
 export type Group = { key: string; label: string; members: string[]; duties: { app: string; role: string }[] }
 export type Blueprint = { apps: AppDesign[]; assignments: Assignment[]; groups?: Group[] }
 
+export function amountInMinorUnits(value: string) {
+  if (typeof value !== "string" || !/^(?:0|[1-9]\d{0,8})(?:\.\d{1,2})?$/.test(value)) return undefined
+  const [whole, fraction = ""] = value.split(".")
+  return Number(whole) * 100 + Number(fraction.padEnd(2,"0"))
+}
+
+export function maximumInMinorUnits(till: boolean) {
+  return till ? 100_000_000 : 10_000_000_000
+}
+
+export function templateRefusal(app: AppDesign, code: string) {
+  const namespace = app.kind === "receivables" ? "receivables" : app.kind === "cash-count" ? "treasury" : ""
+  if (namespace) return app.model.rules.find(rule => code === namespace + ".limit_" + rule.key)?.label
+}
+
 export function recordTargets(app:AppDesign,record:string,previous = 0):Record<string,string> {
   return app.history ? {record,event:record + "-" + (previous + 1)} : {record}
 }

@@ -101,7 +101,7 @@ component FlowDiagram
       zoomLevel = 0
     else
       expanded = true
-      zoomLevel = max(0.3,min(1,(compact ? screenWidth - 68 : 900) / graph.width))
+      zoomLevel = max(0.3,min(1,min((compact ? screenHeight - 310 : screenHeight - 184) / graph.height,(compact ? screenWidth - 68 : screenWidth - 76) / graph.width)))
   action selectNode(id: string)
     expanded = false
     zoomLevel = 0

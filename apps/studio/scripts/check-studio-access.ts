@@ -96,7 +96,11 @@ assert(cashMatrix.actions.some(action => action.id === "treasury.reconcile_count
 const receivables = makeDesign("receivables","Receivables","Finance","")
 const receivablesProject: Blueprint = {...blank(),apps:[receivables],assignments:[{app:"receivables",user:"u1",role:"collector"}]}
 const receivablesCtx: Active = {...ctx,app:receivables,project:receivablesProject}
+receivables.model.rules.push({key:"cap",on:"propose_allocation",field:"amount",operator:"le",value:"100.30",label:"Request a smaller allocation"})
 const receivablesMatrix = accessMatrix(receivablesCtx,"roles","role:collector")
+const proposalColumn = receivablesMatrix.actions.findIndex(action => action.id === "receivables.propose_allocation")
+const cap = receivablesMatrix.rows.find(r => r.id === "role:collector")?.cells[proposalColumn]
+assert(cap?.state === "constrained" && cap.detail.includes("at most 100.30"),"amount limits qualify the effective permission")
 assert(receivablesMatrix.actions.some(action => action.id === "receivables.apply_allocation"),"built-in matrix lists the native granted action id")
 assert(receivablesMatrix.actions.some(action => action.id === "receivables.decide_allocation"),"built-in matrix covers reviewer actions as well as collector actions")
 console.log("Studio access checks passed.")

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { adapters, studioIdentity } from "../exact/operations.ts"
 import { csvHeader, sampleControl, sampleCredit, sampleOrder, sampleReport } from "../exact/receivables-import.ts"
-import { loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
+import { loadInbox, loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
 import { importData } from "../exact/work-import.ts"
 import type { Send } from "../exact/work-session.ts"
 
@@ -50,6 +50,10 @@ export async function checkWorkRecovery(collector: Send, reviewer: Send) {
   const result = await execute(loseRefresh,pin,"Request evidence")
   assert.equal(result.status,"updating")
   assert.match(result.receipt,/^sha256:[0-9a-f]{64}$/)
+  const inbox = async (send:Send, key:string) => (await loadInbox(send,adapters,key)).find(group => group.id === page)
+  const requested = await read(reviewer,reviewPin)
+  assert.equal(requested.detail[0]?.intake,"Import statement")
+  assert((await inbox(reviewer,reviewPin))?.rows.some(row => row.id === order && row.next === "Import statement"))
   const large = sampleCredit.replace("DEP-8841","ENTRY-2045").replace("20000.00","20001.00")
   const corrected = large.replace("Statement,1","Statement,2").replace("20001.00","20000.00")
   assert.equal((await record(reviewer,reviewPin,csv(large))).created,1)
@@ -61,6 +65,8 @@ export async function checkWorkRecovery(collector: Send, reviewer: Send) {
   assert(confirmation?.value.includes("ENTRY-2045 · v1"))
   assert.equal((await execute(reviewer,reviewPin,"Match ")).status,"confirmed")
   assert.equal((await execute(collector,pin,"Request approval")).status,"confirmed")
+  assert(!(await inbox(collector,pin))?.rows.some(row => row.id === order))
+  assert((await inbox(reviewer,reviewPin))?.rows.some(row => row.id === order && row.next === "Approve allocation"))
   assert.equal((await execute(reviewer,reviewPin,"Decline","Check the other credit")).status,"confirmed")
   assert.equal((await record(reviewer,reviewPin,csv(sampleCredit.replace("DEP-8841","OTHER-2045")))).created,1)
   assert.equal((await execute(reviewer,reviewPin,"Match ")).status,"confirmed")

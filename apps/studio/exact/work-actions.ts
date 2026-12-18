@@ -72,11 +72,18 @@ function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
 
 const facts = (values: Fact[]) => values.map(({ label, value }, i) => ({ id: String(i), label, value }))
 
+function assignedStep(row: WorkItem, work: Workspace) {
+  if (work.incomplete) return ""
+  const action = row.offers.find(o => !o.recovery && permit(work, o.action, "record"))
+  if (action) return action.label
+  if (row.intake && permit(work,row.intake.action,"import")) return row.intake.label
+  return row.reveals?.[0]?.label ?? ""
+}
+
 function summary(row: WorkItem, work: Workspace) {
   const { id, title, amount, status, tone, owner, reason, attention } = row
-  const next = row.offers.find(o => !o.recovery && permit(work, o.action, "record"))
   return { id, title, amount, status, tone, owner: owner.replace(/^user:/,""), reason, attention,
-    next: work.incomplete ? "" : next?.label ?? "" }
+    next: assignedStep(row,work) }
 }
 
 async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
@@ -115,9 +122,9 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
   for (const {id,title,accent,size} of snapshot.pages) {
     const space = snapshot.designs.find(d => d.id === id)?.space ?? "Finance"
     try {
-      const work = await openWork(send,adapters,id,pin,snapshot)
+      const work = await openWork(send,adapters,id,pin,{snapshot})
       const list = await work.adapter.load(work.context)
-      const waiting = list.rows.filter(row => row.attention)
+      const waiting = list.rows.filter(row => row.attention && assignedStep(row,work))
       const rows = work.incomplete ? [] : waiting.slice(0,Math.min(4,size)).map(row => summary(row,work))
       entries.push({id,title,accent,space,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length})
     } catch {
@@ -125,7 +132,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
     }
   }
   await currentWork(send,adapters,pin)
-  return entries
+  return entries.sort((a,b) => Number(b.waiting > 0) - Number(a.waiting > 0))
 }
 
 export function unavailableQueue() {
@@ -136,7 +143,7 @@ export function unavailableQueue() {
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
   const [page, pin, id, term, offset, filter] = args
   if (term.length > 200 || !Number.isSafeInteger(offset) || offset < 0) throw Error("Invalid queue window")
-  const work = await openWork(send, adapters, page, pin)
+  const work = await openWork(send, adapters, page, pin, {detail:id})
   const list = await work.adapter.load(work.context)
   const query = term.trim().toLowerCase()
   const metric = list.metrics.find(m => m.id === filter)
@@ -170,7 +177,9 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     all: list.rows.length, waiting: list.rows.filter(row => row.attention).length,
     metrics: incomplete ? [] : list.metrics,
     empty: query ? "No records match this search." : metric ? "No records match this view." : list.empty,
-    detail: selected ? [{ ...summary(selected,work), facts: facts(selected.facts), evidence: comparison(selected.facts), history: facts(history) }] : [],
+    detail: selected ? [{ ...summary(selected,work),
+      intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
+      facts: facts(selected.facts), evidence: comparison(selected.facts), history: facts(history) }] : [],
     offers, stamp: await stamp(work,list,selected), next,
     importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
@@ -220,7 +229,7 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
 export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
   const [page, pin, id, key, value, expected] = args
   try {
-    const work = await openWork(send,adapters,page,pin)
+    const work = await openWork(send,adapters,page,pin,{detail:id})
     const { current, proof, offer, command, token } = await candidate(work,id,key,value)
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
@@ -239,7 +248,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
   const [page, pin, id, key, value, expected] = args
   let started = false
   try {
-    const work = await openWork(send,adapters,page,pin)
+    const work = await openWork(send,adapters,page,pin,{detail:id})
     const { proof, offer, command, token, binding, row } = await candidate(work,id,key,value)
     if (proof !== expected) return stale()
     const submit: Send = (path, init) => {
@@ -265,7 +274,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
 export async function showProtected(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string,
   id: string, key: string, expected: string) {
   try {
-    const work = await openWork(send,adapters,page,pin)
+    const work = await openWork(send,adapters,page,pin,{detail:id})
     const list = await work.adapter.load(work.context)
     const row = list.rows.find(item => item.id === id)
     const field = row?.reveals?.find((_, i) => "reveal-" + i === key)

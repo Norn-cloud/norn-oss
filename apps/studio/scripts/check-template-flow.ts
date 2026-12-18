@@ -1,0 +1,71 @@
+import assert from "node:assert/strict"
+import { join } from "node:path"
+import { templateWorkflow } from "./studio-template-flow.ts"
+import { form } from "./studio-form.ts"
+import { makeDesign, pack } from "./studio-project.ts"
+import { declaredPage } from "./work-admission.ts"
+import { pageActions } from "./studio-compile.ts"
+import type { StudioPanel } from "../exact/studio-view.ts"
+
+const dir=join(process.cwd(),"exact")
+const people=[{id:"cashier",name:"Cashier"},{id:"supervisor",name:"Supervisor"}]
+function makePanel(app:ReturnType<typeof makeDesign>,item:string):StudioPanel {
+  return {app:app.id,section:"workflow",item,stamp:"",release:"Unpublished",state:"Private draft",stale:false,saved:true,
+    apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",fields:[],controls:[],notes:[],review:"",testing:"",
+    matrices:[],graphs:[],layouts:[],terms:[],vocabulary:[]}
+}
+function context(app:ReturnType<typeof makeDesign>) {
+  return {dir,project:{apps:[app],assignments:[],groups:[]},people,editor:{id:"supervisor",publish:true,assign:true},app}
+}
+for (const kind of ["receivables","cash-count"]) {
+  const app=makeDesign(kind,kind,"Finance","")
+  const ctx=context(app),panel=makePanel(app,""),editor=form(panel)
+  templateWorkflow(editor,ctx)
+  const page=declaredPage(dir,pack(kind))
+  const actions=pageActions(dir,app)
+  assert.deepEqual(actions.map(action=>action.action),page.actions.map(action=>action.action))
+  assert.deepEqual(panel.rows.map(row=>row.id),actions.map(action=>action.action))
+  assert.deepEqual(panel.graphs[0]?.nodes.map(node=>node.id),actions.map(action=>action.action))
+  assert(panel.graphs[0]!.edges.every(edge=>edge.label!==""),"handoff edges label their declared object type")
+  assert(panel.graphs[0]!.caption.includes("engine determines what can run"),"graph identifies template control without inventing execution order")
+  assert(panel.graphs[0]!.caption.includes("Template-defined actions and checks"),"fixed template definitions are clearly labeled")
+  assert.equal(actions.length,kind==="receivables"?10:5)
+  const graph=panel.graphs[0]!
+  assert(graph.edges.some(edge=>edge.active))
+  for (const {labelX:x,labelY:y} of graph.edges) {
+    assert(!graph.nodes.some(node=>x+100>node.x&&x<node.x+node.width&&y+25>node.y&&y<node.y+node.height),"handoff labels clear action cards")
+  }
+}
+const cash=makeDesign("cash-count","Cash count","Finance","")
+cash.model.rules.push({key:"shift_cap",label:"Maximum opening",on:"open_shift",field:"amount",operator:"le",value:"12.50"})
+const cashPanel=makePanel(cash,"treasury.open_shift"),cashForm=form(cashPanel)
+templateWorkflow(cashForm,context(cash))
+assert(cashPanel.fields.some(field=>field.key==="after"),"record actions can edit their declared destination")
+assert(cashPanel.notes.some(note=>note.includes("Required records · Account · Cash account")),"inspector exposes typed pinned objects")
+assert(cashPanel.notes.some(note=>note.includes("Effect · Updates Cash account · Status, Shift number, Expected balance, Closed by.")),"inspector explains state writes")
+assert(cashPanel.notes.some(note=>note.includes("Open shift · amount at most 12.50 in the till currency")),"amount limits use the shared business-readable condition")
+assert(!cashPanel.notes.some(note=>note.includes("Limit shift cap")),"internal refusal identifiers are replaced by the rule description")
+const destinationValues=cashPanel.fields.map(field=>field.key==="after"?"queue":field.value)
+await cashForm.submit({command:"save",digest:"",values:destinationValues})
+assert.equal(cash.destinations["treasury.open_shift"],"queue")
+const setupPanel=makePanel(cash,"treasury.register_account"),setupForm=form(setupPanel)
+templateWorkflow(setupForm,context(cash))
+assert(!setupPanel.fields.some(field=>field.key==="after"),"fixed setup destinations are not offered as editable")
+const submitPanel=makePanel(cash,"treasury.submit_count"),submitForm=form(submitPanel)
+templateWorkflow(submitForm,context(cash))
+assert(submitPanel.notes.some(note=>note.includes("Who can act · Cashier")),"native policy roles are surfaced")
+assert(submitPanel.notes.some(note=>note.includes("Checks before saving")),"native refusal checks are surfaced")
+assert(submitPanel.notes.some(note=>note.includes("Creates Cash count.")),"produced evidence is surfaced")
+const cashEdges=cashPanel.graphs[0]!.edges
+for (const [from,to] of [["register_account","open_shift"],["open_shift","submit_count"],["submit_count","reconcile_count"],["reconcile_count","close_shift"]])
+  assert(cashEdges.some(edge=>edge.id.includes(from)&&edge.id.includes(to)),"the next declared action consumes the typed output")
+const receivables=makeDesign("receivables","Receivables","Finance","")
+const receivablesGraph=form(makePanel(receivables,""))
+templateWorkflow(receivablesGraph,context(receivables))
+const edges=receivablesGraph.panel.graphs[0]!.edges
+assert(edges.some(edge=>edge.id.includes("request_evidence")&&edge.id.includes("resolve_evidence_request")&&edge.label==="Evidence request"),"evidence request handoff is grounded in pins and production")
+assert(edges.some(edge=>edge.id.includes("propose_allocation")&&edge.id.includes("decide_allocation")&&edge.label==="Allocation proposal"),"proposal approval handoff is grounded in pins and production")
+assert(edges.some(edge=>edge.id.includes("correct_credit")&&edge.id.includes("choose_credit")&&edge.label.includes("Bank credit")),"credit correction output feeds declared credit pins")
+assert(edges.some(edge=>edge.id.includes("record_credit")&&edge.id.includes("choose_credit")),"a current statement credit can be matched without correction")
+assert(!edges.some(edge=>edge.id.includes("resolve_evidence_request")&&edge.id.includes("choose_credit")),"request resolution writes no credit")
+process.stdout.write("Template workflow checks passed for declared actions, roles, pins, checks, effects, destinations and handoffs.\n")

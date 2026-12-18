@@ -40,6 +40,18 @@ rejects({ ...invalidBase, model: { ...invalidBase.model, steps: [{ ...step, key:
 rejects({ ...invalidBase, model: { ...invalidBase.model, steps: [{ ...step, key: "permissions" }] } }, /action name is reserved/)
 rejects({ ...invalidBase, model: { ...invalidBase.model, rules: [{ key: "many", label: "Many", on: "edit", field: "name", operator: "present", value: "", conditions: Array.from({ length: 8 }, () => ({ field: "name", operator: "present", value: "" })) }] } }, /no more than 7 additional conditions/)
 
+for (const field of ["amount","active"]) {
+  const predicate = {field,operator:"present" as const,value:""}
+  rejects(app("policy-absent",[{...predicate,key:"missing",label:"Missing data",on:"all"}]),/Has a value is for text/)
+  rejects(app("policy-absent",[],[{...step,when:[predicate]}]),/Has a value is for text/)
+}
+const zeroId = "policy-zero"
+const zero = app(zeroId,[{key:"zero",label:"Start at zero and inactive",on:"create",field:"amount",operator:"eq",value:"0",
+  conditions:[{field:"active",operator:"eq",value:"false"}]}])
+const rejected = code(zeroId,"zero")
+const zeroCases = [{...create("alice","1"),expect:rejected},{...create("alice","0","true"),expect:rejected},create()]
+assert.equal(runScenario(zero,zeroCases,people).length,zeroCases.length)
+
 const allId = "policy-all"
 const all = app(allId, [{ key: "safe", label: "Safe edit", on: "edit", field: "name", operator: "ne", value: "blocked", combine: "all", conditions: [{ field: "amount", operator: "ge", value: "10" }] }])
 const allCases = [create(), edit("bob", "1", "Available", "10"), edit("bob", "2", "Available", "9", "false", code(allId, "safe"))]

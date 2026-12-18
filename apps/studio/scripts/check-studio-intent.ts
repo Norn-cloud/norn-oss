@@ -45,6 +45,50 @@ const companyVocabulary: AppTerm[] = [
 ]
 const visible = (intent: ReturnType<typeof studioIntent>) => intent.fields.map(field => field.key)
 
+const moneyTerms: StudioTerm[] = [{id:"amount",kind:"money",flag:true}]
+const moneyActions = ["open_receivable","record_report","record_credit","correct_credit","propose_allocation","open_shift"]
+const moneyOperators = ["gt","ge","lt","le","eq","ne"]
+function moneyFields(value = "1000.00", on = "open_receivable", operator = "le"): StudioInput[] {
+  const defs: Array<[string,string,StudioPick[]]> = [
+    ["on",on,moneyActions.map(id => pick(id))],
+    ["operator",operator,moneyOperators.map(id => pick(id))],
+    ["value",value,[]],
+    ["label","Amount limit",[]],
+    ["key","amount_limit",[]],
+  ]
+  return defs.map(([key,current,options],index) => ({index,key,label:key,hint:"",value:current,options,multiline:false}))
+}
+const moneyEn = studioIntent("rules","en","Receivables",moneyTerms,moneyFields())
+const moneyFr = studioIntent("rules","fr","Créances",moneyTerms,moneyFields())
+const moneyEs = studioIntent("rules","es","Cuentas por cobrar",moneyTerms,moneyFields())
+const moneyAr = studioIntent("rules","ar","الذمم المدينة",moneyTerms,moneyFields())
+assert.match(termsAsText(moneyEn),/For opening a receivable , require an amount at most 1000.00 in the transaction currency/)
+assert.doesNotMatch(termsAsText(moneyEn),/USD/)
+assert(termsAsText(moneyEn).endsWith("currency."))
+assert.match(termsAsText(moneyFr),/Pour ouvrir une créance , le montant doit être au plus 1000.00 dans la devise de la transaction/)
+assert.match(termsAsText(moneyEs),/Para abrir una cuenta por cobrar , el importe debe ser como máximo 1000.00 en la moneda de la transacción/)
+assert.match(termsAsText(moneyAr),/عند فتح ذمم مدينة ، يجب أن يكون المبلغ على الأكثر 1000.00 بعملة المعاملة/)
+const cashMoney = studioIntent("rules","en","Cash",moneyTerms,moneyFields("123.45","open_shift","ge"))
+const cashMoneyFrench = studioIntent("rules","fr","Caisse",moneyTerms,moneyFields("123.45","open_shift","ge"))
+assert.match(termsAsText(cashMoney),/in the till currency/)
+assert.match(termsAsText(cashMoneyFrench),/dans la devise de caisse/)
+const unsupportedLocaleMoney = studioIntent("rules","zh","Receivables",moneyTerms,moneyFields(),companyVocabulary)
+assert.match(termsAsText(unsupportedLocaleMoney),/For opening a receivable/)
+const customMoneyPhrase = studioIntent("rules","zh","Receivables",moneyTerms,moneyFields(),[{key:"action/open_receivable",en:"requesting approval",fr:"",es:"",ar:""}])
+assert.match(termsAsText(customMoneyPhrase),/For requesting approval/)
+const unsupportedLocaleRule = studioIntent("rules","zh","Leave Request",terms,ruleFields({field:"department",operator:"eq",value:"Finance"}))
+assert.match(termsAsText(unsupportedLocaleRule),/For editing records , require that/)
+assert.equal(unsupportedLocaleRule.words.flatMap(word => word.input).find(input => input.key === "field")?.value,"department")
+const moneyValueToken = moneyEn.words.flatMap(word => word.input).find(input => input.key === "value")!
+assert.equal(moneyValueToken.value,"1000.00")
+for (const invalid of ["","-1","+1","1.234","1e3","1,000.00",".","01","100000000.01"]) {
+  assert.notEqual(studioIntent("rules","en","Receivables",moneyTerms,moneyFields(invalid)).warning,"")
+}
+const moneyOperatorToken = moneyFr.words.flatMap(word => word.input).find(input => input.key === "operator")!
+assert.deepEqual(moneyOperatorToken.options.map(option => option.id),moneyOperators)
+assert.equal(moneyOperatorToken.options.find(option => option.id === "le")?.label,"au plus")
+
+
 const initial = ruleFields({field:"department",operator:"eq",value:"Finance",condition1_field:"approved",condition1_operator:"eq",condition1_value:"true"})
 const english = studioIntent("rules","en","Leave Request",terms,initial)
 const french = studioIntent("rules","fr","Leave Request",terms,initial)
@@ -116,9 +160,11 @@ const operatorsFor = (id: string) => {
   const v = studioIntent("rules","en","Leave Request",terms,ruleFields({field:id,operator:"present"}))
   return v.fields.find(field => field.key === "operator")?.options.map(o => o.id)
 }
-assert.deepEqual(operatorsFor("amount"),["present","eq","ne","gt","ge","lt","le"])
-for (const id of ["department","approved","due_date"]) assert.deepEqual(operatorsFor(id),["present","eq","ne"])
-const present = studioIntent("rules","en","Leave Request",terms,ruleFields({operator:"present"}))
+assert.deepEqual(operatorsFor("amount"),["eq","ne","gt","ge","lt","le"])
+assert.deepEqual(operatorsFor("department"),["present","eq","ne"])
+for (const id of ["approved","due_date"]) assert.deepEqual(operatorsFor(id),["eq","ne"])
+for (const id of ["amount","approved","due_date"]) assert.match(studioIntent("rules","en","Leave Request",terms,ruleFields({field:id,operator:"present"})).warning,/operator supported/)
+const present = studioIntent("rules","en","Leave Request",terms,ruleFields({field:"department",operator:"present"}))
 assert.ok(!visible(present).includes("value"))
 const boolean = studioIntent("rules","en","Leave Request",terms,ruleFields({field:"approved",operator:"eq",value:"true"}))
 assert.deepEqual(boolean.fields.find(field => field.key === "value")?.options.map(o => o.label),["true","false"])

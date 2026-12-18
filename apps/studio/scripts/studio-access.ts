@@ -3,6 +3,7 @@ import { modelNamespace, modelRole } from "../exact/blueprint.ts"
 import { operations as receivablesPolicy } from "../exact/receivables.norn.ts"
 import { cashOperations } from "../exact/cash-desk.norn.ts"
 import type { AccessAction, AccessCell, AccessMatrix, AccessRow } from "../exact/access-matrix.ts"
+import { templateCondition } from "./studio-template-limits.ts"
 import { checkBlueprint, effectiveAssignments, pack, rolesOf } from "./studio-project.ts"
 import { bool, choice, entry, keyFor, option, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 
@@ -78,6 +79,15 @@ function nativeActions(app: Active["app"]): NativeAction[] {
   for (const check of policy.abac?.makerChecker ?? []) {
     const action = actions.find(item => item.id === check.action.actionId)
     if (action) for (const role of action.roles) action.constrainedRoles.set(role,`Native maker-checker rule: actor must differ from ${check.requesterField}.`)
+  }
+  for (const rule of app.model.rules) {
+    const action = actions.find(item => item.id === pack(app.kind).namespace + "." + rule.on)
+    if (!action) throw Error("The amount rule does not have a matching native grant.")
+    const condition = templateCondition(app,rule)
+    for (const role of action.roles) {
+      const current = action.constrainedRoles.get(role)
+      action.constrainedRoles.set(role,[current,condition].filter(Boolean).join(" · "))
+    }
   }
   return actions
 }

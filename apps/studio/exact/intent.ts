@@ -1,5 +1,6 @@
+import { supportsComparison } from "./record-model.ts"
 import type { Input, Pick, Term } from "./studio-view.ts"
-import type { AppTerm } from "./blueprint.ts"
+import { amountInMinorUnits, maximumInMinorUnits, type AppTerm } from "./blueprint.ts"
 
 export type IntentWord = { id: string; text: string; input: Input[] }
 export type IntentAdd = { id: string; label: string; index: number; value: string }
@@ -25,6 +26,7 @@ const english = {
   invalid:"Choose Edit or a workflow action. A new record has no previous creator or editor.",
   duplicate:"This step already checks for a different creator and last editor first. Remove this duplicate rule or turn off the step's built-in check.",
   unsupported:"Choose an operator supported by the selected field.",
+  moneyError:"Enter an unsigned amount with up to two decimal places.",
   operators:{present:"has a value",eq:"equals",ne:"differs from",gt:"is above",ge:"is at least",lt:"is below",le:"is at most"},
 }
 const french: Wording = {
@@ -41,6 +43,7 @@ const french: Wording = {
   invalid:"Choisissez Modifier ou une action du processus. Un nouveau dossier n’a pas encore d’auteur ni de dernier éditeur.",
   duplicate:"Cette étape vérifie déjà que l’auteur et le dernier éditeur sont différents. Retirez cette règle en double ou désactivez la vérification intégrée.",
   unsupported:"Choisissez un opérateur compatible avec le champ sélectionné.",
+  moneyError:"Saisissez un montant positif avec au plus deux décimales.",
   operators:{present:"a une valeur",eq:"est égal à",ne:"est différent de",gt:"est supérieur à",ge:"vaut au moins",lt:"est inférieur à",le:"vaut au plus"},
 }
 const spanish: Wording = {
@@ -57,6 +60,7 @@ const spanish: Wording = {
   invalid:"Elige Editar o una acción del flujo. Un registro nuevo todavía no tiene creador ni último editor.",
   duplicate:"Este paso ya comprueba que la persona sea distinta del creador y del último editor. Quita esta regla duplicada o desactiva la comprobación integrada.",
   unsupported:"Elige un operador compatible con el campo seleccionado.",
+  moneyError:"Introduce un importe sin signo y con un máximo de dos decimales.",
   operators:{present:"tiene un valor",eq:"es igual a",ne:"es distinto de",gt:"es mayor que",ge:"es al menos",lt:"es menor que",le:"es como máximo"},
 }
 const arabic: Wording = {
@@ -73,6 +77,7 @@ const arabic: Wording = {
   invalid:"اختر التعديل أو إجراءً في سير العمل. لا يملك السجل الجديد منشئًا أو محررًا سابقًا.",
   duplicate:"يتحقق هذا الإجراء بالفعل من اختلاف المنفّذ عن منشئ السجل وآخر محرر له. أزل القاعدة المكررة أو عطّل الفحص المدمج.",
   unsupported:"اختر عاملًا يدعمه الحقل المحدد.",
+  moneyError:"أدخل مبلغًا موجبًا مع منزلتين عشريتين كحد أقصى.",
   operators:{present:"له قيمة",eq:"يساوي",ne:"لا يساوي",gt:"أكبر من",ge:"على الأقل",lt:"أقل من",le:"على الأكثر"},
 }
 
@@ -81,9 +86,10 @@ const option = (id: string, label: string) => ({id,label})
 const lower = (label: string) => label.toLowerCase()
 
 export function studioIntent(section: string, locale: string, title: string, terms: Term[], fields: Input[], vocabulary: AppTerm[] = []): Intent {
-  if (!Object.hasOwn(languages,locale) || !Array.isArray(terms) || !Array.isArray(fields)) throw Error("Choose a supported sentence language.")
-  const t = languages[locale as keyof typeof languages]
-  const localized = (key: string, fallback: string) => vocabulary.find(term => term.key === key)?.[locale as "en"|"fr"|"es"|"ar"]?.trim() || fallback
+  if (!Array.isArray(terms) || !Array.isArray(fields)) throw Error("Choose a sentence language and valid inputs.")
+  const language = Object.hasOwn(languages,locale) ? locale as keyof typeof languages : "en"
+  const t = languages[language]
+  const localized = (key: string, fallback: string) => vocabulary.find(term => term.key === key)?.[language]?.trim() || fallback
   const words: IntentWord[] = []
   const add: IntentAdd[] = []
   const visible = new Map<string,Input>()
@@ -127,7 +133,7 @@ export function studioIntent(section: string, locale: string, title: string, ter
     choose(key,fieldOptions)
     if (!get(key)) warn(t.incomplete)
     else if (!fieldInput.options.some(o => o.id === get(key))) warn(t.unsupported)
-    const ops = field(operator).options.filter(o => term?.kind === "int" || ["present","eq","ne"].includes(o.id))
+    const ops = field(operator).options.filter(o => supportsComparison(term?.kind ?? "",o.id))
     visible.set(operator,{...field(operator),options:ops})
     const selectedOperator = get(operator)
     if (!selectedOperator) warn(t.incomplete)
@@ -146,14 +152,52 @@ export function studioIntent(section: string, locale: string, title: string, ter
       choose(value)
     }
   }
-  if (section === "views") {
+  if (section === "rules" && !source.has("kind") && terms.some(term => term.kind === "money") &&
+      ["on","operator","value"].every(key => source.has(key))) {
+    const copy = {
+      en:{start:"For",middle:", require an amount",currency:"in the transaction currency",till:"in the till currency",
+        actions:{open_receivable:"opening a receivable",record_report:"recording a report",record_credit:"recording a credit",correct_credit:"correcting a credit",propose_allocation:"proposing an allocation",open_shift:"opening a cash shift"},
+        operators:{gt:"greater than",ge:"at least",lt:"less than",le:"at most",eq:"exactly",ne:"not equal to"}},
+      fr:{start:"Pour",middle:", le montant doit être",currency:"dans la devise de la transaction",till:"dans la devise de caisse",
+        actions:{open_receivable:"ouvrir une créance",record_report:"enregistrer un rapport",record_credit:"enregistrer un crédit",correct_credit:"corriger un crédit",propose_allocation:"proposer une affectation",open_shift:"ouvrir un poste de caisse"},
+        operators:{gt:"supérieur à",ge:"au moins",lt:"inférieur à",le:"au plus",eq:"exactement",ne:"différent de"}},
+      es:{start:"Para",middle:", el importe debe ser",currency:"en la moneda de la transacción",till:"en la moneda de caja",
+        actions:{open_receivable:"abrir una cuenta por cobrar",record_report:"registrar un informe",record_credit:"registrar un crédito",correct_credit:"corregir un crédito",propose_allocation:"proponer una asignación",open_shift:"abrir un turno de caja"},
+        operators:{gt:"mayor que",ge:"al menos",lt:"menor que",le:"como máximo",eq:"exactamente",ne:"distinto de"}},
+      ar:{start:"عند",middle:"، يجب أن يكون المبلغ",currency:"بعملة المعاملة",till:"بعملة الصندوق",
+        actions:{open_receivable:"فتح ذمم مدينة",record_report:"تسجيل تقرير",record_credit:"تسجيل رصيد",correct_credit:"تصحيح رصيد",propose_allocation:"اقتراح توزيع",open_shift:"فتح وردية الصندوق"},
+        operators:{gt:"أكبر من",ge:"على الأقل",lt:"أقل من",le:"على الأكثر",eq:"يساوي",ne:"لا يساوي"}},
+    } as const
+    const wording = copy[language]
+    const actionIds = Object.keys(wording.actions) as Array<keyof typeof wording.actions>
+    const actionOptions = field("on").options.filter(item => actionIds.includes(item.id as keyof typeof wording.actions))
+      .map(item => option(item.id,localized("action/" + item.id,wording.actions[item.id as keyof typeof wording.actions])))
+    const operatorIds = Object.keys(wording.operators) as Array<keyof typeof wording.operators>
+    const operatorOptions = field("operator").options.filter(item => operatorIds.includes(item.id as keyof typeof wording.operators))
+      .map(item => option(item.id,wording.operators[item.id as keyof typeof wording.operators]))
+    visible.set("on",{...field("on"),options:actionOptions})
+    visible.set("operator",{...field("operator"),options:operatorOptions})
+    for (const key of ["label","key"]) if (source.has(key)) visible.set(key,field(key))
+    say(wording.start)
+    choose("on",actionOptions)
+    say(wording.middle)
+    choose("operator",operatorOptions)
+    const amount = get("value")
+    choose("value")
+    if (!actionOptions.some(item => item.id === get("on")) || !operatorOptions.some(item => item.id === get("operator"))) warn(t.incomplete)
+    const units = amountInMinorUnits(amount)
+    const till = get("on") === "open_shift"
+    if (!amount) warn(t.incomplete)
+    else if (units === undefined || units > maximumInMinorUnits(till)) warn(t.moneyError)
+    say(till ? wording.till : wording.currency)
+  } else if (section === "views") {
     const copy = {
       en:["Show records in","all stages","where"],
       fr:[get("stage") ? "Afficher les dossiers à l’étape" : "Afficher les dossiers à","toutes les étapes","si"],
       es:["Mostrar registros en","todas las etapas","cuando"],
       ar:["عرض السجلات في","جميع المراحل","عندما"],
     } as const
-    const [show,every,matching] = copy[locale as keyof typeof copy]
+    const [show,every,matching] = copy[language]
     for (const key of ["label","key"]) if (source.has(key)) visible.set(key,field(key))
     say(show)
     choose("stage",field("stage").options.map(o => option(o.id,o.id ? localized("stage/" + o.id,o.label) : every)))
@@ -168,16 +212,16 @@ export function studioIntent(section: string, locale: string, title: string, ter
     const type = get("kind") || "condition"
     const independent = ["different_creator","different_updater","different_both"].includes(type)
     const noun = localized("record","")
-    const actorText = locale === "en" ? {
+    const actorText = language === "en" ? {
       creator:`${noun} they created`,updater:`${noun} they last edited`,both:`${noun} they created or last edited`,
-    } : locale === "fr" ? {
+    } : language === "fr" ? {
       creator:`si la personne qui agit a créé ${noun}`,updater:`si la personne qui agit a modifié ${noun} en dernier`,both:`si la personne qui agit a créé ${noun} ou l’a modifié en dernier`,
-    } : locale === "es" ? {
+    } : language === "es" ? {
       creator:`si quien actúa creó ${noun}`,updater:`si quien actúa fue la última persona en modificar ${noun}`,both:`si quien actúa creó ${noun} o fue la última persona en modificar ${noun}`,
     } : {
       creator:`إذا كان منفّذ الإجراء هو من أنشأ ${noun}`,updater:`إذا كان منفّذ الإجراء هو آخر من عدّل ${noun}`,both:`إذا كان منفّذ الإجراء هو من أنشأ ${noun} أو آخر من عدّل ${noun}`,
     }
-    const types = [option("condition",locale === "ar" ? "شرط الحقول" : t.check),
+    const types = [option("condition",language === "ar" ? "شرط الحقول" : t.check),
       option("different_creator",noun ? actorText.creator : t.creator(title)),
       option("different_updater",noun ? actorText.updater : t.updater(title)),
       option("different_both",noun ? actorText.both : t.both(title))]
@@ -190,21 +234,21 @@ export function studioIntent(section: string, locale: string, title: string, ter
       say(index === 0 ? t.when : t.and)
       comparison(guard.key.slice(0,-5))
     })
-    if (requiredGuards.length) say(locale === "ar" ? "،" : ",")
+    if (requiredGuards.length) say(language === "ar" ? "،" : ",")
     if (!types.some(o => o.id === type)) warn(t.incomplete)
     if (independent) {
       say(t.subject)
       choose("on",action,t.step)
-      if (locale === "ar" && !noun) say("على")
+      if (language === "ar" && !noun) say("على")
       choose("kind",types)
       if (!scopes.some(o => o.id === get("on"))) warn(t.invalid)
       else if (terms.some(term => term.kind === "step" && term.id === get("on") && term.flag)) warn(t.duplicate)
     } else {
       say(t.scope)
       choose("on",action)
-      say(locale === "ar" ? "،" : ",")
+      say(language === "ar" ? "،" : ",")
       choose("kind",types)
-      if (locale === "ar") say(":")
+      if (language === "ar") say(":")
       comparison("")
       for (const extra of clauses.filter(f => f.value)) {
         choose("combine",[option("all",t.and),option("any",t.or)])
@@ -220,7 +264,7 @@ export function studioIntent(section: string, locale: string, title: string, ter
       say(index === 0 ? t.when : t.and)
       comparison(guard.key.slice(0,-5))
     })
-    if (requiredGuards.length) say(locale === "ar" ? "،" : ",")
+    if (requiredGuards.length) say(language === "ar" ? "،" : ",")
     say(t.roleLead)
     choose("role",field("role").options.map(o => option(o.id,localized("role/" + o.id,o.label))))
     if (!get("role")) warn(t.incomplete)
@@ -239,6 +283,8 @@ export function studioIntent(section: string, locale: string, title: string, ter
     for (const key of ["key","after"]) if (source.has(key)) visible.set(key,field(key))
   } else return {label:"",words,add,fields,warning:warning || t.incomplete}
   append(guards,t.guard)
-  say(".")
+  const last = words.at(-1)
+  if (last && last.input.length === 0) last.text += "."
+  else say(".")
   return {label:t.label,words,add,warning,fields:fields.filter(f => visible.has(f.key)).map(f => visible.get(f.key)!)}
 }

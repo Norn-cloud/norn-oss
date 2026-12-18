@@ -117,6 +117,7 @@ component Designer
   derive hasIntent = panel.section == "rules" or panel.section == "views" or (panel.section == "workflow" and panel.fields.filter(f => f.key == "role").length > 0)
   resource sentence = studioIntent(panel.section, locale, title, panel.terms, values, panel.vocabulary) when current(panel) and hasIntent as shape StudioIntent else empty()
   derive displayed = hasIntent ? sentence.fields : values
+  derive amountRule = panel.section == "rules" and panel.terms.filter(t => t.kind == "money").length > 0
   derive separate = panel.section == "rules" and values.filter(v => v.key == "kind" and v.value.startsWith("different_")).length > 0
   derive actions = hasIntent ? panel.controls.filter(c => c.id != "check") : panel.controls
   action findRow(value: string)
@@ -320,7 +321,7 @@ component Designer
                     row gap=12 flex-wrap="wrap" align-items="center"
                       button class=StudioPress press=run("check") disabled=(busy or !current(sentence)) testId="studio-action-check"
                         text (panel.section == "workflow" ? "Test this path" : separate ? "Test separation" : "Test examples") color="ink.violet"
-                      text (panel.section == "workflow" ? "Follow this branch with the people assigned in the draft." : separate ? "Compare two people with all duties. Use Test this path in Workflow to check assignments." : "Test the rule with all duties. Use Workflow to check a real assignment.") font="type.meta" color="ink.muted" flex=1 min-width=164
+                      text (panel.section == "workflow" ? "Follow this branch with the people assigned in the draft." : amountRule ? "Test amounts on either side of the limit in isolation. Use Test as to check assignments." : separate ? "Compare two people with all duties. Use Test this path in Workflow to check assignments." : "Test the rule with all duties. Use Workflow to check a real assignment.") font="type.meta" color="ink.muted" flex=1 min-width=164
                   if output.length > 0
                     column class=Well padding=16 gap=7 role="status"
                       text output.join("\n") font="type.row" overflow-wrap="anywhere" white-space="pre-wrap"

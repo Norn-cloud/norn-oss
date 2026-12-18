@@ -37,7 +37,7 @@ export function apps(f: Form, {project,editor}: Context) {
   const custom = kind === "records"
   f.heading(custom ? "Create an app" : "Set up " + template.label,custom ?
     "Start with a name field and a two-step review. You can change every field, action and duty." :
-    "The template supplies the business definitions. Configure the page, data and people before release.")
+    "The template supplies the business definitions. Set amount rules and configure the page, workflow and people before release.")
   f.field("title","App name",custom ? "" : template.label,[],custom ? "For example, Expenses" : "")
   f.field("space","Space","Finance",[],"Apps in the same space appear together in Work.")
   if (custom) f.field("id","App address","",[],"Optional. Generated from the name, up to 24 lowercase letters, digits and hyphens.")

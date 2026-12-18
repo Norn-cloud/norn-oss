@@ -1,4 +1,5 @@
 import type { AppDesign, AppField, AppStep, Comparison, DataStep } from "./blueprint.ts"
+import { conditionMatches } from "./record-model.ts"
 import { pipelineTrace } from "./pipeline.ts"
 
 export type FlowNode = {
@@ -152,15 +153,6 @@ function pipeline(app: AppDesign,item: string): FlowGraph {
 
 export function workflowGraph(app: AppDesign,section: string,item: string): FlowGraph {
   return section.toLowerCase() === "data" ? pipeline(app,item) : workflow(app,item)
-}
-
-function conditionMatches(value: unknown,field:AppField,condition:Comparison) {
-  if (condition.operator === "present") return field.kind === "text" ? typeof value === "string" && value.trim() !== "" : field.required || (field.kind === "bool" ? value === true : value !== 0)
-  const expected=field.kind === "int" ? Number(condition.value) : field.kind === "bool" ? condition.value === "true" : condition.value
-  if (condition.operator === "eq") return value === expected
-  if (condition.operator === "ne") return value !== expected
-  if (typeof value !== "number" || typeof expected !== "number") return false
-  return condition.operator === "gt" ? value > expected : condition.operator === "ge" ? value >= expected : condition.operator === "lt" ? value < expected : condition.operator === "le" && value <= expected
 }
 
 function candidates(field:AppField,conditions:Comparison[]):unknown[] {

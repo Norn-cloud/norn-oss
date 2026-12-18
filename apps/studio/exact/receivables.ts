@@ -153,7 +153,10 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
     row.reason = credits.some(c => c.state === "current")
       ? "No current credit matches the customer, order, account, currency and available balance. Review the statement."
       : "The buyer reported a payment. A statement credit is required before the balance can change."
-    if (request) row.owner = "Reviewer"
+    if (request) {
+      row.owner = "Reviewer"
+      if (reviewer) row.intake = { action: "receivables.record_credit", label: "Import statement" }
+    }
     if (collector && !request) {
       const code = "evidence-" + order.id + "-" + (requests.length + 1)
       offers.unshift(offer("request_evidence", "Request evidence", "Ask a reviewer for the supporting bank entry. The balance stays unchanged.",

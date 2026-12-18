@@ -36,23 +36,41 @@ When originals are unavailable, call `reviewSummary({ title, notice, readings, f
 ## Compose a review
 
 ```text
-use ReviewSource, ReviewChoices, EvidenceMap, ReviewDecision, ReviewSubmit from "./review.contract"
+use ReviewRow, ReviewSource, ReviewChoices, EvidenceMap, ReviewDecision, ReviewSubmit from "./review.contract"
 
 shape ReviewPage
-  revision: string
+  id: string
+  contextId: string
+  canPropose: bool
   source: ReviewSource
   choices: ReviewChoices
 ```
 
-Inside a loaded view, bind the page and the calling app's actions.
+Use `ReviewRow` in the queue loop and mount one `EvidenceMap` in the detail pane. The map measures the source and fields with `exactGeometry`. Exact rejects a map inside a data `for` loop (`type-child-resource`), even if a filter selects just one row.
+
+For a small, loaded set of authorized `pages`, select one detail with `match first`. If the selection disappears, the pane clears. For larger queues, fetch only the selected detail as in the [inbox](../../packs/lake-intent/exact/app.contract). Check `current(page)` and the returned ID before showing it.
 
 ```text
-EvidenceMap(region="shipment", source=page.source, title="Shipment", status="Proposed", emptyTitle="No fields", emptyHint="", marks=true, selected=highlight, point=point)
-  text "Check the quantity before selecting a shipment." font="type.meta" color="ink.muted" padding=12
-ReviewDecision(contextId=page.revision, choices=page.choices, selected=choice, suggested="", choose=pick, busy=busy)
-ReviewSubmit(choices=page.choices, selected=choice, busy=busy, reason="Sends a proposal for review.", caption="Propose match", confirm=confirm)
+row gap=16 align-items="stretch"
+  column width=240 gap=4
+    for entry in pages key=entry.id
+      ReviewRow(itemId=entry.id, title=entry.source.title, subtitle="", icon="symbol:document", tone="indigo", accent="indigo", complete=false, active=(entry.id == selectedId), busy=busy, select=showItem, tid=`entry-${entry.id}`)
+  column flex=1 min-width=0
+    match first(pages.filter(p => p.id == selectedId))
+      case none
+        text "Select a record" color="ink.muted"
+      case some(page)
+        column gap=16
+          EvidenceMap(region="shipment", source=page.source, title="Shipment", status=(page.canPropose ? "" : "Read only"), emptyTitle="No fields", emptyHint="", marks=true, selected=highlight, point=point)
+            if page.canPropose
+              text "Check the quantity before selecting a shipment." font="type.meta" color="ink.muted" padding=12
+          if page.canPropose
+            ReviewDecision(contextId=page.contextId, choices=page.choices, selected=choice, suggested="", choose=pick, busy=busy)
+            ReviewSubmit(choices=page.choices, selected=choice, busy=busy, reason="Sends a proposal for review.", caption="Propose match", confirm=confirm)
 ```
 
-Give each mounted map a unique region. Toggle the selected field ID in `point`. Clear field and choice state when the source, revision or actor changes. Use a context ID that changes with the record and revision. `pick("")` clears the choice on search or page changes. Only small declared sets may use cards. Collections and larger sets use a searchable picker with a bounded page. Fetch authorized pages upstream for large datasets.
+Set `selectedId` in `showItem(id)`. Give each mounted map a unique region. Toggle the selected field ID in `point`. Clear field and choice state when the source, revision or actor changes. Give `contextId` a distinct value for each actor, record and revision so searches and pagination reset together. `pick("")` clears the choice on search or page changes. Only small declared sets may use cards. Collections and larger sets use a searchable picker with a bounded page. Fetch authorized pages upstream for large datasets.
 
-Use `ReviewSearch` and `ReviewRow` for directories, `ReviewComposer` for drafts, `ReviewReadings` for source comparisons and `ReviewReferences` for the detailed locations. The [inbox](../../packs/lake-intent/exact/app.contract) and [mapping explorer](exact/app.contract) show the bindings. Keep the queue separate from the space rail. Keep suggestions separate from selections. Recheck the actor, grant, current revision and choice on the server before submitting a typed action. A successful request submission still requires any separate approval.
+Derive `canPropose` from the authenticated actor's current grant. For read-only records, omit candidates and pass `reviewChoices({ kind: "collection" }, [])`. Keep suggestions separate from selections. Recheck the actor, grant, record, revision and choice on the server before submitting a typed action. A proposal still requires any separate approval.
+
+Keep the queue separate from the space rail. Use `ReviewSearch` and `ReviewRow` for directories, `ReviewComposer` for drafts, `ReviewReadings` for source comparisons and `ReviewReferences` for detailed locations. The [mapping explorer](exact/app.contract) shows the directory and comparison controls.

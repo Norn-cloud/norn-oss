@@ -43,6 +43,7 @@ shape WorkDetail
   attention: bool
   next: string
   facts: WorkDatum[]
+  intake: string
   evidence: ReviewSource[]
   history: WorkDatum[]
 
@@ -218,7 +219,10 @@ component WorkSpace
     returnToList: action
   resource inboxes = workInbox(pin) when page == "@inbox" and pin != "" as shape InboxGroup[] else empty()
   action refreshInbox
-    refresh inboxes
+    if failed(inboxes)
+      reload()
+    else
+      refresh inboxes
   derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.group, case none => "inbox" }
   action pick(id: string)
     visit(id, "")
@@ -240,12 +244,17 @@ component WorkSpace
           if page == "@inbox" and apps.length > 0
             scroll flex=1 min-height=0 min-width=0
               column class=WorkCanvas
-                column gap=7
-                  text "My work" font="type.hero" role="heading" aria-level=1
-                  text "Records waiting for you across your apps." font="type.row" color="ink.muted"
+                row align-items="center" gap=14 flex-wrap="wrap"
+                  column gap=7 flex=1 min-width=150
+                    text "My work" font="type.hero" role="heading" aria-level=1
+                    text "Records waiting for you across your apps." font="type.row" color="ink.muted"
+                  if !failed(inboxes)
+                    button class=WorkButton press=refreshInbox disabled=pending(inboxes) testId="inbox-refresh"
+                      image "symbol:refresh" font-size=15 aria-hidden=true
+                      text "Refresh"
                 if failed(inboxes)
                   button class=WorkButton press=refreshInbox align-self="flex-start"
-                    text "Retry loading your inbox"
+                    text "Reload workspace"
                 else if !current(inboxes)
                   text "Checking…" role="status" font="type.row" color="ink.muted"
                 else
@@ -306,10 +315,10 @@ component AppInbox
         text (inbox.all == 0 ? "No records yet." : "Nothing needs your attention.") font="type.row" color="ink.muted"
       else
         for record in inbox.rows.slice(0,4) key=record.id
-          ReviewRow(itemId=record.id, title=(record.title + (record.amount == "" ? "" : " · " + record.amount)), subtitle=(record.id + " · " + record.reason), icon="symbol:document", tone=inbox.accent, accent=inbox.accent, active=false, complete=false, busy=false, select=inspect, tid=`inbox-${inbox.id}-${record.id}`)
+          ReviewRow(itemId=record.id, title=(record.title + (record.amount == "" ? "" : " · " + record.amount)), subtitle=(record.id + " · " + record.next), icon="symbol:document", tone=inbox.accent, accent=inbox.accent, active=false, complete=false, busy=false, select=inspect, tid=`inbox-${inbox.id}-${record.id}`)
         if inbox.waiting > 4 or inbox.waiting > inbox.rows.length
           button class=WorkButton press=visit(inbox.id, "") align-self="flex-start"
-            text `View all ${inbox.waiting} waiting`
+            text `Open queue · ${inbox.waiting} waiting for you`
 
 component WorkBoard
   props
@@ -392,6 +401,11 @@ component WorkBoard
     term = ""
     filter = "all"
     start = 0
+  action startIntake
+    importing = true
+    receipt = ""
+    notice = ""
+    visit(app.id, "")
   action toggleImport
     importing = !importing
     notice = ""
@@ -560,6 +574,9 @@ component WorkBoard
                             row gap=10 align-items="flex-start" flex-wrap="wrap"
                               text fact.label font="type.row" color="ink.muted" flex=1 min-width=105
                               text fact.value font="type.strong" text-align="end" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+                    if record.intake != ""
+                      button class=WorkPrimary press=startIntake align-self="flex-start" testId="request-import"
+                        text record.intake
                     if board.offers.length > 0
                       WorkSteps(page=app.id, pin=pin, recordId=record.id, stamp=board.stamp, steps=board.offers, done=done)
                     if board.next != ""

@@ -1,4 +1,4 @@
-import type { AppDesign } from "../exact/blueprint.ts"
+import { templateRefusal, type AppDesign } from "../exact/blueprint.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import type { Send } from "../exact/work-session.ts"
 import { bindCommand } from "../exact/work-pages.ts"
@@ -15,12 +15,18 @@ export async function testImport(app:AppDesign, page:WorkPage, user:Person, role
   const records = app.kind === "records" ? recordsAdapter(app) : undefined
   let accepted = 0, held = 0
   const lines = ["Test as " + user.name + " · Empty workspace · No live records are read or changed."]
+  const acceptedOrders = new Set<string>()
   for (const row of rows) {
     const prefix = "Row " + row.line + " · " + row.label + " · "
     const command = row.command
     if (!command) {
       if (row.status === "Held") held++
       lines.push(prefix + row.status + " · " + row.reason)
+      continue
+    }
+    if (row.afterOrder && !acceptedOrders.has(row.afterOrder)) {
+      held++
+      lines.push(prefix + "Held · Resolve the held order first.")
       continue
     }
     const binding = bindCommand(page,"import",command)
@@ -33,10 +39,11 @@ export async function testImport(app:AppDesign, page:WorkPage, user:Person, role
     if (answer.kind === "unknown") throw Error("The test import did not return a decision. Run it again.")
     if (answer.kind === "refused") {
       held++
-      const rule = records?.refusalMessage?.(answer.code)
+      const rule = records?.refusalMessage?.(answer.code) ?? templateRefusal(app,answer.code)
       lines.push(prefix + "Held · " + (rule ? rule + " · " : "") + answer.code)
       continue
     }
+    if (command.action === "receivables.open_receivable" && command.ids.receivable) acceptedOrders.add(command.ids.receivable)
     accepted++
     lines.push(prefix + "Accepted · " + command.action + " · Test receipt " + answer.receipt.slice(7,19))
   }

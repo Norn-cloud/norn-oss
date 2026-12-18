@@ -7,6 +7,8 @@ import { entry, form, choice, type Context, type Form } from "./studio-form.ts"
 import { modelFields, modelWorkflow } from "./studio-model.ts"
 import { groups } from "./studio-groups.ts"
 import { modelRoles, people, accessMatrix } from "./studio-access.ts"
+import { templateRules } from "./studio-template-rules.ts"
+import { templateWorkflow } from "./studio-template-flow.ts"
 import { modelRules } from "./studio-rules.ts"
 import { layoutPreview } from "../exact/layout-preview.ts"
 import { workflowGraph } from "../exact/flow-graph.ts"
@@ -159,11 +161,9 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       tool("model","Model",app.model.fields.length)
     }
     if (app.pipeline) tool("data","Data",app.pipeline.fields.length)
-    if (records) {
-      tool("rules","Rules",app.model.rules.length)
-      tool("vocabulary","Vocabulary",app.vocabulary?.length ?? 0)
-      tool("workflow","Workflow",app.model.steps.length)
-    }
+    tool("rules","Rules",app.model.rules.length)
+    if (records) tool("vocabulary","Vocabulary",app.vocabulary?.length ?? 0)
+    tool("workflow","Workflow",records ? app.model.steps.length : undefined)
     tool("roles","Duties",rolesOf(app).length)
     tool("people","People",effectiveAssignments(project).filter(g => g.app === app.id).length)
     tool("groups","Groups",project.groups?.length ?? 0)
@@ -190,6 +190,10 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     const show = forms[section as keyof typeof forms]
     const selected = {...ctx,app}
     if (section === "data") data(f,selected,test.import)
+    else if (!records && section === "rules") {
+      templateRules(f,selected)
+      panel.terms = [{id:"amount",kind:"money",flag:true}]
+    } else if (!records && section === "workflow") templateWorkflow(f,selected)
     else show(f,selected)
     if (section === "blocks") panel.layouts.push(layoutPreview(app,panel.item))
     if (section === "people" || section === "roles") {
@@ -197,8 +201,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       const id = section === "roles" ? "role:" + panel.item : current ? "user:" + current.user : panel.item
       panel.matrices.push(accessMatrix(selected,section,id))
     }
-    if (section === "workflow" || section === "data") panel.graphs.push(workflowGraph(app,section,panel.item))
-    if (section === "workflow" || section === "rules" || section === "views") panel.terms = [
+    if ((records && section === "workflow") || section === "data") panel.graphs.push(workflowGraph(app,section,panel.item))
+    if (records && (section === "workflow" || section === "rules" || section === "views")) panel.terms = [
       ...app.model.fields.map(field => ({id:field.key,kind:field.kind,flag:field.required})),
       ...app.model.steps.map(step => ({id:step.key,kind:"step",flag:step.independent})),
       {id:panel.item,kind:"current",flag:false},

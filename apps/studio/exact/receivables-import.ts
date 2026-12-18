@@ -67,6 +67,7 @@ export async function planReceivables(context: WorkContext, source: string, samp
   const bySource = new Map(statements.map(s => [JSON.stringify([s.values.source_system,s.values.source_ref]),s]))
   const byReport = read(reports, "report_code")
   const seen = new Set<string>()
+  const planned = new Set<string>()
   const entries: ImportRow[] = []
   for (const [i, line] of lines.slice(1).entries()) {
     const entry: ImportRow = { line: String(i+2), label: "Row " + (i+2), status: "Held", reason: "" }
@@ -96,10 +97,12 @@ export async function planReceivables(context: WorkContext, source: string, samp
           duplicate()
         } else {
           ready("open_receivable", { receivable: order }, input, "Open order for " + customer + ".")
+          planned.add(order)
           byOrder.set(order,{ id: order, version: 1, state: "open", values: input })
         }
         continue
       }
+      if (planned.has(order)) entry.afterOrder = order
       if (!current) throw Error("Order not found. Correct the order reference or import the order first.")
       if (!reference) throw Error("Enter the original reference.")
       if (kind === "report") {

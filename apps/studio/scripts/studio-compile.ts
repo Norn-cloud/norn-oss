@@ -5,6 +5,7 @@ import { Norn } from "@norn/authoring/v2"
 import { type AppDesign, type Blueprint } from "../exact/blueprint.ts"
 import { recordPage, recordsAdapter } from "../exact/records.ts"
 import { interaction, workQueue, type WorkPage } from "../exact/work-pages.ts"
+import { applyTemplateRules, templateCondition } from "./studio-template-limits.ts"
 import { modelSource } from "./model-source.ts"
 import { hash, type load } from "./screen-admission.ts"
 import { checkBlueprint, namespaceOf, pack, type Person, type LiveVersion } from "./studio-project.ts"
@@ -22,7 +23,7 @@ export type Target = { id:string; environmentId:string }
 
 export function typedSource(dir: string, app: AppDesign) {
   if (app.kind === "records") return modelSource(app)
-  return readFileSync(join(dir,modules[app.kind]!.file + ".norn.ts"),"utf8")
+  return applyTemplateRules(app,readFileSync(join(dir,modules[app.kind]!.file + ".norn.ts"),"utf8"))
 }
 
 export function pageActions(dir: string, app: AppDesign) {
@@ -127,8 +128,10 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       add("Install " + text(app.title) + " in " + text(app.space))
       if (app.kind === "records") {
         add(app.model.fields.length + " fields · " + app.model.rules.length + " rules · " + app.model.steps.length + " workflow steps · " + (app.views?.length ?? 0) + " saved views")
-        if (app.sampleCsv || app.scenario?.length) add("Test inputs will be retained in the release history of " + text(app.title) + ".")
+      } else {
+        for (const rule of app.model.rules) add("Add rule " + text(rule.label,48) + " (" + templateCondition(app,rule) + ").")
       }
+      if (app.sampleCsv || app.scenario?.length) add("Test inputs will be retained in the release history of " + text(app.title) + ".")
       if (app.history) add("Completed workflow steps will be recorded for " + text(app.title) + ".")
     }
     else {
@@ -167,6 +170,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       const rulesBefore=new Map(before.model.rules.map(rule => [rule.key,rule]))
       const rulesNext=new Map(app.model.rules.map(rule => [rule.key,rule]))
       const ruleDescription=(owner:AppDesign,rule:AppDesign["model"]["rules"][number]) => {
+        if (owner.kind !== "records") return templateCondition(owner,rule)
         const actor=rule.kind && rule.kind !== "condition" ? rule.kind.replaceAll("_"," ") : "condition"
         const trigger=rule.on === "all" ? "all actions" : rule.on === "create" || rule.on === "edit" ? rule.on : "route " + text(owner.model.steps.find(step => step.key === rule.on)?.label ?? rule.on,40)
         const constraints=rule.kind && rule.kind !== "condition" ? "actor check · " + actor : comparisonSet(owner,[rule,...rule.conditions ?? []],rule.combine)

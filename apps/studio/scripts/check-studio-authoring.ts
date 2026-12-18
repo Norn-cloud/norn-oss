@@ -5,7 +5,8 @@ import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { runOperationsHost } from "./operations-host.ts"
 import { adapters, studioIdentity, studioPath } from "../exact/operations.ts"
-import { loadInbox, loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
+import { loadInbox, loadQueue, prepareStep, showProtected, submitStep } from "../exact/work-actions.ts"
+import { csvHeader, sampleControl, sampleOrder, sampleReport } from "../exact/receivables-import.ts"
 import { importData } from "../exact/work-import.ts"
 import type { Outcome, StudioPanel } from "../exact/studio-view.ts"
 import type { Send } from "../exact/work-session.ts"
@@ -139,6 +140,15 @@ async function setup(host: Host) {
     await alex.run("people","+","save",{user:"sam",role:roles[0]},app)
     await alex.run("people","+","save",{user:"kim",role:roles[1]},app)
   }
+  const orders = [csvHeader,sampleOrder,sampleReport,sampleControl].join("\n")
+  const orderLimit = {key:"order_limit",label:"Request a larger order limit",on:"open_receivable",operator:"le",value:"1200.00"}
+  const floatLimit = {key:"float_limit",label:"Use a float of 500 or less",on:"open_shift",operator:"le",value:"500.00"}
+  await alex.run("rules","+","save",orderLimit,"receivables")
+  await alex.run("rules","+","save",floatLimit,"cash-count")
+  await assert.rejects(alex.run("rules","+","save",{...floatLimit,key:"impossible",operator:"gt"},"cash-count"),/no possible amount/)
+  const testOrders = await alex.run("data","?","run",{csv:orders,testAs:"sam"},"receivables")
+  assert.match(testOrders.message,/1 accepted · 2 held/)
+  assert.match(testOrders.lines.join(),/Request a larger order limit/)
   await assert.rejects(alex.run("people","+","save",{user:"sam",role:"supervisor"},"cash-count"),/different people/)
   assert.equal((await alex.get("apps")).apps.length,3)
   await alex.run("groups","+","save",{key:"backups",label:"Relief reviewers"})
@@ -171,6 +181,7 @@ async function setup(host: Host) {
   await alex.release()
   assert.equal((await alex.profile()).workApps.length,0)
   assert.equal((await sam.profile()).workApps.length,3)
+  assert.equal((await sam.profile()).workHome,"@inbox")
   assert.deepEqual(Object.keys((await sam.profile()).workApps[0]!).sort(),["accent","group","id","space","title"])
   assert.equal((await sam.queue()).all,0)
   assert((await jo.get("apps")).stale)
@@ -194,6 +205,41 @@ async function setup(host: Host) {
   assert.equal((await alex.send("/api/host/v1/objects/treasury.CashAccount/main-till/reveal" + scope,{
     method:"POST",headers:{...ownerHeaders,"if-match":'"1"'},body:"{}"})).status,403)
   const pin = (await sam.profile()).workPin
+  const checkOrders = async () => importData(sam.send,adapters,"receivables",(await sam.profile()).workPin,orders,false,"")
+  const heldOrders = await checkOrders()
+  assert.deepEqual(heldOrders.rows.map(row => row.status),["Held","Held","Ready"])
+  assert.match(heldOrders.rows[0]!.reason,/Request a larger order limit/)
+  assert.match(heldOrders.rows[1]!.reason,/held order/)
+  const till = await kim.queue("","cash-count")
+  const reviewer = (await kim.profile()).workPin
+  const setup = ["cash-count",reviewer,"","register-till","user:sam"] as const
+  assert.deepEqual(till.offers[0]?.choices.items.map(person => person.id),["user:sam"])
+  const opening = await prepareStep(kim.send,adapters,...setup,till.stamp)
+  assert.equal(opening.status,"ready",opening.message)
+  assert.equal((await submitStep(kim.send,adapters,...setup,opening.proof)).status,"confirmed")
+  const registered = await kim.queue("main-till","cash-count")
+  const open = (value:string) => prepareStep(kim.send,adapters,"cash-count",reviewer,"main-till","open-shift",value,registered.stamp)
+  const above = await open("500.01")
+  assert.equal(above.status,"refused",above.message)
+  assert.match(above.message,/Use a float of 500 or less/)
+  const atLimit = await open("500.00")
+  assert.equal(atLimit.status,"ready")
+  assert.equal((await submitStep(kim.send,adapters,"cash-count",reviewer,"main-till","open-shift","500.00",atLimit.proof)).status,"confirmed")
+  const count = ["cash-count",pin,"main-till","submit-count","502.25"] as const
+  const blind = await sam.queue("main-till","cash-count")
+  assert.equal(blind.detail[0]?.amount,"")
+  const observed = await prepareStep(sam.send,adapters,...count,blind.stamp)
+  assert.equal((await submitStep(sam.send,adapters,...count,observed.proof)).status,"confirmed")
+  const cashierInbox = await loadInbox(sam.send,adapters,pin)
+  assert.equal(cashierInbox.find(item => item.id === "cash-count")?.waiting,0)
+  const counted = await kim.queue("main-till","cash-count")
+  const disclosed = await showProtected(kim.send,adapters,"cash-count",reviewer,"main-till","reveal-0",counted.stamp)
+  assert.equal(disclosed.status,"confirmed")
+  assert.equal((await kim.queue("main-till","cash-count")).detail[0]?.amount,"$500.00")
+  assert.equal((await kim.queue("","cash-count")).rows[0]?.amount,"")
+  const reviewerInbox = (await loadInbox(kim.send,adapters,reviewer)).find(item => item.id === "cash-count")
+  assert.equal(reviewerInbox?.waiting,1)
+  assert.equal(reviewerInbox?.rows[0]?.amount,"")
   const preview = await importData(sam.send,adapters,"expenses",pin,csv,false,"")
   assert.equal(preview.ready,1,JSON.stringify(preview))
   assert.equal(preview.rows[1]?.status,"Held")
@@ -234,6 +280,7 @@ async function setup(host: Host) {
   await alex.run("groups","backups","remove",{removeTarget:JSON.stringify(["member","pat"])})
   await alex.run("page","@","save",{title:"Travel expenses"})
   await alex.run("rules","positive","save",{value:"4"})
+  await alex.run("rules","order_limit","save",{value:"48200.00"},"receivables")
   await alex.run("workflow","approve","save",{when1_field:"amount",when1_operator:"ge",when1_value:"10"})
   await alex.run("people","0","save",{user:"pat",role:"editor"})
   await alex.release()
@@ -241,12 +288,14 @@ async function setup(host: Host) {
   assert.equal((await sam.send("/api/host/v1/objects/app_expenses.Record" + scope,{})).status,403)
   assert.equal((await sam.profile()).workApps.length,2)
   assert(!(await pat.me()).roles.includes("app_expenses_reviewer"))
+  assert.equal((await checkOrders()).ready,3)
   await pat.act("","create-record",{reference:"E-4",name:"Small",amount:"4"},"Use a positive amount")
   assert.equal((await pat.queue("E-3")).detail[0]?.title,"Coach")
   await alex.run("releases","1","restore")
   await alex.release()
   assert.equal((await sam.profile()).workApps.length,2)
   assert.equal((await kim.profile()).workApps[0]?.title,"Expenses")
+  assert.equal((await checkOrders()).ready,1)
   assert(!(await pat.me()).roles.includes("app_expenses_reviewer"))
   assert((await pat.me()).roles.includes("app_expenses_editor"))
   return receipt

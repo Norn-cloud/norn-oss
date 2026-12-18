@@ -1,6 +1,7 @@
 import type { AppDesign, Assignment, Blueprint, Group } from "../exact/blueprint.ts"
 import { modelNamespace, modelRole } from "../exact/blueprint.ts"
 import { adapters } from "../exact/operations.ts"
+import { checkTemplateRules } from "./studio-template-limits.ts"
 import { checkModel, starterModel } from "./model-source.ts"
 import { checkViews } from "../exact/record-views.ts"
 import { checkVocabulary } from "./studio-vocabulary.ts"
@@ -215,7 +216,7 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
       checkVocabulary(app)
       for (const field of [app.titleField,app.summaryField])
         if (field && !app.model.fields.some(f => f.key === field)) throw Error("The page uses a field that no longer exists.")
-    }
+    } else checkTemplateRules(app)
     if (app.pipeline && publishing) checkPipeline(app)
   }
 }

@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppStep, Comparison } from "./blueprint.ts"
-import { checkModel } from "./record-model.ts"
+import { checkModel, conditionMatches } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem, WorkList } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
@@ -92,18 +92,7 @@ function editOffer(app: AppDesign, row: { id: string; version: number; values: R
 
 export function matchesRecord(fields: AppField[], values: Record<string,unknown>, test: Comparison) {
   const field = fields.find(f => f.key === test.field)
-  const value = values[test.field]
-  if (!field || value === undefined || value === null) return false
-  if (test.operator === "present") {
-    if (field.kind === "text") return typeof value === "string" && value.trim().length > 0
-    return field.required || (field.kind === "bool" ? value === true : value !== 0)
-  }
-  const right = field.kind === "int" ? Number(test.value) : field.kind === "bool" ? test.value === "true" : test.value
-  if (test.operator === "eq") return value === right
-  if (test.operator === "ne") return value !== right
-  if (typeof value !== "number" || typeof right !== "number") return false
-  return test.operator === "gt" ? value > right : test.operator === "ge" ? value >= right :
-    test.operator === "lt" ? value < right : test.operator === "le" && value <= right
+  return !!field && conditionMatches(values[test.field],field,test)
 }
 
 function separationReason(app: AppDesign, action: string, values: Record<string, unknown>, context: WorkContext, independent = false) {

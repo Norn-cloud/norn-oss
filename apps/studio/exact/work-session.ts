@@ -1,4 +1,4 @@
-import type { AppDesign } from "./blueprint.ts"
+import { templateRefusal, type AppDesign } from "./blueprint.ts"
 import { viewMetrics } from "./record-views.ts"
 import { recordsAdapter } from "./records.ts"
 import { planPipeline } from "./pipeline.ts"
@@ -33,7 +33,9 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   const installed: readonly WorkAdapter[] = designs.length ? designs.map((app): WorkAdapter => {
     const base = app.kind === "records" ? recordsAdapter(app) : adapters.find(a => a.id === app.kind)
     if (!base || base.id !== app.id) throw Error("Unavailable application")
-    const adapter: WorkAdapter = app.views?.length && app.kind === "records" ? {...base,async load(context) {
+    const adapter: WorkAdapter = app.kind !== "records" && app.model.rules.length
+      ? {...base,refusalMessage: code => templateRefusal(app,code) ?? base.refusalMessage?.(code)}
+      : app.views?.length && app.kind === "records" ? {...base,async load(context) {
       const result = await base.load(context)
       result.metrics.push(...viewMetrics(app,result.rows,result.records ?? []))
       return result
@@ -124,13 +126,14 @@ export async function readRows(get: (path: string) => Promise<string>, scope: st
 }
 
 const revealed = new Map<string, { until: number; value: string }>()
-const revealKey = (pin: string, type: string, id: string, version: number, property: string) =>
-  JSON.stringify([pin,type,id,version,property])
+const revealKey = (pin: string, detail: string, type: string, id: string, version: number, property: string) =>
+  JSON.stringify([pin,detail,type,id,version,property])
 
 export async function revealField(work: Awaited<ReturnType<typeof openWork>>, field: import("./work-items.ts").Reveal) {
   const { active, request, check } = work
   const { objectType, id, version, property } = field
-  const key = revealKey(active.pin,objectType,id,version,property)
+  if (!work.detail) throw Error("Open a record before reviewing protected values.")
+  const key = revealKey(active.pin,work.detail,objectType,id,version,property)
   const response = await request("/v1/objects/" + encodeURIComponent(objectType) + "/" + encodeURIComponent(id) + "/reveal", {
     method: "POST", headers: { "content-type": "application/json", "if-match": `"${version}"` },
     body: JSON.stringify({ property, purpose: "Review submitted count", idempotencyKey: crypto.randomUUID() }),
@@ -158,7 +161,7 @@ export async function currentWork(send: Send, adapters: readonly WorkAdapter[], 
 }
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
-  snapshot?: ReturnType<typeof workSession>) {
+  {snapshot,detail = ""}: {snapshot?: ReturnType<typeof workSession>; detail?: string} = {}) {
   const check = () => currentWork(send,adapters,expected)
   const active = snapshot ?? await check()
   if (active.pin !== expected) throw Error("Workspace changed")
@@ -184,7 +187,8 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
       incomplete ||= data.incomplete
       for (const row of data.rows) {
         row.revealable = row.revealable?.filter(property => {
-          const key = revealKey(active.pin, type, row.id, row.version, property)
+          if (!detail) return true
+          const key = revealKey(active.pin, detail, type, row.id, row.version, property)
           const fact = revealed.get(key)
           if (!fact) return true
           if (fact.until <= Date.now()) {
@@ -202,6 +206,6 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   const timeline = async (reference:string) => {
     return readRows(read,active.org + "/" + active.env,adapter.namespace + ".StepEvent",reference)
   }
-  return { active, page, adapter, context, check, request, timeline, get incomplete() { return incomplete },
+  return { active, page, adapter, context, check, request, timeline, detail, get incomplete() { return incomplete },
     get hideAfter() { return hideAt ? Math.max(1,hideAt - Date.now()) : 0 } }
 }

@@ -18,7 +18,7 @@ marks identify declared source systems. They do not indicate sync status.
 
 ## Work and Studio
 
-Maintaining the system is work too. A collector can resolve one payment. A maintainer can change the matching rule for future payments. The same person can do both when authorized. Studio provides the tools for inspecting definitions and reviewing changes. A workspace title or a navigation choice never grants a business action. The installed definition and the person’s assignments determine which records and actions are available.
+Maintaining the system is work too. A collector can resolve one payment. A maintainer can set a limit for future allocations. The same person can do both when authorized. Studio provides the tools for inspecting definitions and reviewing changes. A workspace title or a navigation choice never grants a business action. The installed definition and the person’s assignments determine which records and actions are available.
 
 ## Run Work
 
@@ -32,7 +32,7 @@ bun dist/work/work.js verify
 bun dist/work/work.js demo "$HOME/.local/share/norn/work-demo"
 ```
 
-Open the printed loopback address. Choose Alex and New company to [build and publish an app](WORK.md#build-a-leave-request-app). Choose Sam or Kim to try the synthetic CSVs.
+Open the printed loopback address. Choose Alex and New company to [build and publish an app](WORK.md#build-a-leave-request-app). Choose Sam or Kim to try the synthetic CSVs. [Configure a finance template](WORK.md#configure-the-finance-templates-in-studio) to review its object handoffs and test a native action at an amount limit.
 For an existing Norn session, [build a separate package for the account origin](WORK.md#use-an-existing-norn-account) and mount it at `/work/`. Page revisions take effect on refresh.
 Use `bun run verify:work` for a signed journey against a fresh local cell, including a simulated account service, refused changes and restart recovery. Use `bun run check:authoring` for editor and draft checks and `bun run verify:authoring` for native scenarios, publication, access changes and recovery. These checks use the native `norn` on PATH.
 

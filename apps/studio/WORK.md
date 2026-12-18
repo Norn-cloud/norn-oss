@@ -37,7 +37,17 @@ L-18,Carmen,0
 9. In a second browser session choose **Sam** and **New company**. Import the same rows into **Leave requests**. Submit the eight-day request. Sam cannot approve it. As Kim, use **My work** to send it back. As Sam, refresh and resubmit. As Kim, approve. Submit and approve the twelve-day request through the other route. The record history shows the handoff and approved days sum to 20.
 10. As Alex, add a required text field, then review the change. The existing records have no value for it. Inspect the refusal, remove that field from the draft and refresh Work to confirm the published records are intact.
 
-To build the other two apps in the same workspace, choose **Apps** and install **Receivables** and **Cash count**. Give Sam Collector and Cashier and give Kim Reviewer and Supervisor. Publish, return to **Finance** and follow the steps below. These apps use packaged typed domain definitions. Their evidence, allocation, blind counting and reveal logic still lives in those sources.
+## Configure the finance templates in Studio
+
+Choose **Apps** and install **Receivables** and **Cash count**. Give Sam Collector and Cashier and give Kim Reviewer and Supervisor. The templates supply the object definitions, required evidence, independent decisions, blind counting and protected values. Studio can add amount limits, map incoming data, change record destinations and assign existing people and groups.
+
+1. In **Cash count**, open **Rules**. Set the amount for opening a cash shift to **at most** `1000.00`. Add a refusal message and choose **Test examples**. The check opens a test till and uses the native action. The action accepts `1000.00` and refuses `1000.01`. Save the limit.
+2. Open **Workflow** and select **Open shift**. Inspect the records, duties and checks. Choose **Return to queue** and save. Arrows show how one action can supply a record to another. Current state, role and evidence determine which steps are available.
+3. In **Receivables**, open **Rules** and set a limit of `50000.00` on opening a receivable. Limits also support buyer reports, statement entries, statement corrections and allocation proposals. A rule applies to the selected action. Existing records keep their values.
+4. In **Data**, choose **Test mapping**. Select a mapped field to see its source cell. Constants and missing values have no highlighted source. The preview shows the mapping before later data steps. Run **Test import** as Sam to check the native rules. A held order also holds any dependent buyer report in the file.
+5. Check **People and duties**, review the draft, then publish. After refreshing, a person assigned to multiple managed apps starts in **My work**. A record appears here when there is a step for that person. Open the full app queue to see other visible records. Revealed amounts remain on the selected record.
+
+For a new shift, try a starting float above the limit, correct it and confirm. The limit applies only to opening a shift. A cashier can still submit a higher observed count, which requires review. Changing an action’s underlying business effects or adding a new template requires typed source changes.
 
 ## Try the installed finance apps
 
@@ -128,11 +138,13 @@ Use only installed apps and their roles. Each app needs independent people. Gran
 
 ## Review and restore a Studio release
 
+Use **Has a value** for nonblank text. For numbers, dates and switches, choose a comparison and a value. Zero and **No** are valid values. Optional numbers default to zero and switches default to **No**.
+
 Studio keeps a private draft per author. If another author publishes, **Releases** shows the changes. **Update draft** carries forward compatible edits. Conflicting edits stay in the original draft for comparison. Publication rechecks the reviewed plan against the live cell and the signed-in person. Keep a backup of the full private data directory while the host is stopped.
 
 Open an earlier release, choose **Restore to draft**, inspect the resulting definitions and current assignments and publish it as another release. A restore retains compatible assignments from today. Stored records stay in the cell. The checker can reject a change if older definitions cannot represent them. Removing an app from navigation retains the underlying records.
 
-A mapping explains how Studio would transform a row. Check the actual action result and receipt when investigating a write. Neither the mapping nor a successful example establishes the provenance of a stored value.
+A mapping explains how Studio would transform a row. The shared review components show actual supplied cells during a preview. A summarized record without an attached original cannot identify a location in the original file. Check the actual action result and receipt when investigating a write. Neither the mapping nor a successful example establishes the provenance of a stored value.
 
 ## Publish a page change in a fixed installation
 
