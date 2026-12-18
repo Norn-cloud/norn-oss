@@ -343,7 +343,7 @@ fn check_named(
             continue;
         };
         let lookup = |id: &str| defs.types.get(&(name.clone(), id.to_owned()));
-        if !catalog.named_fields_in_range(name, values, named, Some(lookup)) {
+        if !catalog.named_fields_in_range(name, values, named, Some(&lookup)) {
             return Err(Box::new(fail(
                 "core.out_of_range",
                 RefusalCategory::Precondition,

@@ -370,7 +370,7 @@ impl V2Policy {
                 .field_types
                 .get(&key.object_type)
                 .map(|types| move |id: &str| types.get(id));
-            if !catalog.named_fields_in_range(&key.object_type, values, None, refinement) {
+            if !catalog.named_fields_in_range(&key.object_type, values, None, refinement.as_ref()) {
                 return Err(typed(
                     "core.out_of_range",
                     RefusalCategory::Precondition,
