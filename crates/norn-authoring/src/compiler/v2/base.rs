@@ -613,7 +613,7 @@ fn reloaded_subtype_keeps_the_named_parent_and_its_local_bound() -> Result<(), &
         .and_then(|object| object.properties.get("code"))
         .ok_or("lost inherited property")?;
     assert_eq!(
-        code.named.as_ref().map(|name| name.as_str()),
+        code.named.as_ref().map(norn_ir::PropertyTypeName::as_str),
         Some("demo.code")
     );
     assert_eq!(code.ty, CoreType::Text { max_bytes: 16 });
