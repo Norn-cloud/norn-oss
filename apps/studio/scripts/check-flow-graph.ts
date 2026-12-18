@@ -72,6 +72,35 @@ assert(selectedTransform.edges.filter(edge => edge.active).length === model.fiel
 assert(selectedTransform.nodes.find(node => node.id === "step/normalize")?.id === selectedTransform.selected,"selected off-screen transform remains identifiable")
 assert(pipeline.nodes.some(node => node.kind === "records"),"pipeline shows checked typed records")
 assert(pipeline.edges.length === pipeline.nodes.length-3,"pipeline stages are connected")
+const conditional=structuredClone(app)
+conditional.model.fields.push({key:"active",label:"Active",kind:"bool",required:false})
+conditional.pipeline!.fields.push({column:"active",field:"active",transform:"copy"})
+conditional.pipeline!.steps=[{key:"conditional",label:"Require Alice when active",field:"name",operation:"require",value:"Alice",replacement:"",
+  when:[{field:"active",operator:"eq",value:"true"}]}]
+conditional.sampleCsv="reference,name,active\nrow-1,Alice,true\nrow-2,Bob,false\nrow-3,Bob,true"
+const gated=workflowGraph(conditional,"data","step/conditional")
+const ids=gated.nodes.map(node=>node.id)
+assert(new Set(ids).size===ids.length,"conditional branch nodes have unique IDs")
+for(const id of ["condition/conditional","step/conditional","skip/conditional","join/conditional"])
+  assert(gated.nodes.some(node=>node.id===id),`conditional pipeline includes ${id}`)
+for(const id of ["true/conditional","false/conditional","run/conditional","bypass/conditional"])
+  assert(gated.edges.some(edge=>edge.id===id),`conditional pipeline connects ${id}`)
+const checked=gated.nodes.find(node=>node.id==="step/conditional")!
+assert(checked.context.includes("1 ran · 1 skipped · 1 held here"),"step summary counts observed run, skip and hold outcomes")
+assert(gated.nodes.find(node=>node.id==="condition/conditional")?.detail==="Active = true","the gate shows its typed condition")
+assert(gated.nodes.find(node=>node.id==="skip/conditional")?.context==="Conditions do not match","the bypass explains why it runs")
+assert(gated.selected==="step/conditional"&&gated.nodes.find(node=>node.id==="step/conditional")?.id===gated.selected,"existing step selection remains stable and editable")
+assert(gated.edges.filter(edge=>edge.active).length===conditional.pipeline!.fields.length+5,"selecting a conditional step highlights the gate and both possible lanes")
+const skippedNode=gated.nodes.find(node=>node.id==="skip/conditional")!
+assert(checked.y===skippedNode.y && checked.x+checked.width<skippedNode.x,"outcomes sit on opposite sides")
+assert(gated.nodes.every(node=>node.x>=0&&node.x+node.width<=gated.width),"every branch card fits on the diagram")
+assert(gated.width>connected.width,"only branching diagrams need the extra width")
+for(const edge of gated.edges) for(const node of gated.nodes) if(edge.label){
+  const end=edge.labelX+90
+  assert(end<=node.x||edge.labelX>=node.x+node.width||edge.labelY+28<=node.y||edge.labelY>=node.y+node.height,
+    "branch labels do not cover pipeline cards")
+}
+arrowheadsFaceEdges(gated.edges)
 const analysis=structuredClone(app)
 analysis.model.fields.push({key:"amount",label:"Amount",kind:"int",required:true})
 analysis.model.steps=analysis.model.steps.filter(step=>step.from!=="draft")

@@ -15,7 +15,8 @@ source.blocks=[{key:"pending_count",kind:"count",label:"Awaiting review",field:"
 source.views=[{key:"extended",label:"Extended leave",stage:"",combine:"all",conditions:[{field:"days",operator:"gt",value:"10"}]}]
 source.vocabulary=[{key:"record",en:"the leave request",fr:"la demande de congé",es:"la solicitud de permiso",ar:"طلب الإجازة"}]
 source.pipeline!.fields.push({column:"days",field:"days",transform:"copy"})
-source.pipeline!.steps=[{key:"trim_name",label:"Trim name",field:"name",operation:"trim",value:"",replacement:""}]
+source.pipeline!.steps=[{key:"trim_name",label:"Trim name",field:"name",operation:"trim",value:"",replacement:"",when:[{field:"days",operator:"le",value:"10"}]}]
+source.examples=[{key:"one",label:"Secret test",steps:[{action:"create",user:"secret-actor",expect:"ok",values:{}}]}]
 source.scenario=[{action:"app_leave_requests.approve",user:"private-person",expect:"allow",values:{name:"A"}}]
 source.sampleCsv="name,days\nPrivate,4"
 
@@ -31,6 +32,8 @@ assert.equal(imported.views?.[0]?.key,"extended")
 assert.equal(imported.blocks?.[0]?.label,"Awaiting review")
 assert.equal(imported.vocabulary?.[0]?.ar,"طلب الإجازة")
 assert.equal(imported.pipeline?.steps?.[0]?.operation,"trim")
+assert.deepEqual(imported.pipeline?.steps?.[0]?.when,source.pipeline!.steps![0]?.when)
+assert(!("examples" in imported)&&!exported.includes("Secret test")&&!exported.includes("secret-actor"))
 assert.equal(imported.destinations[modelNamespace(imported.id)+".approve"],"queue","record destinations are rebound to the new app identity")
 assert(!("scenario" in imported)&&!("sampleCsv" in imported),"private test inputs do not enter the imported design")
 assert.throws(()=>importStudioApp(exported,{id:"leave-requests-copy",title:"Duplicate",space:"People",existingIds:["leave-requests-copy"]}),/already in use/)
@@ -57,6 +60,8 @@ const parsed=JSON.parse(exported) as Record<string,any>
 reject({...parsed,version:99})
 reject({...parsed,extra:"ignored?"})
 reject({...parsed,app:{...parsed.app,scenario:[]}})
+reject({...parsed,app:{...parsed.app,examples:[]}})
+reject({...parsed,app:{...parsed.app,pipeline:{...parsed.app.pipeline,steps:[{...parsed.app.pipeline.steps[0],when:[{field:"days",operator:"lt",value:"3",callback:"do"}]}]}}})
 reject({...parsed,app:{...parsed.app,assignments:[]}})
 reject({...parsed,app:{...parsed.app,surfaces:[]}})
 reject({...parsed,app:{...parsed.app,destinations:{approve:["queue"]}}})

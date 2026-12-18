@@ -1,9 +1,10 @@
+import { additional } from "./studio-rules.ts"
 import { mappingSamples } from "./studio-mapping.ts"
 import type { TestImport } from "./studio-import.ts"
 import { effectiveAssignments } from "./studio-project.ts"
 import type { DataStep, FieldMap } from "../exact/blueprint.ts"
 import { checkPipeline, clearTestInput, mappingPreview, saveTestInput} from "../exact/pipeline.ts"
-import { choice, entry, keyFor, names, options, type Active, type Form } from "./studio-form.ts"
+import { choice, entry, keyFor, names, options, type Active, type Form, type Values } from "./studio-form.ts"
 
 const transforms = [choice("copy","As supplied"),choice("trim","Trim spaces"),choice("lower","Lowercase"),
   choice("upper","Uppercase"),choice("constant","Constant")]
@@ -28,6 +29,7 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
   const {app} = ctx
   const flow = app.pipeline!
   const fieldLabel = (key: string) => app.model.fields.find(field => field.key === key)?.label ?? names(key)
+  f.panel.item=f.panel.item.replace(/^(condition|skip|join)\//,"step/")
   const key = f.list("Data","Map incoming columns, apply steps in order, then check rows before importing them from Work.","Pipeline",[
     entry("@",flow.name,"CSV source · key " + flow.keyColumn),
     ...flow.fields.map(m => entry("field/" + m.field,fieldLabel(m.field),m.column + " → " + m.field,m.transform)),
@@ -68,7 +70,7 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
       const held = rows.filter(r => r.error).length
       return { readOnly:true,samples,message:(rows.length-held) + " mapped · " + held + " held · Mapping only. Run a test import to check rules and access.",
         lines:samples.length ? (samples.length < rows.length ? ["Showing the first 10 rows."] : []) : rows.slice(0,10).map(row => {
-          const stages = row.steps.map(step => step.label + ": " + step.input.slice(0,60) + " → " + step.output.slice(0,60) + (step.error ? " · " + step.error : "")).join(" | ")
+          const stages = row.steps.map(step => step.label + (step.skipped ? " · skipped · " : ": ") + step.input.slice(0,60) + " → " + step.output.slice(0,60) + (step.error ? " · " + step.error : "")).join(" | ")
           return ("Row " + row.line + " · " + row.key + " · " + (row.error || row.values.map(pair => pair.field + " = " + pair.value.slice(0,80)).join(" · ")) + (stages ? " · " + stages : "")).slice(0,640)
         }).concat(rows.length > 10 ? ["Showing the first 10 rows."] : []) }
     })
@@ -108,22 +110,56 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
   }
   const steps = flow.steps ?? []
   const step = steps.find(s => key === "step/" + s.key)
-  f.heading(step?.label ?? "New data step","Steps run after mapping. A row that fails a condition is held for correction.")
+  f.heading(step?.label ?? "New data step","Steps run in order after mapping. A condition decides whether to run this step. Invalid inputs are held for correction.")
   f.field("label","Step label",step?.label)
   if (!step) f.field("key","Step key","",[],"Optional. A stable key is generated from the label.")
   f.select("field","Target field",flow.fields.map(m => choice(m.field,fieldLabel(m.field))),step?.field)
   f.select("operation","Operation",operations,step?.operation)
   f.field("value","Value or source field",step?.value,[],"For Copy field, use the field key. Leave Require value blank to require nonempty text.")
   f.field("replacement","Replace with",step?.replacement,[],"Only for the Replace operation.")
+  const when = app.kind==="records" ? additional(f,app.model.fields,"when",step?.when) : undefined
+  function proposed(v:Values) {
+    const guards=when?.(v)
+    const next:DataStep = {key:step?.key ?? (v.key || keyFor(v.label)),label:v.label,field:v.field,
+      operation:v.operation as DataStep["operation"],value:["upper","lower","trim"].includes(v.operation)?"":v.value,
+      replacement:v.operation==="replace"?v.replacement:"",...(guards?.length?{when:guards}:{})}
+    const sequence=step?steps.map(item=>item===step?next:item):[...steps,next]
+    const candidate={...app,pipeline:{...flow,steps:sequence}}
+    checkPipeline(candidate)
+    return {candidate,next}
+  }
   f.action("save",step ? "Save data step" : "Add data step",v => {
-    const next = {key:step?.key ?? (v.key || keyFor(v.label)),label:v.label,field:v.field,
-      operation:v.operation as DataStep["operation"],value:v.value,replacement:v.replacement}
-    if (step) steps[steps.indexOf(step)] = next
-    else steps.push(next)
-    flow.steps = steps
-    checkPipeline(app)
+    const {candidate,next}=proposed(v)
+    app.pipeline=candidate.pipeline
     return {item:"step/" + next.key}
   })
+  if (app.sampleCsv) {
+    const input=app.sampleCsv
+    f.action("run","Test with saved rows",v=>{
+      const {candidate,next}=proposed(v)
+      const preview=mappingPreview(candidate,input)
+      let ran=0,skipped=0,held=0,unreached=0
+      const lines=preview.rows.map(row=>{
+        const current=row.steps.find(item=>item.key===next.key)
+        const prefix="Row "+row.line+" · "+row.key+" · "
+        if (!current) {
+          unreached++
+          return prefix+"Did not reach this step · "+row.error.slice(0,200)
+        }
+        if (current.error) {
+          held++
+          return prefix+"Held · "+current.error.slice(0,200)
+        }
+        if (current.skipped) {
+          skipped++
+          return prefix+"Skipped · "+current.input.slice(0,100)
+        }
+        ran++
+        return prefix+current.input.slice(0,100)+" → "+current.output.slice(0,100)
+      })
+      return {readOnly:true,lines,message:"This step · "+ran+" ran · "+skipped+" skipped · "+held+" held"+(unreached?" · "+unreached+" never reached this step":"")+". No changes saved."}
+    },"quiet")
+  } else f.note("Save invented input under Test mapping to try this step before saving it.")
   if (step) {
     f.reorder(steps,step,"Step")
     f.action("remove","Remove step",() => {

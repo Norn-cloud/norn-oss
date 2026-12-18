@@ -46,7 +46,16 @@ In **Model and rules → Decision table**, choose **Approve**. The table lists t
 3. In **Workflow → Scenarios**, choose **Run saved tests**. Each case starts with a fresh sample. The expected action and exact refusal must match, even if a different check would also block the request.
 4. In the private draft, raise the ordinary approval limit to 14. Rerun the three cases. Open the changed result and choose **Open in decision table**. Check the original inputs, then put the limit back at 10 and rerun before publishing.
 
-The draft and release history retain the people, example inputs and expected results you choose to save. Keep up to 12 cases per app. Removing a test affects future releases. Work and portable app files omit those cases. Running the tests is optional.
+The draft and release history retain the people, example inputs and expected results you choose to save. Keep up to 12 cases per app. Removing a test affects future releases. Work and portable app files omit those cases. Running the tests is optional. Release review shows how many cases matched, changed, could not run, or remain untested. Any edit or host restart clears the run results. The saved inputs and expectations remain available.
+
+## Branch during an import
+
+1. Open **Leave requests → Data → Test mapping**. Save the four invented rows in the example above. Add a data step after the uppercase transformation and name it **Check extended leave**.
+2. Select **Name**, **Reject value** and enter `UNKNOWN`. Choose **Only when**, **Days**, **Above** and `10`. Select **Test with saved rows** before saving the step. One row runs, two skip, and an invalid day count stops at the condition. The zero-day row skips the step but still fails the app’s minimum-days rule when tested against the native actions.
+3. Save the step. The two paths join before the next step. Open either path to inspect the condition. In **Test mapping**, change the twelve-day applicant to `Unknown`. Preview the source, mapped fields and each step. The previous uppercase transformation produces `UNKNOWN`, so this row is held.
+4. Use **Run test import** to try the valid rows with a person’s draft duties. Check the release, publish and repeat the import in Work. A held row stays out of the write set. Retry with a corrected file and the same references.
+
+Conditions use each value as it stands immediately before the step. Every condition on the step must match. A skipped step leaves that value unchanged. An invalid typed input holds the row. The same transformations run when importing from another record app. These conditions govern intake. Put requirements that must hold for every write in **Rules**.
 
 ## Give another team a page over the same records
 

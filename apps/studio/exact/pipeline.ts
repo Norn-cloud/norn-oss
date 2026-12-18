@@ -2,6 +2,7 @@ import { csvHeader, planReceivables } from "./receivables-import.ts"
 import type { AppDesign, AppField, DataPipeline, DataStep, FieldMap } from "./blueprint.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { CellRow, Command, ImportRow, WorkContext } from "./work-items.ts"
+import { appComparison, conditionMatches } from "./record-model.ts"
 
 const MAX_BYTES = 262144
 const MAX_ROWS = 250
@@ -16,7 +17,7 @@ const RECEIVABLES = csvHeader.split(",")
 const RESERVED_FIELDS = new Set(["__proto__", "prototype", "constructor"])
 
 type ParsedRow = { line: string; cells: string[]; error?: string }
-type StepTrace = { key: string; label: string; field: string; input: string; output: string; error: string }
+type StepTrace = { key: string; label: string; field: string; input: string; output: string; error: string; skipped?: boolean }
 type MappingTrace = { field:string; column:string; input:string; output:string; transform:FieldMap["transform"] }
 type PreviewRow = { line: string; key: string; values: { field: string; value: string }[]; mappedValues: { field: string; value: string }[]; mappings:MappingTrace[]; steps: StepTrace[]; error: string; failedStep?: string }
 type Csv = { headers: string[]; rows: ParsedRow[] }
@@ -98,7 +99,7 @@ function stepText(value: unknown) {
   return typeof value === "string" && new TextEncoder().encode(value).length <= MAX_STEP_TEXT_BYTES
 }
 
-function checkSteps(steps: DataStep[], fields: Set<string>) {
+function checkSteps(steps: DataStep[], fields: Set<string>, modelFields?: Map<string,AppField>) {
   if (!Array.isArray(steps) || steps.length > MAX_STEPS) throw Error("Use 32 pipeline steps or fewer.")
   const keys = new Set<string>()
   for (const step of steps) {
@@ -111,14 +112,42 @@ function checkSteps(steps: DataStep[], fields: Set<string>) {
       throw Error("A replace step needs a non-empty literal to find.")
     if (step.operation === "copy" && !fields.has(step.value))
       throw Error("A copy step must name another app field in its value.")
+    if (step.when !== undefined) {
+      if (!modelFields) throw Error("Conditional data steps are only supported for record apps.")
+      if (!Array.isArray(step.when) || step.when.length < 1 || step.when.length > 6)
+        throw Error("A conditional data step needs between 1 and 6 conditions.")
+      step.when.forEach((condition,index) => appComparison(condition,`pipeline step ${step.key}.when[${index}]`,modelFields))
+    }
   }
 }
 
-function applySteps(steps: DataStep[], currentValues: { field: string; value: string }[], traceEnabled: boolean) {
+function applySteps(steps: DataStep[], currentValues: { field: string; value: string }[], traceEnabled: boolean, modelFields?: Map<string,AppField>) {
   const values = new Map(currentValues.map(value => [value.field, value.value]))
   const trace: StepTrace[] = []
   for (const step of steps) {
     const current = values.get(step.field) ?? ""
+    if (step.when?.length) {
+      let failedCondition = ""
+      let applies = true
+      for (const condition of step.when) {
+        const field=modelFields?.get(condition.field)
+        const value=values.get(condition.field) ?? ""
+        if (!field || (value.trim() === "" ? field.required || field.kind === "date" : !validValue(field,value))) {
+          failedCondition=`cannot evaluate because ${field?.label ?? condition.field} is not a valid ${field ? typeName(field.kind) : "field value"}`
+          break
+        }
+        if (!conditionMatches(wireType(field,value),field,condition)) applies=false
+      }
+      if (failedCondition) {
+        const message=`Step “${step.label}” ${failedCondition}.`
+        if (traceEnabled) trace.push({key:step.key,label:step.label,field:step.field,input:current,output:current,error:message})
+        return { values: [...values].map(([field, value]) => ({ field, value })), trace, failedStep: step.label, error: message }
+      }
+      if (!applies) {
+        if (traceEnabled) trace.push({key:step.key,label:step.label,field:step.field,input:current,output:current,error:"",skipped:true})
+        continue
+      }
+    }
     let next = current
     let failure = ""
     switch (step.operation) {
@@ -203,7 +232,7 @@ export function checkPipeline(app: AppDesign): void {
     }
     for (const field of app.model.fields) if (field.required && !targets.has(field.key))
       throw Error("Map a source column into the required field “" + field.label + "”.")
-    checkSteps(app.pipeline.steps ?? [], new Set(app.model.fields.map(field => field.key)))
+    checkSteps(app.pipeline.steps ?? [], new Set(app.model.fields.map(field => field.key)), new Map(app.model.fields.map(field=>[field.key,field])))
     if (!app.model.roles.some(role => role.create)) throw Error("No app role can create these records.")
     return
   }
@@ -257,12 +286,12 @@ function mappingForRow(app: AppDesign, headers: string[], cells: string[], line:
     if (traceEnabled) mappings.push({field:map.field,column:map.column,input:raw,output,transform:map.transform})
   }
   const mappedValues = values.map(value => ({...value}))
-  const stepped = applySteps(pipeline.steps ?? [], values,traceEnabled)
+  const stepped = applySteps(pipeline.steps ?? [], values,traceEnabled,app.kind === "records" ? new Map(app.model.fields.map(field=>[field.key,field])) : undefined)
   if (cells.length !== headers.length) errors.push("Expected " + headers.length + " columns but found " + cells.length + ".")
   const key = (source.get(pipeline.keyColumn) ?? "").trim()
   if (!source.has(pipeline.keyColumn)) errors.push("The stable key column “" + pipeline.keyColumn + "” is missing.")
   if (!validKey(key)) errors.push("Use a stable key of 1–48 letters, numbers, underscores, or hyphens.")
-  if (app.kind === "records") {
+  if (app.kind === "records" && !stepped.error) {
     const mapped = new Map(stepped.values.map(entry => [entry.field, entry.value]))
     for (const field of app.model.fields) {
       const value = mapped.get(field.key)
@@ -416,6 +445,7 @@ async function planRecords(app:AppDesign,context:WorkContext,previews:PreviewRow
       input[field.key] = wireType(field, value)
     }
     if (invalid) { row.status = "Held"; row.reason = invalid; continue }
+    row.detail=fields.map(field=>field.label+" · "+(input[field.key]===""?"—":String(input[field.key]))).join("\n")
     const repeated = accepted.get(preview.key)
     if (repeated) {
       const same = JSON.stringify(repeated) === JSON.stringify(input)
@@ -470,11 +500,7 @@ export async function planFeed(app: AppDesign, source: AppDesign, selected: Cell
   const entries = await planRecords(app,context,previews)
   return entries.map((entry,i) => {
     const row=records[i]!
-    const values=app.model.fields.map(field => {
-      const value = previews[i]!.values.find(pair=>pair.field===field.key)?.value
-      const shown = value || (field.kind === "int" ? "0" : field.kind === "bool" ? "false" : "—")
-      return field.label + " · " + shown
-    })
-    return {...entry,sourceVersion:row.version,detail:[source.title + " · " + row.id + " · Version " + row.version,...values].join("\n")}
+    const header=source.title + " · " + row.id + " · Version " + row.version
+    return {...entry,sourceVersion:row.version,detail:[header,entry.detail].filter(Boolean).join("\n")}
   })
 }

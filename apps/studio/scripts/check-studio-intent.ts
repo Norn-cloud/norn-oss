@@ -236,6 +236,52 @@ assert.match(termsAsText(guardedWorkflow),/^Uniquement si Amount vaut au moins 1
 const incompleteWorkflow = studioIntent("workflow","en","Leave Request",terms,workflowFields.map(field => field.key === "role" ? {...field,value:""} : field))
 assert.match(incompleteWorkflow.warning,/Complete this sentence/)
 
+const dataFields: StudioInput[] = [
+  {index:0,key:"label",label:"Step label",hint:"",value:"Normalize name",options:[],multiline:false},
+  {index:1,key:"key",label:"Step key",hint:"",value:"normalize_name",options:[],multiline:false},
+  {index:2,key:"field",label:"Target field",hint:"",value:"department",options:[pick("department","Department"),pick("approved","Approved")],multiline:false},
+  {index:3,key:"operation",label:"Operation",hint:"",value:"replace",options:["trim","lower","upper","replace","prefix","suffix","copy","require","reject"].map(id=>pick(id)),multiline:false},
+  {index:4,key:"value",label:"Value or source field",hint:"",value:"Corp",options:[],multiline:false},
+  {index:5,key:"replacement",label:"Replace with",hint:"",value:"Company",options:[],multiline:false},
+  ...ruleFields().filter(field=>field.key.startsWith("when")).map((field,index)=>({...field,index:index+6})),
+]
+const dataTerms: StudioTerm[]=[
+  {id:"department",kind:"text",flag:false},{id:"approved",kind:"bool",flag:false},
+]
+const dataIntents=(locale:"en"|"fr"|"es"|"ar",operation="replace",extra:Record<string,string>={})=>studioIntent("data",locale,"Leave requests",dataTerms,
+  dataFields.map(field=>({...field,value:extra[field.key]??(field.key==="operation"?operation:field.value)})),
+  [{key:"field/department",en:"Department",fr:"Service",es:"Departamento",ar:"القسم"}])
+const dataEn=dataIntents("en")
+const dataFr=dataIntents("fr")
+const dataEs=dataIntents("es")
+const dataAr=dataIntents("ar")
+assert.match(termsAsText(dataEn),/For each row replace Corp with Company in Department/)
+assert.match(termsAsText(dataFr),/Pour chaque ligne remplacer Corp par Company dans Service/)
+assert.match(termsAsText(dataEs),/Para cada fila reemplazar Corp por Company en Departamento/)
+assert.match(termsAsText(dataAr),/لكل صف استبدل Corp بـ Company في القسم/)
+for (const intent of [dataEn,dataFr,dataEs,dataAr]) {
+  assert.equal(intent.warning,"")
+  assert.deepEqual(visible(intent),["label","key","field","operation","value","replacement"])
+}
+assert.match(termsAsText(dataIntents("en","copy",{value:"approved"})),/copy from Approved into Department/)
+assert.deepEqual(visible(dataIntents("en","copy",{value:"approved"})),["label","key","field","operation","value"])
+assert.match(termsAsText(dataIntents("en","require",{value:""})),/require a non-blank value in Department/)
+assert.match(termsAsText(dataIntents("en","reject",{value:""})),/reject a blank value in Department/)
+for (const operation of ["require","reject"]) {
+  const blank=dataIntents("en",operation,{value:""})
+  assert(visible(blank).includes("value"))
+  assert.equal(blank.words.flatMap(word=>word.input).filter(input=>input.key==="value").length,1)
+}
+assert.deepEqual(visible(dataIntents("en","trim")),["label","key","field","operation"])
+assert.match(termsAsText(dataIntents("en","prefix",{value:"leave-"})),/add a prefix leave- to Department/)
+const conditionalData=dataIntents("fr","replace",{when1_field:"department",when1_operator:"eq",when1_value:"Finance"})
+assert.match(termsAsText(conditionalData),/uniquement si Service est égal à Finance/)
+assert.deepEqual(visible(conditionalData),["label","key","field","operation","value","replacement","when1_field","when1_operator","when1_value"])
+const incompleteData=dataIntents("en","replace",{value:""})
+assert.match(incompleteData.warning,/Complete this sentence/)
+const unsupportedData=dataFields.map(field=>field.key==="operation"?{...field,value:"unknown"}:field)
+assert.match(studioIntent("data","en","Leave requests",dataTerms,unsupportedData).warning,/Complete this sentence/)
+
 const vocabularyApp: AppDesign = {
   id:"vocabulary-check",title:"Vocabulary",space:"work",accent:"indigo",size:1,kind:"records",pipeline:null,destinations:{},
   model:{fields:[{key:"department",label:"Department",kind:"text",required:false}],roles:[{key:"manager",label:"Manager",create:true,edit:true}],rules:[],initial:"draft",

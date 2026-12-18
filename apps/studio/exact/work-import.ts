@@ -51,7 +51,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
     if (!work.adapter.planImport || (csv?.sample && !work.active.practice)) throw Error("Unavailable import")
     if (csv && new TextEncoder().encode(csv.contents).length > 262144) throw Error("Oversized upload")
     const {entries,input,message} = csv ? {entries:await work.adapter.planImport(work.context,csv.contents,csv.sample),
-      input:csv,message:"Only ready rows will be recorded. Check the amounts and fix held rows in the source."} :
+      input:csv,message:"Only ready rows will be recorded. Check the values and correct held rows in the source."} :
       await linkedRows(send,adapters,work)
     if (work.incomplete) throw Error("Incomplete source")
     const newOrders = new Map<string,string>()

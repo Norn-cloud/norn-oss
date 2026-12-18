@@ -28,8 +28,8 @@ export function mappingSamples(app: AppDesign, text: string, preview = mappingPr
     const source = { ...original, fields: order.map(field => original.fields.find(hit => hit.id === field.id) ?? field) }
     const steps: ReviewReading[] = row.steps.map((step, index) => ({
       id: step.key, label: String(index + 1) + ". " + step.label, record: label(step.field),
-      icon: "symbol:layers", tone: step.error ? "rose" : "emerald",
-      value: step.error || (step.input + " → " + step.output),
+      icon: "symbol:layers", tone: step.error ? "rose" : step.skipped ? "indigo" : "emerald",
+      value: step.error || (step.skipped ? "Skipped · condition did not match" : step.input + " → " + step.output),
     }))
     return { source, steps, line: row.line, reference: row.key, error: row.error }
   })

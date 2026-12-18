@@ -247,7 +247,8 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
           const stepBefore=new Map((before.pipeline.steps ?? []).map(step => [step.key,step]))
           const stepNext=new Map((app.pipeline.steps ?? []).map(step => [step.key,step]))
           const describeStep=(owner:AppDesign,step:NonNullable<AppDesign["pipeline"]>["steps"] extends (infer S)[] | undefined ? S : never) =>
-            text(step.label,40) + " · " + step.operation + " · field “" + fieldLabel(owner,step.field) + "”" + (["replace","prefix","suffix","require","reject"].includes(step.operation) ? " · configured text hidden" : "")
+            text(step.label,40) + " · " + step.operation + " · field “" + fieldLabel(owner,step.field) + "”" + (["replace","prefix","suffix","require","reject"].includes(step.operation) ? " · configured text hidden" : "") +
+            (step.when?.length ? " · only when " + comparisonSet(owner,step.when) : " · every row")
           for (const step of app.pipeline.steps ?? []) {
             const prior=stepBefore.get(step.key)
             if (!prior) add("Add import transform " + describeStep(app,step) + ".")

@@ -33,6 +33,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   const pending = db.query<Row,[]>("SELECT revision,content,digest FROM release WHERE active=0 ORDER BY revision DESC LIMIT 1")
   const saved = db.query<DraftRow,[string]>("SELECT base,stamp,content FROM draft WHERE actor=?")
   const previews = new Map<string,Review>()
+  const results = new Map<string,Map<string,"matched"|"changed"|"unavailable">>()
   const directory = hash(people)
   const decode = (row: Row): LiveVersion => {
     const value = JSON.parse(row.content)
@@ -126,6 +127,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       db.query("INSERT OR REPLACE INTO draft VALUES (?,?,?,?)").run(editor.id,current.base,randomUUID(),content)
     }
     previews.delete(editor.id)
+    results.delete(editor.id)
     return draft(editor.id)
   })
   function compareDraft(editor: Editor, stamp: string) {
@@ -161,6 +163,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     }).immediate()
     live = value
     previews.clear()
+    results.clear()
   }
   async function recover() {
     const row = pending.get()
@@ -186,6 +189,24 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   function compilation(project: Blueprint) {
     return compileProject(dir,target,project,people)
   }
+  function recordCase(editor:Editor,stamp:string,app:string,key:string,state:"matched"|"changed"|"unavailable") {
+    const {project}=assertCurrent(editor,stamp)
+    if (!project.apps.find(item=>item.id===app)?.examples?.some(test=>test.key===key))
+      throw Error("Choose a saved test in this draft.")
+    const tests=results.get(editor.id) ?? new Map<string,"matched"|"changed"|"unavailable">()
+    if (tests.get(app+"/"+key)!==state) previews.delete(editor.id)
+    tests.set(app+"/"+key,state)
+    results.set(editor.id,tests)
+  }
+  function caseSummary(actor:string,project:Blueprint) {
+    return project.apps.flatMap(app=>{
+      if (!app.examples?.length) return []
+      const states=app.examples.map(test=>results.get(actor)?.get(app.id+"/"+test.key))
+      const count=(state:typeof states[number])=>states.filter(item=>item===state).length
+      return [app.title+" · Saved tests for this draft · "+count("matched")+" matched · "+count("changed")+" changed · "+
+        count("unavailable")+" could not run · "+count(undefined)+" untested"]
+    })
+  }
   async function inspect(editor: Editor, stamp: string, native: NativeRequest) {
     const {project} = assertCurrent(editor,stamp)
     if (hash(live.blueprint) === hash(project)) throw Error("Make a change before reviewing a release.")
@@ -208,6 +229,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     })
     const details = findings(compiled.report, JSON.parse(compiled.artifacts), plan.diagnostics)
     const lines = [
+      ...caseSummary(editor.id,project),
       ...impact(live.blueprint,project),
       ...describeGrants(project,people,different(assignments,before)).map(s => "Grant " + s),
       ...describeGrants(live.blueprint,people,different(before,assignments)).map(s => "Remove " + s),
@@ -230,6 +252,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const { reviewed, compiled, project } = await inspect(editor,stamp,native)
     if (digest !== reviewed.digest || !await current()) throw Error("The plan or your access changed. Review it again.")
     assertCurrent(editor,stamp)
+    if (previews.get(editor.id)?.digest !== digest) throw Error("Test results changed. Review the release again.")
     if (writes) throw Error("A record is being updated. Review the change again after it completes.")
     busy = true
     try {
@@ -255,7 +278,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     writes++
     return () => { writes-- }
   }
-  return { active, draft, history, checkAddresses, compareDraft,
+  return { active, draft, history, checkAddresses, compareDraft, recordCase, caseSummary,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, recover, beginWrite,
     reviewed:(actor: string) => previews.get(actor),

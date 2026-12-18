@@ -53,6 +53,8 @@ export function modelFields(f: Form, {app}: Active) {
     const uses = (c: {field:string}) => c.field === target.key
     const rules = app.model.rules.filter(r => uses(r) || r.conditions?.some(uses) || r.when?.some(uses))
     const actions = app.model.steps.filter(s => s.when?.some(uses))
+    const transforms = app.pipeline?.steps?.filter(s => uses(s) || s.when?.some(uses) || (s.operation==="copy" && s.value===target.key))
+    if (transforms?.length) f.note("Used in data steps · " + transforms.map(step=>step.label).join(", "))
     if (actions.length) f.note("Routing for " + actions.map(s => s.label).join(", "))
     if (rules.length) f.note("Used by " + rules.map(r => r.label).join(", "))
   }

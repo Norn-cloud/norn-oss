@@ -33,6 +33,8 @@ Saving a test repeats the decision and checks a digest over the draft stamp, app
 
 A shared page has an address and an optional duty filter. Only editors with assignment permission can add or remove a page or change that audience. Other authors may edit how an existing page looks.
 
+Results are advisory. The host tracks them in memory per author and draft. A new result invalidates a previous release review. A draft edit, successful publication or restart clears these observations. Saving tests requires no build or external service.
+
 ### Record sources
 
 An authorized person can import a reviewed set of records from another installed app in the same workspace. The host checks both assignments. The client reads authorized records, applies the saved source view and target mappings, preflights proposed creates and binds the preview to the session, input versions and result. A changed preview requires a new review. An interrupted or refused commit pauses later writes. Reopen the destination and check the same source before continuing.

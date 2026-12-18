@@ -25,6 +25,7 @@ changed.history=false
 changed.pipeline!.keyColumn="External ID"
 changed.pipeline!.fields[0]!.column="Private Amount Column"
 changed.pipeline!.steps![0]!.replacement="NEW_SECRET_REPLACEMENT"
+changed.pipeline!.steps![0]!.when=[{field:"name",operator:"eq",value:"NEVER_EXPOSE_LITERAL"}]
 const before:Blueprint={apps:[base],assignments:[]}
 const after:Blueprint={apps:[changed],assignments:[]}
 const legacy = structuredClone(before)
@@ -42,6 +43,7 @@ assert(lines.some(line => line.includes("Move workflow route") && line.includes(
 assert(lines.some(line => line.includes("step history") && line.includes("recorded to not recorded")))
 assert(lines.some(line => line.includes("record key column") && line.includes("ID") && line.includes("External ID")))
 assert(lines.some(line => line.includes("import mapping for Amount") && line.includes("literal hidden")))
+assert(lines.some(line => line.includes("only when Requester equals") && line.includes("every row")))
 const rendered=lines.join("\n")
 assert(lines.some(line => line.includes("500 and") && line.includes("900 or")))
 const withoutMappings=structuredClone(after)
@@ -50,7 +52,7 @@ assert(!impact(after,withoutMappings).join().includes("Private Amount Column"))
 const reordered=structuredClone(before)
 reordered.apps[0]!.model.fields.reverse()
 assert(impact(before,reordered).some(line => line.includes("order of fields")))
-for (const secret of ["Private Amount Column","PERSONAL_RULE_LITERAL","PERSONAL_ROUTE_LITERAL","CSV_PRIVATE_VALUE","SECRET_REPLACEMENT","NEW_SECRET_REPLACEMENT"])
+for (const secret of ["NEVER_EXPOSE_LITERAL","Private Amount Column","PERSONAL_RULE_LITERAL","PERSONAL_ROUTE_LITERAL","CSV_PRIVATE_VALUE","SECRET_REPLACEMENT","NEW_SECRET_REPLACEMENT"])
   assert(!rendered.includes(secret),"release impact must not expose literal data or configured text")
 assert(rendered.includes("literal hidden") && rendered.includes("configured text hidden"))
 const bounded=impact(before,{apps:Array.from({length:120},(_,index)=>({...structuredClone(base),id:`new_${index}`,title:`App ${index}`})),assignments:[]})

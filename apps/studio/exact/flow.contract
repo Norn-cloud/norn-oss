@@ -154,12 +154,12 @@ component FlowDiagram
                 text edge.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           for node in graph.nodes key=node.id
             button press=selectNode(node.id) aria-label=`${node.title} · ${node.detail}` aria-pressed=(node.id == graph.selected) testId=`flow-node-${node.id}` position="absolute" left=node.x top=node.y width=node.width height=node.height display="flex" flex-direction="column" justify-content="center" align-items="flex-start" gap=5 padding="10px 12px" box-sizing="border-box" text-align="start" border-radius=13 border-width=1 border-style="solid" border-color=(node.id == graph.selected ? vizColor(node.tone) : "line.border") background-color=(node.id == graph.selected ? softColor(node.tone) : "surface.island") box-shadow="shadow.control" color="ink.primary" cursor="pointer"
-              row gap=7 align-items="center" min-width=0
+              row gap=7 align-items="center" min-width=0 width="100%"
                 view width=8 height=8 flex-shrink=0 border-radius=5 background-color=vizColor(node.tone)
-                text node.title font="type.strong" overflow-wrap="anywhere" flex=1 min-width=0
+                text node.title font="type.strong" overflow-wrap="anywhere" flex=1 min-width=0 line-clamp=(node.height >= 126 ? 2 : 1)
                 image (node.kind == "action" ? "symbol:forward-chevron" : node.kind == "state" ? "symbol:list" : node.kind == "transform" ? "symbol:adjust" : node.kind == "mapping" ? "symbol:link" : node.kind == "add" ? "symbol:add" : node.kind == "test" ? "symbol:checkmark" : "symbol:layers") font-size=14 color=tagInk(node.tone) aria-hidden=true
-              text node.detail font="type.meta" color="ink.muted" padding-left=15 overflow-wrap="anywhere"
+              text node.detail font="type.meta" color="ink.muted" padding-left=15 overflow-wrap="anywhere" line-clamp=1 max-width="100%"
               if node.context != ""
-                text node.context font="type.meta" color=tagInk(node.tone) padding-left=15 overflow-wrap="anywhere"
+                text node.context font="type.meta" color=tagInk(node.tone) padding-left=15 overflow-wrap="anywhere" line-clamp=(node.height >= 96 ? 2 : 1) max-width="100%"
       if graph.empty
         text "Start by adding a transition or field mapping." font="type.meta" color="ink.muted"

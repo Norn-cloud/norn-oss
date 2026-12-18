@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { mappingSamples } from "./studio-mapping.ts"
 import { modelRole, type AppDesign } from "../exact/blueprint.ts"
-import { clearTestInput, defaultPipeline, mappingPreview, pipelineTrace, planPipeline, saveTestInput } from "../exact/pipeline.ts"
+import { clearTestInput, defaultPipeline, feedColumns, mappingPreview, pipelineTrace, planFeed, planPipeline, saveTestInput } from "../exact/pipeline.ts"
 import { csvHeader, sampleOrder } from "../exact/receivables-import.ts"
 import type { CellRow, WorkContext } from "../exact/work-items.ts"
 
@@ -141,6 +141,79 @@ assert.equal(steppedPreview[1]?.failedStep, "Reject blocked vendor")
 assert.match(steppedPreview[1]?.steps.at(-1)?.error ?? "",/rejects the value/)
 assert.match(steppedPreview[1]?.error ?? "", /Step “Reject blocked vendor” rejects/)
 assert.equal(steppedPreview[2]?.failedStep, "Require active vendor")
+const conditionalRecords:AppDesign=structuredClone(records)
+conditionalRecords.pipeline!.steps=[
+  {key:"conditional_name",label:"Normalize active supplier",field:"name",operation:"upper",value:"",replacement:"",
+    when:[{field:"active",operator:"eq",value:"true"}]},
+  {key:"copy_conditional",label:"Copy normalized supplier",field:"external_id",operation:"copy",value:"name",replacement:"",
+    when:[{field:"quantity",operator:"ge",value:"3"},{field:"active",operator:"eq",value:"true"}]},
+]
+const conditionalCsv="Source row,external_id,name,quantity,active,received_on,score,verified\n"+
+  csvRow("yes","old","  North  ","3","true","2026-03-05","","")+"\n"+
+  csvRow("no","old","  South  ","2","false","2026-03-05","","")+"\n"+
+  csvRow("partial","old","  East  ","2","true","2026-03-05","","")
+const conditionalPreview=mappingPreview(conditionalRecords,conditionalCsv)
+assert.equal(conditionalPreview.rows[0]?.values.find(value=>value.field==="name")?.value,"NORTH")
+assert.equal(conditionalPreview.rows[0]?.values.find(value=>value.field==="external_id")?.value,"NORTH")
+assert.equal(conditionalPreview.rows[0]?.steps.length,2,"one trace per pipeline step")
+assert.equal(conditionalPreview.rows[0]?.steps[0]?.skipped,undefined)
+assert.equal(conditionalPreview.rows[1]?.values.find(value=>value.field==="name")?.value,"South")
+assert.equal(conditionalPreview.rows[1]?.steps[0]?.skipped,true)
+assert.equal(conditionalPreview.rows[1]?.steps[1]?.skipped,true)
+assert.equal(conditionalPreview.rows[2]?.values.find(value=>value.field==="name")?.value,"EAST")
+assert.equal(conditionalPreview.rows[2]?.steps[0]?.skipped,undefined)
+assert.equal(conditionalPreview.rows[2]?.steps[1]?.skipped,true,"all conditions must match")
+saveTestInput(conditionalRecords,conditionalCsv)
+const conditionalTrace=pipelineTrace(conditionalRecords,conditionalRecords.sampleCsv!)
+assert.equal(conditionalTrace.rows[1]?.steps[0]?.skipped,true)
+assert.equal(conditionalTrace.rows[2]?.values.find(value=>value.field==="name")?.value,"EAST")
+clearTestInput(conditionalRecords)
+const missingRequired=mappingPreview(conditionalRecords,"Source row,external_id,name,quantity,active,received_on,score,verified\ninvalid,old,North,3,,2026-03-05,,")
+assert.match(missingRequired.rows[0]?.steps[0]?.error??"",/cannot evaluate because Active/)
+assert.equal(missingRequired.rows[0]?.steps[0]?.skipped,undefined)
+const malformedInteger=mappingPreview(conditionalRecords,"Source row,external_id,name,quantity,active,received_on,score,verified\ninvalid,old,North,invalid,true,2026-03-05,,")
+assert.match(malformedInteger.rows[0]?.steps[1]?.error??"",/cannot evaluate because Quantity is not a valid whole number/)
+const malformedConditional=mappingPreview(conditionalRecords,"Source row,external_id,name,quantity,active,received_on,score,verified\ninvalid,old,North,3,yes,2026-03-05,,")
+assert.match(malformedConditional.rows[0]?.steps[0]?.error??"",/cannot evaluate because Active is not a valid true or false/)
+assert.equal(malformedConditional.rows[0]?.failedStep,"Normalize active supplier")
+const invalidCondition=structuredClone(conditionalRecords)
+invalidCondition.pipeline!.steps![0]!.when=[{field:"received_on",operator:"eq",value:"2026-02-30"}]
+assert.throws(()=>mappingPreview(invalidCondition,conditionalCsv),/real ISO date/)
+const tooManyConditions=structuredClone(conditionalRecords)
+tooManyConditions.pipeline!.steps![0]!.when=Array.from({length:7},()=>({field:"active",operator:"eq",value:"true"}))
+assert.throws(()=>mappingPreview(tooManyConditions,conditionalCsv),/between 1 and 6 conditions/)
+const conditionalFeed=await planPipeline(conditionalRecords,context([modelRole(conditionalRecords.id,"data_entry")]),conditionalCsv,false)
+assert.equal(conditionalFeed[0]?.command?.input.name,"NORTH")
+assert.match(conditionalFeed[0]?.detail??"",/Supplier name · NORTH/)
+assert.match(conditionalFeed[0]?.detail??"",/Score · 0/)
+assert.match(conditionalFeed[0]?.detail??"",/Verified · false/)
+assert.equal(conditionalFeed[1]?.command?.input.name,"South")
+assert.equal(conditionalFeed[2]?.command?.input.name,"EAST")
+const sourceApp:AppDesign={...structuredClone(conditionalRecords),id:"source-vendors",pipeline:null}
+conditionalRecords.feed={app:sourceApp.id,view:"",columns:feedColumns(conditionalRecords).map(column=>({column,field:column}))}
+const reviewedRows:CellRow[]=[
+  {id:"feed-yes",version:2,state:"ready",values:{reference:"feed-yes",external_id:"x",name:"  North  ",quantity:3,active:true,received_on:"2026-03-05",score:0,verified:false}},
+  {id:"feed-no",version:2,state:"ready",values:{reference:"feed-no",external_id:"x",name:"  South  ",quantity:2,active:false,received_on:"2026-03-05",score:0,verified:false}},
+]
+const reviewedFeed=await planFeed(conditionalRecords,sourceApp,reviewedRows,context([modelRole(conditionalRecords.id,"data_entry")]))
+assert.equal(reviewedFeed[0]?.command?.input.name,"South")
+assert.equal(reviewedFeed[1]?.command?.input.name,"NORTH")
+const normalized=structuredClone(records)
+normalized.pipeline!.steps=[{key:"zero_defaults",label:"Normalize empty optional flags",field:"name",operation:"prefix",value:"DEFAULT-",replacement:"",
+  when:[{field:"score",operator:"eq",value:"0"},{field:"verified",operator:"eq",value:"false"}]}]
+const blankOptional="Source row,external_id,name,quantity,active,received_on,score,verified\nopt-1,source,North,2,true,2026-03-05,,"
+const blankOptionalCsv=mappingPreview(normalized,blankOptional)
+assert.equal(blankOptionalCsv.rows[0]?.values.find(value=>value.field==="name")?.value,"DEFAULT-North")
+assert.equal((await planPipeline(normalized,context([modelRole(normalized.id,"data_entry")]),blankOptional,false))[0]?.command?.input.name,"DEFAULT-North")
+const sourceNormalized:AppDesign={...structuredClone(normalized),id:"source-normalized",pipeline:null}
+normalized.feed={app:sourceNormalized.id,view:"",columns:feedColumns(normalized).map(column=>({column,field:column}))}
+const blankReviewed:CellRow={id:"opt-1",version:1,state:"ready",values:{reference:"opt-1",external_id:"source",name:"North",quantity:2,active:true,received_on:"2026-03-05",score:0,verified:false}}
+assert.equal((await planFeed(normalized,sourceNormalized,[blankReviewed],context([modelRole(normalized.id,"data_entry")])))[0]?.command?.input.name,"DEFAULT-North")
+const dateStep=structuredClone(records)
+dateStep.pipeline!.steps=[{key:"real_received_date",label:"Match a real date",field:"name",operation:"prefix",value:"DATE-",replacement:"",
+  when:[{field:"received_on",operator:"eq",value:"2026-03-05"}]}]
+const badConditionDate=mappingPreview(dateStep,"Source row,external_id,name,quantity,active,received_on,score,verified\nbad-date,source,North,2,true,2026-02-30,,")
+assert.match(badConditionDate.rows[0]?.steps[0]?.error??"",/Received on is not a valid date/)
 saveTestInput(steppedRecords,steppedCsv)
 const persistedTrace = pipelineTrace(steppedRecords,steppedRecords.sampleCsv!)
 assert.equal(persistedTrace.rows[0]?.steps[0]?.input,"North, Inc.")
@@ -170,8 +243,12 @@ const receivablePlan = await planPipeline(receivables,
 assert.equal(receivablePlan[0]?.status, "Ready")
 assert.equal(receivablePlan[0]?.command?.action, "receivables.open_receivable")
 assert.equal(receivablePlan[0]?.command?.input.amount_minor, 4820000)
+const conditionalReceivables=structuredClone(receivables)
+conditionalReceivables.pipeline!.steps=[{key:"if_due",label:"Conditional finance action",field:"amount",operation:"prefix",value:"",replacement:"",
+  when:[{field:"amount",operator:"ge",value:"0"}]}]
+assert.throws(()=>mappingPreview(conditionalReceivables,csvHeader+"\n"+sampleOrder),/only supported for record apps/)
 const practiceSeed = await planPipeline(receivables, { ...context(["collector"]), read: async () => [] }, "", true)
 assert.equal(practiceSeed.length, 3)
 assert(practiceSeed.every(row => row.command?.action.startsWith("receivables.")))
 
-process.stdout.write("Pipeline checks passed for bounded saved test input, step traces, typed preview, sequential governed steps, failed-step parity, duplicate safety, role refusal, native action planning, receivables normalization, and the existing practice seed.\n")
+process.stdout.write("Pipeline checks passed for bounded saved test input, conditional typed steps, malformed conditions, step traces, sequential governed steps, duplicate safety, role refusal, native action planning, receivables normalization, and the existing practice seed.\n")

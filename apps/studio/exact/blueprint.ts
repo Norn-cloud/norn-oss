@@ -65,6 +65,7 @@ export type DataStep = {
   operation: "trim" | "upper" | "lower" | "replace" | "prefix" | "suffix" | "require" | "reject" | "copy"
   value: string
   replacement: string
+  when?: Comparison[]
 }
 
 export type DataPipeline = {

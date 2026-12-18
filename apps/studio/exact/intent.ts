@@ -29,6 +29,10 @@ const english = {
   unsupported:"Choose an operator supported by the selected field.",
   moneyError:"Enter an unsigned amount with up to two decimal places.",
   operators:{present:"has a value",eq:"equals",ne:"differs from",gt:"is above",ge:"is at least",lt:"is below",le:"is at most"},
+  pipeline:{start:"For each row",
+    with:"with",from:"from",into:"into",onlyWhen:"only when",requireBlank:"a non-blank value",rejectBlank:"a blank value",exact:"the exact value",
+    operations:{trim:"trim spaces in",lower:"convert to lowercase in",upper:"convert to uppercase in",replace:"replace",prefix:"add a prefix",suffix:"add a suffix",copy:"copy",require:"require",reject:"reject"},
+    in:"in",to:"to",operationOptions:{trim:"Trim spaces",lower:"Lowercase",upper:"Uppercase",replace:"Replace",prefix:"Add a prefix",suffix:"Add a suffix",copy:"Copy field",require:"Require value",reject:"Reject value"}},
 }
 const french: Wording = {
   label:"Intention",check:"vérifier que",choose:"choisir une action",subject:"Personne ne peut",scope:"Pour",all:"chaque modification",
@@ -47,6 +51,10 @@ const french: Wording = {
   unsupported:"Choisissez un opérateur compatible avec le champ sélectionné.",
   moneyError:"Saisissez un montant positif avec au plus deux décimales.",
   operators:{present:"a une valeur",eq:"est égal à",ne:"est différent de",gt:"est supérieur à",ge:"vaut au moins",lt:"est inférieur à",le:"vaut au plus"},
+  pipeline:{start:"Pour chaque ligne",
+    with:"par",from:"depuis",into:"dans",onlyWhen:"uniquement si",requireBlank:"une valeur non vide",rejectBlank:"une valeur vide",exact:"la valeur exacte",
+    operations:{trim:"supprimer les espaces dans",lower:"convertir en minuscules dans",upper:"convertir en majuscules dans",replace:"remplacer",prefix:"ajouter un préfixe",suffix:"ajouter un suffixe",copy:"copier",require:"exiger",reject:"rejeter"},
+    in:"dans",to:"à",operationOptions:{trim:"Supprimer les espaces",lower:"Minuscules",upper:"Majuscules",replace:"Remplacer",prefix:"Ajouter un préfixe",suffix:"Ajouter un suffixe",copy:"Copier un champ",require:"Exiger une valeur",reject:"Rejeter une valeur"}},
 }
 const spanish: Wording = {
   label:"Intención",check:"exigir que",choose:"elegir una acción",subject:"Nadie puede",scope:"Para",all:"cada cambio",
@@ -65,6 +73,10 @@ const spanish: Wording = {
   unsupported:"Elige un operador compatible con el campo seleccionado.",
   moneyError:"Introduce un importe sin signo y con un máximo de dos decimales.",
   operators:{present:"tiene un valor",eq:"es igual a",ne:"es distinto de",gt:"es mayor que",ge:"es al menos",lt:"es menor que",le:"es como máximo"},
+  pipeline:{start:"Para cada fila",
+    with:"por",from:"desde",into:"en",onlyWhen:"solo si",requireBlank:"un valor no vacío",rejectBlank:"un valor vacío",exact:"el valor exacto",
+    operations:{trim:"quitar espacios en",lower:"convertir a minúsculas en",upper:"convertir a mayúsculas en",replace:"reemplazar",prefix:"añadir un prefijo",suffix:"añadir un sufijo",copy:"copiar",require:"exigir",reject:"rechazar"},
+    in:"en",to:"a",operationOptions:{trim:"Quitar espacios",lower:"Minúsculas",upper:"Mayúsculas",replace:"Reemplazar",prefix:"Añadir un prefijo",suffix:"Añadir un sufijo",copy:"Copiar un campo",require:"Exigir un valor",reject:"Rechazar un valor"}},
 }
 const arabic: Wording = {
   label:"النية",check:"يجب أن",choose:"اختر إجراءً",subject:"لا يجوز تنفيذ",scope:"عند",all:"كل تغيير",
@@ -83,6 +95,10 @@ const arabic: Wording = {
   unsupported:"اختر عاملًا يدعمه الحقل المحدد.",
   moneyError:"أدخل مبلغًا موجبًا مع منزلتين عشريتين كحد أقصى.",
   operators:{present:"له قيمة",eq:"يساوي",ne:"لا يساوي",gt:"أكبر من",ge:"على الأقل",lt:"أقل من",le:"على الأكثر"},
+  pipeline:{start:"لكل صف",
+    with:"بـ",from:"من",into:"إلى",onlyWhen:"فقط عندما",requireBlank:"قيمة غير فارغة",rejectBlank:"قيمة فارغة",exact:"القيمة المطابقة",
+    operations:{trim:"أزل المسافات من",lower:"حوّل إلى أحرف صغيرة في",upper:"حوّل إلى أحرف كبيرة في",replace:"استبدل",prefix:"أضف بادئة",suffix:"أضف لاحقة",copy:"انسخ",require:"اشترط",reject:"ارفض"},
+    in:"في",to:"إلى",operationOptions:{trim:"إزالة المسافات",lower:"أحرف صغيرة",upper:"أحرف كبيرة",replace:"استبدال",prefix:"إضافة بادئة",suffix:"إضافة لاحقة",copy:"نسخ حقل",require:"اشتراط قيمة",reject:"رفض قيمة"}},
 }
 
 const languages = {en:english,fr:french,es:spanish,ar:arabic}
@@ -262,6 +278,52 @@ export function studioIntent(section: string, locale: string, title: string, ter
       append(clauses,t.condition)
     }
     for (const key of ["label","key"]) if (source.has(key)) visible.set(key,field(key))
+  } else if (section === "data" && source.has("operation") && source.has("field")) {
+    const operationWords: Record<string,string> = {...t.pipeline.operations}
+    const optionWords: Record<string,string> = {...t.pipeline.operationOptions}
+    const targetOptions=field("field").options.map(item=>option(item.id,item.id?localized("field/"+item.id,item.label):t.remove))
+    const operationInput=field("operation")
+    const operationOptions=operationInput.options.map(item=>option(item.id,optionWords[item.id] ?? item.label))
+    const operation=get("operation")
+    if (!get("field") || !field("field").options.some(item=>item.id===get("field"))) warn(t.incomplete)
+    if (!operation || !Object.hasOwn(operationWords,operation)) warn(t.incomplete)
+    say(t.pipeline.start)
+    if (operation && Object.hasOwn(operationWords,operation)) choose("operation",operationOptions,undefined,operationWords[operation])
+    if (operation==="trim" || operation==="lower" || operation==="upper") {
+      choose("field",targetOptions)
+    } else if (operation==="replace") {
+      if (!get("value")) warn(t.incomplete)
+      choose("value",[],t.value)
+      say(t.pipeline.with)
+      choose("replacement",[],t.value)
+      say(t.pipeline.in)
+      choose("field",targetOptions)
+    } else if (operation==="prefix" || operation==="suffix") {
+      if (!get("value")) warn(t.incomplete)
+      choose("value",[],t.value)
+      say(t.pipeline.to)
+      choose("field",targetOptions)
+    } else if (operation==="copy") {
+      say(t.pipeline.from)
+      const sources=field("field").options.filter(item=>item.id).map(item=>option(item.id,localized("field/"+item.id,item.label)))
+      visible.set("value",{...field("value"),options:sources})
+      if (!sources.some(item=>item.id===get("value"))) warn(t.incomplete)
+      choose("value",sources)
+      say(t.pipeline.into)
+      choose("field",targetOptions)
+    } else if (operation==="require" || operation==="reject") {
+      if (get("value")) { say(t.pipeline.exact); choose("value") }
+      else choose("value",[],t.pipeline[operation==="require"?"requireBlank":"rejectBlank"])
+      say(t.pipeline.in)
+      choose("field",targetOptions)
+    }
+    const activeGuards=guards.filter(item=>item.value)
+    activeGuards.forEach((guard,index)=>{
+      say(index===0?t.pipeline.onlyWhen:t.and)
+      comparison(guard.key.slice(0,-5))
+    })
+    for (const key of ["label","key"]) if (source.has(key)) visible.set(key,field(key))
+    if (operation==="replace") visible.set("replacement",field("replacement"))
   } else if (section === "people" && source.has("user") && source.has("role")) {
     const user = field("user")
     const role = field("role")

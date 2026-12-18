@@ -137,7 +137,9 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     f.panel.review = review.digest
     f.note(...review.lines,"Definition receipt · " + review.plan.receiptSha256)
   } else f.heading("Draft changes","Review the current definition set and access changes before publishing.")
-  if (saved && !review && !stale) f.note(...impact(live.blueprint,project))
+  if (saved && !review && !stale) f.note(...store.caseSummary(editor.id,project),...impact(live.blueprint,project))
+  if (saved && !stale) for (const app of project.apps) if (app.examples?.length)
+    f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
   if (review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
     const result = await store.publish(editor,stamp,review.digest,native,current)
@@ -211,7 +213,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     const show = forms[section as keyof typeof forms]
     const selected = {...ctx,app}
     if (section === "data") data(f,selected,test.import)
-    else if (section === "scenarios") scenarios(f,selected,test.decision)
+    else if (section === "scenarios") scenarios(f,selected,test.decision,(key,state)=>store.recordCase(editor,stamp,app.id,key,state))
     else if (section === "decisions") decisions(f,selected,test.decision)
     else if (!records && section === "rules") {
       templateRules(f,selected)
@@ -226,7 +228,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     }
     if ((records && section === "workflow") || section === "data") panel.graphs.push(
       workflowGraph(app,section,panel.item,project.apps.find(source => source.id === app.feed?.app)))
-    if (records && (section === "workflow" || section === "rules" || section === "views")) panel.terms = [
+    if (records && (section === "workflow" || section === "rules" || section === "views" || section === "data")) panel.terms = [
       ...app.model.fields.map(field => ({id:field.key,kind:field.kind,flag:field.required})),
       ...app.model.steps.map(step => ({id:step.key,kind:"step",flag:step.independent})),
       {id:panel.item,kind:"current",flag:false},

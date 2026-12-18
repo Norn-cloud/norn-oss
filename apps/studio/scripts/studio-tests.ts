@@ -21,7 +21,7 @@ export function testPath(ctx: Active, target: AppStep) {
     message:"Reached " + target.to + " using the draft assignments. No records saved."}
 }
 
-export function scenarios(f: Form, ctx: Active, run:TestDecision) {
+export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:string,state:"matched"|"changed"|"unavailable")=>void) {
   const {app,people} = ctx
   const cases = app.scenario ?? []
   const actions = [choice("create","Create"),choice("edit","Edit"),...app.model.steps.map(option)]
@@ -32,11 +32,15 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision) {
   const expected = (test:DecisionCase) => last(test).expect === "ok" ? "Allowed" :
     last(test).expect === "action.permission_denied" ? "Missing duty" : "Refused · " + names(last(test).expect.split(".").at(-1)!)
   async function replay(test:DecisionCase) {
-    const result = await run(f.panel.stamp,app.id,test.steps)
+    const result = await run(f.panel.stamp,app.id,test.steps).catch(error=>{
+      observed(test.key,"unavailable")
+      throw error
+    })
     const actual = result.outcome === "allowed" ? "ok" : result.stopped
     const passed = result.outcome !== "earlier" && actual === last(test).expect
     const detail = passed ? expected(test) : "Expected " + expected(test) + ". " +
       (result.outcome === "allowed" ? "The action is now allowed." : result.message)
+    observed(test.key,passed?"matched":"changed")
     return {passed,detail,lines:result.lines}
   }
   const key = f.list("Scenarios","Exercise real actions in order on one sample record. Each step must match the outcome you choose.","Test sequence",[

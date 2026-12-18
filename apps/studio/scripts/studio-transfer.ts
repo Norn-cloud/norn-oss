@@ -83,7 +83,10 @@ function validatePortable(app: unknown): PortableApp {
   if (row.pipeline !== null) {
     const pipeline=object(row.pipeline,"pipeline",["steps","name","keyColumn","fields"],["name","keyColumn","fields"])
     list(pipeline.fields,"pipeline.fields",64).forEach((value,index) => object(value,`pipeline.fields[${index}]`,["column","field","transform"],["column","field","transform"]))
-    if (pipeline.steps !== undefined) list(pipeline.steps,"pipeline.steps",32).forEach((value,index) => object(value,`pipeline.steps[${index}]`,["key","label","field","operation","value","replacement"],["key","label","field","operation","value","replacement"]))
+    if (pipeline.steps !== undefined) list(pipeline.steps,"pipeline.steps",32).forEach((value,index) => {
+      const step=object(value,`pipeline.steps[${index}]`,["when","key","label","field","operation","value","replacement"],["key","label","field","operation","value","replacement"])
+      if (step.when !== undefined) list(step.when,`pipeline.steps[${index}].when`,6).forEach((item,ci) => object(item,`pipeline.steps[${index}].when[${ci}]`,["field","operator","value"],["field","operator","value"]))
+    })
   }
   if (row.blocks !== undefined) list(row.blocks,"blocks",24).forEach((value,index) => object(value,`blocks[${index}]`,["key","kind","label","field","stage","text"],["key","kind","label","field","stage","text"]))
   if (row.views !== undefined) list(row.views,"views",12).forEach((value,index) => {

@@ -4,7 +4,7 @@ import { pipelineTrace } from "./pipeline.ts"
 
 export type FlowNode = {
   id: string
-  kind: "state" | "action" | "source" | "mapping" | "transform" | "records" | "add" | "test"
+  kind: "state" | "action" | "source" | "mapping" | "transform" | "condition" | "join" | "records" | "add" | "test"
   title: string
   detail: string
   context: string
@@ -33,7 +33,7 @@ const arrow = (tip: {x:number;y:number},direction: {x:number;y:number}) => {
 }
 const edge = (id: string,from: FlowNode,to: FlowNode,tone: string,fromPort = 0,toPort = 0,active = false,label = "",labelX = 0,labelY = 0): FlowEdge => {
   let start: {x:number;y:number},end: {x:number;y:number},control: string,tangent: {x:number;y:number}
-  if (from.x === to.x || from.kind === "source") {
+  if (from.x === to.x || from.kind === "source" || from.kind === "condition" || to.kind === "join") {
     start={x:from.x+from.width/2+fromPort,y:from.y+from.height}; end={x:to.x+to.width/2+toPort,y:to.y-9}
     const bend=Math.max(26,(end.y-start.y)*0.42)
     control=`C${start.x} ${start.y+bend} ${end.x} ${end.y-bend}`; tangent={x:0,y:1}
@@ -114,7 +114,9 @@ function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
   const nodes: FlowNode[] = []
   const edges: FlowEdge[] = []
   const feed = app.feed
-  const x = 135, width = 250, gap = 126, top = 28, start = feed ? top+44 : top
+  const branched = steps.some(step=>step.when?.length)
+  const canvas = branched ? 736 : 520
+  const width = 250, x = (canvas-width)/2, gap = 126, top = 28, start = feed ? top+44 : top
   const trace = app.sampleCsv ? pipelineTrace(app,app.sampleCsv) : undefined
   const sampleRows = trace?.rows ?? []
   const heldRows = sampleRows.filter(row => row.held)
@@ -123,11 +125,11 @@ function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
     item.startsWith("step/") ? flow.fields.length + steps.findIndex(step => `step/${step.key}` === item) : -1
   let segment = 0
   const sourcePreview = trace ? `Mapping sample · ${sampleRows.length} rows · ${heldRows.length} held` : "Check or save a sample"
-  const source = node("@","source",flow.name,`CSV source · key ${flow.keyColumn}`,sourcePreview,"indigo",feed ? 14 : x,top,feed ? 234 : width,98)
+  const source = node("@","source",flow.name,`CSV source · key ${flow.keyColumn}`,sourcePreview,"indigo",feed ? x-121 : x,top,feed ? 234 : width,98)
   nodes.push(source)
   const view = origin?.views?.find(view => view.key === feed?.view)
   const linked = feed ? node("feed","source",origin?.title ?? feed.app,view?.label || "All readable records",
-    "Review before import","emerald",272,top,234,98) : undefined
+    "Review before import","emerald",x+137,top,234,98) : undefined
   if (linked) nodes.push(linked)
   let prev = source
   function connect(id:string,next:FlowNode,tone:string,active:boolean) {
@@ -146,23 +148,47 @@ function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
     const map = node(`field/${mapping.field}`,"mapping",field?.label ?? mapping.field,`${mapping.column} → ${mapping.field}`,preview,"violet",x,start+(index+1)*gap,width,98)
     connect(`map/${mapping.field}`,map,"violet",segment++ <= selectedIndex)
   }
+  let nextY=start+(flow.fields.length+1)*gap
   for (const [index,step] of steps.entries()) {
     const field = app.model.fields.find(candidate => candidate.key === step.field)
     const detail = `${field?.label ?? step.field} · ${step.operation}`
-    const stepExample = sampleRows.find(row => row.steps.some(item => item.key === step.key))?.steps.find(item => item.key === step.key)
     const configured = step.operation === "replace" ? `${step.value} → ${step.replacement}` : step.value
-    const context = stepExample ? `Sample: ${stepExample.input.slice(0,32)} → ${stepExample.output.slice(0,32)}${stepExample.error ? ` · ${stepExample.error}` : ""}` : configured
-    const transform = node(`step/${step.key}`,"transform",step.label,detail,context,"amber",x,start+(flow.fields.length+index+1)*gap,width,98)
-    connect(`data/${step.key}`,transform,"amber",segment++ <= selectedIndex)
+    const observed=sampleRows.flatMap(row=>row.steps.filter(item=>item.key===step.key))
+    const stepExample=observed.find(item=>!item.skipped&&!item.error)
+    const skipped=observed.filter(item=>item.skipped).length
+    const heldHere=observed.filter(item=>item.error).length
+    const ran=observed.length-skipped-heldHere
+    const counts=trace&&step.when?.length ? `Saved sample · ${ran} ran · ${skipped} skipped · ${heldHere} held here` : ""
+    const context = counts || (stepExample ? `Sample · ${stepExample.input.slice(0,26)} → ${stepExample.output.slice(0,26)}` : configured)
+    const stepActive=segment++ <= selectedIndex
+    const transformY=nextY
+    if (step.when?.length) {
+      const conditionId=`condition/${step.key}`,skipId=`skip/${step.key}`,joinId=`join/${step.key}`
+      const gate=node(conditionId,"condition","Run this step?",conditions(step.when,app),"Match every condition","violet",x,transformY,width,96)
+      const transform=node(`step/${step.key}`,"transform",step.label,detail,context,"amber",49,transformY+168,width,120)
+      const skip=node(skipId,"condition","Skip this step",step.label,"Conditions do not match","neutral",canvas-49-width,transformY+168,width,120)
+      const join=node(joinId,"join","Continue pipeline","Both paths rejoin here","","sky",x,transformY+350,width,72)
+      connect(`gate/${step.key}`,gate,"violet",stepActive)
+      edges.push(edge(`true/${step.key}`,gate,transform,"amber",-48,0,stepActive,"Yes · run",100,transformY+111))
+      edges.push(edge(`false/${step.key}`,gate,skip,"neutral",48,0,stepActive,"No · skip",535,transformY+111))
+      edges.push(edge(`run/${step.key}`,transform,join,"amber",0,-48,stepActive))
+      edges.push(edge(`bypass/${step.key}`,skip,join,"neutral",0,48,stepActive))
+      nodes.push(transform,skip,join)
+      prev=join
+      nextY=join.y+join.height+48
+    } else {
+      const transform=node(`step/${step.key}`,"transform",step.label,detail,context,"amber",x,transformY,width,98)
+      connect(`data/${step.key}`,transform,"amber",stepActive)
+      nextY=transformY+gap
+    }
   }
-  const heldSummary = heldRows.slice(0,2).map(row => `Row ${row.line}: ${row.error.slice(0,120)}`).join(" · ")
-  const recordPreview = trace ? `Mapping sample · ${sampleRows.length-heldRows.length} rows pass · ${heldRows.length} held${heldSummary ? ` · ${heldSummary}` : ""}` : "No records are written by this preview"
-  const records = node("records","records","Typed records","Check rows and rules before saving",recordPreview,"emerald",x,start+(flow.fields.length+steps.length+1)*gap,width,98)
+  const recordPreview = trace ? `Mapping sample · ${sampleRows.length-heldRows.length} pass · ${heldRows.length} held` : "Preview only"
+  const records = node("records","records","Typed records","Check rows and rules before saving",recordPreview,"emerald",x,nextY,width,98)
   connect("records",records,"emerald",item === "records")
-  const addY = start+(flow.fields.length+steps.length+2)*gap
-  nodes.push(node("+","add","Add data step","Insert a transformation","","neutral",x,addY,width,54))
-  nodes.push(node("?","test","Test mapping","Preview rows without writing","Checks mapping and row problems","indigo",x,addY+70,width,54))
-  return {title:"Data pipeline",caption:"Source columns → typed fields → ordered transformations",width:520,height:addY+148,selected:item,empty:flow.fields.length===0, nodes,edges}
+  const addY = nextY+gap
+  nodes.push(node("+","add","Add data step","Insert a transformation","","neutral",x,addY,width,68))
+  nodes.push(node("?","test","Test mapping","Preview rows without writing","","indigo",x,addY+84,width,68))
+  return {title:"Data pipeline",caption:"Source columns → typed fields → ordered transformations",width:canvas,height:addY+176,selected:item,empty:flow.fields.length===0, nodes,edges}
 }
 
 export function workflowGraph(app: AppDesign,section: string,item: string,origin?: AppDesign): FlowGraph {
