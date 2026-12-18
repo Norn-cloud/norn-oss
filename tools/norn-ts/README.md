@@ -23,6 +23,11 @@ when output differs. For typed authoring modules, prefer native `norn compile
 Authoring references: the [v2 guide](../../crates/norn-authoring/README.md) and
 the [agent handbook](../../docs/authoring/agent-handbook.md).
 
+Generated clients check currency inputs and projected values against the
+published `iso4217.currency_code` definition. After updating the registry,
+run `bun tools/norn-ts/test/registry-currencies.ts` from the repository root
+to refresh the SDK's copy.
+
 ## Mix expressions with operators
 
 Within a compiled action, `E.dec("0.00")` can appear beside a decimal property
