@@ -55,7 +55,7 @@ export function suggest(tasks: Tasks, text: string, typing = false) {
 type Question = { type: "choice"; instructions: string; criteria: Record<string, string> }
 type Media = { images?: string[]; audio?: string[]; videos?: string[] }
 const model = "@cf/cloudflare/clef-omni"
-type Inference = (
+export type Inference = (
   id: typeof model,
   body: { model: "clef-omni"; state: string; questions: Record<string, Question> } & Media,
 ) => Promise<unknown>
@@ -112,8 +112,15 @@ export async function clef(run: Inference, revision: string, tasks: Tasks, state
       )
         throw Error("Unexpected decision")
       const confidence = probability(answer.confidence)
-      const unclear = first.choice === "other" || first.score < 0.7 || first.score - ranked[1]!.score < 0.2
-      return [name, { model, revision, choice: unclear ? null : first.choice, confidence, ranked }]
+      const abstention =
+        first.choice === "other"
+          ? "none_of_the_choices"
+          : first.score - ranked[1]!.score < 0.2
+            ? "close_scores"
+            : first.score < 0.7
+              ? "weak_signal"
+              : null
+      return [name, { model, revision, choice: abstention ? null : first.choice, abstention, confidence, ranked }]
     }),
   )
 }
@@ -144,12 +151,13 @@ export async function classify(
   const principal = Object.freeze({ ...scope })
   const plan = adapter.inspect(principal, ref)
   const grant = authorize(principal, plan.id, plan.source.digest)
-  if (!grant) throw Error("Unavailable")
-  const decisions = await clef(run, grant.revision, grant.tasks, grant.state, grant.media)
+  if (!grant?.revision) throw Error("Unavailable")
+  const revision = grant.revision
+  const decisions = await clef(run, revision, grant.tasks, grant.state, grant.media)
   const current = adapter.inspect(principal, ref)
   if (
     current.revision !== plan.revision ||
-    authorize(principal, plan.id, plan.source.digest)?.revision !== grant.revision
+    authorize(principal, plan.id, plan.source.digest)?.revision !== revision
   )
     throw Error("Stale decision")
   return { id: plan.id, revision: plan.revision, decisions }
