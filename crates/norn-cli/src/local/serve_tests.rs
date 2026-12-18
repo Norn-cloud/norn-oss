@@ -967,6 +967,58 @@ fn assert_upgrade_rejects_conflicting_scope_headers(cell: &LocalCell, ws_key: &s
 }
 
 #[test]
+fn signed_action_replay_preserves_receipt_after_restart_and_backup() {
+    let issuer = TestHostIssuer::from_seed([5_u8; 32], "receipt");
+    let jwks = spawn_jwks_server(issuer.jwks_json()).unwrap();
+    let host = HostTokens::new(jwks.url.clone(), ISSUER.into(), HOST_AUDIENCE.into())
+        .unwrap()
+        .with_environment_scope();
+    let state = ServeState::new(
+        ServeAuth {
+            token: None,
+            host: Some(host),
+        },
+        "127.0.0.1:1".parse().unwrap(),
+    );
+    let claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
+    let bearer = format!("Bearer {}", issuer.sign_jwt(&claims));
+    let scratch = TempWorkspace::new("receipt-replay").unwrap();
+    let db = prepare_data_dir(&scratch.path().join("data")).unwrap();
+    let backup = scratch.path().join("backup.db");
+    let pack = PackInput::Source(scratch.write("serve.ts", SERVE_V2_TS).unwrap());
+    let run = |path: &std::path::Path, source: Option<&PackInput>| {
+        let cell = boot_durable_cell(("org_demo", "dev"), None, path, &[], source, None)
+            .map_err(boot_err)
+            .unwrap();
+        let request = make_request(
+            "POST",
+            "/v2/actions/serve.create",
+            Q_DEV,
+            &[("authorization", bearer.as_str())],
+            r#"{"ids":{"note":"one"},"input":{},"idempotencyKey":"same"}"#,
+        );
+        let response = dispatch_serve(&cell, &state, &request);
+        assert_eq!(response.status, 200, "{}", response.body);
+        let result: Value = serde_json::from_str(&response.body).unwrap();
+        assert_eq!(result["ok"], true);
+        assert!(
+            result["receiptHash"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("sha256:"))
+        );
+        result
+    };
+    let original = run(&db, Some(&pack));
+    LocalCell::backup_file(&db, &backup).unwrap();
+    let rebuilt = scratch.path().join("rebuilt.db");
+    norn_api::cell_restore::restore_cell(&backup, &rebuilt, &scratch.path().join("journal"), None)
+        .unwrap();
+    for path in [&db, &backup, &rebuilt] {
+        assert_eq!(run(path, None), original);
+    }
+}
+
+#[test]
 fn serve_live_websocket_parity_streams_snapshots_and_drains_cleanly() {
     let ws_key = rfc6455_sample_ws_key();
     assert_eq!(ws_accept_key(&ws_key), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");

@@ -304,7 +304,7 @@ fn execute<E: SqlEngine>(
         return Err(crate::object_routes::snapshot_moved());
     }
     let retained = installed(&mut mount, &cell, version)?;
-    let key = zeroize::Zeroizing::new(super::handle_key(&mount.key().map_err(Refusal::host)?));
+    let key = mount.receipt_handle_key().map_err(Refusal::host)?;
     drop(mount);
     retained.check_authority(host)?;
     let (artifact, action) = retained.actions.get(action_id).ok_or_else(|| {

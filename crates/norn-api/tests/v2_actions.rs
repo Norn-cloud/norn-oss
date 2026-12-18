@@ -527,3 +527,60 @@ mod confidential_outcome {
         assert_eq!(k2_op, disburse(&mut rh, "operator", "k2", amt).unwrap_err());
     }
 }
+
+#[cfg(feature = "native")]
+#[test]
+fn malformed_receipt_key_refuses_startup_before_pack_install()
+-> Result<(), Box<dyn std::error::Error>> {
+    use norn_api::local_cell::{DEFAULT_LOCAL_CLOCK_MS, LocalCell, LocalCellPacks};
+    use norn_cell::{
+        HostStore, StoreOptions,
+        engine::{NativeEngine, SqlEngine},
+    };
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("cell.db");
+    let open = |packs: &LocalCellPacks<'_>| {
+        LocalCell::open_wal_file(&path, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, packs)
+    };
+    let initial = open(&LocalCellPacks::default()).map_err(refused)?;
+    let version = initial
+        .active_definitions_version()
+        .map_err(refused)?
+        .ok_or("no base")?;
+    drop(initial);
+    let artifacts = [serde_json::value::to_raw_value(&serde_json::json!({
+        "irVersion":"0.1","artifactId":"demo.Note.entity","kind":"entity","namespace":"demo",
+        "name":"Note","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},
+        "dependencies":[],"provenance":{"source":"authoring_sdk"},
+        "payload":{"entityVersion":"2.0","objectType":{"name":"demo.Note","properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}
+    }))?];
+    let packs = LocalCellPacks {
+        app_artifacts: &artifacts,
+        ..LocalCellPacks::default()
+    };
+    let engine = NativeEngine::open(&path, StoreOptions::default())?;
+    engine.execute(
+        "UPDATE _norn_meta SET value='zz' WHERE key='private:receipt-handle:v1'",
+        &[],
+    )?;
+    drop(engine);
+    assert!(open(&packs).is_err());
+    let engine = NativeEngine::open(&path, StoreOptions::default())?;
+    assert_eq!(
+        HostStore::read_active_definitions(&engine)?
+            .ok_or("no definitions")?
+            .version,
+        version
+    );
+    engine.execute(
+        "DELETE FROM _norn_meta WHERE key='private:receipt-handle:v1'",
+        &[],
+    )?;
+    drop(engine);
+    let updated = open(&packs).map_err(refused)?;
+    assert_eq!(
+        updated.active_definitions_version().map_err(refused)?,
+        Some(version + 1)
+    );
+    Ok(())
+}
