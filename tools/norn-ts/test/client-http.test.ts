@@ -153,6 +153,34 @@ test("generated bounds apply to inputs and projected values using exact arithmet
   assert(!decodeField({ kind: "int", lo: "-9223372036854775808", hi: 3 }, 4).ok)
 })
 
+test("object reads decode exact numeric tokens only at declared decimal and quantity fields", async () => {
+  const amount = { kind: "decimal", scale: 2, lo: "-10.00", hi: "9007199254740993.01" } as const
+  const decoder = objectDecoder("sample.Entry", {
+    amount, units: { kind: "option", inner: { kind: "quantity", amount } },
+    items: { kind: "list", maxLen: 2, elem: { kind: "record", members: { cost: amount } } },
+    index: { kind: "int", lo: 0, hi: 10 }, label: { kind: "text", maxBytes: 4 },
+  })
+  const values = '{"amount":9007199254740993.01,"units":-2.20,"items":[{"cost":0.07},{"cost":1}],"index":2,"label":"1"}'
+  const row = { amount: "9007199254740993.01", units: "-2.20", items: [{ cost: "0.07" }, { cost: "1" }], index: 2, label: "1" }
+  const envelope = (id: string, data: string) => `{"objectType":"sample.Entry","id":"${id}","version":1,"values":${data},"withheld":false}`
+  const records = [values, values.replace("93.01", "93.02"), values.replace("0.07", "0.071"),
+    values.replace('"1"', "1"), values.replace("-2.20", "null")].map((data, i) => envelope(String(i), data))
+  const page = `{"records":[${records.join(",")}],"next":null,"quarantineCount":0}`
+  const fetch: FetchLike = url => Effect.runPromise(Effect.sync(() => new Response(new URL(url).pathname.endsWith("/0") ? records[0] : page)))
+  const transport = createHttpTransport({ baseUrl: "https://host.test", orgId: "o", environmentId: "e", fetch })
+  const single = await transport.load(decoder.objectType, "0")
+  assert(single && typeof single === "object" && "values" in single)
+  assert.deepEqual(decoder.decode(single.values), { ok: true, value: row })
+  const listed = await createNornClient(transport).list(decoder)
+  assert(listed.ok)
+  const states = listed.page.items.map(item => item.state)
+  assert.deepEqual(states.map(s => s.status), ["ready", "error", "error", "error", "ready"])
+  assert.deepEqual(states[0]?.row, row)
+  assert.deepEqual(states[4]?.row, { ...row, units: null })
+  assert(!decoder.decode(JSON.parse(values)).ok)
+  assert(!decodeField(amount, 0.07).ok)
+})
+
 test("preflight requires affirmative scoped evidence and binds the checked input", async () => {
   const { sent, client } = host([
     [403, { ok: false, refusal: { code: "authz.denied", category: "permission" } }],

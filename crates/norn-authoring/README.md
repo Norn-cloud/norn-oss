@@ -177,6 +177,22 @@ For a mapped action, use `client.review(allocate, scanKey, scanVersion, definiti
 
 A direct `Agg.count()` over Payment generates `RowCount<"sample.Payment">`. For a workspace metric, declare the required population separately in the question to `norn_check_answerable`, for example `{"rowCounts":{"cinema.scans":"cinema.Person"},"requireClosedWorld":true}`. A metric counting Scan rows cannot satisfy that request. A matching row type alone cannot establish that every visitor was recorded exactly once. Model group admissions and attendance explicitly before using attendance to plan staffing.
 
+## Find the latest confirmed event
+
+The [event history example](tests/fixtures/v2/dx/temporal_views.ts) filters
+for confirmed records and groups by stream. `Agg.max("event_at")` gives
+the latest reported event time. The separate `captured_at` column records
+when the importer received it.
+
+`Agg.min` and `Agg.max` skip missing values. Both return `null` when no
+value is present. A grouped view with no matching records returns no rows.
+Instants compare by UTC time to the nanosecond. Views return them in the
+same format as stored timestamps. Dates retain their calendar day.
+
+`Agg.count()` counts all visible records that pass the filter, including
+records without an event time. The example's global view adds
+`E.isSome(row.event_at)` to count only dated events.
+
 ## Plan capacity from a live count view
 
 The [capacity example](tests/fixtures/v2/dx/capacity.ts) defines an admission per visitor, a closed-period count view and an action that respects available staff. Compile it with client generation. Import `view`, `AttendanceViewRow` and `staff` from the generated module and `CapacityGoal` from `@norn/authoring/client`.

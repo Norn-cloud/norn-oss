@@ -218,21 +218,29 @@ describe("name-gate", () => {
     const terms = await Effect.runPromise(Terms.parse({ format: "norn-name-gate/1", salt: "test" }))
     const brand = "Code" + "Rabbit"
     const service = brand.toLowerCase()
-    const block = [
-      `<!-- This is an auto-generated comment: release notes by ${service}.ai -->`, "",
-      `<!-- ${service}-ai-generated:v1 -->`, "", `## Summary by ${brand}`, "",
-      "* Added scoped retrieval.", "", `<!-- end of auto-generated comment: release notes by ${service}.ai -->`,
-    ].join("\n")
+    const start = `<!-- This is an auto-generated comment: release notes by ${service}.ai -->`
+    const stamp = `<!-- ${service}-ai-generated:v1 -->`
+    const heading = `## Summary by ${brand}`
+    const entry = "* Added scoped retrieval."
+    const end = `<!-- end of auto-generated comment: release notes by ${service}.ai -->`
     for (const newline of ["\n", "\r\n"]) {
-      const body = "Description" + newline + block.replaceAll("\n", newline)
-      assert.equal(terms.scan(body).length, 4)
-      assert.deepEqual(scanPullRequest(terms, "Title", body), [])
-      assert.deepEqual(scanPullRequest(terms, brand, body), [[1, "residue-reviewer"]])
-      assert.deepEqual(scanPullRequest(terms, "Title", body.replace("Description", brand)), [[2, "residue-reviewer"]])
-      assert.deepEqual(scanPullRequest(terms, "Title", body.replace("Added", brand)), [[9, "residue-reviewer"]])
-      assert.deepEqual(scanPullRequest(terms, "Title", body.replace("Added", "D" + "123")), [[9, "residue-decision-id"]])
-      for (const broken of [body + " extra", body.replace(":v1", ":v2"), body + newline + block, body.slice(0, -4)]) {
-        assert.deepEqual(scanPullRequest(terms, "Title", broken), terms.scan(`Title\n${broken}\n`))
+      for (let mask = 0; mask < 16; mask++) {
+        const block = [start, stamp, heading, entry, end]
+          .map((line, i) => mask & (1 << i) ? line + newline : line).join(newline)
+        const body = "Description" + newline + block
+        const row = body.split(newline).indexOf(entry) + 2
+        assert.equal(terms.scan(body).length, 4)
+        assert.deepEqual(scanPullRequest(terms, "Title", body), [])
+        assert.deepEqual(scanPullRequest(terms, brand, body), [[1, "residue-reviewer"]])
+        assert.deepEqual(scanPullRequest(terms, "Title", body.replace("Description", brand)), [[2, "residue-reviewer"]])
+        assert.deepEqual(scanPullRequest(terms, "Title", body.replace("Added", brand)), [[row, "residue-reviewer"]])
+        assert.deepEqual(scanPullRequest(terms, "Title", body.replace("Added", "D" + "123")), [[row, "residue-decision-id"]])
+        for (const broken of [
+          body + " extra", body.replace(":v1", ":v2"), body + newline + block, body.slice(0, -4),
+          body.replace(entry, ""), body.replace(stamp, "extra" + newline + stamp), body.replace(heading, heading + " extra"),
+        ]) {
+          assert.deepEqual(scanPullRequest(terms, "Title", broken), terms.scan(`Title\n${broken}\n`))
+        }
       }
     }
   })

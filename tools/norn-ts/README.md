@@ -28,6 +28,19 @@ published `iso4217.currency_code` definition. After updating the registry,
 run `bun tools/norn-ts/test/registry-currencies.ts` from the repository root
 to refresh the SDK's copy.
 
+## Read a generated row
+
+Regenerate clients with `norn compile --client-out` after updating the CLI.
+An object's `decoder` checks the stored properties returned by a read.
+When the object declares relationships, its `links` member describes the
+target types and cardinalities. It contains no instance IDs. Actions still
+require the declared object IDs.
+
+The HTTP client reads decimal and quantity fields as exact strings using
+the original JSON number tokens. Custom transports that parse JSON before
+the SDK sees it must provide these values as decimal strings. The decoder
+refuses a JavaScript number once the original digits are unavailable.
+
 ## Mix expressions with operators
 
 Within a compiled action, `E.dec("0.00")` can appear beside a decimal property

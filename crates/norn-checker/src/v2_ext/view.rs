@@ -8,7 +8,7 @@ use norn_ir::v2::core::{ReadPath, RulePayloadV3};
 use norn_ir::v2::label::{IntegrityLevel, LabelSet, grants_endorse};
 use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
 use norn_ir::v2::ty::CoreType;
-use norn_ir::v2::view::{ViewIrV2, ViewValue};
+use norn_ir::v2::view::{ViewIrV2, ViewValue, is_view_scalar};
 use serde_json::Value;
 
 use super::{Grants, SLOT, Site, World, approved, codes, describe, granted};
@@ -16,25 +16,6 @@ use crate::ifc::v2::admission::ActionFlows;
 use crate::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
 
 const ROW: &str = "row";
-
-fn supported_column_ty(ty: &CoreType) -> bool {
-    match ty {
-        CoreType::Bool
-        | CoreType::Int(_)
-        | CoreType::Decimal(_)
-        | CoreType::Quantity(_)
-        | CoreType::Currency
-        | CoreType::Text { .. }
-        | CoreType::Enum { .. } => true,
-        CoreType::Option { inner } => supported_column_ty(inner),
-        CoreType::Date
-        | CoreType::Instant
-        | CoreType::Duration
-        | CoreType::List { .. }
-        | CoreType::Record { .. }
-        | CoreType::JsonExt => false,
-    }
-}
 
 struct ViewContext<'a> {
     pointer: &'a str,
@@ -66,7 +47,7 @@ fn validate_view_shape(site: &mut Site<'_>, pointer: &str, view: &ViewIrV2) {
                 format!("{}: duplicate output column {}", view.view_id, column.name),
             );
         }
-        if !supported_column_ty(&column.ty) {
+        if !is_view_scalar(&column.ty) {
             site.push(
                 codes::CORE_ADMIT,
                 &format!("{pointer}/select/{col_index}"),

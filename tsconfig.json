@@ -90,6 +90,7 @@
     "crates/norn-authoring/tests/fixtures/v2/dx/rows_grants_boundary.ts",
     "crates/norn-authoring/tests/fixtures/v2/dx/rows_grants_deep.ts",
     "crates/norn-authoring/tests/fixtures/v2/dx/rows_grants_only.ts",
+    "crates/norn-authoring/tests/fixtures/v2/dx/temporal_views.ts",
     "crates/norn-authoring/tests/fixtures/v2/dx/typing.ts",
     "crates/norn-authoring/tests/fixtures/v2/dx/typing_bad.ts",
     "crates/norn-authoring/tests/fixtures/v2/dx/tz.ts",
