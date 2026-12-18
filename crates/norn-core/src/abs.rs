@@ -154,6 +154,19 @@ impl Abs {
     }
 
     #[must_use]
+    pub fn rule_output(ty: &CoreType, value: Value) -> Option<Value> {
+        let domain = Self::of(ty).ok()?;
+        let output = if matches!(domain, Self::Opt { .. })
+            && !matches!(value, Value::None | Value::Some(_))
+        {
+            Value::Some(Box::new(value))
+        } else {
+            value
+        };
+        domain.contains(&output).then_some(output)
+    }
+
+    #[must_use]
     pub fn contains(&self, value: &Value) -> bool {
         let limits = norn_ir::ValueLimits::DEFAULT;
         match (self, value) {

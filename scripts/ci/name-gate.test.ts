@@ -14,7 +14,7 @@ import {
   oneOf,
 } from "../../tools/norn-ts/test/property.ts"
 import { Result, currentEnv, mkdirSync, mkdtempSync, rmSync, runCapture, sha256Bytes, writeFileSync } from "./lib/runtime.ts"
-import { RefusedError, Terms, decodeBlob, formatReport } from "./name-gate.ts"
+import { RefusedError, Terms, decodeBlob, formatReport, scanPullRequest } from "./name-gate.ts"
 
 const SCRIPT = resolve(import.meta.dir, "name-gate.ts")
 const BOOL = Arbitrary.schema(Schema.Boolean)
@@ -214,6 +214,29 @@ const malformedDocArb = oneOf<unknown>(
 )
 
 describe("name-gate", () => {
+  test("only the exact trailing review summary framing is metadata", async () => {
+    const terms = await Effect.runPromise(Terms.parse({ format: "norn-name-gate/1", salt: "test" }))
+    const brand = "Code" + "Rabbit"
+    const service = brand.toLowerCase()
+    const block = [
+      `<!-- This is an auto-generated comment: release notes by ${service}.ai -->`, "",
+      `<!-- ${service}-ai-generated:v1 -->`, "", `## Summary by ${brand}`, "",
+      "* Added scoped retrieval.", "", `<!-- end of auto-generated comment: release notes by ${service}.ai -->`,
+    ].join("\n")
+    for (const newline of ["\n", "\r\n"]) {
+      const body = "Description" + newline + block.replaceAll("\n", newline)
+      assert.equal(terms.scan(body).length, 4)
+      assert.deepEqual(scanPullRequest(terms, "Title", body), [])
+      assert.deepEqual(scanPullRequest(terms, brand, body), [[1, "residue-reviewer"]])
+      assert.deepEqual(scanPullRequest(terms, "Title", body.replace("Description", brand)), [[2, "residue-reviewer"]])
+      assert.deepEqual(scanPullRequest(terms, "Title", body.replace("Added", brand)), [[9, "residue-reviewer"]])
+      assert.deepEqual(scanPullRequest(terms, "Title", body.replace("Added", "D" + "123")), [[9, "residue-decision-id"]])
+      for (const broken of [body + " extra", body.replace(":v1", ":v2"), body + newline + block, body.slice(0, -4)]) {
+        assert.deepEqual(scanPullRequest(terms, "Title", broken), terms.scan(`Title\n${broken}\n`))
+      }
+    }
+  })
+
   test("word phrases and raw anchors follow the reference matcher without leaking text", () =>
     Effect.runPromise(checkOracle(
       "hashed term scanning matches direct reference scanning across case, boundaries, separators and NFKC",
