@@ -419,9 +419,12 @@ fn infer(present: &[&str], id_like: bool, tokens: &[&str]) -> InferredColumn {
         }
     }
 
-    let is_ccy = |v: &str| v.len() == 3 && v.bytes().all(|b| b.is_ascii_uppercase());
     if tokens.iter().any(|t| matches!(*t, "currency" | "ccy"))
-        && meets_threshold(count_matching(present, is_ccy), total, allow_majority)
+        && meets_threshold(
+            count_matching(present, norn_ir::is_currency_code),
+            total,
+            allow_majority,
+        )
     {
         return InferredColumn::of(Kind::Currency);
     }
@@ -453,7 +456,7 @@ fn value_matches_kind(value: &str, kind: Kind, date_format: Option<DateFormat>) 
             || exact::instant_key(value).is_some(),
             |format| exact::parse_temporal(value, format).is_some(),
         ),
-        Kind::Currency => value.len() == 3 && value.bytes().all(|b| b.is_ascii_uppercase()),
+        Kind::Currency => norn_ir::is_currency_code(value),
         Kind::Text => true,
     }
 }
@@ -793,10 +796,11 @@ fn is_amount(token: &str) -> bool {
 }
 
 fn currency_pairs(table: &TableProfile) -> Vec<CurrencyPair> {
-    let Some(currency) = table.columns.iter().find(|column| {
-        column.kind == Kind::Currency
-            || column.has_token(|token| matches!(token, "currency" | "ccy"))
-    }) else {
+    let Some(currency) = table
+        .columns
+        .iter()
+        .find(|column| column.kind == Kind::Currency)
+    else {
         return Vec::new();
     };
     table
@@ -838,4 +842,27 @@ pub(super) fn profile(sample: SampleTable, entity: String) -> TableProfile {
     row_key(&mut table, &sample.declared_key);
     table.currency_pairs = currency_pairs(&table);
     table
+}
+
+#[test]
+fn currency_inference_and_outliers_share_the_declared_domain() -> Result<(), String> {
+    for (good, expected, outliers) in [
+        (0, Kind::Text, 0),
+        (1, Kind::Text, 0),
+        (19, Kind::Currency, 1),
+    ] {
+        let csv = format!("ccy,total\n{}ZZZ,1.00\n", "EGP,2.00\n".repeat(good));
+        let sample = super::sample::from_delimited("invoices", &csv, ',')?;
+        let table = profile(sample, "Invoice".to_owned());
+        let currency = table.columns.first().ok_or("missing ccy")?;
+        assert_eq!(
+            (currency.kind, currency.type_outlier_rows),
+            (expected, outliers)
+        );
+        assert_eq!(
+            table.currency_pairs.len(),
+            usize::from(expected == Kind::Currency)
+        );
+    }
+    Ok(())
 }

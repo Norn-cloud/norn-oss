@@ -6,7 +6,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use datafusion::arrow::array::{ArrayRef, BooleanArray, Decimal128Array, Int64Array, StringArray};
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
-use norn_core::{AdmittedCore, CoreEnv, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval};
+use norn_core::persisted::parse_instant_nanos;
+use norn_core::temporal::canonical_instant_nanos;
+use norn_core::{
+    AdmittedCore, CoreEnv, Date, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval,
+};
 use norn_ir::RuntimeObject;
 use norn_ir::RuntimeValue;
 use norn_ir::entity_v2::object::PropertyId;
@@ -16,6 +20,7 @@ use norn_ir::v2::ty::CoreType;
 use norn_ir::v2::view::{AggFn, SortDirection, ViewIrV2, ViewPath, ViewValue};
 
 use crate::arrow_conv::TypedArray;
+use crate::snapshot_bus::TEMPORAL_METADATA_KEY;
 use crate::snapshot_bus::{
     ArrowSnapshotBus, BusError, ColumnValues, SnapshotColumn, SnapshotTable,
 };
@@ -51,11 +56,15 @@ impl ViewRows {
             .map(|index| {
                 cols.iter()
                     .map(|&(name, typed)| {
-                        let json = match cell_typed(name, typed, index)? {
+                        let json = match cell_typed(name, typed, index, None)? {
                             Cell::Null => serde_json::Value::Null,
                             Cell::Bool(flag) => flag.into(),
                             Cell::Int(number) => number.into(),
                             Cell::Text(text) => text.into(),
+                            Cell::Date(date) => date.to_string().into(),
+                            Cell::Instant(nanos) => canonical_instant_nanos(nanos)
+                                .ok_or_else(|| mismatch(name, "instant"))?
+                                .into(),
                             Cell::Dec(mantissa, scale) => Dec::new(mantissa, scale)
                                 .ok_or_else(|| mismatch(name, "decimal"))?
                                 .to_string()
@@ -110,6 +119,7 @@ pub fn view_table_labelled(
     let mut out = Vec::with_capacity(columns.len());
     for (property, ty, label) in columns {
         let (ty, _) = unwrap_option(ty);
+        let strings = || pack_column(rows, property, |v| v.as_str().map(str::to_owned));
         let values = match ty {
             CoreType::Bool => {
                 ColumnValues::Bool(pack_column(rows, property, RuntimeValue::as_bool)?)
@@ -128,13 +138,11 @@ pub fn view_table_labelled(
                     })?,
                 }
             }
-            CoreType::Text { .. }
-            | CoreType::Enum { .. }
-            | CoreType::Currency
-            | CoreType::Date
-            | CoreType::Instant => ColumnValues::Text(pack_column(rows, property, |v| {
-                v.as_str().map(str::to_owned)
-            })?),
+            CoreType::Text { .. } | CoreType::Enum { .. } | CoreType::Currency => {
+                ColumnValues::Text(strings()?)
+            }
+            CoreType::Date => ColumnValues::Date(strings()?),
+            CoreType::Instant => ColumnValues::Instant(strings()?),
             CoreType::Duration
             | CoreType::Option { .. }
             | CoreType::List { .. }
@@ -187,6 +195,8 @@ enum Cell {
     Int(i64),
     Dec(i128, u8),
     Text(String),
+    Date(Date),
+    Instant(i128),
 }
 
 type Row = BTreeMap<PropertyId, Cell>;
@@ -321,7 +331,7 @@ impl ArrowSnapshotBus {
                     (filter.as_deref(), &computed),
                 )?
             };
-            let cols: Vec<(&PropertyId, TypedArray<'_>)> = properties
+            let cols = properties
                 .iter()
                 .map(|property| {
                     let array = batch
@@ -329,16 +339,27 @@ impl ArrowSnapshotBus {
                         .ok_or_else(|| ViewError::Withheld(property.clone()))?;
                     let typed = TypedArray::from_array(array.as_ref())
                         .ok_or_else(|| mismatch(property.as_str(), "an unsupported Arrow type"))?;
-                    Ok((property, typed))
+                    let field = batch
+                        .schema_ref()
+                        .field_with_name(property.as_str())
+                        .map_err(|_missing| ViewError::Withheld(property.clone()))?;
+                    Ok((
+                        property,
+                        typed,
+                        field
+                            .metadata()
+                            .get(TEMPORAL_METADATA_KEY)
+                            .map(String::as_str),
+                    ))
                 })
                 .collect::<Result<Vec<_>, ViewError>>()?;
             let mut kept = Vec::new();
             for index in 0..batch.num_rows() {
                 let mut row = Row::new();
-                for &(property, typed) in &cols {
+                for &(property, typed, temporal) in &cols {
                     row.insert(
                         property.clone(),
-                        cell_typed(property.as_str(), typed, index)?,
+                        cell_typed(property.as_str(), typed, index, temporal)?,
                     );
                 }
                 let keep = match &filter {
@@ -491,13 +512,33 @@ fn value(cell: &Cell) -> Option<Value> {
         Cell::Int(number) => Some(Value::Int(*number)),
         Cell::Dec(mantissa, scale) => Dec::new(*mantissa, *scale).map(Value::Dec),
         Cell::Text(text) => Some(Value::Text(text.clone())),
+        Cell::Date(date) => Some(Value::Date(*date)),
+        Cell::Instant(nanos) => Some(Value::Instant(*nanos)),
     }
 }
 
-fn cell_typed(column: &str, typed: TypedArray<'_>, index: usize) -> Result<Cell, ViewError> {
+fn cell_typed(
+    column: &str,
+    typed: TypedArray<'_>,
+    index: usize,
+    temporal: Option<&str>,
+) -> Result<Cell, ViewError> {
     if typed.is_null(index) {
         return Ok(Cell::Null);
     }
+    let text = |raw: &str| match temporal {
+        None => Ok(Cell::Text(raw.to_owned())),
+        Some("date") => Date::parse(raw)
+            .map(Cell::Date)
+            .ok_or_else(|| mismatch(column, "invalid calendar date")),
+        Some("instant") => parse_instant_nanos(raw)
+            .filter(|value| {
+                (norn_core::INSTANT_MIN_NANOS..=norn_core::INSTANT_MAX_NANOS).contains(value)
+            })
+            .map(Cell::Instant)
+            .ok_or_else(|| mismatch(column, "invalid instant")),
+        Some(_) => Err(mismatch(column, "unsupported temporal type")),
+    };
     match typed {
         TypedArray::Int64(values) => Ok(Cell::Int(values.value(index))),
         TypedArray::Decimal128(values) => {
@@ -505,8 +546,8 @@ fn cell_typed(column: &str, typed: TypedArray<'_>, index: usize) -> Result<Cell,
                 u8::try_from(values.scale()).map_err(|_negative| mismatch(column, "scale"))?;
             Ok(Cell::Dec(values.value(index), scale))
         }
-        TypedArray::Utf8(values) => Ok(Cell::Text(values.value(index).to_owned())),
-        TypedArray::Utf8View(values) => Ok(Cell::Text(values.value(index).to_owned())),
+        TypedArray::Utf8(values) => text(values.value(index)),
+        TypedArray::Utf8View(values) => text(values.value(index)),
         TypedArray::Bool(values) => Ok(Cell::Bool(values.value(index))),
         TypedArray::Int8(_)
         | TypedArray::Int16(_)
@@ -573,13 +614,11 @@ fn from_value(value: Value) -> Cell {
         Value::Dec(dec) => Cell::Dec(dec.mantissa(), dec.scale()),
         Value::Text(text) => Cell::Text(text),
         Value::Some(inner) => from_value(*inner),
-        Value::None
-        | Value::Date(_)
-        | Value::Instant(_)
-        | Value::Duration(_)
-        | Value::List(_)
-        | Value::Record(_)
-        | Value::Json(_) => Cell::Null,
+        Value::Date(date) => Cell::Date(date),
+        Value::Instant(nanos) => Cell::Instant(nanos),
+        Value::None | Value::Duration(_) | Value::List(_) | Value::Record(_) | Value::Json(_) => {
+            Cell::Null
+        }
     }
 }
 
@@ -603,7 +642,11 @@ fn aggregate<'a>(
                 let (mantissa, cell_scale) = match cell {
                     Cell::Int(number) => (i128::from(*number), None),
                     Cell::Dec(mantissa, cell_scale) => (*mantissa, Some(*cell_scale)),
-                    Cell::Null | Cell::Bool(_) | Cell::Text(_) => {
+                    Cell::Null
+                    | Cell::Bool(_)
+                    | Cell::Text(_)
+                    | Cell::Date(_)
+                    | Cell::Instant(_) => {
                         return Err(mismatch(column, "a sum over a non-numeric column"));
                     }
                 };
@@ -640,7 +683,12 @@ fn conform(
         let (mantissa, scale) = match &cell {
             Cell::Dec(mantissa, scale) => (*mantissa, *scale),
             Cell::Int(0) if allow_zero_int => (0, 0),
-            Cell::Int(_) | Cell::Null | Cell::Bool(_) | Cell::Text(_) => {
+            Cell::Int(_)
+            | Cell::Null
+            | Cell::Bool(_)
+            | Cell::Text(_)
+            | Cell::Date(_)
+            | Cell::Instant(_) => {
                 return Err(refuse(&cell));
             }
         };
@@ -658,7 +706,11 @@ fn conform(
     }
     let fits = match (&cell, ty) {
         (Cell::Int(number), CoreType::Int(range)) => (range.lo..=range.hi).contains(number),
+        (Cell::Instant(nanos), CoreType::Instant) => {
+            (norn_core::INSTANT_MIN_NANOS..=norn_core::INSTANT_MAX_NANOS).contains(nanos)
+        }
         (Cell::Bool(_), CoreType::Bool)
+        | (Cell::Date(_), CoreType::Date)
         | (Cell::Text(_), CoreType::Text { .. } | CoreType::Enum { .. } | CoreType::Currency) => {
             true
         }
@@ -752,9 +804,11 @@ fn arrow(view: &ViewIrV2, rows: &[Vec<Cell>]) -> Result<RecordBatch, ViewError> 
                 DataType::Utf8,
                 Arc::new(cells.map(Cell::text).collect::<StringArray>()),
             ),
-            CoreType::Date
-            | CoreType::Instant
-            | CoreType::Duration
+            CoreType::Date | CoreType::Instant => (
+                DataType::Utf8,
+                Arc::new(cells.map(Cell::temporal).collect::<StringArray>()),
+            ),
+            CoreType::Duration
             | CoreType::Option { .. }
             | CoreType::List { .. }
             | CoreType::Record { .. }
@@ -789,6 +843,16 @@ impl Cell {
     fn mantissa(&self) -> Option<i128> {
         if let Self::Dec(mantissa, _) = self {
             Some(*mantissa)
+        } else {
+            None
+        }
+    }
+
+    fn temporal(&self) -> Option<String> {
+        if let Self::Date(date) = self {
+            Some(date.to_string())
+        } else if let Self::Instant(nanos) = self {
+            canonical_instant_nanos(*nanos)
         } else {
             None
         }

@@ -27,7 +27,7 @@ pub use authz::{
 pub use conformance::conformance_json;
 pub use decide::{
     ActionMsg, Change, Commit, Ctx, Decided, MaskedField, Preflight, Preview, Principal,
-    REFUSAL_FORMAT, RefusalV2, RevealPrompt, decide,
+    REFUSAL_FORMAT, RefusalV2, RevealPrompt, decide, decide_with_catalog,
 };
 pub use defs::{Definitions, DefsError, FUEL_BUDGET};
 #[cfg(not(target_arch = "wasm32"))]

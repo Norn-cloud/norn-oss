@@ -134,7 +134,20 @@ fn parse_base_object(
         if v2.get("invariants").is_some() {
             return None;
         }
-        return parse_v2_extension_object(v2, invariants);
+        let mut schema = parse_v2_extension_object(v2, invariants)?;
+        for property in obj
+            .get("properties")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = property.get("id").and_then(Value::as_str)
+                && let Some(field) = schema.properties.get_mut(id)
+            {
+                field.contract = serde_json::from_value(property.get("type")?.clone()).ok()?;
+            }
+        }
+        return Some(schema);
     }
     let name = ObjectTypeName(obj.get("name")?.as_str()?.to_owned());
     let extends = obj
@@ -214,6 +227,7 @@ fn parse_v2_extension_object(
             properties.insert(
                 id.clone(),
                 PropertyDecl {
+                    contract: super::PropertyContract::default(),
                     ty,
                     markings: prop_markings,
                     collaborative: parse_v2_collaborative(prop),
@@ -324,6 +338,9 @@ fn parse_entity_properties(
         let Some(ty_val) = prop.get("type") else {
             continue;
         };
+        let Ok(contract) = serde_json::from_value(ty_val.clone()) else {
+            continue;
+        };
         let mut markings: Vec<MarkingId> = string_list(prop.get("markings"))
             .into_iter()
             .map(MarkingId)
@@ -332,6 +349,7 @@ fn parse_entity_properties(
         out.insert(
             id.to_owned(),
             PropertyDecl {
+                contract,
                 ty,
                 markings,
                 collaborative: None,
@@ -457,12 +475,20 @@ fn parse_decimal_core(ty: &Value, constraints: Option<&Value>) -> CoreType {
     let rounding = ty
         .get("rounding")
         .and_then(|v| serde_json::from_value::<Rounding>(v.clone()).ok());
-    CoreType::Decimal(Box::new(DecimalTy {
+    let amount = DecimalTy {
         scale,
         lo: DecimalLiteral(lo),
         hi: DecimalLiteral(hi),
         rounding,
-    }))
+    };
+    if let Some(unit) = ty
+        .get("unit")
+        .and_then(|u| serde_json::from_value(u.clone()).ok())
+    {
+        CoreType::Quantity(Box::new(norn_ir::v2::ty::QuantityTy { amount, unit }))
+    } else {
+        CoreType::Decimal(Box::new(amount))
+    }
 }
 
 fn parse_bound_i64(constraints: Option<&Value>, key: &str) -> Option<i64> {
@@ -560,6 +586,37 @@ fn string_list(raw: Option<&Value>) -> Vec<String> {
     })
 }
 
+#[test]
+fn reloaded_subtype_keeps_the_named_parent_and_its_local_bound() -> Result<(), &'static str> {
+    use serde_json::json;
+    let base = base_objects_from_envelopes(&[
+        json!({"kind":"entity","payload":{"propertyTypes":[
+            {"name":"demo.code","type":{"kind":"text"}}
+        ],"objectType":{"name":"demo.Parent","properties":[
+            {"id":"code","type":{"kind":"ref","name":"demo.code"}}
+        ]}}}),
+        json!({"kind":"entity","payload":{
+            "objectType":{"name":"demo.Child","extends":"demo.Parent","properties":[]},
+            "extensions":{(EXTENSION_KEY):{"object":{"name":"demo.Child","extends":"demo.Parent",
+                "properties":{"code":{"type":{"kind":"text","maxBytes":16}}}}}}
+        }}),
+        json!({"kind":"entity","payload":{"objectType":{"name":"demo.Leaf","extends":"demo.Child"}}}),
+    ]);
+    let code = base
+        .get(&ObjectTypeName("demo.Leaf".to_owned()))
+        .and_then(|object| object.properties.get("code"))
+        .ok_or("lost inherited property")?;
+    assert_eq!(
+        code.contract
+            .named
+            .as_ref()
+            .map(norn_ir::PropertyTypeName::as_str),
+        Some("demo.code")
+    );
+    assert_eq!(code.ty, CoreType::Text { max_bytes: 16 });
+    Ok(())
+}
+
 fn resolve_inheritance(
     raw: &BTreeMap<ObjectTypeName, BaseObjectSchema>,
 ) -> BTreeMap<ObjectTypeName, BaseObjectSchema> {
@@ -589,7 +646,20 @@ fn resolve_one(
         return Some(schema);
     };
     for (id, prop) in parent.properties {
-        schema.properties.entry(id).or_insert(prop);
+        if let Some(inherited) = schema.properties.get_mut(&id) {
+            let contract = &mut inherited.contract;
+            if contract.named.is_none() {
+                contract.named = prop.contract.named;
+            }
+            if contract.currency_source.is_none() {
+                contract.currency_source = prop.contract.currency_source;
+            }
+            if contract.additivity.is_undeclared() {
+                contract.additivity = prop.contract.additivity;
+            }
+        } else {
+            schema.properties.insert(id, prop);
+        }
     }
     for (id, link) in parent.links {
         schema.links.entry(id).or_insert(link);

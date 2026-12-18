@@ -324,6 +324,8 @@
         "crates/norn-ir/src/mapping.rs",
         "crates/norn-cell/src/mapping_process.rs",
         "crates/norn-checker/src/entity_model.rs",
+        "crates/norn-checker/src/entity_artifacts/named.rs",
+        "crates/norn-authoring/src/compiler/v2/types.rs",
         "crates/norn-cell/src/mapping_bundle.rs",
         "crates/norn-cli/src/authoring/relationship_reachability.rs"
       ],
@@ -344,6 +346,7 @@
         "observableEndState": "Entity, relation, defined_concept, connector, source_schema, and mapping artifacts match canonical JSON IR (`fixtures/ir/synthetic-contact.source_schema.json`, `fixtures/ir/synthetic-rows.mapping.json`) and pass checker admission.",
         "gotchas": [
           "Resolving a base interface establishes ancestry. Check the inherited property types and nullability separately. A string enum can narrow plain text, while a boolean cannot.",
+          "Declare a registry property with T.named. Check its local type, markings, units and bounds against the scoped catalog before writing.",
           "Imported source rows remain evidence until promoted by a checked mapping/action; invalid rows quarantine as replay-stable `DataQualityFinding` records."
         ]
       }

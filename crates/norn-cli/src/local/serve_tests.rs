@@ -72,21 +72,26 @@ export const review = Norn.action(serve, {
 export const Ticket = Norn.object(serve, {
   name: "Ticket",
   implements: ["inventory.Location"],
-  properties: { weight: T.int({ lo: 0, hi: 1000 }) },
+  properties: {
+    weight: T.int({ lo: 0, hi: 1000 }),
+    amount: T.decimal({ scale: 2, lo: "-9007199254740993.01", hi: "9007199254740993.01" }),
+  },
   namingSeries: { prefix: "T-", pad: 4, reset: "monthly", property: "code" },
 })
 
 export const issue = Norn.action(serve, {
   id: "issue",
   produces: { ticket: Ticket },
-  decide: (_ctx) => ({ write: { ticket: { weight: 7 } } }),
+  input: { amount: Ticket.properties.amount },
+  decide: (ctx) => ({ write: { ticket: { weight: 7, amount: ctx.input.amount } } }),
 })
 
 export const issueRelated = Norn.action(serve, {
   id: "issue_related",
   pins: { note: Note },
   produces: { ticket: Ticket },
-  decide: ({ note }) => ({ write: { ticket: { weight: note.weight } } }),
+  input: { amount: Ticket.properties.amount },
+  decide: ({ note, input }) => ({ write: { ticket: { weight: note.weight, amount: input.amount } } }),
 })
 
 export const desk = Norn.access(serve, {
@@ -917,28 +922,52 @@ fn check_native_replay(
         serde_json::from_str::<Value>(&historical.body).unwrap(),
         posted
     );
-    for (route, request, weight) in [
-        (
-            "/v2/actions/serve.issue",
-            r#"{"ids":{},"input":{},"idempotencyKey":"ticket-1"}"#,
-            7,
-        ),
-        (
-            "/v2/actions/serve.issue_related",
-            r#"{"ids":{"note":"live1"},"input":{},"idempotencyKey":"ticket-2"}"#,
-            2,
-        ),
-    ] {
-        let issued = send(route, token, request);
-        assert_eq!(issued.status, 200, "{}", issued.body);
-        let ticket: Value = serde_json::from_str(&issued.body).unwrap();
-        assert_eq!(ticket["output"]["ticket"]["weight"], weight);
-        let again = send(route, token, request);
-        assert_eq!(serde_json::from_str::<Value>(&again.body).unwrap(), ticket);
-    }
+    check_ticket_replay(|route, request| send(route, token, request));
     claims["norn"]["domainRoles"] = json!([]);
     let denied = format!("Bearer {}", issuer.sign_jwt(&claims));
     assert_eq!(send(path, &denied, review).status, 403);
+}
+
+fn check_ticket_replay(send: impl Fn(&str, &str) -> HttpResponse) {
+    use norn_ir::RuntimeValue;
+    for (route, ids, weight, amount) in [
+        (
+            "/v2/actions/serve.issue",
+            json!({}),
+            7,
+            "9007199254740993.01",
+        ),
+        (
+            "/v2/actions/serve.issue_related",
+            json!({"note":"live1"}),
+            2,
+            "-9007199254740993.01",
+        ),
+    ] {
+        let request = json!({"ids":ids, "input":{"amount":amount}, "idempotencyKey":format!("ticket-{weight}")}).to_string();
+        let issued = send(route, &request);
+        assert_eq!(issued.status, 200, "{}", issued.body);
+        let ticket = RuntimeValue::from_json_text(&issued.body).unwrap();
+        assert_eq!(
+            ticket
+                .pointer("/output/ticket/weight")
+                .and_then(RuntimeValue::as_i64),
+            Some(weight)
+        );
+        assert_eq!(
+            ticket.pointer("/output/ticket/amount"),
+            Some(&RuntimeValue::from_json_text(amount).unwrap())
+        );
+        assert!(
+            ticket
+                .get("receiptHash")
+                .and_then(RuntimeValue::as_str)
+                .is_some_and(|s| s.starts_with("sha256:"))
+        );
+        let again = send(route, &request);
+        assert_eq!(again.status, 200);
+        assert_eq!(RuntimeValue::from_json_text(&again.body).unwrap(), ticket);
+    }
 }
 
 fn assert_upgrade_rejects_conflicting_scope_headers(cell: &LocalCell, ws_key: &str) {
@@ -986,10 +1015,15 @@ fn signed_action_replay_preserves_receipt_after_restart_and_backup() {
     let db = prepare_data_dir(&scratch.path().join("data")).unwrap();
     let backup = scratch.path().join("backup.db");
     let pack = PackInput::Source(scratch.write("serve.ts", SERVE_V2_TS).unwrap());
-    let run = |path: &std::path::Path, source: Option<&PackInput>| {
+    let written_at = norn_api::local_cell::DEFAULT_LOCAL_CLOCK_MS + 60_000;
+    let run = |path: &std::path::Path, source: Option<&PackInput>, advance: bool| {
         let cell = boot_durable_cell(("org_demo", "dev"), None, path, &[], source, None)
             .map_err(boot_err)
             .unwrap();
+        if advance {
+            assert_eq!(cell.advance_clock_to(written_at), written_at);
+        }
+        assert_eq!(cell.clock_ms(), written_at);
         let request = make_request(
             "POST",
             "/v2/actions/serve.create",
@@ -1008,14 +1042,55 @@ fn signed_action_replay_preserves_receipt_after_restart_and_backup() {
         );
         result
     };
-    let original = run(&db, Some(&pack));
+    let original = run(&db, Some(&pack), true);
     LocalCell::backup_file(&db, &backup).unwrap();
     let rebuilt = scratch.path().join("rebuilt.db");
     norn_api::cell_restore::restore_cell(&backup, &rebuilt, &scratch.path().join("journal"), None)
         .unwrap();
     for path in [&db, &backup, &rebuilt] {
-        assert_eq!(run(path, None), original);
+        assert_eq!(run(path, None, false), original);
     }
+    let view = r#"
+import { Agg } from "@norn/authoring/v2"
+
+export const counts = Norn.view(serve, {
+  id: "counts", from: Note, groupBy: ["created_by"],
+  select: { created_by: (n) => n.created_by, notes: Agg.count() },
+  orderBy: [{ column: "created_by" }], limit: { default: 10, max: 20 },
+})
+"#;
+    let updated = PackInput::Source(
+        scratch
+            .write("new.ts", &format!("{SERVE_V2_TS}{view}"))
+            .unwrap(),
+    );
+    assert_eq!(
+        run(&db, Some(&updated), false),
+        json!({"ok": true, "output": {}, "receiptHash": original["receiptHash"]})
+    );
+    let later = written_at + 1;
+    let reopened = boot_durable_cell(
+        ("org_demo", "dev"),
+        Some(later),
+        &db,
+        &[],
+        Some(&updated),
+        None,
+    )
+    .map_err(boot_err)
+    .unwrap();
+    assert_eq!(reopened.clock_ms(), later);
+    let query = make_request(
+        "GET",
+        "/v1/views/serve.counts",
+        Q_DEV,
+        &[("authorization", bearer.as_str())],
+        "",
+    );
+    let response = dispatch_serve(&reopened, &state, &query);
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body: Value = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(body["rows"], json!([{"created_by":"user:u1","notes":1}]));
 }
 
 #[test]

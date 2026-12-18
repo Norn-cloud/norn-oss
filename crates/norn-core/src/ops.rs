@@ -54,7 +54,9 @@ pub(crate) fn literal(literal: &Literal, ty: &CoreType) -> Result<Abs, String> {
         (Literal::Text(text), CoreType::Text { .. }) => Abs::Text {
             max_bytes: u32::try_from(text.len()).map_err(|_error| bad())?,
         },
-        (Literal::Text(text), CoreType::Currency) if abs::is_currency(text) => Abs::Currency,
+        (Literal::Text(text), CoreType::Currency) if norn_ir::is_currency_code(text) => {
+            Abs::Currency
+        }
         (Literal::Enum(value), CoreType::Enum { values }) if values.contains(value) => {
             Abs::Enum(BTreeSet::from([value.clone()]))
         }
@@ -201,7 +203,8 @@ fn comparable(a: &Abs, b: &Abs, ordered: bool) -> bool {
         | (Abs::Text { .. }, Abs::Text { .. }) => true,
         (Abs::Bool, Abs::Bool)
         | (Abs::Currency, Abs::Currency)
-        | (Abs::Enum(_), Abs::Enum(_))
+        | (Abs::Enum(_), Abs::Enum(_) | Abs::Text { .. })
+        | (Abs::Text { .. }, Abs::Enum(_))
         | (Abs::Json, Abs::Json) => !ordered,
         (a, b) => !ordered && a.join(b).is_some(),
     }

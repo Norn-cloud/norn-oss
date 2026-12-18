@@ -202,6 +202,7 @@ pub struct EffectiveProperty {
     origin: Option<norn_ir::PropertyOrigin>,
     post_create: PostCreateMutability,
     pub id: PropertyId,
+    pub named_type: Option<PropertyTypeName>,
     pub kind: EffectiveKind,
     pub property_kind: PropertyKind,
     pub markings: Vec<norn_ir::MarkingId>,
@@ -303,6 +304,11 @@ impl EffectiveProperty {
                 PostCreateMutability::Mutable
             },
             id: property.id.clone(),
+            named_type: if let PropertyType::Ref { name, .. } = &property.property_type {
+                Some(name.clone())
+            } else {
+                None
+            },
             kind,
             property_kind,
             markings: Vec::new(),

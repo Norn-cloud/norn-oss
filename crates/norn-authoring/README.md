@@ -39,6 +39,32 @@ if (!closeLot.canRun) return
 await closeLot.submit({ lot: "L1" }, closeLot.proof)
 ```
 
+## Bind a field to a registry type
+
+Use `T.named(name, type)` on object properties when an interface requires a
+named value type. For example, an implementation of `core.Agent` can use
+`display_name: T.named("core.display_name", T.text({ maxBytes: 96 }))`.
+The registry supplies the shared constraints. The local type sets the byte
+bound seen by actions and generated clients. Both apply to writes. The browser
+defers writes to server preflight when a target has named properties or lacks a
+local object declaration. The server applies the catalog constraints even for
+registry objects with no local refinement.
+
+`T.named("core.code", T.enum(["clerk"]))` restricts a code to one choice.
+Use `T.option(T.named("iso8601.date", T.date()))` for a nullable date. For a
+fixed-unit decimal, supply the matching `unit` in the `T.decimal` options,
+for example `{ system: "ucum", code: "g" }`. The scale, rounding and unit
+must match the registry definition. Check against the same `--foundation`
+or `--base` catalog used by the host.
+
+## Compare a code with a fixed set of choices
+
+`ctx.target.code !== ctx.input.code` compares a text field with an enum input
+exactly, including case and whitespace. Either order works with equality,
+inequality, `E.eq` and `E.ne`. The comparison preserves each operand's type.
+The compiler rejects ordering between these types and writes that assign
+one type directly to the other.
+
 ## Link an owned line to its document
 
 Declare `links: { document: T.link("billing.Invoice", "one") }` on the line and
@@ -52,6 +78,61 @@ cascade deletion. Rows without a required link retain their existing behavior.
 Recompile the row actions when adding the link. Existing rows without a matching
 backlink require migration before replacement. Declare the document and line
 interfaces separately when their currency, amount and total contracts apply.
+
+## Declare the currency of an amount
+
+For a line amount or document total, put the currency path and aggregation
+rule on the property. Both fields below belong to the same object.
+
+```ts
+properties: {
+  currency: T.enum(["EGP"]),
+  amount: T.decimal({
+    scale: 2, lo: "0.00", hi: "10000.00",
+    currencySource: { property: "currency" },
+    additivity: { kind: "additive" },
+  }),
+}
+```
+
+Use `T.currency()` for the full set of codes in the published
+`iso4217.currency_code` registry. Use a smaller enum such as
+`T.enum(["EGP", "USD"])` when the application only accepts those currencies.
+For a multi-currency document, check the currency of every line before adding
+amounts. A currency path alone does not enforce equality or convert values.
+
+A linked source such as `{ links: ["document"], property: "currency" }` must
+resolve to one required currency field. A fixed unit and a currency source
+are mutually exclusive. An additive amount can be summed within each currency.
+Use `semi_additive` for snapshots and `non_additive` for values that require
+a separate weighting calculation. Omitting additivity gives a plain decimal
+no aggregation permission.
+
+For a typed view, include the currency in both the group key and the output.
+The output key can have a different name.
+
+```ts
+export const totals = Norn.view(rows, {
+  id: "totals", from: Invoice, groupBy: ["currency"],
+  select: { code: row => row.currency, total: Agg.sum("total") },
+})
+```
+
+A single-code enum or an exact filter such as
+`where: row => row.currency === "EGP"` fixes the currency for the whole view.
+A disjunction that can include more currencies does not. These checks cover
+sums and both extrema. Counting rows does not combine monetary values.
+Grouping by a local field cannot establish the currency of a linked object.
+Use a single-code linked source or store the currency on the row. For the
+local option, set the amount’s `currencySource: { property: "currency" }`
+and check that the local currency matches the linked object on every write.
+A monetary sum also requires an additive contract or
+a semi-additive contract for current rows at one snapshot.
+
+For `canon.LineItem` and `canon.ItemizedDocument`, declare the currency locally on
+each object. The metadata describes the amounts. To refuse an incorrect total,
+compare the proposed total to an explicit fold of the submitted lines in the
+action. See the [invoice fixture](../norn-cli/tests/fixtures/monetary_rows.ts.txt).
 
 ## Review a connector observation
 
@@ -97,6 +178,22 @@ Subscribe to client changes and call `read()` on each update. Render withheld an
 For a mapped action, use `client.review(allocate, scanKey, scanVersion, definitionsVersion)`, display the finding, then call `client.accept(answer)` only on explicit approval of a successful proposal.
 
 A direct `Agg.count()` over Payment generates `RowCount<"sample.Payment">`. For a workspace metric, declare the required population separately in the question to `norn_check_answerable`, for example `{"rowCounts":{"cinema.scans":"cinema.Person"},"requireClosedWorld":true}`. A metric counting Scan rows cannot satisfy that request. A matching row type alone cannot establish that every visitor was recorded exactly once. Model group admissions and attendance explicitly before using attendance to plan staffing.
+
+## Find the latest confirmed event
+
+The [event history example](tests/fixtures/v2/dx/temporal_views.ts) filters
+for confirmed records and groups by stream. `Agg.max("event_at")` gives
+the latest reported event time. The separate `captured_at` column records
+when the importer received it.
+
+`Agg.min` and `Agg.max` skip missing values. Both return `null` when no
+value is present. A grouped view with no matching records returns no rows.
+Instants compare by UTC time to the nanosecond. Views return them in the
+same format as stored timestamps. Dates retain their calendar day.
+
+`Agg.count()` counts all visible records that pass the filter, including
+records without an event time. The example's global view adds
+`E.isSome(row.event_at)` to count only dated events.
 
 ## Plan capacity from a live count view
 

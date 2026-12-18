@@ -1377,6 +1377,9 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
             norn_cell::engine::NativeEngine::open(db_path, options).map_err(Refusal::host)?;
         let runtime = Self::open_base(engine, scope, clock_ms, packs.base_artifacts, seal)?;
         crate::actions::v2::bind_receipt_key(&runtime.host)?;
+        runtime
+            .clock
+            .advance_to(runtime.host.cell()?.now().as_millis());
         runtime.apply_startup_pack(packs.app_artifacts)
     }
 

@@ -29,7 +29,7 @@ pub(in crate::actions::v2) fn apply<E: SqlEngine>(
     action: &str,
     body: &str,
     now: u64,
-) -> (StatusCode, Value) {
+) -> (StatusCode, String) {
     super::response(checked(host, actor, access, action, body, now))
 }
 

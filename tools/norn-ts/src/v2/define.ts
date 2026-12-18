@@ -86,6 +86,10 @@ export interface OwnedRows<Child extends ObjectDef = ObjectDef> {
   readonly cascade?: boolean
 }
 
+interface Collections {
+  readonly [name: string]: OwnedRows
+}
+
 export type LifecycleOutcome = "completed" | "compensated" | "cancelled" | "breached_visible" | "resting"
 
 export type LifecycleEndings<State extends string = string> = {
@@ -118,6 +122,7 @@ export interface ObjectDef<
   Props extends PropertySpecs = PropertySpecs,
   Links extends LinkSpecs = LinkSpecs,
   State extends string = string,
+  Rows extends Collections = Collections,
 > {
   readonly kind: "object"
   readonly objectType: Type
@@ -127,22 +132,34 @@ export interface ObjectDef<
   readonly links: Links
   readonly lifecycle: Lifecycle<State> | null
   readonly markings: ReadonlyArray<string>
-  readonly extends: ObjectDef | null
+  readonly extends: ObjectRef | null
   readonly unique: ReadonlyArray<ReadonlyArray<string>>
   readonly catalog?: Catalog<Props>
   readonly namingSeries: NamingSeries | null
-  readonly ownedRows: Readonly<Record<string, OwnedRows>>
+  readonly ownedRows: Rows
 }
 
-type BaseProps<B> = B extends ObjectDef<string, infer Props> ? Props : NoSpecs
-type BaseLinks<B> = B extends ObjectDef<string, PropertySpecs, infer Links> ? Links : NoSpecs
-type BaseState<B> = B extends ObjectDef<string, PropertySpecs, LinkSpecs, infer State> ? State : never
+type BaseRows<B> = Bound<B> extends ObjectDef ? Bound<B>["ownedRows"] : NoSpecs
+type BaseProps<B> = Bound<B> extends ObjectDef<string, infer Props> ? Props : NoSpecs
+type BaseLinks<B> = Bound<B> extends ObjectDef<string, PropertySpecs, infer Links> ? Links : NoSpecs
+type BaseState<B> = Bound<B> extends ObjectDef<string, PropertySpecs, LinkSpecs, infer State> ? State : never
 type Merged<Base, Own> = Omit<Base, keyof Own> & Own
+
+export interface ObjectBindings {
+  readonly [name: ObjectTypeName]: ObjectDef
+}
+
+type Registered<Name extends ObjectTypeName, Def> =
+  Def extends { readonly objectType: infer Id }
+    ? string extends Id ? Name : Id extends Name ? Def : never
+    : never
+type Bound<D> = D extends ObjectTypeName ? Registered<D, ObjectBindings[D]> : D
 
 type FieldView<S> =
   S extends LinkSpec<infer Target> ? ObjectView<Target> : Native<Unwrapped<S>>
 
-export type ObjectView<D> =
+export type ObjectView<D> = ReadFields<Bound<D>>
+type ReadFields<D> =
   D extends ObjectDef<string, infer Props, infer Links, infer State>
     ? { readonly [K in keyof Props]: FieldView<Props[K]> } & { readonly [K in keyof Links]: FieldView<Links[K]> } & ([State] extends [never]
           ? unknown
@@ -160,7 +177,8 @@ type Relinkable<Links> = {
     : never
 }
 
-export type WriteShape<D> =
+export type WriteShape<D> = WriteFields<Bound<D>>
+type WriteFields<D> =
   D extends ObjectDef<string, infer Props, infer Links, infer State>
     ? Writable<Props> & Relinkable<Links> & ([State] extends [never] ? unknown : { readonly status?: Operand<State> })
     : Readonly<Record<string, Operand<never>>>
@@ -226,6 +244,11 @@ export interface Decision<B> {
   readonly transfers?: ReadonlyArray<Transfer<B>>
 }
 
+type OnlyFields<Fields, Shape> = Readonly<Record<Exclude<keyof Fields, keyof Shape>, never>>
+type KnownDecision<B, R> = OnlyFields<R, Decision<B>> & (R extends { readonly write: infer W }
+  ? { readonly write: { readonly [K in keyof W]: K extends keyof B ? OnlyFields<W[K], WriteShape<B[K]>> : never } }
+  : unknown)
+
 type ActionRef = Pick<ActionDef, "kind" | "actionId"> | QualifiedId
 type Reference<In, B> = `input.${keyof In & string}` | `ids.${BindingName<B>}`
 
@@ -239,7 +262,7 @@ export interface Command<In = unknown, B = unknown> {
   readonly sessionKind?: "connector" | "stream"
 }
 
-type DateKeys<D> = D extends { readonly kind: "object"; readonly properties: infer Props }
+type DateKeys<D> = Bound<D> extends { readonly kind: "object"; readonly properties: infer Props }
   ? { [K in keyof Props]: [Unmarked<Props[K]>] extends [CalendarDate] ? K : never }[keyof Props] & string
   : string
 
@@ -280,7 +303,7 @@ export interface ReceiptSpec<B = unknown> {
 }
 
 /** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `decisionBasis`, `review`. */
-export interface ActionDef<Id extends string = string, In = unknown, C = unknown, Pi = unknown, Pr = unknown> {
+export interface ActionDef<Id extends string = string, In = unknown, C = unknown, Pi = unknown, Pr = unknown, Rows = RowWrites<C & Pi & Pr>> {
   readonly kind: "action"
   readonly actionId: Id
   readonly consumes: C
@@ -289,17 +312,36 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly input: In
   readonly refusal: ReadonlyArray<RefusalDef>
   readonly access: QualifiedId | null
-  readonly decide: (ctx: ActionCtx<In, C, Pi>) => Decision<C & Pi & Pr>
+  readonly decide: (ctx: ActionCtx<In & RowInputs<C & Pi & Pr, Rows>, C, Pi>) => Decision<C & Pi & Pr>
   readonly commands: ReadonlyArray<Command<In, C & Pi & Pr>>
   readonly timers: ReadonlyArray<Timer<Pi & Pr>>
   readonly acceptReceipt: ReceiptSpec<C & Pi & Pr> | null
-  readonly ownedRows: RowWrites<C & Pi & Pr>
+  readonly ownedRows: Rows
   readonly decisionBasis?: "companyMandate" | "branchMandate" | "recordObservation"
   readonly review?: ReviewSpec<In, C & Pi & Pr>
   readonly confidentialOutcome: ReadonlyArray<string>
 }
 
 export type RowWrites<B> = { readonly [K in BindingName<B>]?: Readonly<Record<string, string>> }
+
+type GeneratedKeys<Row> =
+  | (Row extends { readonly rowId: infer Key } ? Key : "row_id")
+  | (Row extends { readonly order: infer Key } ? Key : "position")
+type RowInput<Row> = Row extends OwnedRows<infer Child>
+  ? {
+      readonly [K in Exclude<keyof Child["properties"], GeneratedKeys<Row>> as
+        Child["properties"][K] extends LinkSpec<unknown> ? never : K]: Unmarked<Child["properties"][K]>
+    }
+  : never
+type CollectionFields<R, W> = {
+  [P in keyof W & keyof R]: { name: W[P]; row: RowInput<R[P]> }
+}[keyof W & keyof R]
+type RowFields<B, W> = {
+  [K in keyof W & keyof B]: Bound<B[K]> extends ObjectDef ? CollectionFields<Bound<B[K]>["ownedRows"], W[K]> : never
+}[keyof W & keyof B]
+type RowInputs<B, W> = {
+  readonly [F in RowFields<B, W> as F["name"] & string]: TypeSpec<ReadonlyArray<F["row"]>>
+}
 
 type Invariant<Row> = ((row: Row) => Operand<boolean>) | { readonly onUnknown: UnknownPolicy; readonly invariant: (row: Row) => Operand<boolean> }
 
@@ -409,6 +451,8 @@ export interface MatchArm<V> {
   readonly value: Expr<V> | V
 }
 
+type MatchResult<V, Policy> = Native<Policy extends "collect" ? ReadonlyArray<V> : V>
+
 const pat = (name: string, ...args: ReadonlyArray<unknown>): Pattern => ({ pat: name, args })
 
 export const P = {
@@ -445,6 +489,11 @@ export const link = <const Target extends ObjectRef, const C extends Cardinality
 
 const none = <Shape>(): Shape => mint<Shape>(Dict.empty())
 
+const inheritance = ({ extends: ref = null }: { readonly extends?: ObjectRef | null }) => ({
+  ref,
+  base: typeof ref === "object" ? ref : null,
+})
+
 export const Define = {
   domain: <const NS extends string>(spec: Omit<DomainDef<NS>, "kind">): DomainDef<NS> => ({ kind: "domain", ...spec }),
   object: <
@@ -452,8 +501,9 @@ export const Define = {
     const Name extends string,
     const Props extends PropertySpecs,
     const Links extends LinkSpecs = NoSpecs,
-    const Base extends ObjectDef | null = null,
+    const Base extends ObjectRef | null = null,
     const State extends string = BaseState<Base>,
+    const Rows extends Collections = NoSpecs,
   >(
     domain: DomainDef<NS>,
     spec: {
@@ -468,7 +518,7 @@ export const Define = {
       readonly unique?: ReadonlyArray<readonly [keyof Merged<BaseProps<Base>, Props> & string, ...(keyof Merged<BaseProps<Base>, Props> & string)[]]>
       readonly catalog?: Catalog<NoInfer<Merged<BaseProps<Base>, Props>>>
       readonly namingSeries?: NamingSeries
-      readonly ownedRows?: Readonly<Record<string, OwnedRows>>
+      readonly ownedRows?: Rows
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
       readonly invariants?: Readonly<
         Record<
@@ -477,21 +527,24 @@ export const Define = {
         >
       >
     },
-  ): ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State> => ({
-    kind: "object",
-    objectType: `${domain.namespace}.${spec.name}`,
-    implements: spec.implements ?? spec.extends?.implements ?? mint<readonly [InterfaceName]>([]),
-    consumption: spec.consumption ?? spec.extends?.consumption ?? "unrestricted",
-    properties: mint<Merged<BaseProps<Base>, Props>>({ ...spec.extends?.properties, ...spec.properties }),
-    links: mint<Merged<BaseLinks<Base>, Links>>({ ...spec.extends?.links, ...spec.links }),
-    lifecycle: spec.lifecycle ?? mint<Lifecycle<State> | null>(spec.extends?.lifecycle ?? null),
-    markings: [...(spec.extends?.markings ?? []), ...(spec.markings ?? [])],
-    extends: spec.extends ?? null,
-    unique: spec.unique ?? [],
-    ...(spec.catalog === undefined ? {} : { catalog: spec.catalog }),
-    namingSeries: spec.namingSeries ?? spec.extends?.namingSeries ?? null,
-    ownedRows: { ...spec.extends?.ownedRows, ...spec.ownedRows },
-  }),
+  ): ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State, Merged<BaseRows<Base>, Rows>> => {
+    const { ref, base } = inheritance(spec)
+    return {
+      kind: "object",
+      objectType: `${domain.namespace}.${spec.name}`,
+      implements: spec.implements ?? base?.implements ?? mint<readonly [InterfaceName]>([]),
+      consumption: spec.consumption ?? base?.consumption ?? "unrestricted",
+      properties: mint<Merged<BaseProps<Base>, Props>>({ ...base?.properties, ...spec.properties }),
+      links: mint<Merged<BaseLinks<Base>, Links>>({ ...base?.links, ...spec.links }),
+      lifecycle: spec.lifecycle ?? mint<Lifecycle<State> | null>(base?.lifecycle ?? null),
+      markings: [...(base?.markings ?? []), ...(spec.markings ?? [])],
+      extends: ref,
+      unique: spec.unique ?? [],
+      ...(spec.catalog === undefined ? {} : { catalog: spec.catalog }),
+      namingSeries: spec.namingSeries ?? base?.namingSeries ?? null,
+      ownedRows: mint<Merged<BaseRows<Base>, Rows>>({ ...base?.ownedRows, ...spec.ownedRows }),
+    }
+  },
   refusal: <const NS extends string, const Code extends string, const Payload extends ValueSpecs = NoSpecs>(
     domain: DomainDef<NS>,
     spec: { readonly code: Code; readonly status?: RefusalCategory; readonly payload?: Payload },
@@ -508,6 +561,8 @@ export const Define = {
     const Pi extends Bindings = NoBindings,
     const Pr extends Bindings = NoBindings,
     const In extends ValueSpecs = NoSpecs,
+    const Rows extends RowWrites<C & Pi & Pr> = NoSpecs,
+    const Result extends object = Decision<C & Pi & Pr>,
   >(
     domain: DomainDef<NS>,
     spec: {
@@ -518,17 +573,18 @@ export const Define = {
       readonly input?: In
       readonly refusal?: ReadonlyArray<RefusalDef>
       readonly access?: QualifiedId
-      readonly decide: (ctx: ActionCtx<In, C, Pi>) => Decision<C & Pi & Pr>
+      readonly decide: (ctx: ActionCtx<In & RowInputs<C & Pi & Pr, Rows>, C, Pi>) =>
+        Result & Decision<C & Pi & Pr> & KnownDecision<C & Pi & Pr, NoInfer<Result>>
       readonly commands?: ReadonlyArray<Command<In, C & Pi & Pr>>
       readonly timers?: ReadonlyArray<Timer<NoInfer<Pi & Pr>>>
       readonly acceptReceipt?: ReceiptSpec<C & Pi & Pr>
-      readonly ownedRows?: RowWrites<C & Pi & Pr>
+      readonly ownedRows?: Rows
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
       readonly decisionBasis?: NonNullable<ActionDef["decisionBasis"]>
       readonly review?: ReviewSpec<NoInfer<In>, NoInfer<C & Pi & Pr>>
       readonly confidentialOutcome?: ReadonlyArray<string>
     },
-  ): ActionDef<`${NS}.${Id}`, In, C, Pi, Pr> => ({
+  ): ActionDef<`${NS}.${Id}`, In, C, Pi, Pr, Rows> => ({
     kind: "action",
     actionId: `${domain.namespace}.${spec.id}`,
     consumes: spec.consumes ?? none<C>(),
@@ -541,7 +597,7 @@ export const Define = {
     commands: spec.commands ?? [],
     timers: spec.timers ?? [],
     acceptReceipt: spec.acceptReceipt ?? null,
-    ownedRows: spec.ownedRows ?? {},
+    ownedRows: spec.ownedRows ?? none<Rows>(),
     ...(spec.decisionBasis === undefined ? {} : { decisionBasis: spec.decisionBasis }),
     ...(spec.review === undefined ? {} : { review: spec.review }),
     confidentialOutcome: spec.confidentialOutcome ?? [],
@@ -624,9 +680,9 @@ export const Define = {
     refusal: R,
     ...payload: R extends RefusalDef<string, infer Payload> ? PayloadArgs<Payload> : never
   ): RefuseIf => ({ kind: "refuseIf", when, refusal, payload: payload[0] ?? {} }),
-  match: <const V>(
-    scrutinees: ReadonlyArray<Expr<unknown>>,
+  match: <const V, Policy extends "unique" | "first" | "collect" = "unique" | "first">(
+    scrutinees: ReadonlyArray<Expr<unknown> | boolean | number | string>,
     arms: ReadonlyArray<MatchArm<V>>,
-    options?: { readonly hitPolicy?: "unique" | "first" | "collect" },
-  ): Expr<V> => ({ op: "match", args: [scrutinees, arms, options ?? {}] }),
+    options?: { readonly hitPolicy?: Policy },
+  ): MatchResult<V, Policy> => mint<MatchResult<V, Policy>>({ op: "match", args: [scrutinees, arms, options ?? {}] }),
 } as const

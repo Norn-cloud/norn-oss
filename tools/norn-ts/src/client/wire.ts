@@ -3,6 +3,41 @@ import type { MaskMode, MaskedField, PendingDecision, Refusal, RefusalCategory, 
 
 export type JsonRecord = Readonly<Record<string, unknown>>
 
+const numberTokens = new WeakMap<object, Map<string, string>>()
+
+export function parseReadJson(text: string): unknown {
+  return JSON.parse(text, function (this: object, key: string, value: unknown, context?: { source?: string }): unknown {
+    if (typeof value === "number" && context?.source !== undefined) {
+      const row = numberTokens.get(this)
+      if (row === undefined) numberTokens.set(this, new Map([[key, context.source]]))
+      else row.set(key, context.source)
+    }
+    return value
+  })
+}
+
+export function exactMember(parent: object, key: string, value: unknown): unknown {
+  if (typeof value !== "number") return value
+  const token = numberTokens.get(parent)?.get(key)
+  return token !== undefined && Object.is(value, Number(token)) ? token : value
+}
+
+export function actionReply(raw: unknown): unknown {
+  function restore(parent: object, key: string, value: unknown): unknown {
+    if (typeof value === "number") {
+      const token = exactMember(parent, key, value)
+      if (typeof token === "string") {
+        return token === String(value) && (!Number.isInteger(value) || Number.isSafeInteger(value)) ? value : token
+      }
+      if (!Number.isSafeInteger(value)) throw new TypeError("Action result is missing exact numeric tokens")
+    }
+    if (Array.isArray(value)) return value.map((item, index) => restore(value, String(index), item))
+    if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([field, item]) => [field, restore(value, field, item)]))
+    return value
+  }
+  return restore({}, "", raw)
+}
+
 const Text = Schema.String
 const Count = Schema.Natural
 const Category = Schema.Literals(["visibility", "permission", "precondition", "conflict", "invalid", "limit", "internal"])

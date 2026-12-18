@@ -1,5 +1,6 @@
 pub(crate) mod native;
 mod output;
+mod response;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use norn_cell::compute::lineage::keyed_receipt_handle;
 use norn_cell::{InstalledDefinitionSet, MAIN_WORLD, SqliteCell, engine::SqlEngine};
 use norn_cell_wasm::{
     ActionMsg, Authorize, CapabilityToken, Ctx, Decision, Definitions, Grant, Policies, Principal,
-    REFUSAL_FORMAT, RefusalV2, Snapshot, decide,
+    REFUSAL_FORMAT, RefusalV2, Snapshot, decide_with_catalog,
 };
 use norn_ir::RuntimeObject;
 use norn_ir::access::AccessIr;
@@ -159,6 +160,16 @@ pub(crate) fn pinned<E: SqlEngine>(
         .map_err(|_poisoned| crate::refusal::Refusal::host("the hosted cell is unavailable"))
 }
 
+pub fn serve<E: SqlEngine>(
+    host: &DevHost<E>,
+    actor: Option<&str>,
+    access: &dyn ObjectAccess,
+    route: (&str, &str, &str),
+    now_ms: u64,
+) -> Option<(StatusCode, Value)> {
+    serve_http_json(host, actor, access, route, now_ms).map(response::as_value)
+}
+
 pub(crate) fn serve_http_json<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
@@ -167,35 +178,13 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
     now_ms: u64,
 ) -> Option<(StatusCode, String)> {
     let tail = path.strip_prefix(ROUTE_PREFIX)?;
-    if method == "POST" {
-        let (_action, verb) = tail.split_once('/').unwrap_or((tail, ""));
-        if verb == "definitions"
-            && let Ok(hosted) = mounted(host)
-            && actor.and_then(|a| hosted.principal(host, a)).is_some()
-            && let Some(rendered) = hosted.definitions_json()
-        {
-            return Some((StatusCode::OK, rendered));
-        }
-    }
-    serve(host, actor, access, (method, path, body), now_ms)
-        .map(|(status, value)| (status, value.to_string()))
-}
-
-pub fn serve<E: SqlEngine>(
-    host: &DevHost<E>,
-    actor: Option<&str>,
-    access: &dyn ObjectAccess,
-    (method, path, body): (&str, &str, &str),
-    now_ms: u64,
-) -> Option<(StatusCode, Value)> {
-    let tail = path.strip_prefix(ROUTE_PREFIX)?;
     if method != "POST" {
         let refused = refusal(
             "route.method_not_allowed",
             RefusalCategory::Invalid,
             "use POST",
         );
-        return Some((StatusCode::METHOD_NOT_ALLOWED, json!(refused)));
+        return Some(response::render(StatusCode::METHOD_NOT_ALLOWED, &refused));
     }
     let (action, verb) = tail.split_once('/').unwrap_or((tail, ""));
     if verb == "apply-capacity" {
@@ -248,6 +237,11 @@ pub fn serve<E: SqlEngine>(
             "no verified principal",
         )));
     };
+    if verb == "definitions"
+        && let Some(rendered) = hosted.definitions_json()
+    {
+        return Some((StatusCode::OK, rendered));
+    }
     let subject = principal.subject.clone();
     let readable = |cell: &Cell<E>, key: &FactKey| key_readable(host, access, &subject, cell, key);
     let caller = Caller {
@@ -258,7 +252,7 @@ pub fn serve<E: SqlEngine>(
     let Ok(mut cell) = host.cell() else {
         return Some(refused(&internal()));
     };
-    Some(hosted.dispatch(&mut *cell, &caller, path, body.as_bytes()))
+    Some(hosted.dispatch_json(&mut *cell, &caller, path, body.as_bytes()))
 }
 
 fn key_readable<E: SqlEngine>(
@@ -862,7 +856,8 @@ impl HostedCell {
             now_ms: caller.now_ms,
             authz: &scoped_policies,
         };
-        Ok(decide(&ctx, msg))
+        let catalog = cell.owner().model().type_catalog();
+        Ok(decide_with_catalog(&ctx, msg, Some(&catalog)))
     }
 
     pub fn dispatch<S: SqlEngine>(
@@ -872,6 +867,16 @@ impl HostedCell {
         path: &str,
         body: &[u8],
     ) -> (StatusCode, Value) {
+        response::as_value(self.dispatch_json(cell, caller, path, body))
+    }
+
+    fn dispatch_json<S: SqlEngine>(
+        &self,
+        cell: &mut Cell<S>,
+        caller: &Caller<'_, S>,
+        path: &str,
+        body: &[u8],
+    ) -> (StatusCode, String) {
         let Some((action_id, verb)) = path
             .strip_prefix(ROUTE_PREFIX)
             .map(|rest| rest.split_once('/').unwrap_or((rest, "")))
@@ -891,10 +896,7 @@ impl HostedCell {
         if verb == "definitions"
             && let Some(rendered) = self.definitions_json()
         {
-            return match serde_json::from_str::<Value>(&rendered) {
-                Ok(val) => (StatusCode::OK, val),
-                Err(_err) => refused(&internal()),
-            };
+            return (StatusCode::OK, rendered);
         }
         let msg = match message(action_id, verb, body) {
             Ok(msg) => msg,
@@ -902,14 +904,14 @@ impl HostedCell {
         };
         match verb {
             "capability" => match self.capability(caller, &msg) {
-                Ok(token) => (StatusCode::OK, json!(token)),
+                Ok(token) => response::render(StatusCode::OK, &token),
                 Err(error) => refused(&error),
             },
             "snapshot" => match self.capability(caller, &msg) {
                 Ok(token) if token.claims.decision == Decision::Allow => {
                     self.snapshot(cell, caller, &msg).map_or_else(
                         || refused(&internal()),
-                        |snapshot| (StatusCode::OK, json!(snapshot)),
+                        |snapshot| response::render(StatusCode::OK, &snapshot),
                     )
                 }
                 Ok(_) => refused(&refusal(
@@ -920,15 +922,12 @@ impl HostedCell {
                 Err(error) => refused(&error),
             },
             "preflight" => match self.preflight(cell, caller, &msg) {
-                None => (StatusCode::OK, json!({"ok": true})),
-                Some(error) => (status(&error), json!({"ok": false, "refusal": error})),
+                None => response::preflight(),
+                Some(error) => response::denied(status(&error), &error),
             },
             "" => match self.commit(cell, caller, &msg) {
-                Ok(done) => (
-                    StatusCode::OK,
-                    json!({"ok": true, "output": done.output, "receiptHash": done.receipt_hash}),
-                ),
-                Err(error) => (status(&error), json!({"ok": false, "refusal": error})),
+                Ok(done) => response::committed(&done.output, &done.receipt_hash),
+                Err(error) => response::denied(status(&error), &error),
             },
             _ => refused(&refusal(
                 "route.not_found",
@@ -1007,8 +1006,8 @@ fn status(refusal: &RefusalV2) -> StatusCode {
     }
 }
 
-fn refused(refusal: &RefusalV2) -> (StatusCode, Value) {
-    (status(refusal), json!(refusal))
+fn refused(refusal: &RefusalV2) -> (StatusCode, String) {
+    response::render(status(refusal), refusal)
 }
 
 fn refusal(code: &str, category: RefusalCategory, message: &str) -> Box<RefusalV2> {

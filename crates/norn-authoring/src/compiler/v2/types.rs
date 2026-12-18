@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
+use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
 use norn_ir::{DecimalLiteral, Rounding};
 use serde_json::Value;
 use tsrs_ast::Node;
 use tsrs_core::P;
 
-use super::syntax::{Namespace, Record, Scope, decimal_scale, is_core_identifier};
+use super::model::PropertyContract;
+use super::syntax::{Namespace, Record, Scope, decimal_scale, is_core_identifier, is_member_id};
 use crate::compiler::types::CompileError;
 
 const MAX_TYPE_DEPTH: usize = 16;
@@ -14,6 +15,81 @@ pub(super) const MAX_DECIMAL_SCALE: u8 = 28;
 
 pub(super) fn core_type(scope: &Scope, input: P<Node>) -> Result<CoreType, CompileError> {
     nested(scope, input, 0)
+}
+
+fn option_member(scope: &Scope, node: P<Node>) -> Option<P<Node>> {
+    let (Namespace::Type, "option", call) = scope.builder_call(scope.deref(node))? else {
+        return None;
+    };
+    let [member] = call.as_call_expression().arguments().nodes() else {
+        return None;
+    };
+    Some(scope.deref(*member))
+}
+
+pub(super) fn property_type(
+    scope: &Scope,
+    input: P<Node>,
+) -> Result<(PropertyContract, CoreType), CompileError> {
+    let mut contract = PropertyContract::default();
+    let mut optional = option_member(scope, input);
+    let mut node = optional.unwrap_or_else(|| scope.deref(input));
+    if let Some((Namespace::Type, "named", call)) = scope.builder_call(node) {
+        let [id, spec] = call.as_call_expression().arguments().nodes() else {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                "T.named takes a property type name and a bounded T.* type",
+                call,
+            ));
+        };
+        let name = scope.string(*id)?;
+        if !super::syntax::is_dotted_id(name, 1) {
+            return Err(CompileError::new(
+                "NORN-V2-NAME",
+                "expected a registry property type name",
+                *id,
+            ));
+        }
+        contract.named = Some(norn_ir::PropertyTypeName(name.to_owned()));
+        node = scope.deref(*spec);
+        if optional.is_none()
+            && let Some(inner) = option_member(scope, node)
+        {
+            optional = Some(inner);
+            node = inner;
+        }
+    }
+    let ty = if let Some((Namespace::Type, "decimal", call)) = scope.builder_call(node)
+        && let [spec] = call.as_call_expression().arguments().nodes()
+    {
+        decimal(scope, *spec, Some(&mut contract))?
+    } else {
+        nested(scope, node, usize::from(optional.is_some()))?
+    };
+    if contract.named.is_some()
+        && matches!(
+            ty,
+            CoreType::List { .. }
+                | CoreType::Record { .. }
+                | CoreType::Option { .. }
+                | CoreType::Duration
+                | CoreType::JsonExt
+        )
+    {
+        return Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "T.named requires a supported scalar or optional scalar",
+            node,
+        ));
+    }
+    let ty = if optional.is_some() {
+        CoreType::Option {
+            inner: Box::new(ty),
+        }
+    } else {
+        ty
+    };
+    Ok((contract, ty))
 }
 
 fn nested(scope: &Scope, input: P<Node>, depth: usize) -> Result<CoreType, CompileError> {
@@ -41,7 +117,7 @@ fn nested(scope: &Scope, input: P<Node>, depth: usize) -> Result<CoreType, Compi
         ("date", []) => CoreType::Date,
         ("duration", []) => CoreType::Duration,
         ("int", [spec]) => int(scope, *spec)?,
-        ("decimal", [spec]) => CoreType::Decimal(Box::new(decimal(scope, *spec)?)),
+        ("decimal", [spec]) => decimal(scope, *spec, None)?,
         ("text", [spec]) => {
             let spec = scope.record(*spec, &["maxBytes"], &["maxBytes"])?;
             CoreType::Text {
@@ -98,12 +174,83 @@ fn int(scope: &Scope, spec: P<Node>) -> Result<CoreType, CompileError> {
     Ok(CoreType::Int(IntRange { lo, hi }))
 }
 
-fn decimal(scope: &Scope, spec: P<Node>) -> Result<DecimalTy, CompileError> {
-    let record = scope.record(
-        spec,
-        &["scale", "lo", "hi", "rounding"],
-        &["scale", "lo", "hi"],
-    )?;
+fn dimension_member(scope: &Scope, node: P<Node>) -> Result<String, CompileError> {
+    let name = scope.string(node)?;
+    if !is_member_id(name) {
+        return Err(CompileError::new(
+            "NORN-V2-NAME",
+            "expected a currency path member",
+            node,
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+fn decimal_contract(
+    scope: &Scope,
+    record: &Record,
+    contract: &mut PropertyContract,
+) -> Result<(), CompileError> {
+    if let Some(node) = record.get("additivity") {
+        let kind = scope.record(node, &["kind"], &["kind"])?.require("kind")?;
+        contract.additivity = match scope.string(kind)? {
+            "additive" => norn_ir::PropertyAdditivity::Additive {},
+            "semi_additive" => norn_ir::PropertyAdditivity::SemiAdditive {},
+            "non_additive" => norn_ir::PropertyAdditivity::NonAdditive {},
+            _ => {
+                return Err(CompileError::new(
+                    "NORN-V2-LITERAL",
+                    "expected additive, semi_additive or non_additive",
+                    kind,
+                ));
+            }
+        };
+    }
+    if let Some(node) = record.get("currencySource") {
+        if record.get("unit").is_some() || contract.named.is_some() {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                "currencySource requires an inline decimal without a fixed unit",
+                node,
+            ));
+        }
+        let source = scope.record(node, &["links", "property"], &["property"])?;
+        let links = source
+            .get("links")
+            .map(|list| scope.list(list))
+            .transpose()?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|link| dimension_member(scope, link).map(norn_ir::LinkId))
+            .collect::<Result<_, _>>()?;
+        let property = norn_ir::PropertyId(dimension_member(scope, source.require("property")?)?);
+        contract.currency_source = Some(norn_ir::metric::DimensionPath { links, property });
+    }
+    Ok(())
+}
+
+fn decimal(
+    scope: &Scope,
+    spec: P<Node>,
+    contract: Option<&mut PropertyContract>,
+) -> Result<CoreType, CompileError> {
+    let allowed: &[&str] = if contract.is_some() {
+        &[
+            "scale",
+            "lo",
+            "hi",
+            "rounding",
+            "unit",
+            "additivity",
+            "currencySource",
+        ]
+    } else {
+        &["scale", "lo", "hi", "rounding", "unit"]
+    };
+    let record = scope.record(spec, allowed, &["scale", "lo", "hi"])?;
+    if let Some(contract) = contract {
+        decimal_contract(scope, &record, contract)?;
+    }
     let scale_node = record.require("scale")?;
     let scale: u8 = scope.unsigned(scale_node)?;
     if scale > MAX_DECIMAL_SCALE {
@@ -126,12 +273,37 @@ fn decimal(scope: &Scope, spec: P<Node>) -> Result<DecimalTy, CompileError> {
         .get("rounding")
         .map(|node| rounding(scope, node))
         .transpose()?;
-    Ok(DecimalTy {
+    let amount = DecimalTy {
         scale,
         lo,
         hi,
         rounding: mode,
-    })
+    };
+    let Some(node) = record.get("unit") else {
+        return Ok(CoreType::Decimal(Box::new(amount)));
+    };
+    let unit = scope.record(node, &["system", "code"], &["system", "code"])?;
+    let system = match scope.string(unit.require("system")?)? {
+        "ucum" => norn_ir::UnitSystem::Ucum,
+        "qudt" => norn_ir::UnitSystem::Qudt,
+        _ => {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                "expected a ucum or qudt unit",
+                node,
+            ));
+        }
+    };
+    let code = scope.string(unit.require("code")?)?.to_owned();
+    if code.trim().is_empty() {
+        return Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "expected a nonempty unit code",
+            node,
+        ));
+    }
+    let unit = norn_ir::UnitRef { system, code };
+    Ok(CoreType::Quantity(Box::new(QuantityTy { amount, unit })))
 }
 
 fn cmp_decimal(lhs: &str, rhs: &str) -> std::cmp::Ordering {
