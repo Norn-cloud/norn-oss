@@ -1,11 +1,31 @@
-import { Norn, T, type LifecycleEndings, type LifecycleOutcome, type ObjectDef } from "../src/v2/index.ts"
+import { E, Norn, T, type Decimal, type Expr, type LifecycleEndings, type LifecycleOutcome, type ObjectDef } from "../src/v2/index.ts"
 
 type Require<T extends true> = T
 const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org"], access: "pay.ops" })
 const Payout = Norn.object(pay, { name: "Payout", implements: ["finance.Payment"], properties: { ref: T.text({ maxBytes: 32 }) }, lifecycle: { states: ["pending", "settled", "rejected"], initial: "pending", endings: { settled: "completed", rejected: "cancelled" } } })
 const WirePayout = Norn.object(pay, { name: "WirePayout", extends: Payout, properties: { iban: T.text({ maxBytes: 34 }) } })
 type PayoutStates = NonNullable<(typeof WirePayout)["lifecycle"]>["states"][number]
+const Line = Norn.object(pay, {
+  name: "Line",
+  properties: {
+    key: T.text({ maxBytes: 32 }), sequence: T.int({ lo: 1, hi: 5 }), currency: T.enum(["EGP"]),
+    amount: T.decimal({ scale: 2, lo: "0.00", hi: "20.00", currencySource: { property: "currency" }, additivity: { kind: "additive" } }),
+  },
+  links: { document: T.link("pay.Invoice", "one") },
+})
+const Invoice = Norn.object(pay, {
+  name: "Invoice", properties: { total: Line.properties.amount, currency: Line.properties.currency },
+  ownedRows: { lines: { of: Line, rowId: "key", order: "sequence", max: 5 } },
+})
+const fill = Norn.action(pay, {
+  id: "fill", pins: { invoice: Invoice }, ownedRows: { invoice: { lines: "entries" } },
+  decide: ctx => ({ write: { invoice: { total: E.fold(ctx.input.entries, E.dec("0.00"), (sum, line) => sum + line.amount) } } }),
+})
+type Entry = Parameters<typeof fill.decide>[0]["input"]["entries"] extends Expr<readonly (infer Row)[]> ? Row : never
+
 export type AuthoringContract = [
+  Require<keyof Entry extends "amount" | "currency" ? true : false>,
+  Require<Entry extends { amount: Decimal; currency: "EGP" } ? true : false>,
   Require<typeof Payout extends ObjectDef ? true : false>,
   Require<PayoutStates extends "pending" | "settled" | "rejected" ? ("pending" | "settled" | "rejected" extends PayoutStates ? true : false) : false>,
   Require<keyof LifecycleEndings<"a" | "b"> extends "a" | "b" ? true : false>,

@@ -68,6 +68,34 @@ Recompile the row actions when adding the link. Existing rows without a matching
 backlink require migration before replacement. Declare the document and line
 interfaces separately when their currency, amount and total contracts apply.
 
+## Declare the currency of an amount
+
+For a line amount or document total, put the currency path and aggregation
+rule on the property. Both fields below belong to the same object.
+
+```ts
+properties: {
+  currency: T.enum(["EGP"]),
+  amount: T.decimal({
+    scale: 2, lo: "0.00", hi: "10000.00",
+    currencySource: { property: "currency" },
+    additivity: { kind: "additive" },
+  }),
+}
+```
+
+A linked source such as `{ links: ["document"], property: "currency" }` must
+resolve to one required currency field. A fixed unit and a currency source
+are mutually exclusive. An additive amount can be summed within each currency.
+Use `semi_additive` for snapshots and `non_additive` for values that require
+a separate weighting calculation. Omitting additivity gives a plain decimal
+no aggregation permission.
+
+For `canon.LineItem` and `canon.ItemizedDocument`, declare the currency locally on
+each object. The metadata describes the amounts. To refuse an incorrect total,
+compare the proposed total to an explicit fold of the submitted lines in the
+action. See the [invoice fixture](../norn-cli/tests/fixtures/monetary_rows.ts.txt).
+
 ## Review a connector observation
 
 The [synthetic allocation example](tests/fixtures/v2/dx/review.ts) stores an OWA claim graph as text on a restricted object. Use one stable object key per observed event. The graph must contain the same subject type and key on every claim. Keep the source reference, evidence digest, UTC occurrence and recording times, and confidence in basis points. Append corrections with a new claim id and a supersedes edge pointing at the old claim. Retain the graph across corrections to preserve queryable history.

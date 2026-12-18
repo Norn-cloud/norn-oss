@@ -55,8 +55,11 @@ export const T = {
     readonly lo: DecimalString
     readonly hi: DecimalString
     readonly rounding?: Rounding
-    readonly unit?: { readonly system: "ucum" | "qudt"; readonly code: string }
-  }): TypeSpec<Decimal> => type("decimal", spec),
+    readonly additivity?: { readonly kind: "additive" | "semi_additive" | "non_additive" }
+  } & (
+    | { readonly unit?: { readonly system: "ucum" | "qudt"; readonly code: string }; readonly currencySource?: never }
+    | { readonly currencySource: { readonly links?: readonly string[]; readonly property: string }; readonly unit?: never }
+  )): TypeSpec<Decimal> => type("decimal", spec),
   currency: <C extends string = string>(): TypeSpec<Currency<C>> => type("currency"),
   text: (spec: { readonly maxBytes: number }): TypeSpec<string> => type("text", spec),
   enum: <const V extends readonly [string, ...string[]]>(values: V): TypeSpec<V[number]> => type("enum", values),

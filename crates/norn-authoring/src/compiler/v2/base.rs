@@ -144,7 +144,7 @@ fn parse_base_object(
             if let Some(id) = property.get("id").and_then(Value::as_str)
                 && let Some(field) = schema.properties.get_mut(id)
             {
-                field.named = property.get("type").and_then(named_type);
+                field.contract = serde_json::from_value(property.get("type")?.clone()).ok()?;
             }
         }
         return Some(schema);
@@ -227,7 +227,7 @@ fn parse_v2_extension_object(
             properties.insert(
                 id.clone(),
                 PropertyDecl {
-                    named: None,
+                    contract: super::PropertyContract::default(),
                     ty,
                     markings: prop_markings,
                     collaborative: parse_v2_collaborative(prop),
@@ -323,15 +323,6 @@ fn parse_v2_collaborative(prop: &Value) -> Option<CollaborativeDecl> {
     })
 }
 
-fn named_type(ty: &Value) -> Option<norn_ir::PropertyTypeName> {
-    if ty.get("kind")?.as_str()? != "ref" {
-        return None;
-    }
-    Some(norn_ir::PropertyTypeName(
-        ty.get("name")?.as_str()?.to_owned(),
-    ))
-}
-
 fn parse_entity_properties(
     raw: Option<&Value>,
     catalog: &BTreeMap<String, Value>,
@@ -347,6 +338,9 @@ fn parse_entity_properties(
         let Some(ty_val) = prop.get("type") else {
             continue;
         };
+        let Ok(contract) = serde_json::from_value(ty_val.clone()) else {
+            continue;
+        };
         let mut markings: Vec<MarkingId> = string_list(prop.get("markings"))
             .into_iter()
             .map(MarkingId)
@@ -355,7 +349,7 @@ fn parse_entity_properties(
         out.insert(
             id.to_owned(),
             PropertyDecl {
-                named: named_type(ty_val),
+                contract,
                 ty,
                 markings,
                 collaborative: None,

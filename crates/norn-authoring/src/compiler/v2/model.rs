@@ -35,11 +35,20 @@ pub struct CollaborativeDecl {
     pub presence: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PropertyContract {
+    #[serde(rename = "name")]
+    pub named: Option<norn_ir::PropertyTypeName>,
+    pub currency_source: Option<norn_ir::metric::DimensionPath>,
+    pub additivity: norn_ir::PropertyAdditivity,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PropertyDecl {
     #[serde(skip)]
-    pub named: Option<norn_ir::PropertyTypeName>,
+    pub contract: PropertyContract,
     #[serde(rename = "type")]
     pub ty: CoreType,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

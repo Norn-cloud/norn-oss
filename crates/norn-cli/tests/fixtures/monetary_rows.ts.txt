@@ -1,0 +1,31 @@
+import { E, Norn, T } from "@norn/authoring/v2"
+
+export const rows = Norn.domain({ namespace: "rows", version: "1.0.0", scope: ["org", "environment"], access: "rows.desk", timezone: "UTC" })
+const money = T.decimal({
+  scale: 2, lo: "0.00", hi: "10000.00",
+  currencySource: { links: [], property: "currency" },
+  additivity: { kind: "additive" },
+})
+export const Line = Norn.object(rows, {
+  name: "Line", implements: ["canon.LineItem"],
+  links: { document: T.link("rows.Invoice", "one") },
+  properties: {
+    row_id: T.text({ maxBytes: 32 }), position: T.int({ lo: 1, hi: 10 }),
+    currency: T.enum(["EGP"]), amount: money,
+  },
+})
+export const Invoice = Norn.object(rows, {
+  name: "Invoice", implements: ["canon.ItemizedDocument"],
+  properties: { currency: T.enum(["EGP"]), total: money },
+  ownedRows: { lines: { of: Line, max: 10 } },
+})
+export const mismatch = Norn.refusal(rows, { code: "total_mismatch", status: "precondition" })
+export const issue = Norn.action(rows, {
+  id: "issue", produces: { invoice: Invoice }, input: { total: Invoice.properties.total },
+  ownedRows: { invoice: { lines: "lines" } }, refusal: [mismatch],
+  decide: (ctx) => ({
+    refuse: [Norn.refuseIf(E.fold(ctx.input.lines, E.dec("0.00"), (sum, line) => sum + line.amount) !== ctx.input.total, mismatch)],
+    write: { invoice: { currency: "EGP", total: ctx.input.total } },
+  }),
+})
+export const desk = Norn.access(rows, { id: "desk", roles: ["clerk"] })

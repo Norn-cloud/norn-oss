@@ -894,24 +894,70 @@ mod tests {
         (args.scope.org, args.scope.env) = (Some(org.to_owned()), Some(env.to_owned()));
     }
 
+    fn strict_source(scratch: &TempWorkspace, text: &str) -> Result<Value, Box<dyn Error>> {
+        let file = scratch.write("model.ts", text)?;
+        let mut args = CheckArgs::default();
+        args.output.format = crate::check_render::CheckFormat::Json;
+        args.source_input.source = Some(file);
+        args.artifact_input.foundation.foundation = true;
+        args.strict_anchoring = true;
+        scope(&mut args, "org_demo", "dev");
+        let out = run_check_args(&args);
+        let report: Value = serde_json::from_str(&out.stdout)?;
+        assert_eq!(out.exit_code == 0, report["admitted"] == true, "{report}");
+        Ok(report)
+    }
+
+    #[test]
+    fn typed_money_requires_a_reachable_currency_and_explicit_additivity() -> TestResult {
+        let scratch = TempWorkspace::new("money-dimensions")?;
+        let source = include_str!("../../tests/fixtures/monetary_rows.ts.txt");
+        let fee = |member, links, property| {
+            let decimal = format!(
+                r#"T.decimal({{scale: 2, lo: "0.00", hi: "50.00", currencySource: {{links: [{links}], property: "{property}"}}}})"#
+            );
+            source.replace(member, &format!("{member}, fee: {decimal}"))
+        };
+        let line = "amount: money";
+        let invoice = "total: money";
+        let through_document = fee(line, r#""document""#, "currency");
+        for text in [source, &through_document] {
+            let report = strict_source(&scratch, text)?;
+            assert_eq!(report["admitted"], true, "{report}");
+        }
+        let direct = "object_type.validation.interface_property_type_mismatch";
+        let invalid = "metric.validation.invalid_currency";
+        for (text, code) in [
+            (source.replace("additive", "semi_additive"), direct),
+            (
+                source.replace(
+                    r#"currencySource: { links: [], property: "currency" },"#,
+                    "",
+                ),
+                direct,
+            ),
+            (fee(line, r#""unknown""#, "currency"), invalid),
+            (fee(line, "", "amount"), invalid),
+            (fee(invoice, r#""lines""#, "currency"), invalid),
+        ] {
+            let report = strict_source(&scratch, &text)?;
+            assert_eq!(report["admitted"], false, "{report}");
+            let diagnostics = report
+                .pointer("/diagnostics/diagnostics")
+                .and_then(Value::as_array);
+            assert!(
+                diagnostics.is_some_and(|ds| ds.iter().any(|d| d["code"] == code)),
+                "{code}: {report}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn named_fields_bind_the_scoped_registry_and_report_all_bad_sites() -> TestResult {
         let scratch = TempWorkspace::new("named-properties")?;
         let source = include_str!("../../tests/fixtures/named_properties.ts.txt");
-        let file = scratch.write("model.ts", source)?;
-        let mut args = CheckArgs::default();
-        args.output.format = crate::check_render::CheckFormat::Json;
-        args.source_input.source = Some(file.clone());
-        args.artifact_input.foundation.foundation = true;
-        args.strict_anchoring = true;
-        scope(&mut args, "org_demo", "dev");
-        let check = |text: &str| -> Result<Value, Box<dyn Error>> {
-            std::fs::write(&file, text)?;
-            let out = run_check_args(&args);
-            let report: Value = serde_json::from_str(&out.stdout)?;
-            assert_eq!(out.exit_code == 0, report["admitted"] == true, "{report}");
-            Ok(report)
-        };
+        let check = |text: &str| strict_source(&scratch, text);
         let report = check(source)?;
         assert_eq!(report["admitted"], true, "{report}");
         for (old, new) in [
