@@ -674,11 +674,15 @@ fn collect_node_format_edits(
             {
                 insert_spacing_edit(edits, text, prev_non_ws, ts, " ");
             }
-            if let Some(next_ws) = text
-                .get(te..)
-                .map(|s| s.bytes().take_while(|&b| b == b' ' || b == b'\t').count())
-            {
-                insert_spacing_edit(edits, text, te, te.saturating_add(next_ws), " ");
+            if let Some(rest) = text.get(te..) {
+                let next = rest.trim_start_matches([' ', '\t']);
+                let end = text.len().saturating_sub(next.len());
+                let gap = if next.is_empty() || next.starts_with(['\r', '\n']) {
+                    ""
+                } else {
+                    " "
+                };
+                insert_spacing_edit(edits, text, te, end, gap);
             }
         }
     } else if kind == Kind::ObjectLiteralExpression {
