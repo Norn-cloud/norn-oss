@@ -479,8 +479,34 @@ mod tests {
         let routine = direct
             .replace("branchMandate", "recordObservation")
             .replace(", mandate: Mandate", "");
+        let company = direct
+            .lines()
+            .find(|line| line.starts_with("export const finish ="))
+            .ok_or("missing decision action")?
+            .replace("finish", "finish_company")
+            .replace("branchMandate", "companyMandate");
+        let shared = direct.replace(
+            "branch_id: T.text({ maxBytes: 64 }), principal_id:",
+            "branch_id: T.option(T.text({ maxBytes: 48 })), principal_id:",
+        );
+        assert_ne!(shared, direct);
         for (src, want) in [
             (direct.to_owned(), true),
+            (format!("{shared}\n{company}"), true),
+            (
+                shared.replace(
+                    "T.option(T.text({ maxBytes: 48 }))",
+                    "T.option(T.int({ lo: 0, hi: 100 }))",
+                ),
+                false,
+            ),
+            (
+                shared.replace(
+                    "properties: { company_id: T.text({ maxBytes: 64 })",
+                    "properties: { company_id: T.option(T.text({ maxBytes: 64 }))",
+                ),
+                false,
+            ),
             (routine.clone(), true),
             (direct.replace(", mandate: Mandate", ""), false),
             (

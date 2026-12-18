@@ -125,7 +125,10 @@ independent reviews on `independentActor` and do not combine the two policies.
 For `"companyMandate"` or `"branchMandate"`, pin the subject first and a distinct
 object named `mandate` second. Only the subject's status may change. The subject
 and mandate carry the same unmarked text `company_id`. Branch mandates also
-require matching `branch_id`. Company mandates require an absent or null branch on the grant.
+require matching, nonempty `branch_id` values. A shared grant type can declare
+`branch_id: T.option(T.text({ maxBytes: 48 }))` without markings. Keep the
+branch required on branch-scoped subjects. Company mandates require an absent
+or null branch on the grant.
 
 Store `principal_id` (the authenticated subject), `action_id` (the qualified
 action), `grant_state` (`active`), `valid_from` and `valid_until` on the mandate
