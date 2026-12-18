@@ -1097,7 +1097,7 @@ export const add = Norn.action(demo, {{
             r#"export const Child=Norn.object(rows,{name:"Child",extends:Line,properties:{site: T.text({maxBytes: 16})}})"#
         );
         let linked = base.replace(
-            r#"currencySource:{property:"#,
+            "currencySource:{property:",
             r#"currencySource:{links:["document"],property:"#,
         );
         let single = linked.replace("T.currency()", r#"T.enum(["EGP"])"#);

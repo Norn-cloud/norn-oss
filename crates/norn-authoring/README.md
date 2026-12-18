@@ -123,8 +123,10 @@ A single-code enum or an exact filter such as
 A disjunction that can include more currencies does not. These checks cover
 sums and both extrema. Counting rows does not combine monetary values.
 Grouping by a local field cannot establish the currency of a linked object.
-Use a single-code linked source or explicitly bind and check a local currency
-when writing the row. A monetary sum also requires an additive contract or
+Use a single-code linked source or store the currency on the row. For the
+local option, set the amount’s `currencySource: { property: "currency" }`
+and check that the local currency matches the linked object on every write.
+A monetary sum also requires an additive contract or
 a semi-additive contract for current rows at one snapshot.
 
 For `canon.LineItem` and `canon.ItemizedDocument`, declare the currency locally on
