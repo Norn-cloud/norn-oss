@@ -1,5 +1,7 @@
 use RailView, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, SpaceRail, StatusPill from "./registry.contract"
 
+use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
+
 font "Manrope" = "assets/manrope.woff2"
 font "Geist" = "assets/geist.woff2"
 font "Geist Mono" = "assets/geist-mono.woff2"
@@ -87,16 +89,8 @@ shape SourceValues
   id: string
   from: string
   to: string
-  sources: SourceEvidence[]
+  sources: ReviewReading[]
   rule: string
-
-shape SourceEvidence
-  id: string
-  label: string
-  icon: string
-  tone: string
-  record: string
-  value: string
 
 shape PreviewMark
   id: string
@@ -1296,7 +1290,8 @@ component Studio
           text page role="heading" aria-level=1 font="type.stat" letter-spacing="-0.025em" testId="data-title"
           text (lake ? "Source files and their destinations" : trace ? "Follow a value from the source to its destination" : "Source fields and transformation rules") font="type.row" color="ink.muted"
         if lake
-          input value=query input=search aria-label="Find datasets" placeholder="Find datasets" width=230 height=38 padding="0 14px" border-radius=12 border-width=0 background-color="surface.well" color="ink.primary" font="type.row"
+          column width=230
+            ReviewSearch(query=query, update=search, label="Find datasets", placeholder="Find datasets", tid="dataset-search", busy=false)
         else
           button class=PillAction press=datasetsPage testId="lake"
             text "Browse datasets"
@@ -1315,12 +1310,7 @@ component Studio
             scroll max-height=455
               column gap=4
                 for item in visible key=item.id
-                  button press=chooseDataset(item.id) testId=`dataset-${item.id}` aria-current=(chosen == item.id ? "true" : "false") display="flex" flex-direction="row" align-items="center" gap=12 padding=12 border-width=0 border-radius=13 text-align="start" background-color=(chosen == item.id ? softColor(item.tone) : "transparent") color="ink.primary" cursor="pointer"
-                    row width=34 height=34 align-items="center" justify-content="center" border-radius=10 background-color=softColor(item.tone)
-                      image (item.kind == "hours" ? "symbol:timer" : item.kind == "bars" ? "symbol:layers" : "symbol:document") font-size=18 color=tagInk(item.tone) aria-hidden=true
-                    column flex=1 gap=3
-                      text item.title font="type.strong"
-                      text item.caption font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                  ReviewRow(itemId=item.id, title=item.title, subtitle=item.caption, icon=(item.kind == "hours" ? "symbol:timer" : item.kind == "bars" ? "symbol:layers" : "symbol:document"), tone=item.tone, accent=item.tone, complete=false, active=(chosen == item.id), select=chooseDataset, busy=false, tid=`dataset-${item.id}`)
             text (expected == "" ? "Sample workspace" : "Installed definitions") font="type.meta" color="ink.muted" padding="12px 12px 0"
           for ds in visible.filter(d => d.id == chosen) key=ds.id
             column flex="1 1 415px" min-width=0 gap=18
@@ -1377,38 +1367,33 @@ component FieldExplorer
     query: string
     search: action
     pick: action
-  derive needle = query.toLowerCase()
+  derive needle = query.trim().toLowerCase()
   derive results = ds.fields.filter(f => f.label.toLowerCase().includes(needle) or f.from.toLowerCase().includes(needle) or f.to.toLowerCase().includes(needle))
   derive active = match first(results.filter(f => f.id == selected)) { case some(f) => f.id, case none => match first(results) { case some(f) => f.id, case none => "" } }
+  action inspectField(id: string)
+    selectField(id)
+    pick(trace ? "@route.mappings" : "@route.lineage")
   view
     column gap=16 testId="mapping-explorer"
       row align-items="center" gap=10 flex-wrap="wrap"
         text `${ds.file} → ${ds.target}` flex=1 font="type.strong"
-        input value=query input=search aria-label="Find field mappings" placeholder="Find a field" width=175 height=36 padding="0 12px" border-radius=11 border-width=0 background-color="surface.well" color="ink.primary" font="type.row"
+        column width=190
+          ReviewSearch(query=query, update=search, label="Find field mappings", placeholder="Find a field", tid="mapping-search", busy=false)
       if results.length == 0
         text "No matching fields" font="type.row" color="ink.muted"
       else
         row align-items="flex-start" gap=20 flex-wrap="wrap"
           column gap=4 flex="1 1 150px" min-width=145
             for m in results key=m.id
-              button press=selectField(m.id) testId=`map-${m.id}` aria-current=(active == m.id ? "true" : "false") display="flex" flex-direction="column" gap=4 padding=11 border-width=0 border-radius=11 text-align="start" background-color=(active == m.id ? "surface.well" : "transparent") color="ink.primary" cursor="pointer"
-                text m.label font="type.row" overflow-wrap="anywhere"
-                text m.from font="type.meta" color="ink.muted"
+              ReviewRow(itemId=m.id, title=m.label, subtitle=m.from, icon="symbol:layers", tone=ds.tone, accent=ds.tone, complete=false, active=(active == m.id), select=selectField, busy=false, tid=`map-${m.id}`)
           for f in results.filter(x => x.id == active) key=f.id
             column flex="2 1 260px" min-width=0 gap=14
               row gap=10 align-items="center" flex-wrap="wrap"
                 text f.label font="type.strong" flex=1 testId="selected-field" overflow-wrap="anywhere"
-                button class=PillAction press=pick(trace ? "@route.mappings" : "@route.lineage") testId="record-lineage"
+                button class=PillAction press=inspectField(f.id) testId="record-lineage"
                   text (trace ? "View mapping" : "Lineage →")
               column gap=0 padding=16 border-radius=18 background-color="surface.well"
-                for evidence in f.sources key=evidence.id
-                  row gap=10 align-items="center" padding="10px 0"
-                    row height=30 width=30 background-color=softColor(evidence.tone) border-radius=10 align-items="center" justify-content="center"
-                      image evidence.icon color=tagInk(evidence.tone) font-size=16 aria-hidden=true
-                    column gap=3 flex=1 min-width=0
-                      text evidence.label font="type.row"
-                      text evidence.record font="type.meta" color="ink.muted"
-                    text evidence.value font="type.strong" max-width="44%" overflow-wrap="anywhere" testId=`source-${evidence.id}`
+                ReviewReadings(readings=f.sources)
                 row gap=10 align-items="center" padding="6px 0"
                   view width=2 height=24 margin-left=14 background-color="line.border"
                   text (trace ? "Transformation" : "Field rule") font="type.meta" color="ink.muted"

@@ -5,6 +5,10 @@ Studio uses Exact contracts for the shell, lists, object explorer and graph.
 compose registered components and readings. The preview can change these compositions
 without rebuilding. New components, bindings and shell code require a new build.
 
+[Compose a review](REVIEW.md) with the shared source map, search, decisions and
+composer. Use the same controls in an existing Studio screen or stage them in
+a separate Exact app.
+
 ## Try a screen
 
 Run from this directory with Bun and a native Norn CLI that supports v2 actions.

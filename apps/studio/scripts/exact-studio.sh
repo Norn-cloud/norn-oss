@@ -120,27 +120,18 @@ if [[ ! -f "$work/norn-studio/app.json" ]]; then
 fi
 cd "$work/norn-studio"
 cp "$source_dir/app.test.contract" .
-bun "$source_dir/../scripts/exact-strings.ts" "$PWD"
+bash "$source_dir/../scripts/stage-review.sh" "$PWD" --studio
 maps=()
 if [[ $mode == stage || $mode == pack || $mode == proof || $mode == check || ( $mode == dev && ${EXACT_LOCAL_PREVIEW:-0} == 1 ) ]]; then
   maps=(--include-samples)
 fi
 bun "$source_dir/../scripts/open-screen.ts" --emit-overview "$PWD" "${maps[@]}"
-mkdir -p assets
-for family in geist geist-mono manrope; do
-  package="$source_dir/../node_modules/@fontsource-variable/$family"
-  cp "$package/files/$family-latin-wght-normal.woff2" "assets/$family.woff2"
-  cp "$package/LICENSE" "assets/$family-LICENSE.txt"
-done
-cp "$source_dir/../public/favicon-48.png" assets/norn.png
-cp "$source_dir"/marks/*.svg assets/
-
 bun -e '
     import { watch, copyFileSync, renameSync, unlinkSync, existsSync, readFileSync, writeFileSync } from "node:fs"
     import { join } from "node:path"
     const [mode, dir, ...args] = process.argv.slice(1)
-    const files = args.slice(0, args.indexOf("--"))
-    const flags = args.slice(files.length + 1)
+    const files = ["review.contract", ...args.slice(0, args.indexOf("--"))]
+    const flags = args.slice(args.indexOf("--") + 1)
     function sync(file) {
       if (file === "app.contract" || file.endsWith(".norn.ts")) {
         const flags = process.env.EXACT_LOCAL_PREVIEW === "1" ? ["--include-samples"] : []
@@ -223,6 +214,7 @@ if [[ "$mode" == pack ]]; then
 
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
   cp -R assets strings "$generation/source/"
+  cp review.contract "$generation/source/"
   cp app.contract registry.contract app.forma app.json "$generation/source/"
   cp "$reader" "$generation/reader"
   EXACT_ROOT="$generation" "$generation/reader" design "$generation/source/app.contract" - < app.forma >/dev/null

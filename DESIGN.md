@@ -3,6 +3,9 @@
 [Exact Studio](apps/studio/README.md) contains the desktop UI, preview tools and examples.
 Use the [Forma theme](apps/studio/exact/app.forma) for tokens and the
 [component registry](apps/studio/exact/registry.contract) for shared controls.
+Use the [review components](apps/studio/REVIEW.md) for searchable queues, source
+comparisons, explicit decisions and drafts. Use a summary when the original
+is unavailable. A missing location cannot support a source highlight.
 
 Keep spaces, pinned apps and declared destinations in the shell. Put records in the page.
 Choose a presentation from the [binding cardinality](apps/studio/exact/cardinality.ts)
