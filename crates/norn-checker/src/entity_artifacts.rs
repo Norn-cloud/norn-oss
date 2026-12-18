@@ -348,11 +348,8 @@ fn currency_findings(artifacts: &[ArtifactEnvelope], views: &ScopedViews<'_>) ->
             };
             if unit.is_none()
                 && unit_source.is_empty()
-                && crate::metric_interchange::valid_currency_source(
-                    catalog,
-                    object.name.as_str(),
-                    source,
-                )
+                && crate::metric_interchange::currency_source(catalog, object.name.as_str(), source)
+                    .is_some()
             {
                 continue;
             }

@@ -203,7 +203,7 @@ impl<'a> SetPasses<'a> {
         });
         early.extend(observe.run(CheckPhase::ReferenceScopes, || scope_diags.to_vec()));
         early.extend(observe.run(CheckPhase::V2Programs, || {
-            crate::v2_ext::check(artifacts, base)
+            crate::v2_ext::check_scoped(artifacts, base, views)
         }));
         early.extend(observe.when(
             self.kinds.contains(&ArtifactKind::Connector),

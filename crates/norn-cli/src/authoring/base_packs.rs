@@ -1086,6 +1086,101 @@ export const add = Norn.action(demo, {{
     }
 
     #[test]
+    fn monetary_views_require_a_fixed_or_visible_currency() -> TestResult {
+        let scratch = TempWorkspace::new("view-currencies")?;
+        let fixture = include_str!("../../tests/fixtures/monetary_rows.ts.txt")
+            .replace("import { E,", "import { Agg, E,");
+        let fee = r#"fee: T.decimal({scale:2,lo:"0.00",hi:"50.00",currencySource:{property:"currency"},additivity:{kind:"additive"}})"#;
+        let base = fixture.replace("amount: money,", &format!("amount: money, {fee},"));
+        let inherited = format!(
+            "{base}\n{}",
+            r#"export const Child=Norn.object(rows,{name:"Child",extends:Line,properties:{site: T.text({maxBytes: 16})}})"#
+        );
+        let linked = base.replace(
+            "currencySource:{property:",
+            r#"currencySource:{links:["document"],property:"#,
+        );
+        let single = linked.replace("T.currency()", r#"T.enum(["EGP"])"#);
+        let non = base.replace(
+            r#"additivity:{kind:"additive"}"#,
+            r#"additivity:{kind:"non_additive"}"#,
+        );
+        let undeclared = base.replace(r#",additivity:{kind:"additive"}"#, "");
+        let split = r#"groupBy:["currency"],"#;
+        let total = r#"code:r=>r.currency,value:Agg.sum("fee"),"#;
+        let sum = r#"value:Agg.sum("fee"),"#;
+        let mismatch = "metric.validation.currency_source_mismatch";
+        let cases = [
+            (&base, "Line", split, total, ""),
+            (&base, "Line", "", "", ""),
+            (
+                &base,
+                "Line",
+                r#"where:r=>r.position>0 && "USD"===r.currency,"#,
+                sum,
+                "",
+            ),
+            (&base, "Line", split, sum, mismatch),
+            (
+                &base,
+                "Line",
+                r#"groupBy:["row_id"],"#,
+                r#"currency:r=>r.row_id,value:Agg.sum("fee"),"#,
+                mismatch,
+            ),
+            (
+                &base,
+                "Line",
+                r#"where:r=>r.currency==="EGP" || r.currency==="USD","#,
+                sum,
+                mismatch,
+            ),
+            (&base, "Line", "", r#"value:Agg.min("fee"),"#, mismatch),
+            (&base, "Line", "", r#"value:Agg.max("fee"),"#, mismatch),
+            (&inherited, "Child", "", sum, mismatch),
+            (&inherited, "Child", split, total, ""),
+            (&linked, "Line", split, total, mismatch),
+            (&single, "Line", "", sum, ""),
+            (
+                &non,
+                "Line",
+                split,
+                total,
+                "metric.validation.invalid_additivity",
+            ),
+            (
+                &undeclared,
+                "Line",
+                split,
+                total,
+                "metric.validation.undeclared_additivity",
+            ),
+        ];
+        for (model, from, clause, select, code) in cases {
+            let text = format!(
+                r#"{model}
+export const totals=Norn.view(rows,{{id:"totals",from:{from},{clause}select:{{{select}n:Agg.count()}}}})"#
+            );
+            let report = strict_source(&scratch, &text)?;
+            assert_eq!(
+                report["admitted"],
+                code.is_empty(),
+                "{from} {clause} {select}: {report}"
+            );
+            if !code.is_empty() {
+                let findings = report
+                    .pointer("/diagnostics/diagnostics")
+                    .and_then(Value::as_array);
+                assert!(
+                    findings.is_some_and(|ds| ds.iter().any(|d| d["code"] == code)),
+                    "{code}: {report}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn foundation_shorthand_and_manifest_flag_load_standard_packs() {
         use crate::test_support::rx;
         crate::test_support::assert_hegel(4, |tc| {

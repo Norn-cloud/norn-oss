@@ -108,6 +108,27 @@ Use `semi_additive` for snapshots and `non_additive` for values that require
 a separate weighting calculation. Omitting additivity gives a plain decimal
 no aggregation permission.
 
+For a typed view, include the currency in both the group key and the output.
+The output key can have a different name.
+
+```ts
+export const totals = Norn.view(rows, {
+  id: "totals", from: Invoice, groupBy: ["currency"],
+  select: { code: row => row.currency, total: Agg.sum("total") },
+})
+```
+
+A single-code enum or an exact filter such as
+`where: row => row.currency === "EGP"` fixes the currency for the whole view.
+A disjunction that can include more currencies does not. These checks cover
+sums and both extrema. Counting rows does not combine monetary values.
+Grouping by a local field cannot establish the currency of a linked object.
+Use a single-code linked source or store the currency on the row. For the
+local option, set the amount’s `currencySource: { property: "currency" }`
+and check that the local currency matches the linked object on every write.
+A monetary sum also requires an additive contract or
+a semi-additive contract for current rows at one snapshot.
+
 For `canon.LineItem` and `canon.ItemizedDocument`, declare the currency locally on
 each object. The metadata describes the amounts. To refuse an incorrect total,
 compare the proposed total to an explicit fold of the submitted lines in the
