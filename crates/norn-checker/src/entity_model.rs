@@ -703,7 +703,7 @@ fn interface_type_narrows(actual: &PropertyType, expected: &PropertyType) -> boo
                 currency_source,
                 per_unit,
                 unit_source,
-                additivity: _,
+                ..
             },
             PropertyType::Decimal {
                 scale: required_scale,
@@ -712,7 +712,7 @@ fn interface_type_narrows(actual: &PropertyType, expected: &PropertyType) -> boo
                 currency_source: required_currency,
                 per_unit: required_rate,
                 unit_source: required_partition,
-                additivity: _,
+                ..
             },
         ) => {
             scale == required_scale
