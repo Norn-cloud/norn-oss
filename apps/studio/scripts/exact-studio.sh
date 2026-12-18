@@ -51,8 +51,12 @@ case "$mode" in
 esac
 case "$mode" in
   operations)
-    output="$PWD/dist/operations"
-    export EXACT_STUDIO_ORIGIN="http://127.0.0.1:8791"
+    output="$PWD/dist/work"
+    export EXACT_STUDIO_ORIGIN="${EXACT_STUDIO_ORIGIN:-http://127.0.0.1:8791}"
+    if [[ $EXACT_STUDIO_ORIGIN != "http://127.0.0.1:8791" && ! $EXACT_STUDIO_ORIGIN =~ ^https://[a-z0-9.-]+$ ]]; then
+      echo "Expected the Studio HTTPS origin or the fixed loopback sample" >&2
+      exit 2
+    fi
     ;;
   release)
     output="$PWD/dist/exact"
@@ -124,6 +128,17 @@ if [[ ! -f "$work/norn-studio/app.json" ]]; then
   bun scripts/exact.mjs new "$work/norn-studio" --name "Norn Studio" "${identity[@]}"
 fi
 cd "$work/norn-studio"
+if [[ $mode == operations ]]; then
+  bun -e '
+    const app = await Bun.file("app.json").json()
+    app.app.name = app.name = app.short_name = "Norn Work"
+    if (process.env.EXACT_STUDIO_ORIGIN.startsWith("https:")) {
+      app.app.origin = process.env.EXACT_STUDIO_ORIGIN
+      app.host.web.base = "/work/"
+    }
+    await Bun.write("app.json", JSON.stringify(app))
+  '
+fi
 cp "$source_dir/app.test.contract" .
 bun "$source_dir/../scripts/exact-strings.ts" "$PWD"
 maps=()
@@ -171,7 +186,12 @@ bun -e '
         const live = "https://studio.example.invalid"
         if (!app.includes(live)) throw Error("Unexpected Studio origin")
         const configured = app.split(live).join(origin)
-        writeFileSync(tmp, mode === "operations" ? configured.replace("net.fetch " + origin, "net.fetch " + origin + "\\nfs.read app:/tmp/picked") : configured)
+        if (mode === "operations") {
+          const mark = "const operationsOrigin: string = " + JSON.stringify("")
+          if (configured.split(mark).length !== 2) throw Error("Unexpected Work origin")
+          writeFileSync(tmp, configured.replace(mark, "const operationsOrigin: string = " + JSON.stringify(origin))
+            .replace("net.fetch " + origin, "net.fetch " + origin + "\\nfs.read app:/tmp/picked"))
+        } else writeFileSync(tmp, configured)
       } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "work-session.ts") {
         writeFileSync(tmp, readFileSync(source, "utf8").replace("../src/lib/exact.ts", "./exact.ts"))
       } else {
@@ -251,7 +271,7 @@ fi
 bun exact.mjs forma check .
 bun exact.mjs contract types app.contract -o app.contract.d.ts
 if [[ "$mode" == operations ]]; then
-  bun "$checkout/host/web-js/build.mjs" "$PWD" --production --out "$work/dist"
+  bun "$checkout/host/web-js/build.mjs" "$PWD" --production --render none --out "$work/dist"
   test -s "$work/dist/index.html"
   bun "$source_dir/../scripts/pack-operations.ts" "$work/dist" "$output"
   exit 0
@@ -264,39 +284,32 @@ if [[ "$mode" == release ]]; then
   release_parent=$(dirname "$output")
   mkdir -p "$release_parent"
   test -s "$work/studio-mcp.js"
+  release_mcp="$release_parent/studio-mcp.js"
+  [[ ! -d "$release_mcp" ]] || { echo "Expected a file for the Studio server module" >&2; exit 1; }
   release_stage=$(mktemp -d "$release_parent/.exact-stage.XXXXXXXX")
-  release_backup="$release_parent/.exact-backup.$$"
-  release_has_backup=0
+  release_ready=0
+  release_complete=0
   cleanup_release() {
-    if (( release_has_backup )) && [[ -e "$release_backup" || -L "$release_backup" ]]; then
-      if [[ ! -e "$output" && ! -L "$output" ]]; then
-        mv "$release_backup" "$output" || true
-      else
-        rm -rf -- "$release_backup"
-      fi
+    rm -rf -- "$work"
+    if (( release_ready && !release_complete )); then
+      if [[ ! -e "$release_stage/web" ]]; then mv "$output" "$release_stage/web"; fi
+      if [[ ! -e "$release_stage/server" ]]; then mv "$release_mcp" "$release_stage/server"; fi
+      if [[ -e "$release_stage/old-web" || -L "$release_stage/old-web" ]]; then mv "$release_stage/old-web" "$output"; fi
+      if [[ -e "$release_stage/old-server" || -L "$release_stage/old-server" ]]; then mv "$release_stage/old-server" "$release_mcp"; fi
     fi
-    [[ -z "$release_stage" || ! -d "$release_stage" ]] || rm -rf -- "$release_stage"
+    rm -rf -- "$release_stage"
   }
   trap cleanup_release EXIT
-  cp -a "$work/dist/." "$release_stage/"
-  test -s "$release_stage/index.html"
-  if [[ -e "$output" || -L "$output" ]]; then
-    [[ ! -e "$release_backup" && ! -L "$release_backup" ]] || { echo "Release backup path already exists" >&2; exit 1; }
-    mv "$output" "$release_backup"
-    release_has_backup=1
-  fi
-  if ! mv "$release_stage" "$output"; then
-    if (( release_has_backup )); then
-      mv "$release_backup" "$output"
-      release_has_backup=0
-    fi
-    echo "Could not promote the staged Exact release" >&2
-    exit 1
-  fi
-  mv "$work/studio-mcp.js" "$release_parent/studio-mcp.js"
-  release_stage=""
-  if (( release_has_backup )); then rm -rf -- "$release_backup"; release_has_backup=0; fi
-  trap - EXIT
+  cp -a "$work/dist" "$release_stage/web"
+  cp "$work/studio-mcp.js" "$release_stage/server"
+  test -s "$release_stage/web/index.html"
+  test -s "$release_stage/server"
+  release_ready=1
+  if [[ -e "$output" || -L "$output" ]]; then mv "$output" "$release_stage/old-web"; fi
+  if [[ -e "$release_mcp" || -L "$release_mcp" ]]; then mv "$release_mcp" "$release_stage/old-server"; fi
+  mv "$release_stage/web" "$output"
+  mv "$release_stage/server" "$release_mcp"
+  release_complete=1
   exit 0
 fi
 bun exact.mjs web-build

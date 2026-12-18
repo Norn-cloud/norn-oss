@@ -1,12 +1,21 @@
-# Operations host and qualification
+# Work host and qualification
 
-The local web host serves Studio and starts a durable native Norn cell for each workspace. The launcher binds to loopback. A code delivered in the private terminal starts a browser session. The host derives the actor, organization, environment and domain roles from that session and signs short-lived tokens for the cell. Keep access to the terminal and data directory private. This setup is for local evaluation with synthetic data.
+The loopback host runs one durable native Norn cell per configured workspace. Each cell is bound to the identity provider, organization, environment and practice setting. The sample launcher offers two fictional people with fixed duties. Anyone who can reach the sample can use either one. Keep sample and hosted data separate.
+
+## Account contract
+
+A hosted package is mounted at `/work/` on the existing HTTPS account origin. The account service owns sign-in, membership, workspace selection and sign-out. The browser uses its existing session cookie. The Work host has no password form, email delivery or account database.
+
+- The gateway reads `/api/me` with the cookie before and after each native call. It checks the current user, active organization, organization role and environment. The installed grants for that user ID and workspace supply domain roles. An owner with no assignment sees no apps and cannot read or change records.
+- Profile checks and writes also read `/api/auth/get-session` to bind the authentication method and session revision. For concurrent record reads, the host reuses that binding for up to 30 seconds only for the same cookie, profile scope and caller pin. A queue load checks the full profile at both ends. No cookie, session token or client-supplied actor header reaches the cell. The host signs a short-lived token scoped to the current assignment.
+- `/work/api/me` projects the profile and available pages. `/work/api/host/*` forwards the supported native operations. The browser uses the root account routes `/api/workspaces`, `/api/workspaces/{id}/activate` and `/api/auth/sign-out` directly.
+- A session change can interrupt a response after a commit. Reload the authoritative record before retrying. Check the existing account service’s request limits when importing multiple rows. Each row has its own preflight and commit.
 
 ## Reproduce the journey
 
-From a package, run `bun operations.js verify` and follow the [operator walkthrough](README.md) in separate regular and private windows. Use a fresh data directory. From a Studio source checkout, follow the build instructions in [the Studio guide](https://github.com/Norn-cloud/norn-oss/tree/main/apps/studio) and run `bun scripts/verify-operations.ts` with a current native `norn` on PATH. The script starts a fresh signed cell, uses the browser gateway, exercises interruptions at the transport boundary and removes its temporary state. It exits unsuccessfully on an unexpected outcome.
+From a package, run `bun work.js verify` and follow the walkthrough in the package README in separate regular and private windows. Use a fresh data directory. From a Studio source checkout, follow the build instructions in [the Studio guide](https://github.com/Norn-cloud/norn-oss/tree/main/apps/studio) and run `bun scripts/verify-operations.ts` with a current native `norn` on PATH. The script starts fresh signed cells, exercises the sample and a simulated account service through the same gateway, interrupts requests and responses and removes its temporary state. It exits unsuccessfully on an unexpected outcome.
 
-Record the client and executable hashes from `release.json`. Its pages include hashes of the checked domain and initial page and the receipt for the build’s admission. A new admission generates its own receipt. Run `bun operations.js inspect DATA` for the currently installed pages, revision and hash. Publication and rollback produce new entries in `bun operations.js history DATA`. Access grants and business history remain in the workspace.
+Record the client and executable hashes from `release.json`. Its pages include hashes of the checked domain and initial page and the receipt for the build’s admission. A new admission generates its own receipt. Run `bun work.js inspect DATA` for the currently installed pages, revision and hash. Publication and rollback produce new entries in `bun work.js history DATA`. Access grants and business history remain in the workspace.
 
 ## Supported operations
 
@@ -16,12 +25,12 @@ Record the client and executable hashes from `release.json`. Its pages include h
 | Installed definitions | The host loads typed sources with `norn serve --source`. A changed domain requires a migration. Page revisions are independent of domain migrations. |
 | Work queue and history | Read authorized `/v1/objects` pages and project the state and related observations. Read up to 50 pages of 200 per object type. Withheld records, uncertain totals and inconsistent pages cannot produce a complete balance or an actionable offer. |
 | Proposed changes | Use the installed v2 action’s preflight and commit endpoints. Bank evidence, matching, requesting review, deciding and applying are separate typed transitions. A decision alone never allocates money. |
-| Independent review | The native review endpoint rejects a pinned mount. Operations uses a typed proposal, a different reviewer and the original requester. Applying the decision updates the receivable, credit and proposal in one action. |
+| Independent review | The native review endpoint rejects a pinned mount. Work uses a typed proposal, a different reviewer and the original requester. Applying the decision updates the receivable, credit and proposal in one action. |
 | Protected values | The supervisor explicitly requests each marked value through the audited object reveal endpoint. The cashier receives no opening amount. |
 | Recovery | Refresh the authoritative record. The original actor can resubmit the same completed allocation or most recent closed shift with its original operation key to retrieve the receipt. |
 | Optional surfaces | Requests to `/v1/inbox`, `/v1/decisions`, `/v1/runs`, `/v1/history` and `/v1/subscribe` through the gateway return 404. Changes refresh the initiating screen. Other users choose **Refresh**. |
 
-Writes require matching session and revision pins. The host checks membership, role, environment and revision before forwarding requests and again before returning the response. Bodies are limited to 1 MiB and native calls time out after 10 seconds. Code requests are limited to five per email per minute, one per email every 30 seconds and 20 per client address per minute.
+Writes require matching session and revision pins. The host checks membership, role, environment and revision before forwarding requests and again before returning the response. Bodies are limited to 1 MiB and native calls time out after 10 seconds. The existing account service governs sign-in methods, session lifetime and rate limits.
 
 ## Local observations
 
@@ -31,6 +40,7 @@ On 2026-12-18, the Linux x64 package used Bun 1.4.5 and native Norn [1cd038d2](h
 | --- | --- |
 | Structural admission | The native checker admitted both typed domains and the UI pack. Typed page admission checked action arguments, targets, grants, queue size and return destinations. |
 | Runtime enforcement | Self-review, a different executor, invalid credit, changed evidence, an older statement version, stale session and unauthorized reads failed. Two competing decisions produced one winner. A review from another till and a count for a different shift were refused. |
+| Sampled account integration | A simulated service and a real native cell exercised the sign-in handoff, user ID matching, an owner without duties, mismatched sessions, environment changes, revoked membership and isolation from the sample. No production session was used to write a record. |
 | Sampled native journey | Losing the request left zero received. Losing the response after commit and retrieving the receipt after restart preserved the original receipt and record version. Two separate credits for $12,345.67 and $7,654.33 also left $28,200 outstanding on a $48,200 order. |
 | Sampled signed web journey | Practice and empty workspaces used separate cells. Import held an unknown order. A corrected upload succeeded and a duplicate statement was unchanged. Decline left the balance unchanged. Approval followed by allocation left $20,000 received and $28,200 outstanding. The control order added $1,200 to the outstanding total. |
 | Sampled navigation and recovery | The only discrepancy among 201 orders appeared in the queue. Keyboard navigation, a 375-pixel viewport, returning to the selected row, a stale open tab after publication and restart recovery were exercised. Cash count recovered the same closing receipt after restart without another commit. |

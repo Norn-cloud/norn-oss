@@ -2,6 +2,8 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runOperationsHost } from "./operations-host.ts"
+import { checkWorkRecovery } from "./check-work-recovery.ts"
+import { checkStudioSession } from "./check-studio-session.ts"
 import { admitWorkPage } from "./work-admission.ts"
 import { adapters, studioIdentity } from "../exact/operations.ts"
 import { receivables } from "../exact/receivables.ts"
@@ -9,7 +11,7 @@ import { cashCount } from "../exact/cash-count.ts"
 import { loadQueue, prepareStep, submitStep, unavailableQueue } from "../exact/work-actions.ts"
 import type { Send } from "../exact/work-session.ts"
 
-type Identity = { email: string; cookie: string; revision: string; pin: string }
+type Identity = { cookie: string; revision: string; pin: string }
 type JsonRecord = Record<string, unknown>
 type Host = Awaited<ReturnType<typeof runOperationsHost>>
 
@@ -19,11 +21,11 @@ const environment = "dev"
 const query = `orgId=${namespace}&environmentId=${environment}`
 const source = join(import.meta.dir, "../exact/receivables.norn.ts")
 const users = [
-  { id: "collector-one", email: "collector@example.test", name: "Collector", workspaceRoles: { [namespace]: ["collector", "reviewer", "cashier"] } },
-  { id: "reviewer-two", email: "reviewer@example.test", name: "Reviewer", workspaceRoles: { [namespace]: ["reviewer", "supervisor"] } },
-  { id: "independent", email: "independent@example.test", name: "Second reviewer", workspaceRoles: { [namespace]: ["reviewer"] } },
-  { id: "delegate", email: "delegate@example.test", name: "Second collector", workspaceRoles: { [namespace]: ["collector"] } },
-  { id: "observer-three", email: "observer@example.test", name: "Observer", workspaceRoles: { [namespace]: ["outsider"] } },
+  { id: "collector-one", name: "Collector", workspaceRoles: { [namespace]: ["collector", "reviewer", "cashier"] } },
+  { id: "reviewer-two", name: "Reviewer", workspaceRoles: { [namespace]: ["reviewer", "supervisor"] } },
+  { id: "independent", name: "Second reviewer", workspaceRoles: { [namespace]: ["reviewer"] } },
+  { id: "delegate", name: "Second collector", workspaceRoles: { [namespace]: ["collector"] } },
+  { id: "observer-three", name: "Observer", workspaceRoles: { [namespace]: ["outsider"] } },
 ]
 const workspaces = [{ id: namespace, name: "Receivables verification", environmentId: environment, practice: true,
   sourcePaths: { receivables: source, treasury: join(import.meta.dir,"../exact/cash-desk.norn.ts") } }]
@@ -48,23 +50,12 @@ function headers(host: string, extra: Record<string, string> = {}) {
 
 let serial = 0
 
-async function signIn(host: string, email: string, codes: Array<{ email: string; code: string }>): Promise<Identity> {
-  const sent = await fetch(host + "/api/auth/email-otp/send-verification-otp", {
-    method: "POST",
-    headers: headers(host, { "content-type": "application/json" }),
-    body: JSON.stringify({ email, type: "sign-in" }),
+async function enterSample(host: string, id: string): Promise<Identity> {
+  const result = await fetch(host + "/api/demo/actors/" + id, {
+    method: "POST", headers: headers(host, { "content-type": "application/json" }), body: "{}",
   })
-  assert(sent.ok, `Could not request a verification code for ${email}`)
-  const code = codes.findLast(item => item.email === email)?.code
-  assert(code, `No verification code was issued for ${email}`)
-  const signedIn = await fetch(host + "/api/auth/sign-in/email-otp", {
-    method: "POST",
-    headers: headers(host, { "content-type": "application/json" }),
-    body: JSON.stringify({ email, otp: code }),
-  })
-  assert(signedIn.ok, `Could not sign in ${email}`)
-  const cookie = signedIn.headers.get("set-cookie")?.split(";")[0]
-  assert(cookie, "Sign in did not return a session cookie")
+  const cookie = result.headers.get("set-cookie")?.split(";")[0]
+  assert(result.ok && cookie, "Could not start the sample session")
   const initialProfile = await json(await fetch(host + "/api/me", { headers: { cookie } }))
   assert(typeof initialProfile.sessionPin === "string", "Missing activation session pin")
   const activated = await fetch(host + `/api/workspaces/${namespace}/activate`, {
@@ -75,7 +66,7 @@ async function signIn(host: string, email: string, codes: Array<{ email: string;
   assert(activated.ok, `Could not activate ${namespace}`)
   const profile = await json(await fetch(host + "/api/me", { headers: { cookie } }))
   assert(typeof profile.revision === "string" && typeof profile.sessionPin === "string", "Missing action pins")
-  return { email, cookie, revision: profile.revision, pin: profile.sessionPin }
+  return { cookie, revision: profile.revision, pin: profile.sessionPin }
 }
 
 async function action(host: string, identity: Identity, name: string, ids: Record<string, string>, input: JsonRecord) {
@@ -307,10 +298,9 @@ async function verify() {
   const assets = join(run, "assets")
   await mkdir(assets, { mode: 0o700 })
   await writeFile(join(assets, "index.html"), "<!doctype html><title>Receivables verification</title>", { mode: 0o600 })
-  const codes: Array<{ email: string; code: string }> = []
   const pages = [receivables, cashCount].map(app => admitWorkPage(join(import.meta.dir, "../exact"), app).projection)
   const configuration = { home, assets, port: 0, pages: () => pages, revision: () => "operations-verification-1", users, workspaces,
-    onOtp: (value: { email: string; code: string }) => codes.push(value) }
+    identity: { kind: "sample" as const } }
   const activeHosts: Host[] = []
   const startHost = async () => {
     const host = await runOperationsHost(configuration)
@@ -322,13 +312,17 @@ async function verify() {
     await host.close()
   }
   try {
+    await checkStudioSession(configuration)
     let host = await startHost()
-    const collector = await signIn(host.url, "collector@example.test", codes)
-    const reviewer = await signIn(host.url, "reviewer@example.test", codes)
-    const independent = await signIn(host.url, "independent@example.test", codes)
-    const delegate = await signIn(host.url, "delegate@example.test", codes)
-    const outsider = await signIn(host.url, "observer@example.test", codes)
+    const collector = await enterSample(host.url, "collector-one")
+    const reviewer = await enterSample(host.url, "reviewer-two")
+    const independent = await enterSample(host.url, "independent")
+    const delegate = await enterSample(host.url, "delegate")
+    const outsider = await enterSample(host.url, "observer-three")
 
+    await expectRefusal(host.url, collector, "open_receivable", { receivable:"invalid" }, {
+      order_ref:"invalid", customer:"   ", account_ref:"Main", currency:"USD", amount_minor:100,
+    }, "receivables.missing_reference")
     const order = "ORD-1045"
     const credit = "credit-ORD-1045-v1"
     const sourceId = "statement-1045"
@@ -432,13 +426,17 @@ async function verify() {
     const after = await read(host.url, collector, "Receivable", conflictOrder)
     assert(object(after.value.values) && after.value.values.received_minor === 0, "A changed source moved the balance")
 
+    const send = (who: Identity): Send => (path,init) => fetch(host.url + path, {
+      ...init, headers:{ ...init.headers, cookie:who.cookie, origin:host.url },
+    })
+    await checkWorkRecovery(send(collector),send(reviewer))
     await invalidCredits(host.url, collector, reviewer)
     await splitPayment(host.url, collector, reviewer)
     await checkShift(host.url, collector, reviewer)
     await checkAccess(host.url, outsider, delegate, order)
     await stopHost(host)
     host = await startHost()
-    const recovered = await signIn(host.url, "collector@example.test", codes)
+    const recovered = await enterSample(host.url, "collector-one")
     const original = await allocationAttempt(host.url, recovered, order, "recover")
     assert(original === receipt, "Restart recovery returned a different receipt")
     const durable = await read(host.url, recovered, "Receivable", order)

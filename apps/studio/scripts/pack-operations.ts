@@ -49,23 +49,23 @@ try {
   })
   const build = await Bun.build({ entrypoints:[join(import.meta.dir,"operations-cli.ts")], target:"bun", minify:true,
     define: { __dirname:"import.meta.dir", __filename:"import.meta.path" } })
-  if (!build.success || build.outputs.length !== 1) throw Error("Operations launcher failed to bundle. " + build.logs.join("\n"))
+  if (!build.success || build.outputs.length !== 1) throw Error("Work launcher failed to bundle. " + build.logs.join("\n"))
   if ((await build.outputs[0]!.text()).includes(repo + "/")) throw Error("The launcher contains a build checkout path")
-  await Bun.write(join(stage,"operations.js"),build.outputs[0]!)
-  files.push("operations.js")
+  await Bun.write(join(stage,"work.js"),build.outputs[0]!)
+  files.push("work.js")
   const binary = Bun.which("norn", { PATH: process.env.PATH })
   if (!binary) throw Error("Expected the matching native Norn CLI on PATH")
   copy(binary,"bin/norn")
   chmodSync(join(stage,"bin/norn"),0o755)
   copy(join(repo,"LICENSE"),"LICENSE")
   copy(join(repo,"NOTICE"),"NOTICE")
-  copy(join(app,"OPERATIONS.md"),"README.md")
-  copy(join(app,"OPERATIONS-HOST.md"),"OPERATIONS-HOST.md")
+  copy(join(app,"WORK.md"),"README.md")
+  copy(join(app,"WORK-HOST.md"),"WORK-HOST.md")
   for (const name of ["LICENSE","NOTICE"])
     copy(join(process.env.EXACT_CHECKOUT,name),"licenses/exact-"+name)
   for (const name of ["LICENSE.txt","ThirdPartyNoticeText.txt"])
     copy(join(app,"node_modules/typescript",name),"licenses/typescript-"+name)
-  copy(join(repo,"tools/norn-ts/node_modules/effect/LICENSE"),"licenses/effect-LICENSE")
+  copy(join(app,"node_modules/effect/LICENSE"),"licenses/effect-LICENSE")
   const samples = {
     "orders.csv":[sampleOrder,sampleControl],
     "buyer-report.csv":[sampleReport],
@@ -85,7 +85,7 @@ try {
   writeFileSync(join(stage,"release.json"),JSON.stringify({ version:1, platform:process.platform, arch:process.arch,
     interface: policy.receipt, pages, hashes },null,2) + "\n")
   if (existsSync(bundleDir)) {
-    if (!lstatSync(bundleDir).isDirectory()) throw Error("Choose an empty destination or an existing Operations release")
+    if (!lstatSync(bundleDir).isDirectory()) throw Error("Choose an empty destination or an existing Work release")
     if (readdirSync(bundleDir).length) await checkFiles(bundleDir)
     const backup = join(parent,"." + basename(bundleDir) + "-previous-" + process.pid)
     if (existsSync(backup)) throw Error("A previous release is still being promoted")
@@ -94,5 +94,5 @@ try {
     catch (error) { renameSync(backup,bundleDir); throw error }
     rmSync(backup,{recursive:true,force:true})
   } else renameSync(stage,bundleDir)
-  console.log("Packaged Operations in " + bundleDir)
+  console.log("Packaged Norn Work in " + bundleDir)
 } finally { rmSync(stage,{recursive:true,force:true}) }

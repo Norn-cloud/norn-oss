@@ -1,0 +1,61 @@
+import { randomBytes } from "node:crypto"
+import type { OperationsHostUser, OperationsWorkspace } from "./operations-host.ts"
+import type { StudioSession } from "./studio-session.ts"
+
+const cookie = "norn_sample"
+const token = () => randomBytes(32).toString("base64url")
+const lifetime = 8 * 60 * 60
+const reply = (value: unknown, status = 200, id?: string) => Response.json(value, {
+  status, headers: {
+    "cache-control": "no-store", "cross-origin-resource-policy": "same-origin",
+    ...(id === undefined ? {} : { "set-cookie": cookie + "=" + id + "; HttpOnly; SameSite=Strict; Path=/; Max-Age=" + (id ? lifetime : 0) }),
+  },
+})
+
+export function sampleSessions(users: Map<string, OperationsHostUser>, workspaces: Map<string, OperationsWorkspace>) {
+  const sessions = new Map<string, StudioSession & { expires: number }>()
+  const key = (request: Request) => request.headers.get("cookie")?.split(";").map(item => item.trim())
+    .find(item => item.startsWith(cookie + "="))?.slice(cookie.length + 1) ?? ""
+  const read = (request: Request) => {
+    const session = sessions.get(key(request))
+    return session && session.expires > Date.now() ? session : null
+  }
+  function handle(request: Request, path: string) {
+    const post = request.method === "POST"
+    const enter = /^\/api\/demo\/actors\/([a-z0-9-]+)$/.exec(path)
+    if (enter && post) {
+      const person = users.get(enter[1]!)
+      if (!person || request.headers.get("content-type") !== "application/json") return reply({}, 404)
+      sessions.delete(key(request))
+      for (const [id, session] of sessions) if (session.expires <= Date.now()) sessions.delete(id)
+      if (sessions.size >= 128) return reply({}, 429)
+      const id = token()
+      sessions.set(id, {
+        user: { id: person.id, name: person.name, email: person.id + "@example.org" },
+        organization: null, environmentId: null, pin: token(), amr: "password", expires: Date.now() + lifetime * 1000,
+      })
+      return reply({ success: true }, 200, id)
+    }
+    const session = read(request)
+    if (!session) return null
+    const person = users.get(session.user.id)!
+    const assigned = (id: string) => Object.hasOwn(person.workspaceRoles, id)
+    if (request.method === "GET" && path === "/api/workspaces")
+      return reply({ workspaces: [...workspaces.values()].filter(item => assigned(item.id)).map(item =>
+        ({ id: item.id, name: item.name, practice: item.practice, active: item.id === session.organization?.id })) })
+    const activate = /^\/api\/workspaces\/([^/]+)\/activate$/.exec(path)
+    if (!post || (!activate && path !== "/api/auth/sign-out")) return null
+    if (request.headers.get("x-norn-session") !== session.pin) return reply({ status: "stale" }, 409)
+    if (!activate) {
+      sessions.delete(key(request))
+      return reply({ success: true }, 200, "")
+    }
+    const next = workspaces.get(activate[1]!)
+    if (!next || !assigned(next.id)) return reply({}, 404)
+    session.organization = { id: next.id, name: next.name, role: "member" }
+    session.environmentId = next.environmentId
+    session.pin = token()
+    return reply({ activeOrganizationId: next.id })
+  }
+  return { handle, read, clear: () => sessions.clear() }
+}

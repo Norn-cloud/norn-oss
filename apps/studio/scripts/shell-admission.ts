@@ -34,7 +34,7 @@ export function shellDefinition(limits:Limits = uiLimits(process.env)) {
     ...limits,
     record_sections:["Overview","Lineage","History","Rules"] as const,
     spaces:[
-      {id:"operations",title:"Operations",label:"Operations",short:"Ops",icon:"chart",tone:"indigo",apps:[
+      {id:"operations",title:"Norn Work",label:"Work",short:"Work",icon:"chart",tone:"indigo",apps:[
         app("purchasing","Purchasing","layers","indigo","purchases",
           page("summary","Overview","chart","indigo","Home"),page("orders","Orders","list","violet"),
           page("flagged","Flagged","bookmark","rose","Review")),

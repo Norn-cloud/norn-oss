@@ -24,22 +24,6 @@ export async function signInProfile(send: Transport) {
   }
 }
 
-export async function signIn(send: Transport, email: unknown, otp: unknown) {
-  if (typeof email !== "string" || typeof otp !== "string") return { status: "invalid" }
-  email = email.trim().toLowerCase()
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email)) || (otp && !/^\d{6}$/.test(otp))) return { status: "invalid" }
-  const response = await send(otp ? "/api/auth/sign-in/email-otp" : "/api/auth/email-otp/send-verification-otp", {
-    method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",
-    headers: { "content-type": "application/json" }, body: JSON.stringify(otp ? { email, otp } : { email, type: "sign-in" }),
-  })
-  if (!response.ok) return { status: response.status === 429 ? "limited" : "refused" }
-  if (!otp) return { status: "sent" }
-  const session = await send("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error" })
-  const me: unknown = session.ok ? await session.json() : null
-  return { status: record(me) && record(me.user) && typeof me.user.id === "string" && me.user.id &&
-    typeof me.user.email === "string" && me.user.email.toLowerCase() === email ? "confirmed" : "unknown" }
-}
-
 async function sessionData(send: Transport, path: string, write = false, token = "") {
   const response = await send(path, {
     credentials: "same-origin", cache: "no-store", redirect: "error",

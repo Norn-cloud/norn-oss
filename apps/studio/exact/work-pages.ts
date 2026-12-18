@@ -52,7 +52,7 @@ export function validatePage(raw: unknown, adapter: WorkAdapter): WorkPage {
       !page.source.startsWith(adapter.namespace + ".") || !name(page.source.split(".").slice(1).join(".")) ||
       !/^[a-f0-9]{64}$/.test(page.definition) ||
       !Array.isArray(page.bindings) || !page.bindings.length || page.bindings.length > 24)
-    throw Error("Invalid Operations page")
+    throw Error("Invalid app page")
   workQueue(page.size)
   const actions = new Set<string>()
   for (const binding of page.bindings) {

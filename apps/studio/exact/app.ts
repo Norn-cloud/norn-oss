@@ -1,7 +1,6 @@
 import { connectors, requirements, manage } from "./connectors.ts"
 import { overview as defaultOverview, shell, explorer, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
-import { signIn } from "./dashboard.ts"
-import { adapters, ordinary, studioIdentity } from "./operations.ts"
+import { adapters, ordinary, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
 import { loadQueue, prepareStep, submitStep, showProtected, unavailableQueue } from "./work-actions.ts"
 import { importData } from "./work-import.ts"
 import { choice, workspaceNavigation } from "./navigation.ts"
@@ -18,6 +17,7 @@ import type { Result, Storage } from "./app.contract.d.ts"
 
 export const grants = "net.fetch https://studio.example.invalid"
 
+const operationsOrigin: string = ""
 const preview = grants.includes("http://127.0.0.1:8765")
 function localScreens() {
   if (!preview) throw Error("Local preview only")
@@ -202,7 +202,8 @@ function exampleOrders(after: string, size: number, limit: number, eager: boolea
   return collection("Order", data, stages, ["Order"], "", next, after, size ? String(size - limit) : "", size, eager, shell.recordSections)
 }
 function send(path: string, init: RequestInit) {
-  return fetch((preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid") + path, init)
+  const endpoint = studioPath(operationsOrigin, path)
+  return fetch((preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid") + endpoint, init)
 }
 
 async function importFile(storage: Storage, page: string, pin: string, path: string, contents: string, sample: boolean, approval: string) {
@@ -222,7 +223,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (preview) {
       const fields = orderFields.map(f => ({id:f.id, label:f.id.replace(/_/g," "), type:f.type}))
       const example: OntologyType = {id:"Order", label:"Order", namespace:"", owner:"", manager:"",
-        description:"Sample purchase orders from the Operations workspace.", sourceDomain:"Orders CSV",
+        description:"Sample purchase orders from Work.", sourceDomain:"Orders CSV",
         fields, fieldCount:fields.length, interfaces:[], outgoing:[], incoming:[],
         mappings:orderFields.map(f => ({ id:f.id, source:"orders.csv", from:f.from, to:f.to, rule:f.rule }))}
       return exploreOntology([...(sampleOntology.types as OntologyType[]), example], limits, objectColors, explorer)
@@ -244,11 +245,11 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "showProtected") return showProtected(send,adapters,...args as [string,string,string,string,string])
   if (name === "inspectImport") return importFile(storage,...args as [string,string,string,string,boolean],"")
   if (name === "recordImport" && args[5]) return importFile(storage,...args as [string,string,string,string,boolean,string])
-  if (name === "signIn" && args.length === 2 && !preview) return signIn(send, args[0], args[1])
+  if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
   if (name === "profile" && args.length === 0) {
     if (preview) return { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary }
     if (exactHost() !== "web") throw Error("A Studio web session is required")
-    return studioIdentity(send,grants.includes("fs.read app:/tmp/picked"))
+    return studioIdentity(send,operationsOrigin,"https://studio.example.invalid")
   }
   if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
     return memberships(send, args[0])

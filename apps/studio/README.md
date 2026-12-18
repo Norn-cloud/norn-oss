@@ -12,21 +12,25 @@ The [ERPNext](https://frappe.io/erpnext), [Shopify](https://www.shopify.com/bran
 and [Odoo](https://odoocdn.com/openerp_website/static/src/img/assets/svg/odoo_logo.svg)
 marks identify declared source systems. They do not indicate sync status.
 
-## Run Operations
+## Work and Studio
 
-The [local Operations package](OPERATIONS.md) runs Receivables and Cash count side by side.
+Maintaining the system is work too. A collector can resolve one payment. A maintainer can change the matching rule for future payments. The same person can do both when authorized. Studio provides the tools for inspecting definitions and reviewing changes. A workspace title or a navigation choice never grants a business action. The installed definition and the person’s assignments determine which records and actions are available.
+
+## Run Work
+
+The [local Work package](WORK.md) runs Receivables and Cash count side by side.
 It serves Studio and a durable native cell per workspace. Use the same Exact checkout
 and build prerequisites as Studio, with the target platform’s native Norn CLI on PATH.
 
 ```sh
-bun run pack:operations
-bun dist/operations/operations.js verify
-bun dist/operations/operations.js demo "$HOME/.local/share/norn/operations-demo"
+bun run pack:work
+bun dist/work/work.js verify
+bun dist/work/work.js demo "$HOME/.local/share/norn/work-demo"
 ```
 
-Open the printed loopback address. Sign-in codes appear in the terminal.
-The package includes synthetic CSVs. Page revisions take effect on refresh.
-Use `bun scripts/verify-operations.ts` to run a signed journey against a fresh local cell, including refused changes and restart recovery.
+Open the printed loopback address. Choose Sam or Kim to try the synthetic CSVs.
+For an existing Norn session, [build a separate package for the account origin](WORK.md#use-an-existing-norn-account) and mount it at `/work/`. Page revisions take effect on refresh.
+Use `bun scripts/verify-operations.ts` to run a signed journey against a fresh local cell, including a simulated account service, refused changes and restart recovery.
 
 ## Try a screen
 
@@ -124,7 +128,7 @@ bun run live
 
 Stage prints the generated project path. Packing builds the web host and contract reader.
 The optional enable-cell step checks local definitions and seeds synthetic orders.
-Open [Studio](http://127.0.0.1:8765/studio) or [Operations](http://127.0.0.1:8765/).
+Open [Studio](http://127.0.0.1:8765/studio) or [Work](http://127.0.0.1:8765/).
 Use the same preview directory for the server and CLI. Keep this development service on loopback.
 
 Use Exact routes to link to a list, a record or a Studio tool. Examples include
@@ -135,7 +139,7 @@ Opening an order pushes a detail entry so Back can return to the originating lis
 
 For a web build, run `EXACT_STUDIO_ORIGIN=https://studio.example.org bun run build`
 with your own HTTPS origin. The output in `dist/exact` needs a same-origin authenticated
-backend. The build excludes the preview's recorded explorer catalog.
+backend. Serve the existing account sign-in page at `/` for signed-out visits. The client hands sign-in to that page and resumes in the original tab. The build excludes the preview's recorded explorer catalog.
 
 ## Browser agents
 
@@ -164,7 +168,7 @@ withdraws the tools. The browser supplies the agent.
 | `norn_preview_page` | Stage a new or replacement page in the preview pack |
 
 For a local trial, open the packed preview and ask a WebMCP agent to list
-pages, preview the example above at revision 0 and open the returned
+pages, preview the example above at the listed revision (0 for a new page) and open the returned
 `dashboard-receivables` destination. Look over the draft and choose **Save page**.
 To change it, send the complete revised declaration with the same source ID
 and the listed revision. **Discard** restores the saved version. **Apply update**

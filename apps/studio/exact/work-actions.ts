@@ -153,10 +153,10 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     await work.check()
     if (result.kind === "unknown") return uncertain()
     if (result.kind === "refused") return refused(result.code)
-    const list = await work.adapter.load(work.context)
+    const list = await work.adapter.load(work.context).catch(() => null)
     await work.check()
-    const updated = row && list.rows.find(item => item.id === id)
-    if (work.incomplete || (row && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
+    const updated = row && list?.rows.find(item => item.id === id)
+    if (!list || work.incomplete || (row && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
       return response("updating", "A receipt arrived. Refresh to confirm the new record.", result.receipt)
     return response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
       result.receipt, "", binding.after)

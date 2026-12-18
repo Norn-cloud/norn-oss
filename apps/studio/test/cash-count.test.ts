@@ -109,6 +109,23 @@ describe("cash count work adapter", () => {
     })
   })
 
+  test("cash amounts use the account currency and joins use the stored till code", async () => {
+    const till = account("counted"), submitted = count(true)
+    Object.assign(till.values, { resource_code:"Main till ", currency:"EGP", expected_balance:"1000.00" })
+    submitted.values.account_code = till.values.resource_code
+    const rows = { "treasury.CashAccount":[till], "treasury.CashCount":[submitted] }
+    const supervisor = context("reviewer",["supervisor"],rows)
+    const result = (await cashCount.load(supervisor)).rows[0]!
+    expect(result.amount).toBe("EGP 1000.00")
+    expect(result.facts).toContainEqual({ label:"Variance", value:"-EGP 5.00" })
+    expect(result.offers[0]?.action).toBe("treasury.reconcile_count")
+    till.state = "open"
+    const cashier = context("cashier",["cashier"],rows)
+    expect((await cashCount.load(cashier)).rows[0]?.offers[0]?.field).toBe("Cash counted in EGP")
+    till.state = "closed"
+    expect((await cashCount.load(supervisor)).rows[0]?.offers[0]?.field).toBe("Starting float in EGP")
+  })
+
   test("a closing receipt can only be requested by the person who closed that shift", async () => {
     const row = account("closed")
     row.values.closed_by = "supervisor"

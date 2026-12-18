@@ -26,7 +26,7 @@ export async function digest(value: unknown) {
 export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   if (!record(me) || !record(me.user) || !record(me.organization) ||
       !Array.isArray(me.roles) || !me.roles.length || !Array.isArray(me.operationPages) ||
-      typeof me.practice !== "boolean" || me.operationPages.length > 24) throw Error("No Operations workspace")
+      typeof me.practice !== "boolean" || me.operationPages.length > 24) throw Error("No active workspace")
   const org = text(me.organization.id), env = text(me.environmentId), actor = "user:" + text(me.user.id)
   const roles = me.roles.map(text).sort()
   const assignees = roles.includes("supervisor") && Array.isArray(me.assignees) ? me.assignees.map(item => {

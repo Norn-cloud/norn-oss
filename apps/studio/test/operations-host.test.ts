@@ -18,25 +18,26 @@ async function setup() {
   scratch.push(home)
   const assets = join(home, "assets")
   await mkdir(assets)
-  await writeFile(join(assets, "index.html"), "<!doctype html><title>Operations</title>")
+  await writeFile(join(assets, "index.html"), "<!doctype html><title>Norn Work</title>")
   const source = join(import.meta.dir, "../exact/purchasing.norn.ts")
   const config: OperationsHostOptions = {
     home: join(home, "state"),
     assets,
     port: 0,
     revision: () => "studio-revision-1",
+    identity: { kind: "sample" },
     users: [
-      { id: "operator-1", email: "operator@example.test", name: "Operator", workspaceRoles: {
+      { id: "operator-1", name: "Operator", workspaceRoles: {
         "practice-1": ["buyer"],
         "customer-1": ["buyer"],
       } },
-      { id: "cashier-1", email: "cashier@example.test", name: "Cashier", workspaceRoles: {
+      { id: "cashier-1", name: "Cashier", workspaceRoles: {
         "practice-1": ["cashier"],
       } },
-      { id: "supervisor-1", email: "supervisor@example.test", name: "Supervisor", workspaceRoles: {
+      { id: "supervisor-1", name: "Supervisor", workspaceRoles: {
         "practice-1": ["supervisor"],
       } },
-      { id: "reviewer-1", email: "reviewer@example.test", name: "Reviewer", workspaceRoles: {
+      { id: "reviewer-1", name: "Reviewer", workspaceRoles: {
         "practice-1": ["reviewer"],
       } },
     ],
@@ -45,10 +46,9 @@ async function setup() {
       { id: "customer-1", name: "Customer", environmentId: "dev", practice: false, sourcePaths: { purchasing: source } },
     ],
   }
-  const codes: Array<{ email: string; code: string }> = []
-  const host = await runOperationsHost({ ...config, onOtp: value => codes.push(value) })
+  const host = await runOperationsHost(config)
   running.push(host)
-  return { home, host, codes, email: "operator@example.test" }
+  return { home, host, config }
 }
 
 function headers(origin: string, extra: Record<string, string> = {}) {
@@ -58,7 +58,7 @@ function headers(origin: string, extra: Record<string, string> = {}) {
 test("the signed host scopes actors and workspaces, rejects stale writes, and retains commits after restart", async () => {
   const first = await setup()
   const request = (path: string, init: RequestInit = {}) => fetch(first.host.url + path, init)
-  const page = await request("/operations/receivables/records/ORD-1045")
+  const page = await request("/apps/receivables/records/ORD-1045")
   expect(page.status).toBe(200)
   expect(page.headers.get("content-type")).toContain("text/html")
   expect(page.headers.get("cross-origin-resource-policy")).toBe("same-origin")
@@ -68,23 +68,18 @@ test("the signed host scopes actors and workspaces, rejects stale writes, and re
   const unauthenticated = await request("/api/me")
   expect(unauthenticated.status).toBe(401)
 
-  async function login(email: string) {
-    const sent = await request("/api/auth/email-otp/send-verification-otp", {
-      method: "POST",
-      headers: headers(first.host.url, { "content-type": "application/json" }),
-      body: JSON.stringify({ email, type: "sign-in" }),
+  async function enterSample(id: string, base = first.host.url) {
+    const chosen = await fetch(base + "/api/demo/actors/" + id, {
+      method: "POST", headers: headers(base, { "content-type": "application/json" }), body: "{}",
     })
-    expect(sent.status).toBe(200)
-    const challenge = first.codes.find(value => value.email === email)!
-    const signedIn = await request("/api/auth/sign-in/email-otp", {
-      method: "POST",
-      headers: headers(first.host.url, { "content-type": "application/json" }),
-      body: JSON.stringify({ email, otp: challenge.code }),
-    })
-    expect(signedIn.status).toBe(200)
-    return signedIn.headers.get("set-cookie")!.split(";")[0]!
+    expect(chosen.status).toBe(200)
+    return chosen.headers.get("set-cookie")!.split(";")[0]!
   }
-  const cookie = await login(first.email)
+  expect((await request("/api/demo/actors/operator-1", { method:"POST" })).status).toBe(403)
+  expect((await request("/api/demo/actors/missing", {
+    method:"POST", headers:headers(first.host.url, { "content-type":"application/json" }),
+  })).status).toBe(404)
+  const cookie = await enterSample("operator-1")
   const me = await request("/api/me", { headers: { cookie } })
   const profile = await me.json()
   expect(profile.operations).toBe(true)
@@ -115,7 +110,7 @@ test("the signed host scopes actors and workspaces, rejects stale writes, and re
     headers: headers(first.host.url, { cookie, "content-type": "application/json", "x-norn-session": profile.sessionPin }),
     body: "{}",
   })).status).toBe(409)
-  const supervisorCookie = await login("supervisor@example.test")
+  const supervisorCookie = await enterSample("supervisor-1")
   const supervisorProfile = await request("/api/me", { headers: { cookie: supervisorCookie } }).then(response => response.json())
   const supervisorActivation = await request("/api/workspaces/practice-1/activate", {
     method: "POST",
@@ -150,7 +145,7 @@ test("the signed host scopes actors and workspaces, rejects stale writes, and re
   })
   expect(stale.status).toBe(409)
 
-  const reviewerCookie = await login("reviewer@example.test")
+  const reviewerCookie = await enterSample("reviewer-1")
   await request("/api/workspaces/practice-1/activate", {
     method: "POST",
     headers: headers(first.host.url, { cookie: reviewerCookie, "content-type": "application/json",
@@ -182,30 +177,10 @@ test("the signed host scopes actors and workspaces, rejects stale writes, and re
   await first.host.close()
   running.splice(running.indexOf(first.host), 1)
 
-  const secondCodes: Array<{ email: string; code: string }> = []
-  const recovered = await runOperationsHost({
-    home: join(first.home, "state"),
-    assets: join(first.home, "assets"),
-    port: 0,
-    revision: () => "studio-revision-1",
-    users: [{ id: "operator-1", email: first.email, name: "Operator", workspaceRoles: { "practice-1": ["buyer"] } }],
-    workspaces: [{ id: "practice-1", name: "Practice", environmentId: "dev", practice: true,
-      sourcePaths: { purchasing: join(import.meta.dir, "../exact/purchasing.norn.ts") } }],
-    onOtp: value => secondCodes.push(value),
-  })
+  const recovered = await runOperationsHost(first.config)
   running.push(recovered)
-  const relogin = await fetch(recovered.url + "/api/auth/email-otp/send-verification-otp", {
-    method: "POST",
-    headers: headers(recovered.url, { "content-type": "application/json" }),
-    body: JSON.stringify({ email: first.email, type: "sign-in" }),
-  })
-  expect(relogin.status).toBe(200)
-  const newSession = await fetch(recovered.url + "/api/auth/sign-in/email-otp", {
-    method: "POST",
-    headers: headers(recovered.url, { "content-type": "application/json" }),
-    body: JSON.stringify({ email: first.email, otp: secondCodes[0]!.code }),
-  })
-  const newCookie = newSession.headers.get("set-cookie")!.split(";")[0]!
+  expect((await fetch(recovered.url + "/api/me", { headers: { cookie } })).status).toBe(401)
+  const newCookie = await enterSample("operator-1", recovered.url)
   await fetch(recovered.url + "/api/workspaces/practice-1/activate", {
     method: "POST",
     headers: headers(recovered.url, { cookie: newCookie, "content-type": "application/json",

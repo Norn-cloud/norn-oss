@@ -10,6 +10,7 @@ test("all Exact host bindings receive native Norn admission and round trip", () 
   const result = admitBindings(dir)
   expect(result.projection).toEqual(hostBindings)
   expect(result.projection.length).toBe(38)
+  expect(result.projection.some(binding => binding.name === "signIn")).toBe(false)
   expect(result.projection.map(binding => binding.id)).toHaveLength(new Set(result.projection.map(binding => binding.id)).size)
   expect(new Set(result.projection.flatMap(binding => binding.surfaces))).toEqual(new Set(["preview","web","native"]))
 })
@@ -35,6 +36,8 @@ test("preview-only operations remain callable only in the local preview surface"
 
 test("web-only server operations and typed argument positions fail closed", () => {
   const { projection } = admitBindings(dir)
+  expect(assertHostBinding(projection,"trySample",["sam"],false,"web").effect).toBe("action")
+  expect(() => assertHostBinding(projection,"trySample",["sam"],false,"native")).toThrow("Norn denied")
   expect(assertHostBinding(projection,"connectorChange",["connect","id","name","account","scope"],false,"web").effect).toBe("action")
   expect(assertHostBinding(projection,"fieldLineage",["Order","1","pin","amount"],false,"web").arity).toBe(4)
   expect(() => assertHostBinding(projection,"connectorChange",["connect","id","name","account","scope"],true,"web")).toThrow("Norn denied")

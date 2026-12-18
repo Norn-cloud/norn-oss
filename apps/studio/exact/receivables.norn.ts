@@ -116,6 +116,7 @@ export const EvidenceRequest = Norn.object(receivables, {
     resolved_by: Principal,
     resolved_at: T.instant(),
     resolved_reference: Reference,
+    resolved_credit_code: Reference,
   },
   unique: [["request_code"]],
 })
@@ -176,7 +177,7 @@ export const openReceivable = Norn.action(receivables, {
   },
   refusal: [MissingReference],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(E.or(E.eq(E.len(ctx.input.order_ref), 0), E.or(E.eq(E.len(ctx.input.customer), 0), E.eq(E.len(ctx.input.account_ref), 0))), MissingReference)],
+    refuse: [Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.order_ref)), 0), E.or(E.eq(E.len(E.trim(ctx.input.customer)), 0), E.eq(E.len(E.trim(ctx.input.account_ref)), 0))), MissingReference)],
     write: { receivable: {
       order_ref: ctx.input.order_ref,
       customer: ctx.input.customer,
@@ -209,7 +210,7 @@ export const recordReport = Norn.action(receivables, {
   },
   refusal: [MissingReference],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(E.or(E.eq(E.len(ctx.input.report_code), 0), E.eq(E.len(ctx.input.report_reference), 0)), MissingReference)],
+    refuse: [Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.report_code)), 0), E.eq(E.len(E.trim(ctx.input.report_reference)), 0)), MissingReference)],
     write: {
       receivable: { reported_minor: ctx.input.reported_minor, report_reference: ctx.input.report_reference, report_code: ctx.input.report_code },
       report: {
@@ -231,7 +232,7 @@ export const requestEvidence = Norn.action(receivables, {
   input: { request_code: Reference, reason: Reference },
   refusal: [MissingReference],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(E.or(E.eq(E.len(ctx.input.request_code), 0), E.eq(E.len(ctx.input.reason), 0)), MissingReference)],
+    refuse: [Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.request_code)), 0), E.eq(E.len(E.trim(ctx.input.reason)), 0)), MissingReference)],
     write: { request: {
       request_code: ctx.input.request_code,
       order_ref: ctx.receivable.order_ref,
@@ -241,6 +242,7 @@ export const requestEvidence = Norn.action(receivables, {
       resolved_by: "",
       resolved_at: ctx.now,
       resolved_reference: "",
+      resolved_credit_code: "",
       customer: ctx.receivable.customer,
       account_ref: ctx.receivable.account_ref,
       currency: ctx.receivable.currency,
@@ -261,6 +263,7 @@ export const resolveEvidenceRequest = Norn.action(receivables, {
     ],
     write: { request: {
       status: "resolved", resolved_by: ctx.actor.id, resolved_at: ctx.now, resolved_reference: ctx.credit.source_ref,
+      resolved_credit_code: ctx.credit.credit_code,
     } },
   }),
 })
@@ -286,10 +289,10 @@ export const recordCredit = Norn.action(receivables, {
   refusal: [MissingReference, NotEligible],
   decide: ctx => ({
     refuse: [
-      Norn.refuseIf(E.eq(E.len(ctx.input.credit_code), 0) || E.eq(E.len(ctx.input.digest), 0), MissingReference),
-      Norn.refuseIf(E.eq(E.len(ctx.input.source_system), 0) || E.eq(E.len(ctx.input.source_ref), 0), MissingReference),
-      Norn.refuseIf(E.eq(E.len(ctx.input.order_ref), 0) || E.eq(E.len(ctx.input.customer), 0) ||
-        E.eq(E.len(ctx.input.account_ref), 0), MissingReference),
+      Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.credit_code)), 0) || E.eq(E.len(E.trim(ctx.input.digest)), 0), MissingReference),
+      Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.source_system)), 0) || E.eq(E.len(E.trim(ctx.input.source_ref)), 0), MissingReference),
+      Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.order_ref)), 0) || E.eq(E.len(E.trim(ctx.input.customer)), 0) ||
+        E.eq(E.len(E.trim(ctx.input.account_ref)), 0), MissingReference),
       Norn.refuseIf(ctx.input.observed_at > ctx.now, NotEligible),
       Norn.refuseIf(E.gt(ctx.input.booking_date, ctx.today), NotEligible),
     ],
@@ -350,7 +353,7 @@ export const correctCredit = Norn.action(receivables, {
       Norn.refuseIf(ctx.credit.order_ref !== ctx.receivable.order_ref, NotEligible),
       Norn.refuseIf(ctx.input.observed_at > ctx.now, NotCurrentCredit),
       Norn.refuseIf(ctx.input.booking_date > ctx.today, NotEligible),
-      Norn.refuseIf(E.eq(E.len(ctx.input.credit_code), 0) || E.eq(E.len(ctx.input.digest), 0), MissingReference),
+      Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.credit_code)), 0) || E.eq(E.len(E.trim(ctx.input.digest)), 0), MissingReference),
       Norn.refuseIf(ctx.input.source_version <= ctx.source.current_version, NotCurrentCredit),
     ],
     write: {
@@ -421,7 +424,7 @@ export const proposeAllocation = Norn.action(receivables, {
   refusal: [MissingReference, NotEligible, NotCurrentCredit],
   decide: ctx => ({
     refuse: [
-      Norn.refuseIf(E.eq(E.len(ctx.input.proposal_code), 0), MissingReference),
+      Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.proposal_code)), 0), MissingReference),
       Norn.refuseIf(ctx.credit.status !== "current", NotCurrentCredit),
       Norn.refuseIf(ctx.source.current_credit_code !== ctx.credit.credit_code, NotCurrentCredit),
       Norn.refuseIf(ctx.source.current_version !== ctx.credit.source_version, NotCurrentCredit),
@@ -478,7 +481,7 @@ export const decideAllocation = Norn.action(receivables, {
       Norn.refuseIf(ctx.proposal.order_report_code !== ctx.receivable.report_code, NotCurrentCredit),
       Norn.refuseIf(ctx.proposal.order_selection !== ctx.receivable.selection, NotCurrentCredit),
       Norn.refuseIf(ctx.actor.id === ctx.proposal.requested_by, SelfReview),
-      Norn.refuseIf(E.eq(E.len(ctx.input.reason), 0), MissingReference),
+      Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.reason)), 0), MissingReference),
       Norn.refuseIf(ctx.proposal.expires_on < ctx.today, ProposalExpired),
       Norn.refuseIf(E.or(ctx.proposal.order_ref !== ctx.receivable.order_ref, ctx.receivable.selected_credit_code !== ctx.credit.credit_code), NotCurrentCredit),
       Norn.refuseIf(ctx.credit.credit_code !== ctx.proposal.credit_code, NotCurrentCredit),

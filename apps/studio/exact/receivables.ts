@@ -59,8 +59,11 @@ function journal(reports: Row[], requests: Row[], credits: Row[], proposals: Row
     add(report, "recorded_at", "recorded_by", "Buyer report", usd(amount(report, "reported_minor")) + " · " + text(report, "report_reference"))
   for (const request of requests) {
     add(request, "requested_at", "requested_by", "Evidence requested", text(request, "reason"))
-    if (request.state === "resolved")
-      add(request, "resolved_at", "resolved_by", "Evidence confirmed", text(request, "resolved_reference"))
+    if (request.state === "resolved") {
+      const confirmed = credits.find(c => c.values.credit_code === request.values.resolved_credit_code)
+      add(request, "resolved_at", "resolved_by", "Evidence confirmed",
+        confirmed ? evidenceLabel(confirmed) : text(request, "resolved_reference"))
+    }
   }
   for (const credit of credits) {
     add(credit, "recorded_at", "recorded_by", credit.state === "superseded" ? "Superseded entry" :
@@ -122,7 +125,7 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
     status: !due ? "Paid" : received ? "Part paid" : "Open", tone: !due ? "emerald" : "indigo",
     facts, history: journal(reports,requests,credits,proposals,order), offers,
   }
-  const eligible: Source[] = []
+  const evidence: Source[] = []
   for (const credit of credits) {
     const c = credit.values, source = sources.get(statementKey(credit))
     if (!source || c.source_version !== source.values.current_version || c.credit_code !== source.values.current_credit_code) continue
@@ -135,12 +138,14 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
       }
     }
     if (credit.state === "current" && c.direction === "credit" && c.currency === "USD" && c.customer === customer &&
-        c.account_ref === account && amount(credit,"amount_minor") > 0 && amount(credit,"amount_minor") <= Math.min(due, reported - received))
-      eligible.push({ credit, source })
+        c.account_ref === account && amount(credit,"amount_minor") > 0)
+      evidence.push({ credit, source })
   }
   if (!pending) return row
   const collector = context.roles.includes("collector"), reviewer = context.roles.includes("reviewer")
   const request = requests.find(r => r.state === "open")
+  const eligible = request ? evidence : evidence.filter(({credit}) =>
+    amount(credit,"amount_minor") <= Math.min(due, reported - received))
   const selected = eligible.find(pair => pair.credit.values.credit_code === values.selected_credit_code)
   row.tone = "amber"
   if (!eligible.length) {
@@ -194,12 +199,22 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
   const pins = { source: source.id, credit: credit.id }
   if (!latest) {
     const last = proposals.toSorted((a,b) => text(a,"requested_at").localeCompare(text(b,"requested_at"))).at(-1)
-    const declined = last?.state === "declined"
+    const declined = last?.state === "declined" && last.values.credit_code === credit.values.credit_code
     const stale = last && ["approved","pending"].includes(last.state)
     row.status = declined ? "Declined" : stale ? "Review required again" : "Ready for review"
     row.reason = declined ? "Review the reason before submitting a fresh request." :
       stale ? "The evidence changed or the request expired. Check the current credit and request a new decision." :
       "A different reviewer must approve this allocation. The balance is unchanged."
+    if (reviewer) {
+      for (const other of eligible) {
+        if (other.credit.id === credit.id) continue
+        const label = evidenceLabel(other.credit), alternative = usd(amount(other.credit,"amount_minor"))
+        facts.push({ label: "Other eligible credit", value: alternative + " · " + label })
+        offers.push(offer("choose_credit", "Match " + alternative + " · " + label,
+          "Replace the current match with this entry. A new review is required. No balance change.",
+          { receivable: order.id, source: other.source.id, credit: other.credit.id }, {}, "match-" + other.credit.id))
+      }
+    }
     if (collector) {
       const code = "proposal-" + order.id + "-" + (proposals.length + 1)
       offers.unshift(offer("propose_allocation", "Request approval", "Send the " + value + " allocation for independent review. The request expires after " + expiry + ".",

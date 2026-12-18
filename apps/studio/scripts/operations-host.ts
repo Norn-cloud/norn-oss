@@ -1,4 +1,6 @@
-import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomInt, sign as signBytes, timingSafeEqual } from "node:crypto"
+import { createHash, createPublicKey, generateKeyPairSync, sign as signBytes } from "node:crypto"
+import { sampleSessions } from "./operations-sample.ts"
+import { studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { homedir } from "node:os"
@@ -8,9 +10,6 @@ const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
   Response.json(body, { status, headers: { "cache-control": "no-store", "cross-origin-resource-policy": "same-origin", ...headers } })
 const denied = (status = 403) => new Response(null, { status, headers: { "cache-control": "no-store" } })
 const safeSegment = (value: string) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value) && value !== "." && value !== ".."
-const cookieName = "norn_studio_session"
-const cookieHeader = (value: string, maxAge: number, secure: boolean) => `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? "; Secure" : ""}`
-
 async function boundedBytes(request: Request, limit: number) {
   if (!request.body) return new Uint8Array()
   const reader = request.body.getReader()
@@ -31,15 +30,8 @@ async function boundedBytes(request: Request, limit: number) {
   } catch { return null }
 }
 
-async function boundedJson(request: Request, limit: number) {
-  const body = await boundedBytes(request, limit)
-  if (!body) return null
-  try { return JSON.parse(body.toString("utf8")) } catch { return null }
-}
-
 export type OperationsHostUser = {
   id: string
-  email: string
   name: string
   workspaceRoles: Record<string, string[]>
 }
@@ -59,27 +51,24 @@ export type OperationsHostOptions = {
   workspaces: OperationsWorkspace[]
   revision: () => string
   pages?: (workspaceId: string) => unknown
-  publicOrigin?: string
+  identity: { kind: "sample" } | ({ kind: "studio" } & StudioService)
   host?: string
   port?: number
-  onOtp?: (event: { email: string; code: string }) => void
   binary?: string
   tokenLifetimeSeconds?: number
-  sessionLifetimeSeconds?: number
 }
 
-type Session = { id: string; pin: string; userId: string; workspaceId: string | null; expires: number }
 type Cell = { origin: string; child: ReturnType<typeof Bun.spawn> }
 
 function b64url(value: Uint8Array | string) {
   return Buffer.from(value).toString("base64url")
 }
 
-function tokenClaims(issuer: string, workspace: OperationsWorkspace, user: OperationsHostUser, roles: string[], now: number, lifetime: number) {
+function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], now: number, lifetime: number) {
   return {
     iss: issuer,
     aud: audience,
-    sub: user.id,
+    sub: session.user.id,
     iat: now,
     exp: now + lifetime,
     norn: {
@@ -87,28 +76,28 @@ function tokenClaims(issuer: string, workspace: OperationsWorkspace, user: Opera
       org: workspace.id,
       env: workspace.environmentId,
       role: "member",
-      amr: "password",
+      amr: session.amr,
       domainRoles: roles,
     },
   }
 }
 
-function signJwt(privateKey: string, issuer: string, workspace: OperationsWorkspace, user: OperationsHostUser, roles: string[], lifetime: number) {
+function signJwt(privateKey: string, issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], lifetime: number) {
   const now = Math.floor(Date.now() / 1000)
   const head = b64url(JSON.stringify({ alg: "RS256", typ: "JWT", kid: "local-studio" }))
-  const body = b64url(JSON.stringify(tokenClaims(issuer, workspace, user, roles, now, lifetime)))
+  const body = b64url(JSON.stringify(tokenClaims(issuer, workspace, session, roles, now, lifetime)))
   const value = head + "." + body
   return value + "." + signBytes("RSA-SHA256", Buffer.from(value), privateKey).toString("base64url")
 }
 
-async function bindWorkspace(data: string, workspace: OperationsWorkspace) {
+async function bindWorkspace(data: string, workspace: OperationsWorkspace, authority: string) {
   await mkdir(data, { recursive: true, mode: 0o700 })
   if (await realpath(data) !== data) throw Error("Use a private cell directory without symbolic links")
-  const binding = JSON.stringify({ id: workspace.id, environmentId: workspace.environmentId, practice: workspace.practice })
+  const binding = JSON.stringify({ authority, id: workspace.id, environmentId: workspace.environmentId, practice: workspace.practice })
   const marker = join(data, "workspace.json")
   if (!(await readdir(data)).length) await writeFile(marker, binding, { mode: 0o600, flag: "wx" })
   if (!(await lstat(marker)).isFile() || await readFile(marker, "utf8") !== binding)
-    throw Error("Cannot change a cell’s workspace, environment or practice setting")
+    throw Error("Cannot change a cell’s identity provider, workspace, environment or practice setting")
   const dir = join(data, "sources")
   await mkdir(dir, { recursive: true, mode: 0o700 })
   if (await realpath(dir) !== dir) throw Error("Unexpected source directory")
@@ -154,7 +143,7 @@ async function fileBody(path: string, assets: string) {
 async function launchCell(options: OperationsHostOptions, workspace: OperationsWorkspace, issuer: string, binary: string): Promise<Cell> {
   const root = resolve(options.home)
   const data = join(root, "cells", workspace.id)
-  const sources = await bindWorkspace(data, workspace)
+  const sources = await bindWorkspace(data, workspace, options.identity.kind === "studio" ? options.identity.origin : "sample")
   const child = Bun.spawn([binary, "serve", "--org", workspace.id, "--env", workspace.environmentId, "--bind", "127.0.0.1:0",
     "--source", sources, "--data-dir", data, "--oidc-issuer", issuer], {
     env: { HOME: root, XDG_CACHE_HOME: join(root, "cache"), PATH: process.env.PATH ?? "/usr/bin:/bin", RUSTUP_TOOLCHAIN: "1.100.0" },
@@ -166,7 +155,7 @@ async function launchCell(options: OperationsHostOptions, workspace: OperationsW
     let tail = ""
     for await (const chunk of stream) {
       tail = (tail + new TextDecoder().decode(chunk)).slice(-8192)
-      const match = /norn serve listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(tail)
+      const match = /norn serve listening on (http:\/\/127\.0\.0\.1:\d+)(?=\s)/.exec(tail)
       if (match) ready.resolve(match[1]!)
     }
   }
@@ -200,21 +189,17 @@ function forwardHeaders(request: Request) {
 export async function runOperationsHost(options: OperationsHostOptions) {
   const host = options.host ?? "127.0.0.1"
   const port = options.port ?? 8791
-  if (host !== "127.0.0.1") throw Error("Operations host is loopback only")
+  if (host !== "127.0.0.1") throw Error("Work host is loopback only")
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error("Invalid operations host port")
-  if (options.publicOrigin) {
-    const publicOrigin = new URL(options.publicOrigin)
-    if (!["http:", "https:"].includes(publicOrigin.protocol) || publicOrigin.origin !== options.publicOrigin)
-      throw Error("Invalid operations browser origin")
-  }
+  const studio = options.identity.kind === "studio" ? options.identity : null
+  const shared = studio ? studioSession(studio) : null
   const root = resolve(options.home)
   const assets = resolve(options.assets)
   if (!isAbsolute(root) || !isAbsolute(assets) || !options.users.length || !options.workspaces.length) throw Error("Invalid operations host configuration")
   const workspaceById = new Map(options.workspaces.map(value => [value.id, value]))
-  const userByEmail = new Map(options.users.map(value => [value.email.trim().toLowerCase(), value]))
   const userById = new Map(options.users.map(value => [value.id, value]))
-  if (workspaceById.size !== options.workspaces.length || userByEmail.size !== options.users.length || userById.size !== options.users.length ||
-      options.users.some(user => !safeSegment(user.id) || !user.email.includes("@") || !user.name ||
+  if (workspaceById.size !== options.workspaces.length || userById.size !== options.users.length ||
+      options.users.some(user => !safeSegment(user.id) || !user.name ||
         Object.entries(user.workspaceRoles).some(([id, roles]) => !workspaceById.has(id) || !Array.isArray(roles) || !roles.length ||
           new Set(roles).size !== roles.length || roles.some(role => typeof role !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/.test(role)))) ||
       options.workspaces.some(workspace => !safeSegment(workspace.id) || !safeSegment(workspace.environmentId) ||
@@ -226,29 +211,23 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   await mkdir(join(root, "cache"), { recursive: true, mode: 0o700 })
   const keyPath = join(root, "issuer.pem")
   let privateKey: string
-  let publicKey: string
   try {
     privateKey = await readFile(keyPath, "utf8")
-    publicKey = await readFile(join(root, "issuer.pub.pem"), "utf8")
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
     const pair = generateKeyPairSync("rsa", { modulusLength: 2048 })
     privateKey = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString()
-    publicKey = pair.publicKey.export({ type: "spki", format: "pem" }).toString()
     await writeFile(keyPath, privateKey, { mode: 0o600, flag: "wx" })
-    await writeFile(join(root, "issuer.pub.pem"), publicKey, { mode: 0o600, flag: "wx" })
   }
-  const storedPublic = createPublicKey(publicKey).export({ format: "jwk" })
+  const storedPublic = createPublicKey(privateKey).export({ format: "jwk" })
   const jwks = { keys: [{ ...storedPublic, kid: "local-studio", alg: "RS256", use: "sig" }] }
 
-  const serverState = {
-    sessions: new Map<string, Session>(),
-    otps: new Map<string, { code: string; expires: number }>(),
-    otpRate: new Map<string, { windowAt: number; count: number; lastSent: number }>(),
-    cells: new Map<string, Cell>(),
-  }
+  const sample = options.identity.kind === "sample" ? sampleSessions(userById, workspaceById) : null
+  const readSession = async (request: Request, readPin?: string | null) =>
+    shared ? shared(request, readPin) : sample!.read(request)
+  const cells = new Map<string, Cell>()
   let issuer = ""
   const tokenLifetime = Math.min(300, Math.max(30, options.tokenLifetimeSeconds ?? 240))
-  const sessionLifetime = Math.min(43200, Math.max(300, options.sessionLifetimeSeconds ?? 28800))
   const binary = options.binary ?? Bun.which("norn") ?? join(homedir(), ".local/bin/norn")
   const server = Bun.serve({
     hostname: host,
@@ -257,22 +236,19 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     maxRequestBodySize: 1_048_576,
     async fetch(request) {
       const url = new URL(request.url)
-      const path = url.pathname
-      const browserOrigin = options.publicOrigin ?? issuer
-      const secureCookie = browserOrigin.startsWith("https:")
+      const browserOrigin = studio?.origin ?? issuer
       const requestHost = request.headers.get("host")
-      const loopbackHosts = [`${host}:${server?.port ?? port}`, `localhost:${server?.port ?? port}`]
-      const publicHost = options.publicOrigin ? new URL(options.publicOrigin).host : null
-      if (!requestHost || (requestHost !== publicHost && !loopbackHosts.includes(requestHost))) return denied(421)
-      if (request.method === "GET" && path === "/.well-known/openid-configuration")
-        return json({ issuer, jwks_uri: issuer + "/.well-known/jwks.json", response_types_supported: [], subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"] })
-      if (request.method === "GET" && path === "/.well-known/jwks.json") return json(jwks)
-      const cookie = request.headers.get("cookie")?.split(";").map(item => item.trim()).find(item => item.startsWith(cookieName + "="))?.slice(cookieName.length + 1)
-      const session = cookie ? serverState.sessions.get(cookie) : undefined
-      const activeUser = session && session.expires > Date.now() ? userById.get(session.userId) : undefined
-      const workspace = session?.workspaceId ? workspaceById.get(session.workspaceId) : undefined
-      const userRoles = workspace && activeUser && Object.hasOwn(activeUser.workspaceRoles, workspace.id)
-        ? activeUser.workspaceRoles[workspace.id] ?? [] : []
+      if (requestHost === new URL(issuer).host && request.method === "GET") {
+        if (url.pathname === "/.well-known/openid-configuration")
+          return json({ issuer, jwks_uri: issuer + "/.well-known/jwks.json", response_types_supported: [], subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"] })
+        if (url.pathname === "/.well-known/jwks.json") return json(jwks)
+      }
+      if (sample && requestHost === "localhost:" + new URL(issuer).port && request.method === "GET" && !url.pathname.startsWith("/api/"))
+        return Response.redirect(issuer + url.pathname, 307)
+      if (requestHost !== new URL(browserOrigin).host) return denied(421)
+      if (studio && url.pathname === "/work") return Response.redirect(browserOrigin + "/work/", 308)
+      if (studio && !url.pathname.startsWith("/work/")) return denied(404)
+      const path = studio ? url.pathname.slice("/work".length) : url.pathname
       const maxBody = request.headers.get("content-length")
       if (maxBody && Number(maxBody) > 1_048_576) return denied(413)
       if (path.startsWith("/api/")) {
@@ -282,101 +258,46 @@ export async function runOperationsHost(options: OperationsHostOptions) {
             (!["GET", "HEAD"].includes(request.method) && !sameOrigin(request, browserOrigin))) return denied()
       }
 
-      if (path === "/api/auth/email-otp/send-verification-otp" && request.method === "POST") {
-        if (request.headers.get("content-type") !== "application/json") return denied(415)
-        const body = await boundedJson(request, 1024)
-        const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : ""
-        if (!/^[^\s@]{1,128}@[^\s@]{1,128}$/.test(email) || body.type !== "sign-in") return json({ status: "refused" }, 400)
-        const now = Date.now()
-        const address = server.requestIP(request)?.address ?? "unknown"
-        const emailRate = serverState.otpRate.get("email:" + email) ?? { windowAt: now, count: 0, lastSent: 0 }
-        const ipRate = serverState.otpRate.get("ip:" + address) ?? { windowAt: now, count: 0, lastSent: 0 }
-        for (const rate of [emailRate, ipRate]) if (now - rate.windowAt >= 60_000) { rate.windowAt = now; rate.count = 0 }
-        const allowed = emailRate.count < 5 && now - emailRate.lastSent >= 30_000 && ipRate.count < 20
-        if (allowed) {
-          emailRate.count++
-          emailRate.lastSent = now
-          ipRate.count++
-          serverState.otpRate.set("email:" + email, emailRate)
-          serverState.otpRate.set("ip:" + address, ipRate)
-        }
-        if (serverState.otpRate.size > 4096) {
-          for (const [key, rate] of serverState.otpRate) if (now - rate.windowAt >= 60_000) serverState.otpRate.delete(key)
-          while (serverState.otpRate.size > 4096) serverState.otpRate.delete(serverState.otpRate.keys().next().value!)
-        }
-        if (!allowed) return json({ status: "limited" }, 429, { "retry-after": "30" })
-        if (allowed && userByEmail.has(email)) {
-          const code = String(randomInt(100000, 1000000))
-          serverState.otps.set(email, { code, expires: Date.now() + 5 * 60_000 })
-          options.onOtp?.({ email, code })
-        }
-        return json({ success: true })
-      }
-
-      if (path === "/api/auth/sign-in/email-otp" && request.method === "POST") {
-        if (request.headers.get("content-type") !== "application/json") return denied(415)
-        const body = await boundedJson(request, 1024)
-        const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : ""
-        const otp = typeof body?.otp === "string" ? body.otp : ""
-        const challenge = serverState.otps.get(email)
-        serverState.otps.delete(email)
-        if (!/^\d{6}$/.test(otp) || !challenge || challenge.expires < Date.now() || !timingSafeEqual(Buffer.from(otp), Buffer.from(challenge.code))) return json({ status: "refused" }, 401)
-        const member = userByEmail.get(email)!
-        const id = randomBytes(32).toString("base64url")
-        const expires = Date.now() + sessionLifetime * 1000
-        serverState.sessions.set(id, { id, pin: randomBytes(24).toString("base64url"), userId: member.id, workspaceId: null, expires })
-        return json({ success: true }, 200, { "set-cookie": cookieHeader(id, sessionLifetime, secureCookie) })
-      }
-
-      if (path === "/api/auth/sign-out" && request.method === "POST") {
+      const local = sample?.handle(request, path)
+      if (local) return local
+      const profile = path === "/api/me" && request.method === "GET"
+      const gateway = path.startsWith("/api/host/")
+      if (path.startsWith("/api/") && !profile && !gateway) return denied(404)
+      const bodyBytes = gateway && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
+      if (bodyBytes === null) return denied(413)
+      const readPin = gateway && request.method === "GET" ? request.headers.get("x-norn-session") : null
+      let session: StudioSession | null = null
+      if (profile || gateway) {
+        try { session = await readSession(request, readPin) } catch { return denied(503) }
         if (!session) return denied(401)
-        if (request.headers.get("x-norn-session") !== session.pin) return json({ status: "stale" }, 409)
-        serverState.sessions.delete(session.id)
-        return json({ success: true }, 200, { "set-cookie": cookieHeader("", 0, secureCookie) })
       }
-
-      if (path === "/api/me" && request.method === "GET") {
-        if (!activeUser) return denied(401)
-        const assignees = workspace && userRoles.includes("supervisor")
+      const activeUser = session && userById.get(session.user.id)
+      const assigned = session?.organization && workspaceById.get(session.organization.id)
+      const workspace = assigned && assigned.environmentId === session?.environmentId ? assigned : null
+      const userRoles = workspace && activeUser && Object.hasOwn(activeUser.workspaceRoles, workspace.id)
+        ? activeUser.workspaceRoles[workspace.id] ?? [] : []
+      if (profile && session) {
+        const assignees = workspace && activeUser && userRoles.includes("supervisor")
           ? options.users.filter(user => user.id !== activeUser.id && Object.hasOwn(user.workspaceRoles, workspace.id) &&
             user.workspaceRoles[workspace.id]?.includes("cashier"))
             .map(user => ({ id: user.id, name: user.name }))
           : []
         return json({
-          user: { id: activeUser.id, name: activeUser.name, email: activeUser.email },
-          organization: workspace ? { id: workspace.id, name: workspace.name, role: "member" } : null,
-          environmentId: workspace?.environmentId ?? null,
+          user: session.user,
+          organization: session.organization,
+          environmentId: session.environmentId,
           roles: userRoles,
           practice: workspace?.practice ?? false,
           operations: true,
           revision: options.revision(),
-          sessionPin: session!.pin,
+          sessionPin: session.pin,
           assignees,
-          ...(workspace && options.pages ? { operationPages: options.pages(workspace.id) } : {}),
+          operationPages: workspace && userRoles.length && options.pages ? options.pages(workspace.id) : [],
         })
       }
 
-      if (path === "/api/workspaces" && request.method === "GET") {
-        if (!activeUser || !session) return denied(401)
-        return json({ workspaces: options.workspaces.filter(item => Object.hasOwn(activeUser.workspaceRoles, item.id)).map(item =>
-          ({ id: item.id, name: item.name, practice: item.practice, active: item.id === session.workspaceId })) })
-      }
-
-      const activate = /^\/api\/workspaces\/([^/]+)\/activate$/.exec(path)
-      if (activate && request.method === "POST") {
-        if (!activeUser || !session) return denied(401)
-        if (request.headers.get("x-norn-session") !== session.pin) return json({ status: "stale" }, 409)
-        const id = activate[1]!
-        if (!safeSegment(id)) return denied(404)
-        const next = workspaceById.get(id)
-        if (!next || !Object.hasOwn(activeUser.workspaceRoles, id)) return denied(404)
-        session.workspaceId = id
-        session.pin = randomBytes(24).toString("base64url")
-        return json({ activeOrganizationId: id })
-      }
-
-      if (path.startsWith("/api/host/")) {
-        if (!activeUser || !workspace || !session) return denied(401)
+      if (gateway) {
+        if (!activeUser || !workspace || !session) return denied(403)
         const currentRevision = options.revision()
         const revisionPin = request.headers.get("x-norn-revision")
         const sessionPin = request.headers.get("x-norn-session")
@@ -388,32 +309,32 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const queryEnv = url.searchParams.getAll("environmentId")
         if (queryOrg.length !== 1 || queryEnv.length !== 1 ||
             queryOrg[0] !== workspace.id || queryEnv[0] !== workspace.environmentId) return denied()
-        const cell = serverState.cells.get(workspace.id)
+        const cell = cells.get(workspace.id)
         if (!cell) return json({ status: "unavailable" }, 503)
         const endpoint = path.slice("/api/host".length)
         if (!allowedNativeRoute(request.method, endpoint)) return denied(404)
         if (!userRoles.length) return denied(403)
         const currentPin = session.pin
         const currentRoles = JSON.stringify(userRoles)
-        const stillCurrent = () => session.expires > Date.now() && serverState.sessions.get(session.id) === session &&
-          userById.get(session.userId) === activeUser && session.workspaceId === workspace.id && session.pin === currentPin &&
-          options.revision() === currentRevision && Object.hasOwn(activeUser.workspaceRoles, workspace.id) &&
-          JSON.stringify(activeUser.workspaceRoles[workspace.id]) === currentRoles
+        const stillCurrent = async () => {
+          const latest = await readSession(request, readPin).catch(() => null)
+          return latest?.pin === currentPin && latest.user.id === activeUser.id &&
+            latest.organization?.id === workspace.id && latest.environmentId === workspace.environmentId &&
+            options.revision() === currentRevision && Object.hasOwn(activeUser.workspaceRoles, workspace.id) &&
+            JSON.stringify(activeUser.workspaceRoles[workspace.id]) === currentRoles
+        }
         const headers = forwardHeaders(request)
-        const body = ["GET", "HEAD"].includes(request.method) ? undefined : await boundedBytes(request, 1_048_576)
-        if (body === null) return denied(413)
-        if (!stillCurrent()) return json({ status: "stale" }, 409)
-        const latestBearer = signJwt(privateKey, issuer, workspace, activeUser, userRoles, tokenLifetime)
+        const latestBearer = signJwt(privateKey, issuer, workspace, session, userRoles, tokenLifetime)
         headers.set("authorization", "Bearer " + latestBearer)
         const response = await fetch(cell.origin + endpoint + url.search, {
           method: request.method,
           headers,
-          body: ["GET", "HEAD"].includes(request.method) ? undefined : body,
+          body: bodyBytes,
           redirect: "error",
           signal: AbortSignal.timeout(10_000),
         }).catch(() => null)
         if (!response) return json({ status: "unavailable" }, 503)
-        if (!stillCurrent()) {
+        if (!await stillCurrent()) {
           await response.body?.cancel()
           return json({ status: "stale" }, 409)
         }
@@ -423,11 +344,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         return new Response(response.body, { status: response.status, headers: resultHeaders })
       }
 
-      if (path.startsWith("/api/")) return denied(404)
       if (request.method !== "GET" && request.method !== "HEAD") return denied(405)
       const found = await fileBody(path, assets)
       const extension = /(?:^|\/)[^/]+\.[A-Za-z0-9]{2,8}$/.test(path)
-      const fallback = path === "/" || (found === null && !extension && /^\/operations(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))
+      const fallback = path === "/" || (found === null && !extension && /^\/apps(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))
       const body = found ?? (fallback ? await fileBody("/", assets) : null)
       if (!body) return denied(404)
       const ext = fallback ? "html" : path.slice(path.lastIndexOf(".") + 1).toLowerCase()
@@ -442,13 +362,12 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   try {
     for (const workspace of options.workspaces) {
       if (!Object.keys(workspace.sourcePaths).every(namespace => safeSegment(namespace))) throw Error("Invalid typed source registry")
-      serverState.cells.set(workspace.id, await launchCell(options, workspace, issuer, binary))
+      cells.set(workspace.id, await launchCell(options, workspace, issuer, binary))
     }
   } catch (error) {
-    const cells = [...serverState.cells.values()]
-    for (const cell of cells) cell.child.kill()
+    for (const cell of cells.values()) cell.child.kill()
     server.stop(true)
-    await Promise.all(cells.map(cell => cell.child.exited))
+    await Promise.all([...cells.values()].map(cell => cell.child.exited))
     throw error
   }
 
@@ -457,10 +376,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     revision: options.revision(),
     close: async () => {
       server.stop(true)
-      for (const cell of serverState.cells.values()) cell.child.kill()
-      await Promise.all([...serverState.cells.values()].map(cell => cell.child.exited))
-      serverState.cells.clear()
-      serverState.sessions.clear()
+      for (const cell of cells.values()) cell.child.kill()
+      await Promise.all([...cells.values()].map(cell => cell.child.exited))
+      cells.clear()
+      sample?.clear()
     },
   }
 }

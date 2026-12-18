@@ -138,17 +138,18 @@ component WorkspacePicker
   props
     pin: string
     account: string
+    sample: bool
     choose: action
   resource options = accounts(pin) as shape Membership[] else empty()
   view
     scroll flex=1 min-height=0 background-color="space.operations"
-      column flex=1 min-height=0 align-items="center" justify-content="center" padding=18
-        column class=WorkSection width=530 max-width="100%" padding=28 gap=18 box-shadow="shadow.panel"
-          row align-items="center" gap=12
+      column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
+        column class=WorkSection width=530 max-width="100%" padding=28 gap=18 box-shadow="shadow.panel" flex-shrink=0
+          row align-items="center" gap=12 flex-wrap="wrap"
             image "assets/norn.png" height=32 width=32 aria-hidden=true
-            text "Norn Operations" font="type.strong" flex=1
+            text "Norn Work" font="type.strong" flex=1
             button class=WorkButton press=choose(pin, "")
-              text "Sign out"
+              text (sample ? "Change" : "Sign out")
           text "Choose a workspace" role="heading" aria-level=1 font="type.hero"
           text account font="type.row" color="ink.muted" overflow-wrap="anywhere"
           if !current(options)
@@ -159,10 +160,10 @@ component WorkspacePicker
             for option in options key=option.id
               button class=WorkRowButton press=choose(pin, option.id) testId=`choose-${option.id}`
                 row align-items="center" gap=12
-                  text (option.practice ? "Try sample data" : "Connect my workspace") font="type.strong" flex=1
+                  text (sample ? option.practice ? "Try sample data" : "Start with an empty sample" : option.name) font="type.strong" flex=1
                   image "symbol:forward-chevron" font-size=14 aria-hidden=true
-                text option.name font="type.row" color="ink.indigo"
-                text (option.practice ? "Work through a sample case. Changes stay in practice." : "Use your own records. No sample data will be added.") font="type.row" color="ink.muted"
+                if sample
+                  text (option.practice ? "Investigate a reported deposit for Beacon Foods." : "Practice importing sample files into a separate workspace.") font="type.row" color="ink.muted"
 
 component WorkSpace
   props
@@ -171,14 +172,17 @@ component WorkSpace
     pin: string
     org: string
     account: string
-    role: string
-    environment: string
+    studio: string
+    sample: bool
     practice: bool
     page: string
     selected: string
     settings: action
     visit: action
     returnToList: action
+  action openStudio
+    if studio != ""
+      openURL(studio)
   view
     row flex=1 min-height=0 background-color=tint
       @media (max-width: 819px)
@@ -188,14 +192,18 @@ component WorkSpace
           width="auto" padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=10
         row align-items="center" gap=10 padding="0 6px"
           image "assets/norn.png" width=26 height=26 aria-hidden=true
-          text "Operations" font="type.strong" flex=1
+          text "Work" font="type.strong" flex=1
+          if studio != ""
+            button class=WorkButton press=openStudio aria-label="Open Studio" testId="open-studio"
+              text "Studio"
           button class=WorkButton press=settings aria-label="Account and settings" width=40 height=40 padding=0 testId="work-settings"
             image "symbol:settings" font-size=18 aria-hidden=true
         column gap=4 padding="0 7px"
           row align-items="center" gap=7 flex-wrap="wrap"
             text org font="type.strong" overflow-wrap="anywhere"
-            text (practice ? "Practice" : "Connected") font="type.meta" color=(practice ? "ink.amber" : "ink.emerald")
-          text `${environment} · ${role}` font="type.meta" color="space.caption" overflow-wrap="anywhere"
+            if sample or practice
+              text (sample ? "Local sample" : "Practice") font="type.meta" color="ink.amber"
+          text account font="type.meta" color="space.caption" overflow-wrap="anywhere"
         column gap=6
           @media (max-width: 819px)
             flex-direction="row" flex-wrap="wrap"
@@ -210,15 +218,21 @@ component WorkSpace
           @media (max-width: 819px)
             display="none"
           image "symbol:person" font-size=15 aria-hidden=true
-          text account font="type.row" overflow-wrap="anywhere"
+          text "Account and settings" font="type.row" overflow-wrap="anywhere"
       column background-color="surface.island" flex=1 min-width=0 min-height=0 margin="8px 8px 8px 0" border-radius="radius.island" box-shadow="shadow.island" overflow="hidden"
         @media (max-width: 819px)
           margin=0 border-radius=0
         match first(apps.filter(a => a.id == page))
           case none
             column class=WorkCanvas
-              text "Page unavailable" font="type.stat" role="heading" aria-level=1
-              text "Choose an available app or check your workspace permissions." font="type.row" color="ink.muted"
+              if apps.length == 0
+                text "No apps available here" font="type.stat" role="heading" aria-level=1
+                text "Choose another workspace or ask for access to an app." font="type.row" color="ink.muted"
+                button class=WorkButton press=settings align-self="flex-start"
+                  text "Switch workspace"
+              else
+                text "Page unavailable" font="type.stat" role="heading" aria-level=1
+                text "Choose an available app or check your workspace permissions." font="type.row" color="ink.muted"
           case some(app)
             WorkBoard(app=app, pin=pin, selected=selected, practice=practice, visit=visit, returnToList=returnToList)
 
@@ -293,9 +307,10 @@ component WorkBoard
   action typeSearch(value: string)
     query = value
   action search
-    last = ""
-    term = query.trim()
-    start = 0
+    if query.trim().length <= 200
+      last = ""
+      term = query.trim()
+      start = 0
   action clearFilters
     last = ""
     query = ""
@@ -384,8 +399,10 @@ component WorkBoard
                   text (board.incomplete ? "All records" : `All records · ${board.all}`)
                 row flex=1 min-width=206 align-items="center" gap=8
                   input class=WorkInput value=query input=typeSearch submit=search flex=1 placeholder="Name, reference or status" aria-label="Search records" testId="work-search"
-                  button class=WorkButton press=search
+                  button class=WorkButton press=search disabled=(query.trim().length > 200)
                     text "Search"
+              if query.trim().length > 200
+                text "Use up to 200 characters to search." role="alert" font="type.row" color="ink.rose"
               for selectedMetric in board.metrics.filter(m => m.id == filter) key=selectedMetric.id
                 text (board.count == 1 ? selectedMetric.label + " · 1 record" : `${selectedMetric.label} · ${board.count} records`) role="status" font="type.strong"
               if term != ""

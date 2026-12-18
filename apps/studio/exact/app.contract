@@ -9,7 +9,8 @@ routes nav
   tab operations "/"
     order "/orders/:id"
     work "/operations/:page"
-    workDetail "/operations/:page/records/:id"
+    installedApp "/apps/:page"
+    workDetail "/apps/:page/records/:id"
     dashboard "/dashboards/:id"
   tab studio "/studio"
     studioPage "/studio/:page"
@@ -219,7 +220,8 @@ keyframes sweep
 shape Profile
   operations: bool
   workPin: string
-  role: string
+  sample: bool
+  accountUrl: string
   environment: string
   practice: bool
   workHome: string
@@ -362,12 +364,12 @@ component App
     nav = push(nav, path("order", id))
   action closeOrder
     nav = back(nav)
-  derive installedPage = top(nav).name == "work" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
+  derive installedPage = top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
   derive installedRecord = top(nav).name == "workDetail" ? top(nav).params.id : ""
   action visitWork(page: string, id: string)
-    follow(id == "" ? path("work", page) : path("workDetail", page, id))
+    follow(id == "" ? path("installedApp", page) : path("workDetail", page, id))
   action workList(page: string)
-    nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("work", page))
+    nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
   derive agentReady = current(identity) and !identity.signedOut and !identity.operations and !changing and !preferencesOpen and current(c)
   derive agentPreview = agentReady and watchingDashboards and current(previews)
   derive exploring = !identity.operations and nav.tab == "studio" and data == "@route.ontology" and current(identity) and !identity.signedOut and !changing
@@ -433,7 +435,7 @@ component App
           button class=PillAction press=restartSession
             text "Try again"
       else if identity.signedOut
-        Login(localCode=identity.operations)
+        AccountEntry(sample=identity.sample, url=identity.accountUrl)
       else if changing
         column flex=1 align-items="center" justify-content="center" gap=12 background-color="surface.island"
           if failed(changed)
@@ -443,9 +445,9 @@ component App
           else
             text t("Loading…") font="type.row"
       else if identity.operations and identity.org == ""
-        WorkspacePicker(pin=identity.pin, account=identity.email, choose=switchAccount)
+        WorkspacePicker(pin=identity.pin, account=identity.name, sample=identity.sample, choose=switchAccount)
       else if identity.operations
-        WorkSpace(apps=identity.workApps, tint=tint, pin=identity.workPin, org=identity.org, account=identity.name, role=identity.role, environment=identity.environment, practice=identity.practice, page=installedPage, selected=installedRecord, settings=openPreferences, visit=visitWork, returnToList=workList)
+        WorkSpace(apps=identity.workApps, tint=tint, pin=identity.workPin, org=identity.org, account=identity.name, studio=identity.accountUrl, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, settings=openPreferences, visit=visitWork, returnToList=workList)
       else
         column flex=1 min-height=0 position="relative" display=(switching ? "none" : "flex")
           for t in nav.tabs key=t.name
@@ -603,9 +605,11 @@ component Preferences
             image "symbol:person" font-size=22 color="ink.violet" aria-hidden=true
           column flex=1 gap=4 min-width=0
             text (unavailable ? t("Account unavailable") : profile.name == "" ? t("Local preview") : profile.name) font="type.strong" overflow-wrap="anywhere"
-            text (unavailable ? t("Check your connection or sign in again.") : profile.email == "" ? t("Local sample · No signed-in account") : profile.email) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            text (unavailable ? t("Check your connection or sign in again.") : profile.sample or profile.email == "" ? t("Local sample · No signed-in account") : profile.email) font="type.row" color="ink.muted" overflow-wrap="anywhere"
         if profile.pin != ""
           column gap=6
+            if !profile.sample and profile.environment != ""
+              text `Environment · ${profile.environment}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             text t("Workspaces") font="type.meta" color="ink.muted"
             if pending(options)
               text t("Loading…") font="type.row"
@@ -616,8 +620,8 @@ component Preferences
                 button class=SettingChoice press=updateSession(profile.pin, option.id) disabled=option.active aria-current=(option.active ? "true" : "false") background-color=(option.active ? "surface.well" : "transparent") flex="none" height=40
                   image "symbol:layers" font-size=16 color="ink.violet" aria-hidden=true
                   text option.name font="type.row" flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap" text-align="start"
-                  if profile.operations
-                    text (option.practice ? "Practice" : "Connected") font="type.meta" color="ink.muted"
+                  if profile.sample
+                    text (option.practice ? "Practice" : "Empty sample") font="type.meta" color="ink.muted"
                   if option.active
                     image "symbol:checkmark" font-size=16 color="ink.violet" aria-hidden=true
         column gap=12
@@ -643,7 +647,12 @@ component Preferences
             for tag in ["@panel.language.options"] key=tag
               button class=SettingChoice press=useLanguage(tag) aria-pressed=(language.lang == tag) testId=`language-${tag}` background-color=(language.lang == tag ? "surface.island" : "transparent") box-shadow=(language.lang == tag ? "shadow.control" : "none")
                 text "@panel.language.label" font="type.row"
-        if profile.pin != ""
+        if profile.sample and profile.pin != ""
+          button class=PillAction press=updateSession(profile.pin, "") align-self="flex-start"
+            text "Change sample person"
+        else if profile.pin != ""
+          if profile.accountUrl != ""
+            text "Signing out ends your Norn session across this browser." font="type.meta" color="ink.muted"
           if confirming
             column gap=10
               text t("Sign out to use another account?") font="type.row"
@@ -912,55 +921,57 @@ component OrderRows
 shape ActionResult
   status: string
 
-component Login
+component AccountEntry
   props
-    localCode: bool
-  state email = ""
-  state code = ""
-  state step = false
-  state waiting = false
-  mutation login as shape ActionResult
-  derive outcome = match login { case some(r) => r.status, case none => "" }
-  action editEmail(value: string)
-    email = value
-  action editCode(value: string)
-    code = value
-  action submit
-    if !pending(login)
-      waiting = true
-      send login = signIn(email, step ? code : "")
-  action advance
-    step = true
-    waiting = false
-    code = ""
-  action reset
-    waiting = false
-    step = false
-    code = ""
-  action enter
+    sample: bool
+    url: string
+  mutation started as shape SessionResult
+  action choose(id: string)
+    if sample and !pending(started)
+      send started = trySample(id)
+  action signInHere
+    if !sample and url != ""
+      openURL(url)
+  action resume
     reload()
-  task nextStep when waiting and !pending(login) and outcome == "sent"
-    after(1, advance)
-  task welcome when waiting and !pending(login) and outcome == "confirmed"
-    after(1, enter)
+  derive ready = match started { case some(result) => result.confirmed, case none => false }
+  task enter when ready and !pending(started) and !failed(started)
+    after(1, resume)
   view
-    column flex=1 align-items="center" justify-content="center" background-color="space.operations"
-      column class=Island width=392 max-width="95%" gap=20 padding=32
-        image "assets/norn.png" height=36 width=36 aria-hidden=true
-        text "Sign in to Norn" font="type.stat" role="heading" aria-level=1
-        if !step
-          text (localCode ? "Enter the email for your local workspace. Your sign-in code will appear in the terminal." : "Use your invited work email.") font="type.row" color="ink.muted"
-          input value=email input=editEmail placeholder="name@company.com" aria-label="Work email" disabled=pending(login) font="type.row" color="ink.primary" background-color="surface.island" border-radius=12 border-width=1 border-color="line.input" border-style="solid" padding=12
-        else
-          text (localCode ? "Enter the six-digit code from the terminal running Norn." : `Enter the six-digit code sent to ${email}.`) font="type.row" color="ink.muted"
-          input value=code input=editCode placeholder="Six-digit code" aria-label="Verification code" disabled=pending(login) font="type.row" color="ink.primary" background-color="surface.island" border-radius=12 border-width=1 border-color="line.input" border-style="solid" padding=12
-        button class=PrimaryAction align-self="stretch" press=submit disabled=(pending(login) or email == "" or (step and code == "")) testId="sign-in"
-          text (pending(login) ? "Please wait…" : step ? "Sign in" : "Send code")
-        if waiting and !pending(login) and (failed(login) or (outcome != "sent" and outcome != "confirmed"))
-          text (outcome == "limited" ? "Wait a moment before trying again." : step ? "Couldn’t confirm sign-in. Check your code or request a new one." : "Check the email address and try again.") role="alert" font="type.row" color="ink.rose"
-        if step
-          button class=PillAction press=reset disabled=pending(login)
-            text "Change email or resend"
+    scroll flex=1 min-height=0 background-color="space.operations"
+      column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
+        column class=Island width=518 max-width="100%" gap=20 padding=28 box-sizing="border-box" flex-shrink=0
+          @media (max-width: 499px)
+            padding=18 gap=16
+          row align-items="center" gap=12
+            image "assets/norn.png" height=32 width=32 aria-hidden=true
+            text (sample ? "Norn Work" : "Norn") font="type.strong" flex=1
+            if sample
+              text "Local sample" font="type.meta" color="ink.muted"
+          if sample
+            column gap=8
+              text "Choose a sample person" font="type.stat" role="heading" aria-level=1
+              text "Switch people in Settings or open a private window for a second person. Use sample records only." font="type.row" color="ink.muted"
+            column gap=10
+              button class=PillAction height="auto" padding=16 border-radius=14 align-self="stretch" justify-content="space-between" press=choose("sam") disabled=pending(started) testId="sample-sam"
+                column align-items="flex-start" gap=5
+                  text "Sam" font="type.strong"
+                  text "Collect payments and count cash" font="type.row" color="ink.muted" text-align="start"
+                image "symbol:forward-chevron" font-size=15 aria-hidden=true
+              button class=PillAction height="auto" padding=16 border-radius=14 align-self="stretch" justify-content="space-between" press=choose("kim") disabled=pending(started) testId="sample-kim"
+                column align-items="flex-start" gap=5
+                  text "Kim" font="type.strong"
+                  text "Review payments and close tills" font="type.row" color="ink.muted" text-align="start"
+                image "symbol:forward-chevron" font-size=15 aria-hidden=true
+            if failed(started)
+              text "Couldn’t open the sample. Try again." font="type.row" color="ink.rose" role="alert"
+          else
+            text "Continue with your Norn account" font="type.stat" role="heading" aria-level=1
+            text "Open Norn to sign in, then come back here to resume your work." font="type.row" color="ink.muted"
+            button class=PrimaryAction press=signInHere align-self="stretch" testId="open-norn"
+              text "Open Norn"
+            button class=PillAction press=resume testId="resume-work"
+              text "I’ve signed in"
 
 component CashDesk
   state drawer = ""
@@ -3492,7 +3503,7 @@ component LocalComposer
             view display="none"
           case some(saved)
             text `Added ${saved.title}` font="type.strong" color="ink.emerald"
-            text "Open Operations → Dashboards to try it. Save the page there to keep it." font="type.row"
+            text "Open Work → Dashboards to try it. Save the page there to keep it." font="type.row"
 
 component DashboardDraft
   props

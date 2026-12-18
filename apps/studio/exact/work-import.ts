@@ -39,6 +39,7 @@ export async function importData(send: Send, adapters: readonly WorkAdapter[], p
       const key = await identity(work,command)
       started = true
       const answer = await installedAction(work.request, command.action, command.ids, command.input, key)
+        .catch(() => ({ kind: "unknown" as const }))
       if (answer.kind === "committed") {
         entry.status = "Recorded"
         entry.reason = "Receipt " + answer.receipt.slice(7,19)

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { delimiter, dirname, join, relative, resolve, sep } from "node:path"
 import { runOperationsHost, type OperationsHostUser } from "./operations-host.ts"
 import { openReleases } from "./operations-release.ts"
@@ -12,15 +12,15 @@ const dir = join(root,"definitions")
 const assets = join(root,"web")
 const print = (value: unknown) => console.log(JSON.stringify(value,null,2))
 const usage = [
-  "bun operations.js verify",
-  "bun operations.js demo DATA",
-  "bun operations.js serve DATA",
-  "bun operations.js inspect DATA",
-  "bun operations.js preview DATA APP FILE",
-  "bun operations.js publish DATA APP FILE DIGEST REVISION HASH",
-  "bun operations.js history DATA",
-  "bun operations.js preview-rollback DATA REVISION",
-  "bun operations.js rollback DATA REVISION DIGEST CURRENT_REVISION HASH",
+  "bun work.js verify",
+  "bun work.js demo DATA",
+  "bun work.js serve DATA",
+  "bun work.js inspect DATA",
+  "bun work.js preview DATA APP FILE",
+  "bun work.js publish DATA APP FILE DIGEST REVISION HASH",
+  "bun work.js history DATA",
+  "bun work.js preview-rollback DATA REVISION",
+  "bun work.js rollback DATA REVISION DIGEST CURRENT_REVISION HASH",
 ].join("\n")
 
 type WorkspaceSpec = { id: string; name: string; environmentId: string; practice: boolean; apps: string[] }
@@ -32,11 +32,11 @@ function sample(): Config {
     ["kim","Kim",["reviewer","supervisor"]],
   ]
   return {
-    users: members.map(([id,name,roles]) => ({ id, name, email: id + "@example.org",
+    users: members.map(([id,name,roles]) => ({ id, name,
       workspaceRoles: { practice: roles, connected: roles } })),
     workspaces: [
       { id: "practice", name: "Beacon Foods", environmentId: "local", practice: true, apps: adapters.map(a => a.id) },
-      { id: "connected", name: "My workspace", environmentId: "local", practice: false, apps: adapters.map(a => a.id) },
+      { id: "connected", name: "Empty sample", environmentId: "local", practice: false, apps: adapters.map(a => a.id) },
     ],
   }
 }
@@ -102,6 +102,8 @@ async function main([command, data, ...args]: string[]) {
     }
     return print(release)
   }
+  if (command === "demo" && release.origin) throw Error("A Studio installation cannot run sample accounts")
+  if (command === "serve" && !release.origin) throw Error("Build with EXACT_STUDIO_ORIGIN to serve Work under Studio")
   const home = resolve(data!)
   if (home === root || !relative(root,home).startsWith(".." + sep) || home === dirname(home))
     throw Error("Choose a private data directory outside the package")
@@ -112,9 +114,16 @@ async function main([command, data, ...args]: string[]) {
   if (realpathSync(home) !== home || !lstatSync(home).isDirectory() || (lstatSync(home).mode & 0o077))
     throw Error("Use a private directory with mode 0700 and no symbolic links")
   const configuration = join(home,"workspaces.json")
-  if (command === "demo" && !existsSync(configuration)) {
-    writeFileSync(configuration,JSON.stringify(sample(),null,2) + "\n",{ mode: 0o600, flag: "wx" })
-    chmodSync(configuration,0o600)
+  if (command === "demo") {
+    const expected = JSON.stringify(sample(),null,2) + "\n"
+    if (!existsSync(configuration)) {
+      if (readdirSync(home).length) throw Error("Use an empty directory for the sample")
+      writeFileSync(configuration,expected,{ mode: 0o600, flag: "wx" })
+      chmodSync(configuration,0o600)
+    }
+    const stat = lstatSync(configuration)
+    if (!stat.isFile() || stat.size !== Buffer.byteLength(expected) || readFileSync(configuration,"utf8") !== expected)
+      throw Error("Sample accounts are available only in the original sample workspace")
   }
   const { users,workspaces } = checkedConfig(configuration)
   const releases = openReleases(home,dir,adapters)
@@ -129,16 +138,16 @@ async function main([command, data, ...args]: string[]) {
       workspaces: workspaces.map(({id,apps,environmentId,practice}) => ({id,apps,environmentId,practice})) })
     const host = await runOperationsHost({
       home,assets,binary,users,workspaces,revision: releases.revision,
+      identity: release.origin ? { kind:"studio", origin:release.origin } : { kind:"sample" },
       pages: workspaceId => {
         const workspace = workspaces.find(w => w.id === workspaceId)
         const pages = releases.pages()
         return adapters.filter(a => workspace?.apps.includes(a.id)).map(a => pages.find(p => p.id === a.id)!)
       },
-      onOtp: ({email,code}) => console.error("Sign-in code for " + email + " · " + code + " · expires in five minutes"),
     })
-    console.log("Norn Operations · " + host.url + " · revision " + host.revision)
-    console.log("Sign-in codes appear in this terminal. Keep it private.")
-    if (command === "demo") console.log("Use sam@example.org for collection and counting. Use kim@example.org in a private window for review.")
+    console.log("Norn Work · " + (release.origin ? release.origin + "/work/" : host.url) + " · revision " + host.revision)
+    if (release.origin) console.log("Forward /work/ to " + host.url + " with the original host and path.")
+    else console.log("Local sample only. Choose Sam for collection and counting, or Kim for review.")
     const stopped = Promise.withResolvers<void>()
     for (const signal of ["SIGINT","SIGTERM"] as const) process.once(signal, () => stopped.resolve())
     await stopped.promise
@@ -147,6 +156,6 @@ async function main([command, data, ...args]: string[]) {
 }
 
 main(process.argv.slice(2)).catch(error => {
-  console.error(error instanceof Error ? error.message : "Could not start Operations")
+  console.error(error instanceof Error ? error.message : "Could not start Work")
   process.exitCode = 1
 })

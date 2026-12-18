@@ -301,10 +301,10 @@ async function checkPreview(url: string) {
       top: button.getBoundingClientRect().top, label: button.getAttribute("aria-label"),
       current: button.getAttribute("aria-current") === "true", text: button.textContent?.trim(),
     })))
-    assert.deepEqual(row.map(item => item.label), ["Operations", "Studio", "All spaces"])
+    assert.deepEqual(row.map(item => item.label), ["Work", "Studio", "All spaces"])
     assert.equal(new Set(row.map(item => item.top)).size, 1)
     assert.equal(row.every(item => !item.text), true)
-    assert.deepEqual(row.filter(item => item.current).map(item => item.label), ["Operations"])
+    assert.deepEqual(row.filter(item => item.current).map(item => item.label), ["Work"])
     await button("All spaces").click()
     const filterSpaces = page.getByPlaceholder("Find a space").filter({ visible: true })
     const searchShell = page.getByTestId("search-shell-operations")
@@ -620,7 +620,7 @@ async function checkPreview(url: string) {
     await button("Run checks").click()
     await text("0 of 4 fields held").waitFor()
     await capture("checks")
-    await button("Operations").click()
+    await button("Work").click()
     await button("Open Dashboards").click()
     try {
       await page.getByTestId("loading-rows").waitFor()

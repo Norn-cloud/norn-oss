@@ -101,6 +101,7 @@ export const E = {
   isSome: <V>(value: Expr<V | null>): Expr<boolean> => expr("isSome", value),
   orElse: <V>(value: Expr<V | null>, fallback: Operand<V>): Expr<V> => expr("orElse", value, fallback),
   len: (value: Expr<string | ReadonlyArray<unknown>>): Expr<number> => expr("len", value),
+  trim: (value: Expr<string>): Expr<string> => expr("trim", value),
   if: <V>(cond: Operand<boolean>, then: Operand<V>, otherwise: Operand<V>): Expr<V> => expr("if", cond, then, otherwise),
   dateAddMonths: (date: Operand<CalendarDate>, months: Operand<number>, mode: "clamp" | "reject"): Expr<CalendarDate> =>
     expr("dateAddMonths", date, months, mode),

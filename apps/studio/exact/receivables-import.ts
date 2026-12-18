@@ -57,6 +57,8 @@ export async function planReceivables(context: WorkContext, source: string, samp
   }
   const lines = source.replace(/^\ufeff/,"").trimEnd().split(/\r?\n/)
   if (lines[0] !== csvHeader || lines.length < 2 || lines.length > 251) throw Error("Invalid CSV")
+  if (lines.some(line => line.includes("\r") || line.split('"').length % 2 === 0))
+    throw Error("Use one line per record and close every quotation mark.")
   const [orders, reports, credits, statements] = await Promise.all([
     context.read("receivables.Receivable"), collector ? context.read("receivables.BuyerReport") : [],
     context.read("receivables.BankCredit"), context.read("receivables.CreditSource"),
@@ -128,6 +130,7 @@ export async function planReceivables(context: WorkContext, source: string, samp
       if (existing) {
         if (existing.values.digest !== input.digest) throw Error("This statement version has different data. Use a new version for a correction.")
         duplicate()
+        continue
       } else if (seen.has(key)) throw Error("Import only one version of a statement entry at a time.")
       else if (source) {
         const previous = byCredit.get(String(source.values.current_credit_code))
