@@ -150,13 +150,7 @@ pub(super) fn projection_path(
     path: &DimensionPath,
     catalog: &EffectiveCatalog,
 ) -> Result<(bool, bool), Vec<Diagnostic>> {
-    let mut checker = Checker {
-        catalog,
-        metrics: BTreeMap::new(),
-        signatures: BTreeMap::new(),
-        active: BTreeSet::new(),
-        out: Vec::new(),
-    };
+    let mut checker = Checker::new(catalog);
     let resolved = checker.path(root, path, "/path");
     let result = resolved.map(|p| (p.is_fan_out(), p.properties.iter().all(|p| is_time(p))));
     result.ok_or(checker.out)
@@ -187,13 +181,7 @@ pub(super) fn check_metrics(
 }
 
 fn check_bound_metrics(metrics: &[BoundMetric], catalog: &EffectiveCatalog) -> Vec<Diagnostic> {
-    let mut checker = Checker {
-        catalog,
-        metrics: BTreeMap::new(),
-        signatures: BTreeMap::new(),
-        active: BTreeSet::new(),
-        out: Vec::new(),
-    };
+    let mut checker = Checker::new(catalog);
     for metric in metrics {
         let index = metric.source_index;
         let at = format!("/metrics/{index}");
@@ -226,10 +214,6 @@ fn valid_name(name: &str) -> bool {
     })
 }
 
-fn currency_code(code: &str) -> bool {
-    code.len() == 3 && code.bytes().all(|c| c.is_ascii_uppercase())
-}
-
 const fn is_time(property: &EffectiveProperty) -> bool {
     matches!(
         property.kind,
@@ -246,6 +230,32 @@ const fn is_numeric(property: &EffectiveProperty) -> bool {
 
 fn is_iso_currency(property: &EffectiveProperty) -> bool {
     matches!(&property.kind, EffectiveKind::Registry(name) if name.as_str() == "iso4217.currency_code")
+}
+
+fn currency_property(property: &EffectiveProperty) -> bool {
+    is_iso_currency(property)
+        || matches!(
+            &property.kind, EffectiveKind::Base(PropertyType::Enum {values})
+                if !values.is_empty() && values.iter().all(|v| norn_ir::is_currency_code(&v.value))
+        )
+}
+
+pub(crate) fn valid_currency_source(
+    catalog: &EffectiveCatalog,
+    root: &str,
+    source: &DimensionPath,
+) -> bool {
+    Checker::new(catalog)
+        .path(root, source, "/currencySource")
+        .is_some_and(|path| {
+            !path.partial
+                && !path.is_fan_out()
+                && !path.properties.is_empty()
+                && path
+                    .properties
+                    .iter()
+                    .all(|p| !p.nullable && currency_property(p))
+        })
 }
 
 fn is_scalar(property: &EffectiveProperty) -> bool {
@@ -319,6 +329,16 @@ fn check_predicate_literal(
 }
 
 impl<'a> Checker<'a> {
+    fn new(catalog: &'a EffectiveCatalog) -> Self {
+        Self {
+            catalog,
+            metrics: BTreeMap::new(),
+            signatures: BTreeMap::new(),
+            active: BTreeSet::new(),
+            out: Vec::new(),
+        }
+    }
+
     fn reject(&mut self, code: &str, at: &str) {
         let message = crate::codes::lookup(code).map_or(code, |entry| entry.message);
         let at = if at.starts_with("/metrics/") {
@@ -752,30 +772,12 @@ impl<'a> Checker<'a> {
         let mut singleton = None;
         let mut nullable = false;
         for property in &path.properties {
-            let valid = match &property.kind {
-                EffectiveKind::Registry(_) => is_iso_currency(property),
-                EffectiveKind::Base(PropertyType::Enum { values }) => {
-                    if let [value] = values.as_slice() {
-                        singleton = Some(value.value.clone());
-                    }
-                    !values.is_empty() && values.iter().all(|v| currency_code(&v.value))
-                }
-                EffectiveKind::Base(
-                    PropertyType::Text { .. }
-                    | PropertyType::Integer { .. }
-                    | PropertyType::Decimal { .. }
-                    | PropertyType::Boolean {}
-                    | PropertyType::Timestamp { .. }
-                    | PropertyType::Date {}
-                    | PropertyType::Duration {}
-                    | PropertyType::Record { .. }
-                    | PropertyType::JsonExt { .. }
-                    | PropertyType::DecimalBinding { .. }
-                    | PropertyType::Ref { .. },
-                )
-                | EffectiveKind::Unresolved => false,
-            };
-            if !valid || path.multiplicity.is_fan_out() {
+            if let EffectiveKind::Base(PropertyType::Enum { values }) = &property.kind
+                && let [value] = values.as_slice()
+            {
+                singleton = Some(value.value.clone());
+            }
+            if !currency_property(property) || path.multiplicity.is_fan_out() {
                 self.reject(codes::INVALID_CURRENCY, at);
             }
             nullable |= property.nullable;
@@ -784,7 +786,7 @@ impl<'a> Checker<'a> {
             if nullable {
                 self.reject(codes::INVALID_CURRENCY, at);
             }
-            if !currency_code(&conversion.target) {
+            if !norn_ir::is_currency_code(&conversion.target) {
                 self.reject(
                     codes::INVALID_CONVERSION,
                     &format!("{at}/conversion/target"),
@@ -833,7 +835,7 @@ impl<'a> Checker<'a> {
             let nullable = path.partial || property.nullable;
             let literal = if is_iso_currency(property) {
                 match &filter.value {
-                    RuntimeValue::String(code) => currency_code(code),
+                    RuntimeValue::String(code) => norn_ir::is_currency_code(code),
                     RuntimeValue::Null => nullable,
                     RuntimeValue::Bool(_)
                     | RuntimeValue::Number(_)

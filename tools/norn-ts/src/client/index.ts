@@ -1,6 +1,7 @@
 import { Data, Effect, Option, Result } from "effect"
 import { type CalendarDate, type Decimal, type ObjectId, mint } from "../v2/brand.ts"
 import type { Consumption } from "../v2/define.ts"
+import { currencies } from "./currencies.ts"
 import {
   type ActionHookState,
   type ActionRef,
@@ -101,6 +102,7 @@ export function decodeField(schema: FieldSchema, value: unknown, pointer = ""): 
     case "date":
       return typeof value === "string" && parseDate(value) !== null ? pass(value) : fail(pointer, "a YYYY-MM-DD date")
     case "currency":
+      return typeof value === "string" && currencies.has(value) ? pass(value) : fail(pointer, "a registered currency code")
     case "instant":
     case "duration":
       return typeof value === "string" ? pass(value) : fail(pointer, `a ${schema.kind}`)

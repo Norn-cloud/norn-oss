@@ -30,6 +30,7 @@
     "fixtures/authoring_v2/business_treasury/generated/norn.ts",
     "fixtures/authoring_v2/commerce/commerce.ts",
     "fixtures/authoring_v2/commerce/generated/norn.ts",
+    "fixtures/authoring_v2/domain_examples/objects.d.ts",
     "fixtures/authoring_v2/domain_examples/review.ts",
     "fixtures/authoring_v2/domain_examples/store.ts",
     "fixtures/authoring_v2/domain_examples/submission.ts",

@@ -57,6 +57,14 @@ for example `{ system: "ucum", code: "g" }`. The scale, rounding and unit
 must match the registry definition. Check against the same `--foundation`
 or `--base` catalog used by the host.
 
+## Compare a code with a fixed set of choices
+
+`ctx.target.code !== ctx.input.code` compares a text field with an enum input
+exactly, including case and whitespace. Either order works with equality,
+inequality, `E.eq` and `E.ne`. The comparison preserves each operand's type.
+The compiler rejects ordering between these types and writes that assign
+one type directly to the other.
+
 ## Link an owned line to its document
 
 Declare `links: { document: T.link("billing.Invoice", "one") }` on the line and
@@ -70,6 +78,40 @@ cascade deletion. Rows without a required link retain their existing behavior.
 Recompile the row actions when adding the link. Existing rows without a matching
 backlink require migration before replacement. Declare the document and line
 interfaces separately when their currency, amount and total contracts apply.
+
+## Declare the currency of an amount
+
+For a line amount or document total, put the currency path and aggregation
+rule on the property. Both fields below belong to the same object.
+
+```ts
+properties: {
+  currency: T.enum(["EGP"]),
+  amount: T.decimal({
+    scale: 2, lo: "0.00", hi: "10000.00",
+    currencySource: { property: "currency" },
+    additivity: { kind: "additive" },
+  }),
+}
+```
+
+Use `T.currency()` for the full set of codes in the published
+`iso4217.currency_code` registry. Use a smaller enum such as
+`T.enum(["EGP", "USD"])` when the application only accepts those currencies.
+For a multi-currency document, check the currency of every line before adding
+amounts. A currency path alone does not enforce equality or convert values.
+
+A linked source such as `{ links: ["document"], property: "currency" }` must
+resolve to one required currency field. A fixed unit and a currency source
+are mutually exclusive. An additive amount can be summed within each currency.
+Use `semi_additive` for snapshots and `non_additive` for values that require
+a separate weighting calculation. Omitting additivity gives a plain decimal
+no aggregation permission.
+
+For `canon.LineItem` and `canon.ItemizedDocument`, declare the currency locally on
+each object. The metadata describes the amounts. To refuse an incorrect total,
+compare the proposed total to an explicit fold of the submitted lines in the
+action. See the [invoice fixture](../norn-cli/tests/fixtures/monetary_rows.ts.txt).
 
 ## Review a connector observation
 

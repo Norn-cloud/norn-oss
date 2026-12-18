@@ -48,8 +48,8 @@ pub use self::model::{
     AbacDecl, AbacRuleDecl, AccessDecl, ActionDecl, CollaborativeDecl, CommandDecl, CompiledV2Rule,
     DistinctFromDecl, DomainDecl, GuardDecl, LedgerDecl, LexiconDecl, LexiconLayer, LifecycleDecl,
     LinkDecl, LinkWriteDecl, MakerCheckerDecl, NamingSeriesDecl, NoOverlapDecl, ObjectDecl,
-    OwnedRowsDecl, OwnedRowsWriteDecl, PropertyDecl, ReceiptDecl, RefusalDecl, SettingDecl,
-    TimerDecl, TransferDecl, WriteDecl,
+    OwnedRowsDecl, OwnedRowsWriteDecl, PropertyContract, PropertyDecl, ReceiptDecl, RefusalDecl,
+    SettingDecl, TimerDecl, TransferDecl, WriteDecl,
 };
 use self::syntax::{Builder, Exports, Scope};
 

@@ -2,6 +2,8 @@ import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { capacitySchedules, type CapacityGoal, type RowCount, viewQuery, type FetchLike, type Masked, acceptReview, actionCaller, confirmedFacts, historyFor, createHttpTransport, createNornClient, decodeField, isMasked, objectDecoder, objectIdOf, parseDecimal, reviewEvidence } from "../src/client/index.ts"
 import type { Decimal, ObjectId } from "../src/v2/brand.ts"
+import { currencies } from "../src/client/currencies.ts"
+import { registryCurrencies } from "./registry-currencies.ts"
 import { Arbitrary, Effect, between, checkProperty, literals, matching, oneOf } from "./property.ts"
 interface CountRow { readonly band: "exact" | "major"; readonly variance: Masked<Decimal> }
 interface ReconcileCall { readonly ids: { readonly count: ObjectId<"treasury.CashCount"> }; readonly input: { readonly counted: Decimal } }
@@ -133,6 +135,15 @@ test("review binds confirmation to the exact returned claim and a successful pre
 test("generated bounds apply to inputs and projected values using exact arithmetic", async () => {
   const { client, sent } = host([])
   assert.equal((await client.check(reconcile, call("100.01"))).canRun, false)
+  assert.deepEqual([...currencies], registryCurrencies)
+  const currency = { kind: "currency" } as const
+  const charge = actionCaller("billing.charge", {}, { currency })
+  for (const code of registryCurrencies) assert(decodeField(currency, code).ok, code)
+  for (const code of ["", "ZZZ", "XXX", "XTS", "usd", "USD ", "€", null]) {
+    const rejected = await client.check(charge, { ids: {}, input: { currency: code } })
+    assert(!rejected.canRun && rejected.refusal.code === "norn.input.invalid")
+    assert(!decodeField(currency, code).ok)
+  }
   assert.equal(sent.length, 0)
   const schema = { kind: "decimal", scale: 2, lo: "-0.01", hi: "9007199254740992.01" } as const
   assert(decodeField(schema, schema.hi).ok)
@@ -248,7 +259,7 @@ test("capacity plans re-read governed evidence and preflight only the selected i
   }
   const { sent, client } = host([[200, certificate], [200, certificate], [200, certificate], [200, { ok: true }],
     [200, { ...certificate, snapshotVersion: "12" }]])
-  const action = actionCaller<{ ids: {}; input: { units: number } }, unknown>("demo.staff", {}, { units: { kind: "int", lo: 0, hi: 3 } })
+  const action = actionCaller<{ ids: Record<string, never>; input: { units: number } }, unknown>("demo.staff", {}, { units: { kind: "int", lo: 0, hi: 3 } })
   assert.deepEqual(capacitySchedules(action, "units", [0, 2], [null, 3], 1), [[0, 3], [1, 3]])
   assert.throws(() => capacitySchedules(action, "units", [1, 1, 1, 1, 1, 1], Array(6).fill(null), 1))
   const plan = await client.planCapacity(view, goal)
@@ -324,7 +335,7 @@ test("capacity plans re-read governed evidence and preflight only the selected i
     if (!answer.ok && answer.refusal.code === "decision.refreshing") disconnect()
   })
   changed()
-  await new Promise<void>(resolve => setTimeout(resolve, 0))
+  await new Promise<void>(resolve => { setTimeout(resolve, 0) })
   interrupted()
   assert.equal(feed.sent.length, 1)
 })

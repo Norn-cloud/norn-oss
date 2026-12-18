@@ -308,7 +308,83 @@ pub(crate) fn check_entity_layer_with_markings(
         .into_iter()
         .chain(markings)
         .chain(path_findings)
+        .chain(currency_findings(artifacts, views))
         .collect()
+}
+
+fn currency_findings(artifacts: &[ArtifactEnvelope], views: &ScopedViews<'_>) -> Vec<Diagnostic> {
+    use crate::entity_instance::EffectiveKind;
+    use norn_ir::{JsonValue, PropertyType};
+
+    let mut findings = Vec::new();
+    for artifact in artifacts {
+        let ArtifactPayload::Entity(payload) = &artifact.payload else {
+            continue;
+        };
+        let Some(declared) = payload.0.get("objectType").and_then(JsonValue::as_object) else {
+            continue;
+        };
+        if !payload
+            .0
+            .get("extensions")
+            .and_then(JsonValue::as_object)
+            .is_some_and(|ext| ext.contains_key(crate::v2_ext::EXTENSION_KEY))
+        {
+            continue;
+        }
+        let catalog = views.known(artifact).catalog();
+        let Some(Ok(object)) = catalog.object_type(artifact.artifact_id.as_str()) else {
+            continue;
+        };
+        for field in &object.properties {
+            let EffectiveKind::Base(PropertyType::Decimal {
+                currency_source: Some(source),
+                unit,
+                unit_source,
+                ..
+            }) = &field.kind
+            else {
+                continue;
+            };
+            if unit.is_none()
+                && unit_source.is_empty()
+                && crate::metric_interchange::valid_currency_source(
+                    catalog,
+                    object.name.as_str(),
+                    source,
+                )
+            {
+                continue;
+            }
+            let id = field.id.as_str();
+            let fields = declared
+                .get("properties")
+                .and_then(JsonValue::as_array)
+                .unwrap_or_default();
+            let at = fields
+                .iter()
+                .position(|f| {
+                    f.as_object()
+                        .and_then(|f| f.get("id"))
+                        .and_then(JsonValue::as_str)
+                        == Some(id)
+                })
+                .map_or_else(
+                    || "/payload/objectType/extends".to_owned(),
+                    |i| format!("/payload/objectType/properties/{i}/type/currencySource"),
+                );
+            findings.push(finding(
+                crate::metric_interchange::codes::INVALID_CURRENCY,
+                format!(
+                    "'{}.{id}' requires one non-null currency source without a quantity unit",
+                    object.name.as_str()
+                ),
+                artifact,
+                &at,
+            ));
+        }
+    }
+    findings
 }
 
 pub(crate) fn check_entity_artifacts_using(
