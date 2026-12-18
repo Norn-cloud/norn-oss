@@ -83,7 +83,32 @@ function directory(section: string, rows: Row[]) {
         return row.section === section
     }
   })
-  return { spaces, ...nav, mine, title: selected.label, rows: list }
+  const display = list.map((r) => {
+    const { channel } = r
+    const subtitle = r.done
+      ? mine
+        ? "Sent"
+        : "Proposed"
+      : channel === "IMAGE"
+        ? "Image"
+        : channel === "AUDIO"
+          ? "Audio"
+          : channel === "VIDEO"
+            ? "Video"
+            : channel
+    const tone =
+      channel === "PDF" ? "rose" : channel === "Email" ? "indigo" : channel === "IMAGE" ? "gold" : "emerald"
+    const icon =
+      channel === "Email"
+        ? "symbol:mail"
+        : channel === "Message" || channel === "People"
+          ? "symbol:person"
+          : channel === "PDF"
+            ? "symbol:document"
+            : "symbol:layers"
+    return { ...r, subtitle, tone, icon }
+  })
+  return { spaces, ...nav, mine, title: selected.label, rows: display }
 }
 export const grants = "net.fetch http://127.0.0.1:8793"
 export async function answer(name: string, args: readonly unknown[]) {

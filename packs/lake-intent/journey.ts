@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite"
+import { reviewChoices, reviewSource, type ReviewTone, type ReviewInput } from "../../apps/studio/exact/review.ts"
 import { cell } from "./cell.ts"
 import { message, scope, tasks, transfers } from "./inbox.ts"
 import { inferenceDigest, schema, scopedInbox } from "./adapter/scoped.ts"
@@ -6,7 +7,7 @@ import { eligible, resolver, scopedReader, sha, type Observation } from "./adapt
 import { retain } from "./adapter/review.ts"
 import { suggest, weekends, type Inference } from "./adapter/decide.ts"
 import { submitRequest } from "./requests.ts"
-import { mail, previewBoxes, folder, requester, mentions, phrase, type Mention } from "./display.ts"
+import { mail, previewBoxes, folder, requester, mentions, phrase } from "./display.ts"
 import { mediaSample, type Media } from "./media-samples.ts"
 
 const samples = [
@@ -17,7 +18,7 @@ const samples = [
 ] as const
 const files = { pdf: "Expense receipt", image: "Payment image", audio: "Voice note", video: "Screen recording" }
 type Item = { title: string; channel: string; source: Observation; uri?: string; remote: boolean; media?: Media }
-type Advice = { intent: string; priority: string; team: string; status: string }
+type Advice = { intent: string; priority: string; suggestion: string; team: string; status: string }
 type Plan = Awaited<ReturnType<ReturnType<typeof scopedInbox>["inspect"]>>
 type Option = { id: string; title: string; detail: string; chip: string }
 const choices: Record<string, string> = {
@@ -65,24 +66,16 @@ function calendar(start: string) {
     marked: i === 4 || i === 5,
   }))
 }
-function quotes(source: Observation, anchors: Mention[]) {
-  const used = new Set<string>()
-  return source.segments.flatMap((s, segment) => {
-    if (used.has(s.text)) return []
-    used.add(s.text)
-    const hits = anchors.filter((h) => h.segment === segment)
-    const chunks: { id: string; text: string; field: string }[] = []
-    let pos = 0
-    function push(end: number, field = "") {
-      if (end > pos) chunks.push({ id: String(pos), text: s.text.slice(pos, end), field })
-      pos = end
-    }
-    for (const hit of hits)
-      if (hit.start >= pos) {
-        push(hit.start)
-        push(hit.end, hit.id)
-      }
-    push(s.text.length)
+const tones: Record<string, ReviewTone> = {
+  name: "violet",
+  request: "violet",
+  dates: "indigo",
+  amount: "indigo",
+  site: "emerald",
+  priority: "amber",
+}
+function segments(source: Observation) {
+  return source.segments.map((s) => {
     const locator =
       s.kind === "video"
         ? "Frame at " + s.sampleMs / 1000 + "s"
@@ -99,21 +92,25 @@ function quotes(source: Observation, anchors: Mention[]) {
       s.kind === "image" || s.kind === "pdf"
         ? " · " + Math.round(s.box[0] * 100) + "% from left, " + Math.round(s.box[1] * 100) + "% from top"
         : ""
-    const highlights = hits.map((h) => ({
-      id: h.id,
-      label: h.label,
-      quote: h.quote,
-      span: "Characters " + (h.start + 1) + "–" + h.end,
-    }))
-    const paragraphs = [{ id: "0", chunks: [] as typeof chunks }]
-    for (const chunk of chunks) {
-      chunk.text.split("\n").forEach((text, i) => {
-        if (i) paragraphs.push({ id: String(paragraphs.length), chunks: [] })
-        if (text) paragraphs.at(-1)!.chunks.push({ ...chunk, text })
-      })
-    }
-    return [{ id: String(segment), locator, paragraphs, point, highlights }]
+    return { text: s.text, locator, point }
   })
+}
+
+function documentKind(channel: string): ReviewInput["kind"] {
+  switch (channel) {
+    case "Email":
+      return "email"
+    case "IMAGE":
+      return "image"
+    case "PDF":
+      return "pdf"
+    case "AUDIO":
+      return "audio"
+    case "VIDEO":
+      return "video"
+    default:
+      return "text"
+  }
 }
 
 type Connection = Parameters<Parameters<typeof cell>[0]>
@@ -253,7 +250,6 @@ export async function journey([request, transport, connection]: Connection, run?
         : []
       : plan.options.flatMap((o) => o.hits)
     const fields = mentions(source, anchors)
-    const lines = quotes(source, fields)
     const conflictingSites =
       !wrongSpace &&
       !ambiguous &&
@@ -301,12 +297,41 @@ export async function journey([request, transport, connection]: Connection, run?
     const hints = Object.entries(tasks.intent.choices).flatMap(([key, v]) =>
       v.phrases.map((phrase) => ({ phrase, title: choices[key]! })),
     )
+    const format = documentKind(item.channel)
+    const sourceTitle = {
+      pdf: "PDF · Page 1",
+      image: "Original image",
+      audio: "Voice note",
+      video: "Recording",
+      email: "Original email",
+      text: personal ? "Your message" : "Original message",
+    }[format]
+    const presentation = reviewSource({
+      title: sourceTitle,
+      kind: format,
+      segments: segments(source),
+      fields: fields.map((f) => ({
+        ...f,
+        tone: tones[f.field] ?? "neutral",
+        value: f.field === "request" ? (kind === "leave" ? "Time off" : "Sign-in issue") : f.value,
+      })),
+      sender: ref === "mail" ? { name: mail.from, address: mail.address } : undefined,
+      boxes: previewBoxes(item.media, source, fields),
+      originalPath: mediaPath,
+      preview: item.media?.page ? mediaPath + "/page" : "",
+      stamp:
+        new Date(source.occurredOn).toLocaleString("en-GB", {
+          timeZone: "Africa/Cairo",
+          day: "numeric",
+          month: "short",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        }) + " · Cairo",
+    })
     return {
       hints,
-      original: source.segments
-        .map((s) => s.text)
-        .join(" ")
-        .slice(0, 750),
+      source: presentation,
       ref,
       title: item.title,
       channel: item.channel,
@@ -314,17 +339,15 @@ export async function journey([request, transport, connection]: Connection, run?
       revision: plan.revision,
       prompt,
       note,
-      options,
-      lines,
+      choices: reviewChoices(
+        (kind === "leave" || kind === "help") && options.length
+          ? { kind: "fixed", size: 2 }
+          : { kind: "collection" },
+        options,
+      ),
       personal,
-      fields: fields.map(({ id, label, value, quote }) => ({ id, label, value, quote })),
       hasSite: fields.some((f) => f.field === "site"),
       conflictingSites,
-      mailFrom: ref === "mail" ? mail.from : "",
-      address: ref === "mail" ? mail.address : "",
-      originalPath: mediaPath,
-      preview: item.media?.page ? mediaPath + "/page" : "",
-      boxes: previewBoxes(item.media, source, fields),
       done: result?.text ?? "",
       selected: result?.choice ?? "",
       receipt: result?.receipt ?? "",
@@ -335,15 +358,6 @@ export async function journey([request, transport, connection]: Connection, run?
           ? "Speech transcription"
           : "Direct text",
       time: source.occurredOn.slice(0, 10),
-      stamp:
-        new Date(source.occurredOn).toLocaleString("en-GB", {
-          timeZone: "Africa/Cairo",
-          day: "numeric",
-          month: "short",
-          year: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-        }) + " · Cairo",
     }
   }
   async function change(verb: string, ref: string, pin: string, value: string) {
@@ -378,7 +392,7 @@ export async function journey([request, transport, connection]: Connection, run?
       if (current.revision !== pin) throw Error("Stale")
       const item = await ensure(ref)
       if (verb !== "confirm") throw Error("Unavailable")
-      const option = current.options.find((o) => o.id === value)
+      const option = current.choices.items.find((o) => o.id === value)
       if (!option) throw Error("Choose an option")
       const previous = outcomes.get(ref)
       if (previous) {
@@ -436,7 +450,13 @@ export async function journey([request, transport, connection]: Connection, run?
     const local = suggest(tasks, item.source.segments.map((s) => s.text).join(" "))
     const format = (values: Record<string, { choice: string | null }>, status: string) => {
       const label = (name: string) => choices[values[name]?.choice ?? ""] ?? ""
-      return { intent: label("intent"), priority: label("priority"), team: label("queue"), status }
+      return {
+        intent: label("intent"),
+        priority: label("priority"),
+        suggestion: values.priority?.choice ?? "",
+        team: label("queue"),
+        status,
+      }
     }
     if (!item.remote || !run) return format(local, "local")
     const key = ref + "/" + pin

@@ -1,4 +1,5 @@
-use SpaceRail, Applet, Choice, softColor, tagInk, vizColor from "./registry.contract"
+use SpaceRail, Applet, Choice from "./registry.contract"
+use ReviewReferences, ReviewSearch, ReviewRow, ReviewComposer, ReviewDecision, ReviewSubmit, ReviewMinor, ReviewSource, ReviewChoices, EvidenceMap from "./review.contract"
 
 font "Manrope" = "assets/manrope.woff2"
 font "Geist" = "assets/geist.woff2"
@@ -18,66 +19,21 @@ shape Directory
   pages: Choice[]
   rows: MenuItem[]
 
-shape Field
-  id: string
-  label: string
-  quote: string
-  value: string
-
-shape Box
-  id: string
-  quote: string
-  top: number
-  left: number
-  width: number
-  height: number
-
 shape MenuItem
   section: string
   id: string
   title: string
   channel: string
+  subtitle: string
+  tone: string
+  icon: string
   done: bool
-
-shape Part
-  id: string
-  text: string
-  field: string
-
-shape Highlight
-  id: string
-  label: string
-  quote: string
-  span: string
-
-shape Day
-  id: string
-  day: string
-  value: string
-  marked: bool
-
-shape Line
-  point: string
-  highlights: Highlight[]
-  id: string
-  locator: string
-  paragraphs: Paragraph[]
-
-shape Paragraph
-  id: string
-  chunks: Part[]
-
-shape Option
-  week: Day[]
-  id: string
-  title: string
-  detail: string
-  chip: string
 
 shape Signals
   intent: string
   priority: string
   team: string
+  suggestion: string
   status: string
 
 shape Prompt
@@ -85,25 +41,18 @@ shape Prompt
   title: string
 
 shape Desk
-  original: string
+  source: ReviewSource
   ref: string
   title: string
   channel: string
   kind: string
   revision: string
   personal: bool
-  originalPath: string
-  preview: string
-  fields: Field[]
-  boxes: Box[]
-  mailFrom: string
-  address: string
   hasSite: bool
   conflictingSites: bool
   prompt: string
   note: string
-  options: Option[]
-  lines: Line[]
+  choices: ReviewChoices
   hints: Prompt[]
   done: string
   selected: string
@@ -111,7 +60,6 @@ shape Desk
   button: string
   evidence: string
   time: string
-  stamp: string
 
 shape Reply
   ref: string
@@ -119,38 +67,6 @@ shape Reply
 shape Hint
   label: string
   completion: string
-
-fn fieldId(item: option<Field>): string = match item { case some(f) => f.id, case none => "" }
-fn fieldTone(id: string): string = id == "name" or id == "request" ? "violet" : id == "amount" or id == "dates" ? "indigo" : id == "priority" ? "amber" : "emerald"
-
-style RailItem
-  display="flex" flex-direction="row" gap=12 padding=11 align-items="center" text-align="left"
-  cursor="pointer" border-width=0 border-radius=14 background-color="transparent" color="ink.primary"
-  :hover
-    background-color="rail.wash"
-
-style Primary
-  display="flex" flex-direction="row" padding="10px 19px" justify-content="center" align-items="center"
-  background-color="action.fill" color="action.text" border-radius=24 font="type.strong" box-shadow="shadow.action"
-  cursor="pointer" border-width=0 gap=8
-  :hover
-    opacity=0.86
-
-style Minor
-  display="flex" flex-direction="row" padding="7px 13px" gap=7 align-items="center"
-  background-color="surface.island" color="ink.primary" border-radius=22 font="type.strong" box-shadow="shadow.control"
-  cursor="pointer" border-width=1 border-color="line.border" border-style="solid"
-  :hover
-    background-color="surface.well"
-
-shape Frame
-  x: number
-  y: number
-  width: number
-  height: number
-
-shape Measured
-  frame: option<Frame>
 
 component App
   state section = "all"
@@ -173,16 +89,12 @@ component App
   state lastPersonalPage = "requests"
   state lastPersonalItem = ""
   state marks = true
-  state loaded = ""
-  state broken = ""
   state expandSmall = false
   resource viewport = exactViewport() as shape Viewport
   resource book = queue(section, generation) as shape Directory else empty()
   derive matches = book.rows.filter(r => r.title.toLowerCase().includes(query.trim().toLowerCase()) or r.channel.toLowerCase().includes(query.trim().toLowerCase()))
   derive active = matches.map(r => r.id).includes(focusId) ? focusId : match first(matches) { case some(r) => r.id, case none => "" }
   resource page = desk(active, generation) as shape Desk else empty()
-  derive links = page.fields.filter(f => page.fields.length <= 4 or f.id == highlight)
-  resource sheet = exactGeometry("mapping", "window") as shape Measured
   resource signals = advice(page.ref, page.revision) as shape Signals else empty()
   derive draft = book.mine ? myDraft : workDraft
   resource tip = hint(draft, page.hints) as shape Hint else empty()
@@ -200,9 +112,6 @@ component App
   action openItem(id: string)
     if id != ""
       smallList = false
-    if id != "" and id != active
-      loaded = ""
-      broken = ""
     focusId = id
     choice = ""
     highlight = ""
@@ -243,14 +152,6 @@ component App
       expandSmall = !expandSmall
     else
       narrow = !narrow
-  action shown(path: string)
-    if page.preview == path
-      loaded = path
-      broken = ""
-  action unavailable(path: string, reason: string)
-    if page.preview == path
-      broken = path
-      loaded = ""
   action preferences
     settings = !settings
   action toggleList
@@ -276,13 +177,11 @@ component App
   action completeDraft
     update(draft.trim() + tip.completion)
   action correct
-    update(page.original)
+    update(page.source.original)
     focus("compose-input")
   action details
     trace = !trace
   action retry
-    broken = ""
-    loaded = ""
     generation = generation + 1
     saved = none
     choice = ""
@@ -305,7 +204,7 @@ component App
       trace = false
       send saved = change("compose", book.mine ? "mine" : "ops", "", draft)
   action confirm
-    if !busy and choice != "" and current(page) and page.ref == active
+    if !busy and choice != "" and current(page) and page.ref == active and page.choices.items.filter(o => o.id == choice).length == 1
       writing = false
       send saved = change("confirm", active, page.revision, choice)
   view
@@ -318,14 +217,14 @@ component App
             column flex=1 gap=20 padding=30
               row align-items="center"
                 text "Preferences" flex=1 font="type.stat"
-                button class=Minor press=preferences testId="close-settings"
+                button class=ReviewMinor press=preferences testId="close-settings"
                   text "Done"
               text "Synthetic workspace" font="type.strong"
               text "My desk sends your requests. Operations prepares matches for finance review. Neither can approve a request or post a transfer." color="ink.muted"
               row gap=12
-                button class=Minor press=toggleTheme
+                button class=ReviewMinor press=toggleTheme
                   text (dark ? "Use light theme" : "Use dark theme")
-                button class=Minor press=toggleMarks
+                button class=ReviewMinor press=toggleMarks
                   text (marks ? "Hide highlights" : "Show highlights")
           else
             if listOpen
@@ -333,30 +232,20 @@ component App
                 row align-items="center" padding="0 6px" gap=8
                   text book.title font="type.strong" flex=1
                   text matches.length.toString() color="ink.muted" font="type.meta"
-                row align-items="center" gap=7 padding="0 10px" height=34 border-radius=11 background-color="surface.well"
-                  image "symbol:search" font-size=14 color="ink.muted" aria-hidden=true
-                  input value=query input=find placeholder="Search here" aria-label="Search items" testId="find" flex=1 min-width=0 border-width=0 background-color="transparent" color="ink.primary" font="type.row" disabled=busy
-                  if query != ""
-                    button class=Minor press=find("") padding=3 aria-label="Clear search"
-                      image "symbol:close" font-size=12
+                ReviewSearch(query=query, update=find, label="Search items", placeholder="Search here", tid="find", busy=busy)
                 scroll flex=1 min-height=0
                   column gap=4
                     for item in matches key=item.id
-                      button class=RailItem gap=9 padding="12px 9px" press=showItem(item.id) disabled=busy aria-current=(item.id == active ? "true" : "false") background-color=(item.id == active ? (book.mine ? "viz.emerald.soft" : "viz.indigo.soft") : "transparent") testId=`item-${item.id}`
-                        column width=30 height=32 align-items="center" justify-content="center" border-radius=10 background-color=(item.channel == "PDF" ? "viz.rose.soft" : item.channel == "Email" ? "viz.indigo.soft" : item.channel == "IMAGE" ? "viz.gold.soft" : "viz.emerald.soft")
-                          image (item.channel == "Email" ? "symbol:mail" : item.channel == "Message" or item.channel == "People" ? "symbol:person" : item.channel == "PDF" ? "symbol:document" : "symbol:layers") font-size=16 color=(item.channel == "PDF" ? "ink.rose" : item.channel == "Email" ? "ink.indigo" : item.channel == "IMAGE" ? "ink.gold" : "ink.emerald") aria-hidden=true
-                        column flex=1 min-width=0 gap=2
-                          text item.title font="type.strong" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                          text (item.done ? (book.mine ? "Sent" : "Proposed") : item.channel == "IMAGE" ? "Image" : item.channel == "AUDIO" ? "Audio" : item.channel == "VIDEO" ? "Video" : item.channel) font="type.meta" color=(item.done ? "ink.emerald" : "ink.muted")
+                      ReviewRow(itemId=item.id, title=item.title, subtitle=item.subtitle, icon=item.icon, tone=item.tone, accent=(book.mine ? "emerald" : "indigo"), complete=item.done, active=(item.id == active), select=showItem, busy=busy, tid=`item-${item.id}`)
                 text "Synthetic data" font="type.meta" color="ink.muted" padding="0 8px"
             column flex=1 min-width=0 min-height=0
               if !listOpen and (active == "" or failed(book) or failed(page))
-                button class=Minor press=toggleList align-self="flex-start"
+                button class=ReviewMinor press=toggleList align-self="flex-start"
                   text "Show list"
               if failed(book) or (active != "" and failed(page))
                 column flex=1 justify-content="center" align-items="center" gap=12
                   text "This source is unavailable. Check access and try again."
-                  button class=Minor press=retry
+                  button class=ReviewMinor press=retry
                     text "Try again"
               else if !current(book) or (active != "" and (!current(page) or active != page.ref))
                 column flex=1 justify-content="center" align-items="center"
@@ -364,120 +253,41 @@ component App
               else if active == ""
                 column flex=1 justify-content="center" align-items="center" gap=12
                   text (query != "" ? "No matching items" : section == "pending" ? "You’re all caught up" : book.mine ? "No requests sent yet" : "No matches proposed yet") font="type.stat"
-                  button class=Minor press=go(book.mine ? "requests" : "all") testId="empty-back"
+                  button class=ReviewMinor press=go(book.mine ? "requests" : "all") testId="empty-back"
                     text (book.mine ? "View my requests" : "Back to inbox")
               else
                 scroll flex=1 min-height=0
                   column padding="23px 24px 12px" gap=19
                     row align-items="center" gap=12
-                      button class=Minor press=toggleList gap=5 align-items="center" padding=7 border-radius=10 aria-label=(listOpen ? "Hide list" : "Show list") title=(listOpen ? "Hide list" : "Show list") testId="toggle-list"
+                      button class=ReviewMinor press=toggleList gap=5 align-items="center" padding=7 border-radius=10 aria-label=(listOpen ? "Hide list" : "Show list") title=(listOpen ? "Hide list" : "Show list") testId="toggle-list"
                         image "symbol:list" font-size=15 color="ink.muted" aria-hidden=true
                         if !listOpen
                           text `List · ${matches.length}` font="type.meta"
                       column flex=1 min-width=0 gap=4
                         text (page.channel != "Draft" ? page.title : page.personal ? (page.kind == "leave" ? "Time off request" : page.kind == "help" ? "Sign-in help" : "Personal draft") : "Transfer review") font="type.stat" role="heading" aria-level=1 testId="heading" overflow-wrap="anywhere"
                         text (page.personal ? (page.kind == "leave" ? "My desk · Leave request" : page.kind == "help" ? "My desk · Support request" : "My desk · Draft") : "Operations · Transfer matching") font="type.meta" color="ink.muted"
-                      if page.fields.length > 0
-                        button class=Minor press=toggleMarks aria-pressed=marks testId="marks"
+                      if page.source.fields.filter(f => f.linked).length > 0
+                        button class=ReviewMinor press=toggleMarks aria-pressed=marks testId="marks"
                           text (marks ? "Hide highlights" : "Show highlights") font="type.meta" color="ink.indigo"
-                      button class=Minor press=details testId="source"
+                      button class=ReviewMinor press=details testId="source"
                         text (trace ? "Hide details" : "Details") font="type.meta"
-                    row id="mapping" position="relative" gap=(page.fields.length > 0 ? 39 : 14) flex-wrap="wrap" align-items="stretch"
-                      column flex=1.18 min-width=260 border-radius=16 border-width=1 border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.control" overflow="hidden"
-                        row align-items="center" padding="11px 14px" gap=8 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-                          image (page.mailFrom != "" ? "symbol:mail" : page.preview != "" ? "symbol:document" : "symbol:person") font-size=15 color=(page.channel == "PDF" ? "ink.rose" : "ink.indigo") aria-hidden=true
-                          text (page.preview != "" ? (page.channel == "PDF" ? "PDF · Page 1" : "Original image") : page.mailFrom != "" ? "Original email" : page.channel == "VIDEO" ? "Recording" : page.channel == "AUDIO" ? "Voice note" : page.personal ? "Your message" : "Original message") flex=1 font="type.strong"
-                          if page.originalPath != ""
-                            link href=page.originalPath target="_blank" testId="open-original"
-                              text "Open original ↗" color="ink.indigo" font="type.meta"
-                        if page.preview != ""
-                          column flex=1 justify-content="center" background-color="surface.well" padding=10
-                            column position="relative" width="100%" border-radius=9 overflow="hidden" box-shadow="shadow.control"
-                              if broken == page.preview
-                                column padding=15 gap=12
-                                  text "Preview unavailable" font="type.strong"
-                                  text page.original color="ink.muted"
-                                  button class=Minor press=retry
-                                    text "Retry preview"
-                              else
-                                image page.preview load=shown(page.preview) error=unavailable(page.preview) testId="document" width="100%" object-fit="contain" alt=page.original
-                              if marks and loaded == page.preview
-                                for box in page.boxes key=box.id
-                                  button press=point(box.id) id=`source-${box.id}` testId=`box-${box.id}` aria-label=box.quote aria-pressed=(highlight == box.id) position="absolute" left=`${box.left}%` top=`${box.top}%` width=`${box.width}%` height=`${box.height}%` padding=0 border-radius=4 border-style="solid" border-width=(highlight == box.id ? 2 : 1) border-color=vizColor(fieldTone(box.id)) background-color=softColor(fieldTone(box.id)) opacity=(highlight == "" or highlight == box.id ? 1 : 0.25) cursor="pointer"
-                        else
-                          column padding=16 gap=12
-                            if page.mailFrom != ""
-                              row align-items="center" gap=9
-                                column width=33 height=33 align-items="center" justify-content="center" border-radius=18 background-color="viz.violet.soft"
-                                  text "MH" color="ink.violet" font="type.meta"
-                                column flex=1 min-width=0
-                                  text page.mailFrom font="type.strong"
-                                  text page.address font="type.meta" color="ink.muted"
-                            if page.channel == "AUDIO"
-                              audio src=page.originalPath preload="metadata" controls=true width="100%" testId="audio"
-                            if page.channel == "VIDEO"
-                              video src=page.originalPath controls=true playsinline=true width="100%" height=110 preload="metadata" testId="video"
-                            for line in page.lines key=line.id
-                              if page.channel == "AUDIO" or page.channel == "VIDEO"
-                                text line.locator font="type.meta" color="ink.muted"
-                              column gap=4 testId="original-text"
-                                for part in line.paragraphs key=part.id
-                                  row align-items="baseline" flex-wrap="wrap" row-gap=3
-                                    for chunk in part.chunks key=chunk.id
-                                      if chunk.field == "" or !marks
-                                        text chunk.text white-space="pre-wrap" overflow-wrap="anywhere"
-                                      else
-                                        button id=`source-${chunk.field}` press=point(chunk.field) testId=`chunk-${chunk.field}` padding="1px 5px" border-radius=6 border-width=1 border-style="solid" cursor="pointer" aria-pressed=(highlight == chunk.field) border-color=(highlight == chunk.field ? vizColor(fieldTone(chunk.field)) : "transparent") background-color=softColor(fieldTone(chunk.field)) opacity=(highlight == "" or highlight == chunk.field ? 1 : 0.45)
-                                          text chunk.text font="type.strong" color=tagInk(fieldTone(chunk.field)) overflow-wrap="anywhere"
-                            text page.stamp color="ink.muted" font="type.meta"
-                      column flex=1 min-width=216 border-radius=16 border-width=1 border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.control"
-                        row align-items="center" padding="11px 14px" gap=8 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-                          image "assets/ontology.svg" width=18 height=18 aria-hidden=true
-                          text (page.personal ? "Request details" : "Transfer fields") font="type.strong" flex=1
-                          text (page.personal ? (page.done != "" ? "Sent" : "Draft") : page.conflictingSites ? "Check sites" : page.evidence == "Text read by OCR" ? "OCR" : page.fields.length > 0 ? "Extracted" : "") color="ink.muted" font="type.meta"
-                        if page.personal and page.kind != "leave" and page.kind != "help"
-                          column padding=15 gap=8
-                            text "Request type unclear" font="type.strong"
-                            text "No recipient selected. Nothing has been sent." color="ink.muted"
-                        else if !page.personal and page.fields.length == 0
-                          column padding=15 gap=8
-                            text "No matching fields" font="type.strong"
-                            text "Include the recipient, amount and site in your message." color="ink.muted"
-                        else
-                          column padding="5px 10px 10px" gap=2
-                            for field in page.fields key=field.id
-                              button class=RailItem padding="10px 6px" gap=9 border-radius=9 press=point(field.id) aria-pressed=(highlight == field.id) background-color=(highlight == field.id ? softColor(fieldTone(field.id)) : "transparent") testId=`field-${field.id}`
-                                column id=`target-${field.id}` height=8 width=8 border-radius=5 background-color=vizColor(fieldTone(field.id))
-                                text field.label flex=1 color="ink.muted" font="type.row"
-                                text (field.id == "request" ? (page.kind == "leave" ? "Time off" : "Sign-in issue") : field.value) font="type.strong" color=tagInk(fieldTone(field.id)) max-width="65%" overflow-wrap="anywhere"
-                            if !page.personal and !page.hasSite
-                              row gap=9 padding="10px 6px" align-items="center"
-                                column height=8 width=8 border-radius=5 background-color="dot.quiet"
-                                text "Site" flex=1 color="ink.muted"
-                                text "Not specified" font="type.strong" color="ink.gold"
-                        if page.personal and (page.kind == "leave" or page.kind == "help")
-                          column padding="12px 16px 15px" gap=12 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
-                            row align-items="center" gap=8
-                              text (page.done == "" ? "Send to" : "Sent to") flex=1 color="ink.muted"
-                              text (page.kind == "leave" ? "People" : "Account support") font="type.strong"
-                            row align-items="center" gap=8 flex-wrap="wrap"
-                              text (page.kind == "leave" ? "Dates" : "Priority") flex=1 color="ink.muted"
-                              if choice == "" and page.selected == ""
-                                text (page.options.length > 0 ? "Choose below" : "Not specified") color="ink.gold" font="type.strong"
-                              for option in page.options.filter(o => o.id == choice or o.id == page.selected) key=option.id
-                                text (page.kind == "leave" ? option.detail : option.title) color="ink.emerald" font="type.strong"
-                        column flex=1
-                        if !page.personal and page.fields.length > 0
-                          text (highlight == "" ? "Select a field to locate it in the source." : "Select again to show all matches.") color="ink.muted" font="type.meta" padding="0 14px 14px"
-                      if marks and (page.preview == "" or loaded == page.preview)
-                        if links.length > 0
-                          Thread(field=fieldId(links.at(0)), selected=highlight, document=(page.preview != ""), sheet=sheet)
-                        if links.length > 1
-                          Thread(field=fieldId(links.at(1)), selected=highlight, document=(page.preview != ""), sheet=sheet)
-                        if links.length > 2
-                          Thread(field=fieldId(links.at(2)), selected=highlight, document=(page.preview != ""), sheet=sheet)
-                        if links.length > 3
-                          Thread(field=fieldId(links.at(3)), selected=highlight, document=(page.preview != ""), sheet=sheet)
+                    EvidenceMap(region="mapping", source=page.source, title=(page.personal ? "Request details" : "Transfer fields"), status=(page.personal ? (page.done != "" ? "Sent" : "Draft") : page.conflictingSites ? "Check sites" : page.evidence == "Text read by OCR" ? "OCR" : page.source.fields.length > 0 ? "Extracted" : ""), emptyTitle=(page.personal ? "Request type unclear" : "No matching fields"), emptyHint=(page.personal ? "No recipient selected. Nothing has been sent." : "Include the recipient, amount and site in your message."), marks=marks, selected=highlight, point=point)
+                      if !page.personal and !page.hasSite and page.source.fields.length > 0
+                        row gap=9 padding="10px 6px" align-items="center"
+                          column height=8 width=8 border-radius=5 background-color="dot.quiet"
+                          text "Site" flex=1 color="ink.muted"
+                          text "Not specified" font="type.strong" color="ink.gold"
+                      if page.personal and (page.kind == "leave" or page.kind == "help")
+                        column padding="12px 16px 15px" gap=12 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
+                          row align-items="center" gap=8
+                            text (page.done == "" ? "Send to" : "Sent to") flex=1 color="ink.muted"
+                            text (page.kind == "leave" ? "People" : "Account support") font="type.strong"
+                          row align-items="center" gap=8 flex-wrap="wrap"
+                            text (page.kind == "leave" ? "Dates" : "Priority") flex=1 color="ink.muted"
+                            if choice == "" and page.selected == ""
+                              text (page.choices.items.length > 0 ? "Choose below" : "Not specified") color="ink.gold" font="type.strong"
+                            for option in page.choices.items.filter(o => o.id == choice or o.id == page.selected) key=option.id
+                              text (page.kind == "leave" ? option.detail : option.title) color="ink.emerald" font="type.strong"
                     if trace
                       column gap=9 padding=14 border-radius=14 background-color="surface.well" testId="details"
                         text `${page.evidence} · ${page.time}` font="type.strong"
@@ -486,12 +296,7 @@ component App
                           text `${signals.intent == "" ? "Intent unclear" : signals.intent} · ${signals.priority == "" ? "Priority unclear" : signals.priority} · ${signals.team == "" ? "Team unclear" : signals.team}` font="type.meta"
                         else
                           text (failed(signals) ? "Classification unavailable" : "Checking context…") font="type.meta"
-                        for evidence in page.lines key=evidence.id
-                          for h in evidence.highlights key=h.id
-                            row align-items="center" gap=9 flex-wrap="wrap"
-                              text h.label font="type.meta" color="ink.muted" width=64
-                              text h.quote font="type.strong" width=75
-                              text `${evidence.locator} · ${h.span}${evidence.point}` font="type.meta" color="ink.muted"
+                        ReviewReferences(source=page.source)
                         if page.receipt != ""
                           text "Submission receipt" font="type.meta"
                           text page.receipt font="type.mono" overflow-wrap="anywhere"
@@ -503,73 +308,27 @@ component App
                       column gap=4
                         text page.prompt font="type.strong" font-size=17 color=(page.conflictingSites ? "ink.amber" : "ink.primary")
                         text page.note color="ink.muted" font="type.row"
-                      row gap=14 flex-wrap="wrap"
-                        for option in page.options key=option.id
-                          button press=pick(option.id) aria-pressed=(choice == option.id) disabled=busy testId=`choice-${option.id}` flex=1 min-width=224 text-align="left" display="flex" flex-direction="column" gap=8 padding=17 border-radius=16 border-width=1 border-style="solid" border-color=(choice == option.id ? "viz.indigo" : "line.border") background-color=(choice == option.id ? "viz.indigo.soft" : "surface.raised") box-shadow="shadow.control" cursor="pointer" color="ink.primary"
-                            row gap=10 align-items="center"
-                              column width=16 height=16 align-items="center" justify-content="center" border-radius=12 border-style="solid" border-width=1 border-color=(choice == option.id ? "viz.indigo" : "line.input")
-                                if choice == option.id
-                                  column width=10 height=10 border-radius=6 background-color="viz.indigo"
-                              text option.title flex=1 font="type.strong"
-                              if page.kind == "transfer"
-                                text option.chip color="ink.indigo" font="type.meta"
-                              if page.kind == "help" and current(signals) and signals.priority == option.title
-                                text "Suggested" color="ink.indigo" font="type.meta"
-                            text option.detail color="ink.muted" font="type.row"
-                            if option.week.length > 0
-                              row gap=3
-                                for d in option.week key=d.id
-                                  column flex=1 align-items="center" gap=3 padding="5px 0" border-radius=9 background-color=(d.marked ? "ink.indigo" : "transparent")
-                                    text d.day font="type.meta" color=(d.marked ? "surface.island" : "ink.muted")
-                                    text d.value font="type.strong" color=(d.marked ? "surface.island" : "ink.primary")
-                      if page.options.length == 0
-                        button class=Minor press=correct disabled=busy align-self="flex-start" testId="edit"
+                      ReviewDecision(contextId=`${page.ref}-${page.revision}`, choices=page.choices, selected=choice, suggested=(page.kind == "help" and current(signals) ? signals.suggestion : ""), choose=pick, busy=busy)
+                      if page.choices.items.length == 0
+                        button class=ReviewMinor press=correct disabled=busy align-self="flex-start" testId="edit"
                           text "Edit as new message"
-                      if page.options.length > 0
-                        row gap=16 justify-content="flex-end" align-items="center"
-                          text (page.kind == "transfer" ? "No funds will move." : page.kind == "leave" ? "Requires approval from People." : "Goes to Account support for triage.") font="type.meta" color="ink.muted" flex=1
-                          button class=Primary press=confirm disabled=(choice == "" or busy) opacity=(choice == "" ? 0.45 : 1) testId="confirm"
-                            text page.button
+                      if page.choices.items.length > 0
+                        ReviewSubmit(choices=page.choices, selected=choice, busy=busy, confirm=confirm, caption=page.button, reason=(page.kind == "transfer" ? "No funds will move." : page.kind == "leave" ? "Requires approval from People." : "Goes to Account support for triage."))
               column padding="10px 22px 18px" gap=8
                 if busy
                   text "Checking…" font="type.meta" color="ink.muted"
                 else if failed(saved)
                   text (writing ? "Message wasn’t saved. Use up to 750 characters and 20 drafts per session." : "Couldn’t confirm this change. Refresh the source and check your selection.") color="ink.rose" role="alert" testId="refusal"
                   if !writing
-                    button class=Minor press=retry align-self="flex-start"
+                    button class=ReviewMinor press=retry align-self="flex-start"
                       text "Refresh source"
                 else if current(tip) and tip.label != ""
                   row gap=6 align-items="center" testId="hint"
                     image "symbol:layers" font-size=14 color="ink.indigo" aria-hidden=true
                     text tip.label font="type.strong" color="ink.indigo"
                     if tip.completion != ""
-                      button class=Minor press=completeDraft testId="complete"
+                      button class=ReviewMinor press=completeDraft testId="complete"
                         text (draft.trim() + tip.completion) font="type.meta"
                     else
                       text (book.mine ? "· Preview before sending" : "· Preview before matching") font="type.meta" color="ink.muted"
-                row padding="7px 8px 7px 18px" border-radius=26 background-color="surface.raised" border-color="line.border" border-width=1 border-style="solid" box-shadow="shadow.panel" align-items="center" gap=12
-                  input value=draft disabled=(busy or !current(book)) input=update submit=compose placeholder=(book.mine ? "Ask for time off or report an issue…" : "Paste a payment message to match…") id="compose-input" aria-label="Message" testId="composer" flex=1 min-width=0 background-color="transparent" font="type.row" color="ink.primary" border-width=0
-                  button class=Primary press=compose disabled=(busy or !current(book) or draft.trim() == "") testId="compose"
-                    text (book.mine ? "Preview" : "Find match")
-
-component Thread
-  props
-    field: string
-    selected: string
-    document: bool
-    sheet: Measured
-  resource src = exactGeometry(`source-${field}`, "node", "mapping") as shape Measured
-  resource dst = exactGeometry(`target-${field}`, "node", "mapping") as shape Measured
-  derive x = match src.frame { case some(f) => f.x + f.width, case none => 0 }
-  derive y = match src.frame { case some(f) => f.y + f.height / 2, case none => 0 }
-  derive endX = match dst.frame { case some(f) => f.x + f.width / 2, case none => 0 }
-  derive endY = match dst.frame { case some(f) => f.y + f.height / 2, case none => 0 }
-  derive w = match sheet.frame { case some(f) => f.width, case none => 0 }
-  derive h = match sheet.frame { case some(f) => f.height, case none => 0 }
-  derive start = document ? x : endX - 56
-  derive bend = (start + endX) / 2
-  view
-    if w > 0 and h > 0 and x > 0 and endX > x and (selected == "" or selected == field)
-      svg position="absolute" inset=0 width=w height=h pointer-events="none" aria-hidden=true testId=`wire-${field}`
-        path d=`M ${start} ${y} C ${bend} ${y} ${bend} ${endY} ${endX} ${endY}` stroke=vizColor(fieldTone(field)) stroke-width=(selected == field ? 2 : 1.4) opacity=(selected == field ? 1 : 0.56) fill="none"
-        circle cx=start cy=y r=2.6 fill=vizColor(fieldTone(field))
+                ReviewComposer(value=draft, update=update, sendDraft=compose, busy=(busy or !current(book)), placeholder=(book.mine ? "Ask for time off or report an issue…" : "Paste a payment message to match…"), inputId="compose-input", label="Message", caption=(book.mine ? "Preview" : "Find match"))

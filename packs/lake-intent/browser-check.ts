@@ -25,7 +25,7 @@ export async function checkInbox() {
     await ready("wire-name")
     for (const field of ["name", "site", "amount"]) {
       const box = get("box-" + field).getBoundingClientRect()
-      const target = document.getElementById("target-" + field)?.getBoundingClientRect()
+      const target = document.getElementById("mapping-target-" + field)?.getBoundingClientRect()
       const path = get("wire-" + field).querySelector("path")
       const matrix = path?.getScreenCTM()
       if (!target || !matrix || !path) throw Error(label + " missing endpoint " + field)
@@ -42,6 +42,20 @@ export async function checkInbox() {
     checked.push(label)
   }
   await ready("heading")
+  const mail = await ready("chunk-amount")
+  if (mail.innerText !== "5k" || !get("field-amount").innerText.includes("5,000"))
+    throw Error("Source and presented amounts must remain distinct")
+  await click("chunk-amount")
+  await frame()
+  const path = get("wire-amount").querySelector("path")
+  const src = document.getElementById("mapping-panel")?.getBoundingClientRect()
+  const matrix = path?.getScreenCTM()
+  if (!path || !src || !matrix) throw Error("Missing message connector")
+  const start = path.getPointAtLength(0).matrixTransform(matrix)
+  if (Math.min(Math.abs(start.x - src.left), Math.abs(start.x - src.right)) > 1 || find("wire-name"))
+    throw Error("Message connector missed the source")
+  await click("field-amount")
+  checked.push("original amount and source edge")
   if (!find("item-pdf")) await click("toggle-list")
   await click("item-pdf")
   await ready("document")
@@ -69,6 +83,14 @@ export async function checkInbox() {
   await click("space-ops-mine")
   await ready("chunk-dates")
   if (find("item-pdf") || find("choice-east")) throw Error("Mixed workspaces")
+  if (!(get("confirm") as HTMLButtonElement).disabled) throw Error("Choice required")
+  await click("choice-2026-12-25")
+  if (
+    (get("confirm") as HTMLButtonElement).disabled ||
+    get("choice-2026-12-25").getAttribute("aria-pressed") !== "true"
+  )
+    throw Error("Choice did not enable explicit submission")
+  checked.push("request selection only")
   await click("space-mine-ops")
   await checkPDF("return to Operations")
   return { width: innerWidth, height: innerHeight, checked }

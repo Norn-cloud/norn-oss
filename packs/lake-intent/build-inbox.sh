@@ -14,17 +14,9 @@ mkdir -p "$root"
 stage=$(mktemp -d "$root/build.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/inbox"
-mkdir -p "$app/assets" "$app/.exact"
+bash "$studio/scripts/stage-review.sh" "$app"
+mkdir "$app/.exact"
 ln -s "$checkout" "$app/.exact/checkout"
-cp exact/app.{ts,contract,json} "$studio/exact/app.forma" "$app/"
-for family in manrope geist geist-mono; do
-  package="$studio/node_modules/@fontsource-variable/$family"
-  cp "$package/files/$family-latin-wght-normal.woff2" "$app/assets/$family.woff2"
-  cp "$package/LICENSE" "$app/assets/$family-LICENSE.txt"
-done
-cp "$studio/exact/navigation.ts" "$studio/exact/registry.contract" "$app/"
-cp "$studio"/exact/marks/*.svg "$app/assets/"
-bun "$studio/scripts/exact-strings.ts" "$app"
-cp "$studio/public/favicon-48.png" "$app/assets/norn.png"
+cp exact/app.{ts,contract,json} "$app/"
 cd "$app"
 EXACT_FEEDBACK=0 bun "$checkout/host/web-js/build.mjs" "$app" --production --render none --out "$root/web"
