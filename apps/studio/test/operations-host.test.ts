@@ -32,6 +32,12 @@ async function setup() {
         "practice-1": ["buyer"],
         "customer-1": ["buyer"],
       } },
+      { id: "cashier-1", email: "cashier@example.test", name: "Cashier", workspaceRoles: {
+        "practice-1": ["cashier"],
+      } },
+      { id: "supervisor-1", email: "supervisor@example.test", name: "Supervisor", workspaceRoles: {
+        "practice-1": ["supervisor"],
+      } },
       { id: "reviewer-1", email: "reviewer@example.test", name: "Reviewer", workspaceRoles: {
         "practice-1": ["reviewer"],
       } },
@@ -88,6 +94,7 @@ test("the signed host scopes actors and workspaces, rejects stale writes, and re
   expect(typeof profile.sessionPin).toBe("string")
   const memberships = await request("/api/workspaces", { headers: { cookie } }).then(response => response.json())
   expect(memberships.workspaces.map((item: { id: string }) => item.id)).toEqual(["practice-1", "customer-1"])
+  expect(memberships.workspaces.map((item: { practice: boolean }) => item.practice)).toEqual([true, false])
 
   const crossOrigin = await request("/api/workspaces/customer-1/activate", {
     method: "POST",
@@ -98,13 +105,28 @@ test("the signed host scopes actors and workspaces, rejects stale writes, and re
 
   const activated = await request("/api/workspaces/practice-1/activate", {
     method: "POST",
-    headers: headers(first.host.url, { cookie, "content-type": "application/json" }),
+    headers: headers(first.host.url, { cookie, "content-type": "application/json", "x-norn-session": profile.sessionPin }),
     body: "{}",
   })
   expect(activated.status).toBe(200)
   const active = await request("/api/me", { headers: { cookie } }).then(response => response.json())
   expect(active.organization.id).toBe("practice-1")
   expect(active.practice).toBe(true)
+  expect((await request("/api/workspaces/customer-1/activate", {
+    method: "POST",
+    headers: headers(first.host.url, { cookie, "content-type": "application/json", "x-norn-session": profile.sessionPin }),
+    body: "{}",
+  })).status).toBe(409)
+  const supervisorCookie = await login("supervisor@example.test")
+  const supervisorProfile = await request("/api/me", { headers: { cookie: supervisorCookie } }).then(response => response.json())
+  const supervisorActivation = await request("/api/workspaces/practice-1/activate", {
+    method: "POST",
+    headers: headers(first.host.url, { cookie: supervisorCookie, "content-type": "application/json", "x-norn-session": supervisorProfile.sessionPin }),
+    body: "{}",
+  })
+  expect(supervisorActivation.status).toBe(200)
+  const supervisorMe = await request("/api/me", { headers: { cookie: supervisorCookie } }).then(response => response.json())
+  expect(supervisorMe.assignees).toEqual([{ id: "cashier-1", name: "Cashier" }])
 
   const query = "orgId=practice-1&environmentId=dev"
   const action = {
@@ -133,7 +155,8 @@ test("the signed host scopes actors and workspaces, rejects stale writes, and re
   const reviewerCookie = await login("reviewer@example.test")
   await request("/api/workspaces/practice-1/activate", {
     method: "POST",
-    headers: headers(first.host.url, { cookie: reviewerCookie, "content-type": "application/json" }),
+    headers: headers(first.host.url, { cookie: reviewerCookie, "content-type": "application/json",
+      "x-norn-session": (await request("/api/me", { headers: { cookie: reviewerCookie } }).then(response => response.json())).sessionPin }),
     body: "{}",
   })
   expect((await request("/api/host/v1/objects/purchasing.Order?limit=200&" + query, {
@@ -145,7 +168,8 @@ test("the signed host scopes actors and workspaces, rejects stale writes, and re
   const currentPin = active.sessionPin
   await request("/api/workspaces/customer-1/activate", {
     method: "POST",
-    headers: headers(first.host.url, { cookie, "content-type": "application/json" }),
+    headers: headers(first.host.url, { cookie, "content-type": "application/json",
+      "x-norn-session": (await request("/api/me", { headers: { cookie } }).then(response => response.json())).sessionPin }),
     body: "{}",
   })
   const isolated = await request("/api/host/v1/objects/purchasing.Order?limit=200&orgId=customer-1&environmentId=dev", {
@@ -186,11 +210,20 @@ test("the signed host scopes actors and workspaces, rejects stale writes, and re
   const newCookie = newSession.headers.get("set-cookie")!.split(";")[0]!
   await fetch(recovered.url + "/api/workspaces/practice-1/activate", {
     method: "POST",
-    headers: headers(recovered.url, { cookie: newCookie, "content-type": "application/json" }),
+    headers: headers(recovered.url, { cookie: newCookie, "content-type": "application/json",
+      "x-norn-session": (await fetch(recovered.url + "/api/me", { headers: { cookie: newCookie } }).then(response => response.json())).sessionPin }),
     body: "{}",
   })
   const durable = await fetch(recovered.url + "/api/host/v1/objects/purchasing.Order?limit=200&" + query, {
     headers: { cookie: newCookie },
   }).then(response => response.json())
   expect(durable.records.map((row: { id: string }) => row.id)).toContain("ORD-1045")
+  const signedInProfile = await fetch(recovered.url + "/api/me", { headers: { cookie: newCookie } }).then(response => response.json())
+  const signedOut = await fetch(recovered.url + "/api/auth/sign-out", {
+    method: "POST",
+    headers: headers(recovered.url, { cookie: newCookie, "content-type": "application/json", "x-norn-session": signedInProfile.sessionPin }),
+    body: "{}",
+  })
+  expect(signedOut.status).toBe(200)
+  expect((await fetch(recovered.url + "/api/me", { headers: { cookie: newCookie } })).status).toBe(401)
 })

@@ -131,7 +131,8 @@ async function fileBody(path: string, assets: string) {
 }
 
 async function launchCell(options: OperationsHostOptions, workspace: OperationsWorkspace, issuer: string, binary: string): Promise<Cell> {
-  const data = join(options.home, "cells", workspace.id)
+  const root = resolve(options.home)
+  const data = join(root, "cells", workspace.id)
   await mkdir(data, { recursive: true, mode: 0o700 })
   const entry = localSourceEntry(data, workspace.sourcePaths)
   await rm(entry.path, { recursive: true, force: true })
@@ -142,7 +143,7 @@ async function launchCell(options: OperationsHostOptions, workspace: OperationsW
   }
   const child = Bun.spawn([binary, "serve", "--org", workspace.id, "--env", workspace.environmentId, "--bind", "127.0.0.1:0",
     "--source", entry.path, "--data-dir", data, "--oidc-issuer", issuer], {
-    env: { HOME: homedir(), PATH: process.env.PATH ?? "/usr/bin:/bin", RUSTUP_TOOLCHAIN: "1.100.0" },
+    env: { HOME: root, XDG_CACHE_HOME: join(root, "cache"), PATH: process.env.PATH ?? "/usr/bin:/bin", RUSTUP_TOOLCHAIN: "1.100.0" },
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -161,6 +162,7 @@ async function launchCell(options: OperationsHostOptions, workspace: OperationsW
     return { origin: await ready.promise, child }
   } catch (error) {
     child.kill()
+    await child.exited
     throw error
   } finally { clearTimeout(timer) }
 }
@@ -169,6 +171,16 @@ function sameOrigin(request: Request, origin: string) {
   if (request.headers.get("origin") !== origin) return false
   const site = request.headers.get("sec-fetch-site")
   return site === null || site === "same-origin"
+}
+
+function forwardHeaders(request: Request) {
+  const headers = new Headers()
+  for (const name of ["accept", "content-type", "if-match", "if-none-match", "if-modified-since", "if-unmodified-since"]) {
+    const value = request.headers.get(name)
+    if (value !== null) headers.set(name, value)
+  }
+  headers.set("cache-control", "no-store")
+  return headers
 }
 
 export async function runOperationsHost(options: OperationsHostOptions) {
@@ -187,13 +199,17 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const workspaceById = new Map(options.workspaces.map(value => [value.id, value]))
   const userByEmail = new Map(options.users.map(value => [value.email.trim().toLowerCase(), value]))
   const userById = new Map(options.users.map(value => [value.id, value]))
-  if (workspaceById.size !== options.workspaces.length || userByEmail.size !== options.users.length ||
-      options.users.some(user => !safeSegment(user.id) || !user.email.includes("@") || !user.name) ||
-      options.workspaces.some(workspace => !safeSegment(workspace.id) || !safeSegment(workspace.environmentId) || !Object.keys(workspace.sourcePaths).length))
+  if (workspaceById.size !== options.workspaces.length || userByEmail.size !== options.users.length || userById.size !== options.users.length ||
+      options.users.some(user => !safeSegment(user.id) || !user.email.includes("@") || !user.name ||
+        Object.entries(user.workspaceRoles).some(([id, roles]) => !workspaceById.has(id) || !Array.isArray(roles) ||
+          new Set(roles).size !== roles.length || roles.some(role => typeof role !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/.test(role)))) ||
+      options.workspaces.some(workspace => !safeSegment(workspace.id) || !safeSegment(workspace.environmentId) ||
+        !workspace.name || typeof workspace.practice !== "boolean" || !Object.keys(workspace.sourcePaths).length))
     throw Error("Invalid operations host identity registry")
 
   await mkdir(root, { recursive: true, mode: 0o700 })
   await chmod(root, 0o700)
+  await mkdir(join(root, "cache"), { recursive: true, mode: 0o700 })
   const keyPath = join(root, "issuer.pem")
   let privateKey: string
   let publicKey: string
@@ -210,7 +226,12 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const storedPublic = createPublicKey(publicKey).export({ format: "jwk" })
   const jwks = { keys: [{ ...storedPublic, kid: "local-studio", alg: "RS256", use: "sig" }] }
 
-  const serverState = { sessions: new Map<string, Session>(), otps: new Map<string, { code: string; expires: number }>(), cells: new Map<string, Cell>() }
+  const serverState = {
+    sessions: new Map<string, Session>(),
+    otps: new Map<string, { code: string; expires: number }>(),
+    otpRate: new Map<string, { windowAt: number; count: number; lastSent: number }>(),
+    cells: new Map<string, Cell>(),
+  }
   let issuer = ""
   const tokenLifetime = Math.min(300, Math.max(30, options.tokenLifetimeSeconds ?? 240))
   const sessionLifetime = Math.min(43200, Math.max(300, options.sessionLifetimeSeconds ?? 28800))
@@ -218,11 +239,17 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const server = Bun.serve({
     hostname: host,
     port,
+    idleTimeout: 15,
+    maxRequestBodySize: 1_048_576,
     async fetch(request) {
       const url = new URL(request.url)
       const path = url.pathname
       const browserOrigin = options.publicOrigin ?? issuer
       const secureCookie = browserOrigin.startsWith("https:")
+      const requestHost = request.headers.get("host")
+      const loopbackHosts = [`${host}:${server?.port ?? port}`, `localhost:${server?.port ?? port}`]
+      const publicHost = options.publicOrigin ? new URL(options.publicOrigin).host : null
+      if (!requestHost || (requestHost !== publicHost && !loopbackHosts.includes(requestHost))) return denied(421)
       if (request.method === "GET" && path === "/.well-known/openid-configuration")
         return json({ issuer, jwks_uri: issuer + "/.well-known/jwks.json", response_types_supported: [], subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"] })
       if (request.method === "GET" && path === "/.well-known/jwks.json") return json(jwks)
@@ -233,14 +260,37 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const userRoles = workspace && activeUser ? activeUser.workspaceRoles[workspace.id] ?? [] : []
       const maxBody = request.headers.get("content-length")
       if (maxBody && Number(maxBody) > 1_048_576) return denied(413)
-      if (path.startsWith("/api/") && !["GET", "HEAD"].includes(request.method) && !sameOrigin(request, browserOrigin)) return denied()
+      if (path.startsWith("/api/")) {
+        const origin = request.headers.get("origin")
+        const site = request.headers.get("sec-fetch-site")
+        if ((origin !== null && origin !== browserOrigin) || (site !== null && site !== "same-origin") ||
+            (!["GET", "HEAD"].includes(request.method) && !sameOrigin(request, browserOrigin))) return denied()
+      }
 
       if (path === "/api/auth/email-otp/send-verification-otp" && request.method === "POST") {
         if (request.headers.get("content-type") !== "application/json") return denied(415)
         const body = await boundedJson(request, 1024)
         const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : ""
         if (!/^[^\s@]{1,128}@[^\s@]{1,128}$/.test(email) || body.type !== "sign-in") return json({ status: "refused" }, 400)
-        if (userByEmail.has(email)) {
+        const now = Date.now()
+        const address = server.requestIP(request)?.address ?? "unknown"
+        const emailRate = serverState.otpRate.get("email:" + email) ?? { windowAt: now, count: 0, lastSent: 0 }
+        const ipRate = serverState.otpRate.get("ip:" + address) ?? { windowAt: now, count: 0, lastSent: 0 }
+        for (const rate of [emailRate, ipRate]) if (now - rate.windowAt >= 60_000) { rate.windowAt = now; rate.count = 0 }
+        const allowed = emailRate.count < 5 && now - emailRate.lastSent >= 30_000 && ipRate.count < 20
+        if (allowed) {
+          emailRate.count++
+          emailRate.lastSent = now
+          ipRate.count++
+          serverState.otpRate.set("email:" + email, emailRate)
+          serverState.otpRate.set("ip:" + address, ipRate)
+        }
+        if (serverState.otpRate.size > 4096) {
+          for (const [key, rate] of serverState.otpRate) if (now - rate.windowAt >= 60_000) serverState.otpRate.delete(key)
+          while (serverState.otpRate.size > 4096) serverState.otpRate.delete(serverState.otpRate.keys().next().value!)
+        }
+        if (!allowed) return json({ status: "limited" }, 429, { "retry-after": "30" })
+        if (allowed && userByEmail.has(email)) {
           const code = String(randomInt(100000, 1000000))
           serverState.otps.set(email, { code, expires: Date.now() + 5 * 60_000 })
           options.onOtp?.({ email, code })
@@ -265,12 +315,17 @@ export async function runOperationsHost(options: OperationsHostOptions) {
 
       if (path === "/api/auth/sign-out" && request.method === "POST") {
         if (!session) return denied(401)
+        if (request.headers.get("x-norn-session") !== session.pin) return json({ status: "stale" }, 409)
         serverState.sessions.delete(session.id)
         return json({ success: true }, 200, { "set-cookie": cookieHeader("", 0, secureCookie) })
       }
 
       if (path === "/api/me" && request.method === "GET") {
         if (!activeUser) return denied(401)
+        const assignees = workspace && userRoles.includes("supervisor")
+          ? options.users.filter(user => user.id !== activeUser.id && user.workspaceRoles[workspace.id]?.includes("cashier"))
+            .map(user => ({ id: user.id, name: user.name }))
+          : []
         return json({
           user: { id: activeUser.id, name: activeUser.name, email: activeUser.email },
           organization: workspace ? { id: workspace.id, name: workspace.name, role: "member" } : null,
@@ -280,6 +335,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           operations: true,
           revision: options.revision(),
           sessionPin: session!.pin,
+          assignees,
           ...(workspace && options.pages ? { operationPages: options.pages() } : {}),
         })
       }
@@ -287,12 +343,13 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (path === "/api/workspaces" && request.method === "GET") {
         if (!activeUser || !session) return denied(401)
         return json({ workspaces: options.workspaces.filter(item => Object.hasOwn(activeUser.workspaceRoles, item.id)).map(item =>
-          ({ id: item.id, name: item.name, active: item.id === session.workspaceId })) })
+          ({ id: item.id, name: item.name, practice: item.practice, active: item.id === session.workspaceId })) })
       }
 
       const activate = /^\/api\/workspaces\/([^/]+)\/activate$/.exec(path)
       if (activate && request.method === "POST") {
         if (!activeUser || !session) return denied(401)
+        if (request.headers.get("x-norn-session") !== session.pin) return json({ status: "stale" }, 409)
         const id = activate[1]!
         if (!safeSegment(id)) return denied(404)
         const next = workspaceById.get(id)
@@ -319,23 +376,26 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (!cell) return json({ status: "unavailable" }, 503)
         const endpoint = path.slice("/api/host".length)
         if (!allowedNativeRoute(request.method, endpoint)) return denied(404)
+        const currentMembership = userById.get(session.userId)
+        const currentRoles = currentMembership?.workspaceRoles[workspace.id]
+        if (!currentMembership || !Array.isArray(currentRoles) || !currentRoles.length) return denied(403)
         const bearer = signJwt(privateKey, issuer, workspace, activeUser, userRoles, tokenLifetime)
-        const headers = new Headers(request.headers)
-        headers.delete("cookie")
-        headers.delete("host")
-        headers.delete("origin")
-        headers.delete("sec-fetch-site")
-        headers.delete("x-norn-actor")
-        headers.delete("x-norn-roles")
-        headers.delete("x-norn-dev-token")
-        headers.delete("x-norn-revision")
-        headers.delete("x-norn-session")
-        headers.delete("authorization")
+        const headers = forwardHeaders(request)
         headers.set("authorization", "Bearer " + bearer)
-        headers.set("accept", request.headers.get("accept") ?? "application/json")
-        headers.set("content-type", request.headers.get("content-type") ?? "application/json")
         const body = ["GET", "HEAD"].includes(request.method) ? undefined : await boundedBytes(request, 1_048_576)
         if (body === null) return denied(413)
+        const writing = !["GET", "HEAD"].includes(request.method)
+        if (session.expires <= Date.now() || serverState.sessions.get(session.id) !== session ||
+            session.userId !== activeUser.id || session.workspaceId !== workspace.id ||
+            options.revision() !== currentRevision ||
+            (writing && (request.headers.get("x-norn-revision") !== currentRevision || request.headers.get("x-norn-session") !== session.pin)) ||
+            (!writing && pinned && (request.headers.get("x-norn-revision") !== currentRevision || request.headers.get("x-norn-session") !== session.pin)))
+          return json({ status: "stale" }, 409)
+        const latestUser = userById.get(session.userId)
+        const latestRoles = latestUser?.workspaceRoles[workspace.id]
+        if (!latestUser || latestUser !== activeUser || !Array.isArray(latestRoles) || !latestRoles.length) return denied(403)
+        const latestBearer = signJwt(privateKey, issuer, workspace, latestUser, latestRoles, tokenLifetime)
+        headers.set("authorization", "Bearer " + latestBearer)
         const response = await fetch(cell.origin + endpoint + url.search, {
           method: request.method,
           headers,
@@ -370,8 +430,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       serverState.cells.set(workspace.id, await launchCell(options, workspace, issuer, binary))
     }
   } catch (error) {
-    for (const cell of serverState.cells.values()) cell.child.kill()
+    const cells = [...serverState.cells.values()]
+    for (const cell of cells) cell.child.kill()
     server.stop(true)
+    await Promise.all(cells.map(cell => cell.child.exited))
     throw error
   }
 
