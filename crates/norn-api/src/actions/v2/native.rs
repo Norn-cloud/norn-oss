@@ -12,9 +12,8 @@ use norn_ir::{ResourceLimitProfile, RuntimeObject, RuntimeValue};
 use norn_kernel::{
     ActionCall, ActionOutcome, DecisionTurn, LogicalTime, Refusable as _, World, commit_action,
 };
-use serde_json::{Value, json};
 
-use super::{Mount, message, original_receipt, output};
+use super::{Mount, message, original_receipt, output, response as wire};
 use crate::actions::{
     ActionCallOutcome, ActionCommit, ActionReceipt, MAX_IDEMPOTENCY_KEY_BYTES,
     MAX_IDEMPOTENCY_KEY_CHARS, confidential,
@@ -31,20 +30,17 @@ pub(super) fn http<E: SqlEngine>(
     body: &str,
     now: u64,
     preview: bool,
-) -> (StatusCode, Value) {
+) -> (StatusCode, String) {
     response(run(host, actor, action, body, now, preview, None))
 }
 
-fn response(result: Result<Option<ActionReceipt>, Refusal>) -> (StatusCode, Value) {
+fn response(result: Result<Option<ActionReceipt>, Refusal>) -> (StatusCode, String) {
     match result {
-        Ok(Some(done)) => (
-            StatusCode::OK,
-            json!({"ok":true,"output":done.output,"receiptHash":done.receipt.receipt_hash}),
-        ),
-        Ok(None) => (StatusCode::OK, json!({"ok":true})),
-        Err(error) => (
+        Ok(Some(done)) => wire::committed(&done.output, &done.receipt.receipt_hash),
+        Ok(None) => wire::preflight(),
+        Err(error) => wire::denied(
             StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            json!({"ok":false,"refusal":error}),
+            &error,
         ),
     }
 }

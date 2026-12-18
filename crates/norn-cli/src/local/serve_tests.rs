@@ -72,21 +72,26 @@ export const review = Norn.action(serve, {
 export const Ticket = Norn.object(serve, {
   name: "Ticket",
   implements: ["inventory.Location"],
-  properties: { weight: T.int({ lo: 0, hi: 1000 }) },
+  properties: {
+    weight: T.int({ lo: 0, hi: 1000 }),
+    amount: T.decimal({ scale: 2, lo: "-9007199254740993.01", hi: "9007199254740993.01" }),
+  },
   namingSeries: { prefix: "T-", pad: 4, reset: "monthly", property: "code" },
 })
 
 export const issue = Norn.action(serve, {
   id: "issue",
   produces: { ticket: Ticket },
-  decide: (_ctx) => ({ write: { ticket: { weight: 7 } } }),
+  input: { amount: Ticket.properties.amount },
+  decide: (ctx) => ({ write: { ticket: { weight: 7, amount: ctx.input.amount } } }),
 })
 
 export const issueRelated = Norn.action(serve, {
   id: "issue_related",
   pins: { note: Note },
   produces: { ticket: Ticket },
-  decide: ({ note }) => ({ write: { ticket: { weight: note.weight } } }),
+  input: { amount: Ticket.properties.amount },
+  decide: ({ note, input }) => ({ write: { ticket: { weight: note.weight, amount: input.amount } } }),
 })
 
 export const desk = Norn.access(serve, {
@@ -917,28 +922,52 @@ fn check_native_replay(
         serde_json::from_str::<Value>(&historical.body).unwrap(),
         posted
     );
-    for (route, request, weight) in [
-        (
-            "/v2/actions/serve.issue",
-            r#"{"ids":{},"input":{},"idempotencyKey":"ticket-1"}"#,
-            7,
-        ),
-        (
-            "/v2/actions/serve.issue_related",
-            r#"{"ids":{"note":"live1"},"input":{},"idempotencyKey":"ticket-2"}"#,
-            2,
-        ),
-    ] {
-        let issued = send(route, token, request);
-        assert_eq!(issued.status, 200, "{}", issued.body);
-        let ticket: Value = serde_json::from_str(&issued.body).unwrap();
-        assert_eq!(ticket["output"]["ticket"]["weight"], weight);
-        let again = send(route, token, request);
-        assert_eq!(serde_json::from_str::<Value>(&again.body).unwrap(), ticket);
-    }
+    check_ticket_replay(|route, request| send(route, token, request));
     claims["norn"]["domainRoles"] = json!([]);
     let denied = format!("Bearer {}", issuer.sign_jwt(&claims));
     assert_eq!(send(path, &denied, review).status, 403);
+}
+
+fn check_ticket_replay(send: impl Fn(&str, &str) -> HttpResponse) {
+    use norn_ir::RuntimeValue;
+    for (route, ids, weight, amount) in [
+        (
+            "/v2/actions/serve.issue",
+            json!({}),
+            7,
+            "9007199254740993.01",
+        ),
+        (
+            "/v2/actions/serve.issue_related",
+            json!({"note":"live1"}),
+            2,
+            "-9007199254740993.01",
+        ),
+    ] {
+        let request = json!({"ids":ids, "input":{"amount":amount}, "idempotencyKey":format!("ticket-{weight}")}).to_string();
+        let issued = send(route, &request);
+        assert_eq!(issued.status, 200, "{}", issued.body);
+        let ticket = RuntimeValue::from_json_text(&issued.body).unwrap();
+        assert_eq!(
+            ticket
+                .pointer("/output/ticket/weight")
+                .and_then(RuntimeValue::as_i64),
+            Some(weight)
+        );
+        assert_eq!(
+            ticket.pointer("/output/ticket/amount"),
+            Some(&RuntimeValue::from_json_text(amount).unwrap())
+        );
+        assert!(
+            ticket
+                .get("receiptHash")
+                .and_then(RuntimeValue::as_str)
+                .is_some_and(|s| s.starts_with("sha256:"))
+        );
+        let again = send(route, &request);
+        assert_eq!(again.status, 200);
+        assert_eq!(RuntimeValue::from_json_text(&again.body).unwrap(), ticket);
+    }
 }
 
 fn assert_upgrade_rejects_conflicting_scope_headers(cell: &LocalCell, ws_key: &str) {
