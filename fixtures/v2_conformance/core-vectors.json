@@ -342,6 +342,7 @@
     "list9x2": {"kind": "list", "elem": {"kind": "int", "lo": 0, "hi": 9}, "maxLen": 2},
     "list9x4": {"kind": "list", "elem": {"kind": "int", "lo": 0, "hi": 9}, "maxLen": 4},
     "text64": {"kind": "text", "maxBytes": 64},
+    "directions": {"kind": "enum", "values": ["east", "west"]},
     "bin2": {"params": ["$a", "$b"], "ty": "$ty", "op": {"kind": "bin", "fun": "$fun", "lhs": 0, "rhs": 1}},
     "div2": {
       "params": ["$a", "$b"],
@@ -572,6 +573,14 @@
       {"label": "len_10_total", "program": "@fold_max", "bind": {"len": 10}, "params": [{"listRepeat": [{"int": 1}, 10]}], "expectTotal": true, "exit": {"value": {"int": 1}}},
       {"label": "len_11_rejected_at_input", "program": "@fold_max", "bind": {"len": 10}, "params": [{"listRepeat": [{"int": 1}, 11]}], "expectTotal": true, "invalidInputs": true},
       {"label": "len_100k_over_budget_out_of_fuel", "program": "@fold_max", "bind": {"len": 100000}, "params": [{"listRepeat": [{"int": 1}, 1000]}], "expectOverBudget": true, "exit": "out-of-fuel"}
+    ],
+    "enumEquality": [
+      {"label": "compare_text_to_enum", "program": "@bin2", "bind": {"a": "@text64", "b": "@directions", "fun": "eq", "ty": {"kind": "bool"}}, "params": [{"text": "east"}, {"text": "east"}], "expectTotal": true, "exit": {"value": {"bool": true}}},
+      {"label": "preserve_case", "program": "@bin2", "bind": {"a": "@directions", "b": "@text64", "fun": "ne", "ty": {"kind": "bool"}}, "params": [{"text": "west"}, {"text": "West"}], "expectTotal": true, "exit": {"value": {"bool": true}}},
+      {"label": "preserve_trailing_spaces", "program": "@bin2", "bind": {"a": "@directions", "b": "@text64", "fun": "eq", "ty": {"kind": "bool"}}, "params": [{"text": "east"}, {"text": "east "}], "expectTotal": true, "exit": {"value": {"bool": false}}},
+      {"label": "same_text_is_not_different", "program": "@bin2", "bind": {"a": "@text64", "b": "@directions", "fun": "ne", "ty": {"kind": "bool"}}, "params": [{"text": "west"}, {"text": "west"}], "expectTotal": true, "exit": {"value": {"bool": false}}},
+      {"label": "enum_input_still_checked", "program": "@bin2", "bind": {"a": "@text64", "b": "@directions", "fun": "eq", "ty": {"kind": "bool"}}, "params": [{"text": "north"}, {"text": "north"}], "invalidInputs": true},
+      {"label": "reject_ordering", "program": "@bin2", "bind": {"a": "@directions", "b": "@text64", "fun": "ge", "ty": {"kind": "bool"}}, "admitError": "Type"}
     ],
     "admissionTables": [
       {"label": "unique_covered_total", "program": "@two_arm_table", "bind": {"lo": 1, "policy": "unique"}, "params": [{"int": 0}], "expectTotal": true, "exit": {"value": {"int": 0}}},

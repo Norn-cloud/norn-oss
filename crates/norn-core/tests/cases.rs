@@ -279,10 +279,9 @@ fn intervals_overlap_matches_1296_point_oracle_and_is_conservatively_fallible() 
 }
 #[test]
 fn conformance_vectors_match_analysis_and_fuel() {
-    let suites =
-        "checkedArith tryMul division nearestQuotients branchNarrowing optionNarrowing foldFuel";
+    let suites = "checkedArith tryMul division nearestQuotients branchNarrowing optionNarrowing foldFuel enumEquality";
     let n = super::check_property(suites.split_whitespace(), assert_conformance);
-    assert_eq!(n, 7);
+    assert_eq!(n, 8);
 }
 #[test]
 fn snapshot_list_bytes_are_checked_before_evaluation() {

@@ -203,7 +203,8 @@ fn comparable(a: &Abs, b: &Abs, ordered: bool) -> bool {
         | (Abs::Text { .. }, Abs::Text { .. }) => true,
         (Abs::Bool, Abs::Bool)
         | (Abs::Currency, Abs::Currency)
-        | (Abs::Enum(_), Abs::Enum(_))
+        | (Abs::Enum(_), Abs::Enum(_) | Abs::Text { .. })
+        | (Abs::Text { .. }, Abs::Enum(_))
         | (Abs::Json, Abs::Json) => !ordered,
         (a, b) => !ordered && a.join(b).is_some(),
     }

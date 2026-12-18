@@ -56,6 +56,14 @@ for example `{ system: "ucum", code: "g" }`. The scale, rounding and unit
 must match the registry definition. Check against the same `--foundation`
 or `--base` catalog used by the host.
 
+## Compare a code with a fixed set of choices
+
+`ctx.target.code !== ctx.input.code` compares a text field with an enum input
+exactly, including case and whitespace. Either order works with equality,
+inequality, `E.eq` and `E.ne`. The comparison preserves each operand's type.
+The compiler rejects ordering between these types and writes that assign
+one type directly to the other.
+
 ## Link an owned line to its document
 
 Declare `links: { document: T.link("billing.Invoice", "one") }` on the line and
