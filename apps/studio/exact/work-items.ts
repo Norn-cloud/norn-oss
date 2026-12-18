@@ -50,7 +50,7 @@ export type Offer = {
   commandFields?: (values: Record<string, string>) => Command
 }
 
-export type Fact = { label: string; value: string }
+export type Fact = { label: string; value: string; reading?: string }
 
 export type Reveal = { label: string; objectType: string; id: string; version: number; property: string }
 

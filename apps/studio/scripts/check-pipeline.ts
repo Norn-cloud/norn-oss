@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { mappingSamples } from "./studio-mapping.ts"
 import { modelRole, type AppDesign } from "../exact/blueprint.ts"
 import { clearTestInput, defaultPipeline, mappingPreview, pipelineTrace, planPipeline, saveTestInput } from "../exact/pipeline.ts"
 import { csvHeader, sampleOrder } from "../exact/receivables-import.ts"
@@ -112,6 +113,21 @@ const steppedCsv = [
   csvRow("step-2", "orig", "BLOCKED", "3", "true", "2026-03-05", "", ""),
   csvRow("step-3", "orig", "Acme", "3", "false", "2026-03-05", "", ""),
 ].join("\n")
+const sampleMap = mappingSamples(steppedRecords, steppedCsv)
+assert.equal(sampleMap[0]?.source.fields.find(field => field.id === "name")?.quote, '"  North, Inc.  "')
+assert.equal(sampleMap[0]?.source.fields.find(field => field.id === "name")?.value, "North, Inc.")
+assert.equal(sampleMap[0]?.source.fields.find(field => field.id === "score")?.linked, false)
+assert.equal(sampleMap[0]?.steps[3]?.value, "orig → NORTH- INC.")
+assert.equal(sampleMap[1]?.steps.at(-1)?.tone, "rose")
+const duplicate = structuredClone(records)
+Object.assign(duplicate.pipeline!.fields.find(field => field.field === "score")!, { column: "3", transform: "constant" })
+const repeat = '🍜 "North", Inc.'
+const duplicateSource = "\ufeff" + steppedCsv.split("\n")[0] + "\r\n" + csvRow("step-7", repeat, repeat, "3", "true", "2026-03-05", "", "")
+const repeated = mappingSamples(duplicate, duplicateSource)[0]!.source
+assert.equal(repeated.fields.find(field => field.id === "score")?.linked, false)
+assert.equal(repeated.fields.find(field => field.id === "name")?.quote, csvRow(repeat))
+assert.equal(repeated.lines[1]?.paragraphs.flatMap(p => p.chunks.filter(c => c.text === csvRow(repeat))).map(c => c.field).join(), "external_id,name")
+assert.equal(mappingSamples(duplicate, duplicateSource + '"')[0]?.source.fields.length, 0)
 const steppedPreview = mappingPreview(steppedRecords, steppedCsv).rows
 assert.equal(steppedPreview[0]?.values.find(value => value.field === "name")?.value, "NORTH- INC.")
 assert.equal(steppedPreview[0]?.values.find(value => value.field === "external_id")?.value, "SUP-NORTH- INC.")

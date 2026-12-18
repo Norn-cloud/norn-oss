@@ -1,5 +1,7 @@
 use WorkspaceFrame, PublishedSpace, Choice, Well, StatusPill, tagInk, softColor, vizColor from "./registry.contract"
 
+use ReviewRow, ReviewDecision, ReviewChoices, ReviewSubmit, EvidenceMap, ReviewSource from "./review.contract"
+
 shape WorkApp
   id: string
   title: string
@@ -41,11 +43,8 @@ shape WorkDetail
   attention: bool
   next: string
   facts: WorkDatum[]
+  evidence: ReviewSource[]
   history: WorkDatum[]
-
-shape WorkOption
-  id: string
-  name: string
 
 shape WorkFormField
   key: string
@@ -70,7 +69,7 @@ shape WorkStep
   inputs: WorkFormField[]
   recovery: bool
   reveal: bool
-  choices: WorkOption[]
+  choices: ReviewChoices
 
 shape WorkResult
   status: string
@@ -286,6 +285,8 @@ component AppInbox
     inbox: InboxGroup
     visit: action
     retry: action
+  action inspect(id: string)
+    visit(inbox.id, id)
   view
     column class=WorkSection
       row align-items="center" gap=11 flex-wrap="wrap"
@@ -305,12 +306,7 @@ component AppInbox
         text (inbox.all == 0 ? "No records yet." : "Nothing needs your attention.") font="type.row" color="ink.muted"
       else
         for record in inbox.rows.slice(0,4) key=record.id
-          button class=WorkRowButton padding=14 press=visit(inbox.id, record.id)
-            row align-items="center" gap=11 flex-wrap="wrap"
-              text record.title font="type.strong" flex=1 min-width=110 overflow-wrap="anywhere"
-              text record.amount font="type.strong" overflow-wrap="anywhere"
-              image "symbol:forward-chevron" font-size=13 aria-hidden=true
-            text (record.id + " · " + record.reason) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+          ReviewRow(itemId=record.id, title=(record.title + (record.amount == "" ? "" : " · " + record.amount)), subtitle=(record.id + " · " + record.reason), icon="symbol:document", tone=inbox.accent, accent=inbox.accent, active=false, complete=false, busy=false, select=inspect, tid=`inbox-${inbox.id}-${record.id}`)
         if inbox.waiting > 4 or inbox.waiting > inbox.rows.length
           button class=WorkButton press=visit(inbox.id, "") align-self="flex-start"
             text `View all ${inbox.waiting} waiting`
@@ -400,6 +396,8 @@ component WorkBoard
     importing = !importing
     notice = ""
     receipt = ""
+  action inspectSummary(id: string)
+    scrollIntoView("work-evidence-target-" + id, block="nearest", behavior="instant")
   action toggleReceipt
     showReceipt = !showReceipt
   action done(message: string, hash: string, after: string)
@@ -551,12 +549,17 @@ component WorkBoard
                   column flex=1 min-width=0 gap=18
                     @media (max-width: 819px)
                       flex="none"
-                    column class=WorkSection
-                      text "Record details" font="type.strong" role="heading" aria-level=2
-                      for fact in record.facts key=fact.id
-                        row gap=10 align-items="flex-start" flex-wrap="wrap"
-                          text fact.label font="type.row" color="ink.muted" flex=1 min-width=105
-                          text fact.value font="type.strong" text-align="end" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+                    match first(record.evidence)
+                      case some(comparison)
+                        EvidenceMap(region="work-evidence", source=comparison, title="Record details", status="", emptyTitle="No other values", emptyHint="", marks=false, selected="", point=inspectSummary)
+                          view height=0
+                      case none
+                        column class=WorkSection
+                          text "Record details" font="type.strong" role="heading" aria-level=2
+                          for fact in record.facts key=fact.id
+                            row gap=10 align-items="flex-start" flex-wrap="wrap"
+                              text fact.label font="type.row" color="ink.muted" flex=1 min-width=105
+                              text fact.value font="type.strong" text-align="end" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
                     if board.offers.length > 0
                       WorkSteps(page=app.id, pin=pin, recordId=record.id, stamp=board.stamp, steps=board.offers, done=done)
                     if board.next != ""
@@ -676,11 +679,8 @@ component WorkSteps
                     input class=WorkInput placeholder=(arg.kind == "date" ? "YYYY-MM-DD" : arg.kind == "int" ? "Whole number" : "") value=arg.value input=editField(arg.key) aria-label=arg.label disabled=(ready or busy) testId=`step-${arg.key}`
           else if step.field != ""
             text step.field font="type.strong"
-            if step.choices.length > 0
-              row flex-wrap="wrap" gap=8
-                for person in step.choices key=person.id
-                  button class=WorkButton press=edit(person.id) aria-pressed=(entry == person.id) disabled=(busy or ready) background-color=(entry == person.id ? "space.operations.selected" : "surface.island")
-                    text person.name
+            if step.choices.items.length > 0
+              ReviewDecision(choices=step.choices, selected=entry, suggested="", busy=(busy or ready), choose=edit, contextId=(stamp + ":" + step.id))
             else
               input class=WorkInput value=entry input=edit aria-label=step.field disabled=(ready or busy) testId="step-entry"
           if !busy and failed(prepared)
@@ -699,6 +699,8 @@ component WorkSteps
             if step.reveal
               button class=WorkPrimary press=disclose disabled=busy testId="work-disclose"
                 text (busy ? "Opening…" : "Reveal for review")
+            else if ready and step.choices.items.length > 0
+              ReviewSubmit(choices=step.choices, selected=entry, busy=busy, reason="The assignment takes effect on confirmation.", caption="Confirm", confirm=confirm)
             else if ready
               button class=WorkPrimary press=confirm disabled=busy testId="work-confirm"
                 text (busy ? "Checking…" : step.recovery ? "Get receipt" : "Confirm")

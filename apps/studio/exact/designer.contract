@@ -3,6 +3,7 @@ use WorkspaceFrame, WorkspaceViews, Choice, vizColor, Well from "./registry.cont
 use StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioField, IntentLine from "./intent.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph from "./flow.contract"
+use EvidenceMap, ReviewSource, ReviewReading, ReviewReadings, ReviewSearch from "./review.contract"
 use AccessMatrix, AccessMatrixView from "./permissions.contract"
 
 shape StudioTool
@@ -21,7 +22,15 @@ shape StudioButton
   label: string
   tone: string
 
+shape MappingSample
+  source: ReviewSource
+  line: string
+  reference: string
+  error: string
+  steps: ReviewReading[]
+
 shape StudioPanel
+  samples: MappingSample[]
   rail: WorkspaceViews
   stamp: string
   app: string
@@ -59,6 +68,7 @@ shape StudioResult
   ok: bool
   message: string
   lines: string[]
+  samples: MappingSample[]
   app: string
   section: string
   item: string
@@ -90,7 +100,11 @@ component Designer
   state locale = "en"
   state notice = ""
   state error = false
+  state samples: MappingSample[] = []
   state output: string[] = []
+  state rowQuery = ""
+  derive needle = rowQuery.trim().toLowerCase()
+  derive results = needle == "" ? panel.rows : panel.rows.filter(r => (r.label + " " + r.detail + " " + r.tag).toLowerCase().includes(needle) or r.id.startsWith("+"))
   state showApps = false
   state leaving = false
   state command = ""
@@ -105,6 +119,8 @@ component Designer
   derive displayed = hasIntent ? sentence.fields : values
   derive separate = panel.section == "rules" and values.filter(v => v.key == "kind" and v.value.startsWith("different_")).length > 0
   derive actions = hasIntent ? panel.controls.filter(c => c.id != "check") : panel.controls
+  action findRow(value: string)
+    rowQuery = value
   action language(id: string)
     locale = id
   action pickItem(id: string)
@@ -116,15 +132,19 @@ component Designer
   action visitSpace(id: string)
     if edited.length > 0
       leaving = true
+    else if !busy and id == "inbox"
+      work("@inbox")
     else if !busy and id != "studio"
       switchSpace(id)
   action changeValue(index: number, value: string)
     edited = values.map(v => StudioInput(v, value=v.index == index ? value : v.value))
+    samples = []
     error = false
     notice = ""
     output = []
     leaving = false
   action reset
+    samples = []
     edited = []
     notice = ""
     output = []
@@ -135,6 +155,8 @@ component Designer
       if edited.length > 0
         leaving = true
       else
+        if panel.section != area or panel.app != target
+          rowQuery = ""
         showApps = false
         app = target
         section = area
@@ -146,6 +168,7 @@ component Designer
   action run(id: string)
     if !busy and current(panel)
       command = id
+      samples = []
       notice = ""
       output = []
       leaving = false
@@ -155,12 +178,14 @@ component Designer
       case some(result)
         error = !result.ok
         notice = result.message
+        samples = result.samples
         output = result.lines
         if result.ok
           if result.restart
             work(command == "stop" ? "@studio" : panel.app)
           else if command != "check" and command != "run"
             edited = []
+            rowQuery = ""
             app = result.app
             section = result.section
             item = result.item
@@ -236,6 +261,10 @@ component Designer
               column gap=7
                 text panel.title font="type.hero" role="heading" aria-level=1
                 text panel.caption font="type.row" color="ink.muted" max-width="46rem"
+              if samples.length > 0
+                MappingReview(samples=samples, fresh=true)
+              else if panel.samples.length > 0 and edited.length == 0
+                MappingReview(samples=panel.samples, fresh=false)
               for matrix in panel.matrices key=matrix.title
                 AccessMatrixView(matrix=matrix, pick=pickItem, compact=compact)
               row gap=28 align-items="flex-start" min-width=0
@@ -260,7 +289,11 @@ component Designer
                     @media (max-width: 719px)
                       width="100%" max-height=230 overflow="auto"
                     text panel.group font="type.strong" padding="0 6px 6px" color="ink.muted"
-                    for rowItem in panel.rows key=rowItem.id
+                    if panel.rows.length > 6 or rowQuery != ""
+                      ReviewSearch(query=rowQuery, placeholder="Find an item", label=("Search " + panel.group), update=findRow, busy=busy, tid="studio-directory-search")
+                    if results.length == 0
+                      text "No matching items" color="ink.muted" font="type.row"
+                    for rowItem in results key=rowItem.id
                       button class=StudioLink flex-direction="column" align-items="stretch" gap=5 min-height=40 flex-shrink=0 padding="12px 13px"
                         background-color=(rowItem.id == panel.item ? "space.studio" : "transparent")
                         border-width=1 border-color=(rowItem.id == panel.item ? "space.studio.selected" : "line.hairline") border-style="solid"
@@ -287,7 +320,7 @@ component Designer
                     row gap=12 flex-wrap="wrap" align-items="center"
                       button class=StudioPress press=run("check") disabled=(busy or !current(sentence)) testId="studio-action-check"
                         text (panel.section == "workflow" ? "Test this path" : separate ? "Test separation" : "Test examples") color="ink.violet"
-                      text (panel.section == "workflow" ? "Follow this branch with the people assigned in the draft." : separate ? "Try two simulated people with all duties. No data is saved." : "Try an allowed change and a refusal without saving data.") font="type.meta" color="ink.muted" flex=1 min-width=164
+                      text (panel.section == "workflow" ? "Follow this branch with the people assigned in the draft." : separate ? "Compare two people with all duties. Use Test this path in Workflow to check assignments." : "Test the rule with all duties. Use Workflow to check a real assignment.") font="type.meta" color="ink.muted" flex=1 min-width=164
                   if output.length > 0
                     column class=Well padding=16 gap=7 role="status"
                       text output.join("\n") font="type.row" overflow-wrap="anywhere" white-space="pre-wrap"
@@ -304,3 +337,39 @@ component Designer
                     if edited.length > 0
                       button class=StudioLink press=reset disabled=busy
                         text "Reset form" color="ink.muted"
+
+component MappingReview
+  props
+    samples: MappingSample[]
+    fresh: bool
+  state currentLine = ""
+  state selected = ""
+  derive activeLine = match first(samples.filter(s => s.line == currentLine)) { case some(s) => s.line, case none => match first(samples) { case some(s) => s.line, case none => "" } }
+  action pick(id: string)
+    currentLine = id
+    selected = ""
+  action point(id: string)
+    selected = selected == id ? "" : id
+  action focusPreview
+    scrollIntoView("mapping-preview", block="start", behavior="instant")
+  task reveal when fresh key=activeLine
+    change(focusPreview)
+  view
+    column gap=13 id="mapping-preview"
+      text (fresh ? "Mapping preview" : "Saved test input") font="type.stat" role="heading" aria-level=2
+      text "Compare the supplied cells with mapped fields before data steps. This preview does not write records or check permissions." color="ink.muted" font="type.row"
+      row gap=7 flex-wrap="wrap"
+        for option in samples key=option.line
+          button class=StudioPress disabled=false aria-pressed=(activeLine == option.line) press=pick(option.line) background-color=(activeLine == option.line ? "space.studio" : "surface.island") testId=("sample-" + option.line)
+            text ("Row " + option.line + (option.error == "" ? "" : " · Held")) color=(option.error == "" ? "ink.primary" : "ink.rose")
+      match first(samples.filter(s => s.line == activeLine))
+        case none
+          view height=0
+        case some(sample)
+          EvidenceMap(region="mapping-example", source=sample.source, title="Mapped fields", status=sample.reference, emptyTitle="No mapped fields", emptyHint="Check the source columns and quoting.", marks=true, selected=selected, point=point)
+            if sample.error != ""
+              text sample.error role="status" color="ink.rose" overflow-wrap="anywhere" font="type.row" padding=13
+          if sample.steps.length > 0
+            column class=Well padding=15 gap=5
+              text "Data steps" font="type.strong"
+              ReviewReadings(readings=sample.steps)

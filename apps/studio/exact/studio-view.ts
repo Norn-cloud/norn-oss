@@ -1,8 +1,10 @@
+import type { ReviewReading, ReviewSource } from "./review.ts"
 import type { AppTerm } from "./blueprint.ts"
 import type { AccessMatrix } from "./access-matrix.ts"
 import type { LayoutPreview } from "./layout-preview.ts"
 import type { FlowGraph } from "./flow-graph.ts"
 
+export type MappingSample = { source: ReviewSource; line: string; reference: string; error: string; steps: ReviewReading[] }
 export type Term = { id: string; kind: string; flag: boolean }
 export type Selection = { app: string; section: string; item: string }
 export type Pick = { id: string; label: string }
@@ -32,6 +34,7 @@ export type StudioPanel = Selection & {
   rows: Entry[]
   heading: string
   description: string
+  samples?: MappingSample[]
   matrices: AccessMatrix[]
   graphs: FlowGraph[]
   layouts: LayoutPreview[]
@@ -44,4 +47,4 @@ export type StudioPanel = Selection & {
   testing: string
 }
 export type StudioAction = { command: string; values: string[]; digest: string }
-export type Outcome = Selection & { ok: boolean; message: string; lines: string[]; restart: boolean }
+export type Outcome = Selection & { ok: boolean; message: string; lines: string[]; samples: MappingSample[]; restart: boolean }

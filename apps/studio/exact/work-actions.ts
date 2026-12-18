@@ -1,3 +1,4 @@
+import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } from "./review.ts"
 import { recordBlocks } from "./record-blocks.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkItem, WorkList } from "./work-items.ts"
@@ -41,9 +42,30 @@ export function permit(work: Workspace, action: string, scope: WorkScope) {
       action.endsWith(".create") && work.page.source.endsWith(".Record"))))
 }
 
+function comparison(values: Fact[]) {
+  const readings: ReviewReading[] = []
+  const fields: ReviewValue[] = []
+  for (const [index, fact] of values.entries()) {
+    const row = { id: String(index), label: fact.label, value: fact.value }
+    if (fact.reading) readings.push({ ...row, tone: "indigo", icon: "symbol:document", record: fact.reading })
+    else fields.push({ ...row, tone: "neutral" })
+  }
+  return readings.length ? [reviewSummary({
+    title: "Recorded values",
+    notice: "These values come from the records you can read. No original document is attached here.",
+    readings, fields,
+  })] : []
+}
+
+function people(choices: Offer["choices"]) {
+  return reviewChoices({ kind: "collection" }, (choices ?? []).map(person => ({
+    id: person.id, title: person.name, detail: "",
+  })))
+}
+
 function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
   return offers.filter(o => permit(work, o.action, scope)).map(o => ({
-    id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: o.fields ?? [], choices: o.choices ?? [],
+    id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: o.fields ?? [], choices: people(o.choices),
     recovery: !!o.recovery, reveal: false,
   }))
 }
@@ -52,7 +74,7 @@ const facts = (values: Fact[]) => values.map(({ label, value }, i) => ({ id: Str
 
 function summary(row: WorkItem, work: Workspace) {
   const { id, title, amount, status, tone, owner, reason, attention } = row
-  const next = presented(row.offers, work, "record").find(o => !o.recovery)
+  const next = row.offers.find(o => !o.recovery && permit(work, o.action, "record"))
   return { id, title, amount, status, tone, owner: owner.replace(/^user:/,""), reason, attention,
     next: work.incomplete ? "" : next?.label ?? "" }
 }
@@ -132,7 +154,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     presented(selected ? selected.offers : list.offers,work,selected ? "record" : "setup")
   if (selected && !incomplete) {
     for (const [i, field] of (selected.reveals ?? []).entries())
-      offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: [], reveal: true,
+      offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true,
         consequence: "This opens the protected value for this review. Access is recorded." })
   }
   const position = matching.findIndex(r => r.id === id)
@@ -148,7 +170,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     all: list.rows.length, waiting: list.rows.filter(row => row.attention).length,
     metrics: incomplete ? [] : list.metrics,
     empty: query ? "No records match this search." : metric ? "No records match this view." : list.empty,
-    detail: selected ? [{ ...summary(selected,work), facts: facts(selected.facts), history: facts(history) }] : [],
+    detail: selected ? [{ ...summary(selected,work), facts: facts(selected.facts), evidence: comparison(selected.facts), history: facts(history) }] : [],
     offers, stamp: await stamp(work,list,selected), next,
     importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),

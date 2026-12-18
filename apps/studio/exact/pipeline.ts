@@ -9,8 +9,8 @@ const MAX_FIELD_BYTES = 4096
 const MAX_COLUMN_BYTES = 120
 const MAX_STEPS = 32
 const MAX_STEP_TEXT_BYTES = 512
-const MAX_TEST_INPUT_BYTES = 12288
-const MAX_TEST_ROWS = 10
+export const MAX_TEST_INPUT_BYTES = 12288
+export const MAX_TEST_ROWS = 10
 const RECORD_KEY = /^[A-Za-z0-9_-]{1,48}$/
 const RECEIVABLES = csvHeader.split(",")
 const RESERVED_FIELDS = new Set(["__proto__", "prototype", "constructor"])
@@ -22,7 +22,16 @@ type PreviewRow = { line: string; key: string; values: { field: string; value: s
 type Csv = { headers: string[]; rows: ParsedRow[] }
 type MappingResult = { headers: string[]; rows: PreviewRow[]; csv: Csv }
 
-function parseLine(source: string): string[] {
+type ColumnRange = { start: number; end: number }
+
+export function csvRanges(source: string) {
+  const ranges: ColumnRange[] = []
+  parseLine(source, ranges)
+  return ranges
+}
+
+function parseLine(source: string, ranges?: ColumnRange[]): string[] {
+  let start = 0
   const values: string[] = []
   let value = "", quoted = false, closed = false
   for (let i = 0; i < source.length; i++) {
@@ -32,6 +41,8 @@ function parseLine(source: string): string[] {
       else if (source[i + 1] === '"') { i++; value += '"' }
       else { quoted = false; closed = true }
     } else if (character === ",") {
+      ranges?.push({ start, end: i })
+      start = i + 1
       values.push(value)
       value = ""
       closed = false
@@ -41,6 +52,7 @@ function parseLine(source: string): string[] {
     else if (!closed) value += character
   }
   if (quoted) throw Error("Close the quotation mark on this line.")
+  ranges?.push({ start, end: source.length })
   values.push(value)
   if (values.some(cell => new TextEncoder().encode(cell).length > MAX_FIELD_BYTES))
     throw Error("A field is too long. Use 4,096 bytes or fewer.")
@@ -245,9 +257,9 @@ function mappingForRow(app: AppDesign, headers: string[], cells: string[], line:
   if (!source.has(pipeline.keyColumn)) errors.push("The stable key column “" + pipeline.keyColumn + "” is missing.")
   if (!validKey(key)) errors.push("Use a stable key of 1–48 letters, numbers, underscores, or hyphens.")
   if (app.kind === "records") {
-    const mapped = new Map(values.map(value => [value.field, value.value]))
+    const mapped = new Map(stepped.values.map(entry => [entry.field, entry.value]))
     for (const field of app.model.fields) {
-      const value = new Map(stepped.values.map(entry => [entry.field, entry.value])).get(field.key)
+      const value = mapped.get(field.key)
       if (value === undefined || value.trim() === "") {
         if (field.required || field.kind === "date") errors.push("“" + field.label + "” is required.")
         continue
@@ -294,7 +306,7 @@ function mapCsv(app: AppDesign, source: string, traceLimit = 0): MappingResult {
 }
 
 export function mappingPreview(app: AppDesign, csv: string) {
-  const mapped = mapCsv(app, csv,10)
+  const mapped = mapCsv(app, csv, MAX_TEST_ROWS)
   return { headers: mapped.headers, rows: mapped.rows }
 }
 

@@ -64,7 +64,12 @@ export async function checkWorkRecovery(collector: Send, reviewer: Send) {
   assert.equal((await execute(reviewer,reviewPin,"Decline","Check the other credit")).status,"confirmed")
   assert.equal((await record(reviewer,reviewPin,csv(sampleCredit.replace("DEP-8841","OTHER-2045")))).created,1)
   assert.equal((await execute(reviewer,reviewPin,"Match ")).status,"confirmed")
-  const selected = (await read(collector,pin)).detail[0]?.facts.find(f => f.label === "Matched credit")
-  assert(selected?.value.includes("OTHER-2045"))
+  const current = (await read(collector,pin)).detail[0]
+  assert(current?.facts.find(f => f.label === "Matched credit")?.value.includes("OTHER-2045"))
+  const summary = current?.evidence[0]
+  assert.equal(summary?.kind,"summary")
+  assert.equal(summary.original,"")
+  assert(!summary.fields.some(f => f.linked))
+  assert(summary.readings.find(f => f.label === "Matched credit")?.value.includes("OTHER-2045"))
   process.stdout.write("Signed import recovery passed for partial delivery, confirmed receipt after read loss, versioned evidence, correction and rematching after a decline.\n")
 }

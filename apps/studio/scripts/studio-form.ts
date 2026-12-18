@@ -1,8 +1,8 @@
 import type { AppDesign, Blueprint } from "../exact/blueprint.ts"
-import type { Control, Entry, Input, Pick, Selection, StudioAction, StudioPanel } from "../exact/studio-view.ts"
+import type { MappingSample, Control, Entry, Input, Pick, Selection, StudioAction, StudioPanel } from "../exact/studio-view.ts"
 import type { Editor, Person } from "./studio-project.ts"
 
-export type Result = Partial<Selection> & { message?: string; lines?: string[]; readOnly?: boolean; restart?: boolean }
+export type Result = Partial<Selection> & { message?: string; lines?: string[]; samples?: MappingSample[]; readOnly?: boolean; restart?: boolean }
 export type Values = Record<string,string>
 export type Submit = (values: Values) => Result | Promise<Result>
 export type Context = { dir: string; project: Blueprint; people: Person[]; editor: Editor }

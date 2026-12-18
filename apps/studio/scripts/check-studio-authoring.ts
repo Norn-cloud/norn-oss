@@ -125,7 +125,9 @@ async function setup(host: Host) {
   await alex.run("data","+","save",{label:"Normalize",operation:"upper",field:"name"})
   const csv = "reference,memo,amount\nE-01, train ,120\nE-02,negative,-30"
   const sample = await alex.run("data","?","check",{csv})
-  assert(sample.lines[0]?.includes("TRAIN"),sample.lines.join())
+  assert.equal(sample.samples[0]?.source.fields.find(field => field.id === "name")?.quote," train ")
+  assert.equal(sample.samples[0]?.steps[0]?.value,"train → TRAIN")
+  assert.equal((await alex.get("data","?")).samples,undefined)
   await alex.run("blocks","+","save",{label:"Approved spend",kind:"total",stage:"approved",field:"amount"})
   for (const [kind,roles,title] of [
     ["records",["editor","reviewer"],"Expenses"],

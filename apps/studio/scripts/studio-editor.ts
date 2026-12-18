@@ -213,7 +213,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       store.save(editor,stamp,project)
     }
     return {ok:true,message:result.message ?? "Saved to your draft.",app:result.app ?? panel.app,
-      section:result.section ?? panel.section,item:result.item ?? panel.item,lines:result.lines ?? [],restart:result.restart ?? false}
+      section:result.section ?? panel.section,item:result.item ?? panel.item,lines:result.lines ?? [],samples:result.samples ?? [],restart:result.restart ?? false}
   }
   return {panel,submit}
 }

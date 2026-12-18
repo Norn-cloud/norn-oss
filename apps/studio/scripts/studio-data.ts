@@ -1,3 +1,4 @@
+import { mappingSamples } from "./studio-mapping.ts"
 import type { TestImport } from "./studio-import.ts"
 import { effectiveAssignments } from "./studio-project.ts"
 import type { DataStep, FieldMap } from "../exact/blueprint.ts"
@@ -52,6 +53,7 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
     const saved = app.sampleCsv ?? ""
     f.heading(key === "records" ? "Saved sample trace" : "Test mapping","Preview runs once. Save a sample to inspect each step and reuse it after changes.")
     f.field("csv","CSV with headers",saved || example(ctx),[], "Use invented data. Saved samples stay in drafts and release history. Limit saved files to 12 KiB and 10 rows.",true)
+    if (saved && key === "records") f.panel.samples = mappingSamples(app,saved)
     if (saved) f.note("Saved test input",`${new TextEncoder().encode(saved).length} bytes · ${saved.replace(/\r?\n+$/g, "").split(/\r?\n/).length-1} rows`)
     const imports = new Set(effectiveAssignments(ctx.project).filter(grant => grant.app === app.id &&
       (app.kind === "receivables" || app.model.roles.some(role => role.key === grant.role && role.create))).map(grant => grant.user))
@@ -59,10 +61,12 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
     f.select("testAs","Test as",ctx.people.map(person => choice(person.id,person.name)),primary?.id,
       "Run up to 10 rows with this person’s draft duties in a fresh test workspace. Live data stays separate.")
     f.action("check","Preview rows",v => {
-      const {rows} = mappingPreview(app,v.csv)
+      const preview = mappingPreview(app,v.csv)
+      const {rows} = preview
+      const samples = mappingSamples(app,v.csv,preview)
       const held = rows.filter(r => r.error).length
-      return { readOnly:true,message:(rows.length-held) + " mapped · " + held + " held · Mapping only. Run a test import to check rules and access.",
-        lines:rows.slice(0,10).map(row => {
+      return { readOnly:true,samples,message:(rows.length-held) + " mapped · " + held + " held · Mapping only. Run a test import to check rules and access.",
+        lines:samples.length ? (samples.length < rows.length ? ["Showing the first 10 rows."] : []) : rows.slice(0,10).map(row => {
           const stages = row.steps.map(step => step.label + ": " + step.input.slice(0,60) + " → " + step.output.slice(0,60) + (step.error ? " · " + step.error : "")).join(" | ")
           return ("Row " + row.line + " · " + row.key + " · " + (row.error || row.values.map(pair => pair.field + " = " + pair.value.slice(0,80)).join(" · ")) + (stages ? " · " + stages : "")).slice(0,640)
         }).concat(rows.length > 10 ? ["Showing the first 10 rows."] : []) }
