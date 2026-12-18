@@ -9,7 +9,7 @@ import { interaction, validatePage, workQueue, type WorkBinding } from "../exact
 import type { WorkAdapter } from "../exact/work-items.ts"
 
 type Module = {
-  source: string
+  source: Capitalize<string>
   file: string
   imports: string[]
   setup: string[]
@@ -46,7 +46,7 @@ function parsePage(code: string, module: Module, adapter: WorkAdapter) {
     if (literal(args[1]) !== expected) throw Error("Mismatched action origin")
     return interaction(action, expected, literal(args[2]) as WorkBinding["after"])
   })
-  const objectType = (adapter.namespace + "." + module.source) as `${string}.${string}`
+  const objectType = `${adapter.namespace}.${module.source}` as const
   const page = Norn.page({ id: literal(id), title: literal(title), source: {kind:"object",objectType},
     accent: literal(accent), view: [list, ...actions] })
   return { id: page.id, title: page.title, accent: page.accent, source: page.source, size: list.size, actions }

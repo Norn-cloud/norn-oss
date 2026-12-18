@@ -41,7 +41,7 @@ function statementKey(row: Row) {
 export function evidenceLabel(credit: Row) {
   const version = credit.values.source_version
   if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) throw Error("Missing statement version")
-  return text(credit, "source_ref") + " · v" + version
+  return text(credit, "source_system") + " · " + text(credit, "source_ref") + " · v" + version
 }
 
 function person(actor: string) {
@@ -117,6 +117,7 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
   const customer = text(order,"customer"), account = text(order,"account_ref")
   const row: WorkItem = {
     id: order.id, version: order.version, title: customer, amount: usd(due), attention: pending,
+    contributions: { ordered: usd(total), ...(received ? {received:usd(received)} : {}), ...(due ? {outstanding:usd(due)} : {}) },
     owner: pending ? "Collector" : "", reason: !due ? "Paid in full." : "No unresolved deposit report.",
     status: !due ? "Paid" : received ? "Part paid" : "Open", tone: !due ? "emerald" : "indigo",
     facts, history: journal(reports,requests,credits,proposals,order), offers,
@@ -129,7 +130,7 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
       const completed = proposals.find(p => p.state === "applied" && p.values.proposal_code === c.allocated_proposal)
       if (completed) {
         const ids = { receivable: order.id, proposal: completed.id, source: source.id, credit: credit.id }
-        offers.push({ ...offer("apply_allocation", "Retrieve receipt", "Look up the committed allocation for " + evidenceLabel(credit) + ".",
+        offers.push({ ...offer("apply_allocation", "Retrieve receipt · " + evidenceLabel(credit), "Look up the committed allocation for " + evidenceLabel(credit) + ".",
           ids, {}, "receipt-" + credit.id), recovery: true })
       }
     }
@@ -251,6 +252,7 @@ export const receivables: WorkAdapter = {
         ? "Start with orders, then add buyer reports. A report flags a discrepancy and leaves the balance unchanged."
         : orders.length ? "Add the bank statement, then open a reported payment to check the credit."
           : "Ask the collector to import the orders first. Refresh before adding your bank statement.",
-      metrics: [{label:"Order value", value:usd(total)}, {label:"Received", value:usd(received)}, {label:"Outstanding", value:usd(total - received)}] }
+      metrics: [{id:"ordered",label:"Order value",value:usd(total)}, {id:"received",label:"Received",value:usd(received)},
+        {id:"outstanding",label:"Outstanding",value:usd(total - received)}] }
   },
 }

@@ -5,7 +5,7 @@ import { digest, openWork, revealField, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: string, expected: string]
-type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, attention: boolean]
+type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string]
 
 function response(status: string, message: string, receipt = "", proof = "", after = "") {
   return { status, message, receipt, proof, after }
@@ -16,8 +16,8 @@ function refused(code: string) {
       code.endsWith("cashier_cannot_reconcile"))
     return response("denied", "This step needs a different authorized person. Refresh to see who can act.")
   if (code === "commit.v2.replay_mismatch" || code.endsWith("credit_not_current") ||
-      code.endsWith("proposal_expired") || code.endsWith("already_decided") || code.endsWith("not_approved"))
-    return response("stale", "The decision or evidence changed. Refresh and review the current record.")
+      code.endsWith("stale_count") || code.endsWith("proposal_expired") || code.endsWith("already_decided") || code.endsWith("not_approved"))
+    return response("stale", "The record changed. Refresh and review the current details.")
   if (code.endsWith("not_assigned_cashier")) return response("denied", "Only the assigned cashier can submit this count.")
   if (code.endsWith("missing_reference")) return response("invalid", "A required reference is missing. Check the source and try again.")
   return response("refused", "The current record does not permit that change. Refresh and check the evidence.")
@@ -26,9 +26,9 @@ function refused(code: string) {
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
 const stale = () => response("stale", "The record or your access changed. Refresh and review the current details.")
 
-export async function identity(work: Workspace, command: Command, version = 0) {
+export async function identity(work: Workspace, command: Command) {
   const { org, env, actor } = work.active
-  return digest([org, env, actor, command, version])
+  return digest([org, env, actor, command])
 }
 
 export function permit(work: Workspace, action: string, scope: WorkScope) {
@@ -61,16 +61,20 @@ export function unavailableQueue() {
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
-  const [page, pin, id, term, offset, attention] = args
+  const [page, pin, id, term, offset, filter] = args
   if (term.length > 200 || !Number.isSafeInteger(offset) || offset < 0) throw Error("Invalid queue window")
   const work = await openWork(send, adapters, page, pin)
   const list = await work.adapter.load(work.context)
   const query = term.trim().toLowerCase()
-  const matching = list.rows.filter(row => (!attention || row.attention) &&
+  const metric = list.metrics.find(m => m.id === filter)
+  if (!metric && filter !== "attention" && filter !== "all") throw Error("Unknown queue filter")
+  const matching = list.rows.filter(row => (metric ? Object.hasOwn(row.contributions, filter) : filter === "all" || row.attention) &&
     (!query || [row.title,row.id,row.status,row.owner].some(item => item.toLowerCase().includes(query))))
   const { size, title, accent } = work.page
   const start = Math.max(0, Math.min(Math.floor(offset / size), Math.ceil(matching.length / size) - 1) * size)
-  const rows = matching.slice(start, start + size).map(r => summary(r,work))
+  const rows = matching.slice(start, start + size).map(r => ({
+    ...summary(r,work), amount: metric ? r.contributions[metric.id]! : r.amount,
+  }))
   const selected = id ? list.rows.find(r => r.id === id) : undefined
   const incomplete = work.incomplete
   const offers = incomplete || (id && !selected) ? [] :
@@ -86,7 +90,8 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const result = {
     title, accent, incomplete, size, start, end: start + rows.length, count: matching.length, rows,
     all: list.rows.length, waiting: list.rows.filter(row => row.attention).length,
-    metrics: incomplete ? [] : facts(list.metrics), empty: query ? "No records match this search." : list.empty,
+    metrics: incomplete ? [] : list.metrics,
+    empty: query ? "No records match this search." : metric ? "No records contribute to this total." : list.empty,
     detail: selected ? [{ ...summary(selected,work), facts: facts(selected.facts), history: facts(selected.history) }] : [],
     offers, stamp: await stamp(work,list,selected), next,
     importHint: list.importHint ?? "",
@@ -109,7 +114,7 @@ async function candidate(work: Workspace, id: string, key: string, value: string
   const command = offer.command(value)
   if (command.action !== offer.action) throw Error("Wrong action")
   const binding = bindCommand(work.page, scope, command)
-  const token = await identity(work, command, offer.repeatable ? row?.version : 0)
+  const token = await identity(work, command)
   const proof = await digest([current, id, key, token])
   await work.check()
   return { current, proof, offer, command, token, binding, row }
@@ -153,7 +158,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     const updated = row && list.rows.find(item => item.id === id)
     if (work.incomplete || (row && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
       return response("updating", "A receipt arrived. Refresh to confirm the new record.", result.receipt)
-    return response("confirmed", offer.recovery ? "Original allocation confirmed." : offer.label + " · Confirmed",
+    return response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
       result.receipt, "", binding.after)
   } catch { return started ? uncertain() : stale() }
 }

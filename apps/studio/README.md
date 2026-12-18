@@ -20,12 +20,13 @@ and build prerequisites as Studio, with the target platform’s native Norn CLI 
 
 ```sh
 bun run pack:operations
+bun dist/operations/operations.js verify
 bun dist/operations/operations.js demo "$HOME/.local/share/norn/operations-demo"
 ```
 
 Open the printed loopback address. Sign-in codes appear in the terminal.
 The package includes synthetic CSVs. Page revisions take effect on refresh.
-Use `bun scripts/verify-receivables.ts` to exercise a signed native journey in isolation.
+Use `bun scripts/verify-operations.ts` to run a signed journey against a fresh local cell, including refused changes and restart recovery.
 
 ## Try a screen
 

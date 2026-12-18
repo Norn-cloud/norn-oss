@@ -269,6 +269,8 @@ component App
   action switchAccount(pin: string, target: string)
     if !changing
       close("preferences")
+      if identity.operations and identity.org != ""
+        nav = open(nav, "/")
       changing = true
       send changed = sessionChange(pin, target)
   action restartSession
@@ -443,7 +445,7 @@ component App
       else if identity.operations and identity.org == ""
         WorkspacePicker(pin=identity.pin, account=identity.email, choose=switchAccount)
       else if identity.operations
-        WorkSpace(apps=identity.workApps, pin=identity.workPin, org=identity.org, account=identity.name, role=identity.role, environment=identity.environment, practice=identity.practice, page=installedPage, selected=installedRecord, settings=openPreferences, visit=visitWork, returnToList=workList)
+        WorkSpace(apps=identity.workApps, tint=tint, pin=identity.workPin, org=identity.org, account=identity.name, role=identity.role, environment=identity.environment, practice=identity.practice, page=installedPage, selected=installedRecord, settings=openPreferences, visit=visitWork, returnToList=workList)
       else
         column flex=1 min-height=0 position="relative" display=(switching ? "none" : "flex")
           for t in nav.tabs key=t.name
@@ -614,6 +616,8 @@ component Preferences
                 button class=SettingChoice press=updateSession(profile.pin, option.id) disabled=option.active aria-current=(option.active ? "true" : "false") background-color=(option.active ? "surface.well" : "transparent") flex="none" height=40
                   image "symbol:layers" font-size=16 color="ink.violet" aria-hidden=true
                   text option.name font="type.row" flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap" text-align="start"
+                  if profile.operations
+                    text (option.practice ? "Practice" : "Connected") font="type.meta" color="ink.muted"
                   if option.active
                     image "symbol:checkmark" font-size=16 color="ink.violet" aria-hidden=true
         column gap=12

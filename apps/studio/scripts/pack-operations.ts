@@ -1,10 +1,10 @@
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
-import { createHash } from "node:crypto"
+import { checkFiles, fileHash } from "./operations-files.ts"
 import { adapters } from "../exact/operations.ts"
 import { csvHeader, sampleControl, sampleCredit, sampleOrder, sampleReport } from "../exact/receivables-import.ts"
 import { admitWorkPage, modules } from "./work-admission.ts"
-import { load } from "./screen-admission.ts"
+import { hash, load } from "./screen-admission.ts"
 
 const [web,output] = process.argv.slice(2)
 if (!web || !output || !process.env.EXACT_CHECKOUT) throw Error("Provide the Studio web directory, package destination and EXACT_CHECKOUT")
@@ -45,13 +45,15 @@ try {
   const policy = load(definitions,"pack")
   const pages = adapters.map(adapter => {
     const {projection,receipt} = admitWorkPage(definitions,adapter)
-    return { id: adapter.id, definition: projection.definition, receipt }
+    return { id: adapter.id, definition: projection.definition, content: hash(projection), receipt }
   })
-  const build = await Bun.build({ entrypoints:[join(import.meta.dir,"operations-cli.ts")], target:"bun", minify:true })
+  const build = await Bun.build({ entrypoints:[join(import.meta.dir,"operations-cli.ts")], target:"bun", minify:true,
+    define: { __dirname:"import.meta.dir", __filename:"import.meta.path" } })
   if (!build.success || build.outputs.length !== 1) throw Error("Operations launcher failed to bundle. " + build.logs.join("\n"))
+  if ((await build.outputs[0]!.text()).includes(repo + "/")) throw Error("The launcher contains a build checkout path")
   await Bun.write(join(stage,"operations.js"),build.outputs[0]!)
   files.push("operations.js")
-  const binary = Bun.which("norn")
+  const binary = Bun.which("norn", { PATH: process.env.PATH })
   if (!binary) throw Error("Expected the matching native Norn CLI on PATH")
   copy(binary,"bin/norn")
   chmodSync(join(stage,"bin/norn"),0o755)
@@ -68,6 +70,7 @@ try {
     "orders.csv":[sampleOrder,sampleControl],
     "buyer-report.csv":[sampleReport],
     "statement.csv":[sampleCredit],
+    "statement-v2.csv":[sampleCredit.replace(",Statement,1,",",Statement,2,")],
     "report-to-correct.csv":[sampleReport.replace("ORD-1045","ORD-1054")],
     "template.csv":[],
   }
@@ -78,13 +81,12 @@ try {
     files.push(file)
   }
   const hashes: Record<string,string> = {}
-  for (const file of files.sort())
-    hashes[file] = createHash("sha256").update(new Uint8Array(await Bun.file(join(stage,file)).arrayBuffer())).digest("hex")
+  for (const file of files.sort()) hashes[file] = await fileHash(join(stage,file))
   writeFileSync(join(stage,"release.json"),JSON.stringify({ version:1, platform:process.platform, arch:process.arch,
     interface: policy.receipt, pages, hashes },null,2) + "\n")
   if (existsSync(bundleDir)) {
-    if (!lstatSync(bundleDir).isDirectory() || !existsSync(join(bundleDir,"release.json")))
-      throw Error("Choose an empty destination or an existing Operations release")
+    if (!lstatSync(bundleDir).isDirectory()) throw Error("Choose an empty destination or an existing Operations release")
+    if (readdirSync(bundleDir).length) await checkFiles(bundleDir)
     const backup = join(parent,"." + basename(bundleDir) + "-previous-" + process.pid)
     if (existsSync(backup)) throw Error("A previous release is still being promoted")
     renameSync(bundleDir,backup)

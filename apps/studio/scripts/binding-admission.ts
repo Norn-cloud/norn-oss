@@ -10,7 +10,7 @@ const b = "boolean" as const
 const u = "unknown" as const
 
 export const hostBindings: HostBinding[] = [
-  {id:"workQueue",name:"workQueue",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,n,b],surfaces:web},
+  {id:"workQueue",name:"workQueue",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,n,t],surfaces:web},
   {id:"checkStep",name:"checkStep",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web},
   {id:"submitStep",name:"submitStep",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web},
   {id:"showProtected",name:"showProtected",effect:"action",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web},

@@ -64,8 +64,8 @@ describe("cash count work adapter", () => {
     expect(assigned.rows[0]?.offers[0]?.action).toBe("treasury.submit_count")
     expect(assigned.rows[0]?.offers[0]?.command("995.5")).toEqual({
       action: "treasury.submit_count",
-      ids: { account: "main-till", count: "count-1" },
-      input: { counted_amount: "995.50" },
+      ids: { account: "main-till", count: "count-main-till-1" },
+      input: { counted_amount: "995.50", shift_number: 1 },
     })
 
     const other = await cashCount.load(context("someone-else", ["cashier"], rows))
@@ -93,7 +93,7 @@ describe("cash count work adapter", () => {
     expect(revealed.rows[0]?.offers[0]?.action).toBe("treasury.reconcile_count")
     expect(revealed.rows[0]?.offers[0]?.command("")).toEqual({
       action: "treasury.reconcile_count",
-      ids: { account: "main-till", count: "count-1", review: "review-1", variance: "variance-1" },
+      ids: { account: "main-till", count: "count-1", review: "review-main-till-1", variance: "variance-main-till-1" },
       input: {},
     })
 
@@ -109,6 +109,18 @@ describe("cash count work adapter", () => {
     })
   })
 
+  test("a closing receipt can only be requested by the person who closed that shift", async () => {
+    const row = account("closed")
+    row.values.closed_by = "supervisor"
+    const rows = { "treasury.CashAccount": [row], "treasury.CountReview": [review] }
+    const original = await cashCount.load(context("supervisor", ["supervisor"], rows))
+    const other = await cashCount.load(context("another", ["supervisor"], rows))
+    expect(original.rows[0]?.offers.find(o => o.recovery)?.command("")).toEqual({
+      action: "treasury.close_shift", ids: { account: "main-till", review: "review-1" }, input: {},
+    })
+    expect(other.rows[0]?.offers.some(o => o.recovery)).toBe(false)
+  })
+
   test("supervisor opens a new shift with a starting balance", async () => {
     const list = await cashCount.load(context("supervisor", ["supervisor"], {
       "treasury.CashAccount": [account("closed")],
@@ -117,7 +129,7 @@ describe("cash count work adapter", () => {
     expect(list.rows[0]?.offers[0]?.command("1000")).toEqual({
       action: "treasury.open_shift",
       ids: { account: "main-till" },
-      input: { expected_balance: "1000.00" },
+      input: { expected_balance: "1000.00", previous_shift: 1 },
     })
     expect(() => list.rows[0]?.offers[0]?.command("$1000.00")).toThrow()
   })

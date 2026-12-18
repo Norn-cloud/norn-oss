@@ -3,14 +3,16 @@ import { delimiter, dirname, join, relative, resolve, sep } from "node:path"
 import { runOperationsHost, type OperationsHostUser } from "./operations-host.ts"
 import { openReleases } from "./operations-release.ts"
 import { adapters } from "../exact/operations.ts"
-import { modules } from "./work-admission.ts"
-import { load } from "./screen-admission.ts"
+import { admitWorkPage, modules } from "./work-admission.ts"
+import { checkFiles } from "./operations-files.ts"
+import { hash, load } from "./screen-admission.ts"
 
 const root = dirname(realpathSync(process.argv[1]!))
 const dir = join(root,"definitions")
 const assets = join(root,"web")
 const print = (value: unknown) => console.log(JSON.stringify(value,null,2))
 const usage = [
+  "bun operations.js verify",
   "bun operations.js demo DATA",
   "bun operations.js serve DATA",
   "bun operations.js inspect DATA",
@@ -81,14 +83,26 @@ async function main([command, data, ...args]: string[]) {
   if (!command || command === "help" || command === "--help") return console.log(usage)
   const count = new Map([["demo",0],["serve",0],["inspect",0],["preview",2],["publish",5],
     ["history",0],["preview-rollback",1],["rollback",4]])
-  if (!data || count.get(command) !== args.length) throw Error(usage)
+  const verify = command === "verify" && data === undefined
+  if (!verify && (!data || count.get(command) !== args.length)) throw Error(usage)
+  const release = await checkFiles(root)
   const binary = join(root,"bin","norn")
   if (!existsSync(binary) || !lstatSync(binary).isFile()) throw Error("Missing packaged Norn CLI")
   process.env.PATH = dirname(binary) + delimiter + (process.env.PATH ?? "")
   if (Bun.which("norn",{ PATH: process.env.PATH }) !== binary) throw Error("The packaged Norn CLI is not executable")
-  if (!existsSync(join(assets,"index.html")) || !existsSync(join(dir,"studio-ui","norn.json")))
-    throw Error("Missing Studio assets or interface definitions")
-  const home = resolve(data)
+  const policy = load(dir,"pack")
+  if (policy.receipt !== release.interface) throw Error("The interface differs from the packaged definition")
+  if (verify) {
+    if (release.pages.length !== adapters.length) throw Error("Expected an entry for each installed application")
+    for (const adapter of adapters) {
+      const expected = release.pages.find(page => page.id === adapter.id)
+      const { projection } = admitWorkPage(dir,adapter)
+      if (!expected || expected.definition !== projection.definition || expected.content !== hash(projection))
+        throw Error("The installed application differs from the packaged page " + adapter.id)
+    }
+    return print(release)
+  }
+  const home = resolve(data!)
   if (home === root || !relative(root,home).startsWith(".." + sep) || home === dirname(home))
     throw Error("Choose a private data directory outside the package")
   if (!existsSync(home)) {
@@ -103,7 +117,6 @@ async function main([command, data, ...args]: string[]) {
     chmodSync(configuration,0o600)
   }
   const { users,workspaces } = checkedConfig(configuration)
-  const policy = load(dir,"pack")
   const releases = openReleases(home,dir,adapters)
   const [a,b,c,d,e] = args as [string,string,string,string,string]
   try {

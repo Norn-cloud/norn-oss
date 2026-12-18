@@ -67,23 +67,32 @@ function activeOffers(account: Row, counts: Row[], reviews: Row[], context: Work
   if (typeof accountCode !== "string" || typeof shift !== "number") return []
   const count = counts.find(row => value(row, "account_code") === accountCode && value(row, "shift_number") === shift)
   const review = reviews.find(row => value(row, "account_code") === accountCode && value(row, "shift_number") === shift)
+  const key = account.id + "-" + shift
   const assigned = value(account, "assigned_cashier_id")
   const isCashier = context.roles.includes("cashier") && context.actor === assigned
   const isSupervisor = context.roles.includes("supervisor") && context.actor !== assigned
   if (state(account) === "closed" && isSupervisor) {
-    return [{
+    const steps: Offer[] = [{
       action: "treasury.open_shift",
       id: "open-shift",
-      repeatable: true,
       label: "Open shift",
       consequence: "Records the starting float and creates a new count for this shift.",
       field: "Starting float in USD",
       command: raw => {
         const expected_balance = amount(raw)
         if (!expected_balance) throw Error("Enter a USD amount with up to two decimal places")
-        return action("open_shift", { account: account.id }, { expected_balance })
+        return action("open_shift", { account: account.id }, { expected_balance, previous_shift: shift })
       },
     }]
+    if (review && value(account, "closed_by") === context.actor) steps.push({
+      action: "treasury.close_shift",
+      id: "closing-receipt",
+      label: "Retrieve closing receipt",
+      consequence: "Look up the original receipt for closing shift " + shift + ".",
+      recovery: true,
+      command: () => action("close_shift", { account: account.id, review: review.id }),
+    })
+    return steps
   }
   if (state(account) === "open" && isCashier) {
     return [{
@@ -97,8 +106,8 @@ function activeOffers(account: Row, counts: Row[], reviews: Row[], context: Work
         if (!counted_amount) throw Error("Enter a USD amount with up to two decimal places")
         return action("submit_count", {
           account: account.id,
-          count: "count-" + shift,
-        }, { counted_amount })
+          count: "count-" + key,
+        }, { counted_amount, shift_number: shift })
       },
     }]
   }
@@ -114,8 +123,8 @@ function activeOffers(account: Row, counts: Row[], reviews: Row[], context: Work
       command: () => action("reconcile_count", {
         account: account.id,
         count: count.id,
-        review: "review-" + shift,
-        variance: "variance-" + shift,
+        review: "review-" + key,
+        variance: "variance-" + key,
       }),
     }]
   }
@@ -194,7 +203,12 @@ function item(account: Row, counts: Row[], reviews: Row[], context: WorkContext)
         : currentState === "closed" ? "A supervisor can open the next shift."
           : currentState === "reconciled" ? "A supervisor can close the reviewed shift."
             : "The shift state is unavailable.",
-    attention: currentState === "counted" || currentState === "reconciled" ||
+    contributions: {
+      ...(["open","counted","reconciled"].includes(currentState) ? { shifts: "" } : {}),
+      ...(currentState === "counted" ? { review: "" } : {}),
+    },
+    attention: (currentState === "closed" && shift === 0 && context.roles.includes("supervisor")) ||
+      currentState === "counted" || currentState === "reconciled" ||
       (currentState === "open" && cashier === context.actor),
     facts,
     ...(reveals.length ? { reveals } : {}),
@@ -202,7 +216,7 @@ function item(account: Row, counts: Row[], reviews: Row[], context: WorkContext)
       ...(shift > 0 ? [{ label: "Shift opened", value: "Opening float recorded" }] : []),
       ...(count ? [{ label: "Count submitted", value: observed ? "$" + observed : "Count recorded" }] : []),
       ...(review ? [{ label: "Count reviewed", value: outcome }] : []),
-      ...(currentState === "closed" && shift > 0 ? [{ label: "Shift closed", value: "Closed" }] : []),
+      ...(currentState === "closed" && shift > 0 ? [{ label: "Shift closed", value: person(text(value(account,"closed_by"))) || "Closed" }] : []),
     ],
     offers: activeOffers(account, counts, reviews, context),
   }
@@ -232,8 +246,8 @@ export const cashCount: WorkAdapter = {
     return {
       rows,
       metrics: [
-        { label: "Open tills", value: String(visible.filter(row => ["open", "counted", "reconciled"].includes(state(row))).length) },
-        { label: "Needs review", value: String(visible.filter(row => state(row) === "counted").length) },
+        { id: "shifts", label: "Open tills", value: String(rows.filter(row => "shifts" in row.contributions).length) },
+        { id: "review", label: "Needs review", value: String(rows.filter(row => "review" in row.contributions).length) },
       ],
       empty: !visible.length ? (setup ? "Set up a cash till to start a shift." : "A supervisor must assign a cashier to a till first.")
         : "No cash till needs attention.",

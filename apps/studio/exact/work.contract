@@ -167,6 +167,7 @@ component WorkspacePicker
 component WorkSpace
   props
     apps: WorkApp[]
+    tint: string
     pin: string
     org: string
     account: string
@@ -179,7 +180,7 @@ component WorkSpace
     visit: action
     returnToList: action
   view
-    row flex=1 min-height=0 background-color="space.operations"
+    row flex=1 min-height=0 background-color=tint
       @media (max-width: 819px)
         flex-direction="column"
       column width=222 padding="24px 14px 14px" gap=18
@@ -232,7 +233,7 @@ component WorkBoard
   state query = ""
   state term = ""
   state start = 0
-  state attention = true
+  state filter = "attention"
   state last = ""
   state notice = ""
   state receipt = ""
@@ -240,7 +241,7 @@ component WorkBoard
   state forPage = ""
   state forRecord = ""
   state importing = false
-  resource board = workQueue(app.id, pin, selected, term, start, attention) as shape WorkQueue else empty()
+  resource board = workQueue(app.id, pin, selected, term, start, filter) as shape WorkQueue else empty()
   action refreshWork
     notice = ""
     receipt = ""
@@ -253,7 +254,7 @@ component WorkBoard
     term = ""
     last = ""
     start = 0
-    attention = true
+    filter = "attention"
     notice = ""
     receipt = ""
     importing = false
@@ -280,20 +281,26 @@ component WorkBoard
     notice = ""
     receipt = ""
     visit(app.id, id)
-  action chooseFilter(openOnly: bool)
-    attention = openOnly
+  action chooseFilter(name: string)
+    last = ""
+    filter = name
+    term = ""
+    query = ""
     start = 0
   action pageAt(position: number)
+    last = ""
     start = position
   action typeSearch(value: string)
     query = value
   action search
+    last = ""
     term = query.trim()
     start = 0
   action clearFilters
+    last = ""
     query = ""
     term = ""
-    attention = false
+    filter = "all"
     start = 0
   action toggleImport
     importing = !importing
@@ -360,7 +367,7 @@ component WorkBoard
                 @media (max-width: 600px)
                   gap=6
                 for metric in board.metrics key=metric.id
-                  column flex=1 min-width=100 gap=6 background-color="surface.well" padding=15 border-radius=14
+                  button class=WorkRowButton flex=1 min-width=100 gap=6 background-color=(filter == metric.id ? "space.operations.selected" : "surface.well") padding=15 border-radius=14 press=chooseFilter(metric.id) aria-pressed=(filter == metric.id) testId=("metric-" + metric.id)
                     @media (max-width: 600px)
                       min-width=86 padding=9
                     text metric.label font="type.meta" color="ink.muted"
@@ -371,14 +378,16 @@ component WorkBoard
               WorkSteps(page=app.id, pin=pin, recordId="", stamp=board.stamp, steps=board.offers, done=done)
             if board.all > 0 or board.incomplete
               row align-items="center" flex-wrap="wrap" gap=8
-                button class=WorkButton press=chooseFilter(true) aria-pressed=attention background-color=(attention ? "space.operations.selected" : "surface.island") testId="needs-attention"
+                button class=WorkButton press=chooseFilter("attention") aria-pressed=(filter == "attention") background-color=(filter == "attention" ? "space.operations.selected" : "surface.island") testId="needs-attention"
                   text (board.incomplete ? "Needs attention" : `Needs attention · ${board.waiting}`)
-                button class=WorkButton press=chooseFilter(false) aria-pressed=!attention background-color=(!attention ? "space.operations.selected" : "surface.island") testId="all-work"
+                button class=WorkButton press=chooseFilter("all") aria-pressed=(filter == "all") background-color=(filter == "all" ? "space.operations.selected" : "surface.island") testId="all-work"
                   text (board.incomplete ? "All records" : `All records · ${board.all}`)
                 row flex=1 min-width=206 align-items="center" gap=8
                   input class=WorkInput value=query input=typeSearch submit=search flex=1 placeholder="Name, reference or status" aria-label="Search records" testId="work-search"
                   button class=WorkButton press=search
                     text "Search"
+              for selectedMetric in board.metrics.filter(m => m.id == filter) key=selectedMetric.id
+                text (board.count == 1 ? selectedMetric.label + " · 1 record" : `${selectedMetric.label} · ${board.count} records`) role="status" font="type.strong"
               if term != ""
                 row align-items="center" gap=12
                   text `Results for “${term}”` flex=1 font="type.row" overflow-wrap="anywhere"

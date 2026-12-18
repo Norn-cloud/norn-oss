@@ -238,7 +238,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     return requirements(send,args[0],args[1])
   if (!preview && name === "connectorChange" && args.length === 5 && args.every(x => typeof x === "string"))
     return manage(send,...args as [string,string,string,string,string])
-  if (name === "workQueue") return loadQueue(send,adapters,...args as [string,string,string,string,number,boolean]).catch(unavailableQueue)
+  if (name === "workQueue") return loadQueue(send,adapters,...args as [string,string,string,string,number,string]).catch(unavailableQueue)
   if (name === "checkStep") return prepareStep(send,adapters,...args as [string,string,string,string,string,string])
   if (name === "submitStep") return submitStep(send,adapters,...args as [string,string,string,string,string,string])
   if (name === "showProtected") return showProtected(send,adapters,...args as [string,string,string,string,string])

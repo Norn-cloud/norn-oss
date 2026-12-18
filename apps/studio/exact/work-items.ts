@@ -27,7 +27,6 @@ export type Offer = {
   consequence: string
   field?: string
   choices?: { id: string; name: string }[]
-  repeatable?: boolean
   recovery?: boolean
   command: (value: string) => Command
 }
@@ -46,6 +45,7 @@ export type WorkItem = {
   owner: string
   reason: string
   attention: boolean
+  contributions: Record<string, string>
   facts: Fact[]
   reveals?: Reveal[]
   history: Fact[]
@@ -54,7 +54,7 @@ export type WorkItem = {
 
 export type WorkList = {
   rows: WorkItem[]
-  metrics: Fact[]
+  metrics: (Fact & { id: string })[]
   empty: string
   importHint?: string
   offers: Offer[]

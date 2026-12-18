@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { runOperationsHost } from "../scripts/operations-host.ts"
+import { runOperationsHost, type OperationsHostOptions } from "../scripts/operations-host.ts"
 
 const root = tmpdir()
 const running: Array<{ close: () => Promise<void> }> = []
@@ -20,7 +20,7 @@ async function setup() {
   await mkdir(assets)
   await writeFile(join(assets, "index.html"), "<!doctype html><title>Operations</title>")
   const source = join(import.meta.dir, "../exact/purchasing.norn.ts")
-  const config = {
+  const config: OperationsHostOptions = {
     home: join(home, "state"),
     assets,
     port: 0,

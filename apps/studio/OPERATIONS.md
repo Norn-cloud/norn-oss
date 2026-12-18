@@ -4,11 +4,14 @@ Use this local package to resolve a reported deposit and run a blind cash count.
 
 ## Start with synthetic data
 
-Unpack the archive and run the following command from its directory. Choose a new private data directory outside the package. Port 8791 must be free.
+Unpack the archive and run these commands from its directory. Keep the package intact. Copy examples and pages outside it before editing. Choose a new private data directory outside the package. Port 8791 must be free.
 
 ```sh
+bun operations.js verify
 bun operations.js demo "$HOME/.local/share/norn/operations-demo"
 ```
+
+The first command checks the packaged files against the manifest and re-admits the pages using the bundled executable. Verify the archive checksum separately against a trusted copy before running the launcher.
 
 Open [Norn Operations](http://127.0.0.1:8791/) in a browser. Use the exact address printed by the launcher. In a regular window sign in as `sam@example.org`. In a private window sign in as `kim@example.org`. Enter the six-digit code from the terminal for each account. Choose **Try sample data** in both windows. The separate **Connect my workspace** choice starts empty and has its own durable cell.
 
@@ -17,10 +20,10 @@ Open [Norn Operations](http://127.0.0.1:8791/) in a browser. Use the exact addre
 3. As Kim, use **Import records** and **Try sample data** to review and record the statement credit. Open the case, confirm the evidence request and match the credit. Evidence and matching leave the balance unchanged.
 4. As Sam, refresh the case. Check the proposed received and outstanding amounts, then request approval.
 5. As Kim, refresh, approve or decline and enter the reason. A decline leaves the balance unchanged and returns the case to Sam. An approval authorizes Sam to apply this exact credit once.
-6. As Sam, refresh, check and confirm the allocation. Reopen **All records**. The order is part paid, with $20,000 received and $28,200 outstanding. The other $1,200 order remains open, so the workspace shows $29,400 outstanding. The reported discrepancy leaves **Needs attention**.
+6. As Sam, refresh, check and confirm the allocation. Reopen **All records**. The order is part paid, with $20,000 received and $28,200 outstanding. The other $1,200 order remains open, so the workspace shows $29,400 outstanding. The reported discrepancy leaves **Needs attention**. Select **Received** for the contributing order or **Outstanding** for both open balances. Open a row and use Back to return to the same selection.
 7. For an interrupted response, refresh the record before retrying. Check the history. If applied, **Retrieve receipt** requests the original result using the same operation identity. If the receipt is unavailable, keep the case for review. Avoid creating a new proposal to recover an existing payment.
 
-For **Cash count**, Kim sets up the till, assigns Sam, opens the shift and enters a starting float. Sam submits a counted amount without seeing the expected balance. Kim opens the protected amounts for review, records the comparison and closes the shift. A variance is an observation. It does not post an adjustment.
+For **Cash count**, Kim sets up the till, assigns Sam, opens the shift and enters a starting float. Sam submits a counted amount without seeing the expected balance. Kim opens the protected amounts for review, records the comparison and closes the shift. A variance records a difference and does not post an adjustment. A reveal is scoped to the signed-in person and record version and expires after two minutes. Before starting the next shift, the supervisor who closed the till can use **Retrieve closing receipt** to recover the original result.
 
 Stop with Ctrl+C. Run the same command with the same data directory to resume. Sign in again after a restart. To switch workspaces or sign out, open **Account and settings**.
 
@@ -36,7 +39,7 @@ Use the header in `examples/template.csv`. Files are UTF-8, at most 256 KiB and 
 | report | reference | Collector |
 | credit or debit | customer, account, reference, source, version, booked, observed | Reviewer |
 
-Use positive USD with at most two fraction digits. The runtime receives integer cents. Use the original reference, a stable statement source, a positive integer version, an ISO booking date and an observation timestamp such as `2026-01-06T09:00:00Z`. The source and reference identify a statement entry independently of the filename. A newer version corrects an unallocated entry and requires fresh matching and approval. The previous observation remains in history. An allocated entry cannot be replaced. A debit cannot fund an allocation.
+Use positive USD with at most two fraction digits. The runtime receives integer cents. The buyer report amount is the total claimed paid to date on the order. The order reference links the statement to the receivable. The buyer’s reference and the bank’s entry reference may differ. Use the original bank reference, a stable statement source, a positive integer version, an ISO booking date and an observation timestamp such as `2026-01-06T09:00:00Z`. The source and reference identify a statement entry independently of the filename. A newer version corrects an unallocated entry and requires fresh matching and approval. The previous observation remains in history. Import `examples/statement-v2.csv` while the first credit is approved and awaiting allocation to exercise this check. An allocated entry cannot be replaced. A debit cannot fund an allocation.
 
 ## Set up another installation
 

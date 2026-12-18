@@ -41,6 +41,7 @@ export const CashAccount = Norn.object(treasury, {
     currency: T.enum(["USD", "EGP"]),
     assigned_cashier_id: Principal,
     shift_number: T.int({ lo: 0, hi: 1000000000 }),
+    closed_by: Principal,
   },
   lifecycle: { states: ["closed", "open", "counted", "reconciled", "retired"], initial: "closed" },
   unique: [["resource_code"]],
@@ -133,6 +134,7 @@ export const registerAccount = Norn.action(treasury, {
       status: "closed",
       assigned_cashier_id: ctx.input.assigned_cashier_id,
       shift_number: 0,
+      closed_by: "",
     } },
   }),
 })
@@ -141,11 +143,12 @@ export const openShift = Norn.action(treasury, {
   id: "open_shift",
   access: "treasury.cash_operations",
   pins: { account: CashAccount },
-  input: { expected_balance: Amount },
-  refusal: [ShiftNotClosed, MissingReference],
+  input: { expected_balance: Amount, previous_shift: CashAccount.properties.shift_number },
+  refusal: [ShiftNotClosed, MissingReference, StaleCount],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.account.status !== "closed", ShiftNotClosed),
+      Norn.refuseIf(ctx.input.previous_shift !== ctx.account.shift_number, StaleCount),
       Norn.refuseIf(E.eq(E.len(ctx.account.assigned_cashier_id), 0), MissingReference),
     ],
     write: {
@@ -153,6 +156,7 @@ export const openShift = Norn.action(treasury, {
         status: "open",
         shift_number: ctx.account.shift_number + 1,
         expected_balance: ctx.input.expected_balance,
+        closed_by: "",
       },
     },
   }),
@@ -163,11 +167,12 @@ export const submitCount = Norn.action(treasury, {
   access: "treasury.cash_operations",
   pins: { account: CashAccount },
   produces: { count: CashCount },
-  input: { counted_amount: Amount },
+  input: { counted_amount: Amount, shift_number: CashCount.properties.shift_number },
   refusal: [ShiftNotOpen, StaleCount, NotAssignedCashier],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.account.status !== "open", ShiftNotOpen),
+      Norn.refuseIf(ctx.input.shift_number !== ctx.account.shift_number, StaleCount),
       Norn.refuseIf(ctx.actor.id !== ctx.account.assigned_cashier_id, NotAssignedCashier),
     ],
     write: {
@@ -243,11 +248,16 @@ export const closeShift = Norn.action(treasury, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.account.status !== "reconciled", ShiftNotReconciled),
-      Norn.refuseIf(ctx.review.shift_number !== ctx.account.shift_number, StaleCount),
+      Norn.refuseIf(
+        ctx.review.shift_number !== ctx.account.shift_number ||
+          ctx.review.account_code !== ctx.account.resource_code ||
+          ctx.review.assigned_cashier_id !== ctx.account.assigned_cashier_id,
+        StaleCount,
+      ),
       Norn.refuseIf(ctx.actor.id === ctx.review.assigned_cashier_id, CashierCannotReconcile),
     ],
     write: {
-      account: { status: "closed" },
+      account: { status: "closed", closed_by: ctx.actor.id },
     },
   }),
 })
