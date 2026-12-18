@@ -1,4 +1,4 @@
-import { Agg, Norn, T } from "@norn/authoring/v2"
+import { Agg, E, Norn, T } from "@norn/authoring/v2"
 
 export const audit = Norn.domain({ namespace: "audit", version: "1.0.0", scope: ["org", "environment"], access: "audit.read", timezone: "UTC" })
 export const Event = Norn.object(audit, {
@@ -29,7 +29,7 @@ export const history = Norn.view(audit, {
   orderBy: [{ column: "latest", direction: "desc" }, { column: "stream" }],
 })
 export const latest = Norn.view(audit, {
-  id: "latest", from: Event, where: row => row.confirmed,
+  id: "latest", from: Event, where: row => row.confirmed && E.isSome(row.event_at),
   select: { latest: Agg.max("event_at"), count: Agg.count() },
 })
 export const days = Norn.view(audit, {

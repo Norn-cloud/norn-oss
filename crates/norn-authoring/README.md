@@ -125,9 +125,12 @@ when the importer received it.
 
 `Agg.min` and `Agg.max` skip missing values. Both return `null` when no
 value is present. A grouped view with no matching records returns no rows.
-Instants compare by UTC time to the nanosecond. Dates retain their calendar
-day. Use `Agg.count()` to count all visible records that pass the filter,
-including records without an event time.
+Instants compare by UTC time to the nanosecond. Views return them in the
+same format as stored timestamps. Dates retain their calendar day.
+
+`Agg.count()` counts all visible records that pass the filter, including
+records without an event time. The example's global view adds
+`E.isSome(row.event_at)` to count only dated events.
 
 ## Plan capacity from a live count view
 

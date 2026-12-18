@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use datafusion::arrow::array::{ArrayRef, BooleanArray, Decimal128Array, Int64Array, StringArray};
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
-use norn_core::persisted::{format_instant_nanos, parse_instant_nanos};
+use norn_core::persisted::parse_instant_nanos;
+use norn_core::temporal::canonical_instant_nanos;
 use norn_core::{
     AdmittedCore, CoreEnv, Date, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval,
 };
@@ -61,7 +62,7 @@ impl ViewRows {
                             Cell::Int(number) => number.into(),
                             Cell::Text(text) => text.into(),
                             Cell::Date(date) => date.to_string().into(),
-                            Cell::Instant(nanos) => format_instant_nanos(nanos)
+                            Cell::Instant(nanos) => canonical_instant_nanos(nanos)
                                 .ok_or_else(|| mismatch(name, "instant"))?
                                 .into(),
                             Cell::Dec(mantissa, scale) => Dec::new(mantissa, scale)
@@ -851,7 +852,7 @@ impl Cell {
         if let Self::Date(date) = self {
             Some(date.to_string())
         } else if let Self::Instant(nanos) = self {
-            format_instant_nanos(*nanos)
+            canonical_instant_nanos(*nanos)
         } else {
             None
         }

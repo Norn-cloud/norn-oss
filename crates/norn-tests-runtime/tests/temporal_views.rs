@@ -90,7 +90,7 @@ fn stored_time_extrema_follow_visible_chronology() -> TestResult<()> {
     publish(1, &[], vec![], &public)?;
     assert_eq!(query(&latest, &public)?, json!([{"latest":null,"count":0}]));
     assert_eq!(query(&history, &public)?, json!([]));
-    let captured = "2026-03-01T01:00:00Z";
+    let captured = "2026-03-01T01:00:00.01Z";
     let rows: Vec<RuntimeObject> = serde_json::from_value(json!([
         {"stream":"a","event_at":"1969-12-31T23:59:59Z","captured_at":captured,"day":"2024-02-28","confirmed":true},
         {"stream":"a","event_at":"1970-01-01T02:59:59.000000001+03:00","captured_at":captured,"day":"2024-02-29","confirmed":true},
@@ -103,6 +103,7 @@ fn stored_time_extrema_follow_visible_chronology() -> TestResult<()> {
     let mut labels = vec![public.clone(); 6];
     labels.push(restricted.clone());
     publish(2, &rows, labels, &public)?;
+    let captured = "2026-03-01T01:00:00.010Z";
     let first = "1969-12-31T23:59:59Z";
     let last = "1969-12-31T23:59:59.000000001Z";
     assert_eq!(
@@ -121,7 +122,7 @@ fn stored_time_extrema_follow_visible_chronology() -> TestResult<()> {
            {"event_at":last,"day":"2024-02-29","count":1}
         ])
     );
-    assert_eq!(query(&latest, &public)?, json!([{"latest":last,"count":5}]));
+    assert_eq!(query(&latest, &public)?, json!([{"latest":last,"count":3}]));
     publish(3, &rows, vec![], &restricted)?;
     assert!(matches!(
         bus.query_view(&history, &public, None),
@@ -129,7 +130,7 @@ fn stored_time_extrema_follow_visible_chronology() -> TestResult<()> {
     ));
     assert_eq!(
         query(&latest, &restricted)?,
-        json!([{"latest":"2040-01-01T00:00:00Z","count":6}])
+        json!([{"latest":"2040-01-01T00:00:00Z","count":4}])
     );
     Ok(())
 }
