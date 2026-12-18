@@ -253,7 +253,7 @@ impl<'a> TypeCatalog<'a> {
         object_type: &ObjectTypeName,
         submitted: &JsonObject,
         expected: Option<&BTreeMap<String, norn_ir::PropertyTypeName>>,
-        refinement: Option<impl Fn(&str) -> Option<&'t norn_ir::v2::ty::CoreType>>,
+        refinement: Option<&impl Fn(&str) -> Option<&'t norn_ir::v2::ty::CoreType>>,
     ) -> bool {
         let Ok(model) = self.effective_model() else {
             return false;
@@ -287,7 +287,7 @@ impl<'a> TypeCatalog<'a> {
                     return false;
                 };
                 field.check_runtime_value(value).is_ok()
-                    && refinement.as_ref().is_none_or(|lookup| {
+                    && refinement.is_none_or(|lookup| {
                         lookup(id).is_some_and(|ty| {
                             norn_core::persisted::core(ty, value).is_some_and(|v| {
                                 norn_core::Abs::of(ty).is_ok_and(|bounds| bounds.contains(&v))
