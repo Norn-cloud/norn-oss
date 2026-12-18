@@ -34,7 +34,7 @@ const suites = [
   },
   {
     prelude: [
-      `import { E, Norn, T, type Decimal, type Operand, type ObjectView, type WriteShape } from ${at("src/v2/index.ts")}`,
+      `import { E, Norn, T, type Currency, type Decimal, type Operand, type ObjectView, type WriteShape } from ${at("src/v2/index.ts")}`,
       'const rows = Norn.domain({ namespace: "rows", version: "1.0.0", scope: ["org"], access: "rows.ops" })',
       'const Invoice = Norn.object(rows, { name: "Invoice", properties: { total: T.decimal({scale:2,lo:"0",hi:"10.00"}), currency: T.enum(["EGP"]) } })',
       `declare module ${at("src/v2/index.ts")} { interface ObjectBindings { readonly "rows.Invoice": typeof Invoice; readonly "rows.Misnamed": typeof Invoice } }`,
@@ -43,6 +43,9 @@ const suites = [
       'declare const published: ObjectView<typeof child>',
       'const inherited = published.currency === "EGP" && published.revision === 1',
       'const ok = row.total < E.dec("1.00") && row.currency === "EGP"',
+      'const allowed: WriteShape<"rows.Invoice"> = { currency: "EGP" }',
+      'const dollars: Operand<Currency<"USD">> = "USD"',
+      'const change = Norn.action(rows, { id: "change", pins: { bill: "rows.Invoice" }, decide: () => ({ write: { bill: { currency: "EGP" } } }) })',
       'const near = E.le(E.abs(row.total - E.dec("1.00")), E.dec("0.01"))',
     ].join("\n"),
     cases: [
@@ -51,6 +54,13 @@ const suites = [
       { name: "Qualified inheritance checks field names.", source: "void published.totla" },
       { name: "An object binding must name the declared type.", source: 'declare const invalid: ObjectView<"rows.Misnamed">; void invalid.total' },
       { name: "Qualified writes check field names.", source: 'const update: WriteShape<"rows.Invoice"> = { totla: 1 }' },
+      { name: "Qualified writes preserve enum literals.", source: 'const update: WriteShape<"rows.Invoice"> = { currency: "USD" }' },
+      { name: "Decision literals preserve enum choices.", source: 'Norn.action(rows, { id: "set", pins: { bill: Invoice }, decide: () => ({ write: { bill: { currency: "USD" } } }) })' },
+      { name: "Decision writes reject extra fields.", source: 'Norn.action(rows, { id: "set", pins: { bill: "rows.Invoice" }, decide: () => ({ write: { bill: { currency: "EGP", totla: 1 } } }) })' },
+      { name: "Decision writes reject extra bindings.", source: 'Norn.action(rows, { id: "set", pins: { bill: Invoice }, decide: () => ({ write: { bill: { currency: "EGP" }, typo: {} } }) })' },
+      { name: "Qualified timers reject non-date fields.", source: 'Norn.action(rows, { id: "set", pins: { bill: "rows.Invoice" }, timers: [{ id: "later", at: { kind: "nextLocalDayStart", binding: "bill", property: "currency" }, action: change }], decide: () => ({}) })' },
+      { name: "Enum writes cannot use unrestricted text.", source: 'const update: WriteShape<"rows.Invoice"> = { currency: E.text("EGP") }' },
+      { name: "Currency literals respect the declared code.", source: 'const invalid: Operand<Currency<"USD">> = "EUR"' },
       { name: "Decimal expressions cannot pass as integer literals.", source: 'const count: Operand<number> = E.dec("1.00")' },
       { name: "Integer expressions cannot pass as decimal literals.", source: "const amount: Operand<Decimal> = E.int(1)" },
       { name: "Nullable expressions require handling absence.", source: 'void (E.read<Decimal | null>("row","amount") + E.dec("1.00"))' },

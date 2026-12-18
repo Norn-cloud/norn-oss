@@ -33,8 +33,13 @@ export type Native<V> = Expr<V> &
           : V extends object
             ? { readonly [K in keyof V]: Native<V[K]> }
             : unknown)
-type Literal<V> = (V extends boolean ? boolean : V extends number | Decimal ? number : V extends string ? string : never)
-  & { readonly [valueType]?: never }
+type Plain<V> = V & { readonly [valueType]?: never }
+type TextLiteral<V extends string> = string extends V ? Plain<string> : V
+type Literal<V> = V extends boolean ? Plain<boolean>
+  : V extends number | Decimal ? Plain<number>
+  : V extends Currency<infer C> ? TextLiteral<C>
+  : V extends string ? TextLiteral<V>
+  : never
 export type Operand<V> = Expr<V> | Literal<V> | (null extends V ? null : never)
 
 type ValueOf<S> = S extends TypeSpec<infer V> ? V : never

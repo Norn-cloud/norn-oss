@@ -244,6 +244,11 @@ export interface Decision<B> {
   readonly transfers?: ReadonlyArray<Transfer<B>>
 }
 
+type OnlyFields<Fields, Shape> = Readonly<Record<Exclude<keyof Fields, keyof Shape>, never>>
+type KnownDecision<B, R> = OnlyFields<R, Decision<B>> & (R extends { readonly write: infer W }
+  ? { readonly write: { readonly [K in keyof W]: K extends keyof B ? OnlyFields<W[K], WriteShape<B[K]>> : never } }
+  : unknown)
+
 type ActionRef = Pick<ActionDef, "kind" | "actionId"> | QualifiedId
 type Reference<In, B> = `input.${keyof In & string}` | `ids.${BindingName<B>}`
 
@@ -257,7 +262,7 @@ export interface Command<In = unknown, B = unknown> {
   readonly sessionKind?: "connector" | "stream"
 }
 
-type DateKeys<D> = D extends { readonly kind: "object"; readonly properties: infer Props }
+type DateKeys<D> = Bound<D> extends { readonly kind: "object"; readonly properties: infer Props }
   ? { [K in keyof Props]: [Unmarked<Props[K]>] extends [CalendarDate] ? K : never }[keyof Props] & string
   : string
 
@@ -555,6 +560,7 @@ export const Define = {
     const Pr extends Bindings = NoBindings,
     const In extends ValueSpecs = NoSpecs,
     const Rows extends RowWrites<C & Pi & Pr> = NoSpecs,
+    const Result extends object = Decision<C & Pi & Pr>,
   >(
     domain: DomainDef<NS>,
     spec: {
@@ -565,7 +571,8 @@ export const Define = {
       readonly input?: In
       readonly refusal?: ReadonlyArray<RefusalDef>
       readonly access?: QualifiedId
-      readonly decide: (ctx: ActionCtx<In & RowInputs<C & Pi & Pr, Rows>, C, Pi>) => Decision<C & Pi & Pr>
+      readonly decide: (ctx: ActionCtx<In & RowInputs<C & Pi & Pr, Rows>, C, Pi>) =>
+        Result & Decision<C & Pi & Pr> & KnownDecision<C & Pi & Pr, NoInfer<Result>>
       readonly commands?: ReadonlyArray<Command<In, C & Pi & Pr>>
       readonly timers?: ReadonlyArray<Timer<NoInfer<Pi & Pr>>>
       readonly acceptReceipt?: ReceiptSpec<C & Pi & Pr>
