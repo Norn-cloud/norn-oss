@@ -16,4 +16,12 @@ export const Doc = Norn.object(shop, { name: "Doc", implements: ["shop.Doc"], pr
 
 export const fill = Norn.action(shop, { id: "fill", pins: { doc: Doc }, ownedRows: { doc: { rows: "lines" } }, decide: (ctx) => ({}) })
 
+export const Detail = Norn.object(shop, {
+  name: "Detail", implements: ["shop.Line"],
+  properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 10 }) },
+  links: { document: T.link("shop.Detachable", "one") },
+})
+export const Detachable = Norn.object(shop, { name: "Detachable", implements: ["shop.Doc"], properties: { memo: T.bool() }, ownedRows: { lines: { of: Detail, max: 10, cascade: false } } })
+export const WrongOwner = Norn.object(shop, { name: "WrongOwner", implements: ["shop.Doc"], properties: { memo: T.bool() }, ownedRows: { lines: { of: Detail, max: 10 } } })
+
 export const bad = Norn.domain({ namespace: "bad", version: "1.0.0", scope: ["org", "galaxy"], access: "bad.none" })

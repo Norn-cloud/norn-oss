@@ -145,6 +145,8 @@ pub struct OwnedRowsDecl {
 pub struct OwnedRowsWriteDecl {
     pub binding: String,
     pub collection: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_link: Option<String>,
     pub child_type: ObjectTypeName,
     pub input: String,
 }

@@ -58,6 +58,7 @@ pub struct DefinitionWork {
 
 #[derive(Debug, Clone, Default)]
 struct EffectiveModel {
+    links: BTreeMap<ObjectTypeName, Vec<norn_checker::EffectiveLink>>,
     object_types: BTreeMap<ObjectTypeName, EffectiveObjectType>,
 }
 
@@ -149,6 +150,17 @@ impl<'a> TypeCatalog<'a> {
         self.effective_model().ok()?.object_types.get(object_type)
     }
 
+    pub(crate) fn effective_links(
+        &self,
+        ty: &ObjectTypeName,
+    ) -> Option<&[norn_checker::EffectiveLink]> {
+        self.effective_model()
+            .ok()?
+            .links
+            .get(ty)
+            .map(Vec::as_slice)
+    }
+
     fn effective_model(&self) -> Result<&EffectiveModel, norn_checker::EffectiveViewRefused> {
         self.work
             .effective_model
@@ -183,7 +195,10 @@ impl<'a> TypeCatalog<'a> {
             tenant: None,
         };
         let mut effective_model = EffectiveModel::default();
-        for (_, (object_type, _links)) in effective_object_types(&model, &context)? {
+        for (_, (object_type, links)) in effective_object_types(&model, &context)? {
+            effective_model
+                .links
+                .insert(object_type.name.clone(), links);
             effective_model
                 .object_types
                 .insert(object_type.name.clone(), object_type);

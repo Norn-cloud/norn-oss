@@ -65,12 +65,14 @@ struct Decls {
 struct Decl {
     binding: String,
     collection: String,
+    parent_link: Option<String>,
     child_type: ObjectTypeName,
     input: String,
 }
 
 pub(super) struct Owned {
     pub(super) rows: Vec<Bound>,
+    backlinks: Vec<LinkWrite>,
     posts: Vec<(JsonObject, Option<LinkWrite>)>,
     removed: Vec<(Bound, LinkWrite, bool)>,
     ordered: Vec<(String, PropertyId)>,
@@ -89,6 +91,7 @@ impl Owned {
         let ext: Ext = decode(raw.clone()).map_err(|e| unwired(&e))?;
         let mut owned = Self {
             rows: Vec::new(),
+            backlinks: Vec::new(),
             posts: Vec::new(),
             removed: Vec::new(),
             ordered: Vec::new(),
@@ -185,6 +188,12 @@ impl Owned {
                 let sink = (&mut *snapshot, &mut *deferred);
                 fresh(view.host, gate, parent, position, sink)?
             };
+            self.parent_link(
+                (decl, parent, &child),
+                (view, clearance),
+                snapshot,
+                link.as_ref(),
+            )?;
             let after = post(&child, values, view.policy, (declared, position))
                 .ok_or_else(|| invalid(&decl.input))?;
             self.rows.push(child);
@@ -196,10 +205,66 @@ impl Owned {
                 expected: target.version,
                 mutation: LinkMutation::Remove,
             };
+            self.parent_link(
+                (decl, parent, &child),
+                (view, clearance),
+                snapshot,
+                Some(&link),
+            )?;
             self.removed
                 .push((child, link, declared.cascade_on_parent_delete));
         }
         Ok(self.rows.len())
+    }
+
+    fn parent_link<H: CellHost + ?Sized>(
+        &mut self,
+        (decl, parent, child): (&Decl, &Bound, &Bound),
+        (view, clearance): (&View<'_, H>, Clearance<'_>),
+        snapshot: &mut Snapshot,
+        forward: Option<&LinkWrite>,
+    ) -> Result<(), Refused<H::Error>> {
+        let Some(id) = &decl.parent_link else {
+            return Ok(());
+        };
+        link_cleared(view.host, child, &parent.key.object_type, clearance)?;
+        let key = LinkKey::new(child.key.clone(), id, parent.key.clone());
+        let targets = view
+            .host
+            .read_link_targets(&child.key, id, MAX_ROWS, MAX_KEY_BYTES)
+            .map_err(super::super::host_failure)?
+            .ok_or_else(|| unwired("the host cannot read the row owner"))?;
+        let expected = match targets.as_slice() {
+            [] if !child.state.exists() => {
+                view.host
+                    .load_link(&key)
+                    .map_err(super::super::host_failure)?
+                    .version
+            }
+            [target] if child.state.exists() && target.key == key => target.version,
+            _ => return Err(detached(&child.key, decl)),
+        };
+        let path = ReadPath {
+            alias: child.name.clone(),
+            hops: vec![LinkId(id.clone())],
+            property: PropertyId(String::new()),
+        };
+        snapshot.1.insert(
+            path.clone(),
+            targets.iter().map(|t| t.key.clone()).collect(),
+        );
+        self.implicit.push(LabelExpr::LinkMarkings { path });
+        view.log
+            .borrow_mut()
+            .insert((child.key.clone(), id.clone()), targets);
+        if let Some(link) = forward {
+            self.backlinks.push(LinkWrite {
+                key,
+                expected,
+                mutation: link.mutation.clone(),
+            });
+        }
+        Ok(())
     }
 
     fn linked<H: CellHost + ?Sized>(
@@ -399,7 +464,7 @@ impl Owned {
             &mut Vec<LinkWrite>,
         ),
     ) -> Result<(), Refused<X>> {
-        let (mut staged, mut linked) = (Vec::new(), Vec::new());
+        let (mut staged, mut linked) = (Vec::new(), std::mem::take(&mut self.backlinks));
         for (row, (after, link)) in self.rows.iter().zip(&self.posts) {
             let mut after = after.clone();
             let moved = transitions(policy, call, row, &mut after)?;
@@ -456,7 +521,7 @@ fn declared<'c, X>(
     parent_type: &ObjectTypeName,
     decl: &Decl,
 ) -> Result<&'c OwnedChildCollection, Refused<X>> {
-    catalog
+    let collection = catalog
         .owned_collections(parent_type)
         .into_iter()
         .find(|c| c.id.as_str() == decl.collection && c.child_type == decl.child_type)
@@ -467,7 +532,28 @@ fn declared<'c, X>(
                 decl.collection,
                 decl.child_type.as_str()
             ))
-        })
+        })?;
+    let links = catalog
+        .effective_links(&decl.child_type)
+        .ok_or_else(|| unwired("missing owned row type"))?;
+    let mut required = links.iter().filter(|link| link.cardinality.required);
+    match (decl.parent_link.as_deref(), required.next()) {
+        (None, None) => Ok(collection),
+        (Some(id), Some(link))
+            if link.id.as_str() == id
+                && collection.cascade_on_parent_delete
+                && link.cardinality.to == norn_ir::Multiplicity::One
+                && link.cardinality.from == norn_ir::Multiplicity::Many
+                && link.properties.is_empty()
+                && catalog.lineage(parent_type).contains(&link.target)
+                && required.next().is_none() =>
+        {
+            Ok(collection)
+        }
+        _ => Err(unwired(
+            "owned row requires a unique cascading link to its parent",
+        )),
+    }
 }
 
 fn unguarded<X>(
