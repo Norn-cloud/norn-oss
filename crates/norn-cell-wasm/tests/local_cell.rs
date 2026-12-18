@@ -99,6 +99,77 @@ fn named_writes_need_the_server_catalog_before_preview_or_commit() -> Res {
     Ok(())
 }
 
+#[test]
+fn registry_targets_without_a_core_declaration_defer_to_the_live_contract() -> Res {
+    let (definitions, policies) = fixture(&SigningKey::from_bytes(&[7; 32]));
+    let mut bundle: Value = from_str(&definitions)?;
+    let cell = seeded()?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let request = msg("reconcile_count", "registry");
+    let shift = serde_json::from_value(json!({"name":"treasury.CashShift","properties":[
+        {"id":"status","type":{"kind":"ref","name":"treasury.state"}}
+    ]}))?;
+    let incomplete = Definitions::from_json(&definitions)?;
+    bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .ok_or("definitions")?
+        .retain(|def| def["binding"] != "CashShift");
+    let defs = Definitions::from_json(&bundle.to_string())?;
+    let ctx = Ctx {
+        defs: &defs,
+        host: &cell,
+        principal: &sup,
+        consumed: &BTreeSet::new(),
+        now_ms: 10,
+        authz: &policies,
+    };
+    let local = wasm::decide(&ctx, &request);
+    assert!(
+        !local.preflight.can_run
+            && local.preflight.optimistic_preview.is_none()
+            && local.commit.is_none()
+    );
+    assert_eq!(
+        local.preflight.refusal.ok_or("local refusal")?.code,
+        "v2.wasm.unsupported_clause"
+    );
+    for (max, ok) in [(6, true), (5, false)] {
+        let types = [serde_json::from_value(json!({"name":"treasury.state",
+            "type":{"kind":"text"},"constraints":{"maxLength":max},"markings":["treasury.restricted"]}))?];
+        let catalog = norn_kernel::TypeCatalog::new([&shift]).with_property_types(&types);
+        let result = wasm::decide_with_catalog(&ctx, &request, Some(&catalog));
+        assert_eq!(
+            result.preflight.can_run, ok,
+            "{max}: {:?}",
+            result.preflight.refusal
+        );
+        assert_eq!(result.commit.is_some(), ok);
+        assert_eq!(result.preflight.optimistic_preview.is_some(), ok);
+        if let Some(preview) = result.preflight.optimistic_preview {
+            let state = preview
+                .output
+                .get("shift")
+                .and_then(|values| values.get("status"));
+            assert_eq!(state, Some(&RuntimeValue::Null));
+        } else {
+            assert_eq!(
+                result.preflight.refusal.ok_or("server refusal")?.code,
+                "core.out_of_range"
+            );
+        }
+        let mismatched = wasm::decide_with_catalog(
+            &Ctx {
+                defs: &incomplete,
+                ..ctx
+            },
+            &request,
+            Some(&catalog),
+        );
+        assert!(!mismatched.preflight.can_run && mismatched.commit.is_none());
+    }
+    Ok(())
+}
+
 const DQ: &str = r#"{"objectType":"treasury.CashDrawer","select":["expected_balance"]}"#;
 const MANIFEST: &str = include_str!("../../../fixtures/v2_conformance/manifest.json");
 const KEYS: &str = r#"[["treasury.CashShift","s1"],["treasury.CashDrawer","d1"],["treasury.CashCount","c-t1"],["norn.ActionCall","treasury.reconcile_count/t1"],["treasury.CashCount","c-t2"],["norn.ActionCall","treasury.reconcile_count/t2"],["treasury.CashCount","c-t3"],["norn.ActionCall","treasury.reconcile_count/t3"]]"#;

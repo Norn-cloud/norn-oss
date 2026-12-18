@@ -46,8 +46,9 @@ named value type. For example, an implementation of `core.Agent` can use
 `display_name: T.named("core.display_name", T.text({ maxBytes: 96 }))`.
 The registry supplies the shared constraints. The local type sets the byte
 bound seen by actions and generated clients. Both apply to writes. The browser
-defers writes to objects with named properties to server preflight because the
-local snapshot does not contain the registry constraints.
+defers writes to server preflight when a target has named properties or lacks a
+local object declaration. The server applies the catalog constraints even for
+registry objects with no local refinement.
 
 `T.named("core.code", T.enum(["clerk"]))` restricts a code to one choice.
 Use `T.option(T.named("iso8601.date", T.date()))` for a nullable date. For a

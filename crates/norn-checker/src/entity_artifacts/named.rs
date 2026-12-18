@@ -17,9 +17,6 @@ pub(super) fn check(
     out: &mut Vec<Diagnostic>,
 ) {
     for (index, (definition, _)) in types {
-        if definition.referenced_property_types.is_empty() {
-            continue;
-        }
         let Some(artifact) = local
             .object_type_owners
             .get(*index)
@@ -37,11 +34,29 @@ pub(super) fn check(
         };
         let object = member(extension, "object");
         let fields = object.and_then(|obj| member(obj, "properties"));
-        for property in &definition.properties {
-            let Some(name) = &property.named_type else {
-                continue;
-            };
-            let id = property.id.as_str();
+        let named: BTreeMap<_, _> = definition
+            .properties
+            .iter()
+            .filter_map(|field| Some((field.id.as_str(), (field, field.named_type.as_ref()?))))
+            .collect();
+        for (id, value) in fields.into_iter().flatten() {
+            if value
+                .as_object()
+                .is_some_and(|field| field.contains_key("named"))
+                && !named.contains_key(id.as_str())
+            {
+                out.push(finding(
+                    codes::CORE_ADMIT,
+                    format!(
+                        "'{}.{id}' has no matching registry reference",
+                        definition.name.as_str()
+                    ),
+                    artifact,
+                    &format!("{SLOT}/object/properties/{id}/named"),
+                ));
+            }
+        }
+        for (id, (property, name)) in named {
             let field = fields.and_then(|props| member(props, id));
             let ty = field
                 .and_then(|prop| prop.get("type"))
@@ -126,6 +141,26 @@ fn compiled_references_match_units_rounding_and_classifications() -> Result<(), 
                 .any(|d| d.code.as_str() == codes::CORE_ADMIT),
             !ok,
             "{code} {mode} {marked}: {findings:?}"
+        );
+    }
+    for id in ["mass", "missing"] {
+        let candidate = entity(
+            "Item",
+            json!({
+                "entityVersion":"2.0","objectType":{"name":"demo.Item","properties":[
+                    {"id":"mass","type":{"kind":"text"}}
+                ]},
+                "extensions":{(EXTENSION_KEY):{"object":{"name":"demo.Item","properties":{
+                    (id):{"named":"demo.weight","type":{"kind":"text","maxBytes":16}}
+                }}}}
+            }),
+        )?;
+        let findings = check_artifact_set_entity_model(&[candidate], &ctx);
+        assert!(
+            findings
+                .iter()
+                .any(|d| d.code.as_str() == codes::CORE_ADMIT),
+            "{id}"
         );
     }
     Ok(())
