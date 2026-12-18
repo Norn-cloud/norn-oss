@@ -1,5 +1,6 @@
-import type { AppStep, ScenarioAction } from "../exact/blueprint.ts"
-import { effectiveAssignments, namespaceOf } from "./studio-project.ts"
+import type { AppStep, DecisionCase, ScenarioAction } from "../exact/blueprint.ts"
+import type { TestDecision } from "./studio-decision-run.ts"
+import { effectiveAssignments, namespaceOf, safeName } from "./studio-project.ts"
 import { sampleScenario, runScenario } from "./studio-scenario.ts"
 import { choice, entry, names, option, type Active, type Form } from "./studio-form.ts"
 
@@ -20,18 +21,76 @@ export function testPath(ctx: Active, target: AppStep) {
     message:"Reached " + target.to + " using the draft assignments. No records saved."}
 }
 
-export function scenarios(f: Form, ctx: Active) {
+export function scenarios(f: Form, ctx: Active, run:TestDecision) {
   const {app,people} = ctx
   const cases = app.scenario ?? []
   const actions = [choice("create","Create"),choice("edit","Edit"),...app.model.steps.map(option)]
   const peopleWithDuties = participants(ctx)
   const title = (action: string) => actions.find(a => a.id === action)?.label ?? action
+  const tests = app.examples ?? []
+  const last = (test:DecisionCase) => test.steps.at(-1)!
+  const expected = (test:DecisionCase) => last(test).expect === "ok" ? "Allowed" :
+    last(test).expect === "action.permission_denied" ? "Missing duty" : "Refused · " + names(last(test).expect.split(".").at(-1)!)
+  async function replay(test:DecisionCase) {
+    const result = await run(f.panel.stamp,app.id,test.steps)
+    const actual = result.outcome === "allowed" ? "ok" : result.stopped
+    const passed = result.outcome !== "earlier" && actual === last(test).expect
+    const detail = passed ? expected(test) : "Expected " + expected(test) + ". " +
+      (result.outcome === "allowed" ? "The action is now allowed." : result.message)
+    return {passed,detail,lines:result.lines}
+  }
   const key = f.list("Scenarios","Exercise real actions in order on one sample record. Each step must match the outcome you choose.","Test sequence",[
-    entry("@","Run scenario",cases.length + " steps"),
+    ...(tests.length ? [entry("saved","Saved tests",tests.length+(tests.length===1?" case":" cases")),
+      ...tests.map(test=>entry("case/"+test.key,test.label,expected(test)))] : []),
+    entry("@","Run scenario",cases.length + (cases.length===1?" step":" steps")),
     ...cases.map((c,i) => entry(String(i),(i+1) + ". " + title(c.action),
       people.find(p => p.id === c.user)?.name ?? c.user,c.expect === "ok" ? "Allowed" : "Refused")),
     ...actions.map(a => entry("+" + a.id,"+ " + a.label)),
-  ])
+  ],tests.length ? "saved" : "@")
+  if (key === "saved") {
+    f.heading("Saved decision tests","Compare the current draft with the exact outcomes you saved. Each case starts with a fresh record in a separate test workspace.")
+    f.action("run","Run saved tests",async ()=>{
+      const checks:ReturnType<typeof entry>[]=[]
+      for (const test of tests) {
+        try {
+          const result=await replay(test)
+          checks.push(entry("case/"+test.key,test.label,result.detail,result.passed?"Matched":"Changed"))
+        } catch {
+          checks.push(entry("case/"+test.key,test.label,"Open the test to check its steps, people and values.","Could not run"))
+        }
+      }
+      const passed=checks.filter(check=>check.tag==="Matched").length
+      return {readOnly:true,checks,outcome:passed===tests.length?"matched":"changed",
+        message:passed+" of "+tests.length+" saved results matched."+(passed!==tests.length?" Open a case to investigate.":"")}
+    })
+    return
+  }
+  const test = tests.find(test=>"case/"+test.key===key)
+  if (test) {
+    f.heading(test.label,"Expected result · "+expected(test)+". Rerun this sample with the current draft’s rules, routes and assignments.")
+    f.note(...test.steps.map((step,i)=>{
+      const fields=Object.entries(step.values).filter(([field])=>field!=="previous"&&field!=="reference")
+        .map(([key,value])=>(app.model.fields.find(field=>field.key===key)?.label ?? key)+" = "+(value||"(blank)"))
+      const person=people.find(person=>person.id===step.user)
+      return [(i+1)+". "+title(step.action),person?person.name+" ("+person.id+")":"Former member",...fields].join(" · ")
+    }))
+    f.field("label","Case name",test.label)
+    f.action("run","Run saved test",async ()=>{
+      const result=await replay(test)
+      return {readOnly:true,lines:result.lines,outcome:result.passed?"matched":"changed",message:(result.passed?"Matched · ":"Changed · ")+result.detail}
+    })
+    f.action("open","Open in decision table",()=>({readOnly:true,section:"decisions",item:key,message:""}),"quiet")
+    f.action("rename","Rename",v=>{
+      test.label=safeName(v.label,"test name",96)
+      return {message:"Updated the test name."}
+    },"quiet")
+    f.action("remove","Remove test",()=>{
+      app.examples=tests.filter(item=>item!==test)
+      if (!app.examples.length) delete app.examples
+      return {item:app.examples?"saved":"@",message:"Test removed from this draft. Historical releases are unchanged."}
+    },"danger")
+    return
+  }
   if (key === "@") {
     f.heading("Workflow test","Uses the current model, rules and assignments. Test values are stored with this draft and its releases. Use invented data.")
     if (cases.length) {

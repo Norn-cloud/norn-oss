@@ -5,6 +5,18 @@ import type { LayoutPreview } from "./layout-preview.ts"
 import type { FlowGraph } from "./flow-graph.ts"
 
 export type MappingSample = { source: ReviewSource; line: string; reference: string; error: string; steps: ReviewReading[] }
+export type DecisionRow = {
+  id:string
+  action:string
+  scope:string
+  when:string
+  requirement:string
+  reason:string
+  section:string
+  item:string
+  code:string
+}
+
 export type Term = { id: string; kind: string; flag: boolean }
 export type Selection = { app: string; section: string; item: string }
 export type Pick = { id: string; label: string }
@@ -35,6 +47,7 @@ export type StudioPanel = Selection & {
   heading: string
   description: string
   samples?: MappingSample[]
+  decisions?: DecisionRow[]
   matrices: AccessMatrix[]
   graphs: FlowGraph[]
   layouts: LayoutPreview[]
@@ -47,4 +60,4 @@ export type StudioPanel = Selection & {
   testing: string
 }
 export type StudioAction = { command: string; values: string[]; digest: string }
-export type Outcome = Selection & { ok: boolean; message: string; lines: string[]; samples: MappingSample[]; restart: boolean }
+export type Outcome = Selection & { outcome:string; stopped:string; observed:string; checks:Entry[]; ok: boolean; message: string; lines: string[]; samples: MappingSample[]; restart: boolean }

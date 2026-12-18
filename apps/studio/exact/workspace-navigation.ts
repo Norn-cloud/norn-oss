@@ -30,14 +30,14 @@ export function workNavigation(apps: AuthorizedApp[],designer: boolean) {
 
 const groups = [
   ["applications","Apps","layers","indigo",["apps","page","blocks","views","surfaces","transfer"]],
-  ["ontology","Model and rules","list","emerald",["model","rules","vocabulary","source"]],
+  ["ontology","Model and rules","list","emerald",["model","rules","decisions","vocabulary","source"]],
   ["mapper","Data","adjust","violet",["data","feeds"]],
   ["flows","Workflow","activity","amber",["workflow","scenarios"]],
   ["access","People and duties","bookmark","sky",["people","grants","groups","roles"]],
   ["releases","Test and publish","checkmark","emerald",["test","releases"]],
 ] as const
 const icons: Record<string,string> = {
-  apps:"layers",transfer:"layers",page:"list",surfaces:"link",blocks:"chart",views:"list",model:"layers",rules:"adjust",vocabulary:"list",source:"list",data:"adjust",feeds:"link",
+  apps:"layers",transfer:"layers",page:"list",surfaces:"link",blocks:"chart",views:"list",model:"layers",rules:"adjust",decisions:"list",vocabulary:"list",source:"list",data:"adjust",feeds:"link",
   workflow:"activity",scenarios:"list",people:"person",grants:"checkmark",groups:"layers",roles:"bookmark",test:"person",releases:"checkmark",
 }
 

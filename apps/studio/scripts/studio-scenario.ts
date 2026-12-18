@@ -76,7 +76,7 @@ export function sampleScenario(app: AppDesign, people: ScenarioPerson[], target?
   return scenario
 }
 
-function nativeInput(app: AppDesign, action: string, values: Record<string, string>, recordId: string) {
+export function nativeInput(app: AppDesign, action: string, values: Record<string, string>, recordId: string, mode: "scenario" | "decision" = "scenario") {
   const fields = new Map(app.model.fields.map(field => [field.key, field]))
   const step = app.model.steps.find(item => item.key === action)
   const allowed = action === "create" ? ["reference", ...fields.keys()]
@@ -98,7 +98,7 @@ function nativeInput(app: AppDesign, action: string, values: Record<string, stri
     } else {
       const field = fields.get(key)!
       if (field.kind === "text") {
-        if (utf8Bytes(raw) > 120 || controls.test(raw) || (field.required && !raw.trim())) fail(`Enter a valid value for ${field.label}.`)
+        if (utf8Bytes(raw) > 120 || controls.test(raw) || (mode === "scenario" && field.required && !raw.trim())) fail(`Enter a valid value for ${field.label}.`)
         input[key] = raw
       } else if (field.kind === "int") {
         if (!/^-?(0|[1-9]\d*)$/.test(raw) || Number(raw) < -1000000000 || Number(raw) > 1000000000) fail(`Enter a whole number for ${field.label}.`)

@@ -3,6 +3,7 @@ use WorkspaceFrame, WorkspaceViews, Choice, vizColor, Well from "./registry.cont
 use StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioField, IntentLine, StudioText from "./intent.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph from "./flow.contract"
+use DecisionTable, DecisionRow from "./decision.contract"
 use EvidenceMap, ReviewSource, ReviewReading, ReviewReadings, ReviewSearch from "./review.contract"
 use AccessMatrix, AccessMatrixView, DirectDuties from "./permissions.contract"
 
@@ -30,6 +31,7 @@ shape MappingSample
   steps: ReviewReading[]
 
 shape StudioPanel
+  decisions: DecisionRow[]
   samples: MappingSample[]
   rail: WorkspaceViews
   stamp: string
@@ -65,6 +67,10 @@ shape StudioCommand
   digest: string
 
 shape StudioResult
+  checks: StudioEntry[]
+  observed: string
+  outcome: string
+  stopped: string
   ok: bool
   message: string
   lines: string[]
@@ -102,6 +108,10 @@ component Designer
   state error = false
   state samples: MappingSample[] = []
   state output: string[] = []
+  state checks: StudioEntry[] = []
+  state observed = ""
+  state outcome = ""
+  state stopped = ""
   state rowQuery = ""
   derive needle = rowQuery.trim().toLowerCase()
   derive results = needle == "" ? panel.rows : panel.rows.filter(r => (r.label + " " + r.detail + " " + r.tag).toLowerCase().includes(needle) or r.id.startsWith("+"))
@@ -112,6 +122,7 @@ component Designer
   resource panel = studioView(pin, app, tool, item) as shape StudioPanel else empty()
   mutation answer as shape StudioResult then applyAnswer
   derive busy = pending(answer)
+  derive modified = edited.length > 0 and panel.section != "decisions"
   derive values = edited.length > 0 ? edited : panel.fields
   derive title = match first(panel.apps.filter(a => a.id == panel.app)) { case some(a) => a.label, case none => org }
   derive hasIntent = (panel.section == "people" and panel.fields.filter(f => f.key == "user").length > 0 and panel.fields.filter(f => f.key == "role").length > 0) or panel.section == "rules" or panel.section == "views" or (panel.section == "workflow" and panel.fields.filter(f => f.key == "role").length > 0)
@@ -119,7 +130,9 @@ component Designer
   derive displayed = panel.section == "grants" ? [] : hasIntent ? sentence.fields : values
   derive amountRule = panel.section == "rules" and panel.terms.filter(t => t.kind == "money").length > 0
   derive separate = panel.section == "rules" and values.filter(v => v.key == "kind" and v.value.startsWith("different_")).length > 0
-  derive actions = hasIntent ? panel.controls.filter(c => c.id != "check") : panel.controls
+  derive canSave = outcome == "allowed" or outcome == "blocked"
+  derive warning = error or outcome == "blocked" or outcome == "earlier" or outcome == "changed"
+  derive actions = panel.controls.filter(c => (!hasIntent or c.id != "check") and (c.id != "capture" or canSave))
   action findRow(value: string)
     rowQuery = value
   action language(id: string)
@@ -129,12 +142,14 @@ component Designer
       goTo(panel.app, "feeds", "")
     else
       goTo(panel.app, panel.section, id)
+  action editDecision(area: string, entry: string)
+    goTo(panel.app, area, entry)
   action toggleApps
     showApps = !showApps
   action pickTool(id: string)
     goTo(panel.app, id, "")
   action visitSpace(id: string)
-    if edited.length > 0
+    if modified
       leaving = true
     else if !busy and id == "inbox"
       work("@inbox")
@@ -143,12 +158,18 @@ component Designer
   action changeValue(index: number, value: string)
     edited = values.map(v => StudioInput(v, value=v.index == index ? value : v.value))
     samples = []
+    checks = []
+    outcome = ""
+    stopped = ""
     error = false
     notice = ""
     output = []
     leaving = false
   action reset
+    checks = []
     samples = []
+    outcome = ""
+    stopped = ""
     edited = []
     notice = ""
     output = []
@@ -156,7 +177,7 @@ component Designer
     leaving = false
   action goTo(target: string, area: string, entry: string)
     if !busy
-      if edited.length > 0
+      if modified
         leaving = true
       else
         if panel.section != area or panel.app != target
@@ -172,17 +193,24 @@ component Designer
   action run(id: string)
     if !busy and current(panel)
       command = id
+      checks = []
       samples = []
+      outcome = ""
+      stopped = ""
       notice = ""
       output = []
       leaving = false
-      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=values.map(v => v.value), digest=panel.review))
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=values.map(v => v.value), digest=(id == "capture" ? observed : panel.review)))
   action applyAnswer
     match answer
       case some(result)
         error = !result.ok
         notice = result.message
         samples = result.samples
+        checks = result.checks
+        observed = result.observed
+        outcome = result.outcome
+        stopped = result.stopped
         output = result.lines
         if result.ok
           if result.restart
@@ -223,7 +251,7 @@ component Designer
             if testing != ""
               button class=StudioPress background-color="space.gold" press=goTo(panel.app, "test", "") disabled=busy
                 text ("Testing as " + testing) color="ink.amber"
-            text (edited.length > 0 ? "Unsaved" : panel.state) font="type.meta" color=(edited.length > 0 or panel.stale ? "ink.amber" : "ink.muted")
+            text (modified ? "Unsaved" : panel.state) font="type.meta" color=(modified or panel.stale ? "ink.amber" : "ink.muted")
             if panel.apps.length > 0 and panel.section != "test" and testing == "" and (!compact or !panel.saved)
               button class=StudioPress press=goTo(panel.app, "test", "") disabled=busy testId="studio-test-app"
                 text "Test app"
@@ -247,14 +275,14 @@ component Designer
               text "Save your edits below or reset this form before switching." color="ink.amber" font="type.row" flex=1
               button class=StudioPress press=reset
                 text "Reset form"
-          if panel.stale or notice != "" or busy
-            column padding="11px 24px" gap=5 background-color=(error or panel.stale ? "space.gold" : "space.credit")
+          if panel.stale or (notice != "" and (panel.section != "decisions" or !canSave or compact)) or busy
+            column padding="11px 24px" gap=5 background-color=(warning or panel.stale ? "space.gold" : "space.credit")
               if panel.stale
                 text "A newer release is live. Open Releases to compare your draft." font="type.row" color="ink.amber"
               if busy
                 text "Checking…" font="type.row" role="status" color="ink.emerald"
               else if notice != ""
-                text notice font="type.row" role="status" overflow-wrap="anywhere" color=(error ? "ink.amber" : "ink.emerald")
+                text notice font="type.row" role="status" overflow-wrap="anywhere" color=(warning ? "ink.amber" : "ink.emerald")
                 if error
                   button class=StudioPress press=retry align-self="flex-start"
                     text "Reload draft"
@@ -265,6 +293,11 @@ component Designer
               column gap=7
                 text panel.title font="type.hero" role="heading" aria-level=1
                 text panel.caption font="type.row" color="ink.muted" max-width="46rem"
+              if panel.section == "decisions"
+                row gap=7 flex-wrap="wrap" aria-label="Test an action"
+                  for action in panel.rows key=action.id
+                    button class=StudioLink background-color=(panel.item == action.id ? "space.studio.selected" : "surface.well") disabled=busy aria-pressed=(panel.item == action.id) press=pickItem(action.id) testId=("decision-action-" + action.id)
+                      text action.label font="type.row" overflow-wrap="anywhere"
               if samples.length > 0
                 MappingReview(samples=samples, fresh=true)
               else if panel.samples.length > 0 and edited.length == 0
@@ -279,7 +312,18 @@ component Designer
                   gap=16
                 @media (max-width: 719px)
                   flex-direction="column" align-items="stretch"
-                if panel.graphs.length > 0 or panel.layouts.length > 0
+                if panel.section == "decisions"
+                  column width="59%" min-width=0 gap=12
+                    @media (max-width: 999px)
+                      width="52%"
+                    @media (max-width: 719px)
+                      width="100%"
+                    DecisionTable(rows=panel.decisions, outcome=outcome, stopped=stopped, edit=editDecision, busy=busy)
+                    if output.length > 0
+                      column class=Well padding=14 gap=6
+                        text "Test run" font="type.strong"
+                        text output.join("\n") font="type.meta" overflow-wrap="anywhere" white-space="pre-wrap"
+                else if panel.graphs.length > 0 or panel.layouts.length > 0
                   column width="55%" min-width=0 position="relative" z-index=1
                     @media (max-width: 999px)
                       width="49%"
@@ -328,7 +372,20 @@ component Designer
                       button class=StudioPress press=run("check") disabled=(busy or !current(sentence)) testId="studio-action-check"
                         text (panel.section == "workflow" ? "Test this path" : separate ? "Test separation" : "Test examples") color="ink.violet"
                       text (panel.section == "workflow" ? "Follow this branch with the people assigned in the draft." : amountRule ? "Test amounts on either side of the limit in isolation. Use Test as to check assignments." : separate ? "Compare two people with all duties. Use Test this path in Workflow to check assignments." : "Test the rule with all duties. Use Workflow to check a real assignment.") font="type.meta" color="ink.muted" flex=1 min-width=164
-                  if output.length > 0
+                  if checks.length > 0
+                    column gap=9 role="status"
+                      for check in checks key=check.id
+                        button class=StudioLink padding=14 gap=13 align-items="flex-start" background-color=(check.tag == "Matched" ? "space.credit" : "space.gold") disabled=busy press=pickItem(check.id) testId=("saved-" + check.id)
+                          @media (max-width: 999px)
+                            flex-direction="column" gap=6
+                          text check.tag color=(check.tag == "Matched" ? "ink.emerald" : "ink.amber") font="type.strong" min-width=80
+                          column flex=1 min-width=0 gap=5
+                            text check.label font="type.strong" overflow-wrap="anywhere"
+                            text check.detail font="type.row" color="ink.primary" overflow-wrap="anywhere"
+                          image "symbol:forward-chevron" font-size=14 aria-hidden=true
+                            @media (max-width: 999px)
+                              display="none"
+                  if output.length > 0 and panel.section != "decisions"
                     column class=Well padding=16 gap=7 role="status"
                       text output.join("\n") font="type.row" overflow-wrap="anywhere" white-space="pre-wrap"
                   if panel.notes.length > 0
@@ -344,6 +401,8 @@ component Designer
                       ExportApp(body=field.value, app=panel.app, busy=busy)
                     else
                       StudioField(field=field, changeValue=changeValue, busy=busy)
+                  if panel.section == "decisions" and canSave
+                    text "Saving keeps these people and sample values in the draft and its release history. Use invented data." font="type.meta" color="ink.muted"
                   row flex-wrap="wrap" gap=9 align-items="center"
                     for ctl in actions key=ctl.id
                       button class=StudioPress press=run(ctl.id) disabled=(busy or (hasIntent and !current(sentence))) background-color=(ctl.tone == "primary" ? "action.fill" : "surface.island")

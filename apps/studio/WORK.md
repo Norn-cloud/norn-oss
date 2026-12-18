@@ -37,6 +37,17 @@ L-18,Carmen,0
 9. In a second browser session choose **Sam** and **New company**. Import the same rows into **Leave requests**. Submit the eight-day request. Sam cannot approve it. As Kim, use **My work** to send it back. As Sam, refresh and resubmit. As Kim, approve. Submit and approve the twelve-day request through the other route. The record history shows the handoff and approved days sum to 20.
 10. As Alex, add a required text field, then review the change. The existing records have no value for it. Inspect the refusal, remove that field from the draft and refresh Work to confirm the published records are intact.
 
+## Keep an approval rule from changing by accident
+
+In **Model and rules → Decision table**, choose **Approve**. The table lists the required duty, stage, route and named rules. Use **Edit** beside a check to open its definition. A refusal highlights its matching check. If a previous action failed, the selected action has no result.
+
+1. Choose Sam for creation, submission and approval. Use an invented name and five days. Select **Test decision**. Sam has the Reviewer duty, but the creator rule refuses the request. Select **Save test case** and give it a name.
+2. Repeat with Kim approving. Five days should pass. Fourteen days on the same route should stop at the route condition. Save both results.
+3. In **Workflow → Scenarios**, choose **Run saved tests**. Each case starts with a fresh sample. The expected action and exact refusal must match, even if a different check would also block the request.
+4. In the private draft, raise the ordinary approval limit to 14. Rerun the three cases. Open the changed result and choose **Open in decision table**. Check the original inputs, then put the limit back at 10 and rerun before publishing.
+
+The draft and release history retain the people, example inputs and expected results you choose to save. Keep up to 12 cases per app. Removing a test affects future releases. Work and portable app files omit those cases. Running the tests is optional.
+
 ## Give another team a page over the same records
 
 In **Leave requests**, choose **Apps → Shared pages**. Create **Extended leave review** in **Approvals** for the **Senior reviewer** duty. Choose **Extended leave** as the starting saved view. Choose the title, summary and page blocks for this team, then save and review the release.
@@ -57,7 +68,7 @@ Choose **Apps → Reuse app**. Choose **Duplicate app** for another record app i
 
 In a destination workspace, choose **Reuse app → Import design**. Choose a UTF-8 Studio file of up to 128 KB or paste the JSON. Choose a new name, address and space. Run **Check design**, then **Import app**. A finance template uses its original address, `receivables` or `cash-count`, and appears at most once in a workspace.
 
-The draft includes the model, duties, rules, workflow, page layout, views, vocabulary and mappings. It omits records, people, grants, test inputs, scenarios, shared pages and record source connections. Assign duties, test the draft and review a release before use. A new record app gets its own namespace. A reference such as `T-1` can exist in two apps independently.
+The draft includes the model, duties, rules, workflow, page layout, views, vocabulary and mappings. It omits records, people, grants, test inputs, scenarios, saved tests, shared pages and record source connections. Assign duties, test the draft and review a release before use. A new record app gets its own namespace. A reference such as `T-1` can exist in two apps independently.
 
 ## Import a saved queue into a separate app
 

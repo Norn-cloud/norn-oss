@@ -11,7 +11,7 @@ const MAX_NODES = 12_000
 const MAX_DEPTH = 32
 const forbidden = new Set(["__proto__", "prototype", "constructor"])
 
-type PortableApp = Omit<AppDesign, "id" | "title" | "space" | "sampleCsv" | "scenario" | "surfaces" | "feed">
+type PortableApp = Omit<AppDesign, "id" | "title" | "space" | "sampleCsv" | "scenario" | "examples" | "surfaces" | "feed">
 type Envelope = { format: "norn-studio-app"; version: 1; app: PortableApp }
 
 function object(value: unknown, path: string, allowed: readonly string[], required: readonly string[] = []) {

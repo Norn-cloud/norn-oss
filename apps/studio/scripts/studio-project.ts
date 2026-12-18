@@ -95,7 +95,7 @@ export function assignedRoles(blueprint: Blueprint, user: string) {
 export function assignedApps(install: Installation, user: string) {
   const grants = effectiveAssignments(install.blueprint).filter(g => g.user === user)
   const granted = new Set(grants.map(g => g.app))
-  const designs: Omit<AppDesign,"scenario" | "sampleCsv" | "vocabulary">[] = install.blueprint.apps.filter(app => granted.has(app.id)).map(({scenario: _, sampleCsv: __, vocabulary: ___, surfaces, feed, ...app}) => {
+  const designs: Omit<AppDesign,"scenario" | "sampleCsv" | "vocabulary" | "examples">[] = install.blueprint.apps.filter(app => granted.has(app.id)).map(({scenario: _, sampleCsv: __, vocabulary: ___, examples: _tests, surfaces, feed, ...app}) => {
     const canCreate = app.model.roles.some(r=>r.create && grants.some(g=>g.app===app.id && g.role===r.key))
     const shared = feed && canCreate && granted.has(feed.app) ? {...app,feed} : app
     if (!surfaces?.length) return shared
@@ -127,6 +127,7 @@ export function makeDesign(kind: string, title: string, space: string, key: stri
 
 function accessSignature(blueprint: Blueprint) {
   return JSON.stringify([blueprint.assignments,blueprint.groups ?? [],blueprint.apps.map(a => [a.id,a.kind,a.history,a.model.roles,a.feed,
+    (a.surfaces ?? []).map(page=>[page.id,page.role]).sort(([a],[b])=>a.localeCompare(b)),
     a.feed ? a.pipeline : null,blueprint.apps.some(other=>other.feed?.app===a.id) ? a.views : null,
     a.model.initial,a.model.fields.map(field => [field.key,field.kind,field.required]),
     a.model.rules.map(rule => [rule.key,rule.on,rule.kind,rule.combine,rule.conditions,rule.when,rule.field,rule.operator,rule.value]),
@@ -223,6 +224,7 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
       checkBlocks(app)
       checkViews(app)
       checkVocabulary(app)
+      if ((app.examples?.length ?? 0)>12) throw Error("Keep up to 12 saved decision tests per app.")
       for (const field of [app.titleField,app.summaryField])
         if (field && !app.model.fields.some(f => f.key === field)) throw Error("The page uses a field that no longer exists.")
     } else checkTemplateRules(app)

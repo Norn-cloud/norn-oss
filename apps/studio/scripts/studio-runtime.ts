@@ -4,6 +4,8 @@ import { join } from "node:path"
 import { type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
+import { testDecision } from "./studio-decision-run.ts"
+import type { Send } from "../exact/work-session.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { openStudioStore } from "./studio-store.ts"
@@ -86,6 +88,16 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   function testSession(session: StudioSession, current: () => Promise<boolean>): TestSession {
     const {pin} = session
     const active = trials.get(pin)
+    function requestAs(cell:string, person:Person, roles:string[]):Send {
+      const token = signAs(session,person.id,roles)
+      return async (path,init) => {
+        if (init.method !== "POST" || !/^\/v2\/actions\/[a-z0-9_]+\.[a-z0-9_]+(?:\/preflight)?$/.test(path))
+          throw Error("Unsupported test action.")
+        if (closing) throw Error("The workspace is closing.")
+        return fetch(cell + path + "?" + query,{...init,signal:AbortSignal.timeout(10_000),redirect:"error",cache:"no-store",
+          headers:{"content-type":"application/json",authorization:"Bearer " + token}})
+      }
+    }
     async function runInDraft<T>(stamp:string,compiled:Compilation,
       run:(trial:Installation & { origin:string;close:() => Promise<void> }) => Promise<T>) {
       if (closing || starting.has(pin) || trials.size + starting.size >= 8) throw Error("Close another test before starting a new one.")
@@ -129,6 +141,18 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
           trials.set(pin,{stamp,id:randomUUID(),person,...trial,timer:timer(pin)})
         })
       },
+      decision:async (stamp,appId,cases) => {
+        const editor = asEditor(authority,session)
+        if (!editor) throw Error("Check who can run this test.")
+        const {project} = store.assertCurrent(editor,stamp)
+        if (!project.apps.some(app=>app.id===appId && app.kind==="records"))
+          throw Error("Choose a record app in the draft.")
+        return runInDraft(stamp,store.compilation(project),async trial => {
+          const result = await testDecision(trial,people,appId,cases,(person,roles)=>requestAs(trial.origin,person,roles))
+          store.assertCurrent(editor,stamp)
+          return result
+        })
+      },
       import:async (stamp,appId,user,csv) => {
         const editor = asEditor(authority,session)
         const person = people.find(p => p.id === user)
@@ -142,13 +166,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
           const page = trial.pages.find(p => p.id === appId)
           if (!page) throw Error("Check the draft app and try again.")
           const roles = assignedRoles(trial.blueprint,user)
-          const token = signAs(session,user,roles)
-          const result = await testImport(app,page,person,roles,csv,(path,init) => {
-            if (init.method !== "POST" || !/^\/v2\/actions\/[a-z0-9_]+\.[a-z0-9_]+(?:\/preflight)?$/.test(path))
-              throw Error("Unsupported test action.")
-            return fetch(trial.origin + path + "?" + query,{...init,signal:AbortSignal.timeout(10_000),
-              headers:{"content-type":"application/json",authorization:"Bearer " + token}})
-          })
+          const result = await testImport(app,page,person,roles,csv,requestAs(trial.origin,person,roles))
           store.assertCurrent(editor,stamp)
           return result
         })

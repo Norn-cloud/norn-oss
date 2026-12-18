@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import type { AppDesign, Blueprint, SharedPage } from "../exact/blueprint.ts"
 import type { StudioPanel } from "../exact/studio-view.ts"
 import { checkSurfaces, surfaces } from "./studio-surfaces.ts"
-import { blank, makeDesign } from "./studio-project.ts"
+import { blank, makeDesign, checkAccessChange } from "./studio-project.ts"
 import { form } from "./studio-form.ts"
 
 const memberIds=["alex","sam","kim"]
@@ -40,6 +40,18 @@ const app=appDesign(),project=projectWith(app)
 app.surfaces=[page(app)]
 checkSurfaces(project)
 assert.equal(app.surfaces[0]?.blocks.length,2)
+const author={...editor,assign:false}
+const changeVisibility=(surfaces:SharedPage[])=>checkAccessChange(project,{...project,apps:[{...app,surfaces}]},author)
+assert.doesNotThrow(()=>changeVisibility([page(app,{title:"Assigned reviews",accent:"violet"})]))
+for (const pages of [[],[page(app,{role:""})],[page(app,{role:"editor"})],[page(app,{id:"new-approvals"})]])
+  assert.throws(()=>changeVisibility(pages),/permission to assign duties/)
+const limited=form(panelFor(app))
+surfaces(limited,{app,project,people,editor:author,dir:""})
+assert(!limited.panel.rows.some(row=>row.id==="+"))
+assert(!limited.panel.controls.some(button=>button.id==="remove"))
+assert.equal(limited.panel.item,"my-approvals")
+assert.deepEqual(limited.panel.fields.find(field=>field.key==="role")?.options.map(item=>item.id),["reviewer"])
+await assert.rejects(limited.submit({command:"save",digest:"",values:limited.panel.fields.map(field=>field.key==="role"?"":field.value)}),/Check the value of role/)
 for (const [invalid,message] of [
   [page(app,{id:app.id}),/distinct route/],
   [page(app,{title:app.title}),/distinct title/],

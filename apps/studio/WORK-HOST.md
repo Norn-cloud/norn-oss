@@ -17,13 +17,21 @@ A hosted package is mounted at `/work/` on the existing HTTPS account origin. Th
 
 ## Studio release boundary
 
-In a managed workspace the host exposes the Studio editor through `/work/api/studio`. A read projects one form for the active author. A write accepts the current draft stamp, one available command, its ordered form values and a review digest when publishing. The host checks the session and reconstructs the form. It validates choices, the resulting model and grants. An app address, a person selected for testing or a browser-supplied duty never grants access to the live cell.
+In a managed workspace the host exposes the Studio editor through `/work/api/studio`. A read projects one form for the active author. A write accepts the current draft stamp, one available command, its ordered form values and a digest when publishing or saving a decision test. The host checks the session and reconstructs the form. It validates choices, the resulting model and grants. An app address, a person selected for testing or a browser-supplied duty never grants access to the live cell.
 
 Drafts and release metadata live in `studio.sqlite` alongside the native cell. Each release includes the blueprint, admitted pages, author, definition receipt and native version. The host generates typed source, invokes the native compiler and checker, asks the cell for a definition plan and displays the impact. Publication repeats those steps, checks the review digest and applies to the expected version. After an interrupted apply, startup compares the pending release with the installed receipt and version before serving it. Work clients reload on a changed release.
 
 For finance templates the host inspects the typed action and input before appending refusal declarations and amount guards. The existing refusal checks and writes remain intact. Amounts use exact minor units for receivables and decimal expressions for opening a shift. Each native example runs in isolation. If another rule blocks the prerequisites, Studio reports that it could not establish the proposed example.
 
 The host creates temporary cells for app tests and test imports. A test session expires after 30 minutes. Saved test inputs and scenarios persist with the private draft and its releases. Only use invented examples. A mapping preview does not exercise permissions. A test import runs native actions with draft duties. Test examples exercise generated values and can miss untested cases. A named scenario records intended outcomes for specific people and inputs.
+
+### Decision tests
+
+The editor derives each participant’s duties from the stamped draft and checks the admitted page binding. A missing duty stops the step before a native call. Each permitted step runs in a temporary cell. The returned receipt identifies a test action only. An earlier refusal cannot be attributed to the selected action.
+
+Saving a test repeats the decision and checks a digest over the draft stamp, app, inputs, actors and expected outcome. Rerunning compares each result with the original expectation. A different refusal or an earlier stop counts as a change. Opening a saved test in the decision table requires matching steps, people and input fields. Studio keeps saved cases out of assigned app and export projections.
+
+A shared page has an address and an optional duty filter. Only editors with assignment permission can add or remove a page or change that audience. Other authors may edit how an existing page looks.
 
 ### Record sources
 

@@ -90,12 +90,16 @@ export function checkSurfaces(project: Blueprint): void {
   }
 }
 
-export function surfaces(f: Form, {app,project}: Active) {
+export function surfaces(f: Form, {app,project,editor}: Active) {
   const pages=app.surfaces ?? []
   const selected=f.list("Shared pages","Create another page over this app’s same records and business rules. Existing app duties control access to the shared record.","Pages",[
-    ...pages.map(page=>entry(page.id,page.title,page.space,page.role || "All assigned people")),entry("+","+ Add shared page"),
-  ],"+")
+    ...pages.map(page=>entry(page.id,page.title,page.space,page.role || "All assigned people")),...(editor.assign?[entry("+","+ Add shared page")]:[]),
+  ],editor.assign?"+":"")
   const target=pages.find(page=>page.id===selected)
+  if (!editor.assign) {
+    f.note("Changing the audience or adding and removing pages requires permission to assign duties.")
+    if (!target) return f.heading("No shared pages")
+  }
   const existingRoles=rolesOf(app)
   const duties=[choice("","All people assigned to this app"),...existingRoles.map(role=>choice(role.key,role.label))]
   const title=target?.title ?? ""
@@ -110,7 +114,7 @@ export function surfaces(f: Form, {app,project}: Active) {
   f.select("accent","Accent",accents.map(value=>choice(value,value[0]!.toUpperCase()+value.slice(1))),target?.accent ?? app.accent)
   f.select("icon","App icon",appIcons.map(value=>choice(value,value[0]!.toUpperCase()+value.slice(1))),target?.icon ?? app.icon ?? "list")
   f.field("size","Rows per page",String(target?.size ?? app.size),[],"Choose between 1 and 24.")
-  f.select("role","Visible to",duties,target?.role ?? "")
+  f.select("role","Visible to",editor.assign?duties:duties.filter(duty=>duty.id===target?.role),target?.role ?? "")
   if (app.kind === "records") {
     f.select("view","Start with this saved view",[choice("","All visible records"),...views.map(view=>choice(view.key,view.label))],target?.view ?? "")
     const fieldOptions=[choice("","Automatic field"),...fields.map(field=>choice(field.key,field.label))]
@@ -145,7 +149,7 @@ export function surfaces(f: Form, {app,project}: Active) {
   })
   if (target) {
     f.reorder(pages,target,"Shared page")
-    f.action("remove","Remove shared page",()=>{
+    if (editor.assign) f.action("remove","Remove shared page",()=>{
       pages.splice(pages.indexOf(target),1)
       return {item:"",message:"Shared page removed from this draft. The source app and its records are unchanged."}
     },"danger")

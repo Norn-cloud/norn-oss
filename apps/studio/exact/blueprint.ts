@@ -83,6 +83,7 @@ export type PageBlock = {
   text: string
 }
 
+export type DecisionCase = { key:string; label:string; steps:ScenarioAction[] }
 export type ScenarioAction = { action: string; user: string; expect: string; values: Record<string,string> }
 
 export type RecordFeed = {
@@ -115,6 +116,7 @@ export type AppDesign = {
   vocabulary?: AppTerm[]
   sampleCsv?: string
   scenario?: ScenarioAction[]
+  examples?: DecisionCase[]
   id: string
   title: string
   space: string

@@ -6,6 +6,8 @@ import type { StudioStore } from "./studio-store.ts"
 import { entry, form, choice, type Context, type Form } from "./studio-form.ts"
 import { modelFields, modelWorkflow } from "./studio-model.ts"
 import { groups } from "./studio-groups.ts"
+import { decisions } from "./studio-decisions.ts"
+import type { TestDecision } from "./studio-decision-run.ts"
 import { dutyGrid } from "./studio-duty-grid.ts"
 import { modelRoles, people, accessMatrix } from "./studio-access.ts"
 import { templateRules } from "./studio-template-rules.ts"
@@ -28,6 +30,7 @@ export type TestSession = {
   person: string
   stamp: string
   import: TestImport
+  decision: TestDecision
   start: (stamp:string,user:Person,compiled:Compilation) => Promise<void>
   switch: (user:Person) => void
   stop: () => Promise<void>
@@ -177,13 +180,14 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     if (app.pipeline) tool("data","Data",app.pipeline.fields.length)
     if (records && app.pipeline) tool("feeds","Record source",app.feed ? 1 : 0)
     tool("rules","Rules",app.model.rules.length)
+    if (records) tool("decisions","Decision table",app.model.rules.length)
     if (records) tool("vocabulary","Vocabulary",app.vocabulary?.length ?? 0)
     tool("workflow","Workflow",records ? app.model.steps.length : undefined)
     tool("roles","Duties",rolesOf(app).length)
     tool("people","People",effectiveAssignments(project).filter(g => g.app === app.id).length)
     if (editor.assign) tool("grants","Assign duties")
     tool("groups","Groups",project.groups?.length ?? 0)
-    if (records) tool("scenarios","Scenarios",app.scenario?.length ?? 0)
+    if (records) tool("scenarios","Scenarios",(app.examples?.length ?? 0) + (app.scenario?.length ?? 0))
     tool("source","Definitions")
     tool("test","Test as")
   }
@@ -203,10 +207,12 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
   else if (app && section !== "apps") {
-    const forms = {page,surfaces,feeds,blocks,views,vocabulary,scenarios,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,grants:dutyGrid,source:definitions}
+    const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,grants:dutyGrid,source:definitions}
     const show = forms[section as keyof typeof forms]
     const selected = {...ctx,app}
     if (section === "data") data(f,selected,test.import)
+    else if (section === "scenarios") scenarios(f,selected,test.decision)
+    else if (section === "decisions") decisions(f,selected,test.decision)
     else if (!records && section === "rules") {
       templateRules(f,selected)
       panel.terms = [{id:"amount",kind:"money",flag:true}]
@@ -234,7 +240,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       if (app && (section === "model" || section === "roles" || section === "workflow")) pruneVocabulary(app)
       store.save(editor,stamp,project)
     }
-    return {ok:true,message:result.message ?? "Saved to your draft.",app:result.app ?? panel.app,
+    return {ok:true,outcome:result.outcome ?? "",stopped:result.stopped ?? "",observed:result.observed ?? "",checks:result.checks ?? [],message:result.message ?? "Saved to your draft.",app:result.app ?? panel.app,
       section:result.section ?? panel.section,item:result.item ?? panel.item,lines:result.lines ?? [],samples:result.samples ?? [],restart:result.restart ?? false}
   }
   return {panel,submit}

@@ -152,7 +152,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       } else {
         for (const rule of app.model.rules) add("Add rule " + text(rule.label,48) + " (" + templateCondition(app,rule) + ").")
       }
-      if (app.sampleCsv || app.scenario?.length) add("Test inputs will be retained in the release history of " + text(app.title) + ".")
+      if (app.sampleCsv || app.scenario?.length || app.examples?.length) add("Test inputs will be retained in the release history of " + text(app.title) + ".")
       if (app.history) add("Completed workflow steps will be recorded for " + text(app.title) + ".")
     }
     else {
@@ -227,6 +227,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       if (hash(before.vocabulary ?? []) !== hash(app.vocabulary ?? [])) add("Update rule and workflow wording in " + title + ".")
       if (hash(before.blocks ?? []) !== hash(app.blocks ?? [])) add("Change page components in " + title + ".")
       if (hash(before.scenario ?? []) !== hash(app.scenario ?? [])) add("Change the scenario in " + title + ".")
+      if (hash(before.examples ?? []) !== hash(app.examples ?? [])) add("Update saved decision tests in " + title + " (" + (app.examples?.length ?? 0) + " retained in release history).")
       if (before.sampleCsv !== app.sampleCsv) add("Replace the saved import example in " + title + " (contents are not shown).")
       if (hash(before.pipeline) !== hash(app.pipeline)) {
         if (!before.pipeline && app.pipeline) add("Add import mapping “" + text(app.pipeline.name,48) + "” from column “" + text(app.pipeline.keyColumn,48) + "” as the record key.")

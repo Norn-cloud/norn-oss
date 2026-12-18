@@ -2,9 +2,9 @@ import type { AppDesign, Blueprint } from "../exact/blueprint.ts"
 import type { MappingSample, Control, Entry, Input, Pick, Selection, StudioAction, StudioPanel } from "../exact/studio-view.ts"
 import type { Editor, Person } from "./studio-project.ts"
 
-export type Result = Partial<Selection> & { message?: string; lines?: string[]; samples?: MappingSample[]; readOnly?: boolean; restart?: boolean }
+export type Result = Partial<Selection> & { message?: string; lines?: string[]; outcome?: string; stopped?: string; observed?: string; checks?: Entry[]; samples?: MappingSample[]; readOnly?: boolean; restart?: boolean }
 export type Values = Record<string,string>
-export type Submit = (values: Values) => Result | Promise<Result>
+export type Submit = (values: Values, digest:string) => Result | Promise<Result>
 export type Context = { dir: string; project: Blueprint; people: Person[]; editor: Editor }
 export type Active = Context & { app: AppDesign }
 
@@ -64,7 +64,7 @@ export function form(panel: StudioPanel) {
       throw Error("Send one editor command.")
     const {command,values,digest} = raw as StudioAction
     const handler = handlers.get(command)
-    if (!handler || (command === "publish" && (!digest || digest !== panel.review)))
+    if (typeof digest !== "string" || !handler || (command === "publish" && (!digest || digest !== panel.review)))
       throw Error("Reload this editor and review the available actions.")
     if (!Array.isArray(values) || values.length !== panel.fields.length) throw Error("The form changed. Reload the draft.")
     const output: Values = Object.create(null)
@@ -75,7 +75,7 @@ export function form(panel: StudioPanel) {
         throw Error("Check the value of " + key + ".")
       output[key] = multiline ? value : value.trim()
     }
-    return await handler(output)
+    return await handler(output,digest)
   }
   return { panel, field, select, heading, list, note, action, reorder, submit }
 }
