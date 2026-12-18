@@ -281,9 +281,9 @@ async function setup(host: Host) {
   assert.equal((await sam.profile()).workApps.length,0)
   await alex.run("scenarios","@","generate")
   const scenario = await alex.run("scenarios","@","run")
-  assert(scenario.lines.some(line => line.includes("approve as kim")))
+  assert(scenario.lines.some(line => line.includes("Approve · KIM · Allowed")),scenario.lines.join())
   await alex.run("scenarios","+create","save",{user:"kim",expect:"denied",in_name:"Denied",in_amount:"12"})
-  assert((await alex.run("scenarios","@","run")).lines.at(-1)?.includes("permission denied"))
+  assert((await alex.run("scenarios","@","run")).lines.at(-1)?.includes("Permission denied"))
   const design=(await alex.get("transfer","export")).fields.find(f=>f.key==="exportText")!.value
   for (const privateKey of ["scenario","examples","sampleCsv","surfaces","assignments","expense-review","Approve nine","Test only"]) assert(!design.includes(privateKey))
   const copy={title:"Travel",id:"travel",space:"Finance",importText:design}

@@ -7,7 +7,7 @@ import { modelNamespace, modelRole, recordTargets } from "../exact/blueprint.ts"
 import { exclusions, pathTo, sampleValues } from "./studio-examples.ts"
 import { checkModel, modelSource } from "./model-source.ts"
 
-export type ScenarioPerson = { id: string; roles: string[] }
+export type ScenarioPerson = { id: string; name?: string; roles: string[] }
 
 const controls = /[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
 const utf8Bytes = (value: string) => new TextEncoder().encode(value).length
@@ -116,6 +116,22 @@ export function nativeInput(app: AppDesign, action: string, values: Record<strin
   return { ids: recordTargets(app,recordId,Number(input.previous ?? 0)), input }
 }
 
+export function explainDecision(app:AppDesign, code:string) {
+  const builtins = new Map([
+    ["action.permission_denied","The selected person does not have the duty for this action."],
+    ["independent_step","The reviewer must be different from the creator and last editor."],
+    ["route_condition","These values do not match the conditions for this route."],
+    ["missing_field","A required field has no value."],
+    ["edit_locked","Editing is only available in the initial stage."],
+    ["wrong_stage","The record has not reached the required stage."],
+    ["revision_exhausted","This record has reached its revision limit."],
+    ["stale_revision","The record has a different revision."],
+  ])
+  const prefix = modelNamespace(app.id)+"."
+  const key = code.startsWith(prefix) ? code.slice(prefix.length) : code
+  return app.model.rules.find(rule=>rule.key===key)?.label ?? builtins.get(key) ?? "Check the action and its input."
+}
+
 export function runScenario(app: AppDesign, cases: ScenarioAction[], people: ScenarioPerson[]): string[] {
   checkModel(app)
   const byId = peopleByRole(app, people)
@@ -171,7 +187,12 @@ export function runScenario(app: AppDesign, cases: ScenarioAction[], people: Sce
     const scenario = report.scenarios?.[0]
     if (report.ok !== true || !scenario?.passed || scenario.steps?.length !== cases.length || scenario.steps.some(step => !step.passed))
       fail("Native scenario did not confirm every expected result.")
-    return cases.map((item, index) => `${index + 1}. ${item.action} as ${item.user}: ${item.expect === "ok" ? "allowed" : item.expect === "denied" ? "permission denied" : `refused (${item.expect})`}`)
+    return cases.map((item,index)=>{
+      const action=item.action==="create" ? "Create" : item.action==="edit" ? "Edit" : app.model.steps.find(step=>step.key===item.action)!.label
+      const actor=people.find(person=>person.id===item.user)?.name ?? item.user
+      const outcome=item.expect==="ok" ? "Allowed" : item.expect==="denied" ? "Permission denied" : "Refused · "+explainDecision(app,item.expect)
+      return [String(index+1)+". "+action,actor,outcome].join(" · ")
+    })
   } finally {
     rmSync(staging, { recursive: true, force: true })
   }

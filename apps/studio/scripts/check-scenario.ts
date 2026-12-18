@@ -41,8 +41,9 @@ const checks: ScenarioAction[] = [
 ]
 const outcomes = runScenario(app, checks, people)
 assert.equal(outcomes.length, checks.length)
-assert.match(outcomes[0] ?? "", /create as alice: allowed/)
-assert(outcomes.some(outcome => outcome.includes("approve as bob: allowed")))
-assert(outcomes.some(outcome => outcome.includes("permission denied")))
-assert(outcomes.some(outcome => outcome.includes(`refused (${modelNamespace(app.id)}.allowed_name)`)))
+assert.match(outcomes[0] ?? "", /Create · alice · Allowed/)
+assert(outcomes.some(outcome => outcome.includes("Approve · bob · Allowed")))
+assert(outcomes.some(outcome => outcome.includes("Permission denied")))
+assert(outcomes.some(outcome => outcome.includes("Refused · Name is allowed")))
+assert(!outcomes.join().includes(modelNamespace(app.id)))
 process.stdout.write(`Native scenario checks passed (${outcomes.length} governed actions).\n`)

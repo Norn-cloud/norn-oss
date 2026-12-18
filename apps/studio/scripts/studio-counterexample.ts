@@ -51,7 +51,7 @@ export function checkExamples(app: AppDesign, rule: AppRule) {
   const allowed = example(false)
   if (separate) {
     const lines = [
-      (rule.kind === "different_updater" ? "Last editor" : "Creator") + " was refused by " + refusal + ".",
+      (rule.kind === "different_updater" ? "Last editor" : "Creator") + " refused · " + rule.label,
       "A different person completed " + (target?.label ?? "Edit") + " with the same sample values.",
       rejected,
     ]
@@ -61,7 +61,7 @@ export function checkExamples(app: AppDesign, rule: AppRule) {
     }
     return lines
   }
-  const lines = ["Refused by " + refusal + " · " + rejected,"Allowed · " + allowed]
+  const lines = ["Refused · " + rule.label + " · " + rejected,"Allowed · " + allowed]
   if (rule.when?.length) {
     const inactive = example(false,"miss")
     lines.push("Allowed when this rule’s prerequisites did not apply · " + inactive)

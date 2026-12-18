@@ -30,7 +30,8 @@ const app: AppDesign = {
 }
 const result = checkExamples(app, rule)
 assert.equal(result.length, 5, result.join("\n"))
-assert.match(result[0]!, /was refused by app_leave_check\.different_creator/)
+assert.equal(result[0],"Creator refused · A different person reviews leave")
+assert.doesNotMatch(result.join(),/app_leave_check/)
 assert.match(result[1]!, /completed Approve leave request/)
 assert.match(result[3]!, /same person succeeded when this rule’s prerequisites did not apply/)
 assert.match(result[4]!, /Needs review = false/)
@@ -43,7 +44,8 @@ const alternative: AppRule = {
 const alternateApp: AppDesign = {...app,id:"alternate-route",model:{...app.model,rules:[...app.model.rules,alternative]}}
 const alternatives = checkExamples(alternateApp,alternative)
 assert.equal(alternatives.length,3,alternatives.join("\n"))
-assert.match(alternatives[0]!,/Refused by app_alternate_route\.alternate_route/)
+assert.match(alternatives[0]!,/Refused · Apply one of these conditions/)
+assert.doesNotMatch(alternatives.join(),/app_alternate_route/)
 assert.match(alternatives[0]!,/Needs review = false/)
 assert.match(alternatives[0]!,/Days = 11/)
 assert.match(alternatives[1]!,/Days = 30/)
@@ -57,7 +59,7 @@ const hiddenByBuiltin: AppDesign = {
 }
 assert.throws(() => checkExamples(hiddenByBuiltin,rule),/built-in independent review/)
 const range = checkExamples(app,app.model.rules[1]!)
-assert.match(range[0]!,/valid_duration.*Days = 0/)
+assert.match(range[0]!,/Refused · Use 1 to 30 days.*Days = 0/)
 assert.match(range[1]!,/Days = 1/)
 const lowerBound: AppRule = {key:"lower_bound",label:"Meet the minimum",on:"create",field:"days",operator:"ge",value:"100"}
 const lowerApp: AppDesign = {...app,id:"lower-bound",model:{...app.model,rules:[lowerBound]}}

@@ -4,25 +4,10 @@ import { installedAction } from "../exact/installed.ts"
 import { bindCommand } from "../exact/work-pages.ts"
 import type { Send } from "../exact/work-session.ts"
 import { assignedRoles, type Installation, type Person } from "./studio-project.ts"
-import { nativeInput } from "./studio-scenario.ts"
+import { explainDecision, nativeInput } from "./studio-scenario.ts"
 
 type DecisionResult = { checks:Entry[]; message:string; lines:string[]; outcome:"allowed"|"blocked"|"earlier"; stopped:string }
 export type TestDecision = (stamp:string, app:string, cases:ScenarioAction[]) => Promise<DecisionResult>
-
-export function explainDecision(app:AppDesign, code:string) {
-  const builtins = new Map([
-    ["action.permission_denied","The selected person does not have the duty for this action."],
-    ["independent_step","The reviewer must be different from the creator and last editor."],
-    ["route_condition","These values do not match the conditions for this route."],
-    ["missing_field","A required field has no value."],
-    ["edit_locked","Editing is only available in the initial stage."],
-    ["wrong_stage","The record has not reached the required stage."],
-    ["stale_revision","The record has a different revision."],
-  ])
-  const prefix = modelNamespace(app.id)+"."
-  const key = code.startsWith(prefix) ? code.slice(prefix.length) : code
-  return app.model.rules.find(rule=>rule.key===key)?.label ?? builtins.get(key) ?? "Check the action and its input."
-}
 
 export async function testDecision(trial:Installation, people:Person[], appId:string, cases:ScenarioAction[],
   requestAs:(person:Person,roles:string[])=>Send):Promise<DecisionResult> {

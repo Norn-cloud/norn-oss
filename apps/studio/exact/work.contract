@@ -259,7 +259,10 @@ component WorkMark
     large: bool
   view
     row width=(large ? 46 : 32) height=(large ? 46 : 32) flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius=24 background-color=(large ? "surface.well" : "surface.island") border-color=(large ? "transparent" : "line.border") border-width=1 border-style="solid" aria-hidden=true
-      text initials color="ink.muted" font=(large ? "type.strong" : "type.meta")
+      if initials == ""
+        image "symbol:document" font-size=(large ? 18 : 14) color="ink.muted" aria-hidden=true
+      else
+        text initials color="ink.muted" font=(large ? "type.strong" : "type.meta")
 
 component WorkNotice
   props
