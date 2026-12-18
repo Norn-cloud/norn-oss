@@ -1035,7 +1035,10 @@ export const counts = Norn.view(serve, {
             .write("new.ts", &format!("{SERVE_V2_TS}{view}"))
             .unwrap(),
     );
-    assert_eq!(run(&db, Some(&updated), false), original);
+    assert_eq!(
+        run(&db, Some(&updated), false),
+        json!({"ok": true, "output": {}, "receiptHash": original["receiptHash"]})
+    );
     let later = written_at + 1;
     let reopened = boot_durable_cell(
         ("org_demo", "dev"),
@@ -1048,6 +1051,17 @@ export const counts = Norn.view(serve, {
     .map_err(boot_err)
     .unwrap();
     assert_eq!(reopened.clock_ms(), later);
+    let query = make_request(
+        "GET",
+        "/v1/views/serve.counts",
+        Q_DEV,
+        &[("authorization", bearer.as_str())],
+        "",
+    );
+    let response = dispatch_serve(&reopened, &state, &query);
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body: Value = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(body["rows"], json!([{"created_by":"user:u1","notes":1}]));
 }
 
 #[test]
