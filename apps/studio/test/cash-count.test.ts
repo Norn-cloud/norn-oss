@@ -35,7 +35,7 @@ const count = (revealed: boolean): CellRow => ({
 const review: CellRow = {
   id: "review-1",
   version: 1,
-  state: "reconciled",
+  state: "",
   values: { account_code: "Main till", shift_number: 1, outcome: "failed", reconciler_principal: "supervisor" },
 }
 
