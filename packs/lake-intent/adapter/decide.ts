@@ -13,9 +13,12 @@ function words(value: string) {
   )
 }
 
+export const maxDecisionUnits = 32000
+
 function entries(tasks: Tasks, text: string) {
   const rows = Object.entries(tasks)
-  if (text.length > 32000 || rows.length === 0 || rows.length > 12) throw Error("Invalid task window")
+  if (text.length > maxDecisionUnits || rows.length === 0 || rows.length > 12)
+    throw Error("Invalid task window")
   for (const [name, task] of rows) {
     const keys = Object.keys(task.choices)
     if (
@@ -120,7 +123,10 @@ export async function clef(run: Inference, revision: string, tasks: Tasks, state
             : first.score < 0.7
               ? "weak_signal"
               : null
-      return [name, { model, revision, choice: abstention ? null : first.choice, abstention, confidence, ranked }]
+      return [
+        name,
+        { model, revision, choice: abstention ? null : first.choice, abstention, confidence, ranked },
+      ]
     }),
   )
 }

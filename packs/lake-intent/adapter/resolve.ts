@@ -37,7 +37,12 @@ export function scopedReader(
 ): Reader {
   const { org, environment, tenant, actor } = principal
   return (scope, ref) => {
-    if (org !== scope.org || environment !== scope.environment || tenant !== scope.tenant || actor !== scope.actor)
+    if (
+      org !== scope.org ||
+      environment !== scope.environment ||
+      tenant !== scope.tenant ||
+      actor !== scope.actor
+    )
       return
     const source = sources.get(ref)
     if (!source) return
@@ -259,7 +264,8 @@ export function resolver(read: Reader, seen = new Map<string, string>()) {
     const chosen = current.options.find((item) => item.id === targetId)
     if (!chosen || !eligible(chosen) || (current.reason !== "review" && current.reason !== "ambiguous"))
       throw Error("Clarification required")
-    const { source, id } = current
+    const { source, id: observation } = current
+    const id = key(["selection/1", observation, scope.actor, revision, chosen.id])
     const claim = (predicate: string, value: string) => ({
       claimId: key([revision, chosen.id, predicate]),
       subjectType: "inbox.Evidence",
@@ -278,6 +284,7 @@ export function resolver(read: Reader, seen = new Map<string, string>()) {
       digest: source.digest,
       graph,
       selection: {
+        observation,
         actor: scope.actor,
         matcher,
         extractor: source.extractor,

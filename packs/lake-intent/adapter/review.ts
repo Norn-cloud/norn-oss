@@ -21,9 +21,13 @@ export async function retain(
 }
 
 export function evidenceInput({ id, graph, selection }: ReturnType<ReturnType<typeof resolver>["select"]>) {
+  const input = { graph: JSON.stringify(graph), selection: JSON.stringify(selection) }
+  for (const value of Object.values(input)) {
+    if (Buffer.byteLength(value, "utf8") > 32768) throw Error("Split evidence into smaller anchored chunks")
+  }
   return {
     ids: { evidence: id },
-    input: { graph: JSON.stringify(graph), selection: JSON.stringify(selection) },
+    input,
     idempotencyKey: sha("stage/" + id),
   }
 }
@@ -37,10 +41,11 @@ export async function propose(
   const { ref, revision, target, definitionsVersion } = request
   if (!Number.isSafeInteger(definitionsVersion) || definitionsVersion < 1)
     throw Error("Invalid definitions version")
-  adapter.select(scope, ref, revision, target)
-  await retain(adapter, transport, scope, ref)
   const selected = adapter.select(scope, ref, revision, target)
-  const receipt = await transport.submit("inbox.stage", evidenceInput(selected))
+  const inputForStage = evidenceInput(selected)
+  await retain(adapter, transport, scope, ref)
+  adapter.select(scope, ref, revision, target)
+  const receipt = await transport.submit("inbox.stage", inputForStage)
   if (!receipt.ok) return receipt
   const answer = await reviewEvidence(
     transport,
@@ -49,9 +54,10 @@ export async function propose(
     1,
     definitionsVersion,
   )
-  if (!answer.ok) return answer
+  const staged = { evidenceId: selected.id, receipt: receipt.receiptHash }
+  if (!answer.ok) return { ...answer, ...staged }
   const { finding, facts, input } = answer.proposal
-  if (finding !== null) return { ok: false as const, finding }
+  if (finding !== null) return { ok: false as const, finding, ...staged }
   const pin = facts.target
   if (
     pin?.key !== target ||
@@ -63,5 +69,5 @@ export async function propose(
   if (proposal?.ids?.target !== target || proposal.input?.digest !== selected.digest)
     throw Error("Review mismatch")
   adapter.select(scope, ref, revision, target)
-  return { ok: true as const, receipt: receipt.receiptHash, target: pin, digest: proposal.input.digest }
+  return { ok: true as const, ...staged, target: pin, digest: proposal.input.digest }
 }

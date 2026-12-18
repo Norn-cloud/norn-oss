@@ -3,6 +3,7 @@ import hashlib
 from importlib.metadata import version
 import io
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -12,13 +13,14 @@ MAX_PIXELS = 12000000
 MAX_SECONDS = 30
 
 
-def decode(args, blob):
+def decode(args, blob, video=False):
     proc = subprocess.run(
         [
             "ffmpeg",
             "-nostdin",
             "-v",
-            "error",
+            "info" if video else "error",
+            *(["-copyts"] if video else []),
             "-threads",
             "1",
             "-protocol_whitelist",
@@ -35,6 +37,9 @@ def decode(args, blob):
         timeout=30,
         check=True,
     )
+    if video:
+        stamps = re.findall(rb"\[Parsed_showinfo_\d+ @ [^]]+\] n:\s*\d+ pts:\s*(-?\d+)", proc.stderr)
+        return proc.stdout, [int(stamp) for stamp in stamps]
     return proc.stdout
 
 
@@ -109,11 +114,15 @@ def visual(ocr, kind, blob):
                 bitmap.close()
                 page.close()
     else:
-        frames = decode(
+        frames, stamps = decode(
             [
                 "-an",
                 "-vf",
-                "fps=1:start_time=0:round=up,scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2",
+                "trim=duration=30,select='isnan(prev_selected_t)+gte(t-prev_selected_t,1)',"
+                "scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,"
+                "settb=1/1000,showinfo,setpts=PTS-STARTPTS",
+                "-fps_mode",
+                "passthrough",
                 "-f",
                 "rawvideo",
                 "-pix_fmt",
@@ -122,11 +131,15 @@ def visual(ocr, kind, blob):
                 "1",
             ],
             blob,
+            video=True,
         )
         size = 960 * 540 * 3
-        for offset in range(0, len(frames), size):
+        if not stamps or min(stamps) < 0 or len(stamps) * size != len(frames):
+            raise ValueError("Missing or invalid frame timestamps")
+        for index, stamp in enumerate(stamps):
+            offset = index * size
             image = Image.frombytes("RGB", (960, 540), frames[offset : offset + size])
-            yield from read_page(ocr, image, kind, 1, offset // size * 1000)
+            yield from read_page(ocr, image, kind, 1, stamp)
 
 
 def main():
@@ -141,7 +154,7 @@ def main():
     if not blob or len(blob) > MAX_BYTES:
         raise ValueError("Expected 1 byte to 16 MiB")
     segments = []
-    versions = ["lake/1"]
+    versions = ["lake/2"]
     if args.kind == "text":
         segments.append(dict(kind="text", text=blob.decode("utf8")))
     elif args.kind != "audio":
@@ -168,7 +181,10 @@ def main():
         versions.append(
             subprocess.check_output(["ffmpeg", "-version"], text=True).split()[2]
         )
-    if len(segments) > 256 or sum(len(s["text"]) for s in segments) > 262144:
+    units = [len(s["text"].encode("utf-16-le")) // 2 for s in segments]
+    if any(n > 65536 for n in units):
+        raise ValueError("Split each segment at 65536 UTF-16 units")
+    if len(segments) > 256 or sum(units) > 262144:
         raise ValueError("Split source first")
     json.dump(
         dict(

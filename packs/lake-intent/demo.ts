@@ -30,6 +30,10 @@ assert.equal(preview(message("Ahmed 5k east or west")).reason, "conflict")
 assert.equal(preview(message("Ahmed 5k east")).reason, "review")
 assert.equal(preview(message("Other")).reason, "unresolved")
 assert.equal(resolver(scopedReader(scope, records, grants, false)).inspect(scope, "m1").reason, "narrow")
+const long = preview(message("Ahmed 5k".padEnd(32001)))
+assert.equal(long.reason, "ambiguous")
+assert.equal(long.phraseStatus, "input_too_long")
+assert.deepEqual(long.decisions, {})
 const choose = () => adapter.select(scope, "m1", plan.revision, "east")
 assert.throws(() => adapter.select(scope, "m1", plan.revision, "unseen"), /Clarification/)
 grants.delete("m1")
@@ -42,6 +46,24 @@ assert.throws(choose, /conflict/)
 records.set("m1", sample)
 const selected = choose()
 const { selection } = selected
+assert.equal(selection.observation, plan.id)
+const wide = message("Ahmed" + "　".repeat(11000) + "site 5000")
+const targetWithPhrase = {
+  ...transfers[0]!,
+  signals: [
+    { field: "name", values: ["Ahmed site"] },
+    { field: "amount", values: ["5000"] },
+  ],
+}
+const wideAdapter = resolver(
+  scopedReader(scope, new Map([["m1", wide]]), new Map([["m1", [targetWithPhrase]]]), true),
+)
+const widePlan = wideAdapter.inspect(scope, "m1")
+assert.equal(widePlan.reason, "review")
+assert.throws(
+  () => evidenceInput(wideAdapter.select(scope, "m1", widePlan.revision, targetWithPhrase.id)),
+  /Split evidence/,
+)
 assert.deepEqual(
   selection.anchors.map((a) => a.quote),
   ["Ahmed", "5k"],
@@ -67,7 +89,9 @@ const mock = async (choice: string, urgent: number, routine: number) =>
     async (model, body) => {
       assert.equal(model, "@cf/cloudflare/clef-omni")
       assert.equal(body.questions.priority?.type, "choice")
-      return { answers: { priority: { choice, confidence: 0.9, probabilities: { urgent, routine, other: 0 } } } }
+      return {
+        answers: { priority: { choice, confidence: 0.9, probabilities: { urgent, routine, other: 0 } } },
+      }
     },
     "synthetic",
     { priority: tasks.priority },
@@ -117,7 +141,9 @@ await cell(async (request, transport) => {
   assert.equal(unlinked.plan.id, plan.id)
   assert.throws(choose, /Stale/)
   assert.equal(((await transport.load("inbox.Observation", plan.id)) as { version: number }).version, 1)
-  const changedSource = resolver(scopedReader(scope, new Map([["m1", message("different source")]]), grants, true))
+  const changedSource = resolver(
+    scopedReader(scope, new Map([["m1", message("different source")]]), grants, true),
+  )
   await assert.rejects(retain(changedSource, transport, scope, "m1"), /Observation refused/)
   grants.set("m1", transfers)
   const replay = await retain(resolver(read), transport, scope, "m1")
@@ -140,6 +166,15 @@ await cell(async (request, transport) => {
   const review = (definitionsVersion: number) =>
     propose(adapter, transport, scope, { ref: "m1", revision: plan.revision, target, definitionsVersion })
   const before = await transport.load("inbox.Target", target)
+  const wrong = adapter.select(scope, "m1", plan.revision, "west")
+  assert.notEqual(wrong.id, selected.id)
+  const refused = await propose(adapter, transport, scope, {
+    ref: "m1",
+    revision: plan.revision,
+    target: "west",
+    definitionsVersion: version + 1,
+  })
+  assert(!refused.ok && "evidenceId" in refused && refused.evidenceId === wrong.id && refused.receipt)
   const result = await review(version)
   assert(result.ok)
   const receipt = await request(path, stage)
@@ -153,6 +188,8 @@ await cell(async (request, transport) => {
   const stale = await review(version + 1)
   assert(!stale.ok && "refusal" in stale)
   assert.equal(stale.refusal.code, "definitions.version_conflict")
+  assert("receipt" in stale && stale.receipt === result.receipt)
+  assert.deepEqual(await review(version), result)
   assert.deepEqual(result.target, {
     objectType: "inbox.Target",
     key: target,

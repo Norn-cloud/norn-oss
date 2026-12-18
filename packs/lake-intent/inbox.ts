@@ -1,4 +1,4 @@
-import { suggest, weekends, type Tasks } from "./adapter/decide.ts"
+import { maxDecisionUnits, suggest, weekends, type Tasks } from "./adapter/decide.ts"
 import { resolver, scopedReader, sha, type Observation, type Target } from "./adapter/resolve.ts"
 
 export const tasks = {
@@ -7,7 +7,10 @@ export const tasks = {
     choices: {
       leave: { description: "Request time off", phrases: ["time off", "take leave", "vacation"] },
       transfer: { description: "Report a transfer", phrases: ["sent", "transferred", "paid"] },
-      help: { description: "Get help with access", phrases: ["can't sign in", "locked out", "cannot log in"] },
+      help: {
+        description: "Get help with access",
+        phrases: ["can't sign in", "locked out", "cannot log in"],
+      },
     },
   },
   priority: {
@@ -54,15 +57,21 @@ export function message(text: string): Observation {
 }
 
 export function preview(source: Observation) {
-  const read = scopedReader(scope, new Map([[source.record, source]]), new Map([[source.record, transfers]]), true)
+  const read = scopedReader(
+    scope,
+    new Map([[source.record, source]]),
+    new Map([[source.record, transfers]]),
+    true,
+  )
   const { id, reason, options, revision } = resolver(read).inspect(scope, source.record)
   const text = source.segments.map((s) => s.text).join("\n")
-  const decisions = suggest(tasks, text)
+  const phraseStatus = text.length > maxDecisionUnits ? "input_too_long" : "ready"
+  const decisions: ReturnType<typeof suggest> = phraseStatus === "ready" ? suggest(tasks, text) : {}
   const dates =
     decisions.intent?.choice === "leave" && /\bnext weekend\b/i.test(text)
       ? weekends(source.occurredOn, "Africa/Cairo", 5)
       : undefined
-  return { id, revision, reason, options, decisions, dates, extractor: source.extractor }
+  return { id, revision, reason, options, decisions, phraseStatus, dates, extractor: source.extractor }
 }
 
 if (import.meta.main) {
@@ -80,7 +89,11 @@ if (import.meta.main) {
     console.log(suggest(tasks, rest.join(" "), true))
   } else {
     console.log(
-      JSON.stringify(preview(message([arg, ...rest].join(" ") || "I sent Ahmed 5k for site expenses")), null, 2),
+      JSON.stringify(
+        preview(message([arg, ...rest].join(" ") || "I sent Ahmed 5k for site expenses")),
+        null,
+        2,
+      ),
     )
   }
 }
