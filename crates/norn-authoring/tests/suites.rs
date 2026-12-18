@@ -25,6 +25,26 @@ fn format_and_import_extraction_preserve_v2_module_semantics() {
 }
 
 #[test]
+fn arrow_spacing_reaches_a_fixed_point_across_line_breaks() {
+    for (source, expected) in [
+        ("const f = a=>a", "const f = a => a\n"),
+        ("const f = a =>/* note */a", "const f = a => /* note */a\n"),
+        ("const f = a =>  \t\r\n  a", "const f = a =>\n  a\n"),
+        (
+            "const rule = (a) =>\n  a.ready ===\n  (a.x === 1 || a.x === 2)",
+            "const rule = (a) =>\n  a.ready ===\n  (a.x === 1 || a.x === 2)\n",
+        ),
+    ] {
+        let formatted = format_source("/app/rule.ts", source).unwrap();
+        assert_eq!(formatted, expected);
+        assert_eq!(
+            format_source("/app/rule.ts", &formatted).unwrap(),
+            formatted
+        );
+    }
+}
+
+#[test]
 fn bounded_vfs_rejects_traversal_and_enforces_limits() {
     let mut vfs = BoundedVfs::new(VfsLimits {
         max_files: 1,
