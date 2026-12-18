@@ -986,10 +986,15 @@ fn signed_action_replay_preserves_receipt_after_restart_and_backup() {
     let db = prepare_data_dir(&scratch.path().join("data")).unwrap();
     let backup = scratch.path().join("backup.db");
     let pack = PackInput::Source(scratch.write("serve.ts", SERVE_V2_TS).unwrap());
-    let run = |path: &std::path::Path, source: Option<&PackInput>| {
+    let written_at = norn_api::local_cell::DEFAULT_LOCAL_CLOCK_MS + 60_000;
+    let run = |path: &std::path::Path, source: Option<&PackInput>, advance: bool| {
         let cell = boot_durable_cell(("org_demo", "dev"), None, path, &[], source, None)
             .map_err(boot_err)
             .unwrap();
+        if advance {
+            assert_eq!(cell.advance_clock_to(written_at), written_at);
+        }
+        assert_eq!(cell.clock_ms(), written_at);
         let request = make_request(
             "POST",
             "/v2/actions/serve.create",
@@ -1008,14 +1013,41 @@ fn signed_action_replay_preserves_receipt_after_restart_and_backup() {
         );
         result
     };
-    let original = run(&db, Some(&pack));
+    let original = run(&db, Some(&pack), true);
     LocalCell::backup_file(&db, &backup).unwrap();
     let rebuilt = scratch.path().join("rebuilt.db");
     norn_api::cell_restore::restore_cell(&backup, &rebuilt, &scratch.path().join("journal"), None)
         .unwrap();
     for path in [&db, &backup, &rebuilt] {
-        assert_eq!(run(path, None), original);
+        assert_eq!(run(path, None, false), original);
     }
+    let view = r#"
+import { Agg } from "@norn/authoring/v2"
+
+export const counts = Norn.view(serve, {
+  id: "counts", from: Note, groupBy: ["created_by"],
+  select: { created_by: (n) => n.created_by, notes: Agg.count() },
+  orderBy: [{ column: "created_by" }], limit: { default: 10, max: 20 },
+})
+"#;
+    let updated = PackInput::Source(
+        scratch
+            .write("new.ts", &format!("{SERVE_V2_TS}{view}"))
+            .unwrap(),
+    );
+    assert_eq!(run(&db, Some(&updated), false), original);
+    let later = written_at + 1;
+    let reopened = boot_durable_cell(
+        ("org_demo", "dev"),
+        Some(later),
+        &db,
+        &[],
+        Some(&updated),
+        None,
+    )
+    .map_err(boot_err)
+    .unwrap();
+    assert_eq!(reopened.clock_ms(), later);
 }
 
 #[test]
