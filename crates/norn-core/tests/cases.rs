@@ -12,6 +12,34 @@ use norn_ir::v2::idx::{Idx, IdxVec, ParamId};
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Value as Json, from_value, json};
 use std::collections::{BTreeMap, BTreeSet};
+#[test]
+fn optional_rule_outputs_lift_stamps_once_and_preserve_bounds() {
+    use norn_core::Abs;
+    for (inner, stamp) in [
+        (
+            CoreType::Text { max_bytes: 8 },
+            Value::Text("reviewer".into()),
+        ),
+        (
+            CoreType::Date,
+            Value::Date(Date::parse("2026-12-18").unwrap()),
+        ),
+    ] {
+        let ty = CoreType::Option {
+            inner: Box::new(inner.clone()),
+        };
+        let present = Value::Some(Box::new(stamp.clone()));
+        assert_eq!(Abs::rule_output(&ty, stamp), Some(present.clone()));
+        assert_eq!(Abs::rule_output(&inner, present.clone()), None);
+        assert_eq!(Abs::rule_output(&ty, present.clone()), Some(present));
+        assert_eq!(Abs::rule_output(&ty, Value::None), Some(Value::None));
+        for bad in [Value::Bool(true), Value::Text("too lengthy".into())] {
+            assert_eq!(Abs::rule_output(&ty, bad.clone()), None);
+            assert_eq!(Abs::rule_output(&ty, Value::Some(Box::new(bad))), None);
+        }
+    }
+}
+
 fn named(name: &str, budget: u64) -> AdmittedCore {
     let prog = program(&Json::from(format!("@{name}")), &Json::Null);
     admit_core(prog, &env(budget)).unwrap()

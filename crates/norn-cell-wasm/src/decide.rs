@@ -661,14 +661,13 @@ fn evaluate(
     let report = eval(admitted, &validated)
         .map_err(|e| Box::new(invalid("core.contract", &format!("{e:?}"))))?;
     match report.exit {
-        EvalExit::Value(value) if Abs::of(&rule.output).is_ok_and(|abs| abs.contains(&value)) => {
-            Ok(value)
-        }
-        EvalExit::Value(_) => Err(Box::new(fail(
-            "core.out_of_range",
-            RefusalCategory::Precondition,
-            format!("{} leaves its declared range", rule.id),
-        ))),
+        EvalExit::Value(value) => Abs::rule_output(&rule.output, value).ok_or_else(|| {
+            Box::new(fail(
+                "core.out_of_range",
+                RefusalCategory::Precondition,
+                format!("{} leaves its declared range", rule.id),
+            ))
+        }),
         EvalExit::Trap(site) => Err(Box::new(fail(
             "core.trap",
             RefusalCategory::Precondition,

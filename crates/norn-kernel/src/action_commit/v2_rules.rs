@@ -757,12 +757,9 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         let report =
             eval(admitted, &validated).map_err(|_contract| rule_refusal(rule, "core.contract"))?;
         match report.exit {
-            EvalExit::Value(value)
-                if Abs::of(&rule.output).is_ok_and(|abs| abs.contains(&value)) =>
-            {
-                Ok(Some(value))
-            }
-            EvalExit::Value(_) => Err(rule_refusal(rule, "core.out_of_range")),
+            EvalExit::Value(value) => Abs::rule_output(&rule.output, value)
+                .map(Some)
+                .ok_or_else(|| rule_refusal(rule, "core.out_of_range")),
             EvalExit::Trap(_) => Err(rule_refusal(rule, "core.trap")),
             EvalExit::OutOfFuel => Err(rule_refusal(rule, "core.fuel")),
         }
