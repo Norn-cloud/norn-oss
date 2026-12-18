@@ -11,7 +11,7 @@ bun work.js verify
 bun work.js demo "$HOME/.local/share/norn/work-demo"
 ```
 
-The first command checks the packaged files against the manifest and re-admits the pages using the bundled executable. Verify the archive checksum separately against a trusted copy before running the launcher.
+The first command checks the files against the manifest, re-admits the installed pages and uses the bundled executable to compile a sample app and run its approval workflow in temporary storage. Verify the archive checksum separately against a trusted copy before running the launcher.
 
 Open [Norn Work](http://127.0.0.1:8791/) in a browser. Use the exact address printed by the launcher. Anyone with local access can choose any sample person. Use synthetic data only.
 

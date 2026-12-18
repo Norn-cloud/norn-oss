@@ -1,3 +1,4 @@
+import { nativeCli } from "./native-cli.ts"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -62,13 +63,9 @@ export function installedPages(dir: string, release: LiveVersion, catalog: Insta
   })
 }
 
-function missingCompiler(): never {
-  throw Error("The native Norn compiler is unavailable.")
-}
-
 export function compileProject(dir: string, target: Target, project: Blueprint, people: Person[]) {
   checkBlueprint(project,people,true)
-  const binary = Bun.which("norn") ?? missingCompiler()
+  const binary = nativeCli()
   const staging = mkdtempSync(join(tmpdir(),"norn-draft-"))
   try {
     const records = project.apps.filter(app => app.kind === "records")

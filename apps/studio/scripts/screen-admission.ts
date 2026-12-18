@@ -1,3 +1,4 @@
+import { nativeCli } from "./native-cli.ts"
 import { createHash } from "node:crypto"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -34,8 +35,7 @@ export function uiPack(dir: string) {
 }
 
 function run(args: string[], cwd?:string) {
-  const binary = Bun.which("norn", { PATH: process.env.PATH })
-  if (!binary) throw Error("Install the native Norn CLI")
+  const binary = nativeCli()
   const result = Bun.spawnSync([binary, ...args, "--org", "local", "--env", "dev"], {cwd,timeout: 10000})
   if (result.exitCode !== 0) {
     const code = /refused \(\d+\) ([a-z0-9._]+):/i.exec(result.stdout.toString() + result.stderr.toString())?.[1]

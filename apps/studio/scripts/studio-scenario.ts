@@ -1,3 +1,4 @@
+import { nativeCli } from "./native-cli.ts"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -157,8 +158,7 @@ export function runScenario(app: AppDesign, cases: ScenarioAction[], people: Sce
       name: `studio-${app.id}-scenario`, org: "org_demo", env: "dev",
       pack: { source: "./model.ts" }, steps: nativeSteps,
     }), { mode: 0o600, flag: "wx" })
-    const binary = Bun.which("norn")
-    if (!binary) fail("The native Norn CLI is unavailable; add its executable directory to PATH.")
+    const binary = nativeCli()
     const result = Bun.spawnSync([binary, "test", "--foundation", "--json", join(staging, "scenario.json")], {
       cwd: staging, timeout: 30_000,
     })

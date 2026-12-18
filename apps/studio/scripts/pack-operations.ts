@@ -1,3 +1,4 @@
+import { nativeCli } from "./native-cli.ts"
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import { checkFiles, fileHash } from "./operations-files.ts"
@@ -53,9 +54,7 @@ try {
   if ((await build.outputs[0]!.text()).includes(repo + "/")) throw Error("The launcher contains a build checkout path")
   await Bun.write(join(stage,"work.js"),build.outputs[0]!)
   files.push("work.js")
-  const binary = Bun.which("norn", { PATH: process.env.PATH })
-  if (!binary) throw Error("Expected the matching native Norn CLI on PATH")
-  copy(binary,"bin/norn")
+  copy(nativeCli(),"bin/norn")
   chmodSync(join(stage,"bin/norn"),0o755)
   copy(join(repo,"LICENSE"),"LICENSE")
   copy(join(repo,"NOTICE"),"NOTICE")
@@ -84,6 +83,14 @@ try {
   for (const file of files.sort()) hashes[file] = await fileHash(join(stage,file))
   writeFileSync(join(stage,"release.json"),JSON.stringify({ version:1, platform:process.platform, arch:process.arch,
     interface: policy.receipt, pages, hashes },null,2) + "\n")
+  const home = mkdtempSync(join(parent,".operations-check-"))
+  try {
+    const result = Bun.spawnSync([process.execPath, join(stage,"work.js"), "verify"], {
+      cwd: stage, env: { HOME:home, TMPDIR:home, PATH:home }, timeout:60_000,
+    })
+    if (result.exitCode !== 0)
+      throw Error("The packaged app failed independent verification. " + result.stderr.toString().trim().slice(-800))
+  } finally { rmSync(home,{recursive:true,force:true}) }
   if (existsSync(bundleDir)) {
     if (!lstatSync(bundleDir).isDirectory()) throw Error("Choose an empty destination or an existing Work release")
     if (readdirSync(bundleDir).length) await checkFiles(bundleDir)

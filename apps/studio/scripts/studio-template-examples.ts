@@ -1,3 +1,4 @@
+import { nativeCli } from "./native-cli.ts"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -182,8 +183,7 @@ function native(app: AppDesign, rule: AppRule, source: string, action: AmountAct
     const steps = examples(app,action,value,accepted ? {assertReceipt:true} : {refusalCode:`${namespace(app)}.limit_${rule.key}`})
     writeFileSync(join(staging,"scenario.json"),JSON.stringify({name:`studio-${app.id}-${rule.key}-${accepted ? "allowed" : "refused"}`,
       org:"org_demo",env:"dev",pack:{source:"./model.norn.ts"},steps}),{mode:0o600,flag:"wx"})
-    const binary = Bun.which("norn")
-    if (!binary) fail("The native Norn CLI must be on PATH to test this amount rule.")
+    const binary = nativeCli()
     const result = Bun.spawnSync([binary,"test","--foundation","--json",join(staging,"scenario.json")],{cwd:staging,timeout:30_000})
     let report: { ok?: boolean; scenarios?: { passed?: boolean; steps?: { passed?: boolean }[] }[] }
     try { report = JSON.parse(result.stdout.toString()) }

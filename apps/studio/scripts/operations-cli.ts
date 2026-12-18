@@ -1,7 +1,10 @@
+import { nativeCli } from "./native-cli.ts"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { delimiter, dirname, join, relative, resolve, sep } from "node:path"
 import { runOperationsHost, type OperationsHostUser } from "./operations-host.ts"
-import { studioMembers, type StudioAccess } from "./studio-project.ts"
+import { makeDesign, studioMembers, type StudioAccess } from "./studio-project.ts"
+import { compileProject } from "./studio-compile.ts"
+import { runScenario, sampleScenario } from "./studio-scenario.ts"
 import { openReleases } from "./operations-release.ts"
 import { adapters } from "../exact/operations.ts"
 import { admitWorkPage, modules } from "./work-admission.ts"
@@ -98,7 +101,7 @@ async function main([command, data, ...args]: string[]) {
   const binary = join(root,"bin","norn")
   if (!existsSync(binary) || !lstatSync(binary).isFile()) throw Error("Missing packaged Norn CLI")
   process.env.PATH = dirname(binary) + delimiter + (process.env.PATH ?? "")
-  if (Bun.which("norn",{ PATH: process.env.PATH }) !== binary) throw Error("The packaged Norn CLI is not executable")
+  if (nativeCli() !== binary) throw Error("The packaged Norn CLI is not executable")
   const policy = load(dir,"pack")
   if (policy.receipt !== release.interface) throw Error("The interface differs from the packaged definition")
   if (verify) {
@@ -109,6 +112,11 @@ async function main([command, data, ...args]: string[]) {
       if (!expected || expected.definition !== projection.definition || expected.content !== hash(projection))
         throw Error("The installed application differs from the packaged page " + adapter.id)
     }
+    const app = makeDesign("records","Requests","People","requests")
+    const people = [{id:"sam",name:"Sam",roles:["editor"]},{id:"kim",name:"Kim",roles:["reviewer"]}]
+    const assignments = people.flatMap(person => person.roles.map(role => ({app:app.id,user:person.id,role})))
+    compileProject(dir,{id:"local",environmentId:"dev"},{apps:[app],assignments},people)
+    runScenario(app,sampleScenario(app,people),people)
     return print(release)
   }
   if (command === "demo" && release.origin) throw Error("A Studio installation cannot run sample accounts")
