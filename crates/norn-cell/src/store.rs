@@ -776,6 +776,26 @@ impl HostStore<NativeEngine> {
     pub fn open_in_memory(model: Model) -> Result<Self, CellError> {
         Self::from_engine(NativeEngine::open_in_memory()?, model)
     }
+    pub fn receipt_handle_key(
+        &self,
+        generate: impl FnOnce(&mut [u8; 32]) -> Result<(), CellError>,
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>, CellError> {
+        const SLOT: &str = "private:receipt-handle:v1";
+        self.write_tx(|| {
+            let mut key = zeroize::Zeroizing::new([0_u8; 32]);
+            if let Some(value) = meta_get(&self.conn, SLOT)? {
+                let encoded = zeroize::Zeroizing::new(value);
+                hex::decode_to_slice(encoded.as_bytes(), key.as_mut_slice())
+                    .map_err(|_| CellError::Encoding("invalid receipt handle key".into()))?;
+            } else {
+                generate(&mut key)?;
+                let encoded = zeroize::Zeroizing::new(hex::encode(key.as_slice()));
+                meta_insert(&self.conn, SLOT, &encoded)?;
+            }
+            Ok(key)
+        })
+    }
+
     pub fn checkpoint_wal(&self) -> Result<(), CellError> {
         self.conn.checkpoint_wal()
     }

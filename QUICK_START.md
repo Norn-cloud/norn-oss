@@ -68,4 +68,6 @@ For embedded execution, use `norn-cell::SqliteCell` via `norn-kernel::CellHost` 
 
 Load foundation packs and `privacy` markings with `--base std` on `norn serve`. The `check`, `test`, `explain` and `dev` commands also accept `--foundation`. In a `norn.json` project, use `norn add <pack> --from <repo>` and `norn pack diff|update <pack>` (see [registry](registry/README.md) and [packs](packs/README.md)).
 
+For native V2 actions, `norn serve` returns an opaque `receiptHash`. An authorized retry with the same idempotency key keeps that handle after restart or restore from a SQLite backup made after the action. Protect the database and backups because they contain the cell’s receipt key. Upgrading from a host with a process-local key changes existing handles once. Use the original idempotency key to retry.
+
 For local execution, run an ephemeral loopback cell with `norn dev --source <path> --org <org> --env <env> [--foundation]`. Use `norn serve --source <path> --org <org> --env <env> --data-dir <path>` when the cell needs durable local state, restart recovery, probes, and operator authentication. Use `norn cell plan|apply` against a provisioned hosted cell for governed hosted pack changes. See the [authoring handbook](docs/authoring/agent-handbook.md).

@@ -52,6 +52,24 @@ pub struct Mount {
     pinned: Option<Arc<HostedCell>>,
     derived: Option<(u64, Result<Arc<HostedCell>, String>)>,
     key: Option<SigningKey>,
+    receipt_key: Option<zeroize::Zeroizing<[u8; 32]>>,
+}
+
+#[cfg(feature = "native")]
+pub(crate) fn bind_receipt_key(
+    host: &DevHost<norn_cell::engine::NativeEngine>,
+) -> Result<(), crate::refusal::Refusal> {
+    use crate::refusal::Refusal;
+    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
+    let key = host
+        .cell()?
+        .owner()
+        .receipt_handle_key(|bytes| {
+            getrandom::fill(bytes).map_err(|error| norn_cell::CellError::Engine(error.to_string()))
+        })
+        .map_err(Refusal::host)?;
+    mount.receipt_key = Some(key);
+    Ok(())
 }
 
 impl Mount {
@@ -62,6 +80,13 @@ impl Mount {
     pub(crate) fn invalidate_derived(&mut self) {
         self.derived = None;
         self.native = None;
+    }
+
+    fn receipt_handle_key(&mut self) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
+        if let Some(key) = &self.receipt_key {
+            return Ok(key.clone());
+        }
+        Ok(zeroize::Zeroizing::new(handle_key(&self.key()?)))
     }
 
     fn key(&mut self) -> Result<SigningKey, String> {

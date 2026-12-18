@@ -1314,10 +1314,14 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
         clock_ms: u64,
         packs: &LocalCellPacks<'_>,
     ) -> Result<Self, Refusal> {
-        let engine =
-            norn_cell::engine::NativeEngine::open(db_path, norn_cell::StoreOptions::default())
-                .map_err(Refusal::host)?;
-        Self::open_engine(engine, scope, clock_ms, packs, None)
+        Self::open_durable(
+            db_path,
+            scope,
+            clock_ms,
+            packs,
+            norn_cell::StoreOptions::default(),
+            None,
+        )
     }
 
     pub fn open_wal_file(
@@ -1330,9 +1334,7 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
             journal_mode: norn_cell::JournalMode::Wal,
             ..norn_cell::StoreOptions::default()
         };
-        let engine =
-            norn_cell::engine::NativeEngine::open(db_path, options).map_err(Refusal::host)?;
-        Self::open_engine(engine, scope, clock_ms, packs, None)
+        Self::open_durable(db_path, scope, clock_ms, packs, options, None)
     }
 
     pub fn open_sealed_wal_file(
@@ -1346,9 +1348,22 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
             journal_mode: norn_cell::JournalMode::Wal,
             ..norn_cell::StoreOptions::default()
         };
+        Self::open_durable(db_path, scope, clock_ms, packs, options, Some(policy))
+    }
+
+    fn open_durable(
+        db_path: &std::path::Path,
+        scope: CellScope,
+        clock_ms: u64,
+        packs: &LocalCellPacks<'_>,
+        options: norn_cell::StoreOptions,
+        seal: Option<PackSeal>,
+    ) -> Result<Self, Refusal> {
         let engine =
             norn_cell::engine::NativeEngine::open(db_path, options).map_err(Refusal::host)?;
-        Self::open_engine(engine, scope, clock_ms, packs, Some(policy))
+        let runtime = Self::open_engine(engine, scope, clock_ms, packs, seal)?;
+        crate::actions::v2::bind_receipt_key(&runtime.host)?;
+        Ok(runtime)
     }
 
     pub fn backup_file(source: &std::path::Path, target: &std::path::Path) -> Result<(), Refusal> {

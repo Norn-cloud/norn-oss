@@ -111,7 +111,8 @@ fn review<E: SqlEngine>(
     }
     access.within_snapshot();
     let retained = super::installed(&mut mount, &cell, Some(request.definitions_version))?;
-    let key = zeroize::Zeroizing::new(super::super::handle_key(
+    let key = mount.receipt_handle_key().map_err(Refusal::host)?;
+    let acceptance_key = zeroize::Zeroizing::new(super::super::handle_key(
         &mount.key().map_err(Refusal::host)?,
     ));
     drop(mount);
@@ -165,7 +166,7 @@ fn review<E: SqlEngine>(
     let digest = proposal.acceptance.take();
     let handle = |value: &str| {
         keyed_lineage_handle(
-            key.as_slice(),
+            acceptance_key.as_slice(),
             &format!(
                 "norn.review/1:{}:{}:{value}",
                 retained.version, retained.receipt_sha256
