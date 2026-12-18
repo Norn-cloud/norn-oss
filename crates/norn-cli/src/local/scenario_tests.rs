@@ -148,6 +148,59 @@ fn pack_json_manifest_scope_and_lazy_standalone_questions() {
 }
 
 #[test]
+fn owned_line_resolves_only_its_bound_document() -> Result<(), Box<dyn Error>> {
+    let ws = TempWorkspace::new("owned-document")?;
+    ws.write("rows.ts", include_str!("../../tests/fixtures/v2/rows.ts"))?;
+    let action = |id: &str, key: &str, ids: Value, input: Value, expect: Value| {
+        json!({
+            "op":"action","actor":{"userId":"c1","roles":["clerk"]},"actionId":format!("rows.{id}"),
+            "idempotencyKey":key,"input":{"ids":ids,"input":input},"expect":expect
+        })
+    };
+    let ok = json!({"assertReceipt":true});
+    let missing = json!({"refusalCode":"action.target_not_found"});
+    let invoice = json!({"invoice":"inv1"});
+    let other = json!({"invoice":"inv2"});
+    let line = "b96bbb63b58f25f101d059447ae5ba89";
+    let lines = json!({"lines":[{"sku":"A","qty":1}]});
+    let steps = [
+        action("create", "first", invoice.clone(), json!({}), ok.clone()),
+        action("create", "second", other, json!({}), ok.clone()),
+        action("fill", "f1", invoice.clone(), lines.clone(), ok.clone()),
+        action(
+            "fill",
+            "f1",
+            invoice.clone(),
+            lines.clone(),
+            json!({"replayed":true}),
+        ),
+        action(
+            "inspect",
+            "wrong",
+            json!({"line":line,"invoice":"inv2"}),
+            json!({}),
+            missing.clone(),
+        ),
+        action("fill", "update", invoice.clone(), lines, ok.clone()),
+        action(
+            "inspect",
+            "derive",
+            json!({"line":line}),
+            json!({}),
+            ok.clone(),
+        ),
+        json!({"op":"get_object","actor":{"userId":"c1","roles":["clerk"]},"type":"rows.Invoice","id":"inv1","expect":{"fields":{"note":"A"}}}),
+        action("fill", "clear", invoice, json!({"lines":[]}), ok),
+        action("inspect", "gone", json!({"line":line}), json!({}), missing),
+    ];
+    let doc = json!({"name":"owned","org":"org_demo","env":"dev","pack":{"source":"rows.ts"},"steps":steps});
+    let path = ws.write("owned.json", &doc.to_string())?;
+    let output = execute_test(&args_for(vec![path]));
+    assert_eq!(output.exit_code, 0, "{output:?}");
+    Ok(())
+}
+
+#[test]
 fn write_only_pin_uses_the_linked_target() -> Result<(), Box<dyn Error>> {
     let ws = TempWorkspace::new("linked-target")?;
     ws.write(

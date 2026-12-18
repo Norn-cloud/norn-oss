@@ -9,6 +9,7 @@ export const rows = Norn.domain({
 
 export const InvoiceLine = Norn.object(rows, {
   name: "InvoiceLine",
+  links: { document: T.link("rows.Invoice", "one") },
   implements: ["billing.Line"],
   properties: {
     row_id: T.text({ maxBytes: 64 }),
@@ -68,6 +69,16 @@ export const confirm = Norn.action(rows, {
     resultBindings: { payer: "payer" },
   },
   decide: (_ctx) => ({ refuse: [], write: { invoice: { note: "confirmed" } } }),
+})
+
+export const create = Norn.action(rows, {
+  id: "create", produces: { invoice: Invoice },
+  decide: (_ctx) => ({ write: { invoice: { note: "", payer: "", receipt_digest: "" } } }),
+})
+
+export const inspect = Norn.action(rows, {
+  id: "inspect", pins: { line: InvoiceLine, invoice: Invoice },
+  decide: (ctx) => ({ write: { invoice: { note: ctx.line.sku, payer: ctx.invoice.note } } }),
 })
 
 export const desk = Norn.access(rows, { id: "desk", roles: ["clerk"] })

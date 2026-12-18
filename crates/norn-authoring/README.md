@@ -39,6 +39,20 @@ if (!closeLot.canRun) return
 await closeLot.submit({ lot: "L1" }, closeLot.proof)
 ```
 
+## Link an owned line to its document
+
+Declare `links: { document: T.link("billing.Invoice", "one") }` on the line and
+`ownedRows: { lines: { of: InvoiceLine, max: 50 } }` on the invoice. The qualified
+name lets the line refer to the invoice declared later. The row input contains
+only business fields. Norn derives the document from the bound invoice, checks it
+on replacement and removes both links when a line is deleted.
+
+An owned row can have one required link. It must point to its owner and requires
+cascade deletion. Rows without a required link retain their existing behavior.
+Recompile the row actions when adding the link. Existing rows without a matching
+backlink require migration before replacement. Declare the document and line
+interfaces separately when their currency, amount and total contracts apply.
+
 ## Review a connector observation
 
 The [synthetic allocation example](tests/fixtures/v2/dx/review.ts) stores an OWA claim graph as text on a restricted object. Use one stable object key per observed event. The graph must contain the same subject type and key on every claim. Keep the source reference, evidence digest, UTC occurrence and recording times, and confidence in basis points. Append corrections with a new claim id and a supersedes edge pointing at the old claim. Retain the graph across corrections to preserve queryable history.
