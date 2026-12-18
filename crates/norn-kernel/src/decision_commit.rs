@@ -247,6 +247,19 @@ impl<'a> TypeCatalog<'a> {
             .collect()
     }
 
+    pub fn field_markings(
+        &self,
+        object_type: &ObjectTypeName,
+        property: &str,
+    ) -> impl Iterator<Item = &norn_ir::MarkingId> {
+        let object = self.effective_type(object_type);
+        let field = object.and_then(|ty| ty.property(property));
+        object
+            .into_iter()
+            .flat_map(|ty| &ty.markings)
+            .chain(field.into_iter().flat_map(|p| &p.markings))
+    }
+
     #[must_use]
     pub fn named_fields_in_range<'t>(
         &self,
@@ -259,17 +272,20 @@ impl<'a> TypeCatalog<'a> {
             return false;
         };
         let Some(object) = model.object_types.get(object_type) else {
-            return expected.is_none();
+            return expected.is_none_or(BTreeMap::is_empty);
         };
-        if let Some(names) = expected
-            && names.iter().any(|(id, name)| {
-                object
-                    .property(id)
-                    .and_then(|field| field.named_type.as_ref())
-                    != Some(name)
-            })
-        {
-            return false;
+        if let Some(names) = expected {
+            let mut declared = object.properties.iter().filter_map(|field| {
+                field
+                    .named_type
+                    .as_ref()
+                    .map(|name| (field.id.as_str(), name))
+            });
+            if names.len() != declared.clone().count()
+                || declared.any(|(id, name)| names.get(id) != Some(name))
+            {
+                return false;
+            }
         }
         if object.referenced_property_types.is_empty() {
             return true;

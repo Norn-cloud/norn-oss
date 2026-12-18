@@ -190,7 +190,7 @@ pub fn decide_with_catalog<H: CellHost + ?Sized>(
             None,
         );
     }
-    let (masked, reveal) = masking(ctx.defs, action, ctx.principal);
+    let (masked, reveal) = masking(ctx.defs, action, ctx.principal, catalog);
     match run(ctx, action, msg, &masked, catalog) {
         Ok((preview, commit)) => Decided {
             preflight: Preflight {
@@ -332,18 +332,20 @@ fn check_named(
 ) -> Result<(), Box<RefusalV2>> {
     for (&binding, values) in after {
         let name = &rows.get(binding).ok_or_else(internal)?.key.object_type;
-        let named = defs.named.get(name);
+        let declared = defs.core_references.get(name);
         let Some(catalog) = catalog else {
-            if named.is_some() {
+            if declared.is_none_or(|references| !references.is_empty()) {
                 return Err(Box::new(invalid(
                     "v2.wasm.unsupported_clause",
-                    "named properties require server preflight",
+                    "registry-dependent writes require server preflight",
                 )));
             }
             continue;
         };
         let lookup = |id: &str| defs.types.get(&(name.clone(), id.to_owned()));
-        if !catalog.named_fields_in_range(name, values, named, Some(&lookup)) {
+        if (declared.is_none() && !catalog.contains(name))
+            || !catalog.named_fields_in_range(name, values, declared, declared.map(|_| &lookup))
+        {
             return Err(Box::new(fail(
                 "core.out_of_range",
                 RefusalCategory::Precondition,
@@ -726,18 +728,24 @@ fn masking(
     defs: &Definitions,
     action: &Action,
     principal: &Principal,
+    catalog: Option<&TypeCatalog<'_>>,
 ) -> (Vec<MaskedField>, Option<RevealPrompt>) {
     let cleared: BTreeSet<&MarkingId> = principal.clearance.iter().collect();
     let mut masked = Vec::new();
     let mut reveal = None;
     for write in &action.def.writes {
-        let Some(ids) = defs.properties.get(&(
+        let local = defs.properties.get(&(
             write.object_type.clone(),
             write.property.as_str().to_owned(),
-        )) else {
-            continue;
-        };
-        for marking in ids.iter().filter(|id| !BTreeSet::contains(&cleared, id)) {
+        ));
+        let effective = catalog.into_iter().flat_map(|catalog| {
+            catalog.field_markings(&write.object_type, write.property.as_str())
+        });
+        let mut seen = BTreeSet::new();
+        for marking in local.into_iter().flatten().chain(effective) {
+            if cleared.contains(marking) || !seen.insert(marking) {
+                continue;
+            }
             let prefix = format!("{}/", marking.as_str());
             let purposes: Vec<String> = defs
                 .declassify

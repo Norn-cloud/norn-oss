@@ -316,7 +316,8 @@ pub struct Definitions {
     pub refusals: BTreeMap<String, RefusalDef>,
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
     pub types: BTreeMap<(ObjectTypeName, String), CoreType>,
-    pub(crate) named: BTreeMap<ObjectTypeName, BTreeMap<String, norn_ir::PropertyTypeName>>,
+    pub(crate) core_references:
+        BTreeMap<ObjectTypeName, BTreeMap<String, norn_ir::PropertyTypeName>>,
     pub catalog: LabelCatalog,
     pub declassify: BTreeMap<String, LabelSet>,
     declassify_grants: BTreeMap<String, BTreeMap<String, Vec<MarkingId>>>,
@@ -351,18 +352,16 @@ impl Definitions {
         };
         let mut properties = BTreeMap::new();
         let mut types = BTreeMap::new();
-        let mut named = BTreeMap::<_, BTreeMap<_, _>>::new();
+        let mut core_references = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut refusals = BTreeMap::new();
         let mut decls = Vec::new();
         for definition in wire.authoring.definitions {
             match definition {
                 DefinitionWire::Object(object) => {
+                    let references = core_references.entry(object.name.clone()).or_default();
                     for (name, property) in object.properties {
                         if let Some(reference) = property.named {
-                            named
-                                .entry(object.name.clone())
-                                .or_default()
-                                .insert(name.clone(), reference);
+                            references.insert(name.clone(), reference);
                         }
                         let key = (object.name.clone(), name);
                         if let Some(MaybeCoreType::Core(ty)) = property.ty {
@@ -390,7 +389,7 @@ impl Definitions {
             refusals,
             properties,
             types,
-            named,
+            core_references,
             catalog,
             declassify,
             declassify_grants: wire.declassify.grants,
