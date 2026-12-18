@@ -67,7 +67,6 @@ export const CashCount = Norn.object(treasury, {
 export const CountReview = Norn.object(treasury, {
   name: "CountReview",
   implements: ["gov.Inspection"],
-  consumption: "affine",
   properties: {
     account_code: T.text({ maxBytes: 64 }),
     shift_number: T.int({ lo: 1, hi: 1000000000 }),
@@ -76,7 +75,6 @@ export const CountReview = Norn.object(treasury, {
     outcome: T.enum(["passed", "failed"]),
   },
   links: { account: T.link(CashAccount, "one"), count: T.link(CashCount, "one") },
-  lifecycle: { states: ["reconciled", "closed"], initial: "reconciled" },
   unique: [["account_code", "shift_number"]],
 })
 
@@ -216,7 +214,6 @@ export const reconcileCount = Norn.action(treasury, {
       write: {
         account: { status: "reconciled" },
         review: {
-          status: E.if<"reconciled">(E.bool(true), "reconciled", "reconciled"),
           account: ctx.account,
           count: ctx.count,
           account_code: ctx.count.account_code,
@@ -241,8 +238,7 @@ export const reconcileCount = Norn.action(treasury, {
 export const closeShift = Norn.action(treasury, {
   id: "close_shift",
   access: "treasury.cash_operations",
-  consumes: { review: CountReview },
-  pins: { account: CashAccount },
+  pins: { account: CashAccount, review: CountReview },
   refusal: [ShiftNotReconciled, StaleCount, CashierCannotReconcile],
   decide: ctx => ({
     refuse: [
@@ -251,7 +247,6 @@ export const closeShift = Norn.action(treasury, {
       Norn.refuseIf(ctx.actor.id === ctx.review.assigned_cashier_id, CashierCannotReconcile),
     ],
     write: {
-      review: { status: "closed" },
       account: { status: "closed" },
     },
   }),
@@ -260,10 +255,11 @@ export const closeShift = Norn.action(treasury, {
 export const cashOperations = Norn.access(treasury, {
   id: "cash_operations",
   grants: {
-    cashier: [openDrawer, submitCount],
-    supervisor: [registerAccount, openShift, reconcileCount, closeShift, openDrawer],
+    cashier: [submitCount],
+    supervisor: [registerAccount, openShift, reconcileCount, closeShift],
   },
   reveal: { supervisor: [blindCount] },
+  declassify: { supervisor: [blindCount] },
   abac: {
     makerChecker: [
       { action: reconcileCount, requesterField: "assigned_cashier_id" },

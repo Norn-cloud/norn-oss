@@ -194,7 +194,7 @@ function item(account: Row, counts: Row[], reviews: Row[], context: WorkContext)
       ...(shift > 0 ? [{ label: "Shift opened", value: "Opening float recorded" }] : []),
       ...(count ? [{ label: "Count submitted", value: observed ? "$" + observed : "Count recorded" }] : []),
       ...(review ? [{ label: "Count reviewed", value: text(value(review, "outcome")) || "Decision recorded" }] : []),
-      ...(state(review ?? account) === "closed" ? [{ label: "Shift closed", value: "Closed" }] : []),
+      ...(currentState === "closed" && shift > 0 ? [{ label: "Shift closed", value: "Closed" }] : []),
     ],
     offers: activeOffers(account, counts, reviews, context),
   }
