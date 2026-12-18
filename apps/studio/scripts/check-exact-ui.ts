@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { chromium } from "playwright-core"
+import { checkBrowserTools } from "./check-web-tools.ts"
 
 const dist = process.argv[2]!
 const temp = mkdtempSync(join(process.cwd(), ".screen-test-"))
@@ -166,7 +167,7 @@ async function checkPreview(url: string) {
   assert.equal((await fetch(endpoint, { method: "POST" })).status, 403)
   assert.equal((await fetch(endpoint, { headers: { Origin: "https://example.org" } })).status, 403)
   assert.equal((await fetch(url + ".gen/modules.json")).status, 404)
-  for (const route of ["studio", "operations/Orders", "studio/Mappings", "studio/Knowledge%20graph", "orders/ORD-1045", "dashboards/receivables"]) {
+  for (const route of ["studio", "operations/Orders", "studio/Mappings", "studio/Ontology", "studio/Objects", "studio/Knowledge%20graph", "orders/ORD-1045", "dashboards/receivables"]) {
     assert.match((await fetch(url + route)).headers.get("content-type") ?? "", /^text\/html/)
   }
   assert.equal((await fetch(url + "unknown")).status, 404)
@@ -445,7 +446,88 @@ async function checkPreview(url: string) {
     assert.equal(await page.getByTestId("object-title").innerText(), "Holding")
     await page.getByTestId("relation-owner").waitFor()
     await page.getByTestId("relation-custodian").waitFor()
-    await page.getByTestId("open-graph").click()
+    const checkDiagram = async (count:number) => {
+      const offsets = await page.getByTestId("type-diagram").evaluate(diagram => {
+        const center = diagram.querySelector('[data-testid="type-center"]')!.getBoundingClientRect()
+        const points:number[] = []
+        for (const direction of ["in","out"]) {
+          const nodes = [...diagram.querySelectorAll(`[data-testid^="neighbor-${direction}-"]`)]
+          const layer = diagram.querySelector(direction === "in" ? '[data-testid="incoming-links"]' : '[data-testid="outgoing-links"]')!
+          const paths = [...layer.querySelectorAll<SVGPathElement>("path")].filter(p => p.getAttribute("d")?.includes(" C"))
+          paths.forEach((path,i) => {
+            const node = nodes[i]!.getBoundingClientRect()
+            const [source,target] = direction === "in" ? [node,center] : [center,node]
+            for (const [bounds,length,x] of [[source,0,source.right],[target,path.getTotalLength(),target.left]] as const) {
+              const point = path.getPointAtLength(length).matrixTransform(path.getScreenCTM()!)
+              points.push(Math.hypot(point.x-x,Math.max(bounds.top-point.y,point.y-bounds.bottom,0)))
+            }
+          })
+        }
+        return points
+      })
+      assert.equal(offsets.length,count*2)
+      assert.ok(Math.max(...offsets)<1,"Detached type diagram endpoint")
+    }
+    await checkDiagram(4)
+    assert.equal(await page.getByTestId("object-view-Lineage").innerText(),"Mappings")
+    await page.getByTestId("source-dataset-Shopify-InventoryLevel").click()
+    assert.match(await page.getByTestId("mapping-detail").innerText(),/Shopify/)
+    await page.getByTestId("source-dataset-ERPNext-Warehouse Lot Balance").click()
+    assert.match(await page.getByTestId("mapping-detail").innerText(),/ERPNext/)
+    await page.getByTestId("mapping-clear").click()
+    await page.getByTestId("object-view-Relationships").click()
+    await page.getByTestId("type-center").click()
+    const sources = page.locator('[data-testid^="mapping-path-"]')
+    const targets = page.locator('[data-testid^="mapping-target-"]')
+    assert.equal(await sources.count(),6)
+    await page.getByTestId("mapping-next").click()
+    await page.getByTestId("mapping-path-6").waitFor()
+    const searchMappings = page.getByLabel("Search transformations")
+    await searchMappings.fill("no_such_mapping")
+    await text("No matching transformations").waitFor()
+    await searchMappings.fill("quantity")
+    assert.equal(await sources.count(),4)
+    assert.equal(await targets.count(),2)
+    await page.getByTestId("object-view-Relationships").click()
+    await page.getByTestId("field-mappings-quantity").click()
+    assert.equal(await sources.count(),2)
+    assert.equal(await targets.count(),1)
+    await targets.first().press("Enter")
+    assert.match(await page.getByTestId("mapping-detail").innerText(),/InventoryLevel/)
+    await page.getByTestId("mapping-clear").click()
+    assert.equal(await sources.count(),6)
+    await page.getByTestId("object-view-Records").click()
+    await page.getByTestId("trace-field-quantity").click()
+    assert.equal(await page.getByTestId("trace-record-value").innerText(),"200")
+    assert.equal(await sources.count(),2)
+    await page.getByTestId("trace-source-unknown").waitFor()
+    await page.getByTestId("mapping-path-16").click()
+    assert.match(await page.getByTestId("trace-rule").innerText(),/InventoryLevel/)
+    await page.getByTestId("trace-source-unknown").waitFor()
+    await page.getByTestId("trace-fields").click()
+    await page.getByTestId("pick-trace-quantity").click()
+    await page.getByTestId("mapping-clear").click()
+    await page.getByTestId("trace-field-quantity").waitFor()
+    await page.getByTestId("object-view-Relationships").click()
+    const party = page.getByTestId("neighbor-out-canon.Party")
+    assert.equal(await party.count(),1)
+    assert.equal(await party.getByTestId("relation-owner").innerText(),"Owned by")
+    assert.equal(await party.getByTestId("relation-custodian").innerText(),"In custody of")
+    await page.getByTestId("link-presentation").click()
+    await button("Holding → Owned by → Party").waitFor()
+    await page.getByTestId("link-presentation").click()
+    await party.click()
+    assert.equal(await page.getByTestId("object-title").innerText(),"Party")
+    await checkDiagram(3)
+    await page.getByTestId("object-type-canon.Holding").click()
+    assert.equal(await page.getByTestId("rail-studio").getByText("Ontology", {exact:true}).count(), 1)
+    const surface = await page.getByTestId("ontology-surface").boundingBox()
+    assert.ok(surface && surface.y <= 10, "Ontology should use the top of the workspace")
+    await page.getByTestId("ontology-surface").getByTestId("ontology-view").waitFor()
+    const ontologyPath = new URL(page.url()).pathname
+    assert.match(ontologyPath,/\/studio\/Ontology$/)
+    await page.getByTestId("ontology-view-Map").click()
+    assert.equal(new URL(page.url()).pathname, ontologyPath)
     await page.getByTestId("node-canon.Holding").waitFor()
     for (const grouping of ["By links","By source","By links"]) {
       await page.getByRole("radio", {name:grouping,exact:true}).click()
@@ -478,6 +560,9 @@ async function checkPreview(url: string) {
     await page.getByTestId("detail-id").waitFor()
     await page.getByTestId("trace-field-Outstanding").click()
     await text("Order value less receipts recorded in the ledger.").waitFor()
+    await page.getByTestId("trace-record-history").click()
+    await text("The sample includes the order date only. No commit time was recorded.").waitFor()
+    await button("Overview").click()
     await page.getByTestId("toggle-object-graph").click()
     await text("Sample references").waitFor()
     for (const id of ["Email", "PDF", "ERP"]) await page.getByTestId("source-node-" + id).waitFor()
@@ -720,9 +805,10 @@ async function checkPreview(url: string) {
     await page.getByTestId("empty-orders").waitFor()
     assert.equal(await page.getByTestId("screen-list").count(), 0)
     assert.equal(documents, 1)
+    await checkBrowserTools(page,!!pack)
     assert.deepEqual(errors, [])
     assert.equal(digest(), before)
-    console.log(JSON.stringify({ chrome: browser.version(), documents, createVisibleMs, updateVisibleMs, assetsSha256: before,
+    console.log(JSON.stringify({ chrome: browser.version(), documents, webTools:true, createVisibleMs, updateVisibleMs, assetsSha256: before,
       revisions: [1,2], rejected: ["stale", "unknown binding", "fetch", "extra statement", "duplicate nested table"],
       secondScreen: true, navigation: true, compactWidth: 390, theme, buttonStyle, pageErrors: errors }))
   } finally { await browser.close() }

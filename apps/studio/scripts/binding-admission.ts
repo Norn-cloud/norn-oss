@@ -20,6 +20,7 @@ export const hostBindings: HostBinding[] = [
   {id:"accounts",name:"accounts",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web},
   {id:"sessionChange",name:"sessionChange",effect:"action",arity:2,min_arity:2,arguments:[t,t],surfaces:web},
   {id:"keepPage",name:"keepPage",effect:"action",arity:3,min_arity:3,arguments:[t,t,b],surfaces:preview},
+  {id:"previewPage",name:"previewPage",effect:"action",arity:2,min_arity:2,arguments:[t,n],surfaces:preview},
   {id:"compose",name:"compose",effect:"action",arity:3,min_arity:3,arguments:[t,b,b],surfaces:preview},
   {id:"openDrawer",name:"openDrawer",effect:"action",arity:2,min_arity:2,arguments:[t,t],surfaces:preview},
   {id:"objectLinks",name:"objectLinks",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web},

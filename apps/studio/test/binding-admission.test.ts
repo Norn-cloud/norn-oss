@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
+import { admitDefinition } from "../scripts/screen-admission.ts"
 import { assertHostBinding } from "../exact/bindings.ts"
 import { admitBindings, hostBindings } from "../scripts/binding-admission.ts"
 
@@ -8,13 +9,23 @@ const dir = join(import.meta.dir,"../exact")
 test("all Exact host bindings receive native Norn admission and round trip", () => {
   const result = admitBindings(dir)
   expect(result.projection).toEqual(hostBindings)
-  expect(result.projection.length).toBe(31)
+  expect(result.projection.length).toBe(32)
   expect(result.projection.map(binding => binding.id)).toHaveLength(new Set(result.projection.map(binding => binding.id)).size)
   expect(new Set(result.projection.flatMap(binding => binding.surfaces))).toEqual(new Set(["preview","web","native"]))
 })
 
+test("native admission denies publishing local dashboard write bindings to the web", () => {
+  for (const name of ["previewPage","compose","keepPage"]) {
+    const operations = hostBindings.map(op => op.name === name ? {...op,surfaces:["preview","web"]} : op)
+    expect(() => admitDefinition(dir,"bindings","studio","configure_bindings","BindingCatalog",{operations}))
+      .toThrow("Native admission refused")
+  }
+},15000)
+
 test("preview-only operations remain callable only in the local preview surface", () => {
   const { projection } = admitBindings(dir)
+  expect(assertHostBinding(projection,"previewPage",["page",0],true,"web").id).toBe("previewPage")
+  expect(() => assertHostBinding(projection,"previewPage",["page",0],false,"web")).toThrow("Norn denied")
   expect(assertHostBinding(projection,"compose",["Board",true,false],true,"web").id).toBe("compose")
   expect(assertHostBinding(projection,"setOrderFlag",["ORD-1",1,true],true,"web").effect).toBe("action")
   expect(assertHostBinding(projection,"automationCatalog",["pin",""],true,"native").id).toBe("automationCatalog")

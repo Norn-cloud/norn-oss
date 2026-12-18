@@ -243,6 +243,14 @@ export function answer(name: string, args: readonly unknown[]) {
       return response.json()
     })
   }
+  if (name === "previewPage" && preview && typeof args[0] === "string" && typeof args[1] === "number") {
+    return send("/__norn/page", {method:"POST",redirect:"error",credentials:"same-origin",
+      headers:{"content-type":"application/json"},body:JSON.stringify({source:args[0],revision:args[1]})
+    }).then(response => {
+      if (!response.ok) throw Error("Page preview refused")
+      return response.json()
+    })
+  }
   if (name === "compose" && preview && typeof args[0] === "string" && typeof args[1] === "boolean" && typeof args[2] === "boolean") {
     return send("/__norn/compose", { method: "POST", redirect: "error", credentials: "same-origin",
       headers: { "content-type": "application/json" }, body: JSON.stringify({ title: args[0], open: args[1], chart: args[2] })
