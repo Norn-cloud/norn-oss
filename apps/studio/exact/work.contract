@@ -221,7 +221,15 @@ component WorkSpace
     switchSpace: action
     returnToList: action
   resource inboxes = workInbox(pin) when page == "@inbox" and pin != "" as shape InboxGroup[] else empty()
+  state reviewing = ""
+  action clearReview
+    reviewing = ""
+  task resetReview when true key=page
+    change(clearReview)
+  action reviewSource(id: string)
+    reviewing = id
   action refreshInbox
+    clearReview()
     if failed(inboxes)
       reload()
     else
@@ -251,7 +259,7 @@ component WorkSpace
                   column gap=7 flex=1 min-width=150
                     text "My work" font="type.hero" role="heading" aria-level=1
                     text "Records waiting for you across your apps." font="type.row" color="ink.muted"
-                  if !failed(inboxes)
+                  if !failed(inboxes) and reviewing == ""
                     button class=WorkButton press=refreshInbox disabled=pending(inboxes) testId="inbox-refresh"
                       image "symbol:refresh" font-size=15 aria-hidden=true
                       text "Refresh"
@@ -261,8 +269,12 @@ component WorkSpace
                 else if !current(inboxes)
                   text "Checking…" role="status" font="type.row" color="ink.muted"
                 else
-                  for inbox in inboxes key=inbox.id
-                    AppInbox(inbox=inbox, visit=visit, retry=refreshInbox)
+                  match first(inboxes.filter(i => i.id == reviewing and i.incoming > 0))
+                    case some(target)
+                      SourceReview(inbox=target, pin=pin, retry=refreshInbox)
+                    case none
+                      for inbox in inboxes key=inbox.id
+                        AppInbox(inbox=inbox, reviewSource=reviewSource, visit=visit, retry=refreshInbox)
           else
             match first(apps.filter(a => a.id == page))
               case none
@@ -290,11 +302,15 @@ shape InboxGroup
   incomplete: bool
   all: number
   waiting: number
+  sourceTitle: string
+  incoming: number
+  sourceUnavailable: bool
   rows: WorkRow[]
 
 component AppInbox
   props
     inbox: InboxGroup
+    reviewSource: action
     visit: action
     retry: action
   action inspect(id: string)
@@ -315,13 +331,79 @@ component AppInbox
       else if inbox.incomplete
         text "Some records are unavailable. Open the app to review the queue." font="type.row" color="ink.amber"
       else if inbox.waiting == 0
-        text (inbox.all == 0 ? "No records yet." : "Nothing needs your attention.") font="type.row" color="ink.muted"
+        if inbox.incoming == 0 and !inbox.sourceUnavailable
+          text (inbox.all == 0 ? "No records yet." : "Nothing needs your attention.") font="type.row" color="ink.muted"
       else
         for record in inbox.rows.slice(0,4) key=record.id
           ReviewRow(itemId=record.id, title=(record.title + (record.amount == "" ? "" : " · " + record.amount)), subtitle=(record.id + " · " + record.next), icon="symbol:document", tone=inbox.accent, accent=inbox.accent, active=false, complete=false, busy=false, select=inspect, tid=`inbox-${inbox.id}-${record.id}`)
         if inbox.waiting > 4 or inbox.waiting > inbox.rows.length
           button class=WorkButton press=visit(inbox.id, "") align-self="flex-start"
             text `Open queue · ${inbox.waiting} waiting for you`
+      if inbox.sourceUnavailable
+        text "Source records unavailable. Refresh to check for new records." font="type.row" color="ink.amber" role="status"
+      else if inbox.incoming > 0
+        column gap=12 padding=14 border-radius=14 background-color="space.studio" testId=`inbox-source-${inbox.id}`
+          row gap=12 align-items="center" flex-wrap="wrap"
+            image "symbol:link" width=20 height=20 color="ink.violet" aria-hidden=true
+            column gap=4 flex=1 min-width=144
+              text inbox.sourceTitle font="type.strong" overflow-wrap="anywhere"
+              text (inbox.incoming == 1 ? "1 new record to review" : `${inbox.incoming} new records to review`) font="type.row" color="ink.muted"
+            button class=WorkButton press=reviewSource(inbox.id) aria-label=("Review source records for " + inbox.title)
+              text "Review source records"
+
+component SourceReview
+  props
+    inbox: InboxGroup
+    pin: string
+    retry: action
+  mutation incomingPlan as shape FileResult
+  mutation incomingResult as shape FileResult
+  derive busy = pending(incomingPlan) or pending(incomingResult)
+  derive proof = match incomingPlan { case some(result) => result.proof, case none => "" }
+  action reviewSource
+    if !busy and inbox.incoming > 0
+      incomingResult = none
+      send incomingPlan = inspectImport(inbox.id, pin, "", "", "incoming")
+  action approveRows
+    if !busy and proof != ""
+      send incomingResult = recordImport(inbox.id, pin, "", "", "incoming", proof)
+  action finish
+    if !busy
+      incomingPlan = none
+      incomingResult = none
+      retry()
+  task beginReview when true key=inbox.id
+    change(reviewSource)
+  view
+    column class=WorkSection
+      row gap=12 align-items="center" flex-wrap="wrap"
+        column gap=4 flex=1 min-width=144
+          text ("Import into " + inbox.title) font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere"
+          text inbox.sourceTitle font="type.row" color="ink.muted" overflow-wrap="anywhere"
+      if busy
+        text (pending(incomingResult) ? "Recording rows…" : "Checking source records…") font="type.row" role="status"
+      else if failed(incomingPlan) or failed(incomingResult)
+        text "Couldn’t confirm the import. Refresh and check the destination before retrying." role="alert" font="type.row" color="ink.rose"
+        button class=WorkButton press=finish align-self="flex-start"
+          text "Refresh My work"
+      else
+        match incomingResult
+          case some(done)
+            ImportResults(result=done)
+            button class=WorkButton press=finish align-self="flex-start"
+              text "Done"
+          case none
+            match incomingPlan
+              case some(plan)
+                ImportResults(result=plan)
+                row gap=10 flex-wrap="wrap"
+                  if plan.ready > 0
+                    button class=WorkPrimary press=approveRows
+                      text `Import ready rows · ${plan.ready}`
+                  button class=WorkButton press=finish
+                    text "Close review"
+              case none
+                view height=0
 
 component WorkBoard
   props

@@ -19,6 +19,8 @@ const english = {
   updater:(_title:string) => "the record they last edited",
   both:(_title:string) => "the record they created or last edited",
   when:"only when",and:"and",or:"or",positive:"true",negative:"false",
+  taskLead:"Show this step",taskOptions:{yes:"in My work and Needs attention",no:"only on the record"},
+  actionRequired:"Name this action to complete the connection.",destinationRequired:"Choose a destination stage.",
   condition:"Add condition",guard:"Only when",remove:"Remove",value:"value",editing:"edit",
   roleLead:"A person with the role",can:"may perform",from:"from",to:"to",step:"name this action",stage:"next stage",
   assign:"Assign the",duty:"duty to",inApp:"in",person:"Choose a person and duty.",
@@ -41,6 +43,8 @@ const french: Wording = {
   updater:() => "un dossier modifié en dernier par la personne qui agit",
   both:() => "un dossier créé ou modifié en dernier par la personne qui agit",
   when:"uniquement si",and:"et",or:"ou",positive:"vrai",negative:"faux",
+  taskLead:"Afficher cette étape",taskOptions:{yes:"dans Mon travail et À traiter",no:"uniquement sur le dossier"},
+  actionRequired:"Nommez cette action pour terminer la connexion.",destinationRequired:"Choisissez une étape de destination.",
   condition:"Ajouter une condition",guard:"Uniquement si",remove:"Retirer",value:"valeur",editing:"modifier",
   roleLead:"Une personne avec le rôle",can:"peut exécuter",from:"de l’étape",to:"à l’étape",step:"nommer cette action",stage:"étape suivante",
   assign:"Attribuer le rôle",duty:"à",inApp:"dans",person:"Choisissez une personne et un rôle.",
@@ -63,6 +67,8 @@ const spanish: Wording = {
   updater:() => "un registro modificado por última vez por quien realiza esta acción",
   both:() => "un registro creado o modificado por última vez por quien realiza esta acción",
   when:"solo si",and:"y",or:"o",positive:"verdadero",negative:"falso",
+  taskLead:"Mostrar este paso",taskOptions:{yes:"en Mi trabajo y Pendientes",no:"solo en el registro"},
+  actionRequired:"Asigna un nombre a la acción para completar la conexión.",destinationRequired:"Elige una etapa de destino.",
   condition:"Añadir condición",guard:"Solo si",remove:"Quitar",value:"valor",editing:"editar",
   roleLead:"Una persona con el rol",can:"puede ejecutar",from:"desde la etapa",to:"hasta la etapa",step:"nombra esta acción",stage:"siguiente etapa",
   assign:"Asignar el rol",duty:"a",inApp:"en",person:"Elige una persona y un rol.",
@@ -85,6 +91,8 @@ const arabic: Wording = {
   updater:() => "سجل كان منفّذ الإجراء آخر من عدّله",
   both:() => "سجل أنشأه منفّذ الإجراء أو كان آخر من عدّله",
   when:"فقط عندما",and:"و",or:"أو",positive:"نعم",negative:"لا",
+  taskLead:"اعرض هذه الخطوة",taskOptions:{yes:"في عملي والمهام المطلوبة",no:"في السجل فقط"},
+  actionRequired:"سمّ هذا الإجراء لإكمال الربط.",destinationRequired:"اختر مرحلة وجهة.",
   condition:"إضافة شرط",guard:"فقط عندما",remove:"إزالة",value:"قيمة",editing:"التعديل",
   roleLead:"يحقّ للدور",can:"تنفيذ",from:"من المرحلة",to:"إلى المرحلة",step:"سمّ هذا الإجراء",stage:"المرحلة التالية",
   assign:"إسناد واجب",duty:"إلى",inApp:"في",person:"اختر شخصًا وواجبًا.",
@@ -342,6 +350,7 @@ export function studioIntent(section: string, locale: string, title: string, ter
     say(title)
     if (source.has("members")) visible.set("members",field("members"))
   } else if (section === "workflow" && source.has("role")) {
+    const connecting = terms.some(term=>term.kind==="current" && term.id.startsWith("connect/"))
     const requiredGuards = guards.filter(f => f.value)
     requiredGuards.forEach((guard,index) => {
       say(index === 0 ? t.when : t.and)
@@ -354,14 +363,25 @@ export function studioIntent(section: string, locale: string, title: string, ter
     say(t.can)
     const actionKey = (source.has("key") ? get("key") : "") || terms.find(term => term.kind === "current")?.id || ""
     choose("label",[],t.step,localized("action/" + actionKey,get("label")) || t.step)
-    if (!get("label")) warn(t.incomplete)
+    if (!get("label")) warn(connecting ? t.actionRequired : t.incomplete)
     say(t.from)
-    choose("from",field("from").options.map(o => option(o.id,localized("stage/" + o.id,o.label))))
+    const stages = (key:string) => field(key).options.map(o => option(o.id,localized("stage/" + o.id,o.label)))
+    if (connecting) say(stages("from")[0]?.label ?? get("from"))
+    else choose("from",stages("from"))
     if (!get("from")) warn(t.incomplete)
     say(t.to)
-    choose("to",[],t.stage,localized("stage/" + get("to"),get("to")) || t.stage)
-    if (!get("to")) warn(t.incomplete)
+    if (connecting) say(stages("to")[0]?.label ?? get("to"))
+    else choose("to",[],t.stage,localized("stage/" + get("to"),get("to")) || t.stage)
+    if (!get("to")) warn(t.destinationRequired)
     choose("independent",[option("yes",t.independent),option("no",t.assigned)])
+    if (source.has("task")) {
+      say(".")
+      say(t.taskLead)
+      const choices = field("task").options
+      const taskOptions = choices.map(item=>option(item.id,t.taskOptions[item.id as keyof typeof t.taskOptions] ?? item.label))
+      choose("task",taskOptions)
+      if (!taskOptions.some(item=>item.id===get("task"))) warn(t.incomplete)
+    }
     if (!get("independent")) warn(t.incomplete)
     for (const key of ["key","after"]) if (source.has(key)) visible.set(key,field(key))
   } else return {label:"",words,add,fields,warning:warning || t.incomplete}

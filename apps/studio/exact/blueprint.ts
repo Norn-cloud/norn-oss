@@ -34,6 +34,7 @@ export type AppRule = {
 }
 
 export type AppStep = {
+  task?: boolean
   when?: Comparison[]
   key: string
   label: string
@@ -91,6 +92,7 @@ export type RecordFeed = {
   app: string
   view: string
   columns: { column: string; field: string }[]
+  inbox?: boolean
 }
 
 export type SharedPage = {

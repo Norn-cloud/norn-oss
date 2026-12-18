@@ -129,6 +129,8 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       const view=source.views?.find(v=>v.key===app.feed?.view)
       add("Allow manual import from " + text(source.title) + (view ? " · " + text(view.label) : " · All readable records") +
         " into " + text(app.title) + ". People with access to the destination will see the copies.")
+      if (app.feed.inbox) add("Show new records in My work for people who can read the source and create records in " + text(app.title) + ". Review is required before importing.")
+      else if (before?.feed?.inbox) add("Stop showing new source records for " + text(app.title) + " in My work.")
       for (const column of app.feed.columns) add(fieldLabel(source,column.field) + " → " + text(column.column))
     } else if (before?.feed && !app.feed) add("Disconnect the record source for " + text(app.title) + ". Keep previously imported records.")
     for (const page of app.surfaces ?? []) {
@@ -209,7 +211,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       const route=(owner:AppDesign,step:AppDesign["model"]["steps"][number]) => {
         const role=owner.model.roles.find(candidate => candidate.key === step.role)?.label ?? step.role
         return text(step.from,32) + " → " + text(step.to,32) + " · " + text(step.label,40) + " · duty " + text(role || "none",40) + " · then " + (step.after === "queue" ? "queue" : "record") +
-          (step.independent ? " · independent review" : "") + (step.when?.length ? " · when " + comparisonSet(owner,step.when) : "")
+          (step.task === false ? " · on record only" : " · in My work") + (step.independent ? " · independent review" : "") + (step.when?.length ? " · when " + comparisonSet(owner,step.when) : "")
       }
       for (const step of app.model.steps) {
         const prior=stepsBefore.get(step.key), label=text(step.label,40), nextRoute=route(app,step)

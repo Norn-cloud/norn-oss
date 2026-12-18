@@ -1,6 +1,6 @@
 import type { AppField, AppStep } from "../exact/blueprint.ts"
 import { defaultPipeline } from "../exact/pipeline.ts"
-import { workflowDiagnostics } from "../exact/flow-graph.ts"
+import { workflowConnection, workflowDiagnostics } from "../exact/flow-graph.ts"
 import { testPath } from "./studio-tests.ts"
 import { additional } from "./studio-rules.ts"
 import { namespaceOf } from "./studio-project.ts"
@@ -65,7 +65,10 @@ export function modelWorkflow(f: Form, ctx: Active) {
   const {steps,initial,roles} = app.model
   const roleOptions = roles.map(option)
   const stages = [...new Set([initial,...steps.flatMap(s => [s.from,s.to])])]
+  const connect = editor.assign ? workflowConnection(f.panel.item,stages) : undefined
+  if (f.panel.item.startsWith("connect/") && !connect) throw Error("Choose two existing stages to connect.")
   const key = f.list("Workflow","Each step moves a record to a new stage. Multiple steps can start at the same stage.","Path",[
+    ...(connect ? [entry(f.panel.item,"Connect stages",connect.from + " → " + connect.to)] : []),
     entry("@","New record","Starts in " + initial),
     ...stages.slice(1).map(stage => entry("path/" + stage,stage,"Outgoing steps")),
     ...steps.map(s => entry(s.key,s.label,s.from + " → " + s.to,describe(roleOptions,s.role))),
@@ -95,20 +98,24 @@ export function modelWorkflow(f: Form, ctx: Active) {
     return
   }
   const step = steps.find(s => s.key === key)
-  const branch = key.startsWith("path/") ? key.slice(5) : ""
-  if (branch) {
+  const branch = connect?.from ?? (key.startsWith("path/") ? key.slice(5) : "")
+  if (branch && !connect) {
     const outgoing = steps.filter(s => s.from === branch)
-    f.note("Arrives via " + steps.filter(s => s.to === branch).map(s => s.label).join(" · "),
+    f.note(branch === initial ? "Starting stage" : "Arrives via " + steps.filter(s => s.to === branch).map(s => s.label).join(" · "),
       outgoing.length ? "Next · " + outgoing.map(s => s.label).join(" · ") : "Final stage")
     for (const note of workflowDiagnostics(app,branch)) f.note(note)
     if (!editor.assign) return f.heading(branch,"This stage is part of the current draft.")
   }
-  f.heading(step?.label ?? (branch ? "Add branch from " + branch : "New step"),step ? "Action key · " + step.key : "Choose the current stage and name the next one.")
+  if (connect) f.heading("Connect " + connect.from + " → " + connect.to,"Name the step and choose who can run it. The connection is only a preview until you add the step.")
+  else f.heading(step?.label ?? (branch ? "Add branch from " + branch : "New step"),step ? "Action key · " + step.key : "Choose the current stage and name the next one.")
   identify(f,"Action label",step)
-  f.select("from","From stage",stages.map(stage => choice(stage)),step?.from ?? (branch || initial))
-  f.field("to","Next stage",step?.to,[],"Use a lowercase key such as approved or needs_changes.")
+  f.select("from","From stage",(connect ? [connect.from] : stages).map(stage => choice(stage)),step?.from ?? (branch || initial))
+  if (connect) f.select("to","Next stage",[choice(connect.to)],connect.to)
+  else f.field("to","Next stage",step?.to,[],"Use a lowercase key such as approved or needs_changes.")
   f.select("role","Who can run this step",roleOptions,step?.role)
   f.select("independent","Require a different person",yesNo,bool(step?.independent),"The creator and the last person to change this record cannot run an independent step.")
+  f.select("task","Show this step as a task",yesNo,bool(step?.task !== false),
+    "Choose No to keep the action on the record without adding it to My work or Needs attention. The same duties and rules apply.")
   f.select("after","After completion",directions,step?.after)
   const when = additional(f,app.model.fields,"when",step?.when)
   if (step) f.note(...app.model.rules.filter(r => r.on === key || r.on === "all").map(r => "Rule · " + r.label))
@@ -117,7 +124,7 @@ export function modelWorkflow(f: Form, ctx: Active) {
     const key = id(v,step)
     delete app.destinations[namespaceOf(app) + "." + key]
     const guards = when(v)
-    const next = {key,...(guards.length ? {when:guards} : {}),label:v.label,from:v.from,to:v.to,
+    const next = {key,...(v.task === "no" ? {task:false} : {}),...(guards.length ? {when:guards} : {}),label:v.label,from:v.from,to:v.to,
       role:v.role,independent:v.independent === "yes",after:v.after as AppStep["after"]}
     put(steps,step,next)
     return next

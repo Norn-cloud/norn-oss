@@ -85,6 +85,7 @@ function editOffer(app: AppDesign, row: { id: string; version: number; values: R
   const action = modelNamespace(app.id) + ".edit"
   return {
     action, id: "edit-record", label: "Edit record", consequence: "Update the record fields and record who made this change.",
+    ...(app.model.steps.length ? {optional:true} : {}),
     fields: fieldInputs(app.model.fields, row.values), command: () => { throw Error("Enter the record fields") },
     commandFields: values => command(app, "edit", row.id, { previous: revision, ...inputRecord(app.model.fields, values) }),
   }
@@ -117,6 +118,7 @@ function stepOffer(app: AppDesign, step: AppStep, row: { id: string; version: nu
   const action = modelNamespace(app.id) + "." + step.key
   return {
     action, id: step.key, label: step.label, consequence: "Move this record from " + step.from + " to " + step.to + ".",
+    ...(step.task === false ? {optional:true} : {}),
     command: () => command(app, step.key, row.id, { previous: revision }),
   }
 }
@@ -143,26 +145,36 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   const waiting: string[] = []
   if (edit) {
     const reason = separationReason(app,"edit",row.values,context)
-    if (reason) waiting.push(reason)
-    else offers.push(edit)
+    if (reason) {
+      if (!edit.optional) waiting.push(reason)
+    } else offers.push(edit)
   }
   for (const step of app.model.steps) {
     const offer = stepOffer(app, step, row, context)
-    if (typeof offer === "string") waiting.push(offer)
-    else if (offer) offers.push(offer)
+    if (typeof offer === "string") {
+      if (step.task !== false) waiting.push(offer)
+    } else if (offer) offers.push(offer)
   }
   const title = fieldValue(titleField, row.values[titleField.key]) || row.id
   const amount = summaryField ? fieldValue(summaryField, row.values[summaryField.key]) : ""
   const stageSteps = app.model.steps.filter(step => step.from === stage)
-  const actionLabels = offers.map(offer => offer.label)
+  const taskSteps = stageSteps.filter(step => step.task !== false)
+  const taskOffers = offers.filter(offer => !offer.optional)
+  const optionalOffers = offers.filter(offer => offer.optional)
+  const taskLabels = taskOffers.map(offer => offer.label)
+  const taskAvailable = taskOffers.length > 0
+  const owner = taskAvailable ? app.model.roles.find(role => context.roles.includes(modelRole(app.id, role.key)) &&
+    (taskSteps.some(step => step.role === role.key && taskOffers.some(offer => offer.id === step.key)) ||
+      (role.edit && taskOffers.some(offer => offer.id === "edit-record"))))?.label ?? "" : ""
+  const reason = taskAvailable ? taskLabels.join(" · ") : waiting[0] ??
+    (optionalOffers.length ? "Optional actions are available." : taskSteps.length ? "Waiting for the next person." :
+      stageSteps.length ? "Optional actions may be available to another person." : "Workflow complete.")
   return {
     id: row.id, version: row.version, title, amount, status: status(app, stage),
-    tone: actionLabels.length ? "amber" : "indigo",
-    owner: actionLabels.length ? app.model.roles.find(role => context.roles.includes(modelRole(app.id, role.key)) &&
-      (stageSteps.some(step => step.role === role.key && offers.some(offer => offer.id === step.key)) ||
-        (role.edit && offers.some(offer => offer.id === "edit-record"))))?.label ?? "" : "",
-    reason: actionLabels.length ? actionLabels.join(" · ") : waiting[0] ?? (stageSteps.length ? "Waiting for the next person." : "Workflow complete."),
-    attention: actionLabels.length > 0, contributions: { ["stage:" + stage]: "" }, facts,
+    tone: taskAvailable ? "amber" : "indigo",
+    owner,
+    reason,
+    attention: taskAvailable, contributions: { ["stage:" + stage]: "" }, facts,
     history: [
       { label: "Created", value: actor(row.values.created_by) || "Unknown" },
       { label: "Last updated", value: (actor(row.values.updated_by) || "Unknown") +

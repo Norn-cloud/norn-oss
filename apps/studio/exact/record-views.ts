@@ -1,5 +1,5 @@
-import type { AppDesign, AppField, RecordView } from "./blueprint.ts"
-import type { CellRow, Fact, WorkItem } from "./work-items.ts"
+import type { AppDesign, AppField, RecordFeed, RecordView } from "./blueprint.ts"
+import type { CellRow, Fact, WorkItem, WorkList } from "./work-items.ts"
 import { appComparison, checkModel } from "./record-model.ts"
 import { matchesRecord } from "./records.ts"
 
@@ -50,6 +50,22 @@ function matches(view:RecordView, fields:AppField[], row:CellRow) {
   if (!view.conditions.length) return true
   const tests = view.conditions.map(condition => matchesRecord(fields,row.values,condition))
   return view.combine === "all" ? tests.every(Boolean) : tests.some(Boolean)
+}
+
+export function sourceSelection(source:AppDesign, feed:RecordFeed, list:WorkList, existing?:CellRow[]) {
+  if (source.kind !== "records" || source.id !== feed.app || feed.view && !source.views?.some(v => v.key === feed.view))
+    throw Error("Missing record source")
+  if (!list.records || list.records.some(row => row.revealable?.length || row.id !== row.values.reference ||
+      !Object.hasOwn(row.values,"stage") || source.model.fields.some(field => !Object.hasOwn(row.values,field.key))))
+    throw Error("Incomplete record source")
+  const filter = "view:" + feed.view
+  const selected = new Set(list.rows.filter(row => !feed.view || Object.hasOwn(row.contributions,filter)).map(row => row.id))
+  const rows = list.records.filter(row => selected.has(row.id))
+  if (selected.size !== rows.length) throw Error("Incomplete record selection")
+  if (!existing) return rows
+  if (!feed.inbox || !feed.view || existing.some(row => row.id !== row.values.reference)) throw Error("Unavailable handoff")
+  const known = new Set(existing.map(row => row.id))
+  return rows.filter(row => !known.has(row.id))
 }
 
 export function viewMetrics(app:AppDesign, items:WorkItem[], rows:CellRow[]):(Fact & {id:string})[] {

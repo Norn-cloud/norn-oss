@@ -227,7 +227,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       panel.matrices.push(accessMatrix(selected,section,id))
     }
     if ((records && section === "workflow") || section === "data") panel.graphs.push(
-      workflowGraph(app,section,panel.item,project.apps.find(source => source.id === app.feed?.app)))
+      workflowGraph(app,section,panel.item,project.apps.find(source => source.id === app.feed?.app),editor.assign && !stale))
     if (records && (section === "workflow" || section === "rules" || section === "views" || section === "data")) panel.terms = [
       ...app.model.fields.map(field => ({id:field.key,kind:field.kind,flag:field.required})),
       ...app.model.steps.map(step => ({id:step.key,kind:"step",flag:step.independent})),

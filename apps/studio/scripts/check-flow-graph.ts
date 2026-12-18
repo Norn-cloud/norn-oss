@@ -20,6 +20,20 @@ assert(workflow.nodes.some(node => node.kind === "state"),"workflow states are r
 assert(workflow.nodes.some(node => node.kind === "action"),"workflow transitions are rendered")
 assert(workflow.edges.length >= model.steps.length*2,"workflow transitions connect source and destination states")
 assert(workflow.edges.filter(edge => edge.active).length === 2,"selected transition highlights its configured path")
+assert(workflow.canConnect,"the author can connect two existing stages")
+const connectionId="connect/draft/pending"
+const observer = workflowGraph(app,"workflow",connectionId,undefined,false)
+assert(!observer.canConnect && !observer.nodes.some(n => n.kind==="add" || n.id===connectionId || n.context==="Add branch"),"read-only graphs do not advertise draft actions")
+const provisional=workflowGraph(app,"workflow",connectionId)
+assert(provisional.selected===connectionId,"provisional route selection remains visible")
+assert(provisional.nodes.some(node=>node.id===connectionId && node.detail==="draft → pending"),"a valid route renders a provisional action card")
+assert(provisional.edges.filter(edge=>edge.active).length===2,"provisional source and destination edges are highlighted")
+assert(provisional.edges.some(edge=>edge.id===connectionId+"/from") && provisional.edges.some(edge=>edge.id===connectionId+"/to"),"the provisional action connects both existing stages")
+assert(provisional.nodes.find(node=>node.id==="+")!.y>=provisional.nodes.find(node=>node.id===connectionId)!.y+76,"the add-step card follows the provisional route")
+const invalidConnection=workflowGraph(app,"workflow","connect/draft/absent")
+assert(!invalidConnection.nodes.some(node=>node.id==="connect/draft/absent"),"a route to a nonexistent stage is not drawn")
+const sameStage=workflowGraph(app,"workflow","connect/draft/draft")
+assert(!sameStage.nodes.some(node=>node.id==="connect/draft/draft"),"a route cannot connect a stage to itself")
 function arrowheadsFaceEdges(edges: typeof workflow.edges) {
   for (const edge of edges) {
     const [tipX,tipY,leftX,leftY,rightX,rightY] = edge.arrow.match(/-?\d+(?:\.\d+)?/g)!.map(Number)

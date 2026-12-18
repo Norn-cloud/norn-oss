@@ -1,4 +1,5 @@
 import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } from "./review.ts"
+import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkItem, WorkList } from "./work-items.ts"
@@ -74,7 +75,7 @@ const facts = (values: Fact[]) => values.map(({ label, value }, i) => ({ id: Str
 
 function assignedStep(row: WorkItem, work: Workspace) {
   if (work.incomplete) return ""
-  const action = row.offers.find(o => !o.recovery && permit(work, o.action, "record"))
+  const action = row.offers.find(o => !o.recovery && !o.optional && permit(work, o.action, "record"))
   if (action) return action.label
   if (row.intake && permit(work,row.intake.action,"import")) return row.intake.label
   return row.reveals?.[0]?.label ?? ""
@@ -119,6 +120,9 @@ async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
 export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string) {
   const snapshot = await currentWork(send,adapters,pin)
   const entries = []
+  const lists = new Map<string,WorkList>()
+  const destinations = new Set<string>()
+  const noSource = {incoming:0,sourceTitle:"",sourceUnavailable:false}
   for (const {id,title,accent,size} of snapshot.pages) {
     const design = snapshot.designs.find(d => d.id === id)
     if (design && design.id !== design.sourceId) continue
@@ -126,15 +130,35 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
     try {
       const work = await openWork(send,adapters,id,pin,{snapshot})
       const list = await work.adapter.load(work.context)
+      if (!work.incomplete && design?.kind === "records" && list.records) {
+        lists.set(id,list)
+        if (design.feed?.inbox && permit(work,work.adapter.namespace + ".create","import")) destinations.add(id)
+      }
       const waiting = list.rows.filter(row => row.attention && assignedStep(row,work))
       const rows = work.incomplete ? [] : waiting.slice(0,Math.min(4,size)).map(row => summary(row,work))
-      entries.push({id,title,accent,space,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length})
+      entries.push({...noSource,id,title,accent,space,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length})
     } catch {
-      entries.push({id,title,accent,space,available:false,incomplete:true,rows:[],waiting:0,all:0})
+      entries.push({...noSource,id,title,accent,space,available:false,incomplete:true,rows:[],waiting:0,all:0})
     }
   }
+  for (const target of entries) {
+    if (!destinations.has(target.id)) continue
+    const feed = snapshot.designs.find(d => d.id === target.id)?.feed
+    const source = feed && snapshot.designs.find(d => d.id === feed.app && d.id === d.sourceId)
+    const view = source?.views?.find(v => v.key === feed?.view)
+    if (!source || !feed || !view) continue
+    const list = lists.get(source.id), existing = lists.get(target.id)?.records
+    if (!list || !existing) {
+      target.sourceUnavailable = true
+      continue
+    }
+    try {
+      target.incoming = sourceSelection(source,feed,list,existing).length
+      if (target.incoming) target.sourceTitle = source.title + " · " + view.label
+    } catch { target.sourceUnavailable = true }
+  }
   await currentWork(send,adapters,pin)
-  return entries.sort((a,b) => Number(b.waiting > 0) - Number(a.waiting > 0))
+  return entries.sort((a,b) => Number(b.waiting + b.incoming > 0) - Number(a.waiting + a.incoming > 0))
 }
 
 export function unavailableQueue() {

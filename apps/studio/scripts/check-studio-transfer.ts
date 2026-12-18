@@ -7,6 +7,7 @@ const source=makeDesign("records","Leave requests","People","leave-requests")
 source.model.fields.push({key:"days",label:"Days",kind:"int",required:true})
 source.model.rules.push({key:"separate_reviewer",label:"Ask someone else",on:"approve",field:"",operator:"present",value:"",kind:"different_both"})
 source.destinations[modelNamespace(source.id)+".approve"]="queue"
+source.model.steps[0]!.task=false
 source.titleField="name"
 source.summaryField="days"
 source.icon="timer"
@@ -24,6 +25,7 @@ const exported=exportStudioApp(source)
 assert.equal(exported,exportStudioApp(source),"exports use canonical key order")
 assert(!exported.includes("leave-requests")&&!exported.includes("private-person")&&!exported.includes("Private,4"),"export omits source app identity, assignments and private examples")
 const imported=importStudioApp(exported,{id:"leave-requests-copy",title:"Leave requests copy",space:"People",existingIds:[]})
+assert.equal(imported.model.steps[0]?.task,false)
 assert.equal(imported.id,"leave-requests-copy")
 assert.equal(imported.title,"Leave requests copy")
 assert.equal(imported.space,"People")

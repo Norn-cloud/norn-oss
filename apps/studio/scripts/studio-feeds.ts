@@ -1,13 +1,14 @@
 import type { AppDesign, Blueprint, RecordFeed } from "../exact/blueprint.ts"
 import { feedColumns } from "../exact/pipeline.ts"
 import { effectiveAssignments, rolesOf, type Person } from "./studio-project.ts"
-import { choice, entry, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, type Active, type Form, type Values, yesNo } from "./studio-form.ts"
 
 const feedKeys = ["app","view","columns"] as const
 
 function exactFeed(value: unknown): value is RecordFeed {
-  return !!value && typeof value === "object" && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype &&
-    Object.keys(value).length === feedKeys.length && feedKeys.every(key => Object.hasOwn(value,key))
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) return false
+  return Object.keys(value).length === feedKeys.length + Number(Object.hasOwn(value,"inbox")) &&
+    feedKeys.every(key => Object.hasOwn(value,key))
 }
 
 export function checkFeeds(project: Blueprint): void {
@@ -18,12 +19,16 @@ export function checkFeeds(project: Blueprint): void {
     const path = "apps." + target.id + ".feed"
     if (target.kind !== "records" || !target.pipeline) throw Error(path + " requires a record app with a data pipeline.")
     if (!exactFeed(target.feed)) throw Error(path + " contains an unsupported or missing property.")
+    if (Object.hasOwn(target.feed,"inbox") && typeof target.feed.inbox !== "boolean")
+      throw Error(path + ".inbox must be a boolean when present.")
     if (typeof target.feed.app !== "string" || target.feed.app === target.id) throw Error(path + ".app must name another record app.")
     const source = apps.get(target.feed.app)
     if (!source || source.kind !== "records") throw Error(path + ".app must name an existing record app.")
     if (typeof target.feed.view !== "string" ||
         (target.feed.view !== "" && !(source.views ?? []).some(view => view.key === target.feed!.view)))
       throw Error(path + ".view must name a saved source view or be blank.")
+    if (target.feed.inbox === true && !target.feed.view)
+      throw Error(path + ".inbox requires a saved source view.")
     const columns = feedColumns(target)
     if (!Array.isArray(target.feed.columns) || target.feed.columns.length !== columns.length)
       throw Error(path + ".columns must map every non-key source column exactly once.")
@@ -67,7 +72,7 @@ export function feeds(f: Form, {app,project,people,editor}: Active) {
   const existing = app.feed
   const options = sources.map(source => entry(source.id,source.title,source.space + " · " + source.model.fields.length + " fields",
     existing?.app === source.id ? "Connected" : "Record app"))
-  const selected = f.list("Record source","Choose a record app to read from during a manual import. No target records are written until an authorized person reviews and confirms the import.","Available apps",
+  const selected = f.list("Record source","Choose a source and map its fields. A person with access to both apps reviews and confirms each import.","Available apps",
     options.length ? options : [entry("","No other record apps","Create another record app in this workspace")],
     existing?.app ?? sources[0]?.id ?? "")
   if (app.kind !== "records" || !app.pipeline) {
@@ -92,6 +97,8 @@ export function feeds(f: Form, {app,project,people,editor}: Active) {
   f.select("view","Start with this saved view",[choice("","All readable source records"),...(source.views ?? []).map(view=>choice(view.key,view.label))],
     existing?.app === source.id ? existing.view : "")
   f.note("A saved view narrows the rows offered during import. It does not grant record or field access.")
+  f.select("inbox","Add new source records to My work",yesNo,existing?.inbox ? "yes" : "no",
+    "Choose a saved view first. My work offers records whose references are missing from this app.")
   const columns = feedColumns(app)
   const mappings = existing?.app === source.id ? new Map(existing.columns.map(mapping=>[mapping.column,mapping.field])) : new Map<string,string>()
   for (const column of columns) {
@@ -106,14 +113,19 @@ export function feeds(f: Form, {app,project,people,editor}: Active) {
   const access = eligiblePeople(project,source,app,people)
   f.note("Existing access · " + access.readers + " can read from " + source.title + " · " + access.creators + " can create in " + app.title)
   f.note("People with both duties · " + (access.together.join(", ") || "No one is currently assigned both duties"))
-  f.note("Imports are manual. The target app’s saved mappings and data steps still apply. Review the preview and authorize each write in Work.")
+  if (existing?.app === source.id) f.note(existing.inbox
+    ? "Review new records in My work. Open the full import in the app to compare existing references."
+    : "Open the app in Work to review source records. It uses this app’s mappings and data steps.")
   if (!editor.assign) {
     f.note("Assign permission is required to change this connection.")
     return
   }
   f.action("save","Save record source",(values:Values)=>{
     if (missing.length) throw Error("Map required target fields in Data first: " + missing.join(", ") + ".")
-    const feed:RecordFeed={app:source.id,view:values.view!,columns:columns.map((column,index)=>({column,field:values["column"+index]!}))}
+    if (values.inbox !== "yes" && values.inbox !== "no") throw Error("Choose whether new source records appear in My work.")
+    if (values.inbox === "yes" && !values.view) throw Error("Choose a saved source view before adding its records to My work.")
+    const feed:RecordFeed={app:source.id,view:values.view!,columns:columns.map((column,index)=>({column,field:values["column"+index]!})),
+      ...(values.inbox === "yes" ? {inbox:true} : {})}
     const candidate={...project,apps:project.apps.map(item=>item===app?{...app,feed}:item)}
     checkFeeds(candidate)
     app.feed=feed

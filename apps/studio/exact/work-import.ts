@@ -1,4 +1,5 @@
-import { planFeed } from "./pipeline.ts"
+import { sourceSelection } from "./record-views.ts"
+import { MAX_ROWS, planFeed } from "./pipeline.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import type { ImportRow, WorkAdapter } from "./work-items.ts"
 import { digest } from "./work-items.ts"
@@ -17,34 +18,35 @@ export async function importData(send: Send, adapters: readonly WorkAdapter[], p
   return reviewRows(send,adapters,page,pin,approval,{contents,sample})
 }
 
-export async function transferRecords(send: Send, adapters: readonly WorkAdapter[], page:string, pin:string, approval:string) {
-  return reviewRows(send,adapters,page,pin,approval,null)
+export async function transferRecords(send: Send, adapters: readonly WorkAdapter[], page:string, pin:string, approval:string, incoming=false) {
+  return reviewRows(send,adapters,page,pin,approval,null,incoming)
 }
 
-async function linkedRows(send: Send, adapters: readonly WorkAdapter[], work:Awaited<ReturnType<typeof openWork>>) {
+async function linkedRows(send: Send, adapters: readonly WorkAdapter[], work:Awaited<ReturnType<typeof openWork>>, incoming:boolean) {
   const {active,page,context}=work
   const destination = active.designs.find(d => d.id === page.id)
   const feed = destination?.feed
   if (!destination || !feed || !permit(work,work.adapter.namespace + ".create","import")) throw Error("Unavailable handoff")
+  if (incoming && (!feed.inbox || !feed.view || destination.sourceId !== page.id)) throw Error("Unavailable handoff")
   const source = active.designs.find(d=>d.id===feed.app && d.sourceId===feed.app && d.kind==="records")
   if (!source || (feed.view && !source.views?.some(view=>view.key===feed.view))) throw Error("Missing record source")
   const reading = await openWork(send,adapters,feed.app,active.pin,{snapshot:active})
   const list = await reading.adapter.load(reading.context)
-  if (reading.incomplete || !list.records || list.records.some(row=>row.revealable?.length ||
-      !Object.hasOwn(row.values,"stage") || source.model.fields.some(field=>!Object.hasOwn(row.values,field.key))))
-    throw Error("Incomplete record source")
-  const filter = "view:" + feed.view
-  const selected = new Set(list.rows.filter(row => !feed.view || Object.hasOwn(row.contributions,filter)).map(row=>row.id))
-  const rows=list.records.filter(row=>selected.has(row.id))
-  if (selected.size!==rows.length) throw Error("Incomplete record selection")
+  if (reading.incomplete) throw Error("Incomplete record source")
+  const existing = incoming ? await context.read(work.adapter.namespace + ".Record") : undefined
+  if (work.incomplete) throw Error("Incomplete destination")
+  const rows = sourceSelection(source,feed,list,existing)
+  const batch = incoming ? rows.toSorted((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0).slice(0,MAX_ROWS) : rows
   const app = {...destination,id:destination.sourceId}
-  return { entries:await planFeed(app,source,rows,context),input:[feed,app.pipeline,source.id,app.id],
-    message:rows.length ? "Review the values from " + source.title + ". People with access to " + app.title +
-      " can read the new records. The originals will stay unchanged." : "No visible records match this source view." }
+  const window = batch.length < rows.length ? "Reviewing the first " + batch.length + " of " + rows.length + " new records. " : ""
+  return { entries:await planFeed(app,source,batch,context,existing),input:[incoming,feed,app.pipeline,source.id,app.id],
+    message:rows.length ? window + "Review the values from " + source.title + ". People with access to " + app.title +
+      " can read the new records. The originals will stay unchanged." :
+      incoming ? "No new records need review." : "No visible records match this source view." }
 }
 
 async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, approval: string,
-  csv: {contents:string;sample:boolean} | null) {
+  csv: {contents:string;sample:boolean} | null, incoming=false) {
   let started = false
   try {
     const work = await openWork(send,adapters,page,pin)
@@ -52,7 +54,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
     if (csv && new TextEncoder().encode(csv.contents).length > 262144) throw Error("Oversized upload")
     const {entries,input,message} = csv ? {entries:await work.adapter.planImport(work.context,csv.contents,csv.sample),
       input:csv,message:"Only ready rows will be recorded. Check the values and correct held rows in the source."} :
-      await linkedRows(send,adapters,work)
+      await linkedRows(send,adapters,work,incoming)
     if (work.incomplete) throw Error("Incomplete source")
     const newOrders = new Map<string,string>()
     for (const row of entries) if (row.command) {

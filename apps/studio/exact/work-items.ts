@@ -45,6 +45,7 @@ export type Offer = {
   field?: string
   fields?: WorkFormField[]
   choices?: { id: string; name: string }[]
+  optional?: boolean
   recovery?: boolean
   command: (value: string) => Command
   commandFields?: (values: Record<string, string>) => Command

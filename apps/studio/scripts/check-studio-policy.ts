@@ -88,14 +88,47 @@ const namedRefuse = namedRuleApp("policy-named-refuse")
 const namedRefuseCases = [create("alice"), { action: "review", user: "alice", expect: code("policy-named-refuse", "different_creator"), values: { previous: "1" } }]
 assert.equal(runScenario(namedRefuse, namedRefuseCases, people).length, namedRefuseCases.length)
 
-async function projected(design: AppDesign, actor: string, amount: number) {
+async function projected(design: AppDesign, actor: string, amount: number, stage = "draft") {
   const rows = await recordsAdapter(design).load({
     actor:"user:" + actor,roles:[modelRole(design.id,"editor")],practice:false,
-    read:async () => [{id:"r1",version:2,state:"draft",values:{name:"Initial",amount,stage:"draft",active:false,
+    read:async () => [{id:"r1",version:2,state:"draft",values:{name:"Initial",amount,stage,active:false,
       created_by:"user:alice",updated_by:"user:bob",revision:2}}],
   })
   return rows.rows[0]!
 }
+const optionalId = "policy-optional"
+const optional = app(optionalId,[],[{...step,task:false}])
+checkModel(optional)
+rejects(app("bad-task",[],[{...step,task:"false" as unknown as boolean}]),/choose true or false/)
+const optionalRow = await projected(optional,"alice",1)
+const optionalEdit = optionalRow.offers.find(offer => offer.id === "edit-record")
+const optionalStep = optionalRow.offers.find(offer => offer.id === "submit")
+assert.equal(optionalEdit?.optional,true,"edits remain available on a record without creating inbox work when steps exist")
+assert.equal(optionalStep?.optional,true,"optional steps stay available on the record")
+assert.equal(optionalRow.attention,false)
+assert.equal(optionalRow.owner,"")
+assert.equal(optionalRow.tone,"indigo")
+assert.equal(optionalRow.reason,"Optional actions are available.")
+const requiredAndOptional = app("policy-mixed",[],[{...step},{...step,key:"edit_later",label:"Edit later",from:"draft",to:"reviewed",task:false}])
+const mixedRow = await projected(requiredAndOptional,"alice",1)
+assert.equal(mixedRow.attention,true,"required work remains in My work when optional actions also exist")
+assert.equal(mixedRow.reason,"Submit")
+assert(mixedRow.offers.some(o=>o.id==="submit" && !o.optional))
+assert(mixedRow.offers.some(o=>o.id==="edit_later" && o.optional))
+assert.equal((await projected(optional,"alice",1,"pending")).reason,"Workflow complete.")
+const pendingOptional = app("policy-optional-pending",[],[step,{...step,key:"close",label:"Complete",from:"pending",to:"approved",role:"reviewer",task:false}])
+pendingOptional.model.roles.push({key:"reviewer",label:"Reviewer",create:false,edit:false})
+checkModel(pendingOptional)
+const completed = await projected(pendingOptional,"alice",1,"pending")
+assert.equal(completed.attention,false)
+assert.equal(completed.offers.length,0)
+assert.equal(completed.reason,"Optional actions may be available to another person.")
+const blockedOptional = app("policy-optional-blocked",[{kind:"different_creator",key:"different_creator",label:"Different creator",on:"submit",field:"",operator:"present",value:""}], [{...step,task:false}])
+const blockedOptionalRow = await projected(blockedOptional,"alice",1)
+assert.equal(blockedOptionalRow.attention,false,"a blocked optional action does not become urgent work")
+assert(blockedOptionalRow.offers.some(offer => offer.id === "edit-record" && offer.optional))
+assert(!blockedOptionalRow.offers.some(offer => offer.id === "submit"))
+assert.equal(blockedOptionalRow.reason,"Optional actions are available.")
 const inbox = structuredClone(namedRuleApp("policy-inbox"))
 inbox.model.steps[0]!.from = "pending"
 inbox.model.steps.push(step)

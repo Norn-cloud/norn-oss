@@ -155,7 +155,7 @@ function appStep(value: unknown, path: string, roleKeys: Set<string>, fields: Ma
   if (!record(value)) fail(path, "expected a workflow step")
   const required = ["key", "label", "from", "to", "role", "independent", "after"]
   const missing = required.filter(key => !Object.hasOwn(value, key))
-  const extra = Object.keys(value).filter(key => ![...required, "when"].includes(key))
+  const extra = Object.keys(value).filter(key => ![...required, "when", "task"].includes(key))
   if (missing.length || extra.length) fail(path, `expected ${required.join(", ")}${missing.length ? `; missing ${missing.join(", ")}` : ""}${extra.length ? `; remove ${extra.join(", ")}` : ""}`)
   const key = name(value.key, `${path}.key`)
   if (fixedActions.has(key)) fail(`${path}.key`, "this action name is reserved by the model runtime or all-changes policy target")
@@ -164,6 +164,7 @@ function appStep(value: unknown, path: string, roleKeys: Set<string>, fields: Ma
   const to = name(value.to, `${path}.to`, stagePattern)
   if (from === to) fail(path, "a workflow step must change the stage")
   if (typeof value.role !== "string" || !roleKeys.has(value.role)) fail(`${path}.role`, "choose a role from this model")
+  if (Object.hasOwn(value, "task") && typeof value.task !== "boolean") fail(`${path}.task`, "choose true or false")
   if (typeof value.independent !== "boolean") fail(`${path}.independent`, "choose true or false")
   if (value.after !== "record" && value.after !== "queue") fail(`${path}.after`, "choose record or queue")
   if (value.when !== undefined) {

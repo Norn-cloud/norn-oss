@@ -16,7 +16,7 @@ export type FlowNode = {
 }
 
 export type FlowEdge = { id: string; d: string; arrow: string; tone: string; active: boolean; label:string; labelX:number; labelY:number }
-export type FlowGraph = { title: string; caption: string; width: number; height: number; selected: string; empty: boolean; nodes: FlowNode[]; edges: FlowEdge[] }
+export type FlowGraph = { title: string; caption: string; width: number; height: number; selected: string; empty: boolean; canConnect: boolean; nodes: FlowNode[]; edges: FlowEdge[] }
 
 const comparison = (condition: Comparison, app: AppDesign) => {
   const field = app.model.fields.find(item => item.key === condition.field)?.label ?? condition.field
@@ -26,6 +26,11 @@ const comparison = (condition: Comparison, app: AppDesign) => {
 
 const conditions = (values: Comparison[] | undefined, app: AppDesign) => values?.length ? values.map(value => comparison(value,app)).join(" · ") : ""
 const node = (id: string,kind: FlowNode["kind"],title: string,detail: string,context: string,tone: string,x: number,y: number,width = 220,height = 72): FlowNode => ({id,kind,title,detail,context,tone,x,y,width,height})
+export function workflowConnection(item: string, stages: string[]) {
+  const match = /^connect\/([a-z][a-z0-9_]{0,23})\/([a-z][a-z0-9_]{0,23})$/.exec(item)
+  if (!match || match[1] === match[2] || !stages.includes(match[1]) || !stages.includes(match[2])) return undefined
+  return { from:match[1], to:match[2] }
+}
 const arrow = (tip: {x:number;y:number},direction: {x:number;y:number}) => {
   const length=Math.hypot(direction.x,direction.y)||1,x=direction.x/length,y=direction.y/length
   const base={x:tip.x-12*x,y:tip.y-12*y},side={x:-y*5,y:x*5}
@@ -49,7 +54,7 @@ const edge = (id: string,from: FlowNode,to: FlowNode,tone: string,fromPort = 0,t
   return {id,tone,active,label,labelX,labelY,d:`M${start.x} ${start.y} ${control} ${end.x} ${end.y}`,arrow:arrow(end,tangent)}
 }
 
-function workflow(app: AppDesign,item: string): FlowGraph {
+function workflow(app: AppDesign,item: string,editable: boolean): FlowGraph {
   const steps = app.model.steps
   const stages = [...new Set([app.model.initial,...steps.flatMap(step => [step.from,step.to])])]
   const branchCount = new Map<string,number>()
@@ -63,7 +68,7 @@ function workflow(app: AppDesign,item: string): FlowGraph {
   let nextStageY=42
   for (const stage of stages) { stageY.set(stage,nextStageY); nextStageY+=stageHeight.get(stage)!+72 }
   const stageId = (stage: string) => stage === app.model.initial ? "@" : `path/${stage}`
-  const nodes: FlowNode[] = stages.map(stage => node(stageId(stage),"state",stage,stage === app.model.initial ? "New record" : "Record stage","Add branch",stage === app.model.initial ? "indigo" : "sky",24,stageY.get(stage)!,252,stageHeight.get(stage)!))
+  const nodes: FlowNode[] = stages.map(stage => node(stageId(stage),"state",stage,stage === app.model.initial ? "New record" : "Record stage",editable ? "Add branch" : "",stage === app.model.initial ? "indigo" : "sky",24,stageY.get(stage)!,252,stageHeight.get(stage)!))
   const roles = new Map(app.model.roles.map(role => [role.key,role.label]))
   const edges: FlowEdge[] = []
   const occupied: { y:number; height:number }[] = []
@@ -83,7 +88,7 @@ function workflow(app: AppDesign,item: string): FlowGraph {
     const ideal = Math.max(36,Math.round((sourceCenter+targetCenter)/2 + (n-(branches-1)/2)*56))
     const persisted = app.model.rules.filter(rule => rule.on === step.key).map(rule => rule.label).join(" · ")
     const conditionsText = conditions(step.when,app)
-    const context = [roles.get(step.role) ?? step.role,step.independent ? "Independent review" : "",step.after === "queue" ? "Queue next work" : "Return to record",conditionsText || persisted].filter(Boolean).join(" · ")
+    const context = [roles.get(step.role) ?? step.role,step.task === false ? "On record only" : "",step.independent ? "Independent review" : "",step.after === "queue" ? "Queue next work" : "Return to record",conditionsText || persisted].filter(Boolean).join(" · ")
     const detail = `${step.from} → ${step.to}`
     const lines = Math.ceil(step.label.length/22)+Math.ceil(detail.length/30)+Math.ceil(context.length/30)
     const height = Math.max(84,42+lines*17)
@@ -102,10 +107,20 @@ function workflow(app: AppDesign,item: string): FlowGraph {
     edges.push(edge(`${step.key}/to`,action,target,"sky",0,toPort,step.key === item))
   }
   const last = Math.max(36,...nodes.map(candidate => candidate.y + candidate.height))
-  const addY = last+24
-  const add = node("+","add","Add transition","Create a new state change","","neutral",492,addY,304,58)
-  nodes.push(add)
-  return {title:"Workflow",caption:"Follow each labeled route from its starting stage to the next stage",width:840,height:addY+82,selected:item,empty:steps.length===0,nodes,edges}
+  const provisional = editable && workflowConnection(item,stages)
+  let addY = last+24
+  if (provisional) {
+    const source = nodes.find(candidate => candidate.id === stageId(provisional.from))!
+    const target = nodes.find(candidate => candidate.id === stageId(provisional.to))!
+    const draft = node(item,"action","New step",provisional.from + " → " + provisional.to,"Unsaved connection","emerald",492,addY,304,98)
+    nodes.push(draft)
+    edges.push(edge(item+"/from",source,draft,"emerald",0,0,true,"From stage",300,addY+8))
+    edges.push(edge(item+"/to",draft,target,"emerald",0,0,true,"To stage",300,addY+40))
+    addY += draft.height+24
+  }
+  const add = node("+","add","Add transition","Create a new state change","","neutral",492,addY,304,76)
+  if (editable) nodes.push(add)
+  return {title:"Workflow",caption:"Follow each labeled route from its starting stage to the next stage",width:840,height:addY+(editable ? 94 : 0),selected:item,empty:editable && steps.length===0,canConnect:editable && stages.length>1,nodes,edges}
 }
 
 function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
@@ -129,7 +144,7 @@ function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
   nodes.push(source)
   const view = origin?.views?.find(view => view.key === feed?.view)
   const linked = feed ? node("feed","source",origin?.title ?? feed.app,view?.label || "All readable records",
-    "Review before import","emerald",x+137,top,234,98) : undefined
+    feed.inbox ? "Review in My work" : "Review before import","emerald",x+137,top,234,98) : undefined
   if (linked) nodes.push(linked)
   let prev = source
   function connect(id:string,next:FlowNode,tone:string,active:boolean) {
@@ -188,11 +203,11 @@ function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
   const addY = nextY+gap
   nodes.push(node("+","add","Add data step","Insert a transformation","","neutral",x,addY,width,68))
   nodes.push(node("?","test","Test mapping","Preview rows without writing","","indigo",x,addY+84,width,68))
-  return {title:"Data pipeline",caption:"Source columns → typed fields → ordered transformations",width:canvas,height:addY+176,selected:item,empty:flow.fields.length===0, nodes,edges}
+  return {title:"Data pipeline",caption:"Source columns → typed fields → ordered transformations",width:canvas,height:addY+176,selected:item,empty:flow.fields.length===0,canConnect:false,nodes,edges}
 }
 
-export function workflowGraph(app: AppDesign,section: string,item: string,origin?: AppDesign): FlowGraph {
-  return section.toLowerCase() === "data" ? pipeline(app,item,origin) : workflow(app,item)
+export function workflowGraph(app: AppDesign,section: string,item: string,origin?: AppDesign,editable=true): FlowGraph {
+  return section.toLowerCase() === "data" ? pipeline(app,item,origin) : workflow(app,item,editable)
 }
 
 function candidates(field:AppField,conditions:Comparison[]):unknown[] {

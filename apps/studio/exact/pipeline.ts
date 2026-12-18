@@ -5,7 +5,7 @@ import type { CellRow, Command, ImportRow, WorkContext } from "./work-items.ts"
 import { appComparison, conditionMatches } from "./record-model.ts"
 
 const MAX_BYTES = 262144
-const MAX_ROWS = 250
+export const MAX_ROWS = 250
 const MAX_FIELD_BYTES = 4096
 const MAX_COLUMN_BYTES = 120
 const MAX_STEPS = 32
@@ -414,7 +414,7 @@ export async function planPipeline(app: AppDesign, context: WorkContext, source:
   return planRecords(app,context,mapCsv(app,source).rows)
 }
 
-async function planRecords(app:AppDesign,context:WorkContext,previews:PreviewRow[]) {
+async function planRecords(app:AppDesign,context:WorkContext,previews:PreviewRow[], destination?:CellRow[]) {
   const rows: ImportRow[] = previews.map(row => ({ line: row.line, label: row.key || "Row " + row.line,
     status: row.error ? "Held" : "Pending", reason: row.error }))
   if (!previews.some(row => !row.error)) return rows
@@ -425,7 +425,7 @@ async function planRecords(app:AppDesign,context:WorkContext,previews:PreviewRow
     return rows
   }
   const namespace = modelNamespace(app.id)
-  const existing = await context.read(namespace + ".Record")
+  const existing = destination ?? await context.read(namespace + ".Record")
   const byReference = new Map(existing.flatMap(row => typeof row.values.reference === "string"
     ? [[row.values.reference, row] as const] : []))
   const accepted = new Map<string, Record<string, string | number | boolean>>()
@@ -472,7 +472,7 @@ async function planRecords(app:AppDesign,context:WorkContext,previews:PreviewRow
   return rows
 }
 
-export async function planFeed(app: AppDesign, source: AppDesign, selected: CellRow[], context: WorkContext) {
+export async function planFeed(app: AppDesign, source: AppDesign, selected: CellRow[], context: WorkContext, destination?:CellRow[]) {
   checkPipeline(app)
   const {feed,pipeline} = app
   if (app.kind !== "records" || !pipeline || !feed || source.kind !== "records" || source.id !== feed.app || feed.app === app.id)
@@ -497,7 +497,7 @@ export async function planFeed(app: AppDesign, source: AppDesign, selected: Cell
   })
   const snapshot = records.map((r,i) => [r.id,r.version,previews[i]!.values])
   if (new TextEncoder().encode(JSON.stringify(snapshot)).length > MAX_BYTES) throw Error("Too much data selected")
-  const entries = await planRecords(app,context,previews)
+  const entries = await planRecords(app,context,previews,destination)
   return entries.map((entry,i) => {
     const row=records[i]!
     const header=source.title + " · " + row.id + " · Version " + row.version

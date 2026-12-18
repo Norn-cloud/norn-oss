@@ -67,7 +67,7 @@ function validatePortable(app: unknown): PortableApp {
       list(rule[name],`model.rules[${index}].${name}`,8).forEach((item,ci) => object(item,`model.rules[${index}].${name}[${ci}]`,["field","operator","value"],["field","operator","value"]))
   })
   list(model.steps,"model.steps",32).forEach((value,index) => {
-    const step=object(value,`model.steps[${index}]`,["when","key","label","from","to","role","independent","after"],["key","label","from","to","role","independent","after"])
+    const step=object(value,`model.steps[${index}]`,["when","task","key","label","from","to","role","independent","after"],["key","label","from","to","role","independent","after"])
     if (step.when !== undefined) list(step.when,`model.steps[${index}].when`,8).forEach((item,ci) => object(item,`model.steps[${index}].when[${ci}]`,["field","operator","value"],["field","operator","value"]))
   })
   const allowedDestinations=row.kind === "records"

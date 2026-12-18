@@ -43,6 +43,10 @@ assert.deepEqual(feedColumns(target),["Client name","Client region"],"source col
 checkFeeds(project)
 
 const rejects=(feed:unknown,pattern:RegExp)=>assert.throws(()=>checkFeeds({...project,apps:[source,{...target,feed:feed as RecordFeed}]}),pattern)
+assert.doesNotThrow(()=>checkFeeds({...project,apps:[source,{...target,feed:{...validFeed(source),inbox:false}}]}),"old feeds retain manual imports without inbox tasks")
+assert.doesNotThrow(()=>checkFeeds({...project,apps:[source,{...target,feed:{...validFeed(source),inbox:true}}]}),"inbox tasks accept an existing saved view")
+rejects({...validFeed(source),inbox:"yes"},/inbox must be a boolean/)
+rejects({...validFeed(source),view:"",inbox:true},/inbox requires a saved source view/)
 rejects({...validFeed(source),extra:true},/unsupported or missing property/)
 rejects({...validFeed(source),app:"missing"},/existing record app/)
 rejects({...validFeed(source),app:"cases"},/another record app/)
@@ -69,12 +73,25 @@ assert.equal(panel.fields.find(field=>field.key==="column0")?.value,"name","matc
 assert.equal(panel.fields.some(field=>field.key==="column2"),false,"the record key is supplied by the source reference")
 assert(panel.notes.some(note=>note.includes("2 can read from Accounts") && note.includes("1 can create in Cases")))
 assert(panel.notes.some(note=>note.includes("People with both duties · Sam")))
+assert.equal(panel.fields.find(field=>field.key==="inbox")?.label,"Add new source records to My work")
+assert.equal(panel.fields.find(field=>field.key==="inbox")?.value,"no","manual import is the default")
 const values=panel.fields.map(field=>({
-  view:"open_only",column0:"name",column1:"region",
+  view:"open_only",inbox:"yes",column0:"name",column1:"region",
 }[field.key] ?? field.value))
 await editorForm.submit({command:"save",digest:"",values})
-assert.deepEqual(target.feed,validFeed(source))
+assert.deepEqual(target.feed,{...validFeed(source),inbox:true},"the author can enable review tasks for the selected saved view")
 checkFeeds(project)
+
+const disablePanel=panelFor(target),disableForm=form(disablePanel)
+feeds(disableForm,{app:target,project,people,editor,dir:""})
+assert.equal(disablePanel.fields.find(field=>field.key==="inbox")?.value,"yes","the saved choice is restored")
+await disableForm.submit({command:"save",digest:"",values:disablePanel.fields.map(field=>({inbox:"no"}[field.key]??field.value))})
+assert.deepEqual(target.feed,validFeed(source),"disabling inbox review restores the legacy manual feed shape")
+
+const broadPanel=panelFor(target),broadForm=form(broadPanel)
+feeds(broadForm,{app:target,project,people,editor,dir:""})
+await assert.rejects(broadForm.submit({command:"save",digest:"",values:broadPanel.fields.map(field=>({view:"",inbox:"yes"}[field.key]??field.value))}),/Choose a saved source view/)
+assert.deepEqual(target.feed,validFeed(source),"a failed broad-view edit does not change the feed")
 
 const restrictedPanel=panelFor(target),restrictedForm=form(restrictedPanel)
 feeds(restrictedForm,{app:target,project,people,editor:{...editor,assign:false},dir:""})

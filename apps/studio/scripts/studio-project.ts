@@ -131,7 +131,7 @@ function accessSignature(blueprint: Blueprint) {
     a.feed ? a.pipeline : null,blueprint.apps.some(other=>other.feed?.app===a.id) ? a.views : null,
     a.model.initial,a.model.fields.map(field => [field.key,field.kind,field.required]),
     a.model.rules.map(rule => [rule.key,rule.on,rule.kind,rule.combine,rule.conditions,rule.when,rule.field,rule.operator,rule.value]),
-    a.model.steps.map(step => [step.key,step.from,step.to,step.role,step.independent,step.when])])])
+    a.model.steps.map(step => [step.key,step.from,step.to,step.role,step.independent,step.when,step.task !== false])])])
 }
 
 export function checkAccessChange(from: Blueprint, to: Blueprint, editor: Editor) {

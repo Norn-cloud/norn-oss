@@ -222,7 +222,7 @@ async function pickedText(storage: Storage, path: string, limit: number, kind: s
 
 async function importRecords(storage: Storage, page: string, pin: string, path: string, contents: string, kind: string, approval: string) {
   if (kind !== "file" && (path || contents)) throw Error("Choose one import source")
-  if (kind === "records") return transferRecords(send,adapters,page,pin,approval)
+  if (kind === "records" || kind === "incoming") return transferRecords(send,adapters,page,pin,approval,kind === "incoming")
   if (kind !== "file" && kind !== "sample") throw Error("Unknown import source")
   const sample = kind === "sample"
   if (path) {

@@ -38,10 +38,21 @@ function statementKey(row: Row) {
   return JSON.stringify([text(row, "source_system"), text(row, "source_ref")])
 }
 
-export function evidenceLabel(credit: Row) {
+function statementVersion(credit: Row) {
   const version = credit.values.source_version
   if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) throw Error("Missing statement version")
-  return text(credit, "source_system") + " · " + text(credit, "source_ref") + " · v" + version
+  return "v" + version
+}
+
+export function evidenceLabel(credit: Row) {
+  return [text(credit,"source_system"), text(credit,"source_ref"), statementVersion(credit)].join(" · ")
+}
+
+function creditFact(label: string, credit: Row): Fact {
+  return {
+    label, reading: text(credit,"source_system") + " · " + statementVersion(credit),
+    value: [usd(amount(credit,"amount_minor")),text(credit,"source_ref"),text(credit,"booking_date")].join(" · "),
+  }
 }
 
 function person(actor: string) {
@@ -171,7 +182,7 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
       : "Compare the independent credit with the buyer’s report before requesting approval."
     for (const {credit,source} of eligible) {
       const value = usd(amount(credit,"amount_minor")), label = evidenceLabel(credit)
-      facts.push({ label: "Statement credit", reading: "Statement · " + label, value: value + " · " + label + " · " + text(credit,"booking_date") })
+      facts.push(creditFact("Statement credit",credit))
       if (!reviewer) continue
       const pins = { source: source.id, credit: credit.id }
       offers.unshift(request
@@ -185,7 +196,7 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
   const { source, credit } = selected
   const minor = amount(credit,"amount_minor")
   const value = usd(minor), remaining = usd(due - minor)
-  facts.push({ label: "Matched credit", reading: "Statement · " + evidenceLabel(credit), value: value + " · " + evidenceLabel(credit) + " · " + text(credit,"booking_date") },
+  facts.push(creditFact("Matched credit",credit),
     { label: "Account", value: account }, { label: "If applied", value: usd(received + minor) + " received · " + remaining + " outstanding" })
   const current = proposals.filter(p => p.values.credit_code === credit.values.credit_code &&
     p.values.source_digest === credit.values.digest && p.values.order_received_minor === received &&
@@ -212,7 +223,7 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
       for (const other of eligible) {
         if (other.credit.id === credit.id) continue
         const label = evidenceLabel(other.credit), alternative = usd(amount(other.credit,"amount_minor"))
-        facts.push({ label: "Other eligible credit", reading: "Statement · " + label, value: alternative + " · " + label })
+        facts.push(creditFact("Other eligible credit",other.credit))
         offers.push(offer("choose_credit", "Match " + alternative + " · " + label,
           "Replace the current match with this entry. A new review is required. No balance change.",
           { receivable: order.id, source: other.source.id, credit: other.credit.id }, {}, "match-" + other.credit.id))

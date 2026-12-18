@@ -21,6 +21,7 @@ changed.model.rules.push({key:"separation",label:"Separate reviewer",kind:"diffe
 changed.model.steps[0]!.from="draft"
 changed.model.steps[0]!.to="paid"
 changed.model.steps[0]!.when=[]
+changed.model.steps[0]!.task=false
 changed.history=false
 changed.pipeline!.keyColumn="External ID"
 changed.pipeline!.fields[0]!.column="Private Amount Column"
@@ -39,6 +40,7 @@ assert(lines.some(line => line.includes("Add field Memo")))
 assert(lines.some(line => line.includes("create and edit")))
 assert(lines.some(line => line.includes("rule Spending limit") && line.includes("500") && line.includes("900")))
 assert(lines.some(line => line.includes("actor check · different creator")))
+assert(lines.some(line => line.includes("in My work") && line.includes("on record only")))
 assert(lines.some(line => line.includes("Move workflow route") && line.includes("pending → approved") && line.includes("draft → paid")))
 assert(lines.some(line => line.includes("step history") && line.includes("recorded to not recorded")))
 assert(lines.some(line => line.includes("record key column") && line.includes("ID") && line.includes("External ID")))

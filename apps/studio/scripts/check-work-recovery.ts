@@ -76,6 +76,8 @@ export async function checkWorkRecovery(collector: Send, reviewer: Send) {
   assert.equal(summary?.kind,"summary")
   assert.equal(summary.original,"")
   assert(!summary.fields.some(f => f.linked))
-  assert(summary.readings.find(f => f.label === "Matched credit")?.value.includes("OTHER-2045"))
+  const selected = summary.readings.find(f => f.label === "Matched credit")
+  assert.equal(selected?.record,"Statement · v1")
+  assert.equal(selected?.value,"$20,000 · OTHER-2045 · 2026-01-06")
   process.stdout.write("Signed import recovery passed for partial delivery, confirmed receipt after read loss, versioned evidence, correction and rematching after a decline.\n")
 }

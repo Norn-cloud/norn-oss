@@ -334,7 +334,7 @@ component Designer
                         LayoutCanvas(layout=layout, inputs=values, pick=pickItem, compact=compact)
                       case none
                         for graph in panel.graphs key=graph.title
-                          FlowCanvas(graph=graph, pick=pickItem, compact=compact, screenWidth=screenWidth, screenHeight=screenHeight)
+                          FlowCanvas(graph=graph, pick=pickItem, compact=compact, screenWidth=screenWidth, screenHeight=screenHeight, canConnect=(!busy and !modified), connectKey=panel.app + "|" + panel.stamp + "|" + panel.item)
                 else if panel.section != "grants"
                   column width="32%" gap=6 min-width=0
                     @media (max-width: 719px)

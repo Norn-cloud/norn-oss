@@ -235,6 +235,34 @@ const guardedWorkflow = studioIntent("workflow","fr","Demande de congé",terms,w
 assert.match(termsAsText(guardedWorkflow),/^Uniquement si Amount vaut au moins 10 , une personne/)
 const incompleteWorkflow = studioIntent("workflow","en","Leave Request",terms,workflowFields.map(field => field.key === "role" ? {...field,value:""} : field))
 assert.match(incompleteWorkflow.warning,/Complete this sentence/)
+const connectionTerms: StudioTerm[]=[{id:"connect/approved/draft",kind:"current",flag:false}]
+const connectionFields: StudioInput[]=[
+  {index:0,key:"label",label:"Action",hint:"",value:"",options:[],multiline:false},
+  {index:1,key:"key",label:"Action key",hint:"",value:"",options:[],multiline:false},
+  {index:2,key:"role",label:"Duty",hint:"",value:"reviewer",options:[pick("reviewer","Reviewer")],multiline:false},
+  {index:3,key:"from",label:"From",hint:"",value:"approved",options:[pick("approved","Approved")],multiline:false},
+  {index:4,key:"to",label:"To",hint:"",value:"draft",options:[pick("draft","Draft")],multiline:false},
+  {index:5,key:"independent",label:"Independent",hint:"",value:"no",options:[],multiline:false},
+  {index:6,key:"task",label:"Task",hint:"",value:"yes",options:[pick("yes","Yes"),pick("no","No")],multiline:false},
+]
+const connectionRoute={en:"from approved to Draft",fr:"de l’étape approuvée à l’étape Draft",es:"desde la etapa aprobada hasta la etapa Draft",ar:"من المرحلة معتمدة إلى المرحلة Draft"} as const
+const connectionTask={en:"Show this step in My work and Needs attention",fr:"Afficher cette étape dans Mon travail et À traiter",es:"Mostrar este paso en Mi trabajo y Pendientes",ar:"اعرض هذه الخطوة في عملي والمهام المطلوبة"} as const
+for(const locale of ["en","fr","es","ar"] as const){
+  const intent=studioIntent("workflow",locale,"Leave requests",connectionTerms,connectionFields,companyVocabulary)
+  assert.equal(intent.warning,locale==="en"?"Name this action to complete the connection.":locale==="fr"?"Nommez cette action pour terminer la connexion.":locale==="es"?"Asigna un nombre a la acción para completar la conexión.":"سمّ هذا الإجراء لإكمال الربط.")
+  assert.deepEqual(intent.fields.map(field=>field.key),["label","key","role","independent","task"])
+  assert.match(termsAsText(intent),/approved|approuvée|aprobada|معتمدة/)
+  const completed=studioIntent("workflow",locale,"Leave requests",connectionTerms,connectionFields.map(field=>field.key==="label"?{...field,value:"Reopen"}:field),companyVocabulary)
+  assert.equal(completed.warning,"")
+  assert.equal(termsAsText(completed).split(connectionRoute[locale]).length,2,termsAsText(completed))
+  assert.ok(termsAsText(completed).includes(connectionTask[locale]),termsAsText(completed))
+  assert(!completed.words.some(w=>w.input.some(i=>i.key==="from"||i.key==="to")))
+  const task=completed.words.flatMap(word=>word.input).find(input=>input.key==="task")!
+  assert.equal(task.value,"yes")
+  assert.deepEqual(task.options.map(item=>item.id),["yes","no"])
+  const optional=studioIntent("workflow",locale,"Leave requests",connectionTerms,connectionFields.map(field=>field.key==="task"?{...field,value:"no"}:field),companyVocabulary)
+  assert.ok(termsAsText(optional).includes({en:"only on the record",fr:"uniquement sur le dossier",es:"solo en el registro",ar:"في السجل فقط"}[locale]))
+}
 
 const dataFields: StudioInput[] = [
   {index:0,key:"label",label:"Step label",hint:"",value:"Normalize name",options:[],multiline:false},
