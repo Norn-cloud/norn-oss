@@ -119,6 +119,7 @@ fn naming_series(
             decl.properties.insert(
                 property.to_owned(),
                 PropertyDecl {
+                    named: None,
                     ty: CoreType::Text {
                         max_bytes: SERIES_BYTES,
                     },

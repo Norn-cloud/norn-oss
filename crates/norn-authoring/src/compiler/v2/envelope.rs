@@ -257,6 +257,13 @@ impl<'a> Module<'a> {
             .map(|(id, property)| {
                 let mut value =
                     property_value(id, &property.ty, ledgered.contains_key(id.as_str()));
+                if let Some(name) = &property.named {
+                    let mut reference = json!({ "kind": "ref", "name": name });
+                    if let Some(contract) = value.pointer("/type/additivity") {
+                        set(&mut reference, "additivity", contract.clone());
+                    }
+                    set(&mut value, "type", reference);
+                }
                 if !property.markings.is_empty() {
                     set(&mut value, "markings", json!(property.markings));
                 }
@@ -790,6 +797,23 @@ fn property_value(id: &str, ty: &CoreType, ledgered: bool) -> Value {
         (ty, false)
     };
     let additivity = || ledgered.then(|| json!({ "kind": "additive" }));
+    let decimal = |spec: &norn_ir::v2::ty::DecimalTy,
+                   unit: Option<&norn_ir::UnitRef>,
+                   constraints: &mut Map<String, Value>| {
+        constraints.insert("min".to_owned(), json!(spec.lo));
+        constraints.insert("max".to_owned(), json!(spec.hi));
+        let mut out = json!({ "kind": "decimal", "scale": spec.scale });
+        if let Some(unit) = unit {
+            set(&mut out, "unit", json!(unit));
+        }
+        if let Some(rounding) = &spec.rounding {
+            set(&mut out, "rounding", json!(rounding));
+        }
+        if let Some(additive) = additivity() {
+            set(&mut out, "additivity", additive);
+        }
+        out
+    };
     let mut constraints = Map::new();
     let property_type = match inner {
         CoreType::Bool => json!({ "kind": "boolean" }),
@@ -802,19 +826,8 @@ fn property_value(id: &str, ty: &CoreType, ledgered: bool) -> Value {
             }
             out
         }
-        CoreType::Decimal(spec) => {
-            constraints.insert("min".to_owned(), json!(spec.lo));
-            constraints.insert("max".to_owned(), json!(spec.hi));
-            let mut out = json!({ "kind": "decimal", "scale": spec.scale });
-            if let Some(rounding) = &spec.rounding {
-                set(&mut out, "rounding", json!(rounding));
-            }
-            if let Some(additive) = additivity() {
-                set(&mut out, "additivity", additive);
-            }
-            out
-        }
-        CoreType::Quantity(spec) => json!({ "kind": "decimal", "scale": spec.amount.scale }),
+        CoreType::Decimal(spec) => decimal(spec, None, &mut constraints),
+        CoreType::Quantity(spec) => decimal(&spec.amount, Some(&spec.unit), &mut constraints),
         CoreType::Enum { values } => {
             let values: Vec<Value> = values
                 .iter()

@@ -39,6 +39,24 @@ if (!closeLot.canRun) return
 await closeLot.submit({ lot: "L1" }, closeLot.proof)
 ```
 
+## Bind a field to a registry type
+
+Use `T.named(name, type)` on object properties when an interface requires a
+named value type. For example, an implementation of `core.Agent` can use
+`display_name: T.named("core.display_name", T.text({ maxBytes: 96 }))`.
+The registry supplies the shared constraints. The local type sets the byte
+bound seen by actions and generated clients. Both apply to writes. The browser
+defers writes to server preflight when a target has named properties or lacks a
+local object declaration. The server applies the catalog constraints even for
+registry objects with no local refinement.
+
+`T.named("core.code", T.enum(["clerk"]))` restricts a code to one choice.
+Use `T.option(T.named("iso8601.date", T.date()))` for a nullable date. For a
+fixed-unit decimal, supply the matching `unit` in the `T.decimal` options,
+for example `{ system: "ucum", code: "g" }`. The scale, rounding and unit
+must match the registry definition. Check against the same `--foundation`
+or `--base` catalog used by the host.
+
 ## Link an owned line to its document
 
 Declare `links: { document: T.link("billing.Invoice", "one") }` on the line and

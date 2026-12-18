@@ -49,7 +49,7 @@ pub(super) fn inherit(
                 return Err(extends_error(
                     at,
                     format!(
-                        "{id:?} redeclares the inherited property of {} without narrowing it or keeping its markings",
+                        "{id:?} redeclares the inherited property of {} without preserving its type, bounds and markings",
                         parent.name.0
                     ),
                 ));
@@ -334,6 +334,7 @@ fn keeps(own: &PropertyDecl, inherited: &PropertyDecl) -> bool {
         .markings
         .iter()
         .all(|marking| own.markings.contains(marking))
+        && (inherited.named.is_none() || own.named == inherited.named)
         && (inherited.collaborative.is_none() || own.collaborative.is_some())
 }
 

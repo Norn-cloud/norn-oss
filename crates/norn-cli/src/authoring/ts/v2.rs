@@ -51,10 +51,14 @@ fn base_objects_cache() -> &'static Mutex<HashMap<String, Option<Arc<ActiveBaseO
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn base_schema(raw: &RawValue) -> bool {
+    raw.get().contains("\"objectType\"") || raw.get().contains("\"propertyTypes\"")
+}
+
 fn extract_active_base_from_raw(raw_entries: &[Box<RawValue>]) -> Option<Arc<ActiveBaseObjects>> {
     let envelopes: Vec<Value> = raw_entries
         .iter()
-        .filter(|raw| raw.get().contains("\"objectType\""))
+        .filter(|raw| base_schema(raw))
         .filter_map(|raw| serde_json::from_str::<Value>(raw.get()).ok())
         .collect();
     if envelopes.is_empty() {
@@ -64,8 +68,8 @@ fn extract_active_base_from_raw(raw_entries: &[Box<RawValue>]) -> Option<Arc<Act
     if objects.is_empty() {
         return None;
     }
-    let cache_key = norn_ir::canonical::domain_hash_hex(b"norn.v2.base_objects/1\0", &objects)
-        .unwrap_or_else(|_| crate::cache::sha256_hex(format!("{objects:?}").as_bytes()));
+    let cache_key = norn_ir::canonical::domain_hash_hex(b"norn.v2.base_objects/2\0", &envelopes)
+        .unwrap_or_else(|_error| crate::cache::sha256_hex(format!("{envelopes:?}").as_bytes()));
     Some(Arc::new(ActiveBaseObjects { objects, cache_key }))
 }
 
@@ -115,7 +119,7 @@ pub(crate) fn with_base_raw_artifacts<T>(
     }
     let mut hash_input = Vec::new();
     for raw in base_artifacts {
-        if raw.get().contains("\"objectType\"") {
+        if base_schema(raw) {
             hash_input.extend_from_slice(raw.get().as_bytes());
             hash_input.push(0);
         }

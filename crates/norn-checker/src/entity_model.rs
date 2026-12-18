@@ -320,6 +320,16 @@ impl<'a, 'r> State<'a, 'r> {
         object: &EffectiveObjectType,
         properties: &Properties<'a>,
     ) {
+        let index = idx.to_string();
+        let root = pointer(self.roots.object_types, &index);
+        let positions: BTreeMap<_, _> = self
+            .model
+            .object_types
+            .get(idx)
+            .into_iter()
+            .flat_map(|def| def.properties.iter().enumerate())
+            .map(|(i, prop)| (&prop.id, i))
+            .collect();
         let mut pending: Vec<_> = object.interfaces.iter().collect();
         let mut visited = BTreeSet::new();
         while let Some(name) = pending.pop() {
@@ -339,19 +349,26 @@ impl<'a, 'r> State<'a, 'r> {
                 ) else {
                     continue;
                 };
+                let expected = if let PropertyType::Ref { name, .. } = &required.property_type {
+                    format!(" (expected '{}')", name.as_str())
+                } else {
+                    String::new()
+                };
+                let span = match positions.get(&required.id) {
+                    Some(position) => {
+                        span_at(&root, &["properties", &position.to_string(), "type"])
+                    }
+                    None => span_at(&root, &["implements"]),
+                };
                 self.out.push(error(
                     code,
                     format!(
-                        "interface '{}' requires property '{}' on '{}'{}",
+                        "interface '{}' requires property '{}' on '{}'{reason}{expected}",
                         name.as_str(),
                         required.id.as_str(),
                         object.name.as_str(),
-                        reason
                     ),
-                    span_at(
-                        &pointer(self.roots.object_types, &idx.to_string()),
-                        &["implements"],
-                    ),
+                    span,
                 ));
             }
         }
