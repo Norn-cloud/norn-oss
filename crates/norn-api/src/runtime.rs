@@ -339,8 +339,19 @@ impl<E: SqlEngine> CellRuntime<E> {
         packs: &LocalCellPacks<'_>,
         seal: Option<PackSeal>,
     ) -> Result<Self, Refusal> {
+        Self::open_base(engine, scope, clock_ms, packs.base_artifacts, seal)?
+            .apply_startup_pack(packs.app_artifacts)
+    }
+
+    fn open_base(
+        engine: E,
+        scope: CellScope,
+        clock_ms: u64,
+        artifacts: &[Box<RawValue>],
+        seal: Option<PackSeal>,
+    ) -> Result<Self, Refusal> {
         scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
-        let base = decode_base_artifacts(packs.base_artifacts)?;
+        let base = decode_base_artifacts(artifacts)?;
         let (store, compiled_pack) =
             open_or_provision_store(engine, seal.as_ref(), &scope, &base, clock_ms)?;
         let policy = PolicyEngine::new();
@@ -349,33 +360,36 @@ impl<E: SqlEngine> CellRuntime<E> {
         } else {
             policy.refresh(&store)?;
         }
-        let mut host = DevHost::from_store(store, scope.clone(), echo_payload)?
-            .with_authorizer(policy.clone());
+        let mut host =
+            DevHost::from_store(store, scope, echo_payload)?.with_authorizer(policy.clone());
         if let Some(pack) = compiled_pack {
             host = host.with_compiled_pack(pack);
         }
         if let Some(seal) = seal {
             host = host.with_pack_seal(seal);
         }
-        let runtime = Self {
+        Ok(Self {
             host,
             clock: ManualClock::at(clock_ms),
             policy,
             trusted_base: None,
             issue_disclosure: None,
             definitions_epoch: RwLock::new(()),
-        };
-        if !packs.app_artifacts.is_empty() {
-            let expected = runtime.active_definitions_version()?.unwrap_or(1);
-            let body = encode_apply_body(packs.app_artifacts, expected);
+        })
+    }
+
+    fn apply_startup_pack(self, artifacts: &[Box<RawValue>]) -> Result<Self, Refusal> {
+        if !artifacts.is_empty() {
+            let expected = self.active_definitions_version()?.unwrap_or(1);
+            let body = encode_apply_body(artifacts, expected);
             let owner = LocalActor::owner(LOCAL_OWNER_ACTOR);
             let sq = ScopeQuery {
-                org_id: Some(scope.org_id),
-                environment_id: Some(scope.environment_id),
+                org_id: Some(self.scope().org_id.clone()),
+                environment_id: Some(self.scope().environment_id.clone()),
             };
-            let _applied = runtime.apply_definitions(&sq, Some(&owner), &body)?;
+            let _applied = self.apply_definitions(&sq, Some(&owner), &body)?;
         }
-        Ok(runtime)
+        Ok(self)
     }
 
     #[must_use]
@@ -1361,9 +1375,9 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
     ) -> Result<Self, Refusal> {
         let engine =
             norn_cell::engine::NativeEngine::open(db_path, options).map_err(Refusal::host)?;
-        let runtime = Self::open_engine(engine, scope, clock_ms, packs, seal)?;
+        let runtime = Self::open_base(engine, scope, clock_ms, packs.base_artifacts, seal)?;
         crate::actions::v2::bind_receipt_key(&runtime.host)?;
-        Ok(runtime)
+        runtime.apply_startup_pack(packs.app_artifacts)
     }
 
     pub fn backup_file(source: &std::path::Path, target: &std::path::Path) -> Result<(), Refusal> {

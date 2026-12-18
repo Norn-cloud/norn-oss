@@ -1010,7 +1010,10 @@ fn signed_action_replay_preserves_receipt_after_restart_and_backup() {
     };
     let original = run(&db, Some(&pack));
     LocalCell::backup_file(&db, &backup).unwrap();
-    for path in [&db, &backup] {
+    let rebuilt = scratch.path().join("rebuilt.db");
+    norn_api::cell_restore::restore_cell(&backup, &rebuilt, &scratch.path().join("journal"), None)
+        .unwrap();
+    for path in [&db, &backup, &rebuilt] {
         assert_eq!(run(path, None), original);
     }
 }
