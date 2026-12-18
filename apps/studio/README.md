@@ -118,7 +118,13 @@ The [Studio UI pack](../../packs/studio-ui) defines the shell, explorer, host
 operations, preferences and screen changes. Run `norn check --source packs/studio-ui`
 from the repository root to check them together. Studio also checks the pack
 automatically before generating the Exact contract and on preview activation.
-The pack contains 74 runtime-enforced invariants. Its proof grade is structural.
+The pack contains 89 runtime-enforced invariants. Its proof grade is structural.
+The [control definitions](../../packs/studio-ui/exact/controls.norn.ts) check the
+segment radii, inset and minimum heights from Forma before generation and live
+theme changes. The browser proof submits measurements of the object tabs and graph
+grouping to the same native checker. It checks the selected and displayed values,
+subject, change in content, target reachability, wrapping and corner geometry.
+Those observations cover the sampled transitions and viewport sizes only.
 
 The shell groups two registered spaces, eight applets and fourteen routes.
 The native actions check audience, data source, presentation and summary bindings.

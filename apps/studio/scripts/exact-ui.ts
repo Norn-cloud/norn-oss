@@ -1,4 +1,5 @@
 import { benchmark, sampleWindow } from "./exact-benchmark.ts"
+import { admitSegments } from "./control-admission.ts"
 import { admitInterface } from "./interface-admission.ts"
 import { admission, hash } from "./screen-admission.ts"
 import { draftStep, historyLimit, lastRevision, revisionStep, screenLimit } from "./screen-state.ts"
@@ -338,9 +339,11 @@ async function livePreview(dir: string, source: string, invalidate: () => void) 
     const request = ++revision
     const { folder, base, sameShape } = active
     try {
+      const candidate = readFileSync(theme, "utf8")
+      admitSegments(join(folder,"definitions"),candidate)
       const result = Bun.spawn([join(folder, "reader"), "design", join(folder, "source/app.contract"), "-"], {
         env: { ...process.env, EXACT_ROOT: folder },
-        stdin: readFileSync(theme), stdout: "pipe", stderr: "pipe",
+        stdin: new TextEncoder().encode(candidate), stdout: "pipe", stderr: "pipe",
       })
       const [code, output, diagnostics] = await Promise.all([
         result.exited, new Response(result.stdout).text(), new Response(result.stderr).text(),

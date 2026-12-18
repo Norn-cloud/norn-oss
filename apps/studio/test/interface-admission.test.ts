@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { workspaceNavigation } from "../exact/navigation.ts"
 import { admitShell, renderRoutes, shellDefinition } from "../scripts/shell-admission.ts"
+import { admitInteraction, admitSegments } from "../scripts/control-admission.ts"
 import { admitInterface } from "../scripts/interface-admission.ts"
 import { admission, uiPack } from "../scripts/screen-admission.ts"
 
@@ -29,6 +30,29 @@ test("the complete pack admits together and the renderer covers every mounted pa
     expect(pages.some(p => p.id === ui.shell.routes.drafts)).toBe(preview)
   }
 },15000)
+
+test("the native pack rejects clipped and mismatched segments before a theme is applied", () => {
+  const theme = readFileSync(join(dir,"app.forma"),"utf8")
+  const changes = [["radius.segment","999"],["radius.segmentTrack","20"],["segment.desktop","31"],["segment.compact","43"]]
+  for (const [name,value] of changes) {
+    const line = theme.split("\n").find(s => s.trimStart().startsWith(name + ":"))!
+    const invalid = theme.replace(line,line.replace(/\d+px$/,value + "px"))
+    expect(() => admitSegments(dir,invalid)).toThrow("Native admission refused")
+  }
+},15000)
+
+test("interaction evidence must match the request, content, subject and reachable targets", () => {
+  const frame = {
+    purpose:"panel" as const, role:"tab", requested:"Fields", selected:"Fields", displayed:"Fields",
+    subject:"A", displayed_subject:"A", before:"Relationships", after:"2 fields",
+    selected_count:1, targets:4, reachable:4, rows:1, viewport:622, min_height:44, outer:14, inner:11, inset:3,
+  }
+  expect(admitInteraction(dir,frame).facts.selected).toBe("Fields")
+  for (const change of [{inner:999},{rows:2},{min_height:32},{reachable:3},{role:"radio"},{selected_count:2},
+    {selected:"Records"},{displayed:"Records"},{displayed_subject:"B"},{after:frame.before}]) {
+    expect(() => admitInteraction(dir,{...frame,...change})).toThrow("Native admission refused")
+  }
+},20000)
 
 test("renaming a route moves both its sidebar item and its Exact destination", () => {
   const definition = shellDefinition()
