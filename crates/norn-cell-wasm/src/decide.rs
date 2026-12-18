@@ -15,7 +15,7 @@ use norn_kernel::action_commit::v2_exec::claim_key;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallAttribution, ActionCallRecord, ActionDerivedValue, CellHost,
     ClaimBinding, FactKey, FactMutation, FactState, FactVersion, FactWrite, Refusable, Refusal,
-    RefusalCategory,
+    RefusalCategory, TypeCatalog,
 };
 use serde::{Deserialize, Serialize};
 
@@ -156,6 +156,15 @@ type Evaluated = Result<Value, Box<RefusalV2>>;
 
 #[must_use]
 pub fn decide<H: CellHost + ?Sized>(ctx: &Ctx<'_, H>, msg: &ActionMsg) -> Decided {
+    decide_with_catalog(ctx, msg, None)
+}
+
+#[must_use]
+pub fn decide_with_catalog<H: CellHost + ?Sized>(
+    ctx: &Ctx<'_, H>,
+    msg: &ActionMsg,
+    catalog: Option<&TypeCatalog<'_>>,
+) -> Decided {
     let Some(action) = ctx.defs.actions.get(&msg.action_id) else {
         return refused(
             fail(
@@ -182,7 +191,7 @@ pub fn decide<H: CellHost + ?Sized>(ctx: &Ctx<'_, H>, msg: &ActionMsg) -> Decide
         );
     }
     let (masked, reveal) = masking(ctx.defs, action, ctx.principal);
-    match run(ctx, action, msg, &masked) {
+    match run(ctx, action, msg, &masked, catalog) {
         Ok((preview, commit)) => Decided {
             preflight: Preflight {
                 can_run: true,
@@ -224,6 +233,7 @@ fn run<H: CellHost + ?Sized>(
     action: &Action,
     msg: &ActionMsg,
     masked: &[MaskedField],
+    catalog: Option<&TypeCatalog<'_>>,
 ) -> Result<(Preview, Commit), Stopped> {
     let inputs = inputs(action, msg)?;
     let bound = bind(ctx.host, action, msg)?;
@@ -300,6 +310,7 @@ fn run<H: CellHost + ?Sized>(
     })?;
     guards(ctx.defs, action, &inputs, &rows, &trigger.key)?;
     let (preview, after) = project(ctx.defs, action, &rows, write_values)?;
+    check_named(ctx.defs, catalog, &after, &rows)?;
     let preview = mask_preview(action, preview, masked);
     let writes = build_writes(
         ctx.host,
@@ -311,6 +322,36 @@ fn run<H: CellHost + ?Sized>(
         &rows,
     )?;
     Ok((preview, Commit { admitted, writes }))
+}
+
+fn check_named(
+    defs: &Definitions,
+    catalog: Option<&TypeCatalog<'_>>,
+    after: &BTreeMap<&str, RuntimeObject>,
+    rows: &BTreeMap<&str, &Bound>,
+) -> Result<(), Box<RefusalV2>> {
+    for (&binding, values) in after {
+        let name = &rows.get(binding).ok_or_else(internal)?.key.object_type;
+        let named = defs.named.get(name);
+        let Some(catalog) = catalog else {
+            if named.is_some() {
+                return Err(Box::new(invalid(
+                    "v2.wasm.unsupported_clause",
+                    "named properties require server preflight",
+                )));
+            }
+            continue;
+        };
+        let lookup = |id: &str| defs.types.get(&(name.clone(), id.to_owned()));
+        if !catalog.named_fields_in_range(name, values, named, Some(lookup)) {
+            return Err(Box::new(fail(
+                "core.out_of_range",
+                RefusalCategory::Precondition,
+                "a named property is outside its contract",
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn build_writes<H: CellHost + ?Sized>(
