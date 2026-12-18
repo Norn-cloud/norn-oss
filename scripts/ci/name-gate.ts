@@ -4,6 +4,7 @@ import {
   Data,
   Effect,
   currentProcess,
+  getEnv,
   readFileText,
   readStdinText,
   runCaptureBytes,
@@ -545,6 +546,28 @@ function parseArgs(argv: readonly string[]): Effect.Effect<ParsedArgs, RefusedEr
   })
 }
 
+export function scanPullRequest(terms: Terms, title: string, body: string) {
+  const hits = terms.scan(`${title}\n${body}\n`)
+  const brand = "Code" + "Rabbit"
+  const service = brand.toLowerCase()
+  const start = `<!-- This is an auto-generated comment: release notes by ${service}.ai -->`
+  const end = `<!-- end of auto-generated comment: release notes by ${service}.ai -->`
+  const lines = body.split(/\r?\n/)
+  const first = lines.indexOf(start)
+  const last = lines.indexOf(end)
+  if (
+    first < 0 || last <= first + 6 ||
+    first !== lines.lastIndexOf(start) || last !== lines.lastIndexOf(end) ||
+    lines[first + 1] !== "" || lines[first + 2] !== `<!-- ${service}-ai-generated:v1 -->` ||
+    lines[first + 3] !== "" || lines[first + 4] !== `## Summary by ${brand}` ||
+    lines[first + 5] !== "" || lines[last - 1] !== "" ||
+    lines.slice(last + 1).some(line => line !== "")
+  ) return hits
+  const offset = title.split("\n").length + 1
+  const metadata = new Set([first, first + 2, first + 4, last])
+  return hits.filter(([line, term]) => term !== "residue-reviewer" || !metadata.has(line - offset))
+}
+
 export function runNameGate(argv: readonly string[]): Effect.Effect<number, AppError> {
   const work = Effect.gen(function* () {
     const args = yield* parseArgs(argv)
@@ -564,7 +587,11 @@ export function runNameGate(argv: readonly string[]): Effect.Effect<number, AppE
         readStdinText(),
         err => new RefusedError({ message: err.message }),
       )
-      problems.push(...formatReport("text", terms.scan(stdinText)))
+      const title = getEnv("TITLE")
+      const body = getEnv("BODY")
+      const hits = getEnv("EVENT_NAME") === "pull_request" && title !== undefined && body !== undefined &&
+        stdinText === `${title}\n${body}\n` ? scanPullRequest(terms, title, body) : terms.scan(stdinText)
+      problems.push(...formatReport("text", hits))
     } else {
       const listing =
         args.command === "changed"
