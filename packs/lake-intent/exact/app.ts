@@ -58,8 +58,9 @@ const personal = navigation(
 )
 
 type Row = { id: string; title: string; channel: string; done: boolean; section: string }
+const isPersonal = (section: string) => personal.pages.some((page) => page.id === section)
 function directory(section: string, rows: Row[]) {
-  const mine = personal.pages.some((page) => page.id === section)
+  const mine = isPersonal(section)
   const nav = mine ? personal : work
   const selected = nav.pages.find((page) => page.id === section)
   if (!selected) throw Error("Unavailable view")
@@ -106,7 +107,8 @@ export async function answer(name: string, args: readonly unknown[]) {
   if (name === "desk" && !args[0]) return {}
   if (name === "advice" && (!args[0] || !args[1])) return {}
   if (!["desk", "change", "advice", "queue"].includes(name)) throw Error("Unknown request")
-  const body = name === "desk" ? [args[0]] : name === "queue" ? [] : args
+  const body =
+    name === "desk" ? [args[0]] : name === "queue" ? [isPersonal(String(args[0])) ? "mine" : "ops"] : args
   const response = await fetch("http://127.0.0.1:8793/" + name, {
     method: "POST",
     headers: { "content-type": "application/json" },

@@ -6,7 +6,7 @@ import { eligible, resolver, scopedReader, sha, type Observation } from "./adapt
 import { retain } from "./adapter/review.ts"
 import { suggest, weekends, type Inference } from "./adapter/decide.ts"
 import { submitRequest } from "./requests.ts"
-import { mail, previewBoxes, folder, requester } from "./display.ts"
+import { mail, previewBoxes, folder, requester, mentions, phrase, type Mention } from "./display.ts"
 import { mediaSample, type Media } from "./media-samples.ts"
 
 const samples = [
@@ -65,15 +65,12 @@ function calendar(start: string) {
     marked: i === 4 || i === 5,
   }))
 }
-function quotes(source: Observation, plan: Plan) {
+function quotes(source: Observation, anchors: Mention[]) {
   const used = new Set<string>()
   return source.segments.flatMap((s, segment) => {
     if (used.has(s.text)) return []
     used.add(s.text)
-    const hits = plan.options
-      .flatMap((o) => o.hits)
-      .filter((h) => h.segment === segment)
-      .sort((a, b) => a.start - b.start)
+    const hits = anchors.filter((h) => h.segment === segment)
     const chunks: { id: string; text: string; field: string }[] = []
     let pos = 0
     function push(end: number, field = "") {
@@ -83,7 +80,7 @@ function quotes(source: Observation, plan: Plan) {
     for (const hit of hits)
       if (hit.start >= pos) {
         push(hit.start)
-        push(hit.end, hit.field)
+        push(hit.end, hit.id)
       }
     push(s.text.length)
     const locator =
@@ -102,19 +99,17 @@ function quotes(source: Observation, plan: Plan) {
       s.kind === "image" || s.kind === "pdf"
         ? " · " + Math.round(s.box[0] * 100) + "% from left, " + Math.round(s.box[1] * 100) + "% from top"
         : ""
-    const highlights = hits
-      .filter((hit, i) => hits.findIndex((h) => h.field === hit.field && h.start === hit.start) === i)
-      .map((h) => ({
-        id: h.field + String(h.start),
-        label: h.field === "amount" ? "Amount" : h.field === "name" ? "Person" : "Site",
-        quote: s.text.slice(h.start, h.end),
-        span: "Characters " + (h.start + 1) + "–" + h.end,
-      }))
+    const highlights = hits.map((h) => ({
+      id: h.id,
+      label: h.label,
+      quote: h.quote,
+      span: "Characters " + (h.start + 1) + "–" + h.end,
+    }))
     const paragraphs = [{ id: "0", chunks: [] as typeof chunks }]
     for (const chunk of chunks) {
       chunk.text.split("\n").forEach((text, i) => {
         if (i) paragraphs.push({ id: String(paragraphs.length), chunks: [] })
-        if (text.trim()) paragraphs.at(-1)!.chunks.push({ ...chunk, text })
+        if (text) paragraphs.at(-1)!.chunks.push({ ...chunk, text })
       })
     }
     return [{ id: String(segment), locator, paragraphs, point, highlights }]
@@ -213,7 +208,8 @@ export async function journey([request, transport, connection]: Connection, run?
     if (!item || !granted(ref)) throw Error("Unavailable")
     return item
   }
-  function queue() {
+  function queue(space: string) {
+    if (space !== "ops" && space !== "mine") throw Error("Unavailable space")
     const order = [
       ...samples.map(([id]) => id),
       ...Object.keys(files),
@@ -222,6 +218,7 @@ export async function journey([request, transport, connection]: Connection, run?
     return order.flatMap((id) => {
       const item = items.get(id)
       const section = item ? sectionFor(id, item.source) : folder(id, "")
+      if (requester(section) !== (space === "mine")) return []
       if (!item && Object.hasOwn(files, id))
         return [{ id, title: files[id as keyof typeof files], channel: id.toUpperCase(), done: false, section }]
       return item && granted(id)
@@ -235,28 +232,33 @@ export async function journey([request, transport, connection]: Connection, run?
     const { source } = item
     const local = suggest(tasks, source.segments.map((s) => s.text).join("\n"))
     const personal = requester(sectionFor(ref, source))
-    const lines = quotes(source, plan)
-    const hits = [...new Map(plan.options.flatMap((o) => o.hits).map((h) => [h.field, h] as const)).values()]
-    const fields = hits.map((hit) => {
-      const quote = source.segments[hit.segment]!.text.slice(hit.start, hit.end)
-      const number = quote.replaceAll(",", "").replace(/k$/i, "000")
-      const value =
-        hit.field === "amount" && /^\d+$/.test(number) && Number.isSafeInteger(Number(number))
-          ? Number(number).toLocaleString("en-US")
-          : quote
-      return {
-        id: hit.field,
-        label: hit.field === "amount" ? "Transfer amount" : hit.field === "site" ? "Site" : "Recipient",
-        quote,
-        value,
-      }
-    })
     const mediaPath = item.media ? "/source/" + token + "/" + ref : ""
     const ambiguous = (local.intent?.matches.length ?? 0) > 1
     const kind = ambiguous
       ? "unknown"
       : (local.intent?.choice ?? (plan.options.some(eligible) ? "transfer" : "unknown"))
     const wrongSpace = personal ? kind === "transfer" : kind === "leave" || kind === "help"
+    const anchors = personal
+      ? kind === "leave" || kind === "help"
+        ? [
+            ...phrase(source, "request", local.intent?.matches[0]?.reason),
+            ...(kind === "leave"
+              ? phrase(source, "dates", "next weekend")
+              : phrase(
+                  source,
+                  "priority",
+                  local.priority?.choice ? local.priority.matches[0]?.reason : undefined,
+                )),
+          ]
+        : []
+      : plan.options.flatMap((o) => o.hits)
+    const fields = mentions(source, anchors)
+    const lines = quotes(source, fields)
+    const conflictingSites =
+      !wrongSpace &&
+      !ambiguous &&
+      plan.reason === "conflict" &&
+      fields.filter((f) => f.field === "site").length > 1
     const options = (wrongSpace ? [] : optionsFor(kind, plan, source)).map((o) => ({
       ...o,
       week: kind === "leave" ? calendar(o.id) : [],
@@ -265,32 +267,36 @@ export async function journey([request, transport, connection]: Connection, run?
       ? personal
         ? "Open Operations to match a payment"
         : "Open My desk to send a request"
-      : !options.length
-        ? "More information needed"
-        : kind === "leave"
-          ? "Which weekend did you mean?"
-          : kind === "help"
-            ? "How urgent is this issue?"
-            : options.length === 1
-              ? "Is this the right transfer?"
-              : "Which transfer was this?"
+      : conflictingSites
+        ? "Which site did you mean?"
+        : !options.length
+          ? "More information needed"
+          : kind === "leave"
+            ? "Which weekend did you mean?"
+            : kind === "help"
+              ? "How urgent is this issue?"
+              : options.length === 1
+                ? "Is this the right transfer?"
+                : "Which transfer was this?"
     const note = wrongSpace
       ? "This draft stays here. Switch spaces to start a new message."
-      : ambiguous
-        ? "This message contains multiple requests. Edit it to review one at a time."
-        : !options.length
-          ? kind === "leave"
-            ? "Include a weekend, for example “time off next weekend”."
-            : personal
-              ? "Try “time off next weekend” or describe a sign-in problem."
-              : "No reliable match. Edit the message to add more detail."
-          : kind === "leave"
-            ? "Thursday, 17 December 2026 · Cairo"
-            : kind === "help"
-              ? "Confirm the impact so support can prioritize your request."
-              : options.length > 1
-                ? "Several records match the name and amount. Choose the site to continue."
-                : "Compare the fields above before proposing a match."
+      : conflictingSites
+        ? "The message mentions more than one site. Edit it to name one site before proposing a match."
+        : ambiguous
+          ? "This message contains multiple requests. Edit it to review one at a time."
+          : !options.length
+            ? kind === "leave"
+              ? "Include a weekend, for example “time off next weekend”."
+              : personal
+                ? "Try “time off next weekend” or describe a sign-in problem."
+                : "No reliable match. Edit the message to add more detail."
+            : kind === "leave"
+              ? "Thursday, 17 December 2026 · Cairo"
+              : kind === "help"
+                ? "Confirm the impact so support can prioritize your request."
+                : options.length > 1
+                  ? "Several records match the name and amount. Choose the site to continue."
+                  : "Compare the fields above before proposing a match."
     const result = outcomes.get(ref)
     const hints = Object.entries(tasks.intent.choices).flatMap(([key, v]) =>
       v.phrases.map((phrase) => ({ phrase, title: choices[key]! })),
@@ -311,13 +317,14 @@ export async function journey([request, transport, connection]: Connection, run?
       options,
       lines,
       personal,
-      fields,
-      hasSite: fields.some((f) => f.id === "site"),
+      fields: fields.map(({ id, label, value, quote }) => ({ id, label, value, quote })),
+      hasSite: fields.some((f) => f.field === "site"),
+      conflictingSites,
       mailFrom: ref === "mail" ? mail.from : "",
       address: ref === "mail" ? mail.address : "",
       originalPath: mediaPath,
       preview: item.media?.page ? mediaPath + "/page" : "",
-      boxes: previewBoxes(item.media, source, hits),
+      boxes: previewBoxes(item.media, source, fields),
       done: result?.text ?? "",
       selected: result?.choice ?? "",
       receipt: result?.receipt ?? "",

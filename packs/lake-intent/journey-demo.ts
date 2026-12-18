@@ -44,13 +44,29 @@ await cell(async (...args) => {
         ["25", "26"],
       ],
     )
+    assert.deepEqual(
+      leave.fields.map((f) => [f.id, f.quote]),
+      [
+        ["request", "time off"],
+        ["dates", "next weekend"],
+      ],
+    )
     await assert.rejects(confirm(leave, "2026-12-22"), /Choose/)
     await confirm(leave, "2026-12-25")
     assert.match((await app.detail("leave")).done, /25 Dec.*26 Dec/)
     const help = await app.detail("help")
+    assert.deepEqual(
+      help.fields.map((f) => [f.id, f.quote]),
+      [
+        ["priority", "All customers"],
+        ["request", "locked out"],
+      ],
+    )
     await confirm(help, "urgent")
     assert.match((await app.detail("help")).done, /Urgent ticket/)
-    assert.equal(app.queue().filter((item) => item.done).length, 3)
+    assert.equal(app.queue("ops").filter((item) => item.done).length, 1)
+    assert.equal(app.queue("mine").filter((item) => item.done).length, 2)
+    assert.throws(() => app.queue("all"), /Unavailable space/)
     const draft = await app.detail(await compose("Ahmed"))
     assert.equal(draft.options.length, 0)
     assert.equal(await compose("Ahmed"), draft.ref)
@@ -65,6 +81,24 @@ await cell(async (...args) => {
     assert.equal(open.personal, false)
     await assert.rejects(app.advice(open.ref, "stale"), /Stale/)
     await assert.rejects(app.original("invalid", "pdf", false), /Unavailable/)
+    const conflict = await app.detail(await compose("I sent Ahmed 5k for the East or West site."))
+    assert.equal(conflict.conflictingSites, true)
+    assert.deepEqual(
+      conflict.fields.filter((f) => f.label === "Site").map((f) => f.quote),
+      ["East", "West"],
+    )
+    assert.equal(conflict.options.length, 0)
+    await assert.rejects(confirm(conflict, "west"), /Choose/)
+    for (const sample of [conflict, leave, help, open]) {
+      const ids = sample.fields.map((f) => f.id)
+      assert.equal(new Set(ids).size, ids.length)
+      assert.deepEqual(
+        sample.lines.flatMap((line) =>
+          line.paragraphs.flatMap((p) => p.chunks.map((c) => c.field).filter(Boolean)),
+        ),
+        ids,
+      )
+    }
     const corrected = await app.detail(await compose("Sent Ahmed 5k for east site expenses"))
     assert.deepEqual(
       corrected.options.map((o) => o.id),
@@ -81,6 +115,9 @@ await cell(async (...args) => {
       await app.change("compose", "mine", "", "Sent Ahmed 5k for east site expenses"),
     )
     assert.notEqual(personal.ref, corrected.ref)
+    assert.ok(app.queue("mine").some((row) => row.id === personal.ref))
+    assert.ok(!app.queue("ops").some((row) => row.id === personal.ref))
+    assert.ok(!app.queue("mine").some((row) => row.id === corrected.ref))
     assert.equal(personal.personal, true)
     assert.equal(personal.fields.length, 0)
     await assert.rejects(confirm(personal, "east"), /Choose/)

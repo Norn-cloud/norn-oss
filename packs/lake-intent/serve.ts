@@ -5,6 +5,12 @@ import { journey } from "./journey.ts"
 
 const host = "127.0.0.1:8793"
 const origin = "http://" + host
+const downloads: Record<string, string> = {
+  "application/pdf": "expense-receipt.pdf",
+  "audio/wav": "voice-note.wav",
+  "video/mp4": "screen-recording.mp4",
+  "image/png": "payment-image.png",
+}
 const web = resolve(Bun.argv[2] ?? "")
 if (!(await Bun.file(join(web, "index.html")).exists())) throw Error("Supply the compiled Exact web directory.")
 const live = Bun.argv[3] === "--live"
@@ -32,7 +38,14 @@ await cell(async (...args) => {
           try {
             const file = await app.original(source[1]!, source[2]!, Boolean(source[3]))
             return new Response(new Uint8Array(file.data), {
-              headers: { ...headers, "content-type": file.type, "cross-origin-resource-policy": "same-origin" },
+              headers: {
+                ...headers,
+                "content-type": file.type,
+                "cross-origin-resource-policy": "same-origin",
+                ...(!source[3] && downloads[file.type]
+                  ? { "content-disposition": `inline; filename="${downloads[file.type]}"` }
+                  : {}),
+              },
             })
           } catch {
             return error(404)
@@ -54,7 +67,7 @@ await cell(async (...args) => {
         if (!Array.isArray(body) || !body.every((x) => typeof x === "string")) return error(400)
         if (url.pathname === "/advice" && body.length === 2)
           return Response.json(await app.advice(body[0]!, body[1]!), { headers })
-        if (url.pathname === "/queue" && body.length === 0) return Response.json(app.queue(), { headers })
+        if (url.pathname === "/queue" && body.length === 1) return Response.json(app.queue(body[0]!), { headers })
         if (url.pathname === "/desk" && body.length === 1)
           return Response.json(await app.detail(body[0]!), { headers })
         if (url.pathname === "/change" && body.length === 4) {

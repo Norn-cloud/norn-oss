@@ -99,6 +99,7 @@ shape Desk
   mailFrom: string
   address: string
   hasSite: bool
+  conflictingSites: bool
   prompt: string
   note: string
   options: Option[]
@@ -119,7 +120,8 @@ shape Hint
   label: string
   completion: string
 
-fn fieldTone(id: string): string = id == "name" ? "violet" : id == "amount" ? "indigo" : "emerald"
+fn fieldId(item: option<Field>): string = match item { case some(f) => f.id, case none => "" }
+fn fieldTone(id: string): string = id == "name" or id == "request" ? "violet" : id == "amount" or id == "dates" ? "indigo" : id == "priority" ? "amber" : "emerald"
 
 style RailItem
   display="flex" flex-direction="row" gap=12 padding=11 align-items="center" text-align="left"
@@ -164,7 +166,12 @@ component App
   state scheme = "system" persist
   state narrow = false
   state settings = false
-  state listOpen = true
+  state wideList = true
+  state smallList = false
+  state lastWorkPage = "all"
+  state lastWorkItem = ""
+  state lastPersonalPage = "requests"
+  state lastPersonalItem = ""
   state marks = true
   state loaded = ""
   state broken = ""
@@ -174,7 +181,7 @@ component App
   derive matches = book.rows.filter(r => r.title.toLowerCase().includes(query.trim().toLowerCase()) or r.channel.toLowerCase().includes(query.trim().toLowerCase()))
   derive active = matches.map(r => r.id).includes(focusId) ? focusId : match first(matches) { case some(r) => r.id, case none => "" }
   resource page = desk(active, generation) as shape Desk else empty()
-  derive linked = page.fields.map(f => f.id)
+  derive links = page.fields.filter(f => page.fields.length <= 4 or f.id == highlight)
   resource sheet = exactGeometry("mapping", "window") as shape Measured
   resource signals = advice(page.ref, page.revision) as shape Signals else empty()
   derive draft = book.mine ? myDraft : workDraft
@@ -183,46 +190,74 @@ component App
   derive busy = pending(saved)
   derive dark = (scheme == "system" ? viewport.prefersColorScheme : scheme) == "dark"
   derive tint = book.mine ? "space.credit" : "space.operations"
-  derive compact = viewport.width < 1050 ? !expandSmall : narrow
+  derive compact = viewport.width < 1090 ? !expandSmall : narrow
+  derive limited = viewport.width < (compact ? 890 : 1090)
+  derive listOpen = limited ? smallList : wideList
   derive selected = match saved { case some(result) => result.ref, case none => "" }
   action pick(id: string)
     choice = id
     saved = none
   action openItem(id: string)
+    if id != ""
+      smallList = false
+    if id != "" and id != active
+      loaded = ""
+      broken = ""
     focusId = id
-    loaded = ""
-    broken = ""
     choice = ""
     highlight = ""
     trace = false
     saved = none
+  action showItem(id: string)
+    if id == active
+      smallList = false
+    else
+      openItem(id)
   action go(id: string)
     if !busy
       section = id
       query = ""
       settings = false
-      listOpen = true
+      wideList = true
+      smallList = false
       openItem("")
   action swap(id: string)
-    go(id == "mine" ? "requests" : "all")
+    if !busy and current(book)
+      if id == "mine" and !book.mine
+        lastWorkPage = section
+        lastWorkItem = active
+        go(lastPersonalPage)
+        openItem(lastPersonalItem)
+      else if id == "ops" and book.mine
+        lastPersonalPage = section
+        lastPersonalItem = active
+        go(lastWorkPage)
+        openItem(lastWorkItem)
+      else
+        settings = false
   action find(value: string)
     query = value
     openItem("")
   action toggleRail
-    if viewport.width < 1050
+    if viewport.width < 1090
       expandSmall = !expandSmall
     else
       narrow = !narrow
   action shown(path: string)
-    loaded = path
-    broken = ""
+    if page.preview == path
+      loaded = path
+      broken = ""
   action unavailable(path: string, reason: string)
-    broken = path
-    loaded = ""
+    if page.preview == path
+      broken = path
+      loaded = ""
   action preferences
     settings = !settings
   action toggleList
-    listOpen = !listOpen
+    if limited
+      smallList = !smallList
+    else
+      wideList = !wideList
   action toggleTheme
     scheme = dark ? "light" : "dark"
   action toggleMarks
@@ -265,7 +300,7 @@ component App
       choice = ""
       highlight = ""
   action compose
-    if !busy and draft.trim() != ""
+    if !busy and current(book) and draft.trim() != ""
       writing = true
       trace = false
       send saved = change("compose", book.mine ? "mine" : "ops", "", draft)
@@ -307,7 +342,7 @@ component App
                 scroll flex=1 min-height=0
                   column gap=4
                     for item in matches key=item.id
-                      button class=RailItem gap=9 padding="12px 9px" press=openItem(item.id) disabled=busy aria-current=(item.id == active ? "true" : "false") background-color=(item.id == active ? (book.mine ? "viz.emerald.soft" : "viz.indigo.soft") : "transparent") testId=`item-${item.id}`
+                      button class=RailItem gap=9 padding="12px 9px" press=showItem(item.id) disabled=busy aria-current=(item.id == active ? "true" : "false") background-color=(item.id == active ? (book.mine ? "viz.emerald.soft" : "viz.indigo.soft") : "transparent") testId=`item-${item.id}`
                         column width=30 height=32 align-items="center" justify-content="center" border-radius=10 background-color=(item.channel == "PDF" ? "viz.rose.soft" : item.channel == "Email" ? "viz.indigo.soft" : item.channel == "IMAGE" ? "viz.gold.soft" : "viz.emerald.soft")
                           image (item.channel == "Email" ? "symbol:mail" : item.channel == "Message" or item.channel == "People" ? "symbol:person" : item.channel == "PDF" ? "symbol:document" : "symbol:layers") font-size=16 color=(item.channel == "PDF" ? "ink.rose" : item.channel == "Email" ? "ink.indigo" : item.channel == "IMAGE" ? "ink.gold" : "ink.emerald") aria-hidden=true
                         column flex=1 min-width=0 gap=2
@@ -335,10 +370,12 @@ component App
                 scroll flex=1 min-height=0
                   column padding="23px 24px 12px" gap=19
                     row align-items="center" gap=12
-                      button class=Minor press=toggleList padding=7 border-radius=10 aria-label=(listOpen ? "Hide list" : "Show list") title=(listOpen ? "Hide list" : "Show list") testId="toggle-list"
-                        image "symbol:layers" font-size=15 color="ink.muted" aria-hidden=true
+                      button class=Minor press=toggleList gap=5 align-items="center" padding=7 border-radius=10 aria-label=(listOpen ? "Hide list" : "Show list") title=(listOpen ? "Hide list" : "Show list") testId="toggle-list"
+                        image "symbol:list" font-size=15 color="ink.muted" aria-hidden=true
+                        if !listOpen
+                          text `List · ${matches.length}` font="type.meta"
                       column flex=1 min-width=0 gap=4
-                        text page.title font="type.stat" role="heading" aria-level=1 testId="heading" overflow-wrap="anywhere"
+                        text (page.channel != "Draft" ? page.title : page.personal ? (page.kind == "leave" ? "Time off request" : page.kind == "help" ? "Sign-in help" : "Personal draft") : "Transfer review") font="type.stat" role="heading" aria-level=1 testId="heading" overflow-wrap="anywhere"
                         text (page.personal ? (page.kind == "leave" ? "My desk · Leave request" : page.kind == "help" ? "My desk · Support request" : "My desk · Draft") : "Operations · Transfer matching") font="type.meta" color="ink.muted"
                       if page.fields.length > 0
                         button class=Minor press=toggleMarks aria-pressed=marks testId="marks"
@@ -346,7 +383,7 @@ component App
                       button class=Minor press=details testId="source"
                         text (trace ? "Hide details" : "Details") font="type.meta"
                     row id="mapping" position="relative" gap=(page.fields.length > 0 ? 39 : 14) flex-wrap="wrap" align-items="stretch"
-                      column flex=1.18 min-width=272 border-radius=16 border-width=1 border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.control" overflow="hidden"
+                      column flex=1.18 min-width=260 border-radius=16 border-width=1 border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.control" overflow="hidden"
                         row align-items="center" padding="11px 14px" gap=8 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
                           image (page.mailFrom != "" ? "symbol:mail" : page.preview != "" ? "symbol:document" : "symbol:person") font-size=15 color=(page.channel == "PDF" ? "ink.rose" : "ink.indigo") aria-hidden=true
                           text (page.preview != "" ? (page.channel == "PDF" ? "PDF · Page 1" : "Original image") : page.mailFrom != "" ? "Original email" : page.channel == "VIDEO" ? "Recording" : page.channel == "AUDIO" ? "Voice note" : page.personal ? "Your message" : "Original message") flex=1 font="type.strong"
@@ -385,38 +422,24 @@ component App
                                 text line.locator font="type.meta" color="ink.muted"
                               column gap=4 testId="original-text"
                                 for part in line.paragraphs key=part.id
-                                  row align-items="baseline" flex-wrap="wrap" gap=4
+                                  row align-items="baseline" flex-wrap="wrap" row-gap=3
                                     for chunk in part.chunks key=chunk.id
                                       if chunk.field == "" or !marks
-                                        text chunk.text overflow-wrap="anywhere"
+                                        text chunk.text white-space="pre-wrap" overflow-wrap="anywhere"
                                       else
                                         button id=`source-${chunk.field}` press=point(chunk.field) testId=`chunk-${chunk.field}` padding="1px 5px" border-radius=6 border-width=1 border-style="solid" cursor="pointer" aria-pressed=(highlight == chunk.field) border-color=(highlight == chunk.field ? vizColor(fieldTone(chunk.field)) : "transparent") background-color=softColor(fieldTone(chunk.field)) opacity=(highlight == "" or highlight == chunk.field ? 1 : 0.45)
-                                          text chunk.text font="type.strong" color=tagInk(fieldTone(chunk.field))
+                                          text chunk.text font="type.strong" color=tagInk(fieldTone(chunk.field)) overflow-wrap="anywhere"
                             text page.stamp color="ink.muted" font="type.meta"
-                      column flex=1 min-width=232 border-radius=16 border-width=1 border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.control"
+                      column flex=1 min-width=216 border-radius=16 border-width=1 border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.control"
                         row align-items="center" padding="11px 14px" gap=8 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
                           image "assets/ontology.svg" width=18 height=18 aria-hidden=true
                           text (page.personal ? "Request details" : "Transfer fields") font="type.strong" flex=1
-                          text (page.personal ? (page.done != "" ? "Sent" : "Draft") : page.evidence == "Text read by OCR" ? "OCR" : page.fields.length > 0 ? "Extracted" : "") color="ink.muted" font="type.meta"
+                          text (page.personal ? (page.done != "" ? "Sent" : "Draft") : page.conflictingSites ? "Check sites" : page.evidence == "Text read by OCR" ? "OCR" : page.fields.length > 0 ? "Extracted" : "") color="ink.muted" font="type.meta"
                         if page.personal and page.kind != "leave" and page.kind != "help"
                           column padding=15 gap=8
                             text "Request type unclear" font="type.strong"
                             text "No recipient selected. Nothing has been sent." color="ink.muted"
-                        else if page.personal
-                          column padding=15 gap=16
-                            row align-items="center"
-                              text "Request" flex=1 color="ink.muted"
-                              text (page.kind == "leave" ? "Time off" : "Sign-in issue") font="type.strong"
-                            row align-items="center"
-                              text (page.done == "" ? "Send to" : "Sent to") flex=1 color="ink.muted"
-                              text (page.kind == "leave" ? "People" : "Account support") font="type.strong"
-                            row align-items="center" gap=8 flex-wrap="wrap"
-                              text (page.kind == "leave" ? "Dates" : "Priority") flex=1 color="ink.muted"
-                              if choice == "" and page.selected == ""
-                                text (page.options.length > 0 ? "Choose below" : "Not specified") color="ink.gold" font="type.strong"
-                              for option in page.options.filter(o => o.id == choice or o.id == page.selected) key=option.id
-                                text (page.kind == "leave" ? option.detail : option.title) color="ink.emerald" font="type.strong"
-                        else if page.fields.length == 0
+                        else if !page.personal and page.fields.length == 0
                           column padding=15 gap=8
                             text "No matching fields" font="type.strong"
                             text "Include the recipient, amount and site in your message." color="ink.muted"
@@ -426,22 +449,35 @@ component App
                               button class=RailItem padding="10px 6px" gap=9 border-radius=9 press=point(field.id) aria-pressed=(highlight == field.id) background-color=(highlight == field.id ? softColor(fieldTone(field.id)) : "transparent") testId=`field-${field.id}`
                                 column id=`target-${field.id}` height=8 width=8 border-radius=5 background-color=vizColor(fieldTone(field.id))
                                 text field.label flex=1 color="ink.muted" font="type.row"
-                                text field.value font="type.strong" color=tagInk(fieldTone(field.id))
-                            if !page.hasSite
+                                text (field.id == "request" ? (page.kind == "leave" ? "Time off" : "Sign-in issue") : field.value) font="type.strong" color=tagInk(fieldTone(field.id)) max-width="65%" overflow-wrap="anywhere"
+                            if !page.personal and !page.hasSite
                               row gap=9 padding="10px 6px" align-items="center"
                                 column height=8 width=8 border-radius=5 background-color="dot.quiet"
                                 text "Site" flex=1 color="ink.muted"
                                 text "Not specified" font="type.strong" color="ink.gold"
+                        if page.personal and (page.kind == "leave" or page.kind == "help")
+                          column padding="12px 16px 15px" gap=12 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
+                            row align-items="center" gap=8
+                              text (page.done == "" ? "Send to" : "Sent to") flex=1 color="ink.muted"
+                              text (page.kind == "leave" ? "People" : "Account support") font="type.strong"
+                            row align-items="center" gap=8 flex-wrap="wrap"
+                              text (page.kind == "leave" ? "Dates" : "Priority") flex=1 color="ink.muted"
+                              if choice == "" and page.selected == ""
+                                text (page.options.length > 0 ? "Choose below" : "Not specified") color="ink.gold" font="type.strong"
+                              for option in page.options.filter(o => o.id == choice or o.id == page.selected) key=option.id
+                                text (page.kind == "leave" ? option.detail : option.title) color="ink.emerald" font="type.strong"
                         column flex=1
-                        if page.fields.length > 0
+                        if !page.personal and page.fields.length > 0
                           text (highlight == "" ? "Select a field to locate it in the source." : "Select again to show all matches.") color="ink.muted" font="type.meta" padding="0 14px 14px"
                       if marks and (page.preview == "" or loaded == page.preview)
-                        if linked.includes("name")
-                          Thread(field="name", selected=highlight, document=(page.preview != ""), sheet=sheet)
-                        if linked.includes("site")
-                          Thread(field="site", selected=highlight, document=(page.preview != ""), sheet=sheet)
-                        if linked.includes("amount")
-                          Thread(field="amount", selected=highlight, document=(page.preview != ""), sheet=sheet)
+                        if links.length > 0
+                          Thread(field=fieldId(links.at(0)), selected=highlight, document=(page.preview != ""), sheet=sheet)
+                        if links.length > 1
+                          Thread(field=fieldId(links.at(1)), selected=highlight, document=(page.preview != ""), sheet=sheet)
+                        if links.length > 2
+                          Thread(field=fieldId(links.at(2)), selected=highlight, document=(page.preview != ""), sheet=sheet)
+                        if links.length > 3
+                          Thread(field=fieldId(links.at(3)), selected=highlight, document=(page.preview != ""), sheet=sheet)
                     if trace
                       column gap=9 padding=14 border-radius=14 background-color="surface.well" testId="details"
                         text `${page.evidence} · ${page.time}` font="type.strong"
@@ -465,7 +501,7 @@ component App
                         text page.done
                     else
                       column gap=4
-                        text page.prompt font="type.strong" font-size=17
+                        text page.prompt font="type.strong" font-size=17 color=(page.conflictingSites ? "ink.amber" : "ink.primary")
                         text page.note color="ink.muted" font="type.row"
                       row gap=14 flex-wrap="wrap"
                         for option in page.options key=option.id
@@ -512,8 +548,8 @@ component App
                     else
                       text (book.mine ? "· Preview before sending" : "· Preview before matching") font="type.meta" color="ink.muted"
                 row padding="7px 8px 7px 18px" border-radius=26 background-color="surface.raised" border-color="line.border" border-width=1 border-style="solid" box-shadow="shadow.panel" align-items="center" gap=12
-                  input value=draft disabled=busy input=update submit=compose placeholder=(book.mine ? "Ask for time off or report an issue…" : "Paste a payment message to match…") id="compose-input" aria-label="Message" testId="composer" flex=1 min-width=0 background-color="transparent" font="type.row" color="ink.primary" border-width=0
-                  button class=Primary press=compose disabled=(busy or draft.trim() == "") testId="compose"
+                  input value=draft disabled=(busy or !current(book)) input=update submit=compose placeholder=(book.mine ? "Ask for time off or report an issue…" : "Paste a payment message to match…") id="compose-input" aria-label="Message" testId="composer" flex=1 min-width=0 background-color="transparent" font="type.row" color="ink.primary" border-width=0
+                  button class=Primary press=compose disabled=(busy or !current(book) or draft.trim() == "") testId="compose"
                     text (book.mine ? "Preview" : "Find match")
 
 component Thread

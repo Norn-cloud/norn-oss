@@ -11,7 +11,21 @@ await cell(async (_request, reviewer, { requester: transport }) => {
     priority: "routine",
     queue: "people",
   } as const
-  await assert.rejects(submitRequest(reviewer, args))
+  const wrongActor = await reviewer.submit("requests.submit", {
+    ids: { request: args.observation },
+    input: args,
+    idempotencyKey: "reviewer-wrong-role",
+  })
+  assert.equal(wrongActor.ok, false)
+  assert.equal(wrongActor.refusal.code, "action.permission_denied")
+  const wrongAction = await transport.submit("inbox.register", {
+    ids: { target: "test-transfer" },
+    input: { title: "Synthetic transfer" },
+    idempotencyKey: "requester-wrong-role",
+  })
+  assert.equal(wrongAction.ok, false)
+  assert.equal(wrongAction.refusal.code, "action.permission_denied")
+  await assert.rejects(submitRequest(reviewer, args), /Request refused/)
   const first = await submitRequest(transport, args)
   const replay = await submitRequest(transport, args)
   assert.equal(first.id, args.observation)
