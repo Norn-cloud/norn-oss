@@ -21,6 +21,16 @@ The interactive transfer example prompts for a record. Press Enter to skip. The 
 
 The signed demonstration starts a temporary loopback identity issuer and cell with synthetic data. It writes observations, sample targets and selected evidence. It checks refusal of a different domain role, changed retries and stale definition pins. It compares the target before and after native review. It never submits acceptance or calls the business action. The database and keys are disposable.
 
+## Retrieve authorized candidates and classify through AI Gateway
+
+Run `bun scoped-demo.ts` offline to exercise the signed cell and a disposable SQLite access index. With [Gateway credentials](GATEWAY.md), add `--live` for one synthetic text request or `--live --media` for three generated PNG, WAV and MP4 requests. Each live response must carry a gateway request ID. A null decision means the classifier abstained. For PDFs, classify the authorized extracted text and keep the original page anchors for review.
+
+Use [scopedInbox](adapter/scoped.ts) on the server. Derive the principal, bearer and isolated cell URL from the authenticated session and trusted tenant routing. Clients supply only the observation reference and, for review, the selected ID and revision. Keep cell credentials, the access database and model credentials private. The sample cell authorizes a reviewer role across the cell. Direct access to its API bypasses the adapter’s narrower per-observation grants.
+
+Enable SQLite foreign keys and initialize the exported schema. A trusted indexer writes the observation and its allowed candidate rows in one transaction. Key each grant by organization, environment, tenant, actor and reference. Store only authorized extracted segments and aliases, with a pinned target revision and expiry in Unix seconds. Protect this index like the source material. Delete the observation grant to revoke its candidates. Mark incomplete windows with `complete=0`. More than 32 candidates require a narrower window.
+
+The adapter checks signed reads and audited reveals for the source digest, locator and candidate titles. Set `inference_digest` to null unless external processing is authorized. Use `inferenceDigest` over the approved text and tasks, or the fixed attachment instruction, tasks and data URI shown in [the demo](scoped-demo.ts). Raw attachment bytes must match the retained source digest. Candidate labels and aliases stay local. Changes detected after dispatch suppress the response. Revocation cannot recall a request already sent. Review stages evidence without accepting a business action.
+
 ## Use the adapters
 
 1. Bind a Reader and NornTransport to **the same authenticated principal and isolated cell** on the server. Authorize the observation, fields, candidate set and available choices before retrieval or inference. The sample scopedReader accepts preauthorized maps for a single principal. The example domain scopes access by org, environment and reviewer role. A tenant key in a hash does not isolate a shared database. Use separate cells for separate tenants here. Keep direct staging and registration rights with trusted code.

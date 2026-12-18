@@ -6,7 +6,13 @@ import { join } from "node:path"
 import { createHttpTransport, type NornTransport } from "../../tools/norn-ts/src/client/http.ts"
 
 type Request = (path: string, body?: unknown, role?: string) => Promise<Record<string, unknown>>
-export async function cell(run: (request: Request, transport: NornTransport) => Promise<void>) {
+export async function cell(
+  run: (
+    request: Request,
+    transport: NornTransport,
+    connection: { baseUrl: string; bearer: (role: string) => string },
+  ) => Promise<void>,
+) {
   const root = mkdtempSync(join(tmpdir(), "proof-"))
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
   const jwks = { keys: [{ ...publicKey.export({ format: "jwk" }), alg: "RS256", use: "sig", kid: "demo" }] }
@@ -85,7 +91,9 @@ export async function cell(run: (request: Request, transport: NornTransport) => 
         norn: { kind: "user", org, env: environment, role: "member", amr: "oauth", domainRoles: [role] },
       })
       const message = header + "." + payload
-      return "Bearer " + message + "." + sign("RSA-SHA256", Buffer.from(message), privateKey).toString("base64url")
+      return (
+        "Bearer " + message + "." + sign("RSA-SHA256", Buffer.from(message), privateKey).toString("base64url")
+      )
     }
     const request: Request = async (path, body, role = "reviewer") => {
       const res = await fetch(url + path + "?orgId=" + org + "&environmentId=" + environment, {
@@ -105,6 +113,7 @@ export async function cell(run: (request: Request, transport: NornTransport) => 
         environmentId: environment,
         headers: () => ({ authorization: auth("reviewer") }),
       }),
+      { baseUrl: url, bearer: auth },
     )
   } finally {
     if (host) {

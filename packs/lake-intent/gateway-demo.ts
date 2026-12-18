@@ -20,20 +20,23 @@ export function generated(kind: "image" | "audio" | "video"): Sample {
     audio: ["-ar", "16000", "-ac", "1", "-f", "wav"],
     video: ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4"],
   }
-  const bytes = Bun.spawnSync([
-    "ffmpeg",
-    "-v",
-    "error",
-    "-nostdin",
-    "-f",
-    "lavfi",
-    "-i",
-    kind === "audio" ? voice : slide,
-    "-threads",
-    "1",
-    ...encode[kind],
-    "pipe:1",
-  ])
+  const bytes = Bun.spawnSync(
+    [
+      "ffmpeg",
+      "-v",
+      "error",
+      "-nostdin",
+      "-f",
+      "lavfi",
+      "-i",
+      kind === "audio" ? voice : slide,
+      "-threads",
+      "1",
+      ...encode[kind],
+      "pipe:1",
+    ],
+    { env: { PATH: process.env.PATH ?? "" } },
+  )
   if (bytes.exitCode !== 0 || !bytes.stdout.length) throw Error("Unable to generate sample media")
   const mediaTypes = {
     audio: ["audio", "audio/wav"],
@@ -65,20 +68,28 @@ async function sample(input: Sample, run: Inference) {
     kind,
     (principal, id, hash) => {
       if (principal.actor !== scope.actor || id !== before.id || hash !== source.digest) return
-      return { revision: "clef-omni/demo-1", tasks, state, media }
+      return { revision: "clef-omni/demo-1", tasks, state, ...(media ? { media } : {}) }
     },
     run,
   )
   assert.deepEqual(adapter.inspect(scope, kind), before)
   assert(!("graph" in result))
   if (kind === "transfer") assert.equal(before.reason, "ambiguous")
-  const choices = Object.fromEntries(Object.entries(result.decisions).map(([name, value]) => [name, value.choice]))
+  const choices = Object.fromEntries(
+    Object.entries(result.decisions).map(([name, value]) => [name, value.choice]),
+  )
   const abstained = Object.fromEntries(
     Object.entries(result.decisions).flatMap(([name, value]) =>
       value.abstention ? [[name, value.abstention]] : [],
     ),
   )
-  return { kind, elapsedMs: Math.round(performance.now() - start), ...choices, abstained, entity: before.reason }
+  return {
+    kind,
+    elapsedMs: Math.round(performance.now() - start),
+    ...choices,
+    abstained,
+    entity: before.reason,
+  }
 }
 
 const cases = [
@@ -98,7 +109,9 @@ async function offline() {
       calls++
       assert.equal(
         url,
-        "https://api.cloudflare.com/client/v4/accounts/" + route.accountId + "/ai/run/@cf/cloudflare/clef-omni",
+        "https://api.cloudflare.com/client/v4/accounts/" +
+          route.accountId +
+          "/ai/run/@cf/cloudflare/clef-omni",
       )
       assert.equal(init?.redirect, "error")
       const headers = new Headers(init?.headers)
