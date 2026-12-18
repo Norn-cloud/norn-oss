@@ -57,9 +57,11 @@ async function signIn(host: string, email: string, codes: Array<{ email: string;
   assert(signedIn.ok, `Could not sign in ${email}`)
   const cookie = signedIn.headers.get("set-cookie")?.split(";")[0]
   assert(cookie, "Sign in did not return a session cookie")
+  const initialProfile = await json(await fetch(host + "/api/me", { headers: { cookie } }))
+  assert(typeof initialProfile.sessionPin === "string", "Missing activation session pin")
   const activated = await fetch(host + `/api/workspaces/${namespace}/activate`, {
     method: "POST",
-    headers: headers(host, { cookie, "content-type": "application/json" }),
+    headers: headers(host, { cookie, "content-type": "application/json", "x-norn-session": initialProfile.sessionPin }),
     body: "{}",
   })
   assert(activated.ok, `Could not activate ${namespace}`)
