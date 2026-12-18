@@ -451,6 +451,8 @@ export interface MatchArm<V> {
   readonly value: Expr<V> | V
 }
 
+type MatchResult<V, Policy> = Native<Policy extends "collect" ? ReadonlyArray<V> : V>
+
 const pat = (name: string, ...args: ReadonlyArray<unknown>): Pattern => ({ pat: name, args })
 
 export const P = {
@@ -678,9 +680,9 @@ export const Define = {
     refusal: R,
     ...payload: R extends RefusalDef<string, infer Payload> ? PayloadArgs<Payload> : never
   ): RefuseIf => ({ kind: "refuseIf", when, refusal, payload: payload[0] ?? {} }),
-  match: <const V>(
-    scrutinees: ReadonlyArray<Expr<unknown>>,
+  match: <const V, Policy extends "unique" | "first" | "collect" = "unique" | "first">(
+    scrutinees: ReadonlyArray<Expr<unknown> | boolean | number | string>,
     arms: ReadonlyArray<MatchArm<V>>,
-    options?: { readonly hitPolicy?: "unique" | "first" | "collect" },
-  ): Native<V> => mint<Native<V>>({ op: "match", args: [scrutinees, arms, options ?? {}] }),
+    options?: { readonly hitPolicy?: Policy },
+  ): MatchResult<V, Policy> => mint<MatchResult<V, Policy>>({ op: "match", args: [scrutinees, arms, options ?? {}] }),
 } as const

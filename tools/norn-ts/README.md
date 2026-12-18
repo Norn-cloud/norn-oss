@@ -30,6 +30,12 @@ in a conditional, comparison or fold. Expressions keep their original types,
 including optionality. Use `E.orElse` to supply a value when an input can be null.
 The compiler extracts the expression tree without evaluating the callback in JavaScript.
 
+A match can inspect a computed quantity such as `Norn.match([a - b], arms)`.
+The `collect` policy returns a list. A comparison or conditional can feed
+`Norn.declassify(a > b, "pricing.amount", "comparison")`. The native checker
+still requires an authorized release of that marking. Use `E.sub(a, b)` when
+the TypeScript result itself must retain a decimal brand.
+
 Use the declaration directly when available, for example
 `pins: { invoice: Invoice }`. For a forward reference such as
 `pins: { invoice: "rows.Invoice" }`, include this type-only association in

@@ -1,4 +1,4 @@
-import { E, Norn, T, type Decimal, type Expr, type LifecycleEndings, type LifecycleOutcome, type ObjectDef } from "../src/v2/index.ts"
+import { E, Norn, P, T, type Decimal, type Expr, type LifecycleEndings, type LifecycleOutcome, type ObjectDef } from "../src/v2/index.ts"
 
 type Require<T extends true> = T
 const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org"], access: "pay.ops" })
@@ -32,7 +32,20 @@ const fill = Norn.action(pay, {
 })
 type Entry = Parameters<typeof fill.decide>[0]["input"]["entries"] extends Expr<readonly (infer Row)[]> ? Row : never
 
+const a = E.read<Decimal>("invoice", "total")
+const b = E.dec("1.00")
+const over = Norn.declassify(a > b, "pay.amount", "comparison")
+const band = Norn.declassify(a >= b ? "high" : "low", "pay.amount", "classification")
+const amount = Norn.declassify(E.sub(a, b), "pay.amount", "variance")
+const classified = Norn.match([a - b], [{ when: [P.any()], value: "seen" }])
+const hits = Norn.match([a < b], [{ when: [true], value: "under" }], { hitPolicy: "collect" })
+
 export type AuthoringContract = [
+  Require<typeof over extends Expr<boolean> ? true : false>,
+  Require<typeof band extends Expr<"high" | "low"> ? true : false>,
+  Require<typeof amount extends Expr<Decimal> ? true : false>,
+  Require<typeof classified extends Expr<"seen"> ? true : false>,
+  Require<typeof hits extends Expr<readonly "under"[]> ? true : false>,
   Require<keyof Entry extends "amount" | "currency" | "posted" ? true : false>,
   Require<Entry extends { amount: Decimal; currency: "EGP"; posted: boolean } ? true : false>,
   Require<ReturnType<typeof E.dec> extends Expr<Decimal> & number ? true : false>,

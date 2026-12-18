@@ -34,6 +34,10 @@ export type Native<V> = Expr<V> &
             ? { readonly [K in keyof V]: Native<V[K]> }
             : unknown)
 type Plain<V> = V & { readonly [valueType]?: never }
+type OperatorValue<V, Whole = V> = V extends boolean | string | number
+  ? number extends V ? V : [Whole] extends [V] ? never : V
+  : never
+type Computed<V> = Expr<V> | (V & Plain<OperatorValue<NoInfer<V>>>)
 type TextLiteral<V extends string> = string extends V ? Plain<string> : V
 type Literal<V> = V extends boolean ? Plain<boolean>
   : V extends number | Decimal ? Plain<number>
@@ -203,8 +207,8 @@ export const Norn = {
     produces: handles(spec.produces, "produce"),
     pins: handles(spec.pins, "pin"),
   }),
-  declassify: <V>(value: Expr<V>, marking: string, purpose: string): Native<V> => expr("declassify", value, marking, purpose),
-  endorse: <V>(value: Expr<V>, boundary: "schema" | "signature" | "approval", justification: string): Native<V> =>
+  declassify: <const V>(value: Computed<V>, marking: string, purpose: string): Native<V> => expr("declassify", value, marking, purpose),
+  endorse: <const V>(value: Computed<V>, boundary: "schema" | "signature" | "approval", justification: string): Native<V> =>
     expr("endorse", value, boundary, justification),
   domain: Define.domain,
   object: Define.object,

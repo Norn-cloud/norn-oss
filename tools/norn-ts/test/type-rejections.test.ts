@@ -67,6 +67,13 @@ const suites = [
       { name: "Date comparisons reject numeric operands.", source: 'void E.le(E.date("2026-01-01"), E.dec("1.00"))' },
       { name: "Numeric comparisons reject dates.", source: 'void E.lt(E.int(1), E.date("2026-01-01"))' },
       { name: "Numeric helpers reject text.", source: 'void E.add(E.text("no"), E.dec("1.00"))' },
+      { name: "Release needs a purpose.", source: 'Norn.declassify(row.total > E.dec("1.00"), "rows.amount")' },
+      { name: "Release rejects a constant.", source: 'Norn.declassify(true, "rows.amount", "comparison")' },
+      { name: "A comparison stays boolean after release.", source: 'const tag: Operand<string> = Norn.declassify(row.total > E.dec("1.00"), "rows.amount", "comparison")' },
+      { name: "Both conditional branches must fit the enum.", source: 'const tag: Operand<"high"> = Norn.declassify(row.total > E.dec("1.00") ? "high" : "low", "rows.amount", "comparison")' },
+      { name: "Releasing an amount keeps the decimal brand.", source: 'const count: Operand<number> = Norn.declassify(row.total, "rows.amount", "comparison")' },
+      { name: "Match inputs must be expressions or scalar values.", source: 'Norn.match([{}], [{ when: [true], value: "x" }])' },
+      { name: "A collecting match returns a list.", source: 'const hit: Operand<string> = Norn.match([row.total > E.dec("1.00")], [{ when: [true], value: "x" }], {hitPolicy:"collect"})' },
     ],
   },
   {
