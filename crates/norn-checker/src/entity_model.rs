@@ -691,8 +691,40 @@ impl<'a, 'r> State<'a, 'r> {
 }
 
 fn interface_type_narrows(actual: &PropertyType, expected: &PropertyType) -> bool {
+    if !expected.additivity().is_undeclared() && actual.additivity() != expected.additivity() {
+        return false;
+    }
     match (actual, expected) {
-        (PropertyType::Text { .. }, PropertyType::Text { format: None })
+        (
+            PropertyType::Decimal {
+                scale,
+                rounding,
+                unit,
+                currency_source,
+                per_unit,
+                unit_source,
+                additivity: _,
+            },
+            PropertyType::Decimal {
+                scale: required_scale,
+                rounding: required_rounding,
+                unit: required_unit,
+                currency_source: required_currency,
+                per_unit: required_rate,
+                unit_source: required_partition,
+                additivity: _,
+            },
+        ) => {
+            scale == required_scale
+                && norn_ir::Rounding::effective(*rounding)
+                    == norn_ir::Rounding::effective(*required_rounding)
+                && unit == required_unit
+                && currency_source == required_currency
+                && per_unit == required_rate
+                && unit_source == required_partition
+        }
+        (PropertyType::Integer { .. }, PropertyType::Integer { .. })
+        | (PropertyType::Text { .. }, PropertyType::Text { format: None })
         | (PropertyType::JsonExt { .. }, PropertyType::JsonExt { schema: None }) => true,
         (PropertyType::Enum { values }, PropertyType::Text { format: None }) => !values.is_empty(),
         (PropertyType::Enum { values }, PropertyType::Enum { values: allowed }) => {
@@ -713,6 +745,14 @@ fn required_interface_properties_follow_both_inheritance_chains() -> Result<(), 
     let alias = json!({"kind":"ref","name":"demo.Alias"});
     let optional = json!({"kind":"ref","name":"demo.Optional"});
     let uri = json!({"kind":"text","format":"uri"});
+    let integer = json!({"kind":"integer"});
+    let sum = json!({"kind":"integer","additivity":{"kind":"additive"}});
+    let smaller_scale = json!({"kind":"decimal","scale":1});
+    let amount = json!({"kind":"decimal","scale":2});
+    let exact = json!({"kind":"decimal","scale":2,"rounding":"refuse"});
+    let rounded = json!({"kind":"decimal","scale":2,"rounding":"half_even"});
+    let additive = json!({"kind":"decimal","scale":2,"additivity":{"kind":"additive"}});
+    let balance = json!({"kind":"decimal","scale":2,"additivity":{"kind":"semi_additive"}});
     let count = json!({"kind":"ref","name":"demo.Count"});
     let total = json!({"kind":"ref","name":"demo.Count","additivity":{"kind":"additive"}});
     let catalog: Vec<PropertyTypeDef> = serde_json::from_value(json!([
@@ -741,6 +781,17 @@ fn required_interface_properties_follow_both_inheritance_chains() -> Result<(), 
         ("kind", &letters, &letter, false, None),
         ("kind", &letter, &letters, false, mismatch),
         ("kind", &named, &text, false, mismatch),
+        ("kind", &integer, &sum, false, None),
+        ("kind", &integer, &total, false, None),
+        ("kind", &sum, &integer, false, mismatch),
+        ("kind", &amount, &exact, false, None),
+        ("kind", &exact, &amount, false, None),
+        ("kind", &exact, &additive, false, None),
+        ("kind", &additive, &amount, false, mismatch),
+        ("kind", &additive, &balance, false, mismatch),
+        ("kind", &amount, &rounded, false, mismatch),
+        ("kind", &rounded, &amount, false, mismatch),
+        ("kind", &amount, &smaller_scale, false, mismatch),
         ("kind", &count, &total, false, None),
         (
             "kind",
