@@ -45,6 +45,12 @@ In Work, submit a 14-day request as Sam. As Kim, open **Approvals → Extended l
 
 The extra page uses the source app’s definitions and actions. Its audience only controls who receives that page. It grants no read or write permission. A starting view is a filter that someone can clear. To restrict an action, change the duty or the rule on the source.
 
+## Change who can work in an app
+
+Open **People and duties → People**. Select a person from the action matrix to inspect the source of their access. Select an action heading to see which rules still apply. In the assignment sentence, choose the person and duty or edit the corresponding fields below. A list of names replaces the single person. Use identity IDs if names repeat.
+
+Use **Assign duties** for several changes. Choose cells to grant and revoke direct duties. Search by name, identity or group. A locked cell shows where a duty comes from. Edit its group under **Groups**. Choose **Review changes** to see gains and losses before changing your draft. **Save duties** updates the draft, then a release makes the change effective. An open Work tab needs to reload its workspace after publication.
+
 ## Start an independent app from a design
 
 Choose **Apps → Reuse app**. Choose **Duplicate app** for another record app in this workspace, or **Export design** and **Save app file** to reuse a design elsewhere. Read the file before sharing it. Labels, conditions, descriptions and mapping constants may contain private information.

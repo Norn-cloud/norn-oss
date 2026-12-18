@@ -178,6 +178,30 @@ const guarded = studioIntent("rules","en","Leave Request",terms,ruleFields({when
 assert.ok(guarded.fields.some(field => field.key === "when1_operator"))
 assert.ok(guarded.add.some(action => action.id === "when2_field"))
 
+const assignmentFields: StudioInput[] = [
+  {index:0,key:"user",label:"Person",hint:"",value:"sam",options:[pick("sam","Sam"),pick("kim","Kim")],multiline:false},
+  {index:1,key:"role",label:"Duty",hint:"",value:"reviewer",options:[pick("reviewer","Reviewer"),pick("editor","Editor")],multiline:false},
+  {index:2,key:"members",label:"Assign a list instead",hint:"",value:"",options:[],multiline:true},
+]
+const assignmentWords = {
+  en:"Assign the Reviewer duty to Sam in Leave requests.",
+  fr:"Attribuer le rôle Reviewer à Sam dans Leave requests.",
+  es:"Asignar el rol Reviewer a Sam en Leave requests.",
+  ar:"إسناد واجب Reviewer إلى Sam في Leave requests.",
+} as const
+for (const locale of ["en","fr","es","ar"] as const) {
+  const intent=studioIntent("people",locale,"Leave requests",terms,assignmentFields)
+  assert.equal(termsAsText(intent),assignmentWords[locale])
+  assert.deepEqual(intent.fields.map(field=>field.key),["user","role","members"])
+  assert.deepEqual(intent.fields.find(field=>field.key==="role")?.options.map(item=>item.label),["Reviewer","Editor"])
+  assert.equal(intent.warning,"")
+}
+const listed = studioIntent("people","en","Leave requests",terms,assignmentFields.map(f=>f.key==="members"?{...f,value:"Kim"}:f))
+assert.equal(termsAsText(listed),"Assign the Reviewer duty to the people listed below in Leave requests.")
+assert.deepEqual(listed.fields.map(field=>field.key),["role","members"])
+const translatedAssignment = studioIntent("people","fr","Demandes",terms,assignmentFields,[{key:"role/reviewer",en:"Reviewer",fr:"réviseuse",es:"",ar:""}])
+assert.match(termsAsText(translatedAssignment),/réviseuse/)
+assert.match(studioIntent("people","en","Leave requests",terms,assignmentFields.map(field=>field.key==="user"?{...field,value:""}:field)).warning,/Choose a person and duty/)
 const workflowFields: StudioInput[] = [
   {index:0,key:"role",label:"Role",hint:"",value:"manager",options:[pick("manager","Manager")],multiline:false},
   {index:1,key:"label",label:"Action",hint:"",value:"Approve leave",options:[],multiline:false},

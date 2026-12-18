@@ -21,6 +21,7 @@ const english = {
   when:"only when",and:"and",or:"or",positive:"true",negative:"false",
   condition:"Add condition",guard:"Only when",remove:"Remove",value:"value",editing:"edit",
   roleLead:"A person with the role",can:"may perform",from:"from",to:"to",step:"name this action",stage:"next stage",
+  assign:"Assign the",duty:"duty to",inApp:"in",person:"Choose a person and duty.",
   independent:"only if they are neither the creator nor last editor of the record",assigned:"subject to the app’s rules",
   incomplete:"Complete this sentence by choosing a field, operator, value and action, or remove the unfinished condition.",
   invalid:"Choose Edit or a workflow action. A new record has no previous creator or editor.",
@@ -38,6 +39,7 @@ const french: Wording = {
   when:"uniquement si",and:"et",or:"ou",positive:"vrai",negative:"faux",
   condition:"Ajouter une condition",guard:"Uniquement si",remove:"Retirer",value:"valeur",editing:"modifier",
   roleLead:"Une personne avec le rôle",can:"peut exécuter",from:"de l’étape",to:"à l’étape",step:"nommer cette action",stage:"étape suivante",
+  assign:"Attribuer le rôle",duty:"à",inApp:"dans",person:"Choisissez une personne et un rôle.",
   independent:"à condition de ne pas avoir créé le dossier ni l’avoir modifié en dernier",assigned:"selon les règles de l’application",
   incomplete:"Complétez la phrase : choisissez chaque champ, opérateur, valeur et action requis, ou retirez la condition inachevée.",
   invalid:"Choisissez Modifier ou une action du processus. Un nouveau dossier n’a pas encore d’auteur ni de dernier éditeur.",
@@ -55,6 +57,7 @@ const spanish: Wording = {
   when:"solo si",and:"y",or:"o",positive:"verdadero",negative:"falso",
   condition:"Añadir condición",guard:"Solo si",remove:"Quitar",value:"valor",editing:"editar",
   roleLead:"Una persona con el rol",can:"puede ejecutar",from:"desde la etapa",to:"hasta la etapa",step:"nombra esta acción",stage:"siguiente etapa",
+  assign:"Asignar el rol",duty:"a",inApp:"en",person:"Elige una persona y un rol.",
   independent:"solo si no creó ni modificó el registro por última vez",assigned:"según las reglas de la aplicación",
   incomplete:"Completa la frase: elige cada campo, operador, valor y acción necesarios, o quita la condición incompleta.",
   invalid:"Elige Editar o una acción del flujo. Un registro nuevo todavía no tiene creador ni último editor.",
@@ -72,6 +75,7 @@ const arabic: Wording = {
   when:"فقط عندما",and:"و",or:"أو",positive:"نعم",negative:"لا",
   condition:"إضافة شرط",guard:"فقط عندما",remove:"إزالة",value:"قيمة",editing:"التعديل",
   roleLead:"يحقّ للدور",can:"تنفيذ",from:"من المرحلة",to:"إلى المرحلة",step:"سمّ هذا الإجراء",stage:"المرحلة التالية",
+  assign:"إسناد واجب",duty:"إلى",inApp:"في",person:"اختر شخصًا وواجبًا.",
   independent:"بشرط ألا يكون منفّذ الإجراء منشئ السجل أو آخر من عدّله",assigned:"وفقًا لقواعد التطبيق",
   incomplete:"أكمل العبارة: اختر كل حقل وعامل وقيمة وإجراء مطلوب، أو أزل الشرط غير المكتمل.",
   invalid:"اختر التعديل أو إجراءً في سير العمل. لا يملك السجل الجديد منشئًا أو محررًا سابقًا.",
@@ -258,6 +262,23 @@ export function studioIntent(section: string, locale: string, title: string, ter
       append(clauses,t.condition)
     }
     for (const key of ["label","key"]) if (source.has(key)) visible.set(key,field(key))
+  } else if (section === "people" && source.has("user") && source.has("role")) {
+    const user = field("user")
+    const role = field("role")
+    const users = user.options.filter(item => item.id)
+    const duties = role.options.filter(item => item.id)
+    const list = source.has("members") && get("members").trim() !== ""
+    if (!list) visible.set("user",user)
+    visible.set("role",{...role,options:duties.map(item=>option(item.id,localized("role/"+item.id,item.label)))})
+    if ((!list && !users.some(item=>item.id===get("user"))) || !duties.some(item=>item.id===get("role"))) warn(t.person)
+    say(t.assign)
+    choose("role",role.options.filter(item=>item.id).map(item=>option(item.id,localized("role/"+item.id,item.label))))
+    say(t.duty)
+    if (list) say({en:"the people listed below",fr:"la liste ci-dessous",es:"las personas de la lista",ar:"الأشخاص في القائمة أدناه"}[language])
+    else choose("user",users,{en:"choose a person",fr:"choisir une personne",es:"elegir una persona",ar:"اختر شخصًا"}[language])
+    say(t.inApp)
+    say(title)
+    if (source.has("members")) visible.set("members",field("members"))
   } else if (section === "workflow" && source.has("role")) {
     const requiredGuards = guards.filter(f => f.value)
     requiredGuards.forEach((guard,index) => {

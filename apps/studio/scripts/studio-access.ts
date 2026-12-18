@@ -253,9 +253,8 @@ export function people(f: Form, ctx: Active) {
   const grants = project.assignments.filter(grant => grant.app === app.id)
   const roles = rolesOf(app).map(option)
   const peopleOptions = members.map(person => choice(person.id,`${person.name} · ${person.id}`))
-  const existingIndex = /^\d+$/.test(requested) ? Number(requested) : requestedUser
-    ? grants.findIndex(grant => grant.user === requestedUser) : -1
-  const key = f.list("People","Direct grants apply to one person in this app. Workspace groups provide inherited duties across apps.","Direct assignments",[
+  const userIndex = requestedUser ? grants.findIndex(grant => grant.user === requestedUser) : -1
+  f.list("People","Direct grants apply to one person in this app. Workspace groups provide inherited duties across apps.","Direct assignments",[
     ...grants.map((grant,index) => {
       const member = members.find(person => person.id === grant.user)
       const role = roles.find(item => item.id === grant.role)
@@ -263,7 +262,8 @@ export function people(f: Form, ctx: Active) {
     }),
     ...(editor.assign ? [entry("+","+ Assign people")] : []),
   ],editor.assign ? "+" : "")
-  const current = grants.find((_,index) => String(index) === (existingIndex >= 0 ? String(existingIndex) : key))
+  if (requestedUser && members.some(m => m.id === requestedUser)) f.panel.item = userIndex >= 0 ? String(userIndex) : requested
+  const current = grants.find((_,index) => String(index) === f.panel.item)
   f.heading(current ? "Change direct assignment" : "Assign a direct duty",`${app.title} · ${app.space} · this direct grant applies to this app only and stays in the draft until publication.`)
   const inspectedUser = current?.user ?? requestedUser
   if (inspectedUser) {
@@ -279,14 +279,13 @@ export function people(f: Form, ctx: Active) {
   if (!editor.assign) return f.note("Access management permission required.")
   if (!roles.length || !peopleOptions.length) return f.note("Set up at least one app duty and enroll a workspace member first.")
   const next = roles.find(role => !grants.some(grant => grant.role === role.id)) ?? roles[0]!
-  const candidate = peopleOptions.find(person => !grants.some(grant => grant.user === person.id))
   const preselected = requestedUser && members.some(person => person.id === requestedUser) ? requestedUser : undefined
-  f.select("user","Person",peopleOptions,current?.user ?? preselected ?? candidate?.id)
+  f.select("user","Person",[choice("","Choose a person"),...peopleOptions],current?.user ?? preselected ?? "")
   f.select("role","Duty",roles,current?.role ?? next.id)
-  if (!current) f.field("members","Also assign multiple people","",[],"Optional. Enter one exact workspace member name per line; use identity IDs when names repeat.",true)
+  if (!current) f.field("members","Assign a list instead","",[],"Optional. When you enter a list, only the listed people receive the duty. Enter one exact member name or identity ID per line.",true)
   f.action("save",current ? "Save assignment" : "Assign duty",values => {
     assertCanAssign(ctx)
-    const chosen = values.members ? membersFrom(values.members,members) : [members.find(person => person.id === values.user)!]
+    const chosen = values.members?.trim() ? membersFrom(values.members,members) : [members.find(person => person.id === values.user)!]
     if (chosen.some(person => !person)) throw Error("Choose a workspace member.")
     const nextRole = values.role
     if (!roles.some(role => role.id === nextRole)) throw Error("Choose a duty defined for this app.")
@@ -295,8 +294,9 @@ export function people(f: Form, ctx: Active) {
     const oldSources = current ? inheritedSources(current.user,current.role) : []
     if (current && oldSources.length && (chosen[0]!.id !== current.user || nextRole !== current.role))
       throw Error(`This assignment is also granted by ${oldSources.map(group => group.label).join(", ")}. Change that group first to revoke its access.`)
-    if (inheritedSources(chosen[0]!.id,nextRole).length && (!current || chosen[0]!.id !== current.user || nextRole !== current.role))
-      throw Error(`${chosen[0]!.name} already receives this duty through a group. Manage it in Groups instead of adding a duplicate direct assignment.`)
+    for (const person of chosen) if (inheritedSources(person.id,nextRole).length &&
+        (!current || person.id !== current.user || nextRole !== current.role))
+      throw Error(`${person.name} already receives this duty through a group. Manage it in Groups instead of adding a duplicate direct assignment.`)
     const assignments = project.assignments.slice()
     if (current) {
       const index = assignments.indexOf(current)

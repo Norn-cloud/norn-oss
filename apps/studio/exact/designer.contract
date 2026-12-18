@@ -4,7 +4,7 @@ use StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress,
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph from "./flow.contract"
 use EvidenceMap, ReviewSource, ReviewReading, ReviewReadings, ReviewSearch from "./review.contract"
-use AccessMatrix, AccessMatrixView from "./permissions.contract"
+use AccessMatrix, AccessMatrixView, DirectDuties from "./permissions.contract"
 
 shape StudioTool
   id: string
@@ -114,9 +114,9 @@ component Designer
   derive busy = pending(answer)
   derive values = edited.length > 0 ? edited : panel.fields
   derive title = match first(panel.apps.filter(a => a.id == panel.app)) { case some(a) => a.label, case none => org }
-  derive hasIntent = panel.section == "rules" or panel.section == "views" or (panel.section == "workflow" and panel.fields.filter(f => f.key == "role").length > 0)
+  derive hasIntent = (panel.section == "people" and panel.fields.filter(f => f.key == "user").length > 0 and panel.fields.filter(f => f.key == "role").length > 0) or panel.section == "rules" or panel.section == "views" or (panel.section == "workflow" and panel.fields.filter(f => f.key == "role").length > 0)
   resource sentence = studioIntent(panel.section, locale, title, panel.terms, values, panel.vocabulary) when current(panel) and hasIntent as shape StudioIntent else empty()
-  derive displayed = hasIntent ? sentence.fields : values
+  derive displayed = panel.section == "grants" ? [] : hasIntent ? sentence.fields : values
   derive amountRule = panel.section == "rules" and panel.terms.filter(t => t.kind == "money").length > 0
   derive separate = panel.section == "rules" and values.filter(v => v.key == "kind" and v.value.startsWith("different_")).length > 0
   derive actions = hasIntent ? panel.controls.filter(c => c.id != "check") : panel.controls
@@ -270,7 +270,10 @@ component Designer
               else if panel.samples.length > 0 and edited.length == 0
                 MappingReview(samples=panel.samples, fresh=false)
               for matrix in panel.matrices key=matrix.title
-                AccessMatrixView(matrix=matrix, pick=pickItem, compact=compact)
+                if panel.section == "grants"
+                  DirectDuties(matrix=matrix, original=panel.fields, inputs=values, compact=compact, busy=busy, changeValue=changeValue)
+                else
+                  AccessMatrixView(matrix=matrix, pick=pickItem, compact=compact)
               row gap=28 align-items="flex-start" min-width=0
                 @media (max-width: 999px)
                   gap=16
@@ -288,7 +291,7 @@ component Designer
                       case none
                         for graph in panel.graphs key=graph.title
                           FlowCanvas(graph=graph, pick=pickItem, compact=compact, screenWidth=screenWidth, screenHeight=screenHeight)
-                else
+                else if panel.section != "grants"
                   column width="32%" gap=6 min-width=0
                     @media (max-width: 719px)
                       width="100%" max-height=230 overflow="auto"

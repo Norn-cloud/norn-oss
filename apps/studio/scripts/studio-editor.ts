@@ -6,6 +6,7 @@ import type { StudioStore } from "./studio-store.ts"
 import { entry, form, choice, type Context, type Form } from "./studio-form.ts"
 import { modelFields, modelWorkflow } from "./studio-model.ts"
 import { groups } from "./studio-groups.ts"
+import { dutyGrid } from "./studio-duty-grid.ts"
 import { modelRoles, people, accessMatrix } from "./studio-access.ts"
 import { templateRules } from "./studio-template-rules.ts"
 import { templateWorkflow } from "./studio-template-flow.ts"
@@ -180,6 +181,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     tool("workflow","Workflow",records ? app.model.steps.length : undefined)
     tool("roles","Duties",rolesOf(app).length)
     tool("people","People",effectiveAssignments(project).filter(g => g.app === app.id).length)
+    if (editor.assign) tool("grants","Assign duties")
     tool("groups","Groups",project.groups?.length ?? 0)
     if (records) tool("scenarios","Scenarios",app.scenario?.length ?? 0)
     tool("source","Definitions")
@@ -201,7 +203,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
   else if (app && section !== "apps") {
-    const forms = {page,surfaces,feeds,blocks,views,vocabulary,scenarios,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,source:definitions}
+    const forms = {page,surfaces,feeds,blocks,views,vocabulary,scenarios,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,grants:dutyGrid,source:definitions}
     const show = forms[section as keyof typeof forms]
     const selected = {...ctx,app}
     if (section === "data") data(f,selected,test.import)

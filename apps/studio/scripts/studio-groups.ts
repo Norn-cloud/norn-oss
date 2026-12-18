@@ -9,6 +9,7 @@ const groupList = (ctx: Active) => ctx.project.groups ?? []
 const groupKey = (label: string, key: string) => key || keyFor(label)
 const pairId = (app: string, role: string) => JSON.stringify([app,role])
 const splitPair = (id: string) => {
+  if (!id) throw Error("Choose an app duty.")
   const parsed: unknown = JSON.parse(id)
   if (!Array.isArray(parsed) || parsed.length !== 2 || parsed.some(part => typeof part !== "string")) throw Error("Choose an app duty.")
   return { app:parsed[0] as string,role:parsed[1] as string }
@@ -97,8 +98,7 @@ export function groups(f: Form, ctx: Active) {
   if (memberOptions.length) {
     const addOptions = memberOptions.filter(person => !group.members.includes(person.id))
     const addCandidate = addOptions[0]
-    const selectedMember = addOptions[0]?.id
-    if (addOptions.length) f.select("member","Add a person",addOptions,selectedMember,"Search the workspace directory. Already added people are omitted.")
+    if (addOptions.length) f.select("member","Add a person",[choice("","Choose a person"),...addOptions],"","Search the workspace directory. Already added people are omitted.")
     if (group.members.length < 512 && addOptions.length) f.action("add-member","Add person",values => {
       assertCanAssign(ctx)
       const selected = people.find(person => person.id === values.member)
@@ -122,7 +122,7 @@ export function groups(f: Form, ctx: Active) {
   const dutyOptions = allDutyOptions.filter(option => !group.duties.some(duty => pairId(duty.app,duty.role) === option.id))
   const removeDutyOptions = allDutyOptions.filter(option => group.duties.some(duty => pairId(duty.app,duty.role) === option.id))
   if (allDutyOptions.length) {
-    if (dutyOptions.length) f.select("duty","Add an app duty",dutyOptions,dutyOptions[0]!.id,"This duty will apply to every group member. Existing duties are omitted.")
+    if (dutyOptions.length) f.select("duty","Add an app duty",[choice("","Choose an app duty"),...dutyOptions],"","This duty will apply to every group member. Existing duties are omitted.")
     if (group.duties.length < 128 && dutyOptions.length) f.action("add-duty","Add duty to group",values => {
       assertCanAssign(ctx)
       const selected = splitPair(values.duty)
@@ -151,7 +151,7 @@ export function groups(f: Form, ctx: Active) {
     .map(person => choice(JSON.stringify(["member",person.id]),`Person · ${person.label}`))
   const dutyRemovals = removeDutyOptions.map(option => choice(JSON.stringify(["duty",option.id]),`Duty · ${option.label}`))
   const removalOptions = [...memberRemovals,...dutyRemovals,choice(JSON.stringify(["group"]),`Group · Delete ${group.label} and its grants`)]
-  f.select("removeTarget","Remove one group source",removalOptions,removalOptions[0]!.id,
+  f.select("removeTarget","Remove one group source",[choice("","Choose a source to remove"),...removalOptions],"",
     "Removing a person revokes their group duties. Removing a duty changes access for every member. Other grant sources stay active.")
   f.action("remove","Remove selected source",values => {
     assertCanAssign(ctx)

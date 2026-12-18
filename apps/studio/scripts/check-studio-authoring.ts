@@ -137,8 +137,18 @@ async function setup(host: Host) {
   ] as const) {
     if (kind !== "records") await alex.run("apps","+" + kind,"create",{title})
     const app = kind === "records" ? "expenses" : kind
-    await alex.run("people","+","save",{user:"sam",role:roles[0]},app)
-    await alex.run("people","+","save",{user:"kim",role:roles[1]},app)
+    const choices = {[JSON.stringify(["sam",roles[0]])]:"yes",[JSON.stringify(["kim",roles[1]])]:"yes"}
+    const grid = await alex.get("grants","@",app)
+    assert.equal(grid.matrices[0]?.rows.length,members.length)
+    const preview = await alex.submit(grid,"run",choices)
+    assert.equal(preview.lines.filter(line=>line.startsWith("Grant · ")).length,2)
+    assert.equal((await alex.get("grants","@",app)).fields.filter(field=>field.value==="yes").length,0)
+    await alex.submit(grid,"save",choices)
+    assert.equal((await alex.get("grants","@",app)).fields.filter(field=>field.value==="yes").length,2)
+    const selected = await alex.get("people","user:kim",app)
+    assert.equal(selected.item,"1")
+    assert.equal(selected.fields.find(field=>field.key==="user")?.value,"kim")
+    await alex.submit(selected,"save")
   }
   await alex.run("surfaces","+","save",{
     id:"expense-review",title:"Expense review",space:"Finance review",accent:"violet",icon:"checkmark",size:"8",
@@ -160,6 +170,11 @@ async function setup(host: Host) {
   await alex.run("groups","+","save",{key:"backups",label:"Relief reviewers"})
   await alex.run("groups","backups","add-member",{member:"pat"})
   await alex.run("groups","backups","add-duty",{duty:JSON.stringify(["expenses","reviewer"])})
+  await assert.rejects(alex.run("groups","backups","remove"),/Choose a group source/)
+  const inheritedKey = JSON.stringify(["pat","reviewer"])
+  const inherited = await alex.get("grants","@")
+  assert.equal(inherited.fields.find(field=>field.key===inheritedKey)?.options.length,1)
+  await assert.rejects(alex.submit(inherited,"save",{[inheritedKey]:"yes"}),/Check the value/)
   const probe = await alex.run("data","?","run",{csv,testAs:"sam"})
   assert.match(probe.message,/1 accepted · 1 held/)
   assert.match(probe.lines.join(),/Use a positive amount/)

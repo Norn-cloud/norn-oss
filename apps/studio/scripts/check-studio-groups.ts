@@ -77,6 +77,13 @@ assert(dutyOptions.panel.fields.find(field => field.key === "removeTarget")!.opt
 
 const removeMember = form(panel(app.id,"groups",created.key))
 groups(removeMember,ctx)
+for (const command of ["remove","add-member","add-duty"]) {
+  const prior = JSON.stringify(blueprint)
+  let refused = false
+  try { await removeMember.submit({command,digest:"",values:removeMember.panel.fields.map(field=>field.value)}) }
+  catch (error) { refused = error instanceof Error && /Choose/.test(error.message) }
+  assert(refused && JSON.stringify(blueprint)===prior,"changes require an explicit choice of person, duty or group source")
+}
 const currentLabel = blueprint.groups!.find(group => group.key === created.key)!.label
 const removeValues = removeMember.panel.fields.map(field => field.key === "label" ? currentLabel : field.key === "removeTarget" ? JSON.stringify(["member","u3"]) : field.value)
 const removed = await removeMember.submit({command:"remove",digest:"",values:removeValues})

@@ -21,6 +21,7 @@ const ctx: Active = {dir:"/tmp",project,people:peopleDirectory,editor:{id:"u1",p
 
 const add = form(panel(app.id,"people","+"))
 people(add,ctx)
+assert(add.panel.fields.find(field=>field.key==="user")?.value === "","adding a duty defaults to no person")
 let ambiguous = false
 try {
   await add.submit({command:"save",digest:"",values:["u1","reviewer","Rae Kim\nSam Lee"]})
@@ -59,6 +60,19 @@ catch (error) { inheritedDuplicate = error instanceof Error && error.message.inc
 assert(inheritedDuplicate && inheritedProject.assignments.filter(grant => grant.user === "u3").length === 0,
   "adding a duplicate direct grant is refused while the group remains its source")
 
+const inheritedBatch = form(panel(app.id,"people","+"))
+people(inheritedBatch,inheritedCtx)
+let batchRefused = false
+try { await inheritedBatch.submit({command:"save",digest:"",values:["u1","reviewer","u1\nu3"]}) }
+catch (error) { batchRefused = error instanceof Error && error.message.includes("already receives this duty through a group") }
+assert(batchRefused && inheritedProject.assignments.length===2,"an inherited duty anywhere in a bulk assignment rejects the entire change")
+const matrixEdit = form(panel(app.id,"people","user:u2"))
+people(matrixEdit,ctx)
+assert(matrixEdit.panel.item==="1","the matrix points to the exact direct grant when saving")
+const reopened = form(panel(app.id,"people",matrixEdit.panel.item))
+people(reopened,ctx)
+assert(JSON.stringify(reopened.panel.fields)===JSON.stringify(matrixEdit.panel.fields),"the submitted fields match the assignment selected from the matrix")
+assert(duplicateDirect.panel.item === "user:u3","the group-only person remains selected for a new direct assignment")
 const roleForm = form(panel(app.id,"roles","editor"))
 modelRoles(roleForm,ctx)
 await roleForm.submit({command:"save",digest:"",values:["Content editor","yes","yes"]})
