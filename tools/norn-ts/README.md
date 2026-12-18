@@ -41,6 +41,14 @@ the original JSON number tokens. Custom transports that parse JSON before
 the SDK sees it must provide these values as decimal strings. The decoder
 refuses a JavaScript number once the original digits are unavailable.
 
+Action outputs and review proposals have no generated row decoder. The
+HTTP client returns numeric tokens as text when they would change on a
+JavaScript round trip or lie outside the safe integer range. Other numbers
+retain their numeric type. A custom fetch implementation should expose
+`response.text()` or return exact decimal strings in `response.json()`.
+If a successful response has already lost its digits, retry the same intent
+and idempotency key with a transport that preserves the response text.
+
 ## Mix expressions with operators
 
 Within a compiled action, `E.dec("0.00")` can appear beside a decimal property

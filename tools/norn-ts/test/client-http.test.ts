@@ -181,6 +181,22 @@ test("object reads decode exact numeric tokens only at declared decimal and quan
   assert(!decodeField(amount, 0.07).ok)
 })
 
+test("action results preserve exact numeric tokens across commit, retry, capacity and review", async () => {
+  const values = '[9007199254740993.01,-9007199254740993.01,9007199254740992,1.0000000000000001,10.01,3,true,null,"001"]'
+  const output = { ticket: { values: ["9007199254740993.01", "-9007199254740993.01", "9007199254740992", "1.0000000000000001", 10.01, 3, true, null, "001"] } }
+  const raw = '{"ok":true,"receiptHash":"same","output":{"ticket":{"values":' + values + '}}}'
+  const fetch: FetchLike = () => Effect.runPromise(Effect.sync(() => new Response(raw)))
+  const transport = createHttpTransport({ baseUrl: "https://host.test", orgId: "o", environmentId: "e", fetch })
+  const options = { idempotencyKey: "key" }
+  const expected = { ok: true, status: "accepted", output, receiptHash: "same" }
+  assert.deepEqual(await transport.submit("sample.issue", {}, options), expected)
+  assert.deepEqual(await transport.submit("sample.issue", {}, options), expected)
+  assert.deepEqual(await transport.applyCapacity?.("sample.issue", {}, options, { viewId: "slots", goal: {}, certificateId: "pin", index: 0 }), expected)
+  assert.deepEqual(await transport.review?.("sample.issue", {}), { ok: true, output, receiptHash: "same" })
+  const lost = await host([[200, JSON.parse(raw)]]).transport.submit("sample.issue", {}, options)
+  assert(!lost.ok && lost.refusal.code === "norn.submit.unknown")
+})
+
 test("preflight requires affirmative scoped evidence and binds the checked input", async () => {
   const { sent, client } = host([
     [403, { ok: false, refusal: { code: "authz.denied", category: "permission" } }],

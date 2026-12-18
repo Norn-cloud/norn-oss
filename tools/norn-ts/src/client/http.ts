@@ -1,7 +1,7 @@
 import { Data, Effect, Result } from "effect"
 import type { Refusal, SubmitOptions, SubmitResult } from "../v2/hooks.ts"
 import type { CapabilityToken } from "./local-cell.ts"
-import { clientRefusal, decodePending, decodeRefusal, field, isRecord, parseReadJson } from "./wire.ts"
+import { actionReply, clientRefusal, decodePending, decodeRefusal, field, isRecord, parseReadJson } from "./wire.ts"
 
 export type CapacitySelection = {
   readonly recoverOnly?: boolean
@@ -102,16 +102,23 @@ export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "envi
   )), extra => json ? { accept: "application/json", "content-type": "application/json", ...extra } : { accept: "application/json", ...extra })
   const body = (response: Awaited<ReturnType<FetchLike>>) =>
     Effect.catch(Effect.tryPromise(() => response.json()), () => Effect.succeed(null))
+  const exactBody = (response: Awaited<ReturnType<FetchLike>>) => {
+    const text = response.text?.bind(response)
+    return response.status === 200 && text !== undefined
+      ? Effect.catch(Effect.flatMap(Effect.tryPromise(text), source => Effect.try(() => parseReadJson(source))), () => Effect.succeed(null))
+      : body(response)
+  }
+  const actionBody = (response: Awaited<ReturnType<FetchLike>>) =>
+    response.status === 200
+      ? Effect.catch(Effect.flatMap(exactBody(response), raw => Effect.try(() => actionReply(raw))), () => Effect.succeed(null))
+      : body(response)
   const read = (target: string) => Effect.runPromise(Effect.gen(function* () {
     const requestHeaders = yield* Effect.catch(headers(false), error => Effect.die(error.cause))
     const response = yield* Effect.tryPromise({
       try: () => fetcher(target, { method: "GET", headers: requestHeaders }),
       catch: error => new NornRequestError(unreachable(error)),
     })
-    const text = response.text?.bind(response)
-    const raw = yield* (response.status === 200 && text !== undefined
-      ? Effect.catch(Effect.flatMap(Effect.tryPromise(text), source => Effect.try(() => parseReadJson(source))), () => Effect.succeed(null))
-      : body(response))
+    const raw = yield* exactBody(response)
     if (response.status !== 200) return yield* new NornRequestError(decodeRefusal(raw))
     return raw
   }))
@@ -132,7 +139,7 @@ export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "envi
       const unknown = clientRefusal("norn.submit.unknown", "Check the outcome or retry the same intent.", "internal", true)
       if (Result.isFailure(sent)) return { ok: false, status: "refused", refusal: unknown }
       const response = sent.success
-      const raw = yield* body(response)
+      const raw = yield* actionBody(response)
       if (response.status === 200 && field(raw, "ok") !== false) {
         const receiptHash = field(raw, "receiptHash")
         const output = field(raw, "output")
@@ -178,7 +185,7 @@ export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "envi
       const response = yield* Effect.tryPromise(() => fetcher(url(`/v2/actions/${segment(actionId)}/${verb}`), {
         method: "POST", headers: requestHeaders, body: JSON.stringify(request),
       }))
-      const raw = yield* body(response)
+      const raw = yield* actionBody(response)
       return response.status === 200 ? raw : { ok: false, refusal: field(raw, "refusal") ?? raw }
     })),
     preflight: (actionId, request) => Effect.runPromise(Effect.gen(function* () {

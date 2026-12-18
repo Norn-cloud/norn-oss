@@ -236,7 +236,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | --- | --- | --- |
 | [`ActionCaller`](src/client/index.ts#L249) | Interface | Required fields: `ids`, `input`, `refusals`, `consumption`, `requiredConfirmation`, `refusalCodes`, `encode`, `refused`. Optional fields: `reviewSubject`. |
 | [`ActionMeta`](src/client/index.ts#L242) | Interface | Optional fields: `reviewSubject`, `consumption`, `requiredConfirmation`. |
-| [`ActionReceipt`](src/client/wire.ts#L115) | Interface | Required fields: `outcome`, `objectType`, `objectId`, `version`, `receiptHash`, `commitSeq`, `recordedAtMs`. |
+| [`ActionReceipt`](src/client/wire.ts#L131) | Interface | Required fields: `outcome`, `objectType`, `objectId`, `version`, `receiptHash`, `commitSeq`, `recordedAtMs`. |
 | [`CalendarDate`](src/v2/brand.ts#L17) | TypeAlias | `` { readonly [dateBrand]: true } `` |
 | [`CapabilityToken`](src/client/local-cell.ts#L13) | Interface | Required fields: `claims`, `signature`. |
 | [`CapacityDecisionPanelOptions`](src/client/decision-panel.ts#L7) | TypeAlias | — |
@@ -252,7 +252,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`Decoded`](src/client/index.ts#L35) | TypeAlias | `` { readonly ok: true; readonly value: V } \| { readonly ok: false; readonly pointer: string; readonly expected: string } `` |
 | [`EncryptedHistoryRecord`](src/client/forecast-history.ts#L50) | Interface | Required fields: `namespace`, `id`, `sequence`, `iv`, `ciphertext`. |
 | [`EncryptedIndexedDbForecastHistory`](src/client/forecast-history.ts#L263) | Class | — |
-| [`EnvelopePage`](src/client/wire.ts#L195) | Interface | Required fields: `records`, `next`, `total`, `quarantineCount`. |
+| [`EnvelopePage`](src/client/wire.ts#L211) | Interface | Required fields: `records`, `next`, `total`, `quarantineCount`. |
 | [`Explanation`](src/client/local-cell.ts#L40) | Interface | Required fields: `code`, `category`, `summary`, `fix`, `law`, `subject`, `retryable`. |
 | [`FetchLike`](src/client/http.ts#L14) | TypeAlias | — |
 | [`FieldSchema`](src/client/index.ts#L37) | TypeAlias | `` CoreTypeJson \| { readonly kind: "link" \| "links"; readonly target: string } `` |
@@ -285,7 +285,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`NornRequestError`](src/client/http.ts#L56) | Class | — |
 | [`NornTransport`](src/client/http.ts#L28) | Interface | Required fields: `preflight`, `submit`, `load`. Optional fields: `applyCapacity`, `decision`, `watchView`, `watch`, `review`, `authorize`, `query`, `queryView`. |
 | [`ObjectDecoder`](src/client/index.ts#L203) | Interface | Required fields: `objectType`, `fields`, `markings`, `decode`. |
-| [`ObjectEnvelope`](src/client/wire.ts#L146) | Interface | Required fields: `objectType`, `id`, `version`, `values`, `withheld`, `withheldProperties`, `maskedFields`. |
+| [`ObjectEnvelope`](src/client/wire.ts#L162) | Interface | Required fields: `objectType`, `id`, `version`, `values`, `withheld`, `withheldProperties`, `maskedFields`. |
 | [`ObjectId`](src/v2/brand.ts#L11) | TypeAlias | `` string & { readonly [objectIdBrand]: T } `` |
 | [`ObjectIdCodec`](src/client/index.ts#L45) | Interface | Required fields: `objectType`, `parse`. |
 | [`ObjectPage`](src/client/index.ts#L367) | Interface | Required fields: `items`, `next`, `total`, `quarantineCount`. |
@@ -293,7 +293,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ObjectState`](src/client/index.ts#L321) | TypeAlias | — |
 | [`PendingDecision`](src/v2/hooks.ts#L99) | Interface | Required fields: `id`, `expiresAtMs`. |
 | [`PreparedIntent`](src/client/index.ts#L386) | Interface | Required fields: `intentId`, `actionId`, `idempotencyKey`, `body`. |
-| [`QueryTotal`](src/client/wire.ts#L189) | Interface | Required fields: `count`, `approximate`. |
+| [`QueryTotal`](src/client/wire.ts#L205) | Interface | Required fields: `count`, `approximate`. |
 | [`RealizedOutcome`](src/client/forecast-history.ts#L31) | Interface | Required fields: `id`, `forecastId`, `targetAt`, `recordedAt`, `value`. Optional fields: `supersedes`. |
 | [`Refusal`](src/v2/hooks.ts#L25) | Interface | Required fields: `format`, `retryable`, `reason`, `code`, `category`, `message`, `explanation`. Optional fields: `diagnostics`, `decidedAt`, `incidentId`, `restatement`, `restatementSha256`. |
 | [`RequiredConfirmation`](src/client/index.ts#L239) | TypeAlias | `` "none" \| "click" \| "typed" `` |
@@ -311,17 +311,17 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`actionCaller`](src/client/index.ts#L261) | Variable | — |
 | [`appendForecastHistory`](src/client/forecast-history.ts#L164) | Function | `` ReadonlyArray<ForecastHistoryEvent> `` |
 | [`capacitySchedules`](src/client/decision.ts#L32) | Function | `` ReadonlyArray<ReadonlyArray<number>> `` |
-| [`clientRefusal`](src/client/wire.ts#L63) | Variable | — |
+| [`clientRefusal`](src/client/wire.ts#L79) | Variable | — |
 | [`confirmedFacts`](src/client/review.ts#L50) | Function | — |
 | [`createHttpTransport`](src/client/http.ts#L79) | Function | `` NornTransport `` |
 | [`createNornClient`](src/client/index.ts#L482) | Function | `` NornClient `` |
-| [`decodeEnvelope`](src/client/wire.ts#L169) | Function | `` ObjectEnvelope \| null `` |
+| [`decodeEnvelope`](src/client/wire.ts#L185) | Function | `` ObjectEnvelope \| null `` |
 | [`decodeField`](src/client/index.ts#L86) | Function | `` Decoded<unknown> `` |
-| [`decodePage`](src/client/wire.ts#L202) | Function | `` EnvelopePage \| null `` |
-| [`decodePending`](src/client/wire.ts#L139) | Function | `` PendingDecision \| null `` |
-| [`decodeReceipt`](src/client/wire.ts#L131) | Function | `` ActionReceipt \| null `` |
+| [`decodePage`](src/client/wire.ts#L218) | Function | `` EnvelopePage \| null `` |
+| [`decodePending`](src/client/wire.ts#L155) | Function | `` PendingDecision \| null `` |
+| [`decodeReceipt`](src/client/wire.ts#L147) | Function | `` ActionReceipt \| null `` |
 | [`decodeRecord`](src/client/index.ts#L139) | Function | `` Decoded<unknown> `` |
-| [`decodeRefusal`](src/client/wire.ts#L95) | Function | `` Refusal `` |
+| [`decodeRefusal`](src/client/wire.ts#L111) | Function | `` Refusal `` |
 | [`evaluateForecastHistory`](src/client/forecast-history.ts#L196) | Function | `` ForecastHistoryReport `` |
 | [`historyFor`](src/client/review.ts#L46) | Function | `` readonly ReviewedClaim[] `` |
 | [`hostedTransport`](src/client/index.ts#L300) | Function | `` NornTransport `` |
