@@ -32,7 +32,7 @@ export type ViewColumn<D> =
   | ((row: ObjectView<D>) => unknown)
   | Aggregate<"count", never>
   | Aggregate<"sum", KeysOf<D, number | Decimal>>
-  | Aggregate<"min" | "max", KeysOf<D, Scalar>>
+  | Aggregate<"min" | "max", KeysOf<D, Scalar | null>>
 
 /** Required fields: `column`. Optional fields: `direction`. */
 export interface OrderKey<C extends string = string> {
@@ -70,7 +70,7 @@ export const view = <
     readonly id: Id
     readonly from: D
     readonly where?: (row: ObjectView<D>) => Operand<boolean>
-    readonly groupBy?: ReadonlyArray<KeysOf<D, Scalar>>
+    readonly groupBy?: ReadonlyArray<KeysOf<D, Scalar | null>>
     readonly select: S
     readonly orderBy?: ReadonlyArray<OrderKey<keyof S & string>>
     readonly limit?: ViewLimit

@@ -107,6 +107,22 @@ pub fn canonical_timestamp(value: &str) -> Result<String, TemporalError> {
     if !(0..=9_999).contains(&utc.year()) {
         return Err(TemporalError::InvalidTimestamp);
     }
+    Ok(format_utc(utc))
+}
+
+#[must_use]
+pub fn canonical_instant_nanos(nanos: i128) -> Option<String> {
+    if !(INSTANT_MIN_NANOS..=INSTANT_MAX_NANOS).contains(&nanos) {
+        return None;
+    }
+    let elapsed = jiff::SignedDuration::try_from_nanos_i128(nanos)?;
+    let utc = JiffDateTime::constant(1970, 1, 1, 0, 0, 0, 0)
+        .checked_add(elapsed)
+        .ok()?;
+    Some(format_utc(utc))
+}
+
+fn format_utc(utc: JiffDateTime) -> String {
     let nanos = utc.subsec_nanosecond();
     let fraction = if nanos == 0 {
         String::new()
@@ -117,7 +133,7 @@ pub fn canonical_timestamp(value: &str) -> Result<String, TemporalError> {
     } else {
         format!(".{nanos:09}")
     };
-    Ok(format!(
+    format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}Z",
         utc.year(),
         utc.month(),
@@ -125,7 +141,7 @@ pub fn canonical_timestamp(value: &str) -> Result<String, TemporalError> {
         utc.hour(),
         utc.minute(),
         utc.second()
-    ))
+    )
 }
 
 pub fn timestamp_ordering_key(value: &str) -> Result<(i64, u32), TemporalError> {
