@@ -6,16 +6,18 @@ import { eligible, resolver, scopedReader, sha, type Observation } from "./adapt
 import { retain } from "./adapter/review.ts"
 import { suggest, weekends, type Inference } from "./adapter/decide.ts"
 import { submitRequest } from "./requests.ts"
-import { mediaSample } from "./media-samples.ts"
+import { mail, previewBoxes, folder, requester } from "./display.ts"
+import { mediaSample, type Media } from "./media-samples.ts"
 
 const samples = [
+  ["mail", mail.subject, "Email", mail.body],
   ["transfer", "Site expenses", "Message", "I sent Ahmed 5k for site expenses."],
   ["leave", "Weekend leave", "People", "I want to take time off next weekend."],
   ["help", "Sign-in incident", "Support", "All customers are locked out and cannot sign in."],
 ] as const
 const files = { pdf: "Expense receipt", image: "Payment image", audio: "Voice note", video: "Screen recording" }
-type Item = { title: string; channel: string; source: Observation; uri?: string; remote: boolean }
-type Decision = { choice: string | null; abstention?: string | null }
+type Item = { title: string; channel: string; source: Observation; uri?: string; remote: boolean; media?: Media }
+type Advice = { intent: string; priority: string; team: string; status: string }
 type Plan = Awaited<ReturnType<ReturnType<typeof scopedInbox>["inspect"]>>
 type Option = { id: string; title: string; detail: string; chip: string }
 const choices: Record<string, string> = {
@@ -35,8 +37,10 @@ function optionsFor(kind: string, plan: Plan, source: Observation): Option[] {
     return plan.options.filter(eligible).map((o) => ({
       id: o.id,
       title: o.label,
-      detail: o.hits.map((h) => source.segments[h.segment]!.text.slice(h.start, h.end)).join(" · "),
-      chip: o.hits.length + " matches",
+      detail: o.hits.some((h) => h.field === "site")
+        ? "Recipient, amount and site match."
+        : "Recipient and amount match. Check the site.",
+      chip: o.hits.length + " fields",
     }))
   if (kind === "leave" && source.segments.some((s) => /\bnext weekend\b/i.test(s.text)))
     return weekends(source.occurredOn, "Africa/Cairo", 5).map((w, i) => ({
@@ -88,7 +92,9 @@ function quotes(source: Observation, plan: Plan) {
         : s.kind === "audio"
           ? "Audio · " + (s.endMs / 1000).toFixed(1) + "s"
           : s.kind === "text"
-            ? "Original message"
+            ? source.source === "email"
+              ? "Original email"
+              : "Original message"
             : s.kind === "pdf"
               ? "Page " + s.page
               : "Image"
@@ -104,7 +110,14 @@ function quotes(source: Observation, plan: Plan) {
         quote: s.text.slice(h.start, h.end),
         span: "Characters " + (h.start + 1) + "–" + h.end,
       }))
-    return [{ id: String(segment), locator, chunks, point, highlights }]
+    const paragraphs = [{ id: "0", chunks: [] as typeof chunks }]
+    for (const chunk of chunks) {
+      chunk.text.split("\n").forEach((text, i) => {
+        if (i) paragraphs.push({ id: String(paragraphs.length), chunks: [] })
+        if (text.trim()) paragraphs.at(-1)!.chunks.push({ ...chunk, text })
+      })
+    }
+    return [{ id: String(segment), locator, paragraphs, point, highlights }]
   })
 }
 
@@ -121,7 +134,14 @@ export async function journey([request, transport, connection]: Connection, run?
   const definitions = version
   const items = new Map<string, Item>()
   const outcomes = new Map<string, { text: string; choice: string; receipt: string }>()
-  const predictions = new Map<string, { revision: string; values: Record<string, Decision> }>()
+  const predictions = new Map<string, Promise<Advice>>()
+  const token = crypto.randomUUID()
+  const sectionFor = (ref: string, source: Observation) => {
+    if (ref.startsWith("note-ops-")) return "incoming"
+    const intent = suggest(tasks, source.segments.map((s) => s.text).join(" ")).intent?.choice ?? ""
+    if (ref.startsWith("note-mine-") && intent !== "help" && intent !== "leave") return "requests"
+    return folder(ref, intent)
+  }
   const busy = new Set<string>()
   for (const t of transfers) {
     const created = await transport.submit("inbox.register", {
@@ -147,7 +167,7 @@ export async function journey([request, transport, connection]: Connection, run?
         JSON.stringify(source),
         item.remote && run ? inferenceDigest(body, tasks, uri) : null,
       ])
-      for (const target of transfers)
+      for (const target of requester(sectionFor(ref, source)) ? [] : transfers)
         db.run("INSERT INTO candidate_access VALUES (?,?,?,?,?,?,?,?)", [
           ...principal,
           ref,
@@ -159,7 +179,16 @@ export async function journey([request, transport, connection]: Connection, run?
     items.set(ref, item)
   }
   for (const [ref, title, channel, text] of samples)
-    await add(ref, { title, channel, source: { ...message(text), record: ref }, remote: true })
+    await add(ref, {
+      title,
+      channel,
+      source: {
+        ...message(text),
+        record: ref,
+        ...(ref === "mail" ? { source: "email", digest: sha(JSON.stringify(mail)) } : {}),
+      },
+      remote: true,
+    })
   function granted(ref: string) {
     return !!db
       .query(
@@ -192,9 +221,12 @@ export async function journey([request, transport, connection]: Connection, run?
     ]
     return order.flatMap((id) => {
       const item = items.get(id)
+      const section = item ? sectionFor(id, item.source) : folder(id, "")
       if (!item && Object.hasOwn(files, id))
-        return [{ id, title: files[id as keyof typeof files], channel: id.toUpperCase(), done: false }]
-      return item && granted(id) ? [{ id, title: item.title, channel: item.channel, done: outcomes.has(id) }] : []
+        return [{ id, title: files[id as keyof typeof files], channel: id.toUpperCase(), done: false, section }]
+      return item && granted(id)
+        ? [{ id, title: item.title, channel: item.channel, done: outcomes.has(id), section }]
+        : []
     })
   }
   async function detail(ref: string) {
@@ -202,43 +234,63 @@ export async function journey([request, transport, connection]: Connection, run?
     const plan = await session().inspect(ref)
     const { source } = item
     const local = suggest(tasks, source.segments.map((s) => s.text).join("\n"))
-    const live = predictions.get(ref)
-    const remote = live?.revision === plan.revision ? live.values : undefined
-    const labels = ["Intent", "Priority", "Team"]
-    const readings = ["intent", "priority", "queue"].map((key, i) => {
-      const choice = (remote ?? local)[key]?.choice
-      return { id: key, label: labels[i]!, value: choice ? choices[choice]! : "Unclear" }
+    const personal = requester(sectionFor(ref, source))
+    const lines = quotes(source, plan)
+    const hits = [...new Map(plan.options.flatMap((o) => o.hits).map((h) => [h.field, h] as const)).values()]
+    const fields = hits.map((hit) => {
+      const quote = source.segments[hit.segment]!.text.slice(hit.start, hit.end)
+      const number = quote.replaceAll(",", "").replace(/k$/i, "000")
+      const value =
+        hit.field === "amount" && /^\d+$/.test(number) && Number.isSafeInteger(Number(number))
+          ? Number(number).toLocaleString("en-US")
+          : quote
+      return {
+        id: hit.field,
+        label: hit.field === "amount" ? "Transfer amount" : hit.field === "site" ? "Site" : "Recipient",
+        quote,
+        value,
+      }
     })
+    const mediaPath = item.media ? "/source/" + token + "/" + ref : ""
     const ambiguous = (local.intent?.matches.length ?? 0) > 1
     const kind = ambiguous
       ? "unknown"
       : (local.intent?.choice ?? (plan.options.some(eligible) ? "transfer" : "unknown"))
-    const options = optionsFor(kind, plan, source).map((o) => ({
+    const wrongSpace = personal ? kind === "transfer" : kind === "leave" || kind === "help"
+    const options = (wrongSpace ? [] : optionsFor(kind, plan, source)).map((o) => ({
       ...o,
       week: kind === "leave" ? calendar(o.id) : [],
     }))
-    const prompt = !options.length
-      ? "More information needed"
-      : kind === "leave"
-        ? "Which weekend did you mean?"
-        : kind === "help"
-          ? "How urgent is this issue?"
-          : options.length === 1
-            ? "Is this the right transfer?"
-            : "Which transfer was this?"
-    const note = ambiguous
-      ? "This message contains multiple requests. Edit it to review one at a time."
+    const prompt = wrongSpace
+      ? personal
+        ? "Open Operations to match a payment"
+        : "Open My desk to send a request"
       : !options.length
-        ? kind === "leave"
-          ? "Include a weekend, for example “time off next weekend”."
-          : "No reliable match. Edit the message to add more detail."
+        ? "More information needed"
         : kind === "leave"
-          ? "Thursday, 17 December 2026 · Cairo"
+          ? "Which weekend did you mean?"
           : kind === "help"
-            ? "Choose a priority before creating the ticket."
-            : options.length > 1
-              ? "Several records match the name and amount. Choose the site to continue."
-              : "Check the matched details before staging a proposal."
+            ? "How urgent is this issue?"
+            : options.length === 1
+              ? "Is this the right transfer?"
+              : "Which transfer was this?"
+    const note = wrongSpace
+      ? "This draft stays here. Switch spaces to start a new message."
+      : ambiguous
+        ? "This message contains multiple requests. Edit it to review one at a time."
+        : !options.length
+          ? kind === "leave"
+            ? "Include a weekend, for example “time off next weekend”."
+            : personal
+              ? "Try “time off next weekend” or describe a sign-in problem."
+              : "No reliable match. Edit the message to add more detail."
+          : kind === "leave"
+            ? "Thursday, 17 December 2026 · Cairo"
+            : kind === "help"
+              ? "Confirm the impact so support can prioritize your request."
+              : options.length > 1
+                ? "Several records match the name and amount. Choose the site to continue."
+                : "Compare the fields above before proposing a match."
     const result = outcomes.get(ref)
     const hints = Object.entries(tasks.intent.choices).flatMap(([key, v]) =>
       v.phrases.map((phrase) => ({ phrase, title: choices[key]! })),
@@ -254,31 +306,45 @@ export async function journey([request, transport, connection]: Connection, run?
       channel: item.channel,
       kind,
       revision: plan.revision,
-      menu: queue(),
       prompt,
       note,
       options,
-      lines: quotes(source, plan),
-      readings,
-      canPredict: Boolean(run && item.remote && !remote),
-      live: !!remote,
+      lines,
+      personal,
+      fields,
+      hasSite: fields.some((f) => f.id === "site"),
+      mailFrom: ref === "mail" ? mail.from : "",
+      address: ref === "mail" ? mail.address : "",
+      originalPath: mediaPath,
+      preview: item.media?.page ? mediaPath + "/page" : "",
+      boxes: previewBoxes(item.media, source, hits),
       done: result?.text ?? "",
       selected: result?.choice ?? "",
       receipt: result?.receipt ?? "",
-      button: kind === "leave" ? "Submit request" : kind === "help" ? "Create ticket" : "Propose match",
+      button: kind === "leave" ? "Send leave request" : kind === "help" ? "Send support request" : "Propose match",
       evidence: source.extractor.includes("tesseract")
         ? "Text read by OCR"
         : source.extractor.includes("pocketsphinx")
           ? "Speech transcription"
           : "Direct text",
       time: source.occurredOn.slice(0, 10),
+      stamp:
+        new Date(source.occurredOn).toLocaleString("en-GB", {
+          timeZone: "Africa/Cairo",
+          day: "numeric",
+          month: "short",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        }) + " · Cairo",
     }
   }
   async function change(verb: string, ref: string, pin: string, value: string) {
     if (verb === "compose") {
       const text = value.trim()
       if (!text || text.length > 750) throw Error("Message unavailable")
-      const id = "note-" + sha(text).slice(0, 32)
+      if (ref !== "ops" && ref !== "mine") throw Error("Unavailable space")
+      const id = "note-" + ref + "-" + sha(text).slice(0, 32)
       if (items.has(id)) {
         await ensure(id)
         return id
@@ -304,12 +370,6 @@ export async function journey([request, transport, connection]: Connection, run?
       const current = await detail(ref)
       if (current.revision !== pin) throw Error("Stale")
       const item = await ensure(ref)
-      if (verb === "predict" && run && current.canPredict) {
-        const predicted = await session().predict(ref, tasks, run, item.uri)
-        if (predicted.revision !== pin) throw Error("Stale")
-        predictions.set(ref, { revision: pin, values: predicted.decisions })
-        return ref
-      }
       if (verb !== "confirm") throw Error("Unavailable")
       const option = current.options.find((o) => o.id === value)
       if (!option) throw Error("Choose an option")
@@ -321,7 +381,7 @@ export async function journey([request, transport, connection]: Connection, run?
       const inbox = session()
       const plan = await inbox.inspect(ref)
       if (plan.revision !== pin) throw Error("Stale")
-      if (current.kind === "transfer") {
+      if (current.kind === "transfer" && !current.personal) {
         const review = await inbox.review(ref, pin, value, definitions)
         if (!review.ok) throw Error("Refused")
         outcomes.set(ref, {
@@ -329,9 +389,9 @@ export async function journey([request, transport, connection]: Connection, run?
           text: option.title + " proposed for review. No transfer was changed.",
           receipt: review.receipt,
         })
-      } else if (current.kind === "help" || current.kind === "leave") {
+      } else if (current.personal && (current.kind === "help" || current.kind === "leave")) {
         const dates = weekends(item.source.occurredOn, "Africa/Cairo", 5).find((d) => d.start === value)
-        const result = await submitRequest(transport, {
+        const result = await submitRequest(connection.requester, {
           kind: current.kind,
           observation: plan.id,
           start: dates?.start ?? "",
@@ -352,5 +412,51 @@ export async function journey([request, transport, connection]: Connection, run?
       busy.delete(ref)
     }
   }
-  return { queue, detail, change, close: () => db.close() }
+  const pending = new Map<string, Promise<Advice>>()
+  function advice(ref: string, pin: string) {
+    const key = JSON.stringify([ref, pin])
+    const active = pending.get(key)
+    if (active) return active
+    const task = classifyItem(ref, pin).finally(() => pending.delete(key))
+    pending.set(key, task)
+    return task
+  }
+  async function classifyItem(ref: string, pin: string) {
+    const item = await ensure(ref)
+    const inbox = session()
+    const plan = await inbox.inspect(ref)
+    if (plan.revision !== pin) throw Error("Stale")
+    const local = suggest(tasks, item.source.segments.map((s) => s.text).join(" "))
+    const format = (values: Record<string, { choice: string | null }>, status: string) => {
+      const label = (name: string) => choices[values[name]?.choice ?? ""] ?? ""
+      return { intent: label("intent"), priority: label("priority"), team: label("queue"), status }
+    }
+    if (!item.remote || !run) return format(local, "local")
+    const key = ref + "/" + pin
+    if (!predictions.has(key)) {
+      predictions.set(
+        key,
+        inbox
+          .predict(ref, tasks, run, item.uri)
+          .then((result) => {
+            if (result.revision !== pin) throw Error("Stale")
+            return format(result.decisions, "classified")
+          })
+          .catch(() => format(local, "fallback")),
+      )
+    }
+    const result = await predictions.get(key)!
+    if ((await inbox.inspect(ref)).revision !== pin) throw Error("Stale")
+    return result
+  }
+
+  async function original(secret: string, ref: string, page: boolean) {
+    if (secret !== token || !granted(ref)) throw Error("Unavailable")
+    const { media, source } = await ensure(ref)
+    if (!media || sha(media.bytes) !== source.digest) throw Error("Unavailable")
+    await session().inspect(ref)
+    if (page && !media.page) throw Error("Unavailable")
+    return { data: page ? media.page! : media.bytes, type: page ? "image/png" : media.contentType }
+  }
+  return { queue, detail, advice, original, change, close: () => db.close() }
 }

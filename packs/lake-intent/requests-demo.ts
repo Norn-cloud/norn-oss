@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { cell } from "./cell.ts"
 import { submitRequest } from "./requests.ts"
 
-await cell(async (_request, transport) => {
+await cell(async (_request, reviewer, { requester: transport }) => {
   const args = {
     kind: "leave",
     observation: "request-demo-1",
@@ -11,6 +11,7 @@ await cell(async (_request, transport) => {
     priority: "routine",
     queue: "people",
   } as const
+  await assert.rejects(submitRequest(reviewer, args))
   const first = await submitRequest(transport, args)
   const replay = await submitRequest(transport, args)
   assert.equal(first.id, args.observation)

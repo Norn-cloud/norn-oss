@@ -33,9 +33,7 @@ function unavailable(): never {
 const fields = { "image/png": "images", "video/mp4": "videos", "audio/wav": "audio" } as const
 function attachment(uri: string) {
   if (typeof uri !== "string" || uri.length > 15 * 1024 * 1024) unavailable()
-  const mime = /^data:(image\/png|video\/mp4|audio\/wav);base64,/.exec(uri)?.[1] as
-    | keyof typeof fields
-    | undefined
+  const mime = /^data:(image\/png|video\/mp4|audio\/wav);base64,/.exec(uri)?.[1] as keyof typeof fields | undefined
   if (!mime) unavailable()
   const encoded = uri.slice(uri.indexOf(",") + 1)
   const bytes = Buffer.from(encoded, "base64")
@@ -46,6 +44,21 @@ function attachment(uri: string) {
 export function inferenceDigest(state: string, tasks: Tasks, uri?: string) {
   const part = uri === undefined ? null : attachment(uri)
   return sha(JSON.stringify(["clef-omni", tasks, state, part?.mime, part?.digest]))
+}
+
+const disclosures = new WeakMap<Database, Promise<void>>()
+
+function disclose<T>(db: Database, read: () => Promise<T>) {
+  const prior = disclosures.get(db) ?? Promise.resolve()
+  const next = prior.then(read)
+  disclosures.set(
+    db,
+    next.then(
+      () => {},
+      () => {},
+    ),
+  )
+  return next
 }
 
 export function scopedInbox(db: Database, { principal, baseUrl, bearer }: Session) {
@@ -119,7 +132,11 @@ export function scopedInbox(db: Database, { principal, baseUrl, bearer }: Sessio
     return result.value
   }
 
-  async function open(ref: string, revision?: string, attachmentDigest?: string) {
+  function open(ref: string, revision?: string, attachmentDigest?: string) {
+    return disclose(db, () => readGranted(ref, revision, attachmentDigest))
+  }
+
+  async function readGranted(ref: string, revision?: string, attachmentDigest?: string) {
     const row = grant(ref)
     const source: Observation = JSON.parse(row.source)
     const candidates = row.candidates

@@ -57,5 +57,5 @@ export const submit = Norn.action(requests, {
 
 export const policy = Norn.access(requests, {
   id: "policy",
-  grants: { reviewer: [submit] },
+  grants: { requester: [submit] },
 })

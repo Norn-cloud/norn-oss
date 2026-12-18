@@ -26,6 +26,18 @@ await cell(async (...args) => {
       const url = new URL(req.url)
       if (req.headers.get("host") !== host || url.origin !== origin) return error(403)
       if (req.method === "GET") {
+        const source = /^\/source\/([a-f0-9-]+)\/(pdf|image|audio|video)(\/page)?$/.exec(url.pathname)
+        if (source) {
+          if (req.headers.get("sec-fetch-site") !== "same-origin") return error(403)
+          try {
+            const file = await app.original(source[1]!, source[2]!, Boolean(source[3]))
+            return new Response(new Uint8Array(file.data), {
+              headers: { ...headers, "content-type": file.type, "cross-origin-resource-policy": "same-origin" },
+            })
+          } catch {
+            return error(404)
+          }
+        }
         const path = url.pathname === "/" ? "index.html" : url.pathname.slice(1)
         if (!/^(?:assets\/)?[a-zA-Z0-9_-]+\.(?:html|css|js|json|woff2|png|svg)$/.test(path)) return error(404)
         const file = Bun.file(join(web, path))
@@ -40,8 +52,9 @@ await cell(async (...args) => {
       try {
         const body = await req.json()
         if (!Array.isArray(body) || !body.every((x) => typeof x === "string")) return error(400)
-        if (url.pathname === "/queue" && body.length === 0)
-          return Response.json(app.queue(), { headers })
+        if (url.pathname === "/advice" && body.length === 2)
+          return Response.json(await app.advice(body[0]!, body[1]!), { headers })
+        if (url.pathname === "/queue" && body.length === 0) return Response.json(app.queue(), { headers })
         if (url.pathname === "/desk" && body.length === 1)
           return Response.json(await app.detail(body[0]!), { headers })
         if (url.pathname === "/change" && body.length === 4) {

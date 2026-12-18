@@ -12,7 +12,7 @@ await cell(async (...args) => {
     const [, transport] = args
     const open = await app.detail("transfer")
     const confirm = (item: typeof open, choice: string) => app.change("confirm", item.ref, item.revision, choice)
-    const compose = (text: string) => app.change("compose", "", "", text)
+    const compose = (text: string) => app.change("compose", "ops", "", text)
     assert.deepEqual(
       open.options.map((o) => o.id),
       ["east", "west"],
@@ -54,9 +54,17 @@ await cell(async (...args) => {
     const draft = await app.detail(await compose("Ahmed"))
     assert.equal(draft.options.length, 0)
     assert.equal(await compose("Ahmed"), draft.ref)
-    assert.equal(draft.canPredict, false)
+    assert.equal((await app.advice(draft.ref, draft.revision)).status, "local")
     await assert.rejects(app.change("predict", draft.ref, draft.revision, ""), /Unavailable/)
     assert.equal(calls, 0)
+    const advice = await Promise.all([app.advice(open.ref, open.revision), app.advice(open.ref, open.revision)])
+    assert.equal(calls, 1)
+    assert.equal(advice[0]!.status, "fallback")
+    assert.equal((await app.detail("mail")).options[0]?.id, "east")
+    assert.equal(leave.personal, true)
+    assert.equal(open.personal, false)
+    await assert.rejects(app.advice(open.ref, "stale"), /Stale/)
+    await assert.rejects(app.original("invalid", "pdf", false), /Unavailable/)
     const corrected = await app.detail(await compose("Sent Ahmed 5k for east site expenses"))
     assert.deepEqual(
       corrected.options.map((o) => o.id),
@@ -69,6 +77,37 @@ await cell(async (...args) => {
       0,
     )
     await assert.rejects(compose("x".repeat(751)), /Message unavailable/)
+    const personal = await app.detail(
+      await app.change("compose", "mine", "", "Sent Ahmed 5k for east site expenses"),
+    )
+    assert.notEqual(personal.ref, corrected.ref)
+    assert.equal(personal.personal, true)
+    assert.equal(personal.fields.length, 0)
+    await assert.rejects(confirm(personal, "east"), /Choose/)
+    const unclear = await app.detail(await app.change("compose", "mine", "", "Can I take a day?"))
+    assert.equal(unclear.kind, "unknown")
+    assert.equal(unclear.options.length, 0)
+    assert.equal(unclear.personal, true)
+    const misdirected = await app.detail(await compose("time off next weekend"))
+    assert.equal(misdirected.options.length, 0)
+    await assert.rejects(confirm(misdirected, "2026-12-25"), /Choose/)
+    if (process.argv.includes("--media")) {
+      for (const id of ["pdf", "image"]) {
+        const doc = await app.detail(id)
+        assert.equal(doc.fields.find((f) => f.id === "amount")?.value, "5,000")
+        assert.equal(doc.boxes.length, 3)
+        const token = doc.originalPath.split("/")[2]!
+        const [page, original] = await Promise.all([
+          app.original(token, id, true),
+          app.original(token, id, false),
+          app.advice(id, doc.revision),
+        ])
+        assert.equal(page.data.subarray(1, 4).toString(), "PNG")
+        assert.equal(original.type, id === "pdf" ? "application/pdf" : "image/png")
+        if (id === "pdf") assert.equal(original.data.subarray(0, 5).toString(), "%PDF-")
+      }
+      console.log("Concurrent preview, original and classification reads passed for PDF and image.")
+    }
     console.log(
       "Scoped selection, proposal replay, unchanged target, explicit leave, support, correction and egress denial passed.",
     )

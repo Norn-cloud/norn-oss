@@ -93,12 +93,37 @@ def read_page(ocr, image, kind, page, time=None):
             break
 
 
-def visual(ocr, kind, blob):
+def measured_page(ocr, image, kind, page, preview):
+    if not preview or page != 1:
+        yield from read_page(ocr, image, kind, page)
+        return
+    image.save(preview / "page.png")
+    from tesserocr import RIL
+
+    segments = list(read_page(ocr, image, kind, page))
+    words = []
+    it = ocr.GetIterator()
+    while it:
+        bounds = it.BoundingBox(RIL.WORD)
+        if bounds:
+            x, y, right, bottom = bounds
+            words.append(dict(
+                text=it.GetUTF8Text(RIL.WORD).strip(),
+                x=x / image.width, y=y / image.height,
+                w=(right-x) / image.width, h=(bottom-y) / image.height,
+            ))
+        if not it.Next(RIL.WORD):
+            break
+    (preview / "words.json").write_text(json.dumps(words))
+    yield from segments
+
+
+def visual(ocr, kind, blob, preview):
     from PIL import Image
 
     if kind == "image":
         with Image.open(io.BytesIO(blob), formats=["PNG", "JPEG", "WEBP"]) as image:
-            yield from read_page(ocr, image, kind, 1)
+            yield from measured_page(ocr, image, kind, 1, preview)
     elif kind == "pdf":
         import pypdfium2 as pdf
 
@@ -110,7 +135,7 @@ def visual(ocr, kind, blob):
                 if page.get_width() * page.get_height() * 4 > MAX_PIXELS:
                     raise ValueError("PDF page too large")
                 bitmap = page.render(scale=2)
-                yield from read_page(ocr, bitmap.to_pil(), kind, n + 1)
+                yield from measured_page(ocr, bitmap.to_pil(), kind, n + 1, preview)
                 bitmap.close()
                 page.close()
     else:
@@ -147,6 +172,7 @@ def main():
     parser.add_argument("kind", choices=["text", "pdf", "image", "audio", "video"])
     parser.add_argument("file", type=Path)
     parser.add_argument("--tessdata", type=Path)
+    parser.add_argument("--preview", type=Path)
     parser.add_argument("--with-audio", action="store_true")
     args = parser.parse_args()
     with args.file.open("rb") as f:
@@ -169,7 +195,7 @@ def main():
         if args.kind == "pdf":
             versions.append("pdfium/" + version("pypdfium2"))
         with PyTessBaseAPI(path=str(args.tessdata), lang="eng") as ocr:
-            for segment in visual(ocr, args.kind, blob):
+            for segment in visual(ocr, args.kind, blob, args.preview):
                 segments.append(segment)
                 if len(segments) > 256:
                     raise ValueError("Split at 256 segments")

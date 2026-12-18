@@ -10,7 +10,7 @@ export async function cell(
   run: (
     request: Request,
     transport: NornTransport,
-    connection: { baseUrl: string; bearer: (role: string) => string },
+    connection: { baseUrl: string; bearer: (role: string) => string; requester: NornTransport },
   ) => Promise<void>,
 ) {
   const root = mkdtempSync(join(tmpdir(), "proof-"))
@@ -85,15 +85,13 @@ export async function cell(
       const payload = part({
         iss: issuer,
         aud: "norn-cell",
-        sub: "reviewer_1",
+        sub: role === "requester" ? "requester_1" : "reviewer_1",
         iat: now,
         exp: now + 120,
         norn: { kind: "user", org, env: environment, role: "member", amr: "oauth", domainRoles: [role] },
       })
       const message = header + "." + payload
-      return (
-        "Bearer " + message + "." + sign("RSA-SHA256", Buffer.from(message), privateKey).toString("base64url")
-      )
+      return "Bearer " + message + "." + sign("RSA-SHA256", Buffer.from(message), privateKey).toString("base64url")
     }
     const request: Request = async (path, body, role = "reviewer") => {
       const res = await fetch(url + path + "?orgId=" + org + "&environmentId=" + environment, {
@@ -113,7 +111,16 @@ export async function cell(
         environmentId: environment,
         headers: () => ({ authorization: auth("reviewer") }),
       }),
-      { baseUrl: url, bearer: auth },
+      {
+        baseUrl: url,
+        bearer: auth,
+        requester: createHttpTransport({
+          baseUrl: url,
+          orgId: org,
+          environmentId: environment,
+          headers: () => ({ authorization: auth("requester") }),
+        }),
+      },
     )
   } finally {
     if (host) {

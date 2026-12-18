@@ -1,0 +1,62 @@
+import type { Observation } from "./adapter/resolve.ts"
+import type { Media } from "./media-samples.ts"
+
+export const mail = {
+  from: "Maya Hassan",
+  address: "maya@example.org",
+  subject: "East site expenses",
+  body: "Hi team,\nI sent Ahmed 5k for the East site. Could you reconcile this with the transfer?\nThanks,\nMaya",
+}
+
+export function previewBoxes(
+  media: Media | undefined,
+  source: Observation,
+  hits: {
+    segment: number
+    field: string
+    start: number
+    end: number
+  }[],
+) {
+  if (!media?.page) return []
+  return hits.flatMap((hit) => {
+    const line = source.segments[hit.segment]
+    if (!line || !(line.kind === "pdf" || line.kind === "image") || line.page !== 1) return []
+    const [x, y, w, h] = line.box
+    const quote = line.text.slice(hit.start, hit.end)
+    const matches = media.words.filter(
+      (word) =>
+        word.text === quote &&
+        word.x + word.w / 2 >= x &&
+        word.x + word.w / 2 <= x + w &&
+        word.y + word.h / 2 >= y &&
+        word.y + word.h / 2 <= y + h,
+    )
+    if (matches.length !== 1) return []
+    const box = matches[0]!
+    const left = Math.max(0, box.x - 0.012)
+    const top = Math.max(0, box.y - 0.012)
+    return [
+      {
+        id: hit.field,
+        quote,
+        left: left * 100,
+        top: top * 100,
+        width: (Math.min(1, box.x + box.w + 0.012) - left) * 100,
+        height: (Math.min(1, box.y + box.h + 0.012) - top) * 100,
+      },
+    ]
+  })
+}
+
+export function folder(id: string, intent: string) {
+  if (id === "pdf" || id === "image") return "receipts"
+  if (id === "transfer" || id === "mail") return "incoming"
+  if (id === "leave" || id === "audio") return "leave"
+  if (id === "help" || id === "video") return "support"
+  return intent === "leave" ? "leave" : intent === "help" ? "support" : "incoming"
+}
+
+export function requester(page: string) {
+  return page === "requests" || page === "leave" || page === "support"
+}
