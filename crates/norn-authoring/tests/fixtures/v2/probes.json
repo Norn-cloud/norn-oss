@@ -333,6 +333,7 @@
     "/outcome": "ok",
     "/diagnostics/0": null,
     "/envelopes/3/payload/extensions/norn.v2~11.0.0/action/ownedRows/0/input": "lines",
+    "/envelopes/3/payload/extensions/norn.v2~11.0.0/action/ownedRows/0/parentLink": "document",
     "/envelopes/4/payload/extensions/norn.v2~11.0.0/action/ownedRows/0/input": "slots",
     "/envelopes/5/payload/extensions/norn.v2~11.0.0/action/acceptReceipt/resultBindings/payer": "payer",
     "/envelopes/5/payload/extensions/norn.v2~11.0.0/action/acceptReceipt/digestProperty": "receipt_digest"
@@ -342,8 +343,10 @@
     "/diagnostics/1/code": "NORN-V2-ROWS",
     "/diagnostics/2/code": "NORN-V2-ROWS",
     "/diagnostics/3/code": "NORN-V2-ROWS",
-    "/diagnostics/4/code": "NORN-V2-SCOPE",
-    "/diagnostics/5": null
+    "/diagnostics/4/code": "NORN-V2-ROWS",
+    "/diagnostics/5/code": "NORN-V2-ROWS",
+    "/diagnostics/6/code": "NORN-V2-SCOPE",
+    "/diagnostics/7": null
   } },
   { "file": "graph/a.ts", "probes": {
     "/diagnostics/0/code": "NORN-V2-IMPORT"

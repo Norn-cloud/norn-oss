@@ -218,6 +218,22 @@ fn owned_rows(
         Some(node) => scope.boolean(node)?,
         None => true,
     };
+    let mut required = child
+        .links
+        .values()
+        .filter(|link| link.cardinality.required);
+    if let Some(link) = required.next()
+        && (!cascade
+            || link.target != decl.name
+            || link.cardinality.to != Multiplicity::One
+            || link.cardinality.from != Multiplicity::Many
+            || required.next().is_some())
+    {
+        return Err(rows_error(
+            prop,
+            "owned rows support one required link to their owning type with cascade enabled",
+        ));
+    }
     decl.owned_rows.insert(
         collection.to_owned(),
         OwnedRowsDecl {
@@ -292,6 +308,16 @@ pub(super) fn action_rows(
             out.push(OwnedRowsWriteDecl {
                 binding: binding.to_owned(),
                 collection: collection.to_owned(),
+                parent_link: registry
+                    .objects
+                    .get(&rows.child_type.0)
+                    .and_then(|child| {
+                        child
+                            .links
+                            .iter()
+                            .find(|(_, link)| link.cardinality.required)
+                    })
+                    .map(|(name, _)| name.clone()),
                 child_type: rows.child_type.clone(),
                 input: field.to_owned(),
             });
