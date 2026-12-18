@@ -35,6 +35,7 @@ type Fields = BTreeMap<String, Field>;
 
 struct Object {
     fields: Fields,
+    links: Fields,
     markings: BTreeMap<String, Vec<String>>,
     consumption: usize,
 }
@@ -126,8 +127,9 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
                     markings.insert(id.clone(), marks);
                 }
             }
+            let mut links = Fields::new();
             for (id, link) in entries(&object["links"]) {
-                fields.insert(id.clone(), link_field(link)?);
+                links.insert(id.clone(), link_field(link)?);
             }
             let consumption = object["consumption"]
                 .as_str()
@@ -136,6 +138,7 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
                 name,
                 Object {
                     fields,
+                    links,
                     markings,
                     consumption,
                 },
@@ -605,8 +608,13 @@ fn render_object(name: &str, object: &Object, uses: &mut BTreeSet<&'static str>)
     } else {
         format!(", {{{}}}", marked.join(","))
     };
+    let links = if object.links.is_empty() {
+        String::new()
+    } else {
+        format!("\n  links: {},", fields_literal(&object.links))
+    };
     let codec = format!(
-        "export const {local} = {{\n  id: objectIdOf({type_name}),\n  decoder: objectDecoder<{local}Row, {type_name}>({type_name}, {}{markings}),\n}} as const",
+        "export const {local} = {{\n  id: objectIdOf({type_name}),{links}\n  decoder: objectDecoder<{local}Row, {type_name}>({type_name}, {}{markings}),\n}} as const",
         fields_literal(&object.fields)
     );
     row + &codec

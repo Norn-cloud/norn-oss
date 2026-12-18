@@ -1,7 +1,7 @@
 import { Data, Effect, Result } from "effect"
 import type { Refusal, SubmitOptions, SubmitResult } from "../v2/hooks.ts"
 import type { CapabilityToken } from "./local-cell.ts"
-import { clientRefusal, decodePending, decodeRefusal, field, isRecord } from "./wire.ts"
+import { clientRefusal, decodePending, decodeRefusal, field, isRecord, parseReadJson } from "./wire.ts"
 
 export type CapacitySelection = {
   readonly recoverOnly?: boolean
@@ -14,7 +14,7 @@ export type CapacitySelection = {
 export type FetchLike = (
   url: string,
   init: { readonly redirect?: "error"; readonly method: string; readonly headers: Record<string, string>; readonly body?: string },
-) => Promise<{ readonly status: number; readonly json: () => Promise<unknown> }>
+) => Promise<{ readonly status: number; readonly json: () => Promise<unknown>; readonly text?: () => Promise<string> }>
 
 /** Optional fields: `limit`, `sort`, `filter`, `after`. */
 export interface ObjectQueryWire {
@@ -108,7 +108,10 @@ export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "envi
       try: () => fetcher(target, { method: "GET", headers: requestHeaders }),
       catch: error => new NornRequestError(unreachable(error)),
     })
-    const raw = yield* body(response)
+    const text = response.text?.bind(response)
+    const raw = yield* (response.status === 200 && text !== undefined
+      ? Effect.catch(Effect.flatMap(Effect.tryPromise(text), source => Effect.try(() => parseReadJson(source))), () => Effect.succeed(null))
+      : body(response))
     if (response.status !== 200) return yield* new NornRequestError(decodeRefusal(raw))
     return raw
   }))

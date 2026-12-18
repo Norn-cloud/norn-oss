@@ -809,6 +809,7 @@ fn open_rel_source_target_impl(
 #[cfg(test)]
 mod tests {
     use crate::test_support::{TempWorkspace, repo_root, tools_norn_ts_root};
+    use norn_authoring::{EnvelopeOptions, v2};
     use std::error::Error;
 
     use std::path::PathBuf;
@@ -912,6 +913,24 @@ mod tests {
     fn typed_money_requires_a_reachable_currency_and_explicit_additivity() -> TestResult {
         let scratch = TempWorkspace::new("money-dimensions")?;
         let source = include_str!("../../tests/fixtures/monetary_rows.ts.txt");
+        let v2::Outcome::Ok(output) =
+            v2::compile_source("/rows.ts", source, &v2::Options::default())
+                .map_err(|e| format!("{e:?}"))?
+        else {
+            return Err("monetary rows refused".into());
+        };
+        let artifacts = v2::envelopes(&output, &EnvelopeOptions::default())?;
+        let client = v2::render_client(&artifacts, "rows.ts")?;
+        assert!(client.contains(r#"links: {"lines":{"kind":"links","target":"rows.Line"}}"#));
+        assert!(client.contains(r#"links: {"document":{"kind":"link","target":"rows.Invoice"}}"#));
+        assert!(client.contains(r#"readonly invoice: ObjectId<"rows.Invoice">"#));
+        assert!(client.contains(r#""lines":{"kind":"list""#));
+        for decoder in client
+            .lines()
+            .filter(|line| line.contains("decoder: objectDecoder"))
+        {
+            assert!(!decoder.contains(r#""lines":"#) && !decoder.contains(r#""document":"#));
+        }
         let fee = |member, links, property| {
             let decimal = format!(
                 r#"T.decimal({{scale: 2, lo: "0.00", hi: "50.00", currencySource: {{links: [{links}], property: "{property}"}}}})"#
