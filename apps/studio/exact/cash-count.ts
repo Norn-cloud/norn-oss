@@ -1,0 +1,233 @@
+import type { Command, Offer, WorkAdapter, WorkContext, WorkItem, WorkList } from "./work-items.ts"
+
+type Row = Awaited<ReturnType<WorkContext["read"]>>[number]
+
+function value(row: Row, key: string): unknown {
+  return row.values[key]
+}
+
+function text(input: unknown): string {
+  return typeof input === "string" ? input.trim() : ""
+}
+
+function amount(input: unknown): string | undefined {
+  if (typeof input === "number" && Number.isFinite(input)) input = String(input)
+  if (typeof input !== "string") return undefined
+  const raw = input.trim()
+  if (!/^(?:0|[1-9]\d{0,6})(?:\.\d{1,2})?$/.test(raw)) return undefined
+  const [whole = "0", fraction = ""] = raw.split(".")
+  const cents = BigInt(whole) * 100n + BigInt((fraction + "00").slice(0, 2))
+  if (cents > 100000000n) return undefined
+  return (BigInt(whole)).toString() + "." + (BigInt((fraction + "00").slice(0, 2))).toString().padStart(2, "0")
+}
+
+function money(input: unknown): string | undefined {
+  if (typeof input !== "number" && typeof input !== "string") return undefined
+  const raw = String(input)
+  if (!/^(?:0|[1-9]\d{0,6})(?:\.\d{1,2})?$/.test(raw)) return undefined
+  const [whole = "0", fraction = ""] = raw.split(".")
+  return whole + "." + fraction.padEnd(2, "0")
+}
+
+function state(row: Row): string {
+  const selected = row.state || value(row, "status")
+  return typeof selected === "string" ? selected : ""
+}
+
+function action(
+  actionId: string,
+  ids: Record<string, string>,
+  input: Record<string, string | number | boolean> = {},
+): Command {
+  return { action: "treasury." + actionId, ids, input }
+}
+
+function registerOffer(): Offer {
+  return {
+    action: "treasury.register_account",
+    id: "register-till",
+    label: "Set up a till",
+    consequence: "Creates the Main till and assigns the cashier who will count it.",
+    field: "Cashier email or handle",
+    command: cashier => action("register_account", { account: "main-till" }, {
+      resource_code: "Main till",
+      account_kind: "cash_till",
+      currency: "USD",
+      assigned_cashier_id: text(cashier),
+    }),
+  }
+}
+
+function activeOffers(account: Row, counts: Row[], reviews: Row[], context: WorkContext): Offer[] {
+  const accountCode = value(account, "resource_code")
+  const shift = value(account, "shift_number")
+  if (typeof accountCode !== "string" || typeof shift !== "number") return []
+  const count = counts.find(row => value(row, "account_code") === accountCode && value(row, "shift_number") === shift)
+  const review = reviews.find(row => value(row, "account_code") === accountCode && value(row, "shift_number") === shift)
+  const assigned = value(account, "assigned_cashier_id")
+  const isCashier = context.roles.includes("cashier") && context.actor === assigned
+  const isSupervisor = context.roles.includes("supervisor")
+  if (state(account) === "closed" && isSupervisor) {
+    return [{
+      action: "treasury.open_shift",
+      id: "open-shift",
+      label: "Open shift",
+      consequence: "Records the starting float and creates a new count for this shift.",
+      field: "Starting float in USD",
+      command: raw => {
+        const expected_balance = amount(raw)
+        if (!expected_balance) throw Error("Enter a USD amount with up to two decimal places")
+        return action("open_shift", { account: account.id }, { expected_balance })
+      },
+    }]
+  }
+  if (state(account) === "open" && isCashier) {
+    return [{
+      action: "treasury.submit_count",
+      id: "submit-count",
+      label: "Submit count",
+      consequence: "Records the cash observed by the assigned cashier. The expected float remains hidden.",
+      field: "Cash counted in USD",
+      command: raw => {
+        const counted_amount = amount(raw)
+        if (!counted_amount) throw Error("Enter a USD amount with up to two decimal places")
+        return action("submit_count", {
+          account: account.id,
+          count: "count-" + shift,
+        }, { counted_amount })
+      },
+    }]
+  }
+  if (state(account) === "counted" && isSupervisor && count) {
+    const observed = money(value(count, "counted_amount"))
+    const expected = money(value(account, "expected_balance"))
+    if (!observed || !expected) return []
+    return [{
+      action: "treasury.reconcile_count",
+      id: "reconcile-count",
+      label: "Review count",
+      consequence: "Compares the cashier’s count with the protected opening float and records a variance.",
+      command: () => action("reconcile_count", {
+        account: account.id,
+        count: count.id,
+        review: "review-" + shift,
+        variance: "variance-" + shift,
+      }),
+    }]
+  }
+  if (state(account) === "reconciled" && isSupervisor && review) {
+    return [{
+      action: "treasury.close_shift",
+      id: "close-shift",
+      label: "Close shift",
+      consequence: "Closes the shift using the reconciled count. The decision remains in history.",
+      command: () => action("close_shift", { account: account.id, review: review.id }),
+    }]
+  }
+  return []
+}
+
+function item(account: Row, counts: Row[], reviews: Row[], context: WorkContext): WorkItem {
+  const resource = text(value(account, "resource_code")) || "Cash till"
+  const cashier = text(value(account, "assigned_cashier_id"))
+  const shift = Number(value(account, "shift_number")) || 0
+  const count = counts.find(row => value(row, "account_code") === resource && value(row, "shift_number") === shift)
+  const review = reviews.find(row => value(row, "account_code") === resource && value(row, "shift_number") === shift)
+  const canReveal = context.roles.includes("supervisor")
+  const expected = canReveal ? money(value(account, "expected_balance")) : undefined
+  const observed = canReveal ? money(value(count ?? account, "counted_amount")) : undefined
+  const currentState = state(account)
+  const title = currentState === "closed" ? "Ready for a shift"
+    : currentState === "open" ? "Waiting for count"
+      : currentState === "counted" ? "Count ready for review"
+        : currentState === "reconciled" ? "Review recorded"
+          : currentState || "Status unavailable"
+  const status = currentState === "closed" ? "Closed"
+    : currentState === "open" ? "Open"
+      : currentState === "counted" ? "Awaiting review"
+        : currentState === "reconciled" ? "Reconciled"
+          : "Unavailable"
+  const variance = expected && observed ? (Number(observed) - Number(expected)).toFixed(2) : undefined
+  const facts = [
+    { label: "Currency", value: text(value(account, "currency")) || "USD" },
+    { label: "Shift", value: String(shift) },
+    { label: "Assigned cashier", value: cashier || "Unassigned" },
+    ...(expected ? [{ label: "Opening float", value: "$" + expected }] : []),
+    ...(observed ? [{ label: "Count submitted", value: "$" + observed }] : []),
+    ...(variance ? [{ label: "Variance", value: "$" + variance }] : []),
+    ...(review ? [{ label: "Reconciler", value: text(value(review, "reconciler_principal")) || "Recorded" }] : []),
+    ...(review ? [{ label: "Outcome", value: text(value(review, "outcome")) || "Recorded" }] : []),
+  ]
+  const reveals = canReveal ? [
+    ...(account.revealable?.includes("expected_balance") ? [{
+      label: "Reveal opening float",
+      objectType: "treasury.CashAccount",
+      id: account.id,
+      version: account.version,
+      property: "expected_balance",
+    }] : []),
+    ...(count?.revealable?.includes("counted_amount") ? [{
+      label: "Reveal submitted count",
+      objectType: "treasury.CashCount",
+      id: count.id,
+      version: count.version,
+      property: "counted_amount",
+    }] : []),
+  ] : []
+  return {
+    id: account.id,
+    version: account.version,
+    title,
+    amount: expected ? "$" + expected : observed ? "$" + observed : "",
+    status,
+    tone: currentState === "counted" ? "amber" : currentState === "reconciled" ? "emerald" : "indigo",
+    owner: cashier || "Supervisor",
+    reason: currentState === "counted" ? "A different supervisor must compare the submitted count with the protected opening float."
+      : currentState === "open" ? "The assigned cashier can submit one observed count."
+        : currentState === "closed" ? "A supervisor can open the next shift."
+          : currentState === "reconciled" ? "A supervisor can close the reviewed shift."
+            : "The shift state is unavailable.",
+    attention: currentState === "counted",
+    facts,
+    ...(reveals.length ? { reveals } : {}),
+    history: [
+      ...(shift > 0 ? [{ label: "Shift opened", value: "Opening float recorded" }] : []),
+      ...(count ? [{ label: "Count submitted", value: observed ? "$" + observed : "Count recorded" }] : []),
+      ...(review ? [{ label: "Count reviewed", value: text(value(review, "outcome")) || "Decision recorded" }] : []),
+      ...(state(review ?? account) === "closed" ? [{ label: "Shift closed", value: "Closed" }] : []),
+    ],
+    offers: activeOffers(account, counts, reviews, context),
+  }
+}
+
+export const cashCount: WorkAdapter = {
+  id: "cash-count",
+  namespace: "treasury",
+  roles: ["cashier", "supervisor"],
+  actions: [
+    "treasury.register_account",
+    "treasury.open_shift",
+    "treasury.submit_count",
+    "treasury.reconcile_count",
+    "treasury.close_shift",
+  ],
+  async load(context: WorkContext): Promise<WorkList> {
+    const [accounts, counts, reviews] = await Promise.all([
+      context.read("treasury.CashAccount"),
+      context.read("treasury.CashCount"),
+      context.read("treasury.CountReview"),
+    ])
+    const visible = accounts.filter(account => account.state !== "retired")
+    const rows = visible.map(account => item(account, counts, reviews, context))
+    const offers = visible.length === 0 && context.roles.includes("supervisor") ? [registerOffer()] : []
+    return {
+      rows,
+      metrics: [
+        { label: "Open tills", value: String(visible.filter(row => ["open", "counted", "reconciled"].includes(state(row))).length) },
+        { label: "Needs review", value: String(visible.filter(row => state(row) === "counted").length) },
+      ],
+      empty: visible.length === 0 ? "Set up a cash till to start a shift." : "No cash till needs attention.",
+      offers,
+    }
+  },
+}
