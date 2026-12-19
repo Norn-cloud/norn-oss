@@ -3,6 +3,8 @@ import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { choice, studioModule, workspaceNavigation, type Applet } from "../exact/navigation.ts"
+import { installedStudio } from "../exact/studio-access.ts"
+import { workspaceScope } from "../exact/dashboard.ts"
 import { admitShell, renderRoutes, shellDefinition } from "../scripts/shell-admission.ts"
 import { admitInterface } from "../scripts/interface-admission.ts"
 import { admission, load, uiPack } from "../scripts/screen-admission.ts"
@@ -66,6 +68,68 @@ test("Studio shows exactly the declared destinations admitted for the current sc
   expect(studioModule("",{pin:"",pages:routes},...apps).space).toBeNull()
   expect(studioModule("current",null,...apps).space).toBeNull()
   expect(studioModule("current",{pin:"current",pages:["Types",""]},...apps).space).toBeNull()
+})
+
+test("installed Studio only advertises successful workspace reads and keeps the selected projection scoped", async () => {
+  const {spaces} = shellDefinition()
+  const actor = {organization:{id:"org",role:"viewer"},user:{id:"member"},environmentId:"one",
+    sessionBinding:{revision:"a".repeat(64),authMethod:"oauth"}}
+  const pin = JSON.stringify(workspaceScope(actor))
+  const catalog = {version:1,admitted:true,receiptSha256:"b".repeat(64),artifacts:[]}
+  const read = async (result:unknown, status:number, connectors:boolean, page:string, after:unknown = actor) => {
+    let calls = 0, checks = 0
+    const menu = await installedStudio(async (path,init) => {
+      expect(init.credentials).toBe("same-origin")
+      expect(init.redirect).toBe("error")
+      expect(init.cache).toBe("no-store")
+      const headers = new Headers(init.headers)
+      if (path === "/api/me") {
+        expect(headers.get("x-norn-session-projection")).toBe("1")
+        return Response.json(checks++ === 0 ? actor : after)
+      }
+      expect(headers.get("x-norn-expected-org")).toBe("org")
+      expect(headers.get("x-norn-expected-env")).toBe("one")
+      expect(init.method).toBe("GET")
+      if (path === "/api/connectors/status")
+        return connectors ? Response.json({gateway:"https://tools.example.test"}) : new Response(null,{status:403})
+      expect(path).toBe("/api/host/v1/definitions?orgId=org&environmentId=one")
+      calls++
+      return Response.json(result,{status})
+    },pin,page,spaces)
+    expect(calls).toBe(1)
+    expect(checks).toBe(2)
+    return menu
+  }
+  const hidden = await read(catalog,403,false,"Ontology")
+  expect(hidden.spaces).toEqual([])
+  expect(hidden.pins).toEqual([])
+  expect(hidden.home).toBe("")
+  const source = await read(catalog,404,true,"Ontology")
+  expect(source.pages.map(p=>p.id)).toEqual(["Connectors"])
+  expect(source.home).toBe("Connectors")
+  expect(source.types).toEqual([])
+  const app = await read(catalog,200,false,"")
+  expect(app.home).toBe("Ontology")
+  expect(app.pages.map(p=>p.id)).toEqual(["Data lake","Ontology","Mappings","Lineage"])
+  expect(app.spaces.map(s=>s.id)).toEqual(["studio"])
+  const directory = await read(catalog,200,true,"@workspace")
+  expect(directory.pages).toHaveLength(5)
+  expect(directory.types).toEqual([])
+  expect(directory.datasets).toEqual([])
+  for (const invalid of [{...catalog,admitted:false},{...catalog,version:0},{...catalog,receiptSha256:""},
+    {...catalog,artifacts:[{artifact:{scope:{orgId:"other"}}}]},{...catalog,scope:{environmentId:"two"}}])
+    await expect(read(invalid,200,false,"Ontology")).rejects.toThrow("Invalid Studio")
+  for (const change of [{...actor,user:{id:"other"}},{...actor,environmentId:"two"},
+      {...actor,organization:{...actor.organization,id:"other"}},{...actor,organization:{...actor.organization,role:"member"}},
+      {...actor,sessionBinding:{...actor.sessionBinding,revision:"d".repeat(64)}}])
+    await expect(read(catalog,200,true,"Ontology",change)).rejects.toThrow("Workspace changed")
+  await expect(read(catalog,401,true,"Ontology")).rejects.toThrow("Studio unavailable")
+  let hosts = 0
+  await expect(installedStudio(async path => {
+    if (path !== "/api/me") hosts++
+    return Response.json(actor)
+  },"stale","Ontology",spaces)).rejects.toThrow("Workspace changed")
+  expect(hosts).toBe(0)
 })
 
 test("renaming a route moves both its sidebar item and its Exact destination", () => {

@@ -107,6 +107,13 @@ function reading(raw: string): Reading {
   return { value, status: doc.freshness === "stale" ? "Out of date" : doc.freshness === "incomplete" ? "Incomplete" : "Current" }
 }
 
+export function workspaceScope(me: unknown): Scope {
+  if (!record(me) || !record(me.organization) || !record(me.user)) throw Error("Missing workspace")
+  const binding = sessionBinding(me)
+  return { org: text(me.organization.id), env: text(me.environmentId), user: text(me.user.id), role: text(me.organization.role),
+    ...(binding ? {revision:binding.revision} : {}) }
+}
+
 export async function workspace(send: Transport, expected: string) {
   async function request(path: string, init: RequestInit = {}) {
     const response = await send(path, { ...init, credentials: "same-origin", redirect: "error", cache: "no-store" })
@@ -115,10 +122,7 @@ export async function workspace(send: Transport, expected: string) {
   }
   async function scope(): Promise<Scope> {
     const me: unknown = JSON.parse(await request("/api/me",{headers:{"x-norn-session-projection":"1"}}))
-    if (!record(me) || !record(me.organization) || !record(me.user)) throw Error("Missing workspace")
-    const binding = sessionBinding(me)
-    return { org: text(me.organization.id), env: text(me.environmentId), user: text(me.user.id), role: text(me.organization.role),
-      ...(binding ? {revision:binding.revision} : {}) }
+    return workspaceScope(me)
   }
   const active = await scope()
   const pin = JSON.stringify(active)

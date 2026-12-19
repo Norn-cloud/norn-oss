@@ -1,13 +1,13 @@
 import { appIcon } from "./blueprint.ts"
 import { workNavigation, type AuthorizedApp } from "./workspace-navigation.ts"
-import { signInProfile } from "./dashboard.ts"
+import { signInProfile, workspaceScope } from "./dashboard.ts"
 import { receivables } from "./receivables.ts"
 import { planReceivables } from "./receivables-import.ts"
 import { cashCount } from "./cash-count.ts"
 import { record, workSession, type Send } from "./work-session.ts"
 
 export const adapters = [{ ...receivables, planImport: planReceivables }, cashCount]
-export const ordinary = { operations: false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "",
+export const ordinary = { operations: false, workspacePin:"", appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "",
   designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string})[], ...workNavigation([],false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
@@ -43,7 +43,7 @@ export async function trySample(send: Send, actor: unknown) {
 async function readProfile(send: Send) {
   let data: unknown
   const profile = await signInProfile(async (path,init) => {
-    const response = await send(path,init)
+    const response = await send(path,{...init,headers:{"x-norn-session-projection":"1"}})
     if (response.ok) data = await response.clone().json()
     return response
   })
@@ -79,7 +79,8 @@ export async function studioIdentity(send: Send, origin = "", accountOrigin = or
   const {profile, data} = await readProfile(send)
   const sample = origin === sampleOrigin
   const accountUrl = accountOrigin.startsWith("https:") ? accountOrigin + "/" : ""
-  const entry = { ...profile, ...ordinary, sample, accountUrl, operations: !!origin }
+  const workspacePin = !origin && scope(data) ? JSON.stringify(workspaceScope(data)) : ""
+  const entry = { ...profile, ...ordinary, sample, accountUrl, operations: !!origin, workspacePin }
   if (profile.signedOut) return entry
   if (record(data) && data.operations === true) return workEntry(profile,data,sample,accountUrl)
   if (origin) throw Error("Missing Work session")
@@ -91,6 +92,7 @@ export async function studioIdentity(send: Send, origin = "", accountOrigin = or
   const apps = workEntry(managed.profile,managed.data,false,accountUrl)
   if (!apps.designer && !apps.workApps.length) return entry
   const current = await readProfile(send)
-  if (current.profile.pin !== profile.pin || scope(current.data) !== expected) throw Error("Workspace changed.")
-  return { ...apps, ...profile, operations:false }
+  if (current.profile.pin !== profile.pin || JSON.stringify(workspaceScope(current.data)) !== workspacePin)
+    throw Error("Workspace changed.")
+  return { ...apps, ...profile, operations:false, workspacePin }
 }

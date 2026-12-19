@@ -67,7 +67,7 @@ export function projectAgents(template:string, tools:readonly AgentTool[], previ
     if (template.split(signature).length !== 2) throw Error("Missing Exact handler " + handler)
     const guard = t.preview_only ? "agentPreview" + (t.effect === "propose" ? " and !pending(kept)" : "")
       : t.source === "orderBook" ? "agentReady and current(b) and b.connected"
-      : t.source === "ontology" ? "agentReady and exploring and current(typeIndex)" : "agentReady"
+      : t.source === "ontology" ? "agentReady and exploring and typesReady" : "agentReady"
     const consequence = t.effect === "read" ? "reads" : "writes closed"
     const result = t.effect === "propose"
       ? 'failed(proposedPage) ? "Preview refused" : match proposedPage { case some(p) => `dashboard-${p.id}`, case none => "Preview unavailable" }'

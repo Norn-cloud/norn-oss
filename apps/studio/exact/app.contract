@@ -197,6 +197,15 @@ shape Draft
   columns: DraftColumn[]
   failed: number
 
+shape StudioAccess
+  index: OntologyIndex
+  datasets: Dataset[]
+  pin: string
+  home: string
+  spaces: Choice[]
+  pins: Applet[]
+  pages: Choice[]
+
 shape Catalog
   pillLimit: number
   work: Book
@@ -237,6 +246,7 @@ keyframes sweep
   to translate="100% 0"
 
 shape Profile
+  workspacePin: string
   operations: bool
   appPin: string
   workPin: string
@@ -294,11 +304,11 @@ component App
   derive studioApps = top(nav).name == "studioPage" and top(nav).params.page == "Apps"
   derive myWork = top(nav).name == "work" and top(nav).params.page == "Work"
   derive usingApps = identity.operations or studioApps or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail"
-  derive appStudio = identity.operations ? "/studio" : path("studioPage", "Apps")
+  derive appStudio = identity.operations ? "/studio" : identity.designer ? path("studioPage", "Apps") : path("studioPage", workspaceHome)
   derive appInbox = identity.operations ? "/my-work" : path("work", "Work")
   action accountHome
     close("preferences")
-    nav = open(nav, "/studio")
+    nav = open(nav, "/")
     refresh identity
   mutation changed as shape SessionResult
   action openPreferences
@@ -331,9 +341,27 @@ component App
   derive contextRoute = top(nav).name == "order" ? top(back(nav)) : top(nav)
   derive viewsHome = top(nav).name == "operations" and current(b) and !b.local and !b.connected
   derive work = contextRoute.name == "work" ? contextRoute.params.page : contextRoute.name == "dashboard" ? "@route.drafts" : viewsHome ? "@route.views" : "@route.summary"
-  derive requestedData = top(nav).name == "studioPage" ? top(nav).params.page : "@route.datasets"
-  derive legacyMap = requestedData == "Knowledge graph"
-  derive data = requestedData == "Objects" or legacyMap ? "@route.ontology" : requestedData
+  derive accessReady = current(identity) and !identity.signedOut and !changing and current(c) and !c.work.local and !identity.operations and identity.workspacePin != ""
+  derive routePage = top(nav).name == "studioPage" ? top(nav).params.page : nav.tab == "studio" ? "" : "@workspace"
+  derive requestedPage = routePage == "Objects" or routePage == "Knowledge graph" ? "@route.ontology" : routePage
+  resource access = studioAccess(identity.workspacePin, requestedPage) when accessReady as shape StudioAccess else empty()
+  derive scoped = accessReady and current(access) and !failed(access) and access.pin == identity.workspacePin
+  derive studioPins = c.work.local ? c.pins : scoped ? access.pins : []
+  derive studioPages = c.work.local ? c.pages : scoped ? access.pages : []
+  derive canInspect = studioPages.length > 0
+  derive canLaunch = canInspect or identity.designer
+  derive workspaceHome = scoped ? access.home : "@route.datasets"
+  derive shellSpaces = c.spaces.filter(s => s.id != "studio" or canLaunch)
+  derive publishedSpaces = scoped and canInspect and !identity.designer ? identity.spaces.concat(access.spaces) : identity.spaces
+  action retryAccess
+    refresh identity
+    refresh access
+  action checkAccess
+    refresh access
+  task refreshModule when scoped and nav.tab == "studio" and !usingApps
+    every(30000, checkAccess)
+  derive legacyMap = routePage == "Knowledge graph"
+  derive data = top(nav).name == "studioPage" ? requestedPage : workspaceHome
   state studioDataset = ""
   state studioField = ""
   state studioObject = ""
@@ -406,7 +434,10 @@ component App
     showSpaces = !showSpaces
   action switchSpace(name: string)
     showSpaces = false
-    nav = select(nav, name)
+    if name == "studio" and !canInspect and identity.designer
+      openPublished("@studio")
+    else if name != "studio" or canInspect
+      nav = select(nav, name)
   action chooseWork(page: string)
     match first(previews.filter(d => d.page.id == page))
       case some(draft)
@@ -414,7 +445,8 @@ component App
       case none
         follow(page == "@route.summary" ? "/" : path("work", page))
   action chooseData(page: string)
-    follow(page == "@route.datasets" ? "/studio" : path("studioPage", page))
+    if studioPages.map(p => p.id).includes(page)
+      follow(page == "@route.datasets" and c.work.local ? "/studio" : path("studioPage", page))
   action inspect(id: string)
     nav = push(nav, path("order", id))
   action closeOrder
@@ -427,7 +459,7 @@ component App
     nav = open(nav, page == "@studio" ? appStudio : page == "@inbox" ? appInbox : page == "" ? (identity.operations ? "/" : appInbox) : path("installedApp", page))
     refresh identity
   action choosePublishedSpace(id: string)
-    if id == "studio"
+    if id == "studio" and canLaunch
       follow(appStudio)
     else
       match first(identity.workspaces.filter(group => group.id == id))
@@ -441,23 +473,27 @@ component App
     nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
   derive agentReady = current(identity) and !identity.signedOut and !usingApps and !changing and !preferencesOpen and current(c)
   derive agentPreview = agentReady and watchingDashboards and current(previews)
-  derive studioActive = !usingApps and nav.tab == "studio" and current(identity) and !identity.signedOut and !changing
+  derive studioActive = !usingApps and studioPages.map(p => p.id).includes(data) and nav.tab == "studio" and current(identity) and !identity.signedOut and !changing
   derive exploring = studioActive and data == "@route.ontology"
   derive inspectingData = studioActive and (data == "@route.datasets" or data == "@route.mappings" or data == "@route.lineage")
-  resource typeIndex = ontology(identity.pin) when exploring as shape OntologyIndex else empty()
+  resource sampleTypes = ontology(identity.pin) when exploring and c.work.local as shape OntologyIndex else empty()
+  derive typesReady = c.work.local ? current(sampleTypes) : scoped
   action retryTypes
-    refresh typeIndex
+    if c.work.local
+      refresh sampleTypes
+    else
+      refresh access
   state agentReply = ""
   state invalidDestination = false
   mutation proposedPage as shape LocalScreen
   action listDestinations
-    agentReply = workPages.filter(p => !p.id.startsWith("dashboard-")).map(p => `${p.id} (${p.owner})`).concat(c.pages.map(p => `${p.id} (${p.owner})`)).concat(previews.map(d => `${d.page.id} (${d.title}) revision ${d.revision} ${d.ticket == "" ? "saved" : "pending review"}`)).join("\n")
+    agentReply = workPages.filter(p => !p.id.startsWith("dashboard-")).map(p => `${p.id} (${p.owner})`).concat(studioPages.map(p => `${p.id} (${p.owner})`)).concat(previews.map(d => `${d.page.id} (${d.title}) revision ${d.revision} ${d.ticket == "" ? "saved" : "pending review"}`)).join("\n")
   action navigateDestination(destination: string)
     invalidDestination = false
     agentReply = destination
     if workPages.map(p => p.id).includes(destination)
       chooseWork(destination)
-    else if c.pages.map(p => p.id).includes(destination)
+    else if studioPages.map(p => p.id).includes(destination)
       chooseData(destination)
     else
       invalidDestination = true
@@ -470,9 +506,9 @@ component App
     if invalid
       agentReply = "Enter a search term of up to 256 characters."
     else
-      agentReply = typeIndex.items.filter(t => t.id.toLowerCase().includes(query.toLowerCase()) or t.label.toLowerCase().includes(query.toLowerCase())).slice(0, 20).map(t => t.id).join("\n")
+      agentReply = (c.work.local ? sampleTypes.items : access.index.items).filter(t => t.id.toLowerCase().includes(query.toLowerCase()) or t.label.toLowerCase().includes(query.toLowerCase())).slice(0, 20).map(t => t.id).join("\n")
   action describeType(type: string)
-    match first(typeIndex.items.filter(t => t.id == type))
+    match first((c.work.local ? sampleTypes.items : access.index.items).filter(t => t.id == type))
       case some(t)
         invalidDestination = false
         agentReply = `${t.id} · ${t.fieldCount} ${t.fieldCount == 1 ? "field" : "fields"}` + "\n" + t.incoming.slice(0, 10).map(l => `Incoming · ${l.label} · ${l.targetType}`).concat(t.outgoing.slice(0, 10).map(l => `Outgoing · ${l.label} · ${l.targetType}`)).join("\n")
@@ -517,7 +553,23 @@ component App
             text t("Loading…") font="type.row"
       else if identity.operations and identity.org == ""
         WorkspacePicker(pin=identity.pin, account=identity.name, sample=identity.sample, choose=switchAccount)
-      else if usingApps and (identity.appPin == "" or (studioApps and !identity.designer))
+      else if !usingApps and nav.tab == "studio" and ((!current(c) and !failed(c)) or (accessReady and pending(access) and !current(access)))
+        LoadingRows(still=viewport.prefersReducedMotion)
+      else if !usingApps and nav.tab == "studio" and !studioActive
+        column flex=1 gap=14 align-items="center" justify-content="center" background-color="surface.island" padding=24
+          text (failed(c) or failed(access) ? "Studio couldn’t reach this workspace." : "This page isn’t available in this workspace.") role="alert" font="type.strong" text-align="center" testId="studio-unavailable"
+          row gap=8 flex-wrap="wrap"
+            button class=PillAction press=accountHome
+              text "Back to workspace"
+            if accessReady
+              button class=PillAction press=retryAccess
+                text "Try again"
+            if identity.designer
+              button class=PillAction press=openPublished("@studio")
+                text "Studio apps"
+            button class=PillAction press=openPreferences
+              text t("Settings")
+      else if usingApps and (identity.appPin == "" or ((studioApps or nav.tab == "studio") and !identity.designer))
         column flex=1 gap=16 align-items="center" justify-content="center" background-color="surface.island"
           text "This workspace has no available apps for this account." font="type.row"
           button class=PillAction press=accountHome
@@ -534,19 +586,18 @@ component App
       else if usingApps and identity.designer and (nav.tab == "studio" or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox" and !myWork))
         Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.appPin, org=identity.org, account=identity.name, testing=identity.testing, work=openPublished)
       else if usingApps
-        WorkSpace(compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.workPin, org=identity.org, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList)
+        WorkSpace(compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.workPin, org=identity.org, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList)
       else
         column flex=1 min-height=0 position="relative" display=(switching ? "none" : "flex")
           for t in nav.tabs key=t.name
             row display=(nav.tab == t.name ? "flex" : "none") position="absolute" inset=0 background-color=tint
               if !compact
                 if !current(c)
-                  button class=PillAction press=switchSpace(t.name == "operations" ? "studio" : "operations")
-                    text (t.name == "operations" ? "@space.studio.label" : "@space.operations.label")
+                  LoadingRows(still=viewport.prefersReducedMotion)
                 else if t.name == "operations"
-                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, items=workPages, pins=workBook.pins, title=workBook.title, spaces=workBook.spaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
+                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, items=workPages, pins=workBook.pins, title=workBook.title, spaces=shellSpaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
                 else
-                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, items=c.pages, pins=c.pins, title=c.title, spaces=c.spaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
+                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, items=studioPages, pins=studioPins, title=c.title, spaces=shellSpaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
               column role="tabpanel" id=`panel-${t.name}` position="relative" flex=1 min-width=0 min-height=0
                 for e in t.stack key=e.id
                   column navigationKey=`${e.id}` navigationScroll=`content-${e.id}` position="absolute" inset=0
@@ -564,7 +615,7 @@ component App
                               text "Studio apps"
                       row flex=1 min-height=0 background-color=tint
                         if exploring
-                          ObjectSpace(catalog=typeIndex, loading=pending(typeIndex), unavailable=failed(typeIndex), retry=retryTypes, width=viewport.width, expected=identity.pin, initialMap=legacyMap, selected=studioObject, remember=rememberObject)
+                          ObjectSpace(catalog=(c.work.local ? sampleTypes : access.index), loading=(c.work.local ? pending(sampleTypes) : !scoped), unavailable=(c.work.local ? failed(sampleTypes) : failed(access)), retry=retryTypes, width=viewport.width, expected=identity.pin, initialMap=legacyMap, selected=studioObject, remember=rememberObject)
                         if !compact and e.name == "work" and current(b) and b.connected and b.rows.length > 0 and (e.params.page == "@route.orders" or e.params.page == "@route.flagged" or e.params.page == "@route.paid" or e.params.page == "@route.outstanding")
                           for queue in [e.params.page] key=queue
                             OrderInbox(book=b, page=queue, flag=flag, reviewing=reviewing, status=reviewStatus)
@@ -639,14 +690,14 @@ component App
                                 else if c.id == ""
                                   text "No datasets"
                                 else
-                                  if e.name == "studioPage" and !c.pages.map(p => p.id).includes(data)
+                                  if !studioPages.map(p => p.id).includes(data)
                                     text "This page isn’t available in this workspace." font="type.row"
-                                  else if e.name == "studioPage" and e.params.page == "@route.flows"
+                                  else if data == "@route.flows"
                                     Automation(expected=identity.pin, datasets=c.datasets)
-                                  else if e.name == "studioPage" and e.params.page == "@route.connectors"
+                                  else if data == "@route.connectors"
                                     Connectors()
                                   else if inspectingData and (e.name == "studio" or e.params.page == data)
-                                    Studio(catalog=c, page=data, pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
+                                    Studio(inventory=(c.work.local ? c.datasets : access.datasets), page=data, pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
         if switching
           column flex=1 min-height=0 background-color=(nav.tab == "studio" ? "space.studio" : "space.operations") padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=12 testId="mobile-overview"
             row align-items="center" gap=10
@@ -661,7 +712,7 @@ component App
             if nav.tab == "operations" and current(c)
               MobileApplets(pins=workBook.pins, items=workPages, selected=currentWork, pick=chooseWork)
             else if nav.tab == "studio" and current(c)
-              MobileApplets(pins=c.pins, items=c.pages, selected=data, pick=chooseData)
+              MobileApplets(pins=studioPins, items=studioPages, selected=data, pick=chooseData)
             else
               text "Applets unavailable" flex=1
         else if compact and top(nav).name != "order"
@@ -669,19 +720,20 @@ component App
             if nav.tab == "operations" and current(c)
               MobilePages(limit=c.pillLimit, items=workPages, selected=currentWork, pick=chooseWork, studio=false, published=false)
             else if nav.tab == "studio" and current(c)
-              MobilePages(limit=c.pillLimit, items=c.pages, selected=data, pick=chooseData, studio=true, published=false)
+              MobilePages(limit=c.pillLimit, items=studioPages, selected=data, pick=chooseData, studio=true, published=false)
             button press=toggleSpaces testId="switch-spaces" aria-label="Switch spaces" width=54 height=54 padding=0 border-width=1 border-style="solid" border-color="line.border" background-color=(nav.tab == "studio" ? "space.studio" : "space.operations") border-radius=27 box-shadow="shadow.control" display="flex" justify-content="center" align-items="center"
               row position="relative" width=25 height=25 aria-hidden=true
                 view position="absolute" top=0 right=0 width=20 height=20 border-width=1.5 border-style="solid" border-color=(nav.tab == "studio" ? "ink.violet" : "ink.indigo") border-radius=6
                 row position="absolute" bottom=0 left=0 width=20 height=20 background-color="surface.island" align-items="center" justify-content="center" border-width=1.5 border-style="solid" border-color=(nav.tab == "studio" ? "ink.violet" : "ink.indigo") border-radius=6
-                  text (nav.tab == "studio" ? `${c.pins.length}` : `${workBook.pins.length}`) font="type.meta" color="ink.primary"
+                  text (nav.tab == "studio" ? `${studioPins.length}` : `${workBook.pins.length}`) font="type.meta" color="ink.primary"
       row role="tablist" testId="spaces" display=(!changing and switching ? "flex" : "none")
         button role="tab" aria-controls="panel-operations" aria-selected=(nav.tab == "operations") press=switchSpace("operations") testId="tab-operations" flex=1
           image "@space.operations.icon"
           text "@space.operations.label"
-        button role="tab" aria-controls="panel-studio" aria-selected=(nav.tab == "studio") press=switchSpace("studio") testId="tab-studio" flex=1
-          image "@space.studio.icon"
-          text "@space.studio.label"
+        if canLaunch
+          button role="tab" aria-controls="panel-studio" aria-selected=(nav.tab == "studio") press=switchSpace("studio") testId="tab-studio" flex=1
+            image "@space.studio.icon"
+            text "@space.studio.label"
 
 component Preferences
   props
@@ -1488,15 +1540,13 @@ component Connectors
 
 component Studio
   props
-    catalog: Catalog
+    inventory: Dataset[]
     page: string
     pick: action
     expected: string
     dataset: string
     selected: string
     remember: action
-  resource installed = workspaceMaps(expected) when expected != "" as shape Dataset[] else empty()
-  derive inventory = expected == "" ? catalog.datasets : installed
   state query = ""
   state mappingQuery = ""
   state draft = false
@@ -1538,11 +1588,7 @@ component Studio
         else
           button class=PillAction press=datasetsPage testId="lake"
             text "Browse datasets"
-      if expected != "" and pending(installed)
-        LoadingRows(still=true)
-      else if expected != "" and failed(installed)
-        text "The workspace mapping catalog is unavailable." font="type.row" color="ink.muted"
-      else if inventory.length == 0
+      if inventory.length == 0
         text "No source mappings are visible in this workspace." font="type.row" color="ink.muted"
       else if visible.length == 0
         text "No matching datasets" font="type.row" color="ink.muted"

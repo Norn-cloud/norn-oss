@@ -7,6 +7,7 @@ import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrig
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, type QueueInput } from "./work-actions.ts"
 import { importData, transferRecords } from "./work-import.ts"
 import { choice, workspaceNavigation } from "./navigation.ts"
+import { installedStudio } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
 import { installedPurchases, installedViews } from "./installed-views.ts"
 import { openDrawer, type purchasingRead } from "./installed.ts"
@@ -245,6 +246,9 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (exactHost() !== "web") throw Error("A Studio web session is required")
     return installedOntology(send, args[0]).then(catalog => exploreOntology(catalog.types, limits, objectColors, explorer))
   }
+  if (name === "studioAccess" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
+    return installedStudio(send,args[0],args[1],shell.spaces).then(({types,datasets,...menu}) =>
+      ({...menu,index:exploreOntology(types,limits,objectColors,explorer),datasets:datasets.map(colorDataset)}))
   if (name === "workspaceMaps" && !preview && typeof args[0] === "string" && exactHost() === "web")
     return installedMaps(send,args[0]).then(maps => maps.map(colorDataset))
   if (name === "connectorCatalog" && args.length === 1)
