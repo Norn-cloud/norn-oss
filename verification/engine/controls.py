@@ -17,6 +17,12 @@ SEARCH = "crates/norn-cell/src/search/visibility_core.rs"
 VISIBILITY = "crates/norn-api/src/privacy/row_visibility.rs"
 STORE = "crates/norn-cell/src/marking_evidence.rs"
 FUEL = "crates/norn-core/src/fuel_core.rs"
+BRIDGE = "verification/engine/marking_to_grid.rs"
+HANDOFF_FAULTS = {
+    "reuse-another-revision": ("stored == requested", "true"),
+    "drop-slot-evidence": ("complete_read(requested, count as int, slots)", "true"),
+    "project-after-revocation": ("authority(occurrence, values)", "authority(occurrence, true)"),
+}
 
 CONTROLS = [
     ("accept-wrong-certificate", "admission-soundness", CHECKER, "admit",
@@ -78,6 +84,55 @@ def verify(file, work):
     return result.returncode, summaries, output
 
 
+def require_rejection(work, name, file, lines):
+    status, summaries, output = verify(file, work)
+    locations = re.findall(rf"{re.escape(file.name)}:(\d+):\d+", output)
+    if (status != 1 or len(summaries) != 1 or int(summaries[0][1]) == 0
+            or "postcondition not satisfied" not in output
+            or not any(int(line) in lines for line in locations)):
+        raise ValueError(f"{name}: expected the named contract to reject this change\n{output}")
+    print(f"rejected {name} in {file.name}", file=sys.stderr)
+
+
+def bridge_material():
+    source = (ROOT / BRIDGE).read_text()
+    inputs = {path: sha((ROOT / path).read_bytes()) for path in (STORE, VISIBILITY, BRIDGE)}
+    mutants = {}
+    for name, (old, new) in HANDOFF_FAULTS.items():
+        if source.count(old) != 1 or source.index(old) > source.index("spec fn current("):
+            raise ValueError(f"{name}: missing or ambiguous handoff control")
+        mutants[name] = source.replace(old, new)
+    return {
+        "link": "durable->authority",
+        "theorem": "exact_grid_observations",
+        "scope": "composition of snapshot evidence and grid decision contracts",
+        "inputs_sha256": inputs,
+        "rejected_mutants": {k: sha(v.encode()) for k, v in mutants.items()},
+        "implementation_correspondence": "structural",
+    }, mutants
+
+
+def check_bridge(work):
+    material, mutants = bridge_material()
+    for path, digest in material["inputs_sha256"].items():
+        target = work / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        data = (ROOT / path).read_bytes()
+        if sha(data) != digest:
+            raise ValueError(f"changed handoff input {path}")
+        target.write_bytes(data)
+    file = work / BRIDGE
+    status, summaries, output = verify(file, work)
+    if status or len(summaries) != 1 or not int(summaries[0][0]) or int(summaries[0][1]):
+        raise ValueError(f"{BRIDGE}: clean handoff did not prove\n{output}")
+    for name, changed in mutants.items():
+        file.write_text(changed)
+        start = changed.index("proof fn " + material["theorem"])
+        lines = range(changed.count("\n", 0, start) + 1, changed.count("\n") + 1)
+        require_rejection(work, name, file, lines)
+    return material
+
+
 def run(work):
     policy = json.loads(POLICY.read_bytes())
     if {law for _, law, *_ in CONTROLS} != set(policy["laws"]):
@@ -98,17 +153,11 @@ def run(work):
         changed, lines = mutate(data.decode(), function, before, after)
         file = work / original.name
         file.write_text(changed)
-        status, summaries, output = verify(file, work)
-        locations = re.findall(rf"{re.escape(file.name)}:(\d+):\d+", output)
-        if (status != 1 or len(summaries) != 1 or int(summaries[0][1]) == 0
-                or "postcondition not satisfied" not in output
-                or not any(int(line) in lines for line in locations)):
-            raise ValueError(f"{name}: expected the named contract to reject this change\n{output}")
+        require_rejection(work, name, file, lines)
         controls[name] = {"law": law, "module": unit, "function": function,
                           "mutant_sha256": sha(file.read_bytes()), "failure": "postcondition"}
-        print(f"rejected {name} in {unit}::{function}", file=sys.stderr)
     return {"scope": "sampled implementation mutations", "policy_sha256": sha(POLICY.read_bytes()),
-            "modules": audited, "controls": controls}
+            "modules": audited, "controls": controls, "handoff": check_bridge(work)}
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ pub(crate) struct Snapshot {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    type Slot = (i64, bool);
+    pub(crate) type Slot = (i64, bool);
 
     spec fn advance(version: i64, left: int, slot: Slot) -> Option<int> {
         if slot.0 != version || (slot.1 && left == 0) {
@@ -21,7 +21,7 @@ verus! {
         }
     }
 
-    spec fn complete_read(version: i64, left: int, slots: Seq<Slot>) -> bool
+    pub(crate) closed spec fn complete_read(version: i64, left: int, slots: Seq<Slot>) -> bool
         decreases slots.len(),
     {
         if slots.len() == 0 {
@@ -34,7 +34,7 @@ verus! {
         }
     }
 
-    spec fn occupied(slots: Seq<Slot>) -> nat
+    pub(crate) closed spec fn occupied(slots: Seq<Slot>) -> nat
         decreases slots.len(),
     {
         if slots.len() == 0 {
@@ -44,14 +44,14 @@ verus! {
         }
     }
 
-    spec fn same_revision(version: i64, slots: Seq<Slot>) -> bool
+    pub(crate) closed spec fn same_revision(version: i64, slots: Seq<Slot>) -> bool
         decreases slots.len(),
     {
         slots.len() == 0 || (slots[0].0 == version && same_revision(version, slots.drop_first()))
     }
 
     #[verifier::verify]
-    proof fn complete_read_iff_exact_revision_and_count(version: i64, left: int, slots: Seq<Slot>)
+    pub(crate) proof fn complete_read_iff_exact_revision_and_count(version: i64, left: int, slots: Seq<Slot>)
         requires left >= 0,
         ensures complete_read(version, left, slots) <==>
             same_revision(version, slots) && occupied(slots) == left,

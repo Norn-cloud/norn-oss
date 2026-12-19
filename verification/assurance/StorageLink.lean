@@ -193,7 +193,7 @@ theorem hidden_row_is_indistinguishable_from_absence (s : Cell) (q : Query) (hid
         · rw [secret] at publicRow
           contradiction
         · exact noGrant grant
-      simp only [disclose, if_neg denied]
+      simp only [disclose, ite_eq_right denied]
 
 theorem hidden_lookup_history (s : Cell) (queries : List Query)
     (hidden : ∀ q ∈ queries, Hidden s q) :
@@ -204,7 +204,7 @@ theorem hidden_lookup_history (s : Cell) (queries : List Query)
   | cons q rest ih =>
       have denied := hidden_row_is_indistinguishable_from_absence s q (hidden q (by simp))
       have tail := ih (fun r mem => hidden r (List.mem_cons_of_mem q mem))
-      simp only [List.map_cons, history, connect, storage, authorize, if_pos rfl,
+      simp only [List.map_cons, history, connect, storage, authorize,
         denied, List.length_cons, List.replicate_succ]
       exact congrArg (List.cons Response.missing) tail
 
@@ -219,7 +219,7 @@ theorem journal_noninterference (left right : Journal) (queries : List Query)
 
 theorem stale_handoff_is_refused (s : Cell) (i : Index) (q : Query) (stale : index s ≠ i) :
     (authorize i (.lookup q s)).2 = .refused := by
-  simp only [authorize, if_neg stale]
+  simp only [authorize, ite_eq_right stale]
 
 def sampleStamp : Stamp := ⟨⟨1, 3, 7⟩, 1, 0⟩
 def intended : Query := ⟨sampleStamp.scope, 0, 11, 2⟩

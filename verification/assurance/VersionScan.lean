@@ -33,11 +33,11 @@ theorem version_scan_exact_cost (w : Host) (count start : Nat) :
       exact ⟨by intro i lower upper; omega, rfl⟩
   | succ n ih =>
       by_cases same : w start = .equal
-      · simp only [productionScan, run, if_pos same]
+      · simp only [productionScan, run, ite_eq_left same]
         apply prepend_equal_probe w start _ same
         rw [show start + n.succ = start + 1 + n by omega]
         exact ih (start + 1)
-      · simp only [productionScan, run, if_neg same]
+      · simp only [productionScan, run, ite_eq_right same]
         change First w start (start + n.succ) (some (start, w start)) ∧ start + 1 = start + 1
         exact ⟨⟨Nat.le_refl _, by omega, same, rfl, by intro i lower upper; omega⟩, rfl⟩
 
@@ -130,7 +130,8 @@ theorem version_scan_probe_optimal (n : Nat) (q : Strategy)
   rw [sameResult] at bound
   have size := (correct w).2
   rw [Nat.zero_add] at size
-  exact ⟨(correct w).1, size.le.trans bound⟩
+  rw [← size] at bound
+  exact ⟨(correct w).1, bound⟩
 
 theorem all_matching_requires_every_probe (n : Nat) (q : Strategy)
     (exactAnswer : ∀ host, First host 0 n (run host q).1) :

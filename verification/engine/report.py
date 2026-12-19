@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tomllib
 
-from controls import CONTROLS, POLICY, ROOT, mutate, sha
+from controls import CONTROLS, POLICY, ROOT, bridge_material, mutate, sha
 
 sys.path.insert(0, str(ROOT / "verification/assurance"))
 import inputs
@@ -169,6 +169,8 @@ def check_lean(lean, policy):
         "compose_engine", "connect_domains", "replace_private_implementation",
         "Persistence.storage_policy_compatible", "Persistence.journal_preserves_authorized_history",
         "Persistence.journal_noninterference", "Persistence.dropping_marking_check_changes_result",
+        "Graph.terminal_verdict_iff_nonempty_path", "Graph.negative_verdict_iff_no_nonempty_path",
+        "Graph.unreachable_is_exact_complement", "Graph.returned_terminal_witness_is_shortest",
         "Probes.version_scan_probe_optimal", "Probes.version_scan_exact_cost",
         "Probes.all_matching_requires_every_probe", "Probes.repeated_key_can_save_a_probe",
     ):
@@ -179,6 +181,7 @@ def check_lean(lean, policy):
 
 def check_controls(controls, units):
     require(controls["policy_sha256"] == digest(POLICY), "stale negative controls")
+    require(controls["handoff"] == bridge_material()[0], "missing or stale grid handoff proof")
     require(set(controls["controls"]) == {item[0] for item in CONTROLS}, "missing negative control")
     for name, law, module, function, before, after in CONTROLS:
         source = (ROOT / module).read_bytes()
@@ -221,6 +224,8 @@ def combine(folder, revision, expected):
     units = check_units(engine["binding"], scopes, replay)
     check_lean(lean, policy)
     check_controls(controls, units)
+    require(controls["handoff"]["link"] in network["links"], "unregistered handoff proof")
+    reject(lambda: check_controls({**controls, "handoff": {}}, units), "omitted handoff proof")
     reject(lambda: check_units({**engine["binding"], "tree": "stale"}, scopes, replay), "stale source")
     reject(lambda: check_units(engine["binding"], scopes, {"verus": verus}), "missing backend")
     reject(lambda: check_journeys({**engine, "journeys": engine["journeys"][1:]}), "missing observer")
@@ -240,6 +245,12 @@ def combine(folder, revision, expected):
         "format": "norn/assurance-replay@1", "binding": engine["binding"], "inputs_sha256": digests,
         "proof_minimum": policy["minimum"], "claims": claims, "units": units,
         "domain_impact": network["impact"],
+        "checked_contract_composition": controls["handoff"],
+        "declared_lifecycle": {
+            "certificate_soundness": "checked-proof", "fewest_declared_transitions": "checked-proof",
+            "extraction_and_checker": "unknown",
+            "semantic_reachability": "unknown",
+        },
         "journal_to_policy": {
             "model": "checked-proof", "implementation": "unknown",
             "scope": "single cell, lossless snapshots, hidden lookups and authorized response histories",

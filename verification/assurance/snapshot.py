@@ -6,7 +6,7 @@ import sys
 
 DIR = Path("verification/assurance")
 LEAN = ("Semantics", "Interfaces", "Domains", "Assurance", "Specification", "Rules", "Composition",
-        "Probes", "VersionScan", "StorageLink", "Audit")
+        "Probes", "VersionScan", "StorageLink", "Reachability", "Shortest", "Audit")
 SOURCES = (
     *(DIR / (name + ".lean") for name in LEAN),
     *(DIR / name for name in ("inputs.py", "version_scan.py", "snapshot.py", "check.sh", "audit.py")),

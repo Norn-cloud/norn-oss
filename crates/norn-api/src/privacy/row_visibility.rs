@@ -24,11 +24,11 @@ pub(crate) enum Presentation {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    spec fn authority(occurrence: bool, values: bool) -> Grant {
+    pub(crate) open spec fn authority(occurrence: bool, values: bool) -> Grant {
         if !occurrence { Grant::Hidden } else if values { Grant::Values } else { Grant::Population }
     }
 
-    spec fn permits(grant: Grant, evidence: bool, held: bool, outcome: Presentation) -> bool {
+    pub(crate) open spec fn permits(grant: Grant, evidence: bool, held: bool, outcome: Presentation) -> bool {
         match outcome {
             Presentation::Omit => !evidence || grant == Grant::Hidden
                 || (grant == Grant::Population && held),

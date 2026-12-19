@@ -2,8 +2,31 @@ import Composition
 import Domains
 import StorageLink
 import VersionScan
+import Shortest
 
 open Norn.Assurance
+
+section
+open Norn.Assurance.Graph
+
+example (states initial terminal : Nat → Prop) (step : Nat → Nat → Prop)
+    (cert : Certificate states initial terminal step) :
+    ReachesTerminal cert ↔ ∃ x y, initial x ∧ terminal y ∧ Relation.TransGen step x y :=
+  terminal_verdict_iff_nonempty_path cert
+
+example (states initial terminal : Nat → Prop) (step : Nat → Nat → Prop)
+    (cert : Certificate states initial terminal step) :
+    NegativeReport cert ↔ ¬ ∃ x y, initial x ∧ terminal y ∧ Relation.TransGen step x y :=
+  negative_verdict_iff_no_nonempty_path cert
+
+example (states initial terminal : Nat → Prop) (step : Nat → Nat → Prop)
+    (cert : Certificate states initial terminal step) (bounds : Distances cert)
+    {k x y} (start : initial x) (finish : terminal y) (path : PathLength step k x y)
+    (minimum : ∀ t, terminal t → cert.positive t → k ≤ cert.rank t) :
+    cert.rank y = k ∧ ∀ n a b, initial a → terminal b → PathLength step n a b → k ≤ n :=
+  returned_terminal_witness_is_shortest cert bounds start finish path minimum
+
+end
 
 section
 open Norn.Assurance.Probes
@@ -142,3 +165,14 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.Probes.version_scan_probe_optimal
 #print axioms Norn.Assurance.Probes.all_matching_requires_every_probe
 #print axioms Norn.Assurance.Probes.repeated_key_can_save_a_probe
+#print axioms Norn.Assurance.Graph.path_target_in_states
+#print axioms Norn.Assurance.Graph.path_enters_positive
+#print axioms Norn.Assurance.Graph.positive_has_path
+#print axioms Norn.Assurance.Graph.positive_is_exact
+#print axioms Norn.Assurance.Graph.certificate_positive_is_exact
+#print axioms Norn.Assurance.Graph.certificate_positive_is_in_states
+#print axioms Norn.Assurance.Graph.terminal_verdict_iff_nonempty_path
+#print axioms Norn.Assurance.Graph.negative_verdict_iff_no_nonempty_path
+#print axioms Norn.Assurance.Graph.unreachable_is_exact_complement
+#print axioms Norn.Assurance.Graph.path_length_bounds_rank
+#print axioms Norn.Assurance.Graph.returned_terminal_witness_is_shortest

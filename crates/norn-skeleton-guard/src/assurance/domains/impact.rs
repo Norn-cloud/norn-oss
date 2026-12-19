@@ -120,6 +120,12 @@ impl Impact {
                 self.reprove_domains.insert(id.clone());
             }
         }
+        for edge in manifest.links.keys() {
+            let (provider, consumer) = endpoints(edge)?;
+            if public.contains(provider) || public.contains(consumer) {
+                self.recheck_links.insert(edge.clone());
+            }
+        }
         let links = manifest.validate(current)?;
         for (id, feature) in &current.features {
             let closure = current.closure(feature)?;
@@ -225,6 +231,45 @@ mod tests {
         edited.links.remove(id);
         plan.interfaces(&original, &edited, &mut out)?;
         assert_eq!(out.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn public_domain_edits_recheck_only_direct_handoffs_and_dependent_features()
+    -> Result<(), String> {
+        let old = Contracts::parse(SPEC)?;
+        let mut current = Contracts::parse(SPEC)?;
+        let manifest = Manifest::parse(INTERFACES)?;
+        let derived = current.layers.get_mut("derived").ok_or("derived layer")?;
+        derived.laws.insert("new-derived-law".into());
+        derived.requires.insert("authority".into());
+
+        let mut expected_links = Names::new();
+        for edge in manifest.links.keys() {
+            let (provider, consumer) = super::endpoints(edge)?;
+            if provider == "derived" || consumer == "derived" {
+                expected_links.insert(edge.clone());
+            }
+        }
+        let mut expected_features = Names::new();
+        for (name, feature) in &current.features {
+            if current.closure(feature)?.contains("derived") {
+                expected_features.insert(name.clone());
+            }
+        }
+        let mut plan = Impact::default();
+        plan.contracts(&old, &current, &manifest)?;
+
+        assert_eq!(plan.reprove_domains, Names::from(["derived".into()]));
+        assert_eq!(plan.recheck_links, expected_links);
+        assert!(plan.recheck_links.contains("authority->derived"));
+        assert!(!plan.recheck_links.contains("source->checker"));
+        assert_eq!(plan.recompose_features, expected_features);
+        assert!(plan.recompose_features.contains("action"));
+        assert!(!plan.recompose_features.contains("health"));
+        assert!(!plan.full_review);
+        assert_eq!(plan.outside_ownership, Names::new());
+        assert!(manifest.links.contains_key("source->checker"));
         Ok(())
     }
 }
