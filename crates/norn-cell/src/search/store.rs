@@ -505,7 +505,8 @@ impl DisaggregatedSearchStore {
                 .ok_or(SearchError::MissingEmbeddingPin)?;
             let _validated = validate_and_prepare_vector(raw_vec, pin)?;
         }
-        if visibility.is_empty() || manifest.segments.is_empty() {
+        let query_visibility = visibility.for_query(query.mode, &query.filters);
+        if query_visibility.is_empty() || manifest.segments.is_empty() {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
@@ -520,7 +521,7 @@ impl DisaggregatedSearchStore {
             &segments,
             &filter_blocks,
             &manifest.tombstones,
-            visibility,
+            &query_visibility,
             &query.filters,
         );
         if corpus.is_empty() {
@@ -532,12 +533,18 @@ impl DisaggregatedSearchStore {
         }
 
         let mut response = self
-            .dispatch_query_mode(manifest, &segments, &corpus, visibility, query)
+            .dispatch_query_mode(manifest, &segments, &corpus, &query_visibility, query)
             .await?;
 
         if query.include_snippets && !response.hits.is_empty() {
-            self.attach_snippets(&segments, &corpus, visibility, query, &mut response.hits)
-                .await?;
+            self.attach_snippets(
+                &segments,
+                &corpus,
+                &query_visibility,
+                query,
+                &mut response.hits,
+            )
+            .await?;
         }
         Ok(response)
     }

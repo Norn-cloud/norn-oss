@@ -112,6 +112,83 @@ fn hold(id: &str, template: &str, amount: i128, due: u64) -> Request {
     *template_id = template.into();
     req
 }
+fn instrument_definition() -> Request {
+    let mut definition = define();
+    let instrument = pack(&mut definition);
+    instrument.pack_id = "fixture.instrument-sessions".into();
+    let names = [
+        ("issuance", "commissioning"),
+        ("lot", "available"),
+        ("transit", "booked"),
+        ("received", "in_use"),
+        ("loss", "maintenance"),
+    ];
+    for account in &mut instrument.accounts {
+        account.allowed_unit_ids = vec!["instrument_session".into()];
+        let (_, target) = names
+            .iter()
+            .find(|(source, _)| *source == account.account_id)
+            .expect("account mapping");
+        account.account_id = (*target).into();
+    }
+    for template in &mut instrument.templates {
+        template.template_id = match template.template_id.as_str() {
+            "fund" => "commission",
+            "ship" => "book",
+            "receive" => "check_out",
+            "loss" => "send_to_maintenance",
+            _ => unreachable!("template mapping"),
+        }
+        .into();
+        for leg in &mut template.legs {
+            let (_, target) = names
+                .iter()
+                .find(|(source, _)| *source == leg.account_id)
+                .expect("leg mapping");
+            leg.account_id = (*target).into();
+        }
+    }
+    let unit = instrument.units.first_mut().expect("instrument unit");
+    unit.unit_id = "instrument_session".into();
+    unit.unit_term_id = "unit.instrument_session".into();
+    unit.quantity_kind_term_id = "kind.session".into();
+    for template in &mut instrument.templates {
+        for leg in &mut template.legs {
+            leg.unit_id = "instrument_session".into();
+        }
+    }
+    if let Op::Define {
+        unrestricted_accounts,
+        ..
+    } = &mut definition.operation
+    {
+        *unrestricted_accounts = vec!["commissioning".into()];
+    }
+    definition
+}
+
+fn instrument_booking(id: &str, sessions: i128, expires_at: u64) -> Request {
+    request(
+        0,
+        Op::Reserve {
+            reservation_id: id.into(),
+            template_id: "book".into(),
+            parameters: quantity_support::parameters(sessions),
+            expires_at,
+        },
+    )
+}
+
+fn cancel_instrument_booking(id: &str) -> Request {
+    request(
+        0,
+        Op::Void {
+            reservation_id: id.into(),
+            resolution: Resolution::All,
+        },
+    )
+}
+
 fn settle(id: &str, posting: Option<&str>, amount: Option<i128>) -> Request {
     let resolution = amount.map_or(Resolution::All, |amount| Resolution::Subset {
         legs: [("out", amount.saturating_neg()), ("in", amount)]
@@ -391,7 +468,136 @@ fn projection_damage_refuses_without_repairing_the_file(tc: TestCase) {
     run().unwrap_or_else(|error| panic!("{error}"));
 }
 
+fn expire_instrument_booking_at_deadline(scheduler: &mut Host, requester: &mut Host) -> Result {
+    scheduler.advance_to(LogicalTime::from_millis(100));
+    requester.advance_to(LogicalTime::from_millis(100));
+    assert!(scheduler.expire_quantity_due()?);
+    assert!(!scheduler.expire_quantity_due()?);
+    assert!(matches!(
+        reason(reject(
+            requester,
+            cancel_instrument_booking("beamline-slot-1"),
+            "cancel-expired-slot",
+        )?),
+        Refusal::Terminal
+    ));
+    assert_eq!(balance(scheduler, "available")?, (2, 0));
+    assert_eq!(balance(scheduler, "booked")?, (0, 0));
+    assert_eq!(
+        scheduler
+            .owner()
+            .read()
+            .quantity_reservation(WORLD, "stock", "beamline-slot-1")?
+            .expect("expired booking")
+            .status,
+        Expired
+    );
+    Ok(())
+}
+
+fn cancel_instrument_booking_before_deadline(path: &Path, scheduler: &mut Host) -> Result {
+    commit(
+        scheduler,
+        instrument_booking("beamline-slot-2", 1, 200),
+        "book-beamline-slot-2",
+    )?;
+    let mut requester = host(open(path)?)?;
+    requester.advance_to(LogicalTime::from_millis(199));
+    let cancelled = commit(
+        &mut requester,
+        cancel_instrument_booking("beamline-slot-2"),
+        "cancel-beamline-slot-2",
+    )?;
+    replay(&mut requester, "cancel-beamline-slot-2", &cancelled)?;
+    assert_eq!(balance(&requester, "available")?, (2, 0));
+    assert_eq!(balance(&requester, "booked")?, (0, 0));
+    let mut scheduler = host(open(path)?)?;
+    scheduler.advance_to(LogicalTime::from_millis(200));
+    assert!(!scheduler.expire_quantity_due()?);
+    assert!(matches!(
+        reason(reject(
+            &mut scheduler,
+            cancel_instrument_booking("beamline-slot-2"),
+            "post-cancelled-slot",
+        )?),
+        Refusal::Terminal
+    ));
+    scheduler.owner().read().verify_ledger()?;
+    Ok(())
+}
+
 #[test]
+fn shared_instrument_booking_races_expiry_and_cancel_across_reopen_and_restore() -> Result {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("instrument.sqlite");
+    let mut scheduler = host(open(&path)?)?;
+    commit(
+        &mut scheduler,
+        instrument_definition(),
+        "define-instruments",
+    )?;
+    commit(
+        &mut scheduler,
+        post(0, "commission", "commission", 2),
+        "commission",
+    )?;
+    let booking = commit(
+        &mut scheduler,
+        instrument_booking("beamline-slot-1", 2, 100),
+        "book-beamline-slot-1",
+    )?;
+    assert_eq!(balance(&scheduler, "available")?, (2, 2));
+    let before_replay = scheduler.owner().read().dump()?;
+    drop(scheduler);
+
+    let mut requester = host(open(&path)?)?;
+    replay(&mut requester, "book-beamline-slot-1", &booking)?;
+    assert_eq!(requester.owner().read().dump()?, before_replay);
+    let mut requester = host(open(&path)?)?;
+    replay(&mut requester, "book-beamline-slot-1", &booking)?;
+    assert_eq!(requester.owner().read().dump()?, before_replay);
+    let mut scheduler = host(open(&path)?)?;
+    expire_instrument_booking_at_deadline(&mut scheduler, &mut requester)?;
+    cancel_instrument_booking_before_deadline(&path, &mut scheduler)?;
+    let scheduler = host(open(&path)?)?;
+    scheduler.owner().read().verify_ledger()?;
+
+    let restored_path = dir.path().join("restored.sqlite");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let mut exporter = norn_cell::export::Exporter::local(&dir.path().join("export"))?;
+        super::common::export_all(scheduler.owner(), &mut exporter).await;
+        super::common::restore_with_source_identity(&mut exporter, &restored_path, model(), SCOPE)
+            .await?;
+        let restored = host(open(&restored_path)?)?;
+        assert_eq!(balance(&restored, "available")?, (2, 0));
+        assert_eq!(balance(&restored, "booked")?, (0, 0));
+        assert_eq!(
+            restored
+                .owner()
+                .read()
+                .quantity_reservation(WORLD, "stock", "beamline-slot-1")?
+                .expect("restored expired booking")
+                .status,
+            Expired
+        );
+        assert_eq!(
+            restored
+                .owner()
+                .read()
+                .quantity_reservation(WORLD, "stock", "beamline-slot-2")?
+                .expect("restored cancelled booking")
+                .status,
+            norn_kernel::quantity::ReservationStatus::Void
+        );
+        restored.owner().read().verify_ledger()?;
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    Ok(())
+}
+
 fn quantity_boundaries_netting_and_restore_replay_hold() -> Result {
     let mut cell = host(HostStore::open_in_memory(model())?)?;
     fund(&mut cell, define(), 50)?;

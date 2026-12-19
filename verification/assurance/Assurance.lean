@@ -41,6 +41,7 @@ theorem closed_set_refutes_journey
     ¬ HasSuccessfulWitness step initial success := by
   rintro ⟨s, t, start, done, path⟩
   have reached : positive t := by
+    clear done
     induction path with
     | single edge => exact first _ _ start edge
     | tail _ edge ih => exact closed _ _ ih edge
@@ -190,7 +191,7 @@ theorem replay_does_not_consume_twice (log : List Commit) (tx retry : Commit)
   have retryRecorded : retry.right ∈ rights (publish log tx) := by
     rw [same]
     exact recorded
-  exact if_pos retryRecorded
+  exact ite_eq_left retryRecorded
 
 theorem refusal_has_no_state_effect
     (s : Storage) (tx : Commit) (idle : s.pending = none)
@@ -218,7 +219,7 @@ theorem durable_step_retains_receipt
   cases step with
   | prepare => exact ack
   | crash => exact ack
-  | commit s =>
+  | commit =>
     unfold acknowledge flush
     cases s.pending with
     | none => exact ack

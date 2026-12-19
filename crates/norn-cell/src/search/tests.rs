@@ -314,6 +314,149 @@ async fn publish_single_segment_store(
 }
 
 #[test]
+fn partial_field_visibility_is_noninterfering_across_search_modes() {
+    run_async(async {
+        let mut sparse_docs = vec![
+            make_doc(DocSpec {
+                doc_id: 0,
+                object_type: "Report",
+                object_id: "partial",
+                version: 1,
+                commit_seq: 10,
+                title: "publicable instrumentation notes",
+                secret_note: "",
+                status: "open",
+                embedding: vec![0.9, 0.1, 0.0, 0.0],
+            }),
+            make_doc(DocSpec {
+                doc_id: 1,
+                object_type: "Report",
+                object_id: "complete",
+                version: 1,
+                commit_seq: 11,
+                title: "publicable system summary",
+                secret_note: "routine maintenance",
+                status: "open",
+                embedding: vec![0.8, 0.2, 0.0, 0.0],
+            }),
+        ];
+        if let Some(partial) = sparse_docs.first_mut() {
+            partial.text_fields.remove("secret_note");
+            partial.filter_fields.remove("status");
+        }
+
+        let mut changed_docs = sparse_docs.clone();
+        if let Some(partial) = changed_docs.first_mut() {
+            partial.text_fields.insert(
+                "secret_note".to_owned(),
+                "topsecret queryword concealed-index-term".to_owned(),
+            );
+            partial
+                .filter_fields
+                .insert("status".to_owned(), "closed".to_owned());
+            partial.embedding = Some(vec![0.0, 0.0, 0.1, 0.9]);
+        }
+
+        let config = SegmentBuildConfig {
+            posting_block_size: 2,
+            ..SegmentBuildConfig::default()
+        };
+        let (_mem_a, store_a, loaded_a) = publish_single_segment_store(&sparse_docs, config).await;
+        let (_mem_b, store_b, loaded_b) = publish_single_segment_store(&changed_docs, config).await;
+
+        let mut visibility = VisibilitySet::from_pairs([
+            ("Report".to_owned(), "partial".to_owned()),
+            ("Report".to_owned(), "complete".to_owned()),
+        ]);
+        visibility.set_allowed_fields("Report", "partial", BTreeSet::from(["title".to_owned()]));
+
+        let queries = [
+            SearchQuery {
+                mode: SearchMode::Bm25Exhaustive,
+                text: Some("publicable".to_owned()),
+                vector: None,
+                substring: None,
+                filters: vec![],
+                top_k: 5,
+                include_snippets: true,
+            },
+            SearchQuery {
+                mode: SearchMode::Bm25Wand,
+                text: Some("publicable".to_owned()),
+                vector: None,
+                substring: None,
+                filters: vec![FilterPredicate::Eq {
+                    field: "status".to_owned(),
+                    value: "open".to_owned(),
+                }],
+                top_k: 5,
+                include_snippets: true,
+            },
+            SearchQuery {
+                mode: SearchMode::Vector,
+                text: None,
+                vector: Some(vec![0.9, 0.1, 0.0, 0.0]),
+                substring: None,
+                filters: vec![],
+                top_k: 5,
+                include_snippets: true,
+            },
+            SearchQuery {
+                mode: SearchMode::Trigram,
+                text: None,
+                vector: None,
+                substring: Some("publicable".to_owned()),
+                filters: vec![],
+                top_k: 5,
+                include_snippets: true,
+            },
+        ];
+
+        for (index, query) in queries.iter().enumerate() {
+            let left = store_a
+                .query_hybrid(&loaded_a.manifest, &visibility, query)
+                .await
+                .expect("query sparse document");
+            let right = store_b
+                .query_hybrid(&loaded_b.manifest, &visibility, query)
+                .await
+                .expect("query changed hidden fields");
+            assert_responses_bit_identical(&left, &right, &format!("partial field mode {index}"));
+            assert!(
+                left.hits
+                    .iter()
+                    .all(|hit| { hit.object_id != "partial" || query.mode == SearchMode::Trigram })
+            );
+            assert!(!left.hits.iter().any(|hit| {
+                hit.snippet
+                    .as_deref()
+                    .is_some_and(|s| s.contains("queryword"))
+            }));
+        }
+
+        let public_text = SearchQuery {
+            mode: SearchMode::Trigram,
+            text: None,
+            vector: None,
+            substring: Some("publicable".to_owned()),
+            filters: vec![],
+            top_k: 5,
+            include_snippets: true,
+        };
+        let positive = store_b
+            .query_hybrid(&loaded_b.manifest, &visibility, &public_text)
+            .await
+            .expect("visible partial field search");
+        assert!(positive.hits.iter().any(|hit| hit.object_id == "partial"));
+        assert!(!positive.hits.iter().any(|hit| {
+            hit.snippet
+                .as_deref()
+                .is_some_and(|s| s.contains("queryword"))
+        }));
+    });
+}
+
+#[test]
 fn hidden_document_non_interference_across_all_modes() {
     run_async(async {
         let auth_docs = authorized_fixture_docs();

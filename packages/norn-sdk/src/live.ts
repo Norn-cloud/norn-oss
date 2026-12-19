@@ -65,7 +65,7 @@ interface Subscriber extends LiveSubscribeOptions {
 const decodeMessage = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 
 interface Entry {
-  readonly id: string
+  id: string
   readonly path: string
   readonly subscribers: Set<Subscriber>
   last: LiveSnapshot | undefined
@@ -117,10 +117,24 @@ export class LiveClient {
     }
     const subscriber: Subscriber = { ...options, listener }
     entry.subscribers.add(subscriber)
-    if (entry.last) listener(entry.last)
     if (entry.refused) subscriber.onRefused?.(entry.refused)
     else if (this.#state === "unavailable") queueMicrotask(() => { if (entry.subscribers.has(subscriber)) subscriber.onRefused?.(LIVE_UNAVAILABLE) })
-    if (isNew) this.#sendSubscribe(entry)
+    else if (isNew) this.#sendSubscribe(entry)
+    else if (this.#state === "open" && this.#socket?.readyState === OPEN) {
+      const previous = entry.id
+      const cached = entry.last !== undefined
+      entry.last = undefined
+      this.#byId.delete(previous)
+      entry.id = `s${++this.#next}`
+      this.#byId.set(entry.id, entry)
+      this.#send({ type: "unsubscribe", id: previous })
+      this.#sendSubscribe(entry)
+      if (cached) {
+        for (const held of [...entry.subscribers]) {
+          if (held !== subscriber && entry.subscribers.has(held)) held.onStale?.()
+        }
+      }
+    }
     this.#ensure()
     const held = entry
     return () => {
@@ -239,6 +253,7 @@ export class LiveClient {
       if (message.type === "refused" && typeof message.code === "string" && typeof message.message === "string") {
         const id = typeof message.id === "string" ? message.id : null
         const entry = id !== null ? this.#byId.get(id) : undefined
+        if (id !== null && !entry) return
         const refusal: LiveRefusal = { code: message.code, message: message.message }
         if (entry) {
           entry.last = undefined
@@ -256,8 +271,12 @@ export class LiveClient {
       const { status, digest, body } = message
       const refusal = status >= 200 && status < 300 ? null : routeRefusalOf(status, body, () => exact)
       entry.refused = undefined
-      entry.last = { status, digest, body, exact, ...refusal === null ? {} : { refusal } }
-      for (const subscriber of entry.subscribers) subscriber.listener(entry.last)
+      const snapshot = { status, digest, body, exact, ...refusal === null ? {} : { refusal } }
+      entry.last = snapshot
+      for (const subscriber of [...entry.subscribers]) {
+        if (entry.last !== snapshot || entry.id !== message.id || this.#socket !== socket) break
+        if (entry.subscribers.has(subscriber)) subscriber.listener(snapshot)
+      }
     })
     socket.addEventListener("close", (event) => {
       if (this.#socket !== socket) return
@@ -316,6 +335,7 @@ export function liveSubscriptionIterable(
       const close = () => {
         if (closed) return
         closed = true
+        queue.length = 0
         unsub()
         options?.signal?.removeEventListener("abort", close)
         while (waiters.length > 0) {
@@ -326,8 +346,17 @@ export function liveSubscriptionIterable(
 
       const unsub = live.subscribe(
         path,
-        (snapshot) => push({ kind: "snapshot", snapshot }),
-        { onRefused: (refusal) => push({ kind: "refused", refusal }) },
+        (snapshot) => {
+          if (snapshot.status < 200 || snapshot.status >= 300) queue.length = 0
+          push({ kind: "snapshot", snapshot })
+        },
+        {
+          onStale: () => { queue.length = 0 },
+          onRefused: (refusal) => {
+            queue.length = 0
+            push({ kind: "refused", refusal })
+          },
+        },
       )
       if (options?.signal?.aborted) {
         close()

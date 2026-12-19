@@ -201,7 +201,7 @@ fn malformed_marking_slots_refuse_without_rewriting_storage(tc: TestCase) {
 fn unmarked_versions_of_markable_types_keep_zero_slot_snapshots() {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
-    let m = contact_model("email", &[CONTACT]);
+    let m = contact_model("email", &[]);
     let mut store = open(&path, &m);
     store.bind("scope", SCOPE).expect("scope");
     write(
@@ -259,7 +259,7 @@ fn empty_object_types_remain_readable_with_zero_slot_evidence() {
 fn missing_snapshot_for_new_unmarked_version_fails_closed() {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
-    let m = contact_model("email", &[CONTACT]);
+    let m = contact_model("email", &[]);
     let mut store = open(&path, &m);
     store.bind("scope", SCOPE).expect("scope");
     write(
@@ -315,7 +315,7 @@ fn missing_snapshot_for_new_marked_version_fails_closed() {
 fn legacy_sparse_store_is_adopted_once_and_missing_cutoff_is_rejected() {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
-    let m = contact_model("email", &[CONTACT]);
+    let m = contact_model("email", &[]);
     let mut store = open(&path, &m);
     store.bind("scope", SCOPE).expect("scope");
     write(

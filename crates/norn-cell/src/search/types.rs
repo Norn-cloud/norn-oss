@@ -106,6 +106,33 @@ impl VisibilitySet {
     pub fn len(&self) -> usize {
         self.allowed_docs.len()
     }
+
+    pub(crate) fn for_query(&self, mode: SearchMode, filters: &[FilterPredicate]) -> Self {
+        let allowed_docs: BTreeSet<_> = self
+            .allowed_docs
+            .iter()
+            .filter(|(object_type, object_id)| {
+                let key = (object_type.clone(), object_id.clone());
+                let filter_fields_visible = filters
+                    .iter()
+                    .all(|filter| self.permits_field(object_type, object_id, filter.field()));
+                let ranking_fields_visible =
+                    mode == SearchMode::Trigram || !self.allowed_fields.contains_key(&key);
+                filter_fields_visible && ranking_fields_visible
+            })
+            .cloned()
+            .collect();
+        let allowed_fields = self
+            .allowed_fields
+            .iter()
+            .filter(|(key, _)| allowed_docs.contains(*key))
+            .map(|(key, fields)| (key.clone(), fields.clone()))
+            .collect();
+        Self {
+            allowed_docs,
+            allowed_fields,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

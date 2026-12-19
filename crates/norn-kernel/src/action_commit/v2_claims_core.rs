@@ -183,9 +183,9 @@ verus! {
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == expected_decide(mode, state, version),
     state == KeyState::Consumed ==> r is Err,
-    r matches Ok(expected) && mode == KeyMode::Produce ==> state == KeyState::Absent
-        && version == 0 && expected == 0,
-    r matches Ok(expected) && mode != KeyMode::Produce ==> version != 0 && expected == version,
+    (r is Ok) && mode == KeyMode::Produce ==> state == KeyState::Absent
+        && version == 0 && r == Ok(0),
+    (r is Ok) && mode != KeyMode::Produce ==> version != 0 && r == Ok(version),
 ))]
 pub(crate) const fn decide(
     mode: KeyMode,

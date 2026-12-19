@@ -80,10 +80,16 @@ fn both_directions_of_the_surface_contract_are_required() -> Result<(), String> 
 
 #[test]
 fn changed_client_method_or_operation_is_visible() -> Result<(), String> {
-    let spec = r#"{"paths":{"/feature":{"post":{"operationId":"apply"}}}}"#;
+    let spec =
+        r#"{"paths":{"/feature":{"post":{"operationId":"apply"},"x-norn-commits":["post"]}}}"#;
     let client =
         "export interface paths {\n  \"/feature\": {\n    post: operations[\"apply\"]\n  }\n}";
-    let api = surfaces::api(spec)?;
+    let (api, commits) = surfaces::api(spec)?;
+    assert_eq!(
+        commits,
+        std::collections::BTreeSet::from(["POST /feature".to_owned()])
+    );
+    assert!(surfaces::api(&spec.replace("[\"post\"]", "[\"get\"]")).is_err());
     assert_eq!(api, surfaces::client(client)?);
     for changed in [
         client.replace("post", "get"),

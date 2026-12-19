@@ -266,9 +266,11 @@ impl Contracts {
             self.regressions(&Self::parse(&raw)?, findings);
         }
         if let Some(raw) = base_blob(root, commit, surfaces::OPENAPI)? {
-            let old = surfaces::api(&raw)?;
+            let (old, writes) = surfaces::api(&raw)?;
             for (route, operation) in &old {
-                if inventory.client.get(route) != Some(operation) {
+                if inventory.client.get(route) != Some(operation)
+                    || inventory.committing_operations.contains(route) != writes.contains(route)
+                {
                     findings.push(violation(
                         "lost-client-operation",
                         format!("{}: {operation} {route}", surfaces::OPENAPI),

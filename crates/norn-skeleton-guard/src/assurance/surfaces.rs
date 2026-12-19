@@ -24,6 +24,7 @@ pub(super) struct Inventory {
     pub(super) dispatch_sites: BTreeMap<String, BTreeSet<String>>,
     pub(super) commands: BTreeSet<String>,
     pub(super) client: Operations,
+    pub(super) committing_operations: BTreeSet<String>,
     pub(super) client_only: BTreeSet<String>,
     pub(super) server_only: BTreeSet<String>,
 }
@@ -306,7 +307,7 @@ fn dispatch(inventory: &mut Inventory, routes: &Routes, graph: &ModuleGraph<'_>)
     }
 }
 
-pub(super) fn api(raw: &str) -> Result<Operations, String> {
+pub(super) fn api(raw: &str) -> Result<(Operations, BTreeSet<String>), String> {
     let doc: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| format!("{OPENAPI}: {e}"))?;
     let paths = doc
@@ -315,12 +316,31 @@ pub(super) fn api(raw: &str) -> Result<Operations, String> {
         .ok_or("OpenAPI: no paths")?;
     let mut operations = Operations::new();
     let mut ids = BTreeSet::new();
+    let mut committing = BTreeSet::new();
     for (path, body) in paths {
         let methods = body.as_object().ok_or("malformed OpenAPI path")?;
+        let writes = methods
+            .get("x-norn-commits")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| format!("{OPENAPI}: missing commit metadata for {path}"))?;
+        for entry in writes {
+            let verb = entry
+                .as_str()
+                .ok_or("commit metadata must name HTTP verbs")?;
+            if methods
+                .get(verb)
+                .is_none_or(|op| op.get("operationId").is_none())
+                || !committing.insert(format!("{} {path}", verb.to_ascii_uppercase()))
+            {
+                return Err(format!(
+                    "{OPENAPI}: unknown or duplicate commit operation {verb} {path}"
+                ));
+            }
+        }
         for (verb, op) in methods {
             if matches!(
                 verb.as_str(),
-                "parameters" | "description" | "servers" | "summary"
+                "parameters" | "description" | "servers" | "summary" | "x-norn-commits"
             ) {
                 continue;
             }
@@ -338,7 +358,7 @@ pub(super) fn api(raw: &str) -> Result<Operations, String> {
     if operations.is_empty() {
         return Err(format!("{OPENAPI}: empty operation set"));
     }
-    Ok(operations)
+    Ok((operations, committing))
 }
 
 pub(super) fn client(raw: &str) -> Result<Operations, String> {
@@ -392,6 +412,8 @@ impl Inventory {
     ) -> Result<Self, String> {
         let mut inventory = Self::default();
         let routes = route_authz::validate_table(&syntax(root, route_authz::TABLE)?, out);
+        let (expected, committing) = api(&read(&root.join(OPENAPI))?)?;
+        inventory.committing_operations = committing;
         let mut server = BTreeSet::new();
         for ((method, path), (auth, effect)) in &routes {
             let route = format!("{method} {path}");
@@ -399,6 +421,17 @@ impl Inventory {
                 format!("{route} {auth} {effect}"),
                 route_authz::TABLE.to_owned(),
             );
+            if expected.contains_key(&route)
+                && inventory.committing_operations.contains(&route) != (effect == "Commits")
+            {
+                out.push(violation(
+                    "client-effect",
+                    format!(
+                        "{OPENAPI}: {route} commit classification disagrees with {}",
+                        route_authz::TABLE
+                    ),
+                ));
+            }
             server.insert(route);
         }
         dispatch(&mut inventory, &routes, graph);
@@ -423,7 +456,6 @@ impl Inventory {
             }
         }
         inventory.client = client(&read(&root.join(SDK))?)?;
-        let expected = api(&read(&root.join(OPENAPI))?)?;
         if expected != inventory.client {
             for key in expected.keys().chain(
                 inventory
