@@ -56,9 +56,8 @@ pub struct Mount {
     receipt_key: Option<zeroize::Zeroizing<[u8; 32]>>,
 }
 
-#[cfg(feature = "native")]
-pub(crate) fn bind_receipt_key(
-    host: &DevHost<norn_cell::engine::NativeEngine>,
+pub(crate) fn bind_receipt_key<E: SqlEngine>(
+    host: &DevHost<E>,
 ) -> Result<(), crate::refusal::Refusal> {
     use crate::refusal::Refusal;
     let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;

@@ -95,12 +95,18 @@ async fn main() -> Result<()> {
         norn_cell_rivet::access::install(resolver, client.clone())?;
         install_governance_bridge(Arc::new(RivetCellGovernanceBridge::new(client.clone())));
     }
+    let mut router = Router::new(client, allowed_origins);
+    if let Some(raw) = std::env::var_os("NORN_TENANT_ENVIRONMENTS") {
+        router = router
+            .with_tenant_environments(raw.to_str().context("invalid NORN_TENANT_ENVIRONMENTS")?)
+            .map_err(anyhow::Error::msg)?;
+    }
     let mut runner_config = rivetkit::ServeConfig::from_env()?;
     runner_config.engine_spawn = rivetkit::EngineSpawnMode::Never;
     runner_config.engine_auto_download = false;
     let shutdown = CancellationToken::new();
     let mut runner = tokio::spawn(serve_actors(runner_config, shutdown.clone()));
-    let router = Arc::new(Router::new(client, allowed_origins));
+    let router = Arc::new(router);
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
