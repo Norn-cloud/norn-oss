@@ -90,7 +90,8 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     return { id: "user:" + text(item.id), name: text(item.name) }
   }) : []
   const revision = text(me.revision), session = text(me.sessionPin)
-  const pin = JSON.stringify([actor, org, env, roles, revision, session, me.practice])
+  const versionedReveal = me.versionedReveal === true
+  const pin = JSON.stringify([actor, org, env, roles, revision, session, me.practice, versionedReveal])
   const pages: WorkPage[] = []
   const ids = new Set<string>()
   for (const raw of me.operationPages) {
@@ -100,7 +101,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     if (adapter.roles.some(role => roles.includes(role))) pages.push(page)
     ids.add(adapter.id)
   }
-  return { pin, org, env, actor, roles, revision, session, practice: me.practice, pages, assignees, designs, installed }
+  return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, pages, assignees, designs, installed }
 }
 
 export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string) {
@@ -168,26 +169,41 @@ export async function readRows(get: (path: string) => Promise<string>, scope: st
 }
 
 const revealed = new Map<string, { until: number; value: string }>()
+let disclosureEpoch = 0
+
+export function hideProtected() {
+  disclosureEpoch++
+  revealed.clear()
+}
+
+export class StaleSelection extends Error {}
+
 const revealKey = (pin: string, detail: string, type: string, id: string, version: number, property: string) =>
   JSON.stringify([pin,detail,type,id,version,property])
 
 export async function revealField(work: Awaited<ReturnType<typeof openWork>>, field: import("./work-items.ts").Reveal) {
   const { active, request, check } = work
   const { objectType, id, version, property } = field
-  if (!work.detail) throw Error("Open a record before reviewing protected values.")
+  if (!active.versionedReveal || !work.detail || !Number.isSafeInteger(version) || version < 1)
+    throw Error("A versioned record is required")
+  const epoch = disclosureEpoch
+  const purpose = "Review submitted count"
   const key = revealKey(active.pin,work.detail,objectType,id,version,property)
   const response = await request("/v1/objects/" + encodeURIComponent(objectType) + "/" + encodeURIComponent(id) + "/reveal", {
     method: "POST", headers: { "content-type": "application/json", "if-match": `"${version}"` },
-    body: JSON.stringify({ property, purpose: "Review submitted count", idempotencyKey: crypto.randomUUID() }),
+    body: JSON.stringify({ property, expectedVersion: version, purpose, idempotencyKey: crypto.randomUUID() }),
   })
+  if (response.status === 412) throw new StaleSelection()
   if (!response.ok) throw Error("Reveal unavailable")
   const { document, numbers } = readDocument<unknown>(await response.text(), "live")
   const value = numbers.get("/value")
   const receipt = record(document) && document.receipt
   if (!record(receipt) || receipt.objectType !== objectType || receipt.id !== id || receipt.version !== version ||
       receipt.actor !== active.actor || receipt.property !== property || !value || !/^-?\d+(\.\d+)?$/.test(value) ||
-      typeof receipt.receiptHash !== "string") throw Error("Unconfirmed disclosure")
+      receipt.purpose !== purpose || typeof receipt.receiptHash !== "string" ||
+      !/^sha256:[a-f0-9]{64}$/.test(receipt.receiptHash)) throw Error("Unconfirmed disclosure")
   await check()
+  if (epoch !== disclosureEpoch) throw new StaleSelection()
   for (const [k,v] of revealed) if (v.until < Date.now() || !k.startsWith("[" + JSON.stringify(active.pin) + ",")) revealed.delete(k)
   if (revealed.size >= 16) revealed.clear()
   revealed.set(key, { value, until: Date.now() + 120000 })
@@ -195,11 +211,16 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
 }
 
 export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string) {
-  const response = await send("/api/me",readOptions)
-  if (!response.ok) throw Error("Session expired")
-  const active = workSession(await response.json(),adapters)
-  if (expected !== active.pin) throw Error("Workspace changed")
-  return active
+  try {
+    const response = await send("/api/me",readOptions)
+    if (!response.ok) throw Error("Session expired")
+    const active = workSession(await response.json(),adapters)
+    if (expected !== active.pin) throw Error("Workspace changed")
+    return active
+  } catch (error) {
+    hideProtected()
+    throw error
+  }
 }
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,

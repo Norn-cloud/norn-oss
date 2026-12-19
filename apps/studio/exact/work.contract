@@ -1291,7 +1291,7 @@ component WorkSteps
         case some(result)
           done(result.message, result.receipt, result.after)
         case none
-          done("Couldn’t confirm the outcome. Refresh and check the record before retrying.", "", "")
+          done("Couldn’t confirm the outcome. Refresh and check the record before retrying.", "", step.reveal ? "queue" : "")
   view
     column gap=16 min-width=0 testId="work-steps" border-width=0 padding=(recordId == "" ? "0 0 16px" : "17px 0") border-top-width=(recordId == "" ? 0 : 1) border-bottom-width=(recordId == "" ? 0 : 1) border-style="solid" border-color="line.hairline"
       row align-items="flex-start" gap=12 min-width=0

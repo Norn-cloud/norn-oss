@@ -1,3 +1,5 @@
+import { readDocument } from "../src/lib/exact.ts"
+
 type Activity = { count:number; disclosing:boolean }
 
 export function cellWrites() {
@@ -18,11 +20,51 @@ export function revealTarget(endpoint:string) {
   return /^\/v1\/objects\/([^/]+)\/([^/]+?)(?:\/reveal|:reveal)$/.exec(endpoint)
 }
 
-export async function inspectReveal(origin:string, match:RegExpExecArray, scope:string, headers:Headers) {
-  const version = /^"([1-9]\d*)"$/.exec(headers.get("if-match") ?? "")?.[1]
-  if (!version) return 428
-  const expected = Number(version)
-  if (!Number.isSafeInteger(expected)) return 400
+function field(object:unknown, key:string):unknown {
+  if (!object || typeof object !== "object" || Array.isArray(object) || !Object.hasOwn(object,key)) return undefined
+  return Reflect.get(object,key)
+}
+
+export function versionedReveal(api:unknown) {
+  const path = field(field(api,"paths"),"/v1/objects/{type}/{id}/reveal")
+  const body = field(field(path,"post"),"requestBody")
+  const schema = field(field(field(body,"content"),"application/json"),"schema")
+  const ref = field(schema,"$ref")
+  const prefix = "#/components/schemas/"
+  const resolved = typeof ref === "string" && ref.startsWith(prefix)
+    ? field(field(field(api,"components"),"schemas"),ref.slice(prefix.length))
+    : ref === undefined ? schema : null
+  const properties = field(resolved,"properties")
+  const version = field(properties,"expectedVersion")
+  return field(version,"type") === "integer" && field(version,"minimum") === 1 &&
+    field(field(properties,"property"),"type") === "string" &&
+    field(field(properties,"idempotencyKey"),"type") === "string"
+}
+
+export function canRevealVersion(binary:string) {
+  try {
+    const api = Bun.spawnSync([binary,"openapi"], {timeout:10_000})
+    return api.exitCode === 0 && versionedReveal(JSON.parse(api.stdout.toString()))
+  } catch { return false }
+}
+
+export function selectedVersion(headers:Headers, bytes:Uint8Array | undefined) {
+  if (!bytes?.length) return
+  try {
+    const source = new TextDecoder("utf-8",{fatal:true}).decode(bytes)
+    const { document, numbers } = readDocument<unknown>(source,"live")
+    const expected = field(document,"expectedVersion")
+    if (typeof expected !== "number" || !Number.isSafeInteger(expected) || expected < 1 ||
+        numbers.get("/expectedVersion") !== String(expected)) return
+    const header = headers.get("if-match")
+    if (header !== null && header !== '"' + expected + '"') return
+    return expected
+  } catch { return }
+}
+
+export async function inspectReveal(origin:string, match:RegExpExecArray, scope:string, headers:Headers, bytes:Uint8Array | undefined) {
+  const expected = selectedVersion(headers,bytes)
+  if (expected === undefined) return 400
   const type = match[1]!, key = match[2]!
   const response = await fetch(origin + "/v1/objects/" + type + "/" + key + scope,{
     method:"GET",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(10_000),

@@ -6,7 +6,7 @@ import { installedAction, preflightAction } from "./installed.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { digest, recordInitials } from "./work-items.ts"
-import { currentWork, openWork, revealField, type Send } from "./work-session.ts"
+import { currentWork, hideProtected, openWork, revealField, StaleSelection, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
@@ -83,11 +83,13 @@ function assignedStep(row: WorkItem, work: Workspace) {
   if (actions.length > 2) return actions.length + " actions available"
   if (actions.length) return actions.map(action => action.label).join(" · ")
   if (row.intake && permit(work,row.intake.action,"import")) return row.intake.label
-  return row.reveals?.[0]?.label ?? ""
+  return work.active.versionedReveal ? row.reveals?.[0]?.label ?? "" : ""
 }
 
 function summary(row: WorkItem, work: Workspace, detail = false, metric?: string) {
-  const { id, title, amount, status, tone, owner, reason, attention } = row
+  const { id, title, amount, status, tone, owner, attention } = row
+  const reason = !work.active.versionedReveal && row.reveals?.length
+    ? "Protected values are unavailable until this workspace supports version checks." : row.reason
   const initials = recordInitials(title)
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
   return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
@@ -203,7 +205,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const incomplete = work.incomplete
   const offers = incomplete || (id && !selected) ? [] :
     presented(selected ? selected.offers : list.offers,work,selected ? "record" : "setup")
-  if (selected && !incomplete) {
+  if (selected && !incomplete && work.active.versionedReveal) {
     for (const [i, field] of (selected.reveals ?? []).entries())
       offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true,
         consequence: "This opens the protected value for this review. Access is recorded.", primary: false })
@@ -330,8 +332,13 @@ export async function showProtected(send: Send, adapters: readonly WorkAdapter[]
     const list = await work.adapter.load(work.context)
     const row = list.rows.find(item => item.id === id)
     const field = row?.reveals?.find((_, i) => "reveal-" + i === key)
-    if (!field || work.incomplete || expected !== await stamp(work,list,row)) return stale()
+    if (!field || work.incomplete || expected !== await stamp(work,list,row)) throw new StaleSelection()
     const receipt = await revealField(work,field)
     return response("confirmed", "Access recorded. The value is available for this review.", receipt, "", "record")
-  } catch { return response("denied", "This value is protected. Refresh and check your access.") }
+  } catch (error) {
+    hideProtected()
+    return error instanceof StaleSelection
+      ? response("stale", "The record changed. Select it again to review the current values.", "", "", "queue")
+      : response("denied", "The value is protected. Check your access and select the record again.", "", "", "queue")
+  }
 }

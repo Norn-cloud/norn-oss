@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, generateKeyPairSync, sign as signBytes } from "node:crypto"
-import { cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
+import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { validKey } from "../exact/pipeline.ts"
 import { hostedProject } from "./hosted-project.ts"
@@ -252,6 +252,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   let issuer = ""
   const tokenLifetime = Math.min(300, Math.max(30, options.tokenLifetimeSeconds ?? 240))
   const binary = options.binary ?? Bun.which("norn") ?? join(homedir(), ".local/bin/norn")
+  const versionedReveal = canRevealVersion(binary)
   const server = Bun.serve({
     hostname: host,
     port,
@@ -339,6 +340,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           roles: userRoles,
           practice: managed?.testing || (workspace?.practice ?? false),
           operations: true,
+          versionedReveal,
           revision: currentRevision,
           sessionPin: session.pin,
           assignees,
@@ -381,6 +383,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         headers.set("authorization", "Bearer " + latestBearer)
         const origin = managed?.origin ?? cell.origin
         const target = request.method === "POST" ? revealTarget(endpoint) : null
+        if (target && !versionedReveal) return denied(403)
         const sourceVersionHeader = request.headers.get("x-norn-source-version")
         const importApp = request.headers.get("x-norn-import-app")
         if ((sourceVersionHeader===null)!==(importApp===null)) return denied(400)
@@ -415,7 +418,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         try {
           if (request.method === "POST" && !managed?.testing) done = runtime?.beginWrite()
           if (target) {
-            const status = await inspectReveal(origin,target,url.search,headers).catch(() => 503)
+            const status = await inspectReveal(origin,target,url.search,headers,bodyBytes).catch(() => 503)
             if (status !== 200) return denied(status)
             if (!await stillCurrent()) return json({status:"stale"},409)
           }
