@@ -40,6 +40,12 @@ mod vopr;
 
 #[cfg(feature = "native")]
 #[test]
+fn dropping_a_read_loses_four_of_eight_dependency_orders() {
+    dpor_cell_interleavings::equivalence::fixed_orders();
+}
+
+#[cfg(feature = "native")]
+#[test]
 fn acyclic_roles_use_the_committed_graph() {
     dpor_cell_interleavings::acyclic_commit_regression();
 }

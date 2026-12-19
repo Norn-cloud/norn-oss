@@ -350,6 +350,31 @@ fn decode_actors(
         .collect()
 }
 
+pub(crate) fn fixed_orders() {
+    let mut actors = build_actors(&[&[RX, WZ], &[WX, WU], &[WZU]]);
+    let naive = naive_schedules_for(&[2, 2, 1]);
+    let mut stats = EquivalenceStats::default();
+    verify_equivalence("read and two final writes", &actors, &naive, &mut stats);
+    assert_eq!((stats.naive, stats.total_traces), (30, 8));
+
+    some(actors.first_mut().and_then(|actor| actor.first_mut()))
+        .footprint
+        .read_facts
+        .clear();
+    let reduced = DporExplorer::new(4).explore(&actors, |schedule| {
+        assert_valid_schedule("missing read", &[2, 2, 1], schedule);
+        trace_class(&actors, schedule)
+    });
+    assert!(!reduced.truncated);
+    let observed: BTreeSet<_> = reduced.outcomes.into_iter().collect();
+    let expected: BTreeSet<_> = naive
+        .iter()
+        .map(|order| trace_class(&actors, order))
+        .collect();
+    assert_eq!((observed.len(), expected.len()), (4, 8));
+    assert!(observed.is_subset(&expected));
+}
+
 #[test]
 fn dpor_curated_multi_key_asymmetric_and_sleep_blocking_topologies() {
     let cases: [(&str, &[&[OpSpec]]); 10] = [

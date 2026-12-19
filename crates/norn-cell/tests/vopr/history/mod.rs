@@ -72,20 +72,23 @@ fn reduced(trace: &Trace, defect: Defect, failure: &Failure) -> Trace {
     }
 }
 
+fn saved_history(trace: &Trace) -> VoprResult<(String, Trace)> {
+    let json = ok(serde_json::to_string(trace))?;
+    let decoded: Trace = ok(serde_json::from_str(&json))?;
+    eq("trace round trip", &decoded, trace)?;
+    Ok((json, decoded))
+}
+
 fn emit(label: &str, trace: &Trace) -> VoprResult {
-    ok(writeln!(
-        std::io::stderr().lock(),
-        "{label} {}",
-        ok(serde_json::to_string(trace))?
-    ))
+    let (json, _) = saved_history(trace)?;
+    ok(writeln!(std::io::stderr().lock(), "{label} {json}"))
 }
 
 fn emit_reduction(trace: &Trace, failure: &Failure) -> VoprResult<bool> {
-    let smaller = reduced(trace, Defect::None, failure);
-    let replayed =
-        run(&smaller, &smaller.steps, Defect::None).is_err_and(|e| e.law() == failure.law());
+    let (json, saved) = saved_history(&reduced(trace, Defect::None, failure))?;
+    let replayed = run(&saved, &saved.steps, Defect::None).is_err_and(|e| e.law() == failure.law());
     if replayed {
-        emit("VOPR_REDUCED", &smaller)?;
+        ok(writeln!(std::io::stderr().lock(), "VOPR_REDUCED {json}"))?;
     }
     Ok(replayed)
 }
@@ -125,8 +128,7 @@ fn control(trace: &Trace, defect: Defect, want: (&str, &str), minimal: &[Op]) ->
     eq("mutant law", &original.law(), &want)?;
     let smaller = reduced(trace, defect, &original);
     eq("reduced history", smaller.steps.as_slice(), minimal)?;
-    let decoded: Trace = ok(serde_json::from_slice(&ok(serde_json::to_vec(&smaller))?))?;
-    eq("trace round trip", &decoded, &smaller)?;
+    let (_, decoded) = saved_history(&smaller)?;
     req(
         "repeat law",
         run(&decoded, &decoded.steps, defect).is_err_and(|f| f.law() == want),

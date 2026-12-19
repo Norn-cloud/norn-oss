@@ -679,6 +679,14 @@ struct HostHistory {
 }
 
 impl HostHistory {
+    fn replay_saved(&self, json: &str) -> Result<(), String> {
+        let saved: Self = serde_json::from_str(json).map_err(|error| error.to_string())?;
+        if saved.host != self.host || saved.steps != self.steps {
+            return Err("encoding changed the host history".into());
+        }
+        saved.replay()
+    }
+
     fn replay(self) -> Result<(), String> {
         if self.steps.is_empty() {
             return Err("empty host history".into());
@@ -705,7 +713,7 @@ fn run_hegel(labels: &[&str], cases: &[HostCase]) {
                             steps: failure.transitions.clone(),
                         };
                         let json = serde_json::to_string(&trace).expect("serialize host failure");
-                        let replay = trace.replay();
+                        let replay = trace.replay_saved(&json);
                         let reproduced = replay.as_ref().is_err_and(|reason| {
                             !reason.is_empty()
                                 && reason.lines().next() == failure.reason.lines().next()
@@ -998,8 +1006,11 @@ fn assert_mutant<M: SimulatedCell, H: SimulatedCell>(
             && f.transitions.iter().any(ev),
         "{f}"
     );
-    let replayed = run_cell_host_sequence::<M>(f.transitions.clone())
-        .expect_err("reported transitions must reproduce mutant failure");
+    let saved = serde_json::to_vec(&f.transitions).expect("encode counterexample");
+    let decoded: Vec<CellOp> = serde_json::from_slice(&saved).expect("decode counterexample");
+    assert_eq!(decoded, f.transitions);
+    let replayed = run_cell_host_sequence::<M>(decoded)
+        .expect_err("saved transitions must reproduce mutant failure");
     let Some(law) = laws
         .iter()
         .copied()
@@ -1238,10 +1249,13 @@ fn host_replay_and_independent_observables_regression() {
             host: name.into(),
             steps: read_pin_regression_sequence(),
         };
-        let json = serde_json::to_vec(&history).expect("encode history");
-        let decoded: HostHistory = serde_json::from_slice(&json).expect("decode history");
-        assert_eq!(decoded.steps, history.steps);
-        assert_eq!(decoded.replay(), Ok(()));
+        let json = serde_json::to_string(&history).expect("encode history");
+        assert_eq!(history.replay_saved(&json), Ok(()));
+        assert!(
+            history
+                .replay_saved(r#"{"host":"memory","steps":["Perform"]}"#)
+                .is_err()
+        );
     }
     assert!(
         HostHistory {

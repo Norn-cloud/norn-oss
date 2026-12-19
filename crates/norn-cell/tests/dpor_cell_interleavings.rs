@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 #[path = "dpor_cell_interleavings/acyclic.rs"]
 mod acyclic;
 #[path = "dpor_cell_interleavings/equivalence.rs"]
-mod equivalence;
+pub(super) mod equivalence;
 #[path = "dpor_cell_interleavings/oracle_defects.rs"]
 mod oracle_defects;
 

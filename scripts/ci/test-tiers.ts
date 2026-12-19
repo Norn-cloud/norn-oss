@@ -1092,6 +1092,7 @@ export interface ParityReport {
 const simulationCases = [
   ["transaction_history_regressions", "fast"],
   ["acyclic_roles_use_the_committed_graph", "fast"],
+  ["dropping_a_read_loses_four_of_eight_dependency_orders", "fast"],
   ["cell_host::host_replay_and_independent_observables_regression", "fast"],
   ["cell_host::historical_refusals_preserve_the_durable_image", "fast"],
   ["suites::recovery::process_death::retry_after_reopen_matches_both_commit_outcomes", "fast"],
