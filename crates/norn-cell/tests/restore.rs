@@ -16,7 +16,8 @@ use norn_cell::export::{
     ExportError, ExportManifest, ExportRecord, Exporter, MANIFEST_PATH, object_path,
 };
 use norn_cell::{
-    CommitBatch, EffectRow, HostStore, Model, OutboxCommand, RestoreError, StoreOptions, TimerEntry,
+    CommitBatch, Consumption, EffectRow, HostStore, Model, OutboxCommand, RestoreError,
+    StoreOptions, TimerEntry,
 };
 use norn_ir::RuntimeValue as Value;
 use serde_json::json;
@@ -206,6 +207,93 @@ fn restore_reproduces_full_state_and_refuses_tampering_or_drift(tc: TestCase) {
         std::fs::write(exp_dir.join(MANIFEST_PATH), b"not-json").expect("corrupt");
         assert!(exporter.verify().await.is_err());
     });
+}
+
+#[tokio::test]
+async fn restore_replays_consumed_inputs_and_refuses_a_substituted_timer() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut store = HostStore::open_in_memory(model()).expect("store");
+    store.bind("scope", "org_demo/dev").expect("bind");
+    store.commit(&batch(1)).expect("enqueue");
+    let exact = Value::from_json_text(r#"{"units":0.1234567890123456789}"#).expect("exact");
+    assert!(
+        store
+            .record_performed("cmd-1", 0, &exact)
+            .expect("performed")
+    );
+    assert!(store.inject("obs", &exact).expect("injected"));
+    for (time, input) in [
+        (
+            10000,
+            Consumption::Timer {
+                timer_id: "tm-1".into(),
+                incarnation: 1,
+            },
+        ),
+        (
+            10001,
+            Consumption::Result {
+                command_id: "cmd-1".into(),
+                generation: 0,
+            },
+        ),
+        (
+            10002,
+            Consumption::Observation {
+                observation_id: "obs".into(),
+            },
+        ),
+    ] {
+        store
+            .commit(&CommitBatch {
+                scope: "org_demo/dev".into(),
+                world: "main".into(),
+                logical_time: time,
+                idempotency_key: Some(format!("step-{time}")),
+                events: vec![rv(json!({"type":"input.received","time":time}))],
+                consumes: Some(input),
+                ..CommitBatch::default()
+            })
+            .expect("consume");
+    }
+    let mut exporter = Exporter::local(&dir.path().join("export")).expect("exp");
+    export_all(&store, &mut exporter).await;
+    let dst = dir.path().join("restored.sqlite");
+    super::common::restore_with_source_identity(&mut exporter, &dst, model(), "org_demo/dev")
+        .await
+        .expect("restore");
+    let replay = HostStore::open(&dst, model(), StoreOptions::default()).expect("open");
+    assert_eq!(
+        replay.read().dump().expect("restored"),
+        store.read().dump().expect("source")
+    );
+    for seq in 1..=4 {
+        assert_eq!(
+            store.export_record(seq).expect("source"),
+            replay.export_record(seq).expect("restored")
+        );
+    }
+    let mut fresh = HostStore::open_in_memory(model()).expect("fresh");
+    fresh.bind("scope", "org_demo/dev").expect("bind");
+    fresh.commit(&batch(1)).expect("enqueue");
+    let mut record = store.export_record(2).expect("read").expect("timer");
+    crate::history::restore_input(&mut fresh, &record).expect("same incarnation");
+    let Some(Value::Object(timer)) = &mut record.consumed_input else {
+        panic!("timer")
+    };
+    assert_eq!(
+        timer.insert("commit_seq".into(), rv(json!(2))),
+        Some(rv(json!(1)))
+    );
+    assert!(matches!(
+        crate::history::restore_input(&mut fresh, &record),
+        Err(crate::CellError::HistoricalValueUnproven(_))
+    ));
+    record.consumed_input = None;
+    assert!(matches!(
+        crate::history::restore_input(&mut fresh, &record),
+        Err(crate::CellError::HistoricalValueUnproven(_))
+    ));
 }
 
 #[test]

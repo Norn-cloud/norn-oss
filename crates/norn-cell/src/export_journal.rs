@@ -401,11 +401,11 @@ pub(crate) fn consumed_input<E: SqlEngine>(
             let p = reader
                 .pending_observation(observation_id)?
                 .ok_or_else(not_pending)?;
-            ConsumedInput::Observation {
+            ConsumedInput::Observation(JournalObservation {
                 position: p.position,
                 observation_id: p.observation_id,
                 observed: p.observed,
-            }
+            })
         }
         Consumption::Result {
             command_id,
@@ -415,13 +415,13 @@ pub(crate) fn consumed_input<E: SqlEngine>(
                 .pending_command(command_id)?
                 .filter(|p| p.command.generation == *generation)
                 .ok_or_else(not_pending)?;
-            ConsumedInput::Result {
+            ConsumedInput::Result(JournalResult {
                 position: p.position,
                 commit_seq: p.commit_seq,
                 command: p.command,
-                result: p.result,
+                result: p.result.ok_or_else(not_pending)?,
                 runs: reader.runs(command_id)?,
-            }
+            })
         }
         Consumption::Timer {
             timer_id,
@@ -431,10 +431,10 @@ pub(crate) fn consumed_input<E: SqlEngine>(
                 .pending_timer(timer_id)?
                 .filter(|p| p.commit_seq == *incarnation)
                 .ok_or_else(not_pending)?;
-            ConsumedInput::Timer {
+            ConsumedInput::Timer(JournalTimer {
                 commit_seq: p.commit_seq,
                 timer: p.timer,
-            }
+            })
         }
     };
     norn_ir::runtime::encode(&input)
@@ -446,11 +446,24 @@ pub(crate) fn consumed_input<E: SqlEngine>(
 }
 
 macro_rules! journal_dto {
-    (enum $e:ident { $( $v:ident { $( $f:ident : $t:ty ),* $(,)? } ),* $(,)? }
+    (enum $e:ident { $( $v:ident ($tag:literal) => $row:ident { $( $f:ident : $t:ty ),* $(,)? } ),* $(,)? }
      struct $s:ident<$lt:lifetime> { $( $(#[$fm:meta])* $sf:ident : $st:ty ),* $(,)? }) => {
-        #[derive(Debug, Clone, Serialize, Deserialize)]
-        #[serde(tag = "kind", rename_all = "snake_case")]
-        pub(crate) enum $e { $( $v { $( $f: $t ),* } ),* }
+        $(
+            #[derive(Debug, Clone, Serialize, Deserialize)]
+            pub(crate) struct $row { $(pub(crate) $f: $t),* }
+        )*
+        #[derive(Debug, Clone, Serialize)]
+        #[serde(tag = "kind")]
+        pub(crate) enum $e { $( #[serde(rename = $tag)] $v($row) ),* }
+        impl $e {
+            pub(crate) fn decode(input: &Value) -> Option<Self> {
+                let row = match input.get("kind")?.as_str()? {
+                    $($tag => Self::$v(norn_ir::runtime::decode::<$row>(input).ok()?),)*
+                    _ => return None,
+                };
+                (norn_ir::runtime::encode(&row).ok()?.eq(input)).then_some(row)
+            }
+        }
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         pub(crate) struct $s<$lt> { $( $(#[$fm])* pub(crate) $sf: $st ),* }
@@ -459,9 +472,9 @@ macro_rules! journal_dto {
 
 journal_dto! {
     enum ConsumedInput {
-        Observation { position: u64, observation_id: String, observed: Value },
-        Result { position: u64, commit_seq: u64, command: crate::store::OutboxCommand, result: Option<Value>, runs: Vec<crate::read::RunRecord> },
-        Timer { commit_seq: u64, timer: crate::store::TimerEntry },
+        Observation("observation") => JournalObservation { position: u64, observation_id: String, observed: Value },
+        Result("result") => JournalResult { position: u64, commit_seq: u64, command: crate::store::OutboxCommand, result: Value, runs: Vec<crate::read::RunRecord> },
+        Timer("timer") => JournalTimer { commit_seq: u64, timer: crate::store::TimerEntry },
     }
     struct ExportRecordRef<'a> {
         format: &'a str, store_format: &'a str, ddl_hash: &'a str, model_hash: &'a str, ddl_sql: &'a str,
