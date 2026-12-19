@@ -119,7 +119,7 @@ fn authorized_sources(block: &syn::Block) -> bool {
                 if !source_pop { return None; }
                 let source_values =
                     vals && question_sources_permitted(host, access, actor, &sources, Values);
-                match compose(pop, vals, source_pop, source_values) {
+                match compose(grant(pop, vals), grant(source_pop, source_values)) {
                     Grant::Hidden => None,
                     Grant::Population => Some((false, row)),
                     Grant::Values => Some((true, row)),
@@ -237,8 +237,8 @@ mod tests {
             ("actor, &sources, Population", "actor, &sources, Values"),
             ("actor, &sources, Values", "actor, &[], Values"),
             (
-                "compose(pop, vals, source_pop, source_values)",
-                "compose(pop, vals, true, true)",
+                "compose(grant(pop, vals), grant(source_pop, source_values))",
+                "compose(grant(pop, vals), grant(true, true))",
             ),
             (
                 "Grant::Population => Some((false, row))",

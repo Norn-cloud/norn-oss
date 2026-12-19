@@ -83,7 +83,9 @@ verus! {
         proof {
             composition_is_complete(row_population, row_values, source_population, source_values);
         }
-        let values = match compose(row_population, row_values, source_population, source_values) {
+        let row = grant(row_population, row_values);
+        let source = grant(source_population, source_values);
+        let values = match compose(row, source) {
             Grant::Hidden => return Presentation::Omit,
             Grant::Population => false,
             Grant::Values => true,

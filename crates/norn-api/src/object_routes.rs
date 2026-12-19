@@ -505,7 +505,7 @@ pub(crate) fn grid_visibility_cached<E: SqlEngine>(
             }
             let source_values =
                 vals && question_sources_permitted(host, access, actor, &sources, Values);
-            match compose(pop, vals, source_pop, source_values) {
+            match compose(grant(pop, vals), grant(source_pop, source_values)) {
                 Grant::Hidden => None,
                 Grant::Population => Some((false, row)),
                 Grant::Values => Some((true, row)),
