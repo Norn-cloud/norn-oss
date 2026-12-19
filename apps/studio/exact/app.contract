@@ -82,6 +82,7 @@ shape InstalledRow
 shape InstalledPage
   id: string
   pin: string
+  denied: bool
   version: string
   snapshot: string
   from: string
@@ -739,6 +740,7 @@ component InstalledViews
             if p.choices.length == 0
               text "No views declared in this workspace."
             else
+              text "Your workspace checks access when you open a view." font="type.meta" color="ink.muted"
               input value=search input=filterViews aria-label="Filter views" placeholder="Find a view or object type" height=44 padding=12 border-radius=12 background-color="surface.well"
               if p.choices.filter(c => c.id.toLowerCase().includes(term) or c.label.toLowerCase().includes(term) or c.from.toLowerCase().includes(term)).length == 0
                 text "No matching views" font="type.row" color="ink.muted"
@@ -749,6 +751,8 @@ component InstalledViews
                       column flex=1 min-width=0 gap=4
                         text choice.label font="type.strong" text-align="start" overflow-wrap="anywhere"
                         text choice.from font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
+          else if p.denied
+            text "You don’t have permission to read this view in the current workspace." role="alert" testId="view-denied"
           else
             text p.id role="heading" aria-level=2 font="type.strong" overflow-wrap="anywhere"
             text `${p.from} · Definitions ${p.version} · Snapshot ${p.snapshot}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"

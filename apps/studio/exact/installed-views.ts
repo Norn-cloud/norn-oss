@@ -101,9 +101,18 @@ export async function installedViews(send: Transport, id: string, expected: stri
   const selection: unknown = expected ? JSON.parse(expected) : [""]
   if (!Array.isArray(selection) || typeof selection[0] !== "string" ||
       (expected && (selection.length !== 3 || !selection[0]))) throw Error("Invalid view selection")
-  const { active, query, request, pin, confirm } = await workspace(send, selection[0])
-  if (identity !== JSON.stringify([active.user, active.org])) throw Error("Session changed")
   const host = "/api/host/v1/"
+  const route = host + "views/" + encodeURIComponent(id) + "?"
+  const denied = Error("View read denied")
+  const { active, query, request, pin, confirm } = await workspace(async (path, init) => {
+    const response = await send(path, init)
+    if (path.startsWith(route) && response.status === 403) {
+      await response.body?.cancel()
+      throw denied
+    }
+    return response
+  }, selection[0])
+  if (identity !== JSON.stringify([active.user, active.org])) throw Error("Session changed")
   const read = async () => catalog(await request(host + "definitions?" + query), active.org, active.env)
   const defs = await read()
   const scope = JSON.stringify([pin, defs.version, defs.receipt])
@@ -112,16 +121,19 @@ export async function installedViews(send: Transport, id: string, expected: stri
     const choices = Array.from(defs.views.values(), v => ({ id: v.id, from: v.from, label: label(v.id.slice(v.id.lastIndexOf(".") + 1)) }))
     choices.sort((a, b) => a.id.localeCompare(b.id))
     await confirm()
-    return [{ id, pin: scope, version: defs.version, choices, from: "", snapshot: "", rows: [], limit: 0, atLimit: false }]
+    return [{ id, pin: scope, version: defs.version, denied: false, choices, from: "", snapshot: "", rows: [], limit: 0, atLimit: false }]
   }
   const view = defs.views.get(id)
   if (!view) throw Error("View unavailable")
   requirePresentation({ kind: "collection" }, "list-detail")
-  const path = host + "views/" + encodeURIComponent(id) + "?" + query + "&limit=" + view.limit
-  const result = projection(await request(path), view)
+  const text = await request(route + query + "&limit=" + view.limit).catch((error: unknown) => {
+    if (error !== denied) throw error
+    return null
+  })
+  const result = text === null ? { snapshot: "", rows: [], limit: 0, atLimit: false } : projection(text, view)
   const current = await read()
   if (current.version !== defs.version || current.receipt !== defs.receipt ||
       JSON.stringify(current.views.get(id)) !== JSON.stringify(view)) throw Error("View definitions changed")
   await confirm()
-  return [{ id, pin: scope, version: defs.version, choices: [], from: view.from, ...result }]
+  return [{ id, pin: scope, version: defs.version, denied: text === null, choices: [], from: view.from, ...result }]
 }

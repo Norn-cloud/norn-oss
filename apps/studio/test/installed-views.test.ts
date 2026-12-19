@@ -50,13 +50,13 @@ test("discover without querying rows, then read one bounded, ordered and labelle
   const data = session(me, catalog(), new Response(raw), catalog(), me)
   const [page] = await data.read(view.viewId, pin)
   expect(data.paths).toEqual(["/api/me", defs, path, defs, "/api/me"])
-  expect(page).toMatchObject({ version: "3", snapshot: "17", limit: 1, atLimit: true, pin })
+  expect(page).toMatchObject({ version: "3", snapshot: "17", denied: false, limit: 1, atLimit: true, pin })
   const fields = page!.rows[0]!.fields
   expect(fields.map(f => f.value)).toEqual(["9007199254740993", "0.010", "0", "false", ""])
   expect(fields.map(f => f.missing)).toEqual([false, false, false, false, true])
   expect(fields[1]).toMatchObject({ id: "amount", markings: "internal", purposes: "accounting" })
   const empty = session(me, catalog(), { ...answer, rows: [] }, catalog(), me)
-  expect((await empty.read(view.viewId, pin))[0]).toMatchObject({ rows: [], atLimit: false })
+  expect((await empty.read(view.viewId, pin))[0]).toMatchObject({ rows: [], denied: false, atLimit: false })
   expect((await session(me, catalog([]), me).read())[0]?.choices).toEqual([])
 })
 
@@ -95,10 +95,26 @@ test("withhold results if the viewer, membership, environment or definition rece
     await expect(session(me, catalog(), answer, changed, me).read(view.viewId, pin)).rejects.toThrow("definitions changed")
   }
   await expect(session(me).read("", "", JSON.stringify(["reader", "a b", "other"]))).rejects.toThrow("Session changed")
-  for (const status of [401, 403, 409]) {
+  for (const status of [401, 404, 409, 500]) {
     const denied = Response.json(answer, { status })
     await expect(session(me, catalog(), denied).read(view.viewId, pin)).rejects.toThrow("Dashboard unavailable")
   }
+})
+
+test("distinguish a declared but forbidden view from no rows, stale access or an unavailable catalog", async () => {
+  const pin = await discover()
+  const forbidden = () => Response.json({ ...answer, reason: "hidden" }, { status: 403 })
+  const data = session(me, catalog(), forbidden(), catalog(), me)
+  const [page] = await data.read(view.viewId, pin)
+  expect(data.paths).toEqual(["/api/me", defs, path, defs, "/api/me"])
+  expect(page).toEqual({ id: view.viewId, pin, version: "3", denied: true, choices: [], from: view.from,
+    snapshot: "", rows: [], limit: 0, atLimit: false })
+  await expect(session(me, forbidden()).read()).rejects.toThrow("Dashboard unavailable")
+  await expect(session(forbidden()).read()).rejects.toThrow("Dashboard unavailable")
+  const other = { ...me, environmentId: "other" }
+  await expect(session(me, catalog(), forbidden(), catalog(), other).read(view.viewId, pin)).rejects.toThrow("Workspace changed")
+  const stale = { ...catalog(), version: 5 }
+  await expect(session(me, catalog(), forbidden(), stale).read(view.viewId, pin)).rejects.toThrow("definitions changed")
 })
 
 test("never display unprojected, oversized, malformed or differently marked responses", async () => {
