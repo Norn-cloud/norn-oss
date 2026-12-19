@@ -1,4 +1,5 @@
 import { readDocument } from "../src/lib/exact.ts"
+import { hostedTransport } from "@norn/authoring/client"
 
 function readOrders(page: unknown, scope: string) {
   if (!object(page) || page.objectType !== "purchasing.Order" || !Array.isArray(page.records) ||
@@ -66,39 +67,77 @@ export async function purchasingRead(get: (path: string) => Promise<string>, sco
 
 type Send = (path: string, init: RequestInit) => Promise<Response>
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
+const hostedBase = "https://studio.example.invalid"
+
+function v2Transport(send: Send) {
+  return hostedTransport(hostedBase, async (target, init) => {
+    const url = new URL(target)
+    if (url.origin !== hostedBase || url.search || url.hash || !init || init.method !== "POST" ||
+        !/^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/preflight)?$/.test(url.pathname))
+      throw Error("Invalid V2 action route")
+    return send(url.pathname, { ...init, credentials: "same-origin", cache: "no-store", redirect: "error" })
+  })
+}
+
+function actionBody(action: string, ids: Record<string, string>, input: Record<string, string | number | boolean>, idempotencyKey: string) {
+  if (!/^[a-zA-Z][\w.-]*$/.test(action) || !idempotencyKey || !Object.keys(ids).length) throw Error("Invalid action binding")
+  return { ids, input, idempotencyKey }
+}
+
+function unknownCode(code: string) {
+  return code === "action.receipt_unavailable" || code === "norn.submit.unknown" ||
+    code === "transport.unreachable" || code === "transport.malformed_refusal" ||
+    code === "host.timeout" || code === "host.unreachable"
+}
+
+function actionSnapshotRequest(action: string, body: ReturnType<typeof actionBody>) {
+  const path = "/v2/actions/" + encodeURIComponent(action)
+  const init: RequestInit = { method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",
+    headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
+  return { path, init }
+}
+
+async function checkAction(transport: ReturnType<typeof v2Transport>, action: string, body: ReturnType<typeof actionBody>) {
+  const result = await transport.preflight(action, body)
+  if (result.ok) return { kind: "ready" as const, replay: false }
+  if (result.refusal.code === "commit.v2.replayed") return { kind: "ready" as const, replay: true }
+  if (unknownCode(result.refusal.code)) return { kind: "unknown" as const, code: result.refusal.code }
+  return { kind: "refused" as const, code: result.refusal.code }
+}
+
+export async function preflightAction(send: Send, action: string, ids: Record<string, string>,
+  input: Record<string, string | number | boolean>, idempotencyKey: string) {
+  return checkAction(v2Transport(send), action, actionBody(action, ids, input, idempotencyKey))
+}
 
 export async function installedAction(send: Send, action: string, ids: Record<string, string>,
   input: Record<string, string | number | boolean>, idempotencyKey: string) {
-  if (!/^[a-zA-Z][\w.-]*$/.test(action) || !idempotencyKey || !Object.keys(ids).length) throw Error("Invalid action binding")
-  const path = "/v2/actions/" + encodeURIComponent(action)
-  const init: RequestInit = { method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",
-    headers: { "content-type": "application/json" }, body: JSON.stringify({ ids, input, idempotencyKey }) }
-  for (const verb of ["/preflight", ""]) {
-    const response = await send(path + verb, init)
-    const result: unknown = await response.json()
-    if (!object(result)) throw Error("Unknown result")
-    const reason = result.ok === false ? result.refusal : !response.ok ? result : null
-    if (object(reason) && typeof reason.code === "string" && reason.code) {
-      if (reason.code === "action.receipt_unavailable") return { kind: "unknown" as const, code: reason.code }
-      if (verb && reason.code === "commit.v2.replayed") continue
-      return { kind: "refused" as const, code: reason.code }
-    }
-    if (!response.ok || result.ok !== true) throw Error("No decision")
-    if (verb) continue
-    if (!object(result.output) || typeof result.receiptHash !== "string" ||
-        !/^sha256:[a-f0-9]{64}$/.test(result.receiptHash)) throw Error("Missing receipt")
-    return { kind: "committed" as const, receipt: result.receiptHash, output: result.output, snapshot: () => send(path + "/snapshot", init) }
+  const body = actionBody(action, ids, input, idempotencyKey)
+  const transport = v2Transport(send)
+  const check = await checkAction(transport, action, body)
+  if (check.kind !== "ready") return check
+  const submitted = await transport.submit(action, body, { idempotencyKey })
+  if (!submitted.ok) {
+    if (unknownCode(submitted.refusal.code)) return { kind: "unknown" as const, code: submitted.refusal.code }
+    return { kind: "refused" as const, code: submitted.refusal.code }
   }
-  throw Error("No commit attempted")
+  if (!object(submitted.output) || !/^sha256:[a-f0-9]{64}$/.test(submitted.receiptHash))
+    return { kind: "unknown" as const, code: "norn.submit.unknown" }
+  const { path, init } = actionSnapshotRequest(action, body)
+  return { kind: "committed" as const, receipt: submitted.receiptHash, output: submitted.output,
+    snapshot: () => send(path + "/snapshot", init) }
 }
 
 export async function openDrawer(send: Send, drawer: string, currency: string) {
   if (!/^[A-Za-z0-9_-]{1,36}$/.test(drawer) || !["USD", "EGP"].includes(currency))
     return { status: "invalid" }
   const result = await installedAction(send, "treasury.open_drawer", { drawer }, { currency }, "open-" + drawer)
-  if (result.kind === "unknown") return { status: "unconfirmedDetails" }
+  if (result.kind === "unknown") {
+    if (result.code === "norn.submit.unknown" || result.code === "transport.unreachable") throw Error("Missing receipt")
+    return { status: "unconfirmedDetails" }
+  }
   if (result.kind === "refused") {
-    if (result.code === "commit.v2.replay_mismatch") return { status: "conflict" }
+    if (result.code === "action.idempotency_conflict" || result.code === "commit.v2.replay_mismatch") return { status: "conflict" }
     if (result.code.startsWith("authz.")) return { status: "denied" }
     return { status: "refused" }
   }

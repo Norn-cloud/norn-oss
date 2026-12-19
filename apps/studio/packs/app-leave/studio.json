@@ -1,0 +1,131 @@
+{
+  "format": "norn-studio-pack/1",
+  "summary": "Submit leave requests and review them in Leave decisions",
+  "object": {
+    "source": "company_leave",
+    "name": "Leave request",
+    "kind": "records",
+    "model": {
+      "fields": [
+        {
+          "key": "name",
+          "label": "Employee",
+          "kind": "text",
+          "required": true
+        },
+        {
+          "key": "days",
+          "label": "Days",
+          "kind": "int",
+          "required": true
+        }
+      ],
+      "roles": [
+        {
+          "key": "editor",
+          "label": "Editor",
+          "create": true,
+          "edit": true
+        },
+        {
+          "key": "reviewer",
+          "label": "Reviewer",
+          "create": false,
+          "edit": false
+        }
+      ],
+      "rules": [
+        {
+          "key": "positive",
+          "label": "Choose at least one day",
+          "on": "all",
+          "field": "days",
+          "operator": "gt",
+          "value": "0"
+        }
+      ],
+      "initial": "draft",
+      "steps": [
+        {
+          "key": "submit",
+          "label": "Submit for review",
+          "from": "draft",
+          "to": "pending",
+          "role": "editor",
+          "independent": false
+        },
+        {
+          "key": "approve",
+          "label": "Approve",
+          "from": "pending",
+          "to": "approved",
+          "role": "reviewer",
+          "independent": true
+        }
+      ]
+    },
+    "bindings": {
+      "editor": "company_leave_editor",
+      "reviewer": "company_leave_reviewer"
+    },
+    "history": true
+  },
+  "apps": [
+    {
+      "source": "company_leave",
+      "id": "time-off",
+      "title": "Time off",
+      "space": "People",
+      "size": 8,
+      "accent": "indigo",
+      "destinations": {
+        "company_leave.approve": "queue"
+      },
+      "pipeline": {
+        "name": "Time off CSV",
+        "keyColumn": "reference",
+        "fields": [
+          {
+            "column": "name",
+            "field": "name",
+            "transform": "trim"
+          },
+          {
+            "column": "days",
+            "field": "days",
+            "transform": "trim"
+          }
+        ]
+      },
+      "summaryField": "days"
+    },
+    {
+      "source": "company_leave",
+      "id": "leave-decisions",
+      "title": "Leave decisions",
+      "space": "Supervisors",
+      "size": 10,
+      "accent": "emerald",
+      "destinations": {
+        "company_leave.approve": "record"
+      },
+      "pipeline": {
+        "name": "Time off CSV",
+        "keyColumn": "reference",
+        "fields": [
+          {
+            "column": "name",
+            "field": "name",
+            "transform": "trim"
+          },
+          {
+            "column": "days",
+            "field": "days",
+            "transform": "trim"
+          }
+        ]
+      },
+      "summaryField": "days"
+    }
+  ]
+}

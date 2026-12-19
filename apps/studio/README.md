@@ -1,9 +1,34 @@
 # Exact Studio
 
-Studio uses Exact contracts for the shell, lists, object explorer and graph.
+Studio uses Exact contracts for the shell, lists and Ontology. Switch between Object types and Map in Ontology to explore the same selection.
 [Forma](exact/app.forma) defines the theme. [Typed screen definitions](exact/screens.ts)
 compose registered components and readings. The preview can change these compositions
 without rebuilding. New components, bindings and shell code require a new build.
+
+[Compose a review](REVIEW.md) with the shared source map, search, decisions and
+composer. Use the same controls in an existing Studio screen or stage them in
+a separate Exact app.
+
+In Ontology, Relationships shows links between types. Mappings shows how a source
+field can populate a field on that type. Open a record and choose Lineage to
+inspect a specific value. Mapping definitions alone cannot establish its origin.
+The [ERPNext](https://frappe.io/erpnext), [Shopify](https://www.shopify.com/brand-assets)
+and [Odoo](https://odoocdn.com/openerp_website/static/src/img/assets/svg/odoo_logo.svg)
+marks identify declared source systems. They do not indicate sync status.
+
+## Work and Studio
+
+[Shared pages](WORK.md#give-another-team-a-page-over-the-same-records) use existing records and permissions. [Design files](WORK.md#reuse-an-app) start a new draft without records or assignments.
+
+Maintaining the system is work too. A collector can resolve one payment. A maintainer can set a limit for future allocations. The same person can do both when authorized. Studio provides the tools for inspecting definitions and reviewing changes. A workspace title or a navigation choice never grants a business action. The installed definition and the person’s assignments determine which records and actions are available.
+
+## Open Work
+
+Sign in with an existing Norn account and choose a workspace. **My work** opens assigned tasks. **Studio apps** opens the editor for authorized authors. [Add an app](WORK.md#add-an-app-from-a-pack), [share a company object](WORK.md#decide-what-the-app-should-show) or [configure finance permissions](WORK.md#configure-the-finance-templates-in-studio). Apps use the shared renderer and one company ontology per workspace.
+
+The [operator guide](WORK-HOST.md#hosted-workspace-setup) describes the source packs, account mount and initial authoring access. The [local sample](WORK-HOST.md#start-with-synthetic-data) uses isolated fictional accounts.
+
+Use `bun run verify:work` for a signed journey against a fresh local cell, including a simulated account service, refused changes and restart recovery. Use `bun run check:authoring` for editor and draft checks and `bun run verify:authoring` for native scenarios, publication, access changes and recovery. These checks use the native `norn` on PATH.
 
 ## Try a screen
 
@@ -13,8 +38,8 @@ Use an empty preview directory for the first apply.
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 export EXACT_PREVIEW_HOME="$(mktemp -d)"
-bun run ui check exact/receivables.screen.ts
-bun run ui apply exact/receivables.screen.ts 0
+bun run ui check exact/orders.screen.ts
+bun run ui apply exact/orders.screen.ts 0
 bun run ui inspect
 bun run ui source receivables
 bun run ui verify
@@ -25,10 +50,32 @@ The CLI parses a restricted TypeScript expression tree. It rejects arbitrary exe
 The local preview stores revisions in SQLite and uses Loro for document edits.
 Keep the preview directory private. It can contain local cell data.
 
-Use typed screen builders for new pages and agent edits. The built-in overview
-uses the same builders and the composer saves restricted TypeScript source.
-OpenUI remains an optional input syntax for literal screens. Both paths lower
-to one plan before admission. Partial output and dynamic properties are refused.
+Use the [purchase order dashboard](exact/orders.screen.ts) as the starting point for an
+agent edit. Studio imports the authoring SDK from `../../tools/norn-ts` at
+install time. Keep that directory in source archives used to build the preview.
+
+```ts
+import { Norn } from "@norn/authoring/v2"
+import { Order } from "./purchasing.norn.ts"
+import { UI } from "./screens.ts"
+
+export default Norn.page({
+  id: "receivables",
+  title: "Receivables",
+  source: Order,
+  accent: "norn",
+  view: [UI.metrics("received", "due"), UI.chart(), UI.orders("open")],
+})
+```
+
+The composer emits the same syntax. The Studio CLI parses these three imports
+as references without loading user modules. The SDK uses Effect Schema to
+check the page data. Studio binds `Order` to the admitted purchasing definition,
+checks the registered components and passes the plan to the native screen action.
+This first adapter supports purchase order dashboards. Use `bun run ui check`
+for page files. Reserve `norn compile` for the underlying domain and UI packs.
+Existing `screen()` sources and literal OpenUI use the same plan and admission.
+Partial output and dynamic properties are refused.
 
 The same commands accept a literal OpenUI file. For example, save this as
 `receipts.openui` outside the source tree.
@@ -79,18 +126,76 @@ bun run live
 
 Stage prints the generated project path. Packing builds the web host and contract reader.
 The optional enable-cell step checks local definitions and seeds synthetic orders.
-Open [Studio](http://127.0.0.1:8765/studio) or [Operations](http://127.0.0.1:8765/).
+Open [Studio](http://127.0.0.1:8765/studio) or [Work](http://127.0.0.1:8765/).
 Use the same preview directory for the server and CLI. Keep this development service on loopback.
 
 Use Exact routes to link to a list, a record or a Studio tool. Examples include
-`/operations/Orders`, `/orders/ORD-1045`, `/studio/Mappings` and `/studio/Knowledge%20graph`.
+`/operations/Orders`, `/orders/ORD-1045`, `/studio/Mappings` and `/studio/Ontology`.
 The shell keeps each space's sidebar outside page content. Once a tab reaches
 24 retained entries, the next page selection opens its declared route chain.
 Opening an order pushes a detail entry so Back can return to the originating list.
 
 For a web build, run `EXACT_STUDIO_ORIGIN=https://studio.example.org bun run build`
 with your own HTTPS origin. The output in `dist/exact` needs a same-origin authenticated
-backend. The build excludes the preview's recorded explorer catalog.
+backend. Serve the existing account sign-in page at `/` for signed-out visits. The client hands sign-in to that page and resumes in the original tab. The build excludes the preview's recorded explorer catalog.
+
+## Browser agents
+
+The [agent catalog](../../packs/studio-ui/exact/agents.norn.ts) constrains each
+tool’s source, effect, inputs and audience. Studio runs native Norn admission
+and projects that decision into Exact declarations, web intents and a read-only
+remote catalog. A new shell page appears in page discovery automatically.
+A new capability needs an admitted binding and a matching handler.
+
+Exact registers the tools on `document.modelContext`. The pinned W3C polyfill
+loads from the same origin before the app and leaves a native implementation
+intact. Use HTTPS or localhost. A compatible agent or client bridge is still
+needed. The tools share the page’s navigation, object catalog and order book.
+Discovery follows the current session, applets and dashboard stream. Navigation
+accepts only a listed ID. Changing account, opening preferences or signing out
+withdraws the tools. The browser supplies the agent.
+
+| Tool | Scope |
+| --- | --- |
+| `norn_pages` | List current destinations across both spaces |
+| `norn_open_page` | Open one of those destinations |
+| `norn_order_metrics` | Read connected order totals, receipts, outstanding balances and open count |
+| `norn_search_types` | Find matching IDs in Ontology |
+| `norn_type_detail` | Read field counts and visible incoming and outgoing links there |
+| `norn_dashboard` | Inspect a local dashboard layout in the preview pack |
+| `norn_preview_page` | Stage a new or replacement page in the preview pack |
+
+For a local trial, open the packed preview and ask a WebMCP agent to list
+pages, preview the example above at the listed revision (0 for a new page) and open the returned
+`dashboard-receivables` destination. Look over the draft and choose **Save page**.
+To change it, send the complete revised declaration with the same source ID
+and the listed revision. **Discard** restores the saved version. **Apply update**
+commits the reviewed source and decision together. A stale revision or ticket
+fails. Neither save nor business mutations are exposed as browser tools.
+The hosted build omits both draft tools. To inspect an ontology, call
+`norn_open_page` with destination `Ontology`, discover the tools again, then
+call `norn_search_types` with a query and pass one returned ID as `type` to
+`norn_type_detail`. Leaving the explorer withdraws both readers.
+
+## Headless agents
+
+`bun run build` emits a separate server module in `dist/studio-mcp.js`.
+`bun run build:mcp` produces just that module from the admitted UI. Keep it
+outside the static asset directory. In the authenticated MCP gateway, import
+its default export as `withStudioTools` and supply `withStudioTools(host)`
+as the host binding for the existing OAuth handler. The handler must verify
+the grant and current membership and mint a scoped host bearer on every request.
+The adapter accepts internally forwarded POST requests for
+`https://norn-host/v1/mcp` with one orgId and environmentId. Keep the public
+endpoint on the OAuth gateway.
+
+The adapter asks the cell for its authorized catalog before each Studio call.
+It adds the session page directory, purchasing metrics and the two ontology
+readers to a single native catalog of up to 100 tools. A larger native catalog
+or name collision preserves native discovery and refuses Studio calls.
+Page discovery lists declared navigation, independent of data availability.
+Queries require successful scoped reads. The remote interface cannot drive
+a browser tab, preview drafts, save pages or grant business permissions.
 
 ## Checks and boundaries
 
@@ -118,7 +223,7 @@ The [Studio UI pack](../../packs/studio-ui) defines the shell, explorer, host
 operations, preferences and screen changes. Run `norn check --source packs/studio-ui`
 from the repository root to check them together. Studio also checks the pack
 automatically before generating the Exact contract and on preview activation.
-The pack contains 74 runtime-enforced invariants. Its proof grade is structural.
+The pack contains 75 runtime-enforced invariants. Its proof grade is structural.
 
 The shell groups two registered spaces, eight applets and fourteen routes.
 The native actions check audience, data source, presentation and summary bindings.

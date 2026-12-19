@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { workspaceNavigation } from "../exact/navigation.ts"
 import { admitShell, renderRoutes, shellDefinition } from "../scripts/shell-admission.ts"
 import { admitInterface } from "../scripts/interface-admission.ts"
-import { admission, uiPack } from "../scripts/screen-admission.ts"
+import { admission, load, uiPack } from "../scripts/screen-admission.ts"
 
 const dir = join(import.meta.dir,"../exact")
 const template = readFileSync(join(dir,"app.contract"),"utf8")
@@ -13,7 +13,7 @@ const template = readFileSync(join(dir,"app.contract"),"utf8")
 test("the complete pack admits together and the renderer covers every mounted page and operation", () => {
   const ui = admitInterface(dir)
   const policy = admission(dir)
-  const total = Object.values(ui.evidence).reduce((n,section) => n + section.laws.total,policy.laws.total)
+  const total = Object.values(ui.evidence).reduce((n,section) => n + section.laws.total,policy.laws.total + load(dir,"work-page").laws.total)
   expect(policy.pack.laws.total).toBe(total)
   expect(policy.pack.laws.byEnforcement.enforced).toBe(total)
   expect(ui.contract).not.toMatch(/@(route|panel|space)\./)
@@ -24,7 +24,9 @@ test("the complete pack admits together and the renderer covers every mounted pa
   expect(new Set(ui.bindings.map(op => op.name))).toEqual(handlers)
   for (const preview of [true,false]) {
     const pages = ui.shell.spaces.flatMap(s => workspaceNavigation(ui.shell.spaces,s.id,preview,{}).pages)
-    expect(pages).toHaveLength(13)
+    expect(pages).toHaveLength(preview ? 12 : 13)
+    expect(pages.some(p => p.id === ui.shell.routes.views)).toBe(!preview)
+    expect(pages.filter(p => p.owner === "ontology").map(p => p.id)).toEqual(["Ontology"])
     expect(pages.some(p => p.id === ui.shell.routes.saved)).toBe(!preview)
     expect(pages.some(p => p.id === ui.shell.routes.drafts)).toBe(preview)
   }
@@ -32,25 +34,29 @@ test("the complete pack admits together and the renderer covers every mounted pa
 
 test("renaming a route moves both its sidebar item and its Exact destination", () => {
   const definition = shellDefinition()
-  const graph = definition.spaces[1]!.apps[1]!.pages[1]!
+  const ontology = definition.spaces[1]!.apps[1]!.pages[0]!
   definition.spaces[1]!.label = "Data tools"
-  graph.id = "Relations"
-  graph.label = "Object connections"
+  ontology.id = "Relations"
+  ontology.label = "Object connections"
   const {projection} = admitShell(dir,definition)
   const nav = workspaceNavigation(projection.spaces,"studio",false,{})
   expect(nav.pages.find(p => p.id === "Relations")?.label).toBe("Object connections")
   const rendered = renderRoutes(template,projection)
   expect(rendered).toContain('text "Data tools"')
-  expect(rendered).toContain('e.params.page == "Relations"')
-  expect(() => renderRoutes(template.replaceAll("@route.graph","@route.absent"),projection)).toThrow("Unknown renderer")
+  expect(rendered).toContain('data == "Relations"')
+  expect(() => renderRoutes(template.replaceAll("@route.ontology","@route.absent"),projection)).toThrow("Unknown renderer")
 })
 
 test("wrong audience, audience data, collection renderer, app summary and scope refuse before display", () => {
   const mutations: ((input:ReturnType<typeof shellDefinition>) => void)[] = [
     s => { s.spaces[0]!.apps[2]!.pages[0]!.audience = "both" },
+    s => { s.spaces[0]!.apps[2]!.pages[2]!.audience = "preview" },
+    s => { s.spaces[0]!.apps[2]!.pages[2]!.source = "saved" },
+    s => { s.spaces[0]!.apps[2]!.pages[2]!.presentation = "dashboard" },
     s => { s.spaces[0]!.apps[0]!.pages[1]!.source = "ontology" },
     s => { s.spaces[0]!.apps[0]!.pages[1]!.presentation = "dashboard" },
     s => { s.spaces[0]!.apps[0]!.summary = "fields" },
+    s => { const app = s.spaces[1]!.apps[1]!; app.pages.push({...app.pages[0]!,id:"Other"}) },
     s => { s.spaces[1]!.apps.push(s.spaces[0]!.apps.pop()!) },
   ]
   for (const change of mutations) {
@@ -70,7 +76,7 @@ test("a packed preview keeps its generated limits and refuses a different policy
       {env:{...process.env,NORN_UI_GRAPH_NODES:"1"}})
     expect(build.exitCode).toBe(0)
     cpSync(uiPack(dir),uiPack(bundle),{recursive:true})
-    for (const name of ["purchasing","cash-desk"]) {
+    for (const name of ["purchasing","drawer"]) {
       const file = name + ".norn.ts"
       copyFileSync(join(dir,file),join(bundle,file))
     }

@@ -1,8 +1,14 @@
 import { connectors, requirements, manage } from "./connectors.ts"
 import { overview as defaultOverview, shell, explorer, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
-import { signIn, signInProfile } from "./dashboard.ts"
+import { studioLayout } from "./layout-preview.ts"
+import { phraseView, studioIntent } from "./intent.ts"
+import { studioEdit, studioView } from "./studio-client.ts"
+import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
+import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, type QueueInput } from "./work-actions.ts"
+import { importData, transferRecords } from "./work-import.ts"
 import { choice, workspaceNavigation } from "./navigation.ts"
 import { assertHostBinding } from "./bindings.ts"
+import { installedViews } from "./installed-views.ts"
 import { openDrawer, purchasingRead, scopedPath } from "./installed.ts"
 import { fixedOptions, declaredOptions, collectionOptions } from "./cardinality.ts"
 import { exploreOntology, objectTone, explorerColors } from "./ontology.ts"
@@ -11,11 +17,12 @@ import { automationCatalog, readAutomationRun, startAutomationRun } from "./auto
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { accountProfile, changeSession, memberships, savedDashboard, workspace } from "./dashboard.ts"
-import type { Result } from "./app.contract.d.ts"
+import type { Result, Storage } from "./app.contract.d.ts"
 
 export const grants = "net.fetch https://studio.example.invalid"
 
-const preview = grants.includes("127.0.0.1")
+const operationsOrigin: string = ""
+const preview = grants.includes("http://127.0.0.1:8765")
 function localScreens() {
   if (!preview) throw Error("Local preview only")
   return fetch("http://127.0.0.1:8765/__norn/screens?stream=1", {
@@ -199,16 +206,42 @@ function exampleOrders(after: string, size: number, limit: number, eager: boolea
   return collection("Order", data, stages, ["Order"], "", next, after, size ? String(size - limit) : "", size, eager, shell.recordSections)
 }
 function send(path: string, init: RequestInit) {
-  return fetch((preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid") + path, init)
+  const endpoint = studioPath(operationsOrigin, path)
+  return fetch((preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid") + endpoint, init)
 }
 
-export function answer(name: string, args: readonly unknown[]) {
+const workSend = operationsOrigin || preview ? send : mountedWork(send)
+
+async function pickedText(storage: Storage, path: string, limit: number, kind: string) {
+  if (!/^app:\/tmp\/picked\/[A-Za-z0-9._-]+$/.test(path) || path.endsWith("/..") || path.endsWith("/."))
+    throw Error("Pick one " + kind + " file.")
+  const check = () => Error("Choose a smaller " + kind + " file.")
+  const info = await storage.fs.stat(path)
+  if (!info.isFile || info.size > limit) throw check()
+  const bytes = await storage.fs.readFile(path)
+  if (bytes.byteLength > limit) throw check()
+  return new TextDecoder("utf-8", {fatal:true}).decode(bytes)
+}
+
+async function importRecords(storage: Storage, page: string, pin: string, path: string, contents: string, kind: string, approval: string) {
+  if (kind !== "file" && (path || contents)) throw Error("Choose one import source")
+  if (kind === "records" || kind === "incoming") return transferRecords(workSend,adapters,page,pin,approval,kind === "incoming")
+  if (kind !== "file" && kind !== "sample") throw Error("Unknown import source")
+  const sample = kind === "sample"
+  if (path) {
+    if (contents || sample) throw Error("Pick one CSV file")
+    contents = await pickedText(storage,path,262144,"CSV")
+  }
+  return importData(workSend,adapters,page,pin,contents,sample,approval)
+}
+
+export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
   if (name === "ontology" && typeof args[0] === "string") {
     if (preview) {
       const fields = orderFields.map(f => ({id:f.id, label:f.id.replace(/_/g," "), type:f.type}))
       const example: OntologyType = {id:"Order", label:"Order", namespace:"", owner:"", manager:"",
-        description:"Sample purchase orders from the Operations workspace.", sourceDomain:"Orders CSV",
+        description:"Sample purchase orders from Work.", sourceDomain:"Orders CSV",
         fields, fieldCount:fields.length, interfaces:[], outgoing:[], incoming:[],
         mappings:orderFields.map(f => ({ id:f.id, source:"orders.csv", from:f.from, to:f.to, rule:f.rule }))}
       return exploreOntology([...(sampleOntology.types as OntologyType[]), example], limits, objectColors, explorer)
@@ -224,11 +257,26 @@ export function answer(name: string, args: readonly unknown[]) {
     return requirements(send,args[0],args[1])
   if (!preview && name === "connectorChange" && args.length === 5 && args.every(x => typeof x === "string"))
     return manage(send,...args as [string,string,string,string,string])
-  if (name === "signIn" && args.length === 2 && !preview) return signIn(send, args[0], args[1])
+  if (!preview && exactHost() === "web") {
+    if (name === "studioAppFile" && typeof args[0] === "string")
+      return pickedText(storage,args[0],128000,"Studio app").then(text => ({text}))
+    if (name === "studioLayout") return studioLayout(...args as Parameters<typeof studioLayout>)
+    if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
+    if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
+    if (name === "studioEdit") return studioEdit(workSend,...args as [string,string,string,string,string,unknown])
+  }
+  if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0])
+  if (name === "workQueue") return loadQueue(workSend,adapters,...args as QueueInput).catch(unavailableQueue)
+  if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
+  if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
+  if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string])
+  if (name === "inspectImport") return importRecords(storage,...args as [string,string,string,string,string],"")
+  if (name === "recordImport" && args[5]) return importRecords(storage,...args as [string,string,string,string,string,string])
+  if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
   if (name === "profile" && args.length === 0) {
-    if (preview) return { name: "", email: "", org: "", pin: "", signedOut: false }
+    if (preview) return { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary }
     if (exactHost() !== "web") throw Error("A Studio web session is required")
-    return signInProfile(send)
+    return studioIdentity(send,operationsOrigin,"https://studio.example.invalid")
   }
   if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
     return memberships(send, args[0])
@@ -240,6 +288,14 @@ export function answer(name: string, args: readonly unknown[]) {
       headers:{"content-type":"application/json"},body:JSON.stringify({id:args[0],ticket:args[1],save:args[2]})
     }).then(response => {
       if (!response.ok) throw Error("Page changed")
+      return response.json()
+    })
+  }
+  if (name === "previewPage" && preview && typeof args[0] === "string" && typeof args[1] === "number") {
+    return send("/__norn/page", {method:"POST",redirect:"error",credentials:"same-origin",
+      headers:{"content-type":"application/json"},body:JSON.stringify({source:args[0],revision:args[1]})
+    }).then(response => {
+      if (!response.ok) throw Error("Page preview refused")
       return response.json()
     })
   }
@@ -304,6 +360,9 @@ export function answer(name: string, args: readonly unknown[]) {
     return installedObjects(send, args[0], args[1], after, focus, shell.recordSections).then(page => [colorPage(page)])
   }
   if (name === "cards" && typeof args[0] === "string") return reply(send, args[0])
+  if (name === "installedViews" && !preview && exactHost() === "web" && args.length === 3 &&
+      typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
+    return installedViews(send, args[0], args[1], args[2])
   if (name === "saved" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string") {
     if (exactHost() !== "web") throw Error("A Studio web session is required")
     return savedDashboard(send, args[0], args[1])

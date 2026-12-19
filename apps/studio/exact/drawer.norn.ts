@@ -1,4 +1,4 @@
-import { E, Norn, T, marking } from "@norn/authoring/v2"
+import { E, marking, Norn, T } from "@norn/authoring/v2"
 
 export const treasury = Norn.domain({
   namespace: "treasury",
@@ -12,6 +12,7 @@ export const cashOffice = Norn.access(treasury, {
   roles: ["cashier"],
   reveal: { supervisor: ["treasury.blind_count"] },
 })
+
 export const Float = Norn.object(treasury, {
   name: "Float",
   implements: ["finance.CashContainer"],

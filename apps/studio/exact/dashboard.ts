@@ -1,7 +1,8 @@
 import { readDocument, member } from "../src/lib/exact.ts"
+import { sessionBinding } from "./studio-schema.ts"
 
 type Transport = (path: string, init: RequestInit) => Promise<Response>
-type Scope = { org: string; env: string; user: string; role: string }
+type Scope = { org: string; env: string; user: string; role: string; revision?: string }
 type Tile = { id: string; label: string; x: number; y: number; kind: string; question: unknown }
 type Reading = { value: string; status: string }
 const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -24,26 +25,10 @@ export async function signInProfile(send: Transport) {
   }
 }
 
-export async function signIn(send: Transport, email: unknown, otp: unknown) {
-  if (typeof email !== "string" || typeof otp !== "string") return { status: "invalid" }
-  email = email.trim().toLowerCase()
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email)) || (otp && !/^\d{6}$/.test(otp))) return { status: "invalid" }
-  const response = await send(otp ? "/api/auth/sign-in/email-otp" : "/api/auth/email-otp/send-verification-otp", {
-    method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",
-    headers: { "content-type": "application/json" }, body: JSON.stringify(otp ? { email, otp } : { email, type: "sign-in" }),
-  })
-  if (!response.ok) return { status: response.status === 429 ? "limited" : "refused" }
-  if (!otp) return { status: "sent" }
-  const session = await send("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error" })
-  const me: unknown = session.ok ? await session.json() : null
-  return { status: record(me) && record(me.user) && typeof me.user.id === "string" && me.user.id &&
-    typeof me.user.email === "string" && me.user.email.toLowerCase() === email ? "confirmed" : "unknown" }
-}
-
-async function sessionData(send: Transport, path: string, write = false) {
+async function sessionData(send: Transport, path: string, write = false, token = "") {
   const response = await send(path, {
     credentials: "same-origin", cache: "no-store", redirect: "error",
-    ...(write ? { method: "POST", headers: { "content-type": "application/json" }, body: "{}" } : {}),
+    ...(write ? { method: "POST", headers: { "content-type": "application/json", ...(token ? { "x-norn-session": token } : {}) }, body: "{}" } : {}),
   })
   if (!response.ok) throw Error("Session unavailable")
   const data: unknown = await response.json()
@@ -52,12 +37,12 @@ async function sessionData(send: Transport, path: string, write = false) {
 }
 
 export async function accountProfile(send: Transport) {
-  const { user, organization } = await sessionData(send, "/api/me")
+  const { user, organization, operations, sessionPin } = await sessionData(send, "/api/me")
   if (!record(user) || (organization !== null && !record(organization))) throw Error("Invalid session")
   const name = text(user.name || user.email)
   return {
     name, email: text(user.email), org: organization ? text(organization.name) : "",
-    pin: JSON.stringify([text(user.id), organization ? text(organization.id) : null]),
+    pin: JSON.stringify([text(user.id), organization ? text(organization.id) : null, ...(operations === true ? [text(sessionPin)] : [])]),
   }
 }
 
@@ -72,23 +57,25 @@ export async function memberships(send: Transport, pin: string) {
     const id = text(item.id)
     if (item.active !== (id === active) || seen.has(id) || id === "." || id === ".." || /[\\/]/.test(id)) throw Error("Invalid workspace")
     seen.add(id)
-    return { id, name: text(item.name), active: item.active }
+    return { id, name: text(item.name), active: item.active, practice: item.practice === true, managed:item.managed === true }
   })
 }
 
 export async function changeSession(send: Transport, pin: string, destination: string) {
   if (!pin) throw Error("Missing session")
+  const [actor,,token] = JSON.parse(pin)
   if (destination === "") {
     if ((await accountProfile(send)).pin !== pin) throw Error("Session changed")
-    const result = await sessionData(send, "/api/auth/sign-out", true)
+    const result = await sessionData(send, "/api/auth/sign-out", true, token)
     if (result.success !== true) throw Error("Sign out unconfirmed")
   } else {
     const choices = await memberships(send, pin)
     if (!choices.some(w => w.id === destination && !w.active)) throw Error("Unavailable workspace")
-    const result = await sessionData(send, "/api/workspaces/" + encodeURIComponent(destination) + "/activate", true)
+    const result = await sessionData(send, "/api/workspaces/" + encodeURIComponent(destination) + "/activate", true, token)
     if (result.activeOrganizationId !== destination) throw Error("Workspace unconfirmed")
     const fresh = await accountProfile(send)
-    if (fresh.pin !== JSON.stringify([JSON.parse(pin)[0], destination])) throw Error("Session changed")
+    const [user,workspace,next] = JSON.parse(fresh.pin)
+    if (user !== actor || workspace !== destination || (token && (!next || token === next))) throw Error("Session changed")
   }
   return { confirmed: true }
 }
@@ -127,9 +114,11 @@ export async function workspace(send: Transport, expected: string) {
     return response.text()
   }
   async function scope(): Promise<Scope> {
-    const me: unknown = JSON.parse(await request("/api/me"))
+    const me: unknown = JSON.parse(await request("/api/me",{headers:{"x-norn-session-projection":"1"}}))
     if (!record(me) || !record(me.organization) || !record(me.user)) throw Error("Missing workspace")
-    return { org: text(me.organization.id), env: text(me.environmentId), user: text(me.user.id), role: text(me.organization.role) }
+    const binding = sessionBinding(me)
+    return { org: text(me.organization.id), env: text(me.environmentId), user: text(me.user.id), role: text(me.organization.role),
+      ...(binding ? {revision:binding.revision} : {}) }
   }
   const active = await scope()
   const pin = JSON.stringify(active)

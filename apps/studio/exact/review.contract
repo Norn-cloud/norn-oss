@@ -1,0 +1,423 @@
+use tagInk, softColor, vizColor from "./registry.contract"
+
+shape ReviewField
+  id: string
+  label: string
+  quote: string
+  value: string
+  tone: string
+  linked: bool
+
+shape ReviewBox
+  tone: string
+  id: string
+  quote: string
+  top: number
+  left: number
+  width: number
+  height: number
+
+shape ReviewPart
+  id: string
+  text: string
+  field: string
+  tone: string
+
+shape ReviewHighlight
+  id: string
+  label: string
+  quote: string
+  span: string
+
+shape ReviewDay
+  id: string
+  day: string
+  value: string
+  marked: bool
+
+shape ReviewLine
+  point: string
+  highlights: ReviewHighlight[]
+  id: string
+  locator: string
+  paragraphs: ReviewParagraph[]
+
+shape ReviewParagraph
+  id: string
+  chunks: ReviewPart[]
+
+shape ReviewOption
+  week: ReviewDay[]
+  id: string
+  title: string
+  detail: string
+  chip: string
+
+shape ReviewReading
+  id: string
+  label: string
+  icon: string
+  tone: string
+  record: string
+  value: string
+
+shape ReviewSource
+  notice: string
+  readings: ReviewReading[]
+  title: string
+  kind: string
+  stamp: string
+  mailFrom: string
+  initials: string
+  address: string
+  original: string
+  originalPath: string
+  preview: string
+  lines: ReviewLine[]
+  boxes: ReviewBox[]
+  fields: ReviewField[]
+
+shape ReviewChoices
+  limit: number
+  cards: bool
+  items: ReviewOption[]
+
+shape ReviewFrame
+  x: number
+  y: number
+  width: number
+  height: number
+
+shape ReviewMeasured
+  frame: option<ReviewFrame>
+
+
+fn reviewId(item: option<ReviewField>): string = match item { case some(f) => f.id, case none => "" }
+fn reviewTone(item: option<ReviewField>): string = match item { case some(f) => f.tone, case none => "neutral" }
+
+style ReviewRailItem
+  display="flex" flex-direction="row" gap=12 padding=11 align-items="center" text-align="start"
+  cursor="pointer" border-width=0 border-radius=14 background-color="transparent" color="ink.primary"
+  :hover
+    background-color="rail.wash"
+
+style ReviewPrimary
+  display="flex" flex-direction="row" padding="10px 19px" justify-content="center" align-items="center"
+  background-color="action.fill" color="action.text" border-radius=24 font="type.strong" box-shadow="shadow.action"
+  cursor="pointer" border-width=0 gap=8
+  :hover
+    opacity=0.86
+
+style ReviewMinor
+  display="flex" flex-direction="row" padding="7px 13px" gap=7 align-items="center"
+  background-color="surface.island" color="ink.primary" border-radius=22 font="type.strong" box-shadow="shadow.control"
+  cursor="pointer" border-width=1 border-color="line.border" border-style="solid"
+  :hover
+    background-color="surface.well"
+
+
+component ReviewSearch
+  props
+    query: string
+    placeholder: string
+    label: string
+    update: action
+    busy: bool
+    tid: string
+  view
+    row align-items="center" gap=7 padding="0 10px" height=34 border-radius=11 background-color="surface.well"
+      image "symbol:search" font-size=14 color="ink.muted" aria-hidden=true
+      input value=query input=update placeholder=placeholder aria-label=label testId=tid flex=1 min-width=0 border-width=0 background-color="transparent" color="ink.primary" font="type.row" disabled=busy
+      if query != ""
+        button class=ReviewMinor press=update("") disabled=busy padding=3 aria-label="Clear search"
+          image "symbol:close" font-size=12
+
+component ReviewRow
+  props
+    itemId: string
+    title: string
+    subtitle: string
+    icon: string
+    tone: string
+    accent: string
+    complete: bool
+    active: bool
+    busy: bool
+    select: action
+    tid: string
+  view
+    button class=ReviewRailItem gap=9 padding="11px 9px" press=select(itemId) disabled=busy aria-current=(active ? "true" : "false") background-color=(active ? softColor(accent) : "transparent") testId=tid title=title
+      if icon != ""
+        column width=30 height=32 flex-shrink=0 align-items="center" justify-content="center" border-radius=10 background-color=softColor(tone)
+          image icon font-size=16 color=tagInk(tone) aria-hidden=true
+      column flex=1 min-width=0 gap=2
+        text title font="type.strong" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+        if subtitle != ""
+          text subtitle font="type.meta" color=(complete ? "ink.emerald" : "ink.muted") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+
+component ReviewComposer
+  props
+    value: string
+    update: action
+    sendDraft: action
+    placeholder: string
+    label: string
+    caption: string
+    busy: bool
+    inputId: string
+  view
+    row padding="7px 8px 7px 18px" border-radius=26 background-color="surface.raised" border-color="line.border" border-width=1 border-style="solid" box-shadow="shadow.panel" align-items="center" gap=12
+      input value=value disabled=busy input=update submit=sendDraft placeholder=placeholder id=inputId aria-label=label testId="composer" flex=1 min-width=0 background-color="transparent" font="type.row" color="ink.primary" border-width=0
+      button class=ReviewPrimary press=sendDraft disabled=(busy or value.trim() == "") opacity=(busy or value.trim() == "" ? 0.55 : 1) testId="compose"
+        text caption
+
+component ReviewDecision
+  props
+    choices: ReviewChoices
+    selected: string
+    suggested: string
+    busy: bool
+    choose: action
+    contextId: string
+  state currentId = ""
+  state query = ""
+  state offset = 0
+  derive cards = choices.cards and choices.items.length <= 6
+  derive limit = cards ? 6 : choices.limit
+  derive term = currentId == contextId ? query : ""
+  derive needle = term.trim().toLowerCase()
+  derive results = needle == "" ? choices.items : choices.items.filter(o => o.title.toLowerCase().includes(needle) or o.detail.toLowerCase().includes(needle))
+  derive start = currentId == contextId and offset < results.length ? offset : 0
+  derive end = start + limit < results.length ? start + limit : results.length
+  action search(value: string)
+    currentId = contextId
+    query = value
+    offset = 0
+    choose("")
+  action move(index: number)
+    currentId = contextId
+    query = term
+    offset = index
+    choose("")
+  view
+    column gap=10
+      if choices.items.length > limit
+        row align-items="center" gap=9 flex-wrap="wrap"
+          column flex=1 min-width=135
+            ReviewSearch(query=term, update=search, label="Find an option", placeholder="Find an option", tid="review-search", busy=busy)
+          if results.length == 0
+            text "No matching options" font="type.meta" color="ink.muted"
+          else
+            text `${start + 1}–${end} / ${results.length}` font="type.meta" color="ink.muted"
+            if results.length > limit
+              button class=ReviewMinor padding=7 press=move(start - limit) disabled=(busy or start == 0) aria-label="Previous options" testId="review-previous"
+                image "symbol:back" font-size=14 aria-hidden=true
+              button class=ReviewMinor padding=7 press=move(end) disabled=(busy or end >= results.length) aria-label="Next options" testId="review-next"
+                image "symbol:forward-chevron" font-size=14 aria-hidden=true
+      row gap=(cards ? 14 : 7) flex-wrap="wrap" flex-direction=(cards ? "row" : "column")
+        for option in results.slice(start,end) key=option.id
+          button press=choose(option.id) aria-pressed=(selected == option.id) disabled=busy testId=`choice-${option.id}` flex=(cards ? "1 1 224px" : "0 0 auto") min-width=0 text-align="start" display="flex" flex-direction="column" gap=7 padding=(cards ? 17 : 13) border-radius=15 border-width=1 border-style="solid" border-color=(selected == option.id ? "viz.indigo" : "line.border") background-color=(selected == option.id ? "viz.indigo.soft" : "surface.raised") box-shadow="shadow.control" cursor="pointer" color="ink.primary"
+            row gap=10 align-items="center" flex-wrap="wrap"
+              column width=16 height=16 align-items="center" justify-content="center" border-radius=12 border-style="solid" border-width=1 border-color=(selected == option.id ? "viz.indigo" : "line.input")
+                if selected == option.id
+                  column width=10 height=10 border-radius=6 background-color="viz.indigo"
+              text option.title flex=1 font="type.strong" overflow-wrap="anywhere"
+              if suggested == option.id
+                text "Suggested" color="ink.indigo" font="type.meta"
+              else if option.chip != ""
+                text option.chip color="ink.indigo" font="type.meta" overflow-wrap="anywhere"
+            text option.detail color="ink.muted" font="type.row" overflow-wrap="anywhere"
+            if option.week.length > 0
+              row gap=3
+                for d in option.week key=d.id
+                  column flex=1 align-items="center" gap=3 padding="5px 0" border-radius=9 background-color=(d.marked ? "ink.indigo" : "transparent")
+                    text d.day font="type.meta" color=(d.marked ? "surface.island" : "ink.muted")
+                    text d.value font="type.strong" color=(d.marked ? "surface.island" : "ink.primary")
+
+component ReviewSubmit
+  props
+    choices: ReviewChoices
+    selected: string
+    busy: bool
+    reason: string
+    caption: string
+    confirm: action
+  derive canSend = !busy and selected != "" and choices.items.filter(o => o.id == selected).length == 1
+  view
+    row gap=16 justify-content="flex-end" align-items="center" flex-wrap="wrap"
+      text reason font="type.meta" color="ink.muted" flex=1 min-width=120
+      button class=ReviewPrimary press=confirm disabled=!canSend opacity=(canSend ? 1 : 0.45) testId="confirm"
+        text caption
+
+component ReviewReadings
+  props
+    readings: ReviewReading[]
+  view
+    column gap=0
+      for evidence in readings key=evidence.id
+        row gap=10 align-items="center" padding="10px 0"
+          row height=30 width=30 background-color=softColor(evidence.tone) border-radius=10 align-items="center" justify-content="center"
+            image evidence.icon color=tagInk(evidence.tone) font-size=16 aria-hidden=true
+          column gap=3 flex=1 min-width=0
+            text evidence.label font="type.row" overflow-wrap="anywhere"
+            text evidence.record font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          text evidence.value font="type.strong" max-width="44%" overflow-wrap="anywhere" testId=`source-${evidence.id}`
+
+component ReviewReferences
+  props
+    source: ReviewSource
+  view
+    column gap=9
+      for evidence in source.lines key=evidence.id
+        for h in evidence.highlights key=h.id
+          row align-items="center" gap=9 flex-wrap="wrap"
+            text h.label font="type.meta" color="ink.muted" width=88 overflow-wrap="anywhere"
+            text h.quote font="type.strong" flex=1 min-width=65 overflow-wrap="anywhere"
+            text `${evidence.locator} · ${h.span}${evidence.point}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+
+component EvidenceMap
+  props
+    region: string
+    source: ReviewSource
+    title: string
+    status: string
+    emptyTitle: string
+    emptyHint: string
+    marks: bool
+    selected: string
+    point: action
+  slot
+  state loaded = ""
+  state broken = ""
+  derive available = source.fields.filter(f => f.linked)
+  derive highlight = marks ? selected : ""
+  derive links = available.filter(f => highlight != "" ? f.id == highlight : available.length <= 4)
+  resource panel = exactGeometry(`${region}-panel`, "node", region) as shape ReviewMeasured
+  resource sheet = exactGeometry(region, "window") as shape ReviewMeasured
+  action shown(path: string)
+    if source.preview == path
+      loaded = path
+      broken = ""
+  action unavailable(path: string, reason: string)
+    if source.preview == path
+      broken = path
+      loaded = ""
+  action retry
+    broken = ""
+    loaded = ""
+  view
+    row id=region position="relative" gap=(source.fields.length > 0 ? 39 : 14) flex-wrap="wrap" align-items="stretch"
+      column id=`${region}-panel` flex=1.18 min-width=260 border-radius=16 border-width=1 border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.control" overflow="hidden"
+        row align-items="center" padding="11px 14px" gap=8 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+          image (source.kind == "email" ? "symbol:mail" : source.kind == "summary" ? "symbol:layers" : source.preview != "" ? "symbol:document" : "symbol:person") font-size=15 color=(source.kind == "pdf" ? "ink.rose" : "ink.indigo") aria-hidden=true
+          text source.title flex=1 font="type.strong" overflow-wrap="anywhere"
+          if source.originalPath != ""
+            link href=source.originalPath target="_blank" testId="open-original"
+              text "Open original ↗" color="ink.indigo" font="type.meta"
+        if source.kind == "summary"
+          column padding="14px 16px" gap=5
+            text source.notice color="ink.muted" font="type.row" testId="source-notice" overflow-wrap="anywhere"
+            if source.readings.length > 0
+              ReviewReadings(readings=source.readings)
+        else if source.preview != ""
+          column flex=1 justify-content="center" background-color="surface.well" padding=10
+            column position="relative" width="100%" border-radius=9 overflow="hidden" box-shadow="shadow.control"
+              if broken == source.preview
+                column padding=15 gap=12
+                  text "Preview unavailable" font="type.strong"
+                  text source.original color="ink.muted"
+                  button class=ReviewMinor press=retry
+                    text "Retry preview"
+              else
+                image source.preview load=shown(source.preview) error=unavailable(source.preview) testId="document" width="100%" object-fit="contain" alt=source.original
+              if marks and loaded == source.preview and broken != source.preview
+                for box in source.boxes key=box.id
+                  button press=point(box.id) id=`${region}-source-${box.id}` testId=`box-${box.id}` aria-label=box.quote aria-pressed=(highlight == box.id) position="absolute" left=`${box.left}%` top=`${box.top}%` width=`${box.width}%` height=`${box.height}%` padding=0 border-radius=4 border-style="solid" border-width=(highlight == box.id ? 2 : 1) border-color=vizColor(box.tone) background-color=softColor(box.tone) opacity=(highlight == "" or highlight == box.id ? 1 : 0.25) cursor="pointer"
+        else
+          column padding=16 gap=12 min-width=0
+            if source.mailFrom != ""
+              row align-items="center" gap=9
+                column width=33 height=33 align-items="center" justify-content="center" border-radius=18 background-color="viz.violet.soft"
+                  text source.initials color="ink.violet" font="type.meta"
+                column flex=1 min-width=0
+                  text source.mailFrom font="type.strong" overflow-wrap="anywhere"
+                  text source.address font="type.meta" overflow-wrap="anywhere" color="ink.muted"
+            if source.kind == "audio"
+              audio src=source.originalPath preload="metadata" controls=true width="100%" testId="audio"
+            if source.kind == "video"
+              video src=source.originalPath controls=true playsinline=true width="100%" height=110 preload="metadata" testId="video"
+            for line in source.lines key=line.id
+              if source.kind == "audio" or source.kind == "video"
+                text line.locator font="type.meta" color="ink.muted"
+              column gap=4 testId="original-text"
+                for part in line.paragraphs key=part.id
+                  row align-items="baseline" flex-wrap="wrap" row-gap=3
+                    for chunk in part.chunks key=chunk.id
+                      if chunk.field == "" or !marks
+                        text chunk.text white-space="pre-wrap" overflow-wrap="anywhere"
+                      else
+                        button id=`${region}-source-${chunk.field}` press=point(chunk.field) testId=`chunk-${chunk.field}` padding="1px 5px" border-radius=6 border-width=1 border-style="solid" cursor="pointer" aria-pressed=(highlight == chunk.field) border-color=(highlight == chunk.field ? vizColor(chunk.tone) : "transparent") background-color=softColor(chunk.tone) opacity=(highlight == "" or highlight == chunk.field ? 1 : 0.45)
+                          text chunk.text font="type.strong" color=tagInk(chunk.tone) overflow-wrap="anywhere"
+            text source.stamp color="ink.muted" font="type.meta"
+      column flex=1 min-width=216 border-radius=16 border-width=1 border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.control"
+        row align-items="center" padding="11px 14px" gap=8 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+          image "assets/ontology.svg" width=18 height=18 aria-hidden=true
+          text title font="type.strong" flex=1 overflow-wrap="anywhere"
+          if status != ""
+            text status color="ink.muted" font="type.meta"
+        if source.fields.length == 0
+          column padding=15 gap=8
+            text emptyTitle font="type.strong"
+            if emptyHint != ""
+              text emptyHint color="ink.muted"
+        else
+          column padding="5px 10px 10px" gap=2
+            for field in source.fields key=field.id
+              button class=ReviewRailItem padding="10px 6px" gap=9 border-radius=9 press=point(field.id) disabled=(!field.linked or (source.preview != "" and loaded != source.preview)) cursor=(field.linked and (source.preview == "" or loaded == source.preview) ? "pointer" : "default") aria-pressed=(highlight == field.id) background-color=(highlight == field.id ? softColor(field.tone) : "transparent") testId=`field-${field.id}`
+                column id=`${region}-target-${field.id}` height=8 width=8 border-radius=5 background-color=vizColor(field.tone)
+                column flex=1 min-width=0 gap=2
+                  text field.label color="ink.muted" font="type.row" overflow-wrap="anywhere"
+                  if !field.linked and source.kind != "summary"
+                    text "No exact location" color="ink.muted" font="type.meta"
+                text field.value font="type.strong" color=tagInk(field.tone) max-width="65%" overflow-wrap="anywhere"
+        children
+        column flex=1
+        if available.length > 0 and (source.preview == "" or loaded == source.preview)
+          text (highlight == "" ? "Select a field to locate it in the source." : "Select again to show all matches.") color="ink.muted" font="type.meta" padding="0 14px 14px"
+      if marks and (source.preview == "" or (loaded == source.preview and broken != source.preview))
+        if links.length > 0
+          ReviewWire(region=region, panel=panel, field=reviewId(links.at(0)), tone=reviewTone(links.at(0)), selected=highlight, document=(source.preview != ""), sheet=sheet)
+        if links.length > 1
+          ReviewWire(region=region, panel=panel, field=reviewId(links.at(1)), tone=reviewTone(links.at(1)), selected=highlight, document=(source.preview != ""), sheet=sheet)
+        if links.length > 2
+          ReviewWire(region=region, panel=panel, field=reviewId(links.at(2)), tone=reviewTone(links.at(2)), selected=highlight, document=(source.preview != ""), sheet=sheet)
+        if links.length > 3
+          ReviewWire(region=region, panel=panel, field=reviewId(links.at(3)), tone=reviewTone(links.at(3)), selected=highlight, document=(source.preview != ""), sheet=sheet)
+
+component ReviewWire
+  props
+    region: string
+    tone: string
+    field: string
+    selected: string
+    document: bool
+    panel: ReviewMeasured
+    sheet: ReviewMeasured
+  resource src = exactGeometry(`${region}-source-${field}`, "node", region) as shape ReviewMeasured
+  resource dst = exactGeometry(`${region}-target-${field}`, "node", region) as shape ReviewMeasured
+  derive leftEdge = match panel.frame { case some(f) => f.x, case none => 0 }
+  derive rightEdge = match panel.frame { case some(f) => f.x + f.width, case none => 0 }
+  derive leftX = match src.frame { case some(f) => f.x, case none => 0 }
+  derive x = match src.frame { case some(f) => f.x + f.width, case none => 0 }
+  derive y = match src.frame { case some(f) => f.y + f.height / 2, case none => 0 }
+  derive endX = match dst.frame { case some(f) => f.x + f.width / 2, case none => 0 }
+  derive endY = match dst.frame { case some(f) => f.y + f.height / 2, case none => 0 }
+  derive w = match sheet.frame { case some(f) => f.width, case none => 0 }
+  derive h = match sheet.frame { case some(f) => f.height, case none => 0 }
+  derive start = endX > rightEdge ? (document ? x : rightEdge) : (document ? leftX : leftEdge)
+  derive bend = (start + endX) / 2
+  view
+    if w > 0 and h > 0 and rightEdge > leftEdge and x > 0 and endX > 0 and (endX > rightEdge or endX < leftEdge) and (selected == "" or selected == field)
+      svg position="absolute" inset=0 width=w height=h pointer-events="none" aria-hidden=true testId=`wire-${field}`
+        path d=`M ${start} ${y} C ${bend} ${y} ${bend} ${endY} ${endX} ${endY}` stroke=vizColor(tone) stroke-width=(selected == field ? 2 : 1.4) opacity=(selected == field ? 1 : 0.56) fill="none"
+        circle cx=start cy=y r=2.6 fill=vizColor(tone)

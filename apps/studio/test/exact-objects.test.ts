@@ -237,7 +237,44 @@ test("ontology arrows and link properties preserve each authorized declaration",
   expect(holding.outgoing.some(link=>link.label==="Managed by")).toBe(false)
   const party = catalog.items.find(t => t.id==="canon.Party")!
   expect(party.incoming).toHaveLength(10)
-  expect(party.incoming.at(-1)?.x).toBe(276)
+  const owners = holding.neighborhood.outgoing.filter(node => node.id === party.id)
+  expect(owners).toHaveLength(1)
+  expect(owners[0]?.fieldCount).toBe(party.fields.length)
+  expect(holding.datasets.map(d=>[d.system,d.source,d.count])).toEqual([
+    ["ERPNext","Warehouse Lot Balance",14],["Shopify","InventoryLevel",14],
+  ])
+  expect(holding.mappingLimit).toBe(6)
+  expect(holding.mappings.map(m => m.rank).sort((a,b)=>a-b)).toEqual(holding.mappings.map((_,i)=>i))
+  const quantity = holding.mappings.filter(m => m.to === "canon.Holding.quantity")
+  expect(quantity).toHaveLength(2)
+  expect(holding.fields.find(f => f.id === "quantity")?.mapped).toBe(quantity.length)
+  expect(new Set(quantity.map(m => m.tone)).size).toBe(1)
+  expect(quantity.every(m => m.target === "Quantity" && m.kind === "Quantity")).toBe(true)
+  expect(owners[0]!.roles.map(role => role.label)).toEqual(["In custody of","Owned by"])
+  expect(holding.neighborhood.incoming.map(node => node.id).sort()).toEqual(["canon.Delivery","canon.OrderLine"])
+  expect(party.neighborhood.more).toBe(true)
+  expect(party.neighborhood.incoming).toHaveLength(3)
+  for(const item of catalog.items) {
+    for(const node of item.neighborhood.incoming) {
+      expect(node.d.startsWith(`M148 ${node.y} `)).toBe(true)
+      expect(node.arrow.startsWith("M252 ")).toBe(true)
+    }
+    for(const node of item.neighborhood.outgoing) {
+      expect(node.d.startsWith("M428 ")).toBe(true)
+      expect(node.arrow.startsWith(`M532 ${node.y} `)).toBe(true)
+    }
+  }
+  const limited = exploreOntology(types,uiLimits({NORN_UI_GRAPH_NODES:"1",NORN_UI_PREVIEW_ROWS:"2"}))
+  const narrow = limited.items.find(t => t.id === holding.id)!
+  expect(narrow.mappingLimit).toBe(2)
+  expect(narrow.neighborhood.diagram).toBe(false)
+  expect(narrow.neighborhood.outgoing).toHaveLength(0)
+  expect(narrow.outgoing).toEqual(holding.outgoing)
+  expect(narrow.previewFields).toEqual(holding.fields.slice(0,2))
+  expect(holding.fields.find(f => f.id === "quantity_basis")?.label).toBe("Quantity basis")
+  expect(holding.fields.find(f => f.id === "quantity")?.kind).toBe("Quantity")
+  expect(holding.fields.find(f => f.id === "quantity")?.type).toBe("core.quantity")
+  expect(holding.search).toContain("quantity basis")
   for(const plan of catalog.layouts) {
     const window = plan.windows[0]!
     expect(window.paths).toHaveLength(16)
@@ -260,6 +297,7 @@ test("ontology arrows and link properties preserve each authorized declaration",
   expect(new Set(paths.map(p=>p.d)).size).toBe(3)
   expect(paths.every(p=>!p.d.includes("NaN"))).toBe(true)
   expect(mixed.items[0]?.neighbors).not.toContain("C")
+  expect(mixed.items[0]?.neighborhood.outgoing.map(link => link.id)).toEqual(["B","A"])
 })
 
 test("graph windows retain all types and never draw an edge to an absent endpoint", async () => {
@@ -365,6 +403,25 @@ test("v2 commits need a receipt, recovery keeps the intent and a failed read can
     return Response.json({ ok: false, refusal: { code: "commit.v2.replay_mismatch" } }, { status: 409 })
   }, "X", "EGP")
   expect(refused).toEqual({ status: "conflict" })
+  const changed = await openDrawer(async path => path.endsWith("/preflight") ? Response.json({ok:true}) :
+    Response.json({refusal:{code:"action.idempotency_conflict"}},{status:409}),"X","USD")
+  expect(changed).toEqual({status:"conflict"})
+  const lost = await installedAction(async (path,init) => {
+    expect(init).toMatchObject({method:"POST",cache:"no-store",credentials:"same-origin",redirect:"error"})
+    expect(JSON.parse(String(init.body)).idempotencyKey).toBe("same-intent")
+    if (path.endsWith("/preflight")) return Response.json({ok:true})
+    throw Error("Response lost")
+  },"purchasing.set_flag",{order:"ORD-1"},{flagged:true},"same-intent")
+  expect(lost).toEqual({kind:"unknown",code:"norn.submit.unknown"})
+  const malformed = await installedAction(async () => new Response("Interrupted",{status:502}),
+    "purchasing.set_flag",{order:"ORD-1"},{flagged:true},"same-intent")
+  expect(malformed).toEqual({kind:"unknown",code:"transport.malformed_refusal"})
+  for (const [status,code] of [[504,"host.timeout"],[502,"host.unreachable"]] as const) {
+    const late = await installedAction(async path => path.endsWith("/preflight") ? Response.json({ok:true}) :
+      Response.json({format:"norn/refusal@2",code,retryable:false},{status}),
+      "purchasing.set_flag",{order:"ORD-1"},{flagged:true},"same-intent")
+    expect(late).toEqual({kind:"unknown",code})
+  }
   const unknown = await openDrawer(async () => Response.json({ code: "internal.detail" }, { status: 409 }), "X", "USD")
   expect(unknown).toEqual({ status: "refused" })
   const unavailable = await openDrawer(async () => Response.json({ ok: false, refusal: { code: "action.receipt_unavailable" } }, { status: 503 }), "X", "USD")

@@ -1,0 +1,15 @@
+{
+  "format": "norn-project/1",
+  "name": "work",
+  "foundation": true,
+  "strictAnchoring": true,
+  "sources": [
+    "packs/app-receivables/src",
+    "packs/app-cash-count/src",
+    "packs/app-leave/src"
+  ],
+  "scope": {
+    "orgId": "org_demo",
+    "environmentId": "dev"
+  }
+}

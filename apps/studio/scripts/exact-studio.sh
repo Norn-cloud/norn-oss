@@ -2,6 +2,7 @@
 
 set -euo pipefail
 mode=${1:-check}
+export EXACT_STUDIO_MODE="$mode"
 source_dir=$(cd "$(dirname "$0")/../exact" && pwd)
 home=${EXACT_PREVIEW_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/norn/exact-studio-preview}
 case "$mode" in
@@ -23,7 +24,7 @@ case "$mode" in
         check|preview) [[ $# == 2 ]] && exec bun "$cli" "$1" "$2" ;;
         enable-cell)
           [[ $# == 1 ]] || exit 2
-          fixture="$source_dir/cash-desk.norn.ts"
+          fixture="$source_dir/drawer.norn.ts"
           norn check --source "$fixture" --org local --env dev --format compact
           orders="$source_dir/purchasing.norn.ts"
           norn check --source "$orders" --org local --env dev --format compact
@@ -49,6 +50,14 @@ case "$mode" in
     ;;
 esac
 case "$mode" in
+  operations)
+    output="$PWD/dist/work"
+    export EXACT_STUDIO_ORIGIN="${EXACT_STUDIO_ORIGIN:-http://127.0.0.1:8791}"
+    if [[ $EXACT_STUDIO_ORIGIN != "http://127.0.0.1:8791" && ! $EXACT_STUDIO_ORIGIN =~ ^https://[a-z0-9.-]+$ ]]; then
+      echo "Expected the Studio HTTPS origin or the fixed loopback sample" >&2
+      exit 2
+    fi
+    ;;
   release)
     output="$PWD/dist/exact"
     origin=${EXACT_STUDIO_ORIGIN:?Set EXACT_STUDIO_ORIGIN to your HTTPS host}
@@ -69,7 +78,7 @@ case "$mode" in
     adb reverse "tcp:$port" "tcp:$port"
     exec adb shell am start -W -S -n "$id/dev.exact.app.DevLoop" --es x_dev_plan "http://127.0.0.1:$port/"
     ;;
-  *) echo "Usage: $0 [stage|pack|live|ui|prepare-native|dev [--ios|--android]|attach-android PACKAGE|check|proof]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [operations|stage|pack|live|ui|prepare-native|dev [--ios|--android]|attach-android PACKAGE|check|proof]" >&2; exit 2 ;;
 esac
 checkout=$(cd "${EXACT_CHECKOUT:?Set EXACT_CHECKOUT to the expo/exact checkout}" && pwd)
 revision=bd65cc14719c60eec5823098dd8f2d532248ff55
@@ -119,28 +128,39 @@ if [[ ! -f "$work/norn-studio/app.json" ]]; then
   bun scripts/exact.mjs new "$work/norn-studio" --name "Norn Studio" "${identity[@]}"
 fi
 cd "$work/norn-studio"
+if [[ $mode == operations ]]; then
+  bun -e '
+    const app = await Bun.file("app.json").json()
+    app.app.name = app.name = app.short_name = "Norn Work"
+    if (process.env.EXACT_STUDIO_ORIGIN.startsWith("https:")) {
+      app.app.origin = process.env.EXACT_STUDIO_ORIGIN
+      app.host.web.base = "/work/"
+    }
+    await Bun.write("app.json", JSON.stringify(app))
+  '
+fi
 cp "$source_dir/app.test.contract" .
-bun "$source_dir/../scripts/exact-strings.ts" "$PWD"
+mkdir -p node_modules/@norn
+ln -sfn "$source_dir/../node_modules/effect" node_modules/effect
+ln -sfn "$source_dir/../node_modules/@norn/authoring" node_modules/@norn/authoring
+bash "$source_dir/../scripts/stage-review.sh" "$PWD" --studio
 maps=()
 if [[ $mode == stage || $mode == pack || $mode == proof || $mode == check || ( $mode == dev && ${EXACT_LOCAL_PREVIEW:-0} == 1 ) ]]; then
   maps=(--include-samples)
 fi
 bun "$source_dir/../scripts/open-screen.ts" --emit-overview "$PWD" "${maps[@]}"
-mkdir -p assets
-for family in geist geist-mono manrope; do
-  package="$source_dir/../node_modules/@fontsource-variable/$family"
-  cp "$package/files/$family-latin-wght-normal.woff2" "assets/$family.woff2"
-  cp "$package/LICENSE" "assets/$family-LICENSE.txt"
-done
-cp "$source_dir/../public/favicon-48.png" assets/norn.png
-cp "$source_dir"/marks/*.svg assets/
-
 bun -e '
     import { watch, copyFileSync, renameSync, unlinkSync, existsSync, readFileSync, writeFileSync } from "node:fs"
     import { join } from "node:path"
     const [mode, dir, ...args] = process.argv.slice(1)
-    const files = args.slice(0, args.indexOf("--"))
-    const flags = args.slice(files.length + 1)
+    const files = ["review.contract", ...args.slice(0, args.indexOf("--"))]
+    const flags = args.slice(args.indexOf("--") + 1)
+    const preview = ["stage","pack","proof","check"].includes(mode) || (mode === "dev" && process.env.EXACT_LOCAL_PREVIEW === "1")
+    const live = "https://studio.example.invalid"
+    const parsed = new URL(preview ? "http://127.0.0.1:8765" : process.env.EXACT_STUDIO_ORIGIN || live)
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.pathname !== "/" || parsed.search ||
+        parsed.hash || parsed.username || parsed.password) throw Error("EXACT_STUDIO_ORIGIN must be a bare http(s) origin")
+    const origin = parsed.origin
     function sync(file) {
       if (file === "app.contract" || file.endsWith(".norn.ts")) {
         const flags = process.env.EXACT_LOCAL_PREVIEW === "1" ? ["--include-samples"] : []
@@ -151,23 +171,25 @@ bun -e '
       const source = join(dir, file === "exact.ts" ? "../src/lib/exact.ts" : file)
       if (!existsSync(source)) throw Error("Missing Studio source: " + file)
       const tmp = "." + file + ".tmp"
-      if (file === "app.ts" && (mode === "stage" || mode === "pack" || mode === "proof" || mode === "check" || (mode === "dev" && process.env.EXACT_LOCAL_PREVIEW === "1"))) {
+      if (file === "app.ts" && preview) {
         const app = readFileSync(source, "utf8")
-        const live = "net.fetch https://studio.example.invalid"
-        if (app.split(live).length !== 2) throw Error("Unexpected Studio grant")
-        writeFileSync(tmp, app.replace(live, "net.fetch http://127.0.0.1:8765"))
+        const grant = "net.fetch " + live
+        if (app.split(grant).length !== 2) throw Error("Unexpected Studio grant")
+        writeFileSync(tmp, app.replace(grant, "net.fetch " + origin))
       } else if (file === "app.ts" && process.env.EXACT_STUDIO_ORIGIN) {
-        const parsed = new URL(process.env.EXACT_STUDIO_ORIGIN)
-        if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.username || parsed.password) {
-          throw Error("EXACT_STUDIO_ORIGIN must be a bare http(s) origin")
-        }
-        const origin = parsed.origin
         const app = readFileSync(source, "utf8")
-        const live = "https://studio.example.invalid"
         if (!app.includes(live)) throw Error("Unexpected Studio origin")
-        writeFileSync(tmp, app.split(live).join(origin))
-      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts") {
-        writeFileSync(tmp, readFileSync(source, "utf8").replace("../src/lib/exact.ts", "./exact.ts"))
+        const configured = app.split(live).join(origin)
+          .replace("net.fetch " + origin, "net.fetch " + origin + "\\nfs.read app:/tmp/picked")
+        if (mode === "operations") {
+          const mark = "const operationsOrigin: string = " + JSON.stringify("")
+          if (configured.split(mark).length !== 2) throw Error("Unexpected Work origin")
+          writeFileSync(tmp, configured.replace(mark, "const operationsOrigin: string = " + JSON.stringify(origin)))
+        } else writeFileSync(tmp, configured)
+      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "installed-views.ts" || file === "work-session.ts") {
+        const module = readFileSync(source, "utf8").replace("../src/lib/exact.ts", "./exact.ts")
+        if (file === "installed.ts" && module.split(live).length !== 2) throw Error("Unexpected action origin")
+        writeFileSync(tmp, file === "installed.ts" ? module.replace(live,origin) : module)
       } else {
         copyFileSync(source, tmp)
       }
@@ -193,7 +215,7 @@ bun -e '
     })
     const pack = watch(join(dir,"../../../packs/studio-ui/exact"), () => changed("app.contract"))
     const definitions = watch(join(dir, "../scripts"), (_, file) => {
-      if (file && (file.endsWith("-admission.ts") || file === "open-screen.ts")) changed("app.contract")
+      if (file && (file.endsWith("-admission.ts") || file === "open-screen.ts" || file === "webmcp-support.ts")) changed("app.contract")
     })
     const watcher = watch(dir, (_, file) => {
       if (["ontology.ts","navigation.ts","cardinality.ts","bindings.ts"].includes(file)) changed("app.contract")
@@ -207,7 +229,7 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract app.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract review.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts installed-views.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ "$mode" == pack ]]; then
@@ -219,11 +241,14 @@ if [[ "$mode" == pack ]]; then
   export EXACT_WEB_COMPILER="$reader"
   bun "$checkout/host/web-js/build.mjs" "$PWD" --dev --out "$generation/dist"
   test -s "$generation/dist/.gen/dev-design.json"
+  cmp assets/webmcp-polyfill.js "$generation/dist/assets/webmcp-polyfill.js"
+  grep -q 'webmcp-polyfill.js' "$generation/dist/index.html"
   mkdir -p "$generation/source" "$generation/contract/cli"
 
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
   cp -R assets strings "$generation/source/"
-  cp app.contract registry.contract app.forma app.json "$generation/source/"
+  cp review.contract "$generation/source/"
+  cp app.contract registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract app.forma app.json "$generation/source/"
   cp "$reader" "$generation/reader"
   EXACT_ROOT="$generation" "$generation/reader" design "$generation/source/app.contract" - < app.forma >/dev/null
   if command -v strip >/dev/null; then strip -S "$generation/reader"; fi
@@ -242,43 +267,46 @@ if [[ "$mode" == pack ]]; then
 fi
 bun exact.mjs forma check .
 bun exact.mjs contract types app.contract -o app.contract.d.ts
+if [[ "$mode" == operations ]]; then
+  bun "$checkout/host/web-js/build.mjs" "$PWD" --production --render none --out "$work/dist"
+  test -s "$work/dist/index.html"
+  bun "$source_dir/../scripts/pack-operations.ts" "$work/dist" "$output"
+  exit 0
+fi
 if [[ "$mode" == release ]]; then
   bun "$checkout/host/web-js/build.mjs" "$PWD" --production --out "$work/dist"
   test -s "$work/dist/index.html"
+  cmp assets/webmcp-polyfill.js "$work/dist/assets/webmcp-polyfill.js"
+  grep -q 'webmcp-polyfill.js' "$work/dist/index.html"
   release_parent=$(dirname "$output")
   mkdir -p "$release_parent"
+  test -s "$work/studio-mcp.js"
+  release_mcp="$release_parent/studio-mcp.js"
+  [[ ! -d "$release_mcp" ]] || { echo "Expected a file for the Studio server module" >&2; exit 1; }
   release_stage=$(mktemp -d "$release_parent/.exact-stage.XXXXXXXX")
-  release_backup="$release_parent/.exact-backup.$$"
-  release_has_backup=0
+  release_ready=0
+  release_complete=0
   cleanup_release() {
-    if (( release_has_backup )) && [[ -e "$release_backup" || -L "$release_backup" ]]; then
-      if [[ ! -e "$output" && ! -L "$output" ]]; then
-        mv "$release_backup" "$output" || true
-      else
-        rm -rf -- "$release_backup"
-      fi
+    rm -rf -- "$work"
+    if (( release_ready && !release_complete )); then
+      if [[ ! -e "$release_stage/web" ]]; then mv "$output" "$release_stage/web"; fi
+      if [[ ! -e "$release_stage/server" ]]; then mv "$release_mcp" "$release_stage/server"; fi
+      if [[ -e "$release_stage/old-web" || -L "$release_stage/old-web" ]]; then mv "$release_stage/old-web" "$output"; fi
+      if [[ -e "$release_stage/old-server" || -L "$release_stage/old-server" ]]; then mv "$release_stage/old-server" "$release_mcp"; fi
     fi
-    [[ -z "$release_stage" || ! -d "$release_stage" ]] || rm -rf -- "$release_stage"
+    rm -rf -- "$release_stage"
   }
   trap cleanup_release EXIT
-  cp -a "$work/dist/." "$release_stage/"
-  test -s "$release_stage/index.html"
-  if [[ -e "$output" || -L "$output" ]]; then
-    [[ ! -e "$release_backup" && ! -L "$release_backup" ]] || { echo "Release backup path already exists" >&2; exit 1; }
-    mv "$output" "$release_backup"
-    release_has_backup=1
-  fi
-  if ! mv "$release_stage" "$output"; then
-    if (( release_has_backup )); then
-      mv "$release_backup" "$output"
-      release_has_backup=0
-    fi
-    echo "Could not promote the staged Exact release" >&2
-    exit 1
-  fi
-  release_stage=""
-  if (( release_has_backup )); then rm -rf -- "$release_backup"; release_has_backup=0; fi
-  trap - EXIT
+  cp -a "$work/dist" "$release_stage/web"
+  cp "$work/studio-mcp.js" "$release_stage/server"
+  test -s "$release_stage/web/index.html"
+  test -s "$release_stage/server"
+  release_ready=1
+  if [[ -e "$output" || -L "$output" ]]; then mv "$output" "$release_stage/old-web"; fi
+  if [[ -e "$release_mcp" || -L "$release_mcp" ]]; then mv "$release_mcp" "$release_stage/old-server"; fi
+  mv "$release_stage/web" "$output"
+  mv "$release_stage/server" "$release_mcp"
+  release_complete=1
   exit 0
 fi
 bun exact.mjs web-build

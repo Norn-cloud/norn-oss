@@ -1,0 +1,122 @@
+import { expect, test } from "bun:test"
+import { loadQueue, prepareStep, submitStep, unavailableQueue } from "../exact/work-actions.ts"
+import { readRows, workSession, type Send } from "../exact/work-session.ts"
+import { receivables } from "../exact/receivables.ts"
+import { cashCount } from "../exact/cash-count.ts"
+import { bindCommand, validatePage, type WorkPage } from "../exact/work-pages.ts"
+
+const objectType = "receivables.Receivable"
+const scope = "office/local"
+const programs = [receivables, cashCount]
+const page: WorkPage = {
+  id: "receivables", title: "Receivables", size: 12, source: objectType, definition: "a".repeat(64), accent: "indigo",
+  bindings: [{ action: "receivables.request_evidence", scope: "record", after: "record", roles: ["collector"],
+    ids: ["receivable", "request"], inputs: [{name:"request_code",kind:"text"},{name:"reason",kind:"text"}] }],
+}
+const me = { operations: true, organization: {id:"office"}, user: {id:"sam"}, roles: ["collector"], environmentId: "local",
+  revision: "1", sessionPin: "current", practice: false, operationPages: [page] }
+const { pin } = workSession(me, programs)
+function order(n: number) {
+  const id = "ORD-" + String(n).padStart(3,"0")
+  return { objectType, scope, id, version: 1, withheld: false, withheldProperties: [] as string[],
+    values: { order_ref: id, currency: "USD", customer: "Business " + n, account_ref: "Bank", amount_minor: 10000,
+      reported_minor: n === 201 ? 3000 : 0, report_reference: n === 201 ? "Payment" : "", received_minor: 0, status: "open" } }
+}
+
+function transport(overrides: Record<string,unknown> = {}, changeSession = false) {
+  const calls: string[] = []
+  const send: Send = async (path,init) => {
+    calls.push(path)
+    if (path === "/api/me") return Response.json(changeSession && calls.length > 1 ? { ...me,sessionPin:"changed" } : me)
+    expect(init.method ?? "GET").toBe("GET")
+    const url = new URL(path,"http://127.0.0.1")
+    const type = url.pathname.split("/").at(-1)
+    expect(url.searchParams.get("orgId")).toBe("office")
+    expect(url.searchParams.get("environmentId")).toBe("local")
+    expect(new Headers(init.headers).get("x-norn-session")).toBe(me.sessionPin)
+    const result = { objectType:type,records:[] as unknown[],quarantineCount:0,next:null,total:{count:0,approximate:false} }
+    if (type !== objectType) return Response.json(result)
+    if (url.searchParams.get("after") === "after/200+")
+      return Response.json({ ...result,total:undefined,records:[order(201)] })
+    return Response.json({ ...result, records:Array.from({length:200},(_,i) => order(i+1)), next:"after/200+",
+      total:{count:201,approximate:false},...overrides })
+  }
+  return { calls, send }
+}
+
+test("a single exception after the first native page is visible and totals cover both pages", async () => {
+  const { calls,send } = transport()
+  const queue = await loadQueue(send,programs,page.id,pin,"","",0,"attention")
+  expect(queue.rows.map(item => item.id)).toEqual(["ORD-201"])
+  expect(queue.rows[0]?.next).toBe("Request evidence")
+  expect([queue.all,queue.waiting,queue.count]).toEqual([201,1,1])
+  expect(queue.metrics.map(m => m.value)).toEqual(["$20,100","$0","$20,100"])
+  expect(calls.filter(s => s.includes("after="))).toHaveLength(1)
+  expect((await loadQueue(send,programs,page.id,pin,"","",12,"all")).rows).toHaveLength(12)
+  expect((await loadQueue(send,programs,page.id,pin,"","",0,"received")).rows).toEqual([])
+  expect((await loadQueue(send,programs,page.id,pin,"","",0,"outstanding")).count).toBe(201)
+})
+
+test("next case follows the current filter across page boundaries and wraps to the first match", async () => {
+  const records = Array.from({length:16},(_,i) => {
+    const row = order(i+1)
+    return {...row,values:{...row.values,reported_minor:3000,report_reference:"Payment " + (i+1)}}
+  })
+  const {send} = transport({records,next:null,total:{count:records.length,approximate:false}})
+  const read = (id:string,offset:number,term = "") => loadQueue(send,programs,page.id,pin,id,term,offset,"attention")
+  const lastOnPage = await read("ORD-012",0)
+  expect([lastOnPage.next,lastOnPage.nextStart]).toEqual(["ORD-013",12])
+  const next = await read(lastOnPage.next,lastOnPage.nextStart)
+  expect(next.rows[0]?.id).toBe(next.detail[0]?.id)
+  const last = await read("ORD-016",12)
+  expect([last.next,last.nextStart]).toEqual(["ORD-001",0])
+  const filtered = await read("ORD-016",0,"ORD-01")
+  expect([filtered.next,filtered.nextStart]).toEqual(["ORD-010",0])
+  expect((await read("ORD-016",0,"ORD-016")).next).toBe("")
+})
+
+test("uncertain counts, quarantined sources and withheld data cannot claim a complete queue or permit a write", async () => {
+  for (const patch of [
+    {total:{count:200,approximate:true}},
+    {quarantineCount:1},
+    {records:[{...order(1),withheld:true}],next:null,total:{count:1,approximate:false}},
+    {records:[{...order(201),withheldProperties:["confidential"]}],next:null,total:{count:1,approximate:false}},
+  ]) {
+    const {send} = transport(patch)
+    const queue = await loadQueue(send,programs,page.id,pin,"ORD-201","",0,"attention")
+    expect([queue.incomplete,queue.metrics,queue.imports,queue.offers]).toEqual([true,[],false,[]])
+  }
+})
+
+test("duplicate rows, truncated totals, bad cursors and foreign records refuse the read", async () => {
+  for (const fields of [
+    {records:[order(1),order(1)]}, {records:[order(1)]},
+    {records:[],next:"again"}, {records:[{...order(1),scope:"other/local"}]},
+  ]) {
+    const get = async () => JSON.stringify({objectType,quarantineCount:0,next:null,total:{count:2,approximate:false},...fields})
+    await expect(readRows(get,scope,objectType)).rejects.toThrow()
+  }
+})
+
+test("a session change on read clears the projection and a stale proof never reaches a write", async () => {
+  const lost = transport({},true)
+  const queue = await loadQueue(lost.send,programs,page.id,pin,"ORD-201","",0,"attention").catch(unavailableQueue)
+  expect(queue.available).toBe(false)
+  expect([queue.rows,queue.detail,queue.metrics,queue.offers]).toEqual([[],[],[],[]])
+  const {send,calls} = transport()
+  const input = [page.id,pin,"ORD-201","request_evidence",""] as const
+  expect((await prepareStep(send,programs,...input,"expired")).status).toBe("stale")
+  expect((await submitStep(send,programs,...input,"forged")).status).toBe("stale")
+  expect(calls.some(path => path.includes("/actions/"))).toBe(false)
+})
+
+test("an installed action has one destination, scope, set of targets and input schema", () => {
+  const binding = page.bindings[0]!
+  const command = { action:binding.action, ids:{receivable:"A",request:"B"}, input:{request_code:"B",reason:"Follow up"} }
+  expect(bindCommand(page,"record",command)).toBe(binding)
+  expect(() => bindCommand(page,"setup",command)).toThrow()
+  expect(() => bindCommand(page,"record",{...command,ids:{request:"B"}})).toThrow()
+  expect(() => bindCommand(page,"record",{...command,input:{...command.input,reason:1}})).toThrow()
+  expect(() => validatePage({...page,bindings:[{...binding,after:"other"}]},receivables)).toThrow()
+  expect(() => validatePage({...page,bindings:[binding,binding]},receivables)).toThrow()
+})

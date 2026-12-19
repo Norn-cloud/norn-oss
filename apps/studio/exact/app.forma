@@ -20,6 +20,7 @@ theme
   cover.pink = light-dark(#fda9c9, #78294e)
   cover.glow = light-dark(rgb(255 255 255 / 0.21), rgb(255 255 255 / 0.07))
   surface.ground = light-dark(#f6f6f6, #090909)
+  surface.subtle = light-dark(#fafafa, #191919)
   surface.island = light-dark(#ffffff, #111111)
   surface.well = light-dark(#f6f6f6, #1e1e1e)
   surface.raised = light-dark(#ffffff, #181818)
