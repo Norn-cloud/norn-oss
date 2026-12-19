@@ -269,6 +269,54 @@ record ending in `recorded`. Keep measured values on the original observation.
 The recording step reads only its own status. Keep expected quantities out of
 the recorder's read grants and handle adjustments and approvals separately.
 
+### Record a blind count
+
+Use the paired [survey actions](../norn-cli/tests/fixtures/v2/count_recording.ts)
+when the same authorized person may open a process, count and record evidence.
+Choose explicit role grants. Keep the masked expected amount outside the
+counter's reveal grants. The grant issuer and the counter can have the same
+role. They must be distinct authenticated principals.
+
+- Bind `issuerField` on both actions to required unmarked text set directly
+  from `ctx.actor.id` by every grant creator. Use a dedicated authorization
+  type. Keep the principal, issuer and scope immutable. Allow suspension
+  or revocation only. Refuse self-issuance before creating a grant.
+  Existing rows without authenticated issuance need explicit review and
+  reissuance under the project's uniqueness rules. Never infer an issuer.
+- Declare `decisionBasis.kind` as `beginCount`. Pin an affine `core.Process`
+  first, then a live authorization. Write only `status: "counting"` and
+  `counted_by: ctx.actor.id`. This step has no inputs.
+- Declare `recordCount` on the consuming action. Pin the authorization and the
+  source. Map every field of a unique source key to an immutable subject field,
+  for example `source: { binding: "site", key: { code: "site" }, measurementField: "observed" }`.
+  Close the subject and produce one immutable `core.Observation` or
+  `data.Observation` with an explicit required link to it. Copy the
+  unmarked nonnegative measurement from input. Leave the observation row
+  unmarked so the link can be written. The example records a marked
+  difference, releases a named absolute-difference band under policy and
+  refuses a major discrepancy.
+- Both steps use the same actor, authority type and scope fields. The native
+  runtime checks the active authorization, distinct issuer, authenticated
+  counter and subject scope on first use and retry. Keep any additional company, site, role and validity
+  checks in the action guards. The action record binds the decision, policy
+  and versions of the subject, authority and any measured source.
+
+The checker admits only the `open → counting → closed` path and one writer
+of that observation. Adjustment, transfer, payout and approval are separate
+decisions. Use a matching native engine and SDK. Older engines cannot execute
+these declarations and the WebAssembly host refuses decision bases.
+Exercise refusal, replay and readback with the
+[count scenario](../norn-cli/tests/fixtures/v2/count_recording.scenario.json).
+
+### Close a thread or archive a revision
+
+Use `emergencyStop` when an action only restricts future operations. A terminal
+archive can qualify if it removes authority, records at most the allowed
+audit stamps and never completes a business obligation. Independent rejection
+of a pending proposal can remain available. Approval must stay closed.
+The checker evaluates the effects and reachable grants. An action's name
+does not establish that it is restrictive.
+
 Archive a published revision with `priorApproval`, naming the approval actions,
 immutable terms and stored integer `cycleField`. Each return to an unapproved
 state must strictly increment that field on the same binding. Every path back

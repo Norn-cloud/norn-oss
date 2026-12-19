@@ -548,7 +548,7 @@ pub(super) fn is_exact_host_actor_let(
         && matches!(entry.ty, CoreType::Text { .. })
 }
 
-fn is_exact_host_actor_stamp_rule(
+pub(super) fn is_exact_host_actor_stamp_rule(
     v2_action: &JsonValue,
     parsed: &ParsedBindings,
     rule_json: &JsonValue,

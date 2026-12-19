@@ -7,12 +7,187 @@ use norn_ir::v2::decision::DecisionBasis;
 
 use super::super::types::ActionPrincipalInputs;
 use super::{ActionCall, Bound, JsonObject, rules::ActionDecl};
+use crate::cell_host::{LinkMutation, LinkWrite};
 
 fn text<'a>(values: &'a JsonObject, key: &str) -> Option<&'a str> {
     let RuntimeValue::String(value) = values.get(key)? else {
         return None;
     };
     (!value.is_empty() && value.trim() == value && value != "*").then_some(value)
+}
+
+pub(super) fn count(
+    basis: DecisionBasis,
+    decl: &ActionDecl,
+    call: &ActionCall<'_>,
+    bound: &[Bound],
+) -> Option<ActionPrincipalInputs> {
+    if !basis.is_count() {
+        return None;
+    }
+    let binding = decl.count_binding.as_ref()?;
+    norn_checker::v2_ext::validate_count_contract(binding, basis, &decl.contract).ok()?;
+    let subject = bound.iter().find(|row| row.name == binding.subject)?;
+    let authority = bound.iter().find(|row| row.name == binding.authority)?;
+    if basis == DecisionBasis::BeginCount
+        && bound.first().is_none_or(|row| row.name != binding.subject)
+    {
+        return None;
+    }
+    let subject_values = subject.state.values.as_ref()?;
+    let authority_values = authority.state.values.as_ref()?;
+    if text(authority_values, &binding.active_field)? != "active"
+        || text(authority_values, &binding.principal_field)? != call.actor
+        || text(authority_values, &binding.issuer_field)? == call.actor
+    {
+        return None;
+    }
+    let subject_scope = text(subject_values, &binding.scope_field)?;
+    if text(authority_values, &binding.authority_scope_field)? != subject_scope {
+        return None;
+    }
+    let mut values = BTreeMap::from([
+        ("decisionBasis".to_owned(), RuntimeValue::from(basis.name())),
+        (
+            "policy".to_owned(),
+            RuntimeValue::from(decl.access.clone()?),
+        ),
+        (
+            "subjectVersion".to_owned(),
+            RuntimeValue::from(subject.state.version.0.to_string()),
+        ),
+        (
+            "authorityVersion".to_owned(),
+            RuntimeValue::from(authority.state.version.0.to_string()),
+        ),
+    ]);
+    if basis == DecisionBasis::RecordCount {
+        if text(subject_values, &binding.actor_field)? != call.actor {
+            return None;
+        }
+        let source_config = binding.source.as_ref()?;
+        let source = bound.iter().find(|row| row.name == source_config.binding)?;
+        let source_values = source.state.values.as_ref()?;
+        values.insert(
+            "sourceVersion".into(),
+            RuntimeValue::from(source.state.version.0.to_string()),
+        );
+        for (source_field, subject_field) in &source_config.key {
+            if text(source_values, source_field)? != text(subject_values, subject_field)? {
+                return None;
+            }
+        }
+    }
+    Some(ActionPrincipalInputs { values })
+}
+
+pub(super) fn count_status(basis: DecisionBasis, decl: &ActionDecl, bound: &[Bound]) -> Option<()> {
+    let binding = decl.count_binding.as_ref()?;
+    let subject = bound.iter().find(|row| row.name == binding.subject)?;
+    let values = subject.state.values.as_ref()?;
+    let expected = match basis {
+        DecisionBasis::BeginCount => {
+            if !decl.input_schema.is_empty() || binding.source.is_some() {
+                return None;
+            }
+            "open"
+        }
+        DecisionBasis::RecordCount => "counting",
+        DecisionBasis::CompanyMandate
+        | DecisionBasis::BranchMandate
+        | DecisionBasis::RecordObservation => return None,
+    };
+    (text(values, "status")? == expected).then_some(())
+}
+
+pub(super) fn count_links(
+    basis: DecisionBasis,
+    decl: &ActionDecl,
+    bound: &[Bound],
+    links: &[LinkWrite],
+) -> Option<()> {
+    let binding = decl.count_binding.as_ref()?;
+    match basis {
+        DecisionBasis::BeginCount => links.is_empty().then_some(()),
+        DecisionBasis::RecordCount => {
+            let subject = bound.iter().find(|row| row.name == binding.subject)?;
+            let producer = decl
+                .contract
+                .bindings
+                .iter()
+                .find(|row| row.mode == BindingMode::Produce)?;
+            let source = bound.iter().find(|row| row.name == producer.name)?;
+            links
+                .first()
+                .is_some_and(|link| {
+                    links.len() == 1
+                        && link.key.source == source.key
+                        && link.key.target == subject.key
+                        && matches!(&link.mutation, LinkMutation::Add { .. })
+                })
+                .then_some(())
+        }
+        DecisionBasis::CompanyMandate
+        | DecisionBasis::BranchMandate
+        | DecisionBasis::RecordObservation => None,
+    }
+}
+
+pub(super) fn count_writes(
+    basis: DecisionBasis,
+    decl: &ActionDecl,
+    changed: &BTreeMap<String, JsonObject>,
+    actor: &str,
+) -> Option<()> {
+    let binding = decl.count_binding.as_ref()?;
+    let status = |values: &JsonObject, expected: &str| matches!(values.get("status"), Some(RuntimeValue::String(value)) if value == expected);
+    let subject = changed.get(&binding.subject)?;
+    match basis {
+        DecisionBasis::BeginCount => {
+            if changed.len() != 1
+                || subject.len() != 2
+                || !status(subject, "counting")
+                || text(subject, &binding.actor_field)? != actor
+            {
+                return None;
+            }
+        }
+        DecisionBasis::RecordCount => {
+            let source = binding.source.as_ref()?;
+            let producer = decl
+                .contract
+                .bindings
+                .iter()
+                .find(|row| row.mode == BindingMode::Produce)?;
+            let measurement = changed
+                .get(&producer.name)?
+                .get(&source.measurement_field)?;
+            if changed.len() != 2
+                || subject.len() != 1
+                || !status(subject, "closed")
+                || !numeric(measurement)
+            {
+                return None;
+            }
+        }
+        DecisionBasis::CompanyMandate
+        | DecisionBasis::BranchMandate
+        | DecisionBasis::RecordObservation => return None,
+    }
+    Some(())
+}
+
+fn numeric(value: &RuntimeValue) -> bool {
+    match value {
+        RuntimeValue::Number(value) => value.is_integer() && *value >= norn_ir::Decimal::ZERO,
+        RuntimeValue::String(value) => {
+            !value.starts_with('-') && norn_ir::Decimal::is_wire_decimal(value)
+        }
+        RuntimeValue::Null
+        | RuntimeValue::Bool(_)
+        | RuntimeValue::Array(_)
+        | RuntimeValue::Object(_) => false,
+    }
 }
 
 pub(super) fn evidence(
@@ -120,7 +295,18 @@ fn active_scope<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Date, DecisionBasis, JsonObject, RuntimeValue, active_scope};
+    use super::{Date, DecisionBasis, JsonObject, RuntimeValue, active_scope, numeric};
+
+    #[test]
+    fn count_measurement_accepts_decimal_wire_values() {
+        assert!(numeric(&RuntimeValue::String("150.00".into())));
+        assert!(numeric(&RuntimeValue::String("0.00".into())));
+        assert!(!numeric(&RuntimeValue::String("-1.00".into())));
+        assert!(numeric(&RuntimeValue::from(2_i64)));
+        assert!(!numeric(&RuntimeValue::from(-1_i64)));
+        assert!(!numeric(&RuntimeValue::String("not-a-number".into())));
+        assert!(!numeric(&RuntimeValue::Null));
+    }
 
     #[test]
     fn grant_window_is_half_open_and_bound_to_the_actual_subject() -> Result<(), String> {
