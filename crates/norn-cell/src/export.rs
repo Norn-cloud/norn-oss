@@ -486,7 +486,11 @@ impl<S: ExportStorage> StorageExporter<S> {
             return Err(ExportError::GenesisMismatch);
         }
         records.reverse();
-        let (mut verified, mut pending_atomic) = (ExportManifest::default(), None);
+        let mut verified = ExportManifest {
+            store_format: manifest.store_format.clone(),
+            ..ExportManifest::default()
+        };
+        let mut pending_atomic = None;
         for record in &records {
             verified = record.advance(&verified)?;
             pending_atomic = advance_atomic_state(pending_atomic, record)?;

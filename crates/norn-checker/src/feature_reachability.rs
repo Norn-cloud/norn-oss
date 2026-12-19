@@ -10,6 +10,31 @@ type LifecycleParent<'a> = Option<(LifecycleNode<'a>, &'a str)>;
 type TransitionAdjacency<'a> = BTreeMap<&'a str, Vec<&'a norn_ir::Transition>>;
 
 const FORMAT: &str = "norn-checker/feature-reachability@1";
+const LIFECYCLE_GAPS: &[&str] = &[
+    "guards",
+    "authority",
+    "input_eligibility",
+    "effects",
+    "progress",
+    "ifc",
+];
+const UNCOVERED_SURFACES: &[&str] = &[
+    "semantic_guard_replay",
+    "eligible_invocation",
+    "views",
+    "routes",
+    "client_witnesses",
+    "timer_dispatch",
+    "external_effects",
+    "recovery",
+    "ifc_end_to_end",
+];
+
+fn exact_keys(value: &Value, expected: &[&str]) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.len() == expected.len() && expected.iter().all(|key| object.contains_key(*key))
+    })
+}
 
 fn obligations(kind: &ArtifactKind) -> &'static [&'static str] {
     match kind {
@@ -98,7 +123,7 @@ pub fn analyze_feature_reachability(artifacts: &[ArtifactEnvelope]) -> Value {
                     "unreachableStates": unreachable,
                     "evidence": "exhaustive_finite_graph",
                 },
-                "semanticReachability": {"status": "unknown", "gaps": ["guards", "authority", "input_eligibility", "effects", "progress", "ifc"]},
+                "semanticReachability": {"status": "unknown", "gaps": LIFECYCLE_GAPS},
                 "eligibleInvocation": "unknown",
                 "positiveClientJourney": "unknown",
                 "completionAndLiveness": "unknown",
@@ -114,7 +139,7 @@ pub fn analyze_feature_reachability(artifacts: &[ArtifactEnvelope]) -> Value {
         "artifactInventory": inventory(artifacts),
         "actions": actions,
         "actionCount": actions.len(),
-        "uncoveredSurfaces": ["semantic_guard_replay", "eligible_invocation", "views", "routes", "client_witnesses", "timer_dispatch", "external_effects", "recovery", "ifc_end_to_end"],
+        "uncoveredSurfaces": UNCOVERED_SURFACES,
         "semanticCoverage": "unknown",
     })
 }
@@ -131,9 +156,23 @@ pub fn validate_feature_reachability_certificate(
         .get("actions")
         .and_then(Value::as_array)
         .ok_or("missing action records")?;
-    if report.get("format").and_then(Value::as_str) != Some(FORMAT)
+    if !exact_keys(
+        report,
+        &[
+            "format",
+            "proofPolicy",
+            "featureCount",
+            "features",
+            "artifactInventory",
+            "actions",
+            "actionCount",
+            "uncoveredSurfaces",
+            "semanticCoverage",
+        ],
+    ) || report.get("format").and_then(Value::as_str) != Some(FORMAT)
         || report.get("proofPolicy") != Some(&crate::grades::proof_policy())
         || report.get("semanticCoverage").and_then(Value::as_str) != Some("unknown")
+        || report.get("uncoveredSurfaces") != Some(&json!(UNCOVERED_SURFACES))
         || report.get("featureCount") != Some(&json!(actions.len().saturating_add(features.len())))
         || report.get("actionCount") != Some(&json!(actions.len()))
         || report.get("artifactInventory").and_then(Value::as_array) != Some(&inventory(artifacts))
@@ -156,17 +195,30 @@ pub fn validate_feature_reachability_certificate(
             lifecycle.artifact_id,
             lifecycle.lifecycle.property.as_str()
         );
-        if feature.get("featureId").and_then(Value::as_str) != Some(&feature_id)
+        if !exact_keys(
+            feature,
+            &[
+                "featureId",
+                "artifactId",
+                "objectType",
+                "property",
+                "binding",
+                "topology",
+                "semanticReachability",
+                "eligibleInvocation",
+                "positiveClientJourney",
+                "completionAndLiveness",
+                "ifc",
+            ],
+        ) || feature.get("featureId").and_then(Value::as_str) != Some(&feature_id)
             || feature.get("artifactId").and_then(Value::as_str) != Some(&lifecycle.artifact_id)
             || feature.get("objectType").and_then(Value::as_str)
                 != Some(lifecycle.object_type.as_str())
             || feature.get("property").and_then(Value::as_str)
                 != Some(lifecycle.lifecycle.property.as_str())
             || feature.get("binding") != Some(&graph_binding(lifecycle))
-            || feature
-                .pointer("/semanticReachability/status")
-                .and_then(Value::as_str)
-                != Some("unknown")
+            || feature.get("semanticReachability")
+                != Some(&json!({"status": "unknown", "gaps": LIFECYCLE_GAPS}))
             || [
                 "eligibleInvocation",
                 "positiveClientJourney",
@@ -190,6 +242,20 @@ fn validate_lifecycle_certificate(
     let topology = feature
         .get("topology")
         .ok_or_else(|| "lifecycle feature has no topology".to_owned())?;
+    if !exact_keys(
+        topology,
+        &[
+            "initialStates",
+            "terminalStates",
+            "initialToTerminal",
+            "path",
+            "positiveReachableStates",
+            "unreachableStates",
+            "evidence",
+        ],
+    ) {
+        return Err("lifecycle topology contains unsupported claims".to_owned());
+    }
     let states: BTreeSet<&str> = lifecycle.states.iter().map(String::as_str).collect();
     let initial: BTreeSet<&str> = lifecycle
         .lifecycle
@@ -758,6 +824,40 @@ mod tests {
         assert!(validate_lifecycle_certificate(&lifecycle, &feature).is_ok());
         feature["topology"]["positiveReachableStates"] = json!([]);
         assert!(validate_lifecycle_certificate(&lifecycle, &feature).is_err());
+    }
+
+    #[test]
+    fn validator_preserves_every_declared_unknown_gap() {
+        let artifacts: Vec<ArtifactEnvelope> =
+            serde_json::from_str(include_str!("../tests/fixtures/v2/treasury.json")).unwrap();
+        let mut report = analyze_feature_reachability(&artifacts);
+        assert!(validate_feature_reachability_certificate(&artifacts, &report).is_ok());
+
+        let mut erased_root_gap = report.clone();
+        erased_root_gap["uncoveredSurfaces"] = json!([]);
+        assert!(validate_feature_reachability_certificate(&artifacts, &erased_root_gap).is_err());
+
+        report["features"][0]["semanticReachability"]["gaps"] = json!([]);
+        assert!(validate_feature_reachability_certificate(&artifacts, &report).is_err());
+
+        let mut promoted = analyze_feature_reachability(&artifacts);
+        promoted["features"][0]["semanticReachability"]["status"] = json!("proved");
+        assert!(validate_feature_reachability_certificate(&artifacts, &promoted).is_err());
+    }
+
+    #[test]
+    fn validator_rejects_unsupported_positive_fields() {
+        let artifacts: Vec<ArtifactEnvelope> =
+            serde_json::from_str(include_str!("../tests/fixtures/v2/treasury.json")).unwrap();
+        let mut report = analyze_feature_reachability(&artifacts);
+        report["features"][0]["endToEndProved"] = json!(true);
+        assert!(validate_feature_reachability_certificate(&artifacts, &report).is_err());
+        let mut report = analyze_feature_reachability(&artifacts);
+        report["features"][0]["topology"]["executionSemantics"] = json!("proved");
+        assert!(validate_feature_reachability_certificate(&artifacts, &report).is_err());
+        let mut report = analyze_feature_reachability(&artifacts);
+        report["verification"] = json!("complete");
+        assert!(validate_feature_reachability_certificate(&artifacts, &report).is_err());
     }
 
     #[test]

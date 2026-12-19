@@ -608,6 +608,7 @@ fn shared_instrument_booking_races_expiry_and_cancel_across_reopen_and_restore()
     Ok(())
 }
 
+#[test]
 fn quantity_boundaries_netting_and_restore_replay_hold() -> Result {
     let mut cell = host(HostStore::open_in_memory(model())?)?;
     fund(&mut cell, define(), 50)?;
