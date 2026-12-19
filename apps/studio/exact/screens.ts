@@ -60,6 +60,8 @@ export function heading(text: string): Block {
   return { kind: "heading", text: label(text, 64) }
 }
 export function cashDesk(): Block { return { kind: "drawer" } }
+export const UI = { metrics:row, chart, orders, review, heading, note, columns }
+
 function validate(b: Block): Block {
   checkKind(b)
   if (["cardinality", "limits", "source", "size"].some(key => Object.hasOwn(b, key)))

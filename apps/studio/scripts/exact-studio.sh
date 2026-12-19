@@ -2,6 +2,7 @@
 
 set -euo pipefail
 mode=${1:-check}
+export EXACT_STUDIO_MODE="$mode"
 source_dir=$(cd "$(dirname "$0")/../exact" && pwd)
 home=${EXACT_PREVIEW_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/norn/exact-studio-preview}
 case "$mode" in
@@ -184,7 +185,7 @@ bun -e '
     })
     const pack = watch(join(dir,"../../../packs/studio-ui/exact"), () => changed("app.contract"))
     const definitions = watch(join(dir, "../scripts"), (_, file) => {
-      if (file && (file.endsWith("-admission.ts") || file === "open-screen.ts")) changed("app.contract")
+      if (file && (file.endsWith("-admission.ts") || file === "open-screen.ts" || file === "webmcp-support.ts")) changed("app.contract")
     })
     const watcher = watch(dir, (_, file) => {
       if (["ontology.ts","navigation.ts","cardinality.ts","bindings.ts"].includes(file)) changed("app.contract")
@@ -210,6 +211,8 @@ if [[ "$mode" == pack ]]; then
   export EXACT_WEB_COMPILER="$reader"
   bun "$checkout/host/web-js/build.mjs" "$PWD" --dev --out "$generation/dist"
   test -s "$generation/dist/.gen/dev-design.json"
+  cmp assets/webmcp-polyfill.js "$generation/dist/assets/webmcp-polyfill.js"
+  grep -q 'webmcp-polyfill.js' "$generation/dist/index.html"
   mkdir -p "$generation/source" "$generation/contract/cli"
 
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
@@ -237,8 +240,11 @@ bun exact.mjs contract types app.contract -o app.contract.d.ts
 if [[ "$mode" == release ]]; then
   bun "$checkout/host/web-js/build.mjs" "$PWD" --production --out "$work/dist"
   test -s "$work/dist/index.html"
+  cmp assets/webmcp-polyfill.js "$work/dist/assets/webmcp-polyfill.js"
+  grep -q 'webmcp-polyfill.js' "$work/dist/index.html"
   release_parent=$(dirname "$output")
   mkdir -p "$release_parent"
+  test -s "$work/studio-mcp.js"
   release_stage=$(mktemp -d "$release_parent/.exact-stage.XXXXXXXX")
   release_backup="$release_parent/.exact-backup.$$"
   release_has_backup=0
@@ -268,6 +274,7 @@ if [[ "$mode" == release ]]; then
     echo "Could not promote the staged Exact release" >&2
     exit 1
   fi
+  mv "$work/studio-mcp.js" "$release_parent/studio-mcp.js"
   release_stage=""
   if (( release_has_backup )); then rm -rf -- "$release_backup"; release_has_backup=0; fi
   trap - EXIT

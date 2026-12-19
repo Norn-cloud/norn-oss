@@ -10,8 +10,7 @@ const renderers = {
   drafts:["dashboards","localScreens","dashboard"],
   saved:["dashboards","saved","dashboard"],
   datasets:["lake","workspaceMaps","gallery"],
-  objects:["ontology","ontology","list-detail"],
-  graph:["ontology","ontology","graph"],
+  ontology:["ontology","ontology","list-detail"],
   mappings:["mapper","workspaceMaps","list-detail"],
   lineage:["mapper","workspaceMaps","timeline"],
   flows:["flows","automationCatalog","list-detail"],
@@ -47,7 +46,7 @@ export function shellDefinition(limits:Limits = uiLimits(process.env)) {
       {id:"studio",title:"Norn Studio",label:"Studio",short:"Studio",icon:"layers",tone:"violet",apps:[
         app("lake","Data lake","layers","indigo","datasets",page("datasets","Data lake","layers","indigo","Lake","Datasets")),
         app("ontology","Ontology","list","emerald","none",
-          page("objects","Objects","layers","emerald"),page("graph","Knowledge graph","layers","violet")),
+          page("ontology","Ontology","layers","emerald")),
         app("mapper","Mapper","adjust","violet","fields",
           page("mappings","Mappings","adjust","violet","Map"),page("lineage","Lineage","activity","amber")),
         app("flows","Automations","activity","amber","none",page("flows","Automations","activity","amber")),
@@ -67,7 +66,7 @@ export function admitShell(dir:string,input=shellDefinition()) {
       apps.add(pin.id)
       for (const destination of pin.pages) {
         const {id,view} = destination
-        if (!/^[A-Za-z0-9-]+(?: [A-Za-z0-9-]+)*$/.test(id) || id.startsWith("dashboard-") || ids.has(id))
+        if (!/^[A-Za-z0-9-]+(?: [A-Za-z0-9-]+)*$/.test(id) || id.startsWith("dashboard-") || id === "Objects" || id === "Knowledge graph" || ids.has(id))
           throw Error("Invalid or duplicate page route")
         if (routes.has(view) || renderers[view][0] !== pin.id) throw Error("Invalid page owner or duplicate renderer")
         ids.add(id)

@@ -1,4 +1,5 @@
 import { join } from "node:path"
+import { configureWebMCP } from "./webmcp-support.ts"
 import { fileURLToPath } from "node:url"
 import { renameSync } from "node:fs"
 import { createParser } from "@openuidev/lang-core"
@@ -78,7 +79,7 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
   const dir = join(import.meta.dir,"../exact")
   const { admitInterface } = await import("./interface-admission.ts")
   const policy = admission(dir)
-  const ui = admitInterface(dir,policy.limits)
+  const ui = admitInterface(dir,policy.limits,process.env.EXACT_STUDIO_MODE === "pack")
   const admitted = overview.map(({revision,...plan}) => ({...policy.check(plan).projection,revision}))
   let maps: unknown[] = []
   let ontology: import("../exact/objects.ts").OntologyCatalog = { types: [] }
@@ -149,6 +150,12 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
   }
   const output = process.argv[3]
   await Bun.write(output + "/.ui-build.json.tmp", JSON.stringify({receipt:policy.pack.receipt,limits:ui.shell.limits}))
+  if (await Bun.file(join(output,"app.json")).exists()) configureWebMCP(output,ui.faces)
+  else if (process.env.EXACT_STUDIO_MODE) throw Error("Missing Exact manifest")
+  if (process.env.EXACT_STUDIO_MODE === "release") {
+    const { emitMcp } = await import("./emit-mcp.ts")
+    await emitMcp(join(output,"../studio-mcp.js"),ui.remote)
+  }
   await Bun.write(output + "/.app.contract.tmp",ui.contract)
   await Bun.write(output + "/.overview.ts.tmp", "export const overview = " + JSON.stringify(admitted) + " as const" +
     "\nexport const shell = " + JSON.stringify(ui.shell) + " as const" +

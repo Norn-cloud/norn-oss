@@ -68,7 +68,7 @@ shape FieldMap
   tone: string
 
 fn glyph(name: string): string = `symbol:icon.${name}`
-fn iconSource(source: string): string = ["symbol:activity", "symbol:adjust", "symbol:bookmark", "symbol:calendar", "symbol:chart", "symbol:checkmark", "symbol:compose", "symbol:document", "symbol:help", "symbol:image", "symbol:inbox", "symbol:layers", "symbol:link", "symbol:list", "symbol:lock", "symbol:mail", "symbol:person", "symbol:review", "symbol:timer"].includes(source) ? glyph(source.slice(7)) : source
+fn iconSource(source: string): string = ["symbol:activity", "symbol:adjust", "symbol:book", "symbol:bookmark", "symbol:calendar", "symbol:chart", "symbol:checkmark", "symbol:compose", "symbol:document", "symbol:help", "symbol:image", "symbol:inbox", "symbol:layers", "symbol:link", "symbol:list", "symbol:lock", "symbol:mail", "symbol:package", "symbol:people", "symbol:person", "symbol:review", "symbol:timer"].includes(source) ? glyph(source.slice(7)) : source
 
 fn vizColor(t: string): string = t == "gold" ? "viz.gold" : t == "indigo" ? "viz.indigo" : t == "emerald" ? "viz.emerald" : t == "amber" ? "viz.amber" : t == "rose" ? "viz.rose" : t == "sky" ? "viz.sky" : t == "violet" ? "viz.violet" : "viz.neutral"
 fn softColor(t: string): string = t == "gold" ? "viz.gold.soft" : t == "amber" ? "viz.amber.soft" : t == "indigo" ? "viz.indigo.soft" : t == "emerald" ? "viz.emerald.soft" : t == "rose" ? "viz.rose.soft" : t == "sky" ? "viz.sky.soft" : t == "violet" ? "viz.violet.soft" : "viz.neutral.soft"
@@ -491,7 +491,7 @@ component SpaceRail
                     row position="absolute" top=0 right=0 padding="1px 5px" background-color="action.fill" border-radius=8
                       text pin.badge font="type.meta" color="action.text"
             if !narrow
-              for active in pins.filter(pin => pin.pageIds.includes(destination)) key=active.id
+              for active in pins.filter(pin => pin.pageIds.includes(destination) and pin.pageIds.length > 1) key=active.id
                 row gap=8 align-items="center" padding="5px 8px"
                   view height=7 width=7 border-radius=4 background-color=vizColor(active.tone)
                   text active.label font="type.meta" font-weight=500 color="space.caption" overflow-wrap="anywhere"
