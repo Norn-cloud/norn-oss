@@ -176,9 +176,16 @@ await cell(async (...args) => {
     assert.deepEqual(marked("I paid for time off next weekend"), [])
     assert.deepEqual(draftIntent(text, false).highlights, [])
     assert.deepEqual(suggestion.options.map((o) => o.id), ["2026-12-18", "2026-12-25"])
-    assert.equal(draftIntent("tim", true).completion, "time off")
-    assert.equal(draftIntent("time off next we", true).completion, "time off next weekend")
-    assert.equal(draftIntent("I can’t si", true).completion, "I can’t sign in")
+    for (const value of ["tim", "time off", "time off next we", "PTO", "I can’t si"]) {
+      const typed = draftIntent(value, true)
+      assert(!("completion" in typed))
+      assert.equal(typed.options.length, 0)
+    }
+    assert.equal(draftIntent("time off 2027-02-29", true).options.length, 0)
+    assert.equal(draftIntent("time off 2027-01-02 to 2026-12-30", true).options.length, 0)
+    assert.deepEqual(marked("time off 2026-12-30 to 2027-01-02"), [
+      ["intent", "time off"], ["choice", "2026-12-30 to 2027-01-02"],
+    ])
     assert.equal(draftIntent(text, false).canSave, false)
     const send = (date: string, body = text) => app.change("request", "mine", date, body)
     await assert.rejects(app.change("request", "ops", "2026-12-25", text), /Unavailable space/)

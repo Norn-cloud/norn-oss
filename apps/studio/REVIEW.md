@@ -12,11 +12,27 @@ bash apps/studio/scripts/stage-review.sh "$stage"
 
 Set `stage` to an unused path under your build directory. Add your own Exact entry files and build with the Exact revision in [the launcher](scripts/exact-studio.sh). For an existing Studio checkout, include `review.contract` alongside `registry.contract` in the build, live source bundle and watch list. The projection helpers only import `cardinality.ts` and also run on the server.
 
+## Search and compare records
+
+Use `ReviewDirectory`, `ReviewDetailHead` and `ReviewPair` from [directory.contract](exact/directory.contract). Project each authorized record with `reviewEntry({ id, title, subtitle, icon, tone }, terms)`. Supply terms from **visible** fields only. An opaque key can identify a result without becoming searchable. Keep the current space, role, account and revision in the outer resource. Clear selection and any pending confirmation when they change.
+
+Bind the local `reviewLookup(rows, query)` from [lookup.ts](exact/lookup.ts) as `ReviewMatches`. Choose the active ID with `reviewSelection(matches, selected)`. Match that ID against the current authorized rows to render one detail. The matched row determines the displayed window, so following a link can land on any page. `ReviewPager` also works for tables and galleries. These controls cover the rows supplied to them. Tell readers when a source has another page or caps its response.
+
+The local matcher ranks names, aliases and values from the same authorized projection. It uses term frequency across the supplied records, spelling similarity and literal numeric comparisons. It handles accents, Arabic articles and numerals and transposed letters. Treat these ranks as suggestions. A search result never grants read or write permission. Keep the issuer's access checks and refresh again before acting.
+
+For workspace search, place `ReviewQuickFind` inside `SpaceRail`. It uses Exact’s slot to receive the current query and close the search after a pick. The rail still owns navigation. The app supplies the already authorized rows and an action that resolves the current record before navigating. For example, inside a rail for an existing list the child can be
+
+```contract
+ReviewQuickFind(title="Records", entries=records.map(r => r.listing), pick=openRecord, busy=pending(book), tid="record-find")
+```
+
+The rail shows five matches at a time. Its directory uses 24. Feed each the same bounded collection. For a remote search use the [object picker](../../packs/lake-intent/adapter/object-search.ts) and its continuation token. A local page alone cannot establish that the rest of the workspace has no matches.
+
 ## Icons and depth
 
 Use `PinMark` for 22 px illustrated app icons. Use `image glyph("search") class=IconSmall` for a utility or `image iconSource(item.icon) class=IconControl` for a supplied symbol or local asset. Both helpers live in [the registry](exact/registry.contract). The [staging script](scripts/stage-icons.ts) takes the declared outlines from Lucide’s official sprite and ships its license. Exact tints them with the current text color.
 
-Give every utility icon a square size from the registry. `IconMicro` (10 px) is for disclosure marks, `IconSmall` (12 px) for inline hints, `IconControl` (14 px) for navigation, and `IconAction` (16 px) and `IconLarge` (20 px) for emphasis. Set the hit area on the containing button. A font size alone lets the host scale a dynamic symbol to a fractional size.
+Import the glyph helpers and utility icon sizes from [controls.contract](exact/controls.contract). `IconMicro` (10 px) is for disclosure marks, `IconSmall` (12 px) for inline hints, `IconControl` (14 px) for navigation, and `IconAction` (16 px) and `IconLarge` (20 px) for emphasis. Set the hit area on the containing button. A font size alone lets the host scale a dynamic symbol to a fractional size.
 
 Use color and focus borders for selection and keyboard focus. The `shadow.control` and `shadow.action` tokens default to `none`. Use `shadow.panel` for dialogs and `shadow.overlay` for transient panels such as date suggestions.
 
@@ -24,7 +40,7 @@ Use color and focus borders for selection and keyboard focus. The `shadow.contro
 
 Use one column for writing, clarification and confirmation. Reserve the source list and `EvidenceMap` for inspection, with an explicit link to the same observation. Keep unsent text separate per space. Clear the current choice on edit, navigation, identity change or a new interpretation.
 
-Import `IntentComposer`, `IntentSuggestion` and `IntentOptions` from `review.contract`. The [request composer](../../packs/lake-intent/exact/app.contract) shows both in use.
+Import `IntentComposer` and `IntentOptions` from `review.contract`. The [request composer](../../packs/lake-intent/exact/app.contract) shows both in use.
 
 - Keep the original text as `value`. Call `intentRuns(value, highlights)` in [review.ts](exact/review.ts) for both the examples and the editor. Each highlight has an inclusive `start` and exclusive `end` in UTF-16 units of that exact text. Use `intent` for recognized words and `choice` for the phrase the reader can clarify. The projection rejects overlapping spans, split surrogate pairs and multiple replacement sites. Keep the question visible even if the host cannot paint text decorations.
 - While clarification is needed, show one prompt with `IntentOptions`. Project with `reviewChoices`. Use a fixed set for declared alternatives and a collection for retrieved records. An optional week has seven days and a readable date range in the option detail.

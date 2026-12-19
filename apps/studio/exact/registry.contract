@@ -1,3 +1,5 @@
+use IconAction, IconControl, IconMicro, IconSmall, TextField, glyph, iconSource from "./controls.contract"
+
 shape PreviewBlock
   id: string
   kind: string
@@ -66,9 +68,6 @@ shape FieldMap
   to: string
   label: string
   tone: string
-
-fn glyph(name: string): string = `symbol:icon.${name}`
-fn iconSource(source: string): string = ["symbol:activity", "symbol:adjust", "symbol:book", "symbol:bookmark", "symbol:calendar", "symbol:chart", "symbol:checkmark", "symbol:compose", "symbol:document", "symbol:help", "symbol:image", "symbol:inbox", "symbol:layers", "symbol:link", "symbol:list", "symbol:lock", "symbol:mail", "symbol:package", "symbol:people", "symbol:person", "symbol:review", "symbol:timer"].includes(source) ? glyph(source.slice(7)) : source
 
 fn vizColor(t: string): string = t == "gold" ? "viz.gold" : t == "indigo" ? "viz.indigo" : t == "emerald" ? "viz.emerald" : t == "amber" ? "viz.amber" : t == "rose" ? "viz.rose" : t == "sky" ? "viz.sky" : t == "violet" ? "viz.violet" : "viz.neutral"
 fn softColor(t: string): string = t == "gold" ? "viz.gold.soft" : t == "amber" ? "viz.amber.soft" : t == "indigo" ? "viz.indigo.soft" : t == "emerald" ? "viz.emerald.soft" : t == "rose" ? "viz.rose.soft" : t == "sky" ? "viz.sky.soft" : t == "violet" ? "viz.violet.soft" : "viz.neutral.soft"
@@ -153,48 +152,6 @@ component SplitBar
             view width=6 height=6 border-radius=2 background-color=vizColor(s.tone)
             text s.name font="type.meta" color="ink.muted"
             text s.pct font="type.meta" font-variant-numeric="tabular-nums"
-
-style IconMicro
-  width=10 height=10 font-size=10 flex-shrink=0
-
-style IconSmall
-  width=12 height=12 font-size=12 flex-shrink=0
-
-style IconControl
-  width=14 height=14 font-size=14 flex-shrink=0
-
-style IconAction
-  width=16 height=16 font-size=16 flex-shrink=0
-
-style IconLarge
-  width=20 height=20 font-size=20 flex-shrink=0
-
-style PrimaryAction
-  box-shadow="shadow.action"
-  display="flex" flex-direction="row" align-items="center" justify-content="center"
-  align-self="flex-end" min-height=28 padding="0 13px" border-radius="radius.pill" cursor="pointer"
-  font="type.strong" color="action.text" background-color="action.fill" border-width=0
-  :hover
-    opacity=0.88
-
-style PillAction
-  box-shadow="shadow.control"
-  display="flex" flex-direction="row" align-items="center" justify-content="center"
-  align-self="center" min-height=26 padding="0 10px" border-radius="radius.pill" cursor="pointer"
-  font="type.row" color="ink.primary" background-color="surface.island"
-  border-width=1 border-style="solid" border-color="line.border"
-  :hover
-    background-color="surface.well"
-
-style TextField
-  box-shadow="shadow.control"
-  font="type.row" color="ink.primary" background-color="surface.well"
-  min-width=0 height=28 box-sizing="border-box" padding="0 10px" border-radius="radius.search"
-  border-width=1 border-style="solid" border-color="transparent"
-  ::placeholder
-    color="ink.muted"
-  :focus-visible
-    outline="none" border-color="rail.focus" background-color="surface.island"
 
 shape Options
   items: Choice[]
@@ -457,6 +414,11 @@ component SpaceRail
     query = ""
     choosing = false
     toggleRail()
+  action closeMatches
+    query = ""
+  slot
+    railQuery = query
+    closeRailSearch = closeMatches
   view
     column width=(narrow ? 36 : 168) padding=(narrow ? "8px 6px" : "6px 8px") gap=6 background-color=tint testId=`rail-${space}`
       row align-items="center" gap=8 padding=(narrow ? "0" : "0 4px") justify-content="center"
@@ -467,7 +429,7 @@ component SpaceRail
           image glyph("sidebar") class=IconControl color="space.caption" aria-hidden=true
       if !narrow
         row position="relative" height=28 align-items="center" testId=`search-shell-${space}`
-          input id=`jump-${space}` value=query input=search placeholder=(choosing ? t("Find a space") : t("Search")) aria-label=t("Find a view or space")
+          input id=`jump-${space}` value=query input=search placeholder=(choosing ? t("Find a space") : t("Search")) aria-label=(choosing ? t("Find a space") : t("Search workspace"))
             class=TextField width="100%" height="100%" padding-inline-start=24 padding-inline-end=41 background-color="rail.wash"
             ::placeholder
               color="space.caption"
@@ -497,8 +459,12 @@ component SpaceRail
                   view height=7 width=7 border-radius=4 background-color=vizColor(active.tone)
                   text active.label font="type.meta" font-weight=500 color="space.caption" overflow-wrap="anywhere"
           else
-            row align-items="center" padding="6px 10px"
-              text (choosing ? t("Spaces") : t("Results")) font="type.strong" color="space.caption" flex=1
+            if !narrow and !choosing and query.trim() != ""
+              children
+            row align-items="center" padding="6px 7px"
+              text (choosing ? t("Spaces") : t("Pages and spaces")) font="type.meta" color="space.caption" flex=1
+              if !choosing
+                text (destinations.length + matches.length).toString() font="type.meta" color="space.caption" font-variant-numeric="tabular-nums"
               if choosing
                 button class=RailAction press=browseSpaces aria-label=t("Back to views") padding="0 3px" height=26
                   text t("Done") font="type.meta" color="space.caption"
@@ -509,8 +475,8 @@ component SpaceRail
                 text destination.label font="type.row" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                 if space == destination.id
                   image glyph("checkmark") class=IconSmall color="space.caption" aria-hidden=true
-            if destinations.length == 0 and (choosing or matches.length == 0)
-              text t("No matching views or spaces") font="type.meta" color="space.caption" padding=10
+            if destinations.length == 0 and choosing
+              text t("No matches") font="type.meta" color="space.caption" padding=10
           if !choosing
             for item in matches key=item.id
               button class=RailView press=openPage(item.id) testId=`page-${space}-${item.id}` aria-label=item.label title=item.label aria-current=(selected == item.id ? "page" : "false")

@@ -1,5 +1,6 @@
-use glyph, IconSmall, IconControl, SpaceRail, Applet, Choice from "./registry.contract"
-use ReviewReferences, ReviewSearch, ReviewRow, IntentComposer, IntentOptions, IntentExample, IntentSuggestion, IntentRun, ReviewRailItem, ReviewWeek, ReviewDecision, ReviewSubmit, ReviewProposal, ReviewMinor, ReviewTool, ReviewSource, ReviewChoices, EvidenceMap from "./review.contract"
+use glyph, IconSmall, IconControl from "./controls.contract"
+use tagInk, softColor, SpaceRail, Applet, Choice from "./registry.contract"
+use ReviewReferences, ReviewSearch, ReviewRow, IntentComposer, IntentOptions, IntentRun, ReviewRailItem, ReviewWeek, ReviewDecision, ReviewSubmit, ReviewProposal, ReviewMinor, ReviewTool, ReviewSource, ReviewChoices, EvidenceMap from "./review.contract"
 
 font "Manrope" = "assets/manrope.woff2"
 font "Geist" = "assets/geist.woff2"
@@ -18,7 +19,6 @@ shape Directory
   spaces: Choice[]
   pins: Applet[]
   pages: Choice[]
-  examples: IntentExample[]
   rows: MenuItem[]
 
 shape MenuItem
@@ -61,13 +61,61 @@ shape Reply
   ref: string
 
 shape Hint
+  mention: bool
   canSave: bool
   runs: IntentRun[]
   context: string
   kind: string
   prompt: string
   choices: ReviewChoices
-  completion: string
+
+shape DiscoveryRow
+  id: string
+  kind: string
+  title: string
+  subtitle: string
+  tone: string
+
+shape DiscoveryProperty
+  id: string
+  label: string
+  value: string
+
+shape Discovery
+  kind: string
+  state: string
+  title: string
+  subtitle: string
+  next: string
+  rows: DiscoveryRow[]
+  fields: DiscoveryProperty[]
+
+shape Inserted
+  value: string
+  dates: bool
+
+shape DayName
+  id: string
+  day: string
+
+shape DateCell
+  id: string
+  label: string
+  spoken: string
+  visible: bool
+  today: bool
+  selected: bool
+  between: bool
+
+shape DateWeek
+  id: string
+  days: DateCell[]
+
+shape CalendarPage
+  month: string
+  weeks: DateWeek[]
+  days: DayName[]
+  summary: string
 
 component App
   state section = "write"
@@ -92,6 +140,15 @@ component App
   state lastPersonalItem = ""
   state marks = true
   state expandSmall = false
+  state showAll = false
+  state groupKey = ""
+  state recordKey = ""
+  state keyword = ""
+  state cursor = ""
+  state choosingDates = false
+  state monthOffset = 0
+  state firstDay = ""
+  state lastDay = ""
   resource viewport = exactViewport() as shape Viewport
   resource book = queue(section, generation) as shape Directory else empty()
   derive matches = book.rows.filter(r => r.title.toLowerCase().includes(query.trim().toLowerCase()) or r.channel.toLowerCase().includes(query.trim().toLowerCase()))
@@ -107,7 +164,13 @@ component App
   derive canSave = current(book) and current(tip) and composing and book.mine == personal and tip.canSave
   derive ready = current(book) and current(tip) and composing and (personal ? token != "" : canSave)
   mutation saved as shape Reply then finish
-  derive busy = pending(saved)
+  mutation inserted as shape Inserted then applyResult
+  derive busy = pending(saved) or pending(inserted)
+  derive selectionKey = recordKey != "" ? recordKey : groupKey
+  derive discovering = composing and current(book) and current(tip) and !choosingDates and token == "" and (tip.mention or tip.choices.items.length == 0) and draft.length <= 750 and (showAll or draft.trim().length >= 2 or draft.trim() == "@")
+  derive searchTerm = recordKey != "" ? "" : groupKey != "" ? keyword : showAll ? "" : draft
+  resource results = lookup(searchTerm, personal, selectionKey, cursor, generation) when discovering as shape Discovery else empty()
+  resource calendar = month(monthOffset, firstDay, lastDay) when composing and choosingDates as shape CalendarPage else empty()
   derive dark = (scheme == "system" ? viewport.prefersColorScheme : scheme) == "dark"
   derive tint = book.mine ? "space.credit" : "space.operations"
   derive compact = viewport.width < 986 ? !expandSmall : narrow
@@ -132,8 +195,20 @@ component App
       smallList = false
     else
       openItem(id)
+  action resetDiscovery
+    showAll = false
+    groupKey = ""
+    recordKey = ""
+    keyword = ""
+    cursor = ""
+    choosingDates = false
+    monthOffset = 0
+    firstDay = ""
+    lastDay = ""
+    inserted = none
   action go(id: string)
     if !busy
+      resetDiscovery()
       section = id
       expandSmall = false
       query = ""
@@ -189,18 +264,76 @@ component App
     highlight = highlight == field ? "" : field
   action update(value: string)
     if !busy
+      resetDiscovery()
       choice = ""
       saved = none
       if personal
         myDraft = value
       else
         workDraft = value
-  action writeExample(value: string)
-    update(value)
-    focus("compose-input")
-  action completeDraft
-    if current(tip) and tip.completion != ""
-      writeExample(tip.completion)
+  action browse
+    resetDiscovery()
+    showAll = true
+  action backToResults
+    if recordKey != ""
+      recordKey = ""
+      cursor = ""
+    else
+      resetDiscovery()
+  action filterGroup(value: string)
+    keyword = value
+    cursor = ""
+  action nextResults
+    if current(results) and results.next != "" and !busy
+      cursor = results.next
+  action firstResults
+    cursor = ""
+  action freshResults
+    resetDiscovery()
+    retry()
+  action selectResult(id: string, kind: string)
+    if !busy and current(results) and results.rows.filter(r => r.id == id and r.kind == kind).length == 1
+      cursor = ""
+      if kind == "type"
+        groupKey = id
+        keyword = ""
+      else if kind == "record"
+        recordKey = id
+      else if kind == "value"
+        send inserted = insert(draft, personal, id)
+  action useRecord
+    if !busy and current(results) and results.kind == "record" and recordKey != ""
+      send inserted = insert(draft, personal, recordKey)
+  action applyResult
+    match inserted
+      case some(result)
+        if personal
+          myDraft = result.value
+        else
+          workDraft = result.value
+        choice = ""
+        saved = none
+        resetting(result.dates)
+      case none
+        focus("compose-input")
+  action resetting(dates: bool)
+    resetDiscovery()
+    choosingDates = dates
+    if !dates
+      focus("compose-input")
+  action setMonth(offset: number)
+    monthOffset = offset
+  action selectDay(id: string)
+    if firstDay == "" or lastDay != "" or id < firstDay
+      firstDay = id
+      lastDay = ""
+    else
+      lastDay = id
+  action useDates
+    if firstDay != "" and personal and current(calendar) and draft.trim().length + (lastDay != "" and lastDay != firstDay ? 25 : 11) <= 750
+      myDraft = `${myDraft.trim()} ${firstDay}${lastDay != "" and lastDay != firstDay ? ` to ${lastDay}` : ""}`
+      choice = firstDay
+      resetDiscovery()
   action correct
     if book.mine
       myDraft = page.source.original
@@ -217,6 +350,7 @@ component App
   action finish
     if selected != ""
       if writing
+        resetDiscovery()
         query = ""
         if personal
           myDraft = ""
@@ -291,31 +425,113 @@ component App
               column min-width=0 align-items="center" padding="0 24px" testId="write-view"
                 @media (max-width: 550px)
                   padding="0 12px"
-                column width="100%" max-width=480 min-width=0 gap=7 padding-top=(viewport.height > 440 ? (viewport.height - 328) * 0.44 : 16) padding-bottom=24
+                column width="100%" max-width=504 min-width=0 gap=7 padding-top=(viewport.height > 480 ? (viewport.height - 442) * 0.42 : 16) padding-bottom=24
                   row align-items="center" gap=8 flex-wrap="wrap" padding="0 2px 3px"
                     text (personal ? "New request" : "Match a payment") role="heading" aria-level=1 font="type.stat" letter-spacing="-0.025em" flex=1 min-width=126 testId="heading"
                     text "Sample workspace" font="type.meta" color="ink.muted"
-                  IntentComposer(value=draft, update=update, busy=(busy or !current(book)), placeholder=(personal ? "What do you need?" : "Paste a payment message…"), inputId="compose-input", label="Message", runs=(current(tip) ? tip.runs : []), selection=token, tokenIcon=(tip.kind == "leave" ? "symbol:calendar" : "symbol:person"), edit=revise, submit=submitDraft, caption=(personal ? "Send request" : "Find match"), enabled=ready)
-                  if draft.trim() == ""
-                    column gap=2 padding="4px 8px"
-                      for example in book.examples key=example.id
-                        button class=ReviewRailItem press=writeExample(example.label) testId=`example-${example.id}` aria-label=example.label disabled=busy
-                          IntentSuggestion(example=example)
+                  IntentComposer(value=draft, update=update, busy=(busy or !current(book)), placeholder=(personal ? "What do you need? Search or mention an object…" : "Paste a message or find a record…"), inputId="compose-input", label="Message", runs=(current(tip) ? tip.runs : []), selection=token, tokenIcon=(tip.kind == "leave" ? "symbol:calendar" : "symbol:person"), edit=revise, submit=submitDraft, caption=(personal ? "Send request" : "Find match"), enabled=ready)
+                  if choosingDates
+                    if current(calendar)
+                      column padding="4px 8px" gap=5 testId="date-picker"
+                        row align-items="center" gap=5
+                          text calendar.month font="type.strong" flex=1
+                          button class=ReviewTool press=setMonth(monthOffset - 1) aria-label="Previous month" testId="prior-month"
+                            image glyph("back") class=IconControl aria-hidden=true
+                          button class=ReviewTool press=setMonth(monthOffset + 1) aria-label="Next month" testId="next-month"
+                            image glyph("chevron") class=IconControl aria-hidden=true
+                          button class=ReviewTool press=resetDiscovery aria-label="Close calendar" testId="close-calendar"
+                            image glyph("close") class=IconSmall aria-hidden=true
+                        row gap=3
+                          for name in calendar.days key=name.id
+                            text name.day flex=1 text-align="center" color="ink.muted" font="type.meta"
+                        for week in calendar.weeks key=week.id
+                          row gap=3
+                            for day in week.days key=day.id
+                              if day.visible
+                                button class=ReviewTool flex=1 min-width=0 height=30 padding=0 press=selectDay(day.id) aria-label=day.spoken aria-pressed=day.selected background-color=(day.selected ? "action.fill" : day.between ? "viz.indigo.soft" : "transparent") color=(day.selected ? "action.text" : day.today ? "ink.indigo" : "ink.primary") testId=`day-${day.id}`
+                                  text day.label font="type.row"
+                              else
+                                column flex=1 min-width=0
+                        row align-items="center" gap=6 padding-top=5 flex-wrap="wrap"
+                          text (firstDay == "" ? "Choose a start date" : calendar.summary) font="type.strong" flex=1
+                          if firstDay != "" and lastDay == ""
+                            text "Select another day for a range" color="ink.muted" font="type.meta"
+                          button class=ReviewMinor press=useDates disabled=(firstDay == "" or draft.trim().length + (lastDay != "" and lastDay != firstDay ? 25 : 11) > 750) background-color=(firstDay == "" ? "surface.well" : "action.fill") color=(firstDay == "" ? "ink.muted" : "action.text") testId="apply-dates"
+                            text "Use dates"
                   else if current(tip)
                     if token != ""
                       text (tip.kind == "leave" ? "To People for approval" : "To Account support") font="type.meta" color="ink.muted" padding="0 12px" aria-live="polite" testId="recipient"
-                    else if tip.choices.items.length > 0
+                    else if tip.choices.items.length > 0 and !tip.mention
                       IntentOptions(choices=tip.choices, contextId=draft, choose=pick, busy=busy, prompt=tip.prompt, context=tip.context)
-                    else if tip.completion != ""
-                      button class=ReviewRailItem press=completeDraft disabled=busy testId="complete" padding="10px 16px"
-                        image glyph(tip.kind == "leave" ? "calendar" : "chevron") color="ink.indigo" class=IconControl aria-hidden=true
-                        text tip.completion font="type.row" color="ink.indigo" flex=1 overflow-wrap="anywhere" testId="hint"
-                    else if personal or tip.prompt != ""
-                      row align-items="center" gap=12 padding="0 8px"
-                        text tip.prompt color="ink.muted" font="type.meta" flex=1 aria-live="polite"
-                        if canSave
-                          button class=ReviewTool press=compose disabled=(busy or !current(book)) testId="compose"
-                            text "Save draft"
+                    else
+                      if discovering and groupKey != "" and recordKey == ""
+                        ReviewSearch(query=keyword, update=filterGroup, label="Search records", placeholder="Search records", tid="filter-type", busy=busy)
+                      if discovering and current(results)
+                        column gap=2 testId="object-results"
+                          if selectionKey != "" or showAll
+                            row align-items="center" gap=6 padding="0 3px"
+                              button class=ReviewTool press=backToResults aria-label="Back to matches" testId="back-matches"
+                                image glyph("back") class=IconSmall aria-hidden=true
+                              text (selectionKey == "" ? "Objects" : results.title) flex=1 font="type.strong" overflow-wrap="anywhere" testId="result-title"
+                              if results.kind == "record"
+                                text results.subtitle font="type.meta" color="ink.muted"
+                          if results.kind == "record"
+                            column gap=7 padding="6px 12px" testId="record-preview"
+                              for field in results.fields key=field.id
+                                row align-items="start" gap=14
+                                  text field.label flex=1 color="ink.muted" font="type.meta" overflow-wrap="anywhere"
+                                  text field.value flex=2 text-align="end" font="type.row" overflow-wrap="anywhere"
+                              row justify-content="end"
+                                button class=ReviewMinor press=useRecord disabled=busy testId="use-record"
+                                  text "Insert name"
+                          else
+                            for result in results.rows key=result.id
+                              button class=ReviewRailItem gap=10 press=selectResult(result.id, result.kind) disabled=busy testId=`match-${result.id}` aria-label=`${result.title}, ${result.subtitle}`
+                                column width=29 height=29 border-radius=8 align-items="center" justify-content="center" background-color=softColor(result.tone)
+                                  image glyph(result.kind == "type" ? "layers" : result.kind == "record" ? "document" : "bookmark") class=IconControl color=tagInk(result.tone) aria-hidden=true
+                                column flex=1 gap=2 min-width=0
+                                  text result.title font="type.strong" overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
+                                  text result.subtitle font="type.meta" color="ink.muted" overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
+                                text (result.kind == "value" ? "Use" : result.kind == "type" ? "Browse" : "Preview") font="type.meta" color="ink.muted"
+                                image glyph("chevron") class=IconSmall color="ink.muted" aria-hidden=true
+                            if results.state == "denied"
+                              text "Your account can’t browse these objects." color="ink.muted" font="type.meta" padding="5px 9px" role="status"
+                            else if results.state == "partial"
+                              text "Some results are unavailable." color="ink.muted" font="type.meta" padding="5px 9px" role="status"
+                            else if results.rows.length == 0
+                              text (results.next != "" ? "No matches on this page" : groupKey != "" and keyword == "" ? "No records to show" : "No matching objects") color="ink.muted" font="type.meta" padding="5px 9px" role="status" testId="no-results"
+                            if cursor != "" or results.next != ""
+                              row align-items="center" justify-content="end"
+                                if cursor != ""
+                                  button class=ReviewTool press=firstResults testId="start-results"
+                                    text "Start over"
+                                if results.next != ""
+                                  button class=ReviewTool press=nextResults testId="next-results"
+                                    text "Search more"
+                      else if discovering and failed(results)
+                        row gap=6 align-items="center"
+                          text "Search unavailable. Your draft is still here." font="type.meta" color="ink.muted" flex=1 role="status"
+                          if selectionKey != "" or showAll or cursor != ""
+                            button class=ReviewTool press=resetDiscovery testId="leave-search"
+                              text "Back"
+                          button class=ReviewTool press=retry testId="retry-search"
+                            text "Retry"
+                      else if discovering
+                        text "Searching…" color="ink.muted" font="type.meta" padding="5px 10px" role="status"
+                      if selectionKey == "" and !showAll
+                        row align-items="center" gap=6 padding="0 2px" flex-wrap="wrap"
+                          button class=ReviewTool press=browse disabled=busy testId="browse-objects"
+                            image glyph("search") class=IconSmall aria-hidden=true
+                            text "Browse objects"
+                          text tip.prompt color="ink.muted" font="type.meta" flex=1 aria-live="polite"
+                          if personal and canSave
+                            button class=ReviewTool press=compose disabled=(busy or !current(book)) testId="compose"
+                              text "Save draft"
+                  if failed(inserted)
+                    row align-items="center" gap=5
+                      text "This result is no longer available." color="ink.rose" role="alert" font="type.meta" flex=1
+                      button class=ReviewTool press=freshResults testId="refresh-search"
+                        text "Refresh"
                   if failed(tip)
                     text "Suggestions unavailable. Edit your message to try again." color="ink.rose" role="alert"
                   if busy

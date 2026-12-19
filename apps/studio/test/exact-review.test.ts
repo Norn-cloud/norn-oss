@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { uiLimits } from "../exact/cardinality.ts"
+import { reviewEntry, reviewLookup } from "../exact/lookup.ts"
 import { intentRuns, reviewChoices, reviewSource, reviewSummary, type ReviewInput } from "../exact/review.ts"
 
 test("message runs preserve the exact words around a choice, in either order", () => {
@@ -7,9 +8,9 @@ test("message runs preserve the exact words around a choice, in either order", (
   const intent = { role: "intent", start: text.indexOf("time off"), end: text.indexOf("?") } as const
   const choice = { role: "choice", start: text.indexOf("Next"), end: text.indexOf(",") } as const
   const runs = intentRuns(text, [intent, choice])
-  expect(runs.map(r => r.text).join("")).toBe(text)
-  expect(runs.map(r => r.role === "choice" ? "Fri–Sat" : r.text).join("")).toBe("📆 Fri–Sat, time off?")
-  expect(runs.find(r => r.role === "intent")?.text).toBe("time off")
+  expect(runs.map((r) => r.text).join("")).toBe(text)
+  expect(runs.map((r) => (r.role === "choice" ? "Fri–Sat" : r.text)).join("")).toBe("📆 Fri–Sat, time off?")
+  expect(runs.find((r) => r.role === "intent")?.text).toBe("time off")
   expect(intentRuns(text, [intent]).at(-1)).toMatchObject({ role: "choice", start: text.length, text: "" })
   expect(() => intentRuns(text, [choice, { ...intent, role: "choice" }])).toThrow("Ambiguous insertion point")
   for (const start of [-1, 1, 1.5, choice.start, intent.end])
@@ -83,7 +84,9 @@ test("missing fields have no invented source or excerpt and distinct mentions ge
   const invalid = { ...absent, dataType: "private" as never }
   expect(() => reviewSource({ ...input, missing: [invalid] })).toThrow(/field type/)
   expect(() => reviewSource({ ...input, fields: [{ ...item, ...invalid }] })).toThrow(/field type/)
-  expect(() => reviewSummary({ title: "Record", notice: "No original", fields: [{ ...invalid, tone: "rose", value: "A24" }] })).toThrow(/field type/)
+  expect(() =>
+    reviewSummary({ title: "Record", notice: "No original", fields: [{ ...invalid, tone: "rose", value: "A24" }] }),
+  ).toThrow(/field type/)
   expect(page.boxes).toEqual([])
   expect(() => reviewSource({ ...input, missing: [{ ...absent, id: item.id }] })).toThrow(/duplicate/)
   expect(() => reviewSource({ ...input, missing: [absent, absent] })).toThrow(/duplicate/)
@@ -153,4 +156,32 @@ test("only small declared choices become cards, even when a query returns a sing
       { ...values[0]!, week: [{ id: "a", day: "Mon", value: "1", marked: true }] },
     ]),
   ).toThrow()
+})
+
+test("Arabic search tolerates an attached article and keeps visible spelling", () => {
+  const title = "رَصِيد الذَّهَب"
+  const row = reviewEntry({ id: "vault", title, subtitle: "٢٤", tone: "gold", icon: "symbol:box" }, [])
+  expect(reviewLookup([row], "ذهب 24").hits[0]?.title).toBe(title)
+  expect(reviewLookup([{ ...row, title: "ذهب" }], "للذهب").hits[0]?.title).toBe("ذهب")
+  expect(reviewLookup([row], "ذهب 42").hits).toHaveLength(0)
+})
+
+test("selected results stay on their own page and use only visible search fields", () => {
+  const rows = Array.from({ length: 61 }, (_, i) =>
+    reviewEntry({ id: "private-" + i, title: "Silver chain", subtitle: "Ref " + i, tone: "sky", icon: "symbol:link" }, [
+      "سِلْسِلَة",
+      "EGP 3,570.25",
+    ]),
+  )
+  const { hits, limit } = reviewLookup(rows, "")
+  expect(hits.map((item) => item.id)).toEqual(rows.map((item) => item.id))
+  expect(hits[limit * 2 + 1]?.pageStart).toBe(limit * 2)
+  expect(hits[0]).not.toHaveProperty("terms")
+  expect(reviewLookup(rows, "sliver ٥٧").hits).toEqual([{ ...hits[57], pageStart: 0 }])
+  expect(reviewLookup(rows, "سلسلة ٣٬٥٧٠٫٢٥").hits).toEqual(hits)
+  expect(reviewLookup(rows, "private").hits).toHaveLength(0)
+  expect(reviewLookup(rows, "3570.52").hits).toHaveLength(0)
+  expect(reviewLookup(rows, "?").hits).toHaveLength(0)
+  expect(() => reviewLookup([rows[0], rows[0]], "")).toThrow()
+  expect(() => reviewLookup([{ ...rows[0], terms: [null] }], "")).toThrow()
 })

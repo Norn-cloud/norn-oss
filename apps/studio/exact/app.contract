@@ -1,7 +1,8 @@
-use glyph, IconSmall, IconControl, IconAction, IconLarge, iconSource, RailView, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, SpaceRail, StatusPill, vizColor, Well from "./registry.contract"
+use glyph, IconSmall, IconControl, IconAction, IconLarge, iconSource from "./controls.contract"
+use RailView, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, SpaceRail, StatusPill, vizColor, Well from "./registry.contract"
 
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
-use PillAction, PrimaryAction from "./registry.contract"
+use PillAction, PrimaryAction from "./controls.contract"
 
 font "Manrope" = "assets/manrope.woff2"
 font "Geist" = "assets/geist.woff2"

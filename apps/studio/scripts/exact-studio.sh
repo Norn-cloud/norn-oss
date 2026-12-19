@@ -131,7 +131,7 @@ bun -e '
     import { watch, copyFileSync, renameSync, unlinkSync, existsSync, readFileSync, writeFileSync } from "node:fs"
     import { join } from "node:path"
     const [mode, dir, ...args] = process.argv.slice(1)
-    const files = ["review.contract", ...args.slice(0, args.indexOf("--"))]
+    const files = ["controls.contract", "review.contract", ...args.slice(0, args.indexOf("--"))]
     const flags = args.slice(args.indexOf("--") + 1)
     function sync(file) {
       if (file === "app.contract" || file.endsWith(".norn.ts")) {
@@ -217,7 +217,7 @@ if [[ "$mode" == pack ]]; then
 
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
   cp -R assets strings "$generation/source/"
-  cp review.contract "$generation/source/"
+  cp controls.contract review.contract "$generation/source/"
   cp app.contract registry.contract app.forma app.json "$generation/source/"
   cp "$reader" "$generation/reader"
   EXACT_ROOT="$generation" "$generation/reader" design "$generation/source/app.contract" - < app.forma >/dev/null

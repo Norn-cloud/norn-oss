@@ -65,6 +65,8 @@ await cell(async (...args) => {
       try {
         const body = await req.json()
         if (!Array.isArray(body) || !body.every((x) => typeof x === "string")) return error(400)
+        if (url.pathname === "/search" && body.length === 4)
+          return Response.json(await app.search(body[0]!, body[1]!, body[2]!, body[3]!), { headers })
         if (url.pathname === "/advice" && body.length === 2)
           return Response.json(await app.advice(body[0]!, body[1]!), { headers })
         if (url.pathname === "/queue" && body.length === 1) return Response.json(app.queue(body[0]!), { headers })

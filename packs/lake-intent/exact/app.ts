@@ -1,5 +1,5 @@
 import { choice, navigation } from "./navigation.ts"
-import { draftIntent } from "./draft.ts"
+import { draftIntent, maxMessageUnits, monthGrid } from "./draft.ts"
 import { intentRuns, reviewChoices } from "./review.ts"
 
 const spaces = [
@@ -56,14 +56,31 @@ const personal = navigation(
 
 type Row = { id: string; title: string; channel: string; done: boolean; section: string }
 const isPersonal = (section: string) => personal.pages.some((page) => page.id === section)
-function example(id: string, label: string, icon: string, tone: string, mine: boolean) {
-  return { id, label, icon: "symbol:" + icon, tone, runs: intentRuns(label, draftIntent(label, mine).highlights) }
+function queryOf(value: string) {
+  const match = /(?:^|\s)@([^@\n]*)$/u.exec(value)
+  return (match?.[1] ?? value).trim().slice(-180)
 }
-const requests = [
-  example("leave", "I want to take time off next weekend", "calendar", "violet", true),
-  example("help", "I can’t sign in", "lock", "indigo", true),
-]
-const messages = [example("match", "I sent Ahmed 5k for site expenses", "mail", "indigo", false)]
+
+function insertLabel(draft: string, label: string, mine: boolean, valueChoice: boolean) {
+  if (!label || label.length > maxMessageUnits) throw Error("No display name")
+  const mention = /(?:^|\s)@([^@\n]*)$/u.exec(draft)
+  const term = draft.trimEnd()
+  const lower = term.toLowerCase()
+  const typed = draftIntent(term, mine)
+  const picked = draftIntent(label, mine)
+  const title = label.toLowerCase()
+  let value = label
+  if (mention) value = draft.slice(0, draft.lastIndexOf("@")) + label
+  else if (lower.includes(title) || (valueChoice && typed.kind && picked.kind === typed.kind)) value = term
+  else if (lower && !title.startsWith(lower)) {
+    const tail = term.split(/\s+/).at(-1) ?? ""
+    if (tail && title.startsWith(tail.toLowerCase())) value = term.slice(0, term.length - tail.length) + label
+    else if (!valueChoice || tail !== term) value = term + " " + label
+  }
+  if (value.length > maxMessageUnits) throw Error("Message too long")
+  const intent = draftIntent(value, mine)
+  return { value, dates: valueChoice && mine && intent.kind === "leave" && !intent.options.length && !intent.prompt }
+}
 
 function directory(section: string, rows: Row[]) {
   const mine = isPersonal(section)
@@ -117,22 +134,33 @@ function directory(section: string, rows: Row[]) {
               : "symbol:layers"
     return { ...r, subtitle, tone, icon }
   })
-  const examples = section === "write" ? requests : section === "match" ? messages : []
-  return { spaces, ...nav, mine, inspect: selected.owner === "lake", title: selected.label, examples, rows: display }
+  return { spaces, ...nav, mine, inspect: selected.owner === "lake", title: selected.label, rows: display }
 }
 export const grants = "net.fetch http://127.0.0.1:8793"
+let typing = 0
 export async function answer(name: string, args: readonly unknown[]) {
+  if (name === "month") return monthGrid(Number(args[0]), String(args[1]), String(args[2]))
   if (name === "hint") {
     const value = String(args[0])
     const { options, highlights, ...hint } = draftIntent(value, args[1] === true)
-    const source = options.length ? ({ kind: "fixed", size: 2 } as const) : ({ kind: "collection" } as const)
-    return { ...hint, runs: intentRuns(value, highlights), choices: reviewChoices(source, options) }
+    const source = options.length ? ({ kind: "fixed", size: options.length } as const) : ({ kind: "collection" } as const)
+    return { ...hint, mention: /(?:^|\s)@[^@\n]*$/u.test(value), runs: intentRuns(value, highlights), choices: reviewChoices(source, options) }
   }
-  // Blank composers have no record selection. Keystrokes and choices are local.
   if (name === "queue" && (args[0] === "write" || args[0] === "match")) return directory(args[0], [])
-  if (!["desk", "change", "advice", "queue"].includes(name)) throw Error("Unknown request")
-  const body =
-    name === "desk" ? [args[0]] : name === "queue" ? [isPersonal(String(args[0])) ? "mine" : "ops"] : args
+  const lookup = name === "lookup"
+  const insert = name === "insert"
+  let body: readonly unknown[] = args
+  if (lookup || insert) {
+    const serial = ++typing
+    if (lookup && !args[3] && args[0]) {
+      await new Promise(resolve => setTimeout(resolve, 85))
+      if (typing !== serial) throw Error("Query changed")
+    }
+    name = "search"
+    body = [args[1] === true ? "mine" : "ops", insert ? "" : queryOf(String(args[0])), args[2], insert ? "" : args[3]]
+  } else if (name === "desk") body = [args[0]]
+  else if (name === "queue") body = [isPersonal(String(args[0])) ? "mine" : "ops"]
+  else if (name !== "change" && name !== "advice") throw Error("Unknown request")
   const response = await fetch("http://127.0.0.1:8793/" + name, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -141,5 +169,13 @@ export async function answer(name: string, args: readonly unknown[]) {
   })
   if (!response.ok) throw Error("Unavailable")
   const data = await response.json()
+  if (lookup) {
+    const { kind, state, title, subtitle, next, rows, fields } = data
+    return { kind, state, title, subtitle, next, rows, fields }
+  }
+  if (insert) {
+    if (data.kind !== "value" && data.kind !== "record") throw Error("Selection unavailable")
+    return insertLabel(String(args[0]), data.insert, args[1] === true, data.kind === "value")
+  }
   return name === "queue" ? directory(String(args[0]), data as Row[]) : data
 }

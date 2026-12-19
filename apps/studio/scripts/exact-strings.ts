@@ -103,6 +103,7 @@ const messages = {
   "Back to views": "العودة إلى العروض",
   "Done": "تم",
   "Clear search": "مسح البحث",
+  "No matches": "لا توجد نتائج",
   "Suggested": "مقترح",
   "Find an option": "ابحث عن خيار",
   "No matching options": "لا توجد خيارات مطابقة",
@@ -116,9 +117,9 @@ const messages = {
   "Select again to show all matches.": "اختر الحقل مرة أخرى لإظهار كل التطابقات.",
   "Spaces": "المساحات",
   "Search": "بحث",
-  "Find a view or space": "ابحث عن عرض أو مساحة",
-  "Results": "النتائج",
-  "No matching views or spaces": "لا توجد عروض أو مساحات مطابقة",
+  "Search workspace": "ابحث في مساحة العمل",
+  "Search unavailable": "البحث غير متاح",
+  "Pages and spaces": "الصفحات والمساحات",
 }
 
 const dir = process.argv[2]

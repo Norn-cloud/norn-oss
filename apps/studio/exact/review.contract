@@ -1,4 +1,5 @@
-use glyph, IconMicro, IconSmall, IconControl, iconSource, tagInk, softColor, vizColor, TextField, PrimaryAction from "./registry.contract"
+use glyph, IconMicro, IconSmall, IconControl, iconSource, TextField, PrimaryAction from "./controls.contract"
+use tagInk, softColor, vizColor from "./registry.contract"
 
 shape ReviewViewport
   height: number
@@ -158,7 +159,7 @@ component ReviewRow
     select: action
     tid: string
   view
-    button class=ReviewRailItem gap=7 padding="6px 7px" press=select(itemId) disabled=busy aria-current=(active ? "true" : "false") background-color=(active ? softColor(accent) : "transparent") testId=tid title=title
+    button class=ReviewRailItem gap=7 padding="6px 7px" press=select(itemId) disabled=busy title=(subtitle == "" ? title : `${title} · ${subtitle}`) aria-current=(active ? "true" : "false") background-color=(active ? softColor(accent) : "transparent") testId=tid
       if icon != ""
         column width=27 height=30 align-items="center" justify-content="center" background-color=(active ? "surface.island" : softColor(tone)) border-radius=7
           image iconSource(icon) class=IconControl color=tagInk(tone) aria-hidden=true
@@ -176,24 +177,6 @@ shape IntentRun
 
 decoration requestPhrase color="light-dark(#7e22ce, #d8b4fe)" background-color="light-dark(#f2e7ff, #3e2855)"
 decoration choicePhrase color="light-dark(#224fcc, #a7ceff)" background-color="light-dark(#e1edff, #19345a)"
-
-shape IntentExample
-  id: string
-  label: string
-  icon: string
-  tone: string
-  runs: IntentRun[]
-
-component IntentSuggestion
-  props
-    example: IntentExample
-  view
-    row flex=1 min-width=0 align-items="center" gap=10
-      image iconSource(example.icon) class=IconControl color=tagInk(example.tone) aria-hidden=true
-      row flex=1 min-width=0 flex-wrap="wrap"
-        for run in example.runs key=run.id
-          if run.text != ""
-            text run.text white-space="pre-wrap" color=(run.role == "intent" ? "ink.violet" : run.role == "choice" ? "ink.indigo" : "ink.primary") overflow-wrap="anywhere"
 
 component IntentComposer
   props

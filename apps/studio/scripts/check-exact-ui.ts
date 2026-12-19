@@ -332,7 +332,7 @@ async function checkPreview(url: string) {
     await page.getByTestId("language-en").click()
     await page.getByTestId("theme-light").click()
     await button("Close settings").click()
-    const find = page.getByRole("textbox", { name: "Find a view or space" }).filter({ visible: true })
+    const find = page.getByRole("textbox", { name: "Search workspace" }).filter({ visible: true })
     await find.fill("stu")
     await page.getByTestId("space-operations-studio").waitFor()
     assert.equal(await page.getByTestId("space-operations-operations").count(), 0)

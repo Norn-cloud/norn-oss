@@ -2,12 +2,13 @@ import { Database } from "bun:sqlite"
 import { reviewChoices, reviewSource, type ReviewTone, type ReviewInput } from "../../apps/studio/exact/review.ts"
 import { cell } from "./cell.ts"
 import { message, scope, transfers } from "./inbox.ts"
-import { draftIntent, maxMessageUnits, requestOptions, tasks } from "./draft.ts"
+import { datesFor, draftIntent, maxMessageUnits, requestOptions, tasks } from "./draft.ts"
 import { inferenceDigest, schema, scopedInbox } from "./adapter/scoped.ts"
 import { eligible, resolver, scopedReader, sha, type Observation } from "./adapter/resolve.ts"
 import { retain } from "./adapter/review.ts"
+import { objectSearch } from "./adapter/object-search.ts"
 import type { Inference } from "./adapter/decide.ts"
-import { suggest, weekends } from "./adapter/phrases.ts"
+import { suggest } from "./adapter/phrases.ts"
 import { submitRequest } from "./requests.ts"
 import { mail, previewBoxes, folder, requester, mentions, phrase, receiptDetails } from "./display.ts"
 import { mediaSample, type Media } from "./media-samples.ts"
@@ -119,6 +120,23 @@ export async function journey(
   const outcomes = new Map<string, { text: string; choice: string; receipt: string }>()
   const predictions = new Map<string, Promise<Advice>>()
   const token = crypto.randomUUID()
+  const finder = (role: "requester" | "reviewer", actor: string) => objectSearch(async () => ({
+    ...scope,
+    actor,
+    session: token,
+    grants: role,
+    send(path, init) {
+      const headers = new Headers(init.headers)
+      headers.set("authorization", connection.bearer(role))
+      return fetch(connection.baseUrl + path, { ...init, headers })
+    },
+  }))
+  const mine = finder("requester", "requester_1")
+  const operations = finder("reviewer", scope.actor)
+  function search(space: string, query: string, selected: string, after: string) {
+    if (space !== "mine" && space !== "ops") throw Error("Unavailable space")
+    return (space === "mine" ? mine : operations)(query, selected, after)
+  }
   const sectionFor = (ref: string, source: Observation) => {
     if (ref.startsWith("note-ops-")) return "incoming"
     const intent = suggest(tasks, source.segments.map((s) => s.text).join(" ")).intent?.choice ?? ""
@@ -231,7 +249,10 @@ export async function journey(
         ? [
             ...phrase(source, "request", local.intent?.matches[0]?.reason),
             ...(kind === "leave"
-              ? phrase(source, "dates", "next weekend")
+              ? phrase(source, "dates", source.segments.flatMap(s => {
+                const span = draftIntent(s.text, true).highlights.find(h => h.role === "choice")
+                return span ? [s.text.slice(span.start, span.end)] : []
+              })[0])
               : phrase(
                   source,
                   "priority",
@@ -256,7 +277,7 @@ export async function journey(
         : !options.length
           ? "More information needed"
           : kind === "leave"
-            ? "Which weekend did you mean?"
+            ? options.length === 1 ? "Are these dates right?" : "Which weekend did you mean?"
             : kind === "help"
               ? "How urgent is this issue?"
               : options.length === 1
@@ -270,9 +291,9 @@ export async function journey(
           ? "This message contains multiple requests. Edit it to review one at a time."
           : !options.length
             ? kind === "leave"
-              ? "Include a weekend, for example “time off next weekend”."
+              ? "Choose your dates in the request."
               : personal
-                ? "Try “time off next weekend” or describe a sign-in problem."
+                ? "Search for a request or describe what you need."
                 : "No reliable match. Edit the message to add more detail."
             : kind === "transfer" && options.length > 1
               ? "The name and amount match more than one transfer."
@@ -328,7 +349,7 @@ export async function journey(
       note,
       choices: reviewChoices(
         (kind === "leave" || kind === "help") && options.length
-          ? { kind: "fixed", size: 2 }
+          ? { kind: "fixed", size: options.length }
           : { kind: "collection" },
         options,
       ),
@@ -407,7 +428,10 @@ export async function journey(
           receipt: review.receipt,
         })
       } else if (current.personal && (current.kind === "help" || current.kind === "leave")) {
-        const dates = weekends(item.source.occurredOn, "Africa/Cairo", 5).find((d) => d.start === value)
+        const dates = current.kind === "leave"
+          ? datesFor(current.source.original, item.source.occurredOn).find((d) => d.start === value)
+          : undefined
+        if (current.kind === "leave" && !dates) throw Error("Choose dates")
         const result = await submitRequest(connection.requester, {
           kind: current.kind,
           observation: plan.id,
@@ -481,5 +505,5 @@ export async function journey(
     if (page && !media.page) throw Error("Unavailable")
     return { data: page ? media.page! : media.bytes, type: page ? "image/png" : media.contentType }
   }
-  return { queue, detail, advice, original, change, close: () => db.close() }
+  return { queue, detail, advice, original, change, search, close: () => db.close() }
 }

@@ -1,0 +1,156 @@
+use glyph, iconSource, IconSmall, IconAction from "./controls.contract"
+use tagInk, softColor, StatusPill from "./registry.contract"
+use ReviewSearch, ReviewRow, ReviewMinor from "./review.contract"
+
+shape ReviewIndexRow
+  id: string
+  title: string
+  subtitle: string
+  icon: string
+  tone: string
+  terms: string[]
+
+shape ReviewHit
+  pageStart: number
+  id: string
+  title: string
+  subtitle: string
+  icon: string
+  tone: string
+
+shape ReviewMatches
+  limit: number
+  hits: ReviewHit[]
+
+fn reviewSelection(matches: ReviewMatches, id: string): string = matches.hits.map(item => item.id).includes(id) ? id : match first(matches.hits) { case some(item) => item.id, case none => "" }
+
+component ReviewDirectory
+  props
+    title: string
+    placeholder: string
+    query: string
+    matches: ReviewMatches
+    active: string
+    update: action
+    select: action
+    busy: bool
+    accent: string
+    emptyLabel: string
+    tid: string
+  derive step = matches.limit
+  derive count = matches.hits.length
+  derive start = match first(matches.hits.filter(item => item.id == active)) { case some(hit) => hit.pageStart, case none => 0 }
+  derive visible = matches.hits.slice(start, start + step)
+  action turn(position: number)
+    if !busy and position >= 0 and position < count
+      select(match first(matches.hits.slice(position, position + 1)) { case some(item) => item.id, case none => active })
+  view
+    column flex=1 min-width=0 min-height=0 gap=10
+      row padding="0 6px" gap=6 align-items="center"
+        text title flex=1 font="type.strong"
+        text count.toString() font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" testId=`${tid}-count`
+      ReviewSearch(query=query, update=update, placeholder=placeholder, label=placeholder, busy=busy, tid=`${tid}-search`)
+      if count == 0
+        column gap=8 padding="14px 6px"
+          text (query.trim() == "" ? emptyLabel : t("No matches")) role="status" font="type.row" color="ink.muted"
+          if query != ""
+            button class=ReviewMinor press=update("") align-self="flex-start"
+              text t("Clear search")
+      scroll flex=1 min-width=0 min-height=0
+        column gap=3
+          for item in visible key=item.id
+            ReviewRow(itemId=item.id, title=item.title, subtitle=item.subtitle, icon=item.icon, tone=item.tone, accent=accent, complete=false, active=(item.id == active), select=select, busy=busy, tid=`${tid}-item-${item.id}`)
+      ReviewPager(start=start, step=step, total=count, move=turn, busy=busy, tid=tid)
+
+component ReviewQuickFind
+  props
+    title: string
+    entries: ReviewIndexRow[]
+    pick: action
+    busy: bool
+    tid: string
+  inject
+    railQuery: string
+    closeRailSearch: action
+  resource result = reviewLookup(entries, railQuery) when railQuery.trim() != "" and !busy as shape ReviewMatches else empty()
+  state offset = 0
+  state pageQuery = ""
+  derive size = 5
+  derive count = result.hits.length
+  derive start = pageQuery == railQuery and offset < count ? offset : 0
+  action page(value: number)
+    if value >= 0 and value < count
+      pageQuery = railQuery
+      offset = value
+  action openItem(id: string)
+    if !busy and current(result) and !failed(result) and result.hits.map(item => item.id).includes(id)
+      offset = 0
+      closeRailSearch()
+      pick(id)
+  view
+    if busy or (!failed(result) and !current(result))
+      text t("Loading…") font="type.meta" color="space.caption" padding=8 role="status"
+    else if failed(result)
+      text t("Search unavailable") font="type.meta" color="space.caption" padding=8 role="status"
+    else
+      column gap=2 padding="4px 0 8px" testId=tid
+        row align-items="center" padding="0 7px 4px"
+          text title flex=1 font="type.meta" color="space.caption"
+          text count.toString() font="type.meta" color="space.caption" font-variant-numeric="tabular-nums"
+        for item in result.hits.slice(start, start + size) key=item.id
+          ReviewRow(itemId=item.id, title=item.title, subtitle=item.subtitle, icon=item.icon, tone=item.tone, accent=item.tone, complete=false, active=false, select=openItem, busy=busy, tid=`${tid}-item-${item.id}`)
+        ReviewPager(start=start, step=size, total=count, move=page, busy=busy, tid=tid)
+
+component ReviewPager
+  props
+    start: number
+    step: number
+    total: number
+    busy: bool
+    move: action
+    tid: string
+  derive end = start + step > total ? total : start + step
+  view
+    if step > 0 and total > step
+      row align-items="center" padding="0 6px" gap=6
+        text `${start + 1}–${end} / ${total}` flex=1 color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums"
+        button class=ReviewMinor press=move(start - step) disabled=(busy or start == 0) aria-label=t("Previous page") testId=`${tid}-previous`
+          image glyph("back") class=IconSmall
+        button class=ReviewMinor press=move(start + step) disabled=(busy or end >= total) aria-label=t("Next page") testId=`${tid}-next`
+          image glyph("chevron") class=IconSmall
+
+component ReviewDetailHead
+  props
+    title: string
+    subtitle: string
+    status: string
+    tone: string
+    icon: string
+    tid: string
+  view
+    row gap=12 flex-wrap="wrap" align-items="center"
+      if icon != ""
+        column width=36 height=36 align-items="center" justify-content="center" background-color=softColor(tone) border-radius="radius.card"
+          image iconSource(icon) class=IconAction color=tagInk(tone) aria-hidden=true
+      column gap=4 flex=1 min-width=136
+        text title font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere" testId=`${tid}-title`
+        if subtitle != ""
+          text subtitle font="type.row" color="ink.muted" overflow-wrap="anywhere"
+      if status != ""
+        StatusPill(label=status, tone=tone, tid=`${tid}-status`)
+
+component ReviewPair
+  props
+    firstLabel: string
+    firstValue: string
+    secondLabel: string
+    secondValue: string
+    emphasis: bool
+  view
+    row flex-wrap="wrap" gap=14 align-items="center"
+      column flex="1 1 124px" min-width=0 gap=4
+        text firstLabel font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        text firstValue font=(emphasis ? "type.stat" : "type.strong") font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+      column flex="1 1 124px" min-width=0 gap=4
+        text secondLabel font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        text secondValue font=(emphasis ? "type.stat" : "type.strong") font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
