@@ -23,6 +23,7 @@
         "studio:/dashboards/$id",
         "studio:/dashboards/$id/edit",
         "studio:/dashboards/new",
+        "studio:/operations/Views",
         "studio:/views",
         "studio:/views/$id",
         "studio:/views/$id/edit",
@@ -30,6 +31,7 @@
       ],
       "sourcePaths": [
         "apps/studio/exact/dashboard.ts",
+        "apps/studio/exact/installed-views.ts",
         "apps/studio/exact/screens.ts",
         "crates/norn-authoring/src/compiler/v2/dx_view.rs"
       ],
@@ -37,8 +39,8 @@
         "checker:crates/norn-checker/src/v2_ext/view.rs"
       ],
       "probe": {
-        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. Distinguish UI stand-in checks from live cell persistence: (1) for UI/workflow contracts only, run `cd apps/studio && bunx playwright test e2e/dashboards.e2e.ts e2e/views.e2e.ts` (mocked/stand-in routes only); (2) for live read/render checks, launch Studio over a disposable `norn dev` cell (`cd apps/studio && bun run build && bun run local --project <proj> --port <port>`) and visit `/dashboards`, `/views`, and missing IDs; (3) for live save/edit persistence across reload, drive `/dashboards/new`, `/dashboards/$id/edit`, `/views/new`, and `/views/$id/edit` against a hosted cell (not `norn dev` or stand-in Playwright).",
-        "observableEndState": "Stand-in Playwright specs verify Studio UI flows, checker verdicts, layout/filter editing, and undo against mocked `/api/host` routes ONLY (never live persistence); live cell runs confirm `/api/host` reads and honest unavailable states for missing IDs, while hosted-cell runs confirm dashboard/view definition saves persist across reload.",
+        "drive": "Run `cd apps/studio && bun test ./test/installed-views.test.ts ./test/binding-admission.test.ts` for the reader contract. In a signed-in test workspace, open `/operations/Views`, select an installed view and refresh after changing workspace, role or definitions. Check dashboard editing and durable saves separately against an isolated hosted cell.",
+        "observableEndState": "The menu lists installed views in the current workspace. Selecting one shows its authorized rows, exact values and snapshot. A denied read or changed selection clears the result. Editing and reloading saved dashboards require separate evidence.",
         "gotchas": [
           "`apps/studio/e2e/dashboards.e2e.ts` mocks `/api/host/v1/definitions` with an in-memory `Map`, and `apps/studio/e2e/views.e2e.ts` uses the deterministic `workspaceCell` stand-in (skipping whenever `E2E_BASE` is set); neither suite proves live cell persistence.",
           "`norn dev` refuses `/v1/definitions:install` and `/v1/definitions/{id}:retire` with `409 defs.dev_sources_only` (`DEV-ONE-AUTHORITY-1`), so live dashboard/view definition saves require a hosted cell.",
@@ -97,7 +99,10 @@
       "sourcePaths": [
         "apps/studio/exact/app.contract",
         "apps/studio/exact/app.forma",
-        "apps/studio/exact/navigation.ts"
+        "apps/studio/exact/navigation.ts",
+        "apps/studio/scripts/binding-admission.ts",
+        "apps/studio/scripts/shell-admission.ts",
+        "packs/studio-ui/exact/shell.norn.ts"
       ],
       "invariants": [
         "checker:crates/norn-checker/src/markings.rs"
