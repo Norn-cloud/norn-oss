@@ -252,12 +252,14 @@ pub(super) fn active_site(graph: &ModuleGraph<'_>, key: &str) -> bool {
     let Some((function, call)) = site.split_once(" -> ") else {
         return false;
     };
-    graph.file(Path::new(path)).is_some_and(|file| {
-        file.facts
-            .effects
-            .iter()
-            .any(|effect| effect.function == function && effect.call == call)
-    })
+    let source = Path::new(path);
+    graph.production_files().contains_key(source)
+        && graph.file(source).is_some_and(|file| {
+            file.facts
+                .effects
+                .iter()
+                .any(|effect| effect.function == function && effect.call == call)
+        })
 }
 
 pub(super) fn changed(root: &Path, commit: &str) -> Result<BTreeSet<String>, String> {

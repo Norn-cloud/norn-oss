@@ -1,4 +1,4 @@
-use super::{Calls, SomeBinding, body, fail, has_call, is_ident, method_on, parse};
+use super::{body, fail, has_call, is_ident, method_on, parse};
 use crate::Violation;
 use std::path::Path;
 use syn::visit::{self, Visit};
@@ -72,6 +72,13 @@ fn current_version_equality(expr: &syn::Expr) -> bool {
             .is_some_and(|arg| field_path(arg, "live", "version"))
 }
 
+fn current_row_gate(expr: &syn::Expr) -> bool {
+    matches!(expr, syn::Expr::Binary(and)
+        if matches!(and.op, syn::BinOp::And(_))
+            && current_version_equality(and.left.as_ref())
+            && field_values_match(and.right.as_ref()))
+}
+
 fn iterates_field(expr: &syn::Expr, field: &str) -> bool {
     matches!(expr, syn::Expr::MethodCall(iter)
         if iter.method == "iter" && last_name_is_field(iter.receiver.as_ref(), field))
@@ -130,23 +137,6 @@ fn only_visibility_insert(block: &syn::Block) -> bool {
            && call.args.last().is_some_and(|x| is_ident(x, "id")))
 }
 
-struct CurrentSnapshotGrant {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for CurrentSnapshotGrant {
-    fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
-        let exact_condition = matches!(node.cond.as_ref(), syn::Expr::Binary(and)
-            if matches!(and.op, syn::BinOp::And(_))
-                && current_version_equality(and.left.as_ref())
-                && field_values_match(and.right.as_ref()));
-        self.found |= exact_condition
-            && node.else_branch.is_none()
-            && only_visibility_insert(&node.then_branch);
-        visit::visit_expr_if(self, node);
-    }
-}
-
 struct LatestVisibilityCalls {
     count: usize,
 }
@@ -160,34 +150,111 @@ impl<'ast> Visit<'ast> for LatestVisibilityCalls {
     }
 }
 
-struct AuthorizedRowBindings {
-    row: bool,
-    values: bool,
+fn simple_some_binding(local: &syn::Local, wanted: &str) -> bool {
+    matches!(&local.pat, syn::Pat::TupleStruct(pattern)
+        if pattern.path.segments.last().is_some_and(|segment| segment.ident == "Some")
+            && pattern.elems.len() == 1
+            && matches!(pattern.elems.first(), Some(syn::Pat::Ident(binding)) if binding.ident == wanted))
 }
 
-impl<'ast> Visit<'ast> for AuthorizedRowBindings {
-    fn visit_local(&mut self, node: &'ast syn::Local) {
-        if let Some(init) = &node.init {
-            let mut row = SomeBinding {
-                wanted: "row",
-                found: false,
-            };
-            row.visit_pat(&node.pat);
-            let mut reads_row = Calls {
-                wanted: "read_object",
-                found: 0,
-            };
-            reads_row.visit_expr(&init.expr);
-            self.row |= row.found && reads_row.found == 1;
-            let mut values = SomeBinding {
-                wanted: "values",
-                found: false,
-            };
-            values.visit_pat(&node.pat);
-            self.values |= values.found && field_path(init.expr.as_ref(), "row", "values");
-        }
-        visit::visit_local(self, node);
+fn ref_ident(expr: &syn::Expr, wanted: &str) -> bool {
+    matches!(expr, syn::Expr::Reference(reference) if is_ident(&reference.expr, wanted))
+}
+
+fn ref_self_field(expr: &syn::Expr, wanted: &str) -> bool {
+    matches!(expr, syn::Expr::Reference(reference)
+        if matches!(reference.expr.as_ref(), syn::Expr::Field(field)
+            if matches!(field.base.as_ref(), syn::Expr::Path(path) if path.path.is_ident("self"))
+                && matches!(&field.member, syn::Member::Named(name) if name == wanted)))
+}
+
+fn authorized_read_value(expr: &syn::Expr) -> bool {
+    let syn::Expr::Try(attempt) = expr else {
+        return false;
+    };
+    let syn::Expr::MethodCall(mapping) = attempt.expr.as_ref() else {
+        return false;
+    };
+    let syn::Expr::Await(loaded) = mapping.receiver.as_ref() else {
+        return false;
+    };
+    let syn::Expr::Call(call) = loaded.base.as_ref() else {
+        return false;
+    };
+    mapping.method == "map_err"
+        && mapping.args.len() == 1
+        && matches!(call.func.as_ref(), syn::Expr::Path(path)
+            if path.path.segments.iter().map(|s| &s.ident).eq(["crate", "access", "read_object"]))
+        && call.args.len() == 4
+        && call
+            .args
+            .first()
+            .is_some_and(|arg| ref_self_field(arg, "scope"))
+        && call
+            .args
+            .iter()
+            .nth(1)
+            .is_some_and(|arg| is_ident(arg, "headers"))
+        && call
+            .args
+            .iter()
+            .nth(2)
+            .is_some_and(|arg| ref_ident(arg, "ty"))
+        && call.args.last().is_some_and(|arg| ref_ident(arg, "id"))
+}
+
+fn authorized_row(local: &syn::Local) -> bool {
+    let Some(init) = &local.init else {
+        return false;
+    };
+    if !simple_some_binding(local, "row") {
+        return false;
     }
+    authorized_read_value(&init.expr)
+}
+
+fn row_values(local: &syn::Local) -> bool {
+    simple_some_binding(local, "values")
+        && local
+            .init
+            .as_ref()
+            .is_some_and(|init| field_path(init.expr.as_ref(), "row", "values"))
+}
+
+fn loop_binds_latest_row(node: &syn::ExprForLoop) -> bool {
+    let syn::Pat::Tuple(outer) = node.pat.as_ref() else {
+        return false;
+    };
+    if outer.elems.len() != 2
+        || !matches!(outer.elems.iter().nth(1), Some(syn::Pat::Ident(live)) if live.ident == "live")
+    {
+        return false;
+    }
+    matches!(outer.elems.first(), Some(syn::Pat::Tuple(pair))
+        if pair.elems.len() == 2
+            && matches!(pair.elems.first(), Some(syn::Pat::Ident(ty)) if ty.ident == "ty")
+            && matches!(pair.elems.iter().nth(1), Some(syn::Pat::Ident(id)) if id.ident == "id"))
+}
+
+fn latest_row_gate(stmts: &[syn::Stmt]) -> bool {
+    stmts.windows(3).any(|window| {
+        let [
+            syn::Stmt::Local(row),
+            syn::Stmt::Local(values),
+            syn::Stmt::Expr(gate, None),
+        ] = window
+        else {
+            return false;
+        };
+        let syn::Expr::If(gate) = gate else {
+            return false;
+        };
+        authorized_row(row)
+            && row_values(values)
+            && current_row_gate(gate.cond.as_ref())
+            && gate.else_branch.is_none()
+            && only_visibility_insert(&gate.then_branch)
+    })
 }
 
 struct LatestAuthorizedGrant {
@@ -196,18 +263,10 @@ struct LatestAuthorizedGrant {
 
 impl<'ast> Visit<'ast> for LatestAuthorizedGrant {
     fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
-        if is_ident(node.expr.as_ref(), "latest") {
-            let mut authorization = CurrentSnapshotGrant { found: false };
-            authorization.visit_block(&node.body);
-            let mut binding = AuthorizedRowBindings {
-                row: false,
-                values: false,
-            };
-            binding.visit_block(&node.body);
+        if is_ident(node.expr.as_ref(), "latest") && loop_binds_latest_row(node) {
             let mut visible = LatestVisibilityCalls { count: 0 };
             visible.visit_block(&node.body);
-            self.found |=
-                authorization.found && binding.row && binding.values && visible.count == 1;
+            self.found |= latest_row_gate(&node.body.stmts) && visible.count == 1;
         }
         visit::visit_expr_for_loop(self, node);
     }
@@ -238,69 +297,55 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::super::parsed;
-    use super::{CurrentSnapshotGrant, LatestAuthorizedGrant, LatestVisibilityCalls, Visit, body};
+    use super::{LatestAuthorizedGrant, LatestVisibilityCalls, Visit, body};
 
     #[test]
     fn actor_grant_must_follow_current_row_and_index_agreement() {
         let source = include_str!("../../../../../../crates/norn-cell-rivet/src/search_actor.rs");
-        let file = parsed(source);
-        let mut visitor = CurrentSnapshotGrant { found: false };
-        if let Some(governed) = body(&file, "governed_query") {
-            visitor.visit_block(governed);
-        }
-        assert!(visitor.found);
-        let stale = parsed(
-            "fn f() { if row.version == Some(live.version) || fields.text_fields.iter().chain(&fields.filter_fields).all(|(key,value)| true) { visibility.allow_doc(ty,id); } }",
-        );
-        let mut visitor = CurrentSnapshotGrant { found: false };
-        visitor.visit_file(&stale);
-        assert!(!visitor.found);
-    }
-    #[test]
-    fn actor_grant_is_inside_the_current_latest_row_gate() {
-        let source = include_str!("../../../../../../crates/norn-cell-rivet/src/search_actor.rs");
-        let valid = parsed(source);
-        let mut grant = LatestAuthorizedGrant { found: false };
-        let mut calls = LatestVisibilityCalls { count: 0 };
-        if let Some(governed) = body(&valid, "governed_query") {
-            grant.visit_block(governed);
-            calls.visit_block(governed);
-        }
-        assert!(grant.found);
-        assert_eq!(calls.count, 1);
-        let mutation = "fn f() { for ((ty,id),live) in latest { let Some(row) = read_object(ty,id) else { continue; }; let Some(values) = row.values else { continue; }; if row.version == Some(live.version) && fields.text_fields.iter().chain(&fields.filter_fields).all(|(key,value)| values.get(key).is_some_and(|current| current.as_str() == Some(value.as_str()))) { visibility.allow_doc(ty,id); } } }";
-        let disjunction = parsed(&mutation.replace(
-            "row.version == Some(live.version) &&",
-            "row.version == Some(live.version) ||",
-        ));
-        let mut grant = LatestAuthorizedGrant { found: false };
-        if let Some(function) = body(&disjunction, "f") {
-            grant.visit_block(function);
-        }
-        assert!(!grant.found);
-        for fault in [
-            mutation.replace(
-                "== Some(value.as_str())))",
-                "== Some(value.as_str())) || true)",
-            ),
-            mutation.replace("allow_doc(ty,id)", "allow_doc(ty,other_id)"),
-        ] {
-            assert_ne!(fault, mutation);
+        let accepted = |text: &str| {
+            let file = parsed(text);
             let mut gate = LatestAuthorizedGrant { found: false };
-            gate.visit_file(&parsed(&fault));
-            assert!(!gate.found);
+            let mut calls = LatestVisibilityCalls { count: 0 };
+            let query = body(&file, "governed_query").expect("governed_query");
+            gate.visit_block(query);
+            calls.visit_block(query);
+            gate.found && calls.count == 1
+        };
+        assert!(accepted(source));
+        for (from, to) in [
+            (
+                "row.version == Some(live.version)\n                &&",
+                "row.version == Some(live.version) ||",
+            ),
+            (
+                "current.as_str() == Some(value.as_str())",
+                "current.as_str() == Some(value.as_str()) || true",
+            ),
+            (
+                "visibility.allow_doc(ty, id);",
+                "visibility.allow_doc(ty, other);",
+            ),
+            (
+                "visibility.allow_doc(ty, id);",
+                "visibility.allow_doc(ty, id); visibility.allow_doc(ty, id);",
+            ),
+            (
+                "let Some(values) = row.values",
+                "let row = other; let Some(values) = row.values",
+            ),
+            (
+                "if row.version == Some(live.version)",
+                "let row = other; if row.version == Some(live.version)",
+            ),
+            (
+                "&self.scope, headers, &ty, &id",
+                "&self.scope, headers, &ty, &other",
+            ),
+            ("crate::access::read_object(", "cache::read_object("),
+        ] {
+            let fault = source.replace(from, to);
+            assert_ne!(source, fault, "{from}");
+            assert!(!accepted(&fault), "{from}");
         }
-        let duplicate = parsed(&mutation.replace(
-            "visibility.allow_doc(ty,id);",
-            "visibility.allow_doc(ty,id); visibility.allow_doc(ty,id);",
-        ));
-        let mut grant = LatestAuthorizedGrant { found: false };
-        let mut calls = LatestVisibilityCalls { count: 0 };
-        if let Some(function) = body(&duplicate, "f") {
-            grant.visit_block(function);
-            calls.visit_block(function);
-        }
-        assert!(!grant.found);
-        assert_eq!(calls.count, 2);
     }
 }

@@ -215,6 +215,65 @@ fn effect_identity_and_module_reachability_survive_adversarial_moves() -> Result
 }
 
 #[test]
+fn local_trait_default_cannot_supply_a_guard_for_its_enclosing_function() -> Result<(), String> {
+    let file = parsed(
+        r"
+        fn persist() {
+            trait Other { fn save() { crate::guards::check(); } }
+            db.execute(sql);
+        }
+    ",
+    )?;
+    assert!(!super::mediation::site_calls_guard(
+        &file,
+        "crate::guards::check",
+        "persist",
+        4
+    ));
+    assert!(super::mediation::site_calls_guard(
+        &file,
+        "crate::guards::check",
+        "Other::save",
+        3
+    ));
+    Ok(())
+}
+
+#[test]
+fn production_parent_determines_if_an_unchanged_mediated_site_is_active() -> Result<(), String> {
+    use crate::ci::cache::{CACHE_SCHEMA_VERSION, FileScanSummary, Summaries, extract_mod_tree};
+    use crate::ci::facts::FileFacts;
+    let key = "crates/runtime/src/store.rs::persist -> execute";
+    for (declaration, active) in [("mod store;", true), ("#[cfg(test)] mod store;", false)] {
+        let mut files = Summaries::new();
+        for (path, code) in [
+            ("crates/runtime/src/lib.rs", declaration),
+            (
+                "crates/runtime/src/store.rs",
+                "fn persist() { db.execute(sql); }",
+            ),
+        ] {
+            let syntax = parsed(code)?;
+            let scan = FileScanSummary {
+                schema: CACHE_SCHEMA_VERSION,
+                mod_tree: extract_mod_tree(&syntax).map_err(|e| e.to_string())?,
+                facts: FileFacts::scan(Path::new(path), code, &syntax)
+                    .map_err(|e| e.to_string())?,
+            };
+            files.insert(path.into(), scan);
+        }
+        let graph = ModuleGraph::new(&files);
+        assert!(
+            graph
+                .file(Path::new("crates/runtime/src/store.rs"))
+                .is_some()
+        );
+        assert_eq!(super::effects::active_site(&graph, key), active);
+    }
+    Ok(())
+}
+
+#[test]
 fn removed_mediation_fails_only_while_its_effect_remains() -> Result<(), String> {
     let old = Contracts::parse(SPEC)?;
     let mut current = Contracts::parse(SPEC)?;

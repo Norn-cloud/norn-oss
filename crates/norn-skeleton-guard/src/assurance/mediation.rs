@@ -73,21 +73,8 @@ impl<'ast> Visit<'ast> for Caller<'_> {
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
         if let Some(block) = &f.default {
-            let span = block.brace_token.span;
-            let identity = self
-                .context
-                .iter()
-                .cloned()
-                .chain([name(&f.sig.ident)])
-                .collect::<Vec<_>>()
-                .join("::");
-            let active = identity == self.function
-                && (span.open().start().line..=span.close().end().line).contains(&self.site);
-            let outer = std::mem::replace(&mut self.active, active);
-            self.visit_block(block);
-            self.active = outer;
+            self.check_block(&f.sig, block);
         }
-        visit::visit_trait_item_fn(self, f);
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {

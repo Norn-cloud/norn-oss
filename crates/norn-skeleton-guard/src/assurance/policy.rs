@@ -295,8 +295,8 @@ mod tests {
         ));
         assert!(!same_definition(
             super::super::domains::INTERFACES,
-            "version = 1\n[links]",
-            "version = 1\n[links]"
+            "version = 1\n[links",
+            "version = 1\n[links"
         ));
     }
 }

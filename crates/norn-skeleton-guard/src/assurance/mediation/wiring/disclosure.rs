@@ -109,17 +109,72 @@ struct AuthorizationMatch {
     found: bool,
 }
 
+fn checked_rows(expr: &syn::Expr) -> bool {
+    let syn::Expr::MethodCall(collect) = expr else {
+        return false;
+    };
+    if collect.method != "collect" || !collect.args.is_empty() {
+        return false;
+    }
+    let syn::Expr::MethodCall(filter) = collect.receiver.as_ref() else {
+        return false;
+    };
+    if filter.method != "filter_map" || filter.args.len() != 1 {
+        return false;
+    }
+    let Some(syn::Expr::Closure(closure)) = filter.args.first() else {
+        return false;
+    };
+    let syn::Expr::Block(block) = closure.body.as_ref() else {
+        return false;
+    };
+    matches!(block.block.stmts.last(), Some(syn::Stmt::Expr(syn::Expr::Match(decision), None))
+        if decision_match(decision))
+}
+
+fn returned_rows(expr: &syn::Expr) -> bool {
+    let syn::Expr::Call(call) = expr else {
+        return false;
+    };
+    if call_name(call).as_deref() != Some("Ok") || call.args.len() != 1 {
+        return false;
+    }
+    let Some(syn::Expr::Struct(record)) = call.args.first() else {
+        return false;
+    };
+    let row_field = record.fields.iter().any(|field| {
+        matches!(&field.member, syn::Member::Named(name) if name == "rows")
+            && is_ident(&field.expr, "rows")
+    });
+    let catalog_field = record.fields.iter().any(|field| {
+        matches!(&field.member, syn::Member::Named(name) if name == "catalog")
+            && is_ident(&field.expr, "catalog")
+    });
+    record
+        .path
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident == "RowDisclosures")
+        && record.fields.len() == 2
+        && record.rest.is_none()
+        && row_field
+        && catalog_field
+}
+
 impl<'ast> Visit<'ast> for AuthorizationMatch {
-    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
-        if node.method == "filter_map"
-            && let Some(syn::Expr::Closure(closure)) = node.args.first()
-            && let syn::Expr::Block(block) = closure.body.as_ref()
-            && let Some(syn::Stmt::Expr(syn::Expr::Match(decision), None)) =
-                block.block.stmts.last()
-        {
-            self.found |= decision_match(decision);
-        }
-        visit::visit_expr_method_call(self, node);
+    fn visit_block(&mut self, node: &'ast syn::Block) {
+        self.found |= node.stmts.windows(2).any(|window| {
+            let [syn::Stmt::Local(local), syn::Stmt::Expr(output, None)] = window else {
+                return false;
+            };
+            matches!(&local.pat, syn::Pat::Ident(binding) if binding.ident == "rows")
+                && local
+                    .init
+                    .as_ref()
+                    .is_some_and(|init| checked_rows(&init.expr))
+                && returned_rows(output)
+        });
+        visit::visit_block(self, node);
     }
 }
 
@@ -176,6 +231,14 @@ mod tests {
         );
         let mut visitor = AuthorizationMatch { found: false };
         visitor.visit_file(&discarded);
+        assert!(!visitor.found);
+        let decoy = source.replace(
+            "        Ok(RowDisclosures { rows, catalog })",
+            "        let rows = records.into_iter().collect();\n        Ok(RowDisclosures { rows, catalog })",
+        );
+        assert_ne!(decoy, source);
+        let mut visitor = AuthorizationMatch { found: false };
+        visitor.visit_block(body(&parsed(&decoy), "held_marked_disclosed").unwrap());
         assert!(!visitor.found);
     }
 }

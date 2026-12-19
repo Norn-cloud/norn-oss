@@ -1,6 +1,9 @@
 use std::path::Path;
 
 use syn::visit::{self, Visit};
+use syn::visit_mut::{self, VisitMut};
+
+use crate::production_ast::{node_is_production, production};
 
 use crate::{Violation, violation};
 
@@ -12,10 +15,68 @@ mod storage;
 
 const CHECK: &str = "assurance-production-wiring";
 
+struct Production;
+
+impl VisitMut for Production {
+    fn visit_file_mut(&mut self, file: &mut syn::File) {
+        if !production(&file.attrs) {
+            file.items.clear();
+        }
+        file.items.retain(node_is_production);
+        visit_mut::visit_file_mut(self, file);
+    }
+
+    fn visit_item_mod_mut(&mut self, module: &mut syn::ItemMod) {
+        if let Some((_, items)) = &mut module.content {
+            items.retain(node_is_production);
+        }
+        visit_mut::visit_item_mod_mut(self, module);
+    }
+
+    fn visit_item_impl_mut(&mut self, item: &mut syn::ItemImpl) {
+        item.items.retain(node_is_production);
+        visit_mut::visit_item_impl_mut(self, item);
+    }
+
+    fn visit_item_trait_mut(&mut self, item: &mut syn::ItemTrait) {
+        item.items.retain(node_is_production);
+        visit_mut::visit_item_trait_mut(self, item);
+    }
+
+    fn visit_block_mut(&mut self, block: &mut syn::Block) {
+        block.stmts.retain(|stmt| match stmt {
+            syn::Stmt::Expr(expr, _) => node_is_production(expr),
+            syn::Stmt::Local(local) => production(&local.attrs),
+            syn::Stmt::Macro(item) => production(&item.attrs),
+            syn::Stmt::Item(item) => node_is_production(item),
+        });
+        visit_mut::visit_block_mut(self, block);
+    }
+
+    fn visit_expr_match_mut(&mut self, expression: &mut syn::ExprMatch) {
+        expression.arms.retain(|arm| production(&arm.attrs));
+        visit_mut::visit_expr_match_mut(self, expression);
+    }
+
+    fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
+        if node_is_production(expr) {
+            visit_mut::visit_expr_mut(self, expr);
+        } else {
+            *expr = syn::Expr::Verbatim(proc_macro2::TokenStream::new());
+        }
+    }
+}
+
+fn production_source(text: &str) -> syn::Result<syn::File> {
+    let mut file = syn::parse_file(text)?;
+    Production.visit_file_mut(&mut file);
+    Ok(file)
+}
+
 fn parse(root: &Path, path: &str) -> Result<syn::File, String> {
     let source =
         std::fs::read_to_string(root.join(path)).map_err(|error| format!("{path}: {error}"))?;
-    syn::parse_file(&source).map_err(|error| format!("{path}: {error}"))
+    production_source(&source).map_err(|error| format!("{path}: {error}"))
 }
 
 struct Function<'ast> {
@@ -140,5 +201,26 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 
 #[cfg(test)]
 fn parsed(source: &str) -> syn::File {
-    syn::parse_file(source).expect("valid fixture")
+    production_source(source).expect("valid fixture")
+}
+
+#[test]
+fn instrumentation_and_decoys_do_not_change_production_calls() {
+    let file = parsed(
+        r"
+        #[cfg(test)] fn route() { guard(); }
+        fn route() {
+            #[cfg(test)] { latest.insert(key, value); }
+            #[cfg(test)] let unused = guard();
+            match input {
+                #[cfg(test)] None => guard(),
+                Some(_) => allowed(),
+                None => return,
+            }
+        }
+    ",
+    );
+    let route = body(&file, "route").expect("one production route");
+    assert!(has_call(route, "allowed"));
+    assert!(!has_call(route, "guard") && !has_call(route, "insert"));
 }

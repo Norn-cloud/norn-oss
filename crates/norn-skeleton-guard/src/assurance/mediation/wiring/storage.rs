@@ -1,22 +1,53 @@
-use super::{Calls, SomeBinding, body, call_name, fail, is_ident, parse};
+use super::{SomeBinding, body, call_name, fail, is_ident, parse};
 use crate::Violation;
 use std::path::Path;
 use syn::visit::{self, Visit};
 
 struct ReturnedCall {
-    wanted: &'static str,
     found: bool,
+}
+
+fn is_legacy_sparse_call(expr: &syn::Expr) -> bool {
+    let syn::Expr::Call(call) = expr else {
+        return false;
+    };
+    let expected = [
+        "commit_seq",
+        "adopted_through",
+        "current_seq",
+        "has_marking_slots",
+    ];
+    matches!(call.func.as_ref(), syn::Expr::Path(path)
+        if path.path.segments.iter().map(|s| &s.ident).eq(["crate", "marking_evidence", "legacy_sparse_allowed"]))
+        && call.args.len() == expected.len()
+        && call
+            .args
+            .iter()
+            .zip(expected)
+            .all(|(value, name)| is_ident(value, name))
+}
+
+fn is_positive_admission(expr: &syn::Expr) -> bool {
+    let syn::Expr::Binary(admission) = expr else {
+        return false;
+    };
+    if !matches!(admission.op, syn::BinOp::And(_)) {
+        return false;
+    }
+    let identity = matches!(admission.left.as_ref(), syn::Expr::Binary(check)
+        if matches!(check.op, syn::BinOp::Eq(_))
+            && is_ident(check.left.as_ref(), "stored_type")
+            && is_ident(check.right.as_ref(), "object_type"));
+    identity && is_legacy_sparse_call(admission.right.as_ref())
 }
 
 impl<'ast> Visit<'ast> for ReturnedCall {
     fn visit_expr_return(&mut self, node: &'ast syn::ExprReturn) {
-        if node.expr.as_ref().is_some_and(|expr| {
-            let mut calls = Calls {
-                wanted: self.wanted,
-                found: 0,
-            };
-            calls.visit_expr(expr);
-            calls.found > 0
+        if node.expr.as_deref().is_some_and(|expr| {
+            matches!(expr, syn::Expr::Call(ok)
+                if call_name(ok).as_deref() == Some("Ok")
+                    && ok.args.len() == 1
+                    && ok.args.first().is_some_and(is_positive_admission))
         }) {
             self.found = true;
         }
@@ -56,26 +87,46 @@ impl<'ast> Visit<'ast> for SnapshotBinding {
     }
 }
 
-struct DecoderBinding {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for DecoderBinding {
-    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        self.found |= call.method == "decode_marking_slots_with_occurrence"
+fn decoder_uses_snapshot(expr: &syn::Expr) -> bool {
+    matches!(expr, syn::Expr::MethodCall(call)
+        if call.method == "decode_marking_slots_with_occurrence"
             && is_ident(call.receiver.as_ref(), "self")
             && call.args.len() == 3
-            && call
-                .args
-                .first()
-                .is_some_and(|arg| is_ident(arg, "object_type"))
-            && call
-                .args
-                .iter()
-                .nth(1)
-                .is_some_and(|arg| is_ident(arg, "snapshot"));
-        visit::visit_expr_method_call(self, call);
+            && call.args.first().is_some_and(|arg| is_ident(arg, "object_type"))
+            && call.args.iter().nth(1).is_some_and(|arg| is_ident(arg, "snapshot")))
+}
+
+fn direct_read_returns_snapshot_decoder(block: &syn::Block) -> bool {
+    let Some(syn::Stmt::Expr(syn::Expr::MethodCall(read), None)) = block.stmts.last() else {
+        return false;
+    };
+    if read.method != "read_snapshot" || read.args.len() != 1 {
+        return false;
     }
+    let Some(syn::Expr::Closure(closure)) = read.args.first() else {
+        return false;
+    };
+    let syn::Expr::Block(closure_block) = closure.body.as_ref() else {
+        return false;
+    };
+    matches!(closure_block.block.stmts.last(), Some(syn::Stmt::Expr(expr, None))
+        if decoder_uses_snapshot(expr))
+}
+
+fn batch_returns_snapshot_decoder(block: &syn::Block) -> bool {
+    let Some(syn::Stmt::Expr(syn::Expr::Call(ok), None)) = block.stmts.last() else {
+        return false;
+    };
+    if call_name(ok).as_deref() != Some("Ok") || ok.args.len() != 1 {
+        return false;
+    }
+    let Some(syn::Expr::MethodCall(map)) = ok.args.first() else {
+        return false;
+    };
+    map.method == "map"
+        && map.args.len() == 1
+        && matches!(map.receiver.as_ref(), syn::Expr::Try(try_expr)
+            if decoder_uses_snapshot(try_expr.expr.as_ref()))
 }
 
 fn returns_none(block: &syn::Block) -> bool {
@@ -170,35 +221,27 @@ fn returns_complete_snapshot(function: &syn::Block) -> bool {
         return false;
     };
     returned.method == "then_some"
+        && returned.args.len() == 1
+        && matches!(returned.args.first(), Some(syn::Expr::Tuple(pair))
+            if pair.elems.len() == 2 && pair.elems.first().is_some_and(|v| is_ident(v, "result"))
+                && pair.elems.last().is_some_and(|v| is_ident(v, "occ")))
         && matches!(returned.receiver.as_ref(), syn::Expr::MethodCall(check)
-            if check.method == "is_complete" && is_ident(check.receiver.as_ref(), "snapshot"))
+            if check.method == "is_complete" && check.args.is_empty() && is_ident(check.receiver.as_ref(), "snapshot"))
 }
 
-struct SnapshotConsumption {
-    slot_refused: bool,
-    advances_checked_value: bool,
-    returns_only_complete: bool,
-}
-
-impl<'ast> Visit<'ast> for SnapshotConsumption {
-    fn visit_expr_for_loop(&mut self, loop_expr: &'ast syn::ExprForLoop) {
-        let mut next_is_checked = false;
-        let mut snapshot_advances = false;
-        for statement in &loop_expr.body.stmts {
-            match statement {
-                syn::Stmt::Local(local) => next_is_checked |= binds_next_snapshot(local),
-                syn::Stmt::Expr(expression, _)
-                    if next_is_checked && assigns_next_snapshot(expression) =>
-                {
-                    snapshot_advances = true;
-                }
-                syn::Stmt::Item(_) | syn::Stmt::Macro(_) | syn::Stmt::Expr(_, _) => {}
-            }
-        }
-        self.slot_refused |= next_is_checked;
-        self.advances_checked_value |= next_is_checked && snapshot_advances;
-        visit::visit_expr_for_loop(self, loop_expr);
-    }
+fn consumes_snapshot(block: &syn::Block) -> bool {
+    returns_complete_snapshot(block)
+        && block.stmts.iter().any(|statement| {
+            let syn::Stmt::Expr(syn::Expr::ForLoop(iteration), _) = statement else {
+                return false;
+            };
+            matches!(iteration.pat.as_ref(), syn::Pat::Ident(p) if p.ident == "row")
+                && is_ident(&iteration.expr, "rows")
+                && iteration.body.stmts.windows(2).any(|pair| {
+                    matches!(pair, [syn::Stmt::Local(local), syn::Stmt::Expr(update, Some(_))]
+                    if binds_next_snapshot(local) && assigns_next_snapshot(update))
+                })
+        })
 }
 
 fn check_snapshot_flow(
@@ -211,12 +254,12 @@ fn check_snapshot_flow(
         parameters: ["v_sql", "marked_v", "expected_slots"],
         found: false,
     };
-    let mut decoder = DecoderBinding { found: false };
+    let mut returns_decoded = false;
     if let Some(function) = body(direct, name) {
         binding.visit_block(function);
-        decoder.visit_block(function);
+        returns_decoded = direct_read_returns_snapshot_decoder(function);
     }
-    if !binding.found || !decoder.found {
+    if !binding.found || !returns_decoded {
         fail(
             findings,
             name,
@@ -228,31 +271,19 @@ fn check_snapshot_flow(
         parameters: ["version", "marked_version", "expected_slots"],
         found: false,
     };
-    let mut decoder = DecoderBinding { found: false };
+    let mut returns_decoded = false;
     if let Some(function) = body(&batch, "decode_current_marking_group") {
         binding.visit_block(function);
-        decoder.visit_block(function);
+        returns_decoded = batch_returns_snapshot_decoder(function);
     }
-    if !binding.found || !decoder.found {
+    if !binding.found || !returns_decoded {
         fail(
             findings,
             "batched marking read",
             "the current row version and slot count must be bound to the shared decoder",
         );
     }
-    let mut consumption = SnapshotConsumption {
-        slot_refused: false,
-        advances_checked_value: false,
-        returns_only_complete: false,
-    };
-    if let Some(function) = body(direct, "decode_marking_slots_with_occurrence") {
-        consumption.visit_block(function);
-        consumption.returns_only_complete = returns_complete_snapshot(function);
-    }
-    if !consumption.slot_refused
-        || !consumption.advances_checked_value
-        || !consumption.returns_only_complete
-    {
+    if !body(direct, "decode_marking_slots_with_occurrence").is_some_and(consumes_snapshot) {
         fail(
             findings,
             "marking slot decoder",
@@ -265,10 +296,7 @@ fn check_snapshot_flow(
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
     let objects = parse(root, "crates/norn-cell/src/read/objects.rs")?;
     check_snapshot_flow(root, &objects, findings)?;
-    let mut returned = ReturnedCall {
-        wanted: "legacy_sparse_allowed",
-        found: false,
-    };
+    let mut returned = ReturnedCall { found: false };
     if let Some(legacy) = body(&objects, "unmarked_fact_exists") {
         returned.visit_block(legacy);
     }
@@ -285,35 +313,26 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::super::parsed;
-    use super::{
-        ReturnedCall, SnapshotBinding, SnapshotConsumption, Visit, body, returns_complete_snapshot,
-    };
+    use super::{ReturnedCall, SnapshotBinding, Visit, body, consumes_snapshot};
 
     #[test]
     fn persisted_evidence_must_flow_to_the_admission_return() {
-        let admitted = parsed(
-            "fn f() { return Ok(crate::marking_evidence::legacy_sparse_allowed(seq, cutoff, now, slots)); }",
-        );
-        let mut returned = ReturnedCall {
-            wanted: "legacy_sparse_allowed",
-            found: false,
+        let admits = |body_text: &str| {
+            let file = parsed(&format!("fn f() {{ {body_text} }}"));
+            let mut returned = ReturnedCall { found: false };
+            returned.visit_block(body(&file, "f").expect("fixture"));
+            returned.found
         };
-        if let Some(body) = body(&admitted, "f") {
-            returned.visit_block(body);
-        }
-        assert!(returned.found);
-        let discarded = parsed(
-            "fn f() { let _ = crate::marking_evidence::legacy_sparse_allowed(seq, cutoff, now, slots); return Ok(true); }",
-        );
-        let mut returned = ReturnedCall {
-            wanted: "legacy_sparse_allowed",
-            found: false,
-        };
-        if let Some(body) = body(&discarded, "f") {
-            returned.visit_block(body);
-        }
-        assert!(!returned.found);
+        let check = "crate::marking_evidence::legacy_sparse_allowed(commit_seq, adopted_through, current_seq, has_marking_slots)";
+        let accepted = format!("return Ok(stored_type == object_type && {check});");
+        assert!(admits(&accepted));
+        assert!(!admits(&accepted.replace("&& crate", "&& !crate")));
+        assert!(!admits(&accepted.replace("adopted_through", "current_seq")));
+        assert!(!admits(&accepted.replace("has_marking_slots", "false")));
+        assert!(!admits(&format!("return Ok({check});")));
+        assert!(!admits(&format!("let _ = {check}; return Ok(true);")));
     }
+
     #[test]
     fn direct_and_batch_reads_bind_snapshot_and_decode_through_it() {
         let objects = parsed(include_str!(
@@ -323,12 +342,17 @@ mod tests {
             parameters: ["v_sql", "marked_v", "expected_slots"],
             found: false,
         };
-        let mut decoder = super::DecoderBinding { found: false };
         if let Some(function) = body(&objects, "effective_and_occurrence_markings") {
             direct.visit_block(function);
-            decoder.visit_block(function);
+            assert!(super::direct_read_returns_snapshot_decoder(function));
         }
-        assert!(direct.found && decoder.found);
+        let bypassed_direct = parsed(
+            "fn f() { self.conn.read_snapshot(|| { self.decode_marking_slots_with_occurrence(object_type, snapshot, rows); Ok(None) }) }",
+        );
+        assert!(!super::direct_read_returns_snapshot_decoder(
+            body(&bypassed_direct, "f").unwrap()
+        ));
+        assert!(direct.found);
         let batch = parsed(include_str!(
             "../../../../../../crates/norn-cell/src/read/markings_batch.rs"
         ));
@@ -336,72 +360,52 @@ mod tests {
             parameters: ["version", "marked_version", "expected_slots"],
             found: false,
         };
-        let mut decoder = super::DecoderBinding { found: false };
         if let Some(function) = body(&batch, "decode_current_marking_group") {
             binding.visit_block(function);
-            decoder.visit_block(function);
+            assert!(super::batch_returns_snapshot_decoder(function));
         }
-        assert!(binding.found && decoder.found);
-        let mut consumption = SnapshotConsumption {
-            slot_refused: false,
-            advances_checked_value: false,
-            returns_only_complete: false,
+        let bypassed_batch = parsed(
+            "fn f() { self.decode_marking_slots_with_occurrence(object_type, snapshot, rows); Ok(Some(properties)) }",
+        );
+        assert!(!super::batch_returns_snapshot_decoder(
+            body(&bypassed_batch, "f").unwrap()
+        ));
+        assert!(binding.found);
+    }
+
+    #[test]
+    fn decoder_must_advance_the_snapshot_with_each_real_row_and_return_its_result() {
+        let source = include_str!("../../../../../../crates/norn-cell/src/read/objects.rs");
+        let accepted = |text: &str| {
+            let code = parsed(text);
+            body(&code, "decode_marking_slots_with_occurrence").is_some_and(consumes_snapshot)
         };
-        if let Some(function) = body(&objects, "decode_marking_slots_with_occurrence") {
-            consumption.visit_block(function);
-        }
-        assert!(
-            consumption.slot_refused
-                && consumption.advances_checked_value
-                && consumption.returns_only_complete
-        );
-        {
-            let decoder = parsed(include_str!(
-                "../../../../../../crates/norn-cell/src/read/objects.rs"
-            ));
-            let mut observed = SnapshotConsumption {
-                slot_refused: false,
-                advances_checked_value: false,
-                returns_only_complete: false,
-            };
-            if let Some(function) = body(&decoder, "decode_marking_slots_with_occurrence") {
-                observed.visit_block(function);
-                observed.returns_only_complete = returns_complete_snapshot(function);
-            }
-            assert!(
-                observed.slot_refused
-                    && observed.advances_checked_value
-                    && observed.returns_only_complete
-            );
-        }
-        let invalid_version = parsed(
-            "fn f() { for row in rows { let Some(next) = snapshot.accept_slot(row.get::<i64>(0)?, true) else { return Ok(None); }; snapshot = next; } Ok(snapshot.is_complete().then_some((result, occ))) }",
-        );
-        let constant_nonempty = parsed(
-            "fn f() { for row in rows { let Some(next) = snapshot.accept_slot(row.get::<i64>(1)?, true) else { return Ok(None); }; snapshot = next; } Ok(snapshot.is_complete().then_some((result, occ))) }",
-        );
-        let discarded_completeness =
-            parsed("fn f() { snapshot.is_complete(); Ok(Some((result, occ))) }");
-        for (source, want_slot, want_return) in [
-            (&invalid_version, false, true),
-            (&constant_nonempty, false, true),
-            (&discarded_completeness, false, false),
+        assert!(accepted(source));
+        for (from, to) in [
+            (
+                "row.get::<i64>(1)?, !markings.is_empty()",
+                "row.get::<i64>(0)?, !markings.is_empty()",
+            ),
+            ("!markings.is_empty()) else", "true) else"),
+            (
+                "for row in rows {\n            let property",
+                "for row in earlier {\n            let property",
+            ),
+            ("snapshot = next;", "let _ = next;"),
+            (
+                "snapshot.is_complete().then_some((result, occ))",
+                "Some((result, occ))",
+            ),
+            ("then_some((result, occ))", "then_some((other, occ))"),
         ] {
-            let mut observed = SnapshotConsumption {
-                slot_refused: false,
-                advances_checked_value: false,
-                returns_only_complete: false,
-            };
-            if let Some(function) = body(source, "f") {
-                observed.visit_block(function);
-                observed.returns_only_complete = returns_complete_snapshot(function);
-            }
-            assert_eq!(
-                observed.slot_refused && observed.advances_checked_value,
-                want_slot
-            );
-            assert_eq!(observed.returns_only_complete, want_return);
+            let fault = source.replace(from, to);
+            assert_ne!(fault, source, "{from}");
+            assert!(!accepted(&fault), "{from}");
         }
+    }
+
+    #[test]
+    fn a_binding_alone_cannot_validate_another_snapshot() {
         let bypass = parsed(
             "impl Reader { fn f(&self) { let Some(snapshot) = Snapshot::bind_snapshot(v_sql, marked_v, expected_slots) else { return; }; self.decode_marking_slots_with_occurrence(object_type, other_snapshot, rows); } }",
         );
@@ -409,12 +413,10 @@ mod tests {
             parameters: ["v_sql", "marked_v", "expected_slots"],
             found: false,
         };
-        let mut decoder = super::DecoderBinding { found: false };
         if let Some(function) = body(&bypass, "f") {
             binding.visit_block(function);
-            decoder.visit_block(function);
+            assert!(!super::direct_read_returns_snapshot_decoder(function));
         }
         assert!(binding.found);
-        assert!(!decoder.found);
     }
 }
