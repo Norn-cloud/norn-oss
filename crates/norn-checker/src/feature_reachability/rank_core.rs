@@ -24,7 +24,7 @@ verus! {
     }
 
     closed spec fn edge_count(
-        edges: Seq<(usize, usize)>, source: usize, target: usize,
+        edges: Seq<(usize, usize)>, source: int, target: int,
     ) -> nat
         decreases edges.len(),
     {
@@ -40,7 +40,7 @@ verus! {
         }
     }
 
-    closed spec fn predecessor_count(predecessors: Seq<usize>, source: usize) -> nat
+    closed spec fn predecessor_count(predecessors: Seq<usize>, source: int) -> nat
         decreases predecessors.len(),
     {
         if predecessors.len() == 0 {
@@ -63,13 +63,13 @@ verus! {
                     (targets[target].predecessors@[predecessor] as int) < nodes.len())
             && (forall |source: int, target: int|
                 0 <= source && source < nodes.len() && 0 <= target && target < nodes.len() ==>
-                    predecessor_count(targets[target].predecessors@, source as usize)
-                        == edge_count(edges, source as usize, target as usize))
+                    #[trigger] predecessor_count(targets[target].predecessors@, source)
+                        == edge_count(edges, source, target))
     }
 
     #[verifier::verify]
     proof fn edge_count_push(
-        edges: Seq<(usize, usize)>, source: usize, target: usize,
+        edges: Seq<(usize, usize)>, source: int, target: int,
         edge_source: usize, edge_target: usize,
     )
         ensures edge_count(edges.push((edge_source, edge_target)), source, target)
@@ -84,7 +84,7 @@ verus! {
 
     #[verifier::verify]
     proof fn predecessor_count_push(
-        predecessors: Seq<usize>, source: usize, new_source: usize,
+        predecessors: Seq<usize>, source: int, new_source: usize,
     )
         ensures predecessor_count(predecessors.push(new_source), source)
             == predecessor_count(predecessors, source)
@@ -144,17 +144,17 @@ verus! {
                 },
         ensures forall |source: int, target: int|
             0 <= source && source < targets.len() && 0 <= target && target < targets.len() ==>
-                predecessor_count(targets[target].predecessors@, source as usize)
-                    == predecessor_count(old_targets[target].predecessors@, source as usize)
+                #[trigger] predecessor_count(targets[target].predecessors@, source)
+                    == predecessor_count(old_targets[target].predecessors@, source)
                         + if source == source_id as int && target == target_id as int { 1nat } else { 0nat },
     {
         assert forall |source: int, target: int|
             0 <= source && source < targets.len() && 0 <= target && target < targets.len()
-            implies predecessor_count(targets[target].predecessors@, source as usize)
-                == predecessor_count(old_targets[target].predecessors@, source as usize)
+            implies #[trigger] predecessor_count(targets[target].predecessors@, source)
+                == predecessor_count(old_targets[target].predecessors@, source)
                     + if source == source_id as int && target == target_id as int { 1nat } else { 0nat } by {
             if target == target_id as int {
-                predecessor_count_push(old_targets[target].predecessors@, source as usize, source_id);
+                predecessor_count_push(old_targets[target].predecessors@, source, source_id);
             }
         }
     }
@@ -412,8 +412,8 @@ pub(crate) fn build_rank_targets(
     proof! {
         assert forall |source: int, target: int|
             0 <= source && source < nodes@.len() && 0 <= target && target < nodes@.len()
-            implies predecessor_count(targets@[target].predecessors@, source as usize)
-                == edge_count(edges@.subrange(0, 0), source as usize, target as usize) by {
+            implies #[trigger] predecessor_count(targets@[target].predecessors@, source)
+                == edge_count(edges@.subrange(0, 0), source, target) by {
             assert(targets@[target].predecessors@.len() == 0);
             assert(edges@.subrange(0, 0).len() == 0);
         }
@@ -433,8 +433,8 @@ pub(crate) fn build_rank_targets(
                     (targets@[target].predecessors@[predecessor] as int) < nodes@.len(),
             forall |source: int, target: int|
                 0 <= source && source < nodes@.len() && 0 <= target && target < nodes@.len() ==>
-                    predecessor_count(targets@[target].predecessors@, source as usize)
-                        == edge_count(edges@.subrange(0, edge_index as int), source as usize, target as usize),
+                    #[trigger] predecessor_count(targets@[target].predecessors@, source)
+                        == edge_count(edges@.subrange(0, edge_index as int), source, target),
         decreases edges.len() - edge_index,
     ))]
     while edge_index < edges.len() {
@@ -475,12 +475,12 @@ pub(crate) fn build_rank_targets(
             assert forall |source_index: int, target_index: int|
                 0 <= source_index && source_index < nodes@.len()
                     && 0 <= target_index && target_index < nodes@.len()
-                implies predecessor_count(targets@[target_index].predecessors@, source_index as usize)
-                    == edge_count(edges@.subrange(0, edge_index as int + 1), source_index as usize, target_index as usize) by {
+                implies #[trigger] predecessor_count(targets@[target_index].predecessors@, source_index)
+                    == edge_count(edges@.subrange(0, edge_index as int + 1), source_index, target_index) by {
                 edge_count_push(
                     prefix,
-                    source_index as usize,
-                    target_index as usize,
+                    source_index,
+                    target_index,
                     source_id,
                     target_id,
                 );
