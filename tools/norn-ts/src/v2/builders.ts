@@ -117,6 +117,7 @@ export const E = {
   isSome: <V>(value: Expr<V | null>): Native<boolean> => expr("isSome", value),
   orElse: <V>(value: Expr<V | null>, fallback: Operand<V>): Native<V> => expr("orElse", value, fallback),
   len: (value: Expr<string | ReadonlyArray<unknown>>): Native<number> => expr("len", value),
+  trim: (value: Expr<string>): Native<string> => expr("trim", value),
   if: <V>(cond: Operand<boolean>, then: Operand<V>, otherwise: Operand<V>): Native<V> => expr("if", cond, then, otherwise),
   dateAddMonths: (date: Operand<CalendarDate>, months: Operand<number>, mode: "clamp" | "reject"): Native<CalendarDate> =>
     expr("dateAddMonths", date, months, mode),

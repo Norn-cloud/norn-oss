@@ -1,9 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 
-use super::fs_io::{
-    InvocationBudget, PinnedSourceTarget, TrustedDir, display_posix_path,
-    find_norn_app_root_from_dir, open_source_target_pinned,
-};
+use super::fs_io::{InvocationBudget, PinnedSourceTarget, TrustedDir, display_posix_path};
 use super::{
     AuthoringFailure, CompileArgs, CompileDirOptions, compile_directory_pinned,
     compile_single_file_pinned, read_norn_manifest_from_dir, read_norn_scope_from_dir,
@@ -24,21 +21,8 @@ pub(super) fn compile_with_budget(
     boundary_root: Option<&Path>,
     budget: &mut InvocationBudget,
 ) -> Result<String, AuthoringFailure> {
-    let target = open_source_target_pinned(&args.path).map_err(AuthoringFailure::Io)?;
-    let start_dir = match &target {
-        PinnedSourceTarget::Directory(dir) => dir,
-        PinnedSourceTarget::File { parent_dir, .. } => parent_dir,
-    };
-    let needs_scope = args.scope.org.is_none() && args.scope.env.is_none();
-    let app_root = if needs_scope {
-        find_norn_app_root_from_dir(start_dir, boundary_root).map_err(AuthoringFailure::Io)?
-    } else if start_dir.display_path().is_absolute() {
-        find_norn_app_root_from_dir(start_dir, boundary_root)
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
+    let (target, app_root) = super::project::check_target(Some(&args.path), boundary_root, budget)?;
+    let start_dir = super::project::start_dir(&target);
     let root_dir = app_root
         .as_ref()
         .map_or(start_dir, |matched| matched.as_dir(start_dir));

@@ -84,6 +84,7 @@ pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteE
 pub struct Router {
     client: Client,
     allowed_origins: Vec<String>,
+    git_hosting_enabled: bool,
 }
 
 impl fmt::Debug for Router {
@@ -96,9 +97,20 @@ impl Router {
     #[must_use]
     #[doc = "`pub const fn new(client: Client, allowed_origins: Vec<String>) -> Self`"]
     pub const fn new(client: Client, allowed_origins: Vec<String>) -> Self {
+        Self::new_with_git_hosting(client, allowed_origins, false)
+    }
+
+    #[must_use]
+    #[doc = "`pub const fn new_with_git_hosting(client: Client, allowed_origins: Vec<String>, enabled: bool) -> Self`"]
+    pub const fn new_with_git_hosting(
+        client: Client,
+        allowed_origins: Vec<String>,
+        enabled: bool,
+    ) -> Self {
         Self {
             client,
             allowed_origins,
+            git_hosting_enabled: enabled,
         }
     }
 
@@ -137,10 +149,17 @@ impl Router {
     }
 
     async fn dispatch(&self, request: Request) -> Response {
+        let path = request.uri().path().to_owned();
+        if !self.git_hosting_enabled && path.split('/').nth(1) == Some("git") {
+            return json_refusal(
+                StatusCode::NOT_FOUND,
+                "route.not_found",
+                "the requested route is unavailable",
+            );
+        }
         if request.method() == Method::OPTIONS {
             return StatusCode::NO_CONTENT.into_response();
         }
-        let path = request.uri().path().to_owned();
         if norn_api::route_table::is_public_health(request.method().as_str(), &path) {
             return (StatusCode::OK, "ok").into_response();
         }
@@ -160,16 +179,7 @@ impl Router {
         }
         let (parts, body) = request.into_parts();
         let has_body = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
-        let reserve_bytes = if has_body {
-            parts
-                .headers
-                .get(http::header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse::<usize>().ok())
-                .map_or(limit, |declared| declared.min(limit).max(1))
-        } else {
-            1
-        };
+        let reserve_bytes = ingress_reservation(has_body, &parts.headers, limit);
         let Some(_ingress_permit) = global_ingress_budget().try_acquire(reserve_bytes) else {
             return json_refusal(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -233,6 +243,17 @@ impl Router {
         *response.headers_mut() = out;
         response
     }
+}
+
+fn ingress_reservation(has_body: bool, headers: &HeaderMap, limit: usize) -> usize {
+    if !has_body {
+        return 1;
+    }
+    headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        .map_or(limit, |declared| declared.min(limit).max(1))
 }
 
 fn resolve_actor_dispatch(

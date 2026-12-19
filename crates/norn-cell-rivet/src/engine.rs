@@ -7,6 +7,7 @@ use rivetkit::{BindParam, ColumnValue, SqliteDb, SqliteTransaction};
 use tokio::runtime::Handle;
 
 const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(120);
+const SQLITE_CONSTRAINT_UNIQUE_CODE: i32 = 2067;
 
 #[doc = "`pub const PLATFORM_TABLE_GLOBS: &[&str]`"]
 pub const PLATFORM_TABLE_GLOBS: &[&str] = &["_rivet*", "__rivet*", "_norn_host_*"];
@@ -49,9 +50,7 @@ impl RivetEngine {
     }
 
     fn block<T>(&self, future: impl Future<Output = anyhow::Result<T>>) -> Result<T, CellError> {
-        self.runtime
-            .block_on(future)
-            .map_err(|error| CellError::Engine(format!("Rivet SQLite: {error:#}")))
+        self.runtime.block_on(future).map_err(sqlite_error)
     }
 
     fn run(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
@@ -256,5 +255,16 @@ impl SqlEngine for RivetEngine {
             return Err(CellError::Engine(format!("Rivet SQLite: {error:#}")).into());
         }
         Ok(value)
+    }
+}
+
+fn sqlite_error(error: anyhow::Error) -> CellError {
+    if error
+        .downcast_ref::<sqlite_embedded::query::SqliteStatementError>()
+        .is_some_and(|statement| statement.code == SQLITE_CONSTRAINT_UNIQUE_CODE)
+    {
+        CellError::UniqueConflict
+    } else {
+        CellError::Engine(format!("Rivet SQLite: {error:#}"))
     }
 }

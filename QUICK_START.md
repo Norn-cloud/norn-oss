@@ -1,3 +1,22 @@
+# Run an app with the installed CLI
+
+From this checkout, try an editable project with a purchase request and independent approval.
+
+```sh
+(
+  set -e
+  cd fixtures/examples/purchase-requests
+  norn version --json
+  norn fmt --check .
+  norn check --source . --foundation --strict-anchoring --forbid-structural-duplicates
+  norn test --source . --foundation tests
+)
+```
+
+The example records a supplier, rejects a currency mismatch, allows only the requester to submit, denies self-approval and accepts an independent manager. The ERPNext snapshot is reference input. The scenario makes no network calls.
+
+With project-aware releases, `norn check` also works from subdirectories. See the [authoring handbook](docs/authoring/agent-handbook.md) for what it checks and [editable packs](packs/README.md) for installation. Changing a model in an installed runtime needs no application build or CI pipeline.
+
 # Install
 
 Nothing is on npm, PyPI or crates.io yet. Install the Rust `norn` CLI from a
@@ -24,6 +43,7 @@ Use the Rust toolchain pinned by the repository and build the native CLI:
 ```sh
 git clone https://github.com/Norn-cloud/norn-oss && cd norn-oss
 cargo build --locked --release -p norn-cli
+export PATH="${CARGO_TARGET_DIR:-$PWD/target}/release:$PATH"
 ```
 
 The binary is at `target/release/norn` (or under `CARGO_TARGET_DIR`). You can
@@ -55,7 +75,7 @@ The archive is Linux x86-64; other platforms can build from source.
 Native `norn` compiles and checks `@norn/authoring/v2` (typed Core / `norn-core/1`: `RuleIR v3`, `ActionContract v2`, `EntityIR v2`) in-process without running user code:
 
 ```sh
-NORN="${CARGO_TARGET_DIR:-target}/release/norn"
+NORN="${NORN:-norn}"
 "$NORN" check --source fixtures/authoring_v2/commerce/commerce.ts --org example --env local --foundation
 "$NORN" compile fixtures/authoring_v2/commerce/commerce.ts --org example --env local --out /tmp/commerce.json --client-out /tmp/commerce.client.ts
 ```

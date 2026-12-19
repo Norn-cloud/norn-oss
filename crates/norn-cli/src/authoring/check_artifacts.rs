@@ -163,6 +163,9 @@ fn check_artifacts(
             project = cwd_opts;
         }
     }
+    if let Some(root) = project.app_root.as_deref() {
+        super::project::check_layout(root, &mut budget)?;
+    }
     let foundation = project.foundation.is_enabled();
     let strict_anchoring = project.anchoring.is_strict();
     let has_manifest_base_packs = !project.base_packs.is_empty();

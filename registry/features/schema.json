@@ -43,11 +43,11 @@
     },
     "surfaceKey": {
       "type": "string",
-      "pattern": "^(http:(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE) /[^\\s]+|cli:norn(-ts)? [a-z0-9-]+( [a-z0-9-]+)*|ir:[A-Za-z][A-Za-z0-9_-]*|studio:/[^\\s]*|gate:[a-z0-9][a-z0-9-]*)$"
+      "pattern": "^(http:(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /[^\\s]+|cli:norn(-ts)? [a-z0-9-]+( [a-z0-9-]+)*|ir:[A-Za-z][A-Za-z0-9_-]*|studio:/[^\\s]*|gate:[a-z0-9][a-z0-9-]*)$"
     },
     "invariantRef": {
       "type": "string",
-      "pattern": "^([a-z0-9][a-z0-9-]*|(theorem|checker|law):[A-Za-z0-9_.][A-Za-z0-9_./-]*(::[A-Za-z0-9_.:-]+|#[A-Za-z0-9_.-]+)?)$"
+      "pattern": "^(law:[a-z0-9][a-z0-9-]*|checker:crates/[a-z0-9_-]+/src/[A-Za-z0-9_/-]+[.]rs|theorem:crates/[a-z0-9_-]+/src/[A-Za-z0-9_/-]+[.]rs#[A-Za-z_][A-Za-z0-9_]*|model:[A-Za-z0-9_/-]+[.](spock|mjs))$"
     },
     "feature": {
       "type": "object",
@@ -78,6 +78,10 @@
         },
         "status": {
           "enum": ["implemented", "partial", "planned"]
+        },
+        "evidenceScope": {
+          "description": "Specific claim exercised by the referenced proof or model and its limits.",
+          "$ref": "#/$defs/text"
         },
         "evidenceTier": {
           "enum": [

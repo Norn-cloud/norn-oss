@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::BindingMode;
-use norn_ir::v2::core::{BinOp, CoreProgram, Let, Literal, Op, UnOp};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::{LifecycleEnding, LifecycleOutcome};
 use serde_json::{Value, json};
@@ -133,10 +133,7 @@ pub(super) fn validate_object(object: &ObjectDecl, actions: &[&ActionDecl]) -> R
     let Some(lifecycle) = object.lifecycle.as_ref() else {
         return Ok(());
     };
-    if lifecycle.endings.is_empty() {
-        return Ok(());
-    }
-    let derived = derive(object, lifecycle, actions);
+    let derived = derive(object, lifecycle, actions)?;
     validate_endings(object, lifecycle, &derived)
 }
 
@@ -145,7 +142,7 @@ pub(super) fn lower_json(
     lifecycle: &LifecycleDecl,
     actions: &[&ActionDecl],
 ) -> Result<Value, String> {
-    let derived = derive(object, lifecycle, actions);
+    let derived = derive(object, lifecycle, actions)?;
     validate_endings(object, lifecycle, &derived)?;
     let transitions: Vec<Value> = derived
         .transitions
@@ -171,7 +168,7 @@ fn derive(
     object: &ObjectDecl,
     lifecycle: &LifecycleDecl,
     actions: &[&ActionDecl],
-) -> DerivedLifecycle {
+) -> Result<DerivedLifecycle, String> {
     let mut transitions: BTreeMap<String, (Vec<String>, String)> = BTreeMap::new();
     for action in actions {
         let produced: BTreeSet<&str> = action
@@ -183,36 +180,46 @@ fn derive(
             .collect();
         for write in &action.writes {
             let born = BTreeSet::contains(&produced, write.binding.as_str());
-            let Some(to) =
-                (!born && write.object_type == object.name && write.property.0 == STATUS)
-                    .then(|| constant_enum(&write.rule.program))
-                    .flatten()
-            else {
+            if born || write.object_type != object.name || write.property.0 != STATUS {
+                continue;
+            }
+            let id = local_name(&action.contract.action_id);
+            let mut work = MAX_GUARD_LETS;
+            let target = destination(
+                &write.rule.program.body,
+                &write.binding,
+                &lifecycle.states,
+                &mut Vec::new(),
+                &mut work,
+            )
+                .map_err(|detail| format!(
+                    "lifecycle of {}: action {id:?} writes {}.status with {detail}. Use a single declared destination per action and object type",
+                    object.name.0, write.binding
+                ))?;
+            let Some(Destination { to, origins }) = target else {
                 continue;
             };
-            let from = if lifecycle.endings.is_empty() {
-                action
-                    .preconditions
-                    .iter()
-                    .find_map(|guard| required_states(&guard.rule.program, &write.binding))
-            } else {
-                admitted_from_states(
-                    &action.preconditions,
-                    &write.binding,
-                    &lifecycle.states,
-                    &to,
-                )
+            let mut from =
+                admitted_from_states(&action.preconditions, &write.binding, &lifecycle.states, to)
+                    .unwrap_or_else(|| {
+                        lifecycle
+                            .states
+                            .iter()
+                            .filter(|state| **state != to)
+                            .cloned()
+                            .collect()
+                    });
+            from.retain(|state| origins.contains(state.as_str()));
+            if from.is_empty() {
+                continue;
             }
-            .unwrap_or_else(|| {
-                lifecycle
-                    .states
-                    .iter()
-                    .filter(|state| **state != to)
-                    .cloned()
-                    .collect()
-            });
-            let id = local_name(&action.contract.action_id).to_owned();
-            transitions.entry(id).or_insert((from, to));
+            insert_transition(
+                &mut transitions,
+                id.to_owned(),
+                &write.binding,
+                from,
+                to.to_owned(),
+            )?;
         }
     }
     let sources: BTreeSet<String> = transitions
@@ -225,11 +232,30 @@ fn derive(
         .filter(|state| !BTreeSet::contains(&sources, *state))
         .map(str::to_owned)
         .collect();
-    DerivedLifecycle {
+    Ok(DerivedLifecycle {
         transitions,
         sources,
         terminal,
+    })
+}
+
+fn insert_transition(
+    transitions: &mut BTreeMap<String, (Vec<String>, String)>,
+    id: String,
+    binding: &str,
+    from: Vec<String>,
+    to: String,
+) -> Result<(), String> {
+    if let Some((existing_from, existing_to)) = transitions.get(&id) {
+        if existing_to != &to || existing_from != &from {
+            return Err(format!(
+                "action {id:?} has different lifecycle destinations or source states for binding {binding:?}. Each action needs one transition per object type. Keep atomic changes together and model distinct effects as data"
+            ));
+        }
+        return Ok(());
     }
+    transitions.insert(id, (from, to));
+    Ok(())
 }
 
 fn validate_endings(
@@ -313,45 +339,83 @@ const fn outcome_name(outcome: LifecycleOutcome) -> &'static str {
     }
 }
 
-fn constant_enum(core: &CoreProgram) -> Option<String> {
-    let result = core.body.lets.iter().find(|op| op.id == core.body.result)?;
-    enum_constant(Some(&result.op))
+struct Destination<'a> {
+    to: &'a str,
+    origins: BTreeSet<&'a str>,
 }
 
-fn enum_constant(op: Option<&Op>) -> Option<String> {
-    if let Some(Op::Const {
-        value: Literal::Enum(state),
-    }) = op
-    {
-        Some(state.clone())
-    } else {
-        None
+fn destination<'a>(
+    block: &'a Block,
+    binding: &str,
+    states: &'a [String],
+    parents: &mut Vec<&'a Block>,
+    work: &mut usize,
+) -> Result<Option<Destination<'a>>, &'static str> {
+    if parents.len() >= MAX_EVAL_DEPTH || *work == 0 {
+        return Err("a status expression exceeding the analysis budget");
     }
-}
-
-fn required_states(core: &CoreProgram, binding: &str) -> Option<Vec<String>> {
-    let ops: BTreeMap<_, _> = core.body.lets.iter().map(|b| (b.id, &b.op)).collect();
-    let is_status = |op: &Op| {
-        matches!(op, Op::Read { path }
-            if path.alias == binding && path.hops.is_empty() && path.property.0 == STATUS)
-    };
-    let Op::Bin {
-        fun: BinOp::Ne,
-        lhs,
-        rhs,
-    } = *ops.get(&core.body.result)?
-    else {
-        return None;
-    };
-    let (left, right) = (*ops.get(lhs)?, *ops.get(rhs)?);
-    let value = if is_status(left) {
-        right
-    } else if is_status(right) {
-        left
-    } else {
-        return None;
-    };
-    Some(vec![enum_constant(Some(value))?])
+    *work = work.saturating_sub(1);
+    let entry = std::iter::once(block)
+        .chain(parents.iter().rev().copied())
+        .find_map(|scope| scope.lets.iter().find(|var| var.id == block.result))
+        .ok_or("an unresolved status expression")?;
+    if let Op::Const {
+        value: Literal::Enum(state),
+    } = &entry.op
+    {
+        return Ok(Some(Destination {
+            to: state,
+            origins: states.iter().map(String::as_str).collect(),
+        }));
+    }
+    if let Op::Read { path } = &entry.op
+        && path.alias == binding
+        && path.hops.is_empty()
+        && path.property.0 == STATUS
+    {
+        return Ok(None);
+    }
+    if let Op::If {
+        cond,
+        then,
+        otherwise,
+    } = &entry.op
+    {
+        parents.push(block);
+        let mut yes = destination(then, binding, states, parents, work)?;
+        let mut no = destination(otherwise, binding, states, parents, work)?;
+        let lets = parents
+            .iter()
+            .flat_map(|scope| scope.lets.iter())
+            .map(|variable| (variable.id, variable))
+            .collect::<BTreeMap<_, _>>();
+        parents.pop();
+        if lets.len() > MAX_GUARD_LETS {
+            return Err("a condition exceeding the analysis budget");
+        }
+        for (arm, value) in [(&mut yes, true), (&mut no, false)] {
+            if let Some(target) = arm {
+                target.origins.retain(|state| {
+                    let ctx = StatusEvalCtx {
+                        lets: &lets,
+                        binding,
+                        state,
+                    };
+                    eval_status_expr(&ctx, *cond, 0, &mut BTreeMap::new())
+                        != Some(StatusVal::Bool(!value))
+                });
+            }
+        }
+        return match (yes, no) {
+            (Some(mut left), Some(right)) if left.to == right.to => {
+                left.origins.extend(right.origins);
+                Ok(Some(left))
+            }
+            (Some(_), Some(_)) => Err("multiple possible destinations"),
+            (left, right) => Ok(left.or(right)),
+        };
+    }
+    Err("an unsupported dynamic destination")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -413,13 +477,13 @@ fn eval_status_expr<'a>(
     ctx: &StatusEvalCtx<'a, '_>,
     id: ValueId,
     depth: usize,
-    memo: &mut BTreeMap<ValueId, StatusVal<'a>>,
+    memo: &mut BTreeMap<ValueId, Option<StatusVal<'a>>>,
 ) -> Option<StatusVal<'a>> {
     if depth > MAX_EVAL_DEPTH {
         return None;
     }
     if let Some(&cached) = memo.get(&id) {
-        return Some(cached);
+        return cached;
     }
     let next_depth = depth.saturating_add(1);
     let entry = ctx.lets.get(&id).copied()?;
@@ -438,14 +502,22 @@ fn eval_status_expr<'a>(
         Op::Un {
             fun: UnOp::Not,
             arg,
-        } => match eval_status_expr(ctx, *arg, next_depth, memo)? {
-            StatusVal::Bool(value) => Some(StatusVal::Bool(!value)),
-            StatusVal::Enum(_) => None,
+        } => match eval_status_expr(ctx, *arg, next_depth, memo) {
+            Some(StatusVal::Bool(value)) => Some(StatusVal::Bool(!value)),
+            Some(StatusVal::Enum(_)) | None => None,
         },
         Op::Bin { fun, lhs, rhs } => {
-            let left = eval_status_expr(ctx, *lhs, next_depth, memo)?;
-            let right = eval_status_expr(ctx, *rhs, next_depth, memo)?;
-            eval_status_bin(*fun, left, right)
+            let left = eval_status_expr(ctx, *lhs, next_depth, memo);
+            let right = eval_status_expr(ctx, *rhs, next_depth, memo);
+            match (left, right) {
+                (Some(a), Some(b)) => eval_status_bin(*fun, a, b),
+                (Some(StatusVal::Bool(known)), None) | (None, Some(StatusVal::Bool(known)))
+                    if matches!((*fun, known), (BinOp::Or, true) | (BinOp::And, false)) =>
+                {
+                    Some(StatusVal::Bool(known))
+                }
+                _ => None,
+            }
         }
         Op::Read { .. }
         | Op::Const {
@@ -486,9 +558,9 @@ fn eval_status_expr<'a>(
         | Op::Declassify { .. }
         | Op::Endorse { .. }
         | Op::ReadSetting { .. } => None,
-    }?;
+    };
     memo.insert(id, val);
-    Some(val)
+    val
 }
 
 fn guard_admitted_states(
@@ -496,7 +568,13 @@ fn guard_admitted_states(
     binding: &str,
     states: &[String],
 ) -> Option<BTreeSet<String>> {
-    if !core.tables.is_empty() || core.body.lets.len() > MAX_GUARD_LETS {
+    if !core.tables.is_empty()
+        || core.body.lets.len() > MAX_GUARD_LETS
+        || !core.body.lets.iter().any(|entry| {
+            matches!(&entry.op, Op::Read { path }
+                if path.alias == binding && path.hops.is_empty() && path.property.0 == STATUS)
+        })
+    {
         return None;
     }
     let lets: BTreeMap<ValueId, &Let> = core
@@ -513,15 +591,11 @@ fn guard_admitted_states(
             state: state.as_str(),
         };
         let mut memo = BTreeMap::new();
-        let StatusVal::Bool(refused) = eval_status_expr(&ctx, core.body.result, 0, &mut memo)?
-        else {
-            return None;
-        };
-        if !refused {
+        if eval_status_expr(&ctx, core.body.result, 0, &mut memo) != Some(StatusVal::Bool(true)) {
             admitted.insert(state.clone());
         }
     }
-    Some(admitted)
+    (admitted.len() < states.len()).then_some(admitted)
 }
 
 fn admitted_from_states(
@@ -544,7 +618,7 @@ fn admitted_from_states(
         .into_iter()
         .filter(|state| state.as_str() != to)
         .collect();
-    (!from.is_empty()).then_some(from)
+    Some(from)
 }
 
 fn local_name(id: &str) -> &str {

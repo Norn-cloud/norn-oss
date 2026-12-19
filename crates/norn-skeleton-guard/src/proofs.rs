@@ -16,6 +16,7 @@ mod units;
 
 pub(crate) use pins::{GUARD, check};
 use tools::Resolved;
+pub(crate) use units::enrolled_protocol;
 use units::{Tool, Unit};
 
 const SCHEMA: u32 = 1;

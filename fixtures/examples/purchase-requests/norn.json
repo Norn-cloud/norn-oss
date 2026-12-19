@@ -2,6 +2,8 @@
   "format": "norn-project/1",
   "name": "purchase-requests",
   "sources": ["src"],
+  "foundation": true,
+  "strictAnchoring": true,
   "scope": { "orgId": "org_purchasing", "environmentId": "dev" },
   "dev": { "port": 4174, "actor": "local:developer" },
   "cell": ".norn/cell.sqlite"

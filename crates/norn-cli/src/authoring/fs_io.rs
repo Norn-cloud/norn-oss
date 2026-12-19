@@ -912,6 +912,7 @@ impl TrustedDir {
             Path::new(""),
             0,
             accept,
+            false,
             budget,
             &mut |parent, name, display_path, _rel_path, content| {
                 files.push(PinnedLoadedFile {
@@ -936,6 +937,7 @@ impl TrustedDir {
             Path::new(""),
             0,
             accept,
+            false,
             budget,
             &mut |_parent, _name, display_path, rel_path, content| {
                 files.push(LoadedFile {
@@ -949,15 +951,15 @@ impl TrustedDir {
     }
 }
 
-enum DirEntryKind {
+pub(super) enum DirEntryKind {
     File(std::fs::File),
     Dir(TrustedDir),
 }
 
-type OnChildEntry<'a> =
+pub(super) type OnChildEntry<'a> =
     dyn FnMut(&str, PathBuf, DirEntryKind, &mut InvocationBudget) -> Result<(), String> + 'a;
 
-fn for_each_child_no_follow(
+pub(super) fn for_each_child_no_follow(
     dir: &TrustedDir,
     budget: &mut InvocationBudget,
     on_entry: &mut OnChildEntry<'_>,
@@ -982,6 +984,9 @@ fn for_each_child_no_follow(
             let name = entry
                 .to_str()
                 .map_err(|err| format!("non-UTF-8 name under {}: {err}", dir_display.display()))?;
+            if name == "node_modules" {
+                continue;
+            }
             let child = dir_display.join(name);
             let opened = open_entry_no_follow(dir.as_fd(), entry.as_c_str(), &child)?;
             let kind = opened
@@ -1016,6 +1021,9 @@ fn for_each_child_no_follow(
             let Some(name) = raw_name.to_str() else {
                 return Err(format!("non-UTF-8 name under {}", dir_display.display()));
             };
+            if name == "node_modules" {
+                continue;
+            }
             let child = entry.path();
             let kind = std::fs::symlink_metadata(&child)
                 .map_err(|err| format!("{}: {err}", child.display()))?
@@ -1045,6 +1053,22 @@ pub(crate) fn read_files_in_pinned_subdirs(
     accept: fn(&str, &Path) -> bool,
     budget: &mut InvocationBudget,
 ) -> Result<Vec<LoadedFile>, String> {
+    read_subdirs(subdirs, accept, false, budget)
+}
+
+pub(super) fn read_project_source_subdirs(
+    subdirs: &[(PathBuf, Arc<TrustedDir>)],
+    budget: &mut InvocationBudget,
+) -> Result<Vec<LoadedFile>, String> {
+    read_subdirs(subdirs, is_formattable_file, true, budget)
+}
+
+fn read_subdirs(
+    subdirs: &[(PathBuf, Arc<TrustedDir>)],
+    accept: fn(&str, &Path) -> bool,
+    stop_at_manifest: bool,
+    budget: &mut InvocationBudget,
+) -> Result<Vec<LoadedFile>, String> {
     let mut files = Vec::new();
     for (rel_dir, child_dir) in subdirs {
         walk_dir_shared(
@@ -1052,6 +1076,7 @@ pub(crate) fn read_files_in_pinned_subdirs(
             rel_dir,
             1,
             accept,
+            stop_at_manifest,
             budget,
             &mut |_parent, _fname, display_path, rel_path, content| {
                 files.push(LoadedFile {
@@ -1072,6 +1097,7 @@ fn walk_dir_shared(
     rel_prefix: &Path,
     depth: usize,
     accept: fn(&str, &Path) -> bool,
+    stop_at_manifest: bool,
     budget: &mut InvocationBudget,
     on_file: &mut OnWalkFile<'_>,
 ) -> Result<(), String> {
@@ -1080,6 +1106,13 @@ fn walk_dir_shared(
             "{}: directory nesting exceeds {MAX_WALK_DEPTH}",
             dir.display_path().display()
         ));
+    }
+    if stop_at_manifest
+        && dir
+            .try_read_regular_file_rel(Path::new("norn.json"), budget)?
+            .is_some()
+    {
+        return Ok(());
     }
     for_each_child_no_follow(dir, budget, &mut |name, child_display, entry, budget| {
         let child_rel = rel_prefix.join(name);
@@ -1091,6 +1124,7 @@ fn walk_dir_shared(
                         &child_rel,
                         depth.saturating_add(1),
                         accept,
+                        stop_at_manifest,
                         budget,
                         on_file,
                     )?;
