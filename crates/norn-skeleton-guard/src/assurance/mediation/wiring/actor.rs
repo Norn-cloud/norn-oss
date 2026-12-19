@@ -38,12 +38,31 @@ fn binds_disclosed_record(file: &syn::File) -> bool {
         if !restricted.is_empty() && (query.mode != SearchMode::Trigram
             || query.filters.iter().any(|predicate| restricted.contains(predicate.field())))
         { return Ok(None); }
-        Ok(Some(SearchDisclosure { row, restricted }))
-    }") && exact(file, "bind", "{
-        if let Some(values) = self.row.values.as_ref() {
-            visibility.bind_projection((self.row.object_type, self.row.id), indexed, values, &self.restricted,);
+        Ok(Some(SearchDisclosure { row, restricted, version, location, }))
+    }") && binds_exact_document_location(file)
+}
+
+fn binds_exact_document_location(file: &syn::File) -> bool {
+    exact(
+        file,
+        "bind",
+        "{
+        let candidate = (self.row.object_type, self.row.id);
+        let Some(indexed) = docs.get(&self.location) else {
+            visibility.revoke_doc(&candidate.0, &candidate.1);
+            return;
+        };
+        let Some(values) = self.row.values.as_ref() else {
+            visibility.revoke_doc(&candidate.0, &candidate.1);
+            return;
+        };
+        if self.row.version != Some(self.version) || indexed.doc_id != self.location.1 {
+            visibility.revoke_doc(&candidate.0, &candidate.1);
+            return;
         }
-    }")
+        visibility.bind_projection(candidate, indexed, values, &self.restricted);
+    }",
+    )
 }
 
 fn binds_fields(file: &syn::File) -> bool {
@@ -147,7 +166,7 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
             let mut readable = BTreeMap::new();
             for ((ty, id), live) in latest {
                 if let Some(disclosure) = crate::access::search_disclosure(
-                    &self.scope, headers, &ty, &id, live.version, query,
+                    &self.scope, headers, &ty, &id, live.version, (live.segment_idx, live.doc_id), query,
                 ).await.map_err(|()| SearchError::Storage("cell disclosure unavailable".to_owned()))? {
                     readable.insert((live.segment_idx, live.doc_id), disclosure);
                 }
@@ -155,10 +174,8 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
             let locations: Vec<_> = readable.keys().copied().collect();
             let docs = self.load_doc_store_for_locations(&segments, &locations).await?;
             let mut visibility = VisibilitySet::empty();
-            for (location, disclosure) in readable {
-                if let Some(indexed) = docs.get(&location) {
-                    disclosure.bind(indexed, &mut visibility);
-                }
+            for disclosure in readable.into_values() {
+                disclosure.bind(&docs, &mut visibility);
             }
             self.query_against_manifest(manifest, &visibility, query).await
         }"#)
@@ -222,7 +239,7 @@ mod tests {
                 ("chain(row.masked.keys())", "chain(std::iter::empty())"),
                 ("query.mode != SearchMode::Trigram", "false"),
                 ("restricted.contains(predicate.field())", "false"),
-                ("&self.restricted,", "&BTreeSet::new(),"),
+                ("&self.restricted)", "&BTreeSet::new())"),
             ],
         );
     }
@@ -253,6 +270,22 @@ mod tests {
     }
 
     #[test]
+    fn search_disclosure_must_use_the_stored_segment_and_document_location() {
+        let source = include_str!("../../../../../../crates/norn-cell-rivet/src/access.rs");
+        rejects(
+            source,
+            binds_disclosed_record,
+            &[
+                (
+                    "docs.get(&self.location)",
+                    "docs.get(&(0, self.location.1))",
+                ),
+                ("indexed.doc_id != self.location.1", "false"),
+            ],
+        );
+    }
+
+    #[test]
     fn actor_grant_must_follow_current_row_and_index_agreement() {
         let source = include_str!("../../../../../../crates/norn-cell-rivet/src/search_actor.rs");
         rejects(
@@ -276,10 +309,13 @@ mod tests {
                     "crate::access::search_disclosure(",
                     "cache::search_disclosure(",
                 ),
-                ("&id,\n                live.version,", "&other, 1,"),
+                (
+                    "&id,\n                live.version,\n                (live.segment_idx, live.doc_id),",
+                    "&other, 1, (0, 0),",
+                ),
                 ("readable.keys().copied()", "unfiltered.keys().copied()"),
                 (
-                    "disclosure.bind(indexed, &mut visibility);",
+                    "disclosure.bind(&docs, &mut visibility);",
                     "visibility.allow_doc(ty, id);",
                 ),
                 (

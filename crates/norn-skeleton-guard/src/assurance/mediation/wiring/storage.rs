@@ -55,36 +55,26 @@ impl<'ast> Visit<'ast> for ReturnedCall {
     }
 }
 
-struct SnapshotBinding {
-    parameters: [&'static str; 3],
-    found: bool,
+fn contains_steps(block: &syn::Block, steps: &str) -> bool {
+    syn::parse_str::<syn::Block>(steps).is_ok_and(|expected| {
+        !expected.stmts.is_empty()
+            && block
+                .stmts
+                .windows(expected.stmts.len())
+                .any(|statements| statements == expected.stmts)
+    })
 }
 
-impl<'ast> Visit<'ast> for SnapshotBinding {
-    fn visit_local(&mut self, local: &'ast syn::Local) {
-        let mut snapshot = SomeBinding {
-            wanted: "snapshot",
-            found: false,
-        };
-        snapshot.visit_pat(&local.pat);
-        if snapshot.found
-            && let Some(init) = &local.init
-            && let syn::Expr::Call(call) = init.expr.as_ref()
-        {
-            let is_bind = matches!(call.func.as_ref(), syn::Expr::Path(path)
-                if path.path.segments.len() == 2
-                    && path.path.segments.first().is_some_and(|part| part.ident == "Snapshot")
-                    && path.path.segments.last().is_some_and(|part| part.ident == "bind_snapshot"));
-            let args = call.args.len() == self.parameters.len()
-                && call
-                    .args
-                    .iter()
-                    .zip(self.parameters)
-                    .all(|(arg, expected)| is_ident(arg, expected));
-            self.found |= is_bind && args;
+fn fallback_checks_scope(block: &syn::Block) -> bool {
+    contains_steps(
+        block,
+        "{
+        if !same_live_record(requested, stored, &record.scope, &scope) {
+            return Ok(None);
         }
-        visit::visit_local(self, local);
-    }
+        self.effective_markings(world, &record.object_type, &record.id, None)
+    }",
+    )
 }
 
 fn decoder_uses_snapshot(expr: &syn::Expr) -> bool {
@@ -92,7 +82,7 @@ fn decoder_uses_snapshot(expr: &syn::Expr) -> bool {
         if call.method == "decode_marking_slots_with_occurrence"
             && is_ident(call.receiver.as_ref(), "self")
             && call.args.len() == 3
-            && call.args.first().is_some_and(|arg| is_ident(arg, "object_type"))
+            && call.args.first().is_some_and(|arg| is_ident(arg, "requested"))
             && call.args.iter().nth(1).is_some_and(|arg| is_ident(arg, "snapshot")))
 }
 
@@ -109,7 +99,11 @@ fn direct_read_returns_snapshot_decoder(block: &syn::Block) -> bool {
     let syn::Expr::Block(closure_block) = closure.body.as_ref() else {
         return false;
     };
-    matches!(closure_block.block.stmts.last(), Some(syn::Stmt::Expr(expr, None))
+    contains_steps(&closure_block.block, "{
+        let [header] = headers.as_slice() else { return Ok(None); };
+        let Some((fact, marked, expected_slots)) = marking_header(header) else { return Ok(None); };
+        let Some(snapshot) = Snapshot::bind_snapshot(requested, fact, marked, expected_slots) else { return Ok(None); };
+    }") && matches!(closure_block.block.stmts.last(), Some(syn::Stmt::Expr(expr, None))
         if decoder_uses_snapshot(expr))
 }
 
@@ -123,7 +117,14 @@ fn batch_returns_snapshot_decoder(block: &syn::Block) -> bool {
     let Some(syn::Expr::MethodCall(map)) = ok.args.first() else {
         return false;
     };
-    map.method == "map"
+    contains_steps(block, "{
+        let Some(live) = evidence_key(live_columns) else { return Ok(None); };
+        if !same_live_record(requested, live, &record.scope, scope) { return Ok(None); }
+        let Some((fact, marked, expected_slots)) = marking_header(header) else {
+            return self.effective_markings_for_record(crate::MAIN_WORLD, record);
+        };
+        let Some(snapshot) = Snapshot::bind_snapshot(requested, fact, marked, expected_slots) else { return Ok(None); };
+    }") && map.method == "map"
         && map.args.len() == 1
         && matches!(map.receiver.as_ref(), syn::Expr::Try(try_expr)
             if decoder_uses_snapshot(try_expr.expr.as_ref()))
@@ -237,6 +238,18 @@ fn consumes_snapshot(block: &syn::Block) -> bool {
             };
             matches!(iteration.pat.as_ref(), syn::Pat::Ident(p) if p.ident == "row")
                 && is_ident(&iteration.expr, "rows")
+                && contains_steps(
+                    &iteration.body,
+                    "{
+                    let stored = EvidenceKey { world, object_type, id, version: *version, };
+                    if !same_slot(requested, stored, *subject, *slot_subject)
+                        || !seen.insert(property.clone())
+                        || (property != MARKING_OCCURRENCE && !declared.contains_key(&property))
+                    {
+                        return Ok(None);
+                    }
+                }",
+                )
                 && iteration.body.stmts.windows(2).any(|pair| {
                     matches!(pair, [syn::Stmt::Local(local), syn::Stmt::Expr(update, Some(_))]
                     if binds_next_snapshot(local) && assigns_next_snapshot(update))
@@ -285,37 +298,21 @@ fn check_snapshot_flow(
     findings: &mut Vec<Violation>,
 ) -> Result<(), String> {
     let name = "effective_and_occurrence_markings";
-    let mut binding = SnapshotBinding {
-        parameters: ["v_sql", "marked_v", "expected_slots"],
-        found: false,
-    };
-    let mut returns_decoded = false;
-    if let Some(function) = body(direct, name) {
-        binding.visit_block(function);
-        returns_decoded = direct_read_returns_snapshot_decoder(function);
-    }
-    if !binding.found || !returns_decoded {
+    if !body(direct, name).is_some_and(direct_read_returns_snapshot_decoder) {
         fail(
             findings,
             name,
-            "the requested version, stored version and expected slot count must be bound to the shared decoder",
+            "one persisted fact and marking header must match the requested key before decoding",
         );
     }
     let batch = parse(root, "crates/norn-cell/src/read/markings_batch.rs")?;
-    let mut binding = SnapshotBinding {
-        parameters: ["version", "marked_version", "expected_slots"],
-        found: false,
-    };
-    let mut returns_decoded = false;
-    if let Some(function) = body(&batch, "decode_current_marking_group") {
-        binding.visit_block(function);
-        returns_decoded = batch_returns_snapshot_decoder(function);
-    }
-    if !binding.found || !returns_decoded {
+    if !body(&batch, "decode_current_marking_group").is_some_and(batch_returns_snapshot_decoder)
+        || !body(&batch, "effective_markings_for_record").is_some_and(fallback_checks_scope)
+    {
         fail(
             findings,
             "batched marking read",
-            "the current row version and slot count must be bound to the shared decoder",
+            "the live record, scope, fact and snapshot must agree in batch and fallback reads",
         );
     }
     if !body(direct, "decode_marking_slots_with_occurrence").is_some_and(consumes_snapshot) {
@@ -356,7 +353,7 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::super::parsed;
-    use super::{ReturnedCall, SnapshotBinding, Visit, body, consumes_snapshot};
+    use super::{ReturnedCall, Visit, body, consumes_snapshot};
 
     #[test]
     fn edited_slot_and_persisted_count_have_one_version() {
@@ -403,42 +400,50 @@ mod tests {
 
     #[test]
     fn direct_and_batch_reads_bind_snapshot_and_decode_through_it() {
-        let objects = parsed(include_str!(
-            "../../../../../../crates/norn-cell/src/read/objects.rs"
-        ));
-        let mut direct = SnapshotBinding {
-            parameters: ["v_sql", "marked_v", "expected_slots"],
-            found: false,
-        };
-        if let Some(function) = body(&objects, "effective_and_occurrence_markings") {
-            direct.visit_block(function);
-            assert!(super::direct_read_returns_snapshot_decoder(function));
+        let objects = include_str!("../../../../../../crates/norn-cell/src/read/objects.rs");
+        let batch = include_str!("../../../../../../crates/norn-cell/src/read/markings_batch.rs");
+        let direct: fn(&syn::Block) -> bool = super::direct_read_returns_snapshot_decoder;
+        for (text, name, accepts) in [
+            (objects, "effective_and_occurrence_markings", direct),
+            (
+                batch,
+                "decode_current_marking_group",
+                super::batch_returns_snapshot_decoder,
+            ),
+        ] {
+            let accepted = |s: &str| body(&parsed(s), name).is_some_and(accepts);
+            assert!(accepted(text));
+            for (from, to) in [
+                (
+                    "requested, fact, marked, expected_slots",
+                    "requested, requested, marked, expected_slots",
+                ),
+                (
+                    "requested, fact, marked, expected_slots",
+                    "requested, fact, requested, expected_slots",
+                ),
+                ("marking_header(header)", "marking_header(unrelated)"),
+                ("snapshot,", "other_snapshot,"),
+                (".decode_marking_slots_with_occurrence(", ".other("),
+            ] {
+                let changed = text.replace(from, to);
+                assert_ne!(changed, text, "{from}");
+                assert!(!accepted(&changed), "{from}");
+            }
         }
-        let bypassed_direct = parsed(
-            "fn f() { self.conn.read_snapshot(|| { self.decode_marking_slots_with_occurrence(object_type, snapshot, rows); Ok(None) }) }",
+        let failure = parsed(&batch.replace("&record.scope,", "&wrong.scope,"));
+        assert!(
+            !body(&failure, "decode_current_marking_group")
+                .is_some_and(super::batch_returns_snapshot_decoder)
         );
-        assert!(!super::direct_read_returns_snapshot_decoder(
-            body(&bypassed_direct, "f").unwrap()
-        ));
-        assert!(direct.found);
-        let batch = parsed(include_str!(
-            "../../../../../../crates/norn-cell/src/read/markings_batch.rs"
-        ));
-        let mut binding = SnapshotBinding {
-            parameters: ["version", "marked_version", "expected_slots"],
-            found: false,
-        };
-        if let Some(function) = body(&batch, "decode_current_marking_group") {
-            binding.visit_block(function);
-            assert!(super::batch_returns_snapshot_decoder(function));
-        }
-        let bypassed_batch = parsed(
-            "fn f() { self.decode_marking_slots_with_occurrence(object_type, snapshot, rows); Ok(Some(properties)) }",
+        assert!(
+            body(&parsed(batch), "effective_markings_for_record")
+                .is_some_and(super::fallback_checks_scope)
         );
-        assert!(!super::batch_returns_snapshot_decoder(
-            body(&bypassed_batch, "f").unwrap()
-        ));
-        assert!(binding.found);
+        assert!(
+            !body(&failure, "effective_markings_for_record")
+                .is_some_and(super::fallback_checks_scope)
+        );
     }
 
     #[test]
@@ -456,6 +461,12 @@ mod tests {
             ),
             ("!markings.is_empty()) else", "true) else"),
             (
+                "same_slot(requested, stored,",
+                "same_slot(requested, requested,",
+            ),
+            ("*subject, *slot_subject", "*subject, *subject"),
+            ("!seen.insert(property.clone())", "false"),
+            (
                 "for row in rows {\n            let property",
                 "for row in earlier {\n            let property",
             ),
@@ -470,21 +481,5 @@ mod tests {
             assert_ne!(fault, source, "{from}");
             assert!(!accepted(&fault), "{from}");
         }
-    }
-
-    #[test]
-    fn a_binding_alone_cannot_validate_another_snapshot() {
-        let bypass = parsed(
-            "impl Reader { fn f(&self) { let Some(snapshot) = Snapshot::bind_snapshot(v_sql, marked_v, expected_slots) else { return; }; self.decode_marking_slots_with_occurrence(object_type, other_snapshot, rows); } }",
-        );
-        let mut binding = SnapshotBinding {
-            parameters: ["v_sql", "marked_v", "expected_slots"],
-            found: false,
-        };
-        if let Some(function) = body(&bypass, "f") {
-            binding.visit_block(function);
-            assert!(!super::direct_read_returns_snapshot_decoder(function));
-        }
-        assert!(binding.found);
     }
 }

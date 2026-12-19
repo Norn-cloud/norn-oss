@@ -1,0 +1,167 @@
+import re
+from pathlib import Path
+
+from controls import BRIDGES, ROOT
+
+
+PROVIDERS = [
+    {
+        "id": "GRID-CLASSIFICATION-REVISION",
+        "bridge": "grid",
+        "link": "durable->authority",
+        "assumption": "the slots and count describe this object and revision",
+        "claim": "Target claim remains open. Prove marking classification matches the requested object revision.",
+        "producers": [
+            {"domain": "durable", "path": "crates/norn-cell/src/read/markings_batch.rs", "symbol": "effective_markings_batch"},
+            {"domain": "durable", "path": "crates/norn-cell/src/observation_quality.rs", "symbol": "observations_quarantined_batch"},
+        ],
+        "consumer": {"domain": "authority", "path": "crates/norn-api/src/object_routes.rs", "symbol": "held_marked_disclosed"},
+        "model": {"path": "verification/engine/marking_to_grid.rs", "symbol": "exact_grid_observations"},
+        "open": "The SQL rows, returned positions, marks, quarantine facts and candidate record have not been proved to share one identity and revision.",
+    },
+    {
+        "id": "GRID-CURRENT-AUTHORITY",
+        "bridge": "grid",
+        "link": "durable->authority",
+        "assumption": "the supplied permissions and hold are current",
+        "claim": "Target claim remains open. Prove disclosure uses the current caller authority and quarantine state.",
+        "producers": [
+            {"domain": "authority", "path": "crates/norn-api/src/object_routes.rs", "symbol": "permitted"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/cell_disclosure.rs", "symbol": "actor_clearance"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/cell_disclosure.rs", "symbol": "issue_authority"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/cell_disclosure.rs", "symbol": "disclosed_batch"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/row_visibility.rs", "symbol": "decide"},
+            {"domain": "durable", "path": "crates/norn-cell/src/observation_quality.rs", "symbol": "observations_quarantined_batch"},
+        ],
+        "consumer": {"domain": "authority", "path": "crates/norn-api/src/object_routes.rs", "symbol": "held_marked_disclosed"},
+        "model": {"path": "verification/engine/marking_to_grid.rs", "symbol": "exact_grid_observations"},
+        "open": "The abstract permission, occurrence and hold booleans are not yet refined to the same actor, scope, row, operation, policy epoch and active definition set.",
+    },
+    {
+        "id": "SEARCH-CURRENT-DISCLOSURE",
+        "bridge": "search",
+        "link": "authority->derived",
+        "assumption": "the supplied row and field evidence is current",
+        "claim": "Target claim remains open. Prove governed search binds the current cell projection to its indexed candidate.",
+        "producers": [
+            {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "read_projection"},
+            {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "search_disclosure"},
+            {"domain": "derived", "path": "crates/norn-cell-rivet/src/search_actor.rs", "symbol": "index_segment"},
+        ],
+        "consumer": {"domain": "derived", "path": "crates/norn-cell-rivet/src/search_actor.rs", "symbol": "governed_query"},
+        "model": {"path": "verification/engine/marking_to_search.rs", "symbol": "include_row"},
+        "open": "The cell projection, indexed document, evidence tuple and query candidate have not been proved to retain one identity and revision through binding.",
+    },
+    {
+        "id": "SEARCH-QUERY-ELIGIBILITY",
+        "bridge": "search",
+        "link": "authority->derived",
+        "assumption": "the predicate and restricted-field flags match the query",
+        "claim": "Target claim remains open. Prove search eligibility matches the caller predicate and selected corpus.",
+        "producers": [
+            {"domain": "derived", "path": "crates/norn-cell-rivet/src/search_actor.rs", "symbol": "governed_query"},
+        ],
+        "consumer": {"domain": "derived", "path": "crates/norn-cell-rivet/src/search_actor.rs", "symbol": "query_against_manifest"},
+        "model": {"path": "verification/engine/marking_to_search.rs", "symbol": "include_row"},
+        "open": "The model predicates, field restrictions, selected corpus, ranking, pagination and returned hits have not been proved equivalent for every query.",
+    },
+]
+
+REQUIRED_PRODUCERS = {
+    "GRID-CLASSIFICATION-REVISION": {
+        ("durable", "crates/norn-cell/src/read/markings_batch.rs", "effective_markings_batch"),
+        ("durable", "crates/norn-cell/src/observation_quality.rs", "observations_quarantined_batch"),
+    },
+    "GRID-CURRENT-AUTHORITY": {
+        ("authority", "crates/norn-api/src/object_routes.rs", "permitted"),
+        ("authority", "crates/norn-api/src/privacy/cell_disclosure.rs", "actor_clearance"),
+        ("authority", "crates/norn-api/src/privacy/cell_disclosure.rs", "issue_authority"),
+        ("authority", "crates/norn-api/src/privacy/cell_disclosure.rs", "disclosed_batch"),
+        ("authority", "crates/norn-api/src/privacy/row_visibility.rs", "decide"),
+        ("durable", "crates/norn-cell/src/observation_quality.rs", "observations_quarantined_batch"),
+    },
+    "SEARCH-CURRENT-DISCLOSURE": {
+        ("authority", "crates/norn-cell-rivet/src/access.rs", "read_projection"),
+        ("authority", "crates/norn-cell-rivet/src/access.rs", "search_disclosure"),
+        ("derived", "crates/norn-cell-rivet/src/search_actor.rs", "index_segment"),
+    },
+    "SEARCH-QUERY-ELIGIBILITY": {
+        ("derived", "crates/norn-cell-rivet/src/search_actor.rs", "governed_query"),
+    },
+}
+
+
+def _node(item, name, node, network, layers):
+    if not isinstance(node, dict) or set(node) != {"domain", "path", "symbol"}:
+        raise ValueError(f"{item['id']}: malformed {name}")
+    path, symbol, domain = node["path"], node["symbol"], node["domain"]
+    if (not isinstance(path, str) or not path or path.startswith("/")
+            or ".." in Path(path).parts or not isinstance(symbol, str)
+            or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", symbol)
+            or domain not in layers or domain not in network["domains"]):
+        raise ValueError(f"{item['id']}: malformed {name}")
+    if path not in network["domains"][domain]["inputs"]:
+        raise ValueError(f"{item['id']}: {name} absent from {domain} input inventory")
+    try:
+        source = (ROOT / path).read_text()
+    except (OSError, ValueError):
+        raise ValueError(f"{item['id']}: missing {name} path {path}") from None
+    if not re.search(r"\bfn\s+" + re.escape(symbol) + r"\s*(?:<[^>]*>)?\s*\(", source):
+        raise ValueError(f"{item['id']}: missing {name} function {path}::{symbol}")
+
+
+def validate(controls, network, layers, registry=None):
+    registry = PROVIDERS if registry is None else registry
+    if not isinstance(registry, list) or not registry:
+        raise ValueError("provider registry must be a nonempty list")
+    expected = {(key, assumption) for key, bridge in controls["handoffs"].items()
+                for assumption in bridge["assumptions"]}
+    assigned = {(item.get("bridge"), item.get("assumption")) for item in registry
+                if isinstance(item, dict)}
+    if assigned != expected or len(assigned) != len(registry):
+        raise ValueError("provider registry does not own every bridge assumption exactly once")
+    seen = set()
+    result = []
+    for item in registry:
+        if not isinstance(item, dict):
+            raise ValueError("malformed provider obligation")
+        identifier, key, link = item.get("id"), item.get("bridge"), item.get("link")
+        if (not isinstance(identifier, str) or not re.fullmatch(r"[A-Z][A-Z0-9-]+", identifier)
+                or identifier in seen or key not in controls["handoffs"]
+                or link not in network["links"]):
+            raise ValueError("duplicate or unbound provider obligation")
+        seen.add(identifier)
+        bridge = BRIDGES.get(key)
+        if bridge is None or link != bridge.link or link != controls["handoffs"][key]["link"]:
+            raise ValueError(f"{identifier}: bridge and interface link differ")
+        if identifier not in REQUIRED_PRODUCERS:
+            raise ValueError(f"{identifier}: no registered producer contract")
+        if (not isinstance(item.get("claim"), str) or not item["claim"].strip()
+                or not isinstance(item.get("open"), str) or not item["open"].strip()
+                or not isinstance(item.get("assumption"), str) or not item["assumption"].strip()
+                or item.get("status", "open") != "open"):
+            raise ValueError(f"{identifier}: missing claim or open boundary")
+        producers = item.get("producers")
+        if not isinstance(producers, list) or not producers:
+            raise ValueError(f"{identifier}: no producer endpoints")
+        model = item.get("model")
+        if (not isinstance(model, dict) or set(model) != {"path", "symbol"}
+                or model.get("path") != bridge.path
+                or model.get("symbol") not in bridge.queries
+                or model.get("symbol") not in controls["handoffs"][key]["queries"]):
+            raise ValueError(f"{identifier}: model endpoint is not a checked bridge query")
+        producer_keys = {(node.get("domain"), node.get("path"), node.get("symbol"))
+                         for node in producers if isinstance(node, dict)}
+        if len(producer_keys) != len(producers) or not REQUIRED_PRODUCERS[identifier] <= producer_keys:
+            raise ValueError(f"{identifier}: missing required provider endpoint")
+        for index, producer in enumerate(producers):
+            _node(item, f"producer:{index}", producer, network, layers)
+        _node(item, "consumer", item.get("consumer"), network, layers)
+        model_source = (ROOT / model["path"]).read_text()
+        if not re.search(r"\bfn\s+" + re.escape(model["symbol"])
+                         + r"\s*(?:<[^>]*>)?\s*\(", model_source):
+            raise ValueError(f"{identifier}: missing bridge query {model['symbol']}")
+        result.append({**item, "status": "open", "evidence": "structural", "behavior": "unknown"})
+    if seen != set(REQUIRED_PRODUCERS):
+        raise ValueError("provider obligations differ from required producers")
+    return result

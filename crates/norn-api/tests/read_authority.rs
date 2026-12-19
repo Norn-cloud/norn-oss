@@ -193,10 +193,10 @@ struct Contact {
 }
 
 fn contact() -> Contact {
-    contact_at_revision(None)
+    contact_at_revision(None, false)
 }
 
-fn contact_at_revision(update: Option<&str>) -> Contact {
+fn contact_at_revision(update: Option<&str>, include_second: bool) -> Contact {
     use crate::query_support::governed::GovernedCommit as _;
     use norn_cell::FactWriteRow;
     use serde_json::{Value, json};
@@ -252,16 +252,24 @@ fn contact_at_revision(update: Option<&str>) -> Contact {
     for (logical_time, email) in
         std::iter::once((2, "secret@example.test")).chain(update.map(|email| (3, email)))
     {
+        let mut writes = vec![FactWriteRow::Put {
+            object_type: "marking.Contact".into(),
+            key: "contact-1".into(),
+            values: BTreeMap::from([("email".into(), email.into())]),
+        }];
+        if include_second && logical_time == 2 {
+            writes.push(FactWriteRow::Put {
+                object_type: "marking.Contact".into(),
+                key: "contact-2".into(),
+                values: BTreeMap::from([("email".into(), "other@example.test".into())]),
+            });
+        }
         store
             .commit(&norn_cell::CommitBatch {
                 world: norn_cell::MAIN_WORLD.into(),
                 scope: "example/dev".into(),
                 logical_time,
-                writes: vec![FactWriteRow::Put {
-                    object_type: "marking.Contact".into(),
-                    key: "contact-1".into(),
-                    values: BTreeMap::from([("email".into(), email.into())]),
-                }],
+                writes,
                 ..Default::default()
             })
             .expect("write contact");
@@ -277,6 +285,70 @@ fn contact_at_revision(update: Option<&str>) -> Contact {
         values,
         directory: temp,
     }
+}
+
+struct RowSpecificRead;
+impl Authorizer for RowSpecificRead {
+    fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
+        Ok(())
+    }
+
+    fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
+        if request.capability != Values || request.access.resource().id == "contact-1" {
+            Ok(())
+        } else {
+            Err(Refusal::invalid("no value access"))
+        }
+    }
+
+    fn reveal(&self, _: &str, marking_id: &str) -> bool {
+        marking_id == "pii.contact"
+    }
+}
+
+fn contact_pair() -> Contact {
+    let mut contact = contact_at_revision(None, true);
+    contact.host = contact.host.with_authorizer(RowSpecificRead);
+    contact
+}
+
+#[test]
+fn each_grid_row_uses_its_own_current_read_grant() {
+    let c = contact_pair();
+    let query = scope_query("example", "dev");
+    let actor = Some("viewer");
+    let ty = "marking.Contact";
+    let readable = get_queried_object(&c.host, &query, actor, ty, "contact-1", &Mapping)
+        .expect("row with value grant");
+    let withheld = get_queried_object(&c.host, &query, actor, ty, "contact-2", &Mapping)
+        .expect("row without value grant");
+    assert_eq!(readable.version, Some(1));
+    assert!(readable.values.is_some() && readable.masked.contains_key("email"));
+    assert_eq!(readable.id, "contact-1");
+    assert_eq!(withheld.id, "contact-2");
+    assert!(withheld.withheld);
+    assert!(withheld.values.is_none());
+    assert!(withheld.version.is_none());
+    let page = get_object_page(&c.host, &query, actor, ty, None, 10, &Mapping).expect("page");
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(
+        page.records.first().map(|row| row.id.as_str()),
+        Some("contact-1")
+    );
+    let grid = get_object_query(
+        &c.host,
+        &query,
+        actor,
+        ty,
+        &norn_api::object_query::ObjectQueryParams::default(),
+        &Mapping,
+    )
+    .expect("grid");
+    assert_eq!(
+        grid.records,
+        [readable.as_inner().clone(), withheld.as_inner().clone()]
+    );
+    assert_eq!(grid.total.as_ref().map(|total| total.count), Some(2));
 }
 
 #[test]
@@ -378,7 +450,7 @@ fn missing_and_stale_classification_are_invisible_to_each_object_reader() {
             .expect("full view")
             .contains("secret@example.test")
     );
-    let revised = contact_at_revision(Some("changed@example.test"));
+    let revised = contact_at_revision(Some("changed@example.test"), false);
     assert_ne!(
         readable.version,
         point_for(&revised, key).expect("revised values").version

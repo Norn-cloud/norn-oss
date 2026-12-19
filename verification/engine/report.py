@@ -18,6 +18,7 @@ import modules
 import treasury
 import snapshot
 import version_scan
+import providers
 
 
 def require(condition, reason):
@@ -493,6 +494,37 @@ def combine(folder, revision, base, expected):
     clients = check_clients(surfaces)
     reject(lambda: check_clients({**surfaces, "client": surfaces["legacy_client"]}), "archived client promotion")
     network = check_network(engine["review"], layers, interfaces)
+    open_providers = providers.validate(controls, network, layers)
+    reject(lambda: providers.validate(controls, network, layers, providers.PROVIDERS[:-1]),
+           "provider registry omission")
+    promoted = [dict(item, status="checked-proof") for item in providers.PROVIDERS]
+    reject(lambda: providers.validate(controls, network, layers, promoted),
+           "unearned producer closure")
+    wrong_symbol = [dict(item, producers=[dict(item["producers"][0], symbol="unrelated")]
+                         + item["producers"][1:]) for item in providers.PROVIDERS]
+    reject(lambda: providers.validate(controls, network, layers, wrong_symbol),
+           "invented producer symbol")
+    no_producer = [dict(item, producers=[]) for item in providers.PROVIDERS]
+    reject(lambda: providers.validate(controls, network, layers, no_producer),
+           "missing producer")
+    missing_endpoint = [dict(item, producers=[producer for producer in item["producers"]
+                          if (producer["domain"], producer["path"], producer["symbol"])
+                          not in providers.REQUIRED_PRODUCERS[item["id"]]])
+                       for item in providers.PROVIDERS]
+    reject(lambda: providers.validate(controls, network, layers, missing_endpoint),
+           "missing required producer endpoint")
+    wrong_domain = [dict(item, consumer={**item["consumer"], "domain": "derived"})
+                    for item in providers.PROVIDERS]
+    reject(lambda: providers.validate(controls, network, layers, wrong_domain),
+           "misassigned consumer domain")
+    wrong_model = [dict(item, model={**item["model"], "symbol": "selected_identities"})
+                   if item["bridge"] == "grid" else item for item in providers.PROVIDERS]
+    reject(lambda: providers.validate(controls, network, layers, wrong_model),
+           "unrelated model endpoint")
+    no_claim = [dict(item) for item in providers.PROVIDERS]
+    no_claim[0].pop("claim")
+    reject(lambda: providers.validate(controls, network, layers, no_claim),
+           "missing provider claim")
     contracts = engine["review"]["contracts"]
     impact.check_impact(network, contracts, interfaces, base)
     check_locality(contracts, interfaces, network["feature_links"])
@@ -583,6 +615,7 @@ def combine(folder, revision, base, expected):
         "model_modules": lean["modules"], "generated_clients": clients,
         "negative_model_theorems": {name: row["counterexample"] for name, row in lean["required_laws"].items()},
         "partial_handoff_checks": handoffs, "progress": totals,
+        "open_providers": open_providers,
         "marking_storage": {
             "unit": units["crates/norn-cell/src/marking_evidence.rs"],
             "scope": "one versioned insertion, replacement or removal at any position in a complete sparse snapshot",

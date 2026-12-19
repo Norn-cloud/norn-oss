@@ -1,41 +1,67 @@
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 #[path = "../../crates/norn-cell/src/marking_evidence.rs"]
-mod marking_evidence;
+pub(crate) mod marking_evidence;
 #[path = "../../crates/norn-api/src/privacy/row_visibility.rs"]
 pub(crate) mod row_visibility;
 
 use self::marking_evidence::{
-    Slot, Snapshot, complete_read, complete_read_iff_exact_revision_and_count, occupied, read_head,
-    same_revision,
+    EvidenceKey, Slot, Snapshot, complete_read, complete_read_iff_exact_revision_and_count,
+    exact_fact, occupied, read_head, same_live_record, same_revision,
 };
 use self::row_visibility::{
     Disclosure, Grant, compose, composition_is_complete, disclose, grant, release_cases,
 };
 use vstd::prelude::*;
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct RowBinding<'a> {
+    pub(crate) requested: EvidenceKey<'a>,
+    pub(crate) fact: EvidenceKey<'a>,
+    pub(crate) marked: EvidenceKey<'a>,
+    pub(crate) live: EvidenceKey<'a>,
+    pub(crate) scope: &'a str,
+    pub(crate) stored_scope: &'a str,
+}
+
 verus! {
-    pub(crate) closed spec fn current(requested: i64, stored: i64, count: usize, slots: Seq<Slot>) -> bool {
-        requested > 0 && requested == stored && same_revision(requested, slots)
+    pub(crate) type PublicIdentity<'a> = (&'a str, &'a str, &'a str);
+
+    pub(crate) closed spec fn current(binding: RowBinding, count: usize, slots: Seq<Slot>) -> bool {
+        exact_fact(binding.requested, binding.fact)
+            && exact_fact(binding.requested, binding.marked)
+            && exact_fact(binding.requested, binding.live)
+            && binding.scope@ == binding.stored_scope@
+            && same_revision(binding.requested.version, slots)
             && occupied(slots) == count
     }
 
     #[verifier::verify]
-    fn read_all(requested: i64, stored: i64, count: usize, slots: &[(i64, bool)]) -> (ok: bool)
-        ensures ok == (requested > 0 && stored == requested
-            && complete_read(requested, count as int, slots@)),
+    fn read_all(binding: &RowBinding, count: usize, slots: &[(i64, bool)]) -> (ok: bool)
+        ensures ok == (exact_fact(binding.requested, binding.fact)
+            && exact_fact(binding.requested, binding.marked)
+            && exact_fact(binding.requested, binding.live)
+            && binding.scope@ == binding.stored_scope@
+            && complete_read(binding.requested.version, count as int, slots@)),
     {
-        let mut snapshot = match Snapshot::bind_snapshot(requested, stored, count) {
+        if !same_live_record(binding.requested, binding.live, binding.scope, binding.stored_scope) {
+            return false;
+        }
+        let mut snapshot = match Snapshot::bind_snapshot(binding.requested, binding.fact, binding.marked, count) {
             None => return false,
             Some(s) => s,
         };
+        let requested = binding.requested.version;
         let mut i: usize = 0;
         assert(slots@.subrange(0, slots@.len() as int) =~= slots@);
         while i < slots.len()
             invariant
                 i <= slots.len(),
-                requested > 0,
-                stored == requested,
+                requested == binding.requested.version,
+                exact_fact(binding.requested, binding.fact),
+                exact_fact(binding.requested, binding.marked),
+                exact_fact(binding.requested, binding.live),
+                binding.scope@ == binding.stored_scope@,
                 snapshot.revision() == requested,
                 complete_read(requested, count as int, slots@) ==
                     complete_read(requested, snapshot.slots_left(),
@@ -63,21 +89,21 @@ verus! {
     }
 
     #[verifier::verify]
-    pub(crate) fn exact_grid_observations<I, V, M>(
-        requested: i64, stored: i64, count: usize, slots: &[(i64, bool)],
+    pub(crate) fn exact_grid_observations<'a, V, M>(
+        binding: &RowBinding<'a>, count: usize, slots: &[(i64, bool)],
         row_population: bool, row_values: bool, source_population: bool, source_values: bool,
-        occurrence: bool, held: bool, identity: I, value: V, markings: M,
-    ) -> (result: Option<Disclosure<I, V, M>>)
+        occurrence: bool, held: bool, value: V, markings: M,
+    ) -> (result: Option<Disclosure<PublicIdentity<'a>, V, M>>)
         ensures result ==
-            if !current(requested, stored, count, slots@) || !occurrence || !row_population
+            if !current(*binding, count, slots@) || !occurrence || !row_population
                 || !source_population || (!(row_values && source_values) && held) {
                 None
             } else if held {
                 Some(Disclosure::Quarantined)
             } else if !(row_values && source_values) {
-                Some(Disclosure::Withheld(identity))
+                Some(Disclosure::Withheld((binding.requested.object_type, binding.requested.id, binding.scope)))
             } else {
-                Some(Disclosure::Projected(identity, value, markings))
+                Some(Disclosure::Projected((binding.requested.object_type, binding.requested.id, binding.scope), value, markings))
             },
     {
         proof {
@@ -90,9 +116,10 @@ verus! {
             Grant::Population => false,
             Grant::Values => true,
         };
-        let evidence = read_all(requested, stored, count, slots);
+        let identity = (binding.requested.object_type, binding.requested.id, binding.scope);
+        let evidence = read_all(binding, count, slots);
         proof {
-            complete_read_iff_exact_revision_and_count(requested, count as int, slots@);
+            complete_read_iff_exact_revision_and_count(binding.requested.version, count as int, slots@);
             release_cases(occurrence, values, evidence, held, identity, value, markings);
         }
         disclose(grant(occurrence, values), held, identity, value,

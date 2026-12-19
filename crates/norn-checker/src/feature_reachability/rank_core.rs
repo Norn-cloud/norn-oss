@@ -372,7 +372,7 @@ verus! {
     result => ensures result.is_some(),
     result.is_some() ==> result.unwrap()@.len() == nodes@.len(),
     result.is_some() ==> forall |i: int| 0 <= i && i < nodes@.len() ==>
-        result.unwrap()@[i].initial == nodes@[i].0 && result.unwrap()@[i].rank == nodes@[i].1
+        (#[trigger] result.unwrap()@[i]).initial == nodes@[i].0 && result.unwrap()@[i].rank == nodes@[i].1
             && result.unwrap()@[i].predecessors@.len() == 0,
 ))]
 fn empty_rank_targets(nodes: &[(bool, Option<usize>)]) -> Option<Vec<TargetRank>> {
@@ -382,7 +382,7 @@ fn empty_rank_targets(nodes: &[(bool, Option<usize>)]) -> Option<Vec<TargetRank>
         invariant node_index <= nodes.len(),
         targets@.len() == node_index as int,
         forall |i: int| 0 <= i && i < node_index as int ==>
-            targets@[i].initial == nodes@[i].0 && targets@[i].rank == nodes@[i].1
+            (#[trigger] targets@[i]).initial == nodes@[i].0 && targets@[i].rank == nodes@[i].1
                 && targets@[i].predecessors@.len() == 0,
         decreases nodes.len() - node_index,
     ))]

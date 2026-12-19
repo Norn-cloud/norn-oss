@@ -363,6 +363,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         (inherited, occ_inherited): (&BTreeSet<String>, &BTreeSet<String>),
         (split, destinations): (&SplitLineage, &DestinationMarkings),
     ) -> Result<(), CellError> {
+        row.snapshot_sha256 = Some(self.capture_value_commitment(row, cached_snapshot)?);
         let root = self.reader().root_type(&row.object_type)?.to_owned();
         let whole = self.dest_lineage(inherited, destinations, &row.object_type, &row.key)?;
         let write_inherited = self.dest_lineage(
@@ -450,7 +451,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             let ver = self.reader().version(self.world, &c, &row.key)?;
             self.propagate_computed_markings_at(&c, &row.key, ver)?;
         }
-        row.snapshot_sha256 = Some(self.capture_value_commitment(row, cached_snapshot)?);
         Ok(())
     }
 

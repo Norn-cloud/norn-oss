@@ -1,14 +1,19 @@
 use std::collections::BTreeMap;
 
-use super::objects::{EffectiveMarkings, ObjectRecord};
+use super::objects::{
+    EffectiveMarkings, HEADER_COLUMNS, ObjectRecord, SLOT_COLUMNS, evidence_key, marking_header,
+};
 use super::{
     EVIDENCE_ROW_BYTES, HostReader, answered_prefix, batch_binding, evidence_budget_binding,
-    read_batched, to_u64,
+    read_batched, to_i64, to_u64,
 };
-use crate::engine::{SqlEngine, SqlRow, params};
+use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
-use crate::marking_evidence::Snapshot;
+use crate::marking_evidence::{EvidenceKey, Snapshot, same_live_record};
 use crate::system::{FACT_VALUES, MARKING_CURRENT, MARKING_SNAPSHOT, MARKING_SUBJECT, VERSIONS};
+use norn_projections::sqlite_ddl::{
+    ID_COLUMN, SCOPE_COLUMN, TYPE_COLUMN, VERSION_COLUMN, WORLD_COLUMN, quote_identifier,
+};
 
 impl<E: SqlEngine> HostReader<'_, E> {
     pub fn effective_markings_batch(
@@ -36,7 +41,19 @@ impl<E: SqlEngine> HostReader<'_, E> {
         world: &str,
         record: &ObjectRecord,
     ) -> Result<Option<EffectiveMarkings>, CellError> {
-        if self.version(world, &record.object_type, &record.id)? != record.version {
+        let Some((concrete, scope, version)) =
+            self.root_row(world, &record.object_type, &record.id)?
+        else {
+            return Ok(None);
+        };
+        let requested = record_key(world, record)?;
+        let stored = EvidenceKey {
+            world,
+            object_type: &concrete,
+            id: &record.id,
+            version: to_i64(version, "live version")?,
+        };
+        if !same_live_record(requested, stored, &record.scope, &scope) {
             return Ok(None);
         }
         self.effective_markings(world, &record.object_type, &record.id, None)
@@ -50,18 +67,25 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .iter()
             .map(|row| Ok((self.root_type(&row.object_type)?, &row.object_type, &row.id)))
             .collect::<Result<Vec<_>, CellError>>()?;
+        let Some((root, _, _)) = keys.first() else {
+            return Ok(Some(Vec::new()));
+        };
+        if keys.iter().any(|(other, _, _)| other != root) {
+            return Ok(None);
+        }
+        let table = self.model.table(root)?;
         let Some(binding) = batch_binding(&keys)? else {
             return Ok(None);
         };
         let rows = self.conn.query(
-            &current_marking_sql(),
+            &current_marking_sql(&table.table),
             params![crate::MAIN_WORLD, binding, evidence_budget_binding()],
         )?;
         #[cfg(test)]
         crate::test_door::note_statement(&rows);
         let mut grouped = BTreeMap::<_, Vec<_>>::new();
         for row in rows.into_iter().map(SqlRow) {
-            let position = to_u64(row.get(3)?, "marking record position")?;
+            let position = to_u64(row.get(SLOT_COLUMNS.len())?, "marking record position")?;
             grouped.entry(position).or_default().push(row);
         }
         answered_prefix(grouped, records.len())?
@@ -78,30 +102,49 @@ impl<E: SqlEngine> HostReader<'_, E> {
         rows: Vec<SqlRow>,
     ) -> Result<Option<EffectiveMarkings>, CellError> {
         let row = rows.first().ok_or(CellError::OutOfRange("marking group"))?;
-        let Some(version) = row.get::<Option<i64>>(4)? else {
+        let requested = record_key(crate::MAIN_WORLD, record)?;
+        let Some(metadata) = row.0.get(SLOT_COLUMNS.len()..) else {
             return Ok(None);
         };
-        if to_u64(version, "version")? == 0 {
+        let [
+            _,
+            SqlValue::Integer(version),
+            data @ ..,
+            SqlValue::Text(scope),
+        ] = metadata
+        else {
+            return Ok(None);
+        };
+        if *version != requested.version
+            || rows
+                .iter()
+                .any(|r| r.0.get(SLOT_COLUMNS.len()..) != Some(metadata))
+        {
             return Ok(None);
         }
-        if to_u64(version, "version")? != record.version {
+        let Some((header, live_columns)) = data.split_at_checked(HEADER_COLUMNS.len()) else {
+            return Ok(None);
+        };
+        let Some(live) = evidence_key(live_columns) else {
+            return Ok(None);
+        };
+        if !same_live_record(requested, live, &record.scope, scope) {
             return Ok(None);
         }
-        let object_type = record.object_type.as_str();
-        let Some(marked_version) = row.get::<Option<i64>>(5)? else {
+        let Some((fact, marked, expected_slots)) = marking_header(header) else {
             return self.effective_markings_for_record(crate::MAIN_WORLD, record);
         };
-        let Ok(expected_slots) = usize::try_from(row.get::<i64>(6)?) else {
-            return Ok(None);
-        };
-        let Some(snapshot) = Snapshot::bind_snapshot(version, marked_version, expected_slots)
+        let Some(snapshot) = Snapshot::bind_snapshot(requested, fact, marked, expected_slots)
         else {
             return Ok(None);
         };
         let has_slots = row.get::<Option<String>>(0)?.is_some();
+        if !has_slots && rows.len() != 1 {
+            return Ok(None);
+        }
         Ok(self
             .decode_marking_slots_with_occurrence(
-                object_type,
+                requested,
                 snapshot,
                 rows.into_iter()
                     .take(if has_slots { usize::MAX } else { 0 }),
@@ -110,23 +153,55 @@ impl<E: SqlEngine> HostReader<'_, E> {
     }
 }
 
-fn current_marking_sql() -> String {
+fn record_key<'a>(world: &'a str, record: &'a ObjectRecord) -> Result<EvidenceKey<'a>, CellError> {
+    Ok(EvidenceKey {
+        world,
+        object_type: &record.object_type,
+        id: &record.id,
+        version: to_i64(record.version, "marking record version")?,
+    })
+}
+
+fn current_marking_sql(table: &str) -> String {
+    let table = quote_identifier(table);
+    let [world, object_type, id, revision, scope] = [
+        WORLD_COLUMN,
+        TYPE_COLUMN,
+        ID_COLUMN,
+        VERSION_COLUMN,
+        SCOPE_COLUMN,
+    ]
+    .map(|column| format!("o.{}", quote_identifier(column)));
+    let fields = SLOT_COLUMNS
+        .into_iter()
+        .chain(["q.position", "v.version"])
+        .chain(HEADER_COLUMNS)
+        .chain([
+            world.as_str(),
+            object_type.as_str(),
+            id.as_str(),
+            revision.as_str(),
+            scope.as_str(),
+        ])
+        .collect::<Vec<_>>();
+    let projection = fields.join(", ");
+    let charge = fields
+        .iter()
+        .map(|column| format!("COALESCE(octet_length({column}), 0)"))
+        .collect::<Vec<_>>()
+        .join(" + ");
     let joins = format!(
-        "LEFT JOIN \"{VERSIONS}\" AS v ON v.world = ?1 AND v.root_type = q.root AND v.id = q.id
-        LEFT JOIN \"{MARKING_SNAPSHOT}\" AS s
-            ON s.world = ?1 AND s.object_type = q.object_type AND s.id = q.id
-            AND s.is_current = 1 AND s.version = (
-                SELECT version FROM \"{MARKING_SNAPSHOT}\"
-                WHERE world = ?1 AND object_type = q.object_type AND id = q.id AND is_current = 1
-                ORDER BY version LIMIT 1
-            )
-        LEFT JOIN \"{MARKING_SUBJECT}\" AS ms
+        r#"LEFT JOIN "{VERSIONS}" AS v ON v.world = ?1 AND v.root_type = q.root AND v.id = q.id
+        LEFT JOIN {table} AS o ON {world} = ?1 AND {id} = q.id
+        LEFT JOIN "{MARKING_SNAPSHOT}" AS s
+            ON s.world = ?1 AND s.object_type = q.object_type AND s.id = q.id AND s.is_current = 1
+        LEFT JOIN "{MARKING_SUBJECT}" AS ms
             ON ms.world = ?1 AND ms.object_type = q.object_type AND ms.id = q.id
-        LEFT JOIN \"{MARKING_CURRENT}\" AS m
+        LEFT JOIN "{MARKING_CURRENT}" AS m
             ON m.world = ?1 AND m.object_type = q.object_type AND m.subject = ms.subject
-            AND v.version > 0 AND (s.version IS NULL OR (s.version = v.version AND s.nonempty_slots >= 0))
-        LEFT JOIN \"{FACT_VALUES}\" AS fv
-            ON fv.world = ?1 AND fv.root_type = q.root AND fv.id = q.id AND fv.version = v.version"
+            AND v.version > 0 AND s.version = v.version AND s.nonempty_slots >= 0
+        LEFT JOIN "{FACT_VALUES}" AS fv
+            ON fv.world = ?1 AND fv.root_type = q.root AND fv.id = q.id AND fv.version = v.version"#
     );
     format!(
         "SELECT * FROM (WITH requested AS (
@@ -134,11 +209,7 @@ fn current_marking_sql() -> String {
                 json_extract(value, '$[1]') AS object_type, json_extract(value, '$[2]') AS id
             FROM json_each(?2)
         ), charged AS (
-            SELECT q.position, SUM({EVIDENCE_ROW_BYTES} + COALESCE(octet_length(m.property), 0)
-                + COALESCE(octet_length(m.version), 0) + COALESCE(octet_length(m.markings), 0)
-                + octet_length(q.position) + COALESCE(octet_length(v.version), 0)
-                + COALESCE(octet_length(s.version), 0)
-                + COALESCE(octet_length(s.nonempty_slots), 0)) AS bytes
+            SELECT q.position, SUM({EVIDENCE_ROW_BYTES} + {charge}) AS bytes
             FROM requested AS q {joins}
             GROUP BY q.position
         ), fitting AS (
@@ -146,7 +217,7 @@ fn current_marking_sql() -> String {
                 SELECT position, SUM(bytes) OVER (ORDER BY position) <= ?3 AS fits FROM charged
             ) WHERE fits
         )
-        SELECT m.property, m.version, m.markings, q.position, v.version, s.version, s.nonempty_slots, fv.object_type
+        SELECT {projection}
         FROM requested AS q JOIN fitting AS z ON z.position = q.position {joins}
         ORDER BY q.position, m.property)"
     )

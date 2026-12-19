@@ -60,6 +60,25 @@ fn with_values(file: &syn::File) -> bool {
     )
 }
 
+fn sources_for_every_row(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "rows_with_sources",
+        r#"{
+        let rows = rows.map_err(Refusal::host)?;
+        let sources = reader
+            .run_question_sources_batch(MAIN_WORLD, &rows.iter().collect::<Vec<_>>())
+            .map_err(Refusal::host)?;
+        if sources.len() != rows.len() {
+            return Err(Refusal::host(norn_cell::CellError::OutOfRange(
+                "grid source batch",
+            )));
+        }
+        Ok(rows.into_iter().zip(sources).collect())
+    }"#,
+    )
+}
+
 fn held_rows(file: &syn::File) -> bool {
     same_body(
         file,
@@ -229,7 +248,9 @@ fn authorized_sources(block: &syn::Block) -> bool {
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
     let routes = parse(root, "crates/norn-api/src/object_routes.rs")?;
-    if !body(&routes, "grid_visibility_cached").is_some_and(authorized_sources) {
+    if !sources_for_every_row(&routes)
+        || !body(&routes, "grid_visibility_cached").is_some_and(authorized_sources)
+    {
         fail(
             findings,
             "grid source grant",
@@ -300,10 +321,15 @@ mod tests {
     #[test]
     fn grid_permission_is_bound_to_the_actual_row_and_sources() {
         let source = include_str!("../../../../../../crates/norn-api/src/object_routes.rs");
-        let matches =
-            |s: &str| body(&parsed(s), "grid_visibility_cached").is_some_and(authorized_sources);
+        let matches = |s: &str| {
+            let code = parsed(s);
+            super::sources_for_every_row(&code)
+                && body(&code, "grid_visibility_cached").is_some_and(authorized_sources)
+        };
         assert!(matches(source));
         for (old, new) in [
+            ("sources.len() != rows.len()", "false"),
+            ("zip(sources)", "zip(sources.into_iter().rev())"),
             ("actor, &sources, Population", "actor, &sources, Values"),
             ("actor, &sources, Values", "actor, &[], Values"),
             (

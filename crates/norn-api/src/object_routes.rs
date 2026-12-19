@@ -458,6 +458,11 @@ pub(crate) fn rows_with_sources<E: SqlEngine>(
     let sources = reader
         .run_question_sources_batch(MAIN_WORLD, &rows.iter().collect::<Vec<_>>())
         .map_err(Refusal::host)?;
+    if sources.len() != rows.len() {
+        return Err(Refusal::host(norn_cell::CellError::OutOfRange(
+            "grid source batch",
+        )));
+    }
     Ok(rows.into_iter().zip(sources).collect())
 }
 

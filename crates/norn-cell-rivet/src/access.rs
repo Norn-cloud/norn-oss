@@ -11,7 +11,7 @@ use norn_api::scope::CellScope;
 use norn_api::{HttpRequest, LocalActor, PolicyEngine};
 use norn_cell::search::{SearchMode, SearchQuery, StoredDocFields, VisibilitySet};
 use rivetkit::client::{Client, GetOrCreateOptions};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -170,18 +170,30 @@ pub(crate) async fn admit(
 pub(crate) struct SearchDisclosure {
     row: NornQueriedRecord,
     restricted: BTreeSet<String>,
+    version: u64,
+    location: (usize, u32),
 }
 
 impl SearchDisclosure {
-    pub(crate) fn bind(self, indexed: &StoredDocFields, visibility: &mut VisibilitySet) {
-        if let Some(values) = self.row.values.as_ref() {
-            visibility.bind_projection(
-                (self.row.object_type, self.row.id),
-                indexed,
-                values,
-                &self.restricted,
-            );
+    pub(crate) fn bind(
+        self,
+        docs: &BTreeMap<(usize, u32), StoredDocFields>,
+        visibility: &mut VisibilitySet,
+    ) {
+        let candidate = (self.row.object_type, self.row.id);
+        let Some(indexed) = docs.get(&self.location) else {
+            visibility.revoke_doc(&candidate.0, &candidate.1);
+            return;
+        };
+        let Some(values) = self.row.values.as_ref() else {
+            visibility.revoke_doc(&candidate.0, &candidate.1);
+            return;
+        };
+        if self.row.version != Some(self.version) || indexed.doc_id != self.location.1 {
+            visibility.revoke_doc(&candidate.0, &candidate.1);
+            return;
         }
+        visibility.bind_projection(candidate, indexed, values, &self.restricted);
     }
 }
 
@@ -191,6 +203,7 @@ pub(crate) async fn search_disclosure(
     ty: &str,
     id: &str,
     version: u64,
+    location: (usize, u32),
     query: &SearchQuery,
 ) -> Result<Option<SearchDisclosure>, ()> {
     let Some(row) = read_projection(scope, headers, ty, id).await? else {
@@ -214,7 +227,12 @@ pub(crate) async fn search_disclosure(
     {
         return Ok(None);
     }
-    Ok(Some(SearchDisclosure { row, restricted }))
+    Ok(Some(SearchDisclosure {
+        row,
+        restricted,
+        version,
+        location,
+    }))
 }
 
 async fn read_object(
@@ -278,4 +296,61 @@ async fn read_projection(
         && row.version.is_some()
         && !row.withheld)
         .then_some(row))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BTreeMap, BTreeSet, NornQueriedRecord, SearchDisclosure, StoredDocFields, VisibilitySet,
+    };
+    use norn_ir::RuntimeValue;
+
+    #[test]
+    fn search_projection_requires_the_same_revision_segment_and_document() {
+        let docs = BTreeMap::from([(
+            (2, 7),
+            StoredDocFields {
+                doc_id: 7,
+                text_fields: BTreeMap::from([("title".to_owned(), "alpha".to_owned())]),
+                filter_fields: BTreeMap::new(),
+            },
+        )]);
+        for (version, location, permitted) in [
+            (3, (2, 7), true),
+            (2, (2, 7), false),
+            (3, (2, 8), false),
+            (3, (3, 7), false),
+        ] {
+            let disclosure = SearchDisclosure {
+                row: NornQueriedRecord {
+                    object_type: "Invoice".to_owned(),
+                    id: "inv-1".to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    version: Some(version),
+                    values: Some(BTreeMap::from([(
+                        "title".to_owned(),
+                        RuntimeValue::String("alpha".to_owned()),
+                    )])),
+                    withheld: false,
+                    withheld_properties: Vec::new(),
+                    masked: BTreeMap::new(),
+                },
+                restricted: BTreeSet::new(),
+                version: 3,
+                location,
+            };
+            let mut visibility = VisibilitySet::empty();
+            if !permitted {
+                visibility.allow_doc("Invoice", "inv-1");
+            }
+            disclosure.bind(&docs, &mut visibility);
+            assert_eq!(
+                visibility
+                    .allowed_docs
+                    .contains(&("Invoice".to_owned(), "inv-1".to_owned())),
+                permitted
+            );
+            assert!(visibility.allowed_fields.is_empty());
+        }
+    }
 }

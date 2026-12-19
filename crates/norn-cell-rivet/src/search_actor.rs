@@ -543,6 +543,7 @@ impl SearchActorService {
                 &ty,
                 &id,
                 live.version,
+                (live.segment_idx, live.doc_id),
                 query,
             )
             .await
@@ -556,10 +557,8 @@ impl SearchActorService {
             .load_doc_store_for_locations(&segments, &locations)
             .await?;
         let mut visibility = VisibilitySet::empty();
-        for (location, disclosure) in readable {
-            if let Some(indexed) = docs.get(&location) {
-                disclosure.bind(indexed, &mut visibility);
-            }
+        for disclosure in readable.into_values() {
+            disclosure.bind(&docs, &mut visibility);
         }
         self.query_against_manifest(manifest, &visibility, query)
             .await

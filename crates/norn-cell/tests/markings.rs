@@ -743,3 +743,97 @@ fn point_and_batch_reads_require_the_complete_marking_revision() {
         .expect("preserved snapshot");
     assert_eq!(historical["email"], [CONTACT]);
 }
+
+#[test]
+fn marking_reads_reject_fact_identity_and_scope_mismatches() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let m = contact_model("email", &[CONTACT]);
+    let mut store = open(&path, &m);
+    store.bind("scope", SCOPE).expect("scope");
+    write(
+        &mut store,
+        1,
+        vec![
+            put(CONTACT_TYPE, "contact-a", &[("email", "a@b")]),
+            put(CONTACT_TYPE, "contact-b", &[("email", "c@d")]),
+        ],
+    );
+    let reader = store.read();
+    let record_a = reader
+        .object(MAIN_WORLD, CONTACT_TYPE, "contact-a")
+        .expect("read A")
+        .expect("record A");
+    let record_b = reader
+        .object(MAIN_WORLD, CONTACT_TYPE, "contact-b")
+        .expect("read B")
+        .expect("record B");
+    assert_eq!(record_a.scope, SCOPE);
+    assert_eq!(record_b.scope, SCOPE);
+    let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
+    engine
+        .execute(
+            "UPDATE _norn_marking_snapshot SET nonempty_slots = 0 WHERE world = ?1 AND id = ?2 AND is_current = 1",
+            &[SqlValue::Text(MAIN_WORLD.to_owned()), SqlValue::Text("contact-b".to_owned())],
+        )
+        .expect("corrupt B evidence");
+    let forced_fallback = norn_cell::test_door::BatchBudgets {
+        evidence_bytes: Some(0),
+        receipt_prefetch_bytes: None,
+    };
+    let check = |records: &[&norn_cell::read::ObjectRecord], expected: Vec<_>| {
+        let read = || {
+            reader
+                .effective_markings_batch(MAIN_WORLD, records)
+                .expect("batch")
+        };
+        assert_eq!(read(), expected);
+        let (fallback_rows, fallbacks) =
+            norn_cell::test_door::with_batch_budgets(forced_fallback, read);
+        assert!(fallbacks.budget_point_reads > 0);
+        assert_eq!(fallback_rows, expected);
+    };
+    let allowed = Some(BTreeMap::from([(
+        "email".to_owned(),
+        vec![CONTACT.to_owned()],
+    )]));
+    check(
+        &[&record_b, &record_a, &record_b],
+        vec![None, allowed.clone(), None],
+    );
+    let wrong_scope = norn_cell::read::ObjectRecord {
+        scope: "org_other/dev".to_owned(),
+        ..record_a.clone()
+    };
+    check(&[&wrong_scope], vec![None]);
+    engine
+        .execute(
+            "UPDATE _norn_marking_snapshot SET nonempty_slots = 1 WHERE world = ?1 AND id = ?2 AND is_current = 1",
+            &[MAIN_WORLD.into(), "contact-b".into()],
+        )
+        .expect("restore B evidence");
+    check(&[&record_b, &record_a], vec![allowed.clone(), allowed]);
+    for (record, fault) in [
+        (
+            &record_a,
+            "UPDATE _norn_fact_values SET object_type = 'marking.Other' WHERE world = ?1 AND id = ?2 AND version = 1",
+        ),
+        (
+            &record_b,
+            "DELETE FROM _norn_fact_values WHERE world = ?1 AND id = ?2 AND version = 1",
+        ),
+    ] {
+        engine
+            .execute(fault, &[MAIN_WORLD.into(), record.id.as_str().into()])
+            .expect("change fact");
+        for version in [None, Some(1)] {
+            assert_eq!(
+                reader
+                    .effective_markings(MAIN_WORLD, CONTACT_TYPE, &record.id, version)
+                    .expect("point"),
+                None
+            );
+        }
+        check(&[record], vec![None]);
+    }
+}

@@ -3,6 +3,15 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct EvidenceKey<'a> {
+    pub(crate) world: &'a str,
+    pub(crate) object_type: &'a str,
+    pub(crate) id: &'a str,
+    pub(crate) version: i64,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Snapshot {
     version: i64,
@@ -12,6 +21,12 @@ pub(crate) struct Snapshot {
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) type Slot = (i64, bool);
+
+    pub(crate) open spec fn exact_fact(requested: EvidenceKey, stored: EvidenceKey) -> bool {
+        requested.version > 0 && requested.version == stored.version
+            && requested.world@ == stored.world@ && requested.object_type@ == stored.object_type@
+            && requested.id@ == stored.id@
+    }
 
     impl Snapshot {
         pub(crate) closed spec fn revision(&self) -> i64 { self.version }
@@ -232,16 +247,56 @@ pub(crate) const fn legacy_sparse_allowed(
         && !has_marking_slots
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == exact_fact(requested, stored),
+))]
+pub(crate) fn same_fact(requested: EvidenceKey<'_>, stored: EvidenceKey<'_>) -> bool {
+    requested.version > 0
+        && requested.version == stored.version
+        && requested.world == stored.world
+        && requested.object_type == stored.object_type
+        && requested.id == stored.id
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (exact_fact(requested, stored) && scope@ == stored_scope@),
+))]
+pub(crate) fn same_live_record(
+    requested: EvidenceKey<'_>,
+    stored: EvidenceKey<'_>,
+    scope: &str,
+    stored_scope: &str,
+) -> bool {
+    same_fact(requested, stored) && scope == stored_scope
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (exact_fact(requested, stored) && subject == slot_subject),
+))]
+pub(crate) fn same_slot(
+    requested: EvidenceKey<'_>,
+    stored: EvidenceKey<'_>,
+    subject: i64,
+    slot_subject: i64,
+) -> bool {
+    same_fact(requested, stored) && subject == slot_subject
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Snapshot {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-        (r is Some) == (expected > 0 && recorded == expected),
-        r matches Some(s) ==> s.revision() == expected && s.slots_left() == count,
+        (r is Some) == (exact_fact(requested, fact) && exact_fact(requested, marked)),
+        r matches Some(s) ==> s.revision() == requested.version && s.slots_left() == count,
     ))]
-    pub(crate) const fn bind_snapshot(expected: i64, recorded: i64, count: usize) -> Option<Self> {
-        if expected > 0 && recorded == expected {
+    pub(crate) fn bind_snapshot(
+        requested: EvidenceKey<'_>,
+        fact: EvidenceKey<'_>,
+        marked: EvidenceKey<'_>,
+        count: usize,
+    ) -> Option<Self> {
+        if same_fact(requested, fact) && same_fact(requested, marked) {
             Some(Self {
-                version: expected,
+                version: requested.version,
                 remaining: count,
             })
         } else {
