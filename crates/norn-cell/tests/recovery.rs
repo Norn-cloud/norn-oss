@@ -21,6 +21,9 @@ use norn_ir::{FactChange, RuntimeValue as Value};
 use norn_projections::{PropertyColumn, ValueEncoding};
 use serde_json::json;
 
+#[path = "recovery/process_death.rs"]
+mod process_death;
+
 fn rv(v: serde_json::Value) -> Value {
     Value::from_json(v).expect("rv")
 }

@@ -49,6 +49,10 @@ impl FaultSwitch {
     pub fn fired(&self) -> bool {
         self.0.fired.get()
     }
+    #[must_use]
+    pub fn targeted_statements(&self) -> u32 {
+        self.0.statements.get()
+    }
     #[must_use = "a fired commit fault must fail the commit"]
     pub fn take_commit_fault(&self) -> bool {
         let due = self.0.targeting.get()

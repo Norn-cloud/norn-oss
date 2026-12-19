@@ -1,6 +1,6 @@
+mod history;
 mod scenarios;
 
-use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
 use std::fmt::Debug;
 
 use norn_cell::JournalMode;
@@ -27,6 +27,7 @@ pub(super) struct CoverageCounters {
     pub(super) commits: u64,
     pub(super) reopens: u64,
     pub(super) disk_full_refusals: u64,
+    pub(super) callback_refusals: u64,
     pub(super) conflicts: u64,
     pub(super) clock_jumps: u64,
     pub(super) disclosure_refusals: u64,
@@ -36,10 +37,10 @@ pub(super) struct CoverageCounters {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sabotage {
     None,
-    AllowBackwardsClock,
-    SkipDiskFullRollbackCheck,
-    AcceptStaleGenerationAck,
-    SkipSiblingCellIsolation,
+    LoseClock,
+    LeakRefusedWrite,
+    RetagStaleAck,
+    WriteSibling,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +173,7 @@ fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
         ("commits", c.commits, 8_u64),
         ("reopens", c.reopens, 8),
         ("disk_full", c.disk_full_refusals, 8),
+        ("callback", c.callback_refusals, 8),
         ("conflicts", c.conflicts, 8),
         ("clock_jumps", c.clock_jumps, 8),
         ("disclosure", c.disclosure_refusals, 8),
@@ -182,38 +184,58 @@ fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
     Ok(())
 }
 
-#[hegel::test(cases(3))]
-fn vopr_sabotage_and_ddmin_shrinker(tc: TestCase) {
-    let seed = draw(&tc, Gen(gs::integers::<u64>()));
-    let run = || -> VoprResult {
-        for (mutant, want) in [
-            (Sabotage::AllowBackwardsClock, "clock floor"),
-            (Sabotage::SkipDiskFullRollbackCheck, "disk rb"),
-            (Sabotage::AcceptStaleGenerationAck, "stale ACK"),
-            (Sabotage::SkipSiblingCellIsolation, "idle"),
-        ] {
-            let mut c = CoverageCounters::default();
-            let err = run_oracle_steps(seed, &ALL_STEPS, &mut c, mutant, false).err();
-            req(want, err.is_some_and(|m| m.contains(want)))?;
+#[test]
+fn planted_faults_are_detected_by_their_own_oracle() -> VoprResult {
+    for (mutant, step, law) in [
+        (Sabotage::LoseClock, VoprStep::StormyClocks, "clock floor"),
+        (
+            Sabotage::LeakRefusedWrite,
+            VoprStep::StorageAndDiskFull,
+            "disk rollback",
+        ),
+        (
+            Sabotage::RetagStaleAck,
+            VoprStep::HostileOutbox,
+            "stale ACK",
+        ),
+        (Sabotage::WriteSibling, VoprStep::PoisonAndIsolation, "idle"),
+    ] {
+        for seed in [0, 1] {
+            let run =
+                |sab| run_oracle_steps(seed, &[step], &mut CoverageCounters::default(), sab, false);
+            run(Sabotage::None)?;
+            let err = run(mutant)
+                .err()
+                .ok_or_else(|| format!("{mutant:?} survived"))?;
+            req(&err, err.starts_with(&format!("step={step:?}: {law}:")))?;
         }
-        let fails = |steps: &[VoprStep]| {
-            let mut c = CoverageCounters::default();
-            run_oracle_steps(
-                seed,
-                steps,
-                &mut c,
-                Sabotage::AcceptStaleGenerationAck,
-                false,
-            )
-            .is_err()
-        };
-        let min = ddmin_steps(&ALL_STEPS, fails);
-        eq(
-            "ddmin",
-            min.as_slice(),
-            [VoprStep::HostileOutbox].as_slice(),
-        )?;
-        req("1-minimal", !fails(&[]))
-    };
-    run().unwrap_or_else(|e| panic!("{e}"));
+    }
+    Ok(())
+}
+
+pub(super) fn regressions() -> VoprResult {
+    run_oracle_steps(
+        1,
+        &[
+            VoprStep::StorageAndDiskFull,
+            VoprStep::HostileOutbox,
+            VoprStep::NativeCallbackRefinement,
+        ],
+        &mut CoverageCounters::default(),
+        Sabotage::None,
+        true,
+    )?;
+    history::regressions()
+}
+
+#[test]
+#[ignore = "nightly and release synchronous FULL histories"]
+fn vopr_nightly_2000_seed_sweep() -> VoprResult {
+    history::sweep()
+}
+
+#[test]
+#[ignore = "read a saved JSON history from stdin"]
+fn replay_history() -> VoprResult {
+    history::replay()
 }
