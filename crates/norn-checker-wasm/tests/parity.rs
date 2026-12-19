@@ -123,7 +123,7 @@ fn assert_matches_the_direct_checker(case: &Value) {
     assert_eq!(abi["admitted"], direct.receipt.admitted, "admitted");
     assert_eq!(
         abi["featureReachability"]["format"],
-        "norn-checker/feature-reachability@1"
+        "norn-checker/feature-reachability@2"
     );
     assert_eq!(
         abi["featureReachability"]["admitted"],

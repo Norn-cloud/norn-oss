@@ -463,7 +463,7 @@ fn feature_summary(report: &Value) -> Option<Value> {
             .pointer("/inputBinding/artifactSetSha256")?
             .as_str()?
             != report.pointer("/receipt/artifactSet/sha256")?.as_str()?
-        || features.get("format")?.as_str()? != "norn-checker/feature-reachability@1"
+        || features.get("format")?.as_str()? != norn_checker_wasm::FEATURE_REACHABILITY_FORMAT
         || features.get("proofPolicy")? != &norn_checker_wasm::proof_policy()
         || features.get("semanticCoverage")?.as_str()? != "unknown"
     {
@@ -767,7 +767,7 @@ mod tests {
     #[test]
     fn feature_summary_omits_private_detail_and_rejects_stale_admission() {
         let detail = json!({
-            "format": "norn-checker/feature-reachability@1",
+            "format": "norn-checker/feature-reachability@2",
             "admissionReceiptSha256": "current", "admitted": true,
             "proofPolicy": norn_checker_wasm::proof_policy(),
             "inputBinding": {"artifactSetSha256": "artifacts"}, "certificateReplayed": true,

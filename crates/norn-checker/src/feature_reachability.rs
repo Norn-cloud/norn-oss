@@ -8,8 +8,15 @@ use crate::declared_lifecycles;
 type LifecycleNode<'a> = (&'a str, bool);
 type LifecycleParent<'a> = Option<(LifecycleNode<'a>, &'a str)>;
 type TransitionAdjacency<'a> = BTreeMap<&'a str, Vec<&'a norn_ir::Transition>>;
+type LifecycleScan<'a> = (
+    BTreeSet<&'a str>,
+    BTreeSet<&'a str>,
+    BTreeMap<&'a str, usize>,
+    Vec<Value>,
+    bool,
+);
 
-const FORMAT: &str = "norn-checker/feature-reachability@1";
+pub const FORMAT: &str = "norn-checker/feature-reachability@2";
 const LIFECYCLE_GAPS: &[&str] = &[
     "guards",
     "authority",
@@ -105,7 +112,7 @@ pub fn analyze_feature_reachability(artifacts: &[ArtifactEnvelope]) -> Value {
             let transitions = &declared.lifecycle.transitions;
             let initial: BTreeSet<&str> = declared.lifecycle.initial.iter().map(String::as_str).collect();
             let terminal: BTreeSet<&str> = declared.lifecycle.terminal.iter().map(String::as_str).collect();
-            let (reachable, positive_reachable, path, reaches_terminal) =
+            let (reachable, positive_reachable, positive_rank, path, reaches_terminal) =
                 lifecycle_scan(&initial, &terminal, transitions);
             let unreachable: Vec<&str> = states.difference(&reachable).copied().collect();
             json!({
@@ -120,6 +127,7 @@ pub fn analyze_feature_reachability(artifacts: &[ArtifactEnvelope]) -> Value {
                     "initialToTerminal": if reaches_terminal {"reachable_in_declared_graph"} else {"unreachable_in_declared_graph"},
                     "path": path,
                     "positiveReachableStates": positive_reachable,
+                    "positiveRank": positive_rank,
                     "unreachableStates": unreachable,
                     "evidence": "exhaustive_finite_graph",
                 },
@@ -250,6 +258,7 @@ fn validate_lifecycle_certificate(
             "initialToTerminal",
             "path",
             "positiveReachableStates",
+            "positiveRank",
             "unreachableStates",
             "evidence",
         ],
@@ -282,11 +291,11 @@ fn validate_lifecycle_certificate(
     }
     let adjacency = lifecycle_adjacency(lifecycle, &states)?;
     let positive = string_set(topology.get("positiveReachableStates"))?;
-    if positive.iter().any(|state| !states.contains(state))
-        || positive != positive_length_closure(&initial, &adjacency)
-    {
-        return Err("positive-length reachable set does not match transition closure".to_owned());
+    if positive.iter().any(|state| !states.contains(state)) {
+        return Err("positive-length reachable set contains an undeclared state".to_owned());
     }
+    let positive_rank = rank_map(topology.get("positiveRank"))?;
+    validate_positive_ranks(&positive_rank, &positive, &initial, &adjacency)?;
     let unreachable = string_set(topology.get("unreachableStates"))?;
     let reached: BTreeSet<&str> = initial.union(&positive).copied().collect();
     if unreachable != states.difference(&reached).copied().collect() {
@@ -303,10 +312,13 @@ fn validate_lifecycle_certificate(
     match reachability {
         "reachable_in_declared_graph" => {
             validate_positive_path(path, &states, &initial, &terminal, &adjacency)?;
-            if !positive.iter().any(|state| terminal.contains(state)) {
-                return Err(
-                    "positive lifecycle witness conflicts with reachable-state set".to_owned(),
-                );
+            let best = terminal
+                .iter()
+                .filter_map(|s| positive_rank.get(s))
+                .copied()
+                .min();
+            if path.len().checked_sub(1) != best {
+                return Err("lifecycle witness must use a shortest positive path".to_owned());
             }
         }
         "unreachable_in_declared_graph" => {
@@ -341,29 +353,6 @@ fn lifecycle_adjacency<'a>(
     Ok(outgoing)
 }
 
-fn positive_length_closure<'a>(
-    initial: &BTreeSet<&'a str>,
-    outgoing: &TransitionAdjacency<'a>,
-) -> BTreeSet<&'a str> {
-    let mut reached = BTreeSet::new();
-    let mut queue = std::collections::VecDeque::new();
-    for state in initial {
-        for edge in outgoing.get(state).into_iter().flatten() {
-            if reached.insert(edge.to.as_str()) {
-                queue.push_back(edge.to.as_str());
-            }
-        }
-    }
-    while let Some(state) = queue.pop_front() {
-        for edge in outgoing.get(state).into_iter().flatten() {
-            if reached.insert(edge.to.as_str()) {
-                queue.push_back(edge.to.as_str());
-            }
-        }
-    }
-    reached
-}
-
 fn validate_positive_path(
     path: &[Value],
     states: &BTreeSet<&str>,
@@ -376,6 +365,9 @@ fn validate_positive_path(
     }
     let mut path_states = Vec::with_capacity(path.len());
     for step in path {
+        if !exact_keys(step, &["state", "transition"]) {
+            return Err("lifecycle witness step has unsupported fields".to_owned());
+        }
         let state = step
             .get("state")
             .and_then(Value::as_str)
@@ -454,6 +446,62 @@ fn validate_negative_path(
                 "negative lifecycle set is not closed under declared transitions".to_owned(),
             );
         }
+    }
+    Ok(())
+}
+
+fn rank_map(value: Option<&Value>) -> Result<BTreeMap<&str, usize>, String> {
+    let ranks = value
+        .and_then(Value::as_object)
+        .ok_or_else(|| "positive lifecycle ranks are absent".to_owned())?;
+    let mut out = BTreeMap::new();
+    for (state, rank) in ranks {
+        let rank = rank
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|value| *value > 0)
+            .ok_or_else(|| "positive lifecycle rank must be a positive integer".to_owned())?;
+        out.insert(state.as_str(), rank);
+    }
+    Ok(out)
+}
+
+fn validate_positive_ranks(
+    ranks: &BTreeMap<&str, usize>,
+    positive: &BTreeSet<&str>,
+    initial: &BTreeSet<&str>,
+    outgoing: &TransitionAdjacency<'_>,
+) -> Result<(), String> {
+    if ranks.keys().copied().collect::<BTreeSet<_>>() != *positive {
+        return Err("positive lifecycle ranks must cover exactly the reachable set".to_owned());
+    }
+    let mut predecessors = BTreeSet::new();
+    for (source, source_rank) in initial
+        .iter()
+        .map(|state| (*state, 0usize))
+        .chain(ranks.iter().map(|(state, rank)| (*state, *rank)))
+    {
+        let Some(next_rank) = source_rank.checked_add(1) else {
+            return Err("positive lifecycle rank overflows".to_owned());
+        };
+        for edge in outgoing.get(source).into_iter().flatten() {
+            let Some(target_rank) = ranks.get(edge.to.as_str()).copied() else {
+                return Err(
+                    "positive lifecycle set is not closed under declared transitions".to_owned(),
+                );
+            };
+            if target_rank > next_rank {
+                return Err("positive lifecycle rank exceeds an edge distance".to_owned());
+            }
+            if target_rank == next_rank {
+                predecessors.insert(edge.to.as_str());
+            }
+        }
+    }
+    if predecessors != *positive {
+        return Err(
+            "positive lifecycle rank has no predecessor at the preceding distance".to_owned(),
+        );
     }
     Ok(())
 }
@@ -607,23 +655,24 @@ fn lifecycle_scan<'a>(
     initial: &BTreeSet<&'a str>,
     terminal: &BTreeSet<&'a str>,
     transitions: &'a [norn_ir::Transition],
-) -> (BTreeSet<&'a str>, BTreeSet<&'a str>, Vec<Value>, bool) {
+) -> LifecycleScan<'a> {
     let mut outgoing: BTreeMap<&str, Vec<&norn_ir::Transition>> = BTreeMap::new();
     for transition in transitions {
         for from in &transition.from {
             outgoing.entry(from).or_default().push(transition);
         }
     }
-    let mut queue: std::collections::VecDeque<(&str, bool)> =
-        initial.iter().map(|state| (*state, false)).collect();
+    let mut queue: std::collections::VecDeque<(&str, bool, usize)> =
+        initial.iter().map(|state| (*state, false, 0)).collect();
     let mut previous: BTreeMap<LifecycleNode<'a>, LifecycleParent<'a>> = BTreeMap::new();
+    let mut positive_rank = BTreeMap::new();
     let mut reachable = initial.clone();
     let mut positive_reachable = BTreeSet::new();
     for state in initial {
         previous.insert((*state, false), None);
     }
     let mut end = None;
-    while let Some((state, positive_length)) = queue.pop_front() {
+    while let Some((state, positive_length, distance)) = queue.pop_front() {
         if end.is_none() && positive_length && terminal.contains(state) {
             end = Some((state, positive_length));
         }
@@ -632,13 +681,29 @@ fn lifecycle_scan<'a>(
             reachable.insert(next.0);
             positive_reachable.insert(next.0);
             if let std::collections::btree_map::Entry::Vacant(entry) = previous.entry(next) {
+                let Some(rank) = distance.checked_add(1) else {
+                    return (
+                        reachable,
+                        positive_reachable,
+                        positive_rank,
+                        Vec::new(),
+                        false,
+                    );
+                };
+                positive_rank.entry(next.0).or_insert(rank);
                 entry.insert(Some(((state, positive_length), transition.id.as_str())));
-                queue.push_back(next);
+                queue.push_back((next.0, next.1, rank));
             }
         }
     }
     let Some(end) = end else {
-        return (reachable, positive_reachable, Vec::new(), false);
+        return (
+            reachable,
+            positive_reachable,
+            positive_rank,
+            Vec::new(),
+            false,
+        );
     };
     let mut path = Vec::new();
     let mut at = end;
@@ -648,7 +713,7 @@ fn lifecycle_scan<'a>(
     }
     path.push(json!({"state": at.0, "transition": Value::Null}));
     path.reverse();
-    (reachable, positive_reachable, path, true)
+    (reachable, positive_reachable, positive_rank, path, true)
 }
 
 #[cfg(test)]
@@ -660,7 +725,7 @@ mod tests {
     use crate::DeclaredLifecycle;
     use norn_ir::{ArtifactEnvelope, ObjectTypeName, Transition};
     use serde_json::{Value, json};
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn action(payload: &Value) -> ArtifactEnvelope {
         serde_json::from_value(json!({
@@ -757,13 +822,17 @@ mod tests {
         .unwrap();
         let initial = BTreeSet::from(["a"]);
         let terminal = BTreeSet::from(["done"]);
-        let (_, _, path, reaches_terminal) = lifecycle_scan(&initial, &terminal, &transitions);
+        let (_, _, ranks, path, reaches_terminal) =
+            lifecycle_scan(&initial, &terminal, &transitions);
+        assert_eq!(ranks, BTreeMap::from([("a", 2), ("b", 1)]));
         assert!(!reaches_terminal);
         assert_eq!(path, Vec::<Value>::new());
         let overlap = BTreeSet::from(["a"]);
-        let (reachable, positive, path, reaches_terminal) = lifecycle_scan(&overlap, &overlap, &[]);
+        let (reachable, positive, ranks, path, reaches_terminal) =
+            lifecycle_scan(&overlap, &overlap, &[]);
         assert!(reachable.contains("a"));
         assert!(positive.is_empty());
+        assert!(ranks.is_empty());
         assert!(!reaches_terminal);
         assert_eq!(path, Vec::<Value>::new());
     }
@@ -797,6 +866,7 @@ mod tests {
                     {"state": to, "transition": transition}
                 ],
                 "positiveReachableStates": ["b"],
+                "positiveRank": {"b": 1},
                 "unreachableStates": []
             }
         })
@@ -823,6 +893,79 @@ mod tests {
         feature["topology"]["path"] = json!([]);
         assert!(validate_lifecycle_certificate(&lifecycle, &feature).is_ok());
         feature["topology"]["positiveReachableStates"] = json!([]);
+        assert!(validate_lifecycle_certificate(&lifecycle, &feature).is_err());
+    }
+
+    #[test]
+    fn rank_certificate_requires_shortest_positive_distances() {
+        let lifecycle = declared_lifecycle();
+        let mut feature = positive_feature("b", "advance");
+        assert!(validate_lifecycle_certificate(&lifecycle, &feature).is_ok());
+
+        feature["topology"]["positiveRank"]["b"] = json!(0);
+        assert!(validate_lifecycle_certificate(&lifecycle, &feature).is_err());
+        feature["topology"]["positiveRank"]["b"] = json!(2);
+        assert!(validate_lifecycle_certificate(&lifecycle, &feature).is_err());
+        feature["topology"]["positiveRank"] = json!({});
+        assert!(validate_lifecycle_certificate(&lifecycle, &feature).is_err());
+
+        let mut cycle = declared_lifecycle();
+        cycle.states = vec!["a".to_owned(), "b".to_owned()];
+        cycle.lifecycle.terminal = vec!["a".to_owned()];
+        cycle.lifecycle.transitions = serde_json::from_value(json!([
+            {"id": "to_b", "from": ["a"], "to": "b"},
+            {"id": "to_a", "from": ["b"], "to": "a"}
+        ]))
+        .unwrap();
+        let states = BTreeSet::from(["a", "b"]);
+        let initial = BTreeSet::from(["a"]);
+        let terminal = BTreeSet::from(["a"]);
+        let (reachable, positive, ranks, path, found) =
+            lifecycle_scan(&initial, &terminal, &cycle.lifecycle.transitions);
+        assert!(found);
+        assert!(reachable.contains("a"));
+        assert!(positive.contains("a"));
+        assert_eq!(ranks.get("a"), Some(&2));
+        assert_eq!(path.len(), 3);
+        let feature = json!({
+            "topology": {
+                "initialStates": ["a"],
+                "terminalStates": ["a"],
+                "initialToTerminal": "reachable_in_declared_graph",
+                "path": path,
+                "positiveReachableStates": positive,
+                "positiveRank": ranks,
+                "unreachableStates": states.difference(&reachable).copied().collect::<Vec<_>>(),
+                "evidence": "exhaustive_finite_graph"
+            }
+        });
+        assert!(validate_lifecycle_certificate(&cycle, &feature).is_ok());
+    }
+
+    #[test]
+    fn validator_rejects_longer_paths_and_unrooted_cycles() {
+        let mut lifecycle = declared_lifecycle();
+        lifecycle.states.extend(["c".to_owned(), "d".to_owned()]);
+        lifecycle.lifecycle.transitions = serde_json::from_value(json!([
+            {"id":"advance", "from":["a"], "to":"b"},
+            {"id":"wait", "from":["b"], "to":"b"},
+            {"id":"loop", "from":["c"], "to":"d"},
+            {"id":"back", "from":["d"], "to":"c"}
+        ]))
+        .unwrap();
+        let mut feature = positive_feature("b", "advance");
+        feature["topology"]["unreachableStates"] = json!(["c", "d"]);
+        assert!(validate_lifecycle_certificate(&lifecycle, &feature).is_ok());
+        let mut longer = feature.clone();
+        longer["topology"]["path"] = json!([
+            {"state":"a","transition":null},
+            {"state":"b","transition":"advance"},
+            {"state":"b","transition":"wait"}
+        ]);
+        assert!(validate_lifecycle_certificate(&lifecycle, &longer).is_err());
+        feature["topology"]["positiveReachableStates"] = json!(["b", "c", "d"]);
+        feature["topology"]["positiveRank"] = json!({"b":1,"c":1,"d":2});
+        feature["topology"]["unreachableStates"] = json!([]);
         assert!(validate_lifecycle_certificate(&lifecycle, &feature).is_err());
     }
 

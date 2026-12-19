@@ -99,7 +99,8 @@ pub use entity_model::{
 pub use envelope::{ArtifactValidation, validate_artifact};
 pub use expression_diagnostics::json_source_span_entry;
 pub use feature_reachability::{
-    analyze_feature_reachability, validate_feature_reachability_certificate,
+    FORMAT as FEATURE_REACHABILITY_FORMAT, analyze_feature_reachability,
+    validate_feature_reachability_certificate,
 };
 pub use formal::{
     AllenRelation, Bound, GuardEntailment, GuardLoweringResult, GuardSatResult, LawLockReport,

@@ -26,7 +26,7 @@ pub use grades::{
     rule_grades_with_context_json,
 };
 #[cfg(feature = "checker")]
-pub use norn_checker::grades::proof_policy;
+pub use norn_checker::{FEATURE_REACHABILITY_FORMAT, grades::proof_policy};
 #[cfg(feature = "checker")]
 mod obligations;
 #[cfg(feature = "checker")]

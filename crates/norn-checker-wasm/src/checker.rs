@@ -189,7 +189,7 @@ pub(crate) fn feature_reachability_for_admission(
     };
     if status != "structural_with_unknown_semantics" {
         report = json!({
-            "format": "norn-checker/feature-reachability@1",
+            "format": norn_checker::FEATURE_REACHABILITY_FORMAT,
             "proofPolicy": norn_checker::grades::proof_policy(),
             "featureCount": 0, "features": [], "actionCount": 0, "actions": [],
             "semanticCoverage": "unknown", "uncoveredSurfaces": [status],
