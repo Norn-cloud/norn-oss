@@ -28,6 +28,36 @@ use crate::scope::ScopeQuery;
 
 pub const VIEW_PREFIX: &str = "/v1/views/";
 
+#[derive(serde::Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NornViewLookup {
+    #[serde(deserialize_with = "text_key")]
+    pub key: BTreeMap<String, String>,
+}
+
+fn text_key<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    use serde::Deserialize as _;
+    use serde::de::Error as _;
+
+    let norn_ir::RuntimeValue::Object(values) = norn_ir::RuntimeValue::deserialize(input)? else {
+        return Err(D::Error::custom("expected a view key"));
+    };
+    values
+        .into_iter()
+        .map(|(name, value)| match value {
+            norn_ir::RuntimeValue::String(value) => Ok((name, value)),
+            _ => Err(D::Error::custom("expected a text key component")),
+        })
+        .collect()
+}
+
+enum ViewRequest<'a> {
+    Page(Option<&'a str>),
+    Lookup(&'a NornViewLookup),
+}
+
 const EXT: &str = "norn.v2/1.0.0";
 
 #[doc = " The rows one view answered."]
@@ -299,7 +329,42 @@ pub fn query_view<E: SqlEngine>(
         host,
         (scope, actor),
         view_id,
-        limit,
+        ViewRequest::Page(limit),
+        access,
+        |_, _, rows| Ok(rows),
+    )
+}
+
+#[utoipa::path(post, path = "/v1/views/{viewId}/lookup", operation_id = "lookup_view",
+    params(("viewId" = String, Path), ScopeQuery), request_body = NornViewLookup,
+    responses(
+        (status = 200, description = "Zero or one projected row for a complete declared text key at one snapshot. The view filter and disclosure rules still apply.", body = NornViewRows),
+        (status = 400, description = "Expected an exact key of directly projected text or enum fields on an ungrouped row view.", body = Refusal),
+        (status = 403, description = "The view is not readable.", body = Refusal),
+        (status = 404, description = "The view is unknown.", body = Refusal),
+        (status = 409, description = "The snapshot moved during the read.", body = Refusal),
+        (status = 422, description = "The view program refused the read.", body = Refusal),
+        (status = 500, description = "Host failure.", body = Refusal),
+        (status = 501, description = "Views are unavailable on this host.", body = Refusal)
+    )
+)]
+pub fn lookup_view<E: SqlEngine>(
+    host: &DevHost<E>,
+    caller: (&ScopeQuery, Option<&str>),
+    view_id: &str,
+    body: &str,
+    access: &dyn ObjectAccess,
+) -> Result<NornViewRows, Refusal> {
+    if body.len() > crate::route_table::DEFAULT_MAX_BODY_BYTES {
+        return Err(Refusal::invalid("view key too large"));
+    }
+    let request = serde_json::from_str::<NornViewLookup>(body)
+        .map_err(|_bad| Refusal::invalid("expected a view key with distinct text components"))?;
+    with_view(
+        host,
+        caller,
+        view_id,
+        ViewRequest::Lookup(&request),
         access,
         |_, _, rows| Ok(rows),
     )
@@ -328,7 +393,8 @@ pub fn query_decision<E: SqlEngine>(
             "actionable capacity planning requires a live native host snapshot",
         ));
     }
-    with_view(host, caller, view_id, None, access, |index, view, rows| {
+    let page = ViewRequest::Page(None);
+    with_view(host, caller, view_id, page, access, |index, view, rows| {
         let actor = caller.1.ok_or_else(crate::authz::read_denied)?;
         let mut slot = std::mem::take(&mut *index.decision.lock().map_err(Refusal::host)?);
         if slot.actor != actor || slot.view != view_id {
@@ -445,7 +511,7 @@ fn with_view<E: SqlEngine, T>(
     host: &DevHost<E>,
     (scope, actor): (&ScopeQuery, Option<&str>),
     view_id: &str,
-    limit: Option<&str>,
+    request: ViewRequest<'_>,
     access: &dyn ObjectAccess,
     project: impl FnOnce(&ViewIndex, &ViewIrV2, NornViewRows) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
@@ -457,10 +523,16 @@ fn with_view<E: SqlEngine, T>(
         index,
     } = authorize_view(host, (scope, actor), view_id, access)?;
     let (view, object) = index.view(view_id).ok_or_else(|| not_found(view_id))?;
-    let limit = limit
-        .map(str::parse::<u32>)
-        .transpose()
-        .map_err(|_bad| Refusal::invalid("limit must be a positive integer"))?;
+    let (limit, lookup) = match request {
+        ViewRequest::Page(limit) => (
+            limit
+                .map(str::parse::<u32>)
+                .transpose()
+                .map_err(|_bad| Refusal::invalid("limit must be a positive integer"))?,
+            None,
+        ),
+        ViewRequest::Lookup(lookup) => (Some(1), Some(lookup)),
+    };
     #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
     {
         let _ = (
@@ -470,6 +542,7 @@ fn with_view<E: SqlEngine, T>(
             view,
             object,
             limit,
+            lookup,
             project,
         );
         Err(views_unavailable())
@@ -483,7 +556,7 @@ fn with_view<E: SqlEngine, T>(
             &view.from.0,
             (def_version, index_foreign, &index),
             (view, object),
-            limit,
+            (limit, lookup),
         )?;
         project(&index, view, rows)
     }
@@ -497,7 +570,7 @@ fn run_datafusion_view<E: SqlEngine>(
     object_type: &str,
     (def_version, index_foreign, index): (u64, Option<u64>, &ViewIndex),
     (view, object): (&ViewIrV2, &ViewObjectDescriptor),
-    limit: Option<u32>,
+    (limit, lookup): (Option<u32>, Option<&NornViewLookup>),
 ) -> Result<NornViewRows, Refusal> {
     let markings = index.markings();
     let declared_markings: BTreeSet<&str> =
@@ -519,14 +592,17 @@ fn run_datafusion_view<E: SqlEngine>(
             )
         })
         .collect();
-    let scan = scan_view_rows(host, access, actor, object_type, MAX_QUERY_SCAN)?;
+    if let Some(request) = lookup {
+        check_key_projection(view, object, &request.key)?;
+    }
+    let scan = scan_view_rows(host, access, actor, object_type, lookup)?;
     if !scan.exhausted {
         return Err(crate::object_routes::scan_bound_exceeded());
     }
     let effective = limit.unwrap_or(view.default_limit);
     let cache_key = scan
         .revision
-        .filter(|&(_, foreign)| index_foreign == Some(foreign))
+        .filter(|&(_, foreign)| lookup.is_none() && index_foreign == Some(foreign))
         .map(|revision| {
             view_result_cache_key(
                 &view.view_id,
@@ -542,13 +618,23 @@ fn run_datafusion_view<E: SqlEngine>(
     {
         cached.to_vec()
     } else {
-        let computed = execute(
-            view,
-            object,
-            (markings, &clearance, &declassify_rules),
-            &scan.rows,
-            limit,
-        )?;
+        let answer = |rows: &[_]| {
+            execute(
+                view,
+                object,
+                (markings, &clearance, &declassify_rules),
+                rows,
+                limit,
+            )
+        };
+        let computed = match answer(&scan.rows) {
+            Err(error)
+                if lookup.is_some() && !scan.rows.is_empty() && error.code == "view.withheld" =>
+            {
+                answer(&[])?
+            }
+            result => result?,
+        };
         if let Some(key) = cache_key {
             host.cache_view_rows(key, &computed)?;
         }
@@ -566,12 +652,57 @@ fn run_datafusion_view<E: SqlEngine>(
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn check_key_projection(
+    view: &ViewIrV2,
+    object: &ViewObjectDescriptor,
+    fields: &BTreeMap<String, String>,
+) -> Result<(), Refusal> {
+    use norn_ir::v2::ty::CoreType;
+
+    let projected = |field: &str| {
+        view.select.iter().any(|column| {
+            column.name == field
+                && matches!(&column.value,
+            ViewValue::Field { path } if path.hops.is_empty() && path.property.as_str() == field)
+        })
+    };
+    let valid = |(field, value): (&String, &String)| {
+        projected(field)
+            && match object
+                .properties
+                .get(field)
+                .and_then(|property| property.ty.as_ref())
+            {
+                Some(CoreType::Text { max_bytes }) => {
+                    u32::try_from(value.len()).is_ok_and(|bytes| bytes <= *max_bytes)
+                }
+                Some(CoreType::Enum { values }) => values.contains(value),
+                _ => false,
+            }
+    };
+    if fields.is_empty()
+        || !view.joins.is_empty()
+        || !view.group_by.is_empty()
+        || view
+            .select
+            .iter()
+            .any(|column| matches!(column.value, ViewValue::Aggregate { .. }))
+        || !fields.iter().all(valid)
+    {
+        return Err(Refusal::invalid(
+            "a view lookup requires a directly projected text key on a row view",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn scan_view_rows<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     actor: &str,
     object_type: &str,
-    max: usize,
+    lookup: Option<&NornViewLookup>,
 ) -> Result<ViewScan, Refusal> {
     let mut start = None;
     let mut revision: Option<Option<(u64, u64)>> = None;
@@ -585,12 +716,25 @@ fn scan_view_rows<E: SqlEngine>(
                 return Err(object_not_found());
             }
             let rev = reader.database_revision().map_err(Refusal::host)?;
-            let page = reader.governed_objects_after(
-                MAIN_WORLD,
-                object_type,
-                cursor.as_deref(),
-                SCAN_BATCH,
-            );
+            let page = match lookup {
+                Some(request) => Ok(reader
+                    .governed_objects_by_text_key(
+                        MAIN_WORLD,
+                        &host.scope().key(),
+                        object_type,
+                        &request.key,
+                    )
+                    .map_err(Refusal::host)?
+                    .ok_or_else(|| {
+                        Refusal::invalid("expected a complete declared exact text key")
+                    })?),
+                None => reader.governed_objects_after(
+                    MAIN_WORLD,
+                    object_type,
+                    cursor.as_deref(),
+                    SCAN_BATCH,
+                ),
+            };
             Ok((rows_with_sources(reader, page)?, rev))
         })?;
         match (&mut revision, batch_rev) {
@@ -619,7 +763,7 @@ fn scan_view_rows<E: SqlEngine>(
             }
             row_keys.push((row.id, row.version));
             rows.push((row.values, markings));
-            if rows.len() > max {
+            if rows.len() > MAX_QUERY_SCAN {
                 return Ok(ViewScan {
                     rows,
                     row_keys,
