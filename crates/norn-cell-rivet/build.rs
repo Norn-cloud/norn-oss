@@ -1,3 +1,5 @@
+#![doc = module_path!()]
+
 #[path = "../norn-api/foundation.rs"]
 mod foundation;
 
