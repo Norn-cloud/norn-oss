@@ -2,6 +2,8 @@
 
 #[path = "../../crates/norn-cell/src/marking_evidence.rs"]
 pub(crate) mod marking_evidence;
+#[path = "../../crates/norn-api/src/privacy/read_binding.rs"]
+pub(crate) mod read_binding;
 #[path = "../../crates/norn-api/src/privacy/row_visibility.rs"]
 pub(crate) mod row_visibility;
 
@@ -9,10 +11,25 @@ use self::marking_evidence::{
     EvidenceKey, Slot, Snapshot, complete_read, complete_read_iff_exact_revision_and_count,
     exact_fact, occupied, read_head, same_live_record, same_revision,
 };
+use self::read_binding::{
+    MappedReadFields, ReadCapability, ScopeFields, mapped_read_matches, policy_read_matches,
+    scope_equal, scoped_read_matches,
+};
 use self::row_visibility::{
     Disclosure, Grant, compose, composition_is_complete, disclose, grant, release_cases,
 };
 use vstd::prelude::*;
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct ReadGrantBinding<'a> {
+    pub(crate) request_scope: Option<ScopeFields<'a>>,
+    pub(crate) resource_scope: ScopeFields<'a>,
+    pub(crate) subject_id: &'a str,
+    pub(crate) resource_type: &'a str,
+    pub(crate) resource_id: &'a str,
+    pub(crate) policy_capability: &'a str,
+    pub(crate) policy_action: &'a str,
+}
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct RowBinding<'a> {
@@ -22,10 +39,31 @@ pub(crate) struct RowBinding<'a> {
     pub(crate) live: EvidenceKey<'a>,
     pub(crate) scope: &'a str,
     pub(crate) stored_scope: &'a str,
+    pub(crate) actor: &'a str,
+    pub(crate) active_subject: &'a str,
+    pub(crate) host_scope: &'a str,
+    pub(crate) authz_scope: ScopeFields<'a>,
+    pub(crate) population_binding: ReadGrantBinding<'a>,
+    pub(crate) values_binding: ReadGrantBinding<'a>,
 }
 
 verus! {
     pub(crate) type PublicIdentity<'a> = (&'a str, &'a str, &'a str);
+
+    pub(crate) closed spec fn request_bound_spec(
+        binding: RowBinding, evidence: ReadGrantBinding, capability: ReadCapability,
+    ) -> bool {
+        binding.actor@ == evidence.subject_id@
+            && binding.actor@ == binding.active_subject@
+            && binding.requested.object_type@ == evidence.resource_type@
+            && binding.requested.id@ == evidence.resource_id@
+            && binding.scope@ == binding.host_scope@
+            && evidence.request_scope.is_some()
+            && scope_equal(evidence.request_scope.unwrap(), binding.authz_scope)
+            && scope_equal(evidence.resource_scope, binding.authz_scope)
+            && evidence.policy_capability@ == read_binding::capability_name(capability)
+            && evidence.policy_action@ == "norn.read"@
+    }
 
     pub(crate) closed spec fn current(binding: RowBinding, count: usize, slots: Seq<Slot>) -> bool {
         exact_fact(binding.requested, binding.fact)
@@ -34,6 +72,42 @@ verus! {
             && binding.scope@ == binding.stored_scope@
             && same_revision(binding.requested.version, slots)
             && occupied(slots) == count
+    }
+
+    #[verifier::verify]
+    fn request_binding_matches(
+        binding: &RowBinding, evidence: &ReadGrantBinding, capability: ReadCapability,
+    ) -> (matched: bool)
+        ensures matched == request_bound_spec(*binding, *evidence, capability),
+    {
+        let mapping = MappedReadFields {
+            actor: binding.actor,
+            subject_id: evidence.subject_id,
+            requested_type: binding.requested.object_type,
+            resource_type: evidence.resource_type,
+            resource_id: evidence.resource_id,
+            row: Some(read_binding::RowFields {
+                object_type: binding.requested.object_type,
+                id: binding.requested.id,
+                scope: binding.scope,
+            }),
+            physical_scope: binding.host_scope,
+        };
+        mapped_read_matches(mapping)
+            && scoped_read_matches(
+                evidence.request_scope,
+                evidence.resource_scope,
+                binding.authz_scope,
+                capability,
+                evidence.policy_action,
+            )
+            && policy_read_matches(
+                binding.active_subject,
+                evidence.subject_id,
+                capability,
+                evidence.policy_capability,
+                evidence.policy_action,
+            )
     }
 
     #[verifier::verify]
@@ -101,17 +175,25 @@ verus! {
         occurrence: bool, held: bool, value: V, markings: M,
     ) -> (result: Option<Disclosure<PublicIdentity<'a>, V, M>>)
         ensures result ==
-            if !current(*binding, count, slots@) || !occurrence || !row_population
-                || !source_population || (!(row_values && source_values) && held) {
+            if !current(*binding, count, slots@) || !occurrence
+                || !(row_population && request_bound_spec(*binding, binding.population_binding, ReadCapability::Population))
+                || !source_population
+                || (!(row_values && request_bound_spec(*binding, binding.values_binding, ReadCapability::Values)
+                    && source_values) && held) {
                 None
             } else if held {
                 Some(Disclosure::Quarantined)
-            } else if !(row_values && source_values) {
+            } else if !(row_values && request_bound_spec(*binding, binding.values_binding, ReadCapability::Values)
+                        && source_values) {
                 Some(Disclosure::Withheld((binding.requested.object_type, binding.requested.id, binding.scope)))
             } else {
                 Some(Disclosure::Projected((binding.requested.object_type, binding.requested.id, binding.scope), value, markings))
             },
     {
+        let row_population =
+            row_population && request_binding_matches(binding, &binding.population_binding, ReadCapability::Population);
+        let row_values = row_values
+            && request_binding_matches(binding, &binding.values_binding, ReadCapability::Values);
         proof {
             composition_is_complete(row_population, row_values, source_population, source_values);
         }

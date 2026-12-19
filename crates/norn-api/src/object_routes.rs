@@ -74,14 +74,24 @@ pub(crate) fn mapped(
     let request = access
         .access(host_scope, actor, capability, object_type, row)
         .map_err(|_denial| read_denied())?;
-    let (expected_type, expected_id) = row.map_or((object_type, object_type), |row| {
-        (row.object_type.as_str(), row.id.as_str())
+    let resource = request.resource();
+    let physical_scope = host_scope.key();
+    let row = row.map(|row| privacy::read_binding::RowFields {
+        object_type: &row.object_type,
+        id: &row.id,
+        scope: &row.scope,
     });
-    if request.principal().subject_id != actor
-        || request.resource().object_type != expected_type
-        || request.resource().id != expected_id
-        || row.is_some_and(|row| row.scope != host_scope.key())
-    {
+    let binding_matches =
+        privacy::read_binding::mapped_read_matches(privacy::read_binding::MappedReadFields {
+            actor,
+            subject_id: &request.principal().subject_id,
+            requested_type: object_type,
+            resource_type: &resource.object_type,
+            resource_id: &resource.id,
+            row,
+            physical_scope: &physical_scope,
+        });
+    if !binding_matches {
         return Err(read_denied());
     }
     Ok(request)
@@ -234,7 +244,7 @@ pub fn get_object_page<E: SqlEngine>(
     let mut quarantine_count: u64 = 0;
     let mut snapshot = None;
     let mut cursor = after.map(str::to_owned);
-    let mut visibility_cache = RowVisibilityCache::new(access);
+    let mut visibility_cache = RowVisibilityCache::new(host, access, &actor);
     loop {
         let batch = locked(host, access, &mut snapshot, |reader| {
             if !reader.model().has_type(object_type) {
@@ -252,7 +262,7 @@ pub fn get_object_page<E: SqlEngine>(
         })?;
         let exhausted = batch.len() < SCAN_BATCH;
         cursor = batch.last().map(|(row, _)| row.id.clone());
-        let visible = grid_visibility_cached(host, access, &actor, batch, &mut visibility_cache);
+        let visible = grid_visibility_cached(&mut visibility_cache, batch);
         let checked = held_marked_disclosed(host, access, &actor, visible, &mut snapshot)?;
         for observed in checked.rows {
             let (identity, values, markings) = match observed {
@@ -428,39 +438,32 @@ pub(crate) fn rows_with_sources<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     rows: Result<Vec<ObjectRecord>, norn_cell::CellError>,
 ) -> Result<Vec<RowWithSources>, Refusal> {
-    let rows = rows.map_err(Refusal::host)?;
-    let sources = reader
-        .run_question_sources_batch(MAIN_WORLD, &rows.iter().collect::<Vec<_>>())
-        .map_err(Refusal::host)?;
-    if sources.len() != rows.len() {
-        return Err(Refusal::host(norn_cell::CellError::OutOfRange(
-            "grid source batch",
-        )));
-    }
-    Ok(rows.into_iter().zip(sources).collect())
+    reader
+        .run_question_sources_batch(MAIN_WORLD, rows.map_err(Refusal::host)?)
+        .map_err(Refusal::host)
 }
 
-pub(crate) struct RowVisibilityCache {
+pub(crate) struct RowVisibilityCache<'a, E: SqlEngine> {
+    host: &'a DevHost<E>,
+    access: &'a dyn ObjectAccess,
+    actor: &'a str,
     uniform_mapping: bool,
     by_type: std::collections::BTreeMap<String, Option<(bool, bool)>>,
 }
 
-impl RowVisibilityCache {
-    pub(crate) fn new(access: &dyn ObjectAccess) -> Self {
+impl<'a, E: SqlEngine> RowVisibilityCache<'a, E> {
+    pub(crate) fn new(host: &'a DevHost<E>, access: &'a dyn ObjectAccess, actor: &'a str) -> Self {
         Self {
+            host,
+            access,
+            actor,
             uniform_mapping: access.is_row_independent_mapping(),
             by_type: std::collections::BTreeMap::new(),
         }
     }
 
-    pub(crate) fn decide<E: SqlEngine>(
-        &mut self,
-        host: &DevHost<E>,
-        access: &dyn ObjectAccess,
-        actor: &str,
-        row: &ObjectRecord,
-    ) -> (bool, bool) {
-        if row.scope != host.scope().key() {
+    pub(crate) fn decide(&mut self, row: &ObjectRecord) -> (bool, bool) {
+        if row.scope != self.host.scope().key() {
             return (false, false);
         }
         if self.uniform_mapping {
@@ -468,9 +471,13 @@ impl RowVisibilityCache {
                 if let Some(pair) = *cached {
                     return pair;
                 }
-            } else if host.authorizer.read_is_row_independent(&row.object_type) {
-                let pop = permitted(host, access, actor, row, Population);
-                let vals = pop && permitted(host, access, actor, row, Values);
+            } else if self
+                .host
+                .authorizer
+                .read_is_row_independent(&row.object_type)
+            {
+                let pop = permitted(self.host, self.access, self.actor, row, Population);
+                let vals = pop && permitted(self.host, self.access, self.actor, row, Values);
                 self.by_type
                     .insert(row.object_type.clone(), Some((pop, vals)));
                 return (pop, vals);
@@ -478,31 +485,40 @@ impl RowVisibilityCache {
                 self.by_type.insert(row.object_type.clone(), None);
             }
         }
-        let pop = permitted(host, access, actor, row, Population);
-        let vals = pop && permitted(host, access, actor, row, Values);
+        let pop = permitted(self.host, self.access, self.actor, row, Population);
+        let vals = pop && permitted(self.host, self.access, self.actor, row, Values);
         (pop, vals)
     }
 }
 
 pub(crate) fn grid_visibility_cached<E: SqlEngine>(
-    host: &DevHost<E>,
-    access: &dyn ObjectAccess,
-    actor: &str,
+    cache: &mut RowVisibilityCache<'_, E>,
     rows: Vec<RowWithSources>,
-    cache: &mut RowVisibilityCache,
 ) -> Vec<(bool, ObjectRecord)> {
     rows.into_iter()
         .filter_map(|(row, sources)| {
-            let (pop, vals) = cache.decide(host, access, actor, &row);
+            let (pop, vals) = cache.decide(&row);
             if !pop {
                 return None;
             }
-            let source_pop = question_sources_permitted(host, access, actor, &sources, Population);
+            let source_pop = question_sources_permitted(
+                cache.host,
+                cache.access,
+                cache.actor,
+                &sources,
+                Population,
+            );
             if !source_pop {
                 return None;
             }
-            let source_values =
-                vals && question_sources_permitted(host, access, actor, &sources, Values);
+            let source_values = vals
+                && question_sources_permitted(
+                    cache.host,
+                    cache.access,
+                    cache.actor,
+                    &sources,
+                    Values,
+                );
             match compose(grant(pop, vals), grant(source_pop, source_values)) {
                 Grant::Hidden => None,
                 Grant::Population => Some((false, row)),
@@ -540,7 +556,7 @@ fn scan_listed_where<E: SqlEngine>(
         version: (0, None),
     };
     let mut cursor = after.map(str::to_owned);
-    let mut visibility_cache = RowVisibilityCache::new(access);
+    let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
     loop {
         let take = SCAN_BATCH;
         let batch = locked(host, access, &mut start, |reader| {
@@ -567,7 +583,7 @@ fn scan_listed_where<E: SqlEngine>(
         if let Some((last, _)) = batch.last() {
             cursor = Some(last.id.clone());
         }
-        let seen = grid_visibility_cached(host, access, actor, batch, &mut visibility_cache);
+        let seen = grid_visibility_cached(&mut visibility_cache, batch);
         let checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
         scan.version = start.unwrap_or_default();
         for observed in checked.rows {
@@ -800,13 +816,8 @@ pub(crate) fn observed_object<E: SqlEngine>(
         Ok(Some((row, sources)))
     })?
     .ok_or_else(not_found)?;
-    let seen = grid_visibility_cached(
-        host,
-        access,
-        actor,
-        vec![(row, sources)],
-        &mut RowVisibilityCache::new(access),
-    );
+    let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
+    let seen = grid_visibility_cached(&mut visibility_cache, vec![(row, sources)]);
     let mut checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
     Ok((checked.rows.pop().ok_or_else(not_found)?, checked.catalog))
 }

@@ -69,12 +69,24 @@ fn fallback_checks_scope(block: &syn::Block) -> bool {
     contains_steps(
         block,
         "{
-        if !same_live_record(requested, stored, &record.scope, &scope) {
+        if !same_live_record(requested, stored, &record.scope, &scope)
+            || !self.point_commitment_matches(world, record)? {
             return Ok(None);
         }
         self.effective_markings(world, &record.object_type, &record.id, None)
     }",
     )
+}
+
+fn point_checks_commitment(block: &syn::Block) -> bool {
+    let contract = "{
+        let [row] = rows.as_slice() else { return Ok(false); };
+        let [key @ .., SqlValue::Text(commitment)] = row.as_slice() else { return Ok(false); };
+        let Some(stored) = evidence_key(key) else { return Ok(false); };
+        Ok(crate::marking_evidence::same_fact(requested, stored)
+            && self.current_record_matches(world, record, commitment)?)
+    }";
+    syn::parse_str::<syn::Block>(contract).is_ok_and(|steps| block.stmts.ends_with(&steps.stmts))
 }
 
 fn decoder_uses_snapshot(expr: &syn::Expr) -> bool {
@@ -124,6 +136,7 @@ fn batch_returns_snapshot_decoder(block: &syn::Block) -> bool {
             return self.effective_markings_for_record(crate::MAIN_WORLD, record);
         };
         let Some(snapshot) = Snapshot::bind_snapshot(requested, fact, marked, expected_slots) else { return Ok(None); };
+        if !self.current_record_matches(crate::MAIN_WORLD, record, commitment)? { return Ok(None); }
     }") && map.method == "map"
         && map.args.len() == 1
         && matches!(map.receiver.as_ref(), syn::Expr::Try(try_expr)
@@ -308,6 +321,7 @@ fn check_snapshot_flow(
     let batch = parse(root, "crates/norn-cell/src/read/markings_batch.rs")?;
     if !body(&batch, "decode_current_marking_group").is_some_and(batch_returns_snapshot_decoder)
         || !body(&batch, "effective_markings_for_record").is_some_and(fallback_checks_scope)
+        || !body(&batch, "point_commitment_matches").is_some_and(point_checks_commitment)
     {
         fail(
             findings,
@@ -430,6 +444,33 @@ mod tests {
                 assert_ne!(changed, text, "{from}");
                 assert!(!accepted(&changed), "{from}");
             }
+        }
+        let matches_point: fn(&syn::Block) -> bool = super::point_checks_commitment;
+        let matches_payload: fn(&syn::Block) -> bool = super::batch_returns_snapshot_decoder;
+        for (function, check, from) in [
+            (
+                "point_commitment_matches",
+                matches_point,
+                "crate::marking_evidence::same_fact(requested, stored)",
+            ),
+            (
+                "decode_current_marking_group",
+                matches_payload,
+                "self.current_record_matches(crate::MAIN_WORLD, record, commitment)?",
+            ),
+            (
+                "effective_markings_for_record",
+                super::fallback_checks_scope,
+                "self.point_commitment_matches(world, record)?",
+            ),
+        ] {
+            assert!(
+                body(&parsed(batch), function).is_some_and(check),
+                "{function}"
+            );
+            let mutant = batch.replace(from, "true");
+            assert_ne!(mutant, batch);
+            assert!(!body(&parsed(&mutant), function).is_some_and(check));
         }
         let failure = parsed(&batch.replace("&record.scope,", "&wrong.scope,"));
         assert!(

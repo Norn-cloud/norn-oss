@@ -33,10 +33,10 @@ macro_rules! history_types {
 history_types! {
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    pub struct FactSnapshot {
-        pub world: String, pub root_type: String, pub object_type: String, pub lineage: Vec<String>,
-        pub model_hash: String, pub key: String, pub scope: String, pub version: u64,
-        pub values: Option<BTreeMap<String, Value>>,
+    pub struct FactSnapshot<T = String, L = Vec<String>, V = BTreeMap<String, Value>> {
+        pub world: T, pub root_type: T, pub object_type: T, pub lineage: L,
+        pub model_hash: T, pub key: T, pub scope: T, pub version: u64,
+        pub values: Option<V>,
     }
     #[derive(Debug, Clone, PartialEq, Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -51,6 +51,66 @@ history_types! {
         tick: u64,
         bytes: usize,
         receipts: BTreeMap<u64, (Arc<Receipt>, usize, u64)>,
+    }
+}
+
+impl<E: SqlEngine> HostReader<'_, E> {
+    fn current_snapshot_hash(
+        &self,
+        world: &str,
+        record: &ObjectRecord,
+    ) -> Result<String, CellError> {
+        let snapshot = FactSnapshot {
+            world,
+            root_type: self.root_type_or_self(&record.object_type)?,
+            object_type: record.object_type.as_str(),
+            lineage: self.model.chain(&record.object_type)?,
+            model_hash: self.model.model_hash(),
+            key: record.id.as_str(),
+            scope: record.scope.as_str(),
+            version: record.version,
+            values: Some(&record.values),
+        };
+        hash_json(&snapshot)
+    }
+
+    pub(crate) fn current_record_matches(
+        &self,
+        world: &str,
+        record: &ObjectRecord,
+        commitment: &str,
+    ) -> Result<bool, CellError> {
+        if self.current_snapshot_hash(world, record)? == commitment {
+            return Ok(true);
+        }
+        let snapshot =
+            match self.proven_snapshot(world, &record.object_type, &record.id, record.version) {
+                Ok((snapshot, _)) => snapshot,
+                Err(CellError::HistoricalValueUnproven(_)) => return Ok(false),
+                Err(error) => return Err(error),
+            };
+        if snapshot.model_hash == self.model.model_hash()
+            || snapshot.object_type != record.object_type
+            || snapshot.root_type != self.root_type(&record.object_type)?
+            || snapshot.scope != record.scope
+            || hash_json(&snapshot)? != commitment
+        {
+            return Ok(false);
+        }
+        let Some(prior) = snapshot.values else {
+            return Ok(false);
+        };
+        let properties = &self.model.query_contract(&record.object_type)?.properties;
+        Ok(prior
+            .iter()
+            .all(|(name, value)| record.values.get(name) == Some(value))
+            && record.values.iter().all(|(name, value)| {
+                prior.contains_key(name)
+                    || (matches!(value, Value::Null)
+                        && properties
+                            .iter()
+                            .any(|property| property.id.as_str() == name))
+            }))
     }
 }
 

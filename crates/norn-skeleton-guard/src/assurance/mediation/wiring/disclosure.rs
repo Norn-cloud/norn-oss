@@ -70,18 +70,11 @@ fn sources_for_every_row(file: &syn::File) -> bool {
     same_body(
         file,
         "rows_with_sources",
-        r#"{
-        let rows = rows.map_err(Refusal::host)?;
-        let sources = reader
-            .run_question_sources_batch(MAIN_WORLD, &rows.iter().collect::<Vec<_>>())
-            .map_err(Refusal::host)?;
-        if sources.len() != rows.len() {
-            return Err(Refusal::host(norn_cell::CellError::OutOfRange(
-                "grid source batch",
-            )));
-        }
-        Ok(rows.into_iter().zip(sources).collect())
-    }"#,
+        r"{
+        reader
+            .run_question_sources_batch(MAIN_WORLD, rows.map_err(Refusal::host)?)
+            .map_err(Refusal::host)
+    }",
     )
 }
 
@@ -258,12 +251,12 @@ fn authorized_sources(block: &syn::Block) -> bool {
     let contract = "{
         rows.into_iter()
             .filter_map(|(row, sources)| {
-                let (pop, vals) = cache.decide(host, access, actor, &row);
+                let (pop, vals) = cache.decide(&row);
                 if !pop { return None; }
-                let source_pop = question_sources_permitted(host, access, actor, &sources, Population);
+                let source_pop = question_sources_permitted(cache.host, cache.access, cache.actor, &sources, Population,);
                 if !source_pop { return None; }
                 let source_values =
-                    vals && question_sources_permitted(host, access, actor, &sources, Values);
+                    vals && question_sources_permitted(cache.host, cache.access, cache.actor, &sources, Values,);
                 match compose(grant(pop, vals), grant(source_pop, source_values)) {
                     Grant::Hidden => None,
                     Grant::Population => Some((false, row)),
@@ -364,10 +357,21 @@ mod tests {
         };
         assert!(matches(source));
         for (old, new) in [
-            ("sources.len() != rows.len()", "false"),
-            ("zip(sources)", "zip(sources.into_iter().rev())"),
-            ("actor, &sources, Population", "actor, &sources, Values"),
-            ("actor, &sources, Values", "actor, &[], Values"),
+            (
+                "MAIN_WORLD, rows.map_err(Refusal::host)?",
+                "MAIN_WORLD, stale_rows",
+            ),
+            (
+                "run_question_sources_batch(MAIN_WORLD,",
+                "run_question_sources_batch(other_world,",
+            ),
+            ("cache.decide(&row)", "cache.decide(&another_row)"),
+            ("cache.actor,", "other_actor,"),
+            ("&sources,", "&[],"),
+            (
+                "cache.actor,\n                &sources,\n                Population,",
+                "cache.actor, &sources, Values,",
+            ),
             (
                 "compose(grant(pop, vals), grant(source_pop, source_values))",
                 "compose(grant(pop, vals), grant(true, true))",
@@ -381,7 +385,9 @@ mod tests {
                 "Grant::Hidden => Some((false, row))",
             ),
         ] {
-            assert!(!matches(&source.replace(old, new)), "{old}");
+            let mutant = source.replace(old, new);
+            assert_ne!(source, mutant, "{old}");
+            assert!(!matches(&mutant), "{old}");
         }
     }
 

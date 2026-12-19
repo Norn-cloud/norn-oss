@@ -303,7 +303,6 @@ mod tests {
     use super::{
         BTreeMap, BTreeSet, NornQueriedRecord, SearchDisclosure, StoredDocFields, VisibilitySet,
     };
-    use norn_ir::RuntimeValue;
 
     #[test]
     fn search_projection_requires_the_same_revision_segment_and_document() {
@@ -327,10 +326,7 @@ mod tests {
                     id: "inv-1".to_owned(),
                     scope: "org_demo/dev".to_owned(),
                     version: Some(version),
-                    values: Some(BTreeMap::from([(
-                        "title".to_owned(),
-                        RuntimeValue::String("alpha".to_owned()),
-                    )])),
+                    values: Some(BTreeMap::from([("title".to_owned(), "alpha".into())])),
                     withheld: false,
                     withheld_properties: Vec::new(),
                     masked: BTreeMap::new(),

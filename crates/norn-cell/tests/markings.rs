@@ -761,6 +761,39 @@ fn assert_classified_rows(
     }
 }
 
+fn altered_payloads(record: &norn_cell::read::ObjectRecord) -> [norn_cell::read::ObjectRecord; 3] {
+    let replaced_value = norn_cell::read::ObjectRecord {
+        values: BTreeMap::from([("email".to_owned(), Value::from("different@b"))]),
+        ..record.clone()
+    };
+    let missing_value = norn_cell::read::ObjectRecord {
+        values: BTreeMap::new(),
+        ..record.clone()
+    };
+    let extra_value = norn_cell::read::ObjectRecord {
+        values: BTreeMap::from([
+            ("email".to_owned(), Value::from("a@b")),
+            ("unexpected".to_owned(), Value::from("extra")),
+        ]),
+        ..record.clone()
+    };
+    [replaced_value, missing_value, extra_value]
+}
+
+fn contact_records(
+    reader: &norn_cell::read::HostReader<'_, NativeEngine>,
+) -> [norn_cell::read::ObjectRecord; 2] {
+    let [record_a, record_b] = ["contact-a", "contact-b"].map(|id| {
+        reader
+            .object(MAIN_WORLD, CONTACT_TYPE, id)
+            .expect("read")
+            .expect("record")
+    });
+    assert_eq!(record_a.scope, SCOPE);
+    assert_eq!(record_b.scope, SCOPE);
+    [record_a, record_b]
+}
+
 #[test]
 fn marking_reads_reject_fact_identity_and_scope_mismatches() {
     let dir = tempfile::tempdir().expect("dir");
@@ -777,16 +810,7 @@ fn marking_reads_reject_fact_identity_and_scope_mismatches() {
         ],
     );
     let reader = store.read();
-    let record_a = reader
-        .object(MAIN_WORLD, CONTACT_TYPE, "contact-a")
-        .expect("read A")
-        .expect("record A");
-    let record_b = reader
-        .object(MAIN_WORLD, CONTACT_TYPE, "contact-b")
-        .expect("read B")
-        .expect("record B");
-    assert_eq!(record_a.scope, SCOPE);
-    assert_eq!(record_b.scope, SCOPE);
+    let [record_a, record_b] = contact_records(&reader);
     let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
     engine
         .execute(
@@ -830,7 +854,21 @@ fn marking_reads_reject_fact_identity_and_scope_mismatches() {
             &[MAIN_WORLD.into(), "contact-b".into()],
         )
         .expect("restore B evidence");
-    check(&[&record_b, &record_a], vec![allowed.clone(), allowed]);
+    check(
+        &[&record_b, &record_a],
+        vec![allowed.clone(), allowed.clone()],
+    );
+    let [replaced_value, missing_value, extra_value] = altered_payloads(&record_a);
+    check(
+        &[
+            &record_a,
+            &replaced_value,
+            &missing_value,
+            &extra_value,
+            &record_a,
+        ],
+        vec![allowed.clone(), None, None, None, allowed],
+    );
     for (record, fault) in [
         (
             &record_a,
@@ -853,5 +891,71 @@ fn marking_reads_reject_fact_identity_and_scope_mismatches() {
             );
         }
         check(&[record], vec![None]);
+    }
+}
+
+#[test]
+fn current_markings_bind_evolved_schema_to_the_committed_values() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let original = contact_model("email", &[CONTACT]);
+    let evolved = model(&[object(
+        CONTACT_TYPE,
+        &[text("email", &[CONTACT]), text("phone", &[])],
+    )]);
+    let mut store = open(&path, &original);
+    store.bind("scope", SCOPE).expect("scope");
+    store
+        .install_definitions(
+            original.clone(),
+            model_install_input("marking-schema-v1", 1, &original, &[]),
+            Some(0),
+            SCOPE,
+        )
+        .expect("install original model");
+    write(
+        &mut store,
+        2,
+        vec![put(CONTACT_TYPE, "contact", &[("email", "a@b")])],
+    );
+    store
+        .install_definitions(
+            evolved.clone(),
+            model_install_input("marking-schema-v2", 3, &evolved, &[]),
+            Some(1),
+            SCOPE,
+        )
+        .expect("install additive model");
+
+    let reader = store.read();
+    let record = reader
+        .object(MAIN_WORLD, CONTACT_TYPE, "contact")
+        .expect("read evolved row")
+        .expect("row exists");
+    assert_eq!(record.values.get("phone"), Some(&Value::Null));
+    let classified = reader
+        .classified_records(MAIN_WORLD, &[&record])
+        .expect("classify evolved row");
+    let observation = classified.first().expect("classified row");
+    let marks = observation.markings.as_ref().expect("preserved markings");
+    assert_eq!(marks["email"], [CONTACT]);
+
+    for (property, value) in [
+        ("email", Value::from("substituted")),
+        ("phone", Value::from("unexpected")),
+    ] {
+        let mut values = record.values.clone();
+        values.insert(property.to_owned(), value);
+        let altered = norn_cell::read::ObjectRecord {
+            values,
+            ..record.clone()
+        };
+        assert!(
+            reader
+                .classified_records(MAIN_WORLD, &[&altered])
+                .expect("classify altered row")[0]
+                .markings
+                .is_none()
+        );
     }
 }

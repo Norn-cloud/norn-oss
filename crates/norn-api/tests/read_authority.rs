@@ -181,7 +181,9 @@ fn denied_read_documents_do_not_reveal_the_physical_scope(tc: hegel::TestCase) {
 }
 
 use crate::hosted_read::Mapping;
-use norn_api::object_routes::{get_object, get_object_page, get_object_query, get_queried_object};
+use norn_api::object_routes::{
+    ObjectAccess, get_object, get_object_page, get_object_query, get_queried_object,
+};
 use norn_api::privacy::{NornRevealRequest, reveal, serialize_disclosed};
 use norn_cell::engine::{NativeEngine, SqlEngine};
 
@@ -310,6 +312,83 @@ fn contact_pair() -> Contact {
     let mut contact = contact_at_revision(None, true);
     contact.host = contact.host.with_authorizer(RowSpecificRead);
     contact
+}
+
+#[derive(Clone, Copy)]
+enum MappingFault {
+    Subject,
+    RowId,
+    ResourceScope,
+}
+
+struct FaultyMapping(MappingFault);
+
+impl ObjectAccess for FaultyMapping {
+    fn access(
+        &self,
+        scope: &CellScope,
+        actor: &str,
+        capability: ReadCapability,
+        object_type: &str,
+        row: Option<&norn_cell::ObjectRecord>,
+    ) -> Result<PdpRequest, Refusal> {
+        let valid = Mapping.access(scope, actor, capability, object_type, row)?;
+        let mut principal = valid.principal().clone();
+        if matches!(self.0, MappingFault::Subject) {
+            principal.subject_id = "other".into();
+        }
+        let mut resource = valid.resource().clone();
+        match self.0 {
+            MappingFault::RowId if row.is_some() => resource.id = "another-row".into(),
+            MappingFault::ResourceScope => resource.scope.org = "other-org".into(),
+            MappingFault::Subject | MappingFault::RowId => {}
+        }
+        Ok(PdpRequest::new(
+            &VerifiedPrincipal::from_input(principal),
+            valid.scope().cloned(),
+            valid.capability().to_owned(),
+            valid.action_id().to_owned(),
+            resource,
+            valid.context().clone(),
+            Binding::Unbound(UnboundProfile::HostedRead),
+        ))
+    }
+}
+
+#[test]
+fn object_reads_reject_mismatched_caller_and_row_bindings() {
+    let c = contact();
+    let query = scope_query("example", "dev");
+    let valid = get_object(
+        &c.host,
+        &query,
+        Some("viewer"),
+        "marking.Contact",
+        "contact-1",
+        &Mapping,
+    )
+    .expect("matching caller and row");
+    assert_eq!(valid.id, "contact-1");
+    for fault in [
+        MappingFault::Subject,
+        MappingFault::RowId,
+        MappingFault::ResourceScope,
+    ] {
+        let denied = get_object(
+            &c.host,
+            &query,
+            Some("viewer"),
+            "marking.Contact",
+            "contact-1",
+            &FaultyMapping(fault),
+        )
+        .expect_err("mismatched access request must be refused");
+        let expected = match fault {
+            MappingFault::RowId => http::StatusCode::NOT_FOUND,
+            MappingFault::Subject | MappingFault::ResourceScope => http::StatusCode::FORBIDDEN,
+        };
+        assert_eq!(denied.status, expected);
+    }
 }
 
 #[test]

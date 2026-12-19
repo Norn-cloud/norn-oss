@@ -83,8 +83,8 @@ pub(super) fn quarantine_count<E: SqlEngine>(
             )?;
             Ok((keys, rows))
         })?;
-        let mut visibility = RowVisibilityCache::new(access);
-        let seen = grid_visibility_cached(host, access, actor, rows, &mut visibility);
+        let mut visibility = RowVisibilityCache::new(host, access, actor);
+        let seen = grid_visibility_cached(&mut visibility, rows);
         let checked = held_marked_disclosed(host, access, actor, seen, start)?;
         let held = checked
             .rows
@@ -231,9 +231,9 @@ fn disclose<E: SqlEngine>(
     actor: &str,
     candidates: Vec<super::RowWithSources>,
     start: &mut Option<(u64, Option<(u64, u64)>)>,
-    visibility_cache: &mut RowVisibilityCache,
+    visibility_cache: &mut RowVisibilityCache<'_, E>,
 ) -> Result<Vec<DisclosedListed>, Refusal> {
-    let visible = grid_visibility_cached(host, access, actor, candidates, visibility_cache);
+    let visible = grid_visibility_cached(visibility_cache, candidates);
     let checked = held_marked_disclosed(host, access, actor, visible, start)?;
     let mut out = Vec::new();
     for observed in checked.rows {
@@ -250,7 +250,7 @@ fn resume<E: SqlEngine>(
     (actor, object_type): (&str, &str),
     (query, plan, id): (&ObjectQuery, &Plan, Option<&str>),
     start: &mut Option<(u64, Option<(u64, u64)>)>,
-    visibility_cache: &mut RowVisibilityCache,
+    visibility_cache: &mut RowVisibilityCache<'_, E>,
 ) -> Result<Position, Refusal> {
     let Some(id) = id else {
         return Ok(match plan {
@@ -308,7 +308,7 @@ pub(super) fn page<E: SqlEngine>(
                 .ok_or_else(object_query::cursor_invalid)
         })
         .transpose()?;
-    let mut visibility_cache = RowVisibilityCache::new(access);
+    let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
     let mut position = resume(
         host,
         access,

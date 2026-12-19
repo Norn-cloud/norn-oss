@@ -67,6 +67,40 @@ impl<E: SqlEngine> HostReader<'_, E> {
         })
     }
 
+    fn point_commitment_matches(
+        &self,
+        world: &str,
+        record: &ObjectRecord,
+    ) -> Result<bool, CellError> {
+        let root = self.root_type(&record.object_type)?;
+        let requested = record_key(world, record)?;
+        let rows = self.conn.query(
+            &format!(
+                r#"SELECT world, object_type, id, version, hash FROM "{FACT_VALUES}"
+                WHERE world = ?1 AND root_type = ?2 AND object_type = ?3 AND id = ?4
+                AND version = ?5 LIMIT 2"#
+            ),
+            params![
+                world,
+                root,
+                requested.object_type,
+                requested.id,
+                requested.version
+            ],
+        )?;
+        let [row] = rows.as_slice() else {
+            return Ok(false);
+        };
+        let [key @ .., SqlValue::Text(commitment)] = row.as_slice() else {
+            return Ok(false);
+        };
+        let Some(stored) = evidence_key(key) else {
+            return Ok(false);
+        };
+        Ok(crate::marking_evidence::same_fact(requested, stored)
+            && self.current_record_matches(world, record, commitment)?)
+    }
+
     fn effective_markings_for_record(
         &self,
         world: &str,
@@ -84,7 +118,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
             id: &record.id,
             version: to_i64(version, "live version")?,
         };
-        if !same_live_record(requested, stored, &record.scope, &scope) {
+        if !same_live_record(requested, stored, &record.scope, &scope)
+            || !self.point_commitment_matches(world, record)?
+        {
             return Ok(None);
         }
         self.effective_markings(world, &record.object_type, &record.id, None)
@@ -149,6 +185,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             SqlValue::Integer(version),
             data @ ..,
             SqlValue::Text(scope),
+            SqlValue::Text(commitment),
         ] = metadata
         else {
             return Ok(None);
@@ -176,6 +213,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
         else {
             return Ok(None);
         };
+        if !self.current_record_matches(crate::MAIN_WORLD, record, commitment)? {
+            return Ok(None);
+        }
         let has_slots = row.get::<Option<String>>(0)?.is_some();
         if !has_slots && rows.len() != 1 {
             return Ok(None);
@@ -220,6 +260,7 @@ fn current_marking_sql(table: &str) -> String {
             id.as_str(),
             revision.as_str(),
             scope.as_str(),
+            "fv.hash",
         ])
         .collect::<Vec<_>>();
     let projection = fields.join(", ");

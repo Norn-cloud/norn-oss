@@ -5,6 +5,7 @@ mod grid;
 #[path = "../../crates/norn-cell/src/search/visibility_core.rs"]
 mod visibility_core;
 
+use grid::read_binding::ReadCapability;
 use grid::row_visibility::Disclosure;
 use grid::{PublicIdentity, RowBinding, current, exact_grid_observations};
 use visibility_core::{Access, include_document};
@@ -30,7 +31,9 @@ pub(crate) struct SearchRow<'a> {
 verus! {
     spec fn eligible(row: SearchRow) -> bool {
         current(row.binding, row.slot_count, row.slots@)
-            && row.row_population && row.row_values && row.source_population && row.source_values
+            && row.row_population && grid::request_bound_spec(row.binding, row.binding.population_binding, ReadCapability::Population)
+            && row.row_values && grid::request_bound_spec(row.binding, row.binding.values_binding, ReadCapability::Values)
+            && row.source_population && row.source_values
             && row.occurrence && !row.held && visibility_core::search_fields_valid(row.field_evidence@)
             && row.predicate_visible && (!row.restricted || row.fieldwise_mode)
     }

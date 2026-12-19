@@ -1,5 +1,6 @@
 pub(crate) mod cell_disclosure;
 pub mod disclosure;
+pub(crate) mod read_binding;
 pub(crate) mod row_visibility;
 
 pub use disclosure::{

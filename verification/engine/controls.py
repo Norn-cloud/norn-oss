@@ -20,6 +20,7 @@ RANK = "crates/norn-checker/src/feature_reachability/rank_core.rs"
 RESOLUTION = "crates/norn-kernel/src/quantity/resolution_core.rs"
 CLAIMS = "crates/norn-kernel/src/action_commit/v2_claims_core.rs"
 SEARCH = "crates/norn-cell/src/search/visibility_core.rs"
+CALLER = "crates/norn-api/src/privacy/read_binding.rs"
 VISIBILITY = "crates/norn-api/src/privacy/row_visibility.rs"
 STORE = "crates/norn-cell/src/marking_evidence.rs"
 FUEL = "crates/norn-core/src/fuel_core.rs"
@@ -32,7 +33,19 @@ SEARCH_FAULTS = {
     "search-hidden-predicate": ("include_document(access, row.predicate_visible,", "include_document(access, true,"),
     "search-restricted-document": ("if row.restricted { Access::Limited }", "if false { Access::Limited }"),
 }
+REQUEST_FAULTS = {
+    "substitute-host-actor": ("actor: binding.actor,", "actor: evidence.subject_id,"),
+    "substitute-active-principal": ("binding.active_subject,", "evidence.subject_id,"),
+    "substitute-requested-id": ("id: binding.requested.id,", "id: evidence.resource_id,"),
+    "substitute-physical-scope": ("physical_scope: binding.host_scope,", "physical_scope: binding.scope,"),
+    "substitute-policy-scope": ("evidence.resource_scope,", "binding.authz_scope,"),
+    "invent-request-scope": ("evidence.request_scope,", "Some(binding.authz_scope),"),
+    "substitute-capability-name": ("evidence.policy_capability,", "read_binding::read_capability_name(capability),"),
+}
 HANDOFF_FAULTS = {
+    "reuse-population-for-values": ("&binding.values_binding, ReadCapability::Values", "&binding.population_binding, ReadCapability::Values"),
+    "ignore-bound-population": ("row_population && request_binding_matches(binding, &binding.population_binding, ReadCapability::Population)", "row_population"),
+    "ignore-bound-values": ("row_values\n            && request_binding_matches(binding, &binding.values_binding, ReadCapability::Values)", "row_values"),
     "replace-released-identity": ("binding.requested.id, binding.scope", "binding.requested.object_type, binding.scope"),
     "drop-slot-evidence": ("let evidence = read_all(binding, count, slots);", "let evidence = true;"),
     "project-after-revocation": ("grant(occurrence, values)", "grant(occurrence, true)"),
@@ -72,6 +85,48 @@ CONTROLS = [
      "let expired = now >= deadline;", "let expired = now > deadline;"),
     ("close-partial-reservation", "feature-completeness", RESOLUTION, "finish",
      "if complete {", "if true {"),
+    ("alias-population-and-values", "information-flow", CALLER, "read_capability_name",
+     'ReadCapability::Values => "norn.read.values"', 'ReadCapability::Values => "norn.read.population"'),
+    ("accept-unspecified-scope", "information-flow", CALLER, "same_optional_text",
+     "_ => false,", "_ => true,"),
+    ("ignore-organization", "information-flow", CALLER, "same_scope_fields",
+     "left.org == right.org", "true"),
+    ("ignore-tenant", "information-flow", CALLER, "same_scope_fields",
+     "same_optional_text(left.tenant, right.tenant)", "true"),
+    ("ignore-workspace", "information-flow", CALLER, "same_scope_fields",
+     "same_optional_text(left.workspace, right.workspace)", "true"),
+    ("ignore-environment", "information-flow", CALLER, "same_scope_fields",
+     "same_optional_text(left.environment, right.environment)", "true"),
+    ("ignore-business-unit", "information-flow", CALLER, "same_scope_fields",
+     "same_optional_text(left.business_unit, right.business_unit)", "true"),
+    ("ignore-actor-mapping", "information-flow", CALLER, "mapped_read_matches",
+     "input.subject_id != input.actor", "false"),
+    ("deny-all-actor-mappings", "feature-completeness", CALLER, "mapped_read_matches",
+     "input.subject_id != input.actor", "true"),
+    ("reuse-another-collection", "information-flow", CALLER, "mapped_read_matches",
+     "input.resource_id == input.requested_type", "true"),
+    ("reuse-another-row", "information-flow", CALLER, "mapped_read_matches",
+     "input.resource_id == row.id", "true"),
+    ("reuse-another-type", "information-flow", CALLER, "mapped_read_matches",
+     "input.resource_type == row.object_type", "true"),
+    ("reuse-another-cell", "information-flow", CALLER, "mapped_read_matches",
+     "row.scope == input.physical_scope", "true"),
+    ("ignore-request-scope", "information-flow", CALLER, "scoped_read_matches",
+     "same_scope_fields(scope, physical)", "true"),
+    ("ignore-resource-scope", "information-flow", CALLER, "scoped_read_matches",
+     "same_scope_fields(resource, physical)", "true"),
+    ("assume-ambient-scope", "information-flow", CALLER, "scoped_read_matches",
+     "return false;", "return true;"),
+    ("ignore-population-action", "information-flow", CALLER, "scoped_read_matches",
+     'action_id == "norn.read"', "true"),
+    ("ignore-policy-subject", "information-flow", CALLER, "policy_read_matches",
+     "active_subject == subject", "true"),
+    ("ignore-policy-capability", "information-flow", CALLER, "policy_read_matches",
+     "requested == read_capability_name(capability)", "true"),
+    ("ignore-policy-action", "information-flow", CALLER, "policy_read_matches",
+     'action == "norn.read"', "true"),
+    ("deny-every-policy-request", "feature-completeness", CALLER, "policy_read_matches",
+     "active_subject == subject", "false"),
     ("ignore-source-population", "information-flow", VISIBILITY, "compose",
      "if matches!(row, Grant::Hidden) || matches!(source, Grant::Hidden) {", "if matches!(row, Grant::Hidden) {"),
     ("ignore-source-values", "information-flow", VISIBILITY, "compose",
@@ -225,9 +280,10 @@ class Bridge(NamedTuple):
 
 BRIDGES = {
     "grid": Bridge(
-        BRIDGE, "durable->authority", (STORE, VISIBILITY, BRIDGE),
-        "versioned snapshot and authority to the exact permitted identity or typed payload for arbitrary slot sequences",
-        {"consume_slots": ("exec", {"ignore-unfilled-slots": ("snapshot.is_complete()", "true")}),
+        BRIDGE, "durable->authority", (STORE, CALLER, VISIBILITY, BRIDGE),
+        "same-caller population and value requests with scoped authority and versioned snapshots to typed disclosure for arbitrary slot sequences",
+        {"request_binding_matches": ("exec", REQUEST_FAULTS),
+         "consume_slots": ("exec", {"ignore-unfilled-slots": ("snapshot.is_complete()", "true")}),
          "read_all": ("exec", {
             "reuse-another-revision": ("binding.fact, binding.marked, count", "binding.fact, binding.requested, count"),
             "echo-request-as-fact": ("binding.requested, binding.fact, binding.marked, count", "binding.requested, binding.requested, binding.marked, count"),
@@ -238,7 +294,7 @@ BRIDGES = {
         ("read the right object and scope from storage", "preserve classifications through recovery and migration",
          "derive permission and quarantine facts for the actual caller", "bind the production caller to this composition")),
     "search": Bridge(
-        SEARCH_BRIDGE, "authority->derived", (STORE, VISIBILITY, BRIDGE, SEARCH, SEARCH_BRIDGE),
+        SEARCH_BRIDGE, "authority->derived", (STORE, CALLER, VISIBILITY, BRIDGE, SEARCH, SEARCH_BRIDGE),
         "grid disclosure, current field evidence and authorized search eligibility for arbitrary row sequences",
         {"include_row": ("exec", SEARCH_FAULTS),
          "excluded_row_is_inert_at_every_position": ("proof", {}),

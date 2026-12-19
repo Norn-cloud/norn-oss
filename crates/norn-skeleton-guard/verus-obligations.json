@@ -1,4 +1,13 @@
 {
+  "crates/norn-api/src/privacy/read_binding.rs": {
+    "mapped_read_matches": "result => ensures\n    result == (\n        input.subject_id@ == input.actor@\n            && match input.row {\n                Some(row) => input.requested_type@ == row.object_type@\n                    && input.resource_type@ == row.object_type@\n                    && input.resource_id@ == row.id@\n                    && row.scope@ == input.physical_scope@,\n                None => input.resource_type@ == input.requested_type@\n                    && input.resource_id@ == input.requested_type@,\n            }\n    ),",
+    "policy_read_matches": "result => ensures\n    result == (active_subject@ == subject@ && action@ == \"norn.read\"@\n        && requested@ == capability_name(capability)),",
+    "proof:capabilities_do_not_alias": "proof fn capabilities_do_not_alias(a: ReadCapability, b: ReadCapability)\n        ensures (capability_name(a) == capability_name(b)) == (a == b),",
+    "read_capability_name": "result => ensures result@ == capability_name(capability),",
+    "same_optional_text": "result => ensures result == optional_text(left, right),",
+    "same_scope_fields": "result => ensures result == scope_equal(left, right),",
+    "scoped_read_matches": "result => ensures\n    result == (request.is_some()\n        && scope_equal(request.unwrap(), physical)\n        && scope_equal(resource, physical)\n        && (capability != ReadCapability::Population || action_id@ == \"norn.read\"@)),"
+  },
   "crates/norn-api/src/privacy/row_visibility.rs": {
     "bind_row": "result => ensures\n    (result is Some) == matching_row((values, identity, payload), evidence),\n    result matches Some(row) ==> row == bound_row((values, identity, payload), evidence),",
     "compose": "r => ensures\n    r == composed_authority(row, source),",

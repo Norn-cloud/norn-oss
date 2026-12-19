@@ -392,7 +392,13 @@ def check_controls(controls, units):
             and {"slot_edit_preserves_complete_read", "complete_read_iff_exact_revision_and_count"}
             <= markings["theorem_statements"].keys(), "missing link between slot edits and the reader")
     disclosure = units["crates/norn-api/src/privacy/row_visibility.rs"]
-    require({"disclose", "disclose_reversed_rows"} <= disclosure["executable_contracts"].keys()
+    caller = units["crates/norn-api/src/privacy/read_binding.rs"]
+    require({"mapped_read_matches", "policy_read_matches", "scoped_read_matches",
+             "same_scope_fields", "same_optional_text", "read_capability_name"}
+            <= caller["executable_contracts"].keys()
+            and "capabilities_do_not_alias" in caller["theorem_statements"], "unbound caller or capability")
+    require({"disclose", "disclose_reversed_rows", "disclose_matching_rows", "bind_row"}
+            <= disclosure["executable_contracts"].keys()
             and "public_rows_are_exactly_the_permitted_history" in disclosure["theorem_statements"],
             "unbound disclosure transition or history theorem")
     graph = units["crates/norn-checker/src/feature_reachability/rank_core.rs"]

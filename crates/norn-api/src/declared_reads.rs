@@ -37,14 +37,7 @@ const READ_CAPABILITIES: [&str; 3] = [
     read_capability_name(ReadCapability::Sources),
 ];
 
-#[must_use]
-pub const fn read_capability_name(capability: ReadCapability) -> &'static str {
-    match capability {
-        ReadCapability::Population => "norn.read.population",
-        ReadCapability::Values => "norn.read.values",
-        ReadCapability::Sources => "norn.read.sources",
-    }
-}
+pub use crate::privacy::read_binding::read_capability_name;
 
 #[must_use]
 pub fn collection_attributes() -> BTreeMap<String, AttrValue> {

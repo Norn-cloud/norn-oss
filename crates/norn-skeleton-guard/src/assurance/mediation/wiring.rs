@@ -12,6 +12,7 @@ mod disclosure;
 mod frontier;
 mod quantity;
 mod ranks;
+mod read;
 mod search;
 mod storage;
 
@@ -137,6 +138,7 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
     actor::check(root, findings)?;
     catalog::check(root, findings)?;
     quantity::check(root, findings)?;
+    read::check(root, findings)?;
     ranks::check(root, findings)?;
     frontier::check(root, findings)?;
     capacity::check(root, findings)

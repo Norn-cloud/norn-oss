@@ -364,9 +364,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
     pub fn run_question_sources_batch(
         &self,
         _: &str,
-        rows: &[&ObjectRecord],
-    ) -> Result<Vec<Vec<RunQuestionSource>>, CellError> {
+        rows: Vec<ObjectRecord>,
+    ) -> Result<Vec<(ObjectRecord, Vec<RunQuestionSource>)>, CellError> {
         self.check_live()?;
-        Ok(vec![Vec::new(); rows.len()])
+        Ok(rows.into_iter().map(|row| (row, Vec::new())).collect())
     }
 }

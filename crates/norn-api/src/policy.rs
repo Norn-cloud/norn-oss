@@ -437,6 +437,15 @@ impl PolicyEngine {
         let Some(actor) = current_actor(subject) else {
             return false;
         };
+        if !crate::privacy::read_binding::policy_read_matches(
+            &actor.user_id,
+            subject,
+            request.capability,
+            request.access.capability(),
+            request.access.action_id(),
+        ) {
+            return false;
+        }
         let object_type = request.access.resource().object_type.as_str();
         if snapshot.declared_reads.governs(object_type) {
             let caller = ReadCaller {
@@ -760,6 +769,42 @@ mod caller_kind_tests {
     use crate::principal::AttrValue;
     use norn_kernel::authz::ActorKind;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn policy_reads_require_the_mapped_capability() -> Result<(), crate::refusal::Refusal> {
+        use super::{ObjectAccess, PolicyObjectAccess};
+        use crate::authz::{Authorizer, ReadCapability, ReadRequest};
+
+        let engine = super::PolicyEngine::new();
+        let actor = LocalActor::owner("user:1");
+        let scope = crate::scope::demo_scope();
+        let capabilities = [
+            ReadCapability::Population,
+            ReadCapability::Values,
+            ReadCapability::Sources,
+        ];
+        super::with_actor(Some(&actor), || {
+            for mapped in capabilities {
+                let access = PolicyObjectAccess.access(
+                    &scope,
+                    &actor.user_id,
+                    mapped,
+                    "example.Record",
+                    None,
+                )?;
+                for capability in capabilities {
+                    let request = ReadRequest {
+                        capability,
+                        access: &access,
+                    };
+                    assert_eq!(engine.read(&request).is_ok(), capability == mapped);
+                    assert_eq!(engine.read_unconditional(&request), capability == mapped);
+                    assert!(!super::with_actor(None, || engine.read(&request).is_ok()));
+                }
+            }
+            Ok(())
+        })
+    }
 
     #[test]
     fn mandate_claims_must_match_every_dimension() {

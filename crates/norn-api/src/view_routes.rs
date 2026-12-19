@@ -578,7 +578,7 @@ fn scan_view_rows<E: SqlEngine>(
     let mut rows = Vec::new();
     let mut row_keys = Vec::new();
     let mut cursor: Option<String> = None;
-    let mut visibility_cache = RowVisibilityCache::new(access);
+    let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
     loop {
         let (batch, batch_rev) = locked(host, access, &mut start, |reader| {
             if !reader.model().has_type(object_type) {
@@ -602,7 +602,7 @@ fn scan_view_rows<E: SqlEngine>(
         if let Some((last, _)) = batch.last() {
             cursor = Some(last.id.clone());
         }
-        let seen = grid_visibility_cached(host, access, actor, batch, &mut visibility_cache);
+        let seen = grid_visibility_cached(&mut visibility_cache, batch);
         let checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
         for observed in checked.rows {
             let ObservedRow::Projected(identity, values, markings) = observed else {

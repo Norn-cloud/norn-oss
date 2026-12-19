@@ -88,6 +88,50 @@ verus! {
         Seq::new(rows.len(), |i: int| bound_row(rows[i], evidence[i]))
     }
 
+    #[verifier::verify]
+    proof fn split_last_pair<V, M>(rows: Seq<PendingRow<V>>, evidence: Seq<RowEvidence<M>>)
+        requires rows.len() == evidence.len(), rows.len() > 0,
+        ensures
+            aligned(rows, evidence) == (aligned(rows.drop_last(), evidence.drop_last())
+                && matching_row(rows.last(), evidence.last())),
+            joined(rows, evidence) == joined(rows.drop_last(), evidence.drop_last())
+                + seq![bound_row(rows.last(), evidence.last())],
+    {
+        let n = rows.len() - 1;
+        assert(rows.last() == rows[n]);
+        assert(evidence.last() == evidence[n]);
+        if aligned(rows, evidence) {
+            assert(matching_row(rows[n], evidence[n]));
+            assert forall |i: int| 0 <= i < rows.drop_last().len()
+                implies #[trigger] matching_row(rows.drop_last()[i], evidence.drop_last()[i]) by {
+                assert(matching_row(rows[i], evidence[i]));
+            }
+            assert(aligned(rows.drop_last(), evidence.drop_last()));
+        } else if aligned(rows.drop_last(), evidence.drop_last()) && matching_row(rows.last(), evidence.last()) {
+            assert forall |i: int| 0 <= i < rows.len()
+                implies #[trigger] matching_row(rows[i], evidence[i]) by {
+                if i < n {
+                    assert(matching_row(rows.drop_last()[i], evidence.drop_last()[i]));
+                } else {
+                    assert(i == n);
+                }
+            }
+            assert(aligned(rows, evidence));
+        }
+        let prefix = joined(rows.drop_last(), evidence.drop_last());
+        let last = bound_row(rows.last(), evidence.last());
+        assert(joined(rows, evidence) =~= prefix + seq![last]) by {
+            assert forall |i: int| 0 <= i < rows.len()
+                implies #[trigger] joined(rows, evidence)[i] == (prefix + seq![last])[i] by {
+                if i < n {
+                    assert(prefix[i] == bound_row(rows[i], evidence[i]));
+                } else {
+                    assert(i == n);
+                }
+            }
+        }
+    }
+
     pub(crate) closed spec fn released<I, V, M>(
         access: Grant, held: bool, identity: I, value: V, markings: Option<M>,
     ) -> Option<Disclosure<I, V, M>> {
@@ -274,13 +318,8 @@ pub(crate) fn disclose_matching_rows<V, M>(
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             rows@.len() == evidence@.len(),
-            facts.len() == originals.len(),
-            rows@.len() + prepared@.len() == originals.len(),
-            forall |i: int| 0 <= i < rows@.len() ==> #[trigger] rows@[i] == originals[i],
-            forall |i: int| 0 <= i < evidence@.len() ==> #[trigger] evidence@[i] == facts[i],
-            forall |i: int| 0 <= i < prepared@.len() ==>
-                matching_row(originals[originals.len() - 1 - i], facts[originals.len() - 1 - i])
-                    && #[trigger] prepared@[i] == bound_row(originals[originals.len() - 1 - i], facts[originals.len() - 1 - i]),
+            aligned(originals, facts) == aligned(rows@, evidence@),
+            joined(originals, facts) == joined(rows@, evidence@) + prepared@.reverse(),
         decreases rows.len(),
     ))]
     while !rows.is_empty() {
@@ -290,55 +329,35 @@ pub(crate) fn disclose_matching_rows<V, M>(
             let ghost prior_evidence = evidence@;
             let ghost suffix = prepared@;
         }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            split_last_pair(previous, prior_evidence);
+        }
         let (values, identity, payload) = rows.pop()?;
         let item = evidence.pop()?;
         #[cfg(verus_keep_ghost)]
         proof! {
-            let i = rows@.len() as int;
-            assert(previous[i] == originals[i]);
-            assert(prior_evidence[i] == facts[i]);
-            assert(originals[i] == (values, identity, payload));
-            assert(facts[i] == item);
+            assert(rows@ =~= previous.drop_last());
+            assert(evidence@ =~= prior_evidence.drop_last());
+            assert(previous.last() == (values, identity, payload));
+            assert(prior_evidence.last() == item);
         }
-        let Some(row) = bind_row(values, identity, payload, item) else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let i = rows@.len() as int;
-                assert(!matching_row(originals[i], facts[i]));
-                assert(!aligned(originals, facts));
-            }
-            return None;
-        };
+        let row = bind_row(values, identity, payload, item)?;
         prepared.push(row);
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall |i: int| 0 <= i < prepared@.len() implies
-                matching_row(originals[originals.len() - 1 - i], facts[originals.len() - 1 - i])
-                    && #[trigger] prepared@[i] == bound_row(originals[originals.len() - 1 - i], facts[originals.len() - 1 - i]) by {
-                if i < suffix.len() {
-                    assert(prepared@[i] == suffix[i]);
-                } else {
-                    assert(originals.len() - 1 - i == rows@.len());
-                    assert(prepared@[i] == row);
-                }
-            }
+            assert(row == bound_row(previous.last(), prior_evidence.last()));
+            assert(prepared@.reverse() =~= seq![row] + suffix.reverse());
+            assert(joined(previous, prior_evidence) == joined(rows@, evidence@) + seq![row]);
+            assert(joined(previous, prior_evidence) + suffix.reverse()
+                =~= joined(rows@, evidence@) + prepared@.reverse());
         }
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert forall |i: int| 0 <= i < originals.len() implies
-            #[trigger] matching_row(originals[i], facts[i]) by {
-            let j = originals.len() - 1 - i;
-            assert(prepared@[j] == bound_row(originals[i], facts[i]));
-        }
-        assert(aligned(originals, facts));
-        assert(prepared@.reverse() =~= joined(originals, facts)) by {
-            assert forall |i: int| 0 <= i < originals.len() implies
-                #[trigger] prepared@.reverse()[i] == joined(originals, facts)[i] by {
-                let j = originals.len() - 1 - i;
-                assert(prepared@[j] == bound_row(originals[i], facts[i]));
-            }
-        }
+        assert(aligned(rows@, evidence@));
+        assert(joined(rows@, evidence@).len() == 0);
+        assert(prepared@.reverse() =~= joined(originals, facts));
     }
     Some(disclose_reversed_rows(prepared))
 }
