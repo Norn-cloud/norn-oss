@@ -46,7 +46,6 @@ shape Desk
   kind: string
   revision: string
   personal: bool
-  hasSite: bool
   conflictingSites: bool
   prompt: string
   note: string
@@ -382,7 +381,7 @@ component App
                           else if !listOpen and viewport.width >= 550
                             text `List · ${matches.length}` font="type.meta"
                         column flex=1 min-width=0 gap=4
-                          text (inspecting and !page.personal and page.kind == "transfer" ? (page.done == "" ? "Match payment" : "Payment proposal") : page.channel != "Draft" ? page.title : page.personal ? (page.kind == "leave" ? "Time off request" : page.kind == "help" ? "Sign-in help" : "Personal draft") : "Transfer review") font="type.stat" role="heading" aria-level=1 testId="heading" overflow-wrap="anywhere"
+                          text (inspecting and !page.personal and page.kind == "transfer" ? (page.done == "" ? "Payment matching" : "Payment proposal") : page.channel != "Draft" ? page.title : page.personal ? (page.kind == "leave" ? "Time off request" : page.kind == "help" ? "Sign-in help" : "Personal draft") : "Transfer review") font="type.stat" role="heading" aria-level=1 testId="heading" overflow-wrap="anywhere"
                       row gap=6 align-items="center" flex-wrap="wrap"
                         if !inspecting and !page.personal
                           button class=ReviewTool press=inspectSource(page.ref) disabled=busy testId="inspect-source"
@@ -404,12 +403,7 @@ component App
                           text page.source.original font="type.section" font-weight=400 white-space="pre-wrap" overflow-wrap="anywhere" testId="original-text"
                           text page.source.stamp font="type.meta" color="ink.muted"
                     else
-                      EvidenceMap(region="mapping", source=page.source, title="Extracted fields", status=(page.conflictingSites ? "Check sites" : ""), emptyTitle="No matching fields", emptyHint="Include the recipient, amount and site.", marks=marks, selected=highlight, point=point)
-                        if !page.hasSite and page.source.fields.length > 0
-                          row gap=9 padding="10px 12px" align-items="center"
-                            column height=8 width=8 border-radius=5 background-color="dot.quiet"
-                            text "Site" flex=1 color="ink.muted"
-                            text "Not specified" font="type.strong" color="ink.gold"
+                      EvidenceMap(region="mapping", source=page.source, title="Transfer", status=(page.conflictingSites ? "Check sites" : ""), emptyTitle="No matching fields", emptyHint="Include the recipient, amount and site.", marks=marks, selected=highlight, point=point)
                         if page.done != ""
                           column gap=8 margin="12px 10px 0" padding-top=18 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId="result" role="status"
                             row align-items="center" gap=6

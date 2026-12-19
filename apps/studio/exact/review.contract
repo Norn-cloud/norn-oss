@@ -1,6 +1,16 @@
 use glyph, IconMicro, IconSmall, IconControl, iconSource, tagInk, softColor, vizColor, TextField, PrimaryAction from "./registry.contract"
 
+shape ReviewViewport
+  height: number
+
+shape ReviewMissing
+  id: string
+  label: string
+  dataType: string
+
 shape ReviewField
+  offset: number
+  dataType: string
   id: string
   label: string
   quote: string
@@ -76,6 +86,7 @@ shape ReviewSource
   lines: ReviewLine[]
   boxes: ReviewBox[]
   fields: ReviewField[]
+  missing: ReviewMissing[]
 
 shape ReviewChoices
   limit: number
@@ -93,6 +104,7 @@ shape ReviewMeasured
 
 
 fn reviewId(item: option<ReviewField>): string = match item { case some(f) => f.id, case none => "" }
+fn reviewOffset(item: option<ReviewField>): number = match item { case some(f) => f.offset, case none => 0 }
 fn reviewTone(item: option<ReviewField>): string = match item { case some(f) => f.tone, case none => "neutral" }
 
 style ReviewRailItem
@@ -367,7 +379,7 @@ component ReviewProposal
   action confirm
     submit(selected)
   view
-    column margin="12px 10px 0" padding-top=18 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" gap=10
+    column margin="8px 14px 0" padding-top=14 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" gap=10
       if allowSingle and choices.items.length == 1
         for option in choices.items key=option.id
           column gap=7 testId="suggestion"
@@ -380,10 +392,10 @@ component ReviewProposal
                 text option.detail font="type.row" color="ink.muted" overflow-wrap="anywhere"
             if note != ""
               text note font="type.row" overflow-wrap="anywhere"
-            row gap=12 padding-top=9 align-items="center" flex-wrap="wrap"
+            row gap=12 padding-top=7 align-items="center" flex-wrap="wrap"
+              text reason font="type.meta" color="ink.muted" flex=1 min-width=90
               button class=PrimaryAction press=submit(option.id) disabled=(busy or option.id == "") testId="confirm" aria-label=`${caption} · ${option.title}`
                 text (busy ? "Submitting…" : caption)
-              text reason font="type.meta" color="ink.muted" flex=1 min-width=90
       else
         column gap=4
           text prompt font="type.section" role="heading" aria-level=2
@@ -421,6 +433,14 @@ component ReviewReferences
             text h.quote font="type.strong" flex=1 min-width=65 overflow-wrap="anywhere"
             text `${evidence.locator} · ${h.span}${evidence.point}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
+style ProvenancePanel
+  min-width=254 flex=1 border-width=1 border-style="solid" border-color="line.border" border-radius="radius.well"
+  box-sizing="border-box" background-color="surface.island" box-shadow="shadow.island"
+
+style ProvenanceHead
+  align-items="center" min-height=58 padding="8px 0" margin="0 14px" gap=9 box-sizing="border-box"
+  border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+
 component EvidenceMap
   props
     region: string
@@ -436,8 +456,14 @@ component EvidenceMap
   state loaded = ""
   state broken = ""
   derive available = source.fields.filter(f => f.linked)
+  derive expected = source.missing.length + source.fields.length
+  derive complete = expected > 0 and expected == available.length
   derive highlight = marks ? selected : ""
-  derive links = available.filter(f => highlight != "" ? f.id == highlight : available.length <= 4)
+  derive links = available.filter(f => highlight != "" ? f.id == highlight : available.length <= 6)
+  derive fileTone = source.kind == "pdf" ? "rose" : source.kind == "image" ? "amber" : source.kind == "email" ? "indigo" : "emerald"
+  derive fileIcon = source.kind == "email" ? "mail" : source.kind == "image" ? "image" : source.kind == "summary" ? "layers" : source.kind == "text" ? "person" : "document"
+  derive format = source.kind == "pdf" ? "PDF" : source.kind == "image" ? "Image" : source.kind == "audio" ? "Audio" : source.kind == "video" ? "Video" : source.kind == "email" ? "Email" : source.kind == "summary" ? "Source summary" : "Message"
+  resource viewport = exactViewport() as shape ReviewViewport
   resource panel = exactGeometry(`${region}-panel`, "node", region) as shape ReviewMeasured
   resource sheet = exactGeometry(region, "window") as shape ReviewMeasured
   action shown(path: string)
@@ -452,27 +478,31 @@ component EvidenceMap
     broken = ""
     loaded = ""
   view
-    row id=region position="relative" row-gap=6 column-gap=(source.fields.length > 0 ? 38 : 14) flex-wrap="wrap" align-items="stretch"
-      column id=`${region}-panel` flex=1.32 min-width=260 overflow="hidden"
+    row id=region position="relative" row-gap=12 column-gap=62 flex-wrap="wrap" align-items="stretch"
+      @media (max-width: 1040px)
+        column-gap=40
+      column class=ProvenancePanel id=`${region}-panel` overflow="hidden"
         @media (max-width: 550px)
           min-width=0 flex-basis="100%"
-        if source.mailFrom == "" or source.originalPath != ""
-          row align-items="center" padding="10px 0" gap=8
-            image glyph(source.kind == "email" ? "mail" : source.kind == "summary" ? "layers" : source.preview != "" ? "document" : "person") class=IconSmall color=(source.kind == "pdf" ? "ink.rose" : "ink.indigo") aria-hidden=true
-            text source.title flex=1 font="type.strong" overflow-wrap="anywhere"
-            if source.originalPath != ""
-              link href=source.originalPath target="_blank" testId="open-original"
-                row align-items="center" gap=4
-                  text "Open original" color="ink.indigo" font="type.meta"
-                  image glyph("external") class=IconSmall color="ink.indigo" aria-hidden=true
+        row class=ProvenanceHead
+          column width=28 height=28 border-radius=8 align-items="center" justify-content="center" background-color=softColor(fileTone) flex-shrink=0
+            image glyph(fileIcon) class=IconControl color=tagInk(fileTone) aria-hidden=true
+          column flex=1 min-width=0 gap=1
+            text source.title font="type.strong" overflow-wrap="anywhere"
+            text format font="type.meta" color="ink.muted"
+          if source.originalPath != ""
+            link href=source.originalPath target="_blank" testId="open-original" title="Open original" aria-label="Open original"
+              row align-items="center" gap=4 padding=4
+                text "Open" color="ink.muted" font="type.meta"
+                image glyph("external") class=IconSmall color="ink.muted" aria-hidden=true
         if source.kind == "summary"
-          column padding="8px 0" gap=5
+          column padding=14 gap=5
             text source.notice color="ink.muted" font="type.row" testId="source-notice" overflow-wrap="anywhere"
             if source.readings.length > 0
               ReviewReadings(readings=source.readings)
         else if source.preview != ""
-          column align-items="center" background-color="surface.well" padding=12 border-radius="radius.row"
-            column position="relative" width="100%" max-width=(source.kind == "pdf" ? 350 : 302) border-radius=2 overflow="hidden"
+          column flex=1 align-items="center" justify-content="center" background-color="surface.well" padding=12
+            column position="relative" width="100%" max-width=(source.kind == "pdf" ? (viewport.height >= 705 ? 382 : 310) : (viewport.height >= 705 ? 314 : 280)) border-radius=3 overflow="hidden" box-shadow="shadow.island"
               if broken == source.preview
                 column padding=15 gap=12
                   text "Preview unavailable" font="type.strong"
@@ -485,7 +515,7 @@ component EvidenceMap
                 for box in source.boxes key=box.id
                   button press=point(box.id) id=`${region}-source-${box.id}` testId=`box-${box.id}` aria-label=box.quote aria-pressed=(highlight == box.id) position="absolute" left=`${box.left}%` top=`${box.top}%` width=`${box.width}%` height=`${box.height}%` padding=0 border-radius=4 border-style="solid" border-width=(highlight == box.id ? 2 : 1) border-color=vizColor(box.tone) background-color=softColor(box.tone) opacity=(highlight == "" or highlight == box.id ? 1 : 0.25) cursor="pointer"
         else
-          column padding="4px 0 6px" gap=16 min-width=0
+          column padding="16px 14px" gap=16 min-width=0
             if source.mailFrom != ""
               row align-items="center" gap=9
                 column width=33 height=33 align-items="center" justify-content="center" border-radius=18 background-color="viz.violet.soft"
@@ -502,7 +532,7 @@ component EvidenceMap
                 text line.locator font="type.meta" color="ink.muted"
               column gap=4 testId="original-text"
                 for part in line.paragraphs key=part.id
-                  row align-items="baseline" flex-wrap="wrap" row-gap=3
+                  row align-items="baseline" flex-wrap="wrap" row-gap=4
                     for chunk in part.chunks key=chunk.id
                       if chunk.field == "" or !marks
                         text chunk.text white-space="pre-wrap" overflow-wrap="anywhere"
@@ -511,64 +541,90 @@ component EvidenceMap
                           text chunk.text font="type.strong" color=(highlight == "" or highlight == chunk.field ? tagInk(chunk.tone) : "ink.muted") overflow-wrap="anywhere"
             if source.stamp != ""
               text source.stamp color="ink.muted" font="type.meta"
-      column flex=1 min-width=216
+      column class=ProvenancePanel id=`${region}-projection` padding-bottom=14
         @media (max-width: 550px)
           min-width=0 flex-basis="100%"
-        row align-items="center" padding="10px 12px" gap=7
-          image "assets/ontology.svg" width=16 height=16 aria-hidden=true
-          text title font="type.strong" flex=1 overflow-wrap="anywhere"
+        row class=ProvenanceHead
+          column flex=1 gap=1 min-width=0
+            text title font="type.strong" overflow-wrap="anywhere"
+            if source.kind != "summary"
+              text "Extracted fields" font="type.meta" color="ink.muted"
           if status != ""
-            text status color="ink.muted" font="type.meta"
-        if source.fields.length == 0
+            text status font="type.meta" color="ink.muted" max-width="52%" overflow-wrap="anywhere"
+          else if available.length > 0 and (source.preview == "" or loaded == source.preview)
+            row align-items="center" gap=5 padding="3px 8px" background-color=(complete ? "viz.emerald.soft" : "viz.amber.soft") border-radius="radius.pill" testId="located"
+              column width=5 height=5 border-radius=3 background-color=(complete ? "viz.emerald" : "viz.amber")
+              text `${available.length}/${expected} in source` font="type.meta" color=(complete ? "ink.emerald" : "ink.gold")
+        if expected == 0
           column padding=15 gap=8
             text emptyTitle font="type.strong"
             if emptyHint != ""
               text emptyHint color="ink.muted"
         else
-          column padding="6px 6px" gap=2
+          column padding="9px 7px 4px" gap=1 flex=(source.preview != "" ? "1 0 auto" : "0 0 auto") justify-content="center"
             for field in source.fields key=field.id
-              button class=ReviewRailItem padding="10px 6px" gap=9 border-radius=9 press=point(field.id) disabled=(!field.linked or (source.preview != "" and loaded != source.preview)) cursor=(field.linked and (source.preview == "" or loaded == source.preview) ? "pointer" : "default") aria-pressed=(highlight == field.id) background-color=(highlight == field.id ? softColor(field.tone) : "transparent") testId=`field-${field.id}`
-                column id=`${region}-target-${field.id}` height=8 width=8 border-radius=5 background-color=vizColor(field.tone)
-                column flex=1 min-width=0 gap=2
-                  text field.label color="ink.muted" font="type.row" overflow-wrap="anywhere"
+              button class=ReviewRailItem position="relative" padding="8px 7px" gap=6 flex-wrap="wrap" min-height=38 press=point(field.id) disabled=(!marks or !field.linked or (source.preview != "" and loaded != source.preview)) cursor=(marks and field.linked and (source.preview == "" or loaded == source.preview) ? "pointer" : "default") aria-pressed=(highlight == field.id) background-color=(highlight == field.id ? softColor(field.tone) : "transparent") testId=`field-${field.id}`
+                column position="absolute" id=`${region}-target-${field.id}` width=6 height=6 inset-inline-start=-11 pointer-events="none"
+                row align-items="center" gap=5 padding="3px 6px" border-radius=5 min-width=0 max-width="100%" background-color=(highlight == "" or highlight == field.id ? softColor(field.tone) : "surface.well")
+                  column width=5 height=5 border-radius=4 background-color=vizColor(field.tone) flex-shrink=0
+                  text field.label font="type.tag" color=(highlight == "" or highlight == field.id ? tagInk(field.tone) : "ink.muted") overflow-wrap="anywhere"
+                if field.dataType != "" and field.dataType != field.label
+                  text field.dataType font="type.mono" color="ink.faint"
+                    @media (max-width: 1110px)
+                      display="none"
+                column flex="1 1 50px" min-width=0 align-items="flex-end"
+                  text field.value font="type.tag" text-align="end" overflow-wrap="anywhere" color="ink.primary"
                   if !field.linked and source.kind != "summary"
                     text "No exact location" color="ink.muted" font="type.meta"
-                text field.value font="type.strong" color=(highlight == field.id ? tagInk(field.tone) : "ink.primary") max-width="65%" overflow-wrap="anywhere"
+            for field in source.missing key=field.id
+              row padding="8px 7px" align-items="center" min-height=38 gap=6 flex-wrap="wrap" testId=`missing-${field.id}`
+                row background-color="surface.well" padding="3px 6px" border-radius=5 min-width=0 align-items="center" gap=5
+                  column width=5 height=5 border-radius=4 background-color="viz.neutral"
+                  text field.label font="type.tag" color="ink.muted" overflow-wrap="anywhere"
+                if field.dataType != ""
+                  text field.dataType font="type.mono" color="ink.faint"
+                    @media (max-width: 1110px)
+                      display="none"
+                text "Not in source" flex=1 min-width=70 text-align="end" font="type.meta" color="ink.muted"
         children
       if marks and (source.preview == "" or (loaded == source.preview and broken != source.preview))
         if links.length > 0
-          ReviewWire(region=region, panel=panel, field=reviewId(links.at(0)), tone=reviewTone(links.at(0)), selected=highlight, document=(source.preview != ""), sheet=sheet)
+          ReviewWire(region=region, panel=panel, field=reviewId(links.at(0)), offset=reviewOffset(links.at(0)), tone=reviewTone(links.at(0)), selected=highlight, sheet=sheet)
         if links.length > 1
-          ReviewWire(region=region, panel=panel, field=reviewId(links.at(1)), tone=reviewTone(links.at(1)), selected=highlight, document=(source.preview != ""), sheet=sheet)
+          ReviewWire(region=region, panel=panel, field=reviewId(links.at(1)), offset=reviewOffset(links.at(1)), tone=reviewTone(links.at(1)), selected=highlight, sheet=sheet)
         if links.length > 2
-          ReviewWire(region=region, panel=panel, field=reviewId(links.at(2)), tone=reviewTone(links.at(2)), selected=highlight, document=(source.preview != ""), sheet=sheet)
+          ReviewWire(region=region, panel=panel, field=reviewId(links.at(2)), offset=reviewOffset(links.at(2)), tone=reviewTone(links.at(2)), selected=highlight, sheet=sheet)
         if links.length > 3
-          ReviewWire(region=region, panel=panel, field=reviewId(links.at(3)), tone=reviewTone(links.at(3)), selected=highlight, document=(source.preview != ""), sheet=sheet)
+          ReviewWire(region=region, panel=panel, field=reviewId(links.at(3)), offset=reviewOffset(links.at(3)), tone=reviewTone(links.at(3)), selected=highlight, sheet=sheet)
+        if links.length > 4
+          ReviewWire(region=region, panel=panel, field=reviewId(links.at(4)), offset=reviewOffset(links.at(4)), tone=reviewTone(links.at(4)), selected=highlight, sheet=sheet)
+        if links.length > 5
+          ReviewWire(region=region, panel=panel, field=reviewId(links.at(5)), offset=reviewOffset(links.at(5)), tone=reviewTone(links.at(5)), selected=highlight, sheet=sheet)
 
 component ReviewWire
   props
+    offset: number
     region: string
     tone: string
     field: string
     selected: string
-    document: bool
     panel: ReviewMeasured
     sheet: ReviewMeasured
   resource src = exactGeometry(`${region}-source-${field}`, "node", region) as shape ReviewMeasured
   resource dst = exactGeometry(`${region}-target-${field}`, "node", region) as shape ReviewMeasured
   derive leftEdge = match panel.frame { case some(f) => f.x, case none => 0 }
   derive rightEdge = match panel.frame { case some(f) => f.x + f.width, case none => 0 }
-  derive leftX = match src.frame { case some(f) => f.x, case none => 0 }
   derive x = match src.frame { case some(f) => f.x + f.width, case none => 0 }
-  derive y = match src.frame { case some(f) => f.y + f.height / 2, case none => 0 }
+  derive y = match src.frame { case some(f) => f.y + f.height / 2 + offset, case none => 0 }
   derive endX = match dst.frame { case some(f) => f.x + f.width / 2, case none => 0 }
   derive endY = match dst.frame { case some(f) => f.y + f.height / 2, case none => 0 }
   derive w = match sheet.frame { case some(f) => f.width, case none => 0 }
   derive h = match sheet.frame { case some(f) => f.height, case none => 0 }
-  derive start = endX > rightEdge ? (document ? x : rightEdge) : (document ? leftX : leftEdge)
+  derive start = endX > rightEdge ? rightEdge : leftEdge
   derive bend = (start + endX) / 2
   view
-    if w > 0 and h > 0 and rightEdge > leftEdge and x > 0 and endX > 0 and (endX > rightEdge or endX < leftEdge) and (selected == "" or selected == field)
+    if w > 0 and h > 0 and rightEdge > leftEdge and x > 0 and endX > 0 and (endX > rightEdge + 4 or endX < leftEdge - 4) and (selected == "" or selected == field)
       svg position="absolute" inset=0 width=w height=h pointer-events="none" aria-hidden=true testId=`wire-${field}`
         path d=`M ${start} ${y} C ${bend} ${y} ${bend} ${endY} ${endX} ${endY}` stroke=vizColor(tone) stroke-width=(selected == field ? 2 : 1.4) opacity=(selected == field ? 1 : 0.56) fill="none"
-        circle cx=start cy=y r=2.6 fill=vizColor(tone)
+        circle cx=start cy=y r=2.8 fill=vizColor(tone) opacity=0.8
+        circle cx=endX cy=endY r=2.8 fill=vizColor(tone) opacity=0.8

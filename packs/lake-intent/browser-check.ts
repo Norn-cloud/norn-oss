@@ -29,7 +29,9 @@ export async function checkInbox() {
   const checked: string[] = []
   async function checkPDF(label: string) {
     await ready("wire-name")
-    for (const field of ["name", "site", "amount"]) {
+    const panel = document.getElementById("mapping-panel")!.getBoundingClientRect()
+    const projection = document.getElementById("mapping-projection")!.getBoundingClientRect()
+    for (const field of ["name", "site", "amount", "fee", "reference"]) {
       const box = get("box-" + field).getBoundingClientRect()
       const target = document.getElementById("mapping-target-" + field)?.getBoundingClientRect()
       const path = get("wire-" + field).querySelector("path")
@@ -38,7 +40,8 @@ export async function checkInbox() {
       const start = path.getPointAtLength(0).matrixTransform(matrix)
       const end = path.getPointAtLength(path.getTotalLength()).matrixTransform(matrix)
       const offset = Math.max(
-        Math.abs(start.x - box.right),
+        Math.min(Math.abs(start.x - panel.right), Math.abs(start.x - panel.left)),
+        Math.min(Math.abs(end.x - projection.left), Math.abs(end.x - projection.right)),
         Math.abs(start.y - box.top - box.height / 2),
         Math.abs(end.x - target.left - target.width / 2),
         Math.abs(end.y - target.top - target.height / 2),
@@ -119,13 +122,21 @@ export async function checkInbox() {
   if (Math.min(Math.abs(start.x - src.left), Math.abs(start.x - src.right)) > 1 || find("wire-name"))
     throw Error("Message connector missed the source")
   await click("field-amount")
-  checked.push("original amount and source edge")
+  if (!get("located").innerText.includes("3/3")) throw Error("Missing field count")
+  if (!find("item-transfer")) await click("toggle-list")
+  await click("item-transfer")
+  await ready("missing-site")
+  if (!get("located").innerText.includes("2/3") || find("wire-site") || canSend() || find("suggestion"))
+    throw Error("Missing site must require a choice")
+  await click("choice-west")
+  if (!canSend() || find("result")) throw Error("Selection should not send")
+  checked.push("original amount, source edge, missing site and required choice")
   if (!find("item-pdf")) await click("toggle-list")
   await click("item-pdf")
   await ready("document")
   if (get("marks").getAttribute("aria-pressed") !== "true") await click("marks")
   await checkPDF("open")
-  if (!find("suggestion") || find("choice-east") || get("confirm").disabled || find("result"))
+  if (!find("suggestion") || find("choice-east") || !canSend() || find("result"))
     throw Error("A single suggestion requires one explicit proposal")
   if (!find("item-pdf")) await click("toggle-list")
   await click("item-pdf")

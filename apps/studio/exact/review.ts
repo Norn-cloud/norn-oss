@@ -2,7 +2,14 @@ import { requirePresentation, uiLimits, type Cardinality, type Limits } from "./
 
 const tones = ["violet", "indigo", "sky", "emerald", "gold", "amber", "rose", "neutral"] as const
 export type ReviewTone = (typeof tones)[number]
-export type ReviewValue = { id: string; label: string; tone: ReviewTone; value: string }
+const dataTypes = ["Text", "Date", "Money", "Number", "Reference", "Person", "Location"] as const
+export type ReviewDataType = (typeof dataTypes)[number]
+function fieldType(value?: ReviewDataType) {
+  if (value === undefined) return ""
+  if (!dataTypes.includes(value)) throw Error("Unknown field type")
+  return value
+}
+export type ReviewValue = { dataType?: ReviewDataType; id: string; label: string; tone: ReviewTone; value: string }
 export type ReviewReading = ReviewValue & { icon: string; record: string }
 export type ReviewSummary = {
   title: string
@@ -12,6 +19,7 @@ export type ReviewSummary = {
 }
 export type ReviewSegment = { text: string; locator: string; point?: string }
 export type ReviewSpan = {
+  dataType?: ReviewDataType
   id: string
   label: string
   tone: ReviewTone
@@ -31,6 +39,7 @@ export type ReviewInput = {
   preview?: string
   segments: readonly ReviewSegment[]
   fields: readonly ReviewSpan[]
+  missing?: readonly { id: string; label: string; dataType?: ReviewDataType }[]
   boxes?: readonly ReviewBox[]
 }
 type Chunk = { id: string; text: string; field: string; tone: ReviewTone }
@@ -137,6 +146,13 @@ export function reviewSource(input: ReviewInput) {
     colors.set(id, field.tone)
     byLine[segment]!.push(field)
   }
+  const expected = new Set(quotes.keys())
+  const missing = (input.missing ?? []).map(({ id, label, dataType }) => {
+    checkField(id, "neutral", expected)
+    expected.add(id)
+    return { id, label, dataType: fieldType(dataType) }
+  })
+  const offsets = new Map<string, number>()
   const linked = new Set<string>()
   const boxes = (input.boxes ?? []).map((box) => {
     const quote = quotes.get(box.id)
@@ -174,11 +190,18 @@ export function reviewSource(input: ReviewInput) {
       return { id: hit.id, label: hit.label, quote, span: "Characters " + (hit.start + 1) + "–" + hit.end }
     })
     push(text.length)
+    for (const paragraph of paragraphs) {
+      const mentions = paragraph.chunks.filter((chunk) => chunk.field)
+      if (mentions.length > 1 && mentions.length <= 6) {
+        const step = Math.min(7, 22 / (mentions.length - 1))
+        mentions.forEach((chunk, ordinal) => offsets.set(chunk.field, (ordinal - (mentions.length - 1) / 2) * step))
+      }
+    }
     return { id: String(index), locator, paragraphs, point: point ?? "", highlights }
   })
-  const fields = input.fields.map(({ id, label, tone, value }) => {
+  const fields = input.fields.map(({ id, label, tone, value, dataType }) => {
     const quote = quotes.get(id)!
-    return { id, label, quote, value: value ?? quote, tone, linked: linked.has(id) }
+    return { id, label, quote, value: value ?? quote, tone, dataType: fieldType(dataType), offset: offsets.get(id) ?? 0, linked: linked.has(id) }
   })
   return {
     title: input.title,
@@ -195,6 +218,7 @@ export function reviewSource(input: ReviewInput) {
     lines,
     boxes,
     fields,
+    missing,
   }
 }
 
@@ -202,10 +226,10 @@ export function reviewSummary(input: ReviewSummary) {
   if (!input.notice.trim()) throw Error("Missing source notice")
   const checked = (rows: readonly ReviewValue[]) => {
     const ids = new Set<string>()
-    return rows.map(({ id, label, tone, value }) => {
+    return rows.map(({ id, label, tone, value, dataType }) => {
       checkField(id, tone, ids)
       ids.add(id)
-      return { id, label, tone, value }
+      return { id, label, tone, value, dataType: fieldType(dataType) }
     })
   }
   const sources = input.readings ?? []
@@ -213,14 +237,14 @@ export function reviewSummary(input: ReviewSummary) {
     const { icon, record } = sources[i]!
     if (!/^(?:symbol:[a-z0-9._-]+|assets\/[a-zA-Z0-9_-]+\.(?:png|svg))$/.test(icon))
       throw Error("Invalid source icon")
-    return { ...row, icon, record }
+    return { id: row.id, tone: row.tone, label: row.label, value: row.value, icon, record }
   })
   return {
     ...reviewSource({ title: input.title, kind: "text", segments: [], fields: [] }),
     kind: "summary" as const,
     notice: input.notice,
     readings,
-    fields: checked(input.fields).map((row) => ({ ...row, linked: false, quote: "" })),
+    fields: checked(input.fields).map((row) => ({ ...row, linked: false, quote: "", offset: 0 })),
   }
 }
 
