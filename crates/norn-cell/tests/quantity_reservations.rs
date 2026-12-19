@@ -92,10 +92,20 @@ fn key(account: &str) -> QuantityKey {
     }
 }
 fn balance(cell: &Host, account: &str) -> Result<(i128, i128)> {
+    keyed_balance(cell, &key(account))
+}
+fn instrument_balance(cell: &Host, account: &str) -> Result<(i128, i128)> {
+    let quantity = QuantityKey {
+        unit: "instrument_session".into(),
+        ..key(account)
+    };
+    keyed_balance(cell, &quantity)
+}
+fn keyed_balance(cell: &Host, quantity: &QuantityKey) -> Result<(i128, i128)> {
     let item = cell
         .owner()
         .read()
-        .quantity_balance(WORLD, "stock", &key(account))?;
+        .quantity_balance(WORLD, "stock", quantity)?;
     Ok((item.posted.parse()?, item.held.parse()?))
 }
 fn pack(definition: &mut Request) -> &mut LedgerPackIr {
@@ -481,8 +491,8 @@ fn expire_instrument_booking_at_deadline(scheduler: &mut Host, requester: &mut H
         )?),
         Refusal::Terminal
     ));
-    assert_eq!(balance(scheduler, "available")?, (2, 0));
-    assert_eq!(balance(scheduler, "booked")?, (0, 0));
+    assert_eq!(instrument_balance(scheduler, "available")?, (2, 0));
+    assert_eq!(instrument_balance(scheduler, "booked")?, (0, 0));
     assert_eq!(
         scheduler
             .owner()
@@ -509,8 +519,8 @@ fn cancel_instrument_booking_before_deadline(path: &Path, scheduler: &mut Host) 
         "cancel-beamline-slot-2",
     )?;
     replay(&mut requester, "cancel-beamline-slot-2", &cancelled)?;
-    assert_eq!(balance(&requester, "available")?, (2, 0));
-    assert_eq!(balance(&requester, "booked")?, (0, 0));
+    assert_eq!(instrument_balance(&requester, "available")?, (2, 0));
+    assert_eq!(instrument_balance(&requester, "booked")?, (0, 0));
     let mut scheduler = host(open(path)?)?;
     scheduler.advance_to(LogicalTime::from_millis(200));
     assert!(!scheduler.expire_quantity_due()?);
@@ -546,7 +556,7 @@ fn shared_instrument_booking_races_expiry_and_cancel_across_reopen_and_restore()
         instrument_booking("beamline-slot-1", 2, 100),
         "book-beamline-slot-1",
     )?;
-    assert_eq!(balance(&scheduler, "available")?, (2, 2));
+    assert_eq!(instrument_balance(&scheduler, "available")?, (2, 2));
     let before_replay = scheduler.owner().read().dump()?;
     drop(scheduler);
 
@@ -572,8 +582,8 @@ fn shared_instrument_booking_races_expiry_and_cancel_across_reopen_and_restore()
         super::common::restore_with_source_identity(&mut exporter, &restored_path, model(), SCOPE)
             .await?;
         let restored = host(open(&restored_path)?)?;
-        assert_eq!(balance(&restored, "available")?, (2, 0));
-        assert_eq!(balance(&restored, "booked")?, (0, 0));
+        assert_eq!(instrument_balance(&restored, "available")?, (2, 0));
+        assert_eq!(instrument_balance(&restored, "booked")?, (0, 0));
         assert_eq!(
             restored
                 .owner()

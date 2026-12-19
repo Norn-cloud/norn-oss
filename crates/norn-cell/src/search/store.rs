@@ -505,12 +505,10 @@ impl DisaggregatedSearchStore {
                 .ok_or(SearchError::MissingEmbeddingPin)?;
             let _validated = validate_and_prepare_vector(raw_vec, pin)?;
         }
-        let query_visibility = visibility.for_query(query.mode, &query.filters);
-        if query_visibility.is_empty() || manifest.segments.is_empty() {
+        if visibility.is_empty() || manifest.segments.is_empty() {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         }
         let segments = self.load_segment_headers(manifest).await?;
@@ -521,30 +519,23 @@ impl DisaggregatedSearchStore {
             &segments,
             &filter_blocks,
             &manifest.tombstones,
-            &query_visibility,
-            &query.filters,
+            visibility,
+            query,
         );
         if corpus.is_empty() {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         }
 
         let mut response = self
-            .dispatch_query_mode(manifest, &segments, &corpus, &query_visibility, query)
+            .dispatch_query_mode(manifest, &segments, &corpus, visibility, query)
             .await?;
 
         if query.include_snippets && !response.hits.is_empty() {
-            self.attach_snippets(
-                &segments,
-                &corpus,
-                &query_visibility,
-                query,
-                &mut response.hits,
-            )
-            .await?;
+            self.attach_snippets(&segments, &corpus, visibility, query, &mut response.hits)
+                .await?;
         }
         Ok(response)
     }
@@ -794,7 +785,6 @@ impl DisaggregatedSearchStore {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         };
         let query_terms = canonical_query_terms(query_text);
@@ -802,7 +792,6 @@ impl DisaggregatedSearchStore {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         }
 
@@ -826,7 +815,6 @@ impl DisaggregatedSearchStore {
         Ok(SearchResponse {
             hits: outcome.hits,
             total_hits: outcome.total_hits,
-            blocks_skipped_wand: outcome.blocks_skipped_wand,
         })
     }
 
@@ -946,7 +934,6 @@ impl DisaggregatedSearchStore {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         };
         let pin = manifest
@@ -976,7 +963,6 @@ impl DisaggregatedSearchStore {
         Ok(SearchResponse {
             hits: outcome.hits,
             total_hits: outcome.total_hits,
-            blocks_skipped_wand: 0,
         })
     }
 
@@ -992,14 +978,12 @@ impl DisaggregatedSearchStore {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         };
         if sub.is_empty() {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         }
         let seg_trigrams = self.load_trigram_buckets(segments, corpus, sub).await?;
@@ -1012,7 +996,6 @@ impl DisaggregatedSearchStore {
         Ok(SearchResponse {
             hits: outcome.hits,
             total_hits: outcome.total_hits,
-            blocks_skipped_wand: 0,
         })
     }
 
@@ -1062,7 +1045,6 @@ impl DisaggregatedSearchStore {
     ) -> Result<SearchResponse, SearchError> {
         let fusion_k = query.top_k.saturating_mul(4).max(64);
         let mut lists: Vec<Vec<SearchHit>> = Vec::new();
-        let mut blocks_skipped_wand: u64 = 0;
 
         if let Some(text) = query.text.as_deref()
             && !text.trim().is_empty()
@@ -1070,7 +1052,6 @@ impl DisaggregatedSearchStore {
             let bm25 = self
                 .run_bm25_query(segments, corpus, Some(text), fusion_k, true)
                 .await?;
-            blocks_skipped_wand = blocks_skipped_wand.saturating_add(bm25.blocks_skipped_wand);
             lists.push(bm25.hits);
         }
         if let Some(vec) = query.vector.as_deref() {
@@ -1095,7 +1076,6 @@ impl DisaggregatedSearchStore {
         Ok(SearchResponse {
             hits: fused,
             total_hits,
-            blocks_skipped_wand,
         })
     }
 
@@ -1356,14 +1336,14 @@ fn build_corpus(
     filter_blocks: &[BTreeMap<String, FilterColBlock>],
     tombstones: &BTreeMap<(String, String), u64>,
     visibility: &VisibilitySet,
-    filters: &[super::types::FilterPredicate],
+    query: &SearchQuery,
 ) -> AuthorizedCorpus {
     let metas: Vec<&DocMetaBlock> = segments.iter().map(|seg| &seg.doc_meta).collect();
     let filter_refs: Vec<BTreeMap<String, &FilterColBlock>> = filter_blocks
         .iter()
         .map(|map| map.iter().map(|(k, v)| (k.clone(), v)).collect())
         .collect();
-    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, filters)
+    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)
 }
 
 fn active_segment_indices(corpus: &AuthorizedCorpus) -> BTreeSet<usize> {

@@ -222,7 +222,10 @@ fn unmarked_versions_of_markable_types_keep_zero_slot_snapshots() {
         rows.iter()
             .all(|row| SqlRow(row.clone()).get::<i64>(2).expect("slots") == 0)
     );
-    assert!(eff(&store, CONTACT_TYPE, "contact", None)["email"].is_empty());
+    assert_eq!(
+        eff(&store, CONTACT_TYPE, "contact", None)["email"],
+        Vec::<String>::new()
+    );
 
     write(
         &mut store,
@@ -234,7 +237,7 @@ fn unmarked_versions_of_markable_types_keep_zero_slot_snapshots() {
         .effective_markings(MAIN_WORLD, CONTACT_TYPE, "contact", Some(1))
         .expect("history read")
         .expect("history markings");
-    assert!(history["email"].is_empty());
+    assert_eq!(history["email"], Vec::<String>::new());
 }
 
 #[test]
@@ -333,7 +336,10 @@ fn legacy_sparse_store_is_adopted_once_and_missing_cutoff_is_rejected() {
     drop(eng);
 
     let mut adopted = open(&path, &m);
-    assert!(eff(&adopted, CONTACT_TYPE, "contact", None)["email"].is_empty());
+    assert_eq!(
+        eff(&adopted, CONTACT_TYPE, "contact", None)["email"],
+        Vec::<String>::new()
+    );
     write(
         &mut adopted,
         2,

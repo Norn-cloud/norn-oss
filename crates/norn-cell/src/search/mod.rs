@@ -6,6 +6,7 @@ pub mod store;
 #[cfg(all(test, feature = "native"))]
 mod tests;
 pub mod types;
+mod visibility_core;
 
 pub use manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 pub use scoring::{

@@ -373,7 +373,6 @@ impl SearchActorService {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         };
         let visibility = build_visibility_set(req);
@@ -399,7 +398,6 @@ impl SearchActorService {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         }
 
@@ -412,13 +410,12 @@ impl SearchActorService {
             &filter_blocks,
             &manifest.tombstones,
             visibility,
-            &query.filters,
+            query,
         );
         if corpus.is_empty() {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         }
 
@@ -521,10 +518,16 @@ impl SearchActorService {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         };
         let manifest = &loaded.manifest;
+        if matches!(query.mode, SearchMode::Vector | SearchMode::HybridRrf)
+            && query.vector.is_some()
+        {
+            return Err(SearchError::PinMismatch(
+                "no field provenance for governed embeddings".to_owned(),
+            ));
+        }
         if manifest.world != norn_cell::MAIN_WORLD {
             return Err(SearchError::InvalidSegment(
                 "unsupported search world".to_owned(),
@@ -564,11 +567,6 @@ impl SearchActorService {
                             .is_some_and(|current| current.as_str() == Some(value.as_str()))
                     })
             {
-                visibility.set_allowed_fields(
-                    &ty,
-                    &id,
-                    fields.text_fields.keys().cloned().collect(),
-                );
                 visibility.allow_doc(ty, id);
             }
         }
@@ -973,7 +971,6 @@ impl SearchActorService {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         };
         let query_terms = canonical_query_terms(query_text);
@@ -981,7 +978,6 @@ impl SearchActorService {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         }
 
@@ -1005,7 +1001,6 @@ impl SearchActorService {
         Ok(SearchResponse {
             hits: outcome.hits,
             total_hits: outcome.total_hits,
-            blocks_skipped_wand: outcome.blocks_skipped_wand,
         })
     }
 
@@ -1125,7 +1120,6 @@ impl SearchActorService {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         };
         let pin = manifest
@@ -1155,7 +1149,6 @@ impl SearchActorService {
         Ok(SearchResponse {
             hits: outcome.hits,
             total_hits: outcome.total_hits,
-            blocks_skipped_wand: 0,
         })
     }
 
@@ -1171,14 +1164,12 @@ impl SearchActorService {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         };
         if sub.is_empty() {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         }
         let seg_trigrams = self.load_trigram_buckets(segments, corpus, sub).await?;
@@ -1191,7 +1182,6 @@ impl SearchActorService {
         Ok(SearchResponse {
             hits: outcome.hits,
             total_hits: outcome.total_hits,
-            blocks_skipped_wand: 0,
         })
     }
 
@@ -1256,9 +1246,7 @@ impl SearchActorService {
         let mut lists = Vec::new();
         let mut matched = BTreeSet::new();
         let mut total_hits = 0;
-        let mut blocks_skipped_wand = 0_u64;
         let mut add = |response: SearchResponse| {
-            blocks_skipped_wand = blocks_skipped_wand.saturating_add(response.blocks_skipped_wand);
             if multiple {
                 matched.extend(
                     response
@@ -1295,7 +1283,6 @@ impl SearchActorService {
         Ok(SearchResponse {
             hits: fused,
             total_hits,
-            blocks_skipped_wand,
         })
     }
 
@@ -1613,14 +1600,14 @@ fn build_corpus(
     filter_blocks: &[BTreeMap<String, FilterColBlock>],
     tombstones: &BTreeMap<(String, String), u64>,
     visibility: &VisibilitySet,
-    filters: &[FilterPredicate],
+    query: &SearchQuery,
 ) -> AuthorizedCorpus {
     let metas: Vec<&DocMetaBlock> = segments.iter().map(|seg| &seg.doc_meta).collect();
     let filter_refs: Vec<BTreeMap<String, &FilterColBlock>> = filter_blocks
         .iter()
         .map(|map| map.iter().map(|(k, v)| (k.clone(), v)).collect())
         .collect();
-    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, filters)
+    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)
 }
 
 fn active_segment_indices(corpus: &AuthorizedCorpus) -> BTreeSet<usize> {

@@ -85,8 +85,8 @@ gap = "Fairness and real delivery, actor handoff, external effects and provider 
 [layers.derived]
 requires = ["durable"]
 laws = ["provenance", "quarantine", "incremental-equivalence", "authorized-snapshot", "hidden-counts-and-rank", "cache-invalidation", "export-confinement"]
-sources = ["crates/norn-datalog/src/lib.rs", "crates/norn-projections/src/lib.rs", "crates/norn-olap-datafusion/src/lib.rs", "crates/norn-cell/src/analytics.rs", "crates/norn-cell/src/search/scoring.rs", "crates/norn-cell/src/search/store.rs", "crates/norn-cell/src/export.rs", "crates/norn-cell/src/lake_store/cache.rs"]
-units = ["spock:projection"]
+sources = ["crates/norn-datalog/src/lib.rs", "crates/norn-projections/src/lib.rs", "crates/norn-olap-datafusion/src/lib.rs", "crates/norn-cell/src/analytics.rs", "crates/norn-cell/src/search/scoring.rs", "crates/norn-cell/src/search/store.rs", "crates/norn-cell-rivet/src/search_actor.rs", "crates/norn-cell/src/export.rs", "crates/norn-cell/src/lake_store/cache.rs"]
+units = ["crates/norn-cell/src/search/visibility_core.rs", "spock:projection"]
 gap = "Index, incremental maintenance, top-k, aggregate and mirror observations at the authorized revision"
 
 [layers.delivery]

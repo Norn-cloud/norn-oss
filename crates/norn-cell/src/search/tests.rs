@@ -113,6 +113,11 @@ fn new_store(
 
 fn assert_responses_bit_identical(lhs: &SearchResponse, rhs: &SearchResponse, label: &str) {
     assert_eq!(
+        serde_json::to_value(lhs).expect("left"),
+        serde_json::to_value(rhs).expect("right"),
+        "{label}"
+    );
+    assert_eq!(
         lhs.total_hits, rhs.total_hits,
         "{label}: total_hits mismatch"
     );
@@ -313,6 +318,55 @@ async fn publish_single_segment_store(
     (mem, search_store, loaded)
 }
 
+fn partial_search_queries() -> [SearchQuery; 6] {
+    let full_text = SearchQuery {
+        mode: SearchMode::Bm25Exhaustive,
+        text: Some("publicable".to_owned()),
+        vector: None,
+        substring: None,
+        filters: Vec::new(),
+        top_k: 5,
+        include_snippets: true,
+    };
+    let hidden = || {
+        vec![FilterPredicate::Eq {
+            field: "status".to_owned(),
+            value: "closed".to_owned(),
+        }]
+    };
+    let exact = SearchQuery {
+        mode: SearchMode::Trigram,
+        text: None,
+        substring: Some("publicable".to_owned()),
+        ..full_text.clone()
+    };
+    let vector = SearchQuery {
+        mode: SearchMode::Vector,
+        text: None,
+        vector: Some(vec![0.9, 0.1, 0.0, 0.0]),
+        ..full_text.clone()
+    };
+    [
+        SearchQuery {
+            mode: SearchMode::Bm25Wand,
+            filters: hidden(),
+            ..full_text.clone()
+        },
+        SearchQuery {
+            mode: SearchMode::HybridRrf,
+            vector: vector.vector.clone(),
+            ..full_text.clone()
+        },
+        SearchQuery {
+            filters: hidden(),
+            ..exact.clone()
+        },
+        exact,
+        vector,
+        full_text,
+    ]
+}
+
 #[test]
 fn partial_field_visibility_is_noninterfering_across_search_modes() {
     run_async(async {
@@ -370,48 +424,7 @@ fn partial_field_visibility_is_noninterfering_across_search_modes() {
         ]);
         visibility.set_allowed_fields("Report", "partial", BTreeSet::from(["title".to_owned()]));
 
-        let queries = [
-            SearchQuery {
-                mode: SearchMode::Bm25Exhaustive,
-                text: Some("publicable".to_owned()),
-                vector: None,
-                substring: None,
-                filters: vec![],
-                top_k: 5,
-                include_snippets: true,
-            },
-            SearchQuery {
-                mode: SearchMode::Bm25Wand,
-                text: Some("publicable".to_owned()),
-                vector: None,
-                substring: None,
-                filters: vec![FilterPredicate::Eq {
-                    field: "status".to_owned(),
-                    value: "open".to_owned(),
-                }],
-                top_k: 5,
-                include_snippets: true,
-            },
-            SearchQuery {
-                mode: SearchMode::Vector,
-                text: None,
-                vector: Some(vec![0.9, 0.1, 0.0, 0.0]),
-                substring: None,
-                filters: vec![],
-                top_k: 5,
-                include_snippets: true,
-            },
-            SearchQuery {
-                mode: SearchMode::Trigram,
-                text: None,
-                vector: None,
-                substring: Some("publicable".to_owned()),
-                filters: vec![],
-                top_k: 5,
-                include_snippets: true,
-            },
-        ];
-
+        let queries = partial_search_queries();
         for (index, query) in queries.iter().enumerate() {
             let left = store_a
                 .query_hybrid(&loaded_a.manifest, &visibility, query)
@@ -422,11 +435,10 @@ fn partial_field_visibility_is_noninterfering_across_search_modes() {
                 .await
                 .expect("query changed hidden fields");
             assert_responses_bit_identical(&left, &right, &format!("partial field mode {index}"));
-            assert!(
-                left.hits
-                    .iter()
-                    .all(|hit| { hit.object_id != "partial" || query.mode == SearchMode::Trigram })
-            );
+            assert!(left.hits.iter().all(|hit| {
+                hit.object_id != "partial"
+                    || (query.mode == SearchMode::Trigram && query.filters.is_empty())
+            }));
             assert!(!left.hits.iter().any(|hit| {
                 hit.snippet
                     .as_deref()
@@ -563,7 +575,15 @@ fn block_max_wand_matches_exhaustive_oracle_and_skips_blocks() {
         &[BTreeMap::new()],
         &BTreeMap::new(),
         &visibility,
-        &[],
+        &SearchQuery {
+            mode: SearchMode::Bm25Wand,
+            text: Some("apollo rocket".to_owned()),
+            vector: None,
+            substring: None,
+            filters: Vec::new(),
+            top_k: 5,
+            include_snippets: false,
+        },
     );
 
     let query_terms = canonical_query_terms("apollo rocket");
@@ -635,6 +655,7 @@ fn disaggregated_store_wand_skips_remote_posting_blocks() {
             ..wand_query.clone()
         };
 
+        let prior_skips = store.stats().blocks_skipped_wand;
         let wand_res = store
             .query_hybrid(&loaded.manifest, &visibility, &wand_query)
             .await
@@ -644,9 +665,12 @@ fn disaggregated_store_wand_skips_remote_posting_blocks() {
             .await
             .expect("store exhaustive query");
 
+        assert!(store.stats().blocks_skipped_wand > prior_skips);
         assert!(
-            wand_res.blocks_skipped_wand > 0,
-            "store WAND query must skip posting blocks"
+            serde_json::to_value(&wand_res)
+                .expect("search response")
+                .get("blocks_skipped_wand")
+                .is_none()
         );
         assert!(
             store.stats().blocks_skipped_wand > 0,
