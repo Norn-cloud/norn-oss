@@ -258,7 +258,7 @@ fn global_changes_recheck_narrower_ontology_registries() -> TestResult {
     candidate["payload"]["packId"] = candidate["artifactId"].clone();
     let mut document: ArtifactEnvelope = serde_json::from_value(candidate)?;
     let base = [local];
-    let check = |doc| super::check_set(std::slice::from_ref(doc), &base);
+    let check = |doc: &ArtifactEnvelope| super::check_set(std::slice::from_ref(doc), &base);
     assert!(check(&document).iter().any(|d| d.code == REGISTRY));
     document.scope.workspace_id = Some("w2".into());
     assert!(check(&document).is_empty());

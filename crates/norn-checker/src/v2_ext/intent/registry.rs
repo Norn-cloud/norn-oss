@@ -45,7 +45,7 @@ impl<'a> Registry<'a> {
                     .iter()
                     .filter_map(Value::as_str),
             );
-            parents.extend(at(payload, "/objectType/extends").as_str());
+            parents.extend(super::object_parents(payload));
         }
         if let Some(name) = at(payload, "/interface/name").as_str() {
             self.parents.entry(name).or_default().extend(
@@ -86,14 +86,18 @@ impl<'a> Registry<'a> {
         let mut fuel = TurnFuel::new(100_000);
         for entry in &self.standalone {
             let law = entry.payload;
-            if entry.artifact.kind() != ArtifactKind::Law {
-                continue;
-            }
             let id = at(law, "/id").as_str().unwrap_or_default();
-            if at(law, "/subject").as_str() != Some(subject) && !required.contains(&id) {
+            if at(law, "/subject").as_str() != Some(subject)
+                && at(law, "/scope/root/id").as_str() != Some(subject)
+                && !array(at(law, "/scope/objectTypes"))
+                    .iter()
+                    .any(|name| name.as_str() == Some(subject))
+                && !required.contains(&id)
+            {
                 continue;
             }
-            if !entry.base
+            if entry.artifact.kind() != ArtifactKind::Law
+                || !entry.base
                 || !checked.insert(id)
                 || id.is_empty()
                 || at(law, "/subject").as_str() != Some(subject)

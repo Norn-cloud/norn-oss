@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::ifc::v2::admission::ActionFlows;
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::ifc::v2::summary::DeclassifyGuard;
-use norn_checker::v2_ext::law_flow::{Writes, Written};
+use norn_checker::v2_ext::law_flow::{Writes, register_receipt_write};
 use norn_core::{AdmittedCore, CoreEnv, Date, SettingVersion, Settings, Value};
 use norn_ir::quantity_ledger::{
     LedgerParameterValue, QUANTITY_CELL_VERSION, QuantityOperation, QuantityRequest,
@@ -435,17 +435,7 @@ impl Admitted<'_> {
 
     pub(super) fn register_receipt_writes(&self, action_writes: &mut Writes) {
         for (binding, prop) in self.effects.receipt_writes() {
-            action_writes
-                .entry((binding.to_owned(), prop.to_owned()))
-                .and_modify(|slot| {
-                    slot.program = None;
-                    slot.output = None;
-                })
-                .or_insert_with(|| Written {
-                    label: LabelSet::default(),
-                    program: None,
-                    output: None,
-                });
+            register_receipt_write(action_writes, binding, prop);
         }
     }
 

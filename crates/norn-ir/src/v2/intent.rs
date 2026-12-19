@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 
 #[must_use]
 pub fn numeric_metric(column: &CoreType) -> bool {
-    let ty = match column {
-        CoreType::Option { inner } => inner.as_ref(),
-        other => other,
+    let ty = if let CoreType::Option { inner } = column {
+        inner.as_ref()
+    } else {
+        column
     };
     matches!(
         ty,

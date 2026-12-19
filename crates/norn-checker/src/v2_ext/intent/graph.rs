@@ -55,6 +55,7 @@ impl<'a> Graph<'a> {
                 }
                 if ext.get("object").is_some()
                     || !array(at(payload, "/objectType/invariants")).is_empty()
+                    || !laws(payload).is_empty()
                 {
                     graph.entity(name, artifact, payload, index >= start);
                 }
@@ -64,12 +65,12 @@ impl<'a> Graph<'a> {
             if artifact.kind() == ArtifactKind::Action {
                 graph.action(artifact, payload, index >= start);
             }
-            if let Some(parent) = string(payload, "/objectType/extends")
-                && let Some(subject) = graph.subjects.get_mut(parent)
-            {
-                subject
-                    .boundaries
-                    .insert(format!("inherited writes through {}", artifact.artifact_id));
+            for parent in super::object_parents(payload) {
+                if let Some(subject) = graph.subjects.get_mut(parent) {
+                    subject
+                        .boundaries
+                        .insert(format!("inherited writes through {}", artifact.artifact_id));
+                }
             }
             if artifact.kind() == ArtifactKind::Connector {
                 for mapping in array(at(payload, "/mappings")) {
@@ -165,7 +166,10 @@ impl<'a> Graph<'a> {
                     .entry(id.to_owned())
                     .and_modify(|slot| *slot = None)
                     .or_insert(Some(name));
-                subject.laws.insert(id.to_owned(), rule);
+                let key = id.to_owned();
+                if subject.laws.insert(key.clone(), rule).is_some() {
+                    subject.boundaries.insert(format!("duplicate law {key}"));
+                }
             } else {
                 subject
                     .boundaries
@@ -189,6 +193,7 @@ impl<'a> Graph<'a> {
         let action = at(at(payload, EXT), "/action");
         let id = string(action, "/contract/actionId").unwrap_or(&artifact.artifact_id);
         let written = law_flow::written(action);
+        let consistent = law_flow::consistent_write_bindings(action);
         let mut targets = BTreeSet::new();
         for binding in array(at(action, "/contract/bindings")) {
             if let (Some(alias), Some(object)) =
@@ -231,6 +236,11 @@ impl<'a> Graph<'a> {
                 };
                 if subject.writers.insert(id, writer).is_some() {
                     subject.boundaries.insert(format!("ambiguous writer {id}"));
+                }
+                if !consistent {
+                    subject
+                        .boundaries
+                        .insert(format!("inconsistent write targets on {id}"));
                 }
                 if string(payload, "/actionId") != Some(id) {
                     subject.boundaries.insert(format!("external writer {id}"));

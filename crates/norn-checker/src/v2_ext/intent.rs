@@ -24,6 +24,13 @@ const MAX_DECLARATIONS: usize = 256;
 const MAX_GOAL_DEPTH: usize = 64;
 const EXHAUSTIVE: &str = "exhaustive-finite";
 
+fn object_parents(payload: &Value) -> impl Iterator<Item = &str> {
+    at(payload, "/objectType/extends")
+        .as_str()
+        .into_iter()
+        .chain(at(at(payload, EXT), "/object/extends").as_str())
+}
+
 struct Writer<'a> {
     artifact: &'a str,
     action: &'a Value,
@@ -122,6 +129,11 @@ impl<'a> Graph<'a> {
         let base = self.registry.get(kind).copied().flatten().ok_or_else(|| {
             format!("{kind} needs one installed definition from the goals ontology. Include --foundation")
         })?;
+        if !array(at(base, "/objectType/invariants")).is_empty() || !super::laws(base).is_empty() {
+            return Err(format!(
+                "unsupported attached predicates on installed {kind}"
+            ));
+        }
         let relation = if matches!(item, Intent::Goal { .. }) {
             "parent"
         } else {

@@ -208,6 +208,98 @@ fn intent_recomputes_for_changed_writers_and_exact_decimal_rows() -> Result<()> 
 }
 
 #[test]
+fn the_contract_binding_owns_receipt_and_property_writes() -> Result<()> {
+    for case in [
+        "receipt",
+        "other_target",
+        "missing_target",
+        "duplicate_law",
+        "derived",
+    ] {
+        let mut definitions: Vec<Value> =
+            serde_json::from_str(&fixture_envelopes("book.ts", SOURCE)?)?;
+        let entity = definitions
+            .iter_mut()
+            .find(|a| a["payload"]["objectType"]["name"] == "book.Voucher")
+            .ok_or("missing voucher")?;
+        if case == "duplicate_law" {
+            let laws = entity["payload"]["extensions"]["norn.v2/1.0.0"]["laws"]
+                .as_array_mut()
+                .ok_or("missing laws")?;
+            laws.push(laws.first().ok_or("no law")?.clone());
+        } else if case == "derived" {
+            let mut child = entity.clone();
+            child["artifactId"] = json!("book.Adjusted.entity");
+            child["name"] = json!("Adjusted");
+            child["payload"]["objectType"]["name"] = json!("book.Adjusted");
+            let ext = &mut child["payload"]["extensions"]["norn.v2/1.0.0"];
+            ext["object"]["name"] = json!("book.Adjusted");
+            ext["object"]["extends"] = json!("book.Voucher");
+            ext["laws"] = json!([]);
+            ext["views"] = json!([]);
+            definitions.push(child);
+        } else {
+            let post = definitions
+                .iter_mut()
+                .find(|a| a["payload"]["actionId"] == "book.post")
+                .ok_or("missing update")?;
+            let action = &mut post["payload"]["extensions"]["norn.v2/1.0.0"]["action"];
+            if case == "receipt" {
+                action["writes"] = json!([]);
+                action["acceptReceipt"] = json!({
+                    "binding":"voucher","manifestDigest":"0".repeat(64),"referenceField":"request",
+                    "digestProperty":"posted","resultBindings":{"debit":"amount"}
+                });
+                post["payload"]["writes"] = json!([]);
+            } else if case == "other_target" {
+                action["writes"][0]["objectType"] = json!("book.Other");
+            } else {
+                action["writes"][0]
+                    .as_object_mut()
+                    .ok_or("missing write")?
+                    .remove("objectType");
+            }
+        }
+        let raw = serde_json::to_string(&definitions)?;
+        let (report, admitted) = check_with_red_team(&raw, &context())?;
+        assert!(!admitted, "{case} must leave an open proof obligation");
+        let proofs: Vec<Value> = serde_json::from_str(
+            &norn_checker_wasm::law_honesty_with_context_json(&raw, &context())?,
+        )?;
+        assert!(
+            proofs.iter().all(|law| law["proof"] != "exhaustive-finite"),
+            "{case}"
+        );
+        if case == "receipt" {
+            let value: Value = serde_json::from_str(&report)?;
+            let row = &value["obligations"]["intent"]["objects"][0];
+            assert_eq!(row["writers"], json!(["book.create", "book.post"]));
+            assert_eq!(row["readPins"], json!([]));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn installed_ontology_cannot_hide_a_law_behind_a_different_subject() -> Result<()> {
+    let artifacts = fixture_envelopes("book.ts", SOURCE)?;
+    let mut base: Vec<Value> = serde_json::from_str(foundation_artifacts_json())?;
+    let mut other = base
+        .iter()
+        .find(|a| a["artifactId"] == "goals.Objective.valid_bounds.law")
+        .ok_or("missing bounds")?
+        .clone();
+    other["artifactId"] = json!("goals.Misplaced.law");
+    other["payload"]["id"] = json!("goals.Misplaced");
+    other["payload"]["subject"] = json!("goals.Softgoal");
+    base.push(other);
+    let (report, admitted) = check_with_red_team(&artifacts, &json!({"base":base}).to_string())?;
+    assert!(!admitted);
+    assert!(report.contains("unsupported installed ontology law goals.Misplaced"));
+    Ok(())
+}
+
+#[test]
 fn intent_runs_the_installed_predicate_and_requires_its_presence() -> Result<()> {
     let artifacts = fixture_envelopes("book.ts", SOURCE)?;
     for remove in [false, true] {

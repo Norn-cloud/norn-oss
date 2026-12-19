@@ -100,6 +100,9 @@ fn fields(step: &Step, model: &Model, spec: &Inputs) -> Row {
 
 fn writer_fix(model: &Model, action: &str, all_live: bool) -> Option<Value> {
     let spec = model.writers.get(action)?;
+    if spec.alias == "input" || spec.alias.contains('.') {
+        return None;
+    }
     let mut shape = BTreeMap::new();
     for (key, ty) in &spec.shape {
         shape.insert(format!("input.{key}"), ty);

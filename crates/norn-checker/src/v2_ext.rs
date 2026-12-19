@@ -486,6 +486,13 @@ impl World {
                 .and_then(|id| self.declassifies.get(id))
                 .unwrap_or(&none),
         };
+        if !law_flow::consistent_write_bindings(action) {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{SLOT}/action/contract/bindings"),
+                format!("{action_id}: each write must resolve to one binding of the declared object type"),
+            );
+        }
         if !valid_decision_capability(action) {
             site.push(
                 codes::CORE_ADMIT,
@@ -521,7 +528,21 @@ impl World {
             .iter()
             .map(|program| admit_rule_cached(program.rule, &core_env))
             .collect();
-        let writes = self.writes(&action_programs, &admitted, &aliases, &audit);
+        let mut writes = self.writes(&action_programs, &admitted, &aliases, &audit);
+        if let Some(binding) = at(action, "/acceptReceipt/binding").as_str() {
+            let outputs = at(action, "/acceptReceipt/resultBindings").as_object();
+            for property in at(action, "/acceptReceipt/digestProperty")
+                .as_str()
+                .into_iter()
+                .chain(
+                    outputs
+                        .into_iter()
+                        .flat_map(|fields| fields.keys().map(String::as_str)),
+                )
+            {
+                law_flow::register_receipt_write(&mut writes, binding, property);
+            }
+        }
         action_timers::check(self, site, action_id, action, &writes);
         let (governing, laws) = self.governing(action, &writes);
         let mut state = confidential_outcome::ActionIfc::default();

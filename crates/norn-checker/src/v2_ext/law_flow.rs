@@ -17,6 +17,20 @@ pub struct Written {
 
 pub type Writes = BTreeMap<(String, String), Written>;
 
+pub fn register_receipt_write(writes: &mut Writes, binding: &str, property: &str) {
+    writes
+        .entry((binding.to_owned(), property.to_owned()))
+        .and_modify(|slot| {
+            slot.program = None;
+            slot.output = None;
+        })
+        .or_insert_with(|| Written {
+            label: LabelSet::default(),
+            program: None,
+            output: None,
+        });
+}
+
 #[must_use]
 pub fn canonical_declassify_rule(rule: &str) -> Option<(&str, &str)> {
     let (marking, purpose) = rule.split_once('/')?;
@@ -276,26 +290,59 @@ impl Bindings {
     }
 }
 
-pub(crate) fn written(action: &Value) -> BTreeSet<(&str, &str)> {
-    let sources: BTreeSet<_> = array(at(action, "/linkWrites"))
+fn written_aliases(action: &Value) -> impl Iterator<Item = &str> {
+    array(at(action, "/linkWrites"))
         .iter()
         .filter_map(|write| at(write, "/alias").as_str())
-        .collect();
-    let bindings = array(at(action, "/contract/bindings"))
+        .chain(
+            array(at(action, "/writes"))
+                .iter()
+                .filter_map(|write| at(write, "/binding").as_str()),
+        )
+        .chain(at(action, "/acceptReceipt/binding").as_str())
+}
+
+pub(crate) fn consistent_write_bindings(action: &Value) -> bool {
+    let mut bindings = BTreeMap::new();
+    for row in array(at(action, "/contract/bindings")) {
+        let (Some(name), Some(object)) =
+            (at(row, "/name").as_str(), at(row, "/objectType").as_str())
+        else {
+            return false;
+        };
+        if bindings.insert(name, object).is_some() {
+            return false;
+        }
+    }
+    let matches = |entry: &Value, path: &str| {
+        at(entry, path).as_str().is_some_and(|alias| {
+            bindings
+                .get(alias)
+                .is_some_and(|&bound| at(entry, "/objectType").as_str() == Some(bound))
+        })
+    };
+    array(at(action, "/writes"))
         .iter()
-        .filter(|binding| {
-            at(binding, "/mode").as_str() != Some("pin")
-                || at(binding, "/name")
-                    .as_str()
-                    .is_some_and(|name| BTreeSet::contains(&sources, name))
-        });
-    bindings
-        .chain(array(at(action, "/writes")))
-        .filter_map(|entry| {
-            let binding = at(entry, "/name")
+        .all(|w| matches(w, "/binding"))
+        && array(at(action, "/linkWrites"))
+            .iter()
+            .all(|w| matches(w, "/alias"))
+        && (at(action, "/acceptReceipt").is_null()
+            || at(action, "/acceptReceipt/binding")
                 .as_str()
-                .or_else(|| at(entry, "/binding").as_str())?;
-            Some((binding, at(entry, "/objectType").as_str()?))
+                .is_some_and(|name| bindings.contains_key(name)))
+}
+
+pub(crate) fn written(action: &Value) -> BTreeSet<(&str, &str)> {
+    let sources: BTreeSet<_> = written_aliases(action).collect();
+    array(at(action, "/contract/bindings"))
+        .iter()
+        .filter_map(|row| {
+            let name = at(row, "/name").as_str()?;
+            if at(row, "/mode").as_str() == Some("pin") && !sources.contains(name) {
+                return None;
+            }
+            Some((name, at(row, "/objectType").as_str()?))
         })
         .collect()
 }
