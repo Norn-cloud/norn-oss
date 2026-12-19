@@ -432,8 +432,23 @@ pub(super) fn link_is_mutable(ctx: &TermContext<'_>, object_type: &str, link: &s
         if BTreeSet::contains(ctx.ambiguous, act.action_id.as_str()) {
             return true;
         }
+        if act.create_links.iter().any(|write| {
+            write.link == link
+                && write
+                    .source
+                    .as_ref()
+                    .map(|source| source.object_type.as_str())
+                    .or_else(|| {
+                        act.effect_program
+                            .as_ref()
+                            .map(|program| program.target().object_kind)
+                    })
+                    .is_none_or(is_related)
+        }) {
+            return true;
+        }
         let Some(v2_action) = is_pure_v2_action(act) else {
-            if !act.create_links.is_empty() || action_v2_decl(act).is_some() {
+            if action_v2_decl(act).is_some() {
                 return true;
             }
             continue;

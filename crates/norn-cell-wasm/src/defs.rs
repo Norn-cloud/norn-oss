@@ -190,12 +190,15 @@ pub struct ActionDef {
     review: Option<norn_ir::v2::review::ReviewMapping>,
     #[serde(default)]
     decision_basis: Option<norn_ir::v2::decision::DecisionBasis>,
+    #[serde(default)]
+    count_binding: Option<norn_ir::v2::decision::CountBinding>,
 }
 
 impl ActionDef {
     #[must_use]
     pub fn unsupported_wasm_clause(&self) -> Option<&'static str> {
         [
+            (self.count_binding.is_some(), "countBinding"),
             (self.decision_basis.is_some(), "decisionBasis"),
             (self.review.is_some(), "review"),
             (!self.owned_rows.is_empty(), "ownedRows"),

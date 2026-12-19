@@ -1,0 +1,391 @@
+{
+  "name": "affine blind count recording",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "source": "count_recording.ts"
+  },
+  "basePacks": [
+    "foundation"
+  ],
+  "steps": [
+    {
+      "op": "action",
+      "actionId": "survey.register_site",
+      "idempotencyKey": "site-one",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"site": "site-one"}, "input": {"code": "site-one", "label": "North site", "company": "company-one"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.register_site",
+      "idempotencyKey": "site-two",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"site": "site-two"}, "input": {"code": "site-two", "label": "South site", "company": "company-one"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.grant_authority",
+      "idempotencyKey": "grant-lead",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "auth-lead"}, "input": {"principal": "lead-one", "company": "company-one", "site": "site-one"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.grant_authority",
+      "idempotencyKey": "grant-other-site",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "auth-other-site"}, "input": {"principal": "lead-one", "company": "company-one", "site": "site-two"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.grant_authority",
+      "idempotencyKey": "grant-revoked",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "auth-revoked"}, "input": {"principal": "lead-two", "company": "company-one", "site": "site-one"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.grant_authority",
+      "idempotencyKey": "grant-stale",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "auth-stale"}, "input": {"principal": "lead-three", "company": "company-one", "site": "site-one"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.revoke_authority",
+      "idempotencyKey": "revoke-lead-two",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "auth-revoked"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.open_visit",
+      "idempotencyKey": "open-empty-reference",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "input": {"ids": {"site": "site-one", "visit": "visit-empty"}, "input": {"visit_ref": "   "}},
+      "expect": {"ok": false}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.open_visit",
+      "idempotencyKey": "open-one",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "input": {"ids": {"site": "site-one", "visit": "visit-one"}, "input": {"visit_ref": "visit-ref-one"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.open_visit",
+      "idempotencyKey": "open-two",
+      "actor": {"userId": "lead-two", "roles": ["lead"]},
+      "input": {"ids": {"site": "site-one", "visit": "visit-two"}, "input": {"visit_ref": "visit-ref-two"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-ungranted",
+      "actor": {"userId": "lead-one", "roles": ["observer"]},
+      "input": {"ids": {"visit": "visit-one", "auth": "auth-lead"}, "input": {}},
+      "expect": {"refusalCode": "action.permission_denied"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-forged-actor",
+      "actor": {"userId": "lead-two", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-one", "auth": "auth-lead"}, "input": {}},
+      "expect": {"ok": false}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-wrong-site",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-one", "auth": "auth-other-site"}, "input": {}},
+      "expect": {"ok": false}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-one",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-one", "auth": "auth-lead"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-one",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-one", "auth": "auth-lead"}, "input": {}},
+      "expect": {"replayed": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-wrong-source",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-one", "auth": "auth-lead", "site": "site-two", "reading": "reading-wrong-source"}, "input": {"observed": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"ok": false}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-revoked",
+      "actor": {"userId": "lead-two", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-two", "auth": "auth-revoked"}, "input": {}},
+      "expect": {"ok": false}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-wrong-actor",
+      "actor": {"userId": "lead-three", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-one", "auth": "auth-stale", "site": "site-one", "reading": "reading-one"}, "input": {"observed": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"ok": false}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-major",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-one", "auth": "auth-lead", "site": "site-one", "reading": "reading-one"}, "input": {"observed": "60.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"refusalCode": "survey.invalid"}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Visit",
+      "id": "visit-one",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "expect": {"fields": {"status": "counting", "counted_by": "lead-one"}}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-one",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-one", "auth": "auth-lead", "site": "site-one", "reading": "reading-one"}, "input": {"observed": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-one",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-one", "auth": "auth-lead", "site": "site-one", "reading": "reading-one"}, "input": {"observed": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"replayed": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-duplicate",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-one", "auth": "auth-lead", "site": "site-one", "reading": "reading-two"}, "input": {"observed": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"ok": false}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Visit",
+      "id": "visit-one",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "expect": {"fields": {"status": "closed", "counted_by": "lead-one", "site": "site-one"}}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Reading",
+      "id": "reading-one",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "expect": {"fields": {"observation_id": "visit-ref-one", "source_record": "visit-ref-one", "source_system": "survey.counter", "observable_property": "item.count", "observed": 97, "band": "minor", "difference": "•••"}}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.open_visit",
+      "idempotencyKey": "open-three",
+      "actor": {"userId": "lead-three", "roles": ["lead"]},
+      "input": {"ids": {"site": "site-one", "visit": "visit-three"}, "input": {"visit_ref": "visit-ref-three"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-three",
+      "actor": {"userId": "lead-three", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-three", "auth": "auth-stale"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.revoke_authority",
+      "idempotencyKey": "revoke-stale",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "auth-stale"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-after-revoke",
+      "actor": {"userId": "lead-three", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-three", "auth": "auth-stale", "site": "site-one", "reading": "reading-three"}, "input": {"observed": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"ok": false}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Visit",
+      "id": "visit-three",
+      "actor": {"userId": "lead-three", "roles": ["lead"]},
+      "expect": {"fields": {"status": "counting", "counted_by": "lead-three"}}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Reading",
+      "id": "reading-three",
+      "actor": {"userId": "lead-three", "roles": ["lead"]},
+      "expect": {"ok": false, "refusalCode": "object.not_found"}
+    },
+    {
+      "op": "reveal",
+      "type": "survey.Reading",
+      "id": "reading-one",
+      "property": "difference",
+      "purpose": "count",
+      "idempotencyKey": "prevent-variance-reveal",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "expectStatus": 403
+    },
+    {
+      "op": "action",
+      "actionId": "survey.revoke_authority",
+      "idempotencyKey": "revoke-completed",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "auth-lead"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-one",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-one", "auth": "auth-lead"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-one",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-one", "auth": "auth-lead", "site": "site-one", "reading": "reading-one"}, "input": {"observed": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-three",
+      "actor": {"userId": "lead-three", "roles": ["lead"]},
+      "input": {"ids": {"visit": "visit-three", "auth": "auth-stale"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Visit",
+      "id": "visit-one",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "expect": {"fields": {"status": "closed", "counted_by": "lead-one", "site": "site-one"}}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Reading",
+      "id": "reading-one",
+      "actor": {"userId": "lead-one", "roles": ["lead"]},
+      "expect": {"fields": {"observation_id": "visit-ref-one", "source_record": "visit-ref-one", "source_system": "survey.counter", "observable_property": "item.count", "observed": 97, "band": "minor", "difference": "•••"}}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.grant_authority",
+      "idempotencyKey": "same-person",
+      "actor": {"userId": "owner-b", "roles": ["owner", "registrar", "lead"]},
+      "input": {"ids": {"auth": "auth-owner"}, "input": {"principal": "owner-b", "site": "site-one", "company": "company-one"}},
+      "expect": {"ok": false, "refusalCode": "survey.invalid"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.grant_authority",
+      "idempotencyKey": "different-person",
+      "actor": {"userId": "owner-a", "roles": ["owner"]},
+      "input": {"ids": {"auth": "auth-owner"}, "input": {"principal": "owner-b", "site": "site-one", "company": "company-one"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.open_visit",
+      "idempotencyKey": "owner-open",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"site": "site-one", "visit": "visit-owner"}, "input": {"visit_ref": "owner-visit"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "owner-begin",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"visit": "visit-owner", "auth": "auth-owner"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "owner-record",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"visit": "visit-owner", "auth": "auth-owner", "site": "site-one", "reading": "reading-owner"}, "input": {"observed": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "owner-record",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"visit": "visit-owner", "auth": "auth-owner", "site": "site-one", "reading": "reading-owner"}, "input": {"observed": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"replayed": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.suspend_authority",
+      "idempotencyKey": "suspend-completed",
+      "actor": {"userId": "owner-a", "roles": ["owner"]},
+      "input": {"ids": {"auth": "auth-owner"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "owner-begin",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"visit": "visit-owner", "auth": "auth-owner"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "owner-record",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"visit": "visit-owner", "auth": "auth-owner", "site": "site-one", "reading": "reading-owner"}, "input": {"observed": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Reading",
+      "id": "reading-owner",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "expect": {"version": 1, "fields": {"band": "minor", "difference": "•••"}}
+    }
+  ]
+}
