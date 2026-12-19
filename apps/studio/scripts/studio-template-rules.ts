@@ -30,7 +30,7 @@ export function templateRules(f: Form, {app,dir}: Active) {
   }
   f.action("save",existing ? "Save rule" : "Add rule", v => ({ item: prepare(v).key }))
   f.action("check","Test examples",v => {
-    const limit = prepare({...v,label:fieldValue(v,"label") || "Test rule",key:fieldValue(v,"key") || "rule_example"})
+    const limit = prepare({...v,label:fieldValue(v,"label") || "Test rule",key:existing?.key ?? (fieldValue(v,"key") || "rule_example")})
     const lines = checkTemplateExamples(app,limit,typedSource(dir,app))
     return {readOnly:true,lines,message:"The native action accepted one amount and refused the other."}
   },"quiet")

@@ -73,7 +73,7 @@ export function modelRules(f: Form, {app}: Active) {
   }
   f.action("save",rule ? "Save rule" : "Add rule",v => ({item:prepare(v).key}))
   f.action("check","Test examples",v => {
-    const next = prepare({...v,label:fieldValue(v,"label") || "Test rule",key:fieldValue(v,"key") || "rule_example"})
+    const next = prepare({...v,label:fieldValue(v,"label") || "Test rule",key:rule?.key ?? (fieldValue(v,"key") || "rule_example")})
     const lines = checkExamples(app,next)
     const separate = next.kind && next.kind !== "condition"
     const guarded = !!next.when?.length

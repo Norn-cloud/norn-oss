@@ -48,10 +48,12 @@ async function scopeChecks(host:Host) {
     return new Response(null,{status:401})
   },"",origin)
   assert(anonymous.signedOut && !anonymous.appPin)
-  for (const change of ["user","organization","role","environmentId","missing","ordinary"]) {
+  for (const change of ["user","organization","role","environmentId","ordinary","offline","html",401,403,404,503]) {
     const changed:Send=async (path,init)=>{
       if (path!=="/work/api/me") return send(path,init)
-      if (change==="missing") return new Response(null,{status:404})
+      if (typeof change==="number") return new Response(null,{status:change})
+      if (change==="offline") throw Error("Work unavailable")
+      if (change==="html") return new Response("<html></html>")
       const me=await (await send(path,init)).json()
       if (change==="user") me.user.id="sam"
       if (change==="organization") me.organization.id="other"
@@ -62,6 +64,8 @@ async function scopeChecks(host:Host) {
     }
     const current=await studioIdentity(changed,"",origin)
     assert.equal(current.pin,author.pin)
+    assert.equal(current.accountUrl,origin+"/")
+    assert(!current.operations && !current.sample && !current.signedOut)
     assert(!current.designer && !current.appPin && !current.workPin && !current.workApps.length)
   }
   const alternative=workspace(host,"sam")

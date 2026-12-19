@@ -142,7 +142,19 @@ fi
 cp "$source_dir/app.test.contract" .
 mkdir -p node_modules/@norn
 ln -sfn "$source_dir/../node_modules/effect" node_modules/effect
-ln -sfn "$source_dir/../node_modules/@norn/authoring" node_modules/@norn/authoring
+client="$PWD/node_modules/@norn/authoring"
+rm -rf -- "$client"
+mkdir "$client"
+cp -R "$source_dir/../node_modules/@norn/authoring/src" "$client/"
+bun "$source_dir/../node_modules/typescript/bin/tsc" -p "$source_dir/../tsconfig.client.json" --outDir "$client/src"
+bun -e '
+  const sdk = await Bun.file(process.argv[1]).json()
+  const entry = sdk.exports["./client"]
+  if (entry.types !== "./src/client/index.ts" || !await Bun.file("node_modules/@norn/authoring/src/client/index.d.ts").exists())
+    throw Error("Unexpected client declaration entry")
+  entry.types = "./src/client/index.d.ts"
+  await Bun.write("node_modules/@norn/authoring/package.json", JSON.stringify(sdk))
+' "$source_dir/../node_modules/@norn/authoring/package.json"
 bash "$source_dir/../scripts/stage-review.sh" "$PWD" --studio
 maps=()
 if [[ $mode == stage || $mode == pack || $mode == proof || $mode == check || ( $mode == dev && ${EXACT_LOCAL_PREVIEW:-0} == 1 ) ]]; then
