@@ -20,15 +20,18 @@ pub(super) fn parent(
     node: P<Node>,
 ) -> Result<ObjectDecl, CompileError> {
     let name = object_ref(scope, registry, node)?;
-    registry.object(&name.0).cloned().ok_or_else(|| {
-        extends_error(
-            node,
-            format!(
-                "extends names {}, which this module does not declare above",
-                name.0
-            ),
-        )
-    })
+    registry
+        .local_or_base_object(&name.0)
+        .cloned()
+        .ok_or_else(|| {
+            extends_error(
+                node,
+                format!(
+                    "extends names {}, which this module does not declare above",
+                    name.0
+                ),
+            )
+        })
 }
 
 pub(super) fn inherit(
@@ -247,15 +250,22 @@ pub(super) fn no_overlap(
 ) -> Result<Declared, CompileError> {
     let record = scope.record(spec, &NO_OVERLAP_MEMBERS, &["id", "on", "start", "end"])?;
     let id = local_id(scope, domain, record.require("id")?)?;
-    let object_type = object_ref(scope, registry, record.require("on")?)?;
-    let decl = registry.objects.get(&object_type.0);
+    let on_node = record.require("on")?;
+    let object_type = object_ref(scope, registry, on_node)?;
+    let Some(decl) = registry.local_object(&object_type.0) else {
+        return Err(CompileError::new(
+            "NORN-V2-OVERLAP",
+            format!(
+                "noOverlap {id} constrains {}, which no Norn.object of this module declares",
+                object_type.0
+            ),
+            on_node,
+        ));
+    };
     let bound = |key: &str| -> Result<(PropertyId, CoreType), CompileError> {
         let node = record.require(key)?;
         let name = scope.string(node)?;
-        match decl
-            .and_then(|decl| decl.properties.get(name))
-            .map(|prop| &prop.ty)
-        {
+        match decl.properties.get(name).map(|prop| &prop.ty) {
             Some(ty @ (CoreType::Date | CoreType::Instant)) => {
                 Ok((PropertyId(name.to_owned()), ty.clone()))
             }
@@ -283,13 +293,11 @@ pub(super) fn no_overlap(
     if let Some(node) = record.get("partitionBy") {
         for item in scope.list(node)? {
             let name = scope.string(item)?;
-            let known = decl.is_some_and(|decl| {
-                decl.links.contains_key(name)
-                    || decl
-                        .properties
-                        .get(name)
-                        .is_some_and(|prop| is_key_type(&prop.ty))
-            });
+            let known = decl.links.contains_key(name)
+                || decl
+                    .properties
+                    .get(name)
+                    .is_some_and(|prop| is_key_type(&prop.ty));
             if !known || !partitions.insert(name) {
                 return Err(CompileError::new(
                     "NORN-V2-OVERLAP",

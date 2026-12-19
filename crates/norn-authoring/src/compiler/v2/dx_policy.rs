@@ -267,13 +267,23 @@ fn ledger(
 ) -> Result<(LedgerDecl, Option<(String, CoreProgram)>), CompileError> {
     let record = scope.record(spec, &LEDGER_MEMBERS, &["id", "on", "quantity"])?;
     let id = local_id(scope, domain, record.require("id")?)?;
-    let object_type = object_ref(scope, registry, record.require("on")?)?;
+    let on_node = record.require("on")?;
+    let object_type = object_ref(scope, registry, on_node)?;
+    let Some(decl) = registry.local_object(&object_type.0) else {
+        return Err(CompileError::new(
+            "NORN-V2-LEDGER",
+            format!(
+                "ledger {id} tracks {}, which no Norn.object of this module declares",
+                object_type.0
+            ),
+            on_node,
+        ));
+    };
     let quantity_node = record.require("quantity")?;
     let quantity = scope.string(quantity_node)?;
-    let property = registry
-        .objects
-        .get(&object_type.0)
-        .and_then(|decl| decl.properties.get(quantity))
+    let property = decl
+        .properties
+        .get(quantity)
         .filter(|prop| matches!(prop.ty, CoreType::Int(_) | CoreType::Decimal(_)))
         .ok_or_else(|| {
             CompileError::new(
@@ -400,6 +410,7 @@ fn access(
         None => Vec::new(),
     };
     let mut grants = BTreeMap::new();
+    let mut saw_failed = false;
     if let Some(node) = record.get("grants") {
         for (role, value, prop) in scope.entries(node)? {
             if !is_member_id(role) {
@@ -407,6 +418,10 @@ fn access(
             }
             let mut actions = Vec::new();
             for item in scope.list(value)? {
+                if is_failed_action(scope, registry, item) {
+                    saw_failed = true;
+                    continue;
+                }
                 actions.push(action_ref(scope, registry, item)?);
             }
             grants.insert(role.to_owned(), actions);
@@ -415,14 +430,15 @@ fn access(
     let reveal = role_markings(scope, record.get("reveal"))?;
     let declassify = role_markings(scope, record.get("declassify"))?;
     let abac = match record.get("abac") {
-        Some(node) => Some(super::dx_abac::abac(scope, registry, node)?),
+        Some(node) => super::dx_abac::abac(scope, registry, node, &mut saw_failed)?,
         None => None,
     };
     let separation_of_duties = match record.get("separationOfDuties") {
-        Some(node) => super::dx_sod::separation_of_duties(scope, registry, node)?,
+        Some(node) => super::dx_sod::separation_of_duties(scope, registry, node, &mut saw_failed)?,
         None => Vec::new(),
     };
-    if roles.is_empty()
+    if !saw_failed
+        && roles.is_empty()
         && grants.is_empty()
         && reveal.is_empty()
         && declassify.is_empty()
@@ -466,6 +482,14 @@ fn role_markings(
         out.insert(role.to_owned(), markings);
     }
     Ok(out)
+}
+
+pub(super) fn is_failed_action(scope: &Scope, registry: &Registry, input: P<Node>) -> bool {
+    let node = Scope::unwrap(input);
+    node.kind() == Kind::Identifier
+        && scope
+            .symbol(node.text())
+            .is_some_and(|key| registry.locals.failed_actions.contains(key))
 }
 
 pub(super) fn action_ref(

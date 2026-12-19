@@ -6,7 +6,7 @@ use tsrs_ast::Node;
 use tsrs_core::P;
 
 use super::dx::{Registry, names, object_ref};
-use super::dx_policy::action_ref;
+use super::dx_policy::{action_ref, is_failed_action};
 use super::syntax::{Record, Scope, is_member_id};
 use crate::compiler::types::CompileError;
 
@@ -39,12 +39,19 @@ pub(super) fn separation_of_duties(
     scope: &Scope,
     registry: &Registry,
     node: P<Node>,
+    saw_failed: &mut bool,
 ) -> Result<Vec<SeparationOfDutiesDecl>, CompileError> {
     let mut out = Vec::new();
+    let mut skipped = false;
     for item in scope.list(node)? {
-        out.push(entry(scope, registry, item)?);
+        if let Some(decl) = entry(scope, registry, item, &mut skipped)? {
+            out.push(decl);
+        }
     }
-    if out.is_empty() {
+    if skipped {
+        *saw_failed = true;
+    }
+    if out.is_empty() && !skipped {
         return Err(sod_error(
             node,
             "separationOfDuties declares at least one entry",
@@ -57,7 +64,8 @@ fn entry(
     scope: &Scope,
     registry: &Registry,
     node: P<Node>,
-) -> Result<SeparationOfDutiesDecl, CompileError> {
+    saw_failed: &mut bool,
+) -> Result<Option<SeparationOfDutiesDecl>, CompileError> {
     let kind_node = scope
         .entries(node)?
         .into_iter()
@@ -65,9 +73,9 @@ fn entry(
         .map(|(_, value, _)| value)
         .ok_or_else(|| sod_error(node, "separationOfDuties entry requires `kind`"))?;
     match scope.string(kind_node)? {
-        "independentActor" => independent_actor(scope, registry, node),
-        "priorApproval" => prior_approval(scope, registry, node),
-        "emergencyStop" => emergency_stop(scope, registry, node),
+        "independentActor" => independent_actor(scope, registry, node, saw_failed),
+        "priorApproval" => prior_approval(scope, registry, node, saw_failed),
+        "emergencyStop" => emergency_stop(scope, registry, node, saw_failed),
         other => Err(sod_error(
             kind_node,
             format!(
@@ -81,13 +89,18 @@ fn independent_actor(
     scope: &Scope,
     registry: &Registry,
     node: P<Node>,
-) -> Result<SeparationOfDutiesDecl, CompileError> {
+    saw_failed: &mut bool,
+) -> Result<Option<SeparationOfDutiesDecl>, CompileError> {
     let record = scope.record(
         node,
         &INDEPENDENT_MEMBERS,
         &["kind", "action", "actorFields"],
     )?;
     let action_node = record.require("action")?;
+    if is_failed_action(scope, registry, action_node) {
+        *saw_failed = true;
+        return Ok(None);
+    }
     let action = action_ref(scope, registry, action_node)?;
     let (binding, resource_type) = resolve_binding(
         scope,
@@ -116,26 +129,31 @@ fn independent_actor(
         actor_fields.push(PropertyId(field));
     }
     let cycle_field = optional_property(scope, registry, &resource_type, record.get("cycleField"))?;
-    Ok(SeparationOfDutiesDecl::IndependentActor {
+    Ok(Some(SeparationOfDutiesDecl::IndependentActor {
         action,
         resource_type,
         binding: Some(binding),
         actor_fields,
         cycle_field,
-    })
+    }))
 }
 
 fn prior_approval(
     scope: &Scope,
     registry: &Registry,
     node: P<Node>,
-) -> Result<SeparationOfDutiesDecl, CompileError> {
+    saw_failed: &mut bool,
+) -> Result<Option<SeparationOfDutiesDecl>, CompileError> {
     let record = scope.record(
         node,
         &PRIOR_APPROVAL_MEMBERS,
         &["kind", "action", "approvalActions"],
     )?;
     let action_node = record.require("action")?;
+    if is_failed_action(scope, registry, action_node) {
+        *saw_failed = true;
+        return Ok(None);
+    }
     let action = action_ref(scope, registry, action_node)?;
     let (binding, resource_type) = resolve_binding(
         scope,
@@ -149,10 +167,19 @@ fn prior_approval(
     let lifecycle = optional_member_prop(scope, record.get("lifecycle"))?;
     let approval_node = record.require("approvalActions")?;
     let mut approval_actions = Vec::new();
+    let mut skipped_approval = false;
     for item in scope.list(approval_node)? {
+        if is_failed_action(scope, registry, item) {
+            skipped_approval = true;
+            *saw_failed = true;
+            continue;
+        }
         approval_actions.push(action_ref(scope, registry, item)?);
     }
     if approval_actions.is_empty() {
+        if skipped_approval {
+            return Ok(None);
+        }
         return Err(sod_error(
             approval_node,
             "priorApproval requires at least one approval action",
@@ -178,24 +205,13 @@ fn prior_approval(
     let cycle_field = optional_property(scope, registry, &resource_type, record.get("cycleField"))?;
     let approval_cycle_field =
         optional_property(scope, registry, app_ty, record.get("approvalCycleField"))?;
-    let immutable_terms = match record.get("immutableTerms") {
-        Some(list) => {
-            let mut terms = Vec::new();
-            for item in scope.list(list)? {
-                let field = scope.string(item)?;
-                if property(registry, &resource_type, field).is_none() {
-                    return Err(sod_error(
-                        item,
-                        format!("{field:?} is not a property of {}", resource_type.0),
-                    ));
-                }
-                terms.push(PropertyId(field.to_owned()));
-            }
-            terms
-        }
-        None => Vec::new(),
-    };
-    Ok(SeparationOfDutiesDecl::PriorApproval {
+    let immutable_terms = optional_immutable_terms(
+        scope,
+        registry,
+        &resource_type,
+        record.get("immutableTerms"),
+    )?;
+    Ok(Some(SeparationOfDutiesDecl::PriorApproval {
         action,
         resource_type,
         binding: Some(binding),
@@ -208,16 +224,44 @@ fn prior_approval(
         cycle_field,
         approval_cycle_field,
         immutable_terms,
-    })
+    }))
+}
+
+fn optional_immutable_terms(
+    scope: &Scope,
+    registry: &Registry,
+    resource_type: &ObjectTypeName,
+    node: Option<P<Node>>,
+) -> Result<Vec<PropertyId>, CompileError> {
+    let Some(list) = node else {
+        return Ok(Vec::new());
+    };
+    let mut terms = Vec::new();
+    for item in scope.list(list)? {
+        let field = scope.string(item)?;
+        if property(registry, resource_type, field).is_none() {
+            return Err(sod_error(
+                item,
+                format!("{field:?} is not a property of {}", resource_type.0),
+            ));
+        }
+        terms.push(PropertyId(field.to_owned()));
+    }
+    Ok(terms)
 }
 
 fn emergency_stop(
     scope: &Scope,
     registry: &Registry,
     node: P<Node>,
-) -> Result<SeparationOfDutiesDecl, CompileError> {
+    saw_failed: &mut bool,
+) -> Result<Option<SeparationOfDutiesDecl>, CompileError> {
     let record = scope.record(node, &EMERGENCY_STOP_MEMBERS, &["kind", "action"])?;
     let action_node = record.require("action")?;
+    if is_failed_action(scope, registry, action_node) {
+        *saw_failed = true;
+        return Ok(None);
+    }
     let action = action_ref(scope, registry, action_node)?;
     let (binding, resource_type) = resolve_binding(
         scope,
@@ -229,12 +273,12 @@ fn emergency_stop(
         "binding",
     )?;
     let lifecycle = optional_member_prop(scope, record.get("lifecycle"))?;
-    Ok(SeparationOfDutiesDecl::EmergencyStop {
+    Ok(Some(SeparationOfDutiesDecl::EmergencyStop {
         action,
         resource_type,
         binding: Some(binding),
         lifecycle,
-    })
+    }))
 }
 
 fn resolve_approval_target(
