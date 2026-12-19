@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { workspaceNavigation } from "../exact/navigation.ts"
+import { choice, studioModule, workspaceNavigation, type Applet } from "../exact/navigation.ts"
 import { admitShell, renderRoutes, shellDefinition } from "../scripts/shell-admission.ts"
 import { admitInterface } from "../scripts/interface-admission.ts"
 import { admission, load, uiPack } from "../scripts/screen-admission.ts"
@@ -40,6 +40,33 @@ test("the complete pack admits together and the renderer covers every mounted pa
     expect(pages.some(p => p.id === ui.shell.routes.drafts)).toBe(preview)
   }
 },15000)
+
+test("Studio shows exactly the declared destinations admitted for the current scope", () => {
+  const routes = ["Types","Sources","Records","History","Rules","Runs"]
+  const entries = routes.map(id => choice(id,"layers","violet"))
+  const app = (id: string, pages: Applet["pages"]): Applet =>
+    ({id,label:id,icon:"list",tone:"violet",pages,badge:"6",preview:{caption:"Totals",values:[6]}})
+  const apps = [app("model",[entries[0]!,entries[1]!,entries[2]!]),app("work",[entries[3]!,entries[4]!,entries[5]!])]
+  for (let mask = 0; mask < 2 ** routes.length; mask++) {
+    const pages = routes.filter((_,i) => mask & (1 << i))
+    const result = studioModule("current",{pin:"current",pages:[...pages,"unknown"]},...apps)
+    expect(result.pages.map(p => p.id)).toEqual(pages)
+    expect(result.space?.id ?? "").toBe(pages.length ? "studio" : "")
+    expect(result.home).toBe(pages[0] ?? "")
+    expect(result.pins.flatMap(pin => pin.pageIds)).toEqual(pages)
+    for (const pin of result.pins) {
+      expect(pin.home).toBe(pin.pages[0]!.id)
+      if (pin.pages.length < 3) expect([pin.badge,pin.caption,...pin.marks]).toEqual(["",""])
+    }
+  }
+  for (const pin of [""," ","new-user","new-workspace","new-session"]) {
+    const result = studioModule(pin,{pin:"current",pages:routes},...apps)
+    expect([result.space,result.home,result.pages.length,result.pins.length]).toEqual([null,"",0,0])
+  }
+  expect(studioModule("",{pin:"",pages:routes},...apps).space).toBeNull()
+  expect(studioModule("current",null,...apps).space).toBeNull()
+  expect(studioModule("current",{pin:"current",pages:["Types",""]},...apps).space).toBeNull()
+})
 
 test("renaming a route moves both its sidebar item and its Exact destination", () => {
   const definition = shellDefinition()
