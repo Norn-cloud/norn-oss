@@ -5,7 +5,7 @@ import { checkFiles, fileHash, isBareServiceOrigin } from "./operations-files.ts
 import { adapters } from "../exact/operations.ts"
 import { admitWorkPage } from "./work-admission.ts"
 import { hash, load } from "./screen-admission.ts"
-import { checkPackProject, packIds } from "./work-sources.ts"
+import { copyCatalog } from "./hosted-project.ts"
 
 const args = process.argv.slice(2)
 const service = args[0] === "--service"
@@ -38,21 +38,14 @@ function assets(base: string, prefix: string) {
   }
 }
 try {
+  copyCatalog(app,stage,nativeCli())
+  files.push("norn.json")
+  for await (const name of new Bun.Glob("packs/**/*").scan({cwd:stage,onlyFiles:true})) files.push(name)
   if (!service) {
     if (!lstatSync(join(web!,"index.html")).isFile()) throw Error("Missing packaged client")
     assets(web!,"web/")
   }
   const definitions = join(stage,"definitions")
-  copy(join(app,"norn.json"),"norn.json")
-  for (const id of packIds(join(app,"exact"))) {
-    const source=checkPackProject(join(app,"exact"),id)
-    for (const name of ["norn.json","studio.json"]) copy(join(source,name),"packs/"+id+"/"+name)
-    for (const folder of ["src","exact","scenarios"]) {
-      if (!existsSync(join(source,folder))) continue
-      for (const name of readdirSync(join(source,folder)))
-        copy(join(source,folder,name),"packs/"+id+"/"+folder+"/"+name)
-    }
-  }
   const pack = join(repo,"packs","studio-ui")
   copy(join(pack,"norn.json"),"definitions/studio-ui/norn.json")
   for (const name of readdirSync(join(pack,"exact")).filter(name => name.endsWith(".norn.ts")))

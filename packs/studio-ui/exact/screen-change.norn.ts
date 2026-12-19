@@ -1,18 +1,16 @@
 import { E, Norn, T } from "@norn/authoring/v2"
-
-export const studio = Norn.domain({
-  namespace: "studio",
-  version: "1.0.0",
-  scope: ["org", "environment"],
-  access: "studio.author",
-})
+import { presetId, studio } from "./preset.norn.ts"
 
 export const author = Norn.access(studio, { id: "author", roles: ["designer"] })
 
 export const ScreenChange = Norn.object(studio, {
   name: "ScreenChange",
-  implements: ["studio.Revision"],
+  implements: ["canon.Catalog"],
+  unique: [["id"]],
   properties: {
+    id: presetId,
+    code: T.text({ maxBytes: 40 }),
+    label: T.text({ maxBytes: 256 }),
     screen: T.text({ maxBytes: 40 }),
     title: T.text({ maxBytes: 256 }),
     accent: T.enum(["norn", "indigo", "emerald", "violet", "amber"]),
@@ -83,6 +81,7 @@ export const admit = Norn.action(studio, {
   id: "admit",
   produces: { change: ScreenChange },
   input: {
+    id: ScreenChange.properties.id,
     screen: ScreenChange.properties.screen, content: ScreenChange.properties.content,
     title: ScreenChange.properties.title, accent: ScreenChange.properties.accent, layout: ScreenChange.properties.layout,
     bindings: ScreenChange.properties.bindings, base: ScreenChange.properties.base,
@@ -95,6 +94,7 @@ export const admit = Norn.action(studio, {
     drawers: ScreenChange.properties.drawers, reviews: ScreenChange.properties.reviews,
   },
   decide: ctx => ({ write: { change: {
+    id: ctx.input.id, code: ctx.input.screen, label: ctx.input.title,
     screen: ctx.input.screen, content: ctx.input.content, bindings: ctx.input.bindings,
     title: ctx.input.title, accent: ctx.input.accent, layout: ctx.input.layout,
     base: ctx.input.base, parent: ctx.input.parent, revision: ctx.input.revision, mode: ctx.input.mode,

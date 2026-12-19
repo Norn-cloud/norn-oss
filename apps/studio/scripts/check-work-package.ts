@@ -3,7 +3,7 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlin
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { assertPackageFile, checkFiles, fileHash } from "./operations-files.ts"
-import { checkPackProject, packIds } from "./work-sources.ts"
+import { appSources, checkPackProject, packIds } from "./work-sources.ts"
 import { addPack, studioPacks } from "./studio-packs.ts"
 import { checkPackPages } from "./studio-compile.ts"
 import { blank } from "./studio-project.ts"
@@ -64,6 +64,18 @@ try {
   await manifest()
   assert.equal((await checkFiles(scratch)).origin,"https://studio.example.com")
   const ids=packIds(dir)
+  const appProject={format:"norn-project/1" as const,name:"selected",sources:["packs/app-leave/src"]}
+  const index={format:"norn-pack-lock/2",packs:{
+    "app-leave":{target:"packs/app-leave",packKind:"source-v2"},
+    "app-receivables":{target:"packs/app-receivables",packKind:"source-v2"},
+    "app-cash-count":{target:"packs/app-cash-count"},
+    "ui":{target:"packs/ui",packKind:"source-v2"},
+  }}
+  assert.deepEqual(appSources(appProject,index).sources,["packs/app-leave/src","packs/app-receivables/src"])
+  assert.deepEqual(appSources({...appProject,basePacks:["packs/app-receivables"]},index).sources,appProject.sources)
+  assert.throws(()=>appSources(appProject,{...index,format:"unknown"}))
+  assert.throws(()=>appSources(appProject,{...index,packs:{"app-leave":{target:"../elsewhere",packKind:"source-v2"}}}))
+  assert.throws(()=>appSources({...appProject,sources:[]}))
   for (const id of ids) checkPackProject(dir,id)
   const packs=studioPacks(dir)
   const empty=blank()

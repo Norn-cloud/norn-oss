@@ -285,9 +285,14 @@ fn enforce_strict_anchoring(mut output: CommandOutput) -> CommandOutput {
         .and_then(|a| a.get("findings"))
         .and_then(Value::as_array);
     let added: Vec<Value> = match (anchoring, items) {
-        (None, _) => vec![anchoring_unavailable(
-            "anchoring analysis report is missing",
-        )],
+        (None, _) => {
+            let reason = if report.get("admitted").and_then(Value::as_bool) == Some(false) {
+                "the checker refused the artifact set before anchoring ran. Resolve the admission diagnostics and recheck the complete project"
+            } else {
+                "anchoring analysis report is missing"
+            };
+            vec![anchoring_unavailable(reason)]
+        }
         (Some(anchoring), _)
             if anchoring.get("status").and_then(Value::as_str) == Some("unavailable") =>
         {
@@ -609,6 +614,131 @@ export const desk"#);
             if !allowed {
                 assert!(report.contains("self_ratifiable_transition"), "{report}");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn each_action_has_one_unambiguous_transition_per_object_type()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = r#"import { Norn, T } from "@norn/authoring/v2"
+
+export const d = Norn.domain({ namespace:"sample",version:"1.0.0",scope:["org","environment"],access:"sample.desk" })
+export const Entry = Norn.object(d,{name:"Entry",implements:["core.Process"],properties:{code:T.text({maxBytes:48})},lifecycle:{states:["open","posted","reversed"],initial:"open"}})
+export const post = Norn.action(d,{id:"post",pins:{first:Entry,second:Entry},decide:(ctx)=>({write:{first:{status:"posted"},second:{status:"posted"}}})})
+export const desk=Norn.access(d,{id:"desk",roles:["staff"]})
+"#;
+        let change = |expr: &str| {
+            source.replace(
+                r#"second:{status:"posted"}"#,
+                &format!("second:{{status:{expr}}}"),
+            )
+        };
+        for expression in [
+            r#""reversed""#,
+            r#"ctx.second.code === "a" ? "posted" : "reversed""#,
+            "ctx.first.status",
+            r#"ctx.second.status === "open" ? "posted" : ctx.second.status"#,
+        ] {
+            let v2::Outcome::Err { diagnostics } =
+                v2::compile_source("post.ts", &change(expression), &v2::Options::default())?
+            else {
+                return Err(format!("accepted unsupported status write {expression}").into());
+            };
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.code == "NORN-V2-LIFECYCLE" && d.message.contains("second")),
+                "{diagnostics:?}"
+            );
+        }
+        for expression in [
+            r#""posted""#,
+            r#"ctx.second.code === "a" ? "posted" : "posted""#,
+            r#"ctx.second.code === "a" ? "posted" : ctx.second.status"#,
+        ] {
+            let envs = fixture_envelopes("post.ts", &change(expression))?;
+            let artifacts: serde_json::Value = serde_json::from_str(&envs)?;
+            let transitions = artifacts
+                .as_array()
+                .ok_or("artifacts")?
+                .iter()
+                .find(|a| a["artifactId"] == "sample.Entry.entity")
+                .and_then(|a| a.pointer("/payload/objectType/lifecycles/0/transitions"))
+                .ok_or("missing entry lifecycle")?;
+            assert_eq!(
+                transitions,
+                &json!([{"id":"post","from":["open","reversed"],"to":"posted"}])
+            );
+        }
+        let conditional = source.replace(
+            r#"first:{status:"posted"},second:{status:"posted"}"#,
+            r#"first:{status:ctx.first.status === "open" ? "posted" : ctx.first.status},second:{status:ctx.second.status !== "open" ? ctx.second.status : "posted"}"#,
+        );
+        let artifacts: serde_json::Value =
+            serde_json::from_str(&fixture_envelopes("post.ts", &conditional)?)?;
+        let transitions = artifacts
+            .as_array()
+            .ok_or("artifacts")?
+            .iter()
+            .find(|a| a["artifactId"] == "sample.Entry.entity")
+            .and_then(|a| a.pointer("/payload/objectType/lifecycles/0/transitions"))
+            .ok_or("missing conditional lifecycle")?;
+        assert_eq!(
+            transitions,
+            &json!([{"id":"post","from":["open"],"to":"posted"}])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn disjunctive_refusals_preserve_the_same_lifecycle_and_duty_findings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let combined = r#"import { Norn, T } from "@norn/authoring/v2"
+export const d = Norn.domain({ namespace:"sample",version:"1.0.0",scope:["org","environment"],access:"sample.desk" })
+export const Job = Norn.object(d, {name:"Job",implements:["core.Process"],properties:{created_by:T.text({maxBytes:64}),label:T.text({maxBytes:64})},lifecycle:{states:["open","working","closed"],initial:"open"}})
+export const bad = Norn.refusal(d, {code:"bad_state",status:"precondition"})
+export const create=Norn.action(d,{id:"create",produces:{job:Job},decide:(ctx)=>({write:{job:{created_by:ctx.actor.id,label:"test",status:"open"}}})})
+export const begin=Norn.action(d,{id:"begin",pins:{job:Job},refusal:[bad],decide:(ctx)=>({refuse:[Norn.refuseIf(ctx.job.status !== "open" || ctx.job.label === "", bad)],write:{job:{status:"working"}}})})
+export const finish=Norn.action(d,{id:"finish",pins:{job:Job},refusal:[bad],decide:(ctx)=>({refuse:[Norn.refuseIf(ctx.job.label === "" || ctx.job.status !== "working", bad)],write:{job:{status:"closed"}}})})
+export const desk=Norn.access(d,{id:"desk",roles:["staff"]})
+"#;
+        let process: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../registry/packs/rea/artifacts/core.Process.interface.json"
+        ))?;
+        let context = json!({"base":[process]}).to_string();
+        for (separator, terminal) in [
+            (" || ", true),
+            (", bad), Norn.refuseIf(", true),
+            (" && ", false),
+        ] {
+            let envs = fixture_envelopes("job.ts", &combined.replace(" || ", separator))?;
+            let parsed: serde_json::Value = serde_json::from_str(&envs)?;
+            let life = parsed
+                .as_array()
+                .ok_or("artifacts")?
+                .iter()
+                .find(|a| a["artifactId"] == "sample.Job.entity")
+                .and_then(|a| a.pointer("/payload/objectType/lifecycles/0"))
+                .ok_or("missing job lifecycle")?;
+            if !terminal {
+                assert!(life.get("terminal").is_none(), "{life}");
+                continue;
+            }
+            assert_eq!(life["terminal"], json!(["closed"]));
+            assert_eq!(life["transitions"][0]["from"], json!(["open"]));
+            assert_eq!(life["transitions"][1]["from"], json!(["working"]));
+            let (report, admitted) = check_with_red_team(&envs, &context)?;
+            assert!(!admitted, "{report}");
+            let refusal = enforce_strict_anchoring(CommandOutput::refused(report));
+            assert_eq!(
+                refusal
+                    .stdout
+                    .matches("red_team.admission.self_ratifiable_transition")
+                    .count(),
+                2
+            );
+            assert!(refusal.stdout.contains("before anchoring ran"));
         }
         Ok(())
     }

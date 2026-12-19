@@ -1,15 +1,17 @@
 import { E, Norn, T } from "@norn/authoring/v2"
 
-export const studio = Norn.domain({
-  namespace: "studio", version: "1.0.0", scope: ["org","environment"], access: "studio.page_author",
-})
+import { presetId, studio } from "./preset.norn.ts"
 
-export const author = Norn.access(studio, { id: "page_author", roles: ["designer"] })
+export const pageAuthor = Norn.access(studio, { id: "page_author", roles: ["designer"] })
 
 export const WorkPage = Norn.object(studio, {
   name: "WorkPage",
-  implements: ["studio.WorkPageRevision"],
+  implements: ["canon.Catalog"],
+  unique: [["id"]],
   properties: {
+    id: presetId,
+    code: T.text({ maxBytes: 40 }),
+    label: T.text({ maxBytes: 256 }),
     page: T.text({ maxBytes: 40 }),
     title: T.text({ maxBytes: 256 }),
     source: T.text({ maxBytes: 128 }),
@@ -37,13 +39,16 @@ export const WorkPage = Norn.object(studio, {
 })
 
 export const admitWorkPage = Norn.action(studio, {
+  access: "studio.page_author",
   id: "admit_work_page", produces: { change: WorkPage },
   input: {
+    id: WorkPage.properties.id,
     page: WorkPage.properties.page, title: WorkPage.properties.title,
     source: WorkPage.properties.source, definition: WorkPage.properties.definition,
     content: WorkPage.properties.content, size: WorkPage.properties.size, bindings: WorkPage.properties.bindings,
   },
   decide: ctx => ({ write: { change: {
+    id: ctx.input.id, code: ctx.input.page, label: ctx.input.title,
     page: ctx.input.page, title: ctx.input.title, source: ctx.input.source,
     definition: ctx.input.definition, content: ctx.input.content,
     size: ctx.input.size, bindings: ctx.input.bindings,

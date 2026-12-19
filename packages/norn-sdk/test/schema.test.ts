@@ -2,8 +2,8 @@ import type {} from "../../../tools/norn-ts/fixtures/codegen/usage.ts"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { Effect, checkContract } from "../../../tools/norn-ts/test/property.ts"
-import document from "../../../sdks/openapi/norn-api.openapi.json"
-import type { Schemas } from "../src/index.ts"
+import document from "../../../sdks/openapi/norn-api.legacy.openapi.json"
+import type { Schemas } from "../src/legacy/index.ts"
 import type { FileRoute, GetRoute, Operation, RouteCall } from "../src/client.ts"
 
 type Require<T extends true> = T

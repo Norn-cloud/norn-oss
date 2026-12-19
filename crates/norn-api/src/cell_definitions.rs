@@ -209,18 +209,23 @@ fn planned(artifact: &ArtifactEnvelope, from: Option<&ArtifactEnvelope>) -> Plan
     }
 }
 
-fn submission<E: SqlEngine>(
-    host: &DevHost<E>,
-    body: &str,
-) -> Result<(DefinitionsChangeRequest, Vec<ArtifactEnvelope>), Refusal> {
-    if body.len() > crate::provision::MAX_PROVISION_BYTES {
+fn check_body_size(body: &str) -> Result<(), Refusal> {
+    if body.len() > crate::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES {
         return Err(Refusal::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "request.too_large",
             "the request body exceeds the host bound",
-            "a definitions change is at most 1 MiB",
+            "a definitions change is at most 8 MiB",
         ));
     }
+    Ok(())
+}
+
+fn submission<E: SqlEngine>(
+    host: &DevHost<E>,
+    body: &str,
+) -> Result<(DefinitionsChangeRequest, Vec<ArtifactEnvelope>), Refusal> {
+    check_body_size(body)?;
     kernel_set::reject_lossy_ir_numbers(body).map_err(Refusal::invalid)?;
     let request: DefinitionsChangeRequest = serde_json::from_str(body).map_err(|error| {
         Refusal::invalid(format!(
@@ -566,4 +571,25 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
         commit_seq: installed.commit_seq,
         plan,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_body_size;
+    use crate::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES;
+    use http::StatusCode;
+
+    #[test]
+    fn definitions_change_body_bound_includes_the_limit_only() {
+        let at_limit = "x".repeat(DEFINITION_CHANGE_MAX_BODY_BYTES);
+        assert!(check_body_size(&at_limit).is_ok());
+
+        let over_limit = "x".repeat(DEFINITION_CHANGE_MAX_BODY_BYTES + 1);
+        assert_eq!(
+            check_body_size(&over_limit)
+                .err()
+                .map(|refusal| refusal.status),
+            Some(StatusCode::PAYLOAD_TOO_LARGE.as_u16())
+        );
+    }
 }

@@ -5,6 +5,10 @@ on:
     tags: ["v*", "release-*"]
   workflow_dispatch:
     inputs:
+      rivet_only:
+        description: Build only the Rivet artifact without publishing a release
+        type: boolean
+        default: false
       run_heavy_verification:
         description: Run full heavy property, simulation, VOPR, and TS suites before publishing
         type: boolean
@@ -15,6 +19,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
+    if: ${{ !inputs.rivet_only }}
     name: Build norn for linux-x86_64
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -52,6 +57,47 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  rivet:
+    name: Build norn-cell-rivet for linux-x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the Rivet runner with its SQLite configuration
+        working-directory: crates/norn-cell-rivet
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo build --locked --release --bin norn-cell-rivet
+      - name: Package the Rivet runner
+        run: |
+          set -euo pipefail
+          source_commit=$(git log -1 --format='%(trailers:key=Norn-Source,valueonly)' "$GITHUB_SHA" | tr -d '[:space:]')
+          if [[ -z $source_commit ]]; then source_commit=$GITHUB_SHA; fi
+          [[ $source_commit =~ ^[0-9a-f]{40}$ ]]
+          stage=$(mktemp -d)
+          cp crates/norn-cell-rivet/target/release/norn-cell-rivet LICENSE NOTICE "$stage/"
+          test -x "$stage/norn-cell-rivet"
+          printf '%s\n' "$source_commit" > "$stage/commit.txt"
+          mtime=$(git log -1 --format=%ct "$GITHUB_SHA")
+          mkdir dist
+          tar --sort=name --mtime="@$mtime" --owner=0 --group=0 --numeric-owner -C "$stage" -cf - norn-cell-rivet commit.txt LICENSE NOTICE | gzip -n > dist/norn-cell-rivet-linux-x86_64.tar.gz
+          (cd dist && sha256sum norn-cell-rivet-linux-x86_64.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rivet-release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
   performance:
     needs: build
     permissions:
@@ -63,7 +109,7 @@ jobs:
 
   heavy-verify:
     name: Release heavy property, simulation, VOPR, and TS verification
-    if: ${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.run_heavy_verification != false) }}
+    if: ${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && !inputs.rivet_only && inputs.run_heavy_verification != false) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -136,8 +182,8 @@ jobs:
 
   publish:
     name: Publish the cli release
-    needs: [build, heavy-verify]
-    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.heavy-verify.result == 'success' || needs.heavy-verify.result == 'skipped') }}
+    needs: [build, heavy-verify, rivet]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.rivet.result == 'success' && (needs.heavy-verify.result == 'success' || needs.heavy-verify.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -147,6 +193,18 @@ jobs:
         with:
           name: cli-release
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rivet-release
+          path: rivet
+      - name: Verify the runner matches the CLI
+        run: |
+          set -euo pipefail
+          runner=norn-cell-rivet-linux-x86_64.tar.gz
+          (cd rivet && sha256sum "$runner" | cmp - SHA256SUMS)
+          tar -xOzf "rivet/$runner" commit.txt | cmp - dist/source-commit
+          mv "rivet/$runner" dist/
+          cat rivet/SHA256SUMS >> dist/SHA256SUMS
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -163,11 +221,11 @@ jobs:
             true) gh release delete "$tag" --repo "$REPOSITORY" --yes ;;
           esac
           {
-            printf 'norn CLI for linux-x86_64 and the registry, built from this commit.\n\n'
+            printf 'norn CLI, Rivet runner for linux-x86_64 and the registry, built from this commit.\n\n'
             printf 'Source commit: %s\n\n' "$source_commit"
             printf '```\n'
             cat dist/SHA256SUMS
             printf '```\n'
           } > notes.md
-          gh release create "$tag" dist/norn-linux-x86_64.tar.gz dist/norn-registry.tar.gz dist/SHA256SUMS \
+          gh release create "$tag" dist/norn-linux-x86_64.tar.gz dist/norn-cell-rivet-linux-x86_64.tar.gz dist/norn-registry.tar.gz dist/SHA256SUMS \
             --repo "$REPOSITORY" --target "$GITHUB_SHA" --title "$tag" --notes-file notes.md

@@ -1,4 +1,4 @@
-import { createIntentKey, createNornClient, type ObjectFields } from "../../../../packages/norn-sdk/src/index.ts"
+import { createIntentKey, createNornClient, type ObjectFields } from "../../../../packages/norn-sdk/src/legacy/index.ts"
 import type { ActionMap as MlActions, DefinitionsDigest as MlDigest, NornDefinitions as MlDefinitions } from "./ml.d.ts"
 import type { ActionMap as TrackingActions, ObjectMap as TrackingObjects } from "./tracking.d.ts"
 

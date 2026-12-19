@@ -23,6 +23,42 @@ fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
 use crate::test_support::TICKET_TS;
 
 #[test]
+fn declared_unique_key_conflict_rolls_back_and_allows_a_new_value() {
+    crate::test_support::assert_hegel(1, |_| {
+        let ws = TempWorkspace::new("unique-write")?;
+        let source = ws.write(
+            "purchasing.ts",
+            include_str!("../../../../fixtures/examples/purchase-requests/src/purchasing.ts"),
+        )?;
+        let create = |id: &str, code: &str, key: &str, expect: Value| {
+            json!({
+                "op": "action", "actionId": "purchasing.supplier_create",
+                "actor": { "userId": "writer", "roles": ["member"] },
+                "input": { "ids": {"supplier": id}, "input": {
+                    "id": id, "code": code, "label": "Supplier", "currency": "EGP"
+                }},
+                "idempotencyKey": key, "expect": expect
+            })
+        };
+        let scenario = json!({
+            "name": "unique write", "org": "org_test", "env": "dev",
+            "steps": [
+                create("one", "A", "first", json!({"assertReceipt":true})),
+                create("two", "A", "duplicate", json!({"refusalCode":"action.write.unique_conflict"})),
+                create("two", "B", "corrected", json!({"assertReceipt":true}))
+            ]
+        });
+        let path = ws.write("unique.scenario.json", &scenario.to_string())?;
+        let mut args = args_for(vec![path]);
+        args.pack.source = Some(source);
+        args.pack.foundation.foundation = true;
+        let run = execute_test(&args);
+        assert_eq!(run.exit_code, 0, "{run:?}");
+        Ok(())
+    });
+}
+
+#[test]
 fn oracle_batched_scenarios_match_isolated_cells() {
     crate::test_support::assert_hegel(2, |tc| {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");

@@ -2,7 +2,7 @@ import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { Data } from "effect"
 import served from "./fixtures/action-call.json"
-import { createNornClient, NornUnavailable } from "../src/index.ts"
+import { createNornClient, NornUnavailable } from "../src/legacy/index.ts"
 import { Arbitrary, Effect, Schema, between, checkProperty, literals, matching, oneOf } from "../../../tools/norn-ts/test/property.ts"
 
 class CallFailure extends Data.TaggedError("CallFailure")<{ readonly cause: unknown }> {}

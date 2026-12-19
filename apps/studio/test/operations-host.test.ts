@@ -124,7 +124,7 @@ test("the signed host scopes actors and workspaces, rejects stale writes, and re
   const query = "orgId=practice-1&environmentId=dev"
   const action = {
     ids: { order: "ORD-1045" },
-    input: { customer: "Northwind Trading", placed: "2026-12-06", reported: 20000, reference: "7781", amount: 48200, received: 0 },
+    input: { id: "ORD-1045", customer: "Northwind Trading", placed: "2026-12-06", reported: 20000, reference: "7781", amount: 48200, received: 0 },
     idempotencyKey: "seed-ORD-1045",
   }
   const commit = await request("/api/host/v2/actions/purchasing.record_order?" + query, {

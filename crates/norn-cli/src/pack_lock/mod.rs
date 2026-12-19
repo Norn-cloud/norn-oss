@@ -22,6 +22,15 @@ use upstream::Upstream;
 const DEFAULT_REPOSITORY: &str = "Norn-cloud/norn-packs";
 const UPDATE_FORMAT: &str = "norn-pack-update/3";
 
+pub(crate) fn project_sources(bytes: &[u8]) -> Result<Vec<PathBuf>, String> {
+    let lock = store::parse_lock(bytes)?;
+    Ok(lock
+        .values()
+        .filter(|entry| entry.pack_kind == Some(store::PackKind::SourceV2))
+        .map(|entry| PathBuf::from(&entry.target))
+        .collect())
+}
+
 #[derive(Debug, Args)]
 pub(crate) struct PackArgs {
     #[command(subcommand)]
@@ -202,7 +211,7 @@ fn add(
     let source = Source::parse(from, root.path())?;
     let upstream = Upstream::fetch(cache, &source, root.path())?;
     let commit = upstream.resolve(reference)?;
-    let path = upstream.pack_path(&commit, pack)?;
+    let (path, pack_kind) = upstream.pack_info(&commit, pack)?;
     let files = upstream.files(&commit, &path)?;
     preflight(root, &target, &files)?;
     root.write_tree(&target, &files)?;
@@ -210,6 +219,7 @@ fn add(
         pack.to_owned(),
         Entry {
             source,
+            pack_kind,
             path,
             reference: reference.to_owned(),
             commit: commit.clone(),
@@ -235,17 +245,27 @@ fn locked(root: &Root, pack: &str) -> Result<Entry, String> {
     })
 }
 
-fn verified_base(upstream: &Upstream, pack: &str, entry: &Entry) -> Result<Files, String> {
+fn verified_base(
+    upstream: &Upstream,
+    pack: &str,
+    entry: &Entry,
+) -> Result<(Files, Option<store::PackKind>), String> {
     let commit = upstream.resolve(&entry.commit).map_err(|error| {
         format!(
             "locked commit {} is gone upstream: {error}",
             short(&entry.commit)
         )
     })?;
-    if commit != entry.commit || upstream.pack_path(&commit, pack)? != entry.path {
+    let (path, pack_kind) = upstream.pack_info(&commit, pack)?;
+    if commit != entry.commit || path != entry.path {
         return Err(format!(
             "the lock's pack path for `{pack}` does not match the upstream index at {}",
             short(&entry.commit)
+        ));
+    }
+    if entry.pack_kind.is_some() && pack_kind != entry.pack_kind {
+        return Err(format!(
+            "the lock's pack kind for `{pack}` does not match the pinned upstream index"
         ));
     }
     let base = upstream.files(&entry.commit, &entry.path)?;
@@ -255,11 +275,12 @@ fn verified_base(upstream: &Upstream, pack: &str, entry: &Entry) -> Result<Files
             short(&entry.commit)
         ));
     }
-    Ok(base)
+    Ok((base, pack_kind))
 }
 
 struct Sides {
     entry: Entry,
+    pack_kind: Option<store::PackKind>,
     commit: String,
     path: String,
     base: Files,
@@ -270,14 +291,20 @@ struct Sides {
 fn sides(root: &Root, cache: &Path, pack: &str, reference: Option<&str>) -> Result<Sides, String> {
     let entry = locked(root, pack)?;
     let upstream = Upstream::fetch(cache, &entry.source, root.path())?;
-    let base = verified_base(&upstream, pack, &entry)?;
+    let (base, base_kind) = verified_base(&upstream, pack, &entry)?;
     let commit = upstream.resolve(reference.unwrap_or(&entry.reference))?;
-    let path = upstream.pack_path(&commit, pack)?;
+    let (path, pack_kind) = upstream.pack_info(&commit, pack)?;
+    if pack_kind != base_kind {
+        return Err(format!(
+            "upstream pack `{pack}` changed kind; re-add it to record the new kind explicitly"
+        ));
+    }
     let theirs = upstream.files(&commit, &path)?;
     let local = root.read_tree(&entry.target)?;
     check_collisions(local.keys())?;
     Ok(Sides {
         entry,
+        pack_kind,
         commit,
         path,
         base,
@@ -297,6 +324,9 @@ fn diff(root: &Root, cache: &Path, pack: &str, reference: Option<&str>) -> Resul
         short(&sides.entry.commit),
         short(&sides.commit)
     );
+    if sides.pack_kind != sides.entry.pack_kind {
+        out.push_str("Lock update available: include this source-v2 pack in project checks.\n");
+    }
     section(
         &mut out,
         "Local edits (locked upstream → your copy)",
@@ -373,7 +403,8 @@ fn stage_update(
 ) -> Result<String, String> {
     let _guard = root.lock()?;
     let sides = sides(root, cache, pack, reference)?;
-    if sides.commit == sides.entry.commit && sides.path == sides.entry.path {
+    let record_kind = sides.pack_kind != sides.entry.pack_kind;
+    if !record_kind && sides.commit == sides.entry.commit && sides.path == sides.entry.path {
         return Ok(format!(
             "{pack} is already at upstream {}",
             short(&sides.commit)
@@ -434,6 +465,11 @@ fn stage_update(
         short(&sides.entry.commit),
         short(&sides.commit)
     );
+    if record_kind {
+        out.push_str(
+            "Continuing this update will include this source-v2 pack in project checks.\n",
+        );
+    }
     let _count = writeln!(
         out,
         "changed files: {}",
@@ -677,9 +713,10 @@ fn resume_update(
         ));
     }
     let upstream = Upstream::fetch(cache, &entry.source, root.path())?;
-    let base = verified_base(&upstream, pack, &entry)?;
+    let (base, base_kind) = verified_base(&upstream, pack, &entry)?;
     let commit = upstream.resolve(&pending.commit)?;
-    if commit != pending.commit || upstream.pack_path(&commit, pack)? != pending.path {
+    let (path, pack_kind) = upstream.pack_info(&commit, pack)?;
+    if commit != pending.commit || path != pending.path || pack_kind != base_kind {
         return Err(format!(
             "upstream {} no longer indexes `{pack}` at {}",
             short(&pending.commit),
@@ -709,6 +746,7 @@ fn resume_update(
         pack.to_owned(),
         Entry {
             commit: commit.clone(),
+            pack_kind,
             path: pending.path,
             reference: pending.reference,
             files: pending.theirs,

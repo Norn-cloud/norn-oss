@@ -188,6 +188,7 @@ pub(super) fn compile(
     };
     let v2_opts = current_v2_options();
     let mut failures = Vec::new();
+    let mut placeholders = BTreeMap::new();
     for group in v2::module_groups(program, roots).map_err(io)? {
         let files: Vec<&str> = group.iter().map(String::as_str).collect();
         let source_path = display(files.first().copied().unwrap_or_default());
@@ -211,6 +212,14 @@ pub(super) fn compile(
         match v2::envelopes(&output, &options) {
             Ok(artifacts) => {
                 for mut artifact in artifacts {
+                    if let Some(shape) = crate::authoring::base_packs::generated_stub_key(&artifact)
+                        && let Some(id) = artifact.get("artifactId").and_then(Value::as_str)
+                    {
+                        if placeholders.get(id) == Some(&shape) {
+                            continue;
+                        }
+                        placeholders.insert(id.to_owned(), shape);
+                    }
                     let declared = declaring_file(&artifact, &output.modules).map(display);
                     let path = declared.as_deref().unwrap_or(&source_path);
                     if let Some(slot) = artifact.pointer_mut("/provenance/sourcePath") {

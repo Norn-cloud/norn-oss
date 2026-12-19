@@ -13,17 +13,26 @@ use rivetkit::client::{Client, GetOrCreateOptions};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-static ACCESS: OnceLock<(Arc<PrincipalResolver>, Client)> = OnceLock::new();
+static ACCESS: OnceLock<(Arc<PrincipalResolver>, Client, bool)> = OnceLock::new();
 
 #[doc = "`pub fn install(resolver: Arc<PrincipalResolver>, client: Client) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
 pub fn install(resolver: Arc<PrincipalResolver>, client: Client) -> Result<()> {
+    install_with_git_hosting(resolver, client, false)
+}
+
+#[doc = "`pub fn install_with_git_hosting(resolver: Arc<PrincipalResolver>, client: Client, enabled: bool) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
+pub fn install_with_git_hosting(
+    resolver: Arc<PrincipalResolver>,
+    client: Client,
+    enabled: bool,
+) -> Result<()> {
     if resolver.dev_token.is_some() || resolver.jwks.is_none() {
         return Err(anyhow!(
             "storage requires JWT authentication without development credentials"
         ));
     }
     ACCESS
-        .set((resolver, client))
+        .set((resolver, client, enabled))
         .map_err(|_existing| anyhow!("storage access already installed"))
 }
 
@@ -34,7 +43,10 @@ pub async fn authorize(
     uri: &Uri,
     headers: &HeaderMap,
 ) -> Option<LocalActor> {
-    let (resolver, _) = ACCESS.get()?;
+    let (resolver, _, git_hosting_enabled) = ACCESS.get()?;
+    if matches!(target, RouteTarget::GitRepo { .. }) && !git_hosting_enabled {
+        return None;
+    }
     let path = uri.path();
     let query = uri.query().unwrap_or_default();
     let route = lookup(method.as_str(), path)?;
@@ -166,7 +178,7 @@ pub(crate) async fn read_object(
     {
         return Ok(None);
     }
-    let (_, client) = ACCESS.get().ok_or(())?;
+    let (_, client, _) = ACCESS.get().ok_or(())?;
     let handle = client
         .get_or_create(
             CELL_ACTOR,

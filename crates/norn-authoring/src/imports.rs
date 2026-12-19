@@ -5,6 +5,10 @@ use tsrs_parser::parse_source_file_owned;
 
 use crate::compiler::types::{node_end, node_start, node_text_static};
 
+const MAX_PROJECT_UI_SCAN_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PROJECT_UI_SCAN_NODES: usize = 100_000;
+const JSX_UI_MARKER: &str = "<jsx>";
+
 fn is_properly_terminated_string_literal(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) else {
@@ -46,6 +50,141 @@ fn statement_module_specifier(stmt: P<Node>) -> Option<P<Node>> {
     } else {
         None
     }
+}
+
+fn call_module_specifier(node: P<Node>) -> Option<P<Node>> {
+    if node.kind() == Kind::ExternalModuleReference {
+        return Some(node.as_external_module_reference().expression());
+    }
+    if node.kind() != Kind::CallExpression {
+        return None;
+    }
+    let call = node.as_call_expression();
+    let callee = call.expression();
+    if !(callee.kind() == Kind::ImportKeyword
+        || callee.kind() == Kind::Identifier && callee.text() == "require")
+    {
+        return None;
+    }
+    call.arguments().nodes().first().copied()
+}
+
+#[must_use]
+pub fn is_ui_dependency(specifier: &str) -> bool {
+    if let Some(location) = specifier
+        .strip_prefix("https://")
+        .or_else(|| specifier.strip_prefix("http://"))
+        && let Some((_, path)) = location.split_once('/')
+    {
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        return path
+            .match_indices('/')
+            .map(|(index, _)| path.get(index.saturating_add(1)..).unwrap_or_default())
+            .chain(std::iter::once(path))
+            .any(ui_package);
+    }
+    ui_package(specifier)
+}
+
+fn ui_package(specifier: &str) -> bool {
+    let candidate = specifier.strip_prefix("npm:").unwrap_or(specifier);
+    let Some((_, rest)) = candidate
+        .split_once('/')
+        .filter(|_| candidate.starts_with('@'))
+    else {
+        return matches!(
+            candidate.split(['/', '@']).next(),
+            Some(
+                "react"
+                    | "react-dom"
+                    | "react-native"
+                    | "next"
+                    | "preact"
+                    | "vue"
+                    | "svelte"
+                    | "solid-js"
+                    | "lit"
+                    | "lit-html"
+                    | "ember-source"
+                    | "gatsby"
+                    | "astro"
+                    | "nuxt"
+                    | "alpinejs"
+                    | "mithril"
+                    | "inferno"
+            )
+        );
+    };
+    let scope = candidate.split('/').next().unwrap_or_default();
+    let name = rest.split(['/', '@']).next().unwrap_or_default();
+    matches!(
+        (scope, name),
+        (
+            "@angular",
+            "core" | "platform-browser" | "elements" | "router"
+        ) | ("@builder.io", "qwik")
+            | ("@stencil", "core")
+            | ("@remix-run" | "@lit", "react")
+            | ("@solidjs", "router" | "start")
+            | (
+                "@vue",
+                "runtime-core" | "runtime-dom" | "compiler-sfc" | "server-renderer"
+            )
+            | ("@sveltejs", "kit")
+            | ("@ember", "component" | "application")
+    )
+}
+
+pub fn project_ui_dependency(source: &str) -> Result<Option<String>, &'static str> {
+    if source.len() > MAX_PROJECT_UI_SCAN_BYTES {
+        return Err("project source exceeds the UI scan byte limit");
+    }
+    let (dependency, ambiguous) = scan_ui_syntax(source, "/input.tsx")?;
+    if dependency.is_none() && ambiguous {
+        return scan_ui_syntax(source, "/input.ts").map(|(found, _)| found);
+    }
+    Ok(dependency)
+}
+
+fn scan_ui_syntax(
+    source: &str,
+    effective_name: &str,
+) -> Result<(Option<String>, bool), &'static str> {
+    let region = Region::new_scratch(64_usize.saturating_mul(1_024));
+    let _scope = region.enter();
+    let opts = SourceFileParseOptions {
+        file_name: effective_name.to_owned(),
+        path: tspath::to_path(effective_name, "/", true),
+        external_module_indicator_options: ExternalModuleIndicatorOptions::default(),
+    };
+    let script_kind = ensure_script_kind_from_file_name(effective_name);
+    let source_file = parse_source_file_owned(opts, source.to_owned(), script_kind);
+    let mut pending = source_file.statements.nodes().to_vec();
+    let mut remaining = MAX_PROJECT_UI_SCAN_NODES;
+    while let Some(node) = pending.pop() {
+        remaining = remaining
+            .checked_sub(1)
+            .ok_or("project source exceeds the UI scan node limit")?;
+        if matches!(
+            node.kind(),
+            Kind::JsxElement | Kind::JsxSelfClosingElement | Kind::JsxFragment
+        ) && !has_parse_error_in_span(source_file, node_start(source_file, node), node_end(node))
+        {
+            return Ok((Some(JSX_UI_MARKER.to_owned()), false));
+        }
+        if let Some(specifier) =
+            statement_module_specifier(node).or_else(|| call_module_specifier(node))
+            && crate::compiler::types::is_string_literal_like(specifier)
+            && is_ui_dependency(specifier.text())
+        {
+            return Ok((Some(specifier.text().to_owned()), false));
+        }
+        node.for_each_child(&mut |child| {
+            pending.push(child);
+            false
+        });
+    }
+    Ok((None, !source_file.diagnostics().is_empty()))
 }
 
 fn synthetic_virtual_file_name(file_name: &str) -> &'static str {
@@ -230,4 +369,49 @@ fn jsx_message(
         content_hash,
         text,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{JSX_UI_MARKER, is_ui_dependency, project_ui_dependency};
+
+    #[test]
+    fn project_ui_imports_are_syntax_not_text() {
+        for (input, expected) in [
+            ("import type { Component } from 'react'", Some("react")),
+            ("import React = require('react')", Some("react")),
+            ("import Storage = require('./storage')", None),
+            (
+                "import('https://esm.sh/react@19?dev')",
+                Some("https://esm.sh/react@19?dev"),
+            ),
+            (
+                "import 'https://cdn.example/npm/@vue/runtime-dom@3/index.js'",
+                Some("https://cdn.example/npm/@vue/runtime-dom@3/index.js"),
+            ),
+            ("import 'https://example.org/reactive?package=react'", None),
+            ("export { createApp } from 'vue'", Some("vue")),
+            (
+                "const app = require('@angular/core')",
+                Some("@angular/core"),
+            ),
+            ("const app = import('solid-js/web')", Some("solid-js/web")),
+            (
+                "const app = import(`react-dom/client`)",
+                Some("react-dom/client"),
+            ),
+            ("const app = <Widget />", Some(JSX_UI_MARKER)),
+            ("// import 'react'\nconst note = '<Widget />'", None),
+            ("const value = <T>input", None),
+            ("const id = <T>(x: T) => x; import 'react'", Some("react")),
+            ("const app = <>text</>", Some(JSX_UI_MARKER)),
+            ("import { rule } from '@norn/authoring/v2'", None),
+        ] {
+            assert_eq!(project_ui_dependency(input).unwrap().as_deref(), expected);
+        }
+        assert!(!is_ui_dependency("reactish"));
+        assert!(!is_ui_dependency("@norn/authoring/v2"));
+        assert!(is_ui_dependency("npm:react@18.0.0"));
+        assert!(is_ui_dependency("@angular/core/testing"));
+    }
 }

@@ -14,7 +14,7 @@ const Scope = Schema.Literals(["record","setup","import"])
 const Destination = Schema.Literals(["record","queue"])
 export const WorkBindingSchema = Schema.Struct({
   action:Text,scope:Scope,after:Destination,
-  ids:Schema.Array(Name).check(Schema.isMinLength(1)),roles:Names.check(Schema.isMinLength(1)),
+  ids:Schema.Array(Name).check(Schema.isMinLength(1),Schema.isMaxLength(32)),roles:Names.check(Schema.isMinLength(1)),
   inputs:Schema.Array(Schema.Struct({name:Name,kind:Kind})),
 })
 export const WorkPageSchema = Schema.Struct({

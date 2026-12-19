@@ -339,6 +339,15 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`viewQuery`](src/client/index.ts#L229) | Variable | — |
 | [`wasmLocalCell`](src/client/local-cell.ts#L67) | Function | `` LocalCell `` |
 
+## `@norn/authoring/testing`
+
+| Export | Declaration | Contract |
+| --- | --- | --- |
+| [`SignedCell`](src/testing.ts#L27) | Interface | Required fields: `baseUrl`, `authorization`, `transport`, `restart`. |
+| [`SignedCellOptions`](src/testing.ts#L11) | Interface | Required fields: `project`, `orgId`, `environmentId`. Optional fields: `source`, `executable`. |
+| [`TestPrincipal`](src/testing.ts#L20) | Interface | Required fields: `subject`, `role`. Optional fields: `domainRoles`. |
+| [`withSignedCell`](src/testing.ts#L151) | Function | `` Promise<A> `` |
+
 ## `@norn/authoring/client/effect`
 
 | Export | Declaration | Contract |

@@ -12,9 +12,13 @@ The loopback host runs one durable native Norn cell per configured workspace. Ea
 
 The shared shell uses the existing account service. Mount Work on the same origin. App packs contain typed Norn definitions under `src/`, editor projections in `studio.json`, native scenarios and optional typed `Norn.page` declarations under `exact/`. The renderer owns the shared controls. A pack cannot include a shell launcher or its own renderer contract.
 
-The root `norn-packs.json` exposes `app-leave`, `app-cash-count` and `app-receivables` as editable source packs. A maintainer can install a pinned revision with `norn add`. On clients that require explicit source directories, list the corresponding `packs/<id>/src` entries in the project as in `apps/studio/norn.json`. Run `norn check --source .` against the complete project. An editable installation supplies a choice in the catalog. Only a reviewed Studio publication changes business access.
+The root `norn-packs.json` exposes `app-leave`, `app-cash-count` and `app-receivables` as editable source packs. A maintainer can install a pinned revision with `norn add`. On clients that require explicit source directories, list the corresponding `packs/<id>/src` entries in the project as in `apps/studio/norn.json`. Run `norn check --source .` against the complete project. The host checks the original project and the private copy it will read. A source-v2 lock with an app at its default location supplies a choice in the catalog. Older unmarked locks still need explicit sources. The package records the selected source roots and content hashes. Local checkout paths and credentials stay outside the package. Only a reviewed Studio publication changes business access.
 
 An operator can put an editable Norn project in the private data directory at `project/norn.json`, alongside `workspaces.json`. The signed-in host checks the whole project on startup and takes a private snapshot of the selected app packs. The shared renderer stays in the host. An absent project uses the packaged catalog. An invalid project stops startup. All companies served by this host see the same starter choices, while each company owns its own published objects, duties and records. Keep sources for published finance apps available for recovery. Restart the host after updating the project. Changing the catalog requires no shell build and grants no business access.
+
+### Preview data
+
+A v2 preview order mirrors its source row ID. A v3 preview drawer uses the drawer ID as its catalog key. Recreate disposable previews with matching sample writers. Existing orders or drawer records need an explicit migration preserving original identities. The preview drawer has a synthetic balance. Use the installed cash count app for an authorized shift.
 
 ### Service operators
 

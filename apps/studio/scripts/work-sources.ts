@@ -4,6 +4,14 @@ import * as Schema from "effect/Schema"
 
 const project = Schema.Struct({
   format:Schema.Literal("norn-project/1"),name:Schema.String,sources:Schema.Array(Schema.String),
+  scope:Schema.optional(Schema.Struct({orgId:Schema.String,environmentId:Schema.String})),
+  basePacks:Schema.optional(Schema.Array(Schema.String)),
+})
+const lock=Schema.Struct({
+  format:Schema.Literal("norn-pack-lock/2"),
+  packs:Schema.Record(Schema.String,Schema.Struct({
+    target:Schema.String,packKind:Schema.optional(Schema.Literal("source-v2")),
+  })),
 })
 export function projectFile(path:string) {
   const stat=lstatSync(path)
@@ -18,8 +26,34 @@ function readProject(path:string) {
   return Schema.decodeUnknownSync(project)(JSON.parse(projectFile(path)))
 }
 
+export function catalogManifest(dir:string) {
+  const path=resolve(dir,"../norn-packs.lock.json")
+  const installed:unknown=lstatSync(path,{throwIfNoEntry:false}) ? JSON.parse(projectFile(path)) : undefined
+  return appSources(readProject(resolve(dir,"../norn.json")),installed)
+}
+
+export function appSources(manifest:typeof project.Type,installed?:unknown) {
+  const {format,name,scope,sources,basePacks=[]}=manifest
+  const names=new Set(declaredApps(sources))
+  if (installed!==undefined) {
+    const {packs}=Schema.decodeUnknownSync(lock)(installed)
+    for (const [id,entry] of Object.entries(packs)) {
+      if (entry.packKind!=="source-v2" || !id.startsWith("app-")) continue
+      if (basePacks.includes(entry.target) || basePacks.includes(entry.target+"/src")) continue
+      if (!/^app-[a-z][a-z0-9-]{0,47}$/.test(id) || entry.target!=="packs/"+id)
+        throw Error("Install Studio app packs at packs/<id>.")
+      names.add(id)
+    }
+  }
+  if (!names.size) throw Error("Choose at least one typed app pack for the Work catalog.")
+  return {format,name,scope,foundation:true,strictAnchoring:true,sources:[...names].map(id=>"packs/"+id+"/src")}
+}
+
 export function packIds(dir:string) {
-  const {sources}=readProject(resolve(dir,"../norn.json"))
+  return declaredApps(readProject(resolve(dir,"../norn.json")).sources)
+}
+
+function declaredApps(sources:readonly string[]) {
   const names=sources.flatMap(source=>{
     const id=/^packs\/(app-[a-z][a-z0-9-]{0,47})\/src$/.exec(source)?.[1]
     return id ? [id] : []

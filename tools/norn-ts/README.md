@@ -15,10 +15,26 @@ bun src/cli.ts codegen --ts <artifacts.json|artifact-dir> [--base <artifacts.jso
 ```
 
 The generated declaration contains deterministic `ActionMap`, `ObjectMap` and
-`DefinitionsDigest` types for `@norn/sdk`. Use `--base` (for example,
-`registry/core/artifacts`) for shared value types and supertypes; `--check` fails
-when output differs. For typed authoring modules, prefer native `norn compile
---client-out`.
+`DefinitionsDigest` types for the earlier `@norn/sdk/legacy` client. Use
+`--base` for shared value types and supertypes. Use `--check` to detect
+changes. For current typed modules, generate callers with
+`norn compile . --client-out generated/norn.ts` and use the V2 transport in
+`@norn/authoring/client`.
+
+## Try a signed local workflow
+
+Run `bun examples/signed-project.ts` with the matching `norn` CLI and
+foundation installed. The [example](examples/signed-project.ts) uses
+`withSignedCell` from `@norn/authoring/testing` to start a disposable
+loopback cell, exercise the purchase request scenario and reopen the same
+data without passing the source. It checks actor refusals, readback,
+workspace isolation, identical retries and a changed amount.
+
+The helper needs Bun and a local CLI. It generates an ephemeral test issuer
+and user tokens for this instance only. Get a fresh transport after
+`cell.restart()`. The issuer, host and temporary directory close when the
+callback finishes or fails. Keep this helper out of deployed clients and
+test production access separately with the actual signed-in identity.
 
 Authoring references: the [v2 guide](../../crates/norn-authoring/README.md) and
 the [agent handbook](../../docs/authoring/agent-handbook.md).

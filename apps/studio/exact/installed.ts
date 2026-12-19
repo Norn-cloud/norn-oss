@@ -131,7 +131,7 @@ export async function installedAction(send: Send, action: string, ids: Record<st
 export async function openDrawer(send: Send, drawer: string, currency: string) {
   if (!/^[A-Za-z0-9_-]{1,36}$/.test(drawer) || !["USD", "EGP"].includes(currency))
     return { status: "invalid" }
-  const result = await installedAction(send, "treasury.open_drawer", { drawer }, { currency }, "open-" + drawer)
+  const result = await installedAction(send, "treasury.open_drawer", { drawer }, { id: drawer, currency }, "open-" + drawer)
   if (result.kind === "unknown") {
     if (result.code === "norn.submit.unknown" || result.code === "transport.unreachable") throw Error("Missing receipt")
     return { status: "unconfirmedDetails" }

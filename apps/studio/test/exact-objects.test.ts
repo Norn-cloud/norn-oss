@@ -390,7 +390,7 @@ test("v2 commits need a receipt, recovery keeps the intent and a failed read can
   const paths: string[] = []
   const result = await openDrawer(async (path, init) => {
     paths.push(path)
-    expect(JSON.parse(String(init.body))).toEqual({ ids: { drawer: "X" }, input: { currency: "USD" }, idempotencyKey: "open-X" })
+    expect(JSON.parse(String(init.body))).toEqual({ ids: { drawer: "X" }, input: { id:"X", currency: "USD" }, idempotencyKey: "open-X" })
     if (path.endsWith("/preflight")) return Response.json({ code: "commit.v2.replayed" }, { status: 409 })
     if (path.endsWith("/snapshot")) return new Response(null, { status: 503 })
     return Response.json({ ok: true, output: { drawer: { currency: "USD" } }, receiptHash: hash })

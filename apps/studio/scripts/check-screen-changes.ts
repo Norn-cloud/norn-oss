@@ -29,7 +29,7 @@ export function checkScreenChanges(dir: string) {
   let accepted = 0
   function add(change:Partial<typeof valid>, code:string, role="designer") {
     const id = "change-" + steps.length
-    const input = {...valid,...change}
+    const input = {id,...valid,...change}
     if (!change.layout) {
       input.layout = []
       if (input.drawers) input.layout.push(drawer)
@@ -91,7 +91,7 @@ export function checkScreenChanges(dir: string) {
   try {
     const file = join(temp,"screen.json")
     writeFileSync(file, JSON.stringify({name:"screen-change",steps}),{mode:0o600})
-    const run = Bun.spawnSync(["norn","test","--no-cache",file,"--source",join(uiPack(dir),"exact/screen-change.norn.ts"),
+    const run = Bun.spawnSync(["norn","test","--no-cache",file,"--source",join(uiPack(dir),"exact"),
       "--org","local","--env","dev","--json"],{timeout:30000})
     let report:unknown
     try { report = JSON.parse(run.stdout.toString()) }

@@ -220,10 +220,18 @@ The corresponding ceilings reject oversized settings.
 | NORN_UI_GRAPH_NODES | 60 | 200 |
 
 The [Studio UI pack](../../packs/studio-ui) defines the shell, explorer, host
-operations, preferences and screen changes. Run `norn check --source packs/studio-ui`
+operations, preferences and screen changes. Run
+`norn check --source packs/studio-ui --foundation --strict-anchoring --forbid-structural-duplicates`
 from the repository root to check them together. Studio also checks the pack
 automatically before generating the Exact contract and on preview activation.
 The pack contains 75 runtime-enforced invariants. Its proof grade is structural.
+
+The v2 Studio definitions share one domain. Compile the entire `exact/` source
+directory in the pack. Each revision implements `canon.Catalog`. The adapter
+passes the digest of the submitted facts as both `ids.change` and `input.id`.
+The native action derives the catalog code and label. Regenerate packed previews
+when the policy pin changes. Migrate any persisted revisions to include the ID,
+code and label before changing their definitions.
 
 The shell groups two registered spaces, eight applets and fourteen routes.
 The native actions check audience, data source, presentation and summary bindings.
