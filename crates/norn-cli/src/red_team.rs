@@ -133,8 +133,11 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
                     )
                 })
             });
-        if relevant {
-            value["obligations"] = obligation_summary(artifacts_json, context_json);
+        if relevant && let Some(object) = value.as_object_mut() {
+            object.insert(
+                "obligations".into(),
+                obligation_summary(artifacts_json, context_json),
+            );
             return Ok((value.to_string(), false));
         }
         return Ok((report, false));

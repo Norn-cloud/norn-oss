@@ -194,11 +194,12 @@ pub(super) fn assess(model: &Model) -> Result<Assessment> {
             .and_then(|index| model.states.get(index))
             .map(display);
         let proposed = model.states.get(step.after).map(display);
-        evidence["witness"] = json!({"action":step.action, "before":source, "input":display(&step.input), "proposed":proposed,"violatedLaws":model.violations.get(&step.after)});
+        let fields = evidence.as_object_mut().ok_or("missing evidence fields")?;
+        fields.insert("witness".into(), json!({"action":step.action, "before":source, "input":display(&step.input), "proposed":proposed,"violatedLaws":model.violations.get(&step.after)}));
         if reachable.first_bad.is_some() {
-            evidence["scenario"] = reachable.trace(step);
+            fields.insert("scenario".into(), reachable.trace(step));
             if let Some(fix) = writer_fix(model, &step.action, missing.is_empty()) {
-                evidence["suggestion"] = fix;
+                fields.insert("suggestion".into(), fix);
             }
             return Ok(Assessment {
                 status: "counterexample",
@@ -208,7 +209,7 @@ pub(super) fn assess(model: &Model) -> Result<Assessment> {
         if missing.is_empty()
             && let Some(fix) = strengthen(model)
         {
-            evidence["suggestion"] = fix;
+            fields.insert("suggestion".into(), fix);
         }
         return Ok(Assessment {
             status: "induction_gap",

@@ -302,7 +302,7 @@ pub(crate) fn challenge(
             })
         })
         .collect();
-    let pins = ArtifactSetRef::of(artifacts, base).map_err(|_| ChallengeError::LossyInput)?;
+    let pins = ArtifactSetRef::of(artifacts, base).map_err(|_err| ChallengeError::LossyInput)?;
     Ok(json!({
         "generatorProfile":GENERATOR_PROFILE,
         "lawStatements":statements.laws, "writerStatements":statements.writers,

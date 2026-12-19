@@ -108,7 +108,8 @@ pub fn classify_law_honesty_with_evidence(
         {
             proof = *recorded_proof;
             if proof == LawProofStatus::ExhaustiveFinite {
-                reason = "exhaustive finite preservation over declared row writers before the commit guard".to_owned();
+                "exhaustive finite preservation over declared row writers before the commit guard"
+                    .clone_into(&mut reason);
             }
             evidence_digest.clone_from(digest);
         }

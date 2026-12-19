@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use norn_ir::PropertyTypeName;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::Digest as _;
 
 use crate::TenantLayer;
@@ -16,14 +16,13 @@ pub fn build_summary_challenge_for_context(
     assumptions: &Value,
     assurance: &Value,
 ) -> Result<Challenge, ChallengeError> {
-    let mut body = crate::v2_ext::intent::challenge(&source.artifacts, &source.base)?;
-    body["registry"] = json!(registry);
-    if let Some(layer) = tenant {
-        body["tenant"] = json!([layer.tenant_id, layer.namespace]);
-    }
-    body["semantics"] = semantics.clone();
-    body["assumptions"] = assumptions.clone();
-    body["assurance"] = assurance.clone();
+    let body = source.build_body(
+        registry,
+        tenant,
+        semantics.clone(),
+        assumptions.clone(),
+        assurance.clone(),
+    )?;
     let bytes = norn_canonical::canonical_json_exact_of(&body)
         .map_err(|_err| ChallengeError::LossyInput)?;
     Ok(Challenge {

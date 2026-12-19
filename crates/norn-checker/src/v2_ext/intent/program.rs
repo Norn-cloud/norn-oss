@@ -172,7 +172,7 @@ impl Program {
         let report = eval_with_budget(core, &args, core.budget().min(fuel.remaining()))
             .map_err(|why| why.to_string())?;
         fuel.charge(report.fuel_used.max(1))
-            .map_err(|_| FUEL_ERROR.to_owned())?;
+            .map_err(|_err| FUEL_ERROR.to_owned())?;
         match report.exit {
             EvalExit::Value(cell) => Ok(cell),
             EvalExit::Trap(_) => Err("a Core evaluation traps on a declared case".to_owned()),

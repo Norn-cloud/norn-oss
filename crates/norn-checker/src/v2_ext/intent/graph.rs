@@ -34,7 +34,7 @@ fn string<'a>(value: &'a Value, path: &str) -> Option<&'a str> {
 }
 
 impl<'a> Graph<'a> {
-    pub fn build(pool: &'a [(&'a ArtifactEnvelope, Value)], start: usize) -> Self {
+    pub(super) fn build(pool: &'a [(&'a ArtifactEnvelope, Value)], start: usize) -> Self {
         let mut graph = Self::default();
         for (index, (artifact, payload)) in pool.iter().enumerate() {
             let ext = at(payload, EXT);

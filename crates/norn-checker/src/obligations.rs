@@ -66,6 +66,32 @@ pub struct DefinitionSource {
 }
 
 impl DefinitionSource {
+    fn build_body(
+        &self,
+        registry: &BTreeSet<PropertyTypeName>,
+        tenant: Option<crate::TenantLayer<'_>>,
+        semantics: Value,
+        assumptions: Value,
+        assurance: Value,
+    ) -> Result<Value, ChallengeError> {
+        let mut body = crate::v2_ext::intent::challenge(&self.artifacts, &self.base)?;
+        let fields = body.as_object_mut().ok_or(ChallengeError::LossyInput)?;
+        fields.insert(
+            "registry".into(),
+            serde_json::to_value(registry).map_err(|_err| ChallengeError::LossyInput)?,
+        );
+        if let Some(layer) = tenant {
+            fields.insert(
+                "tenant".into(),
+                serde_json::json!([layer.tenant_id, layer.namespace]),
+            );
+        }
+        fields.insert("semantics".into(), semantics);
+        fields.insert("assumptions".into(), assumptions);
+        fields.insert("assurance".into(), assurance);
+        Ok(body)
+    }
+
     pub fn parse(artifacts: &str, base: &str) -> Result<Self, ChallengeError> {
         if artifacts.len().saturating_add(base.len()) > 8_388_608 {
             return Err(ChallengeError::Limit);
@@ -132,12 +158,7 @@ impl ApprovedContract {
         {
             return Err(ChallengeError::NotAdmitted);
         }
-        let mut body = crate::v2_ext::intent::challenge(&source.artifacts, &source.base)?;
-        body["registry"] =
-            serde_json::to_value(registry).map_err(|_| ChallengeError::LossyInput)?;
-        body["semantics"] = semantics;
-        body["assumptions"] = assumptions;
-        body["assurance"] = assurance;
+        let body = source.build_body(registry, None, semantics, assumptions, assurance)?;
         Ok(Self { body })
     }
 
@@ -147,14 +168,14 @@ impl ApprovedContract {
         registry: &BTreeSet<PropertyTypeName>,
     ) -> Result<Challenge, ChallengeError> {
         let current = crate::receipt::ArtifactSetRef::of(&source.artifacts, &source.base)
-            .map_err(|_| ChallengeError::LossyInput)?;
+            .map_err(|_err| ChallengeError::LossyInput)?;
         if self
             .body
             .pointer("/intent/artifactSetSha256")
             .and_then(Value::as_str)
             != Some(current.sha256.as_str())
             || self.body.get("registry")
-                != Some(&serde_json::to_value(registry).map_err(|_| ChallengeError::LossyInput)?)
+                != Some(&serde_json::to_value(registry).map_err(|_err| ChallengeError::LossyInput)?)
         {
             return Err(ChallengeError::LawChanged);
         }

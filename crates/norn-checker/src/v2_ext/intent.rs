@@ -213,7 +213,7 @@ pub(super) fn check(pool: &[(&ArtifactEnvelope, Value)], start: usize, out: &mut
                 .copied()
                 .flatten()
                 .and_then(|name| assessments.get(name));
-            if !result.is_some_and(|item| item.status == EXHAUSTIVE) {
+            if result.is_none_or(|item| item.status != EXHAUSTIVE) {
                 let reason = result.map_or_else(|| "no evidence".to_owned(), Assessment::reason);
                 site.push(
                     codes::INTENT_UNPROVED,
