@@ -30,10 +30,18 @@ pub mod thread;
 #[must_use]
 #[doc = "`pub fn registry() -> rivetkit::Registry`"]
 pub fn registry() -> rivetkit::Registry {
+    registry_with_git_hosting(false)
+}
+
+#[must_use]
+#[doc = "`pub fn registry_with_git_hosting(enabled: bool) -> rivetkit::Registry`"]
+pub fn registry_with_git_hosting(enabled: bool) -> rivetkit::Registry {
     let mut registry = rivetkit::Registry::new();
     registry.register_actor::<actor::CellActor>(actor::CELL_ACTOR);
     registry.register_actor::<analytics_actor::AnalyticsActor>(analytics_actor::ANALYTICS_ACTOR);
     registry.register_actor::<search_actor::SearchActor>(search_actor::SEARCH_ACTOR);
-    registry.register_actor::<git_actor::GitRepoActor>(git_actor::GIT_REPO_ACTOR);
+    if enabled {
+        registry.register_actor::<git_actor::GitRepoActor>(git_actor::GIT_REPO_ACTOR);
+    }
     registry
 }

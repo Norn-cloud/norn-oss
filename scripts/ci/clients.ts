@@ -73,19 +73,20 @@ export function runClients(): Effect.Effect<number, AppError> {
     return yield* withTempDir("norn-moon.", upstream =>
       Effect.gen(function* () {
         const specPath = join(upstream, "norn-api.openapi.json")
-        const apiTsPath = join(upstream, "norn-api.ts")
+        const apiTsPath = join(upstream, "norn-api.legacy.ts")
         const liveApiTsPath = join(upstream, "norn-api-live.ts")
         const openApiRes = yield* runChecked([nornBin, "openapi"], { cwd, env })
         yield* writeFileText(specPath, openApiRes.stdout)
+        const sdkDir = join(cwd, "packages/norn-sdk")
+        const trackedSpec = join(cwd, "sdks/openapi/norn-api.openapi.json")
+        yield* runInheritChecked(["diff", "-u", trackedSpec, specPath], { cwd, env })
+        yield* runInheritChecked(["bun", "scripts/generate-api.ts", specPath, liveApiTsPath], { cwd: sdkDir, env })
+        yield* runInheritChecked(["diff", "-u", "src/generated/norn-api.ts", liveApiTsPath], { cwd: sdkDir, env })
         yield* runInheritChecked(
-          ["bun", "scripts/generate-api.ts", specPath, liveApiTsPath],
-          { cwd: join(cwd, "packages/norn-sdk"), env },
+          ["bun", "scripts/generate-api.ts", join(cwd, "sdks/openapi/norn-api.legacy.openapi.json"), apiTsPath],
+          { cwd: sdkDir, env },
         )
-        yield* runInheritChecked(
-          ["bun", "scripts/generate-api.ts", join(cwd, "sdks/openapi/norn-api.openapi.json"), apiTsPath],
-          { cwd: join(cwd, "packages/norn-sdk"), env },
-        )
-        yield* runInheritChecked(["diff", "-u", "packages/norn-sdk/src/generated/norn-api.ts", apiTsPath], { cwd, env })
+        yield* runInheritChecked(["diff", "-u", "src/legacy/generated/norn-api.ts", apiTsPath], { cwd: sdkDir, env })
         return yield* validateOpenApi(upstream, specPath, cwd, env)
       }),
     )

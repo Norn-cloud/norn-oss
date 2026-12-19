@@ -166,7 +166,11 @@ impl<'ast> Visit<'ast> for Functions {
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         let syn::Type::Path(path) = item.self_ty.as_ref() else {
-            self.error = Some("verus_spec impl receiver must be a named type".to_owned());
+            let previous = self.obligations.len();
+            visit::visit_item_impl(self, item);
+            if self.obligations.len() != previous {
+                self.error = Some("verus_spec impl receiver must be a named type".to_owned());
+            }
             return;
         };
         let owner = path
@@ -248,6 +252,13 @@ mod tests {
             .into(),
         );
         assert!(registry.check(path, &source).is_ok());
+        let conversion =
+            "impl From<Marker> for &'static str { fn from(_: Marker) -> Self { STRING } }";
+        assert!(
+            registry
+                .check(path, &format!("{source} {conversion}"))
+                .is_ok()
+        );
         let stripped = source.replace(
             &format!("#[cfg_attr(verus_keep_ghost, verus_spec({spec}))]"),
             "",
@@ -259,6 +270,7 @@ mod tests {
             source.replace("verus_keep_ghost", "other_cfg"),
             format!("{source} {source}"),
             format!("mod other {{ {source} }}"),
+            format!("impl Extension for &'static str {{ {source} }}"),
         ] {
             assert!(registry.check(path, &changed).is_err());
         }

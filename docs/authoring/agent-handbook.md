@@ -1,11 +1,32 @@
 # Authoring handbook
 
-Check: `norn check --source <path> --org <org> --env <env> [--foundation]`.
-Compile with typed client: `norn compile <path> --org <org> --env <env> --client-out generated/norn.ts`.
+## The project is the unit of admission
+
+Start with the installed CLI and the nearest `norn.json`. Set `scope.orgId`, `scope.environmentId` and the relative `sources` directories. Choose the appropriate `foundation`, `basePacks` and `strictAnchoring` settings. Reuse an [editable pack](../../packs/README.md) before introducing a second definition of the same concept.
+
+- Run `norn check` to assemble the project. From an installed source pack, a matching parent lock selects the consuming application. An independent nested project keeps its own manifest. A confined workspace search stops at its boundary. Older versions require `norn check --source .` at its root and explicit source directories for installed packs. Use `norn check --source <path> --org <org> --env <env> --foundation` for a standalone source.
+- An explicit file, directory or artifact bundle keeps its own input selection. Inside a locked source pack the consuming project supplies the default scope, base packs, anchoring rules and layout checks. A selected pack directory still uses its own source list. Layout checks examine siblings, including hidden directories. `NORN-PROJECT-UI` identifies recognized independent frontends, JSX and framework imports or dependencies. `NORN-PROJECT-CI` identifies downstream workflow files. Findings include project-relative paths. The checker skips Git internals, installed dependencies, local Norn state and Cargo target directories bearing a cache signature. It ignores `node_modules` without opening it, refuses symlinks in traversed paths, and limits traversal and parsing.
+- This is a structural check of local files. Dynamic code can evade static detection. A remote cell that sees only compiled artifacts cannot attest to the repository layout. The host still enforces admission, scope and permissions.
+- Generate a client when needed with `norn compile . --client-out generated/norn.ts`. Check behavior with `norn test --source . <scenario-file-or-directory>`. For a live change, use the authorized cell plan, expected revision, signed readback and replay. A passing scenario covers only the cases it runs.
+- The app uses shared UI and authenticated bindings to read installed definitions and invoke actions. Change the installed definitions when the renderer already supports the interaction. If a capability is missing, isolate the shared runtime change and continue checking the model independently. No per-app frontend, login, build or CI is required.
+
+For a signed local example, see [purchase request approval](../../tools/norn-ts/examples/signed-project.ts).
+The disposable test issuer exercises the native runtime and typed transport.
+It cannot establish that a deployed tenant has the right session or permissions.
+
+## Install into an existing cell
+
+Use an authorized plan and apply against the same revision. A definition change can carry up to 8 MiB including the request envelope on a host and CLI with this support. Older versions can refuse at 1 MiB. Initial provisioning stays at 1 MiB. Action limits are independent. If the change is larger, select a smaller dependency-complete app or prepare separately admissible revisions. Do not truncate definitions.
+
+A durable cell retains its original foundation on restart. Passing a different `--base` does not replace it. Confirm the foundation is present before installing a dependent app. If a legacy cell lacks it, preserve the ledger and stop for an authorized migration. Never put trusted definitions in a tenant change or remove diagnostics to force an installation.
+
+A refused artifact set can block strict anchoring analysis. Resolve the original admission findings and check the whole project again. The absence of a completed anchoring report cannot establish that the graph is anchored.
 
 ## Relationship checks
 
 For projects using `relationshipReachability` in `norn.json`, pin release checks to a CLI build that enforces the policy. Older builds can silently ignore this key. Before upgrading or rolling back, check a negative fixture with an isolated object in a configured namespace. Require exit code 1 and the missing typed path diagnostic. Run the check on the whole project so all declared references are available.
+
+Creating a link can disclose the identity or existence of a record. The cell checks the lineage of the decision and both endpoints at commit, including marked identity fields. This also applies when the compiler infers a link from a pin. Permission to reveal a value does not authorize declassification of a relationship. Keep the markings intact. When a workflow only needs to compare private evidence, pin the authorized records and check the subject and scope without adding a public association. Test the actual commit and a denied read.
 
 ## Typed Core (`@norn/authoring/v2`)
 

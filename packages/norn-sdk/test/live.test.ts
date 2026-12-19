@@ -1,8 +1,7 @@
 import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { createHttpTransport, createNornClient, objectDecoder, objectIdOf } from "../../../tools/norn-ts/src/client/index.ts"
-import { liveSubscriptionIterable } from "@norn/sdk/live"
-
+import { liveSubscriptionIterable } from "@norn/sdk/legacy/live"
 import { harness } from "./live-fixtures.ts"
 
 test("generated object reads share the scoped live channel and clear stale values", async () => {
@@ -25,7 +24,6 @@ test("generated object reads share the scoped live channel and clear stale value
   assert.equal(read().status, "withheld")
   stop()
 })
-
 
 test("closing while the URL lookup is pending prevents a late socket", async () => {
   let resolveUrl!: (url: string) => void

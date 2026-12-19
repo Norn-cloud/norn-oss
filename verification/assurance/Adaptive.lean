@@ -50,7 +50,7 @@ theorem adaptive_implementation_replacement
       cases chosen : client observations with
       | none =>
           simp only [runAdaptive, chosen]
-          exact ⟨rfl, rfl, related⟩
+          exact ⟨True.intro, True.intro, related⟩
       | some input =>
           simp only [AdaptiveLegal, chosen] at legal
           obtain ⟨accepted, future_legal⟩ := legal
@@ -59,6 +59,6 @@ theorem adaptive_implementation_replacement
             ih (run s input).1 (api.step a input).1
               (observations ++ [(api.step a input).2]) next_related future_legal
           simp only [runAdaptive, chosen, same_output, same_outputs, same_halt]
-          exact ⟨rfl, rfl, final_related⟩
+          exact ⟨True.intro, True.intro, final_related⟩
 
 end Norn.Assurance

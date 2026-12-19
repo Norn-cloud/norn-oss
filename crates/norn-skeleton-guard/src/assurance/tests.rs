@@ -99,6 +99,41 @@ fn both_directions_of_the_surface_contract_are_required() -> Result<(), String> 
 }
 
 #[test]
+fn only_current_generated_operations_enter_feature_contracts() -> Result<(), String> {
+    let spec = Contracts::parse(SPEC)?;
+    let promised: std::collections::BTreeSet<_> = spec
+        .features
+        .values()
+        .flat_map(|f| f.entries.iter())
+        .filter_map(|s| s.strip_prefix("sdk "))
+        .collect();
+    let (active, _) = surfaces::api(include_str!(
+        "../../../../sdks/openapi/norn-api.openapi.json"
+    ))?;
+    let (archived, _) = surfaces::api(include_str!(
+        "../../../../sdks/openapi/norn-api.legacy.openapi.json"
+    ))?;
+    assert_eq!(
+        active,
+        surfaces::client(include_str!(
+            "../../../../packages/norn-sdk/src/generated/norn-api.ts"
+        ))?
+    );
+    assert_eq!(
+        archived,
+        surfaces::client(include_str!(
+            "../../../../packages/norn-sdk/src/legacy/generated/norn-api.ts"
+        ))?
+    );
+    let generated: std::collections::BTreeSet<_> = active.values().map(String::as_str).collect();
+    assert_eq!(promised, generated);
+    assert!(promised.contains("query_decision"));
+    assert!(archived.values().any(|id| id == "call_action"));
+    assert!(!promised.contains("call_action"));
+    Ok(())
+}
+
+#[test]
 fn changed_client_method_or_operation_is_visible() -> Result<(), String> {
     let spec =
         r#"{"paths":{"/feature":{"post":{"operationId":"apply"},"x-norn-commits":["post"]}}}"#;

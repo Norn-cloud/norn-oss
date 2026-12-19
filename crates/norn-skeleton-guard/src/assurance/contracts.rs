@@ -329,6 +329,19 @@ impl Contracts {
                 ));
             }
         }
+        if let Some(raw) = base_blob(root, commit, surfaces::LEGACY_API)? {
+            let (old, writes) = surfaces::api(&raw)
+                .map_err(|e| e.replace(surfaces::OPENAPI, surfaces::LEGACY_API))?;
+            if inventory.legacy_client != old || inventory.legacy_committing_operations != writes {
+                findings.push(violation(
+                    "legacy-client-drift",
+                    format!(
+                        "{}: archived operations or commit semantics changed",
+                        surfaces::LEGACY_API
+                    ),
+                ));
+            }
+        }
         effects::compare(root, commit, graph, self, findings)?;
         Ok(commit.to_owned())
     }

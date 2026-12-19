@@ -1,13 +1,7 @@
 import { E, Norn, T } from "@norn/authoring/v2"
+import { presetId, studio } from "./preset.norn.ts"
 
-const domain = Norn.domain({
-  namespace: "studio",
-  version: "1.0.0",
-  scope: ["org", "environment"],
-  access: "studio.panels_author",
-})
-
-export const panelDesigner = Norn.access(domain, { id: "panels_author", roles: ["designer"] })
+export const panelDesigner = Norn.access(studio, { id: "panels_author", roles: ["designer"] })
 
 const Option = T.record({
   id: T.enum(["light", "dark", "system", "auto", "sky", "iris", "mint", "honey", "en", "ar"]),
@@ -20,10 +14,14 @@ const Group = T.record({
   options: T.list(Option, { maxLen: 5 }),
 })
 
-export const Panels = Norn.object(domain, {
+export const Panels = Norn.object(studio, {
   name: "Panels",
-  implements: ["studio.PanelsRevision"],
+  implements: ["canon.Catalog"],
+  unique: [["id"]],
   properties: {
+    id: presetId,
+    code: T.text({ maxBytes: 40 }),
+    label: T.text({ maxBytes: 256 }),
     groups: T.list(Group, { maxLen: 3 }),
   },
   invariants: {
@@ -51,9 +49,13 @@ export const Panels = Norn.object(domain, {
   },
 })
 
-export const configurePanels = Norn.action(domain, {
+export const configurePanels = Norn.action(studio, {
+  access: "studio.panels_author",
   id: "configure_panels",
   produces: { change: Panels },
-  input: { groups: Panels.properties.groups },
-  decide: ctx => ({ write: { change: { groups: ctx.input.groups } } }),
+  input: { id: Panels.properties.id, groups: Panels.properties.groups },
+  decide: ctx => ({ write: { change: {
+    id: ctx.input.id, code: "panels", label: "Panel controls",
+    groups: ctx.input.groups,
+  } } }),
 })

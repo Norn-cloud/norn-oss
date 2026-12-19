@@ -146,6 +146,39 @@ def check_locality(contracts, interfaces, features):
         require(edited(weakened, True) == (endpoints, adjacent, dependent), f"{module}: missed public change")
 
 
+def check_clients(surfaces):
+    def operations(filename):
+        paths = read(ROOT / "sdks/openapi" / filename)["paths"]
+        operations, commits = {}, set()
+        for path, methods in paths.items():
+            for method, operation in methods.items():
+                if method in {"parameters", "description", "servers", "summary", "x-norn-commits"}:
+                    continue
+                route = method.upper() + " " + path
+                require(route not in operations and operation["operationId"] not in operations.values(),
+                        f"duplicate operation at {route}")
+                operations[route] = operation["operationId"]
+            commits.update(method.upper() + " " + path for method in methods["x-norn-commits"])
+        require(operations and commits <= operations.keys(), f"invalid client effect inventory in {filename}")
+        return operations, sorted(commits)
+
+    current, writes = operations("norn-api.openapi.json")
+    archived, retired_writes = operations("norn-api.legacy.openapi.json")
+    require(current == surfaces["client"] and writes == surfaces["committing_operations"]
+            and archived == surfaces["legacy_client"] and retired_writes == surfaces["legacy_committing_operations"],
+            "stale or crossed current and archived clients")
+    entries = {entry: path for entry, path in surfaces["entries"].items() if entry.startswith("sdk ")}
+    require(entries == {"sdk " + name: "packages/norn-sdk/src/generated/norn-api.ts" for name in current.values()},
+            "active SDK coverage differs from the current generated operations")
+    shared = current.items() & archived.items()
+    return {
+        "evidence": "structural", "behavior": "unknown",
+        "current": len(current), "archived": len(archived), "shared_route_and_operation": len(shared),
+        "current_only": sorted(name for _, name in current.items() - shared),
+        "archived_only": sorted(name for _, name in archived.items() - shared),
+    }
+
+
 def check_journeys(engine):
     contracts = impact.normalized(tomllib.loads((ROOT / impact.SPEC).read_text()))
     require(contracts == engine["review"]["contracts"], "review does not match the declared contract")
@@ -342,6 +375,9 @@ def combine(folder, revision, base, expected):
     policy = read(POLICY)
     require(policy == engine["review"]["policy"], "policy differs across tools")
     layers, interfaces = check_journeys(engine)
+    surfaces = engine["review"]["surfaces"]
+    clients = check_clients(surfaces)
+    reject(lambda: check_clients({**surfaces, "client": surfaces["legacy_client"]}), "archived client promotion")
     network = check_network(engine["review"], layers, interfaces)
     contracts = engine["review"]["contracts"]
     impact.check_impact(network, contracts, interfaces, base)
@@ -410,7 +446,7 @@ def combine(folder, revision, base, expected):
         "proof_minimum": policy["minimum"], "claims": claims, "units": units,
         "domain_impact": network["impact"],
         "feature_evidence_sha256": network["feature_evidence_sha256"],
-        "model_modules": lean["modules"],
+        "model_modules": lean["modules"], "generated_clients": clients,
         "negative_model_theorems": {name: row["counterexample"] for name, row in lean["required_laws"].items()},
         "checked_contract_composition": controls["handoffs"],
         "declared_lifecycle": {

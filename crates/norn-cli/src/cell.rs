@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const MAX_BODY: usize = 1 << 20;
-const MAX_FILE: u64 = 1 << 20;
 
 #[derive(Debug, Args)]
 pub(super) struct CellArgs {
@@ -110,7 +109,13 @@ enum CellCommand {
 pub(super) type Artifact = Box<serde_json::value::RawValue>;
 
 fn artifacts(paths: &[PathBuf]) -> Result<Vec<Artifact>, String> {
-    let mut budget = MAX_FILE;
+    let limit = u64::try_from(norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES)
+        .map_err(|err| err.to_string())?;
+    artifacts_with_limit(paths, limit)
+}
+
+fn artifacts_with_limit(paths: &[PathBuf], limit: u64) -> Result<Vec<Artifact>, String> {
+    let mut budget = limit;
     let mut read = Vec::new();
     for path in paths {
         read_path(path, &mut budget, &mut read)?;
@@ -443,7 +448,7 @@ fn artifact(path: &Path, file: std::fs::File, budget: &mut u64) -> Result<Artifa
     let used = u64::try_from(text.len()).map_err(|e| format!("{shown}: {e}"))?;
     *budget = budget
         .checked_sub(used)
-        .ok_or_else(|| format!("{shown}: the pack exceeds the cell's 1 MiB bound"))?;
+        .ok_or_else(|| format!("{shown}: the pack exceeds its definition-change size bound"))?;
     serde_json::value::RawValue::from_string(text).map_err(|e| format!("{shown}: not JSON: {e}"))
 }
 
@@ -727,8 +732,8 @@ fn body(artifacts: &[Artifact], expected_version: Option<u64>) -> Result<String,
         Some(version) => format!(r#"{{"artifacts":{artifacts},"expectedVersion":{version}}}"#),
         None => format!(r#"{{"artifacts":{artifacts}}}"#),
     };
-    if body.len() > MAX_BODY {
-        return Err("the pack exceeds the cell's 1 MiB bound".into());
+    if body.len() > norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES {
+        return Err("the pack exceeds the cell's 8 MiB definitions-change bound".into());
     }
     Ok(body)
 }
@@ -749,6 +754,26 @@ fn load_pack(
     }
 }
 
+fn post_plan(
+    client: &Client,
+    pack: Vec<Artifact>,
+    source: bool,
+) -> Result<(u16, Value, Vec<Artifact>), String> {
+    let (status, plan) = client.post(norn_api::cell_definitions::PLAN_PATH, &body(&pack, None)?)?;
+    if source
+        && (400..500).contains(&status)
+        && let Some(retried_pack) =
+            crate::cell_source::remove_remote_shadowed_source_stubs(&pack, &plan)
+    {
+        let (status, plan) = client.post(
+            norn_api::cell_definitions::PLAN_PATH,
+            &body(&retried_pack, None)?,
+        )?;
+        return Ok((status, plan, retried_pack));
+    }
+    Ok((status, plan, pack))
+}
+
 pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
     match &args.command {
         CellCommand::Plan(target) => {
@@ -756,8 +781,7 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
             let pack = load_pack(target, &resolved)?;
             let client = Client::new(&resolved)?;
             let _stage = crate::cache::stage("hosted_plan");
-            let (status, plan) =
-                client.post(norn_api::cell_definitions::PLAN_PATH, &body(&pack, None)?)?;
+            let (status, plan, _) = post_plan(&client, pack, target.source_input.source.is_some())?;
             Ok(answer(target.json, status, &plan, plan_summary))
         }
         CellCommand::Apply {
@@ -768,20 +792,25 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
             let pack = load_pack(target, &resolved)?;
             let client = Client::new(&resolved)?;
             let mut shown = String::new();
-            let expected = if let Some(version) = expected_version {
-                *version
+            let source = target.source_input.source.is_some();
+            let (pack, expected) = if let (false, Some(version)) = (source, expected_version) {
+                (pack, *version)
             } else {
-                let (status, plan) =
-                    client.post(norn_api::cell_definitions::PLAN_PATH, &body(&pack, None)?)?;
+                let (status, plan, pack) = post_plan(&client, pack, source)?;
                 let (text, accepted) = answer(target.json, status, &plan, plan_summary);
                 if !accepted {
                     return Ok((text, false));
                 }
-                shown.push_str(&text);
-                shown.push('\n');
-                plan.get("baseVersion")
-                    .and_then(Value::as_u64)
-                    .ok_or("the plan names no base revision")?
+                let expected = if let Some(version) = expected_version {
+                    *version
+                } else {
+                    shown.push_str(&text);
+                    shown.push('\n');
+                    plan.get("baseVersion")
+                        .and_then(Value::as_u64)
+                        .ok_or("the plan names no base revision")?
+                };
+                (pack, expected)
             };
             let (status, applied) = client.post(
                 norn_api::cell_definitions::APPLY_PATH,
@@ -853,6 +882,32 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn definition_change_pack_accepts_four_megabytes_and_refuses_over_eight()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = scratch("definition-change-bound")?;
+        let pack = root.join("pack");
+        std::fs::create_dir(&pack)?;
+        let payload = format!(
+            r#"{{"artifactId":"demo.entity","padding":"{}"}}"#,
+            "x".repeat(4_200_000)
+        );
+        std::fs::write(pack.join("demo.json"), &payload)?;
+        let artifacts = artifacts(std::slice::from_ref(&pack))?;
+        let encoded = body(&artifacts, None)?;
+        assert!(encoded.len() > MAX_BODY);
+        assert!(encoded.len() <= norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES);
+
+        let oversized = serde_json::value::RawValue::from_string(format!(
+            r#"{{"artifactId":"demo.entity","padding":"{}"}}"#,
+            "x".repeat(norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES)
+        ))?;
+        assert!(body(&[oversized], None).is_err());
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn linked_or_oversized_packs_are_refused_not_followed() {
         crate::test_support::assert_hegel(6, |tc| {
             let pad = tc.draw(
@@ -886,7 +941,7 @@ mod tests {
                 (slash(&file), "not a directory"),
                 (file.join("."), "not a directory"),
             ] {
-                let refused = artifacts(std::slice::from_ref(&path))
+                let refused = artifacts_with_limit(std::slice::from_ref(&path), 1 << 20)
                     .err()
                     .ok_or_else(|| format!("read {}", path.display()))?;
                 assert!(needles.split('|').all(|n| refused.contains(n)), "{refused}");

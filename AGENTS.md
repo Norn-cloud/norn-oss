@@ -5,7 +5,16 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [QUICK_START.md](QUICK_START.m
 Use [DESIGN.md](DESIGN.md) for UI boundaries, the [authoring handbook](docs/authoring/agent-handbook.md) for recipes, and [norn-authoring](crates/norn-authoring/README.md) for `@norn/authoring/v2` rules.
 
 - Compile `@norn/authoring/v2` (typed Core / `RuleIR v3` / `ActionContract v2` / `EntityIR v2`) or Rust definitions to canonical JSON IR via `norn compile` / `norn check --source`. Change the source and regenerate IR, OpenAPI and SDK outputs (`--client-out` or `norn-ts codegen --ts`); never edit generated artifacts directly.
-- Downstream `norn.json` apps verify locally or in-browser (`norn check --source`, `norn test [--explore]`, `norn explain`, `norn mcp [--explore]`). Use `--foundation` (or `--base`) for base packs and `norn add` / `norn pack diff|update` for locked upstream packs. Never scaffold CI workflows in downstream templates.
+
+## Building an app
+
+- Follow the [Norn authoring skill](.agents/skills/norn-authoring/SKILL.md). Find a reusable pack and copy the editable source with `norn add`. Keep the lock and review updates with `norn pack diff`. Declare the smallest typed change that delivers the workflow.
+- Start with the installed CLI and the existing signed-in runtime. From the project root run `norn check` (or `norn check --source .` on older versions), then `norn test --source . <scenarios>`. Use declared bases, `--foundation` or `--base`. Downstream apps, their authored UI and SDK consumers have zero CI. Never scaffold a workflow or require a native engine build to change a domain.
+- Use typed declarations, the common shell, admitted views and real scoped actions. Raw Exact contracts and Forma themes belong to shared renderer maintainers. Keep business logic in the model. A missing runtime binding is a shared capability gap. Keep it visible and use the working signed-in path. Do not build parallel React, HTML or login screens, hardcode records or broaden grants.
+- Exercise the assembled result with an allowed actor and an unauthorized one. Check the persisted result, duplicate replay and workspace boundary. Record which properties each proof actually covers.
+
+## Changing the engine
+
 - Use `RUSTUP_TOOLCHAIN=1.100.0`. After dependency changes run `bun scripts/ci/moon-crates.ts`. `norn-gate registry boundaries` lists each crate's allowed dependencies.
 - Before pushing run `norn-gate check` (guards, locks, name-gate, Verus, Spock, cargo; pass `--no-proofs` or `--no-cargo` to opt out). Keep guards intact and restrict ambient environment reads to `norn-gate registry laws`.
 - PR CI runs Verus proofs, Spock specs, and fast deterministic checks; nightly/release runs `insta` snapshots, Hegel PBT, and VOPR/DPOR/model simulation. Report checked proofs, exhaustive finite checks, structural checks, runtime enforcement, samples and unknowns separately.

@@ -92,7 +92,7 @@ gap = "Index, incremental maintenance, top-k, aggregate and mirror observations 
 [layers.delivery]
 requires = ["authority"]
 laws = ["protocol-fidelity", "complete-mediation", "scoped-discovery", "reconnect", "response-redaction", "diagnostic-redaction", "client-correspondence"]
-sources = ["crates/norn-cell-rivet/src/router.rs", "crates/norn-cell-rivet/src/actor.rs", "crates/norn-api/src/route_table.rs", "crates/norn-api/src/http_server.rs", "crates/norn-api/src/mcp.rs", "crates/norn-cli/src/main.rs", "crates/norn-cli/src/mcp.rs", "crates/norn-cli/src/local/serve_live.rs", "packages/norn-sdk/src/client.ts", "packages/norn-sdk/src/live.ts", "packages/norn-sdk/src/generated/norn-api.ts", "sdks/python/prepare.py"]
+sources = ["crates/norn-cell-rivet/src/router.rs", "crates/norn-cell-rivet/src/actor.rs", "crates/norn-api/src/route_table.rs", "crates/norn-api/src/http_server.rs", "crates/norn-api/src/mcp.rs", "crates/norn-cli/src/main.rs", "crates/norn-cli/src/mcp.rs", "crates/norn-cli/src/local/serve_live.rs", "packages/norn-sdk/src/index.ts", "tools/norn-ts/src/client/index.ts", "tools/norn-ts/src/client/http.ts", "packages/norn-sdk/src/client.ts", "packages/norn-sdk/src/live.ts", "packages/norn-sdk/src/generated/norn-api.ts", "sdks/openapi/norn-api.openapi.json", "sdks/python/prepare.py"]
 units = []
 gap = "Tenant environment selection, handler dispatch, dynamic MCP tools, generated clients, wire codecs, logs and post-revocation subscriptions"
 
@@ -413,65 +413,38 @@ profiles = ["browser"]
 layers = ["ui", "delivery", "authority", "derived", "external"]
 entries = ["screen apps/studio/exact/cash-desk", "screen apps/studio/exact/collections", "screen apps/studio/exact/receivables"]
 
-[features.client-action]
-role = "Scoped SDK caller invoking an action"
-when = "The action, credential, inputs, and requested decision are valid for the current revision"
-success = "Return the documented action result, receipt, or refusal for the authorized request"
-forbid = "Duplicate effects, stale authority, or converting a refusal into success"
-profiles = ["cell", "hosted"]
-layers = ["delivery", "authority", "commit", "external"]
-entries = ["sdk list_actions", "sdk call_action", "sdk list_decisions", "sdk decide", "sdk requested_decisions"]
-
 [features.client-definition]
 role = "Scoped SDK definition administrator or catalog reader"
 when = "The definition revision, tenant scope, and requested lifecycle transition are compatible"
-success = "Read, plan, stage, admit, install, or retire the requested definition set"
+success = "Provision a cell, read its definition catalog, plan a change or apply the admitted plan"
 forbid = "Publishing a partial revision or crossing tenant scope"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "durable", "evolution"]
-entries = ["sdk apply_cell_definitions", "sdk plan_cell_definitions", "sdk provision_cell", "sdk get_definitions_catalog", "sdk get_definition", "sdk retire_definition", "sdk admit_definition", "sdk install_definition", "sdk list_definitions", "sdk begin_definition_stage", "sdk get_definition_stage", "sdk put_definition_stage_part", "sdk abort_definition_stage", "sdk admit_definition_stage", "sdk install_definition_stage"]
+entries = ["sdk apply_cell_definitions", "sdk plan_cell_definitions", "sdk provision_cell", "sdk get_definitions_catalog"]
 
 [features.client-object]
 role = "Scoped SDK object reader or administrator"
 when = "The object scope, cursor, revision, and current disclosure evidence are valid"
-success = "Return the requested projection, history, lineage, inbox, or authorized reveal"
+success = "Return the allowed labels, authorized object projection or explicitly permitted reveal"
 forbid = "Stale authority, hidden fields or rows, or cross-tenant disclosure"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "authority", "durable", "derived", "external"]
-entries = ["sdk resolve_entities", "sdk guard_restore", "sdk guard_prompt", "sdk get_inbox", "sdk get_labels_catalog", "sdk query_objects", "sdk get_object", "sdk get_object_findings", "sdk get_object_history", "sdk get_object_lineage", "sdk get_object_links", "sdk reveal_object_property", "sdk export_objects", "sdk get_object_facets", "sdk get_object_profile", "sdk get_quarantined_objects"]
+entries = ["sdk get_labels_catalog", "sdk query_objects", "sdk get_object", "sdk reveal_object_property"]
 
 [features.client-workflow]
-role = "Scoped SDK integration or workflow client"
-when = "The external data, workflow, and caller bindings are valid"
-success = "Return the requested transformation, message, or governed workflow result with its lineage"
-forbid = "Claiming uncommitted external effects or hiding provider and reconciliation failures"
+role = "Scoped SDK tool caller"
+when = "A valid message names a permitted tool in the current cell"
+success = "Dispatch the scoped tool call and return its actual result or refusal"
+forbid = "Claiming uncommitted effects or invoking tools outside the caller's grants"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "external", "simulation"]
-entries = ["sdk dataset_lineage", "sdk export_iceberg", "sdk import_iceberg", "sdk load_dataset", "sdk run_intelligence_compiler", "sdk post_message", "sdk discover_conservation"]
+entries = ["sdk post_message"]
 
 [features.client-analytics]
-role = "Scoped SDK analytics or reporting reader"
-when = "The requested measure, query, and authorized data scope are valid"
-success = "Return a bounded answer, trace, metric, profile, or optimization result with applicable evidence"
+role = "Scoped SDK view or decision reader"
+when = "The requested view, query, and authorized data scope are valid"
+success = "Return the bounded view or the requested decision at the authorized revision"
 forbid = "Summing unsupported quantities, exposing hidden rows, or presenting a candidate as a committed optimum"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "authority", "execution", "simulation"]
-entries = ["sdk get_answer", "sdk get_numeric_trace", "sdk question_catalog", "sdk compose_questions", "sdk evaluate_question", "sdk list_metrics", "sdk trace_ad_hoc", "sdk run_optimization", "sdk get_checkpoint", "sdk get_consistency", "sdk get_inclusion", "sdk query_view"]
-
-[features.client-scenario]
-role = "Scoped SDK scenario author or reviewer"
-when = "The scenario is bound to an authorized base, revision, and action set"
-success = "Preview, compare, propose, or discard an isolated scenario and its lineage"
-forbid = "Cross-branch writes, committing provisional state, or skipping live authorization at proposal time"
-profiles = ["cell", "hosted"]
-layers = ["delivery", "derived", "external", "simulation", "authority"]
-entries = ["sdk start_run", "sdk get_run", "sdk list_scenarios", "sdk get_scenario", "sdk scenario_action_catalog", "sdk scenario_action", "sdk scenario_objects", "sdk scenario_object", "sdk scenario_answer", "sdk diff_scenario", "sdk discard_scenario", "sdk propose_scenario", "sdk fork_scenario", "sdk run_science_op"]
-
-[features.client-transform]
-role = "Scoped SDK transform operator"
-when = "The source manifest, transform revision, and current grants are compatible"
-success = "Plan, inspect, compile, or refresh a transform with pinned row lineage"
-forbid = "Refreshing from hidden or stale source rows"
-profiles = ["cell", "hosted"]
-layers = ["delivery", "derived", "durable", "evolution"]
-entries = ["sdk get_transform_plan", "sdk get_transform_rows", "sdk get_transform_row_lineage", "sdk refresh_transform", "sdk compile_transform"]
+entries = ["sdk query_view", "sdk query_decision"]

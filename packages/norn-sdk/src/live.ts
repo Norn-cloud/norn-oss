@@ -1,5 +1,5 @@
 import { Effect, Option, Result, Schema } from "effect"
-import type { components } from "./generated/norn-api.ts"
+import type { components } from "./legacy/generated/norn-api.ts"
 import { routeRefusalOf, type Refusal } from "./client.ts"
 import { parseExactJson, type ExactJson } from "./exact-json.ts"
 

@@ -235,6 +235,7 @@ fn open_edges(review: &Review) -> Vec<String> {
     open.extend([
         "Rust syntax inventory excludes opaque macro expansions, indirect dispatch and foreign code",
         "Source profiles need correspondence to the linked binaries, build flags and deployed configuration",
+        "Archived SDK operations and legacy transports require separate behavioral and release evidence",
         "Base coverage for existing effect sites is unknown until checked mediation",
         "Conditional Lean theorems require executable correspondence for each journey",
     ].map(str::to_owned));
@@ -490,10 +491,11 @@ impl Report<'_> {
         )?;
         writeln!(
             out,
-            "Structural inventory: {} entries, {} client operations, {} feature contracts",
+            "Inventory covers {} entries, {} current client operations, {} feature contracts and {} archived client operations",
             self.review.surfaces.entries.len(),
             self.review.surfaces.client.len(),
-            self.review.contracts.features.len()
+            self.review.contracts.features.len(),
+            self.review.surfaces.legacy_client.len()
         )?;
         writeln!(
             out,

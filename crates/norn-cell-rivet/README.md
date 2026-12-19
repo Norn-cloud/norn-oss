@@ -19,7 +19,14 @@ compaction require admin or owner. Search checks each live document against
 the main world's cell projection before scoring. A stale, masked, withheld or
 mismatched row contributes no hits.
 
-Git requires a readable, unarchived `code.Repository` and the admitted
+Git hosting is disabled by default. Set
+`NORN_GIT_HOSTING_ENABLED=true` to register the repository actor, admit Git
+routes and install the governance bridge. The runner requires an HTTPS
+engine endpoint, a persistent lake directory and JWT authorization for this
+mode. It accepts only `true` and `false`. When disabled,
+`/git/*` returns the same 404 for signed-in and anonymous callers.
+
+When enabled, Git requires a readable, unarchived `code.Repository` and the admitted
 `norn-code` pack. Pushes require member, admin or owner. Supply one binding
 per updated ref with Git's `http.extraHeader` option, for example
 

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -130,6 +130,66 @@ pub(crate) fn compile_source_artifacts(
         ));
     }
     Ok(raw_artifacts)
+}
+
+pub(crate) fn remove_remote_shadowed_source_stubs(
+    artifacts: &[Artifact],
+    refusal: &Value,
+) -> Option<Vec<Artifact>> {
+    if refusal.get("code")?.as_str()? != "defs.refused" {
+        return None;
+    }
+    let diagnostics = refusal.get("diagnostics")?.as_array()?;
+    if diagnostics.is_empty() {
+        return None;
+    }
+    let mut shadowed = BTreeSet::new();
+    for diagnostic in diagnostics {
+        let severity = diagnostic.get("severity")?.as_str()?;
+        if severity == "warning" || severity == "info" {
+            continue;
+        }
+        if severity != "error"
+            || diagnostic.get("code")?.as_str()? != "interface.validation.shadows_base"
+        {
+            return None;
+        }
+        let pointer = diagnostic.pointer("/span/pointer")?.as_str()?;
+        let tail = pointer.strip_prefix("/artifacts/")?;
+        let (index, path) = tail.split_once('/')?;
+        if path != "payload/interface/name" {
+            return None;
+        }
+        let index = index.parse::<usize>().ok()?;
+        let artifact = artifacts.get(index)?;
+        let value: Value = serde_json::from_str(artifact.get()).ok()?;
+        if value.get("kind")?.as_str()? != "entity"
+            || !value
+                .get("payload")?
+                .get("extensions")?
+                .get(norn_authoring::v2::EXTENSION_KEY)?
+                .get("synthesizedStub")?
+                .as_bool()?
+            || value
+                .pointer("/payload/interface/name")?
+                .as_str()?
+                .is_empty()
+        {
+            return None;
+        }
+        shadowed.insert(index);
+    }
+    if shadowed.is_empty() {
+        return None;
+    }
+    Some(
+        artifacts
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !shadowed.contains(index))
+            .map(|(_, artifact)| artifact.clone())
+            .collect(),
+    )
 }
 
 fn pick_non_empty(primary: Option<&str>, fallback: Option<&str>) -> Option<String> {
@@ -429,5 +489,66 @@ mod tests {
             }
             Ok(())
         });
+    }
+
+    #[test]
+    fn remote_shadow_refusal_removes_only_the_named_synthesized_stub()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::remove_remote_shadowed_source_stubs;
+
+        let mut stub = json!({
+            "artifactId": "source.Synced.entity",
+            "kind": "entity",
+            "payload": {
+                "interface": {"name": "source.Synced"},
+                "extensions": {}
+            }
+        });
+        stub["payload"]["extensions"][norn_authoring::v2::EXTENSION_KEY] =
+            json!({"synthesizedStub": true});
+        let tenant = json!({"artifactId": "code.Repository.entity", "kind": "entity"});
+        let artifacts = vec![
+            serde_json::value::to_raw_value(&stub)?,
+            serde_json::value::to_raw_value(&tenant)?,
+        ];
+        let refusal = json!({
+            "code": "defs.refused",
+            "diagnostics": [{
+                "code": "interface.validation.shadows_base",
+                "severity": "error",
+                "span": {"pointer": "/artifacts/0/payload/interface/name"}
+            }, {
+                "code": "v2.mc.deadlock",
+                "severity": "warning",
+                "span": {"pointer": "/artifacts/1/payload/extensions/norn.v2~11.0.0/object"}
+            }]
+        });
+        let filtered = remove_remote_shadowed_source_stubs(&artifacts, &refusal)
+            .ok_or("the server identifies the synthesized interface stub")?;
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(filtered[0].get())?["artifactId"],
+            "code.Repository.entity"
+        );
+
+        let real = vec![serde_json::value::to_raw_value(&json!({
+            "artifactId": "source.Synced.entity",
+            "kind": "entity",
+            "payload": {"interface": {"name": "source.Synced"}}
+        }))?];
+        assert!(remove_remote_shadowed_source_stubs(&real, &refusal).is_none());
+
+        let mixed = json!({
+            "code": "defs.refused",
+            "diagnostics": [
+                refusal["diagnostics"][0].clone(),
+                {"code": "object_type.validation.invalid", "severity": "error"}
+            ]
+        });
+        assert!(
+            remove_remote_shadowed_source_stubs(&[serde_json::value::to_raw_value(&stub)?], &mixed)
+                .is_none()
+        );
+        Ok(())
     }
 }

@@ -123,6 +123,7 @@ commit = [
 "crates/norn-projections/src" = "derived"
 "crates/norn-ui-checker/src" = "ui"
 "tools/norn-ts/src" = "source"
+"tools/norn-ts/src/client" = "delivery"
 "apps/studio/exact" = "ui"
 "apps/studio/scripts" = "ui"
 "apps/studio/src" = "ui"
@@ -147,6 +148,9 @@ commit = [
 "registry/packs/sources/artifacts" = "source"
 "registry/packs/time/artifacts" = "source"
 "registry/privacy/artifacts/privacy.markings.entity.json" = "source"
+"sdks/openapi/norn-api.openapi.json" = "delivery"
+"sdks/openapi/norn-api.legacy.openapi.json" = "evolution"
+"packages/norn-sdk/src/legacy" = "evolution"
 "sdks/python" = "delivery"
 
 [links."source->checker"]

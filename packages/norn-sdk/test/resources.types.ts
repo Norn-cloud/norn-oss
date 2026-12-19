@@ -1,6 +1,6 @@
-import { createNornClient, scenarios, type ExactDocument } from "@norn/sdk"
-import { createEffectNornClient } from "@norn/sdk/effect"
-import type { components, paths, Schemas } from "@norn/sdk/schema"
+import { createNornClient, scenarios, type ExactDocument } from "@norn/sdk/legacy"
+import { createEffectNornClient } from "@norn/sdk/legacy/effect"
+import type { components, paths, Schemas } from "@norn/sdk/legacy/schema"
 import * as Effect from "effect/Effect"
 import type { ActionMap, NornDefinitions } from "../../../tools/norn-ts/fixtures/codegen/tracking.d.ts"
 

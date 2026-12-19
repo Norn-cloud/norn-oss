@@ -4,6 +4,8 @@
   "sources": [
     "exact"
   ],
+  "foundation": true,
+  "strictAnchoring": true,
   "scope": {
     "orgId": "org_demo",
     "environmentId": "env_test"

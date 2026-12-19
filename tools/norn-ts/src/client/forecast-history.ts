@@ -320,8 +320,10 @@ export class ForecastHistory {
   readonly scope: ForecastHistoryScope
   private readonly encryptionKey: CryptoKey
   private readonly namespace: Promise<string>
+  private readonly backend: ForecastHistoryBackend
 
-  constructor(identity: ForecastHistoryIdentity, private readonly backend: ForecastHistoryBackend) {
+  constructor(identity: ForecastHistoryIdentity, backend: ForecastHistoryBackend) {
+    this.backend = backend
     invariant(identity.encryptionKey.algorithm.name === "AES-GCM" && identity.encryptionKey.usages.includes("encrypt") &&
       identity.encryptionKey.usages.includes("decrypt"), "forecast history requires a caller-held AES-GCM key")
     this.scope = Object.freeze({

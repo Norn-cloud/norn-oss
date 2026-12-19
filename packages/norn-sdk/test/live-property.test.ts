@@ -2,7 +2,7 @@ import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { Arbitrary, between, checkProperty, literals, matching, oneOf } from "../../../tools/norn-ts/test/property.ts"
-import { type LiveRefusal } from "@norn/sdk/live"
+import { type LiveRefusal } from "@norn/sdk/legacy/live"
 import { harness } from "./live-fixtures.ts"
 
 test("the encoded frame limit isolates oversize subscriptions from healthy ones", () => Effect.runPromise(checkProperty(

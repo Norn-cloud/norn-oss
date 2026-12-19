@@ -83,11 +83,7 @@ pub(crate) struct CheckScopeArgs {
 #[derive(Debug, Args, Default)]
 pub(crate) struct CheckSourceArgs {
     #[doc = " `TypeScript` (`.ts`, `.tsx`) authoring file or directory to compile and check in-process."]
-    #[arg(
-        long,
-        conflicts_with = "artifacts",
-        required_unless_present = "artifacts"
-    )]
+    #[arg(long, conflicts_with = "artifacts")]
     pub(crate) source: Option<PathBuf>,
     #[doc = " Promote `NORN-AUTHORING-UNSAFE-ZEN` warnings to hard errors when compiling `--source`."]
     #[arg(long, requires = "source")]
@@ -100,7 +96,7 @@ pub(crate) struct CheckSourceArgs {
 #[derive(Debug, Args, Default)]
 pub(crate) struct CheckArtifactArgs {
     #[doc = " JSON artifact array file, or a directory of `*.json` artifact envelopes (recursive, bounded, symlink-free)."]
-    #[arg(long, conflicts_with = "source", required_unless_present = "source")]
+    #[arg(long, conflicts_with = "source")]
     pub(crate) artifacts: Option<PathBuf>,
     #[doc = " Checker context JSON (registry, base and tenant layers); optional when `--org`/`--env` or `norn.json` scope is known."]
     #[arg(long)]
@@ -174,7 +170,7 @@ pub(crate) enum Command {
     },
     #[doc = " Check a JSON artifact array or native authoring source using the shared checker and resource limits."]
     #[command(
-        long_about = "Check typed TypeScript (--source) or compiled JSON (--artifacts) without installing it. Set --org and --env together or use norn.json scope. Compiled artifacts also accept --context. Add --foundation or --base for dependencies. Use --format compact for concise JSON or --json for the full report."
+        long_about = "Check all sources in the nearest norn.json project, a specific TypeScript target (--source) or compiled JSON (--artifacts) without installing it. Project layout checks also apply to explicit targets. Set --org and --env together or use norn.json scope. Compiled artifacts also accept --context. Add --foundation or --base for dependencies. Use --format compact for concise JSON or --json for the full report."
     )]
     Check(CheckArgs),
     #[doc = " Print generated core IR and checker `OpenAPI` components."]
@@ -225,39 +221,13 @@ fn run_check_args_with_boundary(
         args.artifact_input.foundation.foundation,
         &args.artifact_input.base,
     );
-    if let Some(source_path) = &args.source_input.source {
-        if args.artifact_input.artifacts.is_some() {
+    if let Some(artifacts_path) = &args.artifact_input.artifacts {
+        if args.source_input.source.is_some() {
             return authoring::CommandOutput::usage_or_io_error(
                 "--artifacts and --source cannot be combined",
             )
             .into();
         }
-        let run = authoring::execute_check_source_run(
-            &authoring::CheckSourceRequest {
-                source: source_path,
-                context: args.artifact_input.context.as_deref(),
-                base: &effective_base,
-                scope: crate::authoring::ExplicitScope {
-                    org: args.scope.org.as_deref(),
-                    env: args.scope.env.as_deref(),
-                },
-                forbid_unsafe_zen: args.source_input.forbid_unsafe_zen,
-                tool_root: args.source_input.tool_root.as_deref(),
-                boundary_root,
-            },
-            policy,
-        );
-        match format {
-            Some(format) => check_render::render_run(run, format).into(),
-            None => run,
-        }
-    } else {
-        let Some(artifacts_path) = &args.artifact_input.artifacts else {
-            return authoring::CommandOutput::usage_or_io_error(
-                "specify either --artifacts <FILE|DIR> [--org <ID> --env <ID>] [--context <FILE>] or --source <PATH> [--org <ID> --env <ID>]",
-            )
-            .into();
-        };
         if args.source_input.forbid_unsafe_zen || args.source_input.tool_root.is_some() {
             return authoring::CommandOutput::usage_or_io_error(
                 "--forbid-unsafe-zen and --tool-root require --source",
@@ -278,6 +248,26 @@ fn run_check_args_with_boundary(
             policy,
             format,
         )
+    } else {
+        let run = authoring::execute_check_source_run(
+            &authoring::CheckSourceRequest {
+                source: args.source_input.source.as_deref(),
+                context: args.artifact_input.context.as_deref(),
+                base: &effective_base,
+                scope: crate::authoring::ExplicitScope {
+                    org: args.scope.org.as_deref(),
+                    env: args.scope.env.as_deref(),
+                },
+                forbid_unsafe_zen: args.source_input.forbid_unsafe_zen,
+                tool_root: args.source_input.tool_root.as_deref(),
+                boundary_root,
+            },
+            policy,
+        );
+        match format {
+            Some(format) => check_render::render_run(run, format).into(),
+            None => run,
+        }
     }
 }
 

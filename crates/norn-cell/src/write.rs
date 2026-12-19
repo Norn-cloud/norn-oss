@@ -820,17 +820,20 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 &mut row,
                 |n| Ok(values.get(n).cloned().unwrap_or(Value::Null)),
             )?;
-            self.conn.execute(
-                &format!(
-                    "INSERT INTO {} ({}) VALUES ({})",
-                    quote_identifier(&table.table),
-                    column_list(&row.0),
-                    placeholders(row.0.len())
-                ),
-                &row.1,
-            )?;
+            self.conn
+                .execute(
+                    &format!(
+                        "INSERT INTO {} ({}) VALUES ({})",
+                        quote_identifier(&table.table),
+                        column_list(&row.0),
+                        placeholders(row.0.len())
+                    ),
+                    &row.1,
+                )
+                .map_err(CellError::unique_key_conflict)?;
         }
-        crate::identity::subtype::sync(self.conn, self.model, &tables, self.world, key)?;
+        crate::identity::subtype::sync(self.conn, self.model, &tables, self.world, key)
+            .map_err(CellError::unique_key_conflict)?;
         self.persist_marking_snapshot(object_type, key, version)
     }
 
@@ -880,18 +883,21 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 SqlValue::Text(self.world.to_owned()),
                 SqlValue::Text(key.to_owned()),
             ]);
-            self.conn.execute(
-                &format!(
-                    "UPDATE {} SET {} WHERE {}=? AND {}=?",
-                    quote_identifier(&table.table),
-                    assigns.join(", "),
-                    quote_identifier(WORLD_COLUMN),
-                    quote_identifier(ID_COLUMN)
-                ),
-                &row.1,
-            )?;
+            self.conn
+                .execute(
+                    &format!(
+                        "UPDATE {} SET {} WHERE {}=? AND {}=?",
+                        quote_identifier(&table.table),
+                        assigns.join(", "),
+                        quote_identifier(WORLD_COLUMN),
+                        quote_identifier(ID_COLUMN)
+                    ),
+                    &row.1,
+                )
+                .map_err(CellError::unique_key_conflict)?;
         }
-        crate::identity::subtype::sync(self.conn, self.model, &tables, self.world, key)?;
+        crate::identity::subtype::sync(self.conn, self.model, &tables, self.world, key)
+            .map_err(CellError::unique_key_conflict)?;
         self.persist_marking_snapshot(object_type, key, version)
     }
 

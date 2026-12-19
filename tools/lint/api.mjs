@@ -36,16 +36,18 @@ function render(dir, refresh = write) {
   const options = { noLib: true, types: [], moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext }
   const host = ts.createCompilerHost(options)
   const inside = path => relative(dir, path).replaceAll("\\", "/").startsWith("src/")
-  host.fileExists = path => inside(path) && ts.sys.fileExists(path)
-  host.readFile = path => inside(path) ? ts.sys.readFile(path) : undefined
+  const resolves = path => inside(path) ||
+    (pkg.name === "@norn/sdk" && relative(root, path).replaceAll("\\", "/").startsWith("tools/norn-ts/src/"))
+  host.fileExists = path => resolves(path) && ts.sys.fileExists(path)
+  host.readFile = path => resolves(path) ? ts.sys.readFile(path) : undefined
   const program = ts.createProgram(entries.map(([, path]) => path), options, host)
   const checker = program.getTypeChecker()
   const details = new Map()
   let changed = false
   for (const file of program.getSourceFiles()) {
-    if (!inside(file.fileName) || file.fileName.replaceAll("\\", "/").includes("/generated/")) continue
+    if (!resolves(file.fileName) || file.fileName.replaceAll("\\", "/").includes("/generated/")) continue
     for (const { node, text } of hints(file)) details.set(node, text)
-    if (updateHints(file)) changed = true
+    if (inside(file.fileName) && updateHints(file)) changed = true
   }
   if (refresh && changed) return render(dir, false)
   const lines = [`# ${pkg.name} API`, "", "Generated from package exports and TypeScript declarations with `bun tools/lint/api.mjs --write`.", ""]
@@ -75,4 +77,4 @@ function render(dir, refresh = write) {
   sync(join(dir, "API.md"), lines.join("\n"))
 }
 
-for (const dir of ["packages/norn-sdk", "packages/norn-reconcile", "tools/norn-ts"]) render(join(root, dir))
+for (const dir of ["tools/norn-ts", "packages/norn-sdk", "packages/norn-reconcile"]) render(join(root, dir))

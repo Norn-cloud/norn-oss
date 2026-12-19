@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import { LiveClient, type LiveClientRefusal, type SocketLike } from "@norn/sdk/live"
+import { LiveClient, type LiveClientRefusal, type SocketLike } from "@norn/sdk/legacy/live"
 
 type Listener = (event: { code?: number; data?: unknown }) => void
 

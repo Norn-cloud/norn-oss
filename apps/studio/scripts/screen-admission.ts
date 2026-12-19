@@ -51,18 +51,36 @@ function compiled<T>(artifacts: Artifact[], use: (file: string) => T) {
   } finally { rmSync(dir, {recursive:true, force:true}) }
 }
 
-function load(dir: string, name: string) {
+function entry(program: Artifact[], actionId: string, objectType: string) {
+  const definition = (id: string) => program.find(a => a.artifactId === id)?.payload.extensions?.["norn.v2/1.0.0"]
+  const action = definition(actionId + ".action")?.action
+  const policy = definition(action?.access + ".policy")?.access
+  const scope = ["org","environment"]
+  if (action?.contract.actionId !== actionId || !action.access || policy?.policyId !== action.access ||
+    !isDeepStrictEqual(policy.roles,["designer"]) || !isDeepStrictEqual(action.scope,scope) ||
+    !isDeepStrictEqual(definition(objectType + ".entity")?.object?.scope,scope) ||
+    !isDeepStrictEqual(action.contract.bindings,[{ mode:"produce",name:"change",objectType }]))
+    throw Error("Invalid Studio catalog binding " + actionId)
+  const ids = new Set([actionId + ".action", objectType + ".entity", action.access + ".policy", "canon.Catalog.entity"])
+  const artifacts = program.filter(a => ids.has(a.artifactId))
+  if (artifacts.length !== ids.size) throw Error("Incomplete Studio catalog entry " + actionId)
+  return artifacts
+}
+
+function load(dir: string, name: string, selector?: { actionId: string; objectType: string }) {
   const domain = name === "purchasing" || name === "cash-desk"
-  const file = name === "pack" ? "exact" : join("exact",name + ".norn.ts")
-  const artifacts: Artifact[] = domain ? run(["compile", join(dir,name + ".norn.ts")]) : run(["compile",file],uiPack(dir))
+  const program: Artifact[] = domain ? run(["compile", join(dir,name + ".norn.ts")]) : run(["compile","exact"],uiPack(dir))
+  const artifacts = selector ? entry(program,selector.actionId,selector.objectType) : program
   if (!Array.isArray(artifacts) || !artifacts.length) throw Error("No compiled definitions")
-  const checked = compiled(artifacts, file => run(["check", "--artifacts", file, "--format", "compact"]))
+  const flags = name === "pack" ? ["--foundation","--strict-anchoring","--forbid-structural-duplicates"] : []
+  const checked = compiled(artifacts, file => run(["check", "--artifacts", file, "--format", "compact", ...flags]))
   if (checked.admitted !== true || !/^[a-f0-9]{64}$/.test(checked.receiptSha256))
     throw Error("Unadmitted catalog")
   const laws = checked.lawHonestySummary
   if (name === "screen-change" && (!laws?.total || laws.total < 23 || laws.byEnforcement?.enforced !== laws.total))
     throw Error("Missing screen law enforcement")
   if (name === "pack") {
+    if (checked.anchoringSummary?.total !== 0) throw Error("Unanchored Studio catalog")
     const ids = new Set(artifacts.map(artifact => artifact.artifactId))
     for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels"]) {
       if (!ids.has("studio." + action + ".action")) throw Error("Missing UI action " + action)
@@ -174,15 +192,18 @@ function perform<T>(policy: ReturnType<typeof load>, namespace:string, action:st
   const id = namespace + "." + action
   const result = compiled(policy.artifacts, file => run(["perform",id,"--artifacts",file,
     "--actor","preview-author","--role","designer","--idempotency-key",key,
-    "--input", JSON.stringify({ids:{change:key},input:facts})]))
+    "--input", JSON.stringify({ids:{change:key},input:{...facts,id:key}})]))
+  const { id:revision, code, label, ...projection } = result.output?.change ?? {}
   if (result.outcome !== "committed" || result.actionId !== id || result.objectType !== namespace + "." + object ||
-    result.objectId !== key || result.idempotencyKey !== key || !isDeepStrictEqual(result.output?.change, facts) ||
+    result.objectId !== key || result.idempotencyKey !== key || revision !== key ||
+    typeof code !== "string" || !code || typeof label !== "string" || !label ||
+    !isDeepStrictEqual(projection, facts) ||
     !/^sha256:[a-f0-9]{64}$/.test(result.receipt?.receiptHash)) throw Error("Invalid screen decision")
-  return { facts:result.output.change as T, receipt:String(result.receipt.receiptHash), policy:policy.receipt, laws:policy.laws }
+  return { facts:projection as T, receipt:String(result.receipt.receiptHash), policy:policy.receipt, laws:policy.laws }
 }
 
 export function admitDefinition<T>(dir:string, file:string, namespace:string, action:string, object:string, facts:T) {
-  const policy = load(dir,file)
+  const policy = load(dir,file,{actionId:namespace+"."+action,objectType:namespace+"."+object})
   if (!policy.laws?.total || policy.laws.byEnforcement?.enforced !== policy.laws.total)
     throw Error("Missing UI law enforcement")
   return perform(policy,namespace,action,object,facts)
@@ -194,7 +215,7 @@ export function admission(dir: string) {
     : JSON.parse(readFileSync(join(dir,"ui-build.json"),"utf8"))
   if (build.receipt !== receipt) throw Error("Preview pack changed since generation")
   const limits = validateLimits(build.limits)
-  const policy = load(dir, "screen-change")
+  const policy = load(dir, "screen-change",{actionId:"studio.admit",objectType:"studio.ScreenChange"})
   const orders = load(dir, "purchasing")
   const treasury = load(dir, "cash-desk")
   checkBindings([...orders.artifacts,...treasury.artifacts],true)

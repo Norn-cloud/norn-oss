@@ -16,6 +16,8 @@ const CLI: &str = "crates/norn-cli/src/main.rs";
 const MCP: &str = "crates/norn-cli/src/mcp_tools.rs";
 pub(super) const OPENAPI: &str = "sdks/openapi/norn-api.openapi.json";
 const SDK: &str = "packages/norn-sdk/src/generated/norn-api.ts";
+pub(super) const LEGACY_API: &str = "sdks/openapi/norn-api.legacy.openapi.json";
+const LEGACY_SDK: &str = "packages/norn-sdk/src/legacy/generated/norn-api.ts";
 type Operations = BTreeMap<String, String>;
 
 #[derive(Default, Serialize)]
@@ -24,6 +26,8 @@ pub(super) struct Inventory {
     pub(super) dispatch_sites: BTreeMap<String, BTreeSet<String>>,
     pub(super) commands: BTreeSet<String>,
     pub(super) client: Operations,
+    pub(super) legacy_client: Operations,
+    pub(super) legacy_committing_operations: BTreeSet<String>,
     pub(super) committing_operations: BTreeSet<String>,
     pub(super) client_only: BTreeSet<String>,
     pub(super) server_only: BTreeSet<String>,
@@ -395,6 +399,28 @@ pub(super) fn client(raw: &str) -> Result<Operations, String> {
     Ok(operations)
 }
 
+fn generated_client(
+    root: &Path,
+    sdk: &str,
+    api_path: &str,
+    expected: &Operations,
+    out: &mut Vec<Violation>,
+) -> Result<Operations, String> {
+    let found = client(&read(&root.join(sdk))?).map_err(|error| error.replace(SDK, sdk))?;
+    for key in expected
+        .keys()
+        .chain(found.keys().filter(|key| !expected.contains_key(*key)))
+    {
+        if expected.get(key) != found.get(key) {
+            out.push(violation(
+                "client-operation",
+                format!("{sdk}: {key} differs from {api_path}"),
+            ));
+        }
+    }
+    Ok(found)
+}
+
 impl Inventory {
     fn insert(&mut self, key: String, path: &str, ident: &syn::Ident) -> Result<(), String> {
         let source = format!("{path}:{}", ident.span().start().line);
@@ -455,22 +481,11 @@ impl Inventory {
                 wasm_file(&path.to_string_lossy(), prefix, &file, &mut inventory)?;
             }
         }
-        inventory.client = client(&read(&root.join(SDK))?)?;
-        if expected != inventory.client {
-            for key in expected.keys().chain(
-                inventory
-                    .client
-                    .keys()
-                    .filter(|k| !expected.contains_key(*k)),
-            ) {
-                if expected.get(key) != inventory.client.get(key) {
-                    out.push(violation(
-                        "client-operation",
-                        format!("{SDK}: {key} differs from {OPENAPI}"),
-                    ));
-                }
-            }
-        }
+        inventory.client = generated_client(root, SDK, OPENAPI, &expected, out)?;
+        let (legacy, writes) = api(&read(&root.join(LEGACY_API))?)
+            .map_err(|error| error.replace(OPENAPI, LEGACY_API))?;
+        inventory.legacy_client = generated_client(root, LEGACY_SDK, LEGACY_API, &legacy, out)?;
+        inventory.legacy_committing_operations = writes;
         for operation in inventory.client.values() {
             inventory
                 .entries
