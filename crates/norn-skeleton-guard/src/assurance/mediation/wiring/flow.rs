@@ -24,17 +24,16 @@ fn clearance(file: &syn::File) -> bool {
         file,
         "actor_clearance",
         "{
-            catalog.iter().fold(
-                ClassificationLabel::default(),
-                |clearance, (id, marking)| {
-                    if host.reveals(actor, id) {
-                        clearance.join(&ClassificationLabel::from_marking(marking))
-                    } else {
-                        clearance
-                    }
-                },
-            )
-        }",
+    let mut clearance = ClassificationLabel::default();
+    let mut reveals = Vec::new();
+    for (id, marking) in catalog.iter() {
+        if id == marking.id.as_str() && host.reveals(actor, id) {
+            clearance = clearance.join(&ClassificationLabel::from_marking(marking));
+            reveals.push(id.clone());
+        }
+    }
+    (clearance, reveals)
+}",
     ) && super::disclosure::keyed_occurrences(file)
         && same_body(
             file,
@@ -61,16 +60,16 @@ fn cell_permission(file: &syn::File) -> bool {
     ) && same_body(
         file,
         "permits",
-        "{
-            ids.into_iter()
-                .try_fold(ClassificationLabel::default(), |acc, id| {
-                    (id != \"norn.unknown-lineage\")
-                        .then(|| self.catalog.get(&MarkingId(id.to_owned())))
-                        .flatten()
-                        .map(|m| acc.join(&ClassificationLabel::from_marking(m)))
+        r#"{
+        ids.into_iter().all(|id| {
+            id != "norn.unknown-lineage"
+                && self.reveals.is_none_or(|grants| crate::review_subjects::contains_exact(grants, id))
+                && self.catalog.get(&MarkingId(id.to_owned())).is_some_and(|marking| {
+                    marking.id.as_str() == id
+                        && self.authority.permits_label(self.role, &ClassificationLabel::from_marking(marking),)
                 })
-                .is_some_and(|l| self.authority.permits_label(self.role, &l))
-        }",
+        })
+    }"#,
     )
 }
 
@@ -254,15 +253,15 @@ mod tests {
         rejects(
             source,
             "skip marking clearance",
-            "self.authority.permits_label(self.role, &l)",
-            "true",
+            "ClassificationLabel::from_marking(marking)",
+            "ClassificationLabel::default()",
             cell_permission,
         );
         rejects(
             source,
-            "drop accumulated marking",
-            "acc.join(&ClassificationLabel::from_marking(m))",
-            "acc",
+            "drop exact grant check",
+            "crate::review_subjects::contains_exact(grants, id)",
+            "true",
             cell_permission,
         );
     }

@@ -899,10 +899,18 @@ fn current_markings_bind_evolved_schema_to_the_committed_values() {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
     let original = contact_model("email", &[CONTACT]);
-    let evolved = model(&[object(
-        CONTACT_TYPE,
-        &[text("email", &[CONTACT]), text("phone", &[])],
-    )]);
+    let evolved = |region: &str| {
+        model(&[object(
+            CONTACT_TYPE,
+            &[
+                text("email", &[CONTACT]),
+                text("phone", &[]),
+                json!({"id":"region","type":{"kind":"text"},"default":region}),
+                json!({"id":"counter","type":{"kind":"integer"},"default":"7"}),
+            ],
+        )])
+    };
+    let first = evolved("d'Azur");
     let mut store = open(&path, &original);
     store.bind("scope", SCOPE).expect("scope");
     store
@@ -920,12 +928,21 @@ fn current_markings_bind_evolved_schema_to_the_committed_values() {
     );
     store
         .install_definitions(
-            evolved.clone(),
-            model_install_input("marking-schema-v2", 3, &evolved, &[]),
+            first.clone(),
+            model_install_input("marking-schema-v2", 3, &first, &[]),
             Some(1),
             SCOPE,
         )
         .expect("install additive model");
+    let later = evolved("new default");
+    store
+        .install_definitions(
+            later.clone(),
+            model_install_input("marking-schema-v3", 4, &later, &[]),
+            Some(2),
+            SCOPE,
+        )
+        .expect("change default for new writes");
 
     let reader = store.read();
     let record = reader
@@ -933,29 +950,47 @@ fn current_markings_bind_evolved_schema_to_the_committed_values() {
         .expect("read evolved row")
         .expect("row exists");
     assert_eq!(record.values.get("phone"), Some(&Value::Null));
-    let classified = reader
-        .classified_records(MAIN_WORLD, &[&record])
-        .expect("classify evolved row");
-    let observation = classified.first().expect("classified row");
-    let marks = observation.markings.as_ref().expect("preserved markings");
-    assert_eq!(marks["email"], [CONTACT]);
-
+    assert_eq!(record.values.get("region"), Some(&Value::from("d'Azur")));
+    assert_eq!(record.values.get("counter"), Some(&runtime(json!(7))));
+    let mut supplied = vec![record.clone()];
     for (property, value) in [
-        ("email", Value::from("substituted")),
-        ("phone", Value::from("unexpected")),
+        ("email", Some(Value::from("substituted"))),
+        ("phone", Some(Value::from("unexpected"))),
+        ("region", Some(Value::from("new default"))),
+        ("region", Some(Value::Null)),
+        ("region", None),
+        ("counter", Some(runtime(json!(8)))),
+        ("unknown", Some(Value::Null)),
     ] {
-        let mut values = record.values.clone();
-        values.insert(property.to_owned(), value);
-        let altered = norn_cell::read::ObjectRecord {
-            values,
-            ..record.clone()
-        };
-        assert!(
-            reader
-                .classified_records(MAIN_WORLD, &[&altered])
-                .expect("classify altered row")[0]
-                .markings
-                .is_none()
+        let mut altered = record.clone();
+        if let Some(value) = value {
+            altered.values.insert(property.to_owned(), value);
+        } else {
+            altered.values.remove(property);
+        }
+        supplied.push(altered);
+    }
+    let records = supplied.iter().collect::<Vec<_>>();
+    let read = || {
+        reader
+            .classified_records(MAIN_WORLD, &records)
+            .expect("classify evolved rows")
+    };
+    let (fallback, stats) = norn_cell::test_door::with_batch_budgets(
+        norn_cell::test_door::BatchBudgets {
+            evidence_bytes: Some(0),
+            receipt_prefetch_bytes: None,
+        },
+        read,
+    );
+    assert!(stats.budget_point_reads > 0);
+    for batch in [read(), fallback] {
+        assert_eq!(batch.len(), records.len());
+        let (original, rest) = batch.split_first().expect("classified row");
+        assert_eq!(
+            original.markings.as_ref().expect("preserved markings")["email"],
+            [CONTACT]
         );
+        assert!(rest.iter().all(|row| row.markings.is_none()));
     }
 }

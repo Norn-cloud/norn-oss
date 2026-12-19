@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -63,17 +63,114 @@ fn private_change(path: &str, before: Option<&str>, after: Option<&str>) -> bool
     matches!((surface::boundary(before), surface::boundary(after)), (Ok(old), Ok(new)) if old == new)
 }
 
+const LEAN_META: &[&str] = &[
+    "macro",
+    "macro_rules",
+    "syntax",
+    "declare_syntax_cat",
+    "elab",
+    "elab_rules",
+    "notation",
+    "prefix",
+    "infix",
+    "infixl",
+    "infixr",
+    "postfix",
+    "initialize",
+    "builtin_initialize",
+    "run_cmd",
+    "run_meta",
+    "builtin_syntax",
+    "builtin_elab",
+    "builtin_macro",
+    "builtin_macro_rules",
+];
+
+const LEAN_COMMANDS: &[&str] = &[
+    "theorem",
+    "lemma",
+    "def",
+    "abbrev",
+    "axiom",
+    "opaque",
+    "structure",
+    "inductive",
+    "coinductive",
+    "class",
+    "instance",
+    "example",
+    "constant",
+    "mutual",
+    "deriving",
+    "where",
+    "private",
+    "protected",
+    "noncomputable",
+    "partial",
+    "unsafe",
+    "scoped",
+    "local",
+    "nonrec",
+    "public",
+    "meta",
+    "module",
+    "import",
+    "prelude",
+    "namespace",
+    "section",
+    "end",
+    "open",
+    "export",
+    "variable",
+    "variables",
+    "universe",
+    "universes",
+    "attribute",
+    "set_option",
+    "include",
+    "omit",
+    "simproc",
+    "dsimproc",
+    "builtin_simproc",
+    "builtin_dsimproc",
+    "register_simp_attr",
+    "seal",
+    "unseal",
+    "add_decl_doc",
+    "gen_injective_theorems",
+    "recommended_spelling",
+    "deprecated",
+    "irreducible_def",
+    "binder_predicate",
+    "command_rules",
+    "tactic_rules",
+    "termination_by",
+    "decreasing_by",
+];
+
+fn lean_first_word(text: &str) -> &str {
+    let end = text
+        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .unwrap_or(text.len());
+    text.get(..end).unwrap_or_default()
+}
+
+fn is_lean_command(trimmed: &str) -> bool {
+    let word = lean_first_word(trimmed);
+    trimmed.starts_with('#')
+        || trimmed.starts_with("@[")
+        || trimmed.starts_with('}')
+        || LEAN_META.contains(&word)
+        || LEAN_COMMANDS.contains(&word)
+}
+
 fn lean_contract(source: &str) -> Option<String> {
     if source.contains('\r')
         || source.lines().any(|line| {
-            let trimmed = line.trim_start();
-            trimmed.starts_with("--")
-                || trimmed.contains("/-")
-                || trimmed.contains("-/")
-                || trimmed.starts_with("macro ")
-                || trimmed.starts_with("macro_rules ")
-                || trimmed.starts_with("syntax ")
-                || trimmed.starts_with("elab ")
+            line.contains("--")
+                || line.contains("/-")
+                || line.contains("-/")
+                || LEAN_META.contains(&lean_first_word(line.trim_start()))
         })
     {
         return None;
@@ -87,26 +184,41 @@ fn lean_contract(source: &str) -> Option<String> {
             continue;
         }
         while !line.trim_end().ends_with(":= by") {
-            let Some(continuation) = lines.next_if(|next| next.starts_with(' ')) else {
+            if line.trim_end().ends_with(":=") || line.trim_end().ends_with(":= {") {
+                break;
+            }
+            let Some(next) = lines.next_if(|next| {
+                next.starts_with(' ') && !is_lean_command(next.trim_start_matches(' '))
+            }) else {
                 break;
             };
-            result.push(continuation);
-            line = continuation;
+            result.push(next);
+            line = next;
         }
         if !line.trim_end().ends_with(":= by") {
             continue;
         }
-        let mut body = false;
-        while let Some(tactic) = lines.next_if(|next| next.is_empty() || next.starts_with("  ")) {
-            body |= !tactic.is_empty();
-        }
-        if !body
-            || lines
-                .peek()
-                .is_some_and(|next| next.starts_with([' ', '\t']))
+        let mut body_indent = None;
+        while let Some(current) =
+            lines.next_if(|next| next.trim().is_empty() || next.starts_with([' ', '\t']))
         {
-            return None;
+            if current.trim().is_empty() {
+                if current.contains('\t') {
+                    return None;
+                }
+                continue;
+            }
+            let trimmed = current.trim_start_matches(' ');
+            let indent = current.len().checked_sub(trimmed.len())?;
+            if indent < 2
+                || indent < *body_indent.get_or_insert(indent)
+                || trimmed.starts_with('\t')
+                || is_lean_command(trimmed)
+            {
+                return None;
+            }
         }
+        body_indent?;
         result.push("  <proof-body>");
         stripped = true;
     }
@@ -117,6 +229,67 @@ fn lean_contract(source: &str) -> Option<String> {
         }
         normalized
     })
+}
+
+#[derive(Clone, Copy)]
+struct Snapshot<'a> {
+    contracts: &'a Contracts,
+    manifest: &'a Manifest,
+}
+
+fn proof_input_domains(path: &str, manifest: &Manifest) -> Names {
+    let mut domains = Names::new();
+    for (id, files) in &manifest.proof_inputs {
+        if !files.contains(path) {
+            continue;
+        }
+        if manifest.links.contains_key(id) {
+            if let Ok((provider, consumer)) = endpoints(id) {
+                domains.insert(provider.to_owned());
+                domains.insert(consumer.to_owned());
+            }
+        } else {
+            domains.insert(id.clone());
+        }
+    }
+    domains
+}
+
+fn static_path_domains(path: &str, contracts: &Contracts, manifest: &Manifest) -> Names {
+    let mut domains = proof_input_domains(path, manifest);
+    domains.extend(manifest.owner(path).cloned());
+    for (id, layer) in &contracts.layers {
+        if layer.sources.contains(path) || layer.units.contains(path) {
+            domains.insert(id.clone());
+        }
+    }
+    domains
+}
+
+fn path_domains(
+    path: &str,
+    contracts: &Contracts,
+    manifest: &Manifest,
+    unit_inputs: &BTreeMap<String, Vec<PathBuf>>,
+) -> Names {
+    let mut domains = static_path_domains(path, contracts, manifest);
+    for (id, layer) in &contracts.layers {
+        if layer.units.iter().any(|name| {
+            unit_inputs
+                .get(name)
+                .is_some_and(|inputs| inputs.iter().any(|file| file == Path::new(path)))
+        }) {
+            domains.insert(id.clone());
+        }
+    }
+    domains
+}
+
+fn scope_inputs(scopes: &BTreeMap<String, proofs::Scope>) -> BTreeMap<String, Vec<PathBuf>> {
+    scopes
+        .iter()
+        .map(|(name, scope)| (name.clone(), scope.inputs.clone()))
+        .collect()
 }
 
 fn private_lean_change(before: Option<&str>, after: Option<&str>) -> bool {
@@ -155,7 +328,7 @@ impl Impact {
         changes: &Names,
         current: &Contracts,
         manifest: &Manifest,
-        scopes: &BTreeMap<String, proofs::Scope>,
+        unit_inputs: &BTreeMap<String, Vec<PathBuf>>,
     ) {
         for path in changes {
             if path == OBLIGATIONS {
@@ -168,37 +341,14 @@ impl Impact {
             if matches!(path.as_str(), CONTRACTS | INTERFACES) {
                 continue;
             }
-            let owner = manifest.owner(path);
-            let mut found = owner.is_some();
-            self.reprove_domains.extend(owner.cloned());
+            let domains = path_domains(path, current, manifest, unit_inputs);
+            self.reprove_domains.extend(domains.iter().cloned());
             for (id, files) in &manifest.proof_inputs {
-                if !files.contains(path) {
-                    continue;
-                }
-                found = true;
-                if manifest.links.contains_key(id) {
-                    if let Ok((provider, consumer)) = super::endpoints(id) {
-                        self.reprove_domains
-                            .extend([provider.to_owned(), consumer.to_owned()]);
-                        self.recheck_links.insert(id.clone());
-                    }
-                } else {
-                    self.reprove_domains.insert(id.clone());
+                if files.contains(path) && manifest.links.contains_key(id) {
+                    self.recheck_links.insert(id.clone());
                 }
             }
-            for (id, layer) in &current.layers {
-                if layer.sources.contains(path)
-                    || layer.units.iter().any(|name| {
-                        scopes.get(name).is_some_and(|scope| {
-                            scope.inputs.iter().any(|file| file == Path::new(path))
-                        })
-                    })
-                {
-                    self.reprove_domains.insert(id.clone());
-                    found = true;
-                }
-            }
-            if !found || path == "crates/norn-checker/src/proof_policy.json" {
+            if domains.is_empty() || path == "crates/norn-checker/src/proof_policy.json" {
                 self.outside_ownership.insert(path.clone());
             }
         }
@@ -221,85 +371,125 @@ impl Impact {
         Ok(())
     }
 
+    fn boundary_for_domains(
+        &mut self,
+        path: &str,
+        domains: &Names,
+        manifest: &Manifest,
+    ) -> Result<(), String> {
+        for domain in domains {
+            self.boundary(path, domain, manifest)?;
+        }
+        Ok(())
+    }
+
     fn changed_boundaries(
         &mut self,
         root: &Path,
         changes: &Names,
-        old: &Manifest,
-        current: &Manifest,
+        old: Snapshot<'_>,
+        current: Snapshot<'_>,
+        unit_inputs: &BTreeMap<String, Vec<PathBuf>>,
+    ) -> Result<(), String> {
+        let base = self.base.clone();
+        self.changed_boundaries_with(changes, old, current, unit_inputs, |path| {
+            let file = root.join(path);
+            let after = if file.is_file() && !file.is_symlink() {
+                std::fs::read_to_string(&file).ok()
+            } else {
+                None
+            };
+            Ok((base_blob(root, &base, path)?, after))
+        })
+    }
+
+    fn changed_boundaries_with(
+        &mut self,
+        changes: &Names,
+        old: Snapshot<'_>,
+        current: Snapshot<'_>,
+        unit_inputs: &BTreeMap<String, Vec<PathBuf>>,
+        mut read_pair: impl FnMut(&str) -> Result<(Option<String>, Option<String>), String>,
     ) -> Result<(), String> {
         for path in changes {
-            let Some(owner) = current.owner(path).or_else(|| old.owner(path)) else {
-                continue;
-            };
-            let file = root.join(path);
-            let private = file.extension().is_some_and(|ext| ext == "rs")
-                && file.is_file()
-                && !file.is_symlink()
-                && old.owner(path) == current.owner(path)
-                && private_change(
-                    path,
-                    base_blob(root, &self.base, path)?.as_deref(),
-                    std::fs::read_to_string(file).ok().as_deref(),
-                );
-            if !private {
-                self.boundary(path, owner, current)?;
-            }
-        }
-        for path in changes {
-            if Path::new(path).extension().is_none_or(|ext| ext != "lean") {
+            if matches!(
+                path.as_str(),
+                OBLIGATIONS | CONTRACTS | INTERFACES | "verification/engine/PROMISES.md"
+            ) {
                 continue;
             }
-            let owners: Names = old
+            let old_static = static_path_domains(path, old.contracts, old.manifest);
+            let current_static = static_path_domains(path, current.contracts, current.manifest);
+            let mut domains = path_domains(path, current.contracts, current.manifest, unit_inputs);
+            domains.extend(old_static.iter().cloned());
+            if domains.is_empty() {
+                continue;
+            }
+            let proof_bindings: Names = old
+                .manifest
                 .proof_inputs
                 .iter()
-                .chain(&current.proof_inputs)
+                .chain(&current.manifest.proof_inputs)
                 .filter(|(_, paths)| paths.contains(path))
                 .map(|(owner, _)| owner.clone())
                 .collect();
-            if owners.is_empty() {
-                continue;
-            }
-            let binding_changed = owners
-                .iter()
-                .any(|owner| old.proof_inputs.get(owner) != current.proof_inputs.get(owner));
-            let private = !binding_changed
-                && private_lean_change(
-                    base_blob(root, &self.base, path)?.as_deref(),
-                    std::fs::read_to_string(root.join(path)).ok().as_deref(),
-                );
-            if private {
-                continue;
-            }
-            for owner in owners {
-                if current.links.contains_key(&owner) || old.links.contains_key(&owner) {
-                    if let Ok((provider, consumer)) = super::endpoints(&owner) {
-                        self.boundary(path, provider, current)?;
-                        self.boundary(path, consumer, current)?;
-                    }
+            let binding_changed = proof_bindings.iter().any(|owner| {
+                old.manifest.proof_inputs.get(owner) != current.manifest.proof_inputs.get(owner)
+            });
+            let same_domains = old_static == current_static && !binding_changed;
+            let extension = Path::new(path).extension();
+            if extension.is_some_and(|ext| ext == "lean") {
+                let private = if !proof_bindings.is_empty()
+                    && old.manifest.owner(path).is_none()
+                    && current.manifest.owner(path).is_none()
+                    && same_domains
+                {
+                    let (before, after) = read_pair(path)?;
+                    private_lean_change(before.as_deref(), after.as_deref())
                 } else {
-                    self.boundary(path, &owner, current)?;
+                    false
+                };
+                if !private {
+                    self.boundary_for_domains(path, &domains, current.manifest)?;
                 }
+                continue;
+            }
+            let private = if extension.is_some_and(|ext| ext == "rs")
+                && current.manifest.owner(path).is_some()
+                && old.manifest.owner(path) == current.manifest.owner(path)
+                && same_domains
+            {
+                let (before, after) = read_pair(path)?;
+                private_change(path, before.as_deref(), after.as_deref())
+            } else {
+                false
+            };
+            if !private {
+                self.boundary_for_domains(path, &domains, current.manifest)?;
             }
         }
         Ok(())
     }
 
-    fn ownership(&mut self, old: &Manifest, current: &Manifest) -> Result<(), String> {
+    fn ownership(
+        &mut self,
+        old: Snapshot<'_>,
+        current: Snapshot<'_>,
+        unit_inputs: &BTreeMap<String, Vec<PathBuf>>,
+    ) -> Result<(), String> {
         let prefixes: Names = old
+            .manifest
             .owners
             .keys()
-            .chain(current.owners.keys())
+            .chain(current.manifest.owners.keys())
             .cloned()
             .collect();
         for prefix in &prefixes {
-            if old.owners.get(prefix) != current.owners.get(prefix) {
-                for owner in [old.owner(prefix), current.owner(prefix)]
-                    .into_iter()
-                    .flatten()
-                {
-                    self.boundary(prefix, owner, current)?;
-                }
+            if old.manifest.owners.get(prefix) != current.manifest.owners.get(prefix) {
+                let mut domains =
+                    path_domains(prefix, current.contracts, current.manifest, unit_inputs);
+                domains.extend(static_path_domains(prefix, old.contracts, old.manifest));
+                self.boundary_for_domains(prefix, &domains, current.manifest)?;
             }
         }
         Ok(())
@@ -422,11 +612,12 @@ pub(super) fn compare(
     findings: &mut Vec<Violation>,
 ) -> Result<Impact, String> {
     let changes = effects::changed(root, base)?;
+    let unit_inputs = scope_inputs(scopes);
     let mut impact = Impact {
         base: base.to_owned(),
         ..Impact::default()
     };
-    impact.sources(&changes, contracts, manifest, scopes);
+    impact.sources(&changes, contracts, manifest, &unit_inputs);
     let after_obligations = crate::workspace_policy::read(&root.join(OBLIGATIONS))?;
     match base_blob(root, base, OBLIGATIONS)? {
         Some(before) => {
@@ -440,13 +631,22 @@ pub(super) fn compare(
         base_blob(root, base, CONTRACTS)?,
         base_blob(root, base, INTERFACES)?,
     ) {
-        let old = Manifest::parse(&interfaces)?;
-        impact.ownership(&old, manifest)?;
+        let old_contracts = Contracts::parse(&text)?;
+        let old_manifest = Manifest::parse(&interfaces)?;
+        let old = Snapshot {
+            contracts: &old_contracts,
+            manifest: &old_manifest,
+        };
+        let current = Snapshot {
+            contracts,
+            manifest,
+        };
+        impact.ownership(old, current, &unit_inputs)?;
         if !impact.full_review {
-            impact.changed_boundaries(root, &changes, &old, manifest)?;
+            impact.changed_boundaries(root, &changes, old, current, &unit_inputs)?;
         }
-        impact.interfaces(&old, manifest, findings)?;
-        impact.contracts(&Contracts::parse(&text)?, contracts, manifest)?;
+        impact.interfaces(&old_manifest, manifest, findings)?;
+        impact.contracts(&old_contracts, contracts, manifest)?;
     } else {
         impact.all(contracts, manifest);
     }
@@ -455,8 +655,9 @@ pub(super) fn compare(
 
 #[cfg(test)]
 mod tests {
-    use super::{Contracts, Impact, Manifest, Names, changed_obligations};
+    use super::{Contracts, Impact, Manifest, Names, Snapshot, changed_obligations};
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
 
     const INTERFACES: &str = include_str!("../../../../../verification/engine/interfaces.toml");
     const SPEC: &str = include_str!("../../../../../verification/engine/contracts.toml");
@@ -561,13 +762,24 @@ mod tests {
 
     #[test]
     fn adding_and_removing_a_file_override_rechecks_both_effective_domains() -> Result<(), String> {
+        let contracts = Contracts::parse(SPEC)?;
         let inherited = Manifest::parse(INTERFACES)?;
         let mut assigned = Manifest::parse(INTERFACES)?;
         let path = "crates/norn-cell/src/history.rs";
         assigned.owners.insert(path.into(), "authority".into());
         for (before, after) in [(&inherited, &assigned), (&assigned, &inherited)] {
             let mut plan = Impact::default();
-            plan.ownership(before, after)?;
+            plan.ownership(
+                Snapshot {
+                    contracts: &contracts,
+                    manifest: before,
+                },
+                Snapshot {
+                    contracts: &contracts,
+                    manifest: after,
+                },
+                &BTreeMap::new(),
+            )?;
             assert_eq!(plan.boundary_changes, Names::from([path.into()]));
             assert!(plan.recheck_links.contains("commit->durable"));
             assert!(plan.recheck_links.contains("authority->delivery"));
@@ -821,5 +1033,232 @@ def helper : Nat := 1
         assert!(!plan.recheck_links.contains("source->checker"));
         assert!(!plan.full_review);
         Ok(())
+    }
+
+    #[test]
+    fn multi_domain_exported_changes_propagate_all_referencing_domains() -> Result<(), String> {
+        let manifest = Manifest::parse(INTERFACES)?;
+        let contracts = Contracts::parse(SPEC)?;
+        let snapshot = Snapshot {
+            contracts: &contracts,
+            manifest: &manifest,
+        };
+        let host = "crates/norn-api/src/host.rs";
+        let changes = Names::from([host.into()]);
+
+        let mut private_plan = Impact::default();
+        private_plan.sources(&changes, &contracts, &manifest, &BTreeMap::new());
+        private_plan.changed_boundaries_with(
+            &changes,
+            snapshot,
+            snapshot,
+            &BTreeMap::new(),
+            |_| {
+                Ok((
+                    Some("fn helper() -> u8 { 1 } pub fn serve() -> u8 { helper() }".into()),
+                    Some("fn helper() -> u8 { 2 } pub fn serve() -> u8 { helper() }".into()),
+                ))
+            },
+        )?;
+        private_plan.contracts(&contracts, &contracts, &manifest)?;
+        assert_eq!(
+            private_plan.reprove_domains,
+            Names::from(["authority".into(), "delivery".into()])
+        );
+        assert!(private_plan.boundary_changes.is_empty());
+        assert!(private_plan.recheck_links.is_empty());
+        assert!(private_plan.recompose_features.is_empty());
+        assert!(!private_plan.full_review);
+
+        let mut exported_plan = Impact::default();
+        exported_plan.sources(&changes, &contracts, &manifest, &BTreeMap::new());
+        exported_plan.changed_boundaries_with(
+            &changes,
+            snapshot,
+            snapshot,
+            &BTreeMap::new(),
+            |_| {
+                Ok((
+                    Some("pub fn serve() -> u8 { 1 }".into()),
+                    Some("pub fn serve() -> u8 { 2 }".into()),
+                ))
+            },
+        )?;
+        exported_plan.contracts(&contracts, &contracts, &manifest)?;
+        assert_eq!(exported_plan.boundary_changes, changes);
+        assert!(exported_plan.recheck_links.contains("authority->commit"));
+        assert!(exported_plan.recheck_links.contains("durable->authority"));
+        assert!(exported_plan.recheck_links.contains("authority->delivery"));
+        assert!(exported_plan.recheck_links.contains("delivery->ui"));
+        assert!(!exported_plan.recheck_links.contains("source->checker"));
+        assert!(!exported_plan.full_review);
+
+        let exact_sum = "crates/norn-ir/src/exact_sum.rs";
+        let unit_changes = Names::from([exact_sum.into()]);
+        let mut unit_plan = Impact::default();
+        unit_plan.sources(&unit_changes, &contracts, &manifest, &BTreeMap::new());
+        unit_plan.changed_boundaries_with(
+            &unit_changes,
+            snapshot,
+            snapshot,
+            &BTreeMap::new(),
+            |_| {
+                Ok((
+                    Some("pub fn sum(x: u64) -> u64 { x }".into()),
+                    Some("pub fn sum(x: u64) -> u64 { x + 1 }".into()),
+                ))
+            },
+        )?;
+        unit_plan.contracts(&contracts, &contracts, &manifest)?;
+        assert_eq!(unit_plan.boundary_changes, unit_changes);
+        assert!(unit_plan.recheck_links.contains("source->checker"));
+        assert!(unit_plan.recheck_links.contains("checker->execution"));
+        assert!(unit_plan.recheck_links.contains("execution->authority"));
+        assert!(!unit_plan.recheck_links.contains("delivery->ui"));
+        assert!(!unit_plan.full_review);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_spock_and_non_lean_inputs_without_primary_owner_propagate_as_boundaries()
+    -> Result<(), String> {
+        let manifest = Manifest::parse(INTERFACES)?;
+        let contracts = Contracts::parse(SPEC)?;
+        let snapshot = Snapshot {
+            contracts: &contracts,
+            manifest: &manifest,
+        };
+        let unit_inputs = BTreeMap::from([
+            (
+                "spock:traces".into(),
+                vec![PathBuf::from("formal/spock/commitment.spock")],
+            ),
+            (
+                "spock:prove:commitment".into(),
+                vec![PathBuf::from("formal/spock/commitment.spock")],
+            ),
+            (
+                "spock:admission".into(),
+                vec![
+                    PathBuf::from("verification/kernel-v2/drivers/approval.rs"),
+                    PathBuf::from("verification/kernel-v2/admission.mjs"),
+                ],
+            ),
+            (
+                "spock:projection".into(),
+                vec![
+                    PathBuf::from("verification/kernel-v2/drivers/approval.rs"),
+                    PathBuf::from("verification/kernel-v2/admission.mjs"),
+                ],
+            ),
+        ]);
+
+        for (path, required_links, unrelated_link) in [
+            (
+                "formal/spock/commitment.spock",
+                &["authority->commit", "commit->durable", "durable->authority"][..],
+                "source->checker",
+            ),
+            (
+                "verification/kernel-v2/drivers/approval.rs",
+                &["authority->commit", "commit->durable", "derived->delivery"][..],
+                "source->checker",
+            ),
+            (
+                "verification/kernel-v2/admission.mjs",
+                &["authority->commit", "commit->durable", "derived->delivery"][..],
+                "source->checker",
+            ),
+            (
+                "verification/assurance/cash_controls.py",
+                &[
+                    "execution->authority",
+                    "authority->commit",
+                    "commit->durable",
+                ][..],
+                "source->checker",
+            ),
+            (
+                "verification/engine/marking_to_grid.rs",
+                &["commit->durable", "authority->commit", "derived->delivery"][..],
+                "source->checker",
+            ),
+        ] {
+            let changes = Names::from([path.into()]);
+            let mut plan = Impact::default();
+            plan.sources(&changes, &contracts, &manifest, &unit_inputs);
+            plan.changed_boundaries_with(&changes, snapshot, snapshot, &unit_inputs, |_| {
+                Ok((
+                    Some("fn helper() { 1 }".into()),
+                    Some("fn helper() { 2 }".into()),
+                ))
+            })?;
+            plan.contracts(&contracts, &contracts, &manifest)?;
+            assert!(plan.outside_ownership.is_empty());
+            assert!(!plan.full_review);
+            assert_eq!(plan.boundary_changes, changes);
+            for link in required_links {
+                assert!(plan.recheck_links.contains(*link), "{path} missed {link}");
+            }
+            assert!(!plan.recheck_links.contains(unrelated_link));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lean_added_declarations_and_tactic_dedents_are_not_private() {
+        let before = "theorem local : 1 = 1 := by\n  rfl\n\ndef helper : Nat := 1\n";
+        for rejected in [
+            "theorem local : 1 = 1 := by\n  rfl\n\ntheorem added : True := by\n  trivial\n\ndef helper : Nat := 1\n",
+            "theorem local : 1 = 1 := by\n  rfl\n  axiom cheat : False\n\ndef helper : Nat := 1\n",
+            "theorem local : 1 = 1 := by\n  rfl\n\n  def added : Nat := 2\n\ndef helper : Nat := 1\n",
+            "theorem local : 1 = 1 := by\n  rfl\n\n  theorem added : True := by\n    trivial\n\ndef helper : Nat := 1\n",
+            "theorem local : 1 = 1 := by\n  rfl\n  private lemma hidden : True := trivial\n\ndef helper : Nat := 1\n",
+            "theorem local : 1 = 1 := by\n  rfl\n  @[simp] theorem attr : True := trivial\n\ndef helper : Nat := 1\n",
+            "theorem local : 1 = 1 := by\n  rfl\n  where\n    aux : 1 = 1 := rfl\n\ndef helper : Nat := 1\n",
+            "theorem local : 1 = 1 := by\n  rfl\n  #check Nat\n\ndef helper : Nat := 1\n",
+            "theorem local : 1 = 1 := by\n  rfl\n rfl\n\ndef helper : Nat := 1\n",
+            "theorem local : 1 = 1 := by\n  rfl\n\trfl\n\ndef helper : Nat := 1\n",
+        ] {
+            assert!(!super::private_lean_change(Some(before), Some(rejected)));
+        }
+
+        let four_before = "theorem local : 1 = 1 := by\n    rfl\n\ndef helper : Nat := 1\n";
+        let four_proof = "theorem local : 1 = 1 := by\n    decide\n\ndef helper : Nat := 1\n";
+        let four_dedent_two =
+            "theorem local : 1 = 1 := by\n    rfl\n  decide\n\ndef helper : Nat := 1\n";
+        let four_dedent_three =
+            "theorem local : 1 = 1 := by\n    rfl\n   decide\n\ndef helper : Nat := 1\n";
+        assert!(super::private_lean_change(
+            Some(four_before),
+            Some(four_proof)
+        ));
+        assert!(!super::private_lean_change(
+            Some(four_before),
+            Some(four_dedent_two)
+        ));
+        assert!(!super::private_lean_change(
+            Some(four_before),
+            Some(four_dedent_three)
+        ));
+
+        let struct_before = "theorem rules : Rules := {\n  first := by\n    rfl\n  second := by\n    rfl\n}\n\ntheorem local : 1 = 1 := by\n  rfl\n";
+        let struct_edited = "theorem rules : Rules := {\n  first := by\n    rfl\n  second := by\n    decide\n}\n\ntheorem local : 1 = 1 := by\n  rfl\n";
+        let struct_local = "theorem rules : Rules := {\n  first := by\n    rfl\n  second := by\n    rfl\n}\n\ntheorem local : 1 = 1 := by\n  decide\n";
+        assert!(!super::private_lean_change(
+            Some(struct_before),
+            Some(struct_edited)
+        ));
+        assert!(super::private_lean_change(
+            Some(struct_before),
+            Some(struct_local)
+        ));
+
+        let let_before = "theorem let_sig :\n    let x := 1\n    x = 1 := by\n  rfl\n";
+        let let_proof = "theorem let_sig :\n    let x := 1\n    x = 1 := by\n  decide\n";
+        assert!(super::private_lean_change(
+            Some(let_before),
+            Some(let_proof)
+        ));
     }
 }

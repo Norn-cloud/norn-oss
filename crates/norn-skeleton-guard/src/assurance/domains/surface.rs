@@ -7,7 +7,7 @@ use syn::{Item, ItemImpl, Meta, Token, UseTree, Visibility};
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Boundary {
     api: syn::File,
-    dependencies: BTreeSet<String>,
+    dependencies: Vec<(String, BTreeSet<String>)>,
 }
 
 fn path_name(path: &syn::Path) -> String {
@@ -151,7 +151,7 @@ impl<'ast> Visit<'ast> for BodyDependencies {
         let paths = imports
             .0
             .iter()
-            .filter(|(alias, _)| alias.starts_with('*'))
+            .filter(|(alias, _)| alias.starts_with('*') || *alias == "_")
             .map(|(_, path)| path.clone());
         self.paths.extend(paths);
         let previous = imports
@@ -197,74 +197,72 @@ impl<'ast> Visit<'ast> for BodyDependencies {
 
     fn visit_item_use(&mut self, _: &'ast syn::ItemUse) {}
 
-    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        self.paths.extend(body_dependencies_with_aliases(
-            &item.block,
-            self.aliases.clone(),
-        ));
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.paths
+            .insert(format!("{}!({})", path_name(&mac.path), mac.tokens));
     }
-
-    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        self.paths.extend(body_dependencies_with_aliases(
-            &item.block,
-            self.aliases.clone(),
-        ));
-    }
-
-    fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
-        if let Some(block) = &item.default {
-            self.paths
-                .extend(body_dependencies_with_aliases(block, self.aliases.clone()));
-        }
-    }
-}
-
-fn body_dependencies(block: &syn::Block) -> BTreeSet<String> {
-    body_dependencies_with_aliases(block, BTreeMap::new())
-}
-
-fn body_dependencies_with_aliases(
-    block: &syn::Block,
-    aliases: BTreeMap<String, String>,
-) -> BTreeSet<String> {
-    let mut dependencies = BodyDependencies {
-        aliases,
-        paths: BTreeSet::new(),
-    };
-    dependencies.visit_block(block);
-    dependencies.paths
 }
 
 #[derive(Default)]
-struct FunctionDependencies(BTreeSet<String>);
+struct FunctionDependencies {
+    aliases: BTreeMap<String, String>,
+    endpoints: Vec<(String, BTreeSet<String>)>,
+}
+
+impl FunctionDependencies {
+    fn scope(&mut self, items: &[Item]) {
+        let mut names = Imports(BTreeMap::new());
+        for item in items {
+            if let Item::Use(import) = item {
+                names.visit_item_use(import);
+            } else if let Item::Type(alias) = item {
+                names
+                    .0
+                    .insert(alias.ident.to_string(), alias.ident.to_string());
+            } else if let Item::ExternCrate(ext) = item {
+                let name = ext.rename.as_ref().map_or(&ext.ident, |(_, alias)| alias);
+                names.0.insert(name.to_string(), ext.ident.to_string());
+            }
+        }
+        let previous = std::mem::replace(&mut self.aliases, names.0);
+        for item in items {
+            self.visit_item(item);
+        }
+        self.aliases = previous;
+    }
+
+    fn record(&mut self, signature: &syn::Signature, block: &syn::Block) {
+        let mut body = BodyDependencies {
+            aliases: self.aliases.clone(),
+            paths: BTreeSet::new(),
+        };
+        body.visit_signature(signature);
+        body.visit_block(block);
+        if !body.paths.is_empty() {
+            self.endpoints
+                .push((signature.ident.to_string(), body.paths));
+        }
+    }
+}
 
 impl<'ast> Visit<'ast> for FunctionDependencies {
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        if !crate::production_ast::has_cfg_test(&item.attrs) {
-            self.0.extend(body_dependencies(&item.block));
-            visit::visit_item_fn(self, item);
-        }
+        self.record(&item.sig, &item.block);
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        if !crate::production_ast::has_cfg_test(&item.attrs) {
-            self.0.extend(body_dependencies(&item.block));
-            visit::visit_impl_item_fn(self, item);
-        }
+        self.record(&item.sig, &item.block);
     }
 
     fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
-        if !crate::production_ast::has_cfg_test(&item.attrs) {
-            if let Some(block) = &item.default {
-                self.0.extend(body_dependencies(block));
-            }
-            visit::visit_trait_item_fn(self, item);
+        if let Some(body) = &item.default {
+            self.record(&item.sig, body);
         }
     }
 
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-        if !crate::production_ast::has_cfg_test(&item.attrs) {
-            visit::visit_item_mod(self, item);
+        if let Some((_, items)) = &item.content {
+            self.scope(items);
         }
     }
 }
@@ -309,82 +307,36 @@ fn implementation(item: &mut ItemImpl) {
             return true;
         };
         !crate::production_ast::has_cfg_test(&method.attrs)
-            && (trait_impl || externally_visible(&method.vis) || externally_linked(&method.attrs))
+            && (trait_impl
+                || method.sig.constness.is_some()
+                || externally_visible(&method.vis)
+                || externally_linked(&method.attrs))
     });
 }
 
 fn normalize(items: &mut Vec<Item>) -> Result<(), String> {
     let mut retained = Vec::with_capacity(items.len());
     for mut item in std::mem::take(items) {
-        let attrs = match &item {
-            Item::Const(value) => &value.attrs,
-            Item::Enum(value) => &value.attrs,
-            Item::ExternCrate(value) => &value.attrs,
-            Item::Fn(value) => &value.attrs,
-            Item::ForeignMod(value) => &value.attrs,
-            Item::Impl(value) => &value.attrs,
-            Item::Macro(value) => &value.attrs,
-            Item::Mod(value) => &value.attrs,
-            Item::Static(value) => &value.attrs,
-            Item::Struct(value) => &value.attrs,
-            Item::Trait(value) => &value.attrs,
-            Item::TraitAlias(value) => &value.attrs,
-            Item::Type(value) => &value.attrs,
-            Item::Union(value) => &value.attrs,
-            Item::Use(value) => &value.attrs,
-            Item::Verbatim(tokens) => {
-                return Err(format!("unsupported Rust syntax item: {tokens}"));
+        if let Item::Mod(module) = &mut item {
+            if let Some((_, nested)) = &mut module.content {
+                normalize(nested)?;
             }
-            _ => return Err("unsupported Rust syntax item".to_owned()),
-        };
-        if crate::production_ast::has_cfg_test(attrs) {
-            continue;
-        }
-        match &mut item {
-            Item::Use(_) | Item::Macro(_) | Item::ForeignMod(_) => retained.push(item),
-            Item::Mod(module) => {
-                if let Some((_, nested)) = &mut module.content {
-                    normalize(nested)?;
-                }
-                retained.push(item);
-            }
-            Item::Fn(function)
-                if externally_visible(&function.vis) || externally_linked(&function.attrs) =>
+        } else if let Item::Fn(function) = &item {
+            if function.sig.constness.is_none()
+                && !externally_visible(&function.vis)
+                && !externally_linked(&function.attrs)
             {
-                retained.push(item);
+                continue;
             }
-            Item::Impl(value) => {
-                implementation(value);
-                if value.trait_.is_some() || !value.items.is_empty() {
-                    retained.push(item);
-                }
+        } else if let Item::Impl(value) = &mut item {
+            implementation(value);
+            if value.trait_.is_none() && value.items.is_empty() {
+                continue;
             }
-            Item::Trait(value) if externally_visible(&value.vis) => retained.push(item),
-            Item::Const(value) if externally_visible(&value.vis) => retained.push(item),
-            Item::Enum(value) if externally_visible(&value.vis) => retained.push(item),
-            Item::ExternCrate(value) if externally_visible(&value.vis) => retained.push(item),
-            Item::Static(value)
-                if externally_visible(&value.vis) || externally_linked(&value.attrs) =>
-            {
-                retained.push(item);
-            }
-            Item::Struct(value) if externally_visible(&value.vis) => retained.push(item),
-            Item::TraitAlias(value) if externally_visible(&value.vis) => retained.push(item),
-            Item::Type(value) if externally_visible(&value.vis) => retained.push(item),
-            Item::Union(value) if externally_visible(&value.vis) => retained.push(item),
-            Item::Const(_)
-            | Item::Enum(_)
-            | Item::ExternCrate(_)
-            | Item::Fn(_)
-            | Item::Static(_)
-            | Item::Struct(_)
-            | Item::Trait(_)
-            | Item::TraitAlias(_)
-            | Item::Type(_)
-            | Item::Union(_)
-            | Item::Verbatim(_) => {}
-            _ => return Err("unsupported Rust syntax item".to_owned()),
+        } else if let Item::Verbatim(tokens) = &item {
+            return Err(format!("unsupported Rust syntax item: {tokens}"));
         }
+        retained.push(item);
     }
     *items = retained;
     Ok(())
@@ -394,11 +346,11 @@ pub(super) fn boundary(source: &str) -> Result<Boundary, String> {
     let mut file = crate::assurance::production::production_source(source)
         .map_err(|error| error.to_string())?;
     let mut dependencies = FunctionDependencies::default();
-    dependencies.visit_file(&file);
+    dependencies.scope(&file.items);
     normalize(&mut file.items)?;
     Ok(Boundary {
         api: file,
-        dependencies: dependencies.0,
+        dependencies: dependencies.endpoints,
     })
 }
 
@@ -417,6 +369,38 @@ mod tests {
             let reformatted = boundary(&format!("{prefix} fn can_read() -> bool {{\n false\n}}"))?;
             assert_ne!(old, edit);
             assert_eq!(old, reformatted);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_private_inputs_to_exported_contracts() -> Result<(), String> {
+        for source in [
+            "const VALUE: u8 = NUM; pub fn read() -> u8 { VALUE }",
+            "static VALUE: u8 = NUM; pub fn read() -> u8 { VALUE }",
+            "const fn value() -> u8 { NUM } pub const VALUE: u8 = value();",
+            "type Value = [u8; NUM]; pub fn read(x: Value) {}",
+            "struct Row([u8; NUM]); pub struct Response(Row);",
+            "trait Value { fn value(&self) -> u8 { NUM } } pub struct R; impl Value for R {}",
+        ] {
+            assert_ne!(
+                boundary(&source.replace("NUM", "1"))?,
+                boundary(&source.replace("NUM", "2"))?
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_module_imports_scoped_to_the_function_that_uses_them() -> Result<(), String> {
+        let module = "use crate::storage::read as a; use crate::policy::read as b; fn one() { CALL(); } fn two() { a(); b(); }";
+        for source in [module.to_string(), format!("mod inner {{ {module} }}")] {
+            let first = boundary(&source.replace("CALL", "a"))?;
+            assert_ne!(first, boundary(&source.replace("CALL", "b"))?);
+            assert_eq!(
+                first,
+                boundary(&source.replace("CALL", "let _ = 1 + 1; a"))?
+            );
         }
         Ok(())
     }

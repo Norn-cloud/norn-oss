@@ -163,6 +163,14 @@ impl Functions {
         if specs.is_empty() {
             return;
         }
+        if attrs.iter().any(|attr| attr.path().is_ident("cfg")
+            || matches!(&attr.meta, Meta::List(list) if list.path.is_ident("cfg_attr")
+                && list.tokens.clone().into_iter().any(|token|
+                    matches!(token, proc_macro2::TokenTree::Ident(name) if name == "cfg" || name == "cfg_attr"))))
+        {
+            self.error = Some(format!("{ident} has a conditional implementation"));
+            return;
+        }
         if specs.len() != 1 {
             self.error = Some(format!("{ident} has multiple verus_spec attributes"));
             return;
@@ -240,7 +248,7 @@ impl<'ast> Visit<'ast> for Functions {
     }
 }
 
-fn relative_module(path: &str) -> Result<(), String> {
+pub(super) fn relative_module(path: &str) -> Result<(), String> {
     let path = Path::new(path);
     if path.is_absolute()
         || path
@@ -334,6 +342,11 @@ mod tests {
             stripped,
             source.replace("r == value + 1", "true"),
             source.replace("successor", "other"),
+            source.replace("fn successor", "#[cfg(verus_keep_ghost)] fn successor"),
+            source.replace(
+                "fn successor",
+                "#[cfg_attr(unix, cfg(verus_keep_ghost))] fn successor",
+            ),
             source.replace("verus_keep_ghost", "other_cfg"),
             format!("{source} {source}"),
             format!("mod other {{ {source} }}"),

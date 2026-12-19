@@ -4,7 +4,7 @@ use std::sync::Arc;
 use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
 
-use crate::codec::hash_json;
+use crate::codec::{DecodeContext, ValueOwner, decode_stored_value, hash_json};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::export::ExportRecord;
@@ -100,17 +100,40 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let Some(prior) = snapshot.values else {
             return Ok(false);
         };
-        let properties = &self.model.query_contract(&record.object_type)?.properties;
-        Ok(prior
-            .iter()
-            .all(|(name, value)| record.values.get(name) == Some(value))
-            && record.values.iter().all(|(name, value)| {
-                prior.contains_key(name)
-                    || (matches!(value, Value::Null)
-                        && properties
-                            .iter()
-                            .any(|property| property.id.as_str() == name))
-            }))
+        if snapshot.lineage != self.model.chain(&record.object_type)?
+            || !prior
+                .iter()
+                .all(|(name, value)| record.values.get(name) == Some(value))
+        {
+            return Ok(false);
+        }
+        let columns = self.model.columns(&record.object_type)?;
+        if columns.len() != record.values.len() {
+            return Ok(false);
+        }
+        let context = DecodeContext {
+            model: self.model,
+            owner: ValueOwner::Object {
+                object_type: &record.object_type,
+            },
+        };
+        for source in columns {
+            let name = source.column.property.as_str();
+            if prior.contains_key(name) {
+                continue;
+            }
+            let table = &source.table.table;
+            let Some(default) =
+                crate::migration::installed_column_default(self.conn, table, source.column)?
+            else {
+                return Ok(false);
+            };
+            let expected = decode_stored_value(context, table, source.column, &default)?;
+            if record.values.get(name) != Some(&expected) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 

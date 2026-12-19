@@ -20,7 +20,6 @@ pub(crate) struct SearchRow<'a> {
     row_values: bool,
     source_population: bool,
     source_values: bool,
-    occurrence: bool,
     field_evidence: Vec<(bool, bool, bool)>,
     restricted: bool,
     predicate_visible: bool,
@@ -33,7 +32,8 @@ verus! {
             && row.row_population && grid::request_bound_spec(row.binding, row.binding.population_binding, ReadCapability::Population)
             && row.row_values && grid::request_bound_spec(row.binding, row.binding.values_binding, ReadCapability::Values)
             && row.source_population && row.source_values
-            && row.occurrence && !grid::held_by_review(row.binding) && visibility_core::search_fields_valid(row.field_evidence@)
+            && grid::occurrence_permitted_spec(row.binding) && !grid::held_by_review(row.binding)
+            && visibility_core::search_fields_valid(row.field_evidence@)
             && row.predicate_visible && (!row.restricted || row.fieldwise_mode)
     }
 
@@ -44,7 +44,6 @@ verus! {
         let presented = exact_grid_observations(
             &row.binding, row.slot_count, &row.slots,
             row.row_population, row.row_values, row.source_population, row.source_values,
-            row.occurrence,
             row.binding.requested.version, row.slot_count,
         );
         let access = match presented {

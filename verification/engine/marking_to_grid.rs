@@ -1,5 +1,7 @@
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
+#[path = "../../crates/norn-checker/src/ifc/flow_core.rs"]
+pub(crate) mod flow_core;
 #[path = "../../crates/norn-cell/src/marking_evidence.rs"]
 pub(crate) mod marking_evidence;
 #[path = "../../crates/norn-api/src/privacy/read_binding.rs"]
@@ -21,6 +23,20 @@ use self::row_visibility::{
     Disclosure, Grant, compose, composition_is_complete, disclose, grant, release_cases,
 };
 use vstd::prelude::*;
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct ClassificationLabel {
+    pub(crate) level: u8,
+    pub(crate) local_only: bool,
+    pub(crate) compartments: Vec<String>,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct RequiredLabel {
+    pub(crate) id: String,
+    pub(crate) catalog_id: String,
+    pub(crate) label: ClassificationLabel,
+}
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct ReadGrantBinding<'a> {
@@ -50,6 +66,11 @@ pub(crate) struct RowBinding<'a> {
     pub(crate) chain: Vec<String>,
     pub(crate) aliases: Vec<&'a str>,
     pub(crate) review_subjects: Vec<String>,
+    pub(crate) clearance: ClassificationLabel,
+    pub(crate) reveals: Vec<String>,
+    pub(crate) occurrence_labels: Vec<Option<RequiredLabel>>,
+    pub(crate) identity_labels: Vec<Option<RequiredLabel>>,
+    pub(crate) action_field_labels: Vec<Option<RequiredLabel>>,
 }
 
 verus! {
@@ -59,6 +80,39 @@ verus! {
         review_subjects::any_subject_applies(
             binding.requested.object_type@, binding.chain@, binding.aliases@, binding.review_subjects@,
         )
+    }
+
+    pub(crate) closed spec fn label_flows_spec(
+        required: Option<RequiredLabel>,
+        clearance: ClassificationLabel,
+        reveals: Seq<String>,
+    ) -> bool {
+        match required {
+            None => false,
+            Some(entry) => entry.id@ != "norn.unknown-lineage"@
+                && entry.catalog_id@ == entry.id@
+                && review_subjects::chain_has(reveals, entry.id@)
+                && entry.label.level <= clearance.level
+                && (!entry.label.local_only || clearance.local_only)
+                && flow_core::all_covered(entry.label.compartments@, clearance.compartments@),
+        }
+    }
+
+    pub(crate) closed spec fn all_labels_flow_spec(
+        required: Seq<Option<RequiredLabel>>,
+        clearance: ClassificationLabel,
+        reveals: Seq<String>,
+    ) -> bool {
+        forall |i: int| 0 <= i < required.len()
+            ==> #[trigger] label_flows_spec(required[i], clearance, reveals)
+    }
+
+    pub(crate) closed spec fn occurrence_permitted_spec(binding: RowBinding) -> bool {
+        binding.stored_scope@ == binding.host_scope@
+            && all_labels_flow_spec(binding.occurrence_labels@, binding.clearance, binding.reveals@)
+            && all_labels_flow_spec(binding.identity_labels@, binding.clearance, binding.reveals@)
+            && (binding.live.object_type@ != "norn.ActionCall"@
+                || all_labels_flow_spec(binding.action_field_labels@, binding.clearance, binding.reveals@))
     }
 
     pub(crate) closed spec fn request_bound_spec(
@@ -119,6 +173,72 @@ verus! {
                 evidence.policy_capability,
                 evidence.policy_action,
             )
+    }
+
+    #[verifier::verify]
+    fn label_flows(
+        required: &Option<RequiredLabel>,
+        clearance: &ClassificationLabel,
+        reveals: &[String],
+    ) -> (permitted: bool)
+        ensures permitted == label_flows_spec(*required, *clearance, reveals@),
+    {
+        match required {
+            None => false,
+            Some(entry) => entry.id.as_str() != "norn.unknown-lineage"
+                && entry.catalog_id.as_str() == entry.id.as_str()
+                && review_subjects::contains_exact(reveals, entry.id.as_str())
+                && flow_core::flows(
+                    entry.label.level,
+                    entry.label.local_only,
+                    &entry.label.compartments,
+                    clearance.level,
+                    clearance.local_only,
+                    &clearance.compartments,
+                ),
+        }
+    }
+
+    #[verifier::verify]
+    fn all_labels_flow(
+        required: &[Option<RequiredLabel>],
+        clearance: &ClassificationLabel,
+        reveals: &[String],
+    ) -> (permitted: bool)
+        ensures permitted == all_labels_flow_spec(required@, *clearance, reveals@),
+    {
+        let mut index: usize = 0;
+        while index < required.len()
+            invariant
+                index <= required.len(),
+                forall |i: int| 0 <= i < index as int
+                    ==> #[trigger] label_flows_spec(required@[i], *clearance, reveals@),
+            decreases required.len() - index,
+        {
+            if !label_flows(&required[index], clearance, reveals) {
+                proof {
+                    assert(!label_flows_spec(required@[index as int], *clearance, reveals@));
+                    assert(!all_labels_flow_spec(required@, *clearance, reveals@));
+                }
+                return false;
+            }
+            proof {
+                assert(label_flows_spec(required@[index as int], *clearance, reveals@));
+            }
+            index += 1;
+        }
+        true
+    }
+
+    #[verifier::verify]
+    fn occurrence_permitted(binding: &RowBinding) -> (permitted: bool)
+        ensures permitted == occurrence_permitted_spec(*binding),
+    {
+        binding.stored_scope == binding.host_scope
+            && all_labels_flow(&binding.occurrence_labels, &binding.clearance, &binding.reveals)
+            && all_labels_flow(&binding.identity_labels, &binding.clearance, &binding.reveals)
+            && (!(binding.live.object_type == "norn.ActionCall")
+                || all_labels_flow(&binding.action_field_labels, &binding.clearance, &binding.reveals))
     }
 
     #[verifier::verify]
@@ -183,10 +303,10 @@ verus! {
     pub(crate) fn exact_grid_observations<'a, V, M>(
         binding: &RowBinding<'a>, count: usize, slots: &[(i64, bool)],
         row_population: bool, row_values: bool, source_population: bool, source_values: bool,
-        occurrence: bool, value: V, markings: M,
+        value: V, markings: M,
     ) -> (result: Option<Disclosure<PublicIdentity<'a>, V, M>>)
         ensures result ==
-            if !current(*binding, count, slots@) || !occurrence
+            if !current(*binding, count, slots@) || !occurrence_permitted_spec(*binding)
                 || !(row_population && request_bound_spec(*binding, binding.population_binding, ReadCapability::Population))
                 || !source_population
                 || (!(row_values && request_bound_spec(*binding, binding.values_binding, ReadCapability::Values)
@@ -216,6 +336,7 @@ verus! {
             Grant::Values => true,
         };
         let identity = (binding.requested.object_type, binding.requested.id, binding.scope);
+        let occurrence = occurrence_permitted(binding);
         let held = review_subjects::quarantined_for_subjects(
             binding.requested.object_type, &binding.chain, &binding.aliases, &binding.review_subjects,
         );

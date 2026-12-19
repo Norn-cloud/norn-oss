@@ -93,10 +93,43 @@ def proof_owners(interfaces, domains):
             yield name, path
 
 
+LEAN_META = frozenset({
+    "macro", "macro_rules", "syntax", "declare_syntax_cat", "elab", "elab_rules",
+    "notation", "prefix", "infix", "infixl", "infixr", "postfix",
+    "initialize", "builtin_initialize", "run_cmd", "run_meta",
+    "builtin_syntax", "builtin_elab", "builtin_macro", "builtin_macro_rules",
+})
+
+LEAN_COMMANDS = LEAN_META | frozenset({
+    "theorem", "lemma", "def", "abbrev", "axiom", "opaque", "structure",
+    "inductive", "coinductive", "class", "instance", "example", "constant",
+    "mutual", "deriving", "where", "private", "protected", "noncomputable",
+    "partial", "unsafe", "scoped", "local", "nonrec", "public", "meta",
+    "module", "import", "prelude", "namespace", "section", "end", "open",
+    "export", "variable", "variables", "universe", "universes", "attribute",
+    "set_option", "include", "omit", "simproc", "dsimproc", "builtin_simproc",
+    "builtin_dsimproc", "register_simp_attr", "seal", "unseal", "add_decl_doc",
+    "gen_injective_theorems", "recommended_spelling", "deprecated",
+    "irreducible_def", "binder_predicate", "command_rules", "tactic_rules",
+    "termination_by", "decreasing_by",
+})
+
+
+def _lean_first_word(text):
+    end = 0
+    while end < len(text) and text[end].isascii() and (text[end].isalnum() or text[end] == "_"):
+        end += 1
+    return text[:end]
+
+
+def _is_lean_command(trimmed):
+    return trimmed.startswith(("#", "@[", "}")) or _lean_first_word(trimmed) in LEAN_COMMANDS
+
+
 def _lean_contract(source):
     if "\r" in source or any(
-            line.lstrip().startswith("--") or "/-" in line or "-/" in line
-            or line.lstrip().startswith(("macro ", "macro_rules ", "syntax ", "elab "))
+            "--" in line or "/-" in line or "-/" in line
+            or _lean_first_word(line.lstrip()) in LEAN_META
             for line in source.splitlines()):
         return None
     trailing_newline = source.endswith("\n")
@@ -115,12 +148,16 @@ def _lean_contract(source):
         signature_end = None
         cursor = index
         while cursor < len(lines):
-            line = lines[cursor]
-            if line.rstrip().endswith(":= by"):
+            stripped = lines[cursor].rstrip()
+            if stripped.endswith(":= by"):
                 signature_end = cursor
                 break
+            if stripped.endswith((":=", ":= {")):
+                break
             next_line = cursor + 1
-            if next_line >= len(lines) or not lines[next_line].startswith(" "):
+            if (next_line >= len(lines)
+                    or not lines[next_line].startswith(" ")
+                    or _is_lean_command(lines[next_line].lstrip(" "))):
                 break
             cursor = next_line
         if signature_end is None:
@@ -129,20 +166,30 @@ def _lean_contract(source):
             continue
         result.extend(lines[index:signature_end + 1])
         index = signature_end + 1
-        body_lines = 0
+        body_indent = None
         while index < len(lines):
             line = lines[index]
-            if not line:
+            if not line.strip():
+                if "\t" in line:
+                    return None
                 index += 1
                 continue
-            if line.startswith("  "):
-                body_lines += 1
-                index += 1
-                continue
-            if line.startswith((" ", "\t")):
+            if line.startswith("\t"):
                 return None
-            break
-        if body_lines == 0:
+            indent = len(line) - len(line.lstrip(" "))
+            if indent == 0:
+                break
+            if indent < 2:
+                return None
+            if body_indent is None:
+                body_indent = indent
+            elif indent < body_indent:
+                return None
+            trimmed = line[indent:]
+            if trimmed.startswith("\t") or _is_lean_command(trimmed):
+                return None
+            index += 1
+        if body_indent is None:
             return None
         result.append("  <proof-body>")
         proof_count += 1
@@ -175,13 +222,10 @@ def check_impact(network, contracts, interfaces, base):
     current_obligations = parse_obligations((ROOT / OBLIGATIONS).read_text())
     changed_obligations = changed_obligation_domains(old_obligations, current_obligations, contracts["layers"])
     touched = set(git("diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--").split("\0")) - {""}
-    owners = interfaces["owners"]
     local = set()
     outside = set()
     for path in touched - {SPEC, LINKS, REVIEW, OBLIGATIONS}:
-        impacted = {key for key, domain in domains.items() if path in domain["inputs"]}
-        if primary := owner(owners, path):
-            impacted.add(primary)
+        impacted = path_domains(path, contracts, interfaces, domains)
         local.update(impacted)
         if not impacted or path == str(POLICY.relative_to(ROOT)):
             outside.add(path)
@@ -195,7 +239,7 @@ def check_impact(network, contracts, interfaces, base):
         expected = set(domains), set(links), set(features)
     else:
         expected = incremental(plan, old, old_interfaces, contracts, interfaces, local, features, touched,
-                               obligation_domains=changed_obligations)
+                               obligation_domains=changed_obligations, domains=domains)
     if refresh_features(contracts, expected[0], expected[2]) != set(plan["refresh_feature_evidence"]):
         raise ValueError("stale or unrelated feature evidence")
     if expected != (set(plan["reprove_domains"]), set(plan["recheck_links"]), set(plan["recompose_features"])):
@@ -226,8 +270,38 @@ def lean_pair(base, path):
     return previous_source, current_source
 
 
+def proof_input_domains(path, interfaces):
+    result = set()
+    links = interfaces.get("links", {})
+    for name, files in interfaces.get("proof_inputs", {}).items():
+        if path not in files:
+            continue
+        if name in links:
+            result.update(filter(None, name.split("->")))
+        else:
+            result.add(name)
+    return result
+
+
+def static_path_domains(path, contracts, interfaces):
+    result = proof_input_domains(path, interfaces)
+    if primary := owner(interfaces["owners"], path):
+        result.add(primary)
+    for name, layer in contracts["layers"].items():
+        if path in layer["sources"] or path in layer["units"]:
+            result.add(name)
+    return result
+
+
+def path_domains(path, contracts, interfaces, domains=None):
+    result = static_path_domains(path, contracts, interfaces)
+    if domains is not None:
+        result.update(key for key, domain in domains.items() if path in domain["inputs"])
+    return result
+
+
 def incremental(plan, old, before, contracts, current, local, features, touched,
-                read_pair=lean_pair, obligation_domains=()):
+                read_pair=lean_pair, obligation_domains=(), domains=None):
     edges, changed, boundaries = set(), set(), set()
     if obligation_domains is None:
         raise ValueError("missing prior Verus obligation registry")
@@ -248,34 +322,52 @@ def incremental(plan, old, before, contracts, current, local, features, touched,
     moved = {prefix for prefix in old_owners.keys() | owners.keys()
              if old_owners.get(prefix) != owners.get(prefix)}
     paths = set(plan["boundary_changes"])
-    if not moved <= paths <= touched | moved:
+    allowed_paths = (touched - {SPEC, LINKS, REVIEW} - ({OBLIGATIONS} if not obligation_domains else set())) | moved
+    if not moved <= paths <= allowed_paths:
         raise ValueError("invalid paths in boundary changes")
     proof_bindings = before.get("proof_inputs", {})
     lean_boundaries = set()
     lean_private = set()
-    for path in touched:
-        if not path.endswith(".lean"):
+    required_boundaries = set()
+    for path in touched - {SPEC, LINKS, REVIEW, OBLIGATIONS}:
+        old_static = static_path_domains(path, old, before)
+        current_static = static_path_domains(path, contracts, current)
+        referenced = path_domains(path, contracts, current, domains) | old_static
+        if not referenced:
             continue
         bound_owners = {name for name, files in proof_bindings.items() if path in files}
         bound_owners.update(name for name, files in current.get("proof_inputs", {}).items() if path in files)
-        if not bound_owners:
-            continue
         binding_changed = any(proof_bindings.get(name) != current.get("proof_inputs", {}).get(name)
-                             for name in bound_owners)
-        private = not binding_changed and private_lean_change(*read_pair(plan["base"], path))
-        if private:
-            lean_private.add(path)
-        else:
-            lean_boundaries.add(path)
-            for name in bound_owners:
-                if name in current["links"] or name in before["links"]:
-                    boundaries.update(filter(None, name.split("->")))
-                else:
-                    boundaries.add(name)
+                              for name in bound_owners)
+        same_domains = old_static == current_static and not binding_changed
+        if path.endswith(".lean"):
+            private = (
+                bool(bound_owners)
+                and owner(old_owners, path) is None
+                and owner(owners, path) is None
+                and same_domains
+                and private_lean_change(*read_pair(plan["base"], path))
+            )
+            if private:
+                lean_private.add(path)
+            else:
+                lean_boundaries.add(path)
+            continue
+        if path.endswith(".rs") and owner(owners, path) is not None:
+            deleted = domains is not None and not any(path in domain["inputs"] for domain in domains.values())
+            if owner(old_owners, path) != owner(owners, path) or not same_domains or deleted:
+                required_boundaries.add(path)
+            continue
+        required_boundaries.add(path)
     if not lean_boundaries <= paths or lean_private & paths:
         raise ValueError("Lean proof boundary classification differs from the impact plan")
+    if not required_boundaries <= paths:
+        raise ValueError("non-private input missing from boundary changes")
     for path in paths:
-        boundaries.update(filter(None, (owner(owners, path), owner(old_owners, path))))
+        if path == OBLIGATIONS:
+            continue
+        boundaries.update(path_domains(path, contracts, current, domains))
+        boundaries.update(static_path_domains(path, old, before))
     local.update(boundaries)
     public = set()
     for name, layer in contracts["layers"].items():

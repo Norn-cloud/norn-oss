@@ -10,12 +10,33 @@ WITNESS = KERNEL / "v2_witness.rs"
 CHECK = "checks.check_versions(ClaimsVerified(PhantomData))?;"
 LOAD = "let now = self.plan.host.load(key).map_err(V2Stop::Host)?.version;"
 LOOP = "for (key, read) in self.plan.rows.values()"
+STALE_CHECK = "if now != *read { return Err(V2Stop::StaleRead { key: key.clone(), read: *read, now, }); }"
 CONTROLS = {
-    "extra-read": (LOAD, "self.plan.host.load(key).map_err(V2Stop::Host)?; " + LOAD),
-    "pass-stale": ("if now != *read", "if now == *read"),
-    "wrong-key": (".load(key)", ".load(&self.plan.record.object)"),
-    "skip-row": (LOOP, LOOP + ".skip(1)"),
-    "reverse-order": (LOOP, LOOP + ".rev()"),
+    "extra-read": (
+        LOAD,
+        "self.plan.host.load(key).map_err(V2Stop::Host)?; " + LOAD,
+        "version scan must issue one host.load per row",
+    ),
+    "pass-stale": (
+        "if now != *read",
+        "if now == *read",
+        "version scan must reject mismatched versions with StaleRead",
+    ),
+    "wrong-key": (
+        ".load(key)",
+        ".load(&self.plan.record.object)",
+        "version scan must load each row's key",
+    ),
+    "skip-row": (
+        LOOP,
+        LOOP + ".skip(1)",
+        "version scan must iterate all rows in BTreeMap order",
+    ),
+    "reverse-order": (
+        LOOP,
+        LOOP + ".rev()",
+        "version scan must iterate all rows in BTreeMap order",
+    ),
 }
 
 
@@ -32,14 +53,32 @@ def translate(source, witness):
     method = source.index("fn check_versions(")
     if source.count(owner) != 1 or source.index(owner) >= method or not source[:method].rstrip().endswith("}"):
         raise ValueError("unexpected owner of check_versions")
-    code = " ".join(source[method:source.index("fn finalize(", method)].split())
+    finalize = source.find("fn finalize(", method)
+    if finalize < 0:
+        raise ValueError("missing finalize after check_versions")
+    code = " ".join(source[method:finalize].split())
     shape = re.fullmatch(
         r"fn check_versions\(&mut self, _claims: ClaimsVerified<'id>\) -> Result<\(\), Self::Refusal> \{ "
-        + re.escape(LOOP) + r" \{ " + re.escape(LOAD) +
-        r" if now != \*read \{ return Err\(V2Stop::StaleRead \{ key: key\.clone\(\), "
-        r"read: \*read, now, \}\); \} \} Ok\(\(\)\) \}", code)
+        r"for \(key, read\) in ([^{}]+) \{ (.*) \} Ok\(\(\)\) \}",
+        code,
+    )
     if not shape:
         raise ValueError("unsupported version scan, review its semantics and costs")
+    iterator, body = shape.group(1).strip(), shape.group(2)
+    if iterator != "self.plan.rows.values()":
+        raise ValueError("version scan must iterate all rows in BTreeMap order")
+    if body.count(".load(") != 1:
+        raise ValueError("version scan must issue one host.load per row")
+    load_match = re.fullmatch(
+        r"let now = self\.plan\.host\.load\(([^)]+)\)\.map_err\(V2Stop::Host\)\?\.version; (.*)",
+        body,
+    )
+    if not load_match:
+        raise ValueError("unsupported version scan, review its semantics and costs")
+    if load_match.group(1) != "key":
+        raise ValueError("version scan must load each row's key")
+    if load_match.group(2) != STALE_CHECK:
+        raise ValueError("version scan must reject mismatched versions with StaleRead")
     return """import Probes
 
 namespace Norn.Assurance.Probes
@@ -58,9 +97,10 @@ def analyze(root):
     source, witness = [(root / path).read_text() for path in (SOURCE, WITNESS)]
     compiled = translate(source, witness)
     rejected = {}
-    for name, (old, new) in {**CONTROLS, "skip-stage": (CHECK, "")}.items():
+    controls = {**CONTROLS, "skip-stage": (CHECK, "", "the commit no longer checks the version stage")}
+    for name, (old, new, reason) in controls.items():
         target = witness if name == "skip-stage" else source
-        if target.count(old) != 1:
+        if old == new or target.count(old) != 1:
             raise ValueError(f"{name} needs exactly one mutation site")
         mutation = target.replace(old, new)
         try:
@@ -68,10 +108,14 @@ def analyze(root):
                 translate(source, mutation)
             else:
                 translate(mutation, witness)
-        except ValueError:
+        except ValueError as error:
+            if str(error) != reason:
+                raise ValueError(f"{name} failed for wrong reason: {error}") from None
             rejected[name] = hashlib.sha256(mutation.encode()).hexdigest()
         else:
             raise ValueError("version scan control survived: " + name)
+    if len(set(rejected.values())) != len(rejected):
+        raise ValueError("duplicate version scan controls")
     return compiled, {
         "source": {str(path): hashlib.sha256((root / path).read_bytes()).hexdigest()
                    for path in (SOURCE, WITNESS)},

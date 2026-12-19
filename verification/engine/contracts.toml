@@ -117,6 +117,12 @@ sources = ["crates/norn-checker/src/engine_release.rs", "crates/norn-cell/src/en
 units = ["crates/norn-kernel/src/limits_core.rs"]
 gap = "Cross-version compatibility, total resources, timing and shared-resource interference"
 
+[mediation."crates/norn-cell/src/migration.rs::installed_column_default -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "migration"
+guard = "crate::marking_evidence::same_migrated_column"
+
 [mediation."crates/norn-cell/src/read/markings_batch.rs::HostReader::point_commitment_matches -> query"]
 layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"

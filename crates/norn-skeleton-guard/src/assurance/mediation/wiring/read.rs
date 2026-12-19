@@ -8,6 +8,9 @@ const OBJECT_ROUTES: &[Adapter] = &[
     (
         "mapped",
         r"{
+    if actor.trim().is_empty() {
+        return Err(read_denied());
+    }
     let request = access
         .access(host_scope, actor, capability, object_type, row)
         .map_err(|_denial| read_denied())?;

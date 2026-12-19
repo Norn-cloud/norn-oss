@@ -73,7 +73,7 @@ impl Authorizer for Reveal {
         Ok(())
     }
     fn reveal(&self, _: &str, marking_id: &str) -> bool {
-        marking_id == "pii.contact" && self.0.load(Ordering::SeqCst)
+        marking_id == "pii" || (marking_id == "pii.contact" && self.0.load(Ordering::SeqCst))
     }
 }
 fn read(
@@ -199,13 +199,17 @@ fn contact() -> Contact {
 }
 
 fn contact_at_revision(update: Option<&str>, include_second: bool) -> Contact {
+    contact_fixture(update, include_second, false)
+}
+
+fn contact_fixture(update: Option<&str>, include_second: bool, marked_identity: bool) -> Contact {
     use crate::query_support::governed::GovernedCommit as _;
     use norn_cell::FactWriteRow;
     use serde_json::{Value, json};
 
     let temp = tempfile::tempdir().expect("temp");
     let path = temp.path().join("cell.sqlite");
-    let object = json!({
+    let mut object = json!({
         "name": "marking.Contact",
         "properties": [{
             "id": "email",
@@ -213,6 +217,12 @@ fn contact_at_revision(update: Option<&str>, include_second: bool) -> Contact {
             "markings": ["pii.contact"]
         }]
     });
+    if marked_identity {
+        object.as_object_mut().expect("object").insert(
+            "identity".into(),
+            json!([{"name":"primary","properties":["email"]}]),
+        );
+    }
     let object_type = serde_json::from_value(object.clone()).expect("object type");
     let model = Model::from_definitions(&[object_type], &[]).expect("model");
     let envelope = |artifact_id: &str, name: &str, payload: Value| {
@@ -237,7 +247,10 @@ fn contact_at_revision(update: Option<&str>, include_second: bool) -> Contact {
             "provenance": {"source": "system", "sourcePath": "test"},
             "payload": {
                 "entityVersion": "2.0",
-                "markings": [{"id":"pii.contact", "label":"Contact", "severity":"moderate", "category":"pii.contact", "mask":{"kind":"redacted"}}]
+                "markings": [
+                    {"id":"pii", "label":"PII", "severity":"critical", "category":"pii", "mask":{"kind":"redacted"}},
+                    {"id":"pii.contact", "label":"Contact", "severity":"moderate", "category":"pii.contact", "mask":{"kind":"redacted"}}
+                ]
             }
         }
     ]);
@@ -389,6 +402,49 @@ fn object_reads_reject_mismatched_caller_and_row_bindings() {
         };
         assert_eq!(denied.status, expected);
     }
+}
+
+#[test]
+fn a_parent_grant_cannot_expose_an_identity_after_child_revocation() {
+    let c = contact_fixture(None, false, true);
+    let query = scope_query("example", "dev");
+    let row = |actor, key| {
+        get_queried_object(
+            &c.host,
+            &query,
+            Some(actor),
+            "marking.Contact",
+            key,
+            &Mapping,
+        )
+    };
+    let page = || {
+        get_object_page(
+            &c.host,
+            &query,
+            Some("viewer"),
+            "marking.Contact",
+            None,
+            10,
+            &Mapping,
+        )
+        .expect("read page")
+    };
+    assert_eq!(
+        row("viewer", "contact-1").expect("explicit grant").id,
+        "contact-1"
+    );
+    assert_eq!(page().records.len(), 1);
+    c.reveal.store(false, Ordering::SeqCst);
+    assert_eq!(page().records.len(), 0);
+    for key in ["contact-1", "absent"] {
+        let hidden = row("viewer", key).expect_err("parent alone");
+        assert_eq!(hidden.status, http::StatusCode::NOT_FOUND);
+        let blank = row("  ", key).expect_err("blank principal");
+        assert_eq!(blank.status, http::StatusCode::FORBIDDEN);
+    }
+    c.reveal.store(true, Ordering::SeqCst);
+    assert_eq!(page().records.len(), 1);
 }
 
 #[test]

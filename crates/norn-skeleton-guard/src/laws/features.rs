@@ -66,7 +66,7 @@ fn proof_start(tokens: &[TokenTree], index: usize, symbol: &str) -> bool {
         if proof == "proof" && function == "fn" && name == symbol)
 }
 
-fn item_starts_after(tokens: &[TokenTree]) -> bool {
+pub(crate) fn item_starts_after(tokens: &[TokenTree]) -> bool {
     let mut tail = tokens;
     while let [
         TokenTree::Punct(hash),
@@ -109,6 +109,11 @@ fn has_excluded_attribute(tokens: &[TokenTree], proof: usize) -> bool {
     let Some(mut prefix) = tokens.get(..proof) else {
         return true;
     };
+    if let Some((TokenTree::Ident(modifier), rest)) = prefix.split_last()
+        && modifier == "broadcast"
+    {
+        prefix = rest;
+    }
     if let Some((TokenTree::Group(visibility), rest)) = prefix.split_last()
         && visibility.delimiter() == Delimiter::Parenthesis
         && matches!(rest.split_last(), Some((TokenTree::Ident(public), _)) if public == "pub")

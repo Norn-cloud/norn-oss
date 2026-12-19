@@ -77,15 +77,8 @@ impl LabelCatalog {
                 entry.bit = Some(bit);
             }
         }
-        let closure = by_bit
-            .iter()
-            .map(|parent| {
-                (0..BIT_WIDTH)
-                    .zip(&by_bit)
-                    .filter(|(_, child)| flow_core::covers(parent.as_str(), child.as_str()))
-                    .fold(0, |mask, (bit, _)| mask | bit_mask(bit))
-            })
-            .collect();
+        let bit_paths: Vec<&str> = by_bit.iter().map(MarkingId::as_str).collect();
+        let closure = flow_core::closure_rows(&bit_paths);
         Self {
             entries,
             by_bit,
@@ -339,12 +332,12 @@ mod tests {
 
     #[test]
     fn hierarchy_is_preserved_across_the_compiled_mask_boundary() {
-        let marks: Vec<_> = (0..61)
+        let marks: Vec<_> = (0..63)
             .map(|index| marking(&format!("a{index:02}"), MarkingSeverity::Low))
             .chain([
                 marking("m", MarkingSeverity::Low),
                 marking("m.子", MarkingSeverity::Low),
-                marking("x", MarkingSeverity::Low),
+                marking("族.親X", MarkingSeverity::Low),
                 marking("族.親", MarkingSeverity::Low),
                 marking("族.親.子", MarkingSeverity::Low),
             ])
@@ -352,7 +345,11 @@ mod tests {
         let catalog = LabelCatalog::new(&marks);
         let label = |id: &str| catalog.label([&MarkingId(id.to_owned())]).unwrap();
 
-        assert!(catalog.flows_to(&label("m.子"), &label("m")));
+        let parent = label("m");
+        let child = label("m.子");
+        assert_eq!(parent.bits, 1_u64 << 63);
+        assert!(child.overflow.contains(&MarkingId("m.子".to_owned())));
+        assert!(catalog.flows_to(&child, &parent));
         assert!(catalog.flows_to(&label("族.親.子"), &label("族.親")));
         assert!(!catalog.flows_to(&label("族.親.子"), &label("族.親X")));
     }

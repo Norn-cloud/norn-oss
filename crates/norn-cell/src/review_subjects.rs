@@ -89,7 +89,7 @@ verus! {
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result == chain_has(chain@, ancestor@),
 ))]
-pub(crate) fn chain_contains(chain: &[String], ancestor: &str) -> bool {
+pub(crate) fn contains_exact(chain: &[String], ancestor: &str) -> bool {
     let mut index: usize = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -172,7 +172,7 @@ pub(crate) fn alias_contains(aliases: &[&str], ancestor: &str) -> bool {
     result == type_is_a(chain@, aliases@, ancestor@),
 ))]
 pub(crate) fn model_is_a(chain: &[String], aliases: &[&str], ancestor: &str) -> bool {
-    chain_contains(chain, ancestor) || alias_contains(aliases, ancestor)
+    contains_exact(chain, ancestor) || alias_contains(aliases, ancestor)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures

@@ -209,14 +209,12 @@ def check_journeys(engine):
     return layers, interfaces
 
 
-def admission_digest():
-    path = ROOT / "crates/norn-skeleton-guard/src/proofs"
-    return sha(b"".join(bytes.fromhex(digest(path / file)) for file in
-                        ("../laws/features.rs", "contracts.rs", "obligations.rs", "results.rs", "units.rs")))
+def admission_digest(backend="verus"):
+    return replay_keys.admission_digest(backend)
 
 
 def named_contracts(check, unit, pins):
-    require(check["admission_sha256"] == admission_digest(), f"{unit}: obsolete verifier admission code")
+    require(check.get("admission_sha256") == admission_digest("verus"), f"{unit}: obsolete verifier admission code")
     items = check.get("obligations")
     require(check["module"] == unit and isinstance(items, list) and items and
             {"--no-cheating", "-Zcrate-attr=verus::untrusted", "--output-json", "--time"} <= set(check["flags"]),
@@ -241,7 +239,10 @@ def named_contracts(check, unit, pins):
             executables[function] = item["contract_sha256"]
     require(executables and set(executables) | {"proof:" + name for name in theorems} == pins.keys(),
             f"{unit}: incomplete named contracts")
-    return {"executable_contracts": executables, "theorem_statements": theorems}
+    require(re.fullmatch(r"[a-f0-9]{64}", check.get("specification_sha256", "")),
+            f"{unit}: missing specification digest")
+    return {"executable_contracts": executables, "theorem_statements": theorems,
+            "specification_sha256": check["specification_sha256"]}
 
 
 def product_theorems(units):
@@ -278,6 +279,7 @@ def check_units(binding, scopes, reports):
         require(replay["binding"] == binding and replay["ok"] is True, f"stale or failed {backend}")
         require(bool(replay["units"]), f"empty {backend} replay")
         replay_keys.validate(replay, scopes, backend)
+        expected_admission = admission_digest(backend)
         for unit in replay["units"]:
             name = unit["id"]
             require(name in scopes and name not in results and unit["failure"] is None
@@ -285,6 +287,8 @@ def check_units(binding, scopes, reports):
                     f"missing, repeated or failed proof unit {name}")
             kind = scopes[name]["kind"]
             require((backend == "verus") == (kind == "implementation-contract"), f"wrong prover for {name}")
+            require(scopes[name]["check"].get("admission_sha256") == expected_admission,
+                    f"{name}: obsolete {backend} verifier admission code")
             evidence = "cached-verdict" if unit["outcome"] == "cached" else (
                 "sampled" if kind == "trace-or-script" else "checked-proof")
             results[name] = {"scope": kind, "evidence": evidence, "key": unit["key"]}
@@ -317,7 +321,9 @@ def check_lean(lean, policy):
             and len(lean["treasury_ir_controls"]) == 9, "stale treasury inputs or controls")
     model = ROOT / "verification/assurance/CashShift.lean"
     require(lean["cash_model_controls"] == cash_controls.mutants(model.read_text())
-            and len(lean["cash_model_controls"]) == 4, "incomplete cash model controls")
+            and len(lean["cash_model_controls"]) == 4
+            and all(row["evidence"] == "checked-counterexample" and len(row["witnesses"]) == 2
+                    for row in lean["cash_model_controls"].values()), "incomplete cash model controls")
     compiled, scan = version_scan.analyze(ROOT)
     sources = {name: (ROOT / "verification/assurance" / (name + ".lean")).read_bytes()
                for name in snapshot.LEAN}
@@ -456,17 +462,24 @@ def progress(engine, units, controls):
     def coverage(rows):
         return {"checked": sum(row["status"] == "checked-proof" for row in rows), "required": len(rows)}
     network = engine["review"]["network"]
-    rust = [unit for unit in units.values() if unit["scope"] == "implementation-contract"]
-    def local(field):
+    def local(kind, field=None):
+        matching = [unit for unit in units.values() if unit["scope"] == kind]
+        fresh = "sampled" if kind == "trace-or-script" else "checked-proof"
+        require(matching and all(unit["evidence"] in {fresh, "cached-verdict"} for unit in matching),
+                f"{kind}: missing or misclassified evidence")
         def count(unit):
             return len(unit[field]) if field else 1
-        return {"checked": sum(count(unit) for unit in rust if unit["evidence"] == "checked-proof"),
-                "cached": sum(count(unit) for unit in rust if unit["evidence"] == "cached-verdict"),
-                "required": sum(map(count, rust))}
+        return {"sampled" if fresh == "sampled" else "checked":
+                    sum(count(unit) for unit in matching if unit["evidence"] == fresh),
+                "cached": sum(count(unit) for unit in matching if unit["evidence"] == "cached-verdict"),
+                "required": sum(map(count, matching))}
     return {
         "journeys": coverage(engine["journeys"]), "handoffs": coverage(network["links"].values()),
-        "rust_modules": local(None), "executable_contracts": local("executable_contracts"),
-        "named_theorems": local("theorem_statements"),
+        "rust_modules": local("implementation-contract"),
+        "executable_contracts": local("implementation-contract", "executable_contracts"),
+        "named_theorems": local("implementation-contract", "theorem_statements"),
+        "spock_models": local("protocol-model"),
+        "spock_traces_and_scripts": local("trace-or-script"),
         "faults": {
             "rejected": len(controls["controls"]) + sum(len(item["rejected_mutants"])
                                                       for item in controls["handoffs"].values()),
@@ -483,6 +496,22 @@ def reject(change, reason):
     except ValueError:
         return
     raise ValueError("evidence control survived: " + reason)
+
+
+def rekeyed_admission(replay, scopes, backend, unit_id, admission):
+    check = dict(scopes[unit_id]["check"])
+    if admission is None:
+        check.pop("admission_sha256", None)
+    else:
+        check["admission_sha256"] = admission
+    updated_scopes = {**scopes, unit_id: {**scopes[unit_id], "check": check}}
+    input_digests = {path.replace("\\", "/"): digest(ROOT / path) for path in scopes[unit_id]["inputs"]}
+    key = replay_keys.key_for(replay["material_schema"], unit_id, check,
+                              replay["tool_fingerprints"][backend], input_digests)
+    updated_units = [{**item, "key": key} if item["id"] == unit_id else item for item in replay["units"]]
+    by_id = {item["id"]: item for item in updated_units}
+    aggregate = sha("".join(by_id[name]["key"] for name in replay["unit_order"]).encode("ascii"))
+    return {**replay, "units": updated_units, "key": aggregate}, updated_scopes
 
 
 def combine(folder, revision, base, expected):
@@ -563,10 +592,47 @@ def combine(folder, revision, base, expected):
     reject(lambda: replay_keys.validate({**spock, "key": "0" * 64}, scopes, "spock"), "forged aggregate")
     reject(lambda: replay_keys.validate({**verus, "tool_fingerprints": {"verus": "0" * 64}}, scopes, "verus"),
            "replaced proof tool")
+    verus_admission = admission_digest("verus")
+    spock_admission = admission_digest("spock")
+    require(verus_admission != spock_admission, "Verus and Spock admission digests must differ")
+    spock_targets = []
+    for kind in ("spock-traces", "spock-prove", "spock-script"):
+        unit_id = next((name for name, scope in scopes.items() if scope["check"]["kind"] == kind), None)
+        require(unit_id is not None, f"missing {kind} proof unit")
+        spock_targets.append(("spock", spock, unit_id, verus_admission))
+    for backend, backend_replay, unit_id, other_admission in [
+        ("verus", verus, verus["units"][0]["id"], spock_admission),
+        *spock_targets,
+    ]:
+        kind = scopes[unit_id]["check"]["kind"]
+        unchanged_replay, _ = rekeyed_admission(
+            backend_replay, scopes, backend, unit_id, scopes[unit_id]["check"]["admission_sha256"]
+        )
+        require(unchanged_replay["key"] == backend_replay["key"], f"{kind}: rekey helper drifted from replay key")
+        for label, tampered in (("stale", "0" * 64), ("cross-tool", other_admission), ("omitted", None)):
+            bad_replay, bad_scopes = rekeyed_admission(backend_replay, scopes, backend, unit_id, tampered)
+            require(bad_replay["key"] != backend_replay["key"], f"{kind}: {label} admission left cache key unchanged")
+            reject(lambda br=bad_replay, bs=bad_scopes, b=backend: replay_keys.validate(br, bs, b),
+                   f"{label} {kind} admission")
+            stale_reports = {**replay, backend: bad_replay}
+            reject(lambda bs=bad_scopes, sr=stale_reports: check_units(engine["binding"], bs, sr),
+                   f"{label} {kind} admission in replay")
+    spock_prove_id = spock_targets[1][2]
+    bad_spock, bad_spock_scopes = rekeyed_admission(spock, scopes, "spock", spock_prove_id, "0" * 64)
+    cached_bad_spock = {
+        **bad_spock,
+        "units": [{**item, "outcome": "cached"} if item["id"] == spock_prove_id else item
+                  for item in bad_spock["units"]],
+    }
+    reject(lambda: check_units(engine["binding"], bad_spock_scopes, {"verus": verus, "spock": cached_bad_spock}),
+           "cached Spock verdict with stale admission")
     check_lean(lean, policy)
     check_controls(controls, units)
     handoffs = partial_handoffs(controls, units, interfaces, network)
     totals = progress(engine, units, controls)
+    script = next(name for name, result in units.items() if result["scope"] == "trace-or-script")
+    mislabeled = {**units, script: {**units[script], "evidence": "checked-proof"}}
+    reject(lambda: progress(engine, mislabeled, controls), "trace counted as a proof")
     require(totals["faults"]["required"] == totals["faults"]["rejected"], "missing rejection result")
     require(not totals["journeys"]["checked"] and not totals["handoffs"]["checked"],
             "local results promoted to complete proof")
@@ -577,6 +643,8 @@ def combine(folder, revision, base, expected):
     first_pins = read(ROOT / impact.OBLIGATIONS)[first_unit]
     reject(lambda: named_contracts({**first_check, "admission_sha256": "0" * 64}, first_unit, first_pins),
            "outdated proof admission")
+    reject(lambda: named_contracts({**first_check, "admission_sha256": spock_admission}, first_unit, first_pins),
+           "Spock admission accepted for Verus contract")
     truncated = {**first_check, "obligations": first_check["obligations"][:-1]}
     reject(lambda: named_contracts(truncated, first_unit, first_pins), "omitted named contract")
     unbound = {**units, first_unit: {**units[first_unit], "executable_contracts": {"unrelated": "0" * 64}}}

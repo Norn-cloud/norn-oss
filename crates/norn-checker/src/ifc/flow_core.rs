@@ -125,6 +125,152 @@ verus! {
             );
         }
     }
+
+    pub(crate) closed spec fn closure_row_len(paths: Seq<&str>) -> int {
+        if paths.len() <= 64 {
+            paths.len() as int
+        } else {
+            64
+        }
+    }
+
+    pub(crate) closed spec fn row_has_bit(mask: u64, bit: u64) -> bool {
+        bit < 64u64 && ((mask & (1u64 << bit)) != 0u64)
+    }
+
+    closed spec fn closure_row_prefix(
+        mask: u64, parent: Seq<char>, paths: Seq<&str>, limit: int,
+    ) -> bool {
+        forall |bit: u64| bit < 64u64 ==> #[trigger] row_has_bit(mask, bit)
+            == ((bit as int) < limit && (bit as int) < paths.len()
+                && covers_path(parent, paths[bit as int]@))
+    }
+
+    pub(crate) closed spec fn closure_row_matches(
+        mask: u64, parent: Seq<char>, paths: Seq<&str>,
+    ) -> bool {
+        forall |bit: u64| bit < 64u64 ==> #[trigger] row_has_bit(mask, bit)
+            == ((bit as int) < paths.len() && covers_path(parent, paths[bit as int]@))
+    }
+
+    pub(crate) closed spec fn closure_rows_match(
+        rows: Seq<u64>, paths: Seq<&str>,
+    ) -> bool {
+        rows.len() == closure_row_len(paths)
+            && forall |row: int| 0 <= row < rows.len()
+                ==> closure_row_matches(#[trigger] rows[row], paths[row]@, paths)
+    }
+
+    #[verifier::verify]
+    proof fn empty_closure_row_prefix(parent: Seq<char>, paths: Seq<&str>)
+        ensures closure_row_prefix(0u64, parent, paths, 0),
+    {
+        assert forall |bit: u64| bit < 64u64 implies !(#[trigger] row_has_bit(0u64, bit)) by {
+            assert(bit < 64u64 ==> ((0u64 & (1u64 << bit)) == 0u64)) by (bit_vector);
+        }
+    }
+
+    #[verifier::verify]
+    proof fn closure_row_step(
+        mask: u64,
+        parent: Seq<char>,
+        paths: Seq<&str>,
+        bit_pos: u64,
+        covered: bool,
+    )
+        requires
+            bit_pos < 64u64,
+            (bit_pos as int) < paths.len(),
+            closure_row_prefix(mask, parent, paths, bit_pos as int),
+            covered == covers_path(parent, paths[bit_pos as int]@),
+        ensures
+            closure_row_prefix(
+                if covered { mask | (1u64 << bit_pos) } else { mask },
+                parent,
+                paths,
+                (bit_pos as int) + 1,
+            ),
+    {
+        let next_mask = if covered { mask | (1u64 << bit_pos) } else { mask };
+        assert forall |bit: u64| bit < 64u64 implies #[trigger] row_has_bit(next_mask, bit)
+            == ((bit as int) < (bit_pos as int) + 1 && (bit as int) < paths.len()
+                && covers_path(parent, paths[bit as int]@)) by {
+            assert(row_has_bit(mask, bit)
+                == ((bit as int) < (bit_pos as int) && (bit as int) < paths.len()
+                    && covers_path(parent, paths[bit as int]@)));
+            if covered {
+                let added: u64 = 1u64 << bit_pos;
+                let probe: u64 = 1u64 << bit;
+                assert((((mask | added) & probe) != 0u64)
+                    == (((mask & probe) != 0u64) || ((added & probe) != 0u64))) by (bit_vector);
+                assert(
+                    (bit_pos < 64u64 && bit < 64u64)
+                        ==> ((((1u64 << bit_pos) & (1u64 << bit)) != 0u64) == (bit == bit_pos))
+                ) by (bit_vector);
+                assert(row_has_bit(next_mask, bit) == (row_has_bit(mask, bit) || bit == bit_pos));
+            }
+            if bit < bit_pos {
+                assert((bit as int) < (bit_pos as int));
+                assert((bit as int) < (bit_pos as int) + 1);
+            } else if bit == bit_pos {
+                assert(!((bit as int) < (bit_pos as int)));
+                assert(!row_has_bit(mask, bit));
+                assert((bit as int) < (bit_pos as int) + 1);
+                assert((bit as int) < paths.len());
+                assert(covers_path(parent, paths[bit as int]@) == covered);
+            } else {
+                assert(!((bit as int) < (bit_pos as int)));
+                assert(!((bit as int) < (bit_pos as int) + 1));
+                assert(!row_has_bit(mask, bit));
+            }
+        }
+    }
+
+    #[verifier::verify]
+    proof fn closure_row_prefix_complete(
+        mask: u64, parent: Seq<char>, paths: Seq<&str>, limit: int,
+    )
+        requires
+            limit == closure_row_len(paths),
+            closure_row_prefix(mask, parent, paths, limit),
+        ensures
+            closure_row_matches(mask, parent, paths),
+    {
+        assert forall |bit: u64| bit < 64u64 implies #[trigger] row_has_bit(mask, bit)
+            == ((bit as int) < paths.len() && covers_path(parent, paths[bit as int]@)) by {
+            assert(row_has_bit(mask, bit)
+                == ((bit as int) < limit && (bit as int) < paths.len()
+                    && covers_path(parent, paths[bit as int]@)));
+            if paths.len() <= 64 {
+                assert(limit == paths.len());
+            } else {
+                assert(limit == 64);
+                assert((bit as int) < limit);
+            }
+        }
+    }
+
+    #[verifier::verify]
+    pub(crate) proof fn closure_row_bit_exact(
+        rows: Seq<u64>, paths: Seq<&str>, parent: int, bit: u64,
+    )
+        requires
+            closure_rows_match(rows, paths),
+            0 <= parent < rows.len(),
+            bit < 64u64,
+        ensures
+            row_has_bit(rows[parent], bit)
+                == ((bit as int) < paths.len() && covers_path(paths[parent]@, paths[bit as int]@)),
+            (bit as int) == parent ==> row_has_bit(rows[parent], bit),
+            (bit as int) >= paths.len() ==> !row_has_bit(rows[parent], bit),
+    {
+        assert(closure_row_matches(rows[parent], paths[parent]@, paths));
+        assert(row_has_bit(rows[parent], bit)
+            == ((bit as int) < paths.len() && covers_path(paths[parent]@, paths[bit as int]@)));
+        if (bit as int) == parent {
+            covers_path_reflexive(paths[parent]@);
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
@@ -267,4 +413,93 @@ pub(crate) fn flows(
     source_level <= destination_level
         && (!source_local || destination_local)
         && paths_flow(required, grants)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    closure_row_matches(result, parent@, paths@),
+))]
+pub(crate) fn closure_row(parent: &str, paths: &[&str]) -> u64 {
+    let mut mask = 0_u64;
+    let mut index = 0_usize;
+    let mut bit = 0_u64;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        empty_closure_row_prefix(parent@, paths@);
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            index <= 64,
+            index <= paths@.len(),
+            bit as int == index as int,
+            closure_row_prefix(mask, parent@, paths@, index as int),
+        decreases 64 - index,
+    ))]
+    while index < 64 && index < paths.len() {
+        let Some(child) = paths.get(index) else {
+            return mask;
+        };
+        let covered = covers(parent, child);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(covered == covers_path(parent@, paths@[index as int]@));
+            closure_row_step(mask, parent@, paths@, bit, covered);
+        }
+        if covered {
+            mask |= 1_u64 << bit;
+        }
+        index = index.saturating_add(1);
+        bit = bit.saturating_add(1);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(index as int == closure_row_len(paths@));
+        closure_row_prefix_complete(mask, parent@, paths@, index as int);
+    }
+    mask
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    closure_rows_match(result@, paths@),
+))]
+pub(crate) fn closure_rows(paths: &[&str]) -> Vec<u64> {
+    let limit = if paths.len() <= 64 { paths.len() } else { 64 };
+    let mut rows = Vec::with_capacity(limit);
+    let mut index = 0_usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            limit as int == closure_row_len(paths@),
+            index <= limit,
+            index <= paths@.len(),
+            rows@.len() == index as int,
+            forall |row: int| 0 <= row < index as int
+                ==> closure_row_matches(#[trigger] rows@[row], paths@[row]@, paths@),
+        decreases limit - index,
+    ))]
+    while index < limit {
+        let Some(parent) = paths.get(index) else {
+            return rows;
+        };
+        let mask = closure_row(parent, paths);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost previous = rows@;
+        }
+        rows.push(mask);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(closure_row_matches(mask, paths@[index as int]@, paths@));
+            assert forall |row: int| 0 <= row < (index as int) + 1
+                implies closure_row_matches(#[trigger] rows@[row], paths@[row]@, paths@) by {
+                if row < index as int {
+                    assert(rows@[row] == previous[row]);
+                    assert(closure_row_matches(previous[row], paths@[row]@, paths@));
+                } else {
+                    assert(row == index as int);
+                    assert(rows@[row] == mask);
+                }
+            }
+        }
+        index = index.saturating_add(1);
+    }
+    rows
 }

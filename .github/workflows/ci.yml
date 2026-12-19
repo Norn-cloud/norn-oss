@@ -123,6 +123,9 @@ jobs:
   gate:
     name: gate build
     needs: [plan]
+    outputs:
+      attempt: ${{ steps.identity.outputs.attempt }}
+      digest: ${{ steps.identity.outputs.digest }}
     if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -153,13 +156,17 @@ jobs:
         with:
           path: crates/norn-skeleton-guard/target/release/norn-gate
           key: ${{ steps.bin.outputs.cache-primary-key }}
+      - id: identity
+        run: |
+          set -euo pipefail
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum crates/norn-skeleton-guard/target/release/norn-gate | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Hand the gate to every job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: norn-gate-bin
+          name: norn-gate-bin-${{ github.run_attempt }}
           path: crates/norn-skeleton-guard/target/release/norn-gate
           retention-days: 1
-          overwrite: true
           if-no-files-found: error
 
   core:
@@ -242,8 +249,15 @@ jobs:
         if: ${{ needs.plan.outputs.docs_only != 'true' && matrix.part != 'checks' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: norn-gate-bin
+          name: norn-gate-bin-${{ needs.gate.outputs.attempt }}
           path: crates/norn-skeleton-guard/target/release
+      - name: Verify the gate from this build
+        if: ${{ needs.plan.outputs.docs_only != 'true' && matrix.part != 'checks' }}
+        env:
+          GATE_SHA: ${{ needs.gate.outputs.digest }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$GATE_SHA" "crates/norn-skeleton-guard/target/release/norn-gate" | sha256sum --check --status
       # Bind portable facts to the exact guard sources and toolchain. Never
       # restore filesystem timestamps, Cargo metadata or formatter markers.
       - name: Restore content-addressed Rust scan summaries
@@ -716,8 +730,14 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: norn-gate-bin
+          name: norn-gate-bin-${{ needs.gate.outputs.attempt }}
           path: ${{ runner.temp }}/gate
+      - name: Verify the gate from this build
+        env:
+          GATE_SHA: ${{ needs.gate.outputs.digest }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$GATE_SHA" "$RUNNER_TEMP/gate/norn-gate" | sha256sum --check --status
       - name: Reconcile contracts and publish open journeys
         run: |
           set -euo pipefail
@@ -782,13 +802,18 @@ jobs:
         run: |
           set -euo pipefail
           verification/assurance/check.sh | tee "$RUNNER_TEMP/lean.json"
+      - name: Require both proof reports before assembling evidence
+        if: ${{ !cancelled() && (needs.verus.result != 'success' || needs.spock.result != 'success') }}
+        run: |
+          echo "A proof job failed. The combined assessment is unavailable." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: engine-verus-${{ github.sha }}
+          name: engine-verus-${{ github.sha }}-${{ needs.verus.outputs.attempt }}
           path: ${{ runner.temp }}/replay
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: engine-spock-${{ github.sha }}
+          name: engine-spock-${{ github.sha }}-${{ needs.spock.outputs.attempt }}
           path: ${{ runner.temp }}/replay
       - name: Bind all evidence to the tested tree and expose open contracts
         env:
@@ -803,9 +828,11 @@ jobs:
             .progress as $p |
             "### End-to-end evidence",
             "Complete journeys \($p.journeys.checked)/\($p.journeys.required). Complete handoffs \($p.handoffs.checked)/\($p.handoffs.required).",
-            "### Separate local checks",
-            (["rust_modules", "executable_contracts", "named_theorems"][] as $name |
+            "### Registered checks",
+            "Verus counts apply to the listed Rust contracts. Spock proofs apply to protocol models.",
+            (["rust_modules", "executable_contracts", "named_theorems", "spock_models"][] as $name |
               "- \($name | gsub("_"; " ")) — \($p[$name].checked) freshly proved, \($p[$name].cached) cached, \($p[$name].required) required"),
+            ($p.spock_traces_and_scripts | "- Spock traces and scripts — \(.sampled) sampled, \(.cached) cached, \(.required) required"),
             "- Deliberate faults rejected \($p.faults.rejected)/\($p.faults.required) (sampled)",
             (.partial_handoff_checks[] | "- \(.link) checks \(.scope). Still open — \(.open_steps | join(", "))."),
             (.claims | to_entries[] | "- **\(.key)** — model \(.value.conditional_model), implementation \(.value.implementation)")
@@ -815,7 +842,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
-          name: engine-assurance-${{ github.sha }}
+          name: engine-assurance-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/engine.json
             ${{ runner.temp }}/journey.json
@@ -824,12 +851,12 @@ jobs:
             ${{ runner.temp }}/assessment.json
           retention-days: 7
           if-no-files-found: error
-          overwrite: true
 
   verus:
     name: verus
     needs: [plan, gate]
     outputs:
+      attempt: ${{ steps.digests.outputs.attempt }}
       report: ${{ steps.digests.outputs.report }}
       controls: ${{ steps.digests.outputs.controls }}
     if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
@@ -847,8 +874,14 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: norn-gate-bin
+          name: norn-gate-bin-${{ needs.gate.outputs.attempt }}
           path: ${{ runner.temp }}/gate
+      - name: Verify the gate from this build
+        env:
+          GATE_SHA: ${{ needs.gate.outputs.digest }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$GATE_SHA" "$RUNNER_TEMP/gate/norn-gate" | sha256sum --check --status
       - name: Install checksum-pinned Verus
         run: |
           set -euo pipefail
@@ -891,17 +924,17 @@ jobs:
       - id: digests
         run: |
           set -euo pipefail
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "report=$(sha256sum "$RUNNER_TEMP/verus.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "controls=$(sha256sum "$RUNNER_TEMP/controls.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: engine-verus-${{ github.sha }}
+          name: engine-verus-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/verus.json
             ${{ runner.temp }}/controls.json
           retention-days: 7
           if-no-files-found: error
-          overwrite: true
       - name: Save Verus verdicts from main
         if: needs.plan.outputs.is_writer == 'true' && steps.verdicts.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -913,6 +946,7 @@ jobs:
     name: spock
     needs: [plan, gate]
     outputs:
+      attempt: ${{ steps.digests.outputs.attempt }}
       report: ${{ steps.digests.outputs.report }}
     if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
@@ -925,8 +959,14 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: norn-gate-bin
+          name: norn-gate-bin-${{ needs.gate.outputs.attempt }}
           path: ${{ runner.temp }}/gate
+      - name: Verify the gate from this build
+        env:
+          GATE_SHA: ${{ needs.gate.outputs.digest }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$GATE_SHA" "$RUNNER_TEMP/gate/norn-gate" | sha256sum --check --status
       - name: Install pinned Spock and Z3
         run: |
           set -euo pipefail
@@ -960,14 +1000,14 @@ jobs:
       - id: digests
         run: |
           set -euo pipefail
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "report=$(sha256sum "$RUNNER_TEMP/spock.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: engine-spock-${{ github.sha }}
+          name: engine-spock-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/spock.json
           retention-days: 7
           if-no-files-found: error
-          overwrite: true
       - name: Save Spock verdicts from main
         if: needs.plan.outputs.is_writer == 'true' && steps.verdicts.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -67,10 +67,12 @@ pub(super) enum Check {
         module: String,
         flags: [&'static str; 8],
         obligations: Vec<Obligation>,
+        specification_sha256: String,
         admission_sha256: String,
         version: &'static str,
     },
     SpockTraces {
+        admission_sha256: String,
         version: &'static str,
     },
     SpockProve {
@@ -78,10 +80,12 @@ pub(super) enum Check {
         spec: &'static str,
         model: &'static str,
         obligations: u64,
+        admission_sha256: String,
         version: &'static str,
     },
     SpockScript {
         script: &'static str,
+        admission_sha256: String,
         version: &'static str,
     },
 }
@@ -167,18 +171,90 @@ fn closures(
     Ok(out)
 }
 
-fn admission_digest() -> String {
-    let mut digest = Sha256::new();
-    for file in [
-        include_str!("../laws/features.rs"),
-        include_str!("contracts.rs"),
-        include_str!("obligations.rs"),
-        include_str!("results.rs"),
+const SHARED_ADMISSION_FILES: [(&str, &str); 5] = [
+    (
+        "crates/norn-skeleton-guard/src/ci/cache.rs",
+        include_str!("../ci/cache.rs"),
+    ),
+    (
+        "crates/norn-skeleton-guard/src/ci/stat_memo.rs",
+        include_str!("../ci/stat_memo.rs"),
+    ),
+    (
+        "crates/norn-skeleton-guard/src/proofs.rs",
+        include_str!("../proofs.rs"),
+    ),
+    (
+        "crates/norn-skeleton-guard/src/proofs/tools.rs",
+        include_str!("tools.rs"),
+    ),
+    (
+        "crates/norn-skeleton-guard/src/proofs/units.rs",
         include_str!("units.rs"),
-    ] {
-        digest.update(Sha256::digest(file.as_bytes()));
+    ),
+];
+
+const VERUS_ADMISSION_FILES: [(&str, &str); 8] = [
+    (
+        "crates/norn-skeleton-guard/src/ci/modules.rs",
+        include_str!("../ci/modules.rs"),
+    ),
+    (
+        "crates/norn-skeleton-guard/src/laws.rs",
+        include_str!("../laws.rs"),
+    ),
+    (
+        "crates/norn-skeleton-guard/src/laws/features.rs",
+        include_str!("../laws/features.rs"),
+    ),
+    (
+        "crates/norn-skeleton-guard/src/production_ast.rs",
+        include_str!("../production_ast.rs"),
+    ),
+    (
+        "crates/norn-skeleton-guard/src/proofs/contracts.rs",
+        include_str!("contracts.rs"),
+    ),
+    (
+        "crates/norn-skeleton-guard/src/proofs/obligations.rs",
+        include_str!("obligations.rs"),
+    ),
+    (
+        "crates/norn-skeleton-guard/src/proofs/results.rs",
+        include_str!("results.rs"),
+    ),
+    (
+        "crates/norn-skeleton-guard/src/proofs/surface.rs",
+        include_str!("surface.rs"),
+    ),
+];
+
+fn admission_digest(tool: Tool) -> String {
+    let mut files = BTreeMap::from(SHARED_ADMISSION_FILES);
+    match tool {
+        Tool::Verus => files.extend(VERUS_ADMISSION_FILES),
+        Tool::Spock => {}
+    }
+    let mut digest = Sha256::new();
+    for (path, source) in files {
+        digest.update(path.as_bytes());
+        digest.update([0]);
+        digest.update(Sha256::digest(source.as_bytes()));
     }
     hex::encode(digest.finalize())
+}
+
+pub(super) fn verus_modules(root: &Path) -> Result<Vec<String>, String> {
+    let path = crate::soundness_guards::VERUS_MANIFEST_PATH;
+    let raw = crate::workspace_policy::read(&root.join(path))?;
+    let inventory: Inventory =
+        serde_json::from_str(&raw).map_err(|err| format!("{path}: {err}"))?;
+    if inventory.modules.is_empty()
+        || inventory.modules.iter().collect::<BTreeSet<_>>().len() != inventory.modules.len()
+    {
+        return Err(format!("{path}: missing or duplicate Verus modules"));
+    }
+    Ok(inventory.modules)
 }
 
 pub(super) fn plan(
@@ -189,19 +265,15 @@ pub(super) fn plan(
 ) -> Result<Vec<Unit>, String> {
     let mut units = Vec::new();
     if stages.verus {
-        let path = crate::soundness_guards::VERUS_MANIFEST_PATH;
-        let raw = crate::workspace_policy::read(&root.join(path))?;
-        let inventory: Inventory =
-            serde_json::from_str(&raw).map_err(|err| format!("{path}: {err}"))?;
-        if inventory.modules.is_empty() {
-            return Err(format!("{path}: no Verus modules"));
-        }
-        let registry = obligations::Registry::read(root, &inventory.modules)?;
-        let admission_sha256 = admission_digest();
-        let inputs = closures(root, &inventory.modules, cache, jobs)?;
-        for (module, inputs) in inventory.modules.into_iter().zip(inputs) {
+        let modules = verus_modules(root)?;
+        let registry = obligations::Registry::read(root, &modules)?;
+        let admission_sha256 = admission_digest(Tool::Verus);
+        let inputs = closures(root, &modules, cache, jobs)?;
+        for (module, inputs) in modules.into_iter().zip(inputs) {
             let source = crate::workspace_policy::read(&root.join(&module))?;
             let obligations = registry.check(&module, &source)?;
+            let specification_sha256 =
+                super::surface::digest(&source).map_err(|error| format!("{module}: {error}"))?;
             units.push(Unit {
                 id: module.clone(),
                 tool: Tool::Verus,
@@ -209,6 +281,7 @@ pub(super) fn plan(
                     module,
                     flags: VERUS_FLAGS,
                     obligations,
+                    specification_sha256,
                     admission_sha256: admission_sha256.clone(),
                     version: VERUS_VERSION,
                 },
@@ -217,12 +290,14 @@ pub(super) fn plan(
         }
     }
     if stages.spock {
+        let admission_sha256 = admission_digest(Tool::Spock);
         let traces = tree(root, TRACES)?;
         let kernel = tree(root, KERNEL)?;
         units.push(Unit {
             id: "spock:traces".to_owned(),
             tool: Tool::Spock,
             check: Check::SpockTraces {
+                admission_sha256: admission_sha256.clone(),
                 version: SPOCK_VERSION,
             },
             inputs: traces,
@@ -236,6 +311,7 @@ pub(super) fn plan(
                     spec,
                     model,
                     obligations,
+                    admission_sha256: admission_sha256.clone(),
                     version: SPOCK_VERSION,
                 },
                 inputs: vec![PathBuf::from(format!("{dir}/{spec}.spock"))],
@@ -247,6 +323,7 @@ pub(super) fn plan(
                 tool: Tool::Spock,
                 check: Check::SpockScript {
                     script,
+                    admission_sha256: admission_sha256.clone(),
                     version: SPOCK_VERSION,
                 },
                 inputs: kernel.clone(),

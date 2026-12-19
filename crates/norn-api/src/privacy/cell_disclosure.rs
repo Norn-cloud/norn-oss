@@ -12,17 +12,16 @@ fn actor_clearance<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
     catalog: &MarkingCatalog,
-) -> ClassificationLabel {
-    catalog.iter().fold(
-        ClassificationLabel::default(),
-        |clearance, (id, marking)| {
-            if host.reveals(actor, id) {
-                clearance.join(&ClassificationLabel::from_marking(marking))
-            } else {
-                clearance
-            }
-        },
-    )
+) -> (ClassificationLabel, Vec<String>) {
+    let mut clearance = ClassificationLabel::default();
+    let mut reveals = Vec::new();
+    for (id, marking) in catalog.iter() {
+        if id == marking.id.as_str() && host.reveals(actor, id) {
+            clearance = clearance.join(&ClassificationLabel::from_marking(marking));
+            reveals.push(id.clone());
+        }
+    }
+    (clearance, reveals)
 }
 
 fn issue_authority<E: SqlEngine>(
@@ -40,6 +39,18 @@ fn issue_authority<E: SqlEngine>(
     })
 }
 
+fn disclosure_refusal(error: norn_cell::CellError) -> Refusal {
+    if let norn_cell::CellError::ComputeRefused(code) = &error {
+        match *code {
+            "disclosure.unavailable" => return crate::authz::read_denied(),
+            "object.snapshot_moved" => return crate::object_routes::snapshot_moved(),
+            "object.snapshot_unavailable" => return crate::object_routes::snapshot_unavailable(),
+            _ => {}
+        }
+    }
+    Refusal::host(error)
+}
+
 type Evidence = super::row_visibility::RowEvidence<BTreeMap<String, Vec<String>>>;
 
 pub(crate) fn disclosed_batch<E: SqlEngine>(
@@ -49,20 +60,18 @@ pub(crate) fn disclosed_batch<E: SqlEngine>(
     catalog: &MarkingCatalog,
     records: &[&norn_cell::ObjectRecord],
 ) -> Result<Vec<Evidence>, Refusal> {
+    let scope_key = host.scope().key();
+    if actor.trim().is_empty() || scope_key.trim().is_empty() {
+        return Err(crate::authz::read_denied());
+    }
     if records.is_empty() {
         return Ok(Vec::new());
     }
-    let scope_key = host.scope().key();
-    let authority = issue_authority(
-        store,
-        &scope_key,
-        actor,
-        DisclosureRole::Read,
-        actor_clearance(host, actor, catalog),
-    );
+    let (clearance, reveals) = actor_clearance(host, actor, catalog);
+    let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
     let checks = store
-        .classified_for_read(&authority, records)
-        .map_err(Refusal::host)?;
+        .classified_for_read(&authority, &reveals, records)
+        .map_err(disclosure_refusal)?;
     Ok(checks
         .into_iter()
         .map(|check| {

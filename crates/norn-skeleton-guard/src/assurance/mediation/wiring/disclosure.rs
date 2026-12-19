@@ -109,13 +109,18 @@ pub(super) fn keyed_occurrences(file: &syn::File) -> bool {
         file,
         "disclosed_batch",
         r"{
-        if records.is_empty() { return Ok(Vec::new()); }
-        let scope_key = host.scope().key();
-        let authority = issue_authority(
-            store, &scope_key, actor, DisclosureRole::Read,
-            actor_clearance(host, actor, catalog),
-        );
-        let checks = store.classified_for_read(&authority, records).map_err(Refusal::host)?;
+    let scope_key = host.scope().key();
+    if actor.trim().is_empty() || scope_key.trim().is_empty() {
+        return Err(crate::authz::read_denied());
+    }
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (clearance, reveals) = actor_clearance(host, actor, catalog);
+    let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
+    let checks = store
+        .classified_for_read(&authority, &reveals, records)
+        .map_err(disclosure_refusal)?;
         Ok(checks.into_iter().map(|check| {
             let record = check.record;
             let occurrence = record.scope == scope_key && check.markings.is_some();
@@ -137,13 +142,14 @@ fn classified_projection(file: &syn::File) -> bool {
     same_body(
         file,
         "classified_for_read",
-        r"{
-        authority.check(self, DisclosureRole::Read)?;
-        Ok(self.conn.read_snapshot(|| {
+        r#"{
+        authority.check(self, DisclosureRole::Read)
+            .map_err(|DisclosureError::Unavailable| { CellError::ComputeRefused("disclosure.unavailable") })?;
+        self.conn.read_snapshot(|| {
             let reader = self.read();
             let catalog = catalog(self, &reader)?;
             let projection = Projection {
-                reader, catalog, authority, role: DisclosureRole::Read,
+                reader, catalog, authority, reveals: Some(reveals), role: DisclosureRole::Read,
             };
             let mut checks = projection.reader.classified_records(MAIN_WORLD, records)?;
             for check in &mut checks {
@@ -154,8 +160,8 @@ fn classified_projection(file: &syn::File) -> bool {
                 }
             }
             Ok(checks)
-        })?)
-    }",
+        })
+    }"#,
     ) && same_body(
         file,
         "permits_identity",
@@ -169,6 +175,26 @@ fn classified_projection(file: &syn::File) -> bool {
         { return Ok(false); }
         Ok(self.reader.identity_properties(&rec.object_type)?.iter()
             .all(|f| self.permits(markings.get(f).into_iter().flatten().map(String::as_str))))
+    }",
+    ) && same_body(
+        file,
+        "may_count",
+        r"{
+        self.authority.check(self.store, DisclosureRole::Read)?;
+        Ok(self.store.conn.read_snapshot(|| {
+            let reader = self.store.read();
+            let Some(row) = reader.object(MAIN_WORLD, object_type, id)? else {
+                return Ok(false);
+            };
+            if row.version != version { return Ok(false); }
+            let cat = catalog(self.store, &reader)?;
+            let projection = Projection {
+                reader, catalog: cat, authority: self.authority, role: DisclosureRole::Read, reveals: None,
+            };
+            let checks = projection.reader.classified_records(MAIN_WORLD, &[&row])?;
+            let [check] = checks.as_slice() else { return Ok(false); };
+            Ok(!check.held && projection.permits_identity(check)?)
+        })?)
     }",
     ) && same_body(
         file,
@@ -472,8 +498,8 @@ mod tests {
                 "actor_clearance(host, other, catalog)",
             ),
             (
-                "classified_for_read(&authority, records)",
-                "classified_for_read(&prior, records)",
+                "classified_for_read(&authority, &reveals, records)",
+                "classified_for_read(&prior, &reveals, records)",
             ),
             ("version: record.version", "version: prior.version"),
             ("held: check.held", "held: false"),
@@ -501,7 +527,11 @@ mod tests {
         let matches = |s: &str| super::classified_projection(&parsed(s));
         assert!(matches(source));
         for (old, new) in [
-            ("authority.check(self, DisclosureRole::Read)?;", ""),
+            (
+                "check(self, DisclosureRole::Read)",
+                "check(self, DisclosureRole::Mirror)",
+            ),
+            ("reveals: Some(reveals)", "reveals: None"),
             (
                 "classified_records(MAIN_WORLD, records)",
                 "classified_records(MAIN_WORLD, old)",
@@ -516,6 +546,8 @@ mod tests {
                 "identity_properties(&other.object_type)",
             ),
             ("check.held ||", "false ||"),
+            ("!check.held &&", "true &&"),
+            ("row.version != version", "false"),
             ("markings.get(*f)", "markings.get(another)"),
         ] {
             let mutant = source.replace(old, new);

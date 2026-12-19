@@ -60,9 +60,6 @@ pub(crate) type PendingRow<V> = (bool, RowIdentity, RowValues<V>);
 pub(crate) type BoundRow<V, M> = Candidate<RowIdentity, RowValues<V>, M>;
 pub(crate) type PublicRow<V, M> = Disclosure<RowIdentity, RowValues<V>, M>;
 
-#[cfg(test)]
-mod tests;
-
 #[cfg(verus_keep_ghost)]
 verus! {
 

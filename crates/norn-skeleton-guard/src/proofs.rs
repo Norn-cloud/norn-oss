@@ -14,11 +14,13 @@ mod contracts;
 mod obligations;
 mod pins;
 mod results;
+mod surface;
 mod tools;
 mod units;
 
 pub(crate) use contracts::parse_contracts;
 pub(crate) use pins::{GUARD, check};
+pub use surface::specification_digests;
 use tools::Resolved;
 pub(crate) use units::enrolled_protocol;
 use units::{Tool, Unit};

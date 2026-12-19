@@ -63,6 +63,64 @@ fn table_has_rows<E: SqlEngine>(engine: &E, table: &str) -> Result<bool, CellErr
         .is_some())
 }
 
+pub(crate) fn installed_column_default<E: SqlEngine>(
+    engine: &E,
+    table: &str,
+    column: &PropertyColumn,
+) -> Result<Option<SqlValue>, CellError> {
+    let Some(name) = column.column.as_deref() else {
+        return Ok(Some(SqlValue::Null));
+    };
+    let installed = engine.query_optional(
+        "SELECT t.name, c.name, c.type, c.dflt_value \
+         FROM main.sqlite_schema AS t JOIN pragma_table_info(t.name, 'main') AS c \
+         WHERE t.type = 'table' AND t.name = ?1 AND c.name = ?2",
+        params![table, name],
+        |row| {
+            Ok((
+                row.get::<String>(0)?,
+                row.get::<String>(1)?,
+                row.get::<String>(2)?,
+                row.get::<Option<String>>(3)?,
+            ))
+        },
+    )?;
+    let Some((stored_table, stored_column, stored_type, literal)) = installed else {
+        return Ok(None);
+    };
+    let numeric = matches!(
+        column.encoding,
+        ValueEncoding::Integer | ValueEncoding::Boolean
+    );
+    if !crate::marking_evidence::same_migrated_column(
+        table,
+        name,
+        numeric,
+        &stored_table,
+        &stored_column,
+        &stored_type,
+    ) {
+        return Ok(None);
+    }
+    let Some(text) = literal else {
+        return Ok(Some(SqlValue::Null));
+    };
+    let default = match column.encoding {
+        ValueEncoding::Integer | ValueEncoding::Boolean => text
+            .parse::<i64>()
+            .ok()
+            .filter(|value| value.to_string() == text)
+            .map(SqlValue::Integer),
+        ValueEncoding::Text | ValueEncoding::Json | ValueEncoding::Decimal => text
+            .strip_prefix('\'')
+            .and_then(|quoted| quoted.strip_suffix('\''))
+            .map(|body| body.replace("''", "'"))
+            .filter(|body| format!("'{}'", body.replace('\'', "''")) == text)
+            .map(SqlValue::Text),
+    };
+    Ok(default)
+}
+
 fn sql_default_literal(prop: &EffectiveProperty, encoding: ValueEncoding) -> Option<String> {
     match (prop.default_value().ok()??, encoding) {
         (serde_json::Value::String(text), ValueEncoding::Text | ValueEncoding::Json) => {

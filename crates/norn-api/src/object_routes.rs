@@ -71,6 +71,9 @@ pub(crate) fn mapped(
     object_type: &str,
     row: Option<&ObjectRecord>,
 ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
+    if actor.trim().is_empty() {
+        return Err(read_denied());
+    }
     let request = access
         .access(host_scope, actor, capability, object_type, row)
         .map_err(|_denial| read_denied())?;
@@ -302,7 +305,7 @@ pub fn get_object_page<E: SqlEngine>(
     }
 }
 
-fn snapshot_unavailable() -> Refusal {
+pub(crate) fn snapshot_unavailable() -> Refusal {
     Refusal::new(
         http::StatusCode::SERVICE_UNAVAILABLE,
         "object.snapshot_unavailable",

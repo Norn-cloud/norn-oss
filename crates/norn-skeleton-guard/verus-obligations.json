@@ -41,13 +41,14 @@
     "proof:slot_edit_preserves_complete_read": "proof fn slot_edit_preserves_complete_read(\n        version: i64, left: Seq<Slot>, right: Seq<Slot>, was_present: bool, is_present: bool, count: int,\n    )\n        requires count >= 0, complete_read(version, count, with_slot(version, left, was_present, right)),\n        ensures\n            edited_count(count, was_present, is_present) >= 0,\n            forall |expected: int| expected >= 0 ==>\n                (complete_read(version, expected, with_slot(version, left, is_present, right))\n                    <==> expected == edited_count(count, was_present, is_present)),",
     "same_fact": "r => ensures\n    r == exact_fact(requested, stored),",
     "same_live_record": "r => ensures\n    r == (exact_fact(requested, stored) && scope@ == stored_scope@),",
+    "same_migrated_column": "result => ensures\n    result == (table@ == stored_table@ && column@ == stored_column@\n        && (if numeric { stored_type@ == \"INTEGER\"@ } else { stored_type@ == \"TEXT\"@ })),",
     "same_slot": "r => ensures\n    r == (exact_fact(requested, stored) && subject == slot_subject),",
     "slot_count_after": "r => ensures\n    (r is Some) == (expected > 0 && recorded == expected && count >= 0\n        && (!was_present || count > 0) && edited_count(count as int, was_present, is_present) <= i64::MAX),\n    r matches Some(next) ==> next >= 0 && next as int == edited_count(count as int, was_present, is_present),",
     "watermark_admissible": "r => ensures\n    r == watermark_admissible_spec(adopted_through, current_seq),"
   },
   "crates/norn-cell/src/review_subjects.rs": {
     "alias_contains": "result => ensures\n    result == alias_has(aliases@, ancestor@),",
-    "chain_contains": "result => ensures\n    result == chain_has(chain@, ancestor@),",
+    "contains_exact": "result => ensures\n    result == chain_has(chain@, ancestor@),",
     "model_is_a": "result => ensures\n    result == type_is_a(chain@, aliases@, ancestor@),",
     "proof:quarantine_is_monotone_when_adding_subject": "proof fn quarantine_is_monotone_when_adding_subject(\n        object_type: Seq<char>,\n        chain: Seq<String>,\n        aliases: Seq<&str>,\n        subjects: Seq<String>,\n        added: String,\n    )\n        ensures\n            any_subject_applies(object_type, chain, aliases, subjects)\n                ==> any_subject_applies(object_type, chain, aliases, subjects.push(added)),\n            subject_applies(object_type, chain, aliases, added@)\n                ==> any_subject_applies(object_type, chain, aliases, subjects.push(added)),",
     "quarantined_for_subjects": "result => ensures\n    result == any_subject_applies(object_type@, chain@, aliases@, subjects@),"
@@ -80,10 +81,13 @@
     "validate_targets": "result => ensures result == valid_targets(targets@),\n    result ==> exact_distances(targets@),"
   },
   "crates/norn-checker/src/ifc/flow_core.rs": {
+    "closure_row": "result => ensures\n    closure_row_matches(result, parent@, paths@),",
+    "closure_rows": "result => ensures\n    closure_rows_match(result@, paths@),",
     "covers": "result => ensures\n    result == covers_path(parent@, child@),",
     "flows": "result => ensures\n    result == (source_level <= destination_level\n        && (!source_local || destination_local)\n        && all_covered(required@, grants@)),",
     "has_grant": "result => ensures\n    result == granted(required@, grants@),",
     "paths_flow": "result => ensures\n    result == all_covered(required@, grants@),",
+    "proof:closure_row_bit_exact": "proof fn closure_row_bit_exact(\n        rows: Seq<u64>, paths: Seq<&str>, parent: int, bit: u64,\n    )\n        requires\n            closure_rows_match(rows, paths),\n            0 <= parent < rows.len(),\n            bit < 64u64,\n        ensures\n            row_has_bit(rows[parent], bit)\n                == ((bit as int) < paths.len() && covers_path(paths[parent]@, paths[bit as int]@)),\n            (bit as int) == parent ==> row_has_bit(rows[parent], bit),\n            (bit as int) >= paths.len() ==> !row_has_bit(rows[parent], bit),",
     "proof:combined_sources_are_both_required": "proof fn combined_sources_are_both_required(\n        left: Seq<String>, right: Seq<String>, grants: Seq<String>,\n    )\n        ensures all_covered(left.add(right), grants)\n            == (all_covered(left, grants) && all_covered(right, grants)),",
     "proof:coverage_is_transitive": "proof fn coverage_is_transitive(\n        source: Seq<String>, intermediate: Seq<String>, destination: Seq<String>,\n    )\n        requires all_covered(source, intermediate), all_covered(intermediate, destination),\n        ensures all_covered(source, destination),",
     "proof:covers_path_transitive": "proof fn covers_path_transitive(\n        a: Seq<char>, b: Seq<char>, c: Seq<char>,\n    )\n        requires covers_path(a, b), covers_path(b, c),\n        ensures covers_path(a, c),"

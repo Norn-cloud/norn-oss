@@ -282,6 +282,23 @@ pub(crate) fn same_slot(
     same_fact(requested, stored) && subject == slot_subject
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (table@ == stored_table@ && column@ == stored_column@
+        && (if numeric { stored_type@ == "INTEGER"@ } else { stored_type@ == "TEXT"@ })),
+))]
+pub(crate) fn same_migrated_column(
+    table: &str,
+    column: &str,
+    numeric: bool,
+    stored_table: &str,
+    stored_column: &str,
+    stored_type: &str,
+) -> bool {
+    table == stored_table
+        && column == stored_column
+        && stored_type == if numeric { "INTEGER" } else { "TEXT" }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Snapshot {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures

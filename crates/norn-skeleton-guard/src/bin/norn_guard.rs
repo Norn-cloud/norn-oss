@@ -29,7 +29,7 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   zen-dependency-tree    Verify vendored zen tree/profile (--pin PATH --fixture PATH)
   public-api-boundary    Verify norn-expr public API (--toolchain NAME)
   size-budget            Check artifact/fixture size budgets (--check PATH)
-  registry NAME          Print boundaries or laws as JSON
+  registry NAME          Print boundaries, laws or verus-specs as JSON
   local --merge --base REF [--with REF ...] | local --ci --base REF
   0=ok 1=violations 2=usage or execution error";
 
@@ -690,7 +690,13 @@ fn run(p: &Parsed) -> Result<bool, String> {
         let name = p
             .registry
             .as_deref()
-            .ok_or("registry requires boundaries or laws")?;
+            .ok_or("registry requires boundaries, laws or verus-specs")?;
+        if name == "verus-specs" {
+            let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+            let (root, _) = workspace_paths(p.path("--root"), &cwd)?;
+            write_report(&proofs::specification_digests(&root)?, true, |_, _| Ok(()))?;
+            return Ok(true);
+        }
         return norn_skeleton_guard::print_registry(name);
     }
     let cwd = std::env::current_dir().map_err(|e| format!("cwd: {e}"))?;
