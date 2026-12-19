@@ -59,6 +59,10 @@ Review [contracts.toml](contracts.toml) against the product requirement before c
 
 A new recognized Rust effect requires a distinct mediation entry. The entry names the actual source function, call, layer law and directly invoked contracted function in a registered Verus module. The guard checks that the binding resolves and the site is unique. This is a syntactic check. It cannot establish that the call dominates the effect, that the return value is used correctly or that a callee enforces its advertised semantics. A renamed or ambiguous site requires review. Only production Rust syntax in the module scan is inspected. Indirect calls, generated code, macro bodies, arbitrary external libraries and target-specific linking still need correspondence evidence.
 
+## Hosted startup
+
+The source evidence includes the [foundation selector](../../crates/norn-api/foundation.rs), both bundle builders, the registry catalog and the selected artifact directories and files. The hosted profile assumes a pinned bundle and the configured tenant environments. Opening an actor can install artifacts, initialize durable receipt state and advance the clock before the first action. These inputs affect what can run. Exact correspondence to the bytes embedded in each released binary and the state established at startup remains open.
+
 ## Durable reads
 
 Format 9 records a snapshot for each new fact version, including an explicit zero-slot snapshot. Upgrading a compatible format 8 cell records its current commit sequence in the same schema transaction. Only facts at or below that cutoff with a matching fact version and no marking slots can use the legacy sparse representation. Historical export records retain their original format and hash. Writers emit format 9 after upgrade. Keep a format 8 backup before upgrading a store that may need an older reader.

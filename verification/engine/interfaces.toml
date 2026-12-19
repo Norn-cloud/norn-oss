@@ -50,6 +50,7 @@ commit = [
 ]
 
 [owners]
+"crates/norn-api/foundation.rs" = "source"
 "crates/norn-api/src" = "delivery"
 "crates/norn-api/src/actions/v2/native/capacity.rs" = "simulation"
 "crates/norn-api/src/authz.rs" = "authority"
@@ -84,7 +85,9 @@ commit = [
 "crates/norn-cell/src/quantity" = "commit"
 "crates/norn-cell/src/quantity.rs" = "commit"
 "crates/norn-cell/src/search" = "derived"
+"crates/norn-cell-rivet/build.rs" = "source"
 "crates/norn-cell-rivet/src" = "external"
+"crates/norn-cell-rivet/src/router.rs" = "delivery"
 "crates/norn-cell-rivet/src/access.rs" = "authority"
 "crates/norn-cell-rivet/src/analytics_actor.rs" = "derived"
 "crates/norn-cell-rivet/src/search_actor.rs" = "derived"
@@ -95,6 +98,7 @@ commit = [
 "crates/norn-checker/src/decision.rs" = "simulation"
 "crates/norn-checker/src/engine_release.rs" = "evolution"
 "crates/norn-checker-wasm/src" = "checker"
+"crates/norn-cli/build.rs" = "source"
 "crates/norn-cli/src" = "delivery"
 "crates/norn-cli/src/authoring" = "source"
 "crates/norn-cli/src/pack_lock" = "source"
@@ -128,12 +132,27 @@ commit = [
 "packages/norn-sdk/src/session.ts" = "ui"
 "packages/norn-reconcile/src" = "ui"
 "packages/norn-reconcile/src/retry.ts" = "external"
+"registry/catalog.json" = "source"
+"registry/core/artifacts" = "source"
+"registry/packs/agreements/artifacts" = "source"
+"registry/packs/analytics/artifacts" = "source"
+"registry/packs/canon/artifacts" = "source"
+"registry/packs/data/artifacts" = "source"
+"registry/packs/goals/artifacts" = "source"
+"registry/packs/governance/artifacts" = "source"
+"registry/packs/org/artifacts" = "source"
+"registry/packs/place/artifacts" = "source"
+"registry/packs/quantity-units/artifacts" = "source"
+"registry/packs/rea/artifacts" = "source"
+"registry/packs/sources/artifacts" = "source"
+"registry/packs/time/artifacts" = "source"
+"registry/privacy/artifacts/privacy.markings.entity.json" = "source"
 "sdks/python" = "delivery"
 
 [links."source->checker"]
 provides = ["canonical-roundtrip", "pack-composition", "scope-and-identity"]
 consumed_by = ["admission-soundness", "certificate-checking"]
-handoff = "The checker sees exactly the extracted candidate and pinned base in the intended scope. Changing either invalidates its receipt."
+handoff = "The checker sees exactly the extracted candidate and pinned base in the intended scope. Changing either invalidates its receipt. A bundled base must match the ordered artifact inputs used at first open."
 
 [links."checker->execution"]
 provides = ["admission-soundness", "coverage", "influence-and-dependency-soundness"]

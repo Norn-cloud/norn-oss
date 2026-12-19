@@ -21,7 +21,7 @@ assumptions = ["authenticated transport", "SQLite transaction and sync semantics
 [profiles.hosted]
 host = "Hosted cell actor"
 target = "native + actor storage"
-assumptions = ["authenticated transport", "actor fencing and storage", "trusted raw media", "fair delivery after outages", "external provider reconciliation"]
+assumptions = ["authenticated transport", "actor fencing and storage", "pinned foundation bundle at first open", "configured tenant environments", "trusted raw media", "fair delivery after outages", "external provider reconciliation"]
 
 [profiles.browser]
 host = "Browser and local replica"
@@ -36,9 +36,9 @@ assumptions = ["explicit conformance feature", "trusted WASM harness"]
 [layers.source]
 requires = []
 laws = ["deterministic-extraction", "canonical-roundtrip", "scope-and-identity", "pack-composition"]
-sources = ["crates/norn-authoring/src/program.rs", "crates/norn-authoring/src/imports.rs", "crates/norn-canonical/src/lib.rs", "crates/norn-ir/src/v2/integrity.rs", "crates/norn-cli/src/authoring/base_packs.rs"]
+sources = ["crates/norn-api/foundation.rs", "crates/norn-cell-rivet/build.rs", "crates/norn-cli/build.rs", "crates/norn-authoring/src/program.rs", "crates/norn-authoring/src/imports.rs", "crates/norn-canonical/src/lib.rs", "crates/norn-ir/src/v2/integrity.rs", "crates/norn-cli/src/authoring/base_packs.rs"]
 units = ["crates/norn-ir/src/artifact_governance.rs", "crates/norn-ir/src/v2/integrity.rs"]
-gap = "Correspondence from the typed source subset and imported packs to admitted IR"
+gap = "Correspondence from typed source, imported packs and ordered foundation artifacts to admitted IR and the deployed bundle"
 
 [layers.checker]
 requires = ["source"]
@@ -80,7 +80,7 @@ requires = ["durable"]
 laws = ["fencing", "eventual-discharge", "outbox-order", "timers", "cancellation", "deduplication", "lost-ack-reconciliation"]
 sources = ["crates/norn-cell-rivet/src/actor.rs", "crates/norn-cell-rivet/src/alarm.rs", "crates/norn-cell/src/outbox_ledger.rs", "crates/norn-kernel/src/timer_schedule.rs", "packages/norn-sdk/src/perform.ts", "packages/norn-reconcile/src/retry.ts"]
 units = ["crates/norn-kernel/src/timer_schedule.rs", "spock:prove:handoff", "spock:prove:reconciliation", "spock:prove:timers", "spock:prove:outbox"]
-gap = "Fairness and real delivery, actor handoff, external effects and provider guarantees"
+gap = "Actor first-open state, persistent receipt identity, clock advancement, fairness, real delivery, handoff and provider guarantees"
 
 [layers.derived]
 requires = ["durable"]
@@ -92,9 +92,9 @@ gap = "Index, incremental maintenance, top-k, aggregate and mirror observations 
 [layers.delivery]
 requires = ["authority"]
 laws = ["protocol-fidelity", "complete-mediation", "scoped-discovery", "reconnect", "response-redaction", "diagnostic-redaction", "client-correspondence"]
-sources = ["crates/norn-api/src/route_table.rs", "crates/norn-api/src/http_server.rs", "crates/norn-api/src/mcp.rs", "crates/norn-cli/src/main.rs", "crates/norn-cli/src/mcp.rs", "crates/norn-cli/src/local/serve_live.rs", "packages/norn-sdk/src/client.ts", "packages/norn-sdk/src/live.ts", "packages/norn-sdk/src/generated/norn-api.ts", "sdks/python/prepare.py"]
+sources = ["crates/norn-cell-rivet/src/router.rs", "crates/norn-cell-rivet/src/actor.rs", "crates/norn-api/src/route_table.rs", "crates/norn-api/src/http_server.rs", "crates/norn-api/src/mcp.rs", "crates/norn-cli/src/main.rs", "crates/norn-cli/src/mcp.rs", "crates/norn-cli/src/local/serve_live.rs", "packages/norn-sdk/src/client.ts", "packages/norn-sdk/src/live.ts", "packages/norn-sdk/src/generated/norn-api.ts", "sdks/python/prepare.py"]
 units = []
-gap = "Handler dispatch, dynamic MCP tools, generated clients, wire codecs, logs and post-revocation subscriptions"
+gap = "Tenant environment selection, handler dispatch, dynamic MCP tools, generated clients, wire codecs, logs and post-revocation subscriptions"
 
 [layers.ui]
 requires = ["delivery"]
