@@ -134,7 +134,7 @@ function connector(from:FlowNode,to:FlowNode,type:string,selected:string):FlowEd
   return {...ports,id:from.id+"/handoff/"+to.id,d,arrow,tone:from.tone,active:from.id===selected||to.id===selected,label:prettyKey(type),labelX,labelY}
 }
 
-function graphFor(app:Active["app"],actions:ReturnType<typeof pageActions>,info:Map<string,ActionInfo>,selected:string,facts:FlowGraph["facts"]):FlowGraph {
+function graphFor(app:Active["app"],actions:ReturnType<typeof pageActions>,info:Map<string,ActionInfo>,selected:string,facts:FlowGraph["facts"],dutyLabel:(id:string)=>string):FlowGraph {
   if (app.kind==="records") throw Error("Use the record workflow for this app.")
   const lanes=paths[app.kind],width=lanes.length===1?520:938,cardWidth=lanes.length===1?378:312,top=20,row=146,cardHeight=96
   const byKey=new Map<string,FlowNode>()
@@ -142,7 +142,7 @@ function graphFor(app:Active["app"],actions:ReturnType<typeof pageActions>,info:
     const data=info.get(action.action),key=action.action.split(".").at(-1)!
     const lane=lanes.findIndex(path=>path.includes(key))
     if (lane<0||!data) throw Error("Missing workflow action · "+action.action)
-    const detail=[data.roles.map(prettyKey).join(" / "),action.scope==="record"?"Record":action.scope==="import"?"Import":"Setup"].filter(Boolean).join(" · ")
+    const detail=[data.roles.map(dutyLabel).join(" / "),action.scope==="record"?"Record":action.scope==="import"?"Import":"Setup"].filter(Boolean).join(" · ")
     const context=[...data.pins.values()].map(prettyKey).join(", ")||[...data.produces.values()].map(prettyKey).join(", ")
     const node:FlowNode={id:action.action,kind:"action",title:actionLabel(action.action),detail,context:(data.pins.size?"Needs · ":"Creates · ")+context,
       tone:action.scope==="record"?"violet":"indigo",x:lanes.length===1?70:24+lane*466,y:top+lanes[lane]!.indexOf(key)*row,width:cardWidth,height:cardHeight}
@@ -164,11 +164,13 @@ export function templateWorkflow(f:Form,ctx:Active) {
   if (app.kind==="records") throw Error("Use the editable record workflow for this app.")
   const adapter=pack(app.kind),declared=declaredPage(dir,adapter),actions=pageActions(dir,app)
   const metadata=actionInfos(dir,app)
+  const duties=new Map(ctx.project.duties.map(duty=>[duty.id,duty.label]))
+  const dutyLabel=(id:string)=>duties.get(id) ?? id
   const entries=actions.map(action=>{
     const data=metadata.get(action.action)
-    return entry(action.action,actionLabel(action.action),action.scope+" · "+action.after,data?.roles.join(" / ")??"Fixed native")
+    return entry(action.action,actionLabel(action.action),action.scope+" · "+action.after,data?.roles.map(dutyLabel).join(" / ")||"Unassigned")
   })
-  const selected=f.list("Workflow","Inspect the template’s fixed native actions, object handoffs and page destinations.","Actions",entries,actions[0]?.action)
+  const selected=f.list("Workflow","Inspect the pack’s actions, company duties, object handoffs and page destinations.","Actions",entries,actions[0]?.action)
   const action=actions.find(candidate=>candidate.action===selected)
   const declaredAction=declared.actions.find(candidate=>candidate.action===selected)
   const data=metadata.get(selected)
@@ -177,7 +179,8 @@ export function templateWorkflow(f:Form,ctx:Active) {
     f.heading(actionLabel(selected),selected)
     facts.push(
       {label:"Available from",value:action.scope==="record"?"Selected record":action.scope==="import"?"Import list":"Account setup"},
-      {label:"Who can act",value:data.roles.map(prettyKey).join(", ")||"Defined by the template"},
+      {label:"Who can act",value:data.roles.map(dutyLabel).join(", ")||"Unassigned"},
+      {label:"Company duty IDs",value:data.roles.join(", ")||"None"},
       {label:"Required records",value:[...data.pins].map(([name,type])=>`${prettyKey(name)} · ${prettyKey(type)}`).join("\n")||"None"},
       {label:"Information requested",value:data.inputs.map(prettyKey).join(", ")||"None"}
     )
@@ -199,5 +202,5 @@ export function templateWorkflow(f:Form,ctx:Active) {
     } else facts.push({label:"After completion",value:"Return to the queue"})
     if (declaredAction.after!==action.after) f.note("The saved destination overrides the template page declaration.")
   }
-  f.panel.graphs.push(graphFor(app,actions,metadata,selected,facts))
+  f.panel.graphs.push(graphFor(app,actions,metadata,selected,facts,dutyLabel))
 }

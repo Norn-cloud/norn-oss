@@ -2,6 +2,7 @@ import { createHash, createPublicKey, generateKeyPairSync, sign as signBytes } f
 import { cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { validKey } from "../exact/pipeline.ts"
+import { hostedProject } from "./hosted-project.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { sampleSessions } from "./operations-sample.ts"
@@ -454,7 +455,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   })
 
   issuer = `http://${host}:${server.port}`
+  let project: ReturnType<typeof hostedProject>
   try {
+    if (studio && options.definitions) project=hostedProject(root,options.definitions,binary)
     for (const workspace of options.workspaces) {
       if (!Object.keys(workspace.sourcePaths).every(namespace => safeSegment(namespace))) throw Error("Invalid typed source registry")
       const cell = await launchCell(options,workspace,issuer,binary)
@@ -465,7 +468,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           environmentId:workspace.environmentId,amr:"password",pin:"",
         }
         const runtime = await studioRuntime({
-          root,dir:options.definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,
+          root,dir:project?.dir ?? options.definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,
           signAs:(session,id,roles) => signJwt(privateKey,issuer,workspace,{...session,user:{...session.user,id}},roles,tokenLifetime),
           sign:session => signJwt(privateKey,issuer,workspace,session ?? recovery,[],30,true),
           launch:async home => {
@@ -481,6 +484,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     for (const cell of cells.values()) cell.child.kill()
     server.stop(true)
     await Promise.all([...cells.values()].map(cell => cell.child.exited))
+    project?.close()
     throw error
   }
 
@@ -493,6 +497,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       for (const cell of cells.values()) cell.child.kill()
       await Promise.all([...cells.values()].map(cell => cell.child.exited))
       cells.clear()
+      project?.close()
       sample?.clear()
     },
   }

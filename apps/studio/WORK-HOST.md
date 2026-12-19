@@ -14,6 +14,8 @@ The shared shell uses the existing account service. Mount Work on the same origi
 
 The root `norn-packs.json` exposes `app-leave`, `app-cash-count` and `app-receivables` as editable source packs. A maintainer can install a pinned revision with `norn add`. On clients that require explicit source directories, list the corresponding `packs/<id>/src` entries in the project as in `apps/studio/norn.json`. Run `norn check --source .` against the complete project. An editable installation supplies a choice in the catalog. Only a reviewed Studio publication changes business access.
 
+An operator can put an editable Norn project in the private data directory at `project/norn.json`, alongside `workspaces.json`. The signed-in host checks the whole project on startup and takes a private snapshot of the selected app packs. The shared renderer stays in the host. An absent project uses the packaged catalog. An invalid project stops startup. All companies served by this host see the same starter choices, while each company owns its own published objects, duties and records. Keep sources for published finance apps available for recovery. Restart the host after updating the project. Changing the catalog requires no shell build and grants no business access.
+
 ### Service operators
 
 Build a separate package from the Studio source directory with the HTTPS origin of the existing Norn account service.

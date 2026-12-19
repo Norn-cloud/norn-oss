@@ -80,9 +80,9 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
       result.metrics.push(...viewMetrics(app,result.rows,result.records ?? []))
       return result
     }} : base
-    const configured:WorkAdapter = {...adapter,...(app.pipeline ? {planImport:(context,source,sample) => planPipeline(app,context,source,sample)} : {})}
-    const bound=app.kind==="records" ? configured : boundFinanceAdapter(configured,app)
-    return {...bound,id:design.id}
+    const bound=app.kind==="records" ? adapter : boundFinanceAdapter(adapter,app)
+    const configured:WorkAdapter = {...bound,...(app.pipeline ? {planImport:(context,source,sample) => planPipeline(app,context,source,sample)} : {})}
+    return {...configured,id:design.id}
   }) : adapters
   const cashSupervisor=me.workCatalog===undefined ? "supervisor" : sources.find(app=>app.kind==="cash-count")?.bindings.supervisor
   const assignees = cashSupervisor && roles.includes(cashSupervisor) && Array.isArray(me.assignees) ? me.assignees.map(item => {

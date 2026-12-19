@@ -13,7 +13,7 @@ const dir = join(import.meta.dir,"../exact")
 const amountRule = (on: string, value: string, operator: AppRule["operator"] = "le"): AppRule => ({
   on, value, operator, field:"amount", key:"limit", label:"Ask for a higher limit",
 })
-let checked = 0
+let checked = 0, rebound = 0
 for (const kind of ["receivables","cash-count"] as const) {
   const app = makeDesign(kind,kind,"Finance",kind)
   const base = readFileSync(domainPath(dir,kind === "receivables" ? "receivables" : "cash-desk"),"utf8")
@@ -44,6 +44,10 @@ for (const kind of ["receivables","cash-count"] as const) {
       assert.match(lines[0] ?? "", /Allowed .*1234\.56/)
       assert.match(lines[1] ?? "", /Refused .*1234\.57/)
       checked++
+      const bound=structuredClone(app)
+      bound.bindings=Object.fromEntries(Object.keys(app.bindings).map(key=>[key,"company_"+key]))
+      assert.deepEqual(checkTemplateExamples(bound,rule,typedSource(dir,bound)),lines)
+      rebound++
     }
     app.model.rules = [{...rule,label:'Never emit "Norn.action" here'}]
     assert.equal(typedSource(dir,app),source)
@@ -66,5 +70,8 @@ for (const kind of ["receivables","cash-count"] as const) {
     assert.throws(() => typedSource(dir,app),/no possible amount/)
   }
 }
-if (process.argv.includes("--examples")) assert.equal(checked,6)
-console.log("Template amount rules · protected checks retained · bounded amounts, contradictions, grants and impact checked · native example pairs",checked)
+if (process.argv.includes("--examples")) {
+  assert.equal(checked,6)
+  assert.equal(rebound,6)
+}
+console.log("Template amount rules · protected checks retained · bounded amounts, contradictions, grants and impact checked · native example pairs",checked,"custom duty pairs",rebound)

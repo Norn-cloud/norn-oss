@@ -1,4 +1,5 @@
 import { csvHeader, planReceivables } from "./receivables-import.ts"
+import { financeContext } from "./finance-adapter.ts"
 import type { AppDesign, AppField, DataPipeline, DataStep, FieldMap } from "./blueprint.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { CellRow, Command, ImportRow, WorkContext } from "./work-items.ts"
@@ -396,11 +397,12 @@ export async function planPipeline(app: AppDesign, context: WorkContext, source:
   checkPipeline(app)
   if (app.kind === "cash-count") throw Error("Cash count does not import files. Use its count and review actions.")
   if (app.kind === "receivables") {
-    if (sample) return planReceivables(context, "", true)
+    const local=financeContext(app,context)
+    if (sample) return planReceivables(local, "", true)
     const mapped = mapCsv(app, source)
     const validRows = mapped.rows.filter(row => !row.error)
     const result = validRows.length
-      ? await planReceivables(context, receivablesSource({ ...mapped, rows: validRows }), false)
+      ? await planReceivables(local, receivablesSource({ ...mapped, rows: validRows }), false)
       : []
     let cursor = 0
     return mapped.rows.map(row => {

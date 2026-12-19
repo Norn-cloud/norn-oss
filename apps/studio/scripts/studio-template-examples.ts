@@ -2,7 +2,7 @@ import { nativeCli } from "./native-cli.ts"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { AppDesign, AppRule } from "../exact/blueprint.ts"
+import { modelRole, type AppDesign, type AppRule } from "../exact/blueprint.ts"
 import { amountActions, checkTemplateRules, minor, moneyLimit } from "./studio-template-limits.ts"
 
 type AmountAction = ReturnType<typeof amountActions>[number]
@@ -69,7 +69,7 @@ function witnesses(app: AppDesign, selected: AppRule, action: AmountAction) {
 
 function actionStep(app: AppDesign, action: string, user: string, roles: string[], ids: Record<string,string>, input: Record<string,string|number>, expect: NativeStep["expect"]): NativeStep {
   return { op:"action", actionId:`${namespace(app)}.${action}`, idempotencyKey:`studio-limit-${action}-${ids.proposal ?? ids.credit ?? ids.receivable ?? ids.account ?? "case"}-${input.amount_minor ?? input.reported_minor ?? input.expected_balance ?? "setup"}`,
-    actor:{userId:user,roles},input:{ids,input},expect }
+    actor:{userId:user,roles:roles.map(role=>modelRole(app,role))},input:{ids,input},expect }
 }
 
 function openInput(app: AppDesign, amountMinor: number): Record<string,string|number> {

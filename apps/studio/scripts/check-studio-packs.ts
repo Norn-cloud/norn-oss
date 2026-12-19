@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { rm } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { adapters, mountedWork, studioIdentity } from "../exact/operations.ts"
 import { studioEdit, studioView } from "../exact/studio-client.ts"
@@ -107,10 +108,40 @@ async function install(host:Host) {
   return appPin
 }
 
-async function checkStudioPacks(dir:string) {
-  const {start,home,account}=await studioFixture(true,dir)
+async function checkStudioPacks(project:string) {
+  const {start,home,account}=await studioFixture(true)
   let host:Host | undefined
   try {
+    const installed=join(home,"project")
+    const file=join(installed,"norn.json")
+    const manifest=JSON.parse(await readFile(join(project,"norn.json"),"utf8"))
+    await mkdir(installed)
+    await cp(join(project,"packs"),join(installed,"packs"),{recursive:true})
+    const lock=join(project,"norn-packs.lock.json")
+    if (existsSync(lock)) await cp(lock,join(installed,"norn-packs.lock.json"))
+    const selected={...manifest,sources:["packs/app-leave/src"]}
+    await writeFile(file,JSON.stringify(selected))
+    const launcher=join(installed,"packs/app-leave/start.sh")
+    await writeFile(launcher,"")
+    await assert.rejects(start(),/Unexpected app pack file/)
+    await rm(launcher)
+    const other=join(installed,"other")
+    await mkdir(other)
+    await writeFile(join(other,"invalid.norn.ts"),"export const ignored = Norn.unknown()")
+    await writeFile(file,JSON.stringify({...selected,sources:[...selected.sources,"other"]}))
+    await assert.rejects(start(),/Check the installed Norn project/)
+    assert.equal(existsSync(join(home,"cells","company")),false)
+    await writeFile(file,JSON.stringify(selected))
+    await rm(other,{recursive:true})
+    host=await start()
+    const first=workspace(host,"alex")
+    const select=()=>first.profile().then(identity=>studioView(first.work,identity.appPin,"","apps",""))
+    const available=async ()=>(await select()).rows.filter(row=>row.tag==="Pack").map(row=>row.id)
+    assert.deepEqual(await available(),["+leave"])
+    await writeFile(file,JSON.stringify(manifest))
+    assert.deepEqual(await available(),["+leave"])
+    await host.close()
+    host=undefined
     host=await start()
     await scopeChecks(host)
     const old=await install(host)
@@ -153,6 +184,6 @@ async function checkStudioPacks(dir:string) {
 }
 
 if (import.meta.main) {
-  await checkStudioPacks(process.argv[2] ? join(process.argv[2],"exact") : join(import.meta.dir,"../exact"))
-  console.log("Account access, pack setup, publication and durable shared records passed")
+  await checkStudioPacks(process.argv[2] ?? join(import.meta.dir,".."))
+  console.log("Account access, installed project selection, pack setup, publication and durable shared records passed")
 }

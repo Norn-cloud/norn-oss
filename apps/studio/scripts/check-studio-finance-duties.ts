@@ -58,6 +58,10 @@ export async function checkStudioFinanceDuties() {
     await bind(alex,receivables,"collector",collector)
     await bind(alex,receivables,"reviewer",paymentReviewer)
 
+    for (const [object,on] of [[cash,"open_shift"],[receivables,"propose_allocation"]] as const) {
+      const probe=await alex.run("rules","+","check",{on,operator:"le",value:"100.00"},object)
+      assert.match(probe.message,/accepted one amount and refused the other/)
+    }
     await grant(alex,"sam",counter,cash)
     await alex.run("groups","+","save",{key:"cash_reviewers",label:"Cash reviewers"})
     await alex.run("groups","cash_reviewers","add-member",{member:"kim"})
@@ -69,6 +73,13 @@ export async function checkStudioFinanceDuties() {
     await grant(alex,"jo","supervisor",cash)
     await grant(alex,"jo","collector",receivables)
     await grant(alex,"jo","reviewer",receivables)
+    const orders=[csvHeader,
+      "order,ORD-DUTY,Test Customer,Operating,USD,100.00,,,,,",
+      "report,ORD-DUTY,,,USD,60.00,DEP-DUTY,,,,"].join("\n")
+    const approvedImport=await alex.run("data","?","run",{csv:orders,testAs:"sam"},"receivables")
+    assert.match(approvedImport.message,/2 accepted · 0 held/)
+    const unrelatedImport=await alex.run("data","?","run",{csv:orders,testAs:"jo"},"receivables")
+    assert.match(unrelatedImport.message,/0 accepted · 2 held/)
     await alex.release()
 
     const sam=await login(host,"sam"),kim=await login(host,"kim")
@@ -80,9 +91,6 @@ export async function checkStudioFinanceDuties() {
     assert.equal((await pat.send("/api/host/v1/objects/treasury.CashAccount?orgId=company&environmentId=dev",{headers:{...pat.pin,"x-norn-revision":(await pat.me()).revision}})).status,403)
     assert.equal((await jo.send("/api/host/v1/objects/receivables.Receivable?orgId=company&environmentId=dev",{headers:{...jo.pin,"x-norn-revision":(await jo.me()).revision}})).status,403)
 
-    const orders=[csvHeader,
-      "order,ORD-DUTY,Test Customer,Operating,USD,100.00,,,,,",
-      "report,ORD-DUTY,,,USD,60.00,DEP-DUTY,,,,"].join("\n")
     const orderPreview=await importData(sam.send,adapters,"receivables",(await sam.profile()).workPin,orders,false,"")
     assert.equal(orderPreview.ready,2,JSON.stringify(orderPreview.rows))
     assert.equal((await importData(sam.send,adapters,"receivables",(await sam.profile()).workPin,orders,false,orderPreview.proof)).created,2)

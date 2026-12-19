@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { mappingSamples } from "./studio-mapping.ts"
+import { makeDesign } from "./studio-project.ts"
 import { modelRole, type AppDesign } from "../exact/blueprint.ts"
 import { clearTestInput, defaultPipeline, feedColumns, mappingPreview, pipelineTrace, planFeed, planPipeline, saveTestInput } from "../exact/pipeline.ts"
 import { csvHeader, sampleOrder } from "../exact/receivables-import.ts"
@@ -35,15 +36,7 @@ records.pipeline = defaultPipeline(records)
 assert.equal(records.pipeline.keyColumn, "reference")
 records.pipeline.keyColumn = "Source row"
 
-const receivables: AppDesign = {
-  ...records,
-  id: "receivables",
-  title: "Receivables",
-  kind: "receivables",
-  model: { ...records.model, fields: [], roles: [] },
-  pipeline: null,
-}
-receivables.pipeline = defaultPipeline(receivables)
+const receivables=makeDesign("receivables","Receivables","Finance","receivables")
 
 function context(roles: string[], stored: CellRow[] = []): WorkContext {
   return { actor: "user:loader", roles, practice: true, read: async () => stored }
@@ -257,6 +250,12 @@ const receivablePlan = await planPipeline(receivables,
 assert.equal(receivablePlan[0]?.status, "Ready")
 assert.equal(receivablePlan[0]?.command?.action, "receivables.open_receivable")
 assert.equal(receivablePlan[0]?.command?.input.amount_minor, 4820000)
+const rebound=structuredClone(receivables)
+rebound.bindings.collector="closing_operator"
+for (const [duty,expected] of [["closing_operator","Ready"],["collector","Held"]] as const) {
+  const preview=await planPipeline(rebound,{...context([duty]),read:async()=>[]},csvHeader+"\n"+sampleOrder,false)
+  assert.equal(preview[0]?.status,expected)
+}
 const conditionalReceivables=structuredClone(receivables)
 conditionalReceivables.pipeline!.steps=[{key:"if_due",label:"Conditional finance action",field:"amount",operation:"prefix",value:"",replacement:"",
   when:[{field:"amount",operator:"ge",value:"0"}]}]

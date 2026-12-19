@@ -1,26 +1,22 @@
-import type { CompanyObject } from "./blueprint.ts"
+import { modelRole, type CompanyObject } from "./blueprint.ts"
 import type { WorkAdapter, WorkContext } from "./work-items.ts"
+
+export function financeContext(object:CompanyObject,context:WorkContext):WorkContext {
+  const roles=Object.keys(object.bindings).filter(key=>context.roles.includes(modelRole(object,key)))
+  return {...context,roles}
+}
 
 export function boundFinanceAdapter(adapter:WorkAdapter,object:CompanyObject):WorkAdapter {
   if (object.kind!==adapter.id || object.source!==adapter.namespace) throw Error("Finance object and installed adapter do not match.")
-  const capabilities=Object.fromEntries(adapter.roles.map(role=>{
-    const duty=object.bindings[role]
-    if (!duty) throw Error("A finance capability has no company duty binding.")
-    return [role,duty]
-  }))
-  const duties=Object.values(capabilities)
+  const duties=adapter.roles.map(key=>modelRole(object,key))
   if (new Set(duties).size!==adapter.roles.length || Object.keys(object.bindings).length!==adapter.roles.length)
     throw Error("Finance capabilities must use distinct company duties.")
-  const withLocalRoles=(context:WorkContext):WorkContext=>({
-    ...context,
-    roles:adapter.roles.filter(role=>context.roles.includes(capabilities[role]!)),
-  })
   return {
     ...adapter,
     roles:duties,
-    async load(context) { return adapter.load(withLocalRoles(context)) },
+    async load(context) { return adapter.load(financeContext(object,context)) },
     ...(adapter.planImport ? {async planImport(context,source,sample) {
-      return adapter.planImport!(withLocalRoles(context),source,sample)
+      return adapter.planImport!(financeContext(object,context),source,sample)
     }} : {}),
   }
 }

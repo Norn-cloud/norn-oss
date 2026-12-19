@@ -71,6 +71,16 @@ const submitFacts=new Map(submitPanel.graphs[0]!.facts.map(fact=>[fact.label,fac
 assert.equal(submitFacts.get("Who can act"),"Cashier","native policy roles are surfaced")
 assert(submitFacts.get("Checks before saving"),"native refusal checks are surfaced")
 assert(submitFacts.get("Effect")?.includes("Creates Cash count."),"produced evidence is surfaced")
+const assignedCash=structuredClone(cash)
+assignedCash.bindings.cashier="duty_front_desk"
+const assigned=context(assignedCash)
+assigned.project.duties.find(duty=>duty.id==="duty_front_desk")!.label="Opening team"
+const customPanel=makePanel(assignedCash,"treasury.submit_count")
+templateWorkflow(form(customPanel),assigned)
+const customFacts=new Map(customPanel.graphs[0]!.facts.map(fact=>[fact.label,fact.value]))
+assert.equal(customFacts.get("Who can act"),"Opening team")
+assert.equal(customFacts.get("Company duty IDs"),"duty_front_desk")
+assert(customPanel.graphs[0]!.nodes.find(node=>node.id==="treasury.submit_count")?.detail.includes("Opening team"))
 const cashEdges=cashPanel.graphs[0]!.edges
 for (const [from,to] of [["register_account","open_shift"],["open_shift","submit_count"],["submit_count","reconcile_count"],["reconcile_count","close_shift"]] as const)
   assert(cashEdges.some(edge=>edge.id.includes(from)&&edge.id.includes(to)),"the next declared action consumes the typed output")
