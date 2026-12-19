@@ -212,13 +212,9 @@ pub(super) fn compile(
         match v2::envelopes(&output, &options) {
             Ok(artifacts) => {
                 for mut artifact in artifacts {
-                    if crate::authoring::base_packs::is_synthesized_entity(&artifact)
+                    if let Some(shape) = crate::authoring::base_packs::generated_stub_key(&artifact)
                         && let Some(id) = artifact.get("artifactId").and_then(Value::as_str)
                     {
-                        let mut shape = artifact.clone();
-                        if let Some(fields) = shape.as_object_mut() {
-                            fields.remove("provenance");
-                        }
                         if placeholders.get(id) == Some(&shape) {
                             continue;
                         }

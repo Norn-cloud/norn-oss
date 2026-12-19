@@ -204,19 +204,31 @@ fn visit(
 }
 
 fn is_pipeline(path: &str, name: &str, ext: &str) -> bool {
+    if name == "jenkinsfile" {
+        return true;
+    }
+    if !matches!(ext, "yml" | "yaml") {
+        return false;
+    }
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let within = |location: &str| {
+        dir == location || dir.strip_suffix(location).is_some_and(|s| s.ends_with('/'))
+    };
     matches!(
-        name,
-        ".gitlab-ci.yml"
-            | ".gitlab-ci.yaml"
-            | "jenkinsfile"
-            | "azure-pipelines.yml"
-            | "azure-pipelines.yaml"
-            | ".travis.yml"
-    ) || matches!(ext, "yml" | "yaml")
-        && (path.starts_with(".github/workflows/")
-            || path.contains("/.github/workflows/")
-            || path.starts_with(".circleci/config.")
-            || path.contains("/.circleci/config."))
+        stem,
+        ".gitlab-ci"
+            | "azure-pipelines"
+            | ".travis"
+            | "bitbucket-pipelines"
+            | ".drone"
+            | ".woodpecker"
+    ) || within(".github/workflows")
+        || within(".gitea/workflows")
+        || within(".forgejo/workflows")
+        || within(".woodpecker")
+        || (stem == "config" && within(".circleci"))
+        || (stem == "pipeline" && within(".buildkite"))
 }
 
 fn package_ui(content: &str) -> Result<Option<String>, serde_json::Error> {
@@ -230,9 +242,9 @@ fn package_ui(content: &str) -> Result<Option<String>, serde_json::Error> {
         if let Some(entries) = doc.get(key).and_then(Value::as_object) {
             for (name, version) in entries {
                 if norn_authoring::is_ui_dependency(name)
-                    || version.as_str().is_some_and(|v| {
-                        v.starts_with("npm:") && norn_authoring::is_ui_dependency(v)
-                    })
+                    || version
+                        .as_str()
+                        .is_some_and(norn_authoring::is_ui_dependency)
                 {
                     return Ok(Some(name.clone()));
                 }

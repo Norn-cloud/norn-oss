@@ -194,10 +194,9 @@ fn production_module(
 
 fn declares(syntax: &syn::File, owner: Option<&str>, symbol: &str) -> bool {
     let has_owner = owner.is_none_or(|name| {
-        syntax.items.iter().any(|item| match item {
-            syn::Item::Struct(def) => def.ident == name && implementation(&def.attrs),
-            syn::Item::Enum(def) => def.ident == name && implementation(&def.attrs),
-            _ => false,
+        syntax.items.iter().any(|item| {
+            matches!(item, syn::Item::Struct(def) if def.ident == name && implementation(&def.attrs))
+                || matches!(item, syn::Item::Enum(def) if def.ident == name && implementation(&def.attrs))
         })
     });
     has_owner

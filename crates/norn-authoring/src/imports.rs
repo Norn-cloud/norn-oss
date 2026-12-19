@@ -71,6 +71,22 @@ fn call_module_specifier(node: P<Node>) -> Option<P<Node>> {
 
 #[must_use]
 pub fn is_ui_dependency(specifier: &str) -> bool {
+    if let Some(location) = specifier
+        .strip_prefix("https://")
+        .or_else(|| specifier.strip_prefix("http://"))
+        && let Some((_, path)) = location.split_once('/')
+    {
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        return path
+            .match_indices('/')
+            .map(|(index, _)| path.get(index.saturating_add(1)..).unwrap_or_default())
+            .chain(std::iter::once(path))
+            .any(ui_package);
+    }
+    ui_package(specifier)
+}
+
+fn ui_package(specifier: &str) -> bool {
     let candidate = specifier.strip_prefix("npm:").unwrap_or(specifier);
     let Some((_, rest)) = candidate
         .split_once('/')
@@ -365,6 +381,15 @@ mod tests {
             ("import type { Component } from 'react'", Some("react")),
             ("import React = require('react')", Some("react")),
             ("import Storage = require('./storage')", None),
+            (
+                "import('https://esm.sh/react@19?dev')",
+                Some("https://esm.sh/react@19?dev"),
+            ),
+            (
+                "import 'https://cdn.example/npm/@vue/runtime-dom@3/index.js'",
+                Some("https://cdn.example/npm/@vue/runtime-dom@3/index.js"),
+            ),
+            ("import 'https://example.org/reactive?package=react'", None),
             ("export { createApp } from 'vue'", Some("vue")),
             (
                 "const app = require('@angular/core')",

@@ -42,6 +42,7 @@ fn project_layout_is_checked_before_source_and_artifact_admission() {
         let artifacts = ws.write("build/out.json", "[]")?;
         ws.write("node_modules/example/index.jsx", "export const A = <div />")?;
         ws.write(".norn/staging/old/index.html", "old")?;
+        ws.write("tools/pipeline.yml", "name: example")?;
         ws.write(
             "target/CACHEDIR.TAG",
             "Signature: 8a477f597d28d172789f06886806bc55\n",
@@ -59,20 +60,29 @@ fn project_layout_is_checked_before_source_and_artifact_admission() {
             "web/package.json",
             r#"{"dependencies":{"renderer":"npm:react@18"}}"#,
         )?;
-        ws.write("app/.github/workflows/test.yml", "name: app")?;
+        let pipelines = [
+            "app/.github/workflows/test.yml",
+            ".drone.yaml",
+            ".buildkite/pipeline.yml",
+            ".woodpecker/test.yml",
+            "bitbucket-pipelines.yml",
+        ];
+        for file in pipelines {
+            ws.write(file, "name: app")?;
+        }
         ws.write("tools/target/ui.ts", "import React = require('react')")?;
         for mode in 0..3 {
             args.source_input.source = (mode == 1).then(|| entry.clone());
             args.artifact_input.artifacts = (mode == 2).then(|| artifacts.clone());
             let result = run(&args);
             assert_eq!(result.exit_code, 1, "{result:?}");
-            for expected in [
+            for expected in pipelines.into_iter().chain([
                 ".hidden/ui.ts",
                 "web/package.json",
                 "tools/target/ui.ts",
                 "NORN-PROJECT-UI",
                 "NORN-PROJECT-CI",
-            ] {
+            ]) {
                 assert!(result.stdout.contains(expected), "{result:?}");
             }
         }
