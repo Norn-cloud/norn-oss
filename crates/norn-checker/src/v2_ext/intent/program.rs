@@ -180,16 +180,18 @@ impl Program {
                     .ok_or_else(|| format!("missing input {}", param.name))
             })
             .collect::<Result<_>>()?;
-        let reads = self
-            .reads
-            .iter()
-            .map(|path| {
-                let cell = before
-                    .get(&path.property.0)
-                    .ok_or_else(|| format!("missing field {}", path.property.0))?;
-                Ok((path.clone(), cell.clone()))
-            })
-            .collect::<Result<_>>()?;
+        let mut reads = BTreeMap::new();
+        for path in &self.reads {
+            let cell = before
+                .get(&path.property.0)
+                .ok_or_else(|| format!("missing field {}", path.property.0))?;
+            let value = match cell {
+                Cell::None => continue,
+                Cell::Some(value) => value.as_ref(),
+                plain => plain,
+            };
+            reads.insert(path.clone(), value.clone());
+        }
         let args = ValidatedInputs::new(core, params, reads).map_err(|why| why.to_string())?;
         let report = eval_with_budget(core, &args, core.budget().min(fuel.remaining()))
             .map_err(|why| why.to_string())?;

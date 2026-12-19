@@ -300,6 +300,33 @@ fn installed_ontology_cannot_hide_a_law_behind_a_different_subject() -> Result<(
 }
 
 #[test]
+fn bound_objective_reads_both_present_and_absent_optional_inputs() -> Result<()> {
+    let source = SOURCE.replace(
+        r#"direction: "minimize""#,
+        r#"direction: "satisfy_band", lowerBound: 0, upperBound: 4"#,
+    );
+    let value = check(&source, true)?;
+    let records = value["obligations"]["intent"]["records"]
+        .as_array()
+        .ok_or("missing records")?;
+    let objective = records
+        .iter()
+        .find(|row| row["objectType"] == "goals.Objective")
+        .ok_or("missing objective")?;
+    assert_eq!(objective["values"]["lower_bound"], 0);
+    assert_eq!(objective["values"]["upper_bound"], 4);
+    assert_eq!(objective["values"]["weight"], Value::Null);
+    assert_eq!(
+        objective["checkedOntologyLaws"],
+        json!([
+            "goals.Objective.non_negative_weight",
+            "goals.Objective.valid_bounds"
+        ])
+    );
+    Ok(())
+}
+
+#[test]
 fn intent_runs_the_installed_predicate_and_requires_its_presence() -> Result<()> {
     let artifacts = fixture_envelopes("book.ts", SOURCE)?;
     for remove in [false, true] {
@@ -325,7 +352,9 @@ fn intent_runs_the_installed_predicate_and_requires_its_presence() -> Result<()>
         } else {
             "installed ontology law goals.Objective.valid_bounds refused"
         };
-        assert!(report.contains(reason), "{report}");
+        let value: Value = serde_json::from_str(&report)?;
+        let diagnostics = &value["diagnostics"];
+        assert!(diagnostics.to_string().contains(reason), "{diagnostics}");
     }
     Ok(())
 }
@@ -356,11 +385,11 @@ fn metric_aliases_resolve_once_and_parent_links_do_not_supply_evidence() -> Resu
 export const root = Norn.goal(book, { id: "root", name: "Books", scopeOwner: "finance", priorityTier: "strategic_mission" })
 export const reliableBooks ="#)
         .replace(r#"id: "reliable_books","#,r#"id: "reliable_books", parent: root,"#)
-        .replace("export const postingBalance =", r#"
+        .replace("export const postingBalance =", "
 const target = reliableBooks
 const metric = pending
 const claim = balanced
-export const postingBalance ="#)
+export const postingBalance =")
         .replace("goal: reliableBooks","goal: target")
         .replace("view: pending","view: metric")
         .replace("law: balanced","law: claim");

@@ -261,6 +261,6 @@ fn global_changes_recheck_narrower_ontology_registries() -> TestResult {
     let check = |doc: &ArtifactEnvelope| super::check_set(std::slice::from_ref(doc), &base);
     assert!(check(&document).iter().any(|d| d.code == REGISTRY));
     document.scope.workspace_id = Some("w2".into());
-    assert!(check(&document).is_empty());
+    assert_eq!(check(&document), []);
     Ok(())
 }
