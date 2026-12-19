@@ -13,7 +13,7 @@ use std::{
 };
 
 use hegel::{
-    Database, HealthCheck, Hegel, Phase, TestCase, Verbosity,
+    Database, HealthCheck, Hegel, NondeterminismStrictness, Phase, TestCase, Verbosity,
     stateful::{Invariant, Rule, StateMachine},
 };
 
@@ -34,18 +34,53 @@ pub(crate) fn reset_coverage() {
     COUNTS.with(|counts| counts.borrow_mut().clear());
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RunStats {
+    pub(crate) cases: u64,
+    pub(crate) executed_transitions: u64,
+    pub(crate) rejected_transitions: u64,
+    pub(crate) max_trace_len: usize,
+}
+
 pub(crate) fn take_coverage() -> Coverage {
     Coverage {
         counts: COUNTS.with(|counts| std::mem::take(&mut *counts.borrow_mut())),
+        stats: RunStats::default(),
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Coverage {
     counts: BTreeMap<String, u64>,
+    stats: RunStats,
 }
 
 impl Coverage {
+    pub(crate) const fn with_stats(mut self, stats: RunStats) -> Self {
+        self.stats = stats;
+        self
+    }
+
+    #[must_use]
+    pub const fn cases(&self) -> u64 {
+        self.stats.cases
+    }
+
+    #[must_use]
+    pub const fn executed_transitions(&self) -> u64 {
+        self.stats.executed_transitions
+    }
+
+    #[must_use]
+    pub const fn rejected_transitions(&self) -> u64 {
+        self.stats.rejected_transitions
+    }
+
+    #[must_use]
+    pub const fn max_trace_len(&self) -> usize {
+        self.stats.max_trace_len
+    }
+
     #[must_use]
     pub fn count(&self, label: &str) -> u64 {
         self.counts.get(label).copied().unwrap_or(0)
@@ -65,6 +100,14 @@ impl Coverage {
     }
 
     #[track_caller]
+    pub fn assert_non_vacuous(&self, min_cases: u64, min_transitions: u64) {
+        assert!(
+            self.stats.cases >= min_cases && self.stats.executed_transitions >= min_transitions,
+            "vacuous run: expected >= {min_cases} cases and >= {min_transitions} transitions\n{self}"
+        );
+    }
+
+    #[track_caller]
     pub fn assert_covered(&self, required: &[&str]) {
         let missing = self.missing(required);
         assert_eq!(
@@ -77,6 +120,19 @@ impl Coverage {
 
 impl fmt::Display for Coverage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.stats.cases > 0
+            || self.stats.executed_transitions > 0
+            || self.stats.rejected_transitions > 0
+        {
+            writeln!(
+                f,
+                "cases={} executed_transitions={} rejected_transitions={} max_trace_len={}",
+                self.stats.cases,
+                self.stats.executed_transitions,
+                self.stats.rejected_transitions,
+                self.stats.max_trace_len,
+            )?;
+        }
         for (label, count) in &self.counts {
             writeln!(f, "{count:>8}  {label}")?;
         }
@@ -129,8 +185,14 @@ impl TestProfile {
     }
 }
 
+fn env_trimmed(var: &str) -> Option<String> {
+    let raw = std::env::var(var).ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 fn env_u64(var: &str) -> Option<u64> {
-    std::env::var(var).ok()?.trim().parse().ok()
+    env_trimmed(var)?.parse().ok()
 }
 
 fn cases_override() -> Option<u64> {
@@ -144,20 +206,39 @@ pub fn effective_cases(base: u64) -> u64 {
     cases_override().unwrap_or_else(|| TestProfile::from_env().scale_cases(base))
 }
 
+const SUPPRESSED_HEALTH_CHECKS: [HealthCheck; 3] = [
+    HealthCheck::TooSlow,
+    HealthCheck::TestCasesTooLarge,
+    HealthCheck::LargeInitialTestCase,
+];
+
+fn apply_env_seed(settings: hegel::Settings, default_seed: Option<u64>) -> hegel::Settings {
+    match env_trimmed("HEGEL_SEED").as_deref() {
+        Some(raw) if raw.eq_ignore_ascii_case("none") => settings.seed(None).derandomize(false),
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(seed) => settings.seed(Some(seed)).derandomize(false),
+            Err(_) => settings,
+        },
+        None => {
+            if TestProfile::from_env().randomize_unseeded() {
+                settings.seed(None).derandomize(false)
+            } else {
+                match default_seed {
+                    Some(seed) => settings.seed(Some(seed)).derandomize(false),
+                    None => settings.seed(None).derandomize(true),
+                }
+            }
+        }
+    }
+}
+
 #[must_use]
 pub fn hegel_settings(base_cases: u64) -> hegel::Settings {
     let settings = hegel::Settings::new()
         .test_cases(effective_cases(base_cases))
         .database(Database::Disabled)
-        .suppress_health_check([
-            HealthCheck::TooSlow,
-            HealthCheck::TestCasesTooLarge,
-            HealthCheck::LargeInitialTestCase,
-        ]);
-    match env_u64("HEGEL_SEED") {
-        Some(seed) => settings.seed(Some(seed)),
-        None => settings.derandomize(!TestProfile::from_env().randomize_unseeded()),
-    }
+        .suppress_health_check(SUPPRESSED_HEALTH_CHECKS);
+    apply_env_seed(settings, None)
 }
 
 pub const DEFAULT_CASES: u32 = 64;
@@ -167,10 +248,10 @@ pub const DEFAULT_SEED: u64 = 0x6e6f_726e_2d70_736d;
 pub struct Settings {
     source_file: &'static str,
     cases: u32,
-    seed: u64,
+    seed: Option<u64>,
     transitions: Range<usize>,
     persist: bool,
-    shrink_iters: Option<u32>,
+    shrink: bool,
 }
 
 impl Settings {
@@ -179,10 +260,10 @@ impl Settings {
         Self {
             source_file,
             cases: DEFAULT_CASES,
-            seed: DEFAULT_SEED,
+            seed: None,
             transitions: 1..32,
             persist: true,
-            shrink_iters: None,
+            shrink: true,
         }
     }
 
@@ -194,7 +275,7 @@ impl Settings {
 
     #[must_use]
     pub const fn seed(mut self, seed: u64) -> Self {
-        self.seed = seed;
+        self.seed = Some(seed);
         self
     }
 
@@ -211,9 +292,14 @@ impl Settings {
     }
 
     #[must_use]
-    pub const fn max_shrink_iters(mut self, iters: u32) -> Self {
-        self.shrink_iters = Some(iters);
+    pub const fn without_shrinking(mut self) -> Self {
+        self.shrink = false;
         self
+    }
+
+    #[must_use]
+    pub fn campaign_seed() -> u64 {
+        env_u64("HEGEL_SEED").unwrap_or(DEFAULT_SEED)
     }
 
     pub(crate) fn steps(&self) -> i64 {
@@ -221,18 +307,24 @@ impl Settings {
     }
 
     #[must_use]
-    pub fn hegel(&self) -> hegel::Settings {
+    pub fn case_budget(&self) -> u64 {
         let authored = u64::from(self.cases.max(1));
-        let cases = cases_override()
-            .unwrap_or_else(|| TestProfile::from_env().scale_cases(authored).max(authored));
+        cases_override()
+            .unwrap_or_else(|| TestProfile::from_env().scale_cases(authored).max(authored))
+    }
+
+    #[must_use]
+    pub fn hegel(&self) -> hegel::Settings {
         let mut settings = hegel::Settings::new()
-            .test_cases(cases)
+            .test_cases(self.case_budget())
             .database(Database::Disabled)
-            .suppress_health_check(HealthCheck::all());
-        if std::env::var_os("HEGEL_SEED").is_none() {
-            settings = settings.seed(Some(self.seed));
-        }
-        if self.shrink_iters.is_some() {
+            .nondeterminism_strictness(NondeterminismStrictness::Error)
+            .suppress_health_check(SUPPRESSED_HEALTH_CHECKS);
+        settings = match self.seed {
+            Some(seed) => settings.seed(Some(seed)).derandomize(false),
+            None => apply_env_seed(settings, Some(DEFAULT_SEED)),
+        };
+        if !self.shrink {
             settings = settings.phases([Phase::Generate]);
         }
         if !self.persist {
@@ -257,7 +349,7 @@ impl<T: fmt::Debug> fmt::Display for Failure<T> {
         writeln!(f, "{}", self.reason)?;
         writeln!(
             f,
-            "minimal counterexample ({} transitions):",
+            "counterexample ({} executed transitions):",
             self.transitions.len()
         )?;
         for (ix, turn) in self.transitions.iter().enumerate() {
@@ -298,13 +390,62 @@ pub(crate) trait MachineTest {
         reference: &StateOf<Self>,
         transition: TransitionOf<Self>,
     ) -> Self::SystemUnderTest;
-    fn check_invariants(_sut: &Self::SystemUnderTest, _reference: &StateOf<Self>) {}
+    fn check_invariants(_sut: &mut Self::SystemUnderTest, _reference: &StateOf<Self>) {}
+}
+
+struct FailureCapture<T> {
+    by_reason: BTreeMap<String, Vec<T>>,
+}
+
+impl<T> Default for FailureCapture<T> {
+    fn default() -> Self {
+        Self {
+            by_reason: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T: Clone> FailureCapture<T> {
+    fn record(&mut self, reason: String, recorded: &[T]) {
+        match self.by_reason.get_mut(&reason) {
+            Some(existing) if existing.len() < recorded.len() => {}
+            Some(existing) => {
+                existing.clear();
+                existing.extend_from_slice(recorded);
+            }
+            None => {
+                self.by_reason.insert(reason, recorded.to_vec());
+            }
+        }
+    }
+
+    fn take_for_reason(&mut self, reason: &str) -> Vec<T> {
+        self.by_reason.remove(reason).unwrap_or_default()
+    }
+}
+
+fn capture_failure<T: Clone, R>(
+    capture: &RefCell<FailureCapture<T>>,
+    recorded: &RefCell<Vec<T>>,
+    body: impl FnOnce() -> R,
+) -> R {
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(value) => value,
+        Err(panic) => {
+            capture
+                .borrow_mut()
+                .record(panic_message(panic.as_ref()), &recorded.borrow());
+            resume_unwind(panic);
+        }
+    }
 }
 
 struct Running<'a, M: MachineTest> {
     reference: Option<StateOf<M>>,
     sut: Option<M::SystemUnderTest>,
     recorded: &'a RefCell<Vec<TransitionOf<M>>>,
+    capture: &'a RefCell<FailureCapture<TransitionOf<M>>>,
+    stats: &'a RefCell<RunStats>,
 }
 
 impl<M: MachineTest> Running<'_, M> {
@@ -314,19 +455,33 @@ impl<M: MachineTest> Running<'_, M> {
             return;
         };
         let transition = M::Reference::transitions(reference, &tc);
-        tc.assume(M::Reference::preconditions(reference, &transition));
+        if !M::Reference::preconditions(reference, &transition) {
+            let mut stats = self.stats.borrow_mut();
+            stats.rejected_transitions = stats.rejected_transitions.saturating_add(1);
+            drop(stats);
+            tc.reject();
+        }
         let (Some(reference), Some(sut)) = (self.reference.take(), self.sut.take()) else {
             return;
         };
         self.recorded.borrow_mut().push(transition.clone());
-        let reference = M::Reference::apply(reference, &transition);
-        self.sut = Some(M::apply(sut, &reference, transition));
+        let (reference, sut) = capture_failure(self.capture, self.recorded, || {
+            let reference = M::Reference::apply(reference, &transition);
+            let sut = M::apply(sut, &reference, transition);
+            (reference, sut)
+        });
+        let mut stats = self.stats.borrow_mut();
+        stats.executed_transitions = stats.executed_transitions.saturating_add(1);
+        drop(stats);
+        self.sut = Some(sut);
         self.reference = Some(reference);
     }
 
     fn laws(&mut self, _: TestCase) {
-        if let (Some(reference), Some(sut)) = (&self.reference, &self.sut) {
-            M::check_invariants(sut, reference);
+        if let (Some(reference), Some(sut)) = (&self.reference, &mut self.sut) {
+            capture_failure(self.capture, self.recorded, || {
+                M::check_invariants(sut, reference);
+            });
         }
     }
 }
@@ -343,40 +498,52 @@ impl<M: MachineTest> StateMachine for Running<'_, M> {
 
 pub(crate) fn run_machine<M: MachineTest>(
     settings: &Settings,
-) -> Result<(), Failure<TransitionOf<M>>> {
+) -> Result<RunStats, Failure<TransitionOf<M>>> {
     let steps = settings.steps();
-    let failing: RefCell<Option<Vec<TransitionOf<M>>>> = RefCell::new(None);
+    let capture: RefCell<FailureCapture<TransitionOf<M>>> = RefCell::new(FailureCapture::default());
+    let stats = RefCell::new(RunStats::default());
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         Hegel::new(|tc: TestCase| {
             let recorded = RefCell::new(Vec::new());
-            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| {
-                let reference = M::Reference::init_state(&tc);
-                let sut = M::init_test(&reference);
-                hegel::stateful::machine(Running::<M> {
-                    reference: Some(reference),
-                    sut: Some(sut),
-                    recorded: &recorded,
-                })
-                .steps(steps)
-                .run(tc.clone());
-            })) {
-                *failing.borrow_mut() = Some(recorded.into_inner());
-                resume_unwind(panic);
-            }
+            let reference = M::Reference::init_state(&tc);
+            let sut = capture_failure(&capture, &recorded, || M::init_test(&reference));
+            hegel::stateful::machine(Running::<M> {
+                reference: Some(reference),
+                sut: Some(sut),
+                recorded: &recorded,
+                capture: &capture,
+                stats: &stats,
+            })
+            .steps(steps)
+            .run(tc);
+            let trace_len = recorded.borrow().len();
+            let mut run_stats = stats.borrow_mut();
+            run_stats.cases = run_stats.cases.saturating_add(1);
+            run_stats.max_trace_len = run_stats.max_trace_len.max(trace_len);
         })
         .settings(settings.hegel())
         .run();
     }));
     match outcome {
-        Ok(()) => Ok(()),
-        Err(panic) => Err(Failure {
-            reason: format!(
-                "{}\nin {}",
-                panic_message(panic.as_ref()),
-                settings.source_file()
-            ),
-            transitions: failing.take().unwrap_or_default(),
-        }),
+        Ok(()) => {
+            let final_stats = stats.into_inner();
+            assert!(
+                final_stats.cases > 0 && final_stats.executed_transitions > 0,
+                "vacuous property run in {}: executed {} cases and {} transitions",
+                settings.source_file(),
+                final_stats.cases,
+                final_stats.executed_transitions,
+            );
+            Ok(final_stats)
+        }
+        Err(panic) => {
+            let msg = panic_message(panic.as_ref());
+            let transitions = capture.borrow_mut().take_for_reason(&msg);
+            Err(Failure {
+                reason: format!("{msg}\nin {}", settings.source_file()),
+                transitions,
+            })
+        }
     }
 }
 
@@ -386,11 +553,11 @@ pub(crate) fn replay_machine<M: MachineTest>(
 ) {
     let mut reference = initial;
     let mut sut = M::init_test(&reference);
-    M::check_invariants(&sut, &reference);
+    M::check_invariants(&mut sut, &reference);
     for transition in transitions {
         reference = M::Reference::apply(reference, &transition);
         sut = M::apply(sut, &reference, transition);
-        M::check_invariants(&sut, &reference);
+        M::check_invariants(&mut sut, &reference);
     }
 }
 

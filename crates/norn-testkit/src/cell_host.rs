@@ -16,14 +16,15 @@ use norn_kernel::cell_host::{
     ArtifactEnvelope, ConsumptionMode, InterfaceDef, JsonObject, JsonValue, Link, LinkCardinality,
     LinkId, Multiplicity, ObjectTypeDef, ObjectTypeName, PropertyTypeDef, ResourceStatus,
 };
+use norn_kernel::serde::{Deserialize, Serialize};
 use norn_kernel::{
     BoundedFact, CellCommit, CellHost, Command, CommandId, CommitError, CommitModel, CommitReceipt,
     CommitVersions, CommitView, Consumed, DueTimer, Effect, FactExpectation, FactKey, FactMutation,
     FactState, FactVersion, FactWrite, FreshnessPolicy, Generation, IdempotencyKey, LedgerSeq,
-    LinkKey, LinkMutation, LinkReadTarget, LinkState, LinkWrite, LogicalTime, ObservationId,
-    Observed, OwnedRowsCommitProof, Performed, PredicateActionRead, PredicateObject,
-    PredicateQuery, PredicateReadMember, Proposed, Provenance, Timer, TimerId, TypeCatalog,
-    WrittenLinkVersion, WrittenVersion,
+    LinkKey, LinkMutation, LinkReadExpectation, LinkReadTarget, LinkState, LinkWrite, LogicalTime,
+    ObservationId, Observed, OwnedRowsCommitProof, Performed, PredicateActionRead, PredicateObject,
+    PredicateQuery, PredicateReadExpectation, PredicateReadMember, Proposed, Provenance, Timer,
+    TimerId, TypeCatalog, WrittenLinkVersion, WrittenVersion,
 };
 
 use crate::runner::{
@@ -233,6 +234,31 @@ impl<E, C, I> CellCore<E, C, I> {
         }
     }
 
+    fn expected_link_targets(&self, source: &FactKey, link: &str) -> Vec<LinkReadTarget> {
+        let catalog = self.catalog();
+        let model = CommitModel::new(&catalog);
+        let canonical_source = model.canonical(source);
+        let mut targets = Vec::new();
+        for (key, state) in &self.links {
+            if key.source != canonical_source || key.link != link || !state.exists() {
+                continue;
+            }
+            let mut key = key.clone();
+            key.source = source.clone();
+            let canonical_target = model.canonical(&key.target);
+            key.target.object_type = self
+                .concrete
+                .get(&canonical_target)
+                .cloned()
+                .unwrap_or(canonical_target.object_type);
+            targets.push(LinkReadTarget {
+                key,
+                version: state.version,
+            });
+        }
+        targets
+    }
+
     fn next_timer(&self) -> Option<DueTimer<I>>
     where
         I: Clone,
@@ -299,12 +325,14 @@ impl<E, C, I> CommitView for CoreView<'_, E, C, I> {
         source: &FactKey,
         link: &str,
     ) -> Result<Option<Vec<LinkReadTarget>>, Infallible> {
+        let catalog = self.core.catalog();
+        let canonical_source = CommitModel::new(&catalog).canonical(source);
         let (mut reads, mut bytes) = (Vec::new(), 0usize);
         for (key, state) in self
             .core
             .links
             .iter()
-            .filter(|(k, s)| k.source == *source && k.link == link && s.exists())
+            .filter(|(k, s)| k.source == canonical_source && k.link == link && s.exists())
         {
             bytes = bytes.saturating_add(key.target.key.len());
             if reads.len() == 1_000 || bytes > 262_144 {
@@ -696,7 +724,7 @@ pub type LawEvent = u8;
 pub type LawCommand = u8;
 pub type LawCommit = CellCommit<LawEvent, LawCommand, LawInput>;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, norn_kernel::serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(crate = "norn_kernel::serde")]
 pub enum LawInput {
     Timer(u8),
@@ -835,13 +863,15 @@ pub fn law_responder(command: &Command<LawCommand>) -> LawInput {
     LawInput::Result(command.payload)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(crate = "norn_kernel::serde", deny_unknown_fields)]
 pub enum FaultKind {
     Crash,
     IoError,
     CommitFails,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(crate = "norn_kernel::serde", deny_unknown_fields)]
 pub struct FaultPlan {
     pub kind: FaultKind,
     pub transaction: u8,
@@ -911,7 +941,8 @@ impl SimulatedCell for MemoryCell<LawEvent, LawCommand, LawInput> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(crate = "norn_kernel::serde", deny_unknown_fields)]
 pub enum CellOp {
     Commit(LawCommit),
     Perform,
@@ -926,13 +957,15 @@ pub enum CellOp {
     Reinject(Box<Reinjecting>),
     Exchange(Box<Exchange>),
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(crate = "norn_kernel::serde", deny_unknown_fields)]
 pub struct Reinjecting {
     pub id: u8,
     pub payload: u8,
     pub consume: LawCommit,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(crate = "norn_kernel::serde", deny_unknown_fields)]
 pub struct Exchange {
     pub prepare: Option<LawCommit>,
     pub reissue: LawCommit,
@@ -956,30 +989,35 @@ impl Exchange {
         ]
     }
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(crate = "norn_kernel::serde", deny_unknown_fields)]
 pub struct Dispatching {
     pub prepare: Option<LawCommit>,
     pub reissue: Option<LawCommit>,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(crate = "norn_kernel::serde", deny_unknown_fields)]
 pub struct Delivery {
     pub command: Command<LawCommand>,
     pub input: LawInput,
     pub route: Route,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(crate = "norn_kernel::serde", deny_unknown_fields)]
 pub enum Route {
     InOrder,
     OutOfOrder,
     Duplicate,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(crate = "norn_kernel::serde", deny_unknown_fields)]
 pub struct Faulted {
     pub plan: FaultPlan,
     pub prepare: Option<LawCommit>,
     pub target: FaultTarget,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(crate = "norn_kernel::serde", deny_unknown_fields)]
 pub enum FaultTarget {
     Commit(Box<LawCommit>),
     Perform,
@@ -1612,13 +1650,117 @@ impl CellModel {
             })
             .collect()
     }
+    fn concrete_key(&self, n: u8) -> FactKey {
+        let base = law_alias(n);
+        match self.core.concrete.get(&base) {
+            Some(ty) => FactKey::new(ty.as_str(), &base.key),
+            None => law_key(n),
+        }
+    }
+    fn existing_links(&self) -> Vec<LinkKey> {
+        let catalog = self.core.catalog();
+        let model = CommitModel::new(&catalog);
+        self.core
+            .links
+            .iter()
+            .filter(|(_, s)| s.exists())
+            .map(|(k, _)| {
+                let src = self
+                    .core
+                    .concrete
+                    .get(&model.canonical(&k.source))
+                    .cloned()
+                    .unwrap_or_else(|| k.source.object_type.clone());
+                let tgt = self
+                    .core
+                    .concrete
+                    .get(&model.canonical(&k.target))
+                    .cloned()
+                    .unwrap_or_else(|| k.target.object_type.clone());
+                LinkKey::new(
+                    FactKey::new(src.as_str(), &k.source.key),
+                    k.link.clone(),
+                    FactKey::new(tgt.as_str(), &k.target.key),
+                )
+            })
+            .collect()
+    }
+    fn draw_link_read(&self, tc: &TestCase, fresh: bool) -> LinkReadExpectation {
+        let src = draw_int(tc, 0, LAW_LAST);
+        let source = if draw_flag(tc, 0.25) {
+            law_alias(src)
+        } else {
+            law_key(src)
+        };
+        let link = if draw_flag(tc, 0.5) {
+            LAW_LINK
+        } else {
+            LAW_OWNER
+        };
+        let mut targets = self.core.expected_link_targets(&source, link);
+        if !fresh {
+            if let Some(first) = targets.first_mut() {
+                first.version = FactVersion(first.version.0.saturating_add(1));
+            } else {
+                targets.push(LinkReadTarget {
+                    key: LinkKey::new(source.clone(), link, law_key(draw_int(tc, 0, LAW_LAST))),
+                    version: FactVersion(1),
+                });
+            }
+        }
+        LinkReadExpectation {
+            source,
+            link: link.to_owned(),
+            targets,
+        }
+    }
+    fn draw_predicate_read(&self, tc: &TestCase, fresh: bool) -> PredicateReadExpectation {
+        let ty = if draw_flag(tc, 0.6) {
+            LAW_THING
+        } else {
+            LAW_CHILD
+        };
+        let predicate = law_predicate(ty);
+        let mut members: Vec<PredicateReadMember> = self
+            .core
+            .predicate_objects(&predicate, 16, u64::MAX)
+            .unwrap_or_default()
+            .iter()
+            .map(PredicateObject::member)
+            .collect();
+        if !fresh {
+            if let Some(first) = members.first_mut() {
+                first.version = FactVersion(first.version.0.saturating_add(1));
+            } else {
+                members.push(PredicateReadMember {
+                    key: if ty == LAW_CHILD {
+                        law_key(2)
+                    } else {
+                        law_key(0)
+                    },
+                    version: FactVersion(1),
+                });
+            }
+        }
+        PredicateReadExpectation { predicate, members }
+    }
     fn draw_effect(&self, tc: &TestCase) -> Effect<LawCommand, LawInput> {
         match draw_pick(tc, &[1, 1, 1]) {
-            0 => Effect::Perform(law_command(
-                draw_int(tc, 0, LAW_LAST),
-                draw_int(tc, 0_u64, 2),
-                draw_any(tc),
-            )),
+            0 => {
+                let n = draw_int(tc, 0, LAW_LAST);
+                let current = self
+                    .core
+                    .generations
+                    .get(&CommandId(format!("c{n}")))
+                    .map(|g| g.0);
+                let generation = match (current, draw_pick(tc, &[3, 2, 1])) {
+                    (Some(g), 0) => g.saturating_add(1),
+                    (Some(g), 1) => draw_int(tc, 0_u64, g),
+                    (None, 0) => 0,
+                    _ => draw_int(tc, 0_u64, current.map_or(2, |g| g.saturating_add(2))),
+                };
+                Effect::Perform(law_command(n, generation, draw_any(tc)))
+            }
             1 => Effect::Schedule(Timer {
                 id: law_timer_id(draw_int(tc, 0, LAW_LAST)),
                 due: LogicalTime::from_millis(
@@ -1634,13 +1776,15 @@ impl CellModel {
     }
     fn draw_expectation(&self, tc: &TestCase) -> (FactKey, FactVersion) {
         let n = draw_int(tc, 0, LAW_LAST);
-        let expected = if draw_flag(tc, 0.5) {
-            self.version(&law_key(n))
-        } else {
-            FactVersion(draw_int(tc, 0, 2))
+        let current = self.version(&law_key(n));
+        let expected = match draw_pick(tc, &[5, 2, 2, 1]) {
+            0 => current,
+            1 => FactVersion(current.0.saturating_sub(1)),
+            2 => FactVersion(current.0.saturating_add(1)),
+            _ => FactVersion(draw_int(tc, 0, 2)),
         };
         (
-            if draw_flag(tc, 0.2) {
+            if draw_flag(tc, 0.25) {
                 law_alias(n)
             } else {
                 law_key(n)
@@ -1681,10 +1825,12 @@ impl CellModel {
                 _ => draw_int(tc, LAW_DECLARED_LINKS, LAW_LINKS.saturating_sub(1)),
             };
             let key = law_link_key(n);
-            let expected = if draw_flag(tc, 0.8) {
-                self.link_version(&key)
-            } else {
-                FactVersion(draw_int(tc, 0, 2))
+            let current = self.link_version(&key);
+            let expected = match draw_pick(tc, &[7, 1, 1, 1]) {
+                0 => current,
+                1 => FactVersion(current.0.saturating_sub(1)),
+                2 => FactVersion(current.0.saturating_add(1)),
+                _ => FactVersion(draw_int(tc, 0, 2)),
             };
             let mutation = if draw_flag(tc, 0.7) {
                 LinkMutation::Add {
@@ -1699,6 +1845,18 @@ impl CellModel {
                 mutation,
             }
         });
+        let clean_pins = (writes.is_empty() && links.is_empty())
+            || self.unknown.as_ref().is_none_or(BTreeMap::is_empty);
+        let link_reads = if clean_pins && draw_flag(tc, 0.15) {
+            vec![self.draw_link_read(tc, draw_flag(tc, 0.5))]
+        } else {
+            Vec::new()
+        };
+        let predicate_reads = if clean_pins && draw_flag(tc, 0.15) {
+            vec![self.draw_predicate_read(tc, draw_flag(tc, 0.5))]
+        } else {
+            Vec::new()
+        };
         CellCommit {
             consumes,
             reads,
@@ -1706,75 +1864,167 @@ impl CellModel {
             events,
             effects,
             links,
-            link_reads: Vec::new(),
-            predicate_reads: Vec::new(),
+            link_reads,
+            predicate_reads,
         }
     }
-    fn admissible_commit(&self, tc: &TestCase) -> LawCommit {
+    fn admissible_commit(&self, tc: &TestCase, allow_stale_pin: bool) -> LawCommit {
         let view = self.view();
         let mut cands = vec![None];
-        cands.extend(
-            self.consume_candidates()
-                .into_iter()
-                .flatten()
-                .filter(|c| view.pending(c) == Ok(true))
-                .map(Some),
-        );
+        for cand in self
+            .consume_candidates()
+            .into_iter()
+            .flatten()
+            .filter(|c| view.pending(c) == Ok(true))
+        {
+            if matches!(cand, Consumed::Result { .. }) {
+                cands.push(Some(cand.clone()));
+            }
+            cands.push(Some(cand));
+        }
         let consumes = draw_select(tc, &cands);
-        let (src, first, step) = (
-            draw_int(tc, 0, LAW_LAST),
-            draw_int(tc, 0, LAW_LAST),
-            draw_int(tc, 1, LAW_LAST),
-        );
         let value: u8 = draw_any(tc);
+        let events = draw_many(tc, 0, 2, draw_any::<u8>);
         let effects = self.normalize_effects(
             consumes.as_ref(),
             draw_many(tc, 0, 2, |tc| self.draw_effect(tc)),
         );
-        let mut targets = vec![first];
-        if draw_flag(tc, 0.5) {
-            targets.push(first.wrapping_add(step) % LAW_UNIVERSE);
-        }
-        let mut objects = targets.clone();
-        objects.push(src);
-        objects.sort_unstable();
-        objects.dedup();
-        let writes = objects
-            .into_iter()
-            .map(|n| FactWrite {
-                key: law_key(n),
-                expected: self.version(&law_key(n)),
-                mutation: FactMutation::Put {
-                    values: law_values(value),
-                },
-            })
-            .collect();
-        let links = targets
-            .into_iter()
-            .map(|t| {
-                let key = law_link_key(
-                    LAW_PAIRS
-                        .wrapping_add(t.wrapping_mul(LAW_UNIVERSE))
-                        .wrapping_add(src),
+        let existing_links = self.existing_links();
+        let shape = draw_pick(
+            tc,
+            &[3, 3, if existing_links.is_empty() { 0 } else { 2 }, 2],
+        );
+        let (reads, writes, links) = match shape {
+            0 | 1 => {
+                let (src, first, step) = (
+                    draw_int(tc, 0, LAW_LAST),
+                    draw_int(tc, 0, LAW_LAST),
+                    draw_int(tc, 1, LAW_LAST),
                 );
-                LinkWrite {
+                let mut targets = vec![first];
+                if (shape == 0 || allow_stale_pin) && draw_flag(tc, 0.5) {
+                    targets.push(first.wrapping_add(step) % LAW_UNIVERSE);
+                }
+                let mut objects = targets.clone();
+                objects.push(src);
+                objects.sort_unstable();
+                objects.dedup();
+                let writes = objects
+                    .into_iter()
+                    .map(|n| {
+                        let key = self.concrete_key(n);
+                        FactWrite {
+                            expected: self.version(&key),
+                            key,
+                            mutation: FactMutation::Put {
+                                values: law_values(value),
+                            },
+                        }
+                    })
+                    .collect();
+                let base = if shape == 0 { 0_u8 } else { LAW_PAIRS };
+                let links = targets
+                    .into_iter()
+                    .map(|t| {
+                        let key = law_link_key(
+                            base.wrapping_add(t.wrapping_mul(LAW_UNIVERSE))
+                                .wrapping_add(src),
+                        );
+                        LinkWrite {
+                            expected: self.link_version(&key),
+                            key,
+                            mutation: LinkMutation::Add {
+                                values: JsonObject::new(),
+                            },
+                        }
+                    })
+                    .collect();
+                (Vec::new(), writes, links)
+            }
+            2 => {
+                let key = draw_select(tc, &existing_links);
+                let links = vec![LinkWrite {
                     expected: self.link_version(&key),
                     key,
-                    mutation: LinkMutation::Add {
-                        values: JsonObject::new(),
-                    },
+                    mutation: LinkMutation::Remove,
+                }];
+                (Vec::new(), Vec::new(), links)
+            }
+            _ => {
+                let n = draw_int(tc, 0, LAW_LAST);
+                let key = self.concrete_key(n);
+                let canonical = {
+                    let cat = self.core.catalog();
+                    CommitModel::new(&cat).canonical(&key)
+                };
+                if self.core.concrete.contains_key(&canonical) && draw_flag(tc, 0.45) {
+                    let links: Vec<LinkWrite> = existing_links
+                        .into_iter()
+                        .filter(|lk| {
+                            let cat = self.core.catalog();
+                            let m = CommitModel::new(&cat);
+                            m.canonical(&lk.source) == canonical
+                                || m.canonical(&lk.target) == canonical
+                        })
+                        .map(|lk| LinkWrite {
+                            expected: self.link_version(&lk),
+                            key: lk,
+                            mutation: LinkMutation::Remove,
+                        })
+                        .collect();
+                    let writes = vec![FactWrite {
+                        expected: self.version(&key),
+                        key,
+                        mutation: FactMutation::Delete,
+                    }];
+                    (Vec::new(), writes, links)
+                } else {
+                    let other = n.wrapping_add(1) % LAW_UNIVERSE;
+                    let other_key = if draw_flag(tc, 0.35) {
+                        law_alias(other)
+                    } else {
+                        self.concrete_key(other)
+                    };
+                    let reads = vec![FactExpectation {
+                        expected: self.version(&other_key),
+                        key: other_key,
+                    }];
+                    let writes = vec![FactWrite {
+                        expected: self.version(&key),
+                        key,
+                        mutation: FactMutation::Put {
+                            values: law_values(value),
+                        },
+                    }];
+                    (reads, writes, Vec::new())
                 }
-            })
-            .collect();
+            }
+        };
+        let (link_reads, predicate_reads) = if self.unknown.as_ref().is_none_or(BTreeMap::is_empty)
+        {
+            match draw_pick(tc, &[4, 2, 2]) {
+                1 => (
+                    vec![self.draw_link_read(tc, !allow_stale_pin || draw_flag(tc, 0.6))],
+                    Vec::new(),
+                ),
+                2 => (
+                    Vec::new(),
+                    vec![self.draw_predicate_read(tc, !allow_stale_pin || draw_flag(tc, 0.6))],
+                ),
+                _ => (Vec::new(), Vec::new()),
+            }
+        } else {
+            (Vec::new(), Vec::new())
+        };
         CellCommit {
             consumes,
-            reads: Vec::new(),
+            reads,
             writes,
-            events: Vec::new(),
+            events,
             effects,
             links,
-            link_reads: Vec::new(),
-            predicate_reads: Vec::new(),
+            link_reads,
+            predicate_reads,
         }
     }
     fn draw_fault(&self, kind: FaultKind, tc: &TestCase) -> CellOp {
@@ -1796,8 +2046,8 @@ impl CellModel {
                     at_statement: stmt,
                 },
                 prepare: None,
-                target: FaultTarget::Commit(Box::new(if draw_pick(tc, &[1, 1]) == 0 {
-                    self.admissible_commit(tc)
+                target: FaultTarget::Commit(Box::new(if draw_pick(tc, &[2, 1]) == 0 {
+                    self.admissible_commit(tc, false)
                 } else {
                     self.generic_commit(tc)
                 })),
@@ -1819,7 +2069,32 @@ impl CellModel {
         }
     }
     fn draw_network(&self, tc: &TestCase) -> CellOp {
-        match draw_pick(tc, &[2, 2, 2, 2, 2, 1, 2, 2, 2]) {
+        let mut choices: Vec<(u32, u8)> = Vec::with_capacity(10);
+        choices.push((if self.in_flight.is_empty() { 3 } else { 2 }, 0));
+        choices.push((3, 1));
+        if !self.in_flight.is_empty() {
+            choices.push((3, 2));
+            choices.push((2, 5));
+        }
+        if self.in_flight.len() >= 2 {
+            choices.push((4, 3));
+        }
+        if !self.sent.is_empty() {
+            choices.push((3, 4));
+        }
+        if self.reissue_head().is_some() {
+            choices.push((2, 6));
+        }
+        choices.push((2, 7));
+        choices.push((2, 8));
+        if self.head == Head::Recorded && !self.core.outbox.is_empty() {
+            choices.push((3, 9));
+        }
+        let weights: Vec<u32> = choices.iter().map(|(w, _)| *w).collect();
+        let picked = choices
+            .get(draw_pick(tc, &weights))
+            .map_or(0, |(_, tag)| *tag);
+        match picked {
             p @ (0 | 1) => {
                 let prepare = if self.fresh_head() || self.reissue_head().is_some() {
                     self.prepare_perform_with(0, 0)
@@ -1838,21 +2113,25 @@ impl CellModel {
                     .flatten();
                 CellOp::Dispatch(Box::new(Dispatching { prepare, reissue }))
             }
-            2 if let Some((command, input, _)) = self.in_flight.first().cloned() => {
-                CellOp::Deliver(Box::new(Delivery {
+            2 => match self.in_flight.first().cloned() {
+                Some((command, input, _)) => CellOp::Deliver(Box::new(Delivery {
                     command,
                     input,
                     route: Route::InOrder,
-                }))
-            }
-            3 if let Some(later) = self.in_flight.get(1..).filter(|s| !s.is_empty()) => {
-                let (command, input, _) = draw_select(tc, later);
-                CellOp::Deliver(Box::new(Delivery {
-                    command,
-                    input,
-                    route: Route::OutOfOrder,
-                }))
-            }
+                })),
+                None => CellOp::Commit(self.admissible_commit(tc, true)),
+            },
+            3 => match self.in_flight.get(1..).filter(|s| !s.is_empty()) {
+                Some(later) => {
+                    let (command, input, _) = draw_select(tc, later);
+                    CellOp::Deliver(Box::new(Delivery {
+                        command,
+                        input,
+                        route: Route::OutOfOrder,
+                    }))
+                }
+                None => CellOp::Commit(self.admissible_commit(tc, true)),
+            },
             4 if !self.sent.is_empty() => {
                 let (command, input, _) = draw_select(tc, &self.sent);
                 CellOp::Deliver(Box::new(Delivery {
@@ -1868,12 +2147,25 @@ impl CellModel {
                     .unwrap_or(u8::MAX)
                     .saturating_sub(1),
             )),
-            6 if let Some(r) = self.reissue_head() => CellOp::Commit(r),
+            6 => match self.reissue_head() {
+                Some(r) => CellOp::Commit(r),
+                None => CellOp::Commit(self.admissible_commit(tc, true)),
+            },
             7 => CellOp::Reinject(Box::new(self.reinjecting(draw_any(tc)))),
             8 => self
                 .exchange(draw_int(tc, 0, LAW_LAST), draw_any(tc))
                 .map_or(CellOp::Perform, |ex| CellOp::Exchange(Box::new(ex))),
-            _ => CellOp::Commit(self.admissible_commit(tc)),
+            9 => match self.core.outbox.first() {
+                Some(h) if self.head == Head::Recorded => CellOp::Commit(CellCommit {
+                    consumes: Some(Consumed::Result {
+                        command: h.id.clone(),
+                        generation: h.generation,
+                    }),
+                    ..CellCommit::empty()
+                }),
+                Some(_) | None => CellOp::Commit(self.admissible_commit(tc, true)),
+            },
+            _ => CellOp::Commit(self.admissible_commit(tc, true)),
         }
     }
 }
@@ -1931,7 +2223,7 @@ impl<H: SimulatedCell> ReferenceMachine for CellHostMachine<H> {
         let net_w = if H::NETWORK { 10 } else { 0 };
         match draw_pick(tc, &[5, 2, 2, 1, 2, 2, 2, fault_w, net_w]) {
             0 => CellOp::Commit(state.model.generic_commit(tc)),
-            1 => CellOp::Commit(state.model.admissible_commit(tc)),
+            1 => CellOp::Commit(state.model.admissible_commit(tc, true)),
             2 => CellOp::Perform,
             3 => CellOp::Observe,
             4 => CellOp::Clock,
@@ -2124,6 +2416,12 @@ fn apply_commit<H: SimulatedCell>(
             );
             if !receipt.linked.is_empty() {
                 hit_prefixed("cell", "commit.accepted.linked");
+            }
+            if !commit.link_reads.is_empty() {
+                hit_prefixed("cell", "commit.accepted.link_read");
+            }
+            if !commit.predicate_reads.is_empty() {
+                hit_prefixed("cell", "commit.accepted.predicate_read");
             }
             assert_eq!(host.publish(&receipt).map_err(|e| e.to_string()), Ok(()));
         }
@@ -2355,12 +2653,154 @@ impl<H: SimulatedCell> MachineTest for CellHostMachine<H> {
                 }
             }
         }
+        host
+    }
+
+    fn check_invariants(host: &mut H, reference: &CellReference) {
+        let actual = snapshot(host);
+        let expected = reference.model.snapshot();
         assert_eq!(
-            snapshot(&mut host),
-            reference.model.snapshot(),
+            actual, expected,
             "host state does not refine the cell model"
         );
-        host
+        check_snapshot_laws(&actual, reference.model.core.now);
+        check_independent_reads(host, &reference.model, &actual);
+    }
+}
+
+fn law_predicate(object_type: &str) -> PredicateQuery {
+    PredicateQuery {
+        object_type: ObjectTypeName(object_type.to_owned()),
+        filter: BTreeMap::new(),
+        window: None,
+    }
+}
+
+fn check_snapshot_laws(snap: &Snapshot, now: LogicalTime) {
+    for (ix, entry) in snap.ledger.iter().enumerate() {
+        let expected_seq = u64::try_from(ix).unwrap_or(u64::MAX).saturating_add(1);
+        assert_eq!(
+            entry.seq.0, expected_seq,
+            "independent law violated: non-contiguous ledger sequence"
+        );
+    }
+    let max_seq = u64::try_from(snap.ledger.len()).unwrap_or(u64::MAX);
+    for fact in &snap.facts {
+        assert!(
+            fact.as_ref().is_ok_and(|state| state.version.0 <= max_seq),
+            "fact read failed or version exceeded ledger length {max_seq}: {fact:?}"
+        );
+    }
+    for link in &snap.links {
+        assert!(
+            link.as_ref().is_ok_and(|state| state.version.0 <= max_seq),
+            "link read failed or version exceeded ledger length {max_seq}: {link:?}"
+        );
+    }
+    if let (Some(Ok(child)), Some(Ok(alias))) = (snap.facts.get(2), snap.facts.get(3)) {
+        assert_eq!(
+            child.version, alias.version,
+            "independent law violated: subtype and supertype alias disagree on version"
+        );
+        if child.exists() {
+            assert_eq!(
+                child.values, alias.values,
+                "independent law violated: subtype and supertype alias disagree on values"
+            );
+        }
+    }
+    let mut outbox_ids = BTreeSet::new();
+    for cmd in &snap.outbox {
+        assert!(
+            outbox_ids.insert(&cmd.id),
+            "independent law violated: duplicate command id in outbox: {:?}",
+            cmd.id
+        );
+    }
+    let mut timer_ids = BTreeSet::new();
+    for due in &snap.timers {
+        assert!(
+            timer_ids.insert(&due.timer.id),
+            "independent law violated: duplicate timer id: {:?}",
+            due.timer.id
+        );
+    }
+    let expected_due = snap
+        .timers
+        .iter()
+        .filter(|d| d.timer.due <= now)
+        .min_by(|a, b| (a.timer.due, &a.timer.id).cmp(&(b.timer.due, &b.timer.id)))
+        .cloned();
+    assert_eq!(
+        snap.clock,
+        Ok(expected_due),
+        "independent law violated: clock disagrees with pending timers at {now:?}"
+    );
+    let fact_live = |n: u8| -> bool {
+        let ix = if n == 2 { 3 } else { usize::from(n) };
+        snap.facts
+            .get(ix)
+            .is_some_and(|r| r.as_ref().is_ok_and(FactState::exists))
+    };
+    let mut owner_sources = BTreeSet::new();
+    for n in 0..LAW_DECLARED_LINKS {
+        if let Some(Ok(state)) = snap.links.get(usize::from(n))
+            && state.exists()
+        {
+            let m = n % LAW_PAIRS;
+            let src = m % LAW_UNIVERSE;
+            let tgt = m / LAW_UNIVERSE;
+            assert!(
+                fact_live(src) && fact_live(tgt),
+                "independent law violated: dangling live link index {n}"
+            );
+            if n >= LAW_PAIRS {
+                assert!(
+                    owner_sources.insert(src),
+                    "independent law violated: owner cardinality exceeded for source k{src}"
+                );
+            }
+        }
+    }
+}
+
+fn check_independent_reads<H: SimulatedCell>(host: &H, model: &CellModel, snap: &Snapshot) {
+    let keys = law_fact_keys();
+    assert_eq!(keys.len(), snap.facts.len());
+    for (key, loaded) in keys.iter().zip(&snap.facts) {
+        let (state, concrete_type) = model.core.load_with_concrete(key);
+        assert_eq!(loaded.as_ref(), Ok(&state), "load disagrees for {key:?}");
+        assert_eq!(
+            host.load_bounded(key, u64::MAX).map_err(|e| e.to_string()),
+            Ok(Some(BoundedFact {
+                state,
+                concrete_type
+            })),
+            "bounded read disagrees for {key:?}"
+        );
+    }
+    for source in (0..LAW_UNIVERSE).map(law_key) {
+        for link in [LAW_LINK, LAW_OWNER] {
+            let targets = model.core.expected_link_targets(&source, link);
+            assert!(link != LAW_OWNER || targets.len() <= 1);
+            assert_eq!(
+                host.read_link_targets(&source, link, 16, 4096)
+                    .map_err(|e| e.to_string()),
+                Ok(Some(targets)),
+                "link targets disagree for {source:?}.{link}"
+            );
+        }
+    }
+    for ty in [LAW_THING, LAW_CHILD] {
+        let query = law_predicate(ty);
+        let expected = model.core.predicate_objects(&query, 17, u64::MAX);
+        assert!(expected.is_some());
+        assert_eq!(
+            host.read_predicate(&query, 16, u64::MAX)
+                .map_err(|e| e.to_string()),
+            Ok(expected),
+            "predicate read disagrees for {ty}"
+        );
     }
 }
 
@@ -2399,32 +2839,14 @@ impl<H: SimulatedCell> CellHostMachine<H> {
             ..CellReference::default()
         }
     }
-    fn construction_case() -> Vec<CellOp> {
-        let mut r = Self::fresh_reference();
-        let mut ops = Vec::new();
-        for (n, kind) in (0_u8..).zip(H::FAULT_KINDS) {
-            let op = CellOp::Faulted(Box::new(Faulted {
-                plan: FaultPlan {
-                    kind: *kind,
-                    transaction: 0,
-                    at_statement: 0,
-                },
-                prepare: r.model.prepare_perform_with(n % LAW_UNIVERSE, n),
-                target: FaultTarget::Perform,
-            }));
-            r = <Self as ReferenceMachine>::apply(r, &op);
-            ops.push(op);
-        }
-        if let Some(ex) = r.model.exchange(0, 1) {
-            let op = CellOp::Exchange(Box::new(ex));
-            r = <Self as ReferenceMachine>::apply(r, &op);
-            ops.push(op);
-        }
-        ops.push(CellOp::Reinject(Box::new(r.model.reinjecting(2))));
-        ops
-    }
 }
 
+pub const CELL_READ_PIN_LABELS: &[&str] = &[
+    "cell:commit.accepted.link_read",
+    "cell:commit.accepted.predicate_read",
+    "cell:commit.link_read_conflict",
+    "cell:commit.predicate_read_conflict",
+];
 pub const CELL_HOST_LABELS: &[&str] = &[
     "cell:commit.accepted",
     "cell:commit.accepted.consumed_timer",
@@ -2478,19 +2900,14 @@ pub fn run_cell_host<H: SimulatedCell>(settings: &Settings) -> Result<Coverage, 
         );
     }
     reset_coverage();
-    if H::NETWORK {
-        let transitions = CellHostMachine::<H>::construction_case();
-        if let Err(reason) = run_cell_host_sequence::<H>(transitions.clone()) {
+    let result = run_machine::<CellHostMachine<H>>(settings);
+    match result {
+        Ok(stats) => Ok(take_coverage().with_stats(stats)),
+        Err(failure) => {
             take_coverage();
-            return Err(Failure {
-                reason: format!("construction case: {reason}"),
-                transitions,
-            });
+            Err(failure)
         }
     }
-    let result = run_machine::<CellHostMachine<H>>(settings);
-    let counts = take_coverage();
-    result.map(|()| counts)
 }
 
 pub fn run_cell_host_sequence<H: SimulatedCell>(transitions: Vec<CellOp>) -> Result<(), String> {
