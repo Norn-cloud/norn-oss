@@ -1,3 +1,7 @@
+import { allowedEndpoints } from "./studio-permissions.ts"
+import { StudioRequestSchema } from "../exact/studio-boundary.ts"
+import { decodeStrict } from "../exact/studio-schema.ts"
+import { resolveApps } from "./studio-ontology.ts"
 import { randomUUID } from "node:crypto"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
@@ -145,7 +149,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         const editor = asEditor(authority,session)
         if (!editor) throw Error("Check who can run this test.")
         const {project} = store.assertCurrent(editor,stamp)
-        if (!project.apps.some(app=>app.id===appId && app.kind==="records"))
+        if (!resolveApps(project).some(app=>app.id===appId && app.kind==="records"))
           throw Error("Choose a record app in the draft.")
         return runInDraft(stamp,store.compilation(project),async trial => {
           const result = await testDecision(trial,people,appId,cases,(person,roles)=>requestAs(trial.origin,person,roles))
@@ -158,7 +162,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         const person = people.find(p => p.id === user)
         if (!editor || !person) throw Error("Check who can run this test.")
         const {project} = store.assertCurrent(editor,stamp)
-        const app = project.apps.find(a => a.id === appId)
+        const app = resolveApps(project).find(a => a.id === appId)
         if (!app?.pipeline) throw Error("Choose an app with an import.")
         if (mappingPreview(app,csv).rows.length > 10) throw Error("Run at most 10 rows at a time in the test workspace.")
         const compiled = store.compilation(project)
@@ -186,12 +190,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const assigned = assignedApps({blueprint,pages},person.id)
     const assignees = roles.includes("supervisor") ?
       people.filter(p => p.id !== person.id && assignedRoles(blueprint,p.id).includes("cashier")) : []
-    const allowed = (endpoint: string) => {
-      const action = /^\/v2\/actions\/([a-z0-9_]+\.[a-z0-9_]+)(?:\/|$)/.exec(endpoint)
-      if (action) return assigned.pages.some(p => p.bindings.some(b => b.action === action[1] && b.roles.some(r => roles.includes(r))))
-      const object = /^\/v1\/objects\/([a-z][a-z0-9_]*)\.[A-Z][A-Za-z0-9_]*(?:\/|$)/.exec(endpoint)
-      return !!object && assigned.pages.some(p => p.source.startsWith(object[1] + "."))
-    }
+    const allowed=allowedEndpoints(blueprint,roles)
     return { person,roles,editor,assignees,...assigned,allowed,revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {
@@ -202,8 +201,8 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       {app:param("app"),section:param("section"),item:param("item")})
     if (!body) return view.panel
     let command
-    try { command = JSON.parse(new TextDecoder().decode(body)) } catch { throw Error("Invalid Studio action.") }
-    if (!command || Object.keys(command).sort().join() !== "input,stamp") throw Error("Expected one Studio action.")
+    try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
+    catch { throw Error("Invalid Studio action.") }
     return view.submit(command.stamp,command.input)
   }
   async function close() {

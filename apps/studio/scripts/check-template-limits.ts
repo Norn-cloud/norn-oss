@@ -1,3 +1,4 @@
+import { projectOf } from "./studio-ontology.ts"
 import assert from "node:assert/strict"
 import { join } from "node:path"
 import { readFileSync } from "node:fs"
@@ -15,8 +16,8 @@ let checked = 0
 for (const kind of ["receivables","cash-count"] as const) {
   const app = makeDesign(kind,kind,"Finance",kind)
   const base = readFileSync(join(dir,(kind === "receivables" ? "receivables" : "cash-desk") + ".norn.ts"),"utf8")
-  const original = {apps:[structuredClone(app)],assignments:[]}
-  const draft = {apps:[app],assignments:[]}
+  const original = projectOf([structuredClone(app)])
+  const draft = projectOf([app])
   assert.equal(typedSource(dir,app),base)
   for (const {id,input} of amountActions(app)) {
     const rule = amountRule(id,"1234.56")

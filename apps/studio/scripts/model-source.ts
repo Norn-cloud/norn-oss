@@ -1,14 +1,17 @@
-import type { AppDesign, AppField, AppRule, AppStep, Comparison, RecordModel } from "../exact/blueprint.ts"
-import { modelNamespace, modelRole } from "../exact/blueprint.ts"
-import { checkModel } from "../exact/record-model.ts"
+import type { AppField, AppRule, AppStep, Comparison, CompanyObject, RecordModel } from "../exact/blueprint.ts"
+import { modelRole, modelNamespace } from "../exact/blueprint.ts"
+import { recordAccess } from "../exact/records.ts"
+import { checkModel, recordIntLimit, recordTextBytes } from "../exact/record-model.ts"
 export { checkModel } from "../exact/record-model.ts"
 
 const quote = (value: string) => JSON.stringify(value)
-const fieldType = (field: AppField) => {
-  return field.kind === "text" ? "T.text({ maxBytes: 120 })"
-    : field.kind === "int" ? "T.int({ lo: -1000000000, hi: 1000000000 })"
-      : field.kind === "bool" ? "T.bool()" : "T.date()"
-}
+const nativeType = {
+  text:`T.text({ maxBytes: ${recordTextBytes} })`,
+  int:`T.int({ lo: -${recordIntLimit}, hi: ${recordIntLimit} })`,
+  bool:"T.bool()",
+  date:"T.date()",
+} satisfies Record<AppField["kind"],string>
+const fieldType = (field: AppField) => nativeType[field.kind]
 const properties = (fields: AppField[]) => [
   `id: T.text({ maxBytes: 120 })`,
   `code: T.text({ maxBytes: 120 })`,
@@ -73,17 +76,16 @@ function requiredChecks(prefix: string, fields: AppField[]) {
     .map(field => `Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.${field.key})), 0), ${prefix}MissingField)`)
 }
 
-function grants(prefix: string, app: AppDesign) {
-  const model = app.model
+function grants(prefix: string, object: CompanyObject) {
+  const model = object.model
+  const access = recordAccess(object)
+  const actions = new Map(access.actions.map(action => [action.key,action.roles]))
   const entries = model.roles.flatMap(role => {
-    const actions = [
-      ...(role.create ? ["create"] : []),
-      ...(role.edit ? ["edit"] : []),
-      ...model.steps.filter(step => step.role === role.key).map(step => step.key),
-    ]
-    return actions.length ? `${quote(modelRole(app.id, role.key))}: [${actions.map(key => prefix + key).join(", ")}]` : null
+    const duty = modelRole(object,role.key)
+    const granted = [...actions].filter(([,roles]) => roles.includes(duty)).map(([key]) => prefix + key)
+    return granted.length ? `${quote(duty)}: [${granted.join(", ")}]` : null
   })
-  const roles = model.roles.map(role => quote(modelRole(app.id, role.key)))
+  const roles = access.read.roles.map(quote)
   return { entries: entries.filter((entry): entry is string => entry !== null), roles }
 }
 
@@ -106,23 +108,27 @@ const eventDefinition = (prefix: string) => `export const ${prefix}StepEvent = N
 
 `
 
-export function modelSource(app: AppDesign): string {
-  return modelProgram([app])
+export function modelSource(object: CompanyObject): string {
+  return modelProgram([object])
 }
 
-export function modelProgram(apps: AppDesign[]): string {
+export function modelProgram(objects: CompanyObject[]): string {
+  if (new Set(objects.map(object => object.source)).size !== objects.length)
+    throw Error("Compile each company object once.")
   return `import { E, Norn, T } from "@norn/authoring/v2"
 
-${[...apps].sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0).map(modelDeclarations).join("\n")}`
+${[...objects].sort((a,b) => a.source < b.source ? -1 : a.source > b.source ? 1 : 0).map(modelDeclarations).join("\n")}`
 }
 
-function modelDeclarations(app: AppDesign) {
-  checkModel(app)
-  const { id, model } = app
-  const namespace = modelNamespace(id)
+function modelDeclarations(object: CompanyObject) {
+  if (!/^[a-z][a-z0-9_]{0,63}$/.test(object.source)) throw Error("Use a stable lowercase company object key.")
+  checkModel(object)
+  const namespace = modelNamespace(object)
+  const { model } = object
   const prefix = namespace + "__"
-  const titleField = model.fields.find(field => field.key === app.titleField && field.kind === "text") ??
-    model.fields.find(field => field.kind === "text")
+  const titleField = object.nativeLabel
+    ? model.fields.find(field => field.key === object.nativeLabel && field.kind === "text")
+    : model.fields.find(field => field.kind === "text")
   const catalogLabel = (source: string) => titleField ? `${source}.${titleField.key}` : `${source}.reference`
   const stages = [...new Set([model.initial,...model.steps.map(step => step.to)])]
   const invariants = [
@@ -130,9 +136,9 @@ function modelDeclarations(app: AppDesign) {
     ...model.fields.filter(field => field.required && field.kind === "text")
       .map(field => `require_${field.key}: row => ${present(field,"row")}`),
   ]
-  const { entries, roles } = grants(prefix, app)
+  const { entries, roles } = grants(prefix, object)
   const log = (key:string,label:string,to:string) => {
-    if (!app.history) return ""
+    if (!object.history) return ""
     const creating = key === "create"
     const reference = creating ? "ctx.input.reference" : "ctx.record.reference"
     return `, event: {
@@ -141,7 +147,7 @@ function modelDeclarations(app: AppDesign) {
       from_stage: ${creating ? '""' : "ctx.record.stage"}, to_stage: ${quote(to)}, actor_id: ctx.actor.id, occurred_at: ctx.now,
     }`
   }
-  const events = app.history ? `\n  produces: { event: ${prefix}StepEvent },` : ""
+  const events = object.history ? `\n  produces: { event: ${prefix}StepEvent },` : ""
   const writes = (selected: AppField[]) => selected.map(field => `${field.key}: ctx.input.${field.key}`)
   const declarations = model.rules.map(rule => `export const ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule = Norn.refusal(${prefix}domain, { code: ${quote(rule.key)}, status: "precondition" })`)
   const createRefusals = actionRules(prefix,model, "create", false)
@@ -204,10 +210,10 @@ export const ${prefix}Record = Norn.object(${prefix}domain, {
   invariants: { ${invariants.join(", ")} },
 })
 
-${app.history ? eventDefinition(prefix) : ""}export const ${prefix}create = Norn.action(${prefix}domain, {
+${object.history ? eventDefinition(prefix) : ""}export const ${prefix}create = Norn.action(${prefix}domain, {
   id: "create",
   access: ${quote(namespace + ".permissions")},
-  produces: { record: ${prefix}Record${app.history ? `, event: ${prefix}StepEvent` : ""} },
+  produces: { record: ${prefix}Record${object.history ? `, event: ${prefix}StepEvent` : ""} },
   input: { reference: T.text({ maxBytes: 120 }), ${model.fields.map(field => `${field.key}: ${fieldType(field)}`).join(", ")} },
   refusal: [${prefix}MissingField${model.rules.filter(rule => rule.on === "all" || rule.on === "create").map(rule => `, ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule`).join("")}],
   decide: ctx => ({
@@ -254,8 +260,8 @@ export function starterModel(label="Name",review=true): RecordModel {
     rules: [],
     initial: review ? "draft" : "active",
     steps: review ? [
-      { key: "submit", label: "Submit for review", from: "draft", to: "pending", role: "editor", independent: false, after: "record" },
-      { key: "approve", label: "Approve", from: "pending", to: "approved", role: "reviewer", independent: true, after: "queue" },
+      { key: "submit", label: "Submit for review", from: "draft", to: "pending", role: "editor", independent: false },
+      { key: "approve", label: "Approve", from: "pending", to: "approved", role: "reviewer", independent: true },
     ] : [],
   }
 }

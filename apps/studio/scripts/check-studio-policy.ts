@@ -1,14 +1,16 @@
 import assert from "node:assert/strict"
 import type { AppDesign, AppRule, AppStep, ScenarioAction } from "../exact/blueprint.ts"
-import { modelNamespace, modelRole } from "../exact/blueprint.ts"
+import { decodeAppDesign } from "../exact/studio-schema.ts"
+import { modelRole } from "../exact/blueprint.ts"
 import { recordsAdapter } from "../exact/records.ts"
 import { runScenario, sampleScenario } from "./studio-scenario.ts"
 import { checkModel } from "./model-source.ts"
 
+const sourceOf = (id:string) => "company_"+id.replaceAll("-","_")
 const people = [{ id: "alice", roles: ["editor"] }, { id: "bob", roles: ["editor"] }]
 function app(id: string, rules: AppRule[] = [], steps: AppStep[] = []): AppDesign {
   return {
-    id, title: "Policy check", space: "work", accent: "indigo", size: 12, kind: "records",
+    id, source:sourceOf(id), name:"Policy check", bindings:{editor:"duty_editor"}, title: "Policy check", space: "work", accent: "indigo", size: 12, kind: "records",
     model: {
       fields: [
         { key: "name", label: "Name", kind: "text", required: true },
@@ -21,16 +23,16 @@ function app(id: string, rules: AppRule[] = [], steps: AppStep[] = []): AppDesig
     pipeline: null, destinations: {},
   }
 }
-const step: AppStep = { key: "submit", label: "Submit", from: "draft", to: "pending", role: "editor", independent: false, after: "record" }
+const step: AppStep = { key: "submit", label: "Submit", from: "draft", to: "pending", role: "editor", independent: false }
 const create = (user = "alice", amount = "0", active = "false"): ScenarioAction => ({
   action: "create", user, expect: "ok", values: { reference: "r1", name: "Initial", amount, active },
 })
 const edit = (user: string, previous: string, name: string, amount = "0", active = "false", expect = "ok"): ScenarioAction => ({
   action: "edit", user, expect, values: { previous, name, amount, active },
 })
-const code = (id: string, rule: string) => `${modelNamespace(id)}.${rule}`
+const code = (id: string, rule: string) => `${sourceOf(id)}.${rule}`
 function rejects(design: AppDesign, pattern: RegExp) {
-  assert.throws(() => checkModel(design), pattern)
+  assert.throws(() => checkModel(decodeAppDesign(design)), pattern)
 }
 const invalidBase = app("policy-invalid")
 rejects({ ...invalidBase, model: { ...invalidBase.model, rules: [{ key: "bad", label: "Bad field", on: "edit", field: "missing", operator: "eq", value: "x" }] } }, /choose a field/)
@@ -79,7 +81,7 @@ for (const kind of ["different_creator", "different_updater", "different_both"] 
 }
 
 
-const namedStep: AppStep = { key: "review", label: "Review", from: "draft", to: "reviewed", role: "editor", independent: false, after: "record" }
+const namedStep: AppStep = { key: "review", label: "Review", from: "draft", to: "reviewed", role: "editor", independent: false }
 const namedRuleApp = (id: string) => app(id, [{ kind: "different_creator", key: "different_creator", label: "Different creator", on: "review", field: "", operator: "present", value: "" }], [namedStep])
 const namedPass = namedRuleApp("policy-named-pass")
 const namedPassCases = [create("alice"), { action: "review", user: "bob", expect: "ok", values: { previous: "1" } }]
@@ -90,7 +92,7 @@ assert.equal(runScenario(namedRefuse, namedRefuseCases, people).length, namedRef
 
 async function projected(design: AppDesign, actor: string, amount: number, stage = "draft", roles = ["editor"]) {
   const rows = await recordsAdapter(design).load({
-    actor:"user:" + actor,roles:roles.map(role => modelRole(design.id,role)),practice:false,
+    actor:"user:" + actor,roles:roles.map(role => modelRole(design,role)),practice:false,
     read:async () => [{id:"r1",version:2,state:"draft",values:{name:"Initial",amount,stage,active:false,
       created_by:"user:alice",updated_by:"user:bob",revision:2}}],
   })
@@ -107,7 +109,7 @@ assert(!supplier.highlights?.some(field=>field.id==="stage"))
 const optionalId = "policy-optional"
 const optional = app(optionalId,[],[{...step,task:false}])
 checkModel(optional)
-rejects(app("bad-task",[],[{...step,task:"false" as unknown as boolean}]),/choose true or false/)
+rejects(app("bad-task",[],[{...step,task:"false" as unknown as boolean}]),/Expected boolean/i)
 const optionalRow = await projected(optional,"alice",1)
 const optionalEdit = optionalRow.offers.find(offer => offer.id === "edit-record")
 const optionalStep = optionalRow.offers.find(offer => offer.id === "submit")
@@ -122,6 +124,7 @@ const mixedRow = await projected(requiredAndOptional,"alice",1)
 assert.equal(mixedRow.attention,true,"required work remains in My work when optional actions also exist")
 assert.equal(mixedRow.reason,"Submit")
 const dual = app("two-duties",[],[step,{...step,key:"request_changes",role:"reviewer",label:"Request changes",to:"changes"}])
+dual.bindings.reviewer="duty_reviewer"
 dual.model.roles.push({key:"reviewer",label:"Reviewer",create:false,edit:false})
 checkModel(dual)
 const both = await projected(dual,"alice",1,"draft",["editor","reviewer"])
@@ -134,6 +137,7 @@ assert(mixedRow.offers.some(o=>o.id==="submit" && !o.optional))
 assert(mixedRow.offers.some(o=>o.id==="edit_later" && o.optional))
 assert.equal((await projected(optional,"alice",1,"pending")).reason,"Workflow complete.")
 const pendingOptional = app("policy-optional-pending",[],[step,{...step,key:"close",label:"Complete",from:"pending",to:"approved",role:"reviewer",task:false}])
+pendingOptional.bindings.reviewer="duty_reviewer"
 pendingOptional.model.roles.push({key:"reviewer",label:"Reviewer",create:false,edit:false})
 checkModel(pendingOptional)
 const completed = await projected(pendingOptional,"alice",1,"pending")

@@ -1,9 +1,10 @@
-import { modelNamespace, type AppDesign, type ScenarioAction } from "../exact/blueprint.ts"
+import { modelNamespace, type ScenarioAction } from "../exact/blueprint.ts"
 import type { Entry } from "../exact/studio-view.ts"
 import { installedAction } from "../exact/installed.ts"
 import { bindCommand } from "../exact/work-pages.ts"
 import type { Send } from "../exact/work-session.ts"
 import { assignedRoles, type Installation, type Person } from "./studio-project.ts"
+import { resolveApps } from "./studio-ontology.ts"
 import { explainDecision, nativeInput } from "./studio-scenario.ts"
 
 type DecisionResult = { checks:Entry[]; message:string; lines:string[]; outcome:"allowed"|"blocked"|"earlier"; stopped:string }
@@ -11,7 +12,7 @@ export type TestDecision = (stamp:string, app:string, cases:ScenarioAction[]) =>
 
 export async function testDecision(trial:Installation, people:Person[], appId:string, cases:ScenarioAction[],
   requestAs:(person:Person,roles:string[])=>Send):Promise<DecisionResult> {
-  const app = trial.blueprint.apps.find(app=>app.id===appId)
+  const app = resolveApps(trial.blueprint).find(app=>app.id===appId)
   const page = trial.pages.find(page=>page.id===appId)
   if (app?.kind !== "records" || !page || !cases.length || cases.length > 64 || cases[0]?.action !== "create")
     throw Error("Choose an action on a record app with a connected path.")
@@ -26,7 +27,7 @@ export async function testDecision(trial:Installation, people:Person[], appId:st
     const name = entry.action==="create" ? "Create" : entry.action==="edit" ? "Edit" :
       app.model.steps.find(step=>step.key===entry.action)?.label
     if (!name) throw Error("Choose a step in the current workflow.")
-    const action = modelNamespace(app.id)+"."+entry.action
+    const action = modelNamespace(app)+"."+entry.action
     const step = {id:String(index+1),label:name+" · "+person.name+" ("+person.id+")"}
     const refuse = (code:string,source:string):DecisionResult => {
       const earlier = index+1 !== cases.length

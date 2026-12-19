@@ -3,10 +3,10 @@ import { checkBlocks, recordBlocks } from "../exact/record-blocks.ts"
 import type { AppDesign } from "../exact/blueprint.ts"
 
 const app: AppDesign = {
-  id:"requests",title:"Requests",space:"Work",accent:"indigo",size:12,kind:"records",pipeline:null,destinations:{},
+  id:"requests",source:"company_request",name:"Request",bindings:{editor:"company_request_editor"},title:"Requests",space:"Work",accent:"indigo",size:12,kind:"records",pipeline:null,destinations:{},
   model:{fields:[{key:"name",label:"Name",kind:"text",required:true},{key:"amount",label:"Amount",kind:"int",required:true}],
     roles:[{key:"editor",label:"Editor",create:true,edit:true}],rules:[],initial:"draft",
-    steps:[{key:"approve",label:"Approve",from:"draft",to:"approved",role:"editor",independent:false,after:"record"}]},
+    steps:[{key:"approve",label:"Approve",from:"draft",to:"approved",role:"editor",independent:false}]},
   blocks:[
     {key:"intro",kind:"instruction",label:"Review carefully",field:"",stage:"",text:"Check source documents."},
     {key:"selected_name",kind:"field",label:"Selected person",field:"name",stage:"",text:""},

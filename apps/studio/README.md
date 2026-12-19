@@ -24,6 +24,8 @@ Maintaining the system is work too. A collector can resolve one payment. A maint
 
 ## Run Work
 
+Studio stores one company ontology per managed workspace. Each app projects an object from it. The [authoring guide](WORK.md#decide-what-the-app-should-show) explains how to add a projection, share a duty or start a separate process. The [host contract](WORK-HOST.md) describes the Effect schemas, native checks and migration of saved workspaces.
+
 The [local Work package](WORK.md) includes the Studio space, My work and the Receivables and Cash count templates.
 It serves Studio and a durable native cell per workspace. Use the same Exact checkout
 and build prerequisites as Studio, with the target platform’s native Norn CLI on PATH.

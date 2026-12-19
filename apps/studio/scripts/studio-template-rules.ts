@@ -1,6 +1,6 @@
 import type { AppRule } from "../exact/blueprint.ts"
 import { typedSource } from "./studio-compile.ts"
-import { entry, keyFor, type Active, type Form, type Values } from "./studio-form.ts"
+import { entry, fieldValue, keyFor, type Active, type Form, type Values } from "./studio-form.ts"
 import { amountActions, amountOperators, checkTemplateRules, templateCondition } from "./studio-template-limits.ts"
 import { checkTemplateExamples } from "./studio-template-examples.ts"
 
@@ -20,8 +20,8 @@ export function templateRules(f: Form, {app,dir}: Active) {
   if (!existing) f.field("key","Stable key","",[],"Optional. Use lowercase letters, digits and underscores.")
   function prepare(v: Values) {
     const limit: AppRule = {
-      key: existing?.key ?? (v.key || keyFor(v.label)),
-      label: v.label, field: "amount", on: v.on, operator: v.operator as AppRule["operator"], value: v.value,
+      key: existing?.key ?? (fieldValue(v,"key") || keyFor(fieldValue(v,"label"))),
+      label: fieldValue(v,"label"), field: "amount", on: fieldValue(v,"on"), operator: v.operator as AppRule["operator"], value: fieldValue(v,"value"),
     }
     if (existing) rules[rules.indexOf(existing)] = limit
     else rules.push(limit)
@@ -30,7 +30,7 @@ export function templateRules(f: Form, {app,dir}: Active) {
   }
   f.action("save",existing ? "Save rule" : "Add rule", v => ({ item: prepare(v).key }))
   f.action("check","Test examples",v => {
-    const limit = prepare({...v,label:v.label || "Test rule",key:v.key || "rule_example"})
+    const limit = prepare({...v,label:fieldValue(v,"label") || "Test rule",key:fieldValue(v,"key") || "rule_example"})
     const lines = checkTemplateExamples(app,limit,typedSource(dir,app))
     return {readOnly:true,lines,message:"The native action accepted one amount and refused the other."}
   },"quiet")

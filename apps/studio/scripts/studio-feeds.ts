@@ -1,49 +1,41 @@
+import { decodeStrict, RecordFeedSchema } from "../exact/studio-schema.ts"
+import { resolveApps } from "./studio-ontology.ts"
 import type { AppDesign, Blueprint, RecordFeed } from "../exact/blueprint.ts"
 import { feedColumns } from "../exact/pipeline.ts"
-import { effectiveAssignments, rolesOf, type Person } from "./studio-project.ts"
+import { rolesOf, type Person } from "./studio-project.ts"
+import { objectGrants } from "./studio-permissions.ts"
 import { choice, entry, quantity, type Active, type Form, type Values, yesNo } from "./studio-form.ts"
-
-const feedKeys = ["app","view","columns"] as const
-
-function exactFeed(value: unknown): value is RecordFeed {
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) return false
-  return Object.keys(value).length === feedKeys.length + Number(Object.hasOwn(value,"inbox")) &&
-    feedKeys.every(key => Object.hasOwn(value,key))
-}
 
 export function checkFeeds(project: Blueprint): void {
   if (!project || !Array.isArray(project.apps)) throw Error("Set up an app list before checking record feeds.")
-  const apps = new Map(project.apps.map(app => [app.id,app]))
-  for (const target of project.apps) {
+  const apps = new Map(resolveApps(project).map(app => [app.id,app]))
+  for (const target of apps.values()) {
     if (target.feed === undefined) continue
     const path = "apps." + target.id + ".feed"
     if (target.kind !== "records" || !target.pipeline) throw Error(path + " requires a record app with a data pipeline.")
-    if (!exactFeed(target.feed)) throw Error(path + " contains an unsupported or missing property.")
-    if (Object.hasOwn(target.feed,"inbox") && typeof target.feed.inbox !== "boolean")
-      throw Error(path + ".inbox must be a boolean when present.")
-    if (typeof target.feed.app !== "string" || target.feed.app === target.id) throw Error(path + ".app must name another record app.")
+    try { decodeStrict(RecordFeedSchema,target.feed) }
+    catch (error) {
+      if (error instanceof Error && error.message.includes('["inbox"]')) throw Error(path+".inbox must be a boolean when present.")
+      throw Error(path + " contains an unsupported or missing property.")
+    }
+    if (target.feed.app === target.id) throw Error(path + ".app must name another record app.")
     const source = apps.get(target.feed.app)
     if (!source || source.kind !== "records") throw Error(path + ".app must name an existing record app.")
-    if (typeof target.feed.view !== "string" ||
-        (target.feed.view !== "" && !(source.views ?? []).some(view => view.key === target.feed!.view)))
+    if (source.source===target.source) throw Error("These apps already share the same records. Choose a different object for an import.")
+    if (target.feed.view !== "" && !(source.views ?? []).some(view => view.key === target.feed!.view))
       throw Error(path + ".view must name a saved source view or be blank.")
     if (target.feed.inbox === true && !target.feed.view)
       throw Error(path + ".inbox requires a saved source view.")
     const columns = feedColumns(target)
-    if (!Array.isArray(target.feed.columns) || target.feed.columns.length !== columns.length)
+    if (target.feed.columns.length !== columns.length)
       throw Error(path + ".columns must map every non-key source column exactly once.")
     const expected = new Set(columns)
     const mapped = new Set<string>()
-    for (const [index,raw] of target.feed.columns.entries()) {
+    for (const [index,mapping] of target.feed.columns.entries()) {
       const itemPath = path + ".columns[" + index + "]"
-      if (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.getPrototypeOf(raw) !== Object.prototype ||
-          Object.keys(raw).length !== 2 || !Object.hasOwn(raw,"column") || !Object.hasOwn(raw,"field"))
-        throw Error(itemPath + " must contain one source column and field.")
-      const mapping = raw as {column:unknown;field:unknown}
-      if (typeof mapping.column !== "string" || !expected.has(mapping.column) || mapped.has(mapping.column))
+      if (!expected.has(mapping.column) || mapped.has(mapping.column))
         throw Error(itemPath + ".column must be a distinct target source column.")
-      if (typeof mapping.field !== "string" ||
-          (mapping.field !== "reference" && !source.model.fields.some(field => field.key === mapping.field)))
+      if (mapping.field !== "reference" && !source.model.fields.some(field => field.key === mapping.field))
         throw Error(itemPath + ".field must be reference or an existing source field.")
       mapped.add(mapping.column)
     }
@@ -52,10 +44,10 @@ export function checkFeeds(project: Blueprint): void {
 }
 
 function eligiblePeople(project: Blueprint, source: AppDesign, target: AppDesign, people: Person[]) {
-  const grants = effectiveAssignments(project)
-  const canRead = new Set(grants.filter(grant => grant.app === source.id && rolesOf(source).some(role => role.key === grant.role))
+  const grants = objectGrants(project)
+  const canRead = new Set(grants.filter(grant => grant.source === source.source && rolesOf(source).some(role => role.key === grant.role))
     .map(grant => grant.user))
-  const canCreate = new Set(grants.filter(grant => grant.app === target.id && target.model.roles.some(role => role.key === grant.role && role.create))
+  const canCreate = new Set(grants.filter(grant => grant.source === target.source && target.model.roles.some(role => role.key === grant.role && role.create))
     .map(grant => grant.user))
   const together = people.filter(person => canRead.has(person.id) && canCreate.has(person.id)).map(person => person.name)
   return { readers:canRead.size, creators:canCreate.size, together }
@@ -68,7 +60,7 @@ function requiredMappings(app: AppDesign) {
 }
 
 export function feeds(f: Form, {app,project,people,editor}: Active) {
-  const sources = project.apps.filter(source => source.id !== app.id && source.kind === "records")
+  const sources = resolveApps(project).filter(source => source.source !== app.source && source.kind === "records")
   const existing = app.feed
   const options = sources.map(source => entry(source.id,source.title,source.space + " · " + quantity(source.model.fields.length,"field"),
     existing?.app === source.id ? "Connected" : "Record app"))
@@ -126,7 +118,7 @@ export function feeds(f: Form, {app,project,people,editor}: Active) {
     if (values.inbox === "yes" && !values.view) throw Error("Choose a saved source view before adding its records to My work.")
     const feed:RecordFeed={app:source.id,view:values.view!,columns:columns.map((column,index)=>({column,field:values["column"+index]!})),
       ...(values.inbox === "yes" ? {inbox:true} : {})}
-    const candidate={...project,apps:project.apps.map(item=>item===app?{...app,feed}:item)}
+    const candidate={...project,apps:project.apps.map(item=>item.id===app.id?{...item,feed}:item)}
     checkFeeds(candidate)
     app.feed=feed
     return {item:source.id,message:"Record source saved in this draft."}

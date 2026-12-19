@@ -4,12 +4,17 @@ import { join } from "node:path"
 import { randomUUID } from "node:crypto"
 import { quantity } from "./studio-form.ts"
 import type { ReleaseGroup } from "../exact/studio-view.ts"
-import type { Blueprint, Assignment } from "../exact/blueprint.ts"
+import type { Blueprint } from "../exact/blueprint.ts"
+import { isDeepStrictEqual } from "node:util"
+import { StoredReleaseSchema } from "../exact/studio-boundary.ts"
+import { decodeBlueprint, decodeStrict } from "../exact/studio-schema.ts"
+import { readBlueprint } from "./studio-ontology.ts"
+import { objectGrants, type ObjectGrant } from "./studio-permissions.ts"
 import { rebaseDraft } from "./studio-rebase.ts"
 import { advisorySummary, findings } from "./studio-findings.ts"
 import { hash } from "./screen-admission.ts"
 import { type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, compileProject, impact, installedPages } from "./studio-compile.ts"
-import { checkAccessChange, checkBlueprint, describeGrants, effectiveAssignments, rolesOf, initial, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
+import { checkAccessChange, checkBlueprint, rolesOf, initial, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
 export type Review = { digest: string; groups: ReleaseGroup[]; details: string[]; plan: DefinitionsPlan }
@@ -20,10 +25,31 @@ export function releaseGroup(label:string,lines:string[],tone:ReleaseGroup["tone
 type Row = { revision: number; content: string; digest: string }
 type DraftRow = { base: number; stamp: string; content: string }
 
-function different(left: Assignment[], right: Assignment[]) {
-  const key = (grant: Assignment) => JSON.stringify([grant.app,grant.role,grant.user])
+function keepPublishedObjects(before:Blueprint,next:Blueprint) {
+  const sources=new Set(next.objects.map(object=>object.source))
+  for (const object of before.objects) if (!sources.has(object.source))
+    throw Error("Keep the published company object "+object.name+" even when no app uses it.")
+}
+
+function directChanges(before:Blueprint,next:Blueprint,people:Person[]) {
+  const names=new Map(people.map(person=>[person.id,person.name]))
+  const changed=(project:Blueprint,other:Blueprint,verb:string)=>{
+    const prior=new Set(other.assignments.map(grant=>JSON.stringify([grant.user,grant.duty])))
+    const duties=new Map(project.duties.map(duty=>[duty.id,duty.label]))
+    return project.assignments.filter(grant=>!prior.has(JSON.stringify([grant.user,grant.duty]))).map(({user,duty})=>
+      [verb,names.get(user) ?? "Former member",duties.get(duty),duty].join(" · "))
+  }
+  return [...changed(next,before,"Assign"),...changed(before,next,"Revoke")]
+}
+
+function different(project:Blueprint,people:Person[],left:ObjectGrant[],right:ObjectGrant[]) {
+  const key = (grant:ObjectGrant) => JSON.stringify([grant.source,grant.role,grant.user,grant.duty])
   const prior = new Set(right.map(key))
-  return left.filter(grant => !prior.has(key(grant)))
+  const names = new Map(people.map(person=>[person.id,person.name]))
+  const objects = new Map(project.objects.map(object=>[object.source,object.name]))
+  const duties = new Map(project.duties.map(duty=>[duty.id,duty.label]))
+  return left.filter(grant => !prior.has(key(grant))).map(({source,user,duty})=>
+    [names.get(user) ?? "Former member",objects.get(source),duties.get(duty),duty].join(" · "))
 }
 
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>) {
@@ -42,10 +68,11 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   const results = new Map<string,Map<string,"matched"|"changed"|"unavailable">>()
   const directory = hash(people)
   const decode = (row: Row): LiveVersion => {
-    const value = JSON.parse(row.content)
-    if (hash(value) !== row.digest || value.revision !== row.revision || value.digest !== hash([value.blueprint,value.pages]))
+    const raw = JSON.parse(row.content)
+    if (hash(raw) !== row.digest || raw?.revision !== row.revision || raw.digest !== hash([raw.blueprint,raw.pages]))
       throw Error("The Studio release has changed on disk.")
-    return value
+    const value = decodeStrict(StoredReleaseSchema,raw)
+    return {...value,blueprint:readBlueprint(value.blueprint)}
   }
   let live = read.get() ? decode(read.get()!) : initial()
   let busy = false
@@ -54,9 +81,16 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   function active() {
     return live
   }
+  function original(revision:number) {
+    if (!revision) return initial().blueprint
+    if (revision===live.revision) return live.blueprint
+    const row=db.query<Row,[number]>("SELECT revision,content,digest FROM release WHERE active=1 AND revision=?").get(revision)
+    if (!row) throw Error("The original release could not be found.")
+    return decode(row).blueprint
+  }
   function draft(actor: string): Draft {
     const row = saved.get(actor)
-    return row ? { base:row.base, stamp:hash([row.stamp,live.revision,live.digest,directory]), project:JSON.parse(row.content), saved:true }
+    return row ? { base:row.base, stamp:hash([row.stamp,live.revision,live.digest,directory]), project:readBlueprint(JSON.parse(row.content),()=>original(row.base)), saved:true }
       : { base:live.revision, stamp:hash([actor,live.revision,live.digest,directory]), project:structuredClone(live.blueprint), saved:false }
   }
   const addresses = new Map<string,{owner:string;revision:number}>()
@@ -76,8 +110,10 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     return addresses
   }
   function checkAddresses(before: Blueprint, next: Blueprint) {
+    keepPublishedObjects(live.blueprint,next)
     for (const app of next.apps) {
       const current = before.apps.find(a => a.id === app.id)
+      if (current && current.source!==app.source) throw Error("Keep the original company object at this app address.")
       if (!current) {
         const prior = releasedAddresses().get(app.id)
         if (prior) throw Error("The address " + app.id + " is reserved by release " + prior.revision +
@@ -105,12 +141,18 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   function previous(revision: number) {
     const row = db.query<Row,[number]>("SELECT revision,content,digest FROM release WHERE active=1 AND revision=?").get(revision)
     if (!row || row.revision >= live.revision) throw Error("Choose a previous release.")
-    const {apps} = decode(row).blueprint
-    const compatible = (duty: {app:string;role:string}) => apps.some(app =>
-      app.id === duty.app && rolesOf(app).some(role => role.key === duty.role))
-    const assignments = live.blueprint.assignments.filter(compatible)
-    const groups = live.blueprint.groups?.map(group => ({...group,duties:group.duties.filter(compatible)}))
-    return { apps, assignments, groups }
+    const prior = decode(row).blueprint
+    const current = live.blueprint
+    const objects = prior.objects.map(object=>{
+      const existing=current.objects.find(item=>item.source===object.source)
+      if (!existing) return object
+      for (const key of Object.keys(object.bindings))
+        if (Object.hasOwn(existing.bindings,key)) object.bindings[key]=existing.bindings[key]!
+      return object
+    })
+    for (const object of current.objects) if (!objects.some(item=>item.source===object.source)) objects.push(object)
+    const duties = [...current.duties,...prior.duties.filter(duty=>!current.duties.some(item=>item.id===duty.id))]
+    return {...current,apps:prior.apps,objects,duties}
   }
   function assertCurrent(editor: Editor, stamp: string, discard = false) {
     const current = draft(editor.id)
@@ -128,7 +170,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       checkAccessChange(current.project,project,editor)
       checkBlueprint(project,people)
       if (typeof input !== "number") checkAddresses(current.project,project)
-      const content = JSON.stringify(project)
+      const content = JSON.stringify(decodeBlueprint(project))
       if (Buffer.byteLength(content) > 400_000) throw Error("This draft is too large to save.")
       db.query("INSERT OR REPLACE INTO draft VALUES (?,?,?,?)").run(editor.id,current.base,randomUUID(),content)
     }
@@ -139,9 +181,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   function compareDraft(editor: Editor, stamp: string) {
     const current = assertCurrent(editor,stamp,true)
     if (!current.saved || current.base >= live.revision) throw Error("There is no newer release to compare.")
-    const row = current.base ? db.query<Row,[number]>("SELECT revision,content,digest FROM release WHERE active=1 AND revision=?").get(current.base) : null
-    if (current.base && !row) throw Error("The original release could not be found.")
-    const result = rebaseDraft(row ? decode(row).blueprint : initial().blueprint,live.blueprint,current.project)
+    const result = rebaseDraft(original(current.base),live.blueprint,current.project)
     if (!result.conflicts.length) {
       try {
         checkAccessChange(live.blueprint,result.project,editor)
@@ -163,7 +203,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   function commit(value: LiveVersion) {
     db.transaction(() => {
       const row = pending.get()
-      if (!row || row.digest !== hash(value) || row.revision !== live.revision+1) throw Error("Release changed during publication.")
+      if (!row || row.revision !== live.revision+1 || !isDeepStrictEqual(decode(row),value)) throw Error("Release changed during publication.")
       db.query("UPDATE release SET active=1 WHERE revision=?").run(row.revision)
       db.query("DELETE FROM draft WHERE actor=?").run(value.author)
     }).immediate()
@@ -177,7 +217,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const installed = await catalog()
     const matches = (value: LiveVersion) => installed.version === value.nativeVersion && installed.receiptSha256 === value.receipt
     const validate = (value: LiveVersion) => {
-      if (!matches(value) || hash([value.blueprint,installedPages(dir,value,installed)]) !== value.digest)
+      if (!matches(value) || !isDeepStrictEqual(installedPages(dir,value,installed),value.pages))
         throw Error("Studio and the cell disagree about the active definitions. Check the installed release.")
     }
     if (row) {
@@ -226,27 +266,29 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const {project} = assertCurrent(editor,stamp)
     if (hash(live.blueprint) === hash(project)) throw Error("Make a change before reviewing a release.")
     checkAccessChange(live.blueprint,project,editor)
+    keepPublishedObjects(live.blueprint,project)
     const compiled = compilation(project)
     const plan = await native("plan",compiled.artifacts)
     if (plan.baseVersion !== live.nativeVersion) throw Error("The cell changed. Review the installed definitions first.")
     assertCurrent(editor,stamp)
-    const assignments = effectiveAssignments(project)
-    const before = effectiveAssignments(live.blueprint)
-    const coverage = project.apps.flatMap(app => {
-      const grants = assignments.filter(a => a.app === app.id)
-      const missing = rolesOf(app).filter(r => !grants.some(g => g.role === r.key))
-      const warn = missing.length ? [app.title + " · Unassigned duties · " + missing.map(r => r.label).join(", ")] : []
-      const independent = app.kind !== "records" || app.model.steps.some(s => s.independent) ||
-        app.model.rules.some(rule => rule.kind && rule.kind !== "condition")
+    const assignments = objectGrants(project)
+    const before = objectGrants(live.blueprint)
+    const coverage = project.objects.flatMap(object => {
+      const grants = assignments.filter(a => a.source === object.source)
+      const missing = rolesOf(object).filter(r => !grants.some(g => g.role === r.key))
+      const warn = missing.length ? [object.name + " · Unassigned duties · " + missing.map(r => r.label).join(", ")] : []
+      const independent = object.kind !== "records" || object.model.steps.some(s => s.independent) ||
+        object.model.rules.some(rule => rule.kind && rule.kind !== "condition")
       if (independent && new Set(grants.map(g => g.user)).size < 2)
-        warn.push(app.title + " · Independent review needs a second person.")
+        warn.push(object.name + " · Independent review needs a second person.")
       return warn
     })
     const details = findings(compiled.report, JSON.parse(compiled.artifacts), plan.diagnostics)
     const groups = [
       ...draftGroups(editor.id,project),
-      releaseGroup("Access granted",describeGrants(project,people,different(assignments,before)),"grant"),
-      releaseGroup("Access removed",describeGrants(live.blueprint,people,different(before,assignments)),"remove"),
+      releaseGroup("Direct duty changes",directChanges(live.blueprint,project,people)),
+      releaseGroup("Access granted",different(project,people,assignments,before),"grant"),
+      releaseGroup("Access removed",different(live.blueprint,people,before,assignments),"remove"),
       releaseGroup("Definitions",[plan.added.length || plan.changed.length || plan.checkedObjects ?
         quantity(plan.added.length,"new definition") + " · " + quantity(plan.changed.length,"replacement") + " · " + quantity(plan.checkedObjects,"stored record") + " checked" :
         "The installed definitions are unchanged."]),

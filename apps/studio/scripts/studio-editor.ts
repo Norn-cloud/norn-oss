@@ -1,14 +1,15 @@
+import { companyGrants, resolveApps, objectOf, projectionOf } from "./studio-ontology.ts"
 import type { Outcome, Selection, StudioPanel } from "../exact/studio-view.ts"
 import type { Compilation, NativeRequest } from "./studio-compile.ts"
-import { describeGrants, effectiveAssignments, rolesOf, type Editor, type Person } from "./studio-project.ts"
+import { designFor, rolesOf, type Editor, type Person } from "./studio-project.ts"
 import { releaseGroup, type StudioStore } from "./studio-store.ts"
-import { entry, form, choice, type Context, type Form } from "./studio-form.ts"
+import { entry, fieldValue, form, choice, quantity, type Context, type Form } from "./studio-form.ts"
 import { modelFields, modelWorkflow } from "./studio-model.ts"
 import { groups } from "./studio-groups.ts"
 import { decisions } from "./studio-decisions.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
 import { dutyGrid } from "./studio-duty-grid.ts"
-import { modelRoles, people, accessMatrix } from "./studio-access.ts"
+import { modelRoles, people, accessMatrix, inspectPerson } from "./studio-access.ts"
 import { templateRules } from "./studio-template-rules.ts"
 import { templateWorkflow } from "./studio-template-flow.ts"
 import { modelRules } from "./studio-rules.ts"
@@ -48,16 +49,20 @@ export type StudioHost = {
 function preview(f: Form, ctx: Context, {store,test}: StudioHost) {
   const {editor,people,project} = ctx
   const {stamp} = f.panel
-  const effective = effectiveAssignments(project)
+  const effective = companyGrants(project)
   const id = f.list("Test as","Try the draft in a separate workspace with fresh data. Switch people to test a handoff without changing live records.","Workspace members",
     people.map(p => {
       const grants = effective.filter(g => g.user === p.id)
-      return entry(p.id,p.name,grants.length ? grants.length + " assignments" : "No apps assigned",p.id === test.person ? "In test" : "")
+      return entry(p.id,p.name,quantity(grants.length,"company duty","company duties"),p.id === test.person ? "In test" : "")
     }),test.person)
   const person = people.find(p => p.id === id)!
   const grants = effective.filter(g => g.user === id)
   f.heading(person.name,"Uses this person’s draft assignments. Your signed-in account stays the same.")
-  f.note(...describeGrants(project,people,grants))
+  f.note(...grants.map(({duty})=>{
+    const label=project.duties.find(item=>item.id===duty)?.label ?? duty
+    const objects=project.objects.filter(object=>Object.values(object.bindings).includes(duty))
+    return [label,duty,objects.map(object=>object.name).join(", ") || "No linked objects"].join(" · ")
+  }))
   if (test.person && test.stamp === stamp) f.action("switch","Continue as " + person.name,() => {
     test.switch(person)
     return {readOnly:true,restart:true}
@@ -89,7 +94,8 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   if (id === "find") {
     f.heading("Find a release","Open any release from 1 to " + live.revision + ". The list shows the latest 32 by default.")
     f.field("revision","Release number","")
-    f.action("find","Open release",({revision}) => {
+    f.action("find","Open release",values => {
+      const revision=fieldValue(values,"revision")
       const value = Number(revision)
       if (!/^[1-9][0-9]*$/.test(revision) || !Number.isSafeInteger(value) || value > live.revision)
         throw Error("Enter a published release number from 1 to " + live.revision + ".")
@@ -151,7 +157,7 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     },review ? "quiet" : "primary")
     f.select("discard","Discard draft",[choice("keep","Keep changes"),choice("confirm","Discard all changes")])
     f.action("discard","Discard draft",v => {
-      if (v.discard !== "confirm") throw Error("Select Discard all changes to clear this draft.")
+      if (fieldValue(v,"discard") !== "confirm") throw Error("Select Discard all changes to clear this draft.")
       store.save(editor,stamp,null)
       return {readOnly:true,message:"Draft discarded.",section:"apps",item:"",app:""}
     },"danger")
@@ -163,37 +169,44 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const draft = store.draft(editor.id)
   const {stamp,project,saved} = draft
   const active = store.active()
-  const app = project.apps.find(a => a.id === selection.app) ?? project.apps[0]
+  const designs=resolveApps(project)
+  const selectedObject=project.objects.find(object=>"object/"+object.source===selection.app)
+  const app = selectedObject ? designFor(selectedObject,selectedObject.name,"Company",selection.app) :
+    designs.find(a => a.id === selection.app) ?? designs[0]
   const records = app?.kind === "records"
   const stale = draft.base !== active.revision
   const tools: StudioPanel["tools"] = []
   const tool = (id: string, label: string, count?: number) => tools.push({id,label,count:count === undefined ? "" : String(count)})
   tool("apps","Apps",project.apps.length)
-  tool("transfer","Reuse app")
+  if (!selectedObject) tool("transfer","Reuse app")
   if (app) {
-    tool("page","Page")
-    tool("surfaces","Shared pages",app.surfaces?.length ?? 0)
-    if (records) {
-      tool("blocks","Page blocks",app.blocks?.length ?? 0)
-      tool("views","Saved views",app.views?.length ?? 0)
-      tool("model","Model",app.model.fields.length)
+    if (!selectedObject) {
+      tool("page","Page")
+      tool("surfaces","Shared pages",app.surfaces?.length ?? 0)
+      if (records) {
+        tool("blocks","Page blocks",app.blocks?.length ?? 0)
+        tool("views","Saved views",app.views?.length ?? 0)
+      }
     }
-    if (app.pipeline) tool("data","Data",app.pipeline.fields.length)
-    if (records && app.pipeline) tool("feeds","Record source",app.feed ? 1 : 0)
+    if (records) tool("model","Model",app.model.fields.length)
+    if (!selectedObject && app.pipeline) tool("data","Data",app.pipeline.fields.length)
+    if (!selectedObject && records && app.pipeline) tool("feeds","Record source",app.feed ? 1 : 0)
     tool("rules","Rules",app.model.rules.length)
-    if (records) tool("decisions","Decision table",app.model.rules.length)
-    if (records) tool("vocabulary","Vocabulary",app.vocabulary?.length ?? 0)
-    tool("workflow","Workflow",records ? app.model.steps.length : undefined)
+    if (!selectedObject && records) {
+      tool("decisions","Decision table",app.model.rules.length)
+      tool("vocabulary","Vocabulary",app.vocabulary?.length ?? 0)
+    }
+    if (records || !selectedObject) tool("workflow","Workflow",records ? app.model.steps.length : undefined)
     tool("roles","Duties",rolesOf(app).length)
-    tool("people","People",effectiveAssignments(project).filter(g => g.app === app.id).length)
+    tool("people","People",new Set(project.assignments.map(grant=>grant.user)).size)
     if (editor.assign) tool("grants","Assign duties")
     tool("groups","Groups",project.groups?.length ?? 0)
-    if (records) tool("scenarios","Scenarios",(app.examples?.length ?? 0) + (app.scenario?.length ?? 0))
+    if (!selectedObject && records) tool("scenarios","Scenarios",(app.examples?.length ?? 0) + (app.scenario?.length ?? 0))
     tool("source","Definitions")
-    tool("test","Test as")
+    if (!selectedObject) tool("test","Test as")
   }
-  if (project.apps.length || active.revision || saved) tool("releases","Releases",active.revision)
-  const section = tools.some(t => t.id === selection.section) ? selection.section : app ? "page" : "apps"
+  if (project.objects.length || active.revision || saved) tool("releases","Releases",active.revision)
+  const section = tools.some(t => t.id === selection.section) ? selection.section : selectedObject ? (records ? "model" : "rules") : app ? "page" : "apps"
   const panel: StudioPanel = {
     stamp,saved,stale,tools,section,app:app?.id ?? "",item:selection.item,
     release:active.revision ? "Release " + active.revision : "Unpublished",
@@ -210,7 +223,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,grants:dutyGrid,source:definitions}
     const show = forms[section as keyof typeof forms]
-    const selected = {...ctx,app}
+    const selected = {...ctx,app,objectOnly:!!selectedObject}
     if (section === "data") data(f,selected,test.import)
     else if (section === "scenarios") scenarios(f,selected,test.decision,(key,state)=>store.recordCase(editor,stamp,app.id,key,state))
     else if (section === "decisions") decisions(f,selected,test.decision)
@@ -219,15 +232,19 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       panel.terms = [{id:"amount",kind:"money",flag:true}]
     } else if (!records && section === "workflow") templateWorkflow(f,selected)
     else show(f,selected)
+    if (["model","workflow","rules","roles","source"].includes(section)) {
+      const consumers=designs.filter(d=>d.source===app.source).map(d=>d.title)
+      f.note("Company object · "+app.name+(consumers.length ? " · Changes apply to "+consumers.join(", ") : " · No apps yet"))
+    }
     if (records && (section === "blocks" || section === "page"))
       panel.layouts.push(layoutPreview(app,section === "blocks" ? panel.item : ""))
     if (section === "people" || section === "roles") {
-      const current = project.assignments.filter(g => g.app === app.id).find((_,i) => String(i) === panel.item)
-      const id = section === "roles" ? "role:" + panel.item : current ? "user:" + current.user : panel.item
+      const current = section === "people" ? inspectPerson(project,panel.item) : undefined
+      const id = section === "roles" ? "role:" + panel.item : current ? "user:" + current : panel.item
       panel.matrices.push(accessMatrix(selected,section,id))
     }
     if ((records && section === "workflow") || section === "data") panel.graphs.push(
-      workflowGraph(app,section,panel.item,project.apps.find(source => source.id === app.feed?.app),editor.assign && !stale))
+      workflowGraph(app,section,panel.item,designs.find(source => source.id === app.feed?.app),editor.assign && !stale))
     if (records && (section === "workflow" || section === "rules" || section === "views" || section === "data")) panel.terms = [
       ...app.model.fields.map(field => ({id:field.key,kind:field.kind,flag:field.required})),
       ...app.model.steps.map(step => ({id:step.key,kind:"step",flag:step.independent})),
@@ -239,7 +256,17 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     if (expected !== stamp || !await host.current()) throw Error("This draft or your access changed. Reload before continuing.")
     const result = await f.submit(input)
     if (!result.readOnly) {
-      if (app && (section === "model" || section === "roles" || section === "workflow")) pruneVocabulary(app)
+      if (app && section!=="apps" && section!=="transfer" && section!=="releases") {
+        const owner=project.objects.findIndex(object=>object.source===app.source)
+        const index=project.apps.findIndex(page=>page.id===app.id)
+        if (owner<0 || (!selectedObject && index<0)) throw Error("The selected object or page changed.")
+        project.objects[owner]=objectOf(app)
+        if (!selectedObject) project.apps[index]=projectionOf(app)
+        if (["model","roles","workflow"].includes(section)) project.apps=resolveApps(project).map(other=>{
+          if (other.source===app.source) pruneVocabulary(other)
+          return projectionOf(other)
+        })
+      }
       store.save(editor,stamp,project)
     }
     return {ok:true,outcome:result.outcome ?? "",stopped:result.stopped ?? "",observed:result.observed ?? "",checks:result.checks ?? [],message:result.message ?? "Saved to your draft.",app:result.app ?? panel.app,

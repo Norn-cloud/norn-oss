@@ -1,10 +1,11 @@
 import { additional } from "./studio-rules.ts"
 import { mappingSamples } from "./studio-mapping.ts"
 import type { TestImport } from "./studio-import.ts"
-import { effectiveAssignments } from "./studio-project.ts"
+import { resolveApps } from "./studio-ontology.ts"
+import { objectGrants } from "./studio-permissions.ts"
 import type { DataStep, FieldMap } from "../exact/blueprint.ts"
 import { checkPipeline, clearTestInput, mappingPreview, saveTestInput} from "../exact/pipeline.ts"
-import { choice, entry, keyFor, names, options, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, keyFor, names, options, type Active, type Form, type Values } from "./studio-form.ts"
 
 const transforms = [choice("copy","As supplied"),choice("trim","Trim spaces"),choice("lower","Lowercase"),
   choice("upper","Uppercase"),choice("constant","Constant")]
@@ -43,8 +44,8 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
     f.field("name","Import name",flow.name)
     f.field("keyColumn","Key column",flow.keyColumn,[],"Enter a header exactly as it appears in the source file.")
     f.action("save","Save source",v => {
-      flow.name = v.name
-      flow.keyColumn = v.keyColumn
+      flow.name = fieldValue(v,"name")
+      flow.keyColumn = fieldValue(v,"keyColumn")
       checkPipeline(app)
       return {}
     })
@@ -58,15 +59,15 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
     f.field("csv","CSV with headers",saved || example(ctx),[], "Use invented data. Saved samples stay in drafts and release history. Limit saved files to 12 KiB and 10 rows.",true)
     if (saved && key === "records") f.panel.samples = mappingSamples(app,saved)
     if (saved) f.note("Saved test input",`${new TextEncoder().encode(saved).length} bytes · ${saved.replace(/\r?\n+$/g, "").split(/\r?\n/).length-1} rows`)
-    const imports = new Set(effectiveAssignments(ctx.project).filter(grant => grant.app === app.id &&
+    const imports = new Set(objectGrants(ctx.project).filter(grant => grant.source === app.source &&
       (app.kind === "receivables" || app.model.roles.some(role => role.key === grant.role && role.create))).map(grant => grant.user))
     const primary = ctx.people.find(person => imports.has(person.id))
     f.select("testAs","Test as",ctx.people.map(person => choice(person.id,person.name)),primary?.id,
       "Run up to 10 rows with this person’s draft duties in a fresh test workspace. Live data stays separate.")
     f.action("check","Preview rows",v => {
-      const preview = mappingPreview(app,v.csv)
+      const preview = mappingPreview(app,fieldValue(v,"csv"))
       const {rows} = preview
-      const samples = mappingSamples(app,v.csv,preview)
+      const samples = mappingSamples(app,fieldValue(v,"csv"),preview)
       const held = rows.filter(r => r.error).length
       return { readOnly:true,samples,message:(rows.length-held) + " mapped · " + held + " held · Mapping only. Run a test import to check rules and access.",
         lines:samples.length ? (samples.length < rows.length ? ["Showing the first 10 rows."] : []) : rows.slice(0,10).map(row => {
@@ -75,10 +76,10 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
         }).concat(rows.length > 10 ? ["Showing the first 10 rows."] : []) }
     })
     f.action("run","Run test import",async v => ({
-      readOnly:true,...await trial(f.panel.stamp,app.id,v.testAs!,v.csv!),
+      readOnly:true,...await trial(f.panel.stamp,app.id,fieldValue(v,"testAs"),fieldValue(v,"csv")),
     }),"quiet")
     f.action("save-sample","Save test input",v => {
-      const saved = saveTestInput(app,v.csv)
+      const saved = saveTestInput(app,fieldValue(v,"csv"))
       return {item:"?",message:`Saved ${saved.rows} test rows (${saved.bytes} bytes) to this draft.`}
     },"quiet")
     if (app.sampleCsv) f.action("clear-sample","Clear test input",() => {
@@ -93,12 +94,12 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
     f.field("column","Source column or constant",mapping.column)
     f.select("transform","Transform",transforms,mapping.transform)
     f.action("save","Save mapping",v => {
-      mapping.column = v.column
-      mapping.transform = v.transform as FieldMap["transform"]
+      mapping.column = fieldValue(v,"column")
+      mapping.transform = fieldValue(v,"transform") as FieldMap["transform"]
       checkPipeline(app)
       return {}
     })
-    const source = ctx.project.apps.find(other => other.id === app.feed?.app)
+    const source = resolveApps(ctx.project).find(other => other.id === app.feed?.app)
     const from = app.feed?.columns.find(column => column.column === mapping.column)
     if (source && from && mapping.transform !== "constant") {
       const field = source.model.fields.find(field => field.key === from.field)
@@ -120,9 +121,9 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
   const when = app.kind==="records" ? additional(f,app.model.fields,"when",step?.when) : undefined
   function proposed(v:Values) {
     const guards=when?.(v)
-    const next:DataStep = {key:step?.key ?? (v.key || keyFor(v.label)),label:v.label,field:v.field,
-      operation:v.operation as DataStep["operation"],value:["upper","lower","trim"].includes(v.operation)?"":v.value,
-      replacement:v.operation==="replace"?v.replacement:"",...(guards?.length?{when:guards}:{})}
+    const next:DataStep = {key:step?.key ?? (fieldValue(v,"key") || keyFor(fieldValue(v,"label"))),label:fieldValue(v,"label"),field:fieldValue(v,"field"),
+      operation:fieldValue(v,"operation") as DataStep["operation"],value:["upper","lower","trim"].includes(fieldValue(v,"operation"))?"":fieldValue(v,"value"),
+      replacement:fieldValue(v,"operation")==="replace"?fieldValue(v,"replacement"):"",...(guards?.length?{when:guards}:{})}
     const sequence=step?steps.map(item=>item===step?next:item):[...steps,next]
     const candidate={...app,pipeline:{...flow,steps:sequence}}
     checkPipeline(candidate)

@@ -1,12 +1,19 @@
+import { StudioActionSchema } from "../exact/studio-boundary.ts"
+import { decodeStrict } from "../exact/studio-schema.ts"
 import type { AppDesign, Blueprint } from "../exact/blueprint.ts"
-import type { MappingSample, Control, Entry, Input, Pick, Selection, StudioAction, StudioPanel } from "../exact/studio-view.ts"
+import type { MappingSample, Control, Entry, Input, Pick, Selection, StudioPanel } from "../exact/studio-view.ts"
 import type { Editor, Person } from "./studio-project.ts"
 
 export type Result = Partial<Selection> & { message?: string; lines?: string[]; outcome?: string; stopped?: string; observed?: string; checks?: Entry[]; samples?: MappingSample[]; readOnly?: boolean; restart?: boolean }
 export type Values = Record<string,string>
+export function fieldValue(values:Values,key:string):string {
+  const value=values[key]
+  if (value===undefined) throw Error("The form changed. Reload the draft.")
+  return value
+}
 export type Submit = (values: Values, digest:string) => Result | Promise<Result>
 export type Context = { dir: string; project: Blueprint; people: Person[]; editor: Editor }
-export type Active = Context & { app: AppDesign }
+export type Active = Context & { app: AppDesign; objectOnly?: boolean }
 
 export const quantity = (n:number,label:string,plural=label+"s") => n+" "+(n===1 ? label : plural)
 export const choice = (id: string, label = id): Pick => ({ id, label })
@@ -61,17 +68,15 @@ export function form(panel: StudioPanel) {
     if (index >= 0 && index < items.length-1) action("down","Move down",() => move(1),"quiet")
   }
   async function submit(raw: unknown) {
-    if (!raw || typeof raw !== "object" || Object.keys(raw).sort().join() !== "command,digest,values")
-      throw Error("Send one editor command.")
-    const {command,values,digest} = raw as StudioAction
+    const {command,values,digest} = decodeStrict(StudioActionSchema,raw)
     const handler = handlers.get(command)
-    if (typeof digest !== "string" || !handler || (command === "publish" && (!digest || digest !== panel.review)))
+    if (!handler || (command === "publish" && (!digest || digest !== panel.review)))
       throw Error("Reload this editor and review the available actions.")
-    if (!Array.isArray(values) || values.length !== panel.fields.length) throw Error("The form changed. Reload the draft.")
+    if (values.length !== panel.fields.length) throw Error("The form changed. Reload the draft.")
     const output: Values = Object.create(null)
     for (const {key,index,multiline,options} of panel.fields) {
       const value = values[index]
-      if (typeof value !== "string" || value.length > (multiline ? 262144 : 512) ||
+      if (value === undefined || value.length > (multiline ? 262144 : 512) ||
           (options.length && !options.some(o => o.id === value)) || (!multiline && /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)))
         throw Error("Check the value of " + key + ".")
       output[key] = multiline ? value : value.trim()

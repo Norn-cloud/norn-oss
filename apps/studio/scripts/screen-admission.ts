@@ -36,7 +36,7 @@ export function uiPack(dir: string) {
 
 function run(args: string[], cwd?:string) {
   const binary = nativeCli()
-  const result = Bun.spawnSync([binary, ...args, "--org", "local", "--env", "dev"], {cwd,timeout: 10000})
+  const result = Bun.spawnSync([binary, ...args, "--org", "local", "--env", "dev"], {...(cwd ? {cwd} : {}),timeout: 10000})
   if (result.exitCode !== 0) {
     const code = /refused \(\d+\) ([a-z0-9._]+):/i.exec(result.stdout.toString() + result.stderr.toString())?.[1]
     throw Error("Native admission refused" + (code ? " (" + code + ")" : ""))

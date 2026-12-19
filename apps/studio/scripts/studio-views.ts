@@ -1,6 +1,6 @@
 import type { Comparison, RecordView } from "../exact/blueprint.ts"
 import { checkViews } from "../exact/record-views.ts"
-import { choice, entry, keyFor, option, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, keyFor, option, type Active, type Form, type Values } from "./studio-form.ts"
 
 const operators = [
   choice("present","Has a value"),choice("eq","Equals"),choice("ne","Differs from"),
@@ -34,15 +34,15 @@ export function views(f: Form, {app}: Active) {
     f.field(prefix+"value",`Condition ${index+1} value`,condition?.value ?? "")
   })
   const prepare = (values:Values) => {
-    const key = target?.key ?? (values.key || keyFor(values.label))
+    const key = target?.key ?? (fieldValue(values,"key") || keyFor(fieldValue(values,"label")))
     const nextConditions:Comparison[] = []
     for (let index=0; index<8; index++) {
       const field = values[`condition${index+1}_field`]
       if (!field) continue
-      const operator = values[`condition${index+1}_operator`] as Comparison["operator"]
-      nextConditions.push({field,operator,value:operator === "present" ? "" : values[`condition${index+1}_value`]})
+      const operator = fieldValue(values,`condition${index+1}_operator`) as Comparison["operator"]
+      nextConditions.push({field,operator,value:operator === "present" ? "" : fieldValue(values,`condition${index+1}_value`)})
     }
-    const next:RecordView = {key,label:values.label,stage:values.stage,combine:values.combine as RecordView["combine"],conditions:nextConditions}
+    const next:RecordView = {key,label:fieldValue(values,"label"),stage:fieldValue(values,"stage"),combine:fieldValue(values,"combine") as RecordView["combine"],conditions:nextConditions}
     const candidate = [...views]
     const index = target ? candidate.indexOf(target) : -1
     if (index >= 0) candidate[index] = next

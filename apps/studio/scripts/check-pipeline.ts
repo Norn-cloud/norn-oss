@@ -7,6 +7,9 @@ import type { CellRow, WorkContext } from "../exact/work-items.ts"
 
 const records: AppDesign = {
   id: "vendor-import",
+  source: "app_vendor_import",
+  name: "Vendor records",
+  bindings: { data_entry: "vendor_data_entry" },
   title: "Vendor import",
   space: "finance",
   accent: "indigo",
@@ -57,6 +60,17 @@ const source = [
   csvRow("bad-key!", "", "", "3.5", "yes", "2026-02-30", "", ""),
 ].join("\n")
 
+const boundaryRows = [
+  source.split("\n")[0]!,
+  csvRow("ok","r1","ö".repeat(60),"1000000000","true","2028-02-29","-1000000000","false"),
+  csvRow("long","r2","ö".repeat(61),"0","true","2028-02-29","",""),
+  csvRow("high","r3","Short","1000000001","true","2028-02-29","",""),
+  csvRow("low","r4","Short","-1000000001","true","2028-02-29","",""),
+  csvRow("leap","r5","Short","1","true","2026-02-29","",""),
+].join("\n")
+assert.deepEqual(mappingPreview(records,boundaryRows).rows.map(row=>!!row.error),[false,true,true,true,true])
+assert.deepEqual((await planPipeline(records,context([modelRole(records,"data_entry")]),boundaryRows,false)).map(row=>row.status),
+  ["Ready","Held","Held","Held","Held"])
 assert.deepEqual(mappingPreview(records, source).headers,
   ["Source row", "external_id", "name", "quantity", "active", "received_on", "score", "verified"])
 const mappingRows = mappingPreview(records, source).rows
@@ -87,7 +101,7 @@ assert.throws(() => saveTestInput(records,"x".repeat(12289)),/under 12 KB/)
 clearTestInput(records)
 assert.equal(records.sampleCsv,undefined)
 
-const planned = await planPipeline(records, context([modelRole(records.id, "data_entry")]), source, false)
+const planned = await planPipeline(records, context([modelRole(records, "data_entry")]), source, false)
 assert.deepEqual(planned.map(row => row.status), ["Ready", "Unchanged", "Held"])
 assert.equal(planned[0]?.command?.action, "app_vendor_import.create")
 assert.deepEqual(planned[0]?.command?.ids, { record: "row-1" })
@@ -182,7 +196,7 @@ assert.throws(()=>mappingPreview(invalidCondition,conditionalCsv),/real ISO date
 const tooManyConditions=structuredClone(conditionalRecords)
 tooManyConditions.pipeline!.steps![0]!.when=Array.from({length:7},()=>({field:"active",operator:"eq",value:"true"}))
 assert.throws(()=>mappingPreview(tooManyConditions,conditionalCsv),/between 1 and 6 conditions/)
-const conditionalFeed=await planPipeline(conditionalRecords,context([modelRole(conditionalRecords.id,"data_entry")]),conditionalCsv,false)
+const conditionalFeed=await planPipeline(conditionalRecords,context([modelRole(conditionalRecords,"data_entry")]),conditionalCsv,false)
 assert.equal(conditionalFeed[0]?.command?.input.name,"NORTH")
 assert.match(conditionalFeed[0]?.detail??"",/Supplier name · NORTH/)
 assert.match(conditionalFeed[0]?.detail??"",/Score · 0/)
@@ -195,7 +209,7 @@ const reviewedRows:CellRow[]=[
   {id:"feed-yes",version:2,state:"ready",values:{reference:"feed-yes",external_id:"x",name:"  North  ",quantity:3,active:true,received_on:"2026-03-05",score:0,verified:false}},
   {id:"feed-no",version:2,state:"ready",values:{reference:"feed-no",external_id:"x",name:"  South  ",quantity:2,active:false,received_on:"2026-03-05",score:0,verified:false}},
 ]
-const reviewedFeed=await planFeed(conditionalRecords,sourceApp,reviewedRows,context([modelRole(conditionalRecords.id,"data_entry")]))
+const reviewedFeed=await planFeed(conditionalRecords,sourceApp,reviewedRows,context([modelRole(conditionalRecords,"data_entry")]))
 assert.equal(reviewedFeed[0]?.command?.input.name,"South")
 assert.equal(reviewedFeed[1]?.command?.input.name,"NORTH")
 const normalized=structuredClone(records)
@@ -204,11 +218,11 @@ normalized.pipeline!.steps=[{key:"zero_defaults",label:"Normalize empty optional
 const blankOptional="Source row,external_id,name,quantity,active,received_on,score,verified\nopt-1,source,North,2,true,2026-03-05,,"
 const blankOptionalCsv=mappingPreview(normalized,blankOptional)
 assert.equal(blankOptionalCsv.rows[0]?.values.find(value=>value.field==="name")?.value,"DEFAULT-North")
-assert.equal((await planPipeline(normalized,context([modelRole(normalized.id,"data_entry")]),blankOptional,false))[0]?.command?.input.name,"DEFAULT-North")
+assert.equal((await planPipeline(normalized,context([modelRole(normalized,"data_entry")]),blankOptional,false))[0]?.command?.input.name,"DEFAULT-North")
 const sourceNormalized:AppDesign={...structuredClone(normalized),id:"source-normalized",pipeline:null}
 normalized.feed={app:sourceNormalized.id,view:"",columns:feedColumns(normalized).map(column=>({column,field:column}))}
 const blankReviewed:CellRow={id:"opt-1",version:1,state:"ready",values:{reference:"opt-1",external_id:"source",name:"North",quantity:2,active:true,received_on:"2026-03-05",score:0,verified:false}}
-assert.equal((await planFeed(normalized,sourceNormalized,[blankReviewed],context([modelRole(normalized.id,"data_entry")])))[0]?.command?.input.name,"DEFAULT-North")
+assert.equal((await planFeed(normalized,sourceNormalized,[blankReviewed],context([modelRole(normalized,"data_entry")])))[0]?.command?.input.name,"DEFAULT-North")
 const dateStep=structuredClone(records)
 dateStep.pipeline!.steps=[{key:"real_received_date",label:"Match a real date",field:"name",operation:"prefix",value:"DATE-",replacement:"",
   when:[{field:"received_on",operator:"eq",value:"2026-03-05"}]}]
@@ -220,7 +234,7 @@ assert.equal(persistedTrace.rows[0]?.steps[0]?.input,"North, Inc.")
 assert.equal(persistedTrace.rows[0]?.steps[0]?.output,"North, Inc.")
 assert.match(persistedTrace.rows[1]?.steps.at(-1)?.error ?? "",/rejects the value/)
 clearTestInput(steppedRecords)
-const steppedPlan = await planPipeline(steppedRecords, context([modelRole(records.id, "data_entry")]), steppedCsv, false)
+const steppedPlan = await planPipeline(steppedRecords, context([modelRole(records, "data_entry")]), steppedCsv, false)
 assert.equal(steppedPlan[0]?.command?.input.external_id, "SUP-NORTH- INC.")
 assert.equal(steppedPlan[0]?.command?.input.name, "NORTH- INC.")
 assert.equal(steppedPlan[1]?.reason, steppedPreview[1]?.error)
@@ -230,7 +244,7 @@ assert(steppedPlan.every((row, index) => index === 0 ? row.status === "Ready" : 
 const saved: CellRow[] = [{ id: "row-1", version: 1, state: "ready", values: {
   reference: "row-1", external_id: "rec-1", name: "North, Inc.", quantity: 3, active: true, received_on: "2026-03-05", score: 0, verified: false,
 } }]
-assert.equal((await planPipeline(records, context([modelRole(records.id, "data_entry")], saved), source.split("\n").slice(0, 2).join("\n"), false))[0]?.status, "Unchanged")
+assert.equal((await planPipeline(records, context([modelRole(records, "data_entry")], saved), source.split("\n").slice(0, 2).join("\n"), false))[0]?.status, "Unchanged")
 assert.equal((await planPipeline(records, context([]), source.split("\n").slice(0, 2).join("\n"), false))[0]?.status, "Held")
 
 const badCsv = mappingPreview(records, "Source row,external_id,name,quantity,active,received_on,score,verified\nrow-1,rec-1,\"unfinished,3,true,2026-03-05,,")

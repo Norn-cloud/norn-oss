@@ -1,7 +1,7 @@
 import type { AppDesign, AppField, AppRule, AppStep, Comparison, ScenarioAction } from "../exact/blueprint.ts"
 import { modelNamespace } from "../exact/blueprint.ts"
 import type { DecisionRow } from "../exact/studio-view.ts"
-import { effectiveAssignments } from "./studio-project.ts"
+import { objectGrants } from "./studio-permissions.ts"
 import { pathTo, sampleValues } from "./studio-examples.ts"
 import { sampleScenario } from "./studio-scenario.ts"
 import { hash } from "./screen-admission.ts"
@@ -9,7 +9,7 @@ import { choice, entry, type Active, type Form, type Values } from "./studio-for
 import { stageLabel } from "../exact/record-model.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
 
-const code = (app: AppDesign, refusal: string) => modelNamespace(app.id)+"."+refusal
+const code = (app: AppDesign, refusal: string) => modelNamespace(app)+"."+refusal
 
 function comparison(app: AppDesign, check: Comparison): string {
   const field=app.model.fields.find(item=>item.key===check.field)
@@ -60,8 +60,8 @@ function defaults(app:AppDesign, action:string, path:AppStep[]) {
 }
 
 function peopleWithRoles(ctx:Active) {
-  const assignments=effectiveAssignments(ctx.project)
-  return ctx.people.map(person=>({id:person.id,name:person.name,roles:assignments.filter(item=>item.app===ctx.app.id&&item.user===person.id).map(item=>item.role)}))
+  const assignments=objectGrants(ctx.project)
+  return ctx.people.map(person=>({id:person.id,name:person.name,roles:assignments.filter(item=>item.source===ctx.app.source&&item.user===person.id).map(item=>item.role)}))
 }
 
 function selectActor(f:Form, key:string, label:string, people:ReturnType<typeof peopleWithRoles>, defaultId:string) {

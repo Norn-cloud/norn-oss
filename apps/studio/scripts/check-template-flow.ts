@@ -1,3 +1,4 @@
+import { projectOf } from "./studio-ontology.ts"
 import assert from "node:assert/strict"
 import { join } from "node:path"
 import { templateWorkflow } from "./studio-template-flow.ts"
@@ -15,7 +16,7 @@ function makePanel(app:ReturnType<typeof makeDesign>,item:string):StudioPanel {
     matrices:[],graphs:[],layouts:[],terms:[],vocabulary:[]}
 }
 function context(app:ReturnType<typeof makeDesign>) {
-  return {dir,project:{apps:[app],assignments:[],groups:[]},people,editor:{id:"supervisor",publish:true,assign:true},app}
+  return {dir,project:projectOf([app]),people,editor:{id:"supervisor",publish:true,assign:true},app}
 }
 for (const kind of ["receivables","cash-count"]) {
   const app=makeDesign(kind,kind,"Finance","")
@@ -40,6 +41,7 @@ for (const kind of ["receivables","cash-count"]) {
   }
   for (const edge of graph.edges) {
     const [from,to]=edge.id.split("/handoff/")
+    assert(from !== undefined && to !== undefined,"handoff edge names both actions")
     assert(touches(from,edge.startX,edge.startY),"handoff starts on its source action")
     assert(touches(to,edge.endX,edge.endY),"handoff ends on its destination action")
   }
@@ -70,7 +72,7 @@ assert.equal(submitFacts.get("Who can act"),"Cashier","native policy roles are s
 assert(submitFacts.get("Checks before saving"),"native refusal checks are surfaced")
 assert(submitFacts.get("Effect")?.includes("Creates Cash count."),"produced evidence is surfaced")
 const cashEdges=cashPanel.graphs[0]!.edges
-for (const [from,to] of [["register_account","open_shift"],["open_shift","submit_count"],["submit_count","reconcile_count"],["reconcile_count","close_shift"]])
+for (const [from,to] of [["register_account","open_shift"],["open_shift","submit_count"],["submit_count","reconcile_count"],["reconcile_count","close_shift"]] as const)
   assert(cashEdges.some(edge=>edge.id.includes(from)&&edge.id.includes(to)),"the next declared action consumes the typed output")
 const receivables=makeDesign("receivables","Receivables","Finance","")
 const receivablesGraph=form(makePanel(receivables,""))

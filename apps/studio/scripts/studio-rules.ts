@@ -1,7 +1,7 @@
 import type { AppField, AppRule, Comparison } from "../exact/blueprint.ts"
 import { checkExamples } from "./studio-counterexample.ts"
 import type { Pick } from "../exact/studio-view.ts"
-import { choice, entry, keyFor, option, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, keyFor, option, type Active, type Form, type Values } from "./studio-form.ts"
 
 const operators = [
   choice("present","Has a value"),choice("eq","Equals"),choice("ne","Differs from"),
@@ -13,8 +13,8 @@ const kinds = [
 ]
 const label = (options: Pick[], key: string) => options.find(o => o.id === key)?.label ?? key
 const comparison = (v: Values, prefix = ""): Comparison => {
-  const operator = v[prefix + "operator"] as Comparison["operator"]
-  return {field:v[prefix + "field"],operator,value:operator === "present" ? "" : v[prefix + "value"]}
+  const operator = fieldValue(v,prefix + "operator") as Comparison["operator"]
+  return {field:fieldValue(v,prefix + "field"),operator,value:operator === "present" ? "" : fieldValue(v,prefix + "value")}
 }
 function inputs(f: Form, fields: AppField[], prefix: string, title: string, target?: Comparison) {
   const choices = fields.map(option)
@@ -54,17 +54,17 @@ export function modelRules(f: Form, {app}: Active) {
   f.field("label","Refusal message",rule?.label,[],"Tell people what to change or who can help.")
   if (!rule) f.field("key","Stable key","",[],"Optional. Use lowercase letters, digits and underscores.")
   function prepare(v: Values) {
-    const kind = v.kind as NonNullable<AppRule["kind"]>
+    const kind = fieldValue(v,"kind") as NonNullable<AppRule["kind"]>
     const guard = when(v)
     const extra = conditions(v)
-    const on = v.on
+    const on = fieldValue(v,"on")
     if (kind !== "condition" && ["all","create"].includes(on))
       throw Error("Choose Edit or a workflow action for an independent review.")
     const next: AppRule = {
-      key:rule?.key ?? (v.key || keyFor(v.label)),label:v.label,on,
+      key:rule?.key ?? (fieldValue(v,"key") || keyFor(fieldValue(v,"label"))),label:fieldValue(v,"label"),on,
       ...(guard.length ? {when:guard} : {}),
       ...(kind === "condition" ? {
-        ...comparison(v),...(extra.length ? {conditions:extra,combine:v.combine as "all" | "any"} : {}),
+        ...comparison(v),...(extra.length ? {conditions:extra,combine:fieldValue(v,"combine") as "all" | "any"} : {}),
       } : {kind,field:"",operator:"present",value:""}),
     }
     if (rule) rules[rules.indexOf(rule)] = next
@@ -73,7 +73,7 @@ export function modelRules(f: Form, {app}: Active) {
   }
   f.action("save",rule ? "Save rule" : "Add rule",v => ({item:prepare(v).key}))
   f.action("check","Test examples",v => {
-    const next = prepare({...v,label:v.label || "Test rule",key:v.key || "rule_example"})
+    const next = prepare({...v,label:fieldValue(v,"label") || "Test rule",key:fieldValue(v,"key") || "rule_example"})
     const lines = checkExamples(app,next)
     const separate = next.kind && next.kind !== "condition"
     const guarded = !!next.when?.length

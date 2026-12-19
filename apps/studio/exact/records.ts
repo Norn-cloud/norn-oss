@@ -1,7 +1,7 @@
-import type { AppDesign, AppField, AppStep, Comparison } from "./blueprint.ts"
-import { checkModel, conditionMatches, fieldValue, progressForRecord, recordDisplayFields, recordHighlights, stageLabel } from "./record-model.ts"
+import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
+import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMatches, fieldValue, progressForRecord, recordDisplayFields, recordHighlights, stageLabel } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
-import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem, WorkList } from "./work-items.ts"
+import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
 
 const actor = (value: unknown) => typeof value === "string" && value.startsWith("user:") ? value.slice(5) : ""
@@ -18,15 +18,12 @@ function typedValue(field: AppField, value: unknown): string | number | boolean 
     return value === "true"
   }
   if (field.kind === "int") {
-    if (!/^-?(0|[1-9]\d*)$/.test(value)) throw Error("Enter a whole number for " + field.label)
-    const parsed = Number(value)
-    if (!Number.isSafeInteger(parsed) || Math.abs(parsed) > 1_000_000_000) throw Error("Enter a whole number between −1,000,000,000 and 1,000,000,000 for " + field.label)
-    return parsed
+    if (!isRecordInteger(value)) throw Error("Enter a whole number between −1,000,000,000 and 1,000,000,000 for " + field.label)
+    return Number(value)
   }
   if (!value.trim() && field.required) throw Error("Enter a value for " + field.label)
-  if (field.kind === "date" && value && (!/^\d{4}-\d\d-\d\d$/.test(value) || !Number.isFinite(Date.parse(value)) ||
-      new Date(value).toISOString().slice(0, 10) !== value)) throw Error("Choose a valid date for " + field.label)
-  if (new TextEncoder().encode(value).length > 120) throw Error("Shorten " + field.label)
+  if (field.kind === "date" && !isRecordDate(value)) throw Error("Choose a valid date for " + field.label)
+  if (!recordTextFits(value)) throw Error("Shorten " + field.label)
   return value
 }
 
@@ -52,13 +49,39 @@ function inputRecord(fields: AppField[], answers: Record<string, string>) {
 }
 
 function command(app: AppDesign, action: string, record: string, input: Record<string, string | number | boolean> = {}): Command {
-  return { action: modelNamespace(app.id) + "." + action, ids: recordTargets(app,record,Number(input.previous ?? 0)), input }
+  return { action: modelNamespace(app) + "." + action, ids: recordTargets(app,record,Number(input.previous ?? 0)), input }
+}
+
+export type RecordAccess = {
+  read: { id: string; objectType: string; roles: string[] }
+  actions: { key: string; id: string; roles: string[] }[]
+}
+
+export function recordAccess(object: Pick<CompanyObject,"source"|"model"|"bindings">): RecordAccess {
+  const namespace = modelNamespace(object)
+  const roles = object.model.roles.map(role => modelRole(object,role.key))
+  return {
+    read: { id: namespace + ".reader", objectType: namespace + ".Record", roles },
+    actions: [
+      ...["create","edit"].map(action => ({
+        key: action,
+        id: namespace + "." + action,
+        roles: object.model.roles.filter(role => action === "create" ? role.create : role.edit)
+          .map(role => modelRole(object,role.key)),
+      })).filter(action => action.roles.length),
+      ...object.model.steps.map(step => ({
+        key: step.key,
+        id: namespace + "." + step.key,
+        roles: [modelRole(object,step.role)],
+      })),
+    ],
+  }
 }
 
 function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
   const createRoles = app.model.roles.filter(role => role.create)
   if (!createRoles.length) return undefined
-  const action = modelNamespace(app.id) + ".create"
+  const action = modelNamespace(app) + ".create"
   return {
     action, id: "create-record", label: "Create " + app.title.replace(/s$/, ""),
     consequence: "The new record starts in " + stageLabel(app.model.initial) + ".",
@@ -73,10 +96,10 @@ function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
 }
 
 function editOffer(app: AppDesign, row: { id: string; version: number; values: Record<string, unknown> }, context: WorkContext): Offer | undefined {
-  if (!app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app.id, role.key)))) return undefined
+  if (!app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key)))) return undefined
   const revision = row.values.revision
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1) return undefined
-  const action = modelNamespace(app.id) + ".edit"
+  const action = modelNamespace(app) + ".edit"
   return {
     action, id: "edit-record", label: "Edit record", consequence: "Update the record fields and record who made this change.",
     optional:true,
@@ -105,11 +128,11 @@ function separationReason(app: AppDesign, action: string, values: Record<string,
 function stepOffer(app: AppDesign, step: AppStep, row: { id: string; version: number; values: Record<string, unknown> }, context: WorkContext): Offer | string | undefined {
   const revision = row.values.revision
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1 ||
-      row.values.stage !== step.from || !context.roles.includes(modelRole(app.id, step.role))) return undefined
+      row.values.stage !== step.from || !context.roles.includes(modelRole(app, step.role))) return undefined
   if (step.when?.some(test => !matchesRecord(app.model.fields,row.values,test))) return undefined
   const separation = separationReason(app,step.key,row.values,context,step.independent)
   if (separation) return separation
-  const action = modelNamespace(app.id) + "." + step.key
+  const action = modelNamespace(app) + "." + step.key
   const duty = app.model.roles.find(role => role.key === step.role)?.label ?? step.role
   return {
     action, id: step.key, label: step.label, consequence: "Move this record from " + stageLabel(step.from) + " to " + stageLabel(step.to) + " using the " + duty + " duty.",
@@ -128,7 +151,7 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
     { label: "Last updated by", value: actor(row.values.updated_by) || "Unknown" },
     { label: "Revision", value: String(row.values.revision ?? "") })
   const offers: Offer[] = []
-  const editing = app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app.id, role.key)))
+  const editing = app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key)))
   const edit = editing && stage === app.model.initial ? editOffer(app, row, context) : undefined
   const waiting: string[] = []
   if (edit) {
@@ -152,7 +175,7 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   const optionalOffers = offers.filter(offer => offer.optional)
   const taskLabels = taskOffers.map(offer => offer.label)
   const taskAvailable = taskOffers.length > 0
-  const owner = taskAvailable ? app.model.roles.filter(role => context.roles.includes(modelRole(app.id, role.key)) &&
+  const owner = taskAvailable ? app.model.roles.filter(role => context.roles.includes(modelRole(app, role.key)) &&
     taskSteps.some(step => step.role === role.key && taskOffers.some(offer => offer.id === step.key))).map(role => role.label).join(" / ") : ""
   const reason = !app.model.steps.length ? "" : taskAvailable ? taskLabels.join(" · ") : waiting[0] ??
     (optionalOffers.length ? "Optional actions are available." : taskSteps.length ? "Waiting for the next person." :
@@ -175,8 +198,8 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
 
 export function recordsAdapter(app: AppDesign): WorkAdapter {
   const fields = modelFields(app)
-  const namespace = modelNamespace(app.id)
-  const roles = app.model.roles.map(role => modelRole(app.id, role.key))
+  const namespace = modelNamespace(app)
+  const roles = app.model.roles.map(role => modelRole(app, role.key))
   const actions = [namespace + ".create", namespace + ".edit", ...app.model.steps.map(step => namespace + "." + step.key)]
   return {
     id: app.id, namespace, roles, actions,
@@ -190,7 +213,7 @@ export function recordsAdapter(app: AppDesign): WorkAdapter {
       const items = rows.map(row => recordItem(app, fields, row, context))
         .sort((a, b) => Number(b.attention) - Number(a.attention) || a.id.localeCompare(b.id))
       const offers = []
-      const create = context.roles.some(role => app.model.roles.some(item => item.create && role === modelRole(app.id, item.key)))
+      const create = context.roles.some(role => app.model.roles.some(item => item.create && role === modelRole(app, item.key)))
         ? initialRecord(app, fields) : undefined
       if (create) offers.push(create)
       const stages = new Set([app.model.initial, ...app.model.steps.map(step => step.to)])
@@ -211,9 +234,9 @@ function binding(action: string, scope: WorkBinding["scope"], after: WorkBinding
 
 export function recordPage(app: AppDesign, definition: string): WorkPage {
   const fields = modelFields(app)
-  const namespace = modelNamespace(app.id)
-  const createRoles = app.model.roles.filter(role => role.create).map(role => modelRole(app.id, role.key))
-  const editRoles = app.model.roles.filter(role => role.edit).map(role => modelRole(app.id, role.key))
+  const namespace = modelNamespace(app)
+  const createRoles = app.model.roles.filter(role => role.create).map(role => modelRole(app, role.key))
+  const editRoles = app.model.roles.filter(role => role.edit).map(role => modelRole(app, role.key))
   const args = (field: AppField) => ({ name: field.key, kind: field.kind === "int" ? "int" as const : field.kind === "bool" ? "bool" as const : field.kind })
   const form = [{ name: "reference", kind: "text" as const }, ...fields.map(args)]
   const ids = Object.keys(recordTargets(app,"record"))
@@ -223,8 +246,8 @@ export function recordPage(app: AppDesign, definition: string): WorkPage {
   }
   if (editRoles.length) bindings.push(binding(namespace + ".edit", "record", "record", editRoles, ids,
     [{ name: "previous", kind: "int" }, ...fields.map(args)]))
-  for (const step of app.model.steps) bindings.push(binding(namespace + "." + step.key, "record", step.after,
-    [modelRole(app.id, step.role)], ids, [{ name: "previous", kind: "int" }]))
+  for (const step of app.model.steps) bindings.push(binding(namespace + "." + step.key, "record", app.destinations[namespace+"."+step.key] ?? "record",
+    [modelRole(app, step.role)], ids, [{ name: "previous", kind: "int" }]))
   return { id: app.id, title: app.title, accent: app.accent, source: namespace + ".Record", size: app.size,
     definition, bindings }
 }

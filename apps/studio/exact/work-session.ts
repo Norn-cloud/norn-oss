@@ -1,3 +1,5 @@
+import { WorkCatalogSchema } from "./studio-boundary.ts"
+import { decodeStrict } from "./studio-schema.ts"
 import { modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
 import { viewMetrics } from "./record-views.ts"
 import { recordsAdapter } from "./records.ts"
@@ -25,7 +27,7 @@ function authorizedDesigns(app: AppDesign, roles: string[]) {
   const directory = app.kind === "records" && !app.model.steps.some(step => step.task !== false)
   const designs = [{...app,sourceId:app.id,initialFilter:directory ? "all" : "attention"}]
   for (const page of app.surfaces ?? []) {
-    if (page.role && !roles.includes(app.kind === "records" ? modelRole(app.id,page.role) : page.role))
+    if (page.role && !roles.includes(app.kind === "records" ? modelRole(app,page.role) : page.role))
       throw Error("Page duty is no longer assigned")
     if (page.view && !app.views?.some(v => v.key === page.view)) throw Error("Missing page view")
     const blocks = page.blocks.map(key => {
@@ -39,6 +41,21 @@ function authorizedDesigns(app: AppDesign, roles: string[]) {
   return designs
 }
 
+function readCatalog(value:unknown,roles:string[]) {
+  const catalog=decodeStrict(WorkCatalogSchema,value)
+  const objects=new Map(catalog.objects.map(object=>[object.source,object]))
+  const used=new Set<string>()
+  const apps=catalog.apps.map(app=>{
+    const object=objects.get(app.source)
+    if (!object || !Object.values(object.bindings).some(duty=>roles.includes(duty)))
+      throw Error("Invalid work object reference")
+    used.add(object.source)
+    return {...app,...object}
+  })
+  if (used.size!==catalog.objects.length) throw Error("Unreferenced or duplicate work object")
+  return apps
+}
+
 export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   if (!record(me) || !record(me.user) || !record(me.organization) ||
       !Array.isArray(me.roles) || !me.roles.length || !Array.isArray(me.operationPages) ||
@@ -46,15 +63,14 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   const org = text(me.organization.id), env = text(me.environmentId)
   const actor = "user:" + text(me.studio === true && record(me.testing) ? me.testing.id : me.user.id)
   const roles = me.roles.map(text).sort()
-  const sources = Array.isArray(me.designs) ? me.designs as AppDesign[] : []
-  if (sources.length > 12) throw Error("Too many installed apps")
+  const sources = me.workCatalog===undefined ? [] : readCatalog(me.workCatalog,roles)
   const designs = sources.flatMap(app => authorizedDesigns(app,roles))
-  if (new Set(designs.map(app => app.id)).size !== designs.length || (Array.isArray(me.designs) && designs.length !== me.operationPages.length))
+  if (new Set(designs.map(app => app.id)).size !== designs.length || (me.workCatalog!==undefined && designs.length !== me.operationPages.length))
     throw Error("Inconsistent installation")
   const installed: readonly WorkAdapter[] = designs.length ? designs.map((design): WorkAdapter => {
     const app = {...design,id:design.sourceId}
     const base = app.kind === "records" ? recordsAdapter(app) : adapters.find(a => a.id === app.kind)
-    if (!base || base.id !== app.id) throw Error("Unavailable application")
+    if (!base || base.namespace!==app.source) throw Error("Unavailable application")
     const adapter: WorkAdapter = app.kind !== "records" && app.model.rules.length
       ? {...base,refusalMessage: code => templateRefusal(app,code) ?? base.refusalMessage?.(code)}
       : app.views?.length && app.kind === "records" ? {...base,async load(context) {
@@ -207,7 +223,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
       const data = await readRows(read, active.org + "/" + active.env, type)
       incomplete ||= data.incomplete
       for (const row of data.rows) {
-        row.revealable = row.revealable?.filter(property => {
+        if (row.revealable) row.revealable = row.revealable.filter(property => {
           if (!detail) return true
           const key = revealKey(active.pin, detail, type, row.id, row.version, property)
           const fact = revealed.get(key)

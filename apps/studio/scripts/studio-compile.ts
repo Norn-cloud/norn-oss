@@ -1,16 +1,17 @@
+import { resolveApps } from "./studio-ontology.ts"
 import { quantity } from "./studio-form.ts"
 import { nativeCli } from "./native-cli.ts"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Norn } from "@norn/authoring/v2"
-import { appIcon, type AppDesign, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
+import { appIcon, type AppDesign, type CompanyObject, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
 import { recordPage, recordsAdapter } from "../exact/records.ts"
 import { interaction, workQueue, type WorkPage } from "../exact/work-pages.ts"
 import { applyTemplateRules, templateCondition } from "./studio-template-limits.ts"
 import { modelProgram, modelSource } from "./model-source.ts"
 import { hash, type load } from "./screen-admission.ts"
-import { checkBlueprint, namespaceOf, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
+import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
 import { admitPage, declaredPage, modules } from "./work-admission.ts"
 
 export type DefinitionsPlan = {
@@ -23,7 +24,7 @@ export type NativeRequest = (operation: "plan" | "apply", artifacts: string, ver
 export type Compilation = { report: unknown; artifacts: string; receipt: string; pages: WorkPage[] }
 export type Target = { id:string; environmentId:string }
 
-export function typedSource(dir: string, app: AppDesign) {
+export function typedSource(dir: string, app: CompanyObject) {
   if (app.kind === "records") return modelSource(app)
   return applyTemplateRules(app,readFileSync(join(dir,modules[app.kind]!.file + ".norn.ts"),"utf8"))
 }
@@ -57,7 +58,7 @@ export type InstalledCatalog = {
 }
 
 export function installedPages(dir: string, release: LiveVersion, catalog: InstalledCatalog) {
-  return release.blueprint.apps.flatMap(app => {
+  return resolveApps(release.blueprint).flatMap(app => {
     const page = release.pages.find(p => p.id === app.id)
     if (!page) throw Error("Installed app missing its checked page.")
     return pagesFor(dir,app,catalog.artifacts,page.definition)
@@ -69,10 +70,10 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
   const binary = nativeCli()
   const staging = mkdtempSync(join(tmpdir(),"norn-draft-"))
   try {
-    const records = project.apps.filter(app => app.kind === "records")
+    const records = project.objects.filter(app => app.kind === "records")
     const write = (name:string,body:string) => writeFileSync(join(staging,name + ".norn.ts"),body,{flag:"wx",mode:0o600})
     if (records.length) write("records",modelProgram(records))
-    for (const app of project.apps) if (app.kind !== "records") write(namespaceOf(app),typedSource(dir,app))
+    for (const app of project.objects) if (app.kind !== "records") write(app.source,typedSource(dir,app))
     function run(...args: string[]) {
       const result = Bun.spawnSync([binary,...args,"--org",target.id,"--env",target.environmentId],
         {timeout:20_000,cwd:staging})
@@ -92,26 +93,26 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     if (check.admitted !== true || !/^[a-f0-9]{64}$/.test(check.receiptSha256))
       throw Error("The native checker refused this definition set.")
     const receipt = String(check.receiptSha256)
-    const pages = project.apps.flatMap(app => pagesFor(dir,app,definitions,receipt))
+    const pages = resolveApps(project).flatMap(app => pagesFor(dir,app,definitions,receipt))
     return { artifacts, receipt, pages, report:check }
   } finally { rmSync(staging,{recursive:true,force:true}) }
 }
 
 export function impact(live: Blueprint, draft: Blueprint): string[] {
-  const items = (value: Blueprint) => new Map(value.apps.map(a => [a.id,a]))
+  const items = (value: Blueprint) => new Map(resolveApps(value).map(a => [a.id,a]))
   const old = items(live), next = items(draft)
   const changes: string[] = []
   const text = (value: string, limit = 64) => value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, "").slice(0,limit) || "Unnamed"
-  const fieldLabel = (app: AppDesign, key: string) => text(app.model.fields.find(field => field.key === key)?.label ?? key,48)
+  const fieldLabel = (app: CompanyObject, key: string) => text(app.model.fields.find(field => field.key === key)?.label ?? key,48)
   const typeName = (kind: string) => ({text:"Text",int:"Whole number",bool:"Yes/no",date:"Date"}[kind] ?? "Unknown type")
   const opName = (operator: string) => ({eq:"equals",ne:"does not equal",gt:"greater than",ge:"at least",lt:"less than",le:"at most",present:"is present"}[operator] ?? "matches")
-  const comparison = (app: AppDesign, condition: {field:string;operator:string;value:string}) => {
+  const comparison = (app: CompanyObject, condition: {field:string;operator:string;value:string}) => {
     const field=app.model.fields.find(candidate => candidate.key === condition.field)
     const limit=(field?.kind === "int" || ["gt","ge","lt","le"].includes(condition.operator)) && condition.operator !== "present" && /^-?\d{1,10}$/.test(condition.value)
       ? " " + condition.value : ""
     return fieldLabel(app,condition.field) + " " + opName(condition.operator) + limit
   }
-  const comparisonSet = (app: AppDesign, values: {field:string;operator:string;value:string}[] = [], combine = "all") =>
+  const comparisonSet = (app: CompanyObject, values: {field:string;operator:string;value:string}[] = [], combine = "all") =>
     values.length ? values.map(value => comparison(app,value)).slice(0,4).join(combine === "any" ? " or " : " and ") + (values.length > 4 ? " …" : "") : "none"
   const mappingSource = (value: {column:string;transform:string}) =>
     value.transform === "constant" ? "constant (literal hidden)" : "column “" + text(value.column,40) + "”"
@@ -123,7 +124,100 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
   }
   const add = (value: string) => { if (changes.length < 100) changes.push(value); else if (changes.length === 100) changes[99] = "Additional release changes omitted." }
   if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of apps in Work.")
-  for (const app of draft.apps) {
+  for (const object of draft.objects) {
+    const before=live.objects.find(o=>o.source===object.source)
+    const title=text(object.name)
+    const names=draft.apps.filter(page=>page.source===object.source).map(page=>text(page.title))
+    if (!before) {
+      add("Define " + title + " in the company ontology.")
+      if (object.history) add("Record history will be saved for " + title + ".")
+      if (object.kind!=="records") for (const rule of object.model.rules)
+        add("Add rule " + text(rule.label,48) + " (" + templateCondition(object,rule) + ").")
+      continue
+    }
+    const app=object
+    if (before.name!==app.name) add("Rename company object " + text(before.name) + " to " + title + ".")
+    for (const role of rolesOf(app)) if (before.bindings[role.key]!==app.bindings[role.key]) {
+      const duty=draft.duties.find(d=>d.id===app.bindings[role.key])
+      const prior=live.duties.find(d=>d.id===before.bindings[role.key])
+      add(title + " · " + text(role.label) + " · " + (prior?.label ?? "Unassigned") + " → " + (duty?.label ?? "Unassigned") + " (" + app.bindings[role.key] + ")")
+    }
+    const start=changes.length
+    for (const [label,left,right] of [
+      ["fields",before.model.fields,app.model.fields],["duties",before.model.roles,app.model.roles],
+      ["rules",before.model.rules,app.model.rules],["workflow steps",before.model.steps,app.model.steps],
+    ] as const) if (moved(left,right)) add("Change the order of " + label + " in " + title + ".")
+    const beforeFields=new Map(before.model.fields.map(field => [field.key,field]))
+    const draftFields=new Map(app.model.fields.map(field => [field.key,field]))
+    for (const field of app.model.fields) {
+      const prior=beforeFields.get(field.key), name=text(field.label,48)
+      if (!prior) add("Add field " + name + " (" + typeName(field.kind) + (field.required ? ", required" : ", optional") + ").")
+      else {
+        if (prior.kind !== field.kind) add("Change field " + name + " type from " + typeName(prior.kind) + " to " + typeName(field.kind) + ". Existing values need a compatible migration.")
+        if (prior.required !== field.required) add("Change " + name + " from " + (prior.required ? "required" : "optional") + " to " + (field.required ? "required" : "optional") + (field.required ? ". Existing records must satisfy this requirement." : "."))
+        if (prior.label !== field.label) add("Rename field label " + text(prior.label,48) + " to " + name + ".")
+      }
+    }
+    for (const field of before.model.fields) if (!draftFields.has(field.key)) add("Remove field " + text(field.label,48) + " (" + typeName(field.kind) + "). Existing records may still contain this field.")
+    const rolesBefore=new Map(before.model.roles.map(role => [role.key,role]))
+    const rolesNext=new Map(app.model.roles.map(role => [role.key,role]))
+    for (const role of app.model.roles) {
+      const prior=rolesBefore.get(role.key), label=text(role.label,48)
+      const rights=(value:typeof role) => [value.create ? "create" : "",value.edit ? "edit" : ""].filter(Boolean).join(" and ") || "no create/edit access"
+      if (!prior) add("Add role " + label + " (" + rights(role) + ").")
+      else if (prior.create !== role.create || prior.edit !== role.edit || prior.label !== role.label)
+        add("Change role " + text(prior.label,48) + " to " + label + " · " + rights(prior) + " → " + rights(role) + ".")
+    }
+    for (const role of before.model.roles) if (!rolesNext.has(role.key)) add("Remove role " + text(role.label,48) + ". Review assignments to this duty.")
+    const rulesBefore=new Map(before.model.rules.map(rule => [rule.key,rule]))
+    const rulesNext=new Map(app.model.rules.map(rule => [rule.key,rule]))
+    const ruleDescription=(owner:CompanyObject,rule:AppDesign["model"]["rules"][number]) => {
+      if (owner.kind !== "records") return templateCondition(owner,rule)
+      const actor=rule.kind && rule.kind !== "condition" ? rule.kind.replaceAll("_"," ") : "condition"
+      const trigger=rule.on === "all" ? "all actions" : rule.on === "create" || rule.on === "edit" ? rule.on : "route " + text(owner.model.steps.find(step => step.key === rule.on)?.label ?? rule.on,40)
+      const constraints=rule.kind && rule.kind !== "condition" ? "actor check · " + actor : comparisonSet(owner,[rule,...rule.conditions ?? []],rule.combine)
+      const when=rule.when?.length ? " · when " + comparisonSet(owner,rule.when) : ""
+      return trigger + " · " + constraints + when
+    }
+    for (const rule of app.model.rules) {
+      const prior=rulesBefore.get(rule.key), label=text(rule.label,48), nextDescription=ruleDescription(app,rule)
+      if (!prior) add("Add rule " + label + " (" + nextDescription + ").")
+      else if (hash(prior) !== hash(rule)) add("Change rule " + text(prior.label,48) + " to " + label + " · " + ruleDescription(before,prior) + " → " + nextDescription + ".")
+    }
+    for (const rule of before.model.rules) if (!rulesNext.has(rule.key)) add("Remove rule " + text(rule.label,48) + " (" + ruleDescription(before,rule) + ").")
+    if (before.model.initial !== app.model.initial) add("Change initial stage from " + text(before.model.initial,32) + " to " + text(app.model.initial,32) + ". Stored records remain in their current stage.")
+    if (!!before.history !== !!app.history)
+      add("Change completed workflow step history in " + title + " from " + (before.history ? "recorded" : "not recorded") + " to " + (app.history ? "recorded" : "not recorded") + ".")
+    const stepsBefore=new Map(before.model.steps.map(step => [step.key,step]))
+    const stepsNext=new Map(app.model.steps.map(step => [step.key,step]))
+    const visibility = (task?:boolean) => task === false ? "on record only" : "in My work"
+    const route=(owner:CompanyObject,step:AppDesign["model"]["steps"][number]) => {
+      const role=owner.model.roles.find(candidate => candidate.key === step.role)?.label ?? step.role
+      return text(step.from,32) + " → " + text(step.to,32) + " · " + text(step.label,40) + " · duty " + text(role || "none",40) +
+        " · " + visibility(step.task) + (step.independent ? " · independent review" : "") + (step.when?.length ? " · when " + comparisonSet(owner,step.when) : "")
+    }
+    for (const step of app.model.steps) {
+      const prior=stepsBefore.get(step.key), label=text(step.label,40), nextRoute=route(app,step)
+      if (!prior) add("Add workflow route " + nextRoute + ".")
+      else if (hash(prior) !== hash(step)) {
+        if (hash({...prior,task:undefined}) === hash({...step,task:undefined})) {
+          if (visibility(prior.task) !== visibility(step.task))
+            add(title + " · " + label + " · " + visibility(prior.task) + " → " + visibility(step.task) + ".")
+          continue
+        }
+        const moved=prior.from !== step.from || prior.to !== step.to
+        add((moved ? "Move workflow route " : "Change workflow route ") + text(prior.label,40) + " · " + route(before,prior) + " → " + nextRoute + (moved ? ". Stored records remain in their current stage." : "."))
+      }
+    }
+    for (const step of before.model.steps) if (!stepsNext.has(step.key)) add("Remove workflow route " + route(before,step) + ".")
+    if (changes.length>start && names.length>1) add(title + " · Affects " + names.join(", ") + ".")
+  }
+  for (const duty of draft.duties) {
+    const prior=live.duties.find(d=>d.id===duty.id)
+    if (!prior || prior.label!==duty.label) add((prior?"Rename":"Create")+" company duty "+text(duty.label)+" ("+duty.id+").")
+  }
+  for (const duty of live.duties) if (!draft.duties.some(d=>d.id===duty.id)) add("Remove company duty "+text(duty.label)+".")
+  for (const app of next.values()) {
     const before = old.get(app.id)
     if (app.feed && (!before?.feed || hash(before.feed)!==hash(app.feed))) {
       const source=next.get(app.feed.app)!
@@ -146,18 +240,15 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
     for (const page of before?.surfaces ?? []) if (!app.surfaces?.some(p => p.id === page.id))
       add("Remove the " + text(page.title) + " page and keep " + text(app.title) + " records and access.")
     if (!before) {
-      add("Install " + text(app.title) + " in " + text(app.space))
+      add("Install " + text(app.title) + " in " + text(app.space) + " using " + text(app.name) + ".")
       if (app.kind === "records") {
         add([quantity(app.model.fields.length,"field"),
           ...(app.model.rules.length ? [quantity(app.model.rules.length,"rule")] : []),
           app.model.steps.length ? quantity(app.model.steps.length,"workflow step") : "Records only",
           ...(app.views?.length ? [quantity(app.views.length,"saved view")] : []),
         ].join(" · "))
-      } else {
-        for (const rule of app.model.rules) add("Add rule " + text(rule.label,48) + " (" + templateCondition(app,rule) + ").")
       }
       if (app.sampleCsv || app.scenario?.length || app.examples?.length) add("Test inputs will be retained in the release history of " + text(app.title) + ".")
-      if (app.history) add("Record history will be saved for " + text(app.title) + ".")
     }
     else {
       const title=text(app.title)
@@ -171,74 +262,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
         if ((from || "") !== (to || "")) add(title + " · " + label + " · " + (from ? fieldLabel(before,from) : "Automatic") + " → " + (to ? fieldLabel(app,to) : "Automatic"))
       }
       if (hash(before.destinations) !== hash(app.destinations)) add("Change action destinations in " + title + ".")
-      for (const [label,left,right] of [
-        ["fields",before.model.fields,app.model.fields],["duties",before.model.roles,app.model.roles],
-        ["rules",before.model.rules,app.model.rules],["workflow steps",before.model.steps,app.model.steps],
-        ["import steps",before.pipeline?.steps ?? [],app.pipeline?.steps ?? []],
-      ] as const) if (moved(left,right)) add("Change the order of " + label + " in " + title + ".")
-      const beforeFields=new Map(before.model.fields.map(field => [field.key,field]))
-      const draftFields=new Map(app.model.fields.map(field => [field.key,field]))
-      for (const field of app.model.fields) {
-        const prior=beforeFields.get(field.key), name=text(field.label,48)
-        if (!prior) add("Add field " + name + " (" + typeName(field.kind) + (field.required ? ", required" : ", optional") + ").")
-        else {
-          if (prior.kind !== field.kind) add("Change field " + name + " type from " + typeName(prior.kind) + " to " + typeName(field.kind) + ". Existing values need a compatible migration.")
-          if (prior.required !== field.required) add("Change " + name + " from " + (prior.required ? "required" : "optional") + " to " + (field.required ? "required" : "optional") + (field.required ? ". Existing records must satisfy this requirement." : "."))
-          if (prior.label !== field.label) add("Rename field label " + text(prior.label,48) + " to " + name + ".")
-        }
-      }
-      for (const field of before.model.fields) if (!draftFields.has(field.key)) add("Remove field " + text(field.label,48) + " (" + typeName(field.kind) + "). Existing records may still contain this field.")
-      const rolesBefore=new Map(before.model.roles.map(role => [role.key,role]))
-      const rolesNext=new Map(app.model.roles.map(role => [role.key,role]))
-      for (const role of app.model.roles) {
-        const prior=rolesBefore.get(role.key), label=text(role.label,48)
-        const rights=(value:typeof role) => [value.create ? "create" : "",value.edit ? "edit" : ""].filter(Boolean).join(" and ") || "no create/edit access"
-        if (!prior) add("Add role " + label + " (" + rights(role) + ").")
-        else if (prior.create !== role.create || prior.edit !== role.edit || prior.label !== role.label)
-          add("Change role " + text(prior.label,48) + " to " + label + " · " + rights(prior) + " → " + rights(role) + ".")
-      }
-      for (const role of before.model.roles) if (!rolesNext.has(role.key)) add("Remove role " + text(role.label,48) + ". Review assignments to this duty.")
-      const rulesBefore=new Map(before.model.rules.map(rule => [rule.key,rule]))
-      const rulesNext=new Map(app.model.rules.map(rule => [rule.key,rule]))
-      const ruleDescription=(owner:AppDesign,rule:AppDesign["model"]["rules"][number]) => {
-        if (owner.kind !== "records") return templateCondition(owner,rule)
-        const actor=rule.kind && rule.kind !== "condition" ? rule.kind.replaceAll("_"," ") : "condition"
-        const trigger=rule.on === "all" ? "all actions" : rule.on === "create" || rule.on === "edit" ? rule.on : "route " + text(owner.model.steps.find(step => step.key === rule.on)?.label ?? rule.on,40)
-        const constraints=rule.kind && rule.kind !== "condition" ? "actor check · " + actor : comparisonSet(owner,[rule,...rule.conditions ?? []],rule.combine)
-        const when=rule.when?.length ? " · when " + comparisonSet(owner,rule.when) : ""
-        return trigger + " · " + constraints + when
-      }
-      for (const rule of app.model.rules) {
-        const prior=rulesBefore.get(rule.key), label=text(rule.label,48), nextDescription=ruleDescription(app,rule)
-        if (!prior) add("Add rule " + label + " (" + nextDescription + ").")
-        else if (hash(prior) !== hash(rule)) add("Change rule " + text(prior.label,48) + " to " + label + " · " + ruleDescription(before,prior) + " → " + nextDescription + ".")
-      }
-      for (const rule of before.model.rules) if (!rulesNext.has(rule.key)) add("Remove rule " + text(rule.label,48) + " (" + ruleDescription(before,rule) + ").")
-      if (before.model.initial !== app.model.initial) add("Change initial stage from " + text(before.model.initial,32) + " to " + text(app.model.initial,32) + ". Stored records remain in their current stage.")
-      if (!!before.history !== !!app.history)
-        add("Change completed workflow step history in " + title + " from " + (before.history ? "recorded" : "not recorded") + " to " + (app.history ? "recorded" : "not recorded") + ".")
-      const stepsBefore=new Map(before.model.steps.map(step => [step.key,step]))
-      const stepsNext=new Map(app.model.steps.map(step => [step.key,step]))
-      const visibility = (task?:boolean) => task === false ? "on record only" : "in My work"
-      const route=(owner:AppDesign,step:AppDesign["model"]["steps"][number]) => {
-        const role=owner.model.roles.find(candidate => candidate.key === step.role)?.label ?? step.role
-        return text(step.from,32) + " → " + text(step.to,32) + " · " + text(step.label,40) + " · duty " + text(role || "none",40) + " · then " + (step.after === "queue" ? "queue" : "record") +
-          " · " + visibility(step.task) + (step.independent ? " · independent review" : "") + (step.when?.length ? " · when " + comparisonSet(owner,step.when) : "")
-      }
-      for (const step of app.model.steps) {
-        const prior=stepsBefore.get(step.key), label=text(step.label,40), nextRoute=route(app,step)
-        if (!prior) add("Add workflow route " + nextRoute + ".")
-        else if (hash(prior) !== hash(step)) {
-          if (hash({...prior,task:undefined}) === hash({...step,task:undefined})) {
-            if (visibility(prior.task) !== visibility(step.task))
-              add(title + " · " + label + " · " + visibility(prior.task) + " → " + visibility(step.task) + ".")
-            continue
-          }
-          const moved=prior.from !== step.from || prior.to !== step.to
-          add((moved ? "Move workflow route " : "Change workflow route ") + text(prior.label,40) + " · " + route(before,prior) + " → " + nextRoute + (moved ? ". Stored records remain in their current stage." : "."))
-        }
-      }
-      for (const step of before.model.steps) if (!stepsNext.has(step.key)) add("Remove workflow route " + route(before,step) + ".")
+      if (moved(before.pipeline?.steps ?? [],app.pipeline?.steps ?? [])) add("Change the order of import steps in " + title + ".")
       if (hash(before.views ?? []) !== hash(app.views ?? [])) add("Change saved queue views in " + title + ".")
       if (hash(before.vocabulary ?? []) !== hash(app.vocabulary ?? [])) add("Update rule and workflow wording in " + title + ".")
       if (hash(before.blocks ?? []) !== hash(app.blocks ?? [])) add("Change page components in " + title + ".")
@@ -282,6 +306,6 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
   }
   for (const group of live.groups ?? [])
     if (!draft.groups?.some(g => g.key === group.key)) add("Remove group " + text(group.label) + ".")
-  for (const app of live.apps) if (!next.has(app.id)) add("Unpublish " + text(app.title) + " and retain its records.")
+  for (const app of live.apps) if (!next.has(app.id)) add("Unpublish " + text(app.title) + " and keep the company object, duties and records.")
   return changes
 }

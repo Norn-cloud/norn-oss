@@ -51,7 +51,7 @@ function registerOffer(context: WorkContext): Offer {
     label: "Set up a till",
     consequence: "Creates the Main till and assigns the cashier who will count it.",
     field: "Assigned cashier",
-    choices: context.assignees?.map(person => ({ ...person })),
+    ...(context.assignees ? {choices: context.assignees.map(person => ({ ...person }))} : {}),
     command: cashier => action("register_account", { account: "main-till" }, {
       resource_code: "Main till",
       account_kind: "cash_till",
@@ -139,7 +139,6 @@ function activeOffers(account: Row, count: Row | undefined, review: Row | undefi
 
 function item(account: Row, counts: Row[], reviews: Row[], context: WorkContext): WorkItem {
   const accountCode = value(account, "resource_code")
-  const resource = text(accountCode) || "Cash till"
   const currency = value(account, "currency")
   if (currency !== "USD" && currency !== "EGP") throw Error("Missing till currency")
   const unit = currency === "USD" ? "$" : currency + " "

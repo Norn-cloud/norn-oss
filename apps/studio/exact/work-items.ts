@@ -1,3 +1,5 @@
+import type { WorkCommand } from "./studio-boundary.ts"
+
 export function recordInitials(title:string) {
   return title.normalize("NFC").trim().split(/\s+/).flatMap(word => {
     const first = word.match(/\p{L}\p{M}*/u)?.[0]
@@ -28,11 +30,7 @@ export type WorkContext = {
   read: (objectType: string) => Promise<CellRow[]>
 }
 
-export type Command = {
-  action: string
-  ids: Record<string, string>
-  input: Record<string, string | number | boolean>
-}
+export type Command = WorkCommand
 
 export type WorkFormField = {
   key: string

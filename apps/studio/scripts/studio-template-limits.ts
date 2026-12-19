@@ -1,5 +1,5 @@
 import ts from "typescript"
-import { amountInMinorUnits, maximumInMinorUnits, type AppDesign, type AppRule } from "../exact/blueprint.ts"
+import { amountInMinorUnits, maximumInMinorUnits, type CompanyObject, type AppRule } from "../exact/blueprint.ts"
 
 const amounts = [
   { id: "open_receivable", label: "Open receivable", input: "amount_minor" },
@@ -13,9 +13,9 @@ const inverse = { eq: "ne", ne: "eq", le: "gt", lt: "ge", ge: "lt", gt: "le" } a
 const labels = { eq: "equal to", ne: "different from", le: "at most", lt: "less than", ge: "at least", gt: "more than" }
 
 export const amountOperators = Object.entries(labels).map(([id,label]) => ({ id, label: label[0]!.toUpperCase() + label.slice(1) }))
-export const amountActions = (app: AppDesign) => app.kind === "receivables" ? amounts : app.kind === "cash-count" ? shifts : []
+export const amountActions = (app: CompanyObject) => app.kind === "receivables" ? amounts : app.kind === "cash-count" ? shifts : []
 
-export function templateCondition(app: AppDesign, rule: AppRule) {
+export function templateCondition(app: CompanyObject, rule: AppRule) {
   const name = amountActions(app).find(action => action.id === rule.on)?.label
   if (!name || rule.operator === "present") throw Error("Select an action with an amount.")
   return name + " · amount " + labels[rule.operator] + " " + rule.value + (app.kind === "cash-count" ? " in the till currency" : " in the transaction currency")
@@ -28,9 +28,9 @@ export function minor(value: string) {
   return result
 }
 
-export const moneyLimit = (app: AppDesign) => maximumInMinorUnits(app.kind === "cash-count")
+export const moneyLimit = (app: CompanyObject) => maximumInMinorUnits(app.kind === "cash-count")
 
-export function checkTemplateRules(app: AppDesign) {
+export function checkTemplateRules(app: CompanyObject) {
   const { rules } = app.model
   if (!Array.isArray(rules) || rules.length > 24) throw Error("Use at most 24 amount rules per app.")
   const max = moneyLimit(app)
@@ -68,7 +68,7 @@ function prop(object: ts.ObjectLiteralExpression, name: string) {
   return matches[0]!.initializer
 }
 
-export function applyTemplateRules(app: AppDesign, source: string) {
+export function applyTemplateRules(app: CompanyObject, source: string) {
   checkTemplateRules(app)
   if (!app.model.rules.length) return source
   const domain = app.kind === "cash-count" ? "treasury" : "receivables"

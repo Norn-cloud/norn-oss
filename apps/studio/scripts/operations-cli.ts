@@ -4,6 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { delimiter, dirname, join, relative, resolve, sep } from "node:path"
 import { runOperationsHost, type OperationsHostUser } from "./operations-host.ts"
 import { makeDesign, studioMembers, type StudioAccess } from "./studio-project.ts"
+import { dutyOf, projectOf, projectionOf } from "./studio-ontology.ts"
 import { compileProject } from "./studio-compile.ts"
 import { runScenario, sampleScenario } from "./studio-scenario.ts"
 import { openReleases } from "./operations-release.ts"
@@ -116,8 +117,12 @@ async function main([command, data, ...args]: string[]) {
     }
     const app = makeDesign("records","Requests","People","requests")
     const people = [{id:"sam",name:"Sam",roles:["editor"]},{id:"kim",name:"Kim",roles:["reviewer"]}]
-    const assignments = people.flatMap(person => person.roles.map(role => ({app:app.id,user:person.id,role})))
-    compileProject(dir,{id:"local",environmentId:"dev"},{apps:[app],assignments},people)
+    const assignments = people.flatMap(person => person.roles.map(role => ({user:person.id,duty:dutyOf(app,role)})))
+    const company = projectOf([app],assignments)
+    company.apps.push({...projectionOf(app),id:"decisions",title:"Review requests"})
+    const {pages} = compileProject(dir,{id:"local",environmentId:"dev"},company,people)
+    if (pages.length!==2 || pages[0]?.source!==pages[1]?.source)
+      throw Error("The two request pages must share one company object.")
     runScenario(app,sampleScenario(app,people),people)
     return print(release)
   }

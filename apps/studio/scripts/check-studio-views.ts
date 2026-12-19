@@ -1,17 +1,18 @@
+import { projectOf } from "./studio-ontology.ts"
 import assert from "node:assert/strict"
 import type { AppDesign } from "../exact/blueprint.ts"
-import { checkViews, viewMetrics } from "../exact/record-views.ts"
+import { checkViews, viewMetrics, sourceSelection } from "../exact/record-views.ts"
 import { form } from "./studio-form.ts"
 import { studioIntent } from "../exact/intent.ts"
 import { views } from "./studio-views.ts"
 import type { StudioPanel } from "../exact/studio-view.ts"
 import type { CellRow, WorkItem } from "../exact/work-items.ts"
 
-const app:AppDesign = {id:"invoices",title:"Invoices",space:"Finance",kind:"records",size:12,accent:"indigo",pipeline:null,destinations:{},
+const app:AppDesign = {id:"invoices",source:"company_invoice",name:"Invoice",bindings:{editor:"company_invoice_editor",reviewer:"company_invoice_reviewer"},title:"Invoices",space:"Finance",kind:"records",size:12,accent:"indigo",pipeline:null,destinations:{},
   model:{fields:[{key:"name",label:"Name",kind:"text",required:true},{key:"amount",label:"Amount",kind:"int",required:false}],
     roles:[{key:"editor",label:"Editor",create:true,edit:true},{key:"reviewer",label:"Reviewer",create:false,edit:false}],rules:[],initial:"draft",
-    steps:[{key:"submit",label:"Submit for review",from:"draft",to:"pending",role:"editor",independent:false,after:"record"},
-      {key:"approve",label:"Approve",from:"pending",to:"approved",role:"reviewer",independent:true,after:"queue"}]}}
+    steps:[{key:"submit",label:"Submit for review",from:"draft",to:"pending",role:"editor",independent:false},
+      {key:"approve",label:"Approve",from:"pending",to:"approved",role:"reviewer",independent:true}]}}
 app.views = [
   {key:"needs_review",label:"Needs review",stage:"draft",combine:"all",conditions:[{field:"amount",operator:"ge",value:"100"}]},
   {key:"large_or_named",label:"Large or named",stage:"approved",combine:"any",conditions:[{field:"amount",operator:"ge",value:"500"},{field:"name",operator:"eq",value:"INV-X"}]},
@@ -43,6 +44,11 @@ const anyApp = {...app,views:[{...app.views![1]!,combine:"any" as const}]}
 assert.equal(viewMetrics(anyApp,[item("c"),item("d")],rows)[0]?.value,"2")
 const stageOnly = {...app,views:[{key:"drafts",label:"Drafts",stage:"draft",combine:"all" as const,conditions:[]}]}
 assert.equal(viewMetrics(stageOnly,[item("a"),item("b")],rows)[0]?.value,"2")
+const otherView={...app,id:"second",views:[{...app.views![0]!,conditions:[{field:"amount",operator:"lt" as const,value:"100"}]}]}
+const sourceRows={rows:items,records:rows.map(row=>({...row,values:{...row.values,reference:row.id}})),metrics:[],offers:[],empty:""}
+const link={app:"second",view:"needs_review",columns:[]}
+assert.deepEqual(sourceSelection(otherView,link,sourceRows).map(row=>row.id),["b"],
+  "a shared object read uses the selected source app’s own view even when another app has the same view key")
 const allStages = {...app,views:[{key:"open",label:"Open records",stage:"",combine:"all" as const,conditions:[]}]}
 assert.equal(viewMetrics(allStages,[item("a"),item("c")],rows)[0]?.value,"2")
 assert.throws(() => viewMetrics(app,[item("a"),item("a")],rows),/duplicate/)
@@ -53,7 +59,7 @@ function panel(itemKey:string):StudioPanel {
     apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",matrices:[],graphs:[],layouts:[],terms:[],vocabulary:[],
     fields:[],controls:[],notes:[],review:"",testing:""}
 }
-const editor = {dir:"",project:{apps:[app],assignments:[]},people:[],editor:{id:"tester",assign:true,publish:false}}
+const editor = {dir:"",project:projectOf([app]),people:[],editor:{id:"tester",assign:true,publish:false}}
 const formEdit = form(panel("needs_review"))
 views(formEdit, {...editor,app})
 const terms = app.model.fields.map(field => ({id:field.key,kind:field.kind,flag:field.required}))

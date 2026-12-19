@@ -1,12 +1,13 @@
+import { projectOf } from "./studio-ontology.ts"
 import assert from "node:assert/strict"
 import { impact } from "./studio-compile.ts"
 import type { AppDesign, Blueprint } from "../exact/blueprint.ts"
 
-const base:AppDesign = {id:"expense",title:"Expenses",space:"Finance",accent:"indigo",size:12,kind:"records",history:true,
+const base:AppDesign = {id:"expense",source:"company_expense",name:"Expenses",bindings:{reviewer:"company_expense_reviewer"},title:"Expenses",space:"Finance",accent:"indigo",size:12,kind:"records",history:true,
   model:{fields:[{key:"name",label:"Requester",kind:"text",required:true},{key:"amount",label:"Amount",kind:"int",required:true}],
     roles:[{key:"reviewer",label:"Reviewer",create:false,edit:true}],
     rules:[{key:"limit",label:"Spending limit",on:"approve",field:"amount",operator:"le",value:"500",conditions:[{field:"name",operator:"eq",value:"PERSONAL_RULE_LITERAL"}]}],initial:"draft",
-    steps:[{key:"approve",label:"Approve",from:"pending",to:"approved",role:"reviewer",independent:true,after:"record",when:[{field:"name",operator:"eq",value:"PERSONAL_ROUTE_LITERAL"}]}]},
+    steps:[{key:"approve",label:"Approve",from:"pending",to:"approved",role:"reviewer",independent:true,when:[{field:"name",operator:"eq",value:"PERSONAL_ROUTE_LITERAL"}]}]},
   pipeline:{name:"Expense import",keyColumn:"ID",fields:[{column:"Amount",field:"amount",transform:"constant"}],
     steps:[{key:"normalize",label:"Normalize amount",field:"amount",operation:"replace",value:"CSV_PRIVATE_VALUE",replacement:"SECRET_REPLACEMENT"}]},
   destinations:{}}
@@ -27,16 +28,16 @@ changed.pipeline!.keyColumn="External ID"
 changed.pipeline!.fields[0]!.column="Private Amount Column"
 changed.pipeline!.steps![0]!.replacement="NEW_SECRET_REPLACEMENT"
 changed.pipeline!.steps![0]!.when=[{field:"name",operator:"eq",value:"NEVER_EXPOSE_LITERAL"}]
-const before:Blueprint={apps:[base],assignments:[]}
-const after:Blueprint={apps:[changed],assignments:[]}
+const before:Blueprint=projectOf([base])
+const after:Blueprint=projectOf([changed])
 const legacy = structuredClone(before)
-delete legacy.apps[0]!.history
+delete legacy.objects[0]!.history
 assert(impact(legacy,before).some(line => line.includes("not recorded to recorded")))
-assert(!impact({apps:[],assignments:[]},legacy).some(line => line.includes("Record history will be saved")))
+assert(!impact(projectOf([]),legacy).some(line => line.includes("Record history will be saved")))
 const visibility = structuredClone(before)
-visibility.apps[0]!.model.steps[0]!.task=false
+visibility.objects[0]!.model.steps[0]!.task=false
 assert.deepEqual(impact(before,visibility),["Expenses · Approve · in My work → on record only."])
-visibility.apps[0]!.model.steps[0]!.task=true
+visibility.objects[0]!.model.steps[0]!.task=true
 assert.deepEqual(impact(before,visibility),[])
 const placement=structuredClone(before)
 placement.apps[0]!.icon="list"
@@ -69,12 +70,12 @@ const withoutMappings=structuredClone(after)
 withoutMappings.apps[0]!.pipeline!.fields=[]
 assert(!impact(after,withoutMappings).join().includes("Private Amount Column"))
 const reordered=structuredClone(before)
-reordered.apps[0]!.model.fields.reverse()
+reordered.objects[0]!.model.fields.reverse()
 assert(impact(before,reordered).some(line => line.includes("order of fields")))
 for (const secret of ["NEVER_EXPOSE_LITERAL","Private Amount Column","PERSONAL_RULE_LITERAL","PERSONAL_ROUTE_LITERAL","CSV_PRIVATE_VALUE","SECRET_REPLACEMENT","NEW_SECRET_REPLACEMENT"])
   assert(!rendered.includes(secret),"release impact must not expose literal data or configured text")
 assert(rendered.includes("literal hidden") && rendered.includes("configured text hidden"))
-const bounded=impact(before,{apps:Array.from({length:120},(_,index)=>({...structuredClone(base),id:`new_${index}`,title:`App ${index}`})),assignments:[]})
+const bounded=impact(before,{...before,apps:Array.from({length:120},(_,index)=>({...structuredClone(base),id:`new_${index}`,title:`App ${index}`})),assignments:[]})
 assert(bounded.length<=100)
 assert.equal(bounded.at(-1),"Additional release changes omitted.")
 process.stdout.write("Studio release impact checks passed for schema, access, rules, routes, history, mappings, privacy, and bounds.\n")

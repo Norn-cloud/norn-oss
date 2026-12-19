@@ -33,8 +33,8 @@ const english = {
   actionRequired:"Name this action to complete the connection.",destinationRequired:"Choose a destination stage.",
   condition:"Add condition",guard:"Only when",remove:"Remove",comparison:"choose a comparison",value:"value",editing:"edit",
   roleLead:"A person with the role",can:"may perform",from:"from",to:"to",step:"name this action",stage:"next stage",
-  assign:"Assign the",duty:"duty to",inApp:"in",person:"Choose a person and duty.",
-  independent:"only if they are neither the creator nor last editor of the record",assigned:"subject to the app’s rules",
+  assign:"Assign the",duty:"duty to",companyScope:"across the company",person:"Choose a person and duty.",
+  independent:"only if they are neither the creator nor last editor of the record",assigned:"subject to the company’s rules",
   incomplete:"Complete this sentence by choosing a field, operator, value and action, or remove the unfinished condition.",
   invalid:"Choose Edit or a workflow action. A new record has no previous creator or editor.",
   duplicate:"This step already checks for a different creator and last editor first. Remove this duplicate rule or turn off the step's built-in check.",
@@ -57,8 +57,8 @@ const french: Wording = {
   actionRequired:"Nommez cette action pour terminer la connexion.",destinationRequired:"Choisissez une étape de destination.",
   condition:"Ajouter une condition",guard:"Uniquement si",remove:"Retirer",comparison:"choisir une comparaison",value:"valeur",editing:"modifier",
   roleLead:"Une personne avec le rôle",can:"peut exécuter",from:"de l’étape",to:"à l’étape",step:"nommer cette action",stage:"étape suivante",
-  assign:"Attribuer le rôle",duty:"à",inApp:"dans",person:"Choisissez une personne et un rôle.",
-  independent:"à condition de ne pas avoir créé le dossier ni l’avoir modifié en dernier",assigned:"selon les règles de l’application",
+  assign:"Attribuer le rôle",duty:"à",companyScope:"dans toute l’entreprise",person:"Choisissez une personne et un rôle.",
+  independent:"à condition de ne pas avoir créé le dossier ni l’avoir modifié en dernier",assigned:"selon les règles de l’entreprise",
   incomplete:"Complétez la phrase : choisissez chaque champ, opérateur, valeur et action requis, ou retirez la condition inachevée.",
   invalid:"Choisissez Modifier ou une action du processus. Un nouveau dossier n’a pas encore d’auteur ni de dernier éditeur.",
   duplicate:"Cette étape vérifie déjà que l’auteur et le dernier éditeur sont différents. Retirez cette règle en double ou désactivez la vérification intégrée.",
@@ -81,8 +81,8 @@ const spanish: Wording = {
   actionRequired:"Asigna un nombre a la acción para completar la conexión.",destinationRequired:"Elige una etapa de destino.",
   condition:"Añadir condición",guard:"Solo si",remove:"Quitar",comparison:"elige una comparación",value:"valor",editing:"editar",
   roleLead:"Una persona con el rol",can:"puede ejecutar",from:"desde la etapa",to:"hasta la etapa",step:"nombra esta acción",stage:"siguiente etapa",
-  assign:"Asignar el rol",duty:"a",inApp:"en",person:"Elige una persona y un rol.",
-  independent:"solo si no creó ni modificó el registro por última vez",assigned:"según las reglas de la aplicación",
+  assign:"Asignar el rol",duty:"a",companyScope:"en toda la empresa",person:"Elige una persona y un rol.",
+  independent:"solo si no creó ni modificó el registro por última vez",assigned:"según las reglas de la empresa",
   incomplete:"Completa la frase: elige cada campo, operador, valor y acción necesarios, o quita la condición incompleta.",
   invalid:"Elige Editar o una acción del flujo. Un registro nuevo todavía no tiene creador ni último editor.",
   duplicate:"Este paso ya comprueba que la persona sea distinta del creador y del último editor. Quita esta regla duplicada o desactiva la comprobación integrada.",
@@ -105,8 +105,8 @@ const arabic: Wording = {
   actionRequired:"سمّ هذا الإجراء لإكمال الربط.",destinationRequired:"اختر مرحلة وجهة.",
   condition:"إضافة شرط",guard:"فقط عندما",remove:"إزالة",comparison:"اختر المقارنة",value:"قيمة",editing:"التعديل",
   roleLead:"يحقّ للدور",can:"تنفيذ",from:"من المرحلة",to:"إلى المرحلة",step:"سمّ هذا الإجراء",stage:"المرحلة التالية",
-  assign:"إسناد واجب",duty:"إلى",inApp:"في",person:"اختر شخصًا وواجبًا.",
-  independent:"بشرط ألا يكون منفّذ الإجراء منشئ السجل أو آخر من عدّله",assigned:"وفقًا لقواعد التطبيق",
+  assign:"إسناد واجب",duty:"إلى",companyScope:"على مستوى الشركة",person:"اختر شخصًا وواجبًا.",
+  independent:"بشرط ألا يكون منفّذ الإجراء منشئ السجل أو آخر من عدّله",assigned:"وفقًا لقواعد الشركة",
   incomplete:"أكمل العبارة: اختر كل حقل وعامل وقيمة وإجراء مطلوب، أو أزل الشرط غير المكتمل.",
   invalid:"اختر التعديل أو إجراءً في سير العمل. لا يملك السجل الجديد منشئًا أو محررًا سابقًا.",
   duplicate:"يتحقق هذا الإجراء بالفعل من اختلاف المنفّذ عن منشئ السجل وآخر محرر له. أزل القاعدة المكررة أو عطّل الفحص المدمج.",
@@ -342,22 +342,21 @@ export function studioIntent(section: string, locale: string, title: string, ter
     })
     for (const key of ["label","key"]) if (source.has(key)) visible.set(key,field(key))
     if (operation==="replace") visible.set("replacement",field("replacement"))
-  } else if (section === "people" && source.has("user") && source.has("role")) {
+  } else if (section === "people" && source.has("user") && source.has("duty")) {
     const user = field("user")
-    const role = field("role")
+    const duty = field("duty")
     const users = user.options.filter(item => item.id)
-    const duties = role.options.filter(item => item.id)
+    const duties = duty.options.filter(item => item.id)
     const list = source.has("members") && get("members").trim() !== ""
     if (!list) visible.set("user",user)
-    visible.set("role",{...role,options:duties.map(item=>option(item.id,localized("role/"+item.id,item.label)))})
-    if ((!list && !users.some(item=>item.id===get("user"))) || !duties.some(item=>item.id===get("role"))) warn(t.person)
+    visible.set("duty",{...duty,options:duties.map(item=>option(item.id,localized("duty/"+item.id,item.label)))})
+    if ((!list && !users.some(item=>item.id===get("user"))) || !duties.some(item=>item.id===get("duty"))) warn(t.person)
     say(t.assign)
-    choose("role",role.options.filter(item=>item.id).map(item=>option(item.id,localized("role/"+item.id,item.label))))
+    choose("duty",duty.options.filter(item=>item.id).map(item=>option(item.id,localized("duty/"+item.id,item.label))))
     say(t.duty)
     if (list) say({en:"the people listed below",fr:"la liste ci-dessous",es:"las personas de la lista",ar:"الأشخاص في القائمة أدناه"}[language])
     else choose("user",users,{en:"choose a person",fr:"choisir une personne",es:"elegir una persona",ar:"اختر شخصًا"}[language])
-    say(t.inApp)
-    say(title)
+    say(t.companyScope)
     if (source.has("members")) visible.set("members",field("members"))
   } else if (section === "workflow" && source.has("role")) {
     const connecting = terms.some(term=>term.kind==="current" && term.id.startsWith("connect/"))

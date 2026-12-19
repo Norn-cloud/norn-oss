@@ -3,20 +3,15 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { AppDesign, AppStep, ScenarioAction } from "../exact/blueprint.ts"
+import { isRecordDate, isRecordInteger, recordTextFits } from "../exact/record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "../exact/blueprint.ts"
 import { exclusions, pathTo, sampleValues } from "./studio-examples.ts"
-import { checkModel, modelSource } from "./model-source.ts"
+import { modelSource, checkModel } from "./model-source.ts"
 
 export type ScenarioPerson = { id: string; name?: string; roles: string[] }
 
 const controls = /[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
-const utf8Bytes = (value: string) => new TextEncoder().encode(value).length
 function fail(message: string): never { throw Error(message) }
-
-function dateValue(value: string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) &&
-    new Date(value).toISOString().slice(0, 10) === value
-}
 
 function peopleByRole(app: AppDesign, people: ScenarioPerson[]) {
   if (!Array.isArray(people) || people.length < 1 || people.length > 512) fail("Provide between 1 and 512 sample people.")
@@ -91,7 +86,7 @@ export function nativeInput(app: AppDesign, action: string, values: Record<strin
   for (const [key, raw] of Object.entries(values)) {
     if (typeof raw !== "string") fail(`Value ${key} for ${action} must be text.`)
     if (key === "reference") {
-      if (!raw.trim() || utf8Bytes(raw) > 120 || controls.test(raw)) fail("Enter a reference with readable text up to 120 bytes.")
+      if (!raw.trim() || !recordTextFits(raw) || controls.test(raw)) fail("Enter a reference with readable text up to 120 bytes.")
       input[key] = raw
     } else if (key === "previous") {
       if (!/^[1-9]\d*$/.test(raw) || Number(raw) > 2000000000) fail("Previous revision must be a positive whole number.")
@@ -99,16 +94,16 @@ export function nativeInput(app: AppDesign, action: string, values: Record<strin
     } else {
       const field = fields.get(key)!
       if (field.kind === "text") {
-        if (utf8Bytes(raw) > 120 || controls.test(raw) || (mode === "scenario" && field.required && !raw.trim())) fail(`Enter a valid value for ${field.label}.`)
+        if (!recordTextFits(raw) || controls.test(raw) || (mode === "scenario" && field.required && !raw.trim())) fail(`Enter a valid value for ${field.label}.`)
         input[key] = raw
       } else if (field.kind === "int") {
-        if (!/^-?(0|[1-9]\d*)$/.test(raw) || Number(raw) < -1000000000 || Number(raw) > 1000000000) fail(`Enter a whole number for ${field.label}.`)
+        if (!isRecordInteger(raw)) fail(`Enter a whole number for ${field.label}.`)
         input[key] = Number(raw)
       } else if (field.kind === "bool") {
         if (raw !== "true" && raw !== "false") fail(`Enter true or false for ${field.label}.`)
         input[key] = raw === "true"
       } else {
-        if (!dateValue(raw)) fail(`Enter a real YYYY-MM-DD date for ${field.label}.`)
+        if (!isRecordDate(raw)) fail(`Enter a real YYYY-MM-DD date for ${field.label}.`)
         input[key] = raw
       }
     }
@@ -127,7 +122,7 @@ export function explainDecision(app:AppDesign, code:string) {
     ["revision_exhausted","This record has reached its revision limit."],
     ["stale_revision","The record has a different revision."],
   ])
-  const prefix = modelNamespace(app.id)+"."
+  const prefix = modelNamespace(app)+"."
   const key = code.startsWith(prefix) ? code.slice(prefix.length) : code
   return app.model.rules.find(rule=>rule.key===key)?.label ?? builtins.get(key) ?? "Check the action and its input."
 }
@@ -136,7 +131,7 @@ export function runScenario(app: AppDesign, cases: ScenarioAction[], people: Sce
   checkModel(app)
   const byId = peopleByRole(app, people)
   if (!Array.isArray(cases) || cases.length < 1 || cases.length > 64) fail("Provide between 1 and 64 scenario actions.")
-  const namespace = modelNamespace(app.id)
+  const namespace = modelNamespace(app)
   const rules = new Set(app.model.rules.map(rule => `${namespace}.${rule.key}`))
   const builtin = new Set(["stale_revision", "wrong_stage", "edit_locked", "revision_exhausted", "independent_step", "missing_field", "route_condition"]
     .map(code => `${namespace}.${code}`))
@@ -154,7 +149,7 @@ export function runScenario(app: AppDesign, cases: ScenarioAction[], people: Sce
     const actionId = `${namespace}.${item.action}`
     const expectedRefusal = item.expect === "denied" ? "action.permission_denied" : item.expect === "ok" ? undefined : item.expect
     const idempotencyKey = `studio-step-${index + 1}`
-    const roles = person.roles.map(role => modelRole(app.id, role))
+    const roles = person.roles.map(role => modelRole(app, role))
     nativeSteps.push({
       op: "action", actionId, idempotencyKey,
       actor: { userId: person.id, roles },

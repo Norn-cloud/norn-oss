@@ -9,7 +9,7 @@ function assert(ok: unknown, detail: string): asserts ok {
 const model = starterModel()
 model.steps[1]!.when = [{field:"name",operator:"eq",value:"Ready"}]
 const app: AppDesign = {
-  id:"flow-check",title:"Flow check",space:"Operations",accent:"violet",size:0,kind:"records",model,
+  id:"flow-check",source:"company_flow",name:"Flow",bindings:{editor:"company_flow_editor",reviewer:"company_flow_reviewer"},title:"Flow check",space:"Operations",accent:"violet",size:0,kind:"records",model,
   pipeline:{name:"Import",keyColumn:"id",fields:model.fields.map(field => ({column:field.key,field:field.key,transform:"copy" as const})),
     steps:[{key:"normalize",label:"Normalize name",field:"name",operation:"trim" as const,value:"",replacement:""}]},
   destinations:{},
@@ -39,6 +39,7 @@ function arrowheadsFaceEdges(edges: typeof workflow.edges) {
   for (const edge of edges) {
     const [tipX,tipY,leftX,leftY,rightX,rightY] = edge.arrow.match(/-?\d+(?:\.\d+)?/g)!.map(Number)
     const [startX,startY] = edge.d.match(/-?\d+(?:\.\d+)?/g)!.slice(0,2).map(Number)
+    assert(startX !== undefined && startY !== undefined,"edge starts at a parsed point")
     const baseX=(leftX!+rightX!)/2,baseY=(leftY!+rightY!)/2
     assert((tipX!-startX)*(tipX!-baseX)+(tipY!-startY)*(tipY!-baseY)>0,"arrowhead faces from the source toward the destination")
   }
@@ -49,7 +50,7 @@ assert(workflow.nodes.some(node => node.id === "@"),"new record maps to the init
 assert(workflow.width >= 800,"workflow graph provides a wider route lane")
 assert(workflow.edges.every(edge => edge.label === ""),"route meaning stays in its transition card instead of floating labels")
 assert(workflow.nodes.find(node => node.id === "approve")?.context.includes("Name = Ready"),"conditions appear on the transition")
-model.steps.push({key:"send_back",label:"Return this record to the owner for a detailed correction",from:"pending",to:"draft",role:"reviewer",independent:true,after:"record",
+model.steps.push({key:"send_back",label:"Return this record to the owner for a detailed correction",from:"pending",to:"draft",role:"reviewer",independent:true,
   when:[{field:"name",operator:"ne",value:"Ready after detailed validation"}]})
 const branched = workflowGraph(app,"workflow","send_back")
 arrowheadsFaceEdges(branched.edges)
@@ -123,10 +124,10 @@ const analysis=structuredClone(app)
 analysis.model.fields.push({key:"amount",label:"Amount",kind:"int",required:true})
 analysis.model.steps=analysis.model.steps.filter(step=>step.from!=="draft")
 analysis.model.steps.push(
-  {key:"high",label:"High value",from:"draft",to:"approved",role:"reviewer",independent:false,after:"record",when:[{field:"amount",operator:"ge",value:"10"}]},
-  {key:"middle",label:"Review value",from:"draft",to:"pending",role:"reviewer",independent:false,after:"record",when:[{field:"amount",operator:"ge",value:"5"}]},
-  {key:"low",label:"Low value",from:"draft",to:"pending",role:"reviewer",independent:false,after:"record",when:[{field:"amount",operator:"le",value:"-1"}]},
-  {key:"orphan",label:"Orphan route",from:"orphan_stage",to:"approved",role:"missing",independent:false,after:"record"},
+  {key:"high",label:"High value",from:"draft",to:"approved",role:"reviewer",independent:false,when:[{field:"amount",operator:"ge",value:"10"}]},
+  {key:"middle",label:"Review value",from:"draft",to:"pending",role:"reviewer",independent:false,when:[{field:"amount",operator:"ge",value:"5"}]},
+  {key:"low",label:"Low value",from:"draft",to:"pending",role:"reviewer",independent:false,when:[{field:"amount",operator:"le",value:"-1"}]},
+  {key:"orphan",label:"Orphan route",from:"orphan_stage",to:"approved",role:"missing",independent:false},
 )
 const findings=workflowDiagnostics(analysis,"draft")
 assert(findings.some(note=>note.includes("Possible branch overlap") && note.includes("High value") && note.includes("Review value") && note.includes("Amount = 10")),"overlapping predicates include a concrete sample")
@@ -137,7 +138,7 @@ assert(orphanFindings.some(note=>note.includes("unreachable stage")),"routes fro
 assert(orphanFindings.some(note=>note.includes("no assigned duty")),"missing duty assignment is diagnosed without computing authorization")
 assert(workflowDiagnostics(analysis,"approved").some(note=>note.includes("stopping point")),"stages without outgoing transitions are identified")
 const manyRoutes=structuredClone(app)
-manyRoutes.model.steps=Array.from({length:20},(_,index)=>({key:`route_${index}`,label:`Route ${index}`,from:"draft",to:`stage_${index}`,role:"reviewer",independent:false,after:"record" as const}))
+manyRoutes.model.steps=Array.from({length:20},(_,index)=>({key:`route_${index}`,label:`Route ${index}`,from:"draft",to:`stage_${index}`,role:"reviewer",independent:false}))
 const wideBranches=workflowGraph(manyRoutes,"workflow","")
 const start=wideBranches.nodes.find(node=>node.id==="@")!
 for (const edge of wideBranches.edges.filter(edge=>edge.id.endsWith("/from"))) {

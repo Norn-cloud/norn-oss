@@ -2,7 +2,7 @@ import { csvHeader, planReceivables } from "./receivables-import.ts"
 import type { AppDesign, AppField, DataPipeline, DataStep, FieldMap } from "./blueprint.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { CellRow, Command, ImportRow, WorkContext } from "./work-items.ts"
-import { appComparison, conditionMatches } from "./record-model.ts"
+import { appComparison, conditionMatches, isRecordDate, isRecordInteger, recordTextFits } from "./record-model.ts"
 
 const MAX_BYTES = 262144
 export const MAX_ROWS = 250
@@ -311,11 +311,10 @@ function typeName(kind: AppField["kind"]) {
 }
 
 function validValue(field: AppField, value: string) {
-  if (field.kind === "text") return new TextEncoder().encode(value).length <= 4096
-  if (field.kind === "int") return /^-?(?:0|[1-9]\d*)$/.test(value) && Number.isSafeInteger(Number(value))
+  if (field.kind === "text") return recordTextFits(value)
+  if (field.kind === "int") return isRecordInteger(value)
   if (field.kind === "bool") return value === "true" || value === "false"
-  return /^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(Date.parse(value)) &&
-    new Date(value).toISOString().slice(0, 10) === value
+  return isRecordDate(value)
 }
 
 function parseFailureRow(error: string): PreviewRow { return { line: "1", key: "", values: [], mappedValues:[], mappings:[], steps:[], error } }
@@ -378,7 +377,7 @@ function csvCell(value: string) {
   return /[",\r\n]/.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value
 }
 
-function receivablesSource(app: AppDesign, mapped: MappingResult) {
+function receivablesSource(mapped: MappingResult) {
   const lines = mapped.rows.flatMap(row => {
     if (row.error) return []
     const byField = new Map(row.values.map(value => [value.field, value.value]))
@@ -401,7 +400,7 @@ export async function planPipeline(app: AppDesign, context: WorkContext, source:
     const mapped = mapCsv(app, source)
     const validRows = mapped.rows.filter(row => !row.error)
     const result = validRows.length
-      ? await planReceivables(context, receivablesSource(app, { ...mapped, rows: validRows }), false)
+      ? await planReceivables(context, receivablesSource({ ...mapped, rows: validRows }), false)
       : []
     let cursor = 0
     return mapped.rows.map(row => {
@@ -419,12 +418,12 @@ async function planRecords(app:AppDesign,context:WorkContext,previews:PreviewRow
     status: row.error ? "Held" : "Pending", reason: row.error }))
   if (!previews.some(row => !row.error)) return rows
   const createRoles = app.model.roles.filter(role => role.create)
-  const allowed = createRoles.some(role => context.roles.includes(modelRole(app.id, role.key)))
+  const allowed = createRoles.some(role => context.roles.includes(modelRole(app, role.key)))
   if (!allowed) {
     for (const row of rows) if (row.status === "Pending") { row.status = "Held"; row.reason = "Your workspace assignment does not allow creating these records." }
     return rows
   }
-  const namespace = modelNamespace(app.id)
+  const namespace = modelNamespace(app)
   const existing = destination ?? await context.read(namespace + ".Record")
   const byReference = new Map(existing.flatMap(row => typeof row.values.reference === "string"
     ? [[row.values.reference, row] as const] : []))

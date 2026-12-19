@@ -3,12 +3,11 @@ import { defaultPipeline } from "../exact/pipeline.ts"
 import { workflowConnection, workflowDiagnostics } from "../exact/flow-graph.ts"
 import { testPath } from "./studio-tests.ts"
 import { additional } from "./studio-rules.ts"
-import { namespaceOf } from "./studio-project.ts"
-import { bool, choice, directions, entry, keyFor, option, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
+import { bool, choice, directions, entry, fieldValue, keyFor, option, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 
 const kinds = [choice("text","Text"),choice("int","Whole number"),choice("bool","Yes or no"),choice("date","Date")]
 const describe = (options: {id:string;label:string}[], key: string) => options.find(o => o.id === key)?.label ?? key
-const id = (v: Values, existing?: {key:string}) => existing?.key ?? (v.key || keyFor(v.label))
+const id = (v: Values, existing?: {key:string}) => existing?.key ?? (fieldValue(v,"key") || keyFor(fieldValue(v,"label")))
 const identify = (f: Form, label: string, existing?: {label:string;key:string}) => {
   f.field("label",label,existing?.label)
   if (!existing) f.field("key","Stable key","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.")
@@ -26,7 +25,7 @@ function remove<T>(f: Form, items: T[], target: T, label: string, cleanup?: () =
   },"danger")
 }
 
-export function modelFields(f: Form, {app}: Active) {
+export function modelFields(f: Form, {app,project}: Active) {
   const {fields} = app.model
   const key = f.list("Model","Choose what each record stores and which fields someone must fill in.","Fields",[
     ...fields.map(field => entry(field.key,field.label,describe(kinds,field.kind),field.required ? "Required" : "Optional")),
@@ -38,12 +37,14 @@ export function modelFields(f: Form, {app}: Active) {
   f.select("kind","Type",kinds,target?.kind)
   f.select("required","Required",yesNo,bool(target?.required ?? true),"Dates are always required. Blank optional numbers become zero and switches default to no.")
   const sync = () => {
-    if (!app.pipeline) return
-    const saved = app.pipeline.fields
-    app.pipeline.fields = defaultPipeline(app).fields.map(map => saved.find(m => m.field === map.field) ?? map)
+    const defaults=defaultPipeline(app).fields
+    for (const page of project.apps) if (page.source===app.source && page.pipeline) {
+      const saved=page.pipeline.fields
+      page.pipeline.fields=defaults.map(map=>saved.find(m=>m.field===map.field) ?? {...map})
+    }
   }
   f.action("save",target ? "Save field" : "Add field",v => {
-    const saved = put(fields,target,{key:id(v,target),label:v.label,kind:v.kind as AppField["kind"],required:v.required === "yes"})
+    const saved = put(fields,target,{key:id(v,target),label:fieldValue(v,"label"),kind:fieldValue(v,"kind") as AppField["kind"],required:v.required === "yes"})
     sync()
     return saved
   })
@@ -85,14 +86,14 @@ export function modelWorkflow(f: Form, ctx: Active) {
     if (app.history) f.note("Each completed change is recorded with its revision, time and actor in the record history.")
     else f.select("history","Record step history",yesNo,"no","Adds a timeline for new changes. Earlier steps cannot be reconstructed.")
     f.action("save","Save starting stage",v => {
-      if (initial !== v.initial && steps.some(s => s.to === v.initial || s.from === v.initial))
+      if (initial !== fieldValue(v,"initial") && steps.some(s => s.to === fieldValue(v,"initial") || s.from === fieldValue(v,"initial")))
         throw Error("Choose a stage name that is not already in use.")
       for (const step of steps) {
-        if (step.from === initial) step.from = v.initial
-        if (step.to === initial) step.to = v.initial
+        if (step.from === initial) step.from = fieldValue(v,"initial")
+        if (step.to === initial) step.to = fieldValue(v,"initial")
       }
       if (v.history === "yes") app.history = true
-      app.model.initial = v.initial
+      app.model.initial = fieldValue(v,"initial")
       return {}
     })
     return
@@ -116,16 +117,20 @@ export function modelWorkflow(f: Form, ctx: Active) {
   f.select("independent","Require a different person",yesNo,bool(step?.independent),"The creator and the last person to change this record cannot run an independent step.")
   f.select("task","Show this step as a task",yesNo,bool(step?.task !== false),
     "Choose No to keep the action on the record without adding it to My work or Needs attention. The same duties and rules apply.")
-  f.select("after","After completion",directions,step?.after)
+  if (!ctx.objectOnly) f.select("after","After completion",directions,step ? app.destinations[app.source+"."+step.key] ?? "record" : undefined,"Applies to this app only.")
   const when = additional(f,app.model.fields,"when",step?.when)
   if (step) f.note(...app.model.rules.filter(r => r.on === key || r.on === "all").map(r => "Rule · " + r.label))
   if (!editor.assign) return f.note("Changing duties requires access management permission.")
   function prepare(v: Values): AppStep {
     const key = id(v,step)
-    delete app.destinations[namespaceOf(app) + "." + key]
+    const destination=app.source+"."+key
+    if (!ctx.objectOnly) {
+      if (fieldValue(v,"after")==="queue") app.destinations[destination]="queue"
+      else delete app.destinations[destination]
+    }
     const guards = when(v)
-    const next = {key,...(v.task === "no" ? {task:false} : {}),...(guards.length ? {when:guards} : {}),label:v.label,from:v.from,to:v.to,
-      role:v.role,independent:v.independent === "yes",after:v.after as AppStep["after"]}
+    const next = {key,...(fieldValue(v,"task") === "no" ? {task:false} : {}),...(guards.length ? {when:guards} : {}),label:fieldValue(v,"label"),from:fieldValue(v,"from"),to:fieldValue(v,"to"),
+      role:fieldValue(v,"role"),independent:fieldValue(v,"independent") === "yes"}
     put(steps,step,next)
     return next
   }
@@ -133,6 +138,8 @@ export function modelWorkflow(f: Form, ctx: Active) {
   f.action("check","Test this path",v => testPath(ctx,prepare(v)),"quiet")
   if (step) {
     f.reorder(steps,step,"Step")
-    remove(f,steps,step,"step",() => { delete app.destinations[namespaceOf(app) + "." + step.key] })
+    remove(f,steps,step,"step",() => {
+      for (const page of ctx.project.apps) if (page.source===app.source) delete page.destinations[app.source+"."+step.key]
+    })
   }
 }

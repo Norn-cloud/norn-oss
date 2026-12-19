@@ -1,16 +1,15 @@
 import type { PageBlock } from "../exact/blueprint.ts"
 import { checkBlocks } from "../exact/record-blocks.ts"
-import { choice, entry, keyFor, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, keyFor, type Active, type Form, type Values } from "./studio-form.ts"
 
 const kinds = [choice("instruction","Instruction"),choice("field","Selected record field"),
   choice("total","Total whole number field"),choice("count","Record count"),choice("list","Field values")]
-const yes = [choice("yes","Yes"),choice("no","No")]
 const stages = ({app}: Active) => [...new Set(["",app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])]
   .map(stage => choice(stage,stage || "All stages"))
 const controls = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/
 
 function saveKey(values: Values, before?: PageBlock) {
-  return before?.key ?? (values.key || keyFor(values.label))
+  return before?.key ?? (fieldValue(values,"key") || keyFor(fieldValue(values,"label")))
 }
 
 export function blocks(f: Form, ctx: Active) {
@@ -36,10 +35,10 @@ export function blocks(f: Form, ctx: Active) {
   f.field("text","Instruction text",block?.text ?? (quickKind === "instruction" ? "A concise instruction for this team." : ""),[],"Used by the Instruction block.")
   f.action("save",block ? "Save block" : "Add block",values => {
     const next: PageBlock = {
-      key:saveKey(values,block),label:values.label,kind:values.kind as PageBlock["kind"],
-      field:values.kind === "instruction" ? "" : values.field ?? "",
-      stage:values.kind === "instruction" || values.kind === "field" ? "" : values.stage ?? "",
-      text:values.kind === "instruction" ? values.text ?? "" : "",
+      key:saveKey(values,block),label:fieldValue(values,"label"),kind:fieldValue(values,"kind") as PageBlock["kind"],
+      field:fieldValue(values,"kind") === "instruction" ? "" : fieldValue(values,"field"),
+      stage:fieldValue(values,"kind") === "instruction" || fieldValue(values,"kind") === "field" ? "" : fieldValue(values,"stage"),
+      text:fieldValue(values,"kind") === "instruction" ? fieldValue(values,"text") : "",
     }
     if (!next.label.trim() || next.label.length > 80 || controls.test(next.label) ||
         next.text.length > 240 || controls.test(next.text)) throw Error("Use a short label and text without control characters.")

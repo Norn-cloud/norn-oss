@@ -1,13 +1,14 @@
 import type { AppStep, DecisionCase, ScenarioAction } from "../exact/blueprint.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
-import { effectiveAssignments, namespaceOf, safeName } from "./studio-project.ts"
+import { objectGrants } from "./studio-permissions.ts"
+import { safeName } from "./studio-project.ts"
 import { explainDecision, sampleScenario, runScenario } from "./studio-scenario.ts"
-import { choice, entry, names, option, type Active, type Form } from "./studio-form.ts"
+import { choice, entry, fieldValue, names, option, type Active, type Form } from "./studio-form.ts"
 
 function participants({app,project,people}: Active) {
-  const effective = effectiveAssignments(project)
+  const effective = objectGrants(project)
   return people.map(person => ({
-    id:person.id,name:person.name,roles:effective.filter(g => g.app === app.id && g.user === person.id).map(g => g.role),
+    id:person.id,name:person.name,roles:effective.filter(g => g.source === app.source && g.user === person.id).map(g => g.role),
   }))
 }
 
@@ -85,7 +86,7 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
     })
     f.action("open","Open in decision table",()=>({readOnly:true,section:"decisions",item:key,message:""}),"quiet")
     f.action("rename","Rename",v=>{
-      test.label=safeName(v.label,"test name",96)
+      test.label=safeName(fieldValue(v,"label"),"test name",96)
       return {message:"Updated the test name."}
     },"quiet")
     f.action("remove","Remove test",()=>{
@@ -109,7 +110,7 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
       f.note("Generate a starting sequence from the workflow, or add steps individually. Assign people before generating a sequence.")
       f.select("target","Test through",[choice("","Default path"),...app.model.steps.map(option)])
       f.action("generate","Generate scenario",v => {
-        const step = app.model.steps.find(step => step.key === v.target)
+        const step = app.model.steps.find(step => step.key === fieldValue(v,"target"))
         app.scenario = sampleScenario(app,peopleWithDuties,step)
         return {item:"@",message:"Test steps added. Review the inputs or run the scenario."}
       })
@@ -119,7 +120,7 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
   const index = key.startsWith("+") ? -1 : Number(key)
   const before = cases[index]
   const action = before?.action ?? key.slice(1)
-  const code = (key: string) => namespaceOf(app) + "." + key
+  const code = (key: string) => app.source + "." + key
   const outcomes = [
     choice("ok","Allowed"),choice("denied","Permission denied"),
     ...app.model.rules.filter(r => r.on === "all" || r.on === action).map(r => choice(code(r.key),r.label)),
@@ -137,7 +138,7 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
   }
   f.action("save",before ? "Save test step" : "Add test step",v => {
     const values = Object.fromEntries(Object.entries(v).filter(([k]) => k.startsWith("in_")).map(([k,value]) => [k.slice(3),value]))
-    const next: ScenarioAction = {action,user:v.user,expect:v.expect,values}
+    const next: ScenarioAction = {action,user:fieldValue(v,"user"),expect:fieldValue(v,"expect"),values}
     if (before) cases[index] = next
     else cases.push(next)
     if (cases.length > 64) throw Error("Use up to 64 test steps.")

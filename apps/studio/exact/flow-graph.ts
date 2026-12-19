@@ -34,7 +34,7 @@ const cardHeight = (title:string,detail:string,context:string,width:number) => {
 }
 export function workflowConnection(item: string, stages: string[]) {
   const match = /^connect\/([a-z][a-z0-9_]{0,23})\/([a-z][a-z0-9_]{0,23})$/.exec(item)
-  if (!match || match[1] === match[2] || !stages.includes(match[1]) || !stages.includes(match[2])) return undefined
+  if (!match?.[1] || !match[2] || match[1] === match[2] || !stages.includes(match[1]) || !stages.includes(match[2])) return undefined
   return { from:match[1], to:match[2] }
 }
 const arrow = (tip: {x:number;y:number},direction: {x:number;y:number}) => {
@@ -94,7 +94,7 @@ function workflow(app: AppDesign,item: string,editable: boolean): FlowGraph {
     const ideal = Math.max(36,Math.round((sourceCenter+targetCenter)/2 + (n-(branches-1)/2)*56))
     const persisted = app.model.rules.filter(rule => rule.on === step.key).map(rule => rule.label).join(" · ")
     const conditionsText = conditions(step.when,app)
-    const context = [roles.get(step.role) ?? step.role,step.task === false ? "On record only" : "",step.independent ? "Independent review" : "",step.after === "queue" ? "Queue next work" : "Return to record",conditionsText || persisted].filter(Boolean).join(" · ")
+    const context = [roles.get(step.role) ?? step.role,step.task === false ? "On record only" : "",step.independent ? "Independent review" : "",app.destinations[app.source+"."+step.key] === "queue" ? "Queue next work" : "Return to record",conditionsText || persisted].filter(Boolean).join(" · ")
     const detail = `${step.from} → ${step.to}`
     const height = cardHeight(step.label,detail,context,304)
     const candidates = Array.from({length:steps.length*5+12},(_,slot)=>[Math.max(36,ideal-slot*18),Math.max(36,ideal+slot*18)]).flat().sort((a,b)=>Math.abs(a-ideal)-Math.abs(b-ideal))

@@ -53,15 +53,16 @@ function matches(view:RecordView, fields:AppField[], row:CellRow) {
 }
 
 export function sourceSelection(source:AppDesign, feed:RecordFeed, list:WorkList, existing?:CellRow[]) {
-  if (source.kind !== "records" || source.id !== feed.app || feed.view && !source.views?.some(v => v.key === feed.view))
-    throw Error("Missing record source")
+  const view=feed.view ? source.views?.find(v=>v.key===feed.view) : undefined
+  if (source.kind !== "records" || source.id !== feed.app || (feed.view && !view)) throw Error("Missing record source")
   if (!list.records || list.records.some(row => row.revealable?.length || row.id !== row.values.reference ||
       !Object.hasOwn(row.values,"stage") || source.model.fields.some(field => !Object.hasOwn(row.values,field.key))))
     throw Error("Incomplete record source")
-  const filter = "view:" + feed.view
-  const selected = new Set(list.rows.filter(row => !feed.view || Object.hasOwn(row.contributions,filter)).map(row => row.id))
-  const rows = list.records.filter(row => selected.has(row.id))
-  if (selected.size !== rows.length) throw Error("Incomplete record selection")
+  const visible = new Set(list.rows.map(row=>row.id))
+  const candidates=list.records.filter(row=>visible.has(row.id))
+  if (visible.size!==candidates.length || new Set(candidates.map(row=>row.id)).size!==visible.size)
+    throw Error("Incomplete record selection")
+  const rows=view ? candidates.filter(row=>matches(view,source.model.fields,row)) : candidates
   if (!existing) return rows
   if (!feed.inbox || !feed.view || existing.some(row => row.id !== row.values.reference)) throw Error("Unavailable handoff")
   const known = new Set(existing.map(row => row.id))

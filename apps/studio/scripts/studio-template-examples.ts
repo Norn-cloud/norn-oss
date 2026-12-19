@@ -76,10 +76,6 @@ function openInput(app: AppDesign, amountMinor: number): Record<string,string|nu
   return app.kind === "receivables" ? { order_ref:"ORDER-EXAMPLE",customer:"Example buyer",account_ref:"ACCOUNT-EXAMPLE",currency:"USD",amount_minor:amountMinor } : {}
 }
 
-function amountInput(action: AmountAction, value: number, kind: AppDesign["kind"]) {
-  return { [action.input]: kind === "cash-count" ? major(value) : value }
-}
-
 function examples(app: AppDesign, action: AmountAction, value: number, expected: NativeStep["expect"]) {
   const steps: NativeStep[] = []
   const collector = { user:"example-collector", roles:["collector"] }

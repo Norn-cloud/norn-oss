@@ -1,8 +1,9 @@
+import { dutyOf, projectOf, projectionOf } from "./studio-ontology.ts"
 import assert from "node:assert/strict"
 import type { AppDesign, Blueprint, RecordFeed } from "../exact/blueprint.ts"
 import type { StudioPanel } from "../exact/studio-view.ts"
 import { feedColumns } from "../exact/pipeline.ts"
-import { blank, makeDesign } from "./studio-project.ts"
+import { makeDesign } from "./studio-project.ts"
 import { feeds, checkFeeds } from "./studio-feeds.ts"
 import { form } from "./studio-form.ts"
 
@@ -26,11 +27,11 @@ function makeProject() {
     {column:"Client region",field:"age",transform:"copy"},
     {column:"case id",field:"reference",transform:"copy"},
   ]
-  const project:Blueprint={apps:[source,target],assignments:[
-    {app:"accounts",user:"sam",role:"editor"},
-    {app:"cases",user:"sam",role:"editor"},
-    {app:"accounts",user:"kim",role:"editor"},
-  ],groups:[]}
+  const project:Blueprint=projectOf([source,target],[
+    {user:"sam",duty:dutyOf(source,"editor")},
+    {user:"sam",duty:dutyOf(target,"editor")},
+    {user:"kim",duty:dutyOf(source,"editor")},
+  ])
   return {source,target,project}
 }
 function validFeed(source:AppDesign):RecordFeed {
@@ -38,8 +39,10 @@ function validFeed(source:AppDesign):RecordFeed {
 }
 
 const {source,target,project}=makeProject()
+const sync=()=>{ project.apps[1]=projectionOf(target) }
 target.feed=validFeed(source)
 assert.deepEqual(feedColumns(target),["Client name","Client region"],"source columns follow non-constant target mapping order and omit its key")
+sync()
 checkFeeds(project)
 
 const rejects=(feed:unknown,pattern:RegExp)=>assert.throws(()=>checkFeeds({...project,apps:[source,{...target,feed:feed as RecordFeed}]}),pattern)
@@ -55,11 +58,11 @@ rejects({...validFeed(source),columns:[{column:"Client name",field:"name"}]},/ma
 rejects({...validFeed(source),columns:[{column:"Client name",field:"name"},{column:"Client name",field:"region"}]},/distinct target source column/)
 rejects({...validFeed(source),columns:[{column:"Client name",field:"reference"},{column:"Client region",field:"made_up"}]},/existing source field/)
 rejects({...validFeed(source),columns:[{column:"Client name",field:"name"},{column:"Unknown",field:"region"}]},/distinct target source column/)
-assert.throws(()=>checkFeeds({...project,apps:[source,{...target,kind:"cash-count",feed:validFeed(source)}]}),/record app with a data pipeline/)
+assert.throws(()=>checkFeeds({...project,objects:[project.objects[0]!,{...project.objects[1]!,kind:"cash-count"}],apps:[source,{...target,feed:validFeed(source)}]}),/record app with a data pipeline/)
 const noPipeline={...target,pipeline:null,feed:validFeed(source)} as unknown as AppDesign
 assert.throws(()=>checkFeeds({...project,apps:[source,noPipeline]}),/record app with a data pipeline/)
 const other=makeDesign("receivables","Receivables","Finance","")
-assert.throws(()=>checkFeeds({...project,apps:[other,target]}),/existing record app/)
+assert.throws(()=>checkFeeds(projectOf([other,target])),/existing record app/)
 const noFeed={...target}
 delete noFeed.feed
 assert.doesNotThrow(()=>checkFeeds({...project,apps:[source,noFeed]}))
@@ -112,5 +115,5 @@ assert(brokenPanel.notes.some(note=>note.includes("Map required target fields in
 await assert.rejects(brokenForm.submit({command:"save",digest:"",values:brokenPanel.fields.map(field=>({view:"open_only",column0:"name",column1:"region"}[field.key]??field.value))}),/Map required target fields in Data first/)
 
 const template=makeDesign("cash-count","Cash count","Finance","")
-assert.throws(()=>checkFeeds({apps:[template,{...target,feed:{...validFeed(source),app:template.id}}],assignments:[],groups:[]}),/existing record app/)
+assert.throws(()=>checkFeeds(projectOf([template,{...target,feed:{...validFeed(source),app:template.id}}])),/existing record app/)
 process.stdout.write("Studio record feed checks passed for typed source references, view and field validation, source-key handling, audience visibility and editor controls.\n")

@@ -83,10 +83,10 @@ function ghostBlock(app:AppDesign,item:string,configured:PageBlock[]):PageBlock 
 }
 
 function minimalDesign(layout:LayoutPreview,blocks:PageBlock[]):AppDesign {
-  const steps:AppStep[] = layout.steps.map(step => ({key:step.id,label:step.label,from:step.from,to:step.to,role:"",independent:false,after:"record",
+  const steps:AppStep[] = layout.steps.map(step => ({key:step.id,label:step.label,from:step.from,to:step.to,role:"",independent:false,
     ...(step.when.length ? {when:step.when as Comparison[]} : {})}))
   const fields:AppField[] = layout.fields.map(field => ({key:field.id,label:field.label,kind:field.kind as AppField["kind"],required:field.required}))
-  return {id:"layout-preview",title:layout.title,space:"sample",accent:"indigo",size:3,kind:"records",model:{fields,roles:[],rules:[],initial:layout.initial,steps},pipeline:null,destinations:{},blocks}
+  return {id:"layout-preview",source:"sample",name:layout.title,bindings:{},title:layout.title,space:"sample",accent:"indigo",size:3,kind:"records",model:{fields,roles:[],rules:[],initial:layout.initial,steps},pipeline:null,destinations:{},blocks}
 }
 
 function rawRows(layout:LayoutPreview):BlockRow[] {
@@ -113,7 +113,7 @@ function queueRows(rows:BlockRow[],app:AppDesign) {
 export function layoutPreview(app:AppDesign,item:string):LayoutPreview {
   const rows=previewRows(app),configured=app.blocks ?? [],ghost=ghostBlock(app,item,configured)
   const fields:LayoutField[]=app.model.fields.map(field => ({id:field.key,label:field.label,kind:field.kind,required:field.required}))
-  const steps:LayoutStep[]=app.model.steps.map(step => ({id:step.key,target:modelNamespace(app.id)+"."+step.key,label:step.label,from:step.from,to:step.to,
+  const steps:LayoutStep[]=app.model.steps.map(step => ({id:step.key,target:modelNamespace(app)+"."+step.key,label:step.label,from:step.from,to:step.to,
     when:(step.when ?? []).map(condition => ({field:condition.field,operator:condition.operator,value:condition.value}))}))
   const definitions=[...configured,...(ghost ? [ghost] : [])]
   const baseLayout={...previewIdentity(app),initial:app.model.initial,fields,steps,rows:[],blocks:[],quickAdds:[],selected:item,ghost:"",subtitle:""}

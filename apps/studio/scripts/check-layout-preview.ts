@@ -1,3 +1,4 @@
+import { projectOf } from "./studio-ontology.ts"
 import assert from "node:assert/strict"
 import type { AppDesign } from "../exact/blueprint.ts"
 import { starterModel } from "./model-source.ts"
@@ -6,7 +7,7 @@ import { form } from "./studio-form.ts"
 import { blocks } from "./studio-blocks.ts"
 import type { StudioPanel } from "../exact/studio-view.ts"
 
-const app:AppDesign = {id:"layout-check",title:"Time off",space:"People",accent:"indigo",size:12,kind:"records",model:starterModel(),pipeline:null,destinations:{},
+const app:AppDesign = {id:"layout-check",source:"company_time_off",name:"Time off",bindings:{editor:"company_time_off_editor",reviewer:"company_time_off_reviewer"},title:"Time off",space:"People",accent:"indigo",size:12,kind:"records",model:starterModel(),pipeline:null,destinations:{},
   titleField:"name",summaryField:"amount",blocks:[
     {key:"guide",kind:"instruction",label:"Before you begin",field:"",stage:"",text:"Check your dates."},
     {key:"requests",kind:"count",label:"Requests",field:"",stage:"draft",text:""},
@@ -20,7 +21,7 @@ app.model.rules.push({key:"valid_days",label:"Use 1 to 30 days",on:"all",field:"
 const ordered=studioLayout(layoutPreview({...app,blocks:[]},""),[],"sample-002")
 assert.deepEqual(ordered.highlights.map(item=>[item.label,item.value]),[["Days","2"],["Stage","Pending"]])
 assert.deepEqual(ordered.progress.map(phase=>phase.state),["done","current","upcoming"])
-assert.equal(ordered.actions[0]?.target,"app_layout_check.approve")
+assert.equal(ordered.actions[0]?.target,"company_time_off.approve")
 const lowerBound=structuredClone(app)
 lowerBound.model.rules[0]!.conditions=[]
 assert.deepEqual(layoutPreview(lowerBound,"").rows.map(row=>row.amount),["1","2","3"])
@@ -83,7 +84,7 @@ assert(liveGhost.blocks.some(block => block.id === "+list" && block.label === "N
 const blankGhost = studioLayout(layoutPreview(app,"+"),edits({label:"",kind:"field",field:"name",stage:"",text:""}),"")
 assert(blankGhost.blocks.some(block => block.id === "+" && block.label === "Untitled block"))
 const panel = (item:string):StudioPanel => ({app:app.id,section:"blocks",item,stamp:"",release:"",state:"",stale:false,saved:true,apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",matrices:[],graphs:[],layouts:[],terms:[],vocabulary:[],fields:[],controls:[],notes:[],review:"",testing:""})
-const context = {dir:"",project:{apps:[app],assignments:[],groups:[]},people:[],editor:{id:"author",publish:true,assign:true},app}
+const context = {dir:"",project:projectOf([app]),people:[],editor:{id:"author",publish:true,assign:true},app}
 const currentPanel = panel("")
 blocks(form(currentPanel),context)
 assert.equal(currentPanel.item,"guide")

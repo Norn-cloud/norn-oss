@@ -1,5 +1,6 @@
-import type { AppDesign, Assignment, Blueprint, Group } from "../exact/blueprint.ts"
-import { effectiveAssignments, rolesOf } from "./studio-project.ts"
+import type { Assignment, Blueprint, Group } from "../exact/blueprint.ts"
+import { companyGrants } from "./studio-ontology.ts"
+import { objectActions, objectGrants, objectPolicy } from "./studio-permissions.ts"
 
 export type RebaseResult = { project: Blueprint; conflicts: string[]; changes: string[] }
 
@@ -60,8 +61,7 @@ function mergeValue(base: unknown, live: unknown, draft: unknown, path: string, 
       const identity = typeof sample.key === "string" ? (item:Record<string,unknown>)=>String(item.key)
         : typeof sample.column === "string" && typeof sample.field === "string" ? (item:Record<string,unknown>)=>String(item.field)
           : typeof sample.action === "string" && typeof sample.user === "string" ? (item:Record<string,unknown>)=>canonical([item.action,item.user])
-            : typeof sample.app === "string" && typeof sample.role === "string" ? (item:Record<string,unknown>)=>canonical([item.app,item.role])
-              : null
+            : typeof sample.id === "string" ? (item:Record<string,unknown>)=>String(item.id) : null
       if (identity) return mergeKeyed(base as Record<string,unknown>[],live as Record<string,unknown>[],draft as Record<string,unknown>[],identity,path,ctx)
     }
     conflict(ctx,path)
@@ -148,49 +148,32 @@ function mergeKeyed<T>(base: T[], live: T[], draft: T[], keyOf: (value:T)=>strin
   return order.map(key => merged.get(key)!)
 }
 
-function mergeApps(base: AppDesign[], live: AppDesign[], draft: AppDesign[], ctx: Context) {
-  return mergeKeyed(base,live,draft,item => item.id,"apps",ctx)
-}
-
 function grantsByPerson(assignments: Assignment[]) {
   const result = new Map<string,string[]>()
-  for (const grant of assignments) {
-    const key = JSON.stringify([grant.app,grant.user])
-    result.set(key,[...(result.get(key) ?? []),grant.role].sort())
-  }
+  for (const grant of assignments) result.set(grant.user,[...(result.get(grant.user) ?? []),grant.duty].sort())
   return result
 }
 function mergeAssignments(base: Assignment[],live: Assignment[],draft: Assignment[],ctx:Context):Assignment[] {
-  const b=grantsByPerson(base), l=grantsByPerson(live), d=grantsByPerson(draft)
   if (equal(base,draft) || equal(live,draft)) return clone(live)
   if (equal(base,live)) return clone(draft)
+  const b=grantsByPerson(base), l=grantsByPerson(live), d=grantsByPerson(draft)
   const merged: Assignment[]=[]
-  for (const key of new Set([...b.keys(),...l.keys(),...d.keys()])) {
-    const br=b.get(key) ?? [], lr=l.get(key) ?? [], dr=d.get(key) ?? []
-    let roles:string[]
-    if (equal(lr,br)) roles=dr
-    else if (equal(dr,br) || equal(lr,dr)) roles=lr
-    else {
-      const [app,user]=JSON.parse(key) as [string,string]
-      conflict(ctx,`access.${app}.${user}`,"changed differently. Published access is kept")
-      roles=lr
-    }
-    const [app,user]=JSON.parse(key) as [string,string]
-    for (const role of roles) merged.push({app,user,role})
+  for (const user of new Set([...b.keys(),...l.keys(),...d.keys()])) {
+    const before=b.get(user) ?? [], current=l.get(user) ?? [], proposal=d.get(user) ?? []
+    if (!equal(current,before) && !equal(proposal,before) && !equal(current,proposal))
+      conflict(ctx,`access.${user}`,"changed differently. Published access is kept")
+    for (const duty of equal(current,before) ? proposal : current) merged.push({user,duty})
   }
   return merged
 }
 
 function mergeGroup(base:Group,live:Group,draft:Group,ctx:Context):Group {
   const result=mergeValue(base,live,draft,`groups.${base.key}`,ctx) as Group
-  const appIds=new Set([...base.duties,...live.duties,...draft.duties].map(duty=>duty.app))
-  for (const app of appIds) {
-    const select=(group:Group)=>group.duties.filter(duty=>duty.app===app).sort((a,b)=>a.role < b.role ? -1 : a.role > b.role ? 1 : 0)
-    const b=select(base),l=select(live),d=select(draft)
-    if (!equal(l,b) && !equal(d,b) && !equal(l,d)) {
-      conflict(ctx,`groups.${base.key}.${app} duties`,"changed differently. Published duties are kept")
-      result.duties=[...result.duties.filter(duty=>duty.app!==app),...clone(l)]
-    }
+  const sorted=(group:Group)=>[...group.duties].sort()
+  const b=sorted(base),l=sorted(live),d=sorted(draft)
+  if (!equal(l,b) && !equal(d,b) && !equal(l,d)) {
+    conflict(ctx,`groups.${base.key} duties`,"changed differently. Published duties are kept")
+    result.duties=clone(live.duties)
   }
   return result
 }
@@ -202,31 +185,58 @@ function mergeGroups(base:Group[],live:Group[],draft:Group[],ctx:Context) {
   })
 }
 
+function permissions(project:Blueprint) {
+  const result=new Map<string,{path:string;policy?:string}>()
+  const policies=new Map(project.objects.map(object=>[object.source,canonical(objectPolicy(object))]))
+  const actions=new Map(project.objects.map(object=>[object.source,objectActions(object)]))
+  for (const {user,duty} of companyGrants(project)) result.set(canonical([user,duty]),{path:`access.${user}.${duty}`})
+  for (const {source,user,role,duty} of objectGrants(project)) {
+    const permission={path:`access.${source}.${user}.${role}`,policy:policies.get(source)!}
+    result.set(canonical([user,source,role,duty]),permission)
+    for (const action of actions.get(source) ?? []) if (action.roles.includes(duty))
+      result.set(canonical([user,source,role,duty,action.id]),permission)
+  }
+  return result
+}
+
 export function rebaseDraft(base:Blueprint,live:Blueprint,draft:Blueprint):RebaseResult {
   const ctx:Context={conflicts:[],changes:[]}
-  const apps=mergeApps(base.apps,live.apps,draft.apps,ctx)
+  const objects=mergeKeyed(base.objects,live.objects,draft.objects,item=>item.source,"objects",ctx)
+  const duties=mergeKeyed(base.duties,live.duties,draft.duties,item=>item.id,"duties",ctx)
+  const apps=mergeKeyed(base.apps,live.apps,draft.apps,item=>item.id,"apps",ctx)
   const assignments=mergeAssignments(base.assignments,live.assignments,draft.assignments,ctx)
   const groups=mergeGroups(base.groups??[],live.groups??[],draft.groups??[],ctx)
-  const project:Blueprint={apps,assignments,groups}
-  const known = new Set([...effectiveAssignments(live),...effectiveAssignments(draft)].map(canonical))
-  const prior = new Set(effectiveAssignments(base).map(canonical))
-  const published = new Set(effectiveAssignments(live).map(canonical))
-  for (const grant of effectiveAssignments(project)) {
-    const key = canonical(grant)
-    if (!known.has(key) || (prior.has(key) && !published.has(key)))
-      conflict(ctx,`access.${grant.app}.${grant.user}.${grant.role}`,"would create or restore access by combining separate changes")
+  const project:Blueprint={objects,duties,apps,assignments,groups}
+  const validDuties=new Set(duties.map(item=>item.id))
+  const checkGrant=(duty:string,path:string)=>{
+    if (!validDuties.has(duty)) conflict(ctx,path,"refers to a duty that no longer exists")
   }
-  const validApps=new Map(apps.map(app=>[app.id,app]))
-  const checkGrant=(appId:string,role:string,path:string)=>{
-    const app=validApps.get(appId)
-    const exists=app && rolesOf(app).some(item=>item.key===role)
-    if (!exists) conflict(ctx,path,"refers to an app or duty that no longer exists")
+  for (const grant of assignments) checkGrant(grant.duty,`access.${grant.user}.${grant.duty}`)
+  for (const group of groups) for (const duty of group.duties) checkGrant(duty,`groups.${group.key}.${duty}`)
+  for (const object of objects) for (const duty of Object.values(object.bindings))
+    checkGrant(duty,`objects.${object.source}.${duty}`)
+  for (const app of apps) if (!objects.some(object=>object.source===app.source))
+    conflict(ctx,`apps.${app.id}`,"refers to an object that no longer exists")
+  if (!ctx.conflicts.length) {
+    try {
+      const prior=permissions(base), published=permissions(live), proposed=permissions(draft)
+      for (const [key,{path,policy}] of permissions(project)) {
+        const exists=published.has(key)
+        if (!exists && (!proposed.has(key) || prior.has(key)))
+          conflict(ctx,path,"would create or restore access by combining separate changes")
+        else if (policy && !prior.has(key) && policy!==published.get(key)?.policy && policy!==proposed.get(key)?.policy)
+          conflict(ctx,path,"would combine a new grant with a separate policy change")
+      }
+    } catch (error) {
+      conflict(ctx,"access",error instanceof Error ? error.message : "cannot combine these changes safely")
+    }
   }
-  for (const grant of assignments) checkGrant(grant.app,grant.role,`access.${grant.app}.${grant.user}.${grant.role}`)
-  for (const group of groups) for (const duty of group.duties) checkGrant(duty.app,duty.role,`groups.${group.key}.${duty.app}.${duty.role}`)
-  for (const app of new Set([...base.apps,...live.apps,...draft.apps].map(item=>item.id)))
-    if (!equal(base.apps.find(item=>item.id===app),project.apps.find(item=>item.id===app))) changed(ctx,`app ${app}`,base.apps.find(item=>item.id===app),project.apps.find(item=>item.id===app))
-  if (!equal(base.assignments,assignments)) changed(ctx,"direct access",base.assignments,assignments)
-  if (!equal(base.groups??[],groups)) changed(ctx,"workspace groups",base.groups??[],groups)
+  for (const source of new Set([...base.objects,...objects].map(item=>item.source)))
+    changed(ctx,`object ${source}`,base.objects.find(item=>item.source===source),objects.find(item=>item.source===source))
+  for (const app of new Set([...base.apps,...apps].map(item=>item.id)))
+    changed(ctx,`app ${app}`,base.apps.find(item=>item.id===app),apps.find(item=>item.id===app))
+  changed(ctx,"company duties",base.duties,duties)
+  changed(ctx,"direct access",base.assignments,assignments)
+  changed(ctx,"workspace groups",base.groups??[],groups)
   return {project,conflicts:ctx.conflicts,changes:[...new Set(ctx.changes)]}
 }

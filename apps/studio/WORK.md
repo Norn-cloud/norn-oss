@@ -36,6 +36,17 @@ In **My work**, select a task to review the record beside the queue. Open its ap
 
 **Overview** shows the recorded values and any applicable steps. **Evidence** appears for records with supporting readings. **History** shows recorded events. Opening a record does not confirm an action or reveal protected amounts.
 
+## Decide what the app should show
+
+| Goal | Start in Studio |
+| --- | --- |
+| Define something the company tracks, even before anyone needs a screen | Choose **Apps → New company object**, give it a stable key and select **Edit company object**. |
+| Show the same records in a second app | Choose the existing object under **Apps** and give the new app its own address and space. |
+| Give a team another entry point with a starting view and selected page blocks | Open **Shared pages** in the existing app. |
+| Start a separate process with its own records and history | Use **Record app** with a new object key, or import a design into a new object. |
+
+For example, both **Time off** in People and **Leave decisions** in Approvals can use one **Leave request** object. Change the Days field, an approval rule or a permission binding once and both apps use the new definition on publication. Each app keeps its own layout, mappings and action destinations. An approval from either app updates the same record and history. A manager can remove both apps without deleting the object or changing anyone’s authority.
+
 ## Set up a record app
 
 Open **Apps → Record app**. Choose a name and a space, then label the first required text field. The preview shows what a person will enter and which duties each step uses. **Independent approval** starts with an Editor and a Reviewer. **Records only** starts with an Editor and an Active stage. A directory such as **Suppliers** can use **Supplier** as the first field. Editing a directory entry leaves it out of **My work**. You can add workflow steps later.
@@ -47,7 +58,7 @@ The Page preview uses generated records. Select an action in the preview to set 
 1. Choose **Alex** and **New company**. Open **Apps**, select **Record app**, name it **Leave requests**, set the space to **People** and keep **Independent approval**. Select **Create app**. The draft belongs to Alex. Choose a queue title and summary, an icon, a color and a page size. Choose where to land after each action.
 2. Open **Model and rules** and add a required **Days** field of type **Whole number**. The first field is **Name**. Choose **Rules** and add a rule on every change. Require **Days** to be at least 1, add a second condition for **Days** at most 30 and choose **and**. Use **Choose between 1 and 30 days** as the refusal message. Choose **Test examples** and inspect the accepted and refused cases, then save.
 3. In **Workflow**, open **Approve** and set **Require a different person** to **No** in this private draft. Under **Rules**, add **Exclude creator** on **Approve**. Enter **Ask someone else to approve this leave request**, choose **Test separation**, then save. This narrows the original check on both creator and last editor to the creator alone. Keep the original check if both people must sit out the decision. In **Vocabulary**, supply the company’s terms. Use **EN**, **FR**, **ES** or **AR** to read the same rule. Select a phrase or edit its matching form field. The stored rule uses stable keys.
-4. In **People and duties**, assign Sam the Editor duty. Give Sam and Kim the Reviewer duty. Add a Senior reviewer duty with no create or edit rights. Make a group called **People leads**, add Kim and grant it the Senior reviewer duty for this app. The effective access view includes both direct and group grants.
+4. In **People and duties**, assign Sam the Editor duty. Give Sam and Kim the Reviewer duty. Add a Senior reviewer duty with no create or edit rights. Make a group called **People leads**, add Kim and grant it the Senior reviewer duty. The effective access view includes both direct and group grants.
 5. On **Approve**, choose **Only when** and require **Days** at most 10. Add **Approve extended leave** from `pending` to `approved`, assign Senior reviewer, require a different person and set **Days** above 10. Choose **Connect stages**, select `pending` and then `draft`, name the new step **Request changes**, assign Reviewer and require a different person. The highlighted route is a preview until you choose **Add step**. Try **Test this path** on each approval route. Under **Scenarios**, generate a sequence, change a person or expected outcome, and run it.
 6. In **Page blocks**, add a total of Days in `approved`, a count of records in `pending` and a Days field on the selected record. Under **Saved views**, add a queue filtered to Days above 10. These filters operate within the records a person may read.
 7. In **Data**, map the `name` column to Name and change its case to uppercase. Keep `reference` as the stable key. Paste the following invented data into **Test mapping**, preview the rows, then run **Run test import** as Sam. Two rows should be accepted. A malformed number and a zero-day request should be held. Save the input only if it can remain in draft and release history.
@@ -96,25 +107,29 @@ In **Leave requests**, choose **Apps → Shared pages**. Create **Extended leave
 
 In Work, submit a 14-day request as Sam. As Kim, open **Approvals → Extended leave review** and approve it. Refresh Sam’s original request to see the same revision, action and history. **My work** lists a task once regardless of how many pages show the record.
 
-The extra page uses the source app’s definitions and actions. Its audience only controls who receives that page. It grants no read or write permission. A starting view is a filter that someone can clear. To restrict an action, change the duty or the rule on the source.
+The extra page uses the same company object and actions. Its audience only controls who receives that page. It grants no read or write permission. A starting view is a filter that someone can clear. To restrict an action, change the duty binding or rule on the company object.
 
-## Change who can work in an app
+## Change who can work with an object
+
+Open **People and duties → Duties**. The object defines what each permission allows. Bind it to a new company duty or choose an existing one. Check the duty ID, people and affected objects. Two duties named Reviewer can have different IDs. If you bind one duty to review both purchases and leave, everyone holding it receives both permissions. Independent review rules still apply. Removing one binding leaves the company duty and its assignments intact.
 
 Open **People and duties → People**. Select a person from the action matrix to inspect the source of their access. Select an action heading to see which rules still apply. In the assignment sentence, choose the person and duty or edit the corresponding fields below. A list of names replaces the single person. Use identity IDs if names repeat.
 
 Use **Assign duties** for several changes. Choose cells to grant and revoke direct duties. Search by name, identity or group. A locked cell shows where a duty comes from. Edit its group under **Groups**. Choose **Review changes** to see gains and losses before changing your draft. **Save duties** updates the draft, then a release makes the change effective. An open Work tab needs to reload its workspace after publication.
 
-## Start an independent app from a design
+## Reuse an app
 
-Choose **Apps → Reuse app**. Choose **Duplicate app** for another record app in this workspace, or **Export design** and **Save app file** to reuse a design elsewhere. Read the file before sharing it. Labels, conditions, descriptions and mapping constants may contain private information.
+Choose **Apps → Reuse app → Duplicate app** to copy the page, views and mappings. The two apps use the same company object, records, rules, workflow and duties. Editing a page affects that app alone. Studio leaves saved tests, sample inputs, shared pages and source connections on the original app.
 
-In a destination workspace, choose **Reuse app → Import design**. Choose a UTF-8 Studio file of up to 128 KB or paste the JSON. Choose a new name, address and space. Run **Check design**, then **Import app**. A finance template uses its original address, `receivables` or `cash-count`, and appears at most once in a workspace.
+To start an independent object, choose **Export design** and **Save app file**. Read the file before sharing it. Labels, conditions, descriptions and mapping constants may contain private information.
 
-The draft includes the model, duties, rules, workflow, page layout, views, vocabulary and mappings. It omits records, people, grants, test inputs, scenarios, saved tests, shared pages and record source connections. Assign duties, test the draft and review a release before use. A new record app gets its own namespace. A reference such as `T-1` can exist in two apps independently.
+In a destination workspace, choose **Reuse app → Import design**. Choose a UTF-8 Studio file of up to 128 KB or paste the JSON. Choose a new name, address and space. Run **Check design**, then **Import app**. A finance template installs its object once using the original address, `receivables` or `cash-count`. Select that object to add another app.
+
+The design includes field definitions, permissions, rules, workflow, page layout, views, vocabulary and mappings. Studio gives imported record designs fresh object and duty IDs. Records, assigned people, groups, test inputs, saved tests, shared pages and record source connections stay in the original workspace. Assign the new duties or bind existing ones explicitly. Test the draft and review a release before use. A reference such as `T-1` can exist independently on two different objects.
 
 ## Import a saved queue into a separate app
 
-Use a shared page if two teams work on the same record. To start a new process with a separate draft and its own history, duplicate **Leave requests** as **Study leave**, give Sam Editor and give Kim the review duties. Then follow these steps.
+Choose the same object for both apps if two teams work on the same record. To start a new process with a separate draft and its own history, duplicate **Leave requests** as **Study leave**, give Sam Editor and give Kim the review duties. Then follow these steps.
 
 1. Open **Study leave → Data → Record source** in Studio. Choose **Leave requests** and select **Extended leave**. Map the source fields Name and Days to the corresponding columns. The record reference supplies the key.
 2. To offer new references in the inbox, set **Add new source records to My work** to **Yes**. This option requires a saved source view. Save the source. Open **Data** to see how the file and record inputs share the mapping and transformations. Select a field to inspect its source. Select the record source to edit the connection.
@@ -178,7 +193,7 @@ bun dist/work/work.js serve DATA
 
 Before running the last command, create a private directory with mode 0700 and supply the file `workspaces.json` there. Replace `DATA` with that directory. Use the actual user, workspace and environment IDs from the existing account service. The names below are examples. The subject ID determines assignments. An email address, display name or workspace owner title grants no app access.
 
-For a new Studio workspace, supply the directory and initial authoring permissions in the host configuration. Set `apps` to an empty list. Enrolled members can receive app duties from Studio. Authors can open Studio and test drafts. Managers can change access and the rules that govern it. Publishers can apply reviewed releases. At least one author must be able to manage access and publish the first app. These permissions do not assign any business duties.
+For a new Studio workspace, supply the directory and initial authoring permissions in the host configuration. Set `apps` to an empty list. Enrolled members can receive company duties from Studio. Authors can open Studio and test drafts. Managers can change access and the rules that govern it. Publishers can apply reviewed releases. At least one author must be able to manage access and publish the first app. These permissions do not assign any business duties.
 
 ```json
 {
@@ -219,9 +234,9 @@ Route `/work` and `/work/*` to `127.0.0.1:8791` on that host. Preserve the full 
 
 Open `/work/`. A signed-in person goes straight to the active workspace. A signed-out person chooses **Open Norn** and completes the existing sign-in flow, then returns to the original tab and chooses **I’ve signed in**. Opening a record link before signing in keeps that destination. Use **Account and settings** to switch workspaces or sign out of Norn.
 
-Keep the account service origin, workspace ID, environment and practice flag stable for the lifetime of a cell. For a managed workspace, publish changes to app duties from Studio. Changes to the initial directory, authoring permissions or a fixed installation require stopping the host, editing the configuration and restarting. Reload open pages. The sample and hosted packages reject each other’s launch modes. Use a new directory when trying the sample or migrating from an earlier launcher.
+Keep the account service origin, workspace ID, environment and practice flag stable for the lifetime of a cell. For a managed workspace, publish changes to company duties from Studio. Changes to the initial directory, authoring permissions or a fixed installation require stopping the host, editing the configuration and restarting. Reload open pages. The sample and hosted packages reject each other’s launch modes. Use a new directory when trying the sample or migrating from an earlier launcher.
 
-Use only installed apps and their roles. Each app needs independent people. Grant cashier and supervisor to different people. Missing sources, incompatible definitions, unsupported roles and incomplete assignments stop setup. Keep the data directory separate from the web assets. Authority to run the CLI and read the private directory is administrative authority.
+For a fixed installation, use the installed templates’ duties. Assign independent actions to different people. Grant cashier and supervisor to different people. Missing sources, incompatible definitions, unsupported roles and incomplete assignments stop setup. Keep the data directory separate from the web assets. Authority to run the CLI and read the private directory is administrative authority.
 
 ## Review and restore a Studio release
 
@@ -229,7 +244,7 @@ Use **Has a value** for nonblank text. For numbers, dates and switches, choose a
 
 Studio keeps a private draft per author. If another author publishes, **Releases** shows the changes. **Update draft** carries forward compatible edits. Conflicting edits stay in the original draft for comparison. Publication rechecks the reviewed plan against the live cell and the signed-in person. Keep a backup of the full private data directory while the host is stopped.
 
-Open an earlier release, choose **Restore to draft**, inspect the resulting definitions and current assignments and publish it as another release. A restore retains compatible assignments from today. Stored records stay in the cell. The checker can reject a change if older definitions cannot represent them. Removing an app from navigation retains the underlying records. Published addresses remain reserved even if an app disappears from later releases. To recover it, open **Find a release**, enter the earlier release number and choose **Open release**. Restoring replaces the whole draft with that release’s apps. Check every app, grant the needed duties again for recovered apps and review the plan before publishing. To start over with separate records, use a fresh address.
+Removing an app preserves the object, records and assignments. To show them again, choose the object under **Apps** and create a projection at a new address. Published addresses stay reserved. To recover the original address and page, open **Find a release**, choose the earlier release and select **Restore to draft**. This restores all app projections in that release and its object definitions. Current assignments, compatible duty bindings and objects created later remain. Review the whole draft before publishing. The native checker can reject older definitions that cannot represent the stored records.
 
 A mapping explains how Studio would transform a row. The shared review components show actual supplied cells during a preview. A summarized record without an attached original cannot identify a location in the original file. Check the actual action result and receipt when investigating a write. Neither the mapping nor a successful example establishes the provenance of a stored value.
 

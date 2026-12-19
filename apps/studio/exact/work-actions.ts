@@ -130,6 +130,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
   const snapshot = await currentWork(send,adapters,pin)
   const entries = []
   const lists = new Map<string,WorkList>()
+  const sources = new Map<string,WorkList>()
   const destinations = new Set<string>()
   const noSource = {incoming:0,sourceTitle:"",sourceUnavailable:false}
   for (const {id,title,accent,size} of snapshot.pages) {
@@ -138,7 +139,16 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
     const space = design?.space ?? "Finance"
     try {
       const work = await openWork(send,adapters,id,pin,{snapshot})
+      const cached = design ? sources.get(design.source) : undefined
+      if (cached) {
+        lists.set(id,cached)
+        if (design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import")) destinations.add(id)
+        if (!design?.feed?.inbox) continue
+        entries.push({...noSource,id,title,accent,space,available:true,incomplete:work.incomplete,rows:[],waiting:0,all:cached.rows.length})
+        continue
+      }
       const list = await work.adapter.load(work.context)
+      if (!work.incomplete && design) sources.set(design.source,list)
       if (!work.incomplete && design?.kind === "records" && list.records) {
         lists.set(id,list)
         if (design.feed?.inbox && permit(work,work.adapter.namespace + ".create","import")) destinations.add(id)

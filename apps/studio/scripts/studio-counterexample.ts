@@ -16,7 +16,7 @@ export function checkExamples(app: AppDesign, rule: AppRule) {
   const action = rule.on === "all" ? "create" : rule.on
   const target = app.model.steps.find(step => step.key === action)
   const path = target ? pathTo(app,target) : []
-  const refusal = modelNamespace(app.id) + "." + rule.key
+  const refusal = modelNamespace(app) + "." + rule.key
   if (separate && target?.independent)
     throw Error(target.label + " already has built-in independent review. It rejects the same person before this rule can run.")
   const example = (refuse: boolean, selectedWhen: "match" | "miss" = "match", sameActor = false) => {

@@ -1,12 +1,19 @@
 import assert from "node:assert/strict"
+import { duplicateProjection } from "./studio-reuse.ts"
 import { makeDesign } from "./studio-project.ts"
 import { modelNamespace } from "../exact/blueprint.ts"
+import { bindNewObject } from "./studio-ontology.ts"
 import { exportStudioApp, importStudioApp } from "./studio-transfer.ts"
 
 const source=makeDesign("records","Leave requests","People","leave-requests")
+source.source="app_leave_requests"
+source.destinations={}
+source.name=source.title
+source.bindings={}
+bindNewObject(source)
 source.model.fields.push({key:"days",label:"Days",kind:"int",required:true})
 source.model.rules.push({key:"separate_reviewer",label:"Ask someone else",on:"approve",field:"",operator:"present",value:"",kind:"different_both"})
-source.destinations[modelNamespace(source.id)+".approve"]="queue"
+source.destinations[modelNamespace(source)+".approve"]="queue"
 source.model.steps[0]!.task=false
 source.titleField="name"
 source.summaryField="days"
@@ -21,12 +28,22 @@ source.examples=[{key:"one",label:"Secret test",steps:[{action:"create",user:"se
 source.scenario=[{action:"app_leave_requests.approve",user:"private-person",expect:"allow",values:{name:"A"}}]
 source.sampleCsv="name,days\nPrivate,4"
 
+const duplicate=duplicateProjection({...source,surfaces:[],feed:{app:"source",view:"",columns:[]}},"other","Other requests","Review")
+assert.equal(duplicate.source,source.source)
+assert.deepEqual(duplicate.views,source.views)
+for (const key of ["model","bindings","history","feed","surfaces","examples","sampleCsv","scenario"]) assert(!Object.hasOwn(duplicate,key))
+duplicate.views![0]!.label="Large requests"
+assert.equal(source.views[0]!.label,"Extended leave")
 const exported=exportStudioApp(source)
 assert.equal(exported,exportStudioApp(source),"exports use canonical key order")
 assert(!exported.includes("leave-requests")&&!exported.includes("private-person")&&!exported.includes("Private,4"),"export omits source app identity, assignments and private examples")
-const imported=importStudioApp(exported,{id:"leave-requests-copy",title:"Leave requests copy",space:"People",existingIds:[]})
+const imported=importStudioApp(exported,{id:"leave-requests-copy",title:"Leave requests copy",space:"People",existingIds:[],existingSources:[]})
 assert.equal(imported.model.steps[0]?.task,false)
 assert.equal(imported.id,"leave-requests-copy")
+assert.equal(imported.source,"company_leave_requests_copy")
+const keyedImport=importStudioApp(exported,{id:"leave-requests-keyed",title:"Leave requests copy",space:"People",objectKey:"leave_review",existingIds:[],existingSources:[]})
+assert.equal(keyedImport.source,"company_leave_review")
+assert.throws(()=>importStudioApp(exported,{id:"another-copy",title:"Another copy",space:"People",objectKey:"leave_review",existingIds:[],existingSources:["company_leave_review"]}),/object key/)
 assert.equal(imported.title,"Leave requests copy")
 assert.equal(imported.space,"People")
 assert.equal(imported.model.rules[0]?.kind,"different_both")
@@ -36,28 +53,32 @@ assert.equal(imported.vocabulary?.[0]?.ar,"طلب الإجازة")
 assert.equal(imported.pipeline?.steps?.[0]?.operation,"trim")
 assert.deepEqual(imported.pipeline?.steps?.[0]?.when,source.pipeline!.steps![0]?.when)
 assert(!("examples" in imported)&&!exported.includes("Secret test")&&!exported.includes("secret-actor"))
-assert.equal(imported.destinations[modelNamespace(imported.id)+".approve"],"queue","record destinations are rebound to the new app identity")
+assert.equal(imported.destinations[modelNamespace(imported)+".approve"],"queue","record destinations are rebound to the new object identity")
 assert(!("scenario" in imported)&&!("sampleCsv" in imported),"private test inputs do not enter the imported design")
-assert.throws(()=>importStudioApp(exported,{id:"leave-requests-copy",title:"Duplicate",space:"People",existingIds:["leave-requests-copy"]}),/already in use/)
+assert.throws(()=>importStudioApp(exported,{id:"leave-requests-copy",title:"Duplicate",space:"People",existingIds:["leave-requests-copy"],existingSources:[]}),/already in use/)
 
 const finance=makeDesign("receivables","Receivables","Finance","")
+finance.source="receivables"
+finance.name=finance.title
+finance.bindings={}
+bindNewObject(finance)
 finance.model.rules.push({key:"order_ceiling",label:"Order cap",on:"open_receivable",field:"amount",operator:"le",value:"50000.00"})
 finance.destinations["receivables.propose_allocation"]="queue"
 const financialExport=exportStudioApp(finance)
 const template=JSON.parse(financialExport)
-const fixed=(candidate:unknown) => importStudioApp(JSON.stringify(candidate),{id:"receivables",title:"New desk",space:"Finance",existingIds:[]})
+const fixed=(candidate:unknown) => importStudioApp(JSON.stringify(candidate),{id:"receivables",title:"New desk",space:"Finance",existingIds:[],existingSources:[]})
 assert.throws(()=>fixed({...template,app:{...template.app,model:{...template.app.model,fields:source.model.fields}}}))
 assert.throws(()=>fixed({...template,app:{...template.app,destinations:{"receivables.open_receivable":"record"}}}))
 assert.throws(()=>fixed({...template,app:{...template.app,pipeline:null}}))
-assert.throws(()=>importStudioApp(financialExport,{id:"receivables",title:"New desk",space:"Finance",existingIds:["receivables"]}),/already in use/)
-const financeImport=importStudioApp(financialExport,{id:"receivables",title:"Receivables review",space:"Finance",existingIds:[]})
+assert.throws(()=>importStudioApp(financialExport,{id:"receivables",title:"New desk",space:"Finance",existingIds:["receivables"],existingSources:[]}),/already in use/)
+const financeImport=importStudioApp(financialExport,{id:"receivables",title:"Receivables review",space:"Finance",existingIds:[],existingSources:[]})
 assert.equal(financeImport.model.rules[0]?.value,"50000.00")
 assert.equal(financeImport.destinations["receivables.propose_allocation"],"queue")
-assert.throws(()=>importStudioApp(financialExport,{id:"cash-count",title:"Receivables review",space:"Finance",existingIds:[]}),/different installed template/)
+assert.throws(()=>importStudioApp(financialExport,{id:"cash-count",title:"Receivables review",space:"Finance",existingIds:[],existingSources:[]}),/different installed template/)
 const cash=makeDesign("cash-count","Cash count","Finance","")
-assert.equal(importStudioApp(exportStudioApp(cash),{id:"cash-count",title:"Till",space:"Finance",existingIds:[]}).kind,"cash-count")
+assert.equal(importStudioApp(exportStudioApp(cash),{id:"cash-count",title:"Till",space:"Finance",existingIds:[],existingSources:[]}).kind,"cash-count")
 
-const reject=(input:unknown) => assert.throws(()=>importStudioApp(typeof input==="string"?input:JSON.stringify(input),{id:"copy",title:"Copy",space:"People",existingIds:[]}))
+const reject=(input:unknown) => assert.throws(()=>importStudioApp(typeof input==="string"?input:JSON.stringify(input),{id:"copy",title:"Copy",space:"People",existingIds:[],existingSources:[]}))
 const parsed=JSON.parse(exported) as Record<string,any>
 reject({...parsed,version:99})
 reject({...parsed,extra:"ignored?"})
@@ -71,7 +92,7 @@ reject({...parsed,app:{...parsed.app,destinations:{create:"record"}}})
 reject({...parsed,app:{...parsed.app,destinations:{"app_other.approve":"queue"}}})
 reject({...parsed,app:{...parsed.app,model:{...parsed.app.model,steps:[{...parsed.app.model.steps[0],source:"evil"}]}}})
 reject(JSON.stringify({format:"norn-studio-app",version:1,app:JSON.parse('{"kind":"records","destinations":{"__proto__":"queue"}}')}))
-assert.throws(()=>importStudioApp(" ".repeat(128_001),{id:"copy",title:"Copy",space:"People",existingIds:[]}),/under 128 KB/)
-assert.throws(()=>importStudioApp(exported,{id:"../escape",title:"Copy",space:"People",existingIds:[]}))
+assert.throws(()=>importStudioApp(" ".repeat(128_001),{id:"copy",title:"Copy",space:"People",existingIds:[],existingSources:[]}),/under 128 KB/)
+assert.throws(()=>importStudioApp(exported,{id:"../escape",title:"Copy",space:"People",existingIds:[],existingSources:[]}))
 
 process.stdout.write("Studio app transfer checks passed for canonical record exports, finance templates, identity rebinding and rejected inputs.\n")

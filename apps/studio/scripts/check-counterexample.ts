@@ -10,7 +10,7 @@ const rule: AppRule = {
   when: [{ field: "needs_review", operator: "eq", value: "true" }],
 }
 const app: AppDesign = {
-  id: "leave-check", title: "Leave request", space: "work", accent: "indigo", size: 12, kind: "records",
+  id: "leave-check",source:"company_leave_check",name:"Leave",bindings:{requester:"company_leave_check_requester",reviewer:"company_leave_check_reviewer"}, title: "Leave request", space: "work", accent: "indigo", size: 12, kind: "records",
   model: {
     fields: [
       { key: "name", label: "Name", kind: "text", required: true },
@@ -20,10 +20,10 @@ const app: AppDesign = {
     roles: [{ key: "requester", label: "Requester", create: true, edit: true }, { key: "reviewer", label: "Reviewer", create: false, edit: false }],
     rules: [rule,{key:"valid_duration",label:"Use 1 to 30 days",on:"all",field:"days",operator:"ge",value:"1",
       conditions:[{field:"days",operator:"le",value:"30"}]}], initial: "draft", steps: [
-      { key: "submit", label: "Submit leave request", from: "draft", to: "pending", role: "requester", independent: false, after: "record" },
-      { key:"extended",label:"Approve long leave",from:"pending",to:"approved",role:"reviewer",independent:true,after:"queue",
+      { key: "submit", label: "Submit leave request", from: "draft", to: "pending", role: "requester", independent: false },
+      { key:"extended",label:"Approve long leave",from:"pending",to:"approved",role:"reviewer",independent:true,
         when:[{field:"days",operator:"gt",value:"10"}] },
-      { key: "approve",when:[{field:"days",operator:"le",value:"10"}], label: "Approve leave request", from: "pending", to: "approved", role: "reviewer", independent: false, after: "queue" },
+      { key: "approve",when:[{field:"days",operator:"le",value:"10"}], label: "Approve leave request", from: "pending", to: "approved", role: "reviewer", independent: false },
     ],
   },
   pipeline: null, destinations: {},
@@ -31,7 +31,7 @@ const app: AppDesign = {
 const result = checkExamples(app, rule)
 assert.equal(result.length, 5, result.join("\n"))
 assert.equal(result[0],"Creator refused · A different person reviews leave")
-assert.doesNotMatch(result.join(),/app_leave_check/)
+assert.doesNotMatch(result.join(),/company_leave_check/)
 assert.match(result[1]!, /completed Approve leave request/)
 assert.match(result[3]!, /same person succeeded when this rule’s prerequisites did not apply/)
 assert.match(result[4]!, /Needs review = false/)
@@ -45,7 +45,7 @@ const alternateApp: AppDesign = {...app,id:"alternate-route",model:{...app.model
 const alternatives = checkExamples(alternateApp,alternative)
 assert.equal(alternatives.length,3,alternatives.join("\n"))
 assert.match(alternatives[0]!,/Refused · Apply one of these conditions/)
-assert.doesNotMatch(alternatives.join(),/app_alternate_route/)
+assert.doesNotMatch(alternatives.join(),/company_leave_check/)
 assert.match(alternatives[0]!,/Needs review = false/)
 assert.match(alternatives[0]!,/Days = 11/)
 assert.match(alternatives[1]!,/Days = 30/)
@@ -81,7 +81,7 @@ for (const step of app.model.steps.filter(step => step.to === "approved")) {
   const days = Number(cases[0]!.values.days)
   assert(step.key === "extended" ? days > 10 : days <= 10)
   const other = step.key === "extended" ? "approve" : "extended"
-  const opposite = {...cases.at(-1)!,user:"kim",action:other,expect:"app_leave_check.route_condition"}
+  const opposite = {...cases.at(-1)!,user:"kim",action:other,expect:"company_leave_check.route_condition"}
   assert.equal(runScenario(app,[...cases.slice(0,-1),opposite,...cases.slice(-1)],people).length,cases.length+1)
 }
 console.log("Selected rule refusals, both-sided numeric bounds, all/any conditions, applicable and skipped prerequisites, and disjoint routes passed")

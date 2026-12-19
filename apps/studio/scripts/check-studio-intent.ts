@@ -184,26 +184,26 @@ assert.ok(guarded.add.some(action => action.id === "when2_field"))
 
 const assignmentFields: StudioInput[] = [
   {index:0,key:"user",label:"Person",hint:"",value:"sam",options:[pick("sam","Sam"),pick("kim","Kim")],multiline:false},
-  {index:1,key:"role",label:"Duty",hint:"",value:"reviewer",options:[pick("reviewer","Reviewer"),pick("editor","Editor")],multiline:false},
+  {index:1,key:"duty",label:"Duty",hint:"",value:"reviewer",options:[pick("reviewer","Reviewer"),pick("editor","Editor")],multiline:false},
   {index:2,key:"members",label:"Assign a list instead",hint:"",value:"",options:[],multiline:true},
 ]
 const assignmentWords = {
-  en:"Assign the Reviewer duty to Sam in Leave requests.",
-  fr:"Attribuer le rôle Reviewer à Sam dans Leave requests.",
-  es:"Asignar el rol Reviewer a Sam en Leave requests.",
-  ar:"إسناد واجب Reviewer إلى Sam في Leave requests.",
+  en:"Assign the Reviewer duty to Sam across the company.",
+  fr:"Attribuer le rôle Reviewer à Sam dans toute l’entreprise.",
+  es:"Asignar el rol Reviewer a Sam en toda la empresa.",
+  ar:"إسناد واجب Reviewer إلى Sam على مستوى الشركة.",
 } as const
 for (const locale of ["en","fr","es","ar"] as const) {
   const intent=studioIntent("people",locale,"Leave requests",terms,assignmentFields)
   assert.equal(termsAsText(intent),assignmentWords[locale])
-  assert.deepEqual(intent.fields.map(field=>field.key),["user","role","members"])
-  assert.deepEqual(intent.fields.find(field=>field.key==="role")?.options.map(item=>item.label),["Reviewer","Editor"])
+  assert.deepEqual(intent.fields.map(field=>field.key),["user","duty","members"])
+  assert.deepEqual(intent.fields.find(field=>field.key==="duty")?.options.map(item=>item.label),["Reviewer","Editor"])
   assert.equal(intent.warning,"")
 }
 const listed = studioIntent("people","en","Leave requests",terms,assignmentFields.map(f=>f.key==="members"?{...f,value:"Kim"}:f))
-assert.equal(termsAsText(listed),"Assign the Reviewer duty to the people listed below in Leave requests.")
-assert.deepEqual(listed.fields.map(field=>field.key),["role","members"])
-const translatedAssignment = studioIntent("people","fr","Demandes",terms,assignmentFields,[{key:"role/reviewer",en:"Reviewer",fr:"réviseuse",es:"",ar:""}])
+assert.equal(termsAsText(listed),"Assign the Reviewer duty to the people listed below across the company.")
+assert.deepEqual(listed.fields.map(field=>field.key),["duty","members"])
+const translatedAssignment = studioIntent("people","fr","Demandes",terms,assignmentFields,[{key:"duty/reviewer",en:"Reviewer",fr:"réviseuse",es:"",ar:""}])
 assert.match(termsAsText(translatedAssignment),/réviseuse/)
 assert.match(studioIntent("people","en","Leave requests",terms,assignmentFields.map(field=>field.key==="user"?{...field,value:""}:field)).warning,/Choose a person and duty/)
 const workflowFields: StudioInput[] = [
@@ -230,10 +230,10 @@ const unassignedEnglish = studioIntent("workflow","en","Leave Request",terms,wor
 const unassignedFrench = studioIntent("workflow","fr","Demande de congé",terms,workflowFields.map(field => field.key === "independent" ? {...field,value:"no"} : field))
 const unassignedSpanish = studioIntent("workflow","es","Solicitud de permiso",terms,workflowFields.map(field => field.key === "independent" ? {...field,value:"no"} : field))
 const unassignedArabic = studioIntent("workflow","ar","طلب إجازة",terms,workflowFields.map(field => field.key === "independent" ? {...field,value:"no"} : field))
-assert.match(termsAsText(unassignedEnglish),/subject to the app’s rules/)
-assert.match(termsAsText(unassignedFrench),/selon les règles de l’application/)
-assert.match(termsAsText(unassignedSpanish),/según las reglas de la aplicación/)
-assert.match(termsAsText(unassignedArabic),/وفقًا لقواعد التطبيق/)
+assert.match(termsAsText(unassignedEnglish),/subject to the company’s rules/)
+assert.match(termsAsText(unassignedFrench),/selon les règles de l’entreprise/)
+assert.match(termsAsText(unassignedSpanish),/según las reglas de la empresa/)
+assert.match(termsAsText(unassignedArabic),/وفقًا لقواعد الشركة/)
 assert.match(termsAsText(workflow),/A person with the role Manager may perform Approve leave from Submitted to approved only if they are neither the creator nor last editor of the record/)
 const guardedWorkflow = studioIntent("workflow","fr","Demande de congé",terms,workflowFields.map(field => field.key === "when1_field" ? {...field,value:"amount"} : field.key === "when1_value" ? {...field,value:"10"} : field))
 assert.match(termsAsText(guardedWorkflow),/^Uniquement si Amount vaut au moins 10 , une personne/)
@@ -321,9 +321,9 @@ const unsupportedData=dataFields.map(field=>field.key==="operation"?{...field,va
 assert.match(studioIntent("data","en","Leave requests",dataTerms,unsupportedData).warning,/Complete this sentence/)
 
 const vocabularyApp: AppDesign = {
-  id:"vocabulary-check",title:"Vocabulary",space:"work",accent:"indigo",size:1,kind:"records",pipeline:null,destinations:{},
+  id:"vocabulary-check",source:"company_vocabulary",name:"Vocabulary",bindings:{manager:"company_vocabulary_manager"},title:"Vocabulary",space:"work",accent:"indigo",size:1,kind:"records",pipeline:null,destinations:{},
   model:{fields:[{key:"department",label:"Department",kind:"text",required:false}],roles:[{key:"manager",label:"Manager",create:true,edit:true}],rules:[],initial:"draft",
-    steps:[{key:"approve",label:"Approve",from:"draft",to:"approved",role:"manager",independent:false,after:"record"}]},
+    steps:[{key:"approve",label:"Approve",from:"draft",to:"approved",role:"manager",independent:false}]},
   vocabulary:[{key:"record",en:"the request",fr:"",es:"",ar:""}],
 }
 checkVocabulary(vocabularyApp)

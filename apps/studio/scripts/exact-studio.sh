@@ -140,6 +140,8 @@ if [[ $mode == operations ]]; then
   '
 fi
 cp "$source_dir/app.test.contract" .
+mkdir -p node_modules
+ln -sfn "$source_dir/../node_modules/effect" node_modules/effect
 bash "$source_dir/../scripts/stage-review.sh" "$PWD" --studio
 maps=()
 if [[ $mode == stage || $mode == pack || $mode == proof || $mode == check || ( $mode == dev && ${EXACT_LOCAL_PREVIEW:-0} == 1 ) ]]; then
@@ -224,7 +226,7 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract review.ts app.ts layout-preview.ts blueprint.ts intent.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract review.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ "$mode" == pack ]]; then

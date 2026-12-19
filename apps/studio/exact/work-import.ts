@@ -56,6 +56,8 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
       input:csv,message:"Only ready rows will be recorded. Check the values and correct held rows in the source."} :
       await linkedRows(send,adapters,work,incoming)
     if (work.incomplete) throw Error("Incomplete source")
+    const sourceApp=csv ? "" : work.active.designs.find(design=>design.id===page)?.sourceId
+    if (!csv && !sourceApp) throw Error("Missing import app")
     const newOrders = new Map<string,string>()
     for (const row of entries) if (row.command) {
       const {command} = row
@@ -96,7 +98,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
       if (!csv && !entry.sourceVersion) throw Error("Missing source version")
       const request: Send = (path,init) => {
         if (csv || path !== "/v2/actions/" + command.action) return work.request(path,init)
-        return work.request(path,{...init,headers:{...init.headers,"x-norn-source-version":String(entry.sourceVersion)}})
+        return work.request(path,{...init,headers:{...init.headers,"x-norn-source-version":String(entry.sourceVersion),"x-norn-import-app":sourceApp!}})
       }
       started = true
       const answer = await installedAction(request, command.action, command.ids, command.input, key)
