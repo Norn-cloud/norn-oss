@@ -95,7 +95,7 @@ fn checked(trace: &Trace) -> VoprResult<Coverage> {
     match run(trace, &trace.steps, Defect::None) {
         Ok(counts) => {
             if trace.require_paths
-                && let Err(why) = require_paths(&counts)
+                && let Err(why) = require_paths(&counts.hits)
             {
                 emit("VOPR_ORIGINAL", trace)?;
                 return Err(format!("seed={} {why}", trace.seed));
@@ -214,10 +214,16 @@ fn byte_histories_refine_durable_state() -> VoprResult {
     const CASES: u64 = 48;
     let mut counterexample: Option<(Trace, Failure)> = None;
     let mut shrunk: Option<Trace> = None;
-    let mut report = Report::default();
+    let mut report = Report::<64>::default();
+    let mut long_schedules = BTreeSet::new();
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         assert_hegel(CASES, |tc| {
-            let raw = tc.draw(gs::binary().min_size(4).max_size(384));
+            let min = if tc.draw(gs::weighted_booleans(0.25)) {
+                256
+            } else {
+                4
+            };
+            let raw = tc.draw(gs::binary().min_size(min).max_size(384));
             let steps = raw
                 .chunks(4)
                 .map(|chunk| {
@@ -236,6 +242,9 @@ fn byte_histories_refine_durable_state() -> VoprResult {
             };
             let seed = trace.seed;
             let length = trace.steps.len();
+            if length >= 64 {
+                long_schedules.insert(trace.steps.iter().map(|op| op.kind()).collect::<Vec<_>>());
+            }
             let result = run(&trace, &trace.steps, Defect::None)
                 .inspect_err(|failure| {
                     if let Some((original, cause)) = &counterexample {
@@ -267,16 +276,26 @@ fn byte_histories_refine_durable_state() -> VoprResult {
     ok(writeln!(
         std::io::stderr().lock(),
         "BYTE_COVERAGE {}",
-        serde_json::json!(report)
+        serde_json::json!({"report":report,"distinctLong":long_schedules.len()})
     ))?;
     let required = ok(usize::try_from(norn_testkit::effective_cases(CASES)))?;
+    if required >= 2_000 {
+        require_paths(&report.hits)?;
+        req("distinct long byte schedules", long_schedules.len() >= 128)?;
+        for mode in ["wal", "delete"] {
+            req(
+                mode,
+                report.long_histories.get(mode).is_some_and(|&n| n >= 64),
+            )?;
+        }
+    }
     req(
         "byte history budget",
         report.histories >= required && report.steps >= report.histories,
     )
 }
 
-fn require_paths(c: &Coverage) -> VoprResult {
+fn require_paths(hits: &BTreeMap<&'static str, u64>) -> VoprResult {
     for label in [
         "crash",
         "io",
@@ -293,15 +312,15 @@ fn require_paths(c: &Coverage) -> VoprResult {
         "recovered",
     ] {
         req(
-            &format!("unreached {label} in {c:?}"),
-            c.hits.contains_key(label),
+            &format!("unreached {label} in {hits:?}"),
+            hits.get(label).is_some_and(|&n| n > 0),
         )?;
     }
     Ok(())
 }
 
 #[derive(Default, Debug, serde::Serialize)]
-struct Report {
+struct Report<const LONG: usize> {
     histories: usize,
     journals: BTreeMap<&'static str, u64>,
     long_histories: BTreeMap<&'static str, u64>,
@@ -312,11 +331,11 @@ struct Report {
     hits: BTreeMap<&'static str, u64>,
 }
 
-impl Report {
+impl<const LONG: usize> Report<LONG> {
     fn add(&mut self, seed: u64, length: usize, c: Coverage) {
         let mode = if seed & 1 == 0 { "wal" } else { "delete" };
         super::bump(self.journals.entry(mode).or_default());
-        if length >= 384 {
+        if length >= LONG {
             super::bump(self.long_histories.entry(mode).or_default());
         }
         self.histories = self.histories.saturating_add(1);
@@ -332,7 +351,7 @@ impl Report {
 }
 
 fn lane(start: u64) -> VoprResult<BTreeSet<Vec<&'static str>>> {
-    let mut report = Report::default();
+    let mut report = Report::<384>::default();
     let mut schedules = BTreeSet::new();
     let campaign = norn_testkit::Settings::campaign_seed();
     for index in (start..2_000).step_by(4) {

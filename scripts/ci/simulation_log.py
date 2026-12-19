@@ -9,7 +9,11 @@ HOSTS = {
     "disk-fault", "restricted-fault", "callback-fault", "memory-fault", "network", "callback-network",
 }
 PROGRAMS = {"curated": 10, "four-actors": 256, "asymmetric": 1024}
-
+BYTE_PATHS = {
+    "transfer", "conflict", "lost reply", "io", "crash", "before commit", "advance", "schedule", "cancel",
+    "fire", "inject", "consume", "publish", "reopen", "statement fault", "replayed after reopen",
+    "timer delivered", "reordered", "stale consumption", "duplicate delivered",
+}
 
 MUTANTS = {
     "DPOR_MUTANT_COVERAGE": {
@@ -54,7 +58,21 @@ def require_heavy(records):
     ):
         raise RuntimeError(f"incomplete statement interruption coverage: {cuts}")
     fuzz = [v for k, v in records if k == "BYTE_COVERAGE"]
-    if len(fuzz) != 1 or not fuzz[0]["steps"] >= fuzz[0]["histories"] >= 2000:
+    if len(fuzz) != 1:
+        raise RuntimeError(f"expected one byte history report: {fuzz}")
+    report = fuzz[0]["report"]
+    counts = report["journals"]
+    long = report["long_histories"]
+    if (
+        set(counts) != {"wal", "delete"} or set(long) != set(counts)
+        or not sum(counts.values()) == report["histories"] >= 2000
+        or any(not 64 <= long[key] <= n for key, n in counts.items())
+        or not 128 <= fuzz[0]["distinctLong"] <= sum(long.values())
+        or report["steps"] < report["histories"] + 63 * sum(long.values())
+        or report["longest"] < 64 or report["deepest"] < 16
+        or len(set(report["statements"])) < 8
+        or any(report["hits"].get(path, 0) <= 0 for path in BYTE_PATHS)
+    ):
         raise RuntimeError(f"incomplete byte history coverage: {fuzz}")
 
 

@@ -90,7 +90,12 @@ class SimulationLog(unittest.TestCase):
             for d, n in script["PROGRAMS"].items()
         ]
         cuts = [("SQL_COVERAGE", {"journal": mode, "crash": 32, "io": 32}) for mode in ("wal", "delete")]
-        fuzz = [("BYTE_COVERAGE", {"histories": 2000, "steps": 4100})]
+        byte_report = {
+            "histories": 2000, "steps": 42000, "longest": 73, "deepest": 28, "statements": list(range(8)),
+            "journals": {"wal": 1000, "delete": 1000}, "long_histories": {"wal": 245, "delete": 251},
+            "hits": {label: 1 for label in script["BYTE_PATHS"]},
+        }
+        fuzz = [("BYTE_COVERAGE", {"report": byte_report, "distinctLong": 470})]
         controls = [
             (tag, {"mutant": name, "reachable": 2, "observed": 1, "law": "detected", "steps": 2, "seeds": [0, 1]})
             for tag, names in script["MUTANTS"].items() for name in sorted(names)
@@ -117,8 +122,16 @@ class SimulationLog(unittest.TestCase):
             (domains[1][1]["counts"], {"total_traces": 0}),
             (cuts[0][1], {"crash": 31}),
             (cuts[1][1], {"crash": 0, "io": 0}),
-            (fuzz[0][1], {"histories": 1999}),
-            (fuzz[0][1], {"steps": 100}),
+            (fuzz[0][1], {"distinctLong": 127}),
+            (fuzz[0][1], {"distinctLong": 497}),
+            (byte_report, {"histories": 1999}),
+            (byte_report, {"steps": 2000}),
+            (byte_report, {"deepest": 15}),
+            (byte_report, {"longest": 63}),
+            (byte_report, {"statements": [3] * 8}),
+            (byte_report, {"journals": {"wal": 2000}}),
+            (byte_report["long_histories"], {"delete": 63}),
+            (byte_report["hits"], {"crash": 0}),
         ):
             with patch.dict(record, change), self.assertRaises(RuntimeError):
                 self.replay("heavy", rows)
