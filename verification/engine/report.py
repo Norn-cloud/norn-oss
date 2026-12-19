@@ -41,9 +41,54 @@ def check_binding(engine, revision):
     require(engine["release_ready"] is False, "local evidence cannot establish whole-engine correspondence")
 
 
+def fingerprint(value):
+    return sha(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())
+
+
+def check_network(review, layers, interfaces):
+    network = review["network"]
+    domains, links = network["domains"], network["links"]
+    require(domains.keys() == layers.keys() and links.keys() == interfaces["links"].keys(),
+            "missing domain or handoff")
+    semantics = [digest(ROOT / "verification/assurance" / file)
+                 for file in ("Interfaces.lean", "Semantics.lean")]
+    for name, spec in interfaces["links"].items():
+        left, right = name.split("->")
+        terms = {key: sorted(value) if isinstance(value, list) else value for key, value in spec.items()}
+        require(left != right and terms["handoff"].strip()
+                and set() < set(terms["provides"]) <= set(layers[left]["laws"])
+                and set() < set(terms["consumed_by"]) <= set(layers[right]["laws"]), f"empty or unknown law at {name}")
+        require(links[name] == {"provider": left, "consumer": right, "terms": terms,
+                               "contract_sha256": fingerprint([name, terms, semantics]),
+                               "status": "unknown"}, f"handoff drift or unsupported proof at {name}")
+    owners = interfaces["owners"]
+    paths = {name: set(layer["sources"]) for name, layer in layers.items()}
+    files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, text=True)
+    for path in files.split("\0"):
+        candidates = [p for p in owners if path == p or path.startswith(p + "/")]
+        if candidates:
+            paths[owners[max(candidates, key=len)]].add(path)
+    for name, layer in layers.items():
+        units = {unit: review["units"][unit] for unit in layer["units"]}
+        for unit in units.values():
+            paths[name].update(unit["inputs"])
+        inputs = {path: digest(ROOT / path) for path in paths[name]}
+        incident = {edge: link["contract_sha256"] for edge, link in links.items()
+                    if name in (link["provider"], link["consumer"])}
+        require(incident and all(f"{other}->{name}" in incident for other in layer["requires"]),
+                f"isolated prerequisite at {name}")
+        public = [name, sorted(layer["laws"]), sorted(layer["requires"]), incident]
+        require(domains[name] == {"inputs": inputs, "implementation_sha256": fingerprint([name, inputs, units]),
+                                  "contract_sha256": fingerprint(public)}, f"stale domain keys at {name}")
+    return network
+
+
 def check_journeys(engine):
     contracts = tomllib.loads((ROOT / "verification/engine/contracts.toml").read_text())
     layers = contracts["layers"]
+    interfaces = tomllib.loads((ROOT / "verification/engine/interfaces.toml").read_text())
+    network = engine["review"]["network"]
+    feature_links = {}
     expected = {}
     for feature, spec in contracts["features"].items():
         pending = [*spec["layers"], "evolution"]
@@ -53,16 +98,20 @@ def check_journeys(engine):
             if layer not in closure:
                 closure.add(layer)
                 pending.extend(layers[layer]["requires"])
+        feature_links[feature] = sorted(edge for edge in interfaces["links"] if set(edge.split("->")) <= closure)
         for dimensions in itertools.product(spec["entries"], spec["profiles"], contracts["observers"]):
             expected[feature, *dimensions] = closure
+    require(feature_links == network["feature_links"] and set(interfaces["links"]) ==
+            set(itertools.chain.from_iterable(feature_links.values())), "unused or omitted handoff")
     require(expected and len(expected) == len(engine["journeys"]), "missing or duplicate journey")
     for row in engine["journeys"]:
         key = tuple(row[name] for name in ("feature", "entry", "profile", "observer"))
         required = expected.pop(key, None)
-        require(required and set(row["layers"]) == required == set(row["open_layers"])
+        require(required and sorted(required) == row["layers"] == row["open_layers"]
+                and row["open_links"] == feature_links[key[0]]
                 and row["status"] == "unknown", f"unbound layer or claim at {key}")
     require(not expected, "missing observer")
-    return layers
+    return layers, interfaces
 
 
 def check_units(binding, scopes, reports):
@@ -135,7 +184,14 @@ def combine(folder, revision, expected):
     check_binding(engine, revision)
     policy = read(POLICY)
     require(policy == engine["review"]["policy"], "policy differs across tools")
-    layers = check_journeys(engine)
+    layers, interfaces = check_journeys(engine)
+    network = check_network(engine["review"], layers, interfaces)
+    links = dict(network["links"])
+    links.pop("durable->authority")
+    missing = {**engine["review"], "network": {**network, "links": links}}
+    reject(lambda: check_network(missing, layers, interfaces), "omitted restored-read handoff")
+    links["durable->authority"] = {**network["links"]["durable->authority"], "status": "checked-proof"}
+    reject(lambda: check_network(missing, layers, interfaces), "unearned handoff proof")
     scopes = engine["review"]["units"]
     replay = {"verus": verus, "spock": spock}
     units = check_units(engine["binding"], scopes, replay)
@@ -157,6 +213,8 @@ def combine(folder, revision, expected):
     return {
         "format": "norn/assurance-replay@1", "binding": engine["binding"], "inputs_sha256": digests,
         "proof_minimum": policy["minimum"], "claims": claims, "units": units,
+        "domain_impact": network["impact"],
+        "open_handoffs": {edge: link["terms"]["handoff"] for edge, link in network["links"].items()},
         "journeys": len(engine["journeys"]), "open_boundaries": {k: v["gap"] for k, v in layers.items()},
         "release_ready": engine["release_ready"], "outstanding": engine["unresolved"],
     }

@@ -174,26 +174,11 @@ pub(super) fn new_calls<'a>(old: &[Effect], current: &'a [Effect]) -> Vec<&'a Ef
         .collect()
 }
 
-fn changed(root: &Path, commit: &str) -> Result<BTreeSet<String>, String> {
+pub(super) fn changed(root: &Path, commit: &str) -> Result<BTreeSet<String>, String> {
     let mut paths = BTreeSet::new();
     for args in [
-        &[
-            "diff",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            commit,
-            "--",
-            "crates",
-        ][..],
-        &[
-            "ls-files",
-            "-z",
-            "--others",
-            "--exclude-standard",
-            "--",
-            "crates",
-        ],
+        &["diff", "--no-renames", "--name-only", "-z", commit, "--"][..],
+        &["ls-files", "-z", "--others", "--exclude-standard"],
     ] {
         paths.extend(git(root, args)?.split_terminator('\0').map(str::to_owned));
     }

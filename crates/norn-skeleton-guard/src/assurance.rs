@@ -12,6 +12,7 @@ use crate::workspace_policy::read;
 use crate::{Violation, proofs, route_authz, workspace};
 
 mod contracts;
+mod domains;
 mod effects;
 mod mediation;
 mod policy;
@@ -42,6 +43,7 @@ struct Review {
     policy: policy::Policy,
     requirements_sha256: BTreeMap<&'static str, String>,
     contracts: Contracts,
+    network: domains::Network,
     surfaces: Inventory,
     units: BTreeMap<String, proofs::Scope>,
     findings: Vec<Violation>,
@@ -56,14 +58,19 @@ fn review(root: &Path, graph: &ModuleGraph<'_>, base: Option<&str>) -> Result<Re
     mediation::check(root, graph, &contracts, &mut findings)?;
     let surfaces = Inventory::scan(root, graph, &mut findings)?;
     surfaces.reconcile(&contracts, &mut findings);
-    if let Some(base) = base {
-        let commit = contracts.compare(root, base, graph, &surfaces, &mut findings)?;
-        policy.compare(root, &commit, &mut findings)?;
+    let commit = base
+        .map(|name| contracts.compare(root, name, graph, &surfaces, &mut findings))
+        .transpose()?;
+    if let Some(ref commit) = commit {
+        policy.compare(root, commit, &mut findings)?;
     }
+    let network =
+        domains::Network::load(root, &contracts, &units, commit.as_deref(), &mut findings)?;
     Ok(Review {
         policy,
         requirements_sha256: policy::inputs(root)?,
         contracts,
+        network,
         surfaces,
         units,
         findings,
@@ -139,6 +146,7 @@ struct Journey<'a> {
     observer: &'a str,
     layers: &'a BTreeSet<String>,
     open_layers: BTreeSet<&'a str>,
+    open_links: &'a BTreeSet<String>,
     status: &'static str,
 }
 
@@ -191,6 +199,13 @@ fn open_edges(review: &Review) -> Vec<String> {
         .iter()
         .map(|(id, l)| format!("{id}: {}", l.gap))
         .collect();
+    open.extend(
+        review
+            .network
+            .links
+            .keys()
+            .map(|id| format!("unproved handoff {id}")),
+    );
     for key in &review.surfaces.client_only {
         open.push(format!(
             "client operation without matching route metadata: {key}"
@@ -231,6 +246,11 @@ fn report<'a>(
         let closure = layers
             .get(feature.as_str())
             .ok_or("missing feature closure")?;
+        let open_links = review
+            .network
+            .feature_links
+            .get(feature)
+            .ok_or("missing handoffs")?;
         for entry in &f.entries {
             for profile in &f.profiles {
                 for observer in contracts.observers.keys() {
@@ -250,7 +270,8 @@ fn report<'a>(
                         profile,
                         observer,
                         layers: closure,
-                        status: if open_layers.is_empty() {
+                        open_links,
+                        status: if open_layers.is_empty() && open_links.is_empty() {
                             "awaiting-composition"
                         } else {
                             "unknown"
@@ -325,6 +346,7 @@ impl Report<'_> {
             self.journeys.len(),
             self.unresolved.len()
         )?;
+        self.review.network.render(out)?;
         for (layer, requirement) in &self.review.contracts.layers {
             writeln!(out, "Open at {layer} — {}", requirement.gap)?;
         }

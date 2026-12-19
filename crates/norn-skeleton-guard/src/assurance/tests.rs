@@ -180,7 +180,9 @@ fn exact_proof_scope_never_promotes_a_model_or_trace_to_a_journey() -> Result<()
     item.outcome = proofs::Outcome::Cached;
     assert_eq!(evidence(removed, &scope, Some(&run)).kind, "cached-verdict");
     units.insert(removed.into(), scope);
+    let network = super::domains::Network::load(&root, &contracts, &units, None, &mut Vec::new())?;
     let review = super::Review {
+        network,
         policy: super::policy::Policy::load(&root)?,
         requirements_sha256: super::policy::inputs(&root)?,
         contracts,
@@ -202,7 +204,9 @@ fn exact_proof_scope_never_promotes_a_model_or_trace_to_a_journey() -> Result<()
         assessment
             .journeys
             .iter()
-            .all(|j| j.open_layers.contains("source") && j.status == "unknown")
+            .all(|j| j.open_layers.contains("source")
+                && !j.open_links.is_empty()
+                && j.status == "unknown")
     );
     assert!(!assessment.release_ready);
     Ok(())

@@ -296,7 +296,7 @@ pub fn run(root: &Path, options: &Options<'_>) -> Result<Report, String> {
 pub(crate) struct Scope {
     pub(crate) kind: &'static str,
     check: units::Check,
-    inputs: Vec<PathBuf>,
+    pub(crate) inputs: Vec<PathBuf>,
 }
 
 pub(crate) fn scopes(root: &Path) -> Result<BTreeMap<String, Scope>, String> {

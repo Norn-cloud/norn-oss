@@ -764,6 +764,7 @@ jobs:
           cp "$RUNNER_TEMP/engine.json" "$RUNNER_TEMP/lean.json" "$RUNNER_TEMP/replay/"
           python3 -B verification/engine/report.py "$RUNNER_TEMP/replay" "$GITHUB_SHA" "$VERUS_SHA" "$SPOCK_SHA" "$CONTROLS_SHA" > "$RUNNER_TEMP/assessment.json"
           jq -r '.claims | to_entries[] | "- **\(.key)** — model \(.value.conditional_model), implementation \(.value.implementation)"' "$RUNNER_TEMP/assessment.json" >> "$GITHUB_STEP_SUMMARY"
+          jq -r '"Open handoffs " + (.open_handoffs | length | tostring) + ". Domain review covers " + (.domain_impact.reprove_domains | length | tostring) + " domains and " + (.domain_impact.recheck_links | length | tostring) + " handoffs."' "$RUNNER_TEMP/assessment.json" >> "$GITHUB_STEP_SUMMARY"
           jq -r '.open_boundaries | to_entries[] | "- Open at **\(.key)** — \(.value)"' "$RUNNER_TEMP/assessment.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}

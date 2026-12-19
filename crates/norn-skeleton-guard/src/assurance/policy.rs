@@ -12,7 +12,8 @@ use super::{CORE_LAWS, hash};
 const POLICY: &str = "crates/norn-checker/src/proof_policy.json";
 const PAGE: &str = "verification/engine/PROMISES.md";
 const AUDIT: &str = "verification/assurance/Audit.lean";
-const DEFINITIONS: [&str; 5] = [
+const DEFINITIONS: [&str; 6] = [
+    super::domains::INTERFACES,
     POLICY,
     "verification/assurance/Semantics.lean",
     "verification/assurance/Interfaces.lean",
@@ -100,7 +101,7 @@ impl Policy {
 
     pub(super) fn load(root: &Path) -> Result<Self, String> {
         let page = read(&root.join(PAGE))?;
-        if page.lines().filter(|s| s.starts_with("| ")).count() != GOALS.len().saturating_add(1) {
+        if !review_rows(&page) {
             return Err(format!(
                 "{PAGE}: expected one promise and counterexample per law"
             ));
@@ -144,6 +145,33 @@ impl Policy {
     }
 }
 
+fn review_rows(page: &str) -> bool {
+    let mut laws: BTreeSet<_> = GOALS.iter().map(|(id, _, _)| *id).collect();
+    let mut promises = BTreeSet::new();
+    let mut faults = BTreeSet::new();
+    for row in page.lines().filter(|s| s.starts_with("| `")) {
+        let Some(row) = row.strip_prefix("| `").and_then(|r| r.strip_suffix(" |")) else {
+            return false;
+        };
+        let Some((id, cells)) = row.split_once("` | ") else {
+            return false;
+        };
+        let Some((promise, fault)) = cells.split_once(" | ") else {
+            return false;
+        };
+        if !laws.remove(id)
+            || promise.trim().is_empty()
+            || fault.trim().is_empty()
+            || fault.contains('|')
+            || !promises.insert(promise.trim())
+            || !faults.insert(fault.trim())
+        {
+            return false;
+        }
+    }
+    laws.is_empty()
+}
+
 fn same_words(before: &str, after: &str) -> bool {
     before.split_whitespace().eq(after.split_whitespace())
 }
@@ -161,7 +189,23 @@ pub(super) fn inputs(root: &Path) -> Result<BTreeMap<&'static str, String>, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{Policy, same_words};
+    use super::{Policy, review_rows, same_words};
+
+    #[test]
+    fn each_promise_needs_its_own_law_and_counterexample() {
+        let page = include_str!("../../../../verification/engine/PROMISES.md");
+        assert!(review_rows(page));
+        assert!(!review_rows(
+            &page.replace("`progress`", "`information-flow`")
+        ));
+        assert!(!review_rows(&page.replace(
+            "Accept a certificate issued for a different program.",
+            ""
+        )));
+        assert!(!review_rows(
+            &page.replace("`information-flow`", "`irrelevant`")
+        ));
+    }
 
     #[test]
     fn unrelated_theorems_and_bounded_domains_do_not_meet_the_policy() {
