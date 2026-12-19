@@ -834,6 +834,7 @@ jobs:
               "- \($name | gsub("_"; " ")) — \($p[$name].checked) freshly proved, \($p[$name].cached) cached, \($p[$name].required) required"),
             ($p.spock_traces_and_scripts | "- Spock traces and scripts — \(.sampled) sampled, \(.cached) cached, \(.required) required"),
             "- Deliberate faults rejected \($p.faults.rejected)/\($p.faults.required) (sampled)",
+            (.local_compositions[] | "- Within \(.link), \(.scope). Still open — \(.open_steps | join(", "))."),
             (.partial_handoff_checks[] | "- \(.link) checks \(.scope). Still open — \(.open_steps | join(", "))."),
             (.claims | to_entries[] | "- **\(.key)** — model \(.value.conditional_model), implementation \(.value.implementation)")
           ' "$RUNNER_TEMP/assessment.json" >> "$GITHUB_STEP_SUMMARY"

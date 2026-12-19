@@ -800,9 +800,9 @@ pub(crate) fn observed_object<E: SqlEngine>(
     id: &str,
 ) -> Result<(ObservedRow, privacy::MarkingCatalog), Refusal> {
     let mut start = None;
-    let (row, sources) = locked(host, access, &mut start, |reader| {
+    let candidate = locked(host, access, &mut start, |reader| {
         if !reader.model().has_type(object_type) {
-            return Err(not_found());
+            return Ok(None);
         }
         let Some(row) = reader
             .object(MAIN_WORLD, object_type, id)
@@ -814,10 +814,9 @@ pub(crate) fn observed_object<E: SqlEngine>(
             .run_question_source_types(MAIN_WORLD, &row.object_type, &row.id)
             .map_err(Refusal::host)?;
         Ok(Some((row, sources)))
-    })?
-    .ok_or_else(not_found)?;
+    })?;
     let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
-    let seen = grid_visibility_cached(&mut visibility_cache, vec![(row, sources)]);
+    let seen = grid_visibility_cached(&mut visibility_cache, candidate.into_iter().collect());
     let mut checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
     Ok((checked.rows.pop().ok_or_else(not_found)?, checked.catalog))
 }

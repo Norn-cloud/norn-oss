@@ -91,7 +91,7 @@
     "validate_targets": "result => ensures result == valid_targets(targets@),\n    result ==> exact_distances(targets@),"
   },
   "crates/norn-checker/src/ifc/flow_core.rs": {
-    "@specification": "af83f356e1d572d80b19c1eb832d660fe52a32def36b01467a266902e556fb46",
+    "@specification": "e5e06123c073fc908343dc67c2fa4e8b3e014751203ce2b0bd4643c3166fd9fc",
     "closure_row": "result => ensures\n    closure_row_matches(result, parent@, paths@),",
     "closure_rows": "result => ensures\n    closure_rows_match(result@, paths@),",
     "covers": "result => ensures\n    result == covers_path(parent@, child@),",
@@ -104,9 +104,11 @@
     "proof:covers_path_transitive": "proof fn covers_path_transitive(\n        a: Seq<char>, b: Seq<char>, c: Seq<char>,\n    )\n        requires covers_path(a, b), covers_path(b, c),\n        ensures covers_path(a, c),"
   },
   "crates/norn-checker/src/ifc/v2/coverage_core.rs": {
-    "@specification": "81a0c0fe748897e2f14120c79374528986c26186c9cecfc6a731719e4d6d008d",
+    "@specification": "dc64887c38fa457f1606379b189e26ed9fc637a4478d4bc66c23617649afd3b5",
     "covers_bits": "result => ensures\n    result == every_required_bit_covered(required, grants, closure@),",
-    "proof:cover_mask_is_exact": "proof fn cover_mask_is_exact(\n        required: u64, covered: u64, grants: u64, closure: Seq<u64>,\n    )\n        requires represents(covered, grants, closure, 64),\n        ensures (required & !covered == 0) <==> every_required_bit_covered(required, grants, closure),"
+    "proof:cover_mask_is_exact": "proof fn cover_mask_is_exact(\n        required: u64, covered: u64, grants: u64, closure: Seq<u64>,\n    )\n        requires represents(covered, grants, closure, 64),\n        ensures (required & !covered == 0) <==> every_required_bit_covered(required, grants, closure),",
+    "proof:required_bit_has_grant_row": "proof fn required_bit_has_grant_row(\n        required: u64, grants: u64, closure: Seq<u64>, bit: u64,\n    ) -> (parent: u64)\n        requires\n            every_required_bit_covered(required, grants, closure),\n            bit < 64u64,\n            (required & (1u64 << bit)) != 0u64,\n        ensures\n            parent < 64u64,\n            (parent as int) < closure.len(),\n            (grants & (1u64 << parent)) != 0u64,\n            (closure[parent as int] & (1u64 << bit)) != 0u64,",
+    "proof:uncovered_required_bit": "proof fn uncovered_required_bit(\n        required: u64, grants: u64, closure: Seq<u64>,\n    ) -> (bit: u64)\n        requires\n            !every_required_bit_covered(required, grants, closure),\n        ensures\n            bit < 64u64,\n            (required & (1u64 << bit)) != 0u64,\n            forall |parent: int| 0 <= parent < 64 && parent < closure.len()\n                && ((grants & (1u64 << (parent as u64))) != 0u64)\n                ==> ((#[trigger] closure[parent] & (1u64 << bit)) == 0u64),"
   },
   "crates/norn-checker/src/obligations/frame_core.rs": {
     "@specification": "e85280c371b15aae0bea8961a500ae18413147e627a2896d0e2fd7aeabfbebd5",

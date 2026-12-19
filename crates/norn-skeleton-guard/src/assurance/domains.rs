@@ -9,6 +9,7 @@ use crate::{Violation, proofs};
 
 use super::{Contracts, hash};
 
+mod endpoints;
 mod impact;
 mod surface;
 
@@ -64,6 +65,7 @@ pub(super) struct Network {
     pub(super) links: BTreeMap<String, Link>,
     pub(super) feature_links: BTreeMap<String, Names>,
     feature_evidence_sha256: Digests,
+    production_functions: BTreeMap<String, Vec<String>>,
     pub(super) impact: Option<impact::Impact>,
 }
 
@@ -366,8 +368,10 @@ impl Network {
             .map(|file| digest(root, file))
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
+        let candidates = endpoints::candidate_paths(&manifest, contracts, scopes)?;
         let links = links(manifest, &semantics)?;
         let domains = keys(root, contracts, scopes, paths, &links)?;
+        let production_functions = endpoints::index(root, &candidates, &domains)?;
         let mut feature_evidence_sha256 = Digests::new();
         for (id, feature) in &contracts.features {
             let closure = contracts.closure(feature)?;
@@ -396,6 +400,7 @@ impl Network {
             links,
             feature_links,
             feature_evidence_sha256,
+            production_functions,
             impact,
         })
     }

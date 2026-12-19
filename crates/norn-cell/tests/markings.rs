@@ -894,23 +894,27 @@ fn marking_reads_reject_fact_identity_and_scope_mismatches() {
     }
 }
 
+fn evolved_contact(region: &str) -> Model {
+    model(&[object(
+        CONTACT_TYPE,
+        &[
+            text("email", &[CONTACT]),
+            text("phone", &[]),
+            json!({"id":"region","type":{"kind":"text"},"default":region}),
+            json!({"id":"counter","type":{"kind":"integer"},"default":"-7"}),
+            json!({"id":"active","type":{"kind":"boolean"},"default":true}),
+            json!({"id":"tag","type":{"kind":"json-ext"},"default":"true"}),
+            json!({"id":"group","type":{"kind":"json-ext"},"default":{"area":"d'Azur"}}),
+        ],
+    )])
+}
+
 #[test]
 fn current_markings_bind_evolved_schema_to_the_committed_values() {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
     let original = contact_model("email", &[CONTACT]);
-    let evolved = |region: &str| {
-        model(&[object(
-            CONTACT_TYPE,
-            &[
-                text("email", &[CONTACT]),
-                text("phone", &[]),
-                json!({"id":"region","type":{"kind":"text"},"default":region}),
-                json!({"id":"counter","type":{"kind":"integer"},"default":"7"}),
-            ],
-        )])
-    };
-    let first = evolved("d'Azur");
+    let first = evolved_contact("d'Azur");
     let mut store = open(&path, &original);
     store.bind("scope", SCOPE).expect("scope");
     store
@@ -934,7 +938,7 @@ fn current_markings_bind_evolved_schema_to_the_committed_values() {
             SCOPE,
         )
         .expect("install additive model");
-    let later = evolved("new default");
+    let later = evolved_contact("new default");
     store
         .install_definitions(
             later.clone(),
@@ -951,7 +955,13 @@ fn current_markings_bind_evolved_schema_to_the_committed_values() {
         .expect("row exists");
     assert_eq!(record.values.get("phone"), Some(&Value::Null));
     assert_eq!(record.values.get("region"), Some(&Value::from("d'Azur")));
-    assert_eq!(record.values.get("counter"), Some(&runtime(json!(7))));
+    assert_eq!(record.values.get("counter"), Some(&runtime(json!(-7))));
+    assert_eq!(record.values.get("active"), Some(&Value::Bool(true)));
+    assert_eq!(record.values.get("tag"), Some(&Value::from("true")));
+    assert_eq!(
+        record.values.get("group"),
+        Some(&runtime(json!({"area":"d'Azur"})))
+    );
     let mut supplied = vec![record.clone()];
     for (property, value) in [
         ("email", Some(Value::from("substituted"))),
@@ -959,7 +969,10 @@ fn current_markings_bind_evolved_schema_to_the_committed_values() {
         ("region", Some(Value::from("new default"))),
         ("region", Some(Value::Null)),
         ("region", None),
-        ("counter", Some(runtime(json!(8)))),
+        ("counter", Some(runtime(json!(7)))),
+        ("active", Some(Value::Bool(false))),
+        ("tag", Some(Value::Bool(true))),
+        ("group", Some(runtime(json!({"area":"other"})))),
         ("unknown", Some(Value::Null)),
     ] {
         let mut altered = record.clone();

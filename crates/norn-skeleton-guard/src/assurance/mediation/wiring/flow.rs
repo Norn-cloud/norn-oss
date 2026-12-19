@@ -2,6 +2,8 @@ use super::{body, fail, parse, same_body};
 use crate::Violation;
 use std::path::Path;
 
+mod catalog;
+
 fn label_flow(file: &syn::File) -> bool {
     same_body(
         file,
@@ -138,7 +140,7 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             "release must deny unknown markings and check every record marking against the caller clearance",
         );
     }
-    Ok(())
+    catalog::check(root, findings)
 }
 
 #[cfg(test)]

@@ -29,6 +29,8 @@ SUBJECTS = "crates/norn-cell/src/review_subjects.rs"
 FUEL = "crates/norn-core/src/fuel_core.rs"
 BRIDGE = "verification/engine/marking_to_grid.rs"
 SEARCH_BRIDGE = "verification/engine/marking_to_search.rs"
+CATALOGUE = "verification/engine/catalogue_bits.rs"
+OVERFLOW = "verification/engine/catalogue_overflow.rs"
 SEARCH_FAULTS = {
     "search-withheld-row": ("_ => Access::Denied,", "Some(Disclosure::Withheld(_)) => Access::Full, _ => Access::Denied,"),
     "search-quarantined-row": ("_ => Access::Denied,", "Some(Disclosure::Quarantined) => Access::Full, _ => Access::Denied,"),
@@ -393,6 +395,39 @@ BRIDGES = {
 }
 
 
+CATALOGUE_DECISION = "covers_bits(required, grants, &closure)"
+LOCAL_COMPOSITIONS = {
+    "catalogue": Bridge(
+        CATALOGUE, "authority", (FLOW, BITS, CATALOGUE),
+        "the compiled mask decision agrees with dotted path coverage for all masks, including unknown bits",
+        {"catalogue_covers_bits": ("exec", {
+            "invert-grant-direction": (CATALOGUE_DECISION, "covers_bits(grants, required, &closure)"),
+            "bypass-hierarchy": (CATALOGUE_DECISION, "required & !grants == 0"),
+            "implicit-grant": (CATALOGUE_DECISION, "covers_bits(required, grants | required, &closure)"),
+            "reject-all-catalogue": (CATALOGUE_DECISION, "false"),
+            "accept-all-catalogue": (CATALOGUE_DECISION, "true"),
+        }),
+         "closure_covers_bits_iff_catalogue_paths": ("proof", {}),
+         "unknown_required_bit_is_never_covered": ("proof", {}),
+         "unknown_grant_bits_are_inert": ("proof", {}),
+         "catalogue_coverage_is_transitive": ("proof", {})},
+        (),
+        ("bind the path sequence and both masks to the live catalog",)),
+    "overflow": Bridge(
+        OVERFLOW, "authority", (FLOW, BITS, CATALOGUE, OVERFLOW),
+        "mask coverage followed by unbounded overflow coverage agrees with coverage of every encoded path",
+        {"overflow_parent_cannot_cover_bit_child": ("proof", {}),
+         "compiled_closure_and_overflow_iff_all_encoded_paths_covered": ("proof", {}),
+         "split_catalogue_flows_reflexive": ("proof", {}),
+         "split_catalogue_flows_transitive": ("proof", {})},
+        ("the catalogue is strictly ordered by UTF-8 bytes and labels encode its trusted entries",
+         "the closure was computed for the leading bit paths of that catalogue"),
+        ("prove ordered catalogue extraction, label construction and normalization",
+         "bind the overflow traversal, integrity, local-only and severity checks")),
+}
+COMPOSITIONS = BRIDGES | LOCAL_COMPOSITIONS
+
+
 def bridge_function(source, symbol):
     declaration, = re.finditer(rf"\bfn {re.escape(symbol)}(?:<[^>\n]+>)?\(", source)
     start = source.index("\n    {", declaration.end())
@@ -401,7 +436,7 @@ def bridge_function(source, symbol):
 
 
 def bridge_material(key):
-    bridge = BRIDGES[key]
+    bridge = COMPOSITIONS[key]
     source = (ROOT / bridge.path).read_text()
     inputs = {file: sha((ROOT / file).read_bytes()) for file in bridge.files}
     queries, mutants, rejected = {}, {}, {}
@@ -452,7 +487,7 @@ def check_bridge(work, key):
         if sha(data) != digest:
             raise ValueError(f"changed handoff input {path}")
         target.write_bytes(data)
-    file = work / BRIDGES[key].path
+    file = work / COMPOSITIONS[key].path
     clean = subprocess.run(["verus", "--time", "--output-json", *FLAGS, str(file)], cwd=work, text=True,
                            capture_output=True, timeout=120)
     if clean.returncode:
@@ -505,10 +540,12 @@ def run(work):
             raise ValueError(f"{name}: unregistered module or duplicate control")
         names.add(name)
         grouped.setdefault(unit, []).append((name, law, function, before, after))
-    audited, controls, handoffs = {}, {}, {}
+    audited, controls, handoffs, local = {}, {}, {}, {}
+    if set(BRIDGES) & set(LOCAL_COMPOSITIONS):
+        raise ValueError("ambiguous composition identity")
     failures = []
     with ThreadPoolExecutor(max_workers=4) as pool:
-        links = {key: pool.submit(check_bridge, work / key, key) for key in BRIDGES}
+        links = {key: pool.submit(check_bridge, work / key, key) for key in COMPOSITIONS}
         jobs = {unit: pool.submit(check_module, work / str(i), unit, cases)
                 for i, (unit, cases) in enumerate(grouped.items())}
         for unit, job in jobs.items():
@@ -519,13 +556,14 @@ def run(work):
                 failures.append((f"Verus module {unit}", traceback.format_exc()))
         for key, job in links.items():
             try:
-                handoffs[key] = job.result()
+                group = handoffs if key in BRIDGES else local
+                group[key] = job.result()
             except Exception:
-                failures.append((f"Verus handoff {key}", traceback.format_exc()))
+                failures.append((f"Verus composition {key}", traceback.format_exc()))
     if failures:
         raise ControlFailures(failures)
     return {"scope": "sampled implementation mutations", "policy_sha256": sha(POLICY.read_bytes()),
-            "modules": audited, "controls": controls, "handoffs": handoffs}
+            "modules": audited, "controls": controls, "handoffs": handoffs, "local_compositions": local}
 
 
 def main():

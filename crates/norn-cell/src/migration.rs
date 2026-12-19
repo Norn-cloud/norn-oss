@@ -3,6 +3,7 @@ pub(crate) mod v2_laws;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use norn_checker::property_codec::{self, EncodedValue};
 use norn_checker::{EffectiveCatalog, EffectiveProperty};
 use norn_ir::RuntimeValue;
 use norn_projections::sqlite_ddl::{
@@ -68,9 +69,7 @@ pub(crate) fn installed_column_default<E: SqlEngine>(
     table: &str,
     column: &PropertyColumn,
 ) -> Result<Option<SqlValue>, CellError> {
-    let Some(name) = column.column.as_deref() else {
-        return Ok(Some(SqlValue::Null));
-    };
+    let name = column.column.as_deref().unwrap_or(OVERFLOW_COLUMN);
     let installed = engine.query_optional(
         "SELECT t.name, c.name, c.type, c.dflt_value \
          FROM main.sqlite_schema AS t JOIN pragma_table_info(t.name, 'main') AS c \
@@ -88,10 +87,11 @@ pub(crate) fn installed_column_default<E: SqlEngine>(
     let Some((stored_table, stored_column, stored_type, literal)) = installed else {
         return Ok(None);
     };
-    let numeric = matches!(
-        column.encoding,
-        ValueEncoding::Integer | ValueEncoding::Boolean
-    );
+    let numeric = column.column.is_some()
+        && matches!(
+            column.encoding,
+            ValueEncoding::Integer | ValueEncoding::Boolean
+        );
     if !crate::marking_evidence::same_migrated_column(
         table,
         name,
@@ -105,8 +105,16 @@ pub(crate) fn installed_column_default<E: SqlEngine>(
     let Some(text) = literal else {
         return Ok(Some(SqlValue::Null));
     };
+    if column.column.is_none() {
+        return Ok(None);
+    }
     let default = match column.encoding {
-        ValueEncoding::Integer | ValueEncoding::Boolean => text
+        ValueEncoding::Boolean => match text.as_str() {
+            "0" => Some(SqlValue::Integer(0)),
+            "1" => Some(SqlValue::Integer(1)),
+            _ => None,
+        },
+        ValueEncoding::Integer => text
             .parse::<i64>()
             .ok()
             .filter(|value| value.to_string() == text)
@@ -121,26 +129,37 @@ pub(crate) fn installed_column_default<E: SqlEngine>(
     Ok(default)
 }
 
-fn sql_default_literal(prop: &EffectiveProperty, encoding: ValueEncoding) -> Option<String> {
-    match (prop.default_value().ok()??, encoding) {
-        (serde_json::Value::String(text), ValueEncoding::Text | ValueEncoding::Json) => {
-            Some(format!("'{}'", text.replace('\'', "''")))
+fn migration_default(prop: &EffectiveProperty) -> Result<Option<RuntimeValue>, CellError> {
+    let Some(literal) = prop.default() else {
+        return Ok(None);
+    };
+    let value = prop
+        .runtime_default_literal(&literal.0)
+        .map_err(CellError::Value)?;
+    prop.check_runtime_value(&value)
+        .map_err(|_invalid| refused(format!("invalid default for `{}`", prop.id.as_str())))?;
+    Ok(Some(prop.canonical_runtime_value(&value)))
+}
+
+fn sql_default_literal(
+    prop: &EffectiveProperty,
+    column: &PropertyColumn,
+) -> Result<Option<String>, CellError> {
+    let Some(value) = migration_default(prop)? else {
+        return Ok(None);
+    };
+    let encoded = property_codec::encode(column.kind, &value).map_err(|_codec_error| {
+        refused(format!("unencodable default for `{}`", prop.id.as_str()))
+    })?;
+    match encoded {
+        EncodedValue::Integer(value) => Ok(Some(value.to_string())),
+        EncodedValue::Text(text) if !text.contains('\0') => {
+            Ok(Some(format!("'{}'", text.replace('\'', "''"))))
         }
-        (serde_json::Value::Bool(flag), ValueEncoding::Integer | ValueEncoding::Boolean) => {
-            Some(if flag { "1" } else { "0" }.to_owned())
-        }
-        (
-            serde_json::Value::Number(num),
-            ValueEncoding::Integer | ValueEncoding::Text | ValueEncoding::Decimal,
-        ) => {
-            let s = num.to_string();
-            Some(if encoding == ValueEncoding::Integer {
-                s
-            } else {
-                format!("'{s}'")
-            })
-        }
-        _ => None,
+        EncodedValue::Null | EncodedValue::Text(_) => Err(refused(format!(
+            "invalid SQL default for `{}`",
+            prop.id.as_str()
+        ))),
     }
 }
 
@@ -162,15 +181,17 @@ fn check_or_apply_columns<E: SqlEngine>(
                     next.property.as_str()
                 )));
             }
-        } else if apply && let Some(phys) = next.column.as_deref() {
-            let ty = match next.encoding {
-                ValueEncoding::Integer | ValueEncoding::Boolean => "INTEGER",
-                ValueEncoding::Text | ValueEncoding::Json | ValueEncoding::Decimal => "TEXT",
-            };
+        } else if let Some(phys) = next.column.as_deref() {
+            let ty = next.encoding.sql_type();
             let def = props
                 .iter()
-                .find(|p| p.id.as_str() == next.property.as_str())
-                .and_then(|p| sql_default_literal(p, next.encoding));
+                .find(|p| p.id == next.property)
+                .map(|p| sql_default_literal(p, next))
+                .transpose()?
+                .flatten();
+            if !apply {
+                continue;
+            }
             let mut ddl = format!(
                 "ALTER TABLE {} ADD COLUMN {} {ty}",
                 quote_identifier(table),
@@ -387,27 +408,21 @@ pub(crate) fn query_invariant_object_page<E: SqlEngine>(
     )
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    clippy::unnecessary_wraps,
-    reason = "matches migration overlay contract called by v2_laws"
-)]
-pub(crate) fn overlay_candidate_object_values<E: SqlEngine>(
-    _: &E,
-    _: &Model,
-    _: &Model,
+pub(crate) fn overlay_candidate_object_values(
+    candidate: &Model,
     candidate_catalog: &EffectiveCatalog,
-    _: &str,
-    _: &str,
     object_type: &str,
     values: &mut BTreeMap<String, RuntimeValue>,
 ) -> Result<(), CellError> {
     if let Some(Ok(eff)) = candidate_catalog.object_type_named(object_type) {
         for prop in &eff.properties {
-            if let Ok(Some(default)) = prop.default_value()
-                && let Ok(rv) = norn_ir::runtime::encode(&default)
+            let name = prop.id.as_str();
+            if !values.contains_key(name)
+                && prop.default().is_some()
+                && candidate.column(object_type, name)?.column.column.is_some()
+                && let Some(default) = migration_default(prop)?
             {
-                values.entry(prop.id.as_str().to_owned()).or_insert(rv);
+                values.insert(name.to_owned(), default);
             }
         }
     }

@@ -289,6 +289,35 @@ fn projected_scan(file: &syn::File) -> bool {
     scan.found
 }
 
+fn point_read_closes_snapshot(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "observed_object",
+        r"{
+    let mut start = None;
+    let candidate = locked(host, access, &mut start, |reader| {
+        if !reader.model().has_type(object_type) {
+            return Ok(None);
+        }
+        let Some(row) = reader
+            .object(MAIN_WORLD, object_type, id)
+            .map_err(Refusal::host)?
+        else {
+            return Ok(None);
+        };
+        let sources = reader
+            .run_question_source_types(MAIN_WORLD, &row.object_type, &row.id)
+            .map_err(Refusal::host)?;
+        Ok(Some((row, sources)))
+    })?;
+    let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
+    let seen = grid_visibility_cached(&mut visibility_cache, candidate.into_iter().collect());
+    let mut checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
+    Ok((checked.rows.pop().ok_or_else(not_found)?, checked.catalog))
+    }",
+    )
+}
+
 fn queried_reader(file: &syn::File) -> bool {
     same_body(
         file,
@@ -391,6 +420,13 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             "value reads, reveal and aggregate inputs must accept only projected rows",
         );
     }
+    if !point_read_closes_snapshot(&routes) {
+        fail(
+            findings,
+            "point read snapshot",
+            "absent, hidden and visible point reads must all close the same snapshot before returning",
+        );
+    }
     if !queried_reader(&routes) {
         fail(
             findings,
@@ -416,6 +452,7 @@ mod tests {
         let matches = |s: &str| {
             let code = parsed(s);
             super::sources_for_every_row(&code)
+                && super::point_read_closes_snapshot(&code)
                 && body(&code, "grid_visibility_cached").is_some_and(authorized_sources)
         };
         assert!(matches(source));
@@ -427,6 +464,10 @@ mod tests {
             (
                 "run_question_sources_batch(MAIN_WORLD,",
                 "run_question_sources_batch(other_world,",
+            ),
+            (
+                "candidate.into_iter().collect()",
+                "vec![candidate.ok_or_else(not_found)?]",
             ),
             ("cache.decide(&row)", "cache.decide(&another_row)"),
             ("cache.actor,", "other_actor,"),

@@ -26,6 +26,26 @@ class Fault(NamedTuple):
     proof: str
 
 
+def wrong_reconciliation(name):
+    return f"""theorem {name}_breaks_execution_refinement :
+    ¬ model.ExecutionRefinement := by
+  intro refined
+  have one (d : Disk) (live : model.reachable compiled d) (i : Command) :
+      (decideRequest compiled d i).2 = (specified compiled d.balance d.current i).2 := by
+    obtain ⟨account, represented, _, histories⟩ := refined compiled ⟨rfl, rfl⟩ d live
+    have chosen : view d = account := represented
+    have agreement := (histories [i]).1
+    rw [← chosen] at agreement
+    change [(decideRequest compiled d i).2] = [(specified compiled d.balance d.current i).2] at agreement
+    exact (List.cons.inj agreement).1
+  have start : model.reachable compiled ⟨0, []⟩ := Reachable.start ⟨Nat.zero_le _, rfl⟩
+  have counting : model.reachable compiled ⟨0, [.counting]⟩ :=
+    Reachable.next start ⟨.beginCount, rfl⟩
+  have different : (decideRequest compiled ⟨0, [.counting]⟩ (.reconcile 5001)).2 ≠
+      (specified compiled 0 .counting (.reconcile 5001)).2 := by decide
+  exact different (one _ counting (.reconcile 5001))"""
+
+
 FAULTS = {
     "expand_minor_band": Fault(
         function="classify",
@@ -53,21 +73,7 @@ FAULTS = {
             "  have mismatch : Band.minor = .major := correct compiled 0 5001",
             "  cases mismatch",
             "",
-            "theorem expand_minor_band_breaks_execution_refinement :",
-            "    ¬ model.ExecutionRefinement := by",
-            "  intro refined",
-            "  have live : model.reachable compiled ⟨0, []⟩ :=",
-            "    Reachable.start ⟨Nat.zero_le _, rfl⟩",
-            "  obtain ⟨account, represented, _, histories⟩ := refined compiled ⟨rfl, rfl⟩ _ live",
-            "  have chosen : (0, Stage.opened) = account := represented",
-            "  have agreement := (histories [.beginCount, .reconcile 5001]).1",
-            "  rw [← chosen] at agreement",
-            "  have actual : history (execute compiled) ⟨0, []⟩ [.beginCount, .reconcile 5001] =",
-            "      [.started, .recorded .minor] := by decide",
-            "  have required : history (reference compiled) (0, .opened) [.beginCount, .reconcile 5001] =",
-            "      [.started, .varianceOutOfBand] := by decide",
-            "  have impossible := actual.symm.trans (agreement.trans required)",
-            "  cases impossible",
+            wrong_reconciliation("expand_minor_band"),
         ]),
     ),
     "accept_major_variance": Fault(
@@ -97,21 +103,7 @@ FAULTS = {
             "      specified compiled 0 .counting (.reconcile 5001) := by decide",
             "  exact different (refined compiled ⟨0, [.counting]⟩ (.reconcile 5001))",
             "",
-            "theorem accept_major_variance_breaks_execution_refinement :",
-            "    ¬ model.ExecutionRefinement := by",
-            "  intro refined",
-            "  have live : model.reachable compiled ⟨0, []⟩ :=",
-            "    Reachable.start ⟨Nat.zero_le _, rfl⟩",
-            "  obtain ⟨account, represented, _, histories⟩ := refined compiled ⟨rfl, rfl⟩ _ live",
-            "  have chosen : (0, Stage.opened) = account := represented",
-            "  have agreement := (histories [.beginCount, .reconcile 5001]).1",
-            "  rw [← chosen] at agreement",
-            "  have actual : history (execute compiled) ⟨0, []⟩ [.beginCount, .reconcile 5001] =",
-            "      [.started, .recorded .major] := by decide",
-            "  have required : history (reference compiled) (0, .opened) [.beginCount, .reconcile 5001] =",
-            "      [.started, .varianceOutOfBand] := by decide",
-            "  have impossible := actual.symm.trans (agreement.trans required)",
-            "  cases impossible",
+            wrong_reconciliation("accept_major_variance"),
         ]),
     ),
     "drop_committed_stage": Fault(

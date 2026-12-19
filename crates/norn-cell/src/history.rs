@@ -128,7 +128,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
             else {
                 return Ok(false);
             };
-            let expected = decode_stored_value(context, table, source.column, &default)?;
+            let expected = match decode_stored_value(context, table, source.column, &default) {
+                Ok(value) => value,
+                Err(CellError::CorruptValue { .. }) => return Ok(false),
+                Err(error) => return Err(error),
+            };
             if record.values.get(name) != Some(&expected) {
                 return Ok(false);
             }

@@ -1,6 +1,10 @@
 version = 1
 
 [proof_inputs]
+authority = [
+  "verification/engine/catalogue_bits.rs",
+  "verification/engine/catalogue_overflow.rs",
+]
 durable = ["verification/assurance/Checkpoint.lean"]
 simulation = ["verification/assurance/Frontier.lean"]
 checker = [

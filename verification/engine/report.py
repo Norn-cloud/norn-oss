@@ -9,7 +9,8 @@ import tomllib
 import impact
 import replay_keys
 
-from controls import BRIDGES, CONTROLS, POLICY, ROOT, bridge_material, check_bridge_queries, mutate, sha
+from controls import (BRIDGES, COMPOSITIONS, CONTROLS, LOCAL_COMPOSITIONS, POLICY, ROOT,
+                      bridge_material, check_bridge_queries, mutate, sha)
 
 sys.path.insert(0, str(ROOT / "verification/assurance"))
 import cash_controls
@@ -391,6 +392,8 @@ def check_controls(controls, units):
     require(controls["policy_sha256"] == digest(POLICY), "stale negative controls")
     require(set(BRIDGES) == {"grid", "search"} and controls["handoffs"] == {
         key: bridge_material(key)[0] for key in BRIDGES}, "missing or stale handoff proof")
+    require(set(LOCAL_COMPOSITIONS) == {"catalogue", "overflow"} and controls.get("local_compositions") == {
+        key: bridge_material(key)[0] for key in LOCAL_COMPOSITIONS}, "missing or stale domain composition")
     require(controls["modules"].keys() == {item[2] for item in CONTROLS}, "unbound mutation input")
     require(len(CONTROLS) == len(controls["controls"])
             and set(controls["controls"]) == {item[0] for item in CONTROLS}, "missing or duplicated negative control")
@@ -423,6 +426,31 @@ def check_controls(controls, units):
             "law": law, "module": module, "function": function, "mutant_sha256": sha(mutant.encode()),
             "failure": "postcondition",
         }, f"{name}: wrong failure or contract")
+
+
+def domain_compositions(controls, units, interfaces, network):
+    exercised, output = {}, {}
+    for key, result in controls["local_compositions"].items():
+        domain = result["link"]
+        require(domain in network["domains"] and result["open_steps"], f"{key}: incomplete domain scope")
+        sources = network["domains"][domain]["inputs"]
+        inputs = result["inputs_sha256"]
+        require(all(sources.get(path) == digest(ROOT / path) == expected for path, expected in inputs.items()),
+                f"{key}: implementation or harness absent from {domain}")
+        harnesses = {path for path in inputs if path.startswith("verification/engine/")}
+        exercised.setdefault(domain, set()).update(harnesses)
+        production = inputs.keys() - harnesses
+        require(LOCAL_COMPOSITIONS[key].path in harnesses and production
+                and all(path in units and units[path]["scope"] == "implementation-contract"
+                        and units[path]["executable_contracts"] for path in production),
+                f"{key}: missing local implementation contracts")
+        output[key] = {**result, "model": "checked-proof", "implementation_correspondence": "structural",
+                       "production_units": {path: units[path]["key"] for path in sorted(production)}}
+    declared = {name: {file for file in files if file.endswith(".rs")}
+                for name, files in interfaces["proof_inputs"].items() if "->" not in name}
+    require(exercised == {name: paths for name, paths in declared.items() if paths},
+            "local compositions differ from the interface inventory")
+    return output
 
 
 def partial_handoffs(controls, units, interfaces, network):
@@ -483,8 +511,8 @@ def progress(engine, units, controls):
         "spock_traces_and_scripts": local("trace-or-script"),
         "faults": {
             "rejected": len(controls["controls"]) + sum(len(item["rejected_mutants"])
-                                                      for item in controls["handoffs"].values()),
-            "required": len(CONTROLS) + sum(len(faults) for bridge in BRIDGES.values()
+                       for group in ("handoffs", "local_compositions") for item in controls[group].values()),
+            "required": len(CONTROLS) + sum(len(faults) for bridge in COMPOSITIONS.values()
                                            for _, faults in bridge.queries.values()),
             "evidence": "sampled",
         },
@@ -557,6 +585,21 @@ def combine(folder, revision, base, expected):
                    if item["bridge"] == "grid" else item for item in providers.PROVIDERS]
     reject(lambda: providers.validate(controls, network, layers, wrong_model),
            "unrelated model endpoint")
+    wrong_binding = [dict(item, consumer=providers.PROVIDERS[-1]["consumer"])
+                     if item["id"] == "SEARCH-CURRENT-DISCLOSURE" else item for item in providers.PROVIDERS]
+    reject(lambda: providers.validate(controls, network, layers, wrong_binding),
+           "unrelated consumer in correct domain")
+    wrong_query = [dict(item, model={**item["model"], "symbol": "label_flows"})
+                   if item["id"] == "GRID-DISCLOSURE-INPUTS" else item for item in providers.PROVIDERS]
+    reject(lambda: providers.validate(controls, network, layers, wrong_query),
+           "unrelated proved query in correct bridge")
+    index = network["production_functions"]
+    path = "crates/norn-api/src/authz.rs"
+    host_method = "DevHost::read_unconditional"
+    for functions in ([fn for fn in index[path] if fn != host_method], [*index[path], host_method]):
+        edited = {**network, "production_functions": {**index, path: functions}}
+        reject(lambda: providers.validate(controls, edited, layers),
+               "absent or ambiguous production method")
     no_claim = [dict(item) for item in providers.PROVIDERS]
     no_claim[0].pop("claim")
     reject(lambda: providers.validate(controls, network, layers, no_claim),
@@ -630,6 +673,9 @@ def combine(folder, revision, base, expected):
     check_lean(lean, policy)
     check_controls(controls, units)
     handoffs = partial_handoffs(controls, units, interfaces, network)
+    local_compositions = domain_compositions(controls, units, interfaces, network)
+    reject(lambda: domain_compositions(controls, units, {**interfaces, "proof_inputs": {}}, network),
+           "local composition without a domain binding")
     totals = progress(engine, units, controls)
     script = next(name for name, result in units.items() if result["scope"] == "trace-or-script")
     mislabeled = {**units, script: {**units[script], "evidence": "checked-proof"}}
@@ -654,17 +700,19 @@ def combine(folder, revision, base, expected):
     reject(lambda: named_contracts(truncated, first_unit, first_pins), "omitted named contract")
     unbound = {**units, first_unit: {**units[first_unit], "executable_contracts": {"unrelated": "0" * 64}}}
     reject(lambda: check_controls(controls, unbound), "unrelated executable proof")
-    for key, bridge in controls["handoffs"].items():
-        staged = {**controls["handoffs"], key: {**bridge, "queries": {}}}
-        reject(lambda: check_controls({**controls, "handoffs": staged}, units), "missing bridge query")
+    for key, composition in COMPOSITIONS.items():
+        group = "handoffs" if key in BRIDGES else "local_compositions"
+        bridge = controls[group][key]
+        staged = {**controls[group], key: {**bridge, "queries": {}}}
+        reject(lambda: check_controls({**controls, group: staged}, units), "missing composition query")
         unrelated = {"verification-results": {"success": True, "is-verifying-entire-crate": True,
                      "encountered-error": False, "encountered-vir-error": False, "verified": 1, "errors": 0},
                      "times-ms": {"smt": {"smt-run-module-times": [{"function-breakdown": [
                          {"function": "unrelated", "mode:": "exec", "success": True}]}]}}}
-        reject(lambda: check_bridge_queries(Path(BRIDGES[key].path), unrelated, bridge["queries"]),
-               "unrelated handoff theorem")
-        omitted = {k: v for k, v in controls["handoffs"].items() if k != key}
-        reject(lambda: check_controls({**controls, "handoffs": omitted}, units), "omitted handoff proof")
+        reject(lambda: check_bridge_queries(Path(composition.path), unrelated, bridge["queries"]),
+               "unrelated composition theorem")
+        omitted = {k: v for k, v in controls[group].items() if k != key}
+        reject(lambda: check_controls({**controls, group: omitted}, units), "omitted composition proof")
     reject(lambda: check_units({**engine["binding"], "tree": "stale"}, scopes, replay), "stale source")
     reject(lambda: check_units(engine["binding"], scopes, {"verus": verus}), "missing backend")
     reject(lambda: check_journeys({**engine, "journeys": engine["journeys"][1:]}), "missing observer")
@@ -693,7 +741,7 @@ def combine(folder, revision, base, expected):
         "feature_evidence_sha256": network["feature_evidence_sha256"],
         "model_modules": lean["modules"], "generated_clients": clients,
         "negative_model_theorems": {name: row["counterexample"] for name, row in lean["required_laws"].items()},
-        "partial_handoff_checks": handoffs, "progress": totals,
+        "partial_handoff_checks": handoffs, "local_compositions": local_compositions, "progress": totals,
         "open_providers": open_providers,
         "marking_storage": {
             "unit": units["crates/norn-cell/src/marking_evidence.rs"],

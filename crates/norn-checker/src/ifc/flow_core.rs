@@ -62,6 +62,18 @@ verus! {
     }
 
     #[verifier::verify]
+    pub(crate) proof fn covers_path_utf8_prefix(parent: Seq<char>, child: Seq<char>)
+        requires covers_path(parent, child),
+        ensures
+            vstd::utf8::encode_utf8(child).len() >= vstd::utf8::encode_utf8(parent).len(),
+            forall |i: int| 0 <= i < vstd::utf8::encode_utf8(parent).len()
+                ==> #[trigger] vstd::utf8::encode_utf8(parent)[i]
+                    == vstd::utf8::encode_utf8(child)[i],
+    {
+        assert(covers_bytes(vstd::utf8::encode_utf8(parent), vstd::utf8::encode_utf8(child)));
+    }
+
+    #[verifier::verify]
     pub(crate) proof fn covers_path_transitive(
         a: Seq<char>, b: Seq<char>, c: Seq<char>,
     )
@@ -249,6 +261,17 @@ verus! {
             }
         }
     }
+
+    #[verifier::verify]
+    pub(crate) proof fn closure_rows_len_exact(rows: Seq<u64>, paths: Seq<&str>)
+        requires closure_rows_match(rows, paths),
+        ensures rows.len() == if paths.len() <= 64 { paths.len() as int } else { 64 },
+    {}
+
+    #[verifier::verify]
+    pub(crate) proof fn row_has_bit_iff(mask: u64, bit: u64)
+        ensures row_has_bit(mask, bit) == (bit < 64u64 && ((mask & (1u64 << bit)) != 0u64)),
+    {}
 
     #[verifier::verify]
     pub(crate) proof fn closure_row_bit_exact(

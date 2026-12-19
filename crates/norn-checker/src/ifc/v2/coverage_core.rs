@@ -99,6 +99,94 @@ verus! {
             assert(!supported_by(grants, closure, 64, missing));
         }
     }
+
+    #[verifier::verify]
+    proof fn find_set_bit(mask: u64, offset: u64) -> (bit: u64)
+        requires offset < 64u64, (mask >> offset) != 0u64,
+        ensures bit < 64u64, (mask & (1u64 << bit)) != 0u64,
+        decreases 64 - (offset as int),
+    {
+        if (mask & (1u64 << offset)) != 0u64 {
+            offset
+        } else {
+            assert(
+                (offset < 64u64 && (mask >> offset) != 0u64 && (mask & (1u64 << offset)) == 0u64)
+                    ==> (offset < 63u64 && (mask >> ((offset + 1u64) as u64)) != 0u64)
+            ) by (bit_vector);
+            find_set_bit(mask, (offset + 1u64) as u64)
+        }
+    }
+
+    #[verifier::verify]
+    pub(crate) proof fn required_bit_has_grant_row(
+        required: u64, grants: u64, closure: Seq<u64>, bit: u64,
+    ) -> (parent: u64)
+        requires
+            every_required_bit_covered(required, grants, closure),
+            bit < 64u64,
+            (required & (1u64 << bit)) != 0u64,
+        ensures
+            parent < 64u64,
+            (parent as int) < closure.len(),
+            (grants & (1u64 << parent)) != 0u64,
+            (closure[parent as int] & (1u64 << bit)) != 0u64,
+    {
+        let probe: u64 = 1u64 << bit;
+        assert(overlaps(required, probe));
+        assert(supported_by(grants, closure, 64, probe));
+        let i = choose |i: int| 0 <= i < 64
+            && overlaps(granted_row(grants, closure, i), probe);
+        assert((0u64 & probe) == 0u64) by (bit_vector);
+        assert(!overlaps(0u64, probe));
+        assert(granted_row(grants, closure, i) != 0u64);
+        assert(i < closure.len());
+        let parent: u64 = i as u64;
+        assert((i as usize) as int == parent as int);
+        assert((1u64 << (i as usize)) == (1u64 << parent));
+        assert((grants & (1u64 << parent)) != 0u64);
+        assert((closure[parent as int] & (1u64 << bit)) != 0u64);
+        parent
+    }
+
+    #[verifier::verify]
+    pub(crate) proof fn uncovered_required_bit(
+        required: u64, grants: u64, closure: Seq<u64>,
+    ) -> (bit: u64)
+        requires
+            !every_required_bit_covered(required, grants, closure),
+        ensures
+            bit < 64u64,
+            (required & (1u64 << bit)) != 0u64,
+            forall |parent: int| 0 <= parent < 64 && parent < closure.len()
+                && ((grants & (1u64 << (parent as u64))) != 0u64)
+                ==> ((#[trigger] closure[parent] & (1u64 << bit)) == 0u64),
+    {
+        let probe = choose |probe: u64| overlaps(required, probe)
+            && !supported_by(grants, closure, 64, probe);
+        let common: u64 = required & probe;
+        assert(common != 0u64);
+        assert((common >> 0u64) == common) by (bit_vector);
+        let bit = find_set_bit(common, 0u64);
+        assert(
+            (common == (required & probe) && bit < 64u64 && ((common & (1u64 << bit)) != 0u64))
+                ==> (((required & (1u64 << bit)) != 0u64) && ((probe & (1u64 << bit)) != 0u64))
+        ) by (bit_vector);
+        assert forall |parent: int| 0 <= parent < 64 && parent < closure.len()
+            && ((grants & (1u64 << (parent as u64))) != 0u64)
+            implies ((#[trigger] closure[parent] & (1u64 << bit)) == 0u64) by {
+            assert((parent as usize) as int == (parent as u64) as int);
+            assert((1u64 << (parent as usize)) == (1u64 << (parent as u64)));
+            assert(granted_row(grants, closure, parent) == closure[parent]);
+            assert(!overlaps(granted_row(grants, closure, parent), probe));
+            let row: u64 = closure[parent];
+            assert((row & probe) == 0u64);
+            assert(
+                (bit < 64u64 && ((probe & (1u64 << bit)) != 0u64) && ((row & probe) == 0u64))
+                    ==> ((row & (1u64 << bit)) == 0u64)
+            ) by (bit_vector);
+        }
+        bit
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
