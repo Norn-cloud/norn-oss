@@ -301,12 +301,21 @@ fn reveal_requires_the_granted_role_and_marking() -> Result<(), Box<dyn Error>> 
     let steps = [
         json!({"op":"action","actionId":"store.add","actor":{"userId":"c","roles":["clerk"]},
                "idempotencyKey":"add","input":{"ids":{"item":"a"},"input":{}},"expect":{"assertReceipt":true}}),
-        reveal("clerk", "price", json!({"expectStatus":403})),
+        reveal(
+            "clerk",
+            "price",
+            json!({"expectedVersion":2,"expectStatus":403}),
+        ),
+        reveal(
+            "auditor",
+            "price",
+            json!({"expectedVersion":2,"expectStatus":412,"expect":{"refusalCode":"object.version_mismatch"}}),
+        ),
         reveal("auditor", "flag", json!({"expectStatus":403})),
         reveal(
             "auditor",
             "price",
-            json!({"expectValue":true,"expectMarkings":["store.secret"]}),
+            json!({"expectedVersion":1,"expectValue":true,"expectMarkings":["store.secret"]}),
         ),
     ];
     let doc = json!({"name":"reveal","org":"org_demo","env":"dev","pack":{"source":"marked.ts"},"steps":steps});

@@ -797,6 +797,23 @@ pub fn router<E: SqlEngine + Send + 'static>(state: Arc<ServerState<E>>) -> Rout
         .with_state(state)
 }
 
+pub fn validate_reveal_headers(
+    method: &str,
+    path: &str,
+    headers: &HeaderMap,
+) -> Result<(), Refusal> {
+    if method == "POST"
+        && path.starts_with("/v1/objects/")
+        && (path.ends_with(":reveal") || path.ends_with("/reveal"))
+    {
+        let mut pins = headers.get_all(http::header::IF_MATCH).iter();
+        if pins.next().is_some_and(|pin| pin.to_str().is_err()) || pins.next().is_some() {
+            return Err(Refusal::invalid("If-Match must be one ASCII header"));
+        }
+    }
+    Ok(())
+}
+
 async fn axum_dispatch<E: SqlEngine + Send + 'static>(
     State(state): State<Arc<ServerState<E>>>,
     request: Request,
@@ -804,6 +821,9 @@ async fn axum_dispatch<E: SqlEngine + Send + 'static>(
     let method = request.method().as_str().to_owned();
     let path = request.uri().path().to_owned();
     let query = request.uri().query().unwrap_or_default().to_owned();
+    if let Err(refusal) = validate_reveal_headers(&method, &path, request.headers()) {
+        return into_axum_response(HttpResponse::refusal(&refusal));
+    }
     let max_body = route_table::http_body_bytes(&method, &path);
     let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, value) in request.headers() {
@@ -943,6 +963,21 @@ mod tests {
     use super::*;
     use crate::authz::{AccessRequest, Authorizer as _, Operation};
     use crate::policy::{PolicyEngine, with_actor};
+
+    #[test]
+    fn reveal_never_drops_duplicate_or_non_ascii_version_headers() {
+        for path in ["/v1/objects/T/one/reveal", "/v1/objects/T/one:reveal"] {
+            let mut headers = HeaderMap::new();
+            let pin = HeaderValue::from_static("\"1\"");
+            headers.append("If-Match", pin.clone());
+            assert!(validate_reveal_headers("POST", path, &headers).is_ok());
+            headers.append("if-match", pin);
+            assert!(validate_reveal_headers("POST", path, &headers).is_err());
+            headers.insert("if-match", HeaderValue::from_bytes(b"\xff").unwrap());
+            assert!(validate_reveal_headers("POST", path, &headers).is_err());
+            assert!(validate_reveal_headers("POST", "/v2/actions/submit", &headers).is_ok());
+        }
+    }
 
     #[test]
     fn constant_time_eq_handles_equal_differing_and_length_mismatch() {
