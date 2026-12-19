@@ -132,6 +132,14 @@
       "verification/kernel-v2/drivers/lookups.rs": "d557132b1bf2b745b4aa25cfc0d24b83bc9721c605dcd47c97a1ac57eff994a7"
     }
   },
+  "quantityArithmeticCorrespondence": {
+    "scope": "Verus checks add_leg and required over i128, and settle for post, reserve, release and capture. The induction sums any sequence of successful posting or capture rows whose supplied net amounts balance. Restricted funding assumes nonnegative required and replacement holds. The proof does not establish that the host supplied the right keys, grouped all legs, read fresh inputs or committed atomically.",
+    "evidence": ["leg_preserves_funding", "restricted_balance_is_funded", "balanced_partition_preserves_total"],
+    "sha256": {
+      "crates/norn-kernel/src/quantity.rs": "222b6d0193584ea93f0da6020acc3bcec165e9338f48f2d2d61085855bb57b84",
+      "crates/norn-kernel/src/quantity/amount_core.rs": "d3aa4b72ea378201455ce323ab472225073a2209d9dc5ebb598a3168cdeb5537"
+    }
+  },
   "commitAdmissionCorrespondence": {
     "theorem": "admission",
     "grade": "Checked proof for production CAS comparisons and replay classification. Spock proves the four admission properties by induction. commit_admission_quint_traces replays the retained admission traces through the production commit path and commit_admission_trace_mutants_fail requires the rollback and lost-acknowledgement mutant traces to fail.",
@@ -290,7 +298,7 @@
   "conformanceCommand": "cargo test --locked --offline -p norn-cell --lib suites::kernel_quint:: -- --nocapture",
   "residuals": [
     "Finite models and sampled traces are not unbounded Rust refinement.",
-    "No OS/fs durability, host scheduler fairness, external delivery, authorization noninterference, or i128 overflow theorem.",
+    "No OS/fs durability, host scheduler fairness, external delivery, authorization noninterference, or whole-ledger overflow theorem.",
     "Quantity reservation vectors have three legs in one unit/layer partition; multi-partition vectors, reversal, account-limit admission, and growing-net-hold remainders are outside this bounded model. Existing quantity v2 regressions cover additional cases."
   ],
   "obligations": [

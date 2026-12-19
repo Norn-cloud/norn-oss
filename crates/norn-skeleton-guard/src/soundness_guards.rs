@@ -336,6 +336,11 @@ fn admission_attached(source: &str, post: &str, symbol: &str, spec: &str) -> boo
 
 const PIN_CONTRACTS: &[(&str, &str, &str)] = &[
     (
+        "quantityArithmeticCorrespondence",
+        "quantity arithmetic",
+        "crates/norn-kernel/src/quantity.rs crates/norn-kernel/src/quantity/amount_core.rs",
+    ),
+    (
         "exactArithmeticCorrespondence",
         "exact arithmetic",
         "crates/norn-checker/src/entity_instance.rs crates/norn-core/src/num.rs crates/norn-ir/src/rounding.rs crates/norn-ir/src/runtime.rs crates/norn-ir/tests/golden/runtime-decimals.json crates/norn-checker/src/exact_rational.rs verification/exact-arith-v1/CoreModels.lean verification/exact-arith-v1/Decimal/FunsExternal.lean verification/exact-arith-v1/DecimalProof.lean verification/exact-arith-v1/DecimalReference.lean verification/exact-arith-v1/ExactRational/FunsExternal.lean verification/exact-arith-v1/LedgerProof.lean verification/exact-arith-v1/LedgerReference.lean verification/exact-arith-v1/QuotientProof.lean verification/exact-arith-v1/RationalProof.lean verification/exact-arith-v1/RationalReference.lean verification/exact-arith-v1/RoundingMath.lean verification/exact-arith-v1/RoundingReference.lean verification/exact-arith-v1/Scaled/FunsExternal.lean verification/exact-arith-v1/Scaled/TypesExternal.lean verification/exact-arith-v1/ScaledProof.lean verification/exact-arith-v1/ScaledReference.lean",

@@ -10,7 +10,11 @@ use norn_ir::quantity_ledger::{
 };
 use serde::{Deserialize, Serialize};
 
+mod amount_core;
+#[cfg(test)]
+mod amount_tests;
 mod status;
+use amount_core::{BalanceStep, Movement, Refusal};
 pub use status::{OriginalPostingState, ReservationStatus};
 
 pub const MAX_QUANTITY_LEGS: usize = 64;
@@ -427,11 +431,8 @@ fn funding(
     let mut amounts = BTreeMap::<QuantityKey, (i128, i128)>::new();
     for leg in legs {
         let value = number(&leg.amount_unscaled)?;
-        let (net, gross) = amounts.entry(key(leg)).or_default();
-        *net = net.checked_add(value).ok_or(QuantityError::Overflow)?;
-        if value < 0 {
-            *gross = gross.checked_sub(value).ok_or(QuantityError::Overflow)?;
-        }
+        let totals = amounts.entry(key(leg)).or_default();
+        *totals = amount_core::add_leg(totals.0, totals.1, value).ok_or(QuantityError::Overflow)?;
     }
     amounts
         .into_iter()
@@ -441,12 +442,12 @@ fn funding(
                 .iter()
                 .find(|account| account.account_id == key.account)
                 .ok_or(QuantityError::Corrupt)?;
-            let required = match account.funding {
-                norn_ir::quantity_ledger::LedgerFundingPolicy::Gross => gross,
-                norn_ir::quantity_ledger::LedgerFundingPolicy::Net => {
-                    net.checked_neg().ok_or(QuantityError::Overflow)?.max(0)
-                }
+            let on_gross = match account.funding {
+                norn_ir::quantity_ledger::LedgerFundingPolicy::Gross => true,
+                norn_ir::quantity_ledger::LedgerFundingPolicy::Net => false,
             };
+            let required =
+                amount_core::required(net, gross, on_gross).ok_or(QuantityError::Overflow)?;
             Ok((key, required))
         })
         .collect()
@@ -611,18 +612,14 @@ pub fn prepare_quantity(
         *residual = residual
             .checked_add(amount)
             .ok_or(QuantityError::Overflow)?;
-        let (net, outgoing) = changes.entry(key(leg)).or_default();
-        *net = net.checked_add(amount).ok_or(QuantityError::Overflow)?;
-        if amount < 0 {
-            *outgoing = outgoing
-                .checked_add(amount.checked_neg().ok_or(QuantityError::Overflow)?)
-                .ok_or(QuantityError::Overflow)?;
-        }
+        let totals = changes.entry(key(leg)).or_default();
+        *totals =
+            amount_core::add_leg(totals.0, totals.1, amount).ok_or(QuantityError::Overflow)?;
     }
     if residuals.values().any(|r| *r != 0) {
         return Err(QuantityError::InvalidContract);
     }
-    let (post, reserve_holds, release) = match &request.operation {
+    let movement = match &request.operation {
         QuantityOperation::Define { .. } => return Err(QuantityError::InvalidContract),
         QuantityOperation::Post { posting_id, .. } => {
             if !identity(posting_id) {
@@ -635,7 +632,7 @@ pub fn prepare_quantity(
                     reverses: None,
                 },
             ));
-            (true, false, false)
+            Movement::Post
         }
         QuantityOperation::Reverse {
             original_id,
@@ -651,7 +648,7 @@ pub fn prepare_quantity(
                     reverses: Some(original_id.clone()),
                 },
             ));
-            (true, false, false)
+            Movement::Post
         }
         QuantityOperation::Reserve {
             reservation_id,
@@ -673,7 +670,7 @@ pub fn prepare_quantity(
                     status: ReservationStatus::Open,
                 },
             ));
-            (false, true, false)
+            Movement::Reserve
         }
         QuantityOperation::PostReservation { reservation_id, .. }
         | QuantityOperation::Void { reservation_id, .. }
@@ -722,10 +719,15 @@ pub fn prepare_quantity(
                 reservation.status = ReservationStatus::Open;
             }
             plan.reservation = Some((reservation_id.clone(), reservation));
-            (posting, false, true)
+            if posting {
+                Movement::Capture
+            } else {
+                Movement::Release
+            }
         }
     };
     let required = funding(&legs, pack)?;
+    let release = matches!(movement, Movement::Release | Movement::Capture);
     let old_holds = if release {
         funding(
             &state
@@ -785,57 +787,26 @@ pub fn prepare_quantity(
         let current = state.balances.get(&key).cloned().unwrap_or_default();
         let posted = number(&current.posted)?;
         let held = number(&current.held)?;
-        if held < 0 {
-            return Err(QuantityError::Corrupt);
-        }
-        let remaining_hold = if release {
-            held.checked_sub(old_holds.get(&key).copied().unwrap_or(0))
-                .ok_or(QuantityError::Overflow)?
-        } else {
-            held
+        let step = BalanceStep {
+            movement,
+            restricted: !state.unrestricted_accounts.contains(&key.account),
+            posted,
+            held,
+            net,
+            outgoing,
+            old_hold: old_holds.get(&key).copied().unwrap_or(0),
+            new_hold: new_holds.get(&key).copied().unwrap_or(0),
         };
-        if remaining_hold < 0 {
-            return Err(QuantityError::Corrupt);
-        }
-        let available = posted
-            .checked_sub(remaining_hold)
-            .ok_or(QuantityError::Overflow)?;
-        if (post || reserve_holds)
-            && !state.unrestricted_accounts.contains(&key.account)
-            && available < outgoing
-        {
-            return Err(QuantityError::InsufficientAvailable {
-                account: key.account,
-            });
-        }
-        let posted = if post {
-            posted.checked_add(net).ok_or(QuantityError::Overflow)?
-        } else {
-            posted
+        let (posted, held) = match amount_core::settle(step) {
+            Ok(balances) => balances,
+            Err(Refusal::Corrupt) => return Err(QuantityError::Corrupt),
+            Err(Refusal::Overflow) => return Err(QuantityError::Overflow),
+            Err(Refusal::Insufficient) => {
+                return Err(QuantityError::InsufficientAvailable {
+                    account: key.account,
+                });
+            }
         };
-        let held = if release {
-            remaining_hold
-                .checked_add(new_holds.get(&key).copied().unwrap_or(0))
-                .ok_or(QuantityError::Overflow)?
-        } else if reserve_holds {
-            remaining_hold
-                .checked_add(outgoing)
-                .ok_or(QuantityError::Overflow)?
-        } else {
-            remaining_hold
-        };
-        posted.checked_sub(held).ok_or(QuantityError::Overflow)?;
-        if (post || reserve_holds || release)
-            && !state.unrestricted_accounts.contains(&key.account)
-            && posted < held
-        {
-            return Err(QuantityError::InsufficientAvailable {
-                account: key.account,
-            });
-        }
-        if posted == i128::MIN {
-            return Err(QuantityError::Overflow);
-        }
         if posted.to_string() == current.posted && held.to_string() == current.held {
             continue;
         }
