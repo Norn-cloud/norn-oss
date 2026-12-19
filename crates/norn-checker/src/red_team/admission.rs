@@ -10,7 +10,8 @@ use crate::{
 
 use super::{
     MissingReadPolicyFinding, MissingWritePolicyFinding, ScopeConfinementFinding,
-    SelfRatifiableFinding, SodClassification, UnauthenticatedSettlementFinding, analyze_red_team,
+    SelfRatifiableFinding, SodClassification, UnauthenticatedSettlementFinding,
+    analyze_with_contracts,
 };
 
 pub const RED_TEAM_EXTENSION: &str = "norn.red_team/1";
@@ -442,7 +443,16 @@ pub(crate) fn check_admission(
         let pool: Vec<ArtifactEnvelope> = view.pool().iter().map(|env| (**env).clone()).collect();
         let index = index_pool(&pool);
         let waivers = collect_waivers(&pool, &mut diagnostics);
-        let report = analyze_red_team(&pool);
+        let mut invalid_counts = Vec::new();
+        let report = analyze_with_contracts(&pool, &mut invalid_counts);
+        for (id, reason) in invalid_counts {
+            diagnostics.push(error_diag(
+                crate::v2_ext::codes::CORE_ADMIT,
+                index.actions.get(&id).cloned(),
+                Some(format!("{}/action/countBinding", crate::v2_ext::SLOT)),
+                format!("{id}: {reason}"),
+            ));
+        }
         for err in &report.decode_errors {
             diagnostics.push(error_diag(
                 RED_TEAM_ANALYSIS_INCOMPLETE,

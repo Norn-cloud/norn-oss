@@ -1,6 +1,8 @@
 mod action_timers;
 mod confidential_outcome;
 mod connector_binding;
+pub(crate) mod count;
+pub use count::validate_count_contract;
 pub mod coverage;
 mod endorsements;
 pub use endorsements::{ActionEndorsement, action_endorsements};
@@ -693,6 +695,9 @@ impl World {
             .as_str()
             .and_then(DecisionBasis::parse)
             .ok_or("unknown decision basis")?;
+        if basis.is_count() {
+            return count::check(self, action, basis);
+        }
         for &name in norn_ir::v2::review::EXCLUDED_REVIEW_EFFECTS.iter().chain(&[
             "review",
             "stateTransitions",
@@ -1035,10 +1040,16 @@ fn granted(grants: &Grants, marking: &str) -> bool {
 
 pub(crate) fn valid_decision_capability(action: &Value) -> bool {
     let capability = at(action, "/systemParams").get(norn_ir::v2::decision::DECISION_CAPABILITY);
-    match action.get("decisionBasis") {
-        None => capability.is_none(),
-        Some(_) => capability == Some(&serde_json::json!({"kind":"bool"})),
-    }
+    let basis = action.get("decisionBasis");
+    let count = basis
+        .and_then(Value::as_str)
+        .and_then(norn_ir::v2::decision::DecisionBasis::parse)
+        .is_some_and(norn_ir::v2::decision::DecisionBasis::is_count);
+    count == action.get("countBinding").is_some()
+        && match basis {
+            None => capability.is_none(),
+            Some(_) => capability == Some(&serde_json::json!({"kind":"bool"})),
+        }
 }
 
 pub(crate) fn observation_only(action: &Value) -> bool {

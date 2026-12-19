@@ -188,7 +188,16 @@ impl Program {
             let value = match cell {
                 Cell::None => continue,
                 Cell::Some(value) => value.as_ref(),
-                plain => plain,
+                Cell::Bool(_)
+                | Cell::Int(_)
+                | Cell::Dec(_)
+                | Cell::Text(_)
+                | Cell::Date(_)
+                | Cell::Instant(_)
+                | Cell::Duration(_)
+                | Cell::List(_)
+                | Cell::Record(_)
+                | Cell::Json(_) => cell,
             };
             reads.insert(path.clone(), value.clone());
         }

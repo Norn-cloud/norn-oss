@@ -226,6 +226,43 @@ export type ActionCtx<In, C, Pi, Pr = NoBindings> = {
 }
 
 type BindingName<B> = keyof B & string
+type CountFields<D, T> = Bound<D> extends { readonly properties: infer Props }
+  ? { [K in keyof Props]: [Unmarked<Props[K]>] extends [never] ? never : [Unmarked<Props[K]>] extends [T] ? K : never }[keyof Props] & string
+  : never
+type ActiveFields<D> = ("active" extends BaseState<D> ? "status" : never) | {
+  [K in keyof BaseProps<D>]: string extends Unmarked<BaseProps<D>[K]> ? never : "active" extends Unmarked<BaseProps<D>[K]> ? K : never
+}[keyof BaseProps<D>] & string
+type CountKeyMap<From extends string, To extends string> = {
+  [K in From]: Readonly<Record<K, To> & Partial<Record<Exclude<From, K>, To>>>
+}[From]
+type CountSource<Pins, Subject, Produced, Auth> = {
+  [Source in Exclude<BindingName<Pins>, Auth>]: {
+    readonly binding: Source
+    readonly key: CountKeyMap<CountFields<Pins[Source], string>, CountFields<Subject, string>>
+    readonly measurementField: CountFields<Produced[BindingName<Produced>], number | Decimal>
+  }
+}[Exclude<BindingName<Pins>, Auth>]
+type CountBasis<Subjects, Pins, Produced, Stage extends "beginCount" | "recordCount"> = {
+  [Subject in BindingName<Subjects>]: {
+    [Authority in Exclude<BindingName<Pins>, Subject>]: {
+      readonly kind: Stage
+      readonly subject: Subject
+      readonly actorField: CountFields<Subjects[Subject], string>
+      readonly authority: Authority
+      readonly principalField: CountFields<Pins[Authority], string>
+      readonly issuerField: CountFields<Pins[Authority], string>
+      readonly activeField: ActiveFields<Pins[Authority]>
+      readonly scopeField: CountFields<Subjects[Subject], string>
+      readonly authorityScopeField: CountFields<Pins[Authority], string>
+    } & (Stage extends "beginCount"
+      ? { readonly source?: never }
+      : { readonly source: CountSource<Pins, Subjects[Subject], Produced, Authority> })
+  }[Exclude<BindingName<Pins>, Subject>]
+}[BindingName<Subjects>]
+type DecisionBasis<C, Pi, Pr> = ExistingDecisionBasis
+  | CountBasis<Pi, Pi, Pr, "beginCount">
+  | CountBasis<C, Pi, Pr, "recordCount">
+type ExistingDecisionBasis = "companyMandate" | "branchMandate" | "recordObservation"
 
 export type ReviewSpec<In, B> = {
   readonly subjectType: ObjectRef
@@ -323,7 +360,7 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly timers: ReadonlyArray<Timer<Pi & Pr>>
   readonly acceptReceipt: ReceiptSpec<C & Pi & Pr> | null
   readonly ownedRows: Rows
-  readonly decisionBasis?: "companyMandate" | "branchMandate" | "recordObservation"
+  readonly decisionBasis?: DecisionBasis<C, Pi, Pr>
   readonly review?: ReviewSpec<In, C & Pi & Pr>
   readonly confidentialOutcome: ReadonlyArray<string>
 }
@@ -586,7 +623,7 @@ export const Define = {
       readonly acceptReceipt?: ReceiptSpec<C & Pi & Pr>
       readonly ownedRows?: Rows
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
-      readonly decisionBasis?: NonNullable<ActionDef["decisionBasis"]>
+      readonly decisionBasis?: NoInfer<DecisionBasis<C, Pi, Pr>>
       readonly review?: ReviewSpec<NoInfer<In>, NoInfer<C & Pi & Pr>>
       readonly confidentialOutcome?: ReadonlyArray<string>
     },

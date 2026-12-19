@@ -581,6 +581,185 @@ mod tests {
         Ok(())
     }
 
+    fn count_fixture_admission(src: &str) -> Result<(String, bool), String> {
+        let artifacts = match fixture_envelopes("count_recording.ts", src) {
+            Ok(artifacts) => artifacts,
+            Err(error) => return Ok((error.to_string(), false)),
+        };
+        let base: Vec<norn_ir::ArtifactEnvelope> =
+            serde_json::from_str(crate::authoring::base_packs::foundation_artifacts_json())
+                .map_err(|error| error.to_string())?;
+        let context = serde_json::json!({"base": base}).to_string();
+        let artifacts =
+            crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&artifacts, &context)?;
+        let (report, admitted) = check_with_red_team(&artifacts, &context)?;
+        if !admitted {
+            let details: serde_json::Value =
+                serde_json::from_str(&report).map_err(|e| e.to_string())?;
+            return Ok((details["diagnostics"].to_string(), false));
+        }
+        let output = enforce_strict_anchoring(CommandOutput::ok(report));
+        Ok((output.stdout, output.exit_code == 0))
+    }
+
+    #[test]
+    fn count_recording_requires_typed_authority_and_immutable_observation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = include_str!("../tests/fixtures/v2/count_recording.ts");
+        let (report, admitted) = count_fixture_admission(source)?;
+        assert!(admitted, "{report}");
+
+        let inherited_key = source
+            .replace("export const Site =", "export const Location =")
+            .replace("name: \"Site\",", "name: \"Location\",")
+            .replace("    expected: marking(\"survey.private\", amount),",
+                "  },\n})\nexport const Site = Norn.object(survey, {\n  name: \"Site\",\n  extends: Location,\n  properties: {\n    expected: marking(\"survey.private\", amount),");
+        let (report, admitted) = count_fixture_admission(&inherited_key)?;
+        assert!(admitted, "{report}");
+
+        let core_observation = source
+            .replace("implements: [\"data.Observation\"]", "implements: [\"core.Observation\"]")
+            .replace("export const Reading =", "const when = T.record({ instant: T.instant() })\nexport const Reading =")
+            .replace(
+                "    occurred_at: T.named(\"core.time.instant\", T.instant()),\n    observed_at: T.named(\"core.time.instant\", T.instant()),",
+                "    phenomenon_time: T.option(when),\n    result_time: T.option(T.int({ lo: 0, hi: 253402300799999 })),\n    knowledge_frontier: T.option(T.int({ lo: 0, hi: 9007199254740991 })),\n    counted_on: T.date(),",
+            )
+            .replace("occurred_at: ctx.now, observed_at: ctx.now,", "phenomenon_time: E.record(when, { instant: ctx.now }), counted_on: ctx.today,")
+            .replace("    observable_property: text96,\n    payload_digest: T.text({ maxBytes: 64 }),\n", "")
+            .replace(", payload_digest: Reading.properties.payload_digest", "")
+            .replace(" || E.len(ctx.input.payload_digest) !== 64", "")
+            .replace(" observable_property: \"item.count\", payload_digest: ctx.input.payload_digest,", "");
+        assert!(!core_observation.contains("payload_digest"));
+        let (report, admitted) = count_fixture_admission(&core_observation)?;
+        assert!(admitted, "{report}");
+
+        let mut no_basis = source.to_owned();
+        for _ in 0..2 {
+            let (before, tail) = no_basis
+                .split_once("  decisionBasis: {")
+                .ok_or("count binding")?;
+            let (_, after) = tail.split_once("\n  },\n").ok_or("end of count binding")?;
+            no_basis = format!("{before}{after}");
+        }
+        assert_ne!(no_basis, source);
+        for (unsafe_source, label) in [
+            (no_basis, "combined refusal guard without a count declaration"),
+            (
+                source.replace("issued_by: ctx.actor.id", "issued_by: ctx.input.principal"),
+                "caller-provided issuer",
+            ),
+            (
+                source.replace("issuerField: \"issued_by\"", "issuerField: \"principal\""),
+                "principal serving as issuer",
+            ),
+            (
+                source.replace("auth: { status: \"revoked\" }", "auth: { status: \"revoked\", principal: ctx.actor.id }"),
+                "rebind a grant principal",
+            ),
+            (
+                source.replace("auth: { status: \"revoked\" }", "auth: { status: \"revoked\", site: \"new-site\" }"),
+                "rebind a grant scope",
+            ),
+            (
+                source.replace("export const desk = Norn.access(survey, {", "export const renew = Norn.action(survey, { id: \"renew\", pins: { auth: Authorization }, decide: ctx => ({ write: { auth: { status: \"active\" } } }) })\nexport const desk = Norn.access(survey, {")
+                    .replace("registrar: [registerSite,", "registrar: [renew, registerSite,"),
+                "reactivate a revoked grant",
+            ),
+            (
+                source.replace("export const Reading =", "export const ExtraGrant = Norn.object(survey, { name: \"ExtraGrant\", extends: Authorization, properties: { note: text96 } })\nexport const Reading ="),
+                "alternate grant subtype",
+            ),
+            (
+                source.replace("name: \"Reading\",", "name: \"Reading\", markings: [\"survey.private\"],"),
+                "whole evidence row with a classified link",
+            ),
+            (
+                source.replace("    observed: amount,", "    observed: marking(\"survey.private\", amount),"),
+                "marked measurement",
+            ),
+            (
+                source.replace("E.abs(difference) <=", "ctx.input.observed <="),
+                "release based on the input instead of the recorded difference",
+            ),
+            (
+                source.replace("export const desk = Norn.access(survey, {", "export const changeCode = Norn.action(survey, { id: \"change_code\", pins: { site: Site }, input: { code: Site.properties.code }, decide: ctx => ({ write: { site: { code: ctx.input.code } } }) })\nexport const desk = Norn.access(survey, {")
+                    .replace("registrar: [registerSite,", "registrar: [changeCode, registerSite,"),
+                "mutable source identity",
+            ),
+            (
+                source.replace("observed: ctx.input.observed,", "observed: E.dec(\"100.00\"),"),
+                "constant measurement",
+            ),
+            (
+                source
+                    .replace("    observed: amount,", "    observed: amount, accepted: T.bool(),")
+                    .replace("observed: ctx.input.observed,", "observed: ctx.input.observed, accepted: true,"),
+                "approval signal hidden in the observation",
+            ),
+            (
+                source.replacen(
+                    "scopeField: \"site\",", "scopeField: \"company\",", 1,
+                ),
+                "counting on a different scope",
+            ),
+            (
+                source.replace(
+                    "    write: { visit: { status: \"counting\", counted_by: ctx.actor.id } },",
+                    "    write: { visit: { status: \"counting\", counted_by: ctx.input.counted_by } },",
+                ).replace(
+                    "  pins: { visit: Visit, auth: Authorization },\n  decisionBasis:",
+                    "  pins: { visit: Visit, auth: Authorization },\n  input: { counted_by: Visit.properties.counted_by },\n  decisionBasis:",
+                ),
+                "caller-forged actor stamp",
+            ),
+            (
+                source.replace(
+                    "  links: { visit: T.link(Visit, \"one\") },\n",
+                    "",
+                ),
+                "missing observation-to-subject link",
+            ),
+            (
+                source
+                    .replace(
+                        "    expected: marking(\"survey.private\", amount),",
+                        "    expected: marking(\"survey.private\", amount),\n    balance: T.decimal({ scale: 2, lo: \"0.00\", hi: \"10000.00\" }),",
+                    )
+                    .replace(
+                        "      reading: { visit: ctx.visit,",
+                        "      site: { balance: ctx.site.balance - ctx.input.observed },\n      reading: { visit: ctx.visit,",
+                    ),
+                "additional balance adjustment",
+            ),
+            (
+                source.replace(
+                    "visit: { status: \"closed\" },",
+                    "visit: { status: \"closed\", counted_by: ctx.actor.id },",
+                ),
+                "additional subject write",
+            ),
+            (
+                source.replace(
+                    "key: { code: \"site\" }",
+                    "key: { label: \"site\" }",
+                ),
+                "source key does not identify the catalog item",
+            ),
+            (
+                source.replace(
+                    "export const desk = Norn.access(survey, {",
+                    "export const reviseReading = Norn.action(survey, { id: \"revise_reading\", pins: { reading: Reading }, input: { observed: Reading.properties.observed }, decide: ctx => ({ write: { reading: { observed: ctx.input.observed } } }) })\n\nexport const desk = Norn.access(survey, {",
+                ),
+                "post-create observation mutation",
+            ),
+        ] {
+            assert_ne!(unsafe_source, source, "unchanged negative control {label}");
+            let (report, admitted) = count_fixture_admission(&unsafe_source)?;
+            assert!(!admitted, "{label} was admitted: {report}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn reopening_requires_a_fresh_revision_and_independent_approval()
     -> Result<(), Box<dyn std::error::Error>> {

@@ -76,6 +76,12 @@ A witness describes a proposal in the row model. A shortest sequence from creati
 
 The finite analysis covers plain booleans, closed enums, bounded integers and fixed-scale decimals. It uses the Core evaluator with limits of 16 values per field, eight fields and 256 combinations per row or input, 32 laws and 32 writers per subject, 4,096 joint cases per subject and 4,000,000 evaluation fuel units for the project. Checks cover constructors and direct single-row updates. Inheritance, cross-row effects, classified fields and external writers can make a result unknown. The evidence does not establish permission reachability, multi-row conservation, correctness of old data or a formal proof of the engine. A `checked-proof` receipt is a separate evidence grade.
 
+## Separate recording from approval
+
+For an authorized same-person blind count, use the [paired count example](../../crates/norn-cli/tests/fixtures/v2/count_recording.ts) with its [scenario](../../crates/norn-cli/tests/fixtures/v2/count_recording.scenario.json). The same person may open and finish a count. Bind `issuerField` to the immutable authenticated issuer of the standing grant. The engine checks that the issuer differs from the counter, rechecks live authority on retries, matches the source key, consumes the subject and records an immutable observation. Keep balance changes and independent decisions outside those steps. Exercise a different actor, a revoked authorization, a mismatched source, a major difference and a retry. Confirm a denied attempt leaves the subject and any existing evidence intact.
+
+A terminal archive that only withdraws operations may use the [restrictive stop declaration](../../crates/norn-authoring/README.md#close-a-thread-or-archive-a-revision). Keep completion costs, approvals and restoration outside it. Check the original grants and every remaining action on a pending proposal after archive.
+
 ## Typed Core (`@norn/authoring/v2`)
 
 Produces `norn-core/1` (`RuleIR v3`, `ActionContract v2`, `EntityIR v2`).
