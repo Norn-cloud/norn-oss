@@ -171,9 +171,11 @@ type DirectInput = { readonly [directInput]: true }
 type Writable<Props> = {
   readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> | DirectInput | undefined
 }
+declare const producedReference: unique symbol
+type Produced<D> = { readonly [producedReference]: D extends { readonly objectType: infer Id } ? Id : D }
 type Relinkable<Links> = {
   readonly [K in keyof Links as Links[K] extends LinkSpec<unknown, "one" | "optional"> ? K : never]?: Links[K] extends LinkSpec<infer Target>
-    ? ObjectView<Target> | Operand<string>
+    ? (ObjectView<Target> & { readonly [producedReference]?: never }) | Produced<Target> | Operand<string>
     : never
 }
 
@@ -212,12 +214,14 @@ export interface Actor {
   readonly roles: Expr<ReadonlyArray<string>>
 }
 
-export type ActionCtx<In, C, Pi> = {
+export type ActionCtx<In, C, Pi, Pr = NoBindings> = {
   readonly input: InputView<In>
   readonly actor: Actor
   readonly now: Native<string>
   readonly today: Native<CalendarDate>
-} & { readonly [K in keyof C]: ObjectView<C[K]> } & { readonly [K in keyof Pi]: ObjectView<Pi[K]> }
+} & { readonly [K in keyof C]: ObjectView<C[K]> } & { readonly [K in keyof Pi]: ObjectView<Pi[K]> } & {
+  readonly [K in keyof Pr]: Produced<Pr[K]>
+}
 
 type BindingName<B> = keyof B & string
 
@@ -312,7 +316,7 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly input: In
   readonly refusal: ReadonlyArray<RefusalDef>
   readonly access: QualifiedId | null
-  readonly decide: (ctx: ActionCtx<In & RowInputs<C & Pi & Pr, Rows>, C, Pi>) => Decision<C & Pi & Pr>
+  readonly decide: (ctx: ActionCtx<In & RowInputs<C & Pi & Pr, Rows>, C, Pi, Pr>) => Decision<C & Pi & Pr>
   readonly commands: ReadonlyArray<Command<In, C & Pi & Pr>>
   readonly timers: ReadonlyArray<Timer<Pi & Pr>>
   readonly acceptReceipt: ReceiptSpec<C & Pi & Pr> | null
@@ -573,7 +577,7 @@ export const Define = {
       readonly input?: In
       readonly refusal?: ReadonlyArray<RefusalDef>
       readonly access?: QualifiedId
-      readonly decide: (ctx: ActionCtx<In & RowInputs<C & Pi & Pr, Rows>, C, Pi>) =>
+      readonly decide: (ctx: ActionCtx<In & RowInputs<C & Pi & Pr, Rows>, C, Pi, Pr>) =>
         Result & Decision<C & Pi & Pr> & KnownDecision<C & Pi & Pr, NoInfer<Result>>
       readonly commands?: ReadonlyArray<Command<In, C & Pi & Pr>>
       readonly timers?: ReadonlyArray<Timer<NoInfer<Pi & Pr>>>

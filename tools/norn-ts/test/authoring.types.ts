@@ -30,6 +30,16 @@ const attach = Norn.action(pay, {
   id: "attach", pins: { invoice: Invoice }, produces: { evidence: Evidence },
   decide: ctx => ({ write: { evidence: { source: "journal", invoice: ctx.invoice } } }),
 })
+const issue = Norn.action(pay, {
+  id: "issue", produces: { invoice: Invoice, evidence: Evidence },
+  decide: ctx => ({
+    write: {
+      invoice: { total: E.dec("1.00"), currency: "EGP" },
+      evidence: { source: "journal", invoice: ctx.invoice },
+    },
+  }),
+})
+type Issued = Parameters<typeof issue.decide>[0]
 const mismatch = Norn.refusal(pay, { code: "mismatch", status: "precondition" })
 const fill = Norn.action(pay, {
   id: "fill", pins: { invoice: "pay.Invoice" }, ownedRows: { invoice: { lines: "entries" } }, refusal: [mismatch],
@@ -51,6 +61,10 @@ const hits = Norn.match([a < b], [{ when: [true], value: "under" }], { hitPolicy
 export type AuthoringContract = [
   Require<typeof attach extends { readonly actionId: "pay.attach" } ? true : false>,
   Require<"invoice" extends keyof WriteShape<typeof Evidence> ? true : false>,
+  Require<Issued["invoice"] extends WriteShape<typeof Evidence>["invoice"] ? true : false>,
+  Require<Issued["evidence"] extends WriteShape<typeof Evidence>["invoice"] ? false : true>,
+  Require<"total" extends keyof Issued["invoice"] ? false : true>,
+  Require<Issued["invoice"] extends WriteShape<typeof Invoice>["currency"] ? false : true>,
   Require<"payments" extends keyof WriteShape<typeof Evidence> ? false : true>,
   Require<typeof over extends Expr<boolean> ? true : false>,
   Require<typeof band extends Expr<"high" | "low"> ? true : false>,
