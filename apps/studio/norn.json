@@ -6,7 +6,8 @@
   "sources": [
     "packs/app-receivables/src",
     "packs/app-cash-count/src",
-    "packs/app-leave/src"
+    "packs/app-leave/src",
+    "packs/report-reconciliation/src"
   ],
   "scope": {
     "orgId": "org_demo",
