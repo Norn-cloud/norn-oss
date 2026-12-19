@@ -16,9 +16,7 @@ const work = navigation(
     pages: [
       view("all", "All sources", "layers", "indigo"),
       view("incoming", "Messages", "mail", "violet"),
-      view("receipts", "All documents", "document", "emerald"),
-      view("pdfs", "PDFs", "document", "rose"),
-      view("images", "Images", "image", "sky"),
+      view("receipts", "Documents", "document", "emerald"),
       view("pending", "Needs review", "review", "gold"),
       view("proposals", "Proposed matches", "checkmark", "emerald"),
     ],
@@ -88,10 +86,6 @@ function directory(section: string, rows: Row[]) {
       case "proposals":
       case "sent":
         return row.done
-      case "pdfs":
-        return row.channel === "PDF"
-      case "images":
-        return row.channel === "IMAGE"
       default:
         return row.section === section
     }
@@ -118,7 +112,9 @@ function directory(section: string, rows: Row[]) {
           ? "symbol:person"
           : channel === "PDF"
             ? "symbol:document"
-            : "symbol:layers"
+            : channel === "IMAGE"
+              ? "symbol:image"
+              : "symbol:layers"
     return { ...r, subtitle, tone, icon }
   })
   const examples = section === "write" ? requests : section === "match" ? messages : []

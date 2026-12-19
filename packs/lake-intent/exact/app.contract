@@ -1,5 +1,5 @@
 use glyph, IconSmall, IconControl, SpaceRail, Applet, Choice from "./registry.contract"
-use ReviewReferences, ReviewSearch, ReviewRow, IntentComposer, IntentOptions, IntentExample, IntentSuggestion, IntentRun, ReviewRailItem, ReviewWeek, ReviewDecision, ReviewSubmit, ReviewMinor, ReviewTool, ReviewSource, ReviewChoices, EvidenceMap from "./review.contract"
+use ReviewReferences, ReviewSearch, ReviewRow, IntentComposer, IntentOptions, IntentExample, IntentSuggestion, IntentRun, ReviewRailItem, ReviewWeek, ReviewDecision, ReviewSubmit, ReviewProposal, ReviewMinor, ReviewTool, ReviewSource, ReviewChoices, EvidenceMap from "./review.contract"
 
 font "Manrope" = "assets/manrope.woff2"
 font "Geist" = "assets/geist.woff2"
@@ -255,10 +255,13 @@ component App
       trace = false
       send saved = change("compose", book.mine ? "mine" : "ops", "", draft)
   action confirm
-    if !busy and choice != "" and current(page) and page.ref == active and page.choices.items.filter(o => o.id == choice).length == 1
-      writing = false
-      sending = false
-      send saved = change("confirm", active, page.revision, choice)
+    submitOption(choice)
+  action submitOption(id: string)
+    if !busy and id != "" and current(page) and page.ref == active and page.done == "" and page.choices.items.filter(o => o.id == id).length == 1
+      if choice == id or (inspecting and !page.personal and page.kind == "transfer" and page.choices.items.length == 1 and !page.conflictingSites)
+        writing = false
+        sending = false
+        send saved = change("confirm", active, page.revision, id)
   view
     main display="flex" flex-direction="column" color-scheme=(dark ? "dark" : "light") width="100%" height="100%" background-color=tint color="ink.primary" font="type.row"
       row flex=1 min-height=0
@@ -367,7 +370,7 @@ component App
                       text "All sources"
               else
                 scroll flex=1 min-height=0
-                  column width="100%" max-width=(inspecting ? "100%" : 680) box-sizing="border-box" margin-inline="auto" padding="14px 16px 9px" gap=12
+                  column width="100%" max-width=(inspecting ? 1050 : 680) box-sizing="border-box" margin-inline="auto" padding="14px 16px 9px" gap=12
                     @media (max-width: 819px)
                       padding="16px 14px 10px"
                     row align-items="center" gap=8 flex-wrap="wrap"
@@ -379,7 +382,7 @@ component App
                           else if !listOpen and viewport.width >= 550
                             text `List · ${matches.length}` font="type.meta"
                         column flex=1 min-width=0 gap=4
-                          text (page.channel != "Draft" ? page.title : page.personal ? (page.kind == "leave" ? "Time off request" : page.kind == "help" ? "Sign-in help" : "Personal draft") : "Transfer review") font="type.stat" role="heading" aria-level=1 testId="heading" overflow-wrap="anywhere"
+                          text (inspecting and !page.personal and page.kind == "transfer" ? (page.done == "" ? "Match payment" : "Payment proposal") : page.channel != "Draft" ? page.title : page.personal ? (page.kind == "leave" ? "Time off request" : page.kind == "help" ? "Sign-in help" : "Personal draft") : "Transfer review") font="type.stat" role="heading" aria-level=1 testId="heading" overflow-wrap="anywhere"
                       row gap=6 align-items="center" flex-wrap="wrap"
                         if !inspecting and !page.personal
                           button class=ReviewTool press=inspectSource(page.ref) disabled=busy testId="inspect-source"
@@ -401,12 +404,22 @@ component App
                           text page.source.original font="type.section" font-weight=400 white-space="pre-wrap" overflow-wrap="anywhere" testId="original-text"
                           text page.source.stamp font="type.meta" color="ink.muted"
                     else
-                      EvidenceMap(region="mapping", source=page.source, title="Transfer", status=(page.conflictingSites ? "Check sites" : page.evidence == "Text read by OCR" ? "OCR" : ""), emptyTitle="No matching fields", emptyHint="Include the recipient, amount and site.", marks=marks, selected=highlight, point=point)
+                      EvidenceMap(region="mapping", source=page.source, title="Extracted fields", status=(page.conflictingSites ? "Check sites" : ""), emptyTitle="No matching fields", emptyHint="Include the recipient, amount and site.", marks=marks, selected=highlight, point=point)
                         if !page.hasSite and page.source.fields.length > 0
                           row gap=9 padding="10px 12px" align-items="center"
                             column height=8 width=8 border-radius=5 background-color="dot.quiet"
                             text "Site" flex=1 color="ink.muted"
                             text "Not specified" font="type.strong" color="ink.gold"
+                        if page.done != ""
+                          column gap=8 margin="12px 10px 0" padding-top=18 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId="result" role="status"
+                            row align-items="center" gap=6
+                              image glyph("checkmark") class=IconSmall color="ink.emerald" aria-hidden=true
+                              text "Match proposed" font="type.strong" color="ink.emerald"
+                            text page.done overflow-wrap="anywhere"
+                        else
+                          ReviewProposal(contextId=`${page.ref}-${page.revision}`, choices=page.choices, selected=choice, choose=pick, submit=submitOption, busy=busy, prompt=page.prompt, note=page.note, caption=page.button, reason="No funds will move.", allowSingle=(page.kind == "transfer" and !page.conflictingSites))
+                            button class=ReviewMinor press=correct disabled=busy align-self="flex-start" testId="edit"
+                              text "Edit as new message"
                     if trace
                       column gap=9 padding="12px 0" border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId="details"
                         text `${page.evidence} · ${page.time}` font="type.strong"
@@ -419,31 +432,32 @@ component App
                         if page.receipt != ""
                           text "Submission receipt" font="type.meta"
                           text page.receipt font="type.mono" overflow-wrap="anywhere"
-                    if page.done != ""
-                      column padding="16px 0" border-top-width=1 border-top-style="solid" border-top-color="line.hairline" gap=12 testId="result" role="status"
-                        row align-items="center" gap=12 flex-wrap="wrap"
-                          column flex="1 1 224px" gap=6
-                            row align-items="center" gap=6
-                              image glyph("checkmark") class=IconControl color="ink.emerald" aria-hidden=true
-                              text (page.kind == "transfer" ? "Match proposed" : page.kind == "leave" ? "Sent to People" : "Sent to support") font="type.strong" color="ink.emerald"
-                            text page.done overflow-wrap="anywhere"
-                          for item in page.choices.items.filter(o => o.id == page.selected and o.week.length > 0) key=item.id
-                            ReviewWeek(days=item.week)
-                        if !inspecting
-                          button class=ReviewTool press=go(book.mine ? "write" : "match") testId="write-another" align-self="flex-start" color="ink.indigo" padding="0 2px"
-                            image glyph("compose") class=IconSmall aria-hidden=true
-                            text (book.mine ? "New request" : "New match")
-                    else
-                      column gap=4 padding-top=18 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
-                        text page.prompt font="type.section" role="heading" aria-level=2 color=(page.conflictingSites ? "ink.amber" : "ink.primary")
-                        if page.note != ""
-                          text page.note color="ink.muted" font="type.row"
-                      ReviewDecision(contextId=`${page.ref}-${page.revision}`, choices=page.choices, selected=choice, suggested=(page.kind == "help" and current(signals) ? signals.suggestion : ""), choose=pick, busy=busy)
-                      if page.choices.items.length == 0
-                        button class=ReviewMinor press=correct disabled=busy align-self="flex-start" testId="edit"
-                          text "Edit as new message"
-                      if page.choices.items.length > 0
-                        ReviewSubmit(choices=page.choices, selected=choice, busy=busy, confirm=confirm, caption=page.button, reason=(page.kind == "transfer" ? "No funds will move." : page.kind == "leave" ? "Requires approval from People." : "Goes to Account support for triage."))
+                    if !inspecting or page.personal
+                      if page.done != ""
+                        column padding="16px 0" border-top-width=1 border-top-style="solid" border-top-color="line.hairline" gap=12 testId="result" role="status"
+                          row align-items="center" gap=12 flex-wrap="wrap"
+                            column flex="1 1 224px" gap=6
+                              row align-items="center" gap=6
+                                image glyph("checkmark") class=IconControl color="ink.emerald" aria-hidden=true
+                                text (page.kind == "transfer" ? "Match proposed" : page.kind == "leave" ? "Sent to People" : "Sent to support") font="type.strong" color="ink.emerald"
+                              text page.done overflow-wrap="anywhere"
+                            for item in page.choices.items.filter(o => o.id == page.selected and o.week.length > 0) key=item.id
+                              ReviewWeek(days=item.week)
+                          if !inspecting
+                            button class=ReviewTool press=go(book.mine ? "write" : "match") testId="write-another" align-self="flex-start" color="ink.indigo" padding="0 2px"
+                              image glyph("compose") class=IconSmall aria-hidden=true
+                              text (book.mine ? "New request" : "New match")
+                      else
+                        column gap=4 padding-top=18 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
+                          text page.prompt font="type.section" role="heading" aria-level=2 color=(page.conflictingSites ? "ink.amber" : "ink.primary")
+                          if page.note != ""
+                            text page.note color="ink.muted" font="type.row"
+                        ReviewDecision(contextId=`${page.ref}-${page.revision}`, choices=page.choices, selected=choice, suggested=(page.kind == "help" and current(signals) ? signals.suggestion : ""), choose=pick, busy=busy)
+                        if page.choices.items.length == 0
+                          button class=ReviewMinor press=correct disabled=busy align-self="flex-start" testId="edit"
+                            text "Edit as new message"
+                        if page.choices.items.length > 0
+                          ReviewSubmit(choices=page.choices, selected=choice, busy=busy, confirm=confirm, caption=page.button, reason=(page.kind == "transfer" ? "No funds will move." : page.kind == "leave" ? "Requires approval from People." : "Goes to Account support for triage."))
               if failed(saved)
                 column padding=16 gap=8
                   text "Couldn’t confirm this change. Refresh the source and check your selection." color="ink.rose" role="alert" testId="refusal"

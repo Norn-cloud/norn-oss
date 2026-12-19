@@ -18,7 +18,7 @@ const samples = [
   ["leave", "Weekend leave", "People", "I want to take time off next weekend."],
   ["help", "Sign-in incident", "Support", "All customers are locked out and cannot sign in."],
 ] as const
-const files = { pdf: "Expense receipt", image: "Payment image", audio: "Voice note", video: "Screen recording" }
+const files = { pdf: "Transfer receipt", image: "Payment screenshot", audio: "Voice note", video: "Screen recording" }
 type Item = { title: string; channel: string; source: Observation; uri?: string; remote: boolean; media?: Media }
 type Advice = { intent: string; priority: string; suggestion: string; team: string; status: string }
 type Plan = Awaited<ReturnType<ReturnType<typeof scopedInbox>["inspect"]>>
@@ -40,7 +40,7 @@ function optionsFor(kind: string, plan: Plan, source: Observation) {
     return matches.map((o) => ({
       id: o.id,
       title: o.label,
-      detail: o.hits.some((h) => h.field === "site") ? "Name, amount and site match" : shared,
+      detail: o.hits.some((h) => h.field === "site") ? "Recipient, amount and site match." : shared,
       chip: "",
       week: [],
     }))
@@ -278,8 +278,8 @@ export async function journey(
     const result = outcomes.get(ref)
     const format = documentKind(item.channel)
     const sourceTitle = {
-      pdf: "PDF · Page 1",
-      image: "Original image",
+      pdf: "Transfer receipt.pdf",
+      image: "Payment screenshot.png",
       audio: "Voice note",
       video: "Recording",
       email: "Original email",

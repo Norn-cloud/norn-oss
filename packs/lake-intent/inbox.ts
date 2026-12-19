@@ -6,11 +6,11 @@ export const scope = { org: "org_demo", environment: "dev", tenant: "example", a
 export const transfers: Target[] = ["east", "west"].map((id) => ({
   id,
   revision: "1",
-  label: "Ahmed · " + id + " site",
+  label: "Ahmed · " + (id === "east" ? "East" : "West") + " site",
   signals: [
     { field: "name", values: ["Ahmed"], required: true },
     { field: "site", values: [id], exclusive: true },
-    { field: "amount", values: ["5000"], exclusive: true, required: true },
+    { field: "amount", values: ["5000", "EGP 5,000.00"], exclusive: true, required: true },
   ],
 }))
 export function message(text: string): Observation {

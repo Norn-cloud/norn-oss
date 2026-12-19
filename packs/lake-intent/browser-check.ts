@@ -125,6 +125,8 @@ export async function checkInbox() {
   await ready("document")
   if (get("marks").getAttribute("aria-pressed") !== "true") await click("marks")
   await checkPDF("open")
+  if (!find("suggestion") || find("choice-east") || get("confirm").disabled || find("result"))
+    throw Error("A single suggestion requires one explicit proposal")
   if (!find("item-pdf")) await click("toggle-list")
   await click("item-pdf")
   await checkPDF("reselect")
