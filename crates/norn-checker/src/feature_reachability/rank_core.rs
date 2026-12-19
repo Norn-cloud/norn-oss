@@ -376,7 +376,7 @@ verus! {
             && result.unwrap()@[i].predecessors@.len() == 0,
 ))]
 fn empty_rank_targets(nodes: &[(bool, Option<usize>)]) -> Option<Vec<TargetRank>> {
-    let mut targets = Vec::new();
+    let mut targets: Vec<TargetRank> = Vec::new();
     let mut node_index: usize = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant node_index <= nodes.len(),
@@ -442,7 +442,7 @@ pub(crate) fn build_rank_targets(
         if *source >= nodes.len() || *target >= nodes.len() {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(!valid_indexed_edges(nodes@.len(), edges@));
+                assert(!valid_indexed_edges(nodes@.len() as int, edges@));
             }
             return None;
         }
@@ -485,7 +485,7 @@ pub(crate) fn build_rank_targets(
                     target_id,
                 );
             }
-            appended_edge_preserves_bounds(old_targets, targets@, nodes@.len(), source_id, target_id);
+            appended_edge_preserves_bounds(old_targets, targets@, nodes@.len() as int, source_id, target_id);
         }
         edge_index = edge_index.saturating_add(1);
     }
@@ -497,7 +497,7 @@ pub(crate) fn build_rank_targets(
             (edges@[i].0 as int) < nodes@.len() && (edges@[i].1 as int) < nodes@.len() by {
             assert(i < edge_index as int);
         }
-        assert(valid_indexed_edges(nodes@.len(), edges@));
+        assert(valid_indexed_edges(nodes@.len() as int, edges@));
         assert(edge_index_matches(nodes@, targets@, edges@));
     }
     Some(targets)

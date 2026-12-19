@@ -1,3 +1,5 @@
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
+
 #[path = "../../crates/norn-cell/src/marking_evidence.rs"]
 mod marking_evidence;
 #[path = "../../crates/norn-api/src/privacy/row_visibility.rs"]
