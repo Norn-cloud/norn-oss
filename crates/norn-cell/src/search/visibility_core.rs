@@ -157,16 +157,21 @@ verus! {
                 assert(project_visible(visible_fields(fields)) == project_visible(visible_fields(tail)));
             } else if fields[0].1 {
                 assert(field_decision(fields[0].0, fields[0].1) == FieldDecision::Accept);
-                assert(visible_fields(fields) == seq![(fields[0].1, fields[0].2)] + visible_fields(tail));
+                let visible_tail = visible_fields(tail);
+                let visible = seq![(fields[0].1, fields[0].2)] + visible_tail;
+                assert(visible_fields(fields) =~= visible);
+                assert(visible.len() == visible_tail.len() + 1);
+                assert(visible[0] == (true, fields[0].2));
+                assert(visible.drop_first() =~= visible_tail);
                 assert(field_result(fields) == match field_result(tail) {
                     Some(rest) => Some(seq![fields[0].2] + rest),
                     None => None,
                 });
-                assert(project_visible(visible_fields(fields)) == match project_visible(visible_fields(tail)) {
+                assert(project_visible(visible) == match project_visible(visible_tail) {
                     Some(rest) => Some(seq![fields[0].2] + rest),
                     None => None,
                 });
-                assert(field_result(tail) == project_visible(visible_fields(tail)));
+                assert(field_result(tail) == project_visible(visible_tail));
             } else {
                 assert(field_decision(fields[0].0, fields[0].1) == FieldDecision::RejectDocument);
                 assert(visible_fields(fields) == seq![(fields[0].1, fields[0].2)] + visible_fields(tail));

@@ -242,11 +242,30 @@ pub(crate) fn validate_target(targets: &[TargetRank], target_index: usize) -> bo
             return false;
         };
         let Some(source) = targets.get(*source_index) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(index < target.predecessors.len());
+                assert(target.predecessors@[index as int] as int >= targets@.len());
+                assert(!valid_target(targets@, target_index as int));
+            }
             return false;
         };
         let source_rank = if source.initial { Some(0) } else { source.rank };
         match (target.rank, source_rank) {
-            (None, Some(_)) => return false,
+            (None, Some(_)) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(index < target.predecessors.len());
+                    assert((target.predecessors@[index as int] as int) < targets@.len());
+                    assert(source_rank_at(targets@, target.predecessors@[index as int]).is_some());
+                    assert(!edge_is_valid(
+                        target.rank,
+                        source_rank_at(targets@, target.predecessors@[index as int]),
+                    ));
+                    assert(!valid_target(targets@, target_index as int));
+                }
+                return false;
+            }
             (Some(target_rank), Some(source_rank)) => {
                 if let Some(distance) = target_rank.checked_sub(source_rank) {
                     if distance > 1 {

@@ -859,6 +859,7 @@ jobs:
         if: ${{ steps.warm.outputs.hit != 'true' }}
         run: norn-gate prove --verus --bind --json > "$RUNNER_TEMP/verus.json"
       - name: Reject incorrect implementations at their contracts
+        if: ${{ !cancelled() }}
         run: python3 verification/engine/controls.py > "$RUNNER_TEMP/controls.json"
       - id: digests
         run: |

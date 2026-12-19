@@ -357,7 +357,13 @@ pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Executio
         }
     };
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let text = format!("{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    let diagnostics = String::from_utf8_lossy(&output.stderr);
+    let text = if matches!(unit.check, Check::Verus { .. }) && stdout.trim_start().starts_with('{')
+    {
+        diagnostics.into_owned()
+    } else {
+        format!("{stdout}\n{diagnostics}")
+    };
     let name = program
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());

@@ -55,7 +55,7 @@ fn binds_fields(file: &syn::File) -> bool {
         self.allowed_fields.remove(&key);
         let mut permitted = BTreeSet::new();
         let mut evidence = Vec::new();
-        for (fields, text) in [(&indexed.text_fields, true), (&indexed.filter_fields, false)] {
+        for (fields, text) in [(&indexed.text_fields, true), (&indexed.filter_fields, false),] {
             for (field, stored) in fields {
                 let hidden = restricted.contains(field);
                 let current = !hidden

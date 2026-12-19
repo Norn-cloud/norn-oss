@@ -163,8 +163,11 @@ fn run_one(root: &Path, item: &Keyed<'_>, verdicts: Option<&Path>) -> UnitReport
     };
     say(&format!("{label} {}", item.unit.id));
     let exec = units::execute(&item.unit, item.tool, root);
-    let outcome = if exec.failure.is_some() {
-        say(&exec.output);
+    let outcome = if let Some(failure) = &exec.failure {
+        say(failure);
+        if !exec.output.is_empty() {
+            say(&exec.output);
+        }
         Outcome::Failed
     } else {
         if let Some(dir) = verdicts {
