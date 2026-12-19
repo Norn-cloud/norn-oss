@@ -45,7 +45,10 @@ pub(super) fn setting_decl(
         ty: decl.ty.clone(),
         value: literal(&decl.ty, &decl.value),
     };
-    registry.settings.insert(binding.to_owned(), constant);
+    registry
+        .locals
+        .settings
+        .insert(binding.to_owned(), constant);
     Ok(declared(
         DefinitionKind::Setting,
         decl.key.clone(),
@@ -61,7 +64,10 @@ pub(super) fn ledger_decl(
     spec: P<Node>,
 ) -> Result<Declared, CompileError> {
     let (decl, core) = ledger(scope, registry, domain, spec)?;
-    registry.ledgers.insert(binding.to_owned(), decl.clone());
+    registry
+        .locals
+        .ledgers
+        .insert(binding.to_owned(), decl.clone());
     let mut out = declared(
         DefinitionKind::Ledger,
         decl.id.clone(),
@@ -471,7 +477,7 @@ pub(super) fn action_ref(
     if node.kind() == Kind::Identifier
         && let Some(id) = scope
             .symbol(node.text())
-            .and_then(|key| registry.actions.get(key))
+            .and_then(|key| registry.locals.actions.get(key))
     {
         return Ok(id.clone());
     }

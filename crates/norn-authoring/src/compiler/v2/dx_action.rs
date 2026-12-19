@@ -122,7 +122,7 @@ pub(super) fn action(
         inputs: &params,
         objects: &registry.objects,
         base_objects: &registry.base_objects,
-        settings: &registry.settings,
+        settings: &registry.locals.settings,
     };
     let lowered = lower(scope, &env, &action_id, targets, refuses, moves)?;
     let read = read_aliases(&lowered);
@@ -755,7 +755,7 @@ fn refusal_decl<'r>(
     (node.kind() == Kind::Identifier)
         .then(|| scope.symbol(node.text()))
         .flatten()
-        .and_then(|key| registry.refusals.get(key))
+        .and_then(|key| registry.locals.refusals.get(key))
         .ok_or_else(|| {
             CompileError::new(
                 "NORN-V2-NAME",

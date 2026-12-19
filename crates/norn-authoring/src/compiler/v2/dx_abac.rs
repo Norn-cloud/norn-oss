@@ -144,10 +144,10 @@ fn primary<'r>(
     action: &str,
     at: P<Node>,
 ) -> Result<&'r ResourceBinding, CompileError> {
-    let bindings = registry
-        .action_bindings
-        .get(action)
-        .ok_or_else(|| access_error(at, format!("{action} is not a Norn.action declared above")))?;
+    let bindings =
+        registry.locals.action_bindings.get(action).ok_or_else(|| {
+            access_error(at, format!("{action} is not a Norn.action declared above"))
+        })?;
     BindingMode::PRIMARY_ORDER
         .into_iter()
         .find_map(|mode| bindings.iter().find(|binding| binding.mode == mode))
