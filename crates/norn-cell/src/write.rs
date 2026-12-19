@@ -617,7 +617,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     concrete = self
                         .retained_snapshot_type(ty, key, current)?
                         .unwrap_or_else(|| ty.to_owned());
-                    self.persist_marking_snapshot(&concrete, key, version, true)?;
+                    self.persist_marking_snapshot(&concrete, key, version)?;
                     self.record_version(&concrete, key, version)?;
                     self.clear_current_markings(&concrete, key)?;
                 }
@@ -831,7 +831,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             )?;
         }
         crate::identity::subtype::sync(self.conn, self.model, &tables, self.world, key)?;
-        self.persist_marking_snapshot(object_type, key, version, false)
+        self.persist_marking_snapshot(object_type, key, version)
     }
 
     fn replace_with_effective(
@@ -892,7 +892,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             )?;
         }
         crate::identity::subtype::sync(self.conn, self.model, &tables, self.world, key)?;
-        self.persist_marking_snapshot(object_type, key, version, false)
+        self.persist_marking_snapshot(object_type, key, version)
     }
 
     fn delete(&mut self, object_type: &str, concrete: &str, key: &str) -> Result<(), CellError> {
@@ -904,7 +904,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         let root = tables
             .first()
             .ok_or_else(|| CellError::UnknownObjectType(concrete.to_owned()))?;
-        self.persist_marking_snapshot(concrete, key, version, true)?;
+        self.persist_marking_snapshot(concrete, key, version)?;
         self.conn.execute(
             &format!(
                 "DELETE FROM {} WHERE {}=?1 AND {}=?2",
@@ -938,7 +938,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         object_type: &str,
         key: &str,
         version: u64,
-        always_write_snapshot: bool,
     ) -> Result<(), CellError> {
         let existing_sub = marking_subject(self.conn, self.world, object_type, key)?;
         let (mut stored, mut markings) =
@@ -1017,14 +1016,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             key,
             version: to_i64(version, "marking snapshot version")?,
         };
-        persist_sparse_marking_rows(
-            self.conn,
-            &target,
-            existing_sub,
-            &stored,
-            &markings,
-            always_write_snapshot,
-        )
+        persist_sparse_marking_rows(self.conn, &target, existing_sub, &stored, &markings)
     }
 
     fn value_lineage_markings(&self) -> Result<DestinationMarkings, CellError> {
@@ -1611,7 +1603,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         }
         self.write_value(&concrete, self.model.column(ty, prop)?, key, value)?;
         let ver = self.bump_version(ty, key)?;
-        self.persist_marking_snapshot(&concrete, key, ver, false)
+        self.persist_marking_snapshot(&concrete, key, ver)
     }
 
     fn transition(
@@ -1658,7 +1650,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         }
         self.write_value(&concrete, col, key, &Value::String(step.to.clone()))?;
         let ver = self.bump_version(ty, key)?;
-        self.persist_marking_snapshot(&concrete, key, ver, false)
+        self.persist_marking_snapshot(&concrete, key, ver)
     }
 
     fn write_value(

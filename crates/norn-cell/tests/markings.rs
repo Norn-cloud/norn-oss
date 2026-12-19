@@ -198,6 +198,209 @@ fn malformed_marking_slots_refuse_without_rewriting_storage(tc: TestCase) {
 }
 
 #[test]
+fn unmarked_versions_of_markable_types_keep_zero_slot_snapshots() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let m = contact_model("email", &[CONTACT]);
+    let mut store = open(&path, &m);
+    store.bind("scope", SCOPE).expect("scope");
+    write(
+        &mut store,
+        1,
+        vec![put(CONTACT_TYPE, "contact", &[("email", "a@b")])],
+    );
+
+    let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
+    let rows = eng
+        .query(
+            "SELECT version, is_current, nonempty_slots FROM _norn_marking_snapshot WHERE world = ?1 AND object_type = ?2 AND id = ?3 ORDER BY version, is_current",
+            &[MAIN_WORLD.into(), CONTACT_TYPE.into(), "contact".into()],
+        )
+        .expect("snapshot rows");
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|row| SqlRow(row.clone()).get::<i64>(2).expect("slots") == 0)
+    );
+    assert!(eff(&store, CONTACT_TYPE, "contact", None)["email"].is_empty());
+
+    write(
+        &mut store,
+        2,
+        vec![put(CONTACT_TYPE, "contact", &[("email", "c@d")])],
+    );
+    let history = store
+        .read()
+        .effective_markings(MAIN_WORLD, CONTACT_TYPE, "contact", Some(1))
+        .expect("history read")
+        .expect("history markings");
+    assert!(history["email"].is_empty());
+}
+
+#[test]
+fn empty_object_types_remain_readable_with_zero_slot_evidence() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let ty = "marking.Empty";
+    let m = model(&[object(ty, &[])]);
+    let mut store = open(&path, &m);
+    store.bind("scope", SCOPE).expect("scope");
+    write(&mut store, 1, vec![put(ty, "empty", &[])]);
+
+    let markings = store
+        .read()
+        .effective_markings(MAIN_WORLD, ty, "empty", None)
+        .expect("read")
+        .expect("evidence");
+    assert!(markings.is_empty());
+}
+
+#[test]
+fn missing_snapshot_for_new_unmarked_version_fails_closed() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let m = contact_model("email", &[CONTACT]);
+    let mut store = open(&path, &m);
+    store.bind("scope", SCOPE).expect("scope");
+    write(
+        &mut store,
+        1,
+        vec![put(CONTACT_TYPE, "contact", &[("email", "a@b")])],
+    );
+
+    let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
+    eng.execute(
+        "DELETE FROM _norn_marking_snapshot WHERE world = ?1 AND object_type = ?2 AND id = ?3 AND is_current = 1",
+        &[MAIN_WORLD.into(), CONTACT_TYPE.into(), "contact".into()],
+    )
+    .expect("remove current evidence");
+    assert!(
+        store
+            .read()
+            .effective_markings(MAIN_WORLD, CONTACT_TYPE, "contact", None)
+            .expect("read")
+            .is_none()
+    );
+}
+
+#[test]
+fn missing_snapshot_for_new_marked_version_fails_closed() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let m = contact_model("email", &[CONTACT]);
+    let mut store = open(&path, &m);
+    store.bind("scope", SCOPE).expect("scope");
+    write(
+        &mut store,
+        1,
+        vec![put(CONTACT_TYPE, "contact", &[("email", "a@b")])],
+    );
+
+    let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
+    eng.execute(
+        "DELETE FROM _norn_marking_snapshot WHERE world = ?1 AND object_type = ?2 AND id = ?3 AND is_current = 1",
+        &[MAIN_WORLD.into(), CONTACT_TYPE.into(), "contact".into()],
+    )
+    .expect("remove current evidence");
+    assert!(
+        store
+            .read()
+            .effective_markings(MAIN_WORLD, CONTACT_TYPE, "contact", None)
+            .expect("read")
+            .is_none()
+    );
+}
+
+#[test]
+fn legacy_sparse_store_is_adopted_once_and_missing_cutoff_is_rejected() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let m = contact_model("email", &[CONTACT]);
+    let mut store = open(&path, &m);
+    store.bind("scope", SCOPE).expect("scope");
+    write(
+        &mut store,
+        1,
+        vec![put(CONTACT_TYPE, "contact", &[("email", "a@b")])],
+    );
+    drop(store);
+
+    let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
+    eng.execute_batch(
+        "UPDATE _norn_meta SET value = 'norn.cell.store/8' WHERE key = 'format'; DELETE FROM _norn_meta WHERE key = 'marking_snapshot_adopted_through'; DELETE FROM _norn_marking_snapshot;",
+    )
+    .expect("legacy representation");
+    drop(eng);
+
+    let mut adopted = open(&path, &m);
+    assert!(eff(&adopted, CONTACT_TYPE, "contact", None)["email"].is_empty());
+    write(
+        &mut adopted,
+        2,
+        vec![put(CONTACT_TYPE, "contact", &[("email", "c@d")])],
+    );
+    drop(adopted);
+
+    let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
+    eng.execute(
+        "DELETE FROM _norn_meta WHERE key = 'marking_snapshot_adopted_through'",
+        &[],
+    )
+    .expect("remove cutoff");
+    drop(eng);
+    assert!(HostStore::open(&path, m.clone(), StoreOptions::default()).is_err());
+
+    let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
+    eng.execute(
+        "INSERT INTO _norn_meta (key, value) VALUES ('marking_snapshot_adopted_through', 'invalid')",
+        &[],
+    )
+    .expect("insert invalid cutoff");
+    drop(eng);
+    assert!(HostStore::open(&path, m.clone(), StoreOptions::default()).is_err());
+
+    let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
+    eng.execute(
+        "UPDATE _norn_meta SET value = CAST((SELECT commit_seq + 1 FROM _norn_clock WHERE id = 1) AS TEXT) WHERE key = 'marking_snapshot_adopted_through'",
+        &[],
+    )
+    .expect("set cutoff past clock");
+    drop(eng);
+    assert!(HostStore::open(&path, m, StoreOptions::default()).is_err());
+}
+
+#[test]
+fn unknown_persisted_marking_property_is_not_treated_as_unmarked() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let m = contact_model("email", &[CONTACT]);
+    let mut store = open(&path, &m);
+    store.bind("scope", SCOPE).expect("scope");
+    write(
+        &mut store,
+        1,
+        vec![put(CONTACT_TYPE, "contact", &[("email", "a@b")])],
+    );
+    drop(store);
+
+    let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
+    eng.execute(
+        "UPDATE _norn_marking_current SET property = 'email_typo' WHERE property = 'email'",
+        &[],
+    )
+    .expect("corrupt");
+
+    let store = open(&path, &m);
+    assert!(
+        store
+            .read()
+            .effective_markings(MAIN_WORLD, CONTACT_TYPE, "contact", None)
+            .expect("read")
+            .is_none()
+    );
+}
+
+#[test]
 fn subject_keys_declassification_lineage_and_restore_hold() {
     let cfg = Settings::new()
         .test_cases(8)

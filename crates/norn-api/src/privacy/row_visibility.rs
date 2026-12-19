@@ -1,0 +1,103 @@
+#![deny(clippy::default_numeric_fallback)]
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Grant {
+    Hidden,
+    Population,
+    Values,
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Presentation {
+    Omit,
+    CountQuarantine,
+    Withhold,
+    Project,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn authority(occurrence: bool, values: bool) -> Grant {
+        if !occurrence { Grant::Hidden } else if values { Grant::Values } else { Grant::Population }
+    }
+
+    spec fn permits(grant: Grant, evidence: bool, held: bool, outcome: Presentation) -> bool {
+        match outcome {
+            Presentation::Omit => !evidence || grant == Grant::Hidden
+                || (grant == Grant::Population && held),
+            Presentation::CountQuarantine => evidence && held && grant == Grant::Values,
+            Presentation::Withhold => evidence && !held && grant == Grant::Population,
+            Presentation::Project => evidence && !held && grant == Grant::Values,
+        }
+    }
+
+    #[verifier::verify]
+    proof fn hidden_presence_has_one_observation(
+        left: Presentation, right: Presentation,
+        left_held: bool, right_held: bool,
+        left_values: bool, right_values: bool,
+        left_evidence: bool, right_evidence: bool,
+    )
+        requires
+            permits(authority(false, left_values), left_evidence, left_held, left),
+            permits(authority(false, right_values), right_evidence, right_held, right),
+        ensures left == right, left == Presentation::Omit,
+    {}
+
+    #[verifier::verify]
+    proof fn lost_or_stale_evidence_hides_counts_and_values(
+        grant: Grant, held: bool, outcome: Presentation,
+    )
+        requires permits(grant, false, held, outcome),
+        ensures outcome == Presentation::Omit,
+    {}
+
+    #[verifier::verify]
+    proof fn revocation_removes_projection(
+        occurrence: bool, held: bool, evidence: bool, outcome: Presentation,
+    )
+        requires permits(authority(occurrence, false), evidence, held, outcome),
+        ensures outcome != Presentation::Project, outcome != Presentation::CountQuarantine,
+    {}
+
+    #[verifier::verify]
+    proof fn authorized_rows_are_available(outcome: Presentation)
+        requires permits(authority(true, true), true, false, outcome),
+        ensures outcome == Presentation::Project,
+    {}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == authority(occurrence, values),
+))]
+pub(crate) const fn grant(occurrence: bool, values: bool) -> Grant {
+    if !occurrence {
+        Grant::Hidden
+    } else if values {
+        Grant::Values
+    } else {
+        Grant::Population
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    permits(access, evidence, held, r),
+))]
+pub(crate) const fn decide(access: Grant, evidence: bool, held: bool) -> Presentation {
+    if !evidence {
+        return Presentation::Omit;
+    }
+    match (access, held) {
+        (Grant::Hidden, _) | (Grant::Population, true) => Presentation::Omit,
+        (Grant::Population, false) => Presentation::Withhold,
+        (Grant::Values, true) => Presentation::CountQuarantine,
+        (Grant::Values, false) => Presentation::Project,
+    }
+}

@@ -113,7 +113,7 @@ pub(crate) fn project_object<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
     catalog: &MarkingCatalog,
-    markings: Option<&BTreeMap<String, Vec<String>>>,
+    markings: &BTreeMap<String, Vec<String>>,
     mut row: ObjectRecord,
 ) -> DisclosedObject {
     let projected = project(host, actor, catalog, markings, &mut row);
@@ -141,39 +141,21 @@ pub(crate) fn project_object_page(
 pub(crate) fn project_listed_row<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
-    readable: bool,
-    catalog: Option<&MarkingCatalog>,
+    catalog: &MarkingCatalog,
     markings: Option<&BTreeMap<String, Vec<String>>>,
     mut row: ObjectRecord,
 ) -> DisclosedListed {
-    if !readable {
+    let projected = if let Some(marks) = markings {
+        project(host, actor, catalog, marks, &mut row)
+    } else {
         row.values.clear();
-        return DisclosedListed {
-            row,
-            readable: false,
-            projected: Projected::default(),
-        };
-    }
-    let projected = match catalog {
-        Some(catalog) => project(host, actor, catalog, markings, &mut row),
-        None => project(host, actor, &super::built_in_catalog(), None, &mut row),
+        Projected::default()
     };
     DisclosedListed {
         row,
-        readable: true,
+        readable: markings.is_some(),
         projected,
     }
-}
-
-pub(crate) fn project_queried_object<E: SqlEngine>(
-    host: &DevHost<E>,
-    actor: &str,
-    readable: bool,
-    catalog: Option<&MarkingCatalog>,
-    markings: Option<&BTreeMap<String, Vec<String>>>,
-    row: ObjectRecord,
-) -> DisclosedQueriedObject {
-    project_listed_row(host, actor, readable, catalog, markings, row).to_queried()
 }
 
 pub(crate) fn project_object_query_page(

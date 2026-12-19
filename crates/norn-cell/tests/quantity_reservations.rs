@@ -371,7 +371,7 @@ fn projection_damage_refuses_without_repairing_the_file(tc: TestCase) {
             if let CellError::StoreFormat { found, expected } = &err {
                 assert_eq!(
                     (found.as_str(), expected.as_str()),
-                    ("norn.cell.store/4", "norn.cell.store/8")
+                    ("norn.cell.store/4", "norn.cell.store/9")
                 );
                 formats.push(name);
             } else {

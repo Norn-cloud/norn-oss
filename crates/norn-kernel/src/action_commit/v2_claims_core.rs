@@ -76,6 +76,53 @@ verus! {
         if ops.len() == 0 { state } else { run(step(ops[0].0, state, ops[0].1), ops.drop_first()) }
     }
 
+    spec fn successful_consumes(state: KeyState, ops: Seq<(KeyMode, u64)>) -> nat
+        decreases ops.len(),
+    {
+        if ops.len() == 0 {
+            0
+        } else {
+            let mode = ops[0].0;
+            let version = ops[0].1;
+            let this = if mode == KeyMode::Consume && expected_decide(mode, state, version) is Ok { 1nat } else { 0nat };
+            this + successful_consumes(step(mode, state, version), ops.drop_first())
+        }
+    }
+
+    #[verifier::verify]
+    proof fn consumed_claim_has_no_future_successful_spend(ops: Seq<(KeyMode, u64)>)
+        ensures successful_consumes(KeyState::Consumed, ops) == 0,
+        decreases ops.len(),
+    {
+        if ops.len() > 0 {
+            let mode = ops[0].0;
+            let version = ops[0].1;
+            assert(expected_decide(mode, KeyState::Consumed, version) is Err);
+            assert(step(mode, KeyState::Consumed, version) == KeyState::Consumed);
+            consumed_claim_has_no_future_successful_spend(ops.drop_first());
+        }
+    }
+
+    #[verifier::verify]
+    proof fn history_consumes_at_most_once(state: KeyState, ops: Seq<(KeyMode, u64)>)
+        ensures successful_consumes(state, ops) <= 1,
+        decreases ops.len(),
+    {
+        if ops.len() > 0 {
+            let mode = ops[0].0;
+            let version = ops[0].1;
+            let next = step(mode, state, version);
+            let this = if mode == KeyMode::Consume && expected_decide(mode, state, version) is Ok { 1nat } else { 0nat };
+            assert(successful_consumes(state, ops) == this + successful_consumes(next, ops.drop_first()));
+            if this == 1 {
+                assert(next == KeyState::Consumed);
+                consumed_claim_has_no_future_successful_spend(ops.drop_first());
+            } else {
+                history_consumes_at_most_once(next, ops.drop_first());
+            }
+        }
+    }
+
     spec fn expected_alias(first: KeyMode, second: KeyMode) -> Option<KeyRefusal> {
         match (first, second) {
             (KeyMode::Pin, KeyMode::Pin) => None,
@@ -135,6 +182,10 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == expected_decide(mode, state, version),
+    state == KeyState::Consumed ==> r is Err,
+    r matches Ok(expected) && mode == KeyMode::Produce ==> state == KeyState::Absent
+        && version == 0 && expected == 0,
+    r matches Ok(expected) && mode != KeyMode::Produce ==> version != 0 && expected == version,
 ))]
 pub(crate) const fn decide(
     mode: KeyMode,

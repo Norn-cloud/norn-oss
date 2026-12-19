@@ -20,8 +20,8 @@ use crate::host::DevHost;
 use crate::object_routes::ObjectAccess;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use crate::object_routes::{
-    MAX_QUERY_SCAN, RowVisibilityCache, SCAN_BATCH, grid_visibility_cached, held_marked_disclosed,
-    locked, not_found as object_not_found, rows_with_sources,
+    MAX_QUERY_SCAN, ObservedRow, RowVisibilityCache, SCAN_BATCH, grid_visibility_cached,
+    held_marked_disclosed, locked, not_found as object_not_found, rows_with_sources,
 };
 use crate::refusal::{Refusal, RefusalCategory};
 use crate::scope::ScopeQuery;
@@ -603,22 +603,17 @@ fn scan_view_rows<E: SqlEngine>(
             cursor = Some(last.id.clone());
         }
         let seen = grid_visibility_cached(host, access, actor, batch, &mut visibility_cache);
-        let checked = held_marked_disclosed(host, access, actor, &seen, &mut start)?;
-        for ((((readable, row), quarantined), markings), disclosed) in seen
-            .into_iter()
-            .zip(checked.held)
-            .zip(checked.markings)
-            .zip(checked.disclosed)
-        {
-            if quarantined
-                || !readable
-                || (!checked.catalog.is_empty() && markings.is_none())
-                || !disclosed
-            {
+        let checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
+        for observed in checked.rows {
+            let ObservedRow::Listed {
+                row,
+                markings: Some(markings),
+            } = observed
+            else {
                 continue;
-            }
+            };
             row_keys.push((row.id, row.version));
-            rows.push((row.values, markings));
+            rows.push((row.values, Some(markings)));
             if rows.len() > max {
                 return Ok(ViewScan {
                     rows,

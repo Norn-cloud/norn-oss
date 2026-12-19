@@ -493,6 +493,7 @@ fn bindings(engine: &impl SqlEngine) -> Result<BTreeMap<String, String>, CellErr
 pub(crate) fn record<E: SqlEngine>(
     engine: &E,
     model: &Model,
+    store_format: &str,
     batch: &CommitBatch,
     quantity_input: Option<&Value>,
     receipt: &Receipt,
@@ -519,7 +520,7 @@ pub(crate) fn record<E: SqlEngine>(
         (commit_seq == 1 && definition_install.is_none()).then(|| model.definitions_snapshot());
     let export = ExportRecordRef {
         format: EXPORT_FORMAT,
-        store_format: crate::system::STORE_FORMAT,
+        store_format,
         ddl_hash: model.ddl_hash(),
         model_hash: model.model_hash(),
         ddl_sql: model.ddl_sql(),
@@ -537,7 +538,7 @@ pub(crate) fn record<E: SqlEngine>(
     let export_hash = hash_json(&export)?;
     let context_id = intern_context(
         engine,
-        crate::system::STORE_FORMAT,
+        store_format,
         model.ddl_hash(),
         model.model_hash(),
         model.ddl_sql(),

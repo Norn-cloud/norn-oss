@@ -291,3 +291,32 @@ pub fn run(root: &Path, options: &Options<'_>) -> Result<Report, String> {
         units,
     })
 }
+
+#[derive(Serialize)]
+pub(crate) struct Scope {
+    pub(crate) kind: &'static str,
+    check: units::Check,
+    inputs: Vec<PathBuf>,
+}
+
+pub(crate) fn scopes(root: &Path) -> Result<BTreeMap<String, Scope>, String> {
+    let mut scopes = BTreeMap::new();
+    for unit in units::plan(root, Stages::BOTH, None, Some(1))? {
+        let kind = match unit.check {
+            units::Check::Verus { .. } => "implementation-contract",
+            units::Check::SpockProve { .. } => "protocol-model",
+            units::Check::SpockScript { .. } | units::Check::SpockTraces { .. } => {
+                "trace-or-script"
+            }
+        };
+        let scope = Scope {
+            kind,
+            check: unit.check,
+            inputs: unit.inputs,
+        };
+        if scopes.insert(unit.id, scope).is_some() {
+            return Err("duplicate proof unit".to_owned());
+        }
+    }
+    Ok(scopes)
+}

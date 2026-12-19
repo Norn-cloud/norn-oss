@@ -699,6 +699,64 @@ jobs:
             echo "Worker steps: ${elapsed}s on $RUNNER_ENVIRONMENT ($(nproc) CPUs), excluding runner startup and cleanup." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  assurance:
+    name: engine assurance
+    needs: [plan, gate]
+    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: norn-gate-bin
+          path: ${{ runner.temp }}/gate
+      - name: Reconcile contracts and publish open journeys
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP/gate/norn-gate"
+          "$RUNNER_TEMP/gate/norn-gate" assurance --base "$NORN_CI_BASE" --json > "$RUNNER_TEMP/engine.json" || {
+            jq -r '.review.findings[] | .rule + " " + .message' "$RUNNER_TEMP/engine.json"
+            exit 1
+          }
+          jq -e --arg sha "$GITHUB_SHA" '.binding.revision == $sha and .binding.dirty_paths == 0 and .structural_ok and (.journeys | length > 0)' "$RUNNER_TEMP/engine.json"
+          jq -r '"Engine assurance at \(.binding.revision) covers \(.journeys | length) structural journeys. End-to-end claim ready = \(.release_ready)."' "$RUNNER_TEMP/engine.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install checksum-pinned Lean
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          version=4.34.1
+          digest=47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4
+          asset="lean-$version-linux.tar.zst"
+          test "$(cat verification/kernel-l1/lean-toolchain)" = "leanprover/lean4:v$version"
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v$version/$asset" -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum --check --status
+          mkdir -p "$RUNNER_TEMP/lean"
+          tar --zstd -xf "$RUNNER_TEMP/$asset" --strip-components=1 -C "$RUNNER_TEMP/lean"
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
+      - name: Check composition theorems and their axioms
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          verification/assurance/check.sh | tee "$RUNNER_TEMP/lean.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: engine-assurance-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/engine.json
+            ${{ runner.temp }}/lean.json
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
   verus:
     name: verus
     needs: [plan, gate]
@@ -749,13 +807,20 @@ jobs:
       - name: Check for cached Verus verdicts
         id: warm
         run: |
-          if norn-gate prove --verus --cached-only; then echo "hit=true" >> "$GITHUB_OUTPUT"; fi
+          if norn-gate prove --verus --cached-only --json > "$RUNNER_TEMP/verus.json"; then echo "hit=true" >> "$GITHUB_OUTPUT"; fi
       - name: Install the pinned Rust toolchain for Verus
         if: ${{ steps.warm.outputs.hit != 'true' }}
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - name: Verify the Verus proof modules
         if: ${{ steps.warm.outputs.hit != 'true' }}
-        run: norn-gate prove --verus
+        run: norn-gate prove --verus --json > "$RUNNER_TEMP/verus.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: engine-verus-${{ github.sha }}
+          path: ${{ runner.temp }}/verus.json
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
       - name: Save Verus verdicts from main
         if: needs.plan.outputs.is_writer == 'true' && steps.verdicts.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -808,7 +873,14 @@ jobs:
           key: norn-proofs-spock-${{ steps.key.outputs.key }}
           restore-keys: norn-proofs-spock-
       - name: Check protocol models, prove invariants and replay traces
-        run: norn-gate prove --spock
+        run: norn-gate prove --spock --json > "$RUNNER_TEMP/spock.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: engine-spock-${{ github.sha }}
+          path: ${{ runner.temp }}/spock.json
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
       - name: Save Spock verdicts from main
         if: needs.plan.outputs.is_writer == 'true' && steps.verdicts.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -818,11 +890,11 @@ jobs:
 
   cache:
     name: cache (${{ matrix.task }})
-    needs: [plan, core, test, verus, spock]
+    needs: [plan, core, test, verus, spock, assurance]
     if: >-
       ${{
         !cancelled() && (
-          (needs.plan.result == 'success' && needs.core.result == 'success' && needs.test.result == 'success' && needs.verus.result == 'success' && needs.spock.result == 'success' && needs.plan.outputs.is_writer == 'true') ||
+          (needs.plan.result == 'success' && needs.core.result == 'success' && needs.test.result == 'success' && needs.verus.result == 'success' && needs.spock.result == 'success' && needs.assurance.result == 'success' && needs.plan.outputs.is_writer == 'true') ||
           (needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.promoted_run_id != '')
         )
       }}
@@ -909,7 +981,7 @@ jobs:
 
   ci:
     name: ci
-    needs: [plan, core, test, verus, spock]
+    needs: [plan, core, test, verus, spock, assurance]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -927,6 +999,7 @@ jobs:
           TEST: ${{ needs.test.result }}
           VERUS: ${{ needs.verus.result }}
           SPOCK: ${{ needs.spock.result }}
+          ASSURANCE: ${{ needs.assurance.result }}
         run: |
           set -euo pipefail
           [ "$EVENT" != pull_request ] || [ "$DRAFT" = false ] || { echo "::error::mark this draft pull request ready for review to run the test matrix"; exit 1; }
@@ -936,6 +1009,7 @@ jobs:
             [ "$TEST" = skipped ] || [ "$TEST" = success ] || { echo "::error::test ended $TEST"; exit 1; }
             [ "$VERUS" = skipped ] || [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
             [ "$SPOCK" = skipped ] || [ "$SPOCK" = success ] || { echo "::error::spock ended $SPOCK"; exit 1; }
+            [ "$ASSURANCE" = skipped ] || [ "$ASSURANCE" = success ] || { echo "::error::assurance ended $ASSURANCE"; exit 1; }
             echo "Promoted exact commit from passing staging CI run #$PROMOTED_RUN_ID"
             exit 0
           fi
@@ -943,6 +1017,7 @@ jobs:
           [ "$TEST" = success ] || { [ "$EVENT" = pull_request ] && [ "$TEST_GROUPS" = '[]' ] && [ "$TEST" = skipped ]; } || { echo "::error::test ended $TEST"; exit 1; }
           [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
           [ "$SPOCK" = success ] || { echo "::error::spock ended $SPOCK"; exit 1; }
+          [ "$ASSURANCE" = success ] || { echo "::error::assurance ended $ASSURANCE"; exit 1; }
           echo "Every task group passed"
       - name: Report plan-to-gate time
         if: ${{ always() }}

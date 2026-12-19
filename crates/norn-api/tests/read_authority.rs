@@ -8,14 +8,14 @@ use norn_api::{
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
 };
-use norn_cell::{HostStore, Model};
+use norn_cell::{HostStore, Model, StoreOptions};
 use norn_kernel::authz::{
     AccessRequest as PdpRequest, ActorKind, Binding, ResourceInput, ScopeKey, UnboundProfile,
     VerifiedPrincipal,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const CAPS: [ReadCapability; 3] = [Population, Values, Sources];
 
@@ -58,6 +58,22 @@ struct Metadata;
 impl Authorizer for Metadata {
     fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
         Ok(())
+    }
+}
+
+struct Reveal(Arc<AtomicBool>, Arc<AtomicBool>);
+impl Authorizer for Reveal {
+    fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
+        Ok(())
+    }
+    fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
+        if request.capability == Values && !self.1.load(Ordering::SeqCst) {
+            return Err(Refusal::invalid("no value access"));
+        }
+        Ok(())
+    }
+    fn reveal(&self, _: &str, marking_id: &str) -> bool {
+        marking_id == "pii.contact" && self.0.load(Ordering::SeqCst)
     }
 }
 fn read(
@@ -162,4 +178,224 @@ fn denied_read_documents_do_not_reveal_the_physical_scope(tc: hegel::TestCase) {
         serde_json::to_vec(&denied).expect("w"),
         serde_json::to_vec(&base).expect("w")
     );
+}
+
+use crate::hosted_read::Mapping;
+use norn_api::object_routes::{get_object, get_object_page, get_object_query, get_queried_object};
+use norn_api::privacy::{NornRevealRequest, reveal, serialize_disclosed};
+use norn_cell::engine::{NativeEngine, SqlEngine};
+
+struct Contact {
+    host: DevHost<NativeEngine>,
+    reveal: Arc<AtomicBool>,
+    values: Arc<AtomicBool>,
+    directory: tempfile::TempDir,
+}
+
+fn contact() -> Contact {
+    use crate::query_support::governed::GovernedCommit as _;
+    use norn_cell::FactWriteRow;
+    use serde_json::{Value, json};
+
+    let temp = tempfile::tempdir().expect("temp");
+    let path = temp.path().join("cell.sqlite");
+    let object = json!({
+        "name": "marking.Contact",
+        "properties": [{
+            "id": "email",
+            "type": {"kind": "text"},
+            "markings": ["pii.contact"]
+        }]
+    });
+    let object_type = serde_json::from_value(object.clone()).expect("object type");
+    let model = Model::from_definitions(&[object_type], &[]).expect("model");
+    let envelope = |artifact_id: &str, name: &str, payload: Value| {
+        json!({
+            "irVersion": "0.1", "artifactId": artifact_id, "kind": "entity",
+            "namespace": "marking", "name": name, "version": "1.0.0",
+            "lifecycle": "active", "scope": {"orgId": "example", "environmentId": "dev"},
+            "dependencies": [], "provenance": {"source": "system", "sourcePath": "test"},
+            "payload": payload
+        })
+    };
+    let definitions = json!([
+        envelope(
+            "marking.Contact.entity",
+            "Contact",
+            json!({"entityVersion":"2.0", "objectType":object})
+        ),
+        {
+            "irVersion": "0.1", "artifactId": "core.markings.entity", "kind": "entity",
+            "namespace": "core", "name": "Markings", "version": "0.1.0",
+            "lifecycle": "active", "scope": {}, "dependencies": [],
+            "provenance": {"source": "system", "sourcePath": "test"},
+            "payload": {
+                "entityVersion": "2.0",
+                "markings": [{"id":"pii.contact", "label":"Contact", "severity":"moderate", "category":"pii.contact", "mask":{"kind":"redacted"}}]
+            }
+        }
+    ]);
+    let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
+    crate::cell_fixture::install_fixture(
+        &mut store,
+        &model,
+        "example/dev",
+        serde_json::to_string(&definitions).expect("definitions"),
+        "read-authority-markings",
+        1,
+    )
+    .expect("install");
+    store
+        .commit(&norn_cell::CommitBatch {
+            world: norn_cell::MAIN_WORLD.into(),
+            scope: "example/dev".into(),
+            logical_time: 2,
+            writes: vec![FactWriteRow::Put {
+                object_type: "marking.Contact".into(),
+                key: "contact-1".into(),
+                values: BTreeMap::from([("email".into(), "secret@example.test".into())]),
+            }],
+            ..Default::default()
+        })
+        .expect("write");
+    let reveal = Arc::new(AtomicBool::new(true));
+    let values = Arc::new(AtomicBool::new(true));
+    let host = DevHost::from_store(store, scope(), |_| BTreeMap::new())
+        .expect("host")
+        .with_authorizer(Reveal(Arc::clone(&reveal), Arc::clone(&values)));
+    Contact {
+        host,
+        reveal,
+        values,
+        directory: temp,
+    }
+}
+
+#[test]
+fn committed_reveal_replays_only_with_a_current_grant() {
+    let c = contact();
+    let query = scope_query("example", "dev");
+    let actor = Some("viewer");
+    let request = NornRevealRequest {
+        property: "email".into(),
+        purpose: Some("contact".into()),
+        idempotency_key: "read-1".into(),
+    };
+    let release = || {
+        reveal(
+            &c.host,
+            &query,
+            actor,
+            ("marking.Contact", "contact-1"),
+            &request,
+            &Mapping,
+        )
+    };
+    let read = || {
+        get_object(
+            &c.host,
+            &query,
+            actor,
+            "marking.Contact",
+            "contact-1",
+            &Mapping,
+        )
+        .expect("visible object")
+    };
+    let first = read();
+    let wire = serialize_disclosed(&first).expect("response");
+    assert!(!wire.contains("secret@example.test"));
+    assert!(
+        first
+            .masked
+            .get("email")
+            .is_some_and(|mask| mask.revealable)
+    );
+    let committed = release().expect("eligible reveal");
+    assert_eq!(
+        committed.value,
+        norn_ir::RuntimeValue::String("secret@example.test".into())
+    );
+    assert!(!committed.receipt.replayed);
+    let retried = release().expect("lost reply");
+    assert!(retried.receipt.replayed);
+    assert_eq!(committed.receipt.receipt_hash, retried.receipt.receipt_hash);
+    assert_eq!(committed.receipt.commit_seq, retried.receipt.commit_seq);
+    c.reveal.store(false, Ordering::SeqCst);
+    assert_eq!(release().expect_err("revoked replay").status, 403);
+    let revoked = read();
+    assert!(
+        revoked
+            .masked
+            .get("email")
+            .is_some_and(|mask| !mask.revealable)
+    );
+    assert!(
+        !serialize_disclosed(&revoked)
+            .expect("response")
+            .contains("secret@example.test")
+    );
+}
+
+#[test]
+fn missing_and_stale_classification_are_invisible_to_each_object_reader() {
+    let c = contact();
+    let query = scope_query("example", "dev");
+    let actor = Some("viewer");
+    let ty = "marking.Contact";
+    let key = "contact-1";
+    let point = |id| get_queried_object(&c.host, &query, actor, ty, id, &Mapping);
+    let page = || get_object_page(&c.host, &query, actor, ty, None, 10, &Mapping).expect("page");
+    let grid = || {
+        get_object_query(
+            &c.host,
+            &query,
+            actor,
+            ty,
+            &norn_api::object_query::ObjectQueryParams::default(),
+            &Mapping,
+        )
+        .expect("grid")
+    };
+    assert_eq!(page().records.len(), 1);
+    assert_eq!(grid().total.as_ref().map(|t| t.count), Some(1));
+    c.values.store(false, Ordering::SeqCst);
+    let withheld = point(key).expect("authorized population");
+    assert!(withheld.withheld && withheld.values.is_none() && withheld.version.is_none());
+    assert_eq!(grid().records.first(), Some(withheld.as_inner()));
+    assert_eq!(page().records.len(), 0);
+    let absent = serde_json::to_value(point("absent").expect_err("missing")).expect("refusal");
+    let engine = NativeEngine::open(
+        &c.directory.path().join("cell.sqlite"),
+        StoreOptions::default(),
+    )
+    .expect("engine");
+    for mutation in [
+        "UPDATE _norn_marking_snapshot SET version = version + 1 WHERE world = ?1 AND object_type = ?2 AND id = ?3 AND is_current = 1",
+        "DELETE FROM _norn_marking_snapshot WHERE world = ?1 AND object_type = ?2 AND id = ?3 AND is_current = 1",
+    ] {
+        engine
+            .execute(
+                mutation,
+                &[norn_cell::MAIN_WORLD.into(), ty.into(), key.into()],
+            )
+            .expect("mutate evidence");
+        for values in [true, false] {
+            c.values.store(values, Ordering::SeqCst);
+            let denial = point(key).expect_err("missing classification evidence");
+            assert_eq!(serde_json::to_value(denial).expect("denial"), absent);
+            assert_eq!(
+                get_object(&c.host, &query, actor, ty, key, &Mapping)
+                    .expect_err("no values")
+                    .code,
+                "object.not_found"
+            );
+            assert_eq!(page().records.len(), 0);
+            let hidden = grid();
+            assert_eq!(hidden.records.len(), 0);
+            assert_eq!(hidden.quarantine_count, 0);
+            assert_eq!(hidden.total.as_ref().map(|t| t.count), Some(0));
+            assert_eq!(hidden.next, None);
+        }
+    }
 }

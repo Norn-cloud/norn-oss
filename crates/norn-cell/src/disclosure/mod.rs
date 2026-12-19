@@ -227,6 +227,33 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
         })?)
     }
 
+    pub fn may_count(
+        &self,
+        object_type: &str,
+        id: &str,
+        version: u64,
+    ) -> Result<bool, DisclosureError> {
+        self.authority.check(self.store, DisclosureRole::Read)?;
+        Ok(self.store.conn.read_snapshot(|| {
+            let reader = self.store.read();
+            let Some(row) = reader.object(MAIN_WORLD, object_type, id)? else {
+                return Ok(false);
+            };
+            if row.version != version {
+                return Ok(false);
+            }
+            let cat = catalog(self.store, &reader)?;
+            Ok(Projection {
+                reader,
+                catalog: cat,
+                authority: self.authority,
+                role: DisclosureRole::Read,
+            }
+            .row(row)?
+            .is_some())
+        })?)
+    }
+
     pub fn list(
         &self,
         object_type: &str,

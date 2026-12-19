@@ -453,6 +453,43 @@ fn law_honesty_summary(entries: &[LawHonestyEntry]) -> Value {
     })
 }
 
+fn feature_summary(report: &Value) -> Option<Value> {
+    let features = report.get("featureReachability")?;
+    let receipt = report.get("receiptSha256")?.as_str()?;
+    if receipt.is_empty()
+        || features.get("admissionReceiptSha256")?.as_str()? != receipt
+        || features.get("admitted")?.as_bool()? != report.get("admitted")?.as_bool()?
+        || features
+            .pointer("/inputBinding/artifactSetSha256")?
+            .as_str()?
+            != report.pointer("/receipt/artifactSet/sha256")?.as_str()?
+        || features.get("format")?.as_str()? != "norn-checker/feature-reachability@1"
+    {
+        return None;
+    }
+    let graphs = features.get("features")?.as_array()?;
+    let actions = features.get("actions")?.as_array()?;
+    let paths = graphs
+        .iter()
+        .filter(|graph| {
+            graph
+                .pointer("/topology/initialToTerminal")
+                .and_then(Value::as_str)
+                == Some("reachable_in_declared_graph")
+        })
+        .count();
+    Some(json!({
+        "admissionReceiptSha256": receipt,
+        "certificateReplayed": features.get("certificateReplayed")?,
+        "actionCount": actions.len(),
+        "lifecycleCount": graphs.len(),
+        "declaredTerminalPaths": paths,
+        "status": features.get("status")?,
+        "semanticCoverage": features.get("semanticCoverage")?,
+        "uncoveredSurfaces": features.get("uncoveredSurfaces")?,
+    }))
+}
+
 fn compact(report: &Value, admitted: bool, findings: &[Finding], summaries: &Summaries) -> Value {
     let diagnostics: Vec<Value> = findings
         .iter()
@@ -483,6 +520,9 @@ fn compact(report: &Value, admitted: bool, findings: &[Finding], summaries: &Sum
         "lawHonestySummary": summaries.review.law_honesty,
         "gradesSummary": summaries.review.grades,
     });
+    if let (Some(map), Some(summary)) = (out.as_object_mut(), feature_summary(report)) {
+        map.insert("featureReachabilitySummary".to_owned(), summary);
+    }
     if let (Some(map), Some(bindings)) = (out.as_object_mut(), report.get("bindingObligations")) {
         map.insert("bindingObligations".into(), bindings.clone());
     }
@@ -702,6 +742,16 @@ fn text(report: &Value, admitted: bool, findings: &[Finding], summaries: &Summar
         }
     }
     lines.extend(summary_lines(summaries));
+    if let Some(summary) = feature_summary(report)
+        && let (Some(actions), Some(paths), Some(graphs), Some(coverage)) = (
+            summary.get("actionCount"),
+            summary.get("declaredTerminalPaths"),
+            summary.get("lifecycleCount"),
+            summary.get("semanticCoverage").and_then(Value::as_str),
+        )
+    {
+        lines.push(format!("Reachability includes {actions} actions and {paths}/{graphs} lifecycle graphs with a terminal path. End-to-end behavior is {coverage}."));
+    }
     lines.join("\n")
 }
 
@@ -710,6 +760,27 @@ mod tests {
     use super::CheckFormat;
     use norn_testkit::hegel::generators as gs;
     use serde_json::{Value, json};
+
+    #[test]
+    fn feature_summary_omits_private_detail_and_rejects_stale_admission() {
+        let detail = json!({
+            "format": "norn-checker/feature-reachability@1",
+            "admissionReceiptSha256": "current", "admitted": true,
+            "inputBinding": {"artifactSetSha256": "artifacts"}, "certificateReplayed": true,
+            "features": [{"topology": {"initialToTerminal": "reachable_in_declared_graph"}}],
+            "actions": [{"featureId": "sensitive"}], "uncoveredSurfaces": ["ifc_end_to_end"],
+            "status": "structural_with_unknown_semantics", "semanticCoverage": "unknown"
+        });
+        let bound = json!({"receiptSha256": "current", "admitted": true,
+            "receipt": {"artifactSet":{"sha256":"artifacts"}}, "featureReachability": detail});
+        let mut stale = bound.clone();
+        stale["receiptSha256"] = json!("older");
+        let summary = super::feature_summary(&bound).unwrap_or_default();
+        assert_eq!(summary.get("declaredTerminalPaths"), Some(&json!(1)));
+        assert_eq!(summary.get("semanticCoverage"), Some(&json!("unknown")));
+        assert!(!summary.to_string().contains("sensitive"));
+        assert!(super::feature_summary(&stale).is_none());
+    }
 
     #[test]
     fn grades_sidecar_rendering_reflects_refusal_counts_and_receipt() {

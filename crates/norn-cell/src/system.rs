@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::engine::{SqlEngine, SqlRow, params, params_ref};
 use crate::error::CellError;
 
-pub const STORE_FORMAT: &str = "norn.cell.store/8";
+pub const STORE_FORMAT: &str = "norn.cell.store/9";
+pub(crate) const LEGACY_STORE_FORMAT: &str = "norn.cell.store/8";
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 macro_rules! table_consts { ($($name:ident = $val:literal;)*) => { $(pub(crate) const $name: &str = $val;)* }; }
@@ -23,6 +24,7 @@ table_consts! {
     LINK_CREATION = "_norn_link_creation";
     LINK_MARKINGS = "_norn_link_markings";
     META = "_norn_meta";
+    MARKING_ADOPTION_META = "marking_snapshot_adopted_through";
     DEFINITION_VERSION = "_norn_definition_version";
     DEFINITION_REGISTRY = "_norn_definition_registry";
     DEFINITION_ADMISSION_RECEIPT = "_norn_definition_admission_receipt";
@@ -283,7 +285,6 @@ pub(crate) fn persist_sparse_marking_rows<E: SqlEngine>(
     existing_subject: Option<i64>,
     existing_current: &BTreeSet<String>,
     markings: &BTreeMap<String, BTreeSet<String>>,
-    always_write_snapshot: bool,
 ) -> Result<(), CellError> {
     if let Some(subject) = existing_subject {
         for property in existing_current
@@ -292,15 +293,6 @@ pub(crate) fn persist_sparse_marking_rows<E: SqlEngine>(
         {
             delete_current_slot(e, t, subject, property)?;
         }
-    }
-    if markings.is_empty() && !always_write_snapshot {
-        if existing_subject.is_some() || t.version > 1 {
-            e.execute_ref(
-                &format!("DELETE FROM \"{MARKING_SNAPSHOT}\" WHERE \"world\"=?1 AND \"object_type\"=?2 AND \"id\"=?3 AND \"is_current\"=1"),
-                params_ref![t.world, t.object_type, t.key],
-            )?;
-        }
-        return Ok(());
     }
     if !markings.is_empty() {
         let subject = match existing_subject {

@@ -12,7 +12,9 @@ use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
-use norn_cell::export::{ExportError, ExportRecord, Exporter, MANIFEST_PATH, object_path};
+use norn_cell::export::{
+    ExportError, ExportManifest, ExportRecord, Exporter, MANIFEST_PATH, object_path,
+};
 use norn_cell::{
     CommitBatch, EffectRow, HostStore, Model, OutboxCommand, RestoreError, StoreOptions, TimerEntry,
 };
@@ -120,6 +122,39 @@ fn restore_reproduces_full_state_and_refuses_tampering_or_drift(tc: TestCase) {
         assert_eq!(
             reopened.read().verify_ledger().expect("h"),
             store.read().verify_ledger().expect("sh")
+        );
+
+        let legacy_export_path = dir.path().join("legacy-export");
+        let mut legacy_exporter = Exporter::local(&legacy_export_path).expect("legacy exporter");
+        let mut legacy_head = ExportManifest::default();
+        for seq in 1..=store.export_commit_count().expect("count") {
+            let mut record = store.export_record(seq).expect("record").expect("present");
+            record.store_format = "norn.cell.store/8".to_owned();
+            record.previous.clone_from(&legacy_head.head_hash);
+            legacy_head = legacy_exporter
+                .append(&record)
+                .await
+                .expect("legacy append");
+        }
+        assert_eq!(legacy_head.store_format, "norn.cell.store/8");
+        let legacy_dst = dir.path().join("legacy-restored.sqlite");
+        let legacy_report = super::common::restore_with_source_identity(
+            &mut legacy_exporter,
+            &legacy_dst,
+            model(),
+            "org_demo/dev",
+        )
+        .await
+        .expect("restore legacy format");
+        assert_eq!(
+            legacy_report.ledger_head,
+            store.read().verify_ledger().expect("legacy ledger")
+        );
+        let legacy_restored =
+            HostStore::open(&legacy_dst, model(), StoreOptions::default()).expect("legacy open");
+        assert_eq!(
+            legacy_restored.read().dump().expect("legacy state"),
+            store.read().dump().expect("source state")
         );
 
         let err = super::common::restore_with_source_identity(

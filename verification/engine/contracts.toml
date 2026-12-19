@@ -1,0 +1,310 @@
+version = 1
+
+[observers]
+caller = "Authorized principal in the requested organization, environment and world"
+outsider = "Anonymous, wrong-purpose or cross-world caller, including presence, counts, errors and sizes"
+revoked = "Former principal with old cursors, receipts, pending work, cached data and replicas"
+operator = "Logs, traces, metrics, administrative diagnostics, timing and resource contention"
+media = "Reader of databases, backups, WAL, indexes and persisted client state"
+peer = "Other tenant, replica, downstream consumer, integration or colluding client"
+
+[profiles.native]
+host = "Local CLI and embedded engine"
+target = "native"
+assumptions = ["trusted compiler and process", "bounded inputs", "trusted local filesystem and clock"]
+
+[profiles.cell]
+host = "Self-hosted API and durable cell"
+target = "native + SQLite"
+assumptions = ["authenticated transport", "SQLite transaction and sync semantics", "trusted raw media", "eventual recovery"]
+
+[profiles.hosted]
+host = "Hosted cell actor"
+target = "native + actor storage"
+assumptions = ["authenticated transport", "actor fencing and storage", "trusted raw media", "fair delivery after outages", "external provider reconciliation"]
+
+[profiles.browser]
+host = "Browser and local replica"
+target = "wasm32-unknown-unknown"
+assumptions = ["trusted WASM, JS bindings and renderer", "local replica confidentiality", "server revalidates provisional changes"]
+
+[profiles.conformance]
+host = "Local cell test adapter"
+target = "wasm32-unknown-unknown + conformance"
+assumptions = ["explicit conformance feature", "trusted WASM harness"]
+
+[layers.source]
+requires = []
+laws = ["deterministic-extraction", "canonical-roundtrip", "scope-and-identity", "pack-composition"]
+sources = ["crates/norn-authoring/src/program.rs", "crates/norn-authoring/src/imports.rs", "crates/norn-canonical/src/lib.rs", "crates/norn-ir/src/v2/integrity.rs", "crates/norn-cli/src/authoring/base_packs.rs"]
+units = ["crates/norn-ir/src/artifact_governance.rs", "crates/norn-ir/src/v2/integrity.rs"]
+gap = "Correspondence from the typed source subset and imported packs to admitted IR"
+
+[layers.checker]
+requires = ["source"]
+laws = ["admission-soundness", "certificate-checking", "totality", "coverage", "influence-and-dependency-soundness"]
+sources = ["crates/norn-checker/src/artifact_set.rs", "crates/norn-checker/src/obligations/evidence.rs", "crates/norn-checker/src/law_honesty.rs", "crates/norn-cert/src/farkas.rs", "crates/norn-match/src/lib.rs"]
+units = ["crates/norn-cert/src/cert_core.rs", "crates/norn-checker/src/obligations/frame_core.rs", "crates/norn-checker/src/obligations/translation_text_core.rs"]
+gap = "Admission and certificate completeness beyond checked fragments"
+
+[layers.execution]
+requires = ["checker"]
+laws = ["tree-vm-equivalence", "columnar-equivalence", "fuel-and-traps", "exact-arithmetic", "temporal-semantics", "ordered-footprints"]
+sources = ["crates/norn-core/src/eval.rs", "crates/norn-core/src/vm.rs", "crates/norn-core/src/batch.rs", "crates/norn-core/src/compiled/dispatch.rs", "crates/norn-expr/src/temporal/allen_core.rs", "crates/norn-checker-wasm/src/wasm.rs"]
+units = ["crates/norn-core/src/fuel_core.rs", "crates/norn-core/src/scaled_alignment.rs", "crates/norn-core/src/scaled_policy.rs", "crates/norn-core/src/scaled_quotient.rs", "crates/norn-expr/src/fuel_core.rs", "crates/norn-expr/src/temporal/allen_core.rs", "crates/norn-ir/src/exact_sum.rs"]
+gap = "Refinement of every lowering, fast path, native and WASM binary"
+
+[layers.authority]
+requires = ["execution"]
+laws = ["identity-binding", "default-denial", "purpose-limitation", "revocation", "implicit-flows", "explicit-declassification", "relational-ifc"]
+sources = ["crates/norn-authz/src/pdp.rs", "crates/norn-kernel/src/action_commit/v2_labels.rs", "crates/norn-kernel/src/action_commit/v2_confidential.rs", "crates/norn-cell/src/disclosure/mod.rs", "crates/norn-api/src/privacy/disclosure.rs", "crates/norn-api/src/privacy/cell_disclosure.rs", "crates/norn-api/src/object_routes.rs", "crates/norn-api/src/object_routes/indexed_grid.rs", "crates/norn-api/src/view_routes.rs"]
+units = ["crates/norn-api/src/privacy/row_visibility.rs", "crates/norn-authz/src/scope_core.rs", "crates/norn-kernel/src/action_commit/ifc_core.rs", "spock:prove:visibility", "spock:prove:approval"]
+gap = "Credential and policy translation, release authorization and two-run coverage of every observation"
+
+[layers.commit]
+requires = ["authority"]
+laws = ["conservation", "affine-consumption", "linear-discharge", "atomic-publication", "refusal-frame", "version-conflicts", "replay-idempotence"]
+sources = ["crates/norn-kernel/src/action_commit/v2_commit.rs", "crates/norn-kernel/src/action_commit/v2_owned_guard.rs", "crates/norn-kernel/src/action_commit/receipt.rs", "crates/norn-cell/src/quantity/replay.rs"]
+units = ["crates/norn-kernel/src/action_commit/v2_claims_core.rs", "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs", "crates/norn-kernel/src/commit/overlay_core.rs", "crates/norn-kernel/src/commit_versions.rs", "crates/norn-kernel/src/read_token_check.rs", "crates/norn-kernel/src/replay_decision.rs", "crates/norn-kernel/src/version_check.rs", "spock:prove:commitment", "spock:prove:quantity-ledger", "spock:prove:overlay", "spock:quantity", "spock:admission"]
+gap = "Atomic publication and ownership across facts, links, classifications, reservations, receipts and pending effects"
+
+[layers.durable]
+requires = ["commit"]
+laws = ["strict-serializability", "classification-version", "acknowledged-durability", "recovery", "migration", "restore", "fork-isolation", "retention"]
+sources = ["crates/norn-cell/src/system.rs", "crates/norn-cell/src/store.rs", "crates/norn-cell/src/write.rs", "crates/norn-cell/src/read/objects.rs", "crates/norn-cell/src/read/markings_batch.rs", "crates/norn-cell/src/engine.rs", "crates/norn-cell/src/restore.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/fork.rs"]
+units = ["crates/norn-cell/src/history_selection.rs", "crates/norn-cell/src/marking_evidence.rs", "spock:traces"]
+gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions and recovery correspondence"
+
+[layers.external]
+requires = ["durable"]
+laws = ["fencing", "eventual-discharge", "outbox-order", "timers", "cancellation", "deduplication", "lost-ack-reconciliation"]
+sources = ["crates/norn-cell-rivet/src/actor.rs", "crates/norn-cell-rivet/src/alarm.rs", "crates/norn-cell/src/outbox_ledger.rs", "crates/norn-kernel/src/timer_schedule.rs", "packages/norn-sdk/src/perform.ts", "packages/norn-reconcile/src/retry.ts"]
+units = ["crates/norn-kernel/src/timer_schedule.rs", "spock:prove:handoff", "spock:prove:reconciliation", "spock:prove:timers", "spock:prove:outbox"]
+gap = "Fairness and real delivery, actor handoff, external effects and provider guarantees"
+
+[layers.derived]
+requires = ["durable"]
+laws = ["provenance", "quarantine", "incremental-equivalence", "authorized-snapshot", "hidden-counts-and-rank", "cache-invalidation", "export-confinement"]
+sources = ["crates/norn-datalog/src/lib.rs", "crates/norn-projections/src/lib.rs", "crates/norn-olap-datafusion/src/lib.rs", "crates/norn-cell/src/analytics.rs", "crates/norn-cell/src/search/scoring.rs", "crates/norn-cell/src/search/store.rs", "crates/norn-cell/src/export.rs", "crates/norn-cell/src/lake_store/cache.rs"]
+units = ["spock:projection"]
+gap = "Index, incremental maintenance, top-k, aggregate and mirror observations at the authorized revision"
+
+[layers.delivery]
+requires = ["authority"]
+laws = ["protocol-fidelity", "complete-mediation", "scoped-discovery", "reconnect", "response-redaction", "diagnostic-redaction", "client-correspondence"]
+sources = ["crates/norn-api/src/route_table.rs", "crates/norn-api/src/http_server.rs", "crates/norn-api/src/mcp.rs", "crates/norn-cli/src/main.rs", "crates/norn-cli/src/mcp.rs", "crates/norn-cli/src/local/serve_live.rs", "packages/norn-sdk/src/client.ts", "packages/norn-sdk/src/live.ts", "packages/norn-sdk/src/generated/norn-api.ts", "sdks/python/prepare.py"]
+units = []
+gap = "Handler dispatch, dynamic MCP tools, generated clients, wire codecs, logs and post-revocation subscriptions"
+
+[layers.ui]
+requires = ["delivery"]
+laws = ["discoverability", "actionable-input", "control-dispatch", "observable-result", "offline-isolation", "conflict-and-retry", "server-revalidation"]
+sources = ["crates/norn-ui-checker/src/lib.rs", "crates/norn-cell-wasm/src/wasm.rs", "apps/studio/exact/screens.ts", "apps/studio/scripts/screen-admission.ts", "packages/norn-sdk/src/session.ts", "packages/norn-reconcile/src/apply.ts"]
+units = []
+gap = "Role-specific interaction, rendering, local storage and offline reconciliation"
+
+[layers.simulation]
+requires = ["execution"]
+laws = ["branch-isolation", "pinned-replay", "proposal-revalidation", "objective-recomputation", "optimality-certificate"]
+sources = ["crates/norn-mc/src/model.rs", "crates/norn-mc/src/liveness.rs", "crates/norn-cell/src/compute.rs", "crates/norn-cell/src/fork_evidence.rs", "crates/norn-cell/src/function_receipt.rs", "crates/norn-kernel/src/connector_function.rs"]
+units = []
+gap = "External models, forecast fidelity, arbitrary solver claims and merge safety"
+
+[layers.evolution]
+requires = []
+laws = ["resource-bounds", "overload", "tenant-isolation", "compatibility", "audit-continuity", "evidence-freshness"]
+sources = ["crates/norn-checker/src/engine_release.rs", "crates/norn-cell/src/engine_release.rs", "crates/norn-kernel/src/limits_core.rs", "crates/norn-kernel/src/action_commit/record_codec.rs"]
+units = ["crates/norn-kernel/src/limits_core.rs"]
+gap = "Cross-version compatibility, total resources, timing and shared-resource interference"
+
+[mediation."crates/norn-cell/src/store.rs::init_schema -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "migration"
+guard = "crate::marking_evidence::watermark_admissible"
+
+[mediation."crates/norn-cell/src/store.rs::init_schema -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "classification-version"
+guard = "crate::marking_evidence::watermark_admissible"
+
+[features.health]
+role = "Unauthenticated probe"
+when = "Host running or starting"
+success = "Return only the public health or readiness outcome"
+forbid = "Application data, identities, private diagnostics or mutation"
+profiles = ["cell", "hosted"]
+layers = ["delivery"]
+entries = ["GET /healthz PublicHealth Reads", "GET /readyz PublicHealth Reads"]
+
+[features.admission]
+role = "Scoped pack author"
+when = "Well-formed source or canonical artifact set and available imports"
+success = "Produce reproducible artifacts, grade and diagnostics within limits"
+forbid = "Executing an author callback or promoting an unsupported law"
+profiles = ["native"]
+layers = ["checker", "simulation"]
+entries = ["cli add", "cli check", "cli compile", "cli dashboard", "cli explain", "cli fmt", "cli introspect", "cli openapi", "cli osi", "cli pack", "cli profile", "cli question", "cli source-digest", "cli version",
+  "cli osi export", "cli osi import", "cli osi scaffold", "cli pack add", "cli pack diff", "cli pack update"]
+
+[features.local]
+role = "Local operator or test author"
+when = "Admitted definitions, compatible store and authorized request"
+success = "Expose the scoped catalog or return a replayable result"
+forbid = "Persistent test effects or credentials in diagnostics"
+profiles = ["native"]
+layers = ["delivery", "external", "derived", "simulation"]
+entries = ["cli capabilities", "cli cell", "cli dev", "cli mcp", "cli perform", "cli serve", "cli test",
+  "cli cell apply", "cli cell backup", "cli cell plan", "cli cell restore", "cli cell verify-proof", "cli cell verify-proof consistency", "cli cell verify-proof inclusion",
+  "cli serve backup", "cli serve init-systemd"]
+
+[features.definition]
+role = "Authorized tenant administrator"
+when = "Compatible revision, scope and predecessor"
+success = "Plan, provision or atomically apply the selected revision"
+forbid = "Cross-tenant visibility or a partially installed revision"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "durable"]
+entries = ["POST /v1/cell:provision CellAuthz Commits", "POST /v1/cell/definitions:plan CellAuthz Reads", "POST /v1/cell/definitions:apply CellAuthz Commits", "GET /v1/definitions CellAuthz Reads", "GET /v1/defs CellAuthz Reads"]
+
+[features.action]
+role = "Authorized actor or independent reviewer"
+when = "Eligible call, fresh bindings and satisfied approvals"
+success = "Inspect or commit exactly the authorized effects and recover the same receipt on retry"
+forbid = "Duplicate consumption, stale authority, partial effects or unapproved disclosure"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "external", "derived"]
+entries = [
+  "POST /v2/actions/{actionId}/capability CellAuthz Reads", "POST /v2/actions/{actionId}/apply-capacity CellAuthz Commits",
+  "POST /v2/actions/{actionId}/accept-review CellAuthz Commits", "POST /v2/actions/{actionId}/review CellAuthz Reads",
+  "POST /v2/actions/{actionId}/preflight CellAuthz Reads", "POST /v2/actions/{actionId}/definitions CellAuthz Reads",
+  "POST /v2/actions/{actionId}/snapshot CellAuthz Reads", "POST /v2/actions/{actionId} CellAuthz Commits",
+]
+
+[features.observation]
+role = "Authorized reader or subscriber"
+when = "Admissible query at an authorized revision"
+success = "Return the scoped projection, release or change stream at its declared consistency level"
+forbid = "Implicit or explicit disclosure via status, counts, identifiers, stale grants or cursors"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "derived", "external"]
+entries = [
+  "GET /v1/objects/{type} CellAuthz Reads", "GET /v1/objects/{type}/{id} CellAuthz Reads", "POST /v1/objects/{type}/{id}:reveal CellAuthz Commits",
+  "POST /v1/objects/{type}/{id}/reveal CellAuthz Commits", "GET /v1/views/{viewId} CellAuthz Reads", "POST /v1/views/{viewId}/decision CellAuthz Reads",
+  "GET /v1/labels CellAuthz Reads", "GET /v1/subscribe CellAuthz Reads",
+]
+
+[features.tools]
+role = "Authorized support or tool user"
+when = "Valid request and current discovery binding"
+success = "Discover scoped operations and inspect or file a permitted issue"
+forbid = "Invoking hidden tools or leaking details across support scopes"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "external", "derived"]
+entries = ["POST /v1/issues/report CellAuthz Commits", "GET /v1/issues CellAuthz Reads", "GET /v1/issues/{id} CellAuthz Reads", "POST /v1/mcp CellAuthz Commits", "GET /v1/openapi.json CellAuthz Reads"]
+
+[features.index]
+role = "Authorized reader or index maintainer"
+when = "Matching schema, manifest and authorized source revision"
+success = "Query or maintain a consistent authorized index"
+forbid = "Hidden records affecting order, counts, pagination or subsequent public reads"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "derived"]
+entries = [
+  "GET /v2/analytics/manifest CellAuthz Reads", "POST /v2/analytics/segments CellAuthz Commits", "POST /v2/analytics/range CellAuthz Reads", "POST /v2/analytics/gc CellAuthz Commits",
+  "POST /v2/search/index CellAuthz Commits", "POST /v2/search/query CellAuthz Reads", "POST /v2/search/compact CellAuthz Commits", "GET /v2/search/manifest CellAuthz Reads",
+]
+
+[features.repository]
+role = "Authorized repository reader or writer"
+when = "Bound organization, environment and repository access"
+success = "Fetch, update or compact only the requested repository"
+forbid = "Disclosure of unreachable objects or foreign refs"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "durable"]
+entries = ["GET /git/{org}/{env}/{repo}/info/refs CellAuthz Reads", "POST /git/{org}/{env}/{repo}/git-upload-pack CellAuthz Reads", "POST /git/{org}/{env}/{repo}/git-receive-pack CellAuthz Commits", "POST /git/{org}/{env}/{repo}/compact CellAuthz Commits"]
+
+[features.browser-check]
+role = "Browser author"
+when = "Local definitions and matching checker context"
+success = "Return the same scoped diagnostics and values as the native checker"
+forbid = "Treating a local analysis as durable authority"
+profiles = ["browser"]
+layers = ["execution", "ui", "simulation"]
+entries = [
+  "checker checkArtifactSet", "checker lifecycleDiagrams", "checker featureReachability", "checker lawHonesty", "checker ruleGrades", "checker gradesSidecar",
+  "checker analyzeRedTeam", "checker analyzeCardinality", "checker analyzeObligations", "checker rippleEffects", "checker checkCoreProgram",
+  "checker evaluateCoreProgram", "checker canonicalRuntimeValue", "checker toolPort", "checker toolEdge", "checker version",
+]
+
+[features.replica]
+role = "Scoped local replica user"
+when = "Authorized snapshot and compatible delta sequence"
+success = "Preview or query locally and revalidate every authoritative effect on the server"
+forbid = "Stale subscriptions, resurrected authority or provisional effects on the server"
+profiles = ["browser"]
+layers = ["ui", "derived"]
+entries = ["replica loadSnapshot", "replica Cell.apply", "replica Cell.fork", "replica Cell.query", "replica preflight", "replica explain"]
+
+[features.conformance]
+role = "Conformance runner"
+when = "Test build and compatible manifest"
+success = "Report parity for the supplied manifest"
+forbid = "Advertising test-only exports on production targets"
+profiles = ["conformance"]
+layers = ["ui"]
+entries = ["replica conformance"]
+
+[features.stdio]
+role = "Local authoring agent"
+when = "Confined workspace, current tool binding and bounded arguments"
+success = "Return the scoped command outcome through MCP"
+forbid = "Path escape, interactive prompts or ambient mutation"
+profiles = ["native"]
+layers = ["delivery", "simulation"]
+entries = ["mcp capabilities", "mcp check", "mcp compile", "mcp explain", "mcp fmt", "mcp test"]
+
+[features.worker]
+role = "Fenced actor or authorized wakeup handler"
+when = "Compatible actor state, lease, clock, and a pending lifecycle event or request"
+success = "Recover committed work, service requests and durably retain unfinished work across sleep"
+forbid = "Reusing stale authority, acknowledging unflushed work or losing pending effects on handoff"
+profiles = ["hosted"]
+layers = ["external", "delivery", "derived"]
+entries = [
+  "actor CellActor.create", "actor CellActor.on_start", "actor CellActor.on_sleep", "actor CellActor.on_fetch_response", "actor CellActor.handle",
+  "actor AnalyticsActor.create", "actor AnalyticsActor.on_fetch_response", "actor SearchActor.create", "actor SearchActor.on_fetch_response",
+  "actor GitRepoActor.create", "actor GitRepoActor.on_fetch_response",
+]
+
+[features.screen]
+role = "Authorized Studio operator"
+when = "Admitted screen, active workspace, suitable grants and available public controls"
+success = "Discover and use bound operations and display the authorized result"
+forbid = "Unreachable controls, unauthorized summaries, stale state and local-only success"
+profiles = ["browser"]
+layers = ["ui", "external", "derived"]
+entries = ["screen apps/studio/exact/cash-desk", "screen apps/studio/exact/collections", "screen apps/studio/exact/receivables"]
+
+[features.client]
+role = "Scoped API client"
+when = "Compatible service, credentials, revision and serializable request"
+success = "Reach the advertised operation with the documented schema, response and failure cases"
+forbid = "Wrong route, scope, request, result, mutation or disclosure while decoding or retrying"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "derived", "external", "simulation"]
+entries = [
+  "sdk list_actions", "sdk call_action", "sdk apply_cell_definitions", "sdk plan_cell_definitions", "sdk provision_cell",
+  "sdk dataset_lineage", "sdk export_iceberg", "sdk import_iceberg", "sdk load_dataset", "sdk list_decisions", "sdk decide", "sdk requested_decisions",
+  "sdk get_definitions_catalog", "sdk get_definition", "sdk retire_definition", "sdk admit_definition", "sdk install_definition", "sdk list_definitions",
+  "sdk begin_definition_stage", "sdk get_definition_stage", "sdk put_definition_stage_part", "sdk abort_definition_stage", "sdk admit_definition_stage", "sdk install_definition_stage",
+  "sdk resolve_entities", "sdk guard_restore", "sdk guard_prompt", "sdk get_inbox", "sdk run_intelligence_compiler", "sdk get_labels_catalog", "sdk post_message", "sdk discover_conservation",
+  "sdk query_objects", "sdk get_object", "sdk get_object_findings", "sdk get_object_history", "sdk get_object_lineage", "sdk get_object_links", "sdk reveal_object_property",
+  "sdk export_objects", "sdk get_object_facets", "sdk get_object_profile", "sdk get_quarantined_objects", "sdk run_optimization",
+  "sdk get_answer", "sdk get_numeric_trace", "sdk question_catalog", "sdk compose_questions", "sdk evaluate_question", "sdk list_metrics", "sdk trace_ad_hoc",
+  "sdk start_run", "sdk get_run", "sdk list_scenarios", "sdk get_scenario", "sdk scenario_action_catalog", "sdk scenario_action", "sdk scenario_objects",
+  "sdk scenario_object", "sdk scenario_answer", "sdk diff_scenario", "sdk discard_scenario", "sdk propose_scenario", "sdk fork_scenario", "sdk run_science_op",
+  "sdk get_transform_plan", "sdk get_transform_rows", "sdk get_transform_row_lineage", "sdk refresh_transform", "sdk compile_transform",
+  "sdk get_checkpoint", "sdk get_consistency", "sdk get_inclusion", "sdk query_view",
+]

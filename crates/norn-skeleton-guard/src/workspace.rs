@@ -73,6 +73,7 @@ guards! {
     VerusManifest, crate::soundness_guards::VERUS_MANIFEST_GUARD, WorkspaceFiles;
     ProofPins, crate::proofs::GUARD;
     ReleaseEvidence, "release-evidence";
+    Assurance, crate::assurance::GUARD, FullScan;
 }
 
 #[derive(Default)]
@@ -386,6 +387,16 @@ impl Workspace<'_> {
                 None,
             ),
             Guard::ProofPins => (crate::proofs::check(root)?, None),
+            Guard::Assurance => {
+                let findings = if root.join("crates/norn-api/Cargo.toml").is_file()
+                    || root.join(crate::assurance::CONTRACTS).is_file()
+                {
+                    crate::assurance::check(root, inputs.graph(), self.options.base)?
+                } else {
+                    Vec::new()
+                };
+                (findings, None)
+            }
             Guard::ReleaseEvidence => {
                 if guard.join("src/release.rs").is_file() {
                     crate::release::check(root)?;

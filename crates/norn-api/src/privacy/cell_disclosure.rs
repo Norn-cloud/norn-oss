@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::classification::ClassificationLabel;
-use norn_cell::disclosure::{AuthorityGrants, CallerAuthority, DisclosureRole, GovernedReadView};
+use norn_cell::disclosure::{AuthorityGrants, CallerAuthority, DisclosureRole};
 use norn_cell::{HostStore, engine::SqlEngine};
 
-use super::{MarkingCatalog, declares};
+use super::MarkingCatalog;
 use crate::host::DevHost;
 
 fn actor_clearance<E: SqlEngine>(
@@ -39,39 +39,14 @@ fn issue_authority<E: SqlEngine>(
     })
 }
 
-pub(crate) fn object_disclosed<E: SqlEngine>(
-    host: &DevHost<E>,
-    store: &HostStore<E>,
-    actor: &str,
-    catalog: &MarkingCatalog,
-    (object_type, id): (&str, &str),
-) -> bool {
-    if !declares(catalog) {
-        return true;
-    }
-    let scope_key = host.scope().key();
-    let authority = issue_authority(
-        store,
-        &scope_key,
-        actor,
-        DisclosureRole::Read,
-        actor_clearance(host, actor, catalog),
-    );
-    visible(&store.caller_store().read(&authority), object_type, id)
-}
-
-fn visible<E: SqlEngine>(view: &GovernedReadView<'_, E>, object_type: &str, id: &str) -> bool {
-    matches!(view.object(object_type, id), Ok(Some(_)))
-}
-
 pub(crate) fn disclosed_batch<E: SqlEngine>(
     host: &DevHost<E>,
     store: &HostStore<E>,
     actor: &str,
     catalog: &MarkingCatalog,
-    checks: &[(bool, &str, &str)],
+    checks: &[&norn_cell::ObjectRecord],
 ) -> Vec<bool> {
-    if !declares(catalog) || checks.iter().all(|(needed, _, _)| !*needed) {
+    if catalog.is_empty() || checks.is_empty() {
         return vec![true; checks.len()];
     }
     let scope_key = host.scope().key();
@@ -85,6 +60,10 @@ pub(crate) fn disclosed_batch<E: SqlEngine>(
     let governed = store.caller_store().read(&authority);
     checks
         .iter()
-        .map(|&(needed, object_type, id)| !needed || visible(&governed, object_type, id))
+        .map(|row| {
+            governed
+                .may_count(&row.object_type, &row.id, row.version)
+                .unwrap_or(false)
+        })
         .collect()
 }

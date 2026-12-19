@@ -21,6 +21,8 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
                          Opt out: --no-proofs, --no-locks, --no-fmt, --no-cargo; narrow: --verus, --spock, --only; lint: --clippy
   lint | local           Run guards/lints, rustfmt, optional --proofs/--check/--clippy/--test (aliases: pre-push, preflight)
   prove                  Verify Verus modules and Spock models
+  assurance              Reconcile feature contracts with sources and print the open obligations
+                         --json, --require-complete, --verus, --spock, --cold, --cached-only
   runnable-status        Check registered release evidence (--junit PATH)
   rivetkit-channel       Verify RivetKit lockfile/channel (--base REF --require-lock)
   zen-dependency-tree    Verify vendored zen tree/profile (--pin PATH --fixture PATH)
@@ -50,6 +52,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "prove",
         "--verus --spock --cold --cached-only --print-key --no-cache --json",
         "--root --spock-bin --cache-dir --jobs",
+    ),
+    (
+        "assurance",
+        "--json --require-complete --verus --spock --cold --cached-only --no-cache",
+        "--root --base --cache-dir --jobs --spock-bin",
     ),
     ("runnable-status", "", "--root --junit"),
     ("rivetkit-channel", "--require-lock", "--root --base"),
@@ -567,7 +574,11 @@ fn run_prove(root: &Path, p: &Parsed) -> Result<bool, String> {
             ..workspace::Options::default()
         };
         let rep = workspace::run(root, &opts)?;
-        write_report(&rep, false, |v, out| render_human(v, false, 20, out))?;
+        if !p.has("--json") || !rep.ok {
+            write_report(&rep, p.has("--json"), |v, out| {
+                render_human(v, false, 20, out)
+            })?;
+        }
         if !rep.ok {
             return Ok(false);
         }
@@ -596,6 +607,43 @@ fn run_prove(root: &Path, p: &Parsed) -> Result<bool, String> {
         return Err(failures.join("; "));
     }
     Ok(report.ok)
+}
+
+fn run_assurance(
+    root: &Path,
+    p: &Parsed,
+    cache: Option<&Path>,
+    base: Option<&str>,
+) -> Result<bool, String> {
+    let requested = p.has("--verus") || p.has("--spock");
+    if !requested && (p.has("--cached-only") || p.has("--cold") || p.path("--spock-bin").is_some())
+    {
+        return Err("select --verus or --spock to replay evidence".to_owned());
+    }
+    let proof_options = proofs::Options {
+        cache,
+        cold: p.has("--cold"),
+        stages: proof_stages(p),
+        mode: if p.has("--cached-only") {
+            proofs::Mode::CachedOnly
+        } else {
+            proofs::Mode::Run
+        },
+        jobs: p.jobs()?,
+        spock: p.path("--spock-bin"),
+    };
+    norn_skeleton_guard::assurance::run(
+        root,
+        &workspace::Options {
+            base,
+            cache,
+            jobs: p.jobs()?,
+            ..workspace::Options::default()
+        },
+        requested.then_some(&proof_options),
+        p.has("--require-complete"),
+        p.has("--json"),
+    )
 }
 
 fn run(p: &Parsed) -> Result<bool, String> {
@@ -640,6 +688,12 @@ fn run(p: &Parsed) -> Result<bool, String> {
     };
     match p.cmd {
         "prove" => run_prove(&root, p),
+        "assurance" => run_assurance(
+            &root,
+            p,
+            resolve_cache().as_deref(),
+            resolve_base().as_deref(),
+        ),
         "runnable-status" => runnable_status::run(&root, p.path("--junit")),
         "rivetkit-channel" => norn_skeleton_guard::ci::rivetkit_channel::run(
             &root,
