@@ -605,13 +605,13 @@ async function setup(host: Host) {
   return receipt
 }
 
-export async function studioFixture(shared:boolean) {
+export async function studioFixture(shared:boolean,definitions=join(import.meta.dir,"../exact")) {
   const home = await mkdtemp(join(tmpdir(),"studio-authoring-"))
   const assets = join(home,"web")
   await mkdir(assets)
   const account = shared ? accountService() : undefined
   const identity = account ? {kind:"studio" as const,origin:account.origin,dispatch:account.dispatch} : {kind:"sample" as const}
-  const options = {home,assets,users,workspaces,identity,port:0,definitions:join(import.meta.dir,"../exact"),revision:() => "fixed"}
+  const options = {home,assets,users,workspaces,identity,port:0,definitions,revision:() => "fixed"}
   const start = async () => ({...await runOperationsHost(options),...(account ? {account} : {})})
   return {start,home,account}
 }

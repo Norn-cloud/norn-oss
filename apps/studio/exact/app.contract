@@ -209,6 +209,7 @@ keyframes sweep
 
 shape Profile
   operations: bool
+  appPin: string
   workPin: string
   sample: bool
   accountUrl: string
@@ -241,7 +242,7 @@ style SettingChoice
 
 component App
   resource viewport = exactViewport() as shape Viewport
-  resource b = orderBook() when current(identity) and !identity.signedOut and !identity.operations as shape Book else empty()
+  resource b = orderBook() when current(identity) and !identity.signedOut and !usingApps as shape Book else empty()
   resource c = catalog() as shape Catalog else empty()
   state narrow = false
   state sidebarOpen = false persist
@@ -260,6 +261,15 @@ component App
   state preferencesOpen = false
   state changing = false
   resource identity = profile() as shape Profile else empty()
+  derive studioApps = top(nav).name == "studioPage" and top(nav).params.page == "Apps"
+  derive myWork = top(nav).name == "work" and top(nav).params.page == "Work"
+  derive usingApps = identity.operations or studioApps or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail"
+  derive appStudio = identity.operations ? "/studio" : path("studioPage", "Apps")
+  derive appInbox = identity.operations ? "/my-work" : path("work", "Work")
+  action accountHome
+    close("preferences")
+    nav = open(nav, "/studio")
+    refresh identity
   mutation changed as shape SessionResult
   action openPreferences
     preferencesOpen = true
@@ -269,7 +279,7 @@ component App
   action switchAccount(pin: string, target: string)
     if !changing
       close("preferences")
-      if identity.operations and identity.org != ""
+      if usingApps and identity.org != ""
         nav = open(nav, "/")
       changing = true
       send changed = sessionChange(pin, target)
@@ -279,9 +289,9 @@ component App
   task reset when changing and confirmed and !pending(changed) and !failed(changed)
     after(1, restartSession)
   action toggleRail
-    if identity.operations and floating
+    if usingApps and floating
       peeking = !peeking
-    else if identity.operations
+    else if usingApps
       sidebarOpen = !sidebarOpen
     else
       narrow = !narrow
@@ -318,7 +328,7 @@ component App
   state selected = ""
   state scope = ""
   derive workBook = current(b) ? b : c.work
-  derive watchingDashboards = !changing and current(identity) and !identity.signedOut and !identity.operations and current(c) and c.work.local
+  derive watchingDashboards = !changing and current(identity) and !identity.signedOut and !usingApps and current(c) and c.work.local
   resource previews = localScreens() when watchingDashboards as shape PreviewScreen[] else empty()
   derive dashboards = previews.map(d => d.page)
   derive workPages = dashboards.length == 0 ? workBook.pages : workBook.pages.filter(p => p.id != "@route.drafts").concat(dashboards)
@@ -367,14 +377,14 @@ component App
     nav = push(nav, path("order", id))
   action closeOrder
     nav = back(nav)
-  derive installedPage = top(nav).name == "inbox" ? "@inbox" : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
+  derive installedPage = top(nav).name == "inbox" or myWork ? "@inbox" : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
   derive installedRecord = top(nav).name == "workDetail" ? top(nav).params.id : ""
   action openPublished(page: string)
-    nav = open(nav, page == "@studio" ? "/studio" : page == "@inbox" ? "/my-work" : page == "" ? "/" : path("installedApp", page))
+    nav = open(nav, page == "@studio" ? appStudio : page == "@inbox" ? appInbox : page == "" ? (identity.operations ? "/" : appInbox) : path("installedApp", page))
     refresh identity
   action choosePublishedSpace(id: string)
     if id == "studio"
-      follow("/studio")
+      follow(appStudio)
     else
       match first(identity.workspaces.filter(group => group.id == id))
         case some(group)
@@ -382,12 +392,12 @@ component App
         case none
           openPublished("@inbox")
   action visitWork(page: string, id: string)
-    follow(page == "@inbox" ? "/my-work" : id == "" ? path("installedApp", page) : path("workDetail", page, id))
+    follow(page == "@inbox" ? appInbox : id == "" ? path("installedApp", page) : path("workDetail", page, id))
   action workList(page: string)
     nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
-  derive agentReady = current(identity) and !identity.signedOut and !identity.operations and !changing and !preferencesOpen and current(c)
+  derive agentReady = current(identity) and !identity.signedOut and !usingApps and !changing and !preferencesOpen and current(c)
   derive agentPreview = agentReady and watchingDashboards and current(previews)
-  derive exploring = !identity.operations and nav.tab == "studio" and data == "@route.ontology" and current(identity) and !identity.signedOut and !changing
+  derive exploring = !usingApps and nav.tab == "studio" and data == "@route.ontology" and current(identity) and !identity.signedOut and !changing
   resource typeIndex = ontology(identity.pin) when exploring as shape OntologyIndex else empty()
   action retryTypes
     refresh typeIndex
@@ -441,7 +451,7 @@ component App
           if pending(identity)
             text t("Loading…") padding=24 font="type.row"
           else
-            Preferences(profile=identity, unavailable=failed(identity), scheme=scheme, accent=accent, setAccent=chooseAccent, setAppearance=appearance, updateSession=switchAccount)
+            Preferences(profile=identity, showHome=usingApps and !identity.operations, accountHome=accountHome, unavailable=failed(identity), scheme=scheme, accent=accent, setAccent=chooseAccent, setAppearance=appearance, updateSession=switchAccount)
       if pending(identity)
         LoadingRows(still=viewport.prefersReducedMotion)
       else if failed(identity)
@@ -461,9 +471,14 @@ component App
             text t("Loading…") font="type.row"
       else if identity.operations and identity.org == ""
         WorkspacePicker(pin=identity.pin, account=identity.name, sample=identity.sample, choose=switchAccount)
-      else if identity.operations and identity.designer and (nav.tab == "studio" or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox"))
-        Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.pin, org=identity.org, account=identity.name, testing=identity.testing, work=openPublished)
-      else if identity.operations
+      else if usingApps and (identity.appPin == "" or (studioApps and !identity.designer))
+        column flex=1 gap=16 align-items="center" justify-content="center" background-color="surface.island"
+          text "This workspace has no available apps for this account." font="type.row"
+          button class=PillAction press=accountHome
+            text "Back to workspace"
+      else if usingApps and identity.designer and (nav.tab == "studio" or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox" and !myWork))
+        Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.appPin, org=identity.org, account=identity.name, testing=identity.testing, work=openPublished)
+      else if usingApps
         WorkSpace(compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.workPin, org=identity.org, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList)
       else
         column flex=1 min-height=0 position="relative" display=(switching ? "none" : "flex")
@@ -484,6 +499,14 @@ component App
                       header
                         text "Order details" role="heading" aria-level=2
                     if e.id == top(nav).id and nav.tab == t.name
+                      if identity.appPin != ""
+                        row gap=8 padding="8px 12px" align-items="center" justify-content="flex-end"
+                          if identity.workApps.length > 0
+                            button class=PillAction press=openPublished("@inbox") testId="open-my-work"
+                              text "My work"
+                          if identity.designer
+                            button class=PillAction press=openPublished("@studio") testId="open-studio-apps"
+                              text "Studio apps"
                       row flex=1 min-height=0 background-color=tint
                         if exploring
                           ObjectSpace(catalog=typeIndex, loading=pending(typeIndex), unavailable=failed(typeIndex), retry=retryTypes, width=viewport.width, expected=identity.pin, initialMap=legacyMap, selected=studioObject, remember=rememberObject)
@@ -597,6 +620,8 @@ component App
 component Preferences
   props
     profile: Profile
+    showHome: bool
+    accountHome: action
     unavailable: bool
     scheme: string
     accent: string
@@ -623,6 +648,9 @@ component Preferences
           column flex=1 gap=4 min-width=0
             text (unavailable ? t("Account unavailable") : profile.name == "" ? t("Local preview") : profile.name) font="type.strong" overflow-wrap="anywhere"
             text (unavailable ? t("Check your connection or sign in again.") : profile.sample or profile.email == "" ? t("Local sample · No signed-in account") : profile.email) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+        if showHome
+          button class=SettingChoice press=accountHome testId="workspace-home"
+            text "Back to workspace" font="type.strong"
         if profile.pin != ""
           column gap=6
             if !profile.sample and profile.environment != ""

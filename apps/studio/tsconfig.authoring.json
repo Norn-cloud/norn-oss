@@ -6,6 +6,8 @@
   "include": [
     "exact/*.norn.ts",
     "exact/*.screen.ts",
+    "packs/*/src/*.norn.ts",
+    "packs/*/exact/*.screen.ts",
     "exact/operations.ts",
     "scripts/studio-*.ts",
     "scripts/model-source.ts",
@@ -20,6 +22,8 @@
     "scripts/check-record-blocks.ts",
     "scripts/check-scenario.ts",
     "scripts/check-template-*.ts",
-    "scripts/check-work-recovery.ts"
+    "scripts/check-work-recovery.ts",
+    "scripts/check-work-package.ts",
+    "scripts/pack-operations.ts"
   ]
 }

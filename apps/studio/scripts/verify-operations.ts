@@ -1,3 +1,4 @@
+import { domainPath } from "./work-sources.ts"
 import { rejects } from "node:assert/strict"
 import { existsSync } from "node:fs"
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
@@ -24,7 +25,7 @@ const expires = new Date(Date.now() + 604800000).toISOString().slice(0,10)
 const namespace = "operations-lab"
 const environment = "dev"
 const query = `orgId=${namespace}&environmentId=${environment}`
-const source = join(import.meta.dir, "../exact/receivables.norn.ts")
+const source = domainPath(join(import.meta.dir,"../exact"),"receivables")
 const users = [
   { id: "collector-one", name: "Collector", workspaceRoles: { [namespace]: ["collector", "reviewer", "cashier"] } },
   { id: "reviewer-two", name: "Reviewer", workspaceRoles: { [namespace]: ["reviewer", "supervisor"] } },
@@ -33,7 +34,7 @@ const users = [
   { id: "observer-three", name: "Observer", workspaceRoles: { [namespace]: ["outsider"] } },
 ]
 const workspaces = [{ id: namespace, name: "Receivables verification", environmentId: environment, practice: true,
-  sourcePaths: { receivables: source, treasury: join(import.meta.dir,"../exact/cash-desk.norn.ts") } }]
+  sourcePaths: { receivables: source, treasury: domainPath(join(import.meta.dir,"../exact"),"cash-desk") } }]
 
 function assert(condition: unknown, detail: string): asserts condition {
   if (!condition) throw Error(detail)

@@ -91,7 +91,7 @@ function grants(prefix: string, object: CompanyObject) {
 
 const eventDefinition = (prefix: string) => `export const ${prefix}StepEvent = Norn.object(${prefix}domain, {
   name: "StepEvent",
-  implements: ["work.StepExecution"],
+  implements: ["core.Process"],
   properties: {
     record_ref: T.text({ maxBytes: 120 }),
     revision: T.int({ lo: 1, hi: 2000000000 }),
@@ -202,7 +202,7 @@ export const ${prefix}RouteCondition = Norn.refusal(${prefix}domain, { code: "ro
 
 export const ${prefix}Record = Norn.object(${prefix}domain, {
   name: "Record",
-  implements: ["canon.Catalog"],
+  implements: [${quote(model.steps.length ? "core.Process" : "canon.Catalog")}],
   properties: {
     ${properties(model.fields)},
   },

@@ -1,0 +1,40 @@
+{
+  "format": "norn-packs-index/1",
+  "packs": {
+    "purchase-requests": {
+      "kind": "source-v2",
+      "path": "fixtures/examples/purchase-requests",
+      "title": "Purchase requests with independent approval"
+    },
+    "studio-ui": {
+      "kind": "source-v2",
+      "path": "packs/studio-ui",
+      "title": "Studio shell and screen declarations"
+    },
+    "norn-code": {
+      "kind": "source-v2",
+      "path": "packs/norn-code",
+      "title": "Repository and change review policy"
+    },
+    "lake-intent": {
+      "kind": "source-v2",
+      "path": "packs/lake-intent/src",
+      "title": "Evidence proposals and review"
+    },
+    "app-receivables": {
+      "kind": "source-v2",
+      "path": "apps/studio/packs/app-receivables",
+      "title": "Receivables"
+    },
+    "app-cash-count": {
+      "kind": "source-v2",
+      "path": "apps/studio/packs/app-cash-count",
+      "title": "Cash count"
+    },
+    "app-leave": {
+      "kind": "source-v2",
+      "path": "apps/studio/packs/app-leave",
+      "title": "Leave requests"
+    }
+  }
+}

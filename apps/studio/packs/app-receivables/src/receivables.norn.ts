@@ -19,8 +19,9 @@ const Selection = T.int({ lo: 0, hi: 1000000000 })
 
 export const Receivable = Norn.object(receivables, {
   name: "Receivable",
-  implements: ["receivables.PaymentClaim"],
+  implements: ["source.Synced"],
   properties: {
+    id: Reference,
     order_ref: Reference,
     customer: Reference,
     account_ref: Reference,
@@ -46,8 +47,9 @@ export const Receivable = Norn.object(receivables, {
 
 export const BuyerReport = Norn.object(receivables, {
   name: "BuyerReport",
-  implements: ["finance.Observation"],
+  implements: ["source.Synced"],
   properties: {
+    id: Reference,
     report_code: Reference,
     order_ref: Reference,
     reported_minor: PositiveMinor,
@@ -60,8 +62,9 @@ export const BuyerReport = Norn.object(receivables, {
 
 export const BankCredit = Norn.object(receivables, {
   name: "BankCredit",
-  implements: ["receivables.StatementEntry"],
+  implements: ["source.Synced"],
   properties: {
+    id: Reference,
     credit_code: Reference,
     source_system: Reference,
     source_ref: Reference,
@@ -89,8 +92,9 @@ export const BankCredit = Norn.object(receivables, {
 
 export const CreditSource = Norn.object(receivables, {
   name: "CreditSource",
-  implements: ["receivables.SourceCursor"],
+  implements: ["source.Synced"],
   properties: {
+    id: Reference,
     source_system: Reference,
     source_ref: Reference,
     current_credit_code: Reference,
@@ -102,7 +106,7 @@ export const CreditSource = Norn.object(receivables, {
 
 export const EvidenceRequest = Norn.object(receivables, {
   name: "EvidenceRequest",
-  implements: ["gov.Expectation"],
+  implements: ["core.Process"],
   properties: {
     request_code: Reference,
     order_ref: Reference,
@@ -123,7 +127,7 @@ export const EvidenceRequest = Norn.object(receivables, {
 
 export const AllocationProposal = Norn.object(receivables, {
   name: "AllocationProposal",
-  implements: ["gov.Decision"],
+  implements: ["core.Process"],
   properties: {
     proposal_code: Reference,
     order_ref: Reference,
@@ -179,6 +183,7 @@ export const openReceivable = Norn.action(receivables, {
   decide: ctx => ({
     refuse: [Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.order_ref)), 0), E.or(E.eq(E.len(E.trim(ctx.input.customer)), 0), E.eq(E.len(E.trim(ctx.input.account_ref)), 0))), MissingReference)],
     write: { receivable: {
+      id: ctx.input.order_ref,
       order_ref: ctx.input.order_ref,
       customer: ctx.input.customer,
       account_ref: ctx.input.account_ref,
@@ -214,6 +219,7 @@ export const recordReport = Norn.action(receivables, {
     write: {
       receivable: { reported_minor: ctx.input.reported_minor, report_reference: ctx.input.report_reference, report_code: ctx.input.report_code },
       report: {
+        id: ctx.input.report_code,
         report_code: ctx.input.report_code,
         order_ref: ctx.receivable.order_ref,
         reported_minor: ctx.input.reported_minor,
@@ -298,6 +304,7 @@ export const recordCredit = Norn.action(receivables, {
     ],
     write: {
       credit: {
+        id: ctx.input.credit_code,
         credit_code: ctx.input.credit_code,
         source_system: ctx.input.source_system,
         source_ref: ctx.input.source_ref,
@@ -321,6 +328,7 @@ export const recordCredit = Norn.action(receivables, {
         allocated_at: ctx.now,
       },
       source: {
+        id: ctx.input.source_ref,
         source_system: ctx.input.source_system,
         source_ref: ctx.input.source_ref,
         current_credit_code: ctx.input.credit_code,
@@ -361,6 +369,7 @@ export const correctCredit = Norn.action(receivables, {
       credit: { status: "superseded" },
       source: { current_credit_code: ctx.input.credit_code, current_version: ctx.input.source_version, credit: ctx.input.credit_code },
       corrected: {
+        id: ctx.input.credit_code,
         credit_code: ctx.input.credit_code,
         source_system: ctx.credit.source_system,
         source_ref: ctx.credit.source_ref,

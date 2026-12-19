@@ -1,4 +1,4 @@
-import { E, Norn, T, marking } from "@norn/authoring/v2"
+import { E, Norn, T } from "@norn/authoring/v2"
 
 export const treasury = Norn.domain({
   namespace: "treasury",
@@ -9,39 +9,29 @@ export const treasury = Norn.domain({
 
 export const cashOffice = Norn.access(treasury, {
   id: "cash_office",
-  roles: ["cashier"],
+  roles: ["cashier", "supervisor"],
   reveal: { supervisor: ["treasury.blind_count"] },
 })
 
-export const Float = Norn.object(treasury, {
-  name: "Float",
-  implements: ["finance.CashContainer"],
-  invariants: { balance_non_negative: drawer => E.ge(drawer.expected_balance, E.dec("0")) },
-  properties: { expected_balance: marking("treasury.blind_count", T.decimal({ scale: 2, lo: "0", hi: "1000000.00" })), currency: T.enum(["EGP", "USD"]) },
-})
-export const openDrawer = Norn.action(treasury, {
-  id: "open_drawer",
-  produces: { drawer: Float },
-  input: { currency: Float.properties.currency },
-  decide: (ctx) => ({ write: { drawer: { expected_balance: E.dec("1000.00"), currency: ctx.input.currency } } }),
-})
-
-const Principal = T.text({ maxBytes: 256 })
+const CashPrincipal = T.text({ maxBytes: 256 })
 const Amount = T.decimal({ scale: 2, lo: "0", hi: "1000000.00" })
 const Variance = T.decimal({ scale: 2, lo: "-1000000.00", hi: "1000000.00" })
 const blindCount = "treasury.blind_count"
 
 export const CashAccount = Norn.object(treasury, {
   name: "CashAccount",
-  implements: ["finance.CashContainer"],
+  implements: ["canon.Catalog"],
   properties: {
+    id: T.text({ maxBytes: 64 }),
+    code: T.text({ maxBytes: 64 }),
+    label: T.text({ maxBytes: 120 }),
     expected_balance: T.protected(blindCount, Amount),
     resource_code: T.text({ maxBytes: 64 }),
     account_kind: T.enum(["cash_till", "petty_cash", "vault"]),
     currency: T.enum(["USD", "EGP"]),
-    assigned_cashier_id: Principal,
+    assigned_cashier_id: CashPrincipal,
     shift_number: T.int({ lo: 0, hi: 1000000000 }),
-    closed_by: Principal,
+    closed_by: CashPrincipal,
   },
   lifecycle: { states: ["closed", "open", "counted", "reconciled", "retired"], initial: "closed" },
   unique: [["resource_code"]],
@@ -49,12 +39,12 @@ export const CashAccount = Norn.object(treasury, {
 
 export const CashCount = Norn.object(treasury, {
   name: "CashCount",
-  implements: ["treasury.CountEvidence"],
+  implements: ["core.Process"],
   properties: {
     account_code: T.text({ maxBytes: 64 }),
     shift_number: T.int({ lo: 1, hi: 1000000000 }),
-    assigned_cashier_id: Principal,
-    inspector_principal: Principal,
+    assigned_cashier_id: CashPrincipal,
+    inspector_principal: CashPrincipal,
     counted_amount: T.protected(blindCount, Amount),
     currency: T.enum(["USD", "EGP"]),
   },
@@ -67,12 +57,12 @@ export const CashCount = Norn.object(treasury, {
 
 export const CountReview = Norn.object(treasury, {
   name: "CountReview",
-  implements: ["treasury.ReconciliationDecision"],
+  implements: ["core.Process"],
   properties: {
     account_code: T.text({ maxBytes: 64 }),
     shift_number: T.int({ lo: 1, hi: 1000000000 }),
-    assigned_cashier_id: Principal,
-    reconciler_principal: Principal,
+    assigned_cashier_id: CashPrincipal,
+    reconciler_principal: CashPrincipal,
     outcome: T.enum(["passed", "failed"]),
   },
   links: { account: T.link(CashAccount, "one"), count: T.link(CashCount, "one") },
@@ -81,7 +71,7 @@ export const CountReview = Norn.object(treasury, {
 
 export const CountVariance = Norn.object(treasury, {
   name: "CountVariance",
-  implements: ["gov.Measurement"],
+  implements: ["core.Process"],
   properties: {
     account_code: T.text({ maxBytes: 64 }),
     shift_number: T.int({ lo: 1, hi: 1000000000 }),
@@ -96,7 +86,7 @@ export const CountVariance = Norn.object(treasury, {
   },
 })
 
-export const MissingReference = Norn.refusal(treasury, { code: "missing_reference", status: "invalid" })
+export const MissingCashReference = Norn.refusal(treasury, { code: "missing_reference", status: "invalid" })
 export const ShiftNotClosed = Norn.refusal(treasury, { code: "shift_not_closed", status: "conflict" })
 export const ShiftNotOpen = Norn.refusal(treasury, { code: "shift_not_open", status: "conflict" })
 export const ShiftNotCounted = Norn.refusal(treasury, { code: "shift_not_counted", status: "conflict" })
@@ -115,7 +105,7 @@ export const registerAccount = Norn.action(treasury, {
     currency: CashAccount.properties.currency,
     assigned_cashier_id: CashAccount.properties.assigned_cashier_id,
   },
-  refusal: [MissingReference],
+  refusal: [MissingCashReference],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(
@@ -123,10 +113,13 @@ export const registerAccount = Norn.action(treasury, {
           E.eq(E.len(ctx.input.resource_code), 0),
           E.eq(E.len(ctx.input.assigned_cashier_id), 0),
         ),
-        MissingReference,
+        MissingCashReference,
       ),
     ],
     write: { account: {
+      id: ctx.input.resource_code,
+      code: ctx.input.resource_code,
+      label: E.if(E.eq(ctx.input.account_kind, "cash_till"), "Cash till", E.if(E.eq(ctx.input.account_kind, "petty_cash"), "Petty cash", "Cash vault")),
       resource_code: ctx.input.resource_code,
       account_kind: ctx.input.account_kind,
       currency: ctx.input.currency,
@@ -144,12 +137,12 @@ export const openShift = Norn.action(treasury, {
   access: "treasury.cash_operations",
   pins: { account: CashAccount },
   input: { expected_balance: Amount, previous_shift: CashAccount.properties.shift_number },
-  refusal: [ShiftNotClosed, MissingReference, StaleCount],
+  refusal: [ShiftNotClosed, MissingCashReference, StaleCount],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.account.status !== "closed", ShiftNotClosed),
       Norn.refuseIf(ctx.input.previous_shift !== ctx.account.shift_number, StaleCount),
-      Norn.refuseIf(E.eq(E.len(ctx.account.assigned_cashier_id), 0), MissingReference),
+      Norn.refuseIf(E.eq(E.len(ctx.account.assigned_cashier_id), 0), MissingCashReference),
     ],
     write: {
       account: {

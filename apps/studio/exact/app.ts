@@ -3,7 +3,7 @@ import { overview as defaultOverview, shell, explorer, hostBindings, limits, sam
 import { studioLayout } from "./layout-preview.ts"
 import { phraseView, studioIntent } from "./intent.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
-import { adapters, ordinary, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
+import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, type QueueInput } from "./work-actions.ts"
 import { importData, transferRecords } from "./work-import.ts"
 import { choice, workspaceNavigation } from "./navigation.ts"
@@ -209,6 +209,8 @@ function send(path: string, init: RequestInit) {
   return fetch((preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid") + endpoint, init)
 }
 
+const workSend = operationsOrigin || preview ? send : mountedWork(send)
+
 async function pickedText(storage: Storage, path: string, limit: number, kind: string) {
   if (!/^app:\/tmp\/picked\/[A-Za-z0-9._-]+$/.test(path) || path.endsWith("/..") || path.endsWith("/."))
     throw Error("Pick one " + kind + " file.")
@@ -222,14 +224,14 @@ async function pickedText(storage: Storage, path: string, limit: number, kind: s
 
 async function importRecords(storage: Storage, page: string, pin: string, path: string, contents: string, kind: string, approval: string) {
   if (kind !== "file" && (path || contents)) throw Error("Choose one import source")
-  if (kind === "records" || kind === "incoming") return transferRecords(send,adapters,page,pin,approval,kind === "incoming")
+  if (kind === "records" || kind === "incoming") return transferRecords(workSend,adapters,page,pin,approval,kind === "incoming")
   if (kind !== "file" && kind !== "sample") throw Error("Unknown import source")
   const sample = kind === "sample"
   if (path) {
     if (contents || sample) throw Error("Pick one CSV file")
     contents = await pickedText(storage,path,262144,"CSV")
   }
-  return importData(send,adapters,page,pin,contents,sample,approval)
+  return importData(workSend,adapters,page,pin,contents,sample,approval)
 }
 
 export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
@@ -254,19 +256,19 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     return requirements(send,args[0],args[1])
   if (!preview && name === "connectorChange" && args.length === 5 && args.every(x => typeof x === "string"))
     return manage(send,...args as [string,string,string,string,string])
-  if (operationsOrigin && !preview && exactHost() === "web") {
+  if (!preview && exactHost() === "web") {
     if (name === "studioAppFile" && typeof args[0] === "string")
       return pickedText(storage,args[0],128000,"Studio app").then(text => ({text}))
     if (name === "studioLayout") return studioLayout(...args as Parameters<typeof studioLayout>)
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
-    if (name === "studioView") return studioView(send,...args as [string,string,string,string])
-    if (name === "studioEdit") return studioEdit(send,...args as [string,string,string,string,string,unknown])
+    if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
+    if (name === "studioEdit") return studioEdit(workSend,...args as [string,string,string,string,string,unknown])
   }
-  if (name === "workInbox" && typeof args[0] === "string") return loadInbox(send,adapters,args[0])
-  if (name === "workQueue") return loadQueue(send,adapters,...args as QueueInput).catch(unavailableQueue)
-  if (name === "checkStep") return prepareStep(send,adapters,...args as [string,string,string,string,unknown,string])
-  if (name === "submitStep") return submitStep(send,adapters,...args as [string,string,string,string,unknown,string])
-  if (name === "showProtected") return showProtected(send,adapters,...args as [string,string,string,string,string])
+  if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0])
+  if (name === "workQueue") return loadQueue(workSend,adapters,...args as QueueInput).catch(unavailableQueue)
+  if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
+  if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
+  if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string])
   if (name === "inspectImport") return importRecords(storage,...args as [string,string,string,string,string],"")
   if (name === "recordImport" && args[5]) return importRecords(storage,...args as [string,string,string,string,string,string])
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])

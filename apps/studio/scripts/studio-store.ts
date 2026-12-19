@@ -10,11 +10,12 @@ import { StoredReleaseSchema } from "../exact/studio-boundary.ts"
 import { decodeBlueprint, decodeStrict } from "../exact/studio-schema.ts"
 import { readBlueprint } from "./studio-ontology.ts"
 import { objectGrants, type ObjectGrant } from "./studio-permissions.ts"
+import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts"
 import { rebaseDraft } from "./studio-rebase.ts"
 import { advisorySummary, findings } from "./studio-findings.ts"
 import { hash } from "./screen-admission.ts"
 import { type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, compileProject, impact, installedPages } from "./studio-compile.ts"
-import { checkAccessChange, checkBlueprint, rolesOf, initial, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
+import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
 export type Review = { digest: string; groups: ReleaseGroup[]; details: string[]; plan: DefinitionsPlan }
@@ -67,6 +68,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   const previews = new Map<string,Review>()
   const results = new Map<string,Map<string,"matched"|"changed"|"unavailable">>()
   const directory = hash(people)
+  const financePolicy=createFinancePolicyReader(dir)
+  let publishedFinance=installedFinance(blank(),[])
   const decode = (row: Row): LiveVersion => {
     const raw = JSON.parse(row.content)
     if (hash(raw) !== row.digest || raw?.revision !== row.revision || raw.digest !== hash([raw.blueprint,raw.pages]))
@@ -181,7 +184,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   function compareDraft(editor: Editor, stamp: string) {
     const current = assertCurrent(editor,stamp,true)
     if (!current.saved || current.base >= live.revision) throw Error("There is no newer release to compare.")
-    const result = rebaseDraft(original(current.base),live.blueprint,current.project)
+    const result = rebaseDraft(original(current.base),live.blueprint,current.project,financePolicy)
     if (!result.conflicts.length) {
       try {
         checkAccessChange(live.blueprint,result.project,editor)
@@ -219,6 +222,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const validate = (value: LiveVersion) => {
       if (!matches(value) || !isDeepStrictEqual(installedPages(dir,value,installed),value.pages))
         throw Error("Studio and the cell disagree about the active definitions. Check the installed release.")
+      publishedFinance=installedFinance(value.blueprint,installed.artifacts)
     }
     if (row) {
       const candidate = decode(row)
@@ -316,12 +320,14 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       const value: LiveVersion = { blueprint:project, pages:compiled.pages, revision:live.revision+1,
         author:editor.id, at:new Date().toISOString(), nativeVersion:plan.nextVersion, receipt:plan.receiptSha256,
         digest:hash([project,compiled.pages]) }
+      const policies=installedFinance(project,JSON.parse(compiled.artifacts))
       db.query("INSERT INTO release VALUES (?,?,?,0)").run(value.revision,JSON.stringify(value),hash(value))
       try {
         const applied = await native("apply",compiled.artifacts,plan.baseVersion)
         if (applied.nextVersion !== value.nativeVersion || applied.receiptSha256 !== value.receipt)
           throw Error("The installed definitions differ from the review.")
         commit(value)
+        publishedFinance=policies
       } catch {
         await recover()
         if (live.revision !== value.revision) throw Error("Publication failed. Your saved draft is still available.")
@@ -334,7 +340,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     writes++
     return () => { writes-- }
   }
-  return { active, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
+  return { active, financePolicy, publishedFinance:()=>publishedFinance, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, recover, beginWrite,
     reviewed:(actor: string) => previews.get(actor),

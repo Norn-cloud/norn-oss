@@ -1,6 +1,6 @@
 import { Norn } from "@norn/authoring/v2"
-import { Receivable } from "./receivables.norn.ts"
-import { UI } from "./screens.ts"
+import { UI } from "@norn/exact-studio/screens"
+import { Receivable } from "../src/receivables.norn.ts"
 
 export default Norn.page({
   id: "receivables",

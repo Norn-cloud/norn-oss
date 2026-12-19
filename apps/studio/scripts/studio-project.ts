@@ -166,8 +166,8 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
     const bound=new Set<string>()
     for (const role of roles) {
       const duty=dutyOf(object,role.key)
-      if (!dutyIds.has(duty) || bound.has(duty) || (object.kind!=="records" && duty!==role.key))
-        throw Error("Link each permission to a distinct existing company duty. Finance duties are fixed.")
+      if (!dutyIds.has(duty) || bound.has(duty))
+        throw Error("Link each permission to a distinct existing company duty.")
       bound.add(duty)
     }
     if (Object.keys(object.bindings).length!==roles.length)
@@ -198,13 +198,18 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
     grants.add(key)
   }
   const rolesByUser = new Map<string,Set<string>>()
-  for (const {user,duty} of companyGrants(blueprint)) {
-    const roles=rolesByUser.get(user) ?? new Set<string>()
+  const effectiveGrants=companyGrants(blueprint)
+  for (const {user,duty} of effectiveGrants) {
+    if (!rolesByUser.has(user)) rolesByUser.set(user,new Set())
+    const roles=rolesByUser.get(user)!
     roles.add(duty)
     if (roles.size>64) throw Error("Too many duties for one person.")
-    if (roles.has("cashier") && roles.has("supervisor"))
+  }
+  const effective = new Set(effectiveGrants.map(grant=>JSON.stringify([grant.user,grant.duty])))
+  for (const object of objects.filter(item=>item.kind==="cash-count")) {
+    const cashier=dutyOf(object,"cashier"), supervisor=dutyOf(object,"supervisor")
+    for (const user of people.map(item=>item.id)) if (effective.has(JSON.stringify([user,cashier]))&&effective.has(JSON.stringify([user,supervisor])))
       throw Error("Assign counting and reviewing the same till to different people.")
-    rolesByUser.set(user,roles)
   }
   objectGrants(blueprint)
   for (const app of apps) {

@@ -6,14 +6,15 @@ import { choice, directions, entry, fieldValue, names, option, options, quantity
 import { appIcons, designFor, makeDesign, makeObject, rolesOf, safeName } from "./studio-project.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import { starterModel } from "./model-source.ts"
+import { packSetup, studioPacks } from "./studio-packs.ts"
 import { pageActions, typedSource } from "./studio-compile.ts"
 
-export function apps(f: Form, {project,editor}: Context) {
-  const has = (kind: string) => project.objects.some(object => object.kind === kind)
+export function apps(f: Form, ctx:Context) {
+  const {project,editor,dir}=ctx
+  const available=studioPacks(dir).filter(pack=>!project.objects.some(object=>object.source===pack.object.source))
   const templates = [
     entry("+records","Record app","Start with a new company object","Custom"),
-    ...(!has("receivables") ? [entry("+receivables","Receivables","Reports, bank credits and allocation","Finance")] : []),
-    ...(!has("cash-count") ? [entry("+cash-count","Cash count","Count, reconcile and close a till","Finance")] : []),
+    ...available.map(pack=>entry(pack.key,pack.first.title,pack.summary,"Pack")),
     entry("+object","New company object","Define records before adding an app"),
   ]
   const key = f.list("Apps","Use a company object in as many apps as you need. Fields, rules and duties apply everywhere.","Start with",[
@@ -71,32 +72,28 @@ export function apps(f: Form, {project,editor}: Context) {
     })
     return
   }
-  const template = templates.find(t => t.id === key)!
-  const kind = template.id.slice(1)
-  const custom = kind === "records"
-  f.heading(custom ? "Create an app" : "Set up " + template.label,custom ?
-    "The new object owns the records and rules. To use an existing object, select its name in the list." :
-    "The template supplies the business definitions. Set amount rules and configure the page, workflow and people before release.")
-  f.field("title","App name",custom ? "" : template.label,[],custom ? "For example, Expenses" : "")
+  const selected=available.find(pack=>pack.key===key)
+  if (selected) return packSetup(f,ctx,selected)
+  if (key!=="+records") throw Error("Choose an available app or company object.")
+  f.heading("Create an app","The new object owns the records and rules. To use an existing object, select its name in the list.")
+  f.field("title","App name","",[],"For example, Expenses")
   f.field("space","Space","Finance",[],"Apps in the same space appear together in Work.")
-  if (custom) {
-    f.field("objectName","Company object","",[],"Optional. Defaults to the app name and keeps its identity when the app changes.")
-    f.field("objectKey","Object key","",[],"Optional. A stable key for the business object, independent of the app address.")
-    f.field("firstField","First field","Name",[],"The required text shown as each record’s title.")
-    f.select("workflow","Workflow",[choice("approval","Independent approval"),choice("simple","Records only")])
-    f.field("id","App address","",[],"Optional. Generated from the name, up to 24 lowercase letters, digits and hyphens.")
-    f.panel.starters=["approval","simple"].flatMap(kind=>{
-      const model=starterModel("Name",kind==="approval")
-      return [
-        entry(kind+"/create","Create and edit",names(model.initial),model.roles.find(role=>role.create)!.label),
-        ...model.steps.map(step=>entry(kind+"/"+step.key,step.label,names(step.to),model.roles.find(role=>role.key===step.role)!.label)),
-      ]
-    })
-  }
+  f.field("objectName","Company object","",[],"Optional. Defaults to the app name and keeps its identity when the app changes.")
+  f.field("objectKey","Object key","",[],"Optional. A stable key for the business object, independent of the app address.")
+  f.field("firstField","First field","Name",[],"The required text shown as each record’s title.")
+  f.select("workflow","Workflow",[choice("approval","Independent approval"),choice("simple","Records only")])
+  f.field("id","App address","",[],"Optional. Generated from the name, up to 24 lowercase letters, digits and hyphens.")
+  f.panel.starters=["approval","simple"].flatMap(kind=>{
+    const model=starterModel("Name",kind==="approval")
+    return [
+      entry(kind+"/create","Create and edit",names(model.initial),model.roles.find(role=>role.create)!.label),
+      ...model.steps.map(step=>entry(kind+"/"+step.key,step.label,names(step.to),model.roles.find(role=>role.key===step.role)!.label)),
+    ]
+  })
   if (!editor.assign) return
   f.action("create","Create app",v => {
-    const start=custom ? {name:fieldValue(v,"objectName"),objectKey:fieldValue(v,"objectKey"),label:safeName(fieldValue(v,"firstField"),"first field label"),review:fieldValue(v,"workflow")==="approval"} : undefined
-    const app = makeDesign(kind,fieldValue(v,"title"),fieldValue(v,"space"),custom ? fieldValue(v,"id") : "",start)
+    const start={name:fieldValue(v,"objectName"),objectKey:fieldValue(v,"objectKey"),label:safeName(fieldValue(v,"firstField"),"first field label"),review:fieldValue(v,"workflow")==="approval"}
+    const app = makeDesign("records",fieldValue(v,"title"),fieldValue(v,"space"),fieldValue(v,"id"),start)
     addDesign(project,app)
     return {app:app.id,section:"page",item:"@",message:app.title + " created in your draft."}
   })

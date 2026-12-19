@@ -4,8 +4,9 @@ import { basename, dirname, join, resolve } from "node:path"
 import { checkFiles, fileHash } from "./operations-files.ts"
 import { adapters } from "../exact/operations.ts"
 import { csvHeader, sampleControl, sampleCredit, sampleOrder, sampleReport } from "../exact/receivables-import.ts"
-import { admitWorkPage, modules } from "./work-admission.ts"
+import { admitWorkPage } from "./work-admission.ts"
 import { hash, load } from "./screen-admission.ts"
+import { checkPackProject, packIds } from "./work-sources.ts"
 
 const [web,output] = process.argv.slice(2)
 if (!web || !output || !process.env.EXACT_CHECKOUT) throw Error("Provide the Studio web directory, package destination and EXACT_CHECKOUT")
@@ -35,9 +36,15 @@ try {
   if (!lstatSync(join(web,"index.html")).isFile()) throw Error("Missing packaged client")
   assets(web,"web/")
   const definitions = join(stage,"definitions")
-  for (const adapter of adapters) {
-    for (const file of [adapter.id + ".screen.ts",modules[adapter.id]!.file + ".norn.ts"])
-      copy(join(app,"exact",file),"definitions/" + file)
+  copy(join(app,"norn.json"),"norn.json")
+  for (const id of packIds(join(app,"exact"))) {
+    const source=checkPackProject(join(app,"exact"),id)
+    for (const name of ["norn.json","studio.json"]) copy(join(source,name),"packs/"+id+"/"+name)
+    for (const folder of ["src","exact","scenarios"]) {
+      if (!existsSync(join(source,folder))) continue
+      for (const name of readdirSync(join(source,folder)))
+        copy(join(source,folder,name),"packs/"+id+"/"+folder+"/"+name)
+    }
   }
   const pack = join(repo,"packs","studio-ui")
   copy(join(pack,"norn.json"),"definitions/studio-ui/norn.json")

@@ -1,7 +1,8 @@
 import { allowedEndpoints } from "./studio-permissions.ts"
+import { installedFinance, type FinancePolicyReader } from "./studio-finance.ts"
 import { StudioRequestSchema } from "../exact/studio-boundary.ts"
 import { decodeStrict } from "../exact/studio-schema.ts"
-import { resolveApps } from "./studio-ontology.ts"
+import { resolveApps, dutyOf } from "./studio-ontology.ts"
 import { randomUUID } from "node:crypto"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
@@ -24,7 +25,7 @@ type Runtime = {
 }
 
 type Trial = Installation & {
-  stamp:string; id:string; person:Person; origin:string
+  stamp:string; id:string; person:Person; origin:string; financePolicy:FinancePolicyReader
   timer: ReturnType<typeof setTimeout>; close:() => Promise<void>
 }
 
@@ -63,7 +64,11 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         if (data.code === "defs.stale")
           throw Error("The installed definitions changed. Compare the latest release and review the draft again.")
         const cause = typeof data.message === "string" ? data.message.slice(0,480) : "Review the model and the installed data."
-        throw Error("The cell declined this definition change. " + cause)
+        const diagnostic = Array.isArray(data.diagnostics) ? data.diagnostics.find(d=>typeof d?.message==="string") : undefined
+        const reason = diagnostic ? String(diagnostic.message).slice(0,320) : cause
+        if (/unknown interface '(?:source[.]Synced|core[.]Process|canon[.]Catalog)'/.test(reason))
+          throw Error("This workspace needs a foundation upgrade before publication. Keep the existing records and ask your operator to review the cell. " + reason)
+        throw Error("The cell declined this definition change. " + reason)
       }
       const plan = (op === "apply" ? data.plan : data) as Awaited<ReturnType<NativeRequest>>
       if (!plan || !Number.isSafeInteger(plan.baseVersion) || !Number.isSafeInteger(plan.nextVersion) ||
@@ -142,7 +147,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         await runInDraft(stamp,compiled,async trial => {
           await stop(pin)
           if (closing) throw Error("The workspace is closing.")
-          trials.set(pin,{stamp,id:randomUUID(),person,...trial,timer:timer(pin)})
+          trials.set(pin,{stamp,id:randomUUID(),person,...trial,financePolicy:installedFinance(trial.blueprint,JSON.parse(compiled.artifacts)),timer:timer(pin)})
         })
       },
       decision:async (stamp,appId,cases) => {
@@ -188,16 +193,17 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const release = test ? "test-" + test.id : "live-" + live.revision + "-" + live.digest
     const roles = assignedRoles(blueprint,person.id)
     const assigned = assignedApps({blueprint,pages},person.id)
-    const assignees = roles.includes("supervisor") ?
-      people.filter(p => p.id !== person.id && assignedRoles(blueprint,p.id).includes("cashier")) : []
-    const allowed=allowedEndpoints(blueprint,roles)
+    const cashObjects=blueprint.objects.filter(object=>object.kind==="cash-count")
+    const assignees=cashObjects.some(object=>roles.includes(dutyOf(object,"supervisor")))
+      ? people.filter(candidate=>candidate.id!==person.id&&cashObjects.some(object=>assignedRoles(blueprint,candidate.id).includes(dutyOf(object,"cashier")))) : []
+    const allowed=allowedEndpoints(blueprint,roles,test?.financePolicy ?? store.publishedFinance())
     return { person,roles,editor,assignees,...assigned,allowed,revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {
     const editor = asEditor(authority,session)
     if (!editor) throw Error("You do not have permission to edit this workspace.")
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
-    const view = studioEditor({dir,editor,people,store,current,test:testSession(session,current),native:native(origin,session)},
+    const view = studioEditor({dir,editor,people,store,current,test:testSession(session,current),native:native(origin,session),financePolicy:store.financePolicy},
       {app:param("app"),section:param("section"),item:param("item")})
     if (!body) return view.panel
     let command

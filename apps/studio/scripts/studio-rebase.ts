@@ -1,6 +1,7 @@
 import type { Assignment, Blueprint, Group } from "../exact/blueprint.ts"
 import { companyGrants } from "./studio-ontology.ts"
 import { objectActions, objectGrants, objectPolicy } from "./studio-permissions.ts"
+import type { FinancePolicyReader } from "./studio-finance.ts"
 
 export type RebaseResult = { project: Blueprint; conflicts: string[]; changes: string[] }
 
@@ -185,10 +186,10 @@ function mergeGroups(base:Group[],live:Group[],draft:Group[],ctx:Context) {
   })
 }
 
-function permissions(project:Blueprint) {
+function permissions(project:Blueprint,readPolicy?:FinancePolicyReader) {
   const result=new Map<string,{path:string;policy?:string}>()
   const policies=new Map(project.objects.map(object=>[object.source,canonical(objectPolicy(object))]))
-  const actions=new Map(project.objects.map(object=>[object.source,objectActions(object)]))
+  const actions=new Map(project.objects.map(object=>[object.source,objectActions(object,readPolicy)]))
   for (const {user,duty} of companyGrants(project)) result.set(canonical([user,duty]),{path:`access.${user}.${duty}`})
   for (const {source,user,role,duty} of objectGrants(project)) {
     const permission={path:`access.${source}.${user}.${role}`,policy:policies.get(source)!}
@@ -199,7 +200,7 @@ function permissions(project:Blueprint) {
   return result
 }
 
-export function rebaseDraft(base:Blueprint,live:Blueprint,draft:Blueprint):RebaseResult {
+export function rebaseDraft(base:Blueprint,live:Blueprint,draft:Blueprint,readPolicy?:FinancePolicyReader):RebaseResult {
   const ctx:Context={conflicts:[],changes:[]}
   const objects=mergeKeyed(base.objects,live.objects,draft.objects,item=>item.source,"objects",ctx)
   const duties=mergeKeyed(base.duties,live.duties,draft.duties,item=>item.id,"duties",ctx)
@@ -219,8 +220,8 @@ export function rebaseDraft(base:Blueprint,live:Blueprint,draft:Blueprint):Rebas
     conflict(ctx,`apps.${app.id}`,"refers to an object that no longer exists")
   if (!ctx.conflicts.length) {
     try {
-      const prior=permissions(base), published=permissions(live), proposed=permissions(draft)
-      for (const [key,{path,policy}] of permissions(project)) {
+      const prior=permissions(base,readPolicy), published=permissions(live,readPolicy), proposed=permissions(draft,readPolicy)
+      for (const [key,{path,policy}] of permissions(project,readPolicy)) {
         const exists=published.has(key)
         if (!exists && (!proposed.has(key) || prior.has(key)))
           conflict(ctx,path,"would create or restore access by combining separate changes")

@@ -3,7 +3,7 @@ import { modelRole } from "../exact/blueprint.ts"
 import type { AccessAction, AccessCell, AccessMatrix, AccessRow } from "../exact/access-matrix.ts"
 import { recordAccess } from "../exact/records.ts"
 import { templateCondition } from "./studio-template-limits.ts"
-import { staticPolicies } from "./studio-finance.ts"
+import { createFinancePolicyReader, financeRoleActions, type FinancePolicyReader } from "./studio-finance.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import { checkBlueprint, pack, rolesOf } from "./studio-project.ts"
 import { companyGrants, defaultDuty, dutyOf } from "./studio-ontology.ts"
@@ -21,7 +21,7 @@ const comparisonText = (comparison: Comparison, app: Active["app"]) => {
 const actorText = (kind: string | undefined) => kind === "different_creator" ? "must differ from record creator"
   : kind === "different_updater" ? "must differ from last editor" : kind === "different_both" ? "must differ from creator and last editor" : ""
 
-function nativeActions(app: Active["app"]): NativeAction[] {
+function nativeActions(app: Active["app"],readPolicy:FinancePolicyReader): NativeAction[] {
   if (app.kind === "records") {
     const access=recordAccess(app)
     const actions:NativeAction[]=[{id:access.read.id,label:"Read records",detail:`${access.read.objectType} · assigned company duties`,roles:new Set(access.read.roles),constrainedRoles:new Map()}]
@@ -41,12 +41,10 @@ function nativeActions(app: Active["app"]): NativeAction[] {
     }
     return actions
   }
-  const policy=staticPolicies[app.kind]
-  if (!policy) throw Error("No native access definition is available for this app.")
-  const actions: NativeAction[] = [{ id:"read",label:"Read records",detail:`${pack(app.kind).namespace} · assignment to a native duty`,
-    roles:new Set(rolesOf(app).map(r => r.key)),constrainedRoles:new Map() }]
-  for (const [role, grants] of Object.entries(policy.grants)) for (const grant of grants) {
-    const id = typeof grant === "string" ? grant : grant.actionId
+  const policy=readPolicy(app)
+  const actions: NativeAction[] = [{ id:"read",label:"Read records",detail:`${pack(app.kind).namespace} · assignment to a company duty`,
+    roles:new Set(rolesOf(app).map(r => dutyOf(app,r.key))),constrainedRoles:new Map() }]
+  for (const [role, grants] of Object.entries(policy.grants)) for (const id of grants) {
     const existing = actions.find(action => action.id === id)
     if (existing) existing.roles.add(role)
     else actions.push({ id,label:humanize(id.split(".").at(-1) ?? id),detail:id,roles:new Set([role]),constrainedRoles:new Map() })
@@ -62,7 +60,7 @@ function nativeActions(app: Active["app"]): NativeAction[] {
       roles:new Set([role]),constrainedRoles:new Map() })
   }
   for (const check of policy.abac?.makerChecker ?? []) {
-    const action = actions.find(item => item.id === check.action.actionId)
+    const action = actions.find(item => item.id === check.action)
     if (action) for (const role of action.roles) action.constrainedRoles.set(role,`Native maker-checker rule: actor must differ from ${check.requesterField}.`)
   }
   for (const rule of app.model.rules) {
@@ -89,7 +87,8 @@ function cellsFor(actions: NativeAction[], roles: string[]): AccessCell[] {
 
 export function accessMatrix(ctx: Active, section: Section = "people", selected = ""): AccessMatrix {
   const {app,project,people} = ctx
-  const native = nativeActions(app)
+  const readPolicy=ctx.financePolicy ?? createFinancePolicyReader(ctx.dir)
+  const native = nativeActions(app,readPolicy)
   const actions = native.map(({roles: _,constrainedRoles,...action}): AccessAction => action)
   const grants = objectGrants(project).filter(grant => grant.source === app.source)
   const direct = new Set(project.assignments.filter(grant =>
@@ -191,13 +190,41 @@ export function modelRoles(f: Form, ctx: Active) {
     return
   }
   if (app.kind !== "records") {
-    f.list("Object actions","Finance actions keep their native access policy. Review the company duties assigned to this object.","Capabilities",
-      rolesOf(app).map(role => entry(role.key,role.label,assignmentLabels(ctx,role.key).join(", "))))
-    const key = f.panel.item
-    const role = rolesOf(app).find(item => item.key === key)
-    f.heading(role?.label ?? "Installed duties",role ? "This duty is fixed by the app definition." : "Native grants cannot be changed here.")
-    f.note("The action matrix lists each exact granted action, reveal or declassification capability.")
-    if (role) f.note("Assigned to · " + (assignmentLabels(ctx,role.key).join(", ") || "No one"))
+    const roles=rolesOf(app),object=project.objects.find(item=>item.source===app.source)!
+    const readPolicy=ctx.financePolicy ?? createFinancePolicyReader(ctx.dir)
+    const key=f.list("Duties","Bind each native permission to a company duty. The native action checks remain in force.","Company authority",[
+      ...roles.map(role=>entry("role:"+role.key,role.label,financeRoleActions(app,role.key,readPolicy).map(humanize).join(" · "),companyDutyLabel(ctx,dutyOf(app,role.key)))),
+      ...project.duties.map(duty=>entry("company:"+duty.id,companyDutyLabel(ctx,duty.id),"Company duty · "+duty.id)),
+      ...(editor.assign?[entry("+company","+ Add company duty")]:[]),
+    ])
+    if (key==="+company") {
+      f.heading("New company duty","This duty can bind to finance actions and be assigned across the company.")
+      f.field("label","Duty name");f.field("key","Stable key","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.")
+      f.action("create-duty","Create company duty",values=>{
+        assertCanAssign(ctx);const id="duty_"+(fieldValue(values,"key")||keyFor(fieldValue(values,"label")))
+        if(project.duties.some(item=>item.id===id))throw Error("Choose a unique company duty key.")
+        const duty={id,label:fieldValue(values,"label").trim()};if(!duty.label||duty.label.length>120)throw Error("Enter a duty name of up to 120 characters.")
+        project.duties.push(duty);checkBlueprint(project,people)
+        return {item:"company:"+id,message:"Company duty created. Bind it to finance actions and assign it to people or groups."}
+      })
+      return
+    }
+    const selected=roles.find(role=>"role:"+role.key===key)
+    if (!selected) return
+    const bound=dutyOf(app,selected.key)
+    f.heading(selected.label,"Company capability · "+financeRoleActions(app,selected.key,readPolicy).map(humanize).join(" · "))
+    f.note("Assigned to · "+(assignmentLabels(ctx,selected.key).join(", ")||"No one"))
+    if(!editor.assign)return f.note("Access management permission required.")
+    const available=project.duties.filter(duty=>duty.id===bound||!Object.entries(object.bindings).some(([role,id])=>role!==selected.key&&id===duty.id))
+    f.select("binding","Company duty",available.map(duty=>choice(duty.id,companyDutyLabel(ctx,duty.id))),bound,"A company duty can bind to one finance capability on this object.")
+    f.note("Duty assignments · "+(companyGrants(project).filter(grant=>grant.duty===bound).map(grant=>people.find(person=>person.id===grant.user)?.name??"Former member").join(" · ")||"No one assigned")+
+      " · bound objects "+project.objects.filter(item=>Object.values(item.bindings).includes(bound)).map(item=>item.name).join(", "))
+    f.action("save","Bind company duty",values=>{
+      assertCanAssign(ctx);const duty=project.duties.find(item=>item.id===fieldValue(values,"binding"))
+      if(!duty||!available.some(item=>item.id===duty.id))throw Error("Choose an unbound company duty.")
+      object.bindings[selected.key]=duty.id;checkBlueprint(project,people)
+      return {item:"role:"+selected.key,message:"Finance permission now uses "+duty.label+". People with the duty receive the change on publish."}
+    })
     return
   }
   const {roles,steps} = app.model

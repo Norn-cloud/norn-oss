@@ -16,7 +16,7 @@ describe("Operations release versions", () => {
     const home = mkdtempSync(join(tmpdir(), "operations-release-"))
     const dir = resolve(import.meta.dir, "../exact")
     const adapters = [cashCount, receivables]
-    const sourcePath = join(dir, "receivables.screen.ts")
+    const sourcePath = join(dir, "../packs/app-receivables/exact/receivables.screen.ts")
     const original = readFileSync(sourcePath, "utf8")
     const candidate = replaceOnce(
       replaceOnce(

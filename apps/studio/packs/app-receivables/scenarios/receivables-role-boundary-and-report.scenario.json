@@ -1,0 +1,291 @@
+{
+  "name": "receivables-role-boundary-and-report",
+  "org": "org_demo",
+  "env": "dev",
+  "clockMs": 1787097600000,
+  "pack": {
+    "source": "../src/receivables.norn.ts"
+  },
+  "steps": [
+    {
+      "op": "action",
+      "actor": {
+        "userId": "collector",
+        "roles": [
+          "collector"
+        ]
+      },
+      "actionId": "receivables.open_receivable",
+      "idempotencyKey": "open-order",
+      "input": {
+        "ids": {
+          "receivable": "order-1"
+        },
+        "input": {
+          "order_ref": "order-1",
+          "customer": "customer-1",
+          "account_ref": "account-1",
+          "currency": "USD",
+          "amount_minor": 12500
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "reviewer",
+        "roles": [
+          "reviewer"
+        ]
+      },
+      "actionId": "receivables.record_report",
+      "idempotencyKey": "wrong-duty-report",
+      "input": {
+        "ids": {
+          "receivable": "order-1",
+          "report": "report-wrong"
+        },
+        "input": {
+          "report_code": "short-1",
+          "reported_minor": 500,
+          "report_reference": "remit-1"
+        }
+      },
+      "expect": {
+        "ok": false
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "collector",
+        "roles": [
+          "collector"
+        ]
+      },
+      "actionId": "receivables.record_report",
+      "idempotencyKey": "record-report",
+      "input": {
+        "ids": {
+          "receivable": "order-1",
+          "report": "report-1"
+        },
+        "input": {
+          "report_code": "short-1",
+          "reported_minor": 500,
+          "report_reference": "remit-1"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "collector",
+        "roles": [
+          "collector"
+        ]
+      },
+      "actionId": "receivables.request_evidence",
+      "idempotencyKey": "request-evidence",
+      "input": {
+        "ids": {
+          "receivable": "order-1",
+          "request": "request-1"
+        },
+        "input": {
+          "request_code": "evidence-1",
+          "reason": "Confirm short payment"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "reviewer",
+        "roles": [
+          "reviewer"
+        ]
+      },
+      "actionId": "receivables.record_credit",
+      "idempotencyKey": "record-credit",
+      "input": {
+        "ids": {
+          "credit": "credit-1",
+          "source": "source-1"
+        },
+        "input": {
+          "credit_code": "credit-1",
+          "source_system": "bank-a",
+          "source_ref": "statement-1",
+          "source_version": 1,
+          "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "order_ref": "order-1",
+          "customer": "customer-1",
+          "account_ref": "account-1",
+          "direction": "credit",
+          "amount_minor": 500,
+          "currency": "USD",
+          "booking_date": "2026-08-19",
+          "observed_at": "2026-08-19T00:00:00Z"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "reviewer",
+        "roles": [
+          "reviewer"
+        ]
+      },
+      "actionId": "receivables.choose_credit",
+      "idempotencyKey": "choose-credit",
+      "input": {
+        "ids": {
+          "receivable": "order-1",
+          "source": "source-1",
+          "credit": "credit-1"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "collector",
+        "roles": [
+          "collector"
+        ]
+      },
+      "actionId": "receivables.propose_allocation",
+      "idempotencyKey": "propose-allocation",
+      "input": {
+        "ids": {
+          "receivable": "order-1",
+          "source": "source-1",
+          "credit": "credit-1",
+          "proposal": "proposal-1"
+        },
+        "input": {
+          "proposal_code": "proposal-1",
+          "amount_minor": 500,
+          "expires_on": "2026-08-20"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "collector",
+        "roles": [
+          "collector",
+          "reviewer"
+        ]
+      },
+      "actionId": "receivables.decide_allocation",
+      "idempotencyKey": "self-decide",
+      "input": {
+        "ids": {
+          "proposal": "proposal-1",
+          "receivable": "order-1",
+          "source": "source-1",
+          "credit": "credit-1"
+        },
+        "input": {
+          "decision": "approved",
+          "reason": "Self review test"
+        }
+      },
+      "expect": {
+        "refusalCode": "action.permission_denied"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "reviewer-2",
+        "roles": [
+          "reviewer"
+        ]
+      },
+      "actionId": "receivables.decide_allocation",
+      "idempotencyKey": "independent-decision",
+      "input": {
+        "ids": {
+          "proposal": "proposal-1",
+          "receivable": "order-1",
+          "source": "source-1",
+          "credit": "credit-1"
+        },
+        "input": {
+          "decision": "approved",
+          "reason": "Reviewed source and order"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "collector",
+        "roles": [
+          "collector"
+        ]
+      },
+      "actionId": "receivables.apply_allocation",
+      "idempotencyKey": "apply-allocation",
+      "input": {
+        "ids": {
+          "receivable": "order-1",
+          "proposal": "proposal-1",
+          "source": "source-1",
+          "credit": "credit-1"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "collector",
+        "roles": [
+          "collector"
+        ]
+      },
+      "actionId": "receivables.apply_allocation",
+      "idempotencyKey": "replay-allocation",
+      "input": {
+        "ids": {
+          "receivable": "order-1",
+          "proposal": "proposal-1",
+          "source": "source-1",
+          "credit": "credit-1"
+        }
+      },
+      "expect": {
+        "refusalCode": "receivables.not_approved"
+      }
+    }
+  ]
+}

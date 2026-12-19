@@ -1,6 +1,7 @@
 import { WorkCatalogSchema } from "./studio-boundary.ts"
 import { decodeStrict } from "./studio-schema.ts"
 import { modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
+import { boundFinanceAdapter } from "./finance-adapter.ts"
 import { viewMetrics } from "./record-views.ts"
 import { recordsAdapter } from "./records.ts"
 import { planPipeline } from "./pipeline.ts"
@@ -27,7 +28,8 @@ function authorizedDesigns(app: AppDesign, roles: string[]) {
   const directory = app.kind === "records" && !app.model.steps.some(step => step.task !== false)
   const designs = [{...app,sourceId:app.id,initialFilter:directory ? "all" : "attention"}]
   for (const page of app.surfaces ?? []) {
-    if (page.role && !roles.includes(app.kind === "records" ? modelRole(app,page.role) : page.role))
+    const duty=page.role ? (app.kind === "records" ? modelRole(app,page.role) : app.bindings[page.role]) : ""
+    if (page.role && (!duty || !roles.includes(duty)))
       throw Error("Page duty is no longer assigned")
     if (page.view && !app.views?.some(v => v.key === page.view)) throw Error("Missing page view")
     const blocks = page.blocks.map(key => {
@@ -78,9 +80,12 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
       result.metrics.push(...viewMetrics(app,result.rows,result.records ?? []))
       return result
     }} : base
-    return {...adapter,id:design.id,...(app.pipeline ? {planImport:(context,source,sample) => planPipeline(app,context,source,sample)} : {})}
+    const configured:WorkAdapter = {...adapter,...(app.pipeline ? {planImport:(context,source,sample) => planPipeline(app,context,source,sample)} : {})}
+    const bound=app.kind==="records" ? configured : boundFinanceAdapter(configured,app)
+    return {...bound,id:design.id}
   }) : adapters
-  const assignees = roles.includes("supervisor") && Array.isArray(me.assignees) ? me.assignees.map(item => {
+  const cashSupervisor=me.workCatalog===undefined ? "supervisor" : sources.find(app=>app.kind==="cash-count")?.bindings.supervisor
+  const assignees = cashSupervisor && roles.includes(cashSupervisor) && Array.isArray(me.assignees) ? me.assignees.map(item => {
     if (!record(item)) throw Error("Invalid workspace member")
     return { id: "user:" + text(item.id), name: text(item.name) }
   }) : []

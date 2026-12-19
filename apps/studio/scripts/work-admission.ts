@@ -1,7 +1,7 @@
 import ts from "typescript"
 import { Norn } from "@norn/authoring/v2"
 import { readFileSync } from "node:fs"
-import { join } from "node:path"
+import { screenPath } from "./work-sources.ts"
 import { isDeepStrictEqual } from "node:util"
 import { memberCall, pageInput } from "./page-source.ts"
 import { admitDefinition, hash, load } from "./screen-admission.ts"
@@ -27,7 +27,10 @@ function parsePage(code: string, module: Module, adapter: WorkAdapter) {
   if (Buffer.byteLength(code) > 16384 || ts.transpileModule(code, { reportDiagnostics: true }).diagnostics?.length)
     throw Error("Invalid page source")
   const source = ts.createSourceFile("work.screen.ts", code, ts.ScriptTarget.Latest)
-  const [id,title,accent,queue,...steps] = pageInput(source, [module.source,"./" + module.file + ".norn.ts"])
+  const packaged = source.statements.some(statement => ts.isImportDeclaration(statement) &&
+    ts.isStringLiteral(statement.moduleSpecifier) && statement.moduleSpecifier.text === "@norn/exact-studio/screens")
+  const [id,title,accent,queue,...steps] = pageInput(source,
+    [module.source,(packaged ? "../src/" : "./") + module.file + ".norn.ts"],packaged ? "@norn/exact-studio/screens" : "./screens.ts")
   const literal = (v?: ts.Expression) => {
     if (!v || !ts.isStringLiteral(v)) throw Error("Expected a literal binding")
     return v.text
@@ -81,7 +84,7 @@ function signature(artifacts: ReturnType<typeof load>["artifacts"], adapter: Wor
 export function admitWorkPage(dir: string, adapter: WorkAdapter, code?: string) {
   const module = modules[adapter.id]
   if (!module) throw Error("Unregistered application")
-  const contents = code ?? readFileSync(join(dir, adapter.id + ".screen.ts"),"utf8")
+  const contents = code ?? readFileSync(screenPath(dir,adapter.id),"utf8")
   const { actions, ...page } = parsePage(contents, module, adapter)
   const { artifacts, receipt } = load(dir, module.file)
   return admitPage(dir, adapter, { ...page, actions }, artifacts, receipt)
@@ -90,7 +93,7 @@ export function admitWorkPage(dir: string, adapter: WorkAdapter, code?: string) 
 export function declaredPage(dir: string, adapter: WorkAdapter) {
   const module = modules[adapter.id]
   if (!module) throw Error("Unregistered application")
-  return parsePage(readFileSync(join(dir,adapter.id + ".screen.ts"),"utf8"),module,adapter)
+  return parsePage(readFileSync(screenPath(dir,adapter.id),"utf8"),module,adapter)
 }
 
 export function admitPage(dir: string, adapter: WorkAdapter, plan: ReturnType<typeof parsePage>,

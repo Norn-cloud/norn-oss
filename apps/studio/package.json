@@ -2,6 +2,7 @@
   "name": "@norn/exact-studio",
   "private": true,
   "type": "module",
+  "exports": { "./screens": "./exact/screens.ts" },
   "license": "Apache-2.0",
   "scripts": {
     "stage": "bash scripts/exact-studio.sh stage",
@@ -19,7 +20,7 @@
     "build:mcp": "bun scripts/emit-mcp.ts",
     "build": "bash scripts/exact-studio.sh release",
     "check:schema": "bun scripts/check-studio-schema.ts",
-    "verify:ontology": "bun scripts/check-studio-migration.ts && bun scripts/check-company-ontology.ts && bun scripts/check-studio-projections.ts"
+    "verify:ontology": "bun scripts/check-studio-migration.ts && bun scripts/check-company-ontology.ts && bun scripts/check-studio-projections.ts && bun scripts/check-studio-finance-duties.ts && bun scripts/check-work-package.ts && bun scripts/check-studio-packs.ts"
   },
   "dependencies": {
     "@fontsource-variable/geist": "5.3.0",

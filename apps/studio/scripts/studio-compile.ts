@@ -1,3 +1,5 @@
+import * as Schema from "effect/Schema"
+import { domainPath } from "./work-sources.ts"
 import { resolveApps } from "./studio-ontology.ts"
 import { quantity } from "./studio-form.ts"
 import { nativeCli } from "./native-cli.ts"
@@ -9,6 +11,8 @@ import { appIcon, type AppDesign, type CompanyObject, type Blueprint, type Share
 import { recordPage, recordsAdapter } from "../exact/records.ts"
 import { interaction, workQueue, type WorkPage } from "../exact/work-pages.ts"
 import { applyTemplateRules, templateCondition } from "./studio-template-limits.ts"
+import { bindFinanceAccess } from "./studio-finance.ts"
+import { boundFinanceAdapter } from "../exact/finance-adapter.ts"
 import { modelProgram, modelSource } from "./model-source.ts"
 import { hash, type load } from "./screen-admission.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
@@ -26,7 +30,8 @@ export type Target = { id:string; environmentId:string }
 
 export function typedSource(dir: string, app: CompanyObject) {
   if (app.kind === "records") return modelSource(app)
-  return applyTemplateRules(app,readFileSync(join(dir,modules[app.kind]!.file + ".norn.ts"),"utf8"))
+  const source=applyTemplateRules(app,readFileSync(domainPath(dir,modules[app.kind]!.file),"utf8"))
+  return bindFinanceAccess(source,app)
 }
 
 export function pageActions(dir: string, app: AppDesign) {
@@ -37,7 +42,8 @@ export function pageActions(dir: string, app: AppDesign) {
 }
 
 function pagesFor(dir: string, app: AppDesign, artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
-  const adapter = app.kind === "records" ? recordsAdapter(app) : pack(app.kind)
+  const baseAdapter = app.kind === "records" ? recordsAdapter(app) : pack(app.kind)
+  const adapter = app.kind === "records" ? baseAdapter : boundFinanceAdapter(baseAdapter,app)
   const name = app.kind === "records" ? "Record" : modules[app.kind]!.source
   const actions = pageActions(dir,app)
   if (Object.keys(app.destinations).some(key => !actions.some(a => a.action === key)))
@@ -65,6 +71,14 @@ export function installedPages(dir: string, release: LiveVersion, catalog: Insta
   })
 }
 
+const inheritedInterface=Schema.is(Schema.Struct({
+  kind:Schema.Literal("entity"),
+  payload:Schema.Struct({
+    interface:Schema.Struct({name:Schema.String}),
+    extensions:Schema.Struct({"norn.v2/1.0.0":Schema.Struct({synthesizedStub:Schema.Literal(true)})}),
+  }),
+}))
+
 export function compileProject(dir: string, target: Target, project: Blueprint, people: Person[]) {
   checkBlueprint(project,people,true)
   const binary = nativeCli()
@@ -72,8 +86,14 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
   try {
     const records = project.objects.filter(app => app.kind === "records")
     const write = (name:string,body:string) => writeFileSync(join(staging,name + ".norn.ts"),body,{flag:"wx",mode:0o600})
-    if (records.length) write("records",modelProgram(records))
-    for (const app of project.objects) if (app.kind !== "records") write(app.source,typedSource(dir,app))
+    const imports: string[] = []
+    function module(file:string,name:string,source:string) {
+      write(file,source)
+      imports.push(`import { ${name} } from "./${file}.norn.ts"`)
+    }
+    if (records.length) module("records",records[0]!.source+"__domain",modelProgram(records))
+    for (const app of project.objects) if (app.kind !== "records") module(app.source,app.source,typedSource(dir,app))
+    if (imports.length>1) write("workspace",['import { Norn } from "@norn/authoring/v2"',...imports,""].join("\n"))
     function run(...args: string[]) {
       const result = Bun.spawnSync([binary,...args,"--org",target.id,"--env",target.environmentId],
         {timeout:20_000,cwd:staging})
@@ -83,13 +103,17 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
       }
       return result.stdout.toString().trim()
     }
-    const artifacts = run("compile",staging)
+    const compiled = run("compile",staging)
+    const all: ReturnType<typeof load>["artifacts"] = JSON.parse(compiled)
+    if (!Array.isArray(all) || !all.length) throw Error("The draft has no compiled definitions.")
+    const definitions = all.filter(definition=>!inheritedInterface(definition))
+    if (definitions.length!==all.length && JSON.stringify(all)!==compiled)
+      throw Error("The compiled definitions cannot be submitted without changing values.")
+    const artifacts = definitions.length===all.length ? compiled : JSON.stringify(definitions)
     if (Buffer.byteLength(artifacts) + Buffer.byteLength('{"artifacts":,"expectedVersion":9007199254740991}') > 1_048_576) throw Error("The application definitions exceed the installation limit.")
-    const definitions: ReturnType<typeof load>["artifacts"] = JSON.parse(artifacts)
-    if (!Array.isArray(definitions) || !definitions.length) throw Error("The draft has no compiled definitions.")
     const file = join(staging,"admitted.json")
     writeFileSync(file,artifacts,{mode:0o600,flag:"wx"})
-    const check = JSON.parse(run("check","--artifacts",file,"--json"))
+    const check = JSON.parse(run("check","--artifacts",file,"--foundation","--strict-anchoring","--forbid-structural-duplicates","--json"))
     if (check.admitted !== true || !/^[a-f0-9]{64}$/.test(check.receiptSha256))
       throw Error("The native checker refused this definition set.")
     const receipt = String(check.receiptSha256)

@@ -1,6 +1,6 @@
 import { Norn } from "@norn/authoring/v2"
-import { CashAccount } from "./cash-desk.norn.ts"
-import { UI } from "./screens.ts"
+import { UI } from "@norn/exact-studio/screens"
+import { CashAccount } from "../src/cash-desk.norn.ts"
 
 export default Norn.page({
   id: "cash-count",

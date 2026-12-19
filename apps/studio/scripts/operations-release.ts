@@ -1,6 +1,7 @@
+import { screenPath } from "./work-sources.ts"
 import { Database } from "bun:sqlite"
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs"
-import { isAbsolute, relative, resolve, sep, join } from "node:path"
+import { isAbsolute, relative, resolve, sep } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import * as Schema from "effect/Schema"
 import { WorkPageSchema } from "../exact/studio-boundary.ts"
@@ -152,7 +153,7 @@ export function openReleases(home: string, dir: string, adapters: readonly WorkA
       const pages: PageSet = {}
       for (const id of ids) {
         const adapter = byId.get(id)!
-        const code = requireSource(join(appDir, id + ".screen.ts"), id)
+        const code = requireSource(screenPath(appDir,id), id)
         pages[id] = { source: code, page: admitWorkPage(appDir, adapter, code).projection }
       }
       const generationHash = hash(pages)

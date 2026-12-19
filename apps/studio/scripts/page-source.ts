@@ -21,8 +21,8 @@ export function memberCall(x:ts.Expression, owner:string) {
   return { name:x.expression.name.text, args:[...x.arguments] }
 }
 
-export function pageInput(source:ts.SourceFile, sourceType:readonly [string,string] = pageImports[1]) {
-  const imports = new Map<string,string>([pageImports[0],sourceType,pageImports[2]])
+export function pageInput(source:ts.SourceFile, sourceType:readonly [string,string] = pageImports[1], ui:string = pageImports[2][1]) {
+  const imports = new Map<string,string>([pageImports[0],sourceType,["UI",ui]])
   for (const statement of source.statements.slice(0,-1)) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) ||
       statement.attributes || statement.importClause?.name || statement.importClause?.isTypeOnly)

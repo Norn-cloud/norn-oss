@@ -18,26 +18,16 @@ marks identify declared source systems. They do not indicate sync status.
 
 ## Work and Studio
 
-[Shared pages](WORK.md#give-another-team-a-page-over-the-same-records) use existing records and permissions. [Design files](WORK.md#start-an-independent-app-from-a-design) start a new draft without records or assignments.
+[Shared pages](WORK.md#give-another-team-a-page-over-the-same-records) use existing records and permissions. [Design files](WORK.md#reuse-an-app) start a new draft without records or assignments.
 
 Maintaining the system is work too. A collector can resolve one payment. A maintainer can set a limit for future allocations. The same person can do both when authorized. Studio provides the tools for inspecting definitions and reviewing changes. A workspace title or a navigation choice never grants a business action. The installed definition and the person’s assignments determine which records and actions are available.
 
-## Run Work
+## Open Work
 
-Studio stores one company ontology per managed workspace. Each app projects an object from it. The [authoring guide](WORK.md#decide-what-the-app-should-show) explains how to add a projection, share a duty or start a separate process. The [host contract](WORK-HOST.md) describes the Effect schemas, native checks and migration of saved workspaces.
+Sign in with an existing Norn account and choose a workspace. **My work** opens assigned tasks. **Studio apps** opens the editor for authorized authors. [Add an app](WORK.md#add-an-app-from-a-pack), [share a company object](WORK.md#decide-what-the-app-should-show) or [configure finance permissions](WORK.md#configure-the-finance-templates-in-studio). Apps use the shared renderer and one company ontology per workspace.
 
-The [local Work package](WORK.md) includes the Studio space, My work and the Receivables and Cash count templates.
-It serves Studio and a durable native cell per workspace. Use the same Exact checkout
-and build prerequisites as Studio, with the target platform’s native Norn CLI on PATH.
+The [operator guide](WORK-HOST.md#hosted-workspace-setup) describes the source packs, account mount and initial authoring access. The [local sample](WORK-HOST.md#start-with-synthetic-data) uses isolated fictional accounts.
 
-```sh
-bun run pack:work
-bun dist/work/work.js verify
-bun dist/work/work.js demo "$HOME/.local/share/norn/work-demo"
-```
-
-Open the printed loopback address. Choose Alex and New company to [build and publish an app](WORK.md#build-a-leave-request-app). Choose Sam or Kim to try the synthetic CSVs. [Configure a finance template](WORK.md#configure-the-finance-templates-in-studio) to review its object handoffs and test a native action at an amount limit.
-For an existing Norn session, [build a separate package for the account origin](WORK.md#use-an-existing-norn-account) and mount it at `/work/`. Page revisions take effect on refresh.
 Use `bun run verify:work` for a signed journey against a fresh local cell, including a simulated account service, refused changes and restart recovery. Use `bun run check:authoring` for editor and draft checks and `bun run verify:authoring` for native scenarios, publication, access changes and recovery. These checks use the native `norn` on PATH.
 
 ## Try a screen

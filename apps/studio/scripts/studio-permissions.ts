@@ -1,7 +1,7 @@
 import type { Blueprint, CompanyObject } from "../exact/blueprint.ts"
 import { recordAccess } from "../exact/records.ts"
 import { companyGrants, dutyOf, rolesOf } from "./studio-ontology.ts"
-import { staticPolicies } from "./studio-finance.ts"
+import type { FinancePolicyReader } from "./studio-finance.ts"
 
 export function objectPolicy(object:CompanyObject) {
   const {source,kind,history,bindings,model}=object
@@ -31,22 +31,22 @@ export function objectGrants(project:Blueprint) {
   return grants
 }
 
-export function objectActions(object:CompanyObject) {
+export function objectActions(object:CompanyObject,readPolicy?:FinancePolicyReader) {
   if (object.kind==="records") return recordAccess(object).actions
-  const policy=staticPolicies[object.kind]
-  if (!policy) throw Error("The native access definition is missing.")
+  if (!readPolicy) throw Error("The admitted finance policy is required.")
+  const policy=readPolicy(object)
   return Object.entries(policy.grants).flatMap(([role,grants])=>grants.map(grant=>({
-    id:typeof grant==="string" ? grant : grant.actionId, roles:[dutyOf(object,role)],
+    id:grant, roles:[role],
   })))
 }
 
-export function allowedEndpoints(project:Blueprint,roles:string[]) {
+export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:FinancePolicyReader) {
   const sources=new Set<string>(), actions=new Set<string>()
   const assigned=new Set(roles)
   for (const object of project.objects) {
     if (!Object.values(object.bindings).some(role=>assigned.has(role))) continue
     sources.add(object.source)
-    for (const action of objectActions(object)) if (action.roles.some(role=>assigned.has(role))) actions.add(action.id)
+    for (const action of objectActions(object,readPolicy)) if (action.roles.some(role=>assigned.has(role))) actions.add(action.id)
   }
   return (endpoint:string) => {
     const action = /^\/v2\/actions\/([a-z0-9_]+\.[a-z0-9_]+)(?:\/|$)/.exec(endpoint)

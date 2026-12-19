@@ -72,7 +72,7 @@ test("a packed preview keeps its generated limits and refuses a different policy
       {env:{...process.env,NORN_UI_GRAPH_NODES:"1"}})
     expect(build.exitCode).toBe(0)
     cpSync(uiPack(dir),uiPack(bundle),{recursive:true})
-    for (const name of ["purchasing","cash-desk"]) {
+    for (const name of ["purchasing","drawer"]) {
       const file = name + ".norn.ts"
       copyFileSync(join(dir,file),join(bundle,file))
     }

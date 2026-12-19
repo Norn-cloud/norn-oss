@@ -1,3 +1,4 @@
+import type { FinancePolicyReader } from "./studio-finance.ts"
 import { companyGrants, resolveApps, objectOf, projectionOf } from "./studio-ontology.ts"
 import type { Outcome, Selection, StudioPanel } from "../exact/studio-view.ts"
 import type { Compilation, NativeRequest } from "./studio-compile.ts"
@@ -42,6 +43,7 @@ export type StudioHost = {
   editor: Editor
   store: StudioStore
   native: NativeRequest
+  financePolicy: FinancePolicyReader
   current: () => Promise<boolean>
   test: TestSession
 }
@@ -216,7 +218,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     graphs:[],layouts:[],terms:[],vocabulary:app?.vocabulary ?? [],matrices:[],
   }
   const f = form(panel)
-  const ctx = {editor,dir,people:members,project}
+  const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy}
   if (section === "releases") releases(f,ctx,host)
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)

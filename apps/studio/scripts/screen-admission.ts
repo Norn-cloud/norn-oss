@@ -1,8 +1,9 @@
+import { domainPath } from "./work-sources.ts"
 import { nativeCli } from "./native-cli.ts"
 import { createHash } from "node:crypto"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { cashDesk, chart, columns, heading, note, orders as orderTable, present, review, row, screen } from "../exact/screens.ts"
 import { uiLimits, validateLimits } from "../exact/cardinality.ts"
@@ -54,11 +55,14 @@ function compiled<T>(artifacts: Artifact[], use: (file: string) => T) {
 }
 
 export function load(dir: string, name: string) {
-  const domain = name === "purchasing" || name === "cash-desk" || name === "receivables"
-  const file = name === "pack" ? "exact" : join("exact",name + ".norn.ts")
-  const artifacts: Artifact[] = domain ? run(["compile", join(dir,name + ".norn.ts")]) : run(["compile",file],uiPack(dir))
+  const finance = name === "cash-desk" || name === "receivables"
+  const domain = name === "purchasing" || name === "drawer" || finance
+  const file = domain ? domainPath(dir,name) : name === "pack" ? "exact" : join("exact",name + ".norn.ts")
+  const owner = finance ? resolve(dirname(file),"..") : uiPack(dir)
+  const artifacts: Artifact[] = run(["compile",file],owner)
   if (!Array.isArray(artifacts) || !artifacts.length) throw Error("No compiled definitions")
-  const checked = compiled(artifacts, file => run(["check", "--artifacts", file, "--format", "compact"]))
+  const checked = compiled(artifacts, file => run(["check", "--artifacts", file,
+    ...(finance ? ["--foundation","--strict-anchoring","--forbid-structural-duplicates"] : []), "--format", "compact"],owner))
   if (checked.admitted !== true || !/^[a-f0-9]{64}$/.test(checked.receiptSha256))
     throw Error("Unadmitted catalog")
   const laws = checked.lawHonestySummary
@@ -173,7 +177,7 @@ function perform<T>(policy: ReturnType<typeof load>, namespace:string, action:st
   const id = namespace + "." + action
   const result = compiled(policy.artifacts, file => run(["perform",id,"--artifacts",file,
     "--actor","preview-author","--role","designer","--idempotency-key",key,
-    "--input", JSON.stringify({ids:{change:key},input:facts})]))
+    "--input", JSON.stringify({ids:{change:key},input:facts})],dirname(file)))
   if (result.outcome !== "committed" || result.actionId !== id || result.objectType !== namespace + "." + object ||
     result.objectId !== key || result.idempotencyKey !== key || !isDeepStrictEqual(result.output?.change, facts) ||
     !/^sha256:[a-f0-9]{64}$/.test(result.receipt?.receiptHash)) throw Error("Invalid screen decision")
@@ -195,7 +199,7 @@ export function admission(dir: string) {
   const limits = validateLimits(build.limits)
   const policy = load(dir, "screen-change")
   const orders = load(dir, "purchasing")
-  const treasury = load(dir, "cash-desk")
+  const treasury = load(dir, "drawer")
   checkBindings([...orders.artifacts,...treasury.artifacts],true)
   const definitions = {policy:policy.receipt, orders:orders.receipt, treasury:treasury.receipt}
   const bindings = hash(definitions)

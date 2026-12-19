@@ -41,12 +41,18 @@ export function objectOf(app:AppDesign):CompanyObject {
   return {source,name,kind,model,bindings,...(history===undefined?{}:{history}),...(nativeLabel?{nativeLabel}:{})}
 }
 
-export function addObject(project:Blueprint,app:CompanyObject) {
+export function addObject(project:Blueprint,app:CompanyObject,reuse:ReadonlyMap<string,string>=new Map()) {
   if (project.objects.some(object=>object.source===app.source))
     throw Error("This object already exists. Select it to share its records or choose a new object key.")
-  const duties=rolesOf(app).map(role=>({id:dutyOf(app,role.key),label:role.label}))
+  const roles=rolesOf(app)
+  for (const [key,id] of reuse) {
+    if (!roles.some(role=>role.key===key) || !project.duties.some(duty=>duty.id===id))
+      throw Error("Choose an existing company duty for this permission.")
+  }
+  const duties=roles.filter(role=>!reuse.has(role.key)).map(role=>({id:dutyOf(app,role.key),label:role.label}))
   if (duties.some(duty=>project.duties.some(existing=>existing.id===duty.id)))
     throw Error("This object would reuse an existing duty. Choose a different object key and link duties explicitly.")
+  for (const [key,id] of reuse) app.bindings[key]=id
   project.duties.push(...duties)
   project.objects.push(app)
 }

@@ -8,6 +8,49 @@ The managed `/work/api/me` response includes a `workCatalog` with each visible o
 
 The loopback host runs one durable native Norn cell per configured workspace. Each cell is bound to the identity provider, organization, environment and practice setting. The sample launcher offers three fictional people. Alex builds apps in a fresh workspace. Sam and Kim have fixed duties in separate finance samples. Anyone who can reach the sample can choose any of them. Keep sample and hosted data separate.
 
+## Hosted workspace setup
+
+The shared shell uses the existing account service. Mount Work on the same origin. App packs contain typed Norn definitions under `src/`, editor projections in `studio.json`, native scenarios and optional typed `Norn.page` declarations under `exact/`. The renderer owns the shared controls. A pack cannot include a shell launcher or its own renderer contract.
+
+The root `norn-packs.json` exposes `app-leave`, `app-cash-count` and `app-receivables` as editable source packs. A maintainer can install a pinned revision with `norn add`. On clients that require explicit source directories, list the corresponding `packs/<id>/src` entries in the project as in `apps/studio/norn.json`. Run `norn check --source .` against the complete project. An editable installation supplies a choice in the catalog. Only a reviewed Studio publication changes business access.
+
+### Service operators
+
+Build a separate package from the Studio source directory with the HTTPS origin of the existing Norn account service.
+
+```sh
+EXACT_STUDIO_ORIGIN=https://studio.example.org bun run pack:work
+bun dist/work/work.js verify
+bun dist/work/work.js serve DATA
+```
+
+Use a private directory with mode `0700` for `DATA`. Supply a `workspaces.json` there with the actual user, company and environment IDs from the existing account service. The directory sets initial Studio access. Publishers review and apply changes. Managers assign duties. Both must be authors and at least one publisher must be a manager.
+
+```json
+{
+  "workspaces": [
+    {
+      "id":"company","name":"Company","environmentId":"live","practice":false,
+      "studio":{
+        "members":["alex","sam","kim"],
+        "authors":["alex"],
+        "managers":["alex"],
+        "publishers":["alex"]
+      }
+    }
+  ],
+  "users": [
+    {"id":"alex","name":"Alex"},
+    {"id":"sam","name":"Sam"},
+    {"id":"kim","name":"Kim"}
+  ]
+}
+```
+
+Keep existing account routes at `/api/*`. Forward `/work/api/*` to the loopback host at `127.0.0.1:8791` with the public host, path, query, cookies, origin and browser fetch metadata intact. The optional `/work/` shell uses the same service. Serve the shared shell for `/exact/studio/Apps`, `/exact/operations/Work`, `/exact/apps/:page` and `/exact/apps/:page/records/:id`, including direct reloads.
+
+Keep the account service origin, workspace ID, environment and practice flag stable for the lifetime of a cell. Directory changes require a service restart. Authors publish app and duty changes in Studio. The service refuses hosted directories that configure business roles or fixed applications. A legacy fixed cell needs a reviewed migration before it can use managed releases. Preserve the old directory and data until that migration is complete.
+
 ## Account contract
 
 A hosted package is mounted at `/work/` on the existing HTTPS account origin. The account service owns sign-in, membership, workspace selection and sign-out. The browser uses its existing session cookie. The Work host has no password form, email delivery or account database.
@@ -24,6 +67,8 @@ In a managed workspace the host exposes the Studio editor through `/work/api/stu
 Effect Schema defines the structures for company objects, duties, projections, assignments, persisted releases, portable designs and editor commands. TypeScript types come from those schemas. Work uses the same schemas to decode its catalog and pages. It checks each outgoing command against the admitted action’s targets and input types. The host rejects unexpected properties and malformed values, checks references and permissions, then submits typed definitions to the native checker. The browser sends the editable form values. It cannot replace a company model by embedding one in a page.
 
 Drafts and release metadata live in `studio.sqlite` alongside the native cell. Each release includes the blueprint, admitted pages, author, definition receipt and native version. The host generates typed source, invokes the native compiler and checker, asks the cell for a definition plan and displays the impact. Publication repeats those steps, checks the review digest and applies to the expected version. After an interrupted apply, startup compares the pending release with the installed receipt and version before serving it. Work clients reload on a changed release.
+
+New cells start with the native foundation. Reopening an existing cell retains its installed model. A cell created without the required foundation interfaces can still serve its existing release, but planning a release that depends on a missing interface fails. Preserve the active definitions, receipt and data. This runtime has no supported in-place base upgrade through tenant publication. An operator must arrange a supported upgrade before publishing those definitions.
 
 Opening an older app-based release checks its original digest before converting it in memory. The conversion retains its native object identifiers, grants, group membership, record labels and action destinations. Earlier releases keep their original bytes. The next draft save uses the company schema. A restore retains current assignments and objects created later. A draft update stops for review if combining edits would reintroduce a revoked grant or give a new assignee a separately changed policy.
 
@@ -49,11 +94,80 @@ An inbox handoff requires a named source view, read access at the source and cre
 
 A guarded create names its destination app in `x-norn-import-app` and supplies `x-norn-source-version`. The host checks both against the signed-in person’s catalog, derives the source object through the saved feed and validates the input against the destination object. It reads the original version as the actor immediately before the create. It excludes other writes through the same host and cell during that check and create. Direct writes to the cell or a second gateway do not take part in this exclusion. The native commit is per destination record. This check provides neither a cross-record transaction nor proof that a stored value came from that source. An actor with the create duty can also create a record manually.
 
+## Start with synthetic data
+
+Unpack the archive and run these commands from its directory. Keep the package intact. Copy examples and pages outside it before editing. Choose a new private data directory outside the package. Port 8791 must be free.
+
+```sh
+bun work.js verify
+bun work.js demo "$HOME/.local/share/norn/work-demo"
+```
+
+The first command checks the files against the manifest, re-admits the installed pages and uses the bundled executable to compile a sample app and run its approval workflow in temporary storage. Verify the archive checksum separately against a trusted copy before running the launcher.
+
+Open [Norn Work](http://127.0.0.1:8791/) in a browser. Use the exact address printed by the launcher. Anyone with local access can choose any sample person. Use synthetic data only.
+
+### Reopen an older local sample
+
+Stop the old sample first. If the launcher reports a source change, use the new package to copy the sample into a new directory.
+
+```sh
+bun work.js copy-demo "$HOME/.local/share/norn/work-demo" "$HOME/.local/share/norn/work-next"
+bun work.js demo "$HOME/.local/share/norn/work-next"
+```
+
+This command requires the original sample configuration and matching compiled definitions for both fixed workspaces. It locks the sample databases for the copy, compares the database bytes and leaves the original directory in place. The copy gets a fresh local signing key when it starts. A changed domain requires a migration. Hosted workspaces use the normal release process.
+
+## Try the installed finance apps
+
+In a regular window choose **Sam**. In a private window choose **Kim**. Choose **Try sample data** in both windows. The separate **Start with an empty sample** choice starts empty and has its own durable cell.
+
+1. As Sam, open **Receivables**. Choose **Try sample data** and review the two orders and buyer report. Import the ready rows, then choose **Open queue**. The reported deposit leaves the full $48,200 outstanding on Beacon Foods.
+2. Open the case and request evidence. Check the change and confirm it. Reloading the page preserves the request.
+3. As Kim, use **Import records** and **Try sample data** to review and record the statement credit. Open the case, confirm the evidence request and match the credit. Evidence and matching leave the balance unchanged.
+4. As Sam, refresh the case. Check the proposed received and outstanding amounts, then request approval.
+5. As Kim, refresh, approve or decline and enter the reason. A decline leaves the balance unchanged and returns the case to Sam. An approval authorizes Sam to apply this exact credit once.
+6. As Sam, refresh, check and confirm the allocation. Reopen **All records**. The order is part paid, with $20,000 received and $28,200 outstanding. The other $1,200 order remains open, so the workspace shows $29,400 outstanding. The reported discrepancy leaves **Needs attention**. Select **Received** for the contributing order or **Outstanding** for both open balances. Open a row and use Back to return to the same selection.
+7. For an interrupted response, refresh the record before retrying. Check the history. If applied, **Retrieve receipt** requests the original result using the same operation identity. If the receipt is unavailable, keep the case for review. Avoid creating a new proposal to recover an existing payment.
+
+For **Cash count**, Kim sets up the till, assigns Sam, opens the shift and enters a starting float. Sam submits a counted amount without seeing the expected balance. Kim opens the protected amounts for review, records the comparison and closes the shift. A variance records a difference and does not post an adjustment. A reveal is scoped to the signed-in person and record version and expires after two minutes. Before starting the next shift, the supervisor who closed the till can use **Retrieve closing receipt** to recover the original result.
+
+Stop with Ctrl+C. Run the same command with the same data directory to resume. Select the sample person and workspace again after a restart. Open **Account and settings** to switch workspaces or choose another person.
+
+## Import files into the empty sample
+
+Choose **Start with an empty sample** in both windows. Choose **CSV file** to upload one file at a time or **Paste CSV** to enter rows with headers. Review each row, then record the ready rows. **Needs review** filters the preview. The import still records every ready row. For the reference journey, Sam imports `examples/orders.csv`, then `examples/buyer-report.csv`. Kim imports `examples/statement.csv` later. To exercise a hold, use `examples/report-to-correct.csv` before the buyer report. Correct the missing order reference to ORD-1045 in the file and preview it again.
+
+Use the header in `examples/template.csv`. Files are UTF-8, at most 256 KiB and 250 data rows. Use one line per record, comma separators, doubled quotes within quoted fields and no thousands separators in amounts. Leave unused columns blank.
+
+| Record | Required fields in addition to record, order, currency and amount | Who |
+| --- | --- | --- |
+| order | customer, account | Collector |
+| report | reference | Collector |
+| credit or debit | customer, account, reference, source, version, booked, observed | Reviewer |
+
+Use positive USD with at most two fraction digits. The runtime receives integer cents. The buyer report amount is the total claimed paid to date on the order. The order reference links the statement to the receivable. The buyer’s reference and the bank’s entry reference may differ. Use the original bank reference, a stable statement source, a positive integer version, an ISO booking date and an observation timestamp such as `2026-01-06T09:00:00Z`. The source and reference identify a statement entry independently of the filename. A newer version corrects an unallocated entry and requires fresh matching and approval. The previous observation remains in history. Import `examples/statement-v2.csv` while the first credit is approved and awaiting allocation to exercise this check. An allocated entry cannot be replaced. A debit cannot fund an allocation.
+
+## Review a local sample page
+
+Start from a copy of `packs/app-receivables/exact/receivables.screen.ts` or `packs/app-cash-count/exact/cash-count.screen.ts` outside the package. Edit the title, accent, queue size or an action's allowed return destination. For example, change the destination of `request_evidence` from `record` to `queue`. The page parser reads literal declarations without executing the supplied TypeScript.
+
+```sh
+bun work.js inspect DATA
+bun work.js preview DATA receivables PAGE_FILE
+bun work.js publish DATA receivables PAGE_FILE DIGEST EXPECTED_REVISION CURRENT_HASH
+bun work.js history DATA
+bun work.js preview-rollback DATA TARGET_REVISION
+bun work.js rollback DATA TARGET_REVISION DIGEST EXPECTED_REVISION CURRENT_HASH
+```
+
+The preview shows the impact and returns `digest`, `expectedRevision` and `currentHash`. Pass those exact values only after reviewing the diff. Preview is private. Publication rechecks the digest, current revision and dependencies. A stale browser must reload. Rollback re-admits the old sources as a new revision. Business records and access grants stay in place. These changes take effect without rebuilding the client or adding application CI.
+
 ## Reproduce the journey
 
 From `apps/studio` run `bun run check:types` for strict TypeScript and `bun run check:schema` for structure and malformed inputs. With the native `norn` on PATH, run `bun run verify:ontology` for old releases, independent review across apps, duty changes, projections of the finance templates, removal and restart. These checks use disposable local data and simulated identities.
 
-From a package, run `bun work.js verify` and follow the walkthrough in the package README in separate regular and private windows. Use a fresh data directory. From a Studio source checkout, follow the build instructions in [the Studio guide](https://github.com/Norn-cloud/norn-oss/tree/main/apps/studio) and run `bun scripts/verify-operations.ts` with a current native `norn` on PATH. The script starts fresh signed cells, exercises the sample and a simulated account service through the same gateway, interrupts requests and responses and removes its temporary state. It exits unsuccessfully on an unexpected outcome.
+From a sample package, run `bun work.js verify` and follow the finance walkthrough above in separate regular and private windows. Use a fresh data directory. From a Studio source checkout, follow the build instructions in [the Studio guide](https://github.com/Norn-cloud/norn-oss/tree/main/apps/studio) and run `bun scripts/verify-operations.ts` with a current native `norn` on PATH. The script starts fresh signed cells, exercises the sample and a simulated account service through the same gateway, interrupts requests and responses and removes its temporary state. It exits unsuccessfully on an unexpected outcome.
 
 Record the client and executable hashes from `release.json`. Its pages include hashes of the checked domain and initial page and the receipt for the build’s admission. A new admission generates its own receipt. Run `bun work.js inspect DATA` for the currently installed pages, revision and hash. Publication and rollback produce new entries in `bun work.js history DATA`. Access grants and business history remain in the workspace.
 
@@ -62,7 +176,7 @@ Record the client and executable hashes from `release.json`. Its pages include h
 | Need | Local web host |
 | --- | --- |
 | Identity and workspace | Sign in, list memberships, activate a workspace and sign out. A change rotates the session pin. |
-| Installed definitions | Fixed installations load typed sources with `norn serve --source`. Managed workspaces use the native plan and apply endpoints through the host. Their app changes take effect on refresh. |
+| Installed definitions | Local samples can load typed sources with `norn serve --source`. Hosted workspaces use the native plan and apply endpoints through the host. Their app changes take effect on refresh. |
 | Work queue and history | Read authorized `/v1/objects` pages and project the state and related observations. Read up to 50 pages of 200 per object type. Withheld records, uncertain totals and inconsistent pages cannot produce a complete balance or an actionable offer. |
 | Proposed changes | Use the installed v2 action’s preflight and commit endpoints. Bank evidence, matching, requesting review, deciding and applying are separate typed transitions. A decision alone never allocates money. |
 | Independent review | The native review endpoint rejects a pinned mount. Work uses a typed proposal, a different reviewer and the original requester. Applying the decision updates the receivable, credit and proposal in one action. |
