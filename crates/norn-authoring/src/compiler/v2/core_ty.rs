@@ -64,6 +64,13 @@ pub(super) fn wide(scale: u8, unit: Option<&UnitRef>) -> Option<CoreType> {
 }
 
 pub(super) fn arith(op: BinOp, lhs: &CoreType, rhs: &CoreType) -> Option<CoreType> {
+    if op == BinOp::Add
+        && let (CoreType::Text { max_bytes: a }, CoreType::Text { max_bytes: b }) = (lhs, rhs)
+    {
+        return Some(CoreType::Text {
+            max_bytes: a.checked_add(*b)?,
+        });
+    }
     if matches!((lhs, rhs), (CoreType::Int(_), CoreType::Int(_))) {
         return Some(WIDE_INT);
     }

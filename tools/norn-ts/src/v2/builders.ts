@@ -120,6 +120,12 @@ export const E = {
   len: (value: Expr<string | ReadonlyArray<unknown>>): Native<number> => expr("len", value),
   trim: (value: Expr<string>): Native<string> => expr("trim", value),
   if: <V>(cond: Operand<boolean>, then: Operand<V>, otherwise: Operand<V>): Native<V> => expr("if", cond, then, otherwise),
+  resolveLocalTimestamp: (local: Operand<string>, zone: Operand<string>, policy: Operand<"earlier" | "later" | "reject">): Native<string> =>
+    expr("resolveLocalTimestamp", local, zone, policy),
+  addDays: (date: Operand<CalendarDate>, days: Operand<number>): Native<CalendarDate> => expr("addDays", date, days),
+  addSeconds: (instant: Expr<string>, seconds: Operand<number>): Native<string> => expr("addSeconds", instant, seconds),
+  daysBetween: (from: Operand<CalendarDate>, to: Operand<CalendarDate>): Native<number> => expr("daysBetween", from, to),
+  secondsBetween: (from: Expr<string>, to: Expr<string>): Native<Decimal> => expr("secondsBetween", from, to),
   dateAddMonths: (date: Operand<CalendarDate>, months: Operand<number>, mode: "clamp" | "reject"): Native<CalendarDate> =>
     expr("dateAddMonths", date, months, mode),
   intervalsOverlap: (aStart: Operand<string>, aEnd: Operand<string>, bStart: Operand<string>, bEnd: Operand<string>): Native<boolean> =>

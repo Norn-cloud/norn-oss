@@ -7,13 +7,14 @@ import { createHttpTransport, type NornTransport } from "./client/http.ts"
 import { environment } from "./environment.ts"
 import { mkdtempSync, rmSync } from "./file-system.ts"
 
-/** Required fields: `project`, `orgId`, `environmentId`. Optional fields: `source`, `executable`. */
+/** Required fields: `project`, `orgId`, `environmentId`. Optional fields: `source`, `executable`, `startupTimeoutMs`. */
 export interface SignedCellOptions {
   readonly project: string
   readonly orgId: string
   readonly environmentId: string
   readonly source?: string
   readonly executable?: string
+  readonly startupTimeoutMs?: number
 }
 
 /** Required fields: `subject`, `role`. Optional fields: `domainRoles`. */
@@ -68,6 +69,10 @@ function disposableHost(options: SignedCellOptions, root: string, signer: Return
   const { PATH, NORN_REGISTRY } = environment("PATH", "NORN_REGISTRY")
   const { orgId, environmentId } = options
   const project = resolve(options.project)
+  const timeout = options.startupTimeoutMs ?? 15_000
+  if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2_147_483_647) {
+    throw new RangeError("startupTimeoutMs must be a positive 32-bit timer interval")
+  }
   let host: ReturnType<typeof Bun.spawn> | undefined
   let base = ""
   let generation = 0
@@ -115,7 +120,7 @@ function disposableHost(options: SignedCellOptions, root: string, signer: Return
         logs => ready.reject(Error("Test cell exited before startup. " + logs.join(" "))),
         ready.reject,
       )
-      const timer = setTimeout(() => ready.reject(Error("Test cell startup timed out")), 15000)
+      const timer = setTimeout(() => ready.reject(Error(`Test cell startup timed out after ${timeout} ms`)), timeout)
       base = await ready.promise.finally(() => clearTimeout(timer))
       generation++
     } finally {

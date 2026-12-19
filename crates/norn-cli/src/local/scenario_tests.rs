@@ -23,6 +23,27 @@ fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
 use crate::test_support::TICKET_TS;
 
 #[test]
+fn installed_time_laws_check_wall_clock_and_elapsed_seconds() {
+    crate::test_support::assert_hegel(1, |_| {
+        let ws = TempWorkspace::new("materialized-window")?;
+        let source = ws.write(
+            "schedule.ts",
+            include_str!("../../../../tools/norn-ts/examples/materialized-window.ts"),
+        )?;
+        let cases = ws.write(
+            "schedule.scenario.json",
+            include_str!("../../../../tools/norn-ts/examples/materialized-window.scenario.json"),
+        )?;
+        let mut args = args_for(vec![cases]);
+        args.pack.source = Some(source);
+        args.pack.foundation.foundation = true;
+        let run = execute_test(&args);
+        assert_eq!(run.exit_code, 0, "{run:?}");
+        Ok(())
+    });
+}
+
+#[test]
 fn declared_unique_key_conflict_rolls_back_and_allows_a_new_value() {
     crate::test_support::assert_hegel(1, |_| {
         let ws = TempWorkspace::new("unique-write")?;

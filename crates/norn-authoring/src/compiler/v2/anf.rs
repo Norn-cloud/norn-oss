@@ -462,10 +462,6 @@ impl<'a> Core<'a> {
                 self.scaled_binary(*fun, *lhs, *rhs, *spec, call, depth)
             }
             ("round", [value, scale, mode]) => self.round(*value, *scale, *mode, call, depth),
-            ("dateAddMonths", [_, _]) => Err(super::expr::missing_overflow_mode(call)),
-            ("dateAddMonths", [date, months, mode]) => {
-                self.date_add_months(*date, *months, *mode, call, depth)
-            }
             ("record" | "list", [ty, values]) => self.construct(name, *ty, *values, call, depth),
             ("listConcat", [lhs, rhs]) => self.list_concat(*lhs, *rhs, call, depth),
             ("fold", [list, init, step]) => self.fold(*list, *init, *step, call, depth),
@@ -475,6 +471,82 @@ impl<'a> Core<'a> {
                 "a division states its result: E.div(num, den, { scale, rounding })",
                 call,
             )),
+            _ => self.temporal(name, call, depth),
+        }
+    }
+
+    fn temporal(
+        &mut self,
+        name: &str,
+        call: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let args = call.as_call_expression().arguments().nodes();
+        match (name, args) {
+            ("resolveLocalTimestamp", [local, zone, policy]) => {
+                let text = CoreType::Text {
+                    max_bytes: u32::MAX,
+                };
+                let raw = self.lower(*local, depth)?;
+                let (local, _) = self.retype(raw, &text);
+                let raw = self.lower(*zone, depth)?;
+                let (zone, _) = self.retype(raw, &text);
+                let (policy, _) = self.lower(*policy, depth)?;
+                self.bind(
+                    CoreType::Instant,
+                    Op::ResolveLocalTimestamp {
+                        local,
+                        zone,
+                        policy,
+                    },
+                    call,
+                )
+            }
+            ("daysBetween", [from, to]) => {
+                let (from, _) = self.lower(*from, depth)?;
+                let (to, _) = self.lower(*to, depth)?;
+                self.bind(core_ty::WIDE_INT, Op::DaysBetween { from, to }, call)
+            }
+            ("secondsBetween", [from, to]) => {
+                let (from, _) = self.lower(*from, depth)?;
+                let (to, _) = self.lower(*to, depth)?;
+                let ty = norn_ir::v2::ty::widest_decimal(norn_ir::v2::core::SECONDS_BETWEEN_SCALE);
+                self.bind(
+                    CoreType::Decimal(Box::new(ty)),
+                    Op::SecondsBetween { from, to },
+                    call,
+                )
+            }
+            ("intervalsOverlap", [a_start, a_end, b_start, b_end]) => {
+                let (a_start, _) = self.lower(*a_start, depth)?;
+                let (a_end, _) = self.lower(*a_end, depth)?;
+                let (b_start, _) = self.lower(*b_start, depth)?;
+                let (b_end, _) = self.lower(*b_end, depth)?;
+                self.bind(
+                    CoreType::Bool,
+                    Op::IntervalsOverlap {
+                        a_start,
+                        a_end,
+                        b_start,
+                        b_end,
+                    },
+                    call,
+                )
+            }
+            ("dateAddMonths", [_, _]) => Err(super::expr::missing_overflow_mode(call)),
+            ("dateAddMonths", [date, months, mode]) => {
+                self.date_add_months(*date, *months, *mode, call, depth)
+            }
+            ("addDays", [date, days]) => {
+                let (date, _) = self.lower(*date, depth)?;
+                let (days, _) = self.lower(*days, depth)?;
+                self.bind(CoreType::Date, Op::AddDays { date, days }, call)
+            }
+            ("addSeconds", [instant, seconds]) => {
+                let (instant, _) = self.lower(*instant, depth)?;
+                let (seconds, _) = self.lower(*seconds, depth)?;
+                self.bind(CoreType::Instant, Op::AddSeconds { instant, seconds }, call)
+            }
             _ => Err(CompileError::new(
                 "NORN-V2-LITERAL",
                 format!(

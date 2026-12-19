@@ -171,11 +171,11 @@ type DirectInput = { readonly [directInput]: true }
 type Writable<Props> = {
   readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> | DirectInput | undefined
 }
-declare const producedReference: unique symbol
-type Produced<D> = { readonly [producedReference]: D extends { readonly objectType: infer Id } ? Id : D }
+declare const referenceType: unique symbol
+type BoundObject<D> = { readonly [referenceType]: D extends { readonly objectType: infer Id } ? Id : D }
 type Relinkable<Links> = {
   readonly [K in keyof Links as Links[K] extends LinkSpec<unknown, "one" | "optional"> ? K : never]?: Links[K] extends LinkSpec<infer Target>
-    ? (ObjectView<Target> & { readonly [producedReference]?: never }) | Produced<Target> | Operand<string>
+    ? BoundObject<Target> | Operand<string>
     : never
 }
 
@@ -219,8 +219,10 @@ export type ActionCtx<In, C, Pi, Pr = NoBindings> = {
   readonly actor: Actor
   readonly now: Native<string>
   readonly today: Native<CalendarDate>
-} & { readonly [K in keyof C]: ObjectView<C[K]> } & { readonly [K in keyof Pi]: ObjectView<Pi[K]> } & {
-  readonly [K in keyof Pr]: Produced<Pr[K]>
+} & { readonly [K in keyof C]: ObjectView<C[K]> & BoundObject<C[K]> } & {
+  readonly [K in keyof Pi]: ObjectView<Pi[K]> & BoundObject<Pi[K]>
+} & {
+  readonly [K in keyof Pr]: BoundObject<Pr[K]>
 }
 
 type BindingName<B> = keyof B & string

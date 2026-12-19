@@ -40,6 +40,18 @@ const issue = Norn.action(pay, {
   }),
 })
 type Issued = Parameters<typeof issue.decide>[0]
+const Original = Norn.object(pay, {
+  name: "Original", properties: { source: T.text({ maxBytes: 32 }) },
+  links: { reverses: T.link("pay.Original", "optional") },
+})
+const Copy = Norn.object(pay, {
+  name: "Copy", properties: Original.properties, links: Original.links,
+})
+const reverse = Norn.action(pay, {
+  id: "reverse", pins: { prior: Original, other: Copy }, produces: { correction: Original },
+  decide: ctx => ({ write: { correction: { source: ctx.prior.source, reverses: ctx.prior } } }),
+})
+type Reversal = Parameters<typeof reverse.decide>[0]
 const mismatch = Norn.refusal(pay, { code: "mismatch", status: "precondition" })
 const fill = Norn.action(pay, {
   id: "fill", pins: { invoice: "pay.Invoice" }, ownedRows: { invoice: { lines: "entries" } }, refusal: [mismatch],
@@ -50,6 +62,8 @@ const fill = Norn.action(pay, {
 })
 type Entry = Parameters<typeof fill.decide>[0]["input"]["entries"] extends Expr<readonly (infer Row)[]> ? Row : never
 
+const wall = E.resolveLocalTimestamp("2026-10-25T02:30:00", "Europe/Paris", "later")
+const elapsed = E.secondsBetween(wall, E.resolveLocalTimestamp("2026-10-25T03:30:00", "Europe/Paris", "reject"))
 const a = E.read<Decimal>("invoice", "total")
 const b = E.dec("1.00")
 const over = Norn.declassify(a > b, "pay.amount", "comparison")
@@ -64,8 +78,13 @@ export type AuthoringContract = [
   Require<Issued["invoice"] extends WriteShape<typeof Evidence>["invoice"] ? true : false>,
   Require<Issued["evidence"] extends WriteShape<typeof Evidence>["invoice"] ? false : true>,
   Require<"total" extends keyof Issued["invoice"] ? false : true>,
+  Require<Reversal["prior"] extends WriteShape<typeof Original>["reverses"] ? true : false>,
+  Require<Reversal["other"] extends WriteShape<typeof Original>["reverses"] ? false : true>,
   Require<Issued["invoice"] extends WriteShape<typeof Invoice>["currency"] ? false : true>,
   Require<"payments" extends keyof WriteShape<typeof Evidence> ? false : true>,
+  Require<typeof elapsed extends Expr<Decimal> ? true : false>,
+  Require<"guess" extends Parameters<typeof E.resolveLocalTimestamp>[2] ? false : true>,
+  Require<ReturnType<typeof E.daysBetween> extends Expr<number> ? true : false>,
   Require<typeof over extends Expr<boolean> ? true : false>,
   Require<typeof band extends Expr<"high" | "low"> ? true : false>,
   Require<typeof amount extends Expr<Decimal> ? true : false>,

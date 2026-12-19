@@ -11,76 +11,156 @@ const Code = T.text({ maxBytes: 64 })
 const Principal = T.text({ maxBytes: 256 })
 const Digest = T.text({ maxBytes: 128 })
 const Money = T.decimal({ scale: 6, lo: "0", hi: "1000000000000" })
-const CashVariance = T.decimal({ scale: 6, lo: "-1000000000000", hi: "1000000000000" })
+const MoneySnapshot = T.decimal({
+  scale: 6,
+  lo: "0",
+  hi: "1000000000000",
+  currencySource: { property: "currency" },
+  additivity: { kind: "semi_additive" },
+})
+const MoneyFlow = T.decimal({
+  scale: 6,
+  lo: "0",
+  hi: "1000000000000",
+  currencySource: { property: "currency" },
+  additivity: { kind: "additive" },
+})
+const MoneyLimit = T.decimal({
+  scale: 6,
+  lo: "0",
+  hi: "1000000000000",
+  currencySource: { property: "currency" },
+  additivity: { kind: "non_additive" },
+})
+const CashVariance = T.decimal({
+  scale: 6,
+  lo: "-1000000000000",
+  hi: "1000000000000",
+  currencySource: { property: "currency" },
+  additivity: { kind: "semi_additive" },
+})
 const ShiftNumber = T.int({ lo: 0, hi: 1000000000 })
+const TimestampMillis = T.int({ lo: 0, hi: 9007199254740991 })
 const blindCount = "treasury.blind_count"
+
+export const TreasuryParty = Norn.object(treasury, {
+  name: "TreasuryParty",
+  implements: ["core.Agent"],
+  properties: {
+    party_code: T.named("core.code", Code),
+    display_name: T.named("core.display_name", T.text({ maxBytes: 200 })),
+    kind: T.enum(["person", "organization", "system"]),
+  },
+  unique: [["party_code"]],
+})
 
 export const FinancialAccount = Norn.object(treasury, {
   name: "FinancialAccount",
-  implements: ["finance.HoldableResource"],
+  implements: ["core.HoldableResource"],
   properties: {
-    resource_code: Code,
+    resource_code: T.named("core.code", Code),
     account_kind: T.enum(["bank", "cash_till", "petty_cash", "collection", "owner_current", "vault"]),
-    owner_id: Principal,
-    custodian_id: Principal,
     facility_id: Principal,
-    currency: T.currency(),
-    book_balance: Money,
+    currency: T.named("core.code", T.currency()),
+    quantity: T.named("core.quantity", Money),
+    unit: T.option(T.named("ucum.unit_code", Code)),
+    valuation_method: T.option(T.enum(["fifo", "moving_average"])),
     assigned_cashier_id: Principal,
+    expected_balance: T.protected(blindCount, Money),
     shift_number: ShiftNumber,
   },
-  lifecycle: { states: ["closed", "open", "counted", "reconciled", "retired"], initial: "closed" },
+  links: {
+    owner: T.link(TreasuryParty, "one"),
+    custodian: T.link(TreasuryParty, "one"),
+    holds: T.link("core.Hold", "many"),
+  },
+  lifecycle: {
+    states: ["closed", "open", "counted", "retired"],
+    initial: "closed",
+    endings: { retired: "completed" },
+  },
   unique: [["resource_code"]],
 })
 
-export const accountCash = Norn.ledger(treasury, { id: "account_cash", on: FinancialAccount, quantity: "book_balance", unit: "minor_unit" })
+export const accountCash = Norn.ledger(treasury, { id: "account_cash", on: FinancialAccount, quantity: "quantity", unit: "minor_unit" })
+
+export const FinancialAccountResource = Norn.object(treasury, {
+  name: "FinancialAccountResource",
+  implements: ["core.Resource"],
+  properties: {
+    resource_code: T.named("core.code", Code),
+    currency: T.named("core.code", T.currency()),
+    quantity: T.named("core.quantity", Money),
+    unit: T.option(T.named("ucum.unit_code", Code)),
+    valuation_method: T.option(T.enum(["fifo", "moving_average"])),
+  },
+  links: {
+    owner: T.link(TreasuryParty, "one"),
+    custodian: T.link(TreasuryParty, "one"),
+    account: T.link(FinancialAccount, "one"),
+  },
+  unique: [["resource_code"]],
+})
 
 export const BankStatementLine = Norn.object(treasury, {
   name: "BankStatementLine",
-  implements: ["finance.Observation"],
+  implements: ["core.Observation"],
   properties: {
+    observation_id: Code,
     source_system: Code,
+    source_record: Code,
+    phenomenon_time: T.option(T.record({ observed_at: T.instant() })),
+    result_time: T.option(TimestampMillis),
+    knowledge_frontier: T.option(TimestampMillis),
+    issuer: Code,
     source_ref: Code,
     source_version: Code,
     digest: Digest,
-    booking_date: T.date(),
-    observed_at: T.instant(),
-    recorded_at: T.instant(),
+    booking_date: T.named("iso8601.date", T.date()),
+    observed_at: T.named("iso8601.timestamp", T.instant()),
+    recorded_at: T.named("iso8601.timestamp", T.instant()),
     recorded_by: Principal,
-    amount: Money,
+    amount: MoneyFlow,
     currency: T.currency(),
     direction: T.enum(["credit", "debit"]),
   },
-  links: { account: T.link(FinancialAccount, "one") },
+  links: { resource: T.link(FinancialAccountResource, "one") },
   unique: [["source_system", "source_ref"]],
   invariants: {
     observation_recorded_in_order: (line) =>
-      E.and(E.and(E.gt(E.len(line.source_system), 0), E.gt(E.len(line.source_ref), 0)), line.observed_at <= line.recorded_at),
+      E.and(E.and(E.gt(E.len(E.trim(line.source_system)), 0), E.gt(E.len(E.trim(line.source_ref)), 0)), line.observed_at <= line.recorded_at),
   },
 })
 
 export const PayoutCommitment = Norn.object(treasury, {
   name: "PayoutCommitment",
-  implements: ["finance.Commitment"],
+  implements: ["core.Commitment"],
   consumption: "affine",
   properties: {
-    payout_ref: Code,
-    provider_id: Principal,
-    receiver_id: Principal,
-    commitment: T.enum(["requested", "promised", "fulfilled", "cancelled", "breached"]),
-    due_at: T.instant(),
-    quantity: Money,
-    currency: T.currency(),
+    payout_ref: T.named("core.code", Code),
+    payout_stage: T.enum(["draft", "approved", "dispatched", "settled", "failed", "cancelled"]),
+    due_at: T.named("iso8601.timestamp", T.instant()),
+    quantity: T.named("core.quantity", Money),
+    unit: T.option(T.named("ucum.unit_code", Code)),
+    currency: T.named("core.code", T.currency()),
     destination_hash: Digest,
     requested_by: Principal,
     approved_by: Principal,
     dispatch_ref: Code,
     dispatched_by: Principal,
-    stage_entered_at: T.instant(),
+    stage_entered_at: T.named("iso8601.timestamp", T.instant()),
     settlement_ref: Code,
   },
-  links: { account: T.link(FinancialAccount, "one") },
-  lifecycle: { states: ["draft", "approved", "dispatched", "settled", "failed", "cancelled"], initial: "draft" },
+  links: {
+    provider: T.link(TreasuryParty, "one"),
+    receiver: T.link(TreasuryParty, "one"),
+    resource: T.link(FinancialAccountResource, "one"),
+  },
+  lifecycle: {
+    states: ["requested", "promised", "fulfilled", "cancelled", "breached"],
+    initial: "requested",
+    endings: { fulfilled: "completed", cancelled: "cancelled", breached: "breached_visible" },
+  },
   unique: [["payout_ref"]],
   invariants: {
     positive_quantity: (payout) => payout.quantity > 0,
@@ -96,94 +176,97 @@ export const PayoutDebitEvidence = Norn.object(treasury, {
     dispatch_ref: Code,
   },
   links: { payout: T.link(PayoutCommitment, "one") },
-  lifecycle: { states: ["unmatched", "matched"], initial: "unmatched" },
-})
-
-export const ShiftExpectation = Norn.object(treasury, {
-  name: "ShiftExpectation",
-  implements: ["gov.Expectation"],
-  properties: {
-    account_code: Code,
-    shift_number: ShiftNumber,
-    expected_balance: T.protected(blindCount, Money),
+  lifecycle: {
+    states: ["unmatched", "matched"],
+    initial: "unmatched",
+    endings: { matched: "completed" },
   },
-  links: { account: T.link(FinancialAccount, "one") },
-  unique: [["account_code", "shift_number"]],
 })
 
-export const CashCount = Norn.object(treasury, {
-  name: "CashCount",
-  implements: ["gov.Inspection"],
+export const CashCountInspection = Norn.object(treasury, {
+  name: "CashCountInspection",
+  implements: ["core.Observation"],
+  consumption: "affine",
   properties: {
-    account_code: Code,
+    observation_id: Code,
+    source_system: Code,
+    source_record: Code,
+    phenomenon_time: T.option(T.record({ observed_at: T.instant() })),
+    result_time: T.option(TimestampMillis),
+    knowledge_frontier: T.option(TimestampMillis),
+    account_code: T.named("core.code", Code),
+    facility_id: Principal,
     shift_number: ShiftNumber,
     assigned_cashier_id: Principal,
     inspector_principal: Principal,
-    counted_amount: T.protected(blindCount, Money),
+    reconciler_principal: Principal,
+    counted_amount: T.protected(blindCount, MoneySnapshot),
+    expected_amount_snapshot: T.protected(blindCount, MoneySnapshot),
     currency: T.currency(),
+    outcome: T.protected(blindCount, T.enum(["conditional", "passed", "failed"])),
   },
-  links: { account: T.link(FinancialAccount, "one"), expectation: T.link(ShiftExpectation, "one") },
+  links: { account: T.link(FinancialAccount, "one") },
+  lifecycle: {
+    states: ["submitted", "reconciled", "closed"],
+    initial: "submitted",
+    endings: { closed: "completed" },
+  },
   unique: [["account_code", "shift_number"]],
   invariants: {
     inspector_is_assigned_cashier: (count) => count.inspector_principal === count.assigned_cashier_id,
   },
 })
 
-export const CountReview = Norn.object(treasury, {
-  name: "CountReview",
-  implements: ["gov.Inspection"],
-  consumption: "affine",
-  properties: {
-    account_code: Code,
-    shift_number: ShiftNumber,
-    assigned_cashier_id: Principal,
-    reconciler_principal: Principal,
-    outcome: T.enum(["passed", "failed"]),
-  },
-  links: { account: T.link(FinancialAccount, "one"), count: T.link(CashCount, "one") },
-  lifecycle: { states: ["reconciled", "closed"], initial: "reconciled" },
-  unique: [["account_code", "shift_number"]],
-})
-
 export const CountVariance = Norn.object(treasury, {
   name: "CountVariance",
-  implements: ["gov.Measurement"],
+  implements: ["core.Observation"],
   properties: {
-    account_code: Code,
+    observation_id: Code,
+    source_system: Code,
+    source_record: Code,
+    phenomenon_time: T.option(T.record({ observed_at: T.instant() })),
+    result_time: T.option(TimestampMillis),
+    knowledge_frontier: T.option(TimestampMillis),
+    account_code: T.named("core.code", Code),
     shift_number: ShiftNumber,
-    counted_amount: T.protected(blindCount, Money),
-    expected_amount_snapshot: T.protected(blindCount, Money),
+    counted_amount: T.protected(blindCount, MoneySnapshot),
+    expected_amount_snapshot: T.protected(blindCount, MoneySnapshot),
     variance_amount: T.protected(blindCount, CashVariance),
+    currency: T.currency(),
   },
-  links: { count: T.link(CashCount, "one") },
+  links: { count: T.link(CashCountInspection, "one") },
   unique: [["account_code", "shift_number"]],
 })
 
 export const TreasuryRule = Norn.object(treasury, {
   name: "TreasuryRule",
-  implements: ["gov.Norm"],
+  implements: ["canon.Catalog"],
   properties: {
+    id: Code,
+    code: T.named("core.code", Code),
+    label: T.text({ maxBytes: 256 }),
     authority: Principal,
     modality: T.enum(["obligation", "permission", "prohibition"]),
     summary: T.text({ maxBytes: 1024 }),
     entity_id: Principal,
     role_scope: Code,
-    single_approval_limit: Money,
-    dual_approval_limit: Money,
+    single_approval_limit: MoneyLimit,
+    dual_approval_limit: MoneyLimit,
     currency: T.currency(),
     active: T.bool(),
   },
+  unique: [["code"]],
 })
 
 export const payoutStatesAgree = Norn.law(treasury, {
   id: "payout_states_agree",
   on: PayoutCommitment,
   invariant: (p) =>
-    (p.commitment === "requested" && p.status === "draft") ||
-    (p.commitment === "promised" && (p.status === "approved" || p.status === "dispatched")) ||
-    (p.commitment === "fulfilled" && p.status === "settled") ||
-    (p.commitment === "breached" && p.status === "failed") ||
-    (p.commitment === "cancelled" && p.status === "cancelled"),
+    (p.status === "requested" && p.payout_stage === "draft") ||
+    (p.status === "promised" && (p.payout_stage === "approved" || p.payout_stage === "dispatched")) ||
+    (p.status === "fulfilled" && p.payout_stage === "settled") ||
+    (p.status === "breached" && p.payout_stage === "failed") ||
+    (p.status === "cancelled" && p.payout_stage === "cancelled"),
 })
 
 export const payoutSeparationOfDuties = Norn.law(treasury, {
@@ -191,8 +274,8 @@ export const payoutSeparationOfDuties = Norn.law(treasury, {
   on: PayoutCommitment,
   invariant: (p) =>
     E.or(
-      E.and(E.eq(E.len(p.approved_by), 0), p.status === "draft" || p.status === "cancelled"),
-      E.and(E.gt(E.len(p.approved_by), 0), p.approved_by !== p.requested_by),
+      E.and(E.eq(E.len(E.trim(p.approved_by)), 0), p.payout_stage === "draft" || p.payout_stage === "cancelled"),
+      E.and(E.gt(E.len(E.trim(p.approved_by)), 0), p.approved_by !== p.requested_by),
     ),
 })
 
@@ -201,15 +284,15 @@ export const payoutDispatchIndependent = Norn.law(treasury, {
   on: PayoutCommitment,
   invariant: (p) =>
     E.or(
-      p.status !== "dispatched" && p.status !== "settled" && p.status !== "failed",
-      E.and(E.and(E.gt(E.len(p.dispatched_by), 0), E.gt(E.len(p.dispatch_ref), 0)), p.dispatched_by !== p.requested_by),
+      p.payout_stage !== "dispatched" && p.payout_stage !== "settled" && p.payout_stage !== "failed",
+      E.and(E.and(E.gt(E.len(E.trim(p.dispatched_by)), 0), E.gt(E.len(E.trim(p.dispatch_ref)), 0)), p.dispatched_by !== p.requested_by),
     ),
 })
 
 export const payoutSettledWithEvidence = Norn.law(treasury, {
   id: "payout_settled_with_evidence",
   on: PayoutCommitment,
-  invariant: (p) => E.or(p.status !== "settled", E.gt(E.len(p.settlement_ref), 0)),
+  invariant: (p) => E.or(p.payout_stage !== "settled", E.gt(E.len(E.trim(p.settlement_ref)), 0)),
 })
 
 export const cashConservation = Norn.law(treasury, {
@@ -220,14 +303,18 @@ export const cashConservation = Norn.law(treasury, {
 
 export const countReconciledIndependently = Norn.law(treasury, {
   id: "count_reconciled_independently",
-  on: CountReview,
-  invariant: (review) => E.and(E.gt(E.len(review.reconciler_principal), 0), review.reconciler_principal !== review.assigned_cashier_id),
+  on: CashCountInspection,
+  invariant: (count) =>
+    E.or(
+      E.and(count.status === "submitted", E.eq(E.len(E.trim(count.reconciler_principal)), 0)),
+      E.and(E.gt(E.len(E.trim(count.reconciler_principal)), 0), count.reconciler_principal !== count.assigned_cashier_id),
+    ),
 })
 
 export const orderedSpendLimits = Norn.law(treasury, {
   id: "ordered_spend_limits",
   on: TreasuryRule,
-  invariant: (rule) => rule.dual_approval_limit >= rule.single_approval_limit,
+  invariant: (rule) => E.and(rule.single_approval_limit >= 0, rule.dual_approval_limit >= rule.single_approval_limit),
 })
 
 export const countVarianceTolerance = Norn.setting(treasury, {
@@ -246,7 +333,8 @@ export const ShiftNotClosed = Norn.refusal(treasury, { code: "shift_not_closed",
 export const ShiftNotOpen = Norn.refusal(treasury, { code: "shift_not_open", status: "conflict" })
 export const ShiftNotCounted = Norn.refusal(treasury, { code: "shift_not_counted", status: "conflict" })
 export const NotAssignedCashier = Norn.refusal(treasury, { code: "not_assigned_cashier", status: "permission" })
-export const ShiftNotReconciled = Norn.refusal(treasury, { code: "shift_not_reconciled", status: "conflict" })
+export const CountNotSubmitted = Norn.refusal(treasury, { code: "count_not_submitted", status: "conflict" })
+export const CountNotReconciled = Norn.refusal(treasury, { code: "count_not_reconciled", status: "conflict" })
 export const StaleCount = Norn.refusal(treasury, { code: "stale_count", status: "conflict" })
 export const CashierCannotReconcile = Norn.refusal(treasury, { code: "cashier_cannot_reconcile", status: "permission" })
 export const PayoutNotDraft = Norn.refusal(treasury, { code: "payout_not_draft", status: "conflict" })
@@ -261,40 +349,65 @@ export const EvidenceOutOfOrder = Norn.refusal(treasury, { code: "evidence_out_o
 export const EvidenceNotIndependent = Norn.refusal(treasury, { code: "evidence_not_independent", status: "permission" })
 export const DisorderedLimits = Norn.refusal(treasury, { code: "disordered_limits", status: "invalid" })
 
+export const registerParty = Norn.action(treasury, {
+  id: "register_party",
+  produces: { party: TreasuryParty },
+  input: {
+    party_code: Code,
+    display_name: T.text({ maxBytes: 200 }),
+    kind: TreasuryParty.properties.kind,
+  },
+  refusal: [MissingReference],
+  decide: (ctx) => ({
+    refuse: [Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.party_code)), 0), E.eq(E.len(E.trim(ctx.input.display_name)), 0)), MissingReference)],
+    write: {
+      party: {
+        party_code: ctx.input.party_code,
+        display_name: ctx.input.display_name,
+        kind: ctx.input.kind,
+      },
+    },
+  }),
+})
+
 export const registerAccount = Norn.action(treasury, {
   id: "register_account",
-  produces: { account: FinancialAccount },
+  pins: { owner: TreasuryParty, custodian: TreasuryParty },
+  produces: { account: FinancialAccount, resource: FinancialAccountResource },
   input: {
     resource_code: Code,
     account_kind: FinancialAccount.properties.account_kind,
-    owner_id: Principal,
-    custodian_id: Principal,
     facility_id: Principal,
     currency: T.currency(),
   },
   refusal: [MissingReference],
   decide: (ctx) => ({
-    refuse: [
-      Norn.refuseIf(
-        E.or(
-          E.or(E.eq(E.len(ctx.input.resource_code), 0), E.eq(E.len(ctx.input.owner_id), 0)),
-          E.or(E.eq(E.len(ctx.input.custodian_id), 0), E.eq(E.len(ctx.input.facility_id), 0)),
-        ),
-        MissingReference,
-      ),
-    ],
+    refuse: [Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.resource_code)), 0), E.eq(E.len(E.trim(ctx.input.facility_id)), 0)), MissingReference)],
     write: {
       account: {
         status: E.if<"closed">(E.bool(true), "closed", "closed"),
+        owner: ctx.owner,
+        custodian: ctx.custodian,
         resource_code: ctx.input.resource_code,
         account_kind: ctx.input.account_kind,
-        owner_id: ctx.input.owner_id,
-        custodian_id: ctx.input.custodian_id,
         facility_id: ctx.input.facility_id,
         currency: ctx.input.currency,
-        book_balance: E.dec("0.000000"),
+        quantity: E.dec("0.000000"),
+        unit: null,
+        valuation_method: null,
         assigned_cashier_id: E.text(""),
+        expected_balance: E.dec("0.000000"),
         shift_number: 0,
+      },
+      resource: {
+        owner: ctx.owner,
+        custodian: ctx.custodian,
+        account: ctx.account,
+        resource_code: ctx.input.resource_code,
+        currency: ctx.input.currency,
+        quantity: E.dec("0.000000"),
+        unit: null,
+        valuation_method: null,
       },
     },
   }),
@@ -307,7 +420,7 @@ export const retireAccount = Norn.action(treasury, {
   decide: (ctx) => ({
     refuse: [
       Norn.refuseIf(ctx.account.status !== "closed", ShiftNotClosed),
-      Norn.refuseIf(ctx.account.book_balance !== 0, NonZeroBalance, { balance: ctx.account.book_balance }),
+      Norn.refuseIf(ctx.account.quantity !== 0, NonZeroBalance, { balance: ctx.account.quantity }),
     ],
     write: { account: { status: "retired" } },
   }),
@@ -316,7 +429,6 @@ export const retireAccount = Norn.action(treasury, {
 export const openShift = Norn.action(treasury, {
   id: "open_shift",
   pins: { account: FinancialAccount },
-  produces: { expectation: ShiftExpectation },
   input: { assigned_cashier_id: Principal, expected_balance: Money },
   refusal: [ShiftNotClosed, NotCashAccount, MissingReference],
   decide: (ctx) => ({
@@ -326,15 +438,14 @@ export const openShift = Norn.action(treasury, {
         ctx.account.account_kind !== "cash_till" && ctx.account.account_kind !== "petty_cash" && ctx.account.account_kind !== "vault",
         NotCashAccount,
       ),
-      Norn.refuseIf(E.eq(E.len(ctx.input.assigned_cashier_id), 0), MissingReference),
+      Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.assigned_cashier_id)), 0), MissingReference),
     ],
     write: {
-      account: { status: "open", assigned_cashier_id: ctx.input.assigned_cashier_id, shift_number: ctx.account.shift_number + 1 },
-      expectation: {
-        account: ctx.account,
-        account_code: ctx.account.resource_code,
-        shift_number: ctx.account.shift_number + 1,
+      account: {
+        status: "open",
+        assigned_cashier_id: ctx.input.assigned_cashier_id,
         expected_balance: ctx.input.expected_balance,
+        shift_number: ctx.account.shift_number + 1,
       },
     },
   }),
@@ -342,27 +453,37 @@ export const openShift = Norn.action(treasury, {
 
 export const submitCount = Norn.action(treasury, {
   id: "submit_count",
-  pins: { expectation: ShiftExpectation, account: FinancialAccount },
-  produces: { count: CashCount },
-  input: { counted_amount: Money },
-  refusal: [ShiftNotOpen, StaleCount, NotAssignedCashier],
+  pins: { account: FinancialAccount },
+  produces: { count: CashCountInspection },
+  input: { observation_id: Code, counted_amount: Money },
+  refusal: [ShiftNotOpen, NotAssignedCashier, MissingReference],
   decide: (ctx) => ({
     refuse: [
       Norn.refuseIf(ctx.account.status !== "open", ShiftNotOpen),
-      Norn.refuseIf(ctx.expectation.shift_number !== ctx.account.shift_number, StaleCount),
       Norn.refuseIf(ctx.actor.id !== ctx.account.assigned_cashier_id, NotAssignedCashier),
+      Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.observation_id)), 0), MissingReference),
     ],
     write: {
       account: { status: "counted" },
       count: {
+        status: E.if<"submitted">(E.bool(true), "submitted", "submitted"),
         account: ctx.account,
-        expectation: ctx.expectation,
+        observation_id: ctx.input.observation_id,
+        source_system: E.text("cash_count"),
+        source_record: ctx.account.resource_code,
+        phenomenon_time: E.record(T.record({ observed_at: T.instant() }), { observed_at: ctx.now }),
+        result_time: null,
+        knowledge_frontier: null,
         account_code: ctx.account.resource_code,
+        facility_id: ctx.account.facility_id,
         shift_number: ctx.account.shift_number,
         assigned_cashier_id: ctx.account.assigned_cashier_id,
         inspector_principal: ctx.actor.id,
+        reconciler_principal: E.text(""),
         counted_amount: ctx.input.counted_amount,
+        expected_amount_snapshot: ctx.account.expected_balance,
         currency: ctx.account.currency,
+        outcome: "conditional",
       },
     },
   }),
@@ -370,11 +491,11 @@ export const submitCount = Norn.action(treasury, {
 
 export const reconcileCount = Norn.action(treasury, {
   id: "reconcile_count",
-  pins: { count: CashCount, expectation: ShiftExpectation, account: FinancialAccount },
-  produces: { review: CountReview, variance: CountVariance },
-  refusal: [ShiftNotCounted, StaleCount, CashierCannotReconcile],
+  pins: { count: CashCountInspection, account: FinancialAccount },
+  produces: { variance: CountVariance },
+  refusal: [CountNotSubmitted, ShiftNotCounted, StaleCount, CashierCannotReconcile],
   decide: (ctx) => {
-    const variance = ctx.count.counted_amount - ctx.expectation.expected_balance
+    const variance = ctx.count.counted_amount - ctx.count.expected_amount_snapshot
     const outcome = Norn.match(
       [E.le(E.abs(variance), countVarianceTolerance)],
       [
@@ -385,34 +506,31 @@ export const reconcileCount = Norn.action(treasury, {
     )
     return {
       refuse: [
+        Norn.refuseIf(ctx.count.status !== "submitted", CountNotSubmitted),
         Norn.refuseIf(ctx.account.status !== "counted", ShiftNotCounted),
-        Norn.refuseIf(
-          ctx.count.shift_number !== ctx.account.shift_number ||
-            ctx.expectation.shift_number !== ctx.count.shift_number ||
-            ctx.expectation.account_code !== ctx.count.account_code,
-          StaleCount,
-        ),
-        Norn.refuseIf(ctx.actor.id === ctx.count.assigned_cashier_id, CashierCannotReconcile),
+        Norn.refuseIf(ctx.count.account_code !== ctx.account.resource_code || ctx.count.shift_number !== ctx.account.shift_number, StaleCount),
+        Norn.refuseIf(ctx.actor.id === ctx.count.assigned_cashier_id || ctx.actor.id === ctx.count.inspector_principal, CashierCannotReconcile),
       ],
       write: {
-        account: { status: "reconciled" },
-        review: {
-          status: E.if<"reconciled">(E.bool(true), "reconciled", "reconciled"),
-          account: ctx.account,
-          count: ctx.count,
-          account_code: ctx.count.account_code,
-          shift_number: ctx.count.shift_number,
-          assigned_cashier_id: ctx.count.assigned_cashier_id,
+        count: {
+          status: "reconciled",
           reconciler_principal: ctx.actor.id,
-          outcome: Norn.declassify(outcome, blindCount, "count_outcome_release"),
+          outcome,
         },
         variance: {
           count: ctx.count,
+          observation_id: ctx.count.observation_id,
+          source_system: E.text("cash_reconciliation"),
+          source_record: ctx.count.account_code,
+          phenomenon_time: E.record(T.record({ observed_at: T.instant() }), { observed_at: ctx.now }),
+          result_time: null,
+          knowledge_frontier: null,
           account_code: ctx.count.account_code,
           shift_number: ctx.count.shift_number,
           counted_amount: ctx.count.counted_amount,
-          expected_amount_snapshot: ctx.expectation.expected_balance,
+          expected_amount_snapshot: ctx.count.expected_amount_snapshot,
           variance_amount: variance,
+          currency: ctx.count.currency,
         },
       },
     }
@@ -421,17 +539,18 @@ export const reconcileCount = Norn.action(treasury, {
 
 export const closeShift = Norn.action(treasury, {
   id: "close_shift",
-  consumes: { review: CountReview },
+  consumes: { count: CashCountInspection },
   pins: { account: FinancialAccount },
-  refusal: [ShiftNotReconciled, StaleCount, CashierCannotReconcile],
+  refusal: [CountNotReconciled, ShiftNotCounted, StaleCount, CashierCannotReconcile],
   decide: (ctx) => ({
     refuse: [
-      Norn.refuseIf(ctx.account.status !== "reconciled", ShiftNotReconciled),
-      Norn.refuseIf(ctx.review.shift_number !== ctx.account.shift_number, StaleCount),
-      Norn.refuseIf(ctx.actor.id === ctx.review.assigned_cashier_id, CashierCannotReconcile),
+      Norn.refuseIf(ctx.count.status !== "reconciled", CountNotReconciled),
+      Norn.refuseIf(ctx.account.status !== "counted", ShiftNotCounted),
+      Norn.refuseIf(ctx.count.account_code !== ctx.account.resource_code || ctx.count.shift_number !== ctx.account.shift_number, StaleCount),
+      Norn.refuseIf(ctx.actor.id === ctx.count.assigned_cashier_id || ctx.actor.id === ctx.count.inspector_principal, CashierCannotReconcile),
     ],
     write: {
-      review: { status: "closed" },
+      count: { status: "closed" },
       account: { status: "closed" },
     },
   }),
@@ -439,12 +558,10 @@ export const closeShift = Norn.action(treasury, {
 
 export const requestPayout = Norn.action(treasury, {
   id: "request_payout",
-  pins: { account: FinancialAccount },
+  pins: { provider: TreasuryParty, receiver: TreasuryParty, resource: FinancialAccountResource },
   produces: { payout: PayoutCommitment },
   input: {
     payout_ref: Code,
-    provider_id: Principal,
-    receiver_id: Principal,
     due_at: T.instant(),
     quantity: Money,
     currency: T.currency(),
@@ -453,26 +570,21 @@ export const requestPayout = Norn.action(treasury, {
   refusal: [CurrencyMismatch, NonPositiveAmount, MissingReference],
   decide: (ctx) => ({
     refuse: [
-      Norn.refuseIf(ctx.input.currency !== ctx.account.currency, CurrencyMismatch),
+      Norn.refuseIf(ctx.input.currency !== ctx.resource.currency, CurrencyMismatch),
       Norn.refuseIf(ctx.input.quantity <= 0, NonPositiveAmount),
-      Norn.refuseIf(
-        E.or(
-          E.or(E.eq(E.len(ctx.input.payout_ref), 0), E.eq(E.len(ctx.input.destination_hash), 0)),
-          E.or(E.eq(E.len(ctx.input.provider_id), 0), E.eq(E.len(ctx.input.receiver_id), 0)),
-        ),
-        MissingReference,
-      ),
+      Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.payout_ref)), 0), E.eq(E.len(E.trim(ctx.input.destination_hash)), 0)), MissingReference),
     ],
     write: {
       payout: {
-        status: E.if<"draft">(E.bool(true), "draft", "draft"),
-        account: ctx.account,
+        status: E.if<"requested">(E.bool(true), "requested", "requested"),
+        provider: ctx.provider,
+        receiver: ctx.receiver,
+        resource: ctx.resource,
         payout_ref: ctx.input.payout_ref,
-        provider_id: ctx.input.provider_id,
-        receiver_id: ctx.input.receiver_id,
-        commitment: "requested",
+        payout_stage: "draft",
         due_at: ctx.input.due_at,
         quantity: ctx.input.quantity,
+        unit: null,
         currency: ctx.input.currency,
         destination_hash: ctx.input.destination_hash,
         requested_by: ctx.actor.id,
@@ -492,31 +604,51 @@ export const approvePayout = Norn.action(treasury, {
   refusal: [PayoutNotDraft, RequesterCannotAct],
   decide: (ctx) => ({
     refuse: [
-      Norn.refuseIf(ctx.payout.status !== "draft", PayoutNotDraft),
+      Norn.refuseIf(ctx.payout.status !== "requested" || ctx.payout.payout_stage !== "draft", PayoutNotDraft),
       Norn.refuseIf(ctx.actor.id === ctx.payout.requested_by, RequesterCannotAct),
     ],
-    write: { payout: { status: "approved", commitment: "promised", approved_by: ctx.actor.id, stage_entered_at: ctx.now } },
+    write: {
+      payout: {
+        status: "promised",
+        payout_stage: "approved",
+        approved_by: ctx.actor.id,
+        stage_entered_at: ctx.now,
+      },
+    },
   }),
 })
 
 export const dispatchPayout = Norn.action(treasury, {
   id: "dispatch_payout",
-  pins: { payout: PayoutCommitment, account: FinancialAccount },
+  pins: { payout: PayoutCommitment, resource: FinancialAccountResource },
   produces: { line: BankStatementLine },
-  input: { dispatch_ref: Code, digest: Digest, booking_date: T.date(), observed_at: T.instant() },
-  refusal: [PayoutNotApproved, RequesterCannotAct, MissingReference, FutureObservation],
+  input: { dispatch_ref: Code, digest: Digest, booking_date: T.date(), observed_at: T.instant(), currency: T.currency() },
+  refusal: [PayoutNotApproved, RequesterCannotAct, CurrencyMismatch, EvidenceMismatch, MissingReference, FutureObservation],
   decide: (ctx) => ({
     refuse: [
-      Norn.refuseIf(ctx.payout.status !== "approved", PayoutNotApproved),
+      Norn.refuseIf(ctx.payout.status !== "promised" || ctx.payout.payout_stage !== "approved", PayoutNotApproved),
       Norn.refuseIf(ctx.actor.id === ctx.payout.requested_by, RequesterCannotAct),
-      Norn.refuseIf(E.or(E.eq(E.len(ctx.input.dispatch_ref), 0), E.eq(E.len(ctx.input.digest), 0)), MissingReference),
+      Norn.refuseIf(ctx.input.currency !== ctx.payout.currency, CurrencyMismatch),
+      Norn.refuseIf(ctx.resource.resource_code !== ctx.payout.resource.resource_code, EvidenceMismatch),
+      Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.dispatch_ref)), 0), E.eq(E.len(E.trim(ctx.input.digest)), 0)), MissingReference),
       Norn.refuseIf(E.or(ctx.input.observed_at > ctx.now, E.gt(ctx.input.booking_date, ctx.today)), FutureObservation),
     ],
     write: {
-      payout: { status: "dispatched", dispatch_ref: ctx.input.dispatch_ref, dispatched_by: ctx.actor.id, stage_entered_at: ctx.input.observed_at },
+      payout: {
+        payout_stage: "dispatched",
+        dispatch_ref: ctx.input.dispatch_ref,
+        dispatched_by: ctx.actor.id,
+        stage_entered_at: ctx.input.observed_at,
+      },
       line: {
-        account: ctx.account,
+        resource: ctx.resource,
+        observation_id: ctx.input.dispatch_ref,
         source_system: E.text("dispatch"),
+        source_record: ctx.input.dispatch_ref,
+        phenomenon_time: E.record(T.record({ observed_at: T.instant() }), { observed_at: ctx.input.observed_at }),
+        result_time: null,
+        knowledge_frontier: null,
+        issuer: E.text("dispatch"),
         source_ref: ctx.input.dispatch_ref,
         source_version: E.text("1"),
         digest: ctx.input.digest,
@@ -534,7 +666,7 @@ export const dispatchPayout = Norn.action(treasury, {
 
 export const recordStatementLine = Norn.action(treasury, {
   id: "record_statement_line",
-  pins: { account: FinancialAccount },
+  pins: { resource: FinancialAccountResource },
   produces: { line: BankStatementLine },
   input: {
     source_system: Code,
@@ -550,22 +682,28 @@ export const recordStatementLine = Norn.action(treasury, {
   refusal: [CurrencyMismatch, NonPositiveAmount, MissingReference, DispatchNamespaceReserved, FutureObservation],
   decide: (ctx) => ({
     refuse: [
-      Norn.refuseIf(ctx.input.currency !== ctx.account.currency, CurrencyMismatch),
+      Norn.refuseIf(ctx.input.currency !== ctx.resource.currency, CurrencyMismatch),
       Norn.refuseIf(ctx.input.amount <= 0, NonPositiveAmount),
       Norn.refuseIf(
         E.or(
-          E.or(E.eq(E.len(ctx.input.source_system), 0), E.eq(E.len(ctx.input.source_ref), 0)),
-          E.or(E.eq(E.len(ctx.input.source_version), 0), E.eq(E.len(ctx.input.digest), 0)),
+          E.or(E.eq(E.len(E.trim(ctx.input.source_system)), 0), E.eq(E.len(E.trim(ctx.input.source_ref)), 0)),
+          E.or(E.eq(E.len(E.trim(ctx.input.source_version)), 0), E.eq(E.len(E.trim(ctx.input.digest)), 0)),
         ),
         MissingReference,
       ),
-      Norn.refuseIf(E.eq(ctx.input.source_system, E.text("dispatch")), DispatchNamespaceReserved),
+      Norn.refuseIf(E.eq(E.trim(ctx.input.source_system), E.text("dispatch")), DispatchNamespaceReserved),
       Norn.refuseIf(E.or(ctx.input.observed_at > ctx.now, E.gt(ctx.input.booking_date, ctx.today)), FutureObservation),
     ],
     write: {
       line: {
-        account: ctx.account,
+        resource: ctx.resource,
+        observation_id: ctx.input.source_ref,
         source_system: ctx.input.source_system,
+        source_record: ctx.input.source_ref,
+        phenomenon_time: E.record(T.record({ observed_at: T.instant() }), { observed_at: ctx.input.observed_at }),
+        result_time: null,
+        knowledge_frontier: null,
+        issuer: ctx.input.source_system,
         source_ref: ctx.input.source_ref,
         source_version: ctx.input.source_version,
         digest: ctx.input.digest,
@@ -583,7 +721,7 @@ export const recordStatementLine = Norn.action(treasury, {
 
 export const recordPayoutDebit = Norn.action(treasury, {
   id: "record_payout_debit",
-  pins: { payout: PayoutCommitment, account: FinancialAccount },
+  pins: { payout: PayoutCommitment, resource: FinancialAccountResource },
   produces: { evidence: PayoutDebitEvidence },
   input: {
     source_system: Code,
@@ -599,24 +737,30 @@ export const recordPayoutDebit = Norn.action(treasury, {
   refusal: [CurrencyMismatch, NonPositiveAmount, MissingReference, DispatchNamespaceReserved, FutureObservation],
   decide: (ctx) => ({
     refuse: [
-      Norn.refuseIf(ctx.input.currency !== ctx.account.currency, CurrencyMismatch),
+      Norn.refuseIf(ctx.input.currency !== ctx.resource.currency, CurrencyMismatch),
       Norn.refuseIf(ctx.input.amount <= 0, NonPositiveAmount),
       Norn.refuseIf(
         E.or(
-          E.or(E.or(E.eq(E.len(ctx.input.source_system), 0), E.eq(E.len(ctx.input.source_ref), 0)), E.eq(E.len(ctx.input.dispatch_ref), 0)),
-          E.or(E.eq(E.len(ctx.input.source_version), 0), E.eq(E.len(ctx.input.digest), 0)),
+          E.or(E.or(E.eq(E.len(E.trim(ctx.input.source_system)), 0), E.eq(E.len(E.trim(ctx.input.source_ref)), 0)), E.eq(E.len(E.trim(ctx.input.dispatch_ref)), 0)),
+          E.or(E.eq(E.len(E.trim(ctx.input.source_version)), 0), E.eq(E.len(E.trim(ctx.input.digest)), 0)),
         ),
         MissingReference,
       ),
-      Norn.refuseIf(E.eq(ctx.input.source_system, E.text("dispatch")), DispatchNamespaceReserved),
+      Norn.refuseIf(E.eq(E.trim(ctx.input.source_system), E.text("dispatch")), DispatchNamespaceReserved),
       Norn.refuseIf(E.or(ctx.input.observed_at > ctx.now, E.gt(ctx.input.booking_date, ctx.today)), FutureObservation),
     ],
     write: {
       evidence: {
         status: E.if<"unmatched">(E.bool(true), "unmatched", "unmatched"),
-        account: ctx.account,
+        resource: ctx.resource,
         payout: ctx.payout,
+        observation_id: ctx.input.source_ref,
         source_system: ctx.input.source_system,
+        source_record: ctx.input.source_ref,
+        phenomenon_time: E.record(T.record({ observed_at: T.instant() }), { observed_at: ctx.input.observed_at }),
+        result_time: null,
+        knowledge_frontier: null,
+        issuer: ctx.input.source_system,
         source_ref: ctx.input.source_ref,
         source_version: ctx.input.source_version,
         dispatch_ref: ctx.input.dispatch_ref,
@@ -639,13 +783,14 @@ export const settlePayout = Norn.action(treasury, {
   refusal: [PayoutNotDispatched, EvidenceAlreadyMatched, EvidenceMismatch, EvidenceNotIndependent, EvidenceOutOfOrder],
   decide: (ctx) => ({
     refuse: [
-      Norn.refuseIf(ctx.payout.status !== "dispatched", PayoutNotDispatched),
+      Norn.refuseIf(ctx.payout.status !== "promised" || ctx.payout.payout_stage !== "dispatched", PayoutNotDispatched),
       Norn.refuseIf(ctx.evidence.status !== "unmatched", EvidenceAlreadyMatched),
       Norn.refuseIf(
         ctx.evidence.dispatch_ref !== ctx.payout.dispatch_ref ||
           ctx.evidence.currency !== ctx.payout.currency ||
           ctx.evidence.amount !== ctx.payout.quantity ||
-          ctx.evidence.account.resource_code !== ctx.payout.account.resource_code,
+          ctx.evidence.resource.resource_code !== ctx.payout.resource.resource_code ||
+          ctx.evidence.payout.payout_ref !== ctx.payout.payout_ref,
         EvidenceMismatch,
       ),
       Norn.refuseIf(
@@ -657,7 +802,12 @@ export const settlePayout = Norn.action(treasury, {
       Norn.refuseIf(ctx.payout.stage_entered_at > ctx.evidence.observed_at || ctx.evidence.observed_at > ctx.evidence.recorded_at, EvidenceOutOfOrder),
     ],
     write: {
-      payout: { status: "settled", commitment: "fulfilled", settlement_ref: ctx.evidence.source_ref, stage_entered_at: ctx.now },
+      payout: {
+        status: "fulfilled",
+        payout_stage: "settled",
+        settlement_ref: ctx.evidence.source_ref,
+        stage_entered_at: ctx.now,
+      },
       evidence: { status: "matched" },
     },
   }),
@@ -668,8 +818,8 @@ export const failPayout = Norn.action(treasury, {
   consumes: { payout: PayoutCommitment },
   refusal: [PayoutNotDispatched],
   decide: (ctx) => ({
-    refuse: [Norn.refuseIf(ctx.payout.status !== "dispatched", PayoutNotDispatched)],
-    write: { payout: { status: "failed", commitment: "breached", stage_entered_at: ctx.now } },
+    refuse: [Norn.refuseIf(ctx.payout.status !== "promised" || ctx.payout.payout_stage !== "dispatched", PayoutNotDispatched)],
+    write: { payout: { status: "breached", payout_stage: "failed", stage_entered_at: ctx.now } },
   }),
 })
 
@@ -679,10 +829,10 @@ export const cancelDraftPayout = Norn.action(treasury, {
   refusal: [PayoutNotDraft, RequesterCannotAct],
   decide: (ctx) => ({
     refuse: [
-      Norn.refuseIf(ctx.payout.status !== "draft", PayoutNotDraft),
+      Norn.refuseIf(ctx.payout.status !== "requested" || ctx.payout.payout_stage !== "draft", PayoutNotDraft),
       Norn.refuseIf(ctx.actor.id === ctx.payout.requested_by, RequesterCannotAct),
     ],
-    write: { payout: { status: "cancelled", commitment: "cancelled", stage_entered_at: ctx.now } },
+    write: { payout: { status: "cancelled", payout_stage: "cancelled", stage_entered_at: ctx.now } },
   }),
 })
 
@@ -692,10 +842,10 @@ export const cancelApprovedPayout = Norn.action(treasury, {
   refusal: [PayoutNotApproved, RequesterCannotAct],
   decide: (ctx) => ({
     refuse: [
-      Norn.refuseIf(ctx.payout.status !== "approved", PayoutNotApproved),
+      Norn.refuseIf(ctx.payout.status !== "promised" || ctx.payout.payout_stage !== "approved", PayoutNotApproved),
       Norn.refuseIf(ctx.actor.id === ctx.payout.requested_by, RequesterCannotAct),
     ],
-    write: { payout: { status: "cancelled", commitment: "cancelled", stage_entered_at: ctx.now } },
+    write: { payout: { status: "cancelled", payout_stage: "cancelled", stage_entered_at: ctx.now } },
   }),
 })
 
@@ -703,6 +853,9 @@ export const recordTreasuryRule = Norn.action(treasury, {
   id: "record_treasury_rule",
   produces: { rule: TreasuryRule },
   input: {
+    id: Code,
+    code: Code,
+    label: T.text({ maxBytes: 256 }),
     authority: Principal,
     modality: TreasuryRule.properties.modality,
     summary: TreasuryRule.properties.summary,
@@ -717,10 +870,25 @@ export const recordTreasuryRule = Norn.action(treasury, {
   decide: (ctx) => ({
     refuse: [
       Norn.refuseIf(ctx.input.dual_approval_limit < ctx.input.single_approval_limit, DisorderedLimits),
-      Norn.refuseIf(E.or(E.eq(E.len(ctx.input.authority), 0), E.eq(E.len(ctx.input.entity_id), 0)), MissingReference),
+      Norn.refuseIf(
+        E.or(
+          E.or(E.eq(E.len(E.trim(ctx.input.id)), 0), E.eq(E.len(E.trim(ctx.input.code)), 0)),
+          E.or(
+            E.or(E.eq(E.len(E.trim(ctx.input.label)), 0), E.eq(E.len(E.trim(ctx.input.authority)), 0)),
+            E.or(
+              E.or(E.eq(E.len(E.trim(ctx.input.summary)), 0), E.eq(E.len(E.trim(ctx.input.entity_id)), 0)),
+              E.eq(E.len(E.trim(ctx.input.role_scope)), 0),
+            ),
+          ),
+        ),
+        MissingReference,
+      ),
     ],
     write: {
       rule: {
+        id: ctx.input.id,
+        code: ctx.input.code,
+        label: ctx.input.label,
         authority: ctx.input.authority,
         modality: ctx.input.modality,
         summary: ctx.input.summary,
@@ -738,7 +906,7 @@ export const recordTreasuryRule = Norn.action(treasury, {
 export const desk = Norn.access(treasury, {
   id: "desk",
   grants: {
-    treasury_operator: [registerAccount, retireAccount, requestPayout, dispatchPayout, cancelDraftPayout, cancelApprovedPayout],
+    treasury_operator: [registerParty, registerAccount, retireAccount, requestPayout, dispatchPayout, cancelDraftPayout, cancelApprovedPayout],
     cashier: [submitCount],
     treasury_reconciler: [openShift, reconcileCount, closeShift, settlePayout, failPayout],
     treasury_approver: [approvePayout, recordTreasuryRule],
@@ -751,12 +919,21 @@ export const desk = Norn.access(treasury, {
       { action: dispatchPayout, requesterField: "requested_by" },
       { action: cancelDraftPayout, requesterField: "requested_by" },
       { action: cancelApprovedPayout, requesterField: "requested_by" },
-      { action: settlePayout, requesterField: "recorded_by" },
-      { action: reconcileCount, requesterField: "assigned_cashier_id" },
-      { action: closeShift, requesterField: "assigned_cashier_id" },
+      { action: settlePayout, requesterField: "recorded_by", binding: "evidence" },
+      { action: reconcileCount, requesterField: "assigned_cashier_id", binding: "count" },
+      { action: closeShift, requesterField: "assigned_cashier_id", binding: "count" },
     ],
-    rules: [{ roles: ["treasury_approver"], actions: [cancelApprovedPayout], resource: { status: "approved" } }],
+    rules: [{ roles: ["treasury_approver"], actions: [cancelApprovedPayout], resource: { status: "promised" } }],
   },
+  separationOfDuties: [
+    { kind: "independentActor", action: reconcileCount, binding: "count", actorFields: ["assigned_cashier_id", "inspector_principal"] },
+    { kind: "independentActor", action: closeShift, binding: "count", actorFields: ["assigned_cashier_id", "inspector_principal"] },
+    { kind: "independentActor", action: approvePayout, binding: "payout", actorFields: ["requested_by"] },
+    { kind: "independentActor", action: dispatchPayout, binding: "payout", actorFields: ["requested_by"] },
+    { kind: "independentActor", action: cancelDraftPayout, binding: "payout", actorFields: ["requested_by"] },
+    { kind: "independentActor", action: cancelApprovedPayout, binding: "payout", actorFields: ["requested_by"] },
+    { kind: "independentActor", action: settlePayout, binding: "evidence", actorFields: ["recorded_by"] },
+  ],
 })
 
 export const audit = Norn.access(treasury, {

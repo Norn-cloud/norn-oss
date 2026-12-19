@@ -1,0 +1,1204 @@
+{
+  "name": "Business treasury v2 laws, rules, blind counts, payouts and evidence",
+  "org": "org_example",
+  "env": "env_sandbox",
+  "clockMs": 1796491200000,
+  "steps": [
+    {
+      "op": "action",
+      "actionId": "treasury.register_party",
+      "idempotencyKey": "party:blank-code",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "party": "party-bad" },
+        "input": { "party_code": "   ", "display_name": "Example Payer", "kind": "organization" }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.missing_reference" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.register_party",
+      "idempotencyKey": "party:payer",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "party": "payer" },
+        "input": { "party_code": "PAYER", "display_name": "Example Payer", "kind": "organization" }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.register_party",
+      "idempotencyKey": "party:payee",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "party": "payee" },
+        "input": { "party_code": "PAYEE", "display_name": "Example Payee", "kind": "organization" }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.register_account",
+      "idempotencyKey": "account:blank-code",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "owner": "payer", "custodian": "payer", "account": "bad-acc", "resource": "bad-res" },
+        "input": { "resource_code": " \t ", "account_kind": "cash_till", "facility_id": "depot", "currency": "EUR" }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.missing_reference" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.register_account",
+      "idempotencyKey": "account:member-denied",
+      "actor": { "userId": "member@example.test", "roles": ["member"] },
+      "input": {
+        "ids": { "owner": "payer", "custodian": "payer", "account": "till", "resource": "res-till" },
+        "input": { "resource_code": "TILL", "account_kind": "cash_till", "facility_id": "depot", "currency": "EUR" }
+      },
+      "expect": { "ok": false, "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.register_account",
+      "idempotencyKey": "account:till",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "owner": "payer", "custodian": "payer", "account": "till", "resource": "res-till" },
+        "input": { "resource_code": "TILL", "account_kind": "cash_till", "facility_id": "depot", "currency": "EUR" }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.register_account",
+      "idempotencyKey": "account:till",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "owner": "payer", "custodian": "payer", "account": "till", "resource": "res-till" },
+        "input": { "resource_code": "TILL", "account_kind": "cash_till", "facility_id": "depot", "currency": "EUR" }
+      },
+      "expect": { "replayed": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.register_account",
+      "idempotencyKey": "account:bank",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "owner": "payer", "custodian": "payer", "account": "bank", "resource": "res-bank" },
+        "input": { "resource_code": "BANK", "account_kind": "bank", "facility_id": "depot", "currency": "USD" }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.register_account",
+      "idempotencyKey": "account:retire-till",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "owner": "payer", "custodian": "payer", "account": "retire-till", "resource": "res-retire-till" },
+        "input": { "resource_code": "RETIRE-TILL", "account_kind": "cash_till", "facility_id": "depot", "currency": "EUR" }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.FinancialAccountResource",
+      "id": "res-bank",
+      "actor": { "userId": "auditor@example.test", "roles": ["auditor"] },
+      "expect": { "ok": true, "fields": { "resource_code": "BANK", "currency": "USD" } }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.open_shift",
+      "idempotencyKey": "shift:bank-rejected",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": {
+        "ids": { "account": "bank" },
+        "input": { "assigned_cashier_id": "cashier-a@example.test", "expected_balance": "125.250000" }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.not_cash_account" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.open_shift",
+      "idempotencyKey": "shift:blank-cashier",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": {
+        "ids": { "account": "till" },
+        "input": { "assigned_cashier_id": "   ", "expected_balance": "125.250000" }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.missing_reference" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.open_shift",
+      "idempotencyKey": "shift:open-1",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": {
+        "ids": { "account": "till" },
+        "input": { "assigned_cashier_id": "cashier-a@example.test", "expected_balance": "125.250000" }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.retire_account",
+      "idempotencyKey": "account:retire-open-denied",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "account": "till" },
+        "input": {}
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.shift_not_closed" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.retire_account",
+      "idempotencyKey": "account:retire-closed",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "account": "retire-till" },
+        "input": {}
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.FinancialAccount",
+      "id": "till",
+      "actor": { "userId": "cashier-a@example.test", "roles": ["cashier"] },
+      "expect": { "ok": true, "fields": { "expected_balance": "•••", "status": "open" } }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.submit_count",
+      "idempotencyKey": "count:wrong-cashier",
+      "actor": { "userId": "cashier-b@example.test", "roles": ["cashier"] },
+      "input": {
+        "ids": { "account": "till", "count": "count-bad-cashier" },
+        "input": { "observation_id": "obs-bad-cashier", "counted_amount": "120.250000" }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.not_assigned_cashier" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.submit_count",
+      "idempotencyKey": "count:blank-obs",
+      "actor": { "userId": "cashier-a@example.test", "roles": ["cashier"] },
+      "input": {
+        "ids": { "account": "till", "count": "count-blank-obs" },
+        "input": { "observation_id": "   ", "counted_amount": "120.250000" }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.missing_reference" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.submit_count",
+      "idempotencyKey": "count:submit-1",
+      "actor": { "userId": "cashier-a@example.test", "roles": ["cashier"] },
+      "input": {
+        "ids": { "account": "till", "count": "count-1" },
+        "input": { "observation_id": "obs-count-1", "counted_amount": "120.250000" }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.submit_count",
+      "idempotencyKey": "count:second-submit",
+      "actor": { "userId": "cashier-a@example.test", "roles": ["cashier"] },
+      "input": {
+        "ids": { "account": "till", "count": "count-dup" },
+        "input": { "observation_id": "obs-count-dup", "counted_amount": "120.250000" }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.shift_not_open" }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.CashCountInspection",
+      "id": "count-1",
+      "actor": { "userId": "auditor@example.test", "roles": ["auditor"] },
+      "expect": {
+        "ok": true,
+        "fields": {
+          "status": "submitted",
+          "inspector_principal": "cashier-a@example.test",
+          "assigned_cashier_id": "cashier-a@example.test",
+          "counted_amount": "•••",
+          "expected_amount_snapshot": "•••",
+          "outcome": "•••",
+          "currency": "EUR"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.reconcile_count",
+      "idempotencyKey": "count:cashier-denied",
+      "actor": { "userId": "cashier-a@example.test", "roles": ["cashier"] },
+      "input": {
+        "ids": { "count": "count-1", "account": "till", "variance": "var-bad-1" },
+        "input": {}
+      },
+      "expect": { "ok": false, "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.reconcile_count",
+      "idempotencyKey": "count:self-reconcile-denied",
+      "actor": { "userId": "cashier-a@example.test", "roles": ["cashier", "treasury_reconciler"] },
+      "input": {
+        "ids": { "count": "count-1", "account": "till", "variance": "var-bad-2" },
+        "input": {}
+      },
+      "expect": { "ok": false, "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.close_shift",
+      "idempotencyKey": "shift:close-before-reconcile",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": {
+        "ids": { "count": "count-1", "account": "till" },
+        "input": {}
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.count_not_reconciled" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.reconcile_count",
+      "idempotencyKey": "count:reconcile-1",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": {
+        "ids": { "count": "count-1", "account": "till", "variance": "var-1" },
+        "input": {}
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "reveal",
+      "type": "treasury.CountVariance",
+      "id": "var-1",
+      "property": "variance_amount",
+      "purpose": "reconciliation_review",
+      "idempotencyKey": "reveal:var-1",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "expectValue": -5
+    },
+    {
+      "op": "reveal",
+      "type": "treasury.CashCountInspection",
+      "id": "count-1",
+      "property": "outcome",
+      "purpose": "reconciliation_review",
+      "idempotencyKey": "reveal:outcome-1",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "expectValue": "failed"
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.close_shift",
+      "idempotencyKey": "shift:self-close-denied",
+      "actor": { "userId": "cashier-a@example.test", "roles": ["cashier", "treasury_reconciler"] },
+      "input": {
+        "ids": { "count": "count-1", "account": "till" },
+        "input": {}
+      },
+      "expect": { "ok": false, "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.close_shift",
+      "idempotencyKey": "shift:close-1",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": {
+        "ids": { "count": "count-1", "account": "till" },
+        "input": {}
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.close_shift",
+      "idempotencyKey": "shift:double-close",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": {
+        "ids": { "count": "count-1", "account": "till" },
+        "input": {}
+      },
+      "expect": { "ok": false, "refusalCode": "claim.already_consumed" }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.FinancialAccount",
+      "id": "till",
+      "actor": { "userId": "auditor@example.test", "roles": ["auditor"] },
+      "expect": { "ok": true, "fields": { "status": "closed", "shift_number": 1, "expected_balance": "•••" } }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.open_shift",
+      "idempotencyKey": "shift:open-2",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": {
+        "ids": { "account": "till" },
+        "input": { "assigned_cashier_id": "cashier-b@example.test", "expected_balance": "64.000000" }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.submit_count",
+      "idempotencyKey": "count:previous-cashier-denied",
+      "actor": { "userId": "cashier-a@example.test", "roles": ["cashier"] },
+      "input": {
+        "ids": { "account": "till", "count": "count-2-wrong-cashier" },
+        "input": { "observation_id": "obs-count-2-wrong", "counted_amount": "64.000000" }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.not_assigned_cashier" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.submit_count",
+      "idempotencyKey": "count:submit-2",
+      "actor": { "userId": "cashier-b@example.test", "roles": ["cashier"] },
+      "input": {
+        "ids": { "account": "till", "count": "count-2" },
+        "input": { "observation_id": "obs-count-2", "counted_amount": "64.000000" }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.reconcile_count",
+      "idempotencyKey": "count:reconcile-2",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": {
+        "ids": { "count": "count-2", "account": "till", "variance": "var-2" },
+        "input": {}
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "reveal",
+      "type": "treasury.CashCountInspection",
+      "id": "count-2",
+      "property": "outcome",
+      "purpose": "reconciliation_review",
+      "idempotencyKey": "reveal:outcome-2",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "expectValue": "passed"
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.close_shift",
+      "idempotencyKey": "shift:close-2",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": {
+        "ids": { "count": "count-2", "account": "till" },
+        "input": {}
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "payout:bad-currency",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "provider": "payer", "receiver": "payee", "resource": "res-bank", "payout": "p-bad-cur" },
+        "input": {
+          "payout_ref": "inv-bad-cur",
+          "due_at": "2026-12-10T12:00:00Z",
+          "quantity": "90.250000",
+          "currency": "EUR",
+          "destination_hash": "dest-1"
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.currency_mismatch" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "payout:zero-amount",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "provider": "payer", "receiver": "payee", "resource": "res-bank", "payout": "p-zero" },
+        "input": {
+          "payout_ref": "inv-zero",
+          "due_at": "2026-12-10T12:00:00Z",
+          "quantity": "0.000000",
+          "currency": "USD",
+          "destination_hash": "dest-1"
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.non_positive_amount" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "payout:blank-ref",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "provider": "payer", "receiver": "payee", "resource": "res-bank", "payout": "p-blank" },
+        "input": {
+          "payout_ref": "  \t ",
+          "due_at": "2026-12-10T12:00:00Z",
+          "quantity": "90.250000",
+          "currency": "USD",
+          "destination_hash": "dest-1"
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.missing_reference" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "payout:request-1",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "provider": "payer", "receiver": "payee", "resource": "res-bank", "payout": "p-1" },
+        "input": {
+          "payout_ref": "invoice-1",
+          "due_at": "2026-12-10T12:00:00Z",
+          "quantity": "90.250000",
+          "currency": "USD",
+          "destination_hash": "destination-1"
+        }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.approve_payout",
+      "idempotencyKey": "payout:self-approve",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator", "treasury_approver"] },
+      "input": { "ids": { "payout": "p-1" }, "input": {} },
+      "expect": { "ok": false, "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.approve_payout",
+      "idempotencyKey": "payout:auditor-approve",
+      "actor": { "userId": "auditor@example.test", "roles": ["auditor"] },
+      "input": { "ids": { "payout": "p-1" }, "input": {} },
+      "expect": { "ok": false, "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.approve_payout",
+      "idempotencyKey": "payout:approve-1",
+      "actor": { "userId": "approver@example.test", "roles": ["treasury_approver"] },
+      "input": { "ids": { "payout": "p-1" }, "input": {} },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.approve_payout",
+      "idempotencyKey": "payout:approve-twice",
+      "actor": { "userId": "approver@example.test", "roles": ["treasury_approver"] },
+      "input": { "ids": { "payout": "p-1" }, "input": {} },
+      "expect": { "ok": false, "refusalCode": "treasury.payout_not_draft" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.dispatch_payout",
+      "idempotencyKey": "payout:dispatch-bad-currency",
+      "actor": { "userId": "dispatcher@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "payout": "p-1", "resource": "res-bank", "line": "dispatch-p1-bad-cur" },
+        "input": {
+          "dispatch_ref": "dispatch-42",
+          "digest": "dispatch-42-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:00:00Z",
+          "currency": "EUR"
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.currency_mismatch" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.dispatch_payout",
+      "idempotencyKey": "payout:dispatch-blank-ref",
+      "actor": { "userId": "dispatcher@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "payout": "p-1", "resource": "res-bank", "line": "dispatch-p1-blank" },
+        "input": {
+          "dispatch_ref": "   ",
+          "digest": "dispatch-42-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:00:00Z",
+          "currency": "USD"
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.missing_reference" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.dispatch_payout",
+      "idempotencyKey": "payout:dispatch-future",
+      "actor": { "userId": "dispatcher@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "payout": "p-1", "resource": "res-bank", "line": "dispatch-p1-future" },
+        "input": {
+          "dispatch_ref": "dispatch-42",
+          "digest": "dispatch-42-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2030-01-01T00:00:00Z",
+          "currency": "USD"
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.future_observation" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.dispatch_payout",
+      "idempotencyKey": "payout:self-dispatch",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "payout": "p-1", "resource": "res-bank", "line": "dispatch-p1-self" },
+        "input": {
+          "dispatch_ref": "dispatch-42",
+          "digest": "dispatch-42-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:00:00Z",
+          "currency": "USD"
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.dispatch_payout",
+      "idempotencyKey": "payout:dispatch-1",
+      "actor": { "userId": "dispatcher@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "payout": "p-1", "resource": "res-bank", "line": "dispatch-p1" },
+        "input": {
+          "dispatch_ref": "dispatch-42",
+          "digest": "dispatch-42-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:00:00Z",
+          "currency": "USD"
+        }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.BankStatementLine",
+      "id": "dispatch-p1",
+      "actor": { "userId": "auditor@example.test", "roles": ["auditor"] },
+      "expect": { "ok": true, "fields": { "source_system": "dispatch", "source_ref": "dispatch-42", "currency": "USD" } }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "payout:request-2",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "provider": "payer", "receiver": "payee", "resource": "res-bank", "payout": "p-2" },
+        "input": {
+          "payout_ref": "invoice-2",
+          "due_at": "2026-12-10T12:00:00Z",
+          "quantity": "90.250000",
+          "currency": "USD",
+          "destination_hash": "destination-2"
+        }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.approve_payout",
+      "idempotencyKey": "payout:approve-2",
+      "actor": { "userId": "approver@example.test", "roles": ["treasury_approver"] },
+      "input": { "ids": { "payout": "p-2" }, "input": {} },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.dispatch_payout",
+      "idempotencyKey": "payout:duplicate-dispatch-ref",
+      "actor": { "userId": "dispatcher@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "payout": "p-2", "resource": "res-bank", "line": "dispatch-p2-dup" },
+        "input": {
+          "dispatch_ref": "dispatch-42",
+          "digest": "dispatch-42-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:00:00Z",
+          "currency": "USD"
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "action.write.unique_conflict" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_statement_line",
+      "idempotencyKey": "stmt:reserved-dispatch-trimmed",
+      "actor": { "userId": "bank-feed@example.test", "roles": ["bank_feed_ingester"] },
+      "input": {
+        "ids": { "resource": "res-bank", "line": "stmt-reserved" },
+        "input": {
+          "source_system": " dispatch ",
+          "source_ref": "wire-reserved",
+          "source_version": "1",
+          "digest": "wire-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:30:00Z",
+          "amount": "90.250000",
+          "currency": "USD",
+          "direction": "debit"
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.dispatch_namespace_reserved" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_statement_line",
+      "idempotencyKey": "stmt:blank-ref",
+      "actor": { "userId": "bank-feed@example.test", "roles": ["bank_feed_ingester"] },
+      "input": {
+        "ids": { "resource": "res-bank", "line": "stmt-blank" },
+        "input": {
+          "source_system": "bank-feed",
+          "source_ref": "   ",
+          "source_version": "1",
+          "digest": "wire-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:30:00Z",
+          "amount": "90.250000",
+          "currency": "USD",
+          "direction": "credit"
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.missing_reference" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_statement_line",
+      "idempotencyKey": "stmt:future-obs",
+      "actor": { "userId": "bank-feed@example.test", "roles": ["bank_feed_ingester"] },
+      "input": {
+        "ids": { "resource": "res-bank", "line": "stmt-future" },
+        "input": {
+          "source_system": "bank-feed",
+          "source_ref": "wire-future",
+          "source_version": "1",
+          "digest": "wire-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2030-01-01T00:00:00Z",
+          "amount": "90.250000",
+          "currency": "USD",
+          "direction": "credit"
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.future_observation" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_statement_line",
+      "idempotencyKey": "stmt:operator-denied",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "resource": "res-bank", "line": "stmt-op-denied" },
+        "input": {
+          "source_system": "bank-feed",
+          "source_ref": "credit-1",
+          "source_version": "1",
+          "digest": "credit-1-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:30:00Z",
+          "amount": "100.000000",
+          "currency": "USD",
+          "direction": "credit"
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_statement_line",
+      "idempotencyKey": "stmt:credit-1",
+      "actor": { "userId": "bank-feed@example.test", "roles": ["bank_feed_ingester"] },
+      "input": {
+        "ids": { "resource": "res-bank", "line": "stmt-credit-1" },
+        "input": {
+          "source_system": "bank-feed",
+          "source_ref": "credit-1",
+          "source_version": "1",
+          "digest": "credit-1-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:30:00Z",
+          "amount": "100.000000",
+          "currency": "USD",
+          "direction": "credit"
+        }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_statement_line",
+      "idempotencyKey": "stmt:credit-1-dup",
+      "actor": { "userId": "bank-feed@example.test", "roles": ["bank_feed_ingester"] },
+      "input": {
+        "ids": { "resource": "res-bank", "line": "stmt-credit-1-dup" },
+        "input": {
+          "source_system": "bank-feed",
+          "source_ref": "credit-1",
+          "source_version": "1",
+          "digest": "credit-1-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:30:00Z",
+          "amount": "100.000000",
+          "currency": "USD",
+          "direction": "credit"
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "action.write.unique_conflict" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_payout_debit",
+      "idempotencyKey": "debit:wrong-amount",
+      "actor": { "userId": "bank-feed@example.test", "roles": ["bank_feed_ingester"] },
+      "input": {
+        "ids": { "payout": "p-1", "resource": "res-bank", "evidence": "ev-wrong-amt" },
+        "input": {
+          "source_system": "bank-feed",
+          "source_ref": "wire-wrong-amt",
+          "source_version": "1",
+          "dispatch_ref": "dispatch-42",
+          "digest": "wire-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:30:00Z",
+          "amount": "90.000000",
+          "currency": "USD"
+        }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.settle_payout",
+      "idempotencyKey": "settle:wrong-amount",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": { "ids": { "evidence": "ev-wrong-amt", "payout": "p-1" }, "input": {} },
+      "expect": { "ok": false, "refusalCode": "treasury.evidence_mismatch" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_payout_debit",
+      "idempotencyKey": "debit:out-of-order",
+      "actor": { "userId": "bank-feed@example.test", "roles": ["bank_feed_ingester"] },
+      "input": {
+        "ids": { "payout": "p-1", "resource": "res-bank", "evidence": "ev-early" },
+        "input": {
+          "source_system": "bank-feed",
+          "source_ref": "wire-early",
+          "source_version": "1",
+          "dispatch_ref": "dispatch-42",
+          "digest": "wire-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T10:00:00Z",
+          "amount": "90.250000",
+          "currency": "USD"
+        }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.settle_payout",
+      "idempotencyKey": "settle:out-of-order",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": { "ids": { "evidence": "ev-early", "payout": "p-1" }, "input": {} },
+      "expect": { "ok": false, "refusalCode": "treasury.evidence_out_of_order" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_payout_debit",
+      "idempotencyKey": "debit:operator-ingests",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator", "bank_feed_ingester"] },
+      "input": {
+        "ids": { "payout": "p-1", "resource": "res-bank", "evidence": "ev-op" },
+        "input": {
+          "source_system": "bank-feed",
+          "source_ref": "wire-op",
+          "source_version": "1",
+          "dispatch_ref": "dispatch-42",
+          "digest": "wire-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:30:00Z",
+          "amount": "90.250000",
+          "currency": "USD"
+        }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.settle_payout",
+      "idempotencyKey": "settle:reject-operator-evidence",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": { "ids": { "evidence": "ev-op", "payout": "p-1" }, "input": {} },
+      "expect": { "ok": false, "refusalCode": "treasury.evidence_not_independent" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_payout_debit",
+      "idempotencyKey": "debit:dispatcher-ingests",
+      "actor": { "userId": "dispatcher@example.test", "roles": ["treasury_operator", "bank_feed_ingester"] },
+      "input": {
+        "ids": { "payout": "p-1", "resource": "res-bank", "evidence": "ev-disp" },
+        "input": {
+          "source_system": "bank-feed",
+          "source_ref": "wire-disp",
+          "source_version": "1",
+          "dispatch_ref": "dispatch-42",
+          "digest": "wire-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:30:00Z",
+          "amount": "90.250000",
+          "currency": "USD"
+        }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.settle_payout",
+      "idempotencyKey": "settle:reject-dispatcher-evidence",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": { "ids": { "evidence": "ev-disp", "payout": "p-1" }, "input": {} },
+      "expect": { "ok": false, "refusalCode": "treasury.evidence_not_independent" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_payout_debit",
+      "idempotencyKey": "debit:valid",
+      "actor": { "userId": "bank-feed@example.test", "roles": ["bank_feed_ingester"] },
+      "input": {
+        "ids": { "payout": "p-1", "resource": "res-bank", "evidence": "ev-valid" },
+        "input": {
+          "source_system": "bank-feed",
+          "source_ref": "wire-42",
+          "source_version": "1",
+          "dispatch_ref": "dispatch-42",
+          "digest": "wire-42-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:30:00Z",
+          "amount": "90.250000",
+          "currency": "USD"
+        }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.settle_payout",
+      "idempotencyKey": "settle:self-evidence-denied",
+      "actor": { "userId": "bank-feed@example.test", "roles": ["treasury_reconciler", "bank_feed_ingester"] },
+      "input": { "ids": { "evidence": "ev-valid", "payout": "p-1" }, "input": {} },
+      "expect": { "ok": false, "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.settle_payout",
+      "idempotencyKey": "settle:valid",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": { "ids": { "evidence": "ev-valid", "payout": "p-1" }, "input": {} },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.PayoutCommitment",
+      "id": "p-1",
+      "actor": { "userId": "auditor@example.test", "roles": ["auditor"] },
+      "expect": {
+        "ok": true,
+        "fields": {
+          "status": "fulfilled",
+          "payout_stage": "settled",
+          "settlement_ref": "wire-42",
+          "requested_by": "operator@example.test",
+          "approved_by": "approver@example.test",
+          "dispatched_by": "dispatcher@example.test"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.cancel_approved_payout",
+      "idempotencyKey": "payout:self-cancel-approved",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": { "ids": { "payout": "p-2" }, "input": {} },
+      "expect": { "ok": false, "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.cancel_approved_payout",
+      "idempotencyKey": "payout:cancel-approved-2",
+      "actor": { "userId": "approver@example.test", "roles": ["treasury_approver"] },
+      "input": { "ids": { "payout": "p-2" }, "input": {} },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.cancel_approved_payout",
+      "idempotencyKey": "payout:cancel-approved-2",
+      "actor": { "userId": "approver@example.test", "roles": ["treasury_approver"] },
+      "input": { "ids": { "payout": "p-2" }, "input": {} },
+      "expect": { "ok": false, "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.PayoutCommitment",
+      "id": "p-2",
+      "actor": { "userId": "auditor@example.test", "roles": ["auditor"] },
+      "expect": { "ok": true, "fields": { "status": "cancelled", "payout_stage": "cancelled" } }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "payout:request-3",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "provider": "payer", "receiver": "payee", "resource": "res-bank", "payout": "p-3" },
+        "input": {
+          "payout_ref": "invoice-3",
+          "due_at": "2026-12-10T12:00:00Z",
+          "quantity": "90.250000",
+          "currency": "USD",
+          "destination_hash": "destination-3"
+        }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.approve_payout",
+      "idempotencyKey": "payout:approve-3",
+      "actor": { "userId": "approver@example.test", "roles": ["treasury_approver"] },
+      "input": { "ids": { "payout": "p-3" }, "input": {} },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.dispatch_payout",
+      "idempotencyKey": "payout:dispatch-3",
+      "actor": { "userId": "dispatcher@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "payout": "p-3", "resource": "res-bank", "line": "dispatch-p3" },
+        "input": {
+          "dispatch_ref": "dispatch-43",
+          "digest": "dispatch-43-digest",
+          "booking_date": "2026-12-04",
+          "observed_at": "2026-12-04T11:00:00Z",
+          "currency": "USD"
+        }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.cancel_approved_payout",
+      "idempotencyKey": "payout:approver-cancel-dispatched-refused",
+      "actor": { "userId": "approver@example.test", "roles": ["treasury_approver"] },
+      "input": { "ids": { "payout": "p-3" }, "input": {} },
+      "expect": { "ok": false, "refusalCode": "treasury.payout_not_approved" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.fail_payout",
+      "idempotencyKey": "payout:fail-3",
+      "actor": { "userId": "reconciler@example.test", "roles": ["treasury_reconciler"] },
+      "input": { "ids": { "payout": "p-3" }, "input": {} },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.PayoutCommitment",
+      "id": "p-3",
+      "actor": { "userId": "auditor@example.test", "roles": ["auditor"] },
+      "expect": { "ok": true, "fields": { "status": "breached", "payout_stage": "failed" } }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.request_payout",
+      "idempotencyKey": "payout:request-4-till",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "provider": "payer", "receiver": "payee", "resource": "res-till", "payout": "p-4" },
+        "input": {
+          "payout_ref": "expense-4",
+          "due_at": "2026-12-10T12:00:00Z",
+          "quantity": "10.000000",
+          "currency": "EUR",
+          "destination_hash": "destination-4"
+        }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.cancel_draft_payout",
+      "idempotencyKey": "payout:self-cancel-draft",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": { "ids": { "payout": "p-4" }, "input": {} },
+      "expect": { "ok": false, "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.cancel_draft_payout",
+      "idempotencyKey": "payout:cancel-draft-4",
+      "actor": { "userId": "dispatcher@example.test", "roles": ["treasury_operator"] },
+      "input": { "ids": { "payout": "p-4" }, "input": {} },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_treasury_rule",
+      "idempotencyKey": "rule:disordered-limits",
+      "actor": { "userId": "approver@example.test", "roles": ["treasury_approver"] },
+      "input": {
+        "ids": { "rule": "rule-bad-limits" },
+        "input": {
+          "id": "rule-bad-limits",
+          "code": "bad-limit",
+          "label": "Disordered payout limits",
+          "authority": "Treasury committee",
+          "modality": "obligation",
+          "summary": "Invalid ordered spend limits",
+          "entity_id": "payer",
+          "role_scope": "treasury_approver",
+          "single_approval_limit": "5000.000000",
+          "dual_approval_limit": "1000.000000",
+          "currency": "USD",
+          "active": true
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.disordered_limits" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_treasury_rule",
+      "idempotencyKey": "rule:blank-authority",
+      "actor": { "userId": "approver@example.test", "roles": ["treasury_approver"] },
+      "input": {
+        "ids": { "rule": "rule-blank-auth" },
+        "input": {
+          "id": "rule-blank-auth",
+          "code": "blank-auth",
+          "label": "Blank authority",
+          "authority": "   ",
+          "modality": "obligation",
+          "summary": "Missing authority",
+          "entity_id": "payer",
+          "role_scope": "treasury_approver",
+          "single_approval_limit": "1000.000000",
+          "dual_approval_limit": "5000.000000",
+          "currency": "USD",
+          "active": true
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "treasury.missing_reference" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_treasury_rule",
+      "idempotencyKey": "rule:operator-denied",
+      "actor": { "userId": "operator@example.test", "roles": ["treasury_operator"] },
+      "input": {
+        "ids": { "rule": "rule-op-denied" },
+        "input": {
+          "id": "rule-op-denied",
+          "code": "op-limit",
+          "label": "Unauthorized rule",
+          "authority": "Treasury committee",
+          "modality": "obligation",
+          "summary": "Unauthorized write",
+          "entity_id": "payer",
+          "role_scope": "treasury_approver",
+          "single_approval_limit": "1000.000000",
+          "dual_approval_limit": "5000.000000",
+          "currency": "USD",
+          "active": true
+        }
+      },
+      "expect": { "ok": false, "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.record_treasury_rule",
+      "idempotencyKey": "rule:publish",
+      "actor": { "userId": "approver@example.test", "roles": ["treasury_approver"] },
+      "input": {
+        "ids": { "rule": "transfer-limit" },
+        "input": {
+          "id": "transfer-limit",
+          "code": "transfer-limit",
+          "label": "Payout approval limits",
+          "authority": "Treasury committee",
+          "modality": "obligation",
+          "summary": "Payout approval limits",
+          "entity_id": "payer",
+          "role_scope": "treasury_approver",
+          "single_approval_limit": "1000.000000",
+          "dual_approval_limit": "5000.000000",
+          "currency": "USD",
+          "active": true
+        }
+      },
+      "expect": { "ok": true, "assertReceipt": true }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.TreasuryRule",
+      "id": "transfer-limit",
+      "actor": { "userId": "auditor@example.test", "roles": ["auditor"] },
+      "expect": { "ok": true, "fields": { "code": "transfer-limit", "single_approval_limit": 1000, "dual_approval_limit": 5000 } }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.FinancialAccount",
+      "id": "bank",
+      "actor": { "userId": "member@example.test", "roles": ["member"] },
+      "expect": { "ok": false, "refusalCode": "authz.denied" }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.PayoutCommitment",
+      "id": "p-1",
+      "actor": { "userId": "member@example.test", "roles": ["member"] },
+      "expect": { "ok": false, "refusalCode": "authz.denied" }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.BankStatementLine",
+      "id": "dispatch-p1",
+      "actor": { "userId": "member@example.test", "roles": ["member"] },
+      "expect": { "ok": false, "refusalCode": "authz.denied" }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.CashCountInspection",
+      "id": "count-1",
+      "actor": { "userId": "member@example.test", "roles": ["member"] },
+      "expect": { "ok": false, "refusalCode": "authz.denied" }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.TreasuryRule",
+      "id": "transfer-limit",
+      "actor": { "userId": "member@example.test", "roles": ["member"] },
+      "expect": { "ok": false, "refusalCode": "authz.denied" }
+    }
+  ]
+}
