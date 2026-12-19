@@ -248,7 +248,7 @@ pub(super) struct CompileDirOptions<'a> {
 
 pub(super) struct CompileSourceOptions<'a> {
     pub(super) allow_empty: bool,
-    pub(super) provenance_root: Option<&'a Path>,
+    pub(super) provenance_root: &'a Path,
 }
 
 fn declared_sources(parsed: &Value, manifest_display: &Path) -> Result<Vec<PathBuf>, String> {
@@ -616,39 +616,16 @@ pub(crate) fn compile_source_to_json(
     _forbid_unsafe_zen: bool,
     _tool_root: Option<&Path>,
 ) -> Result<String, AuthoringFailure> {
-    validate_non_empty_scope("--org", org)?;
-    validate_non_empty_scope("--env", env)?;
-    let mut budget = InvocationBudget::new();
-    let opts = CompileDirOptions {
-        org,
-        env,
-        boundary_root: None,
-        sources: CompileSourceOptions {
-            allow_empty: false,
-            provenance_root: None,
+    let args = CompileArgs {
+        path: path.to_path_buf(),
+        scope: CompileScope {
+            org: Some(org.to_owned()),
+            env: Some(env.to_owned()),
+            ..Default::default()
         },
+        ..Default::default()
     };
-    let (target, _) = project::check_target(Some(path), None, &mut budget)?;
-    match target {
-        PinnedSourceTarget::File {
-            parent_dir,
-            file_name,
-            display_path,
-            opened,
-        } => compile_single_file_pinned(
-            &parent_dir,
-            &file_name,
-            &display_path,
-            opened,
-            &opts,
-            &mut budget,
-        ),
-        PinnedSourceTarget::Directory(root_dir) => {
-            let manifest = read_norn_manifest_from_dir(&root_dir, &mut budget)
-                .map_err(AuthoringFailure::Io)?;
-            compile_directory_pinned(&root_dir, manifest.as_ref(), &opts, &mut budget)
-        }
-    }
+    compile_scope::compile_with_project_scope(&args, None)
 }
 
 pub(crate) fn execute_compile(args: &CompileArgs) -> CommandOutput {
@@ -905,13 +882,15 @@ pub(crate) fn execute_check_source_run(
         Err(failure) => return failure.into_output().into(),
     };
 
+    let provenance_root =
+        compile_scope::provenance_root(start_dir, app_root.as_ref(), req.boundary_root);
     let opts = CompileDirOptions {
         org: &resolved_org,
         env: &resolved_env,
         boundary_root: req.boundary_root,
         sources: CompileSourceOptions {
             allow_empty: false,
-            provenance_root: None,
+            provenance_root: &provenance_root,
         },
     };
     let single_file = matches!(&target, PinnedSourceTarget::File { .. });
