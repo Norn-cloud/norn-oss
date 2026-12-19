@@ -20,6 +20,7 @@ use norn_cell::search::types::{
     AnalyzerPin, EmbeddingPin, FilterPredicate, SearchDocument, SearchError, SearchHit, SearchMode,
     SearchQuery, SearchResponse, VisibilitySet,
 };
+use norn_cell::search::{LiveDocRef, selects_live_revision};
 use rivetkit::action::Raw;
 use rivetkit::{Actor, ActorHttpResponse, Ctx, Request, Response};
 use serde::de::DeserializeOwned;
@@ -1508,14 +1509,6 @@ struct LoadedSegmentHeader {
     doc_meta: DocMetaBlock,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct LiveDocRef {
-    segment_idx: usize,
-    doc_id: u32,
-    version: u64,
-    commit_seq: u64,
-}
-
 fn resolve_pins(
     current: Option<&LoadedSearchManifest>,
     req: &SearchIndexRequest,
@@ -1563,9 +1556,6 @@ fn resolve_live_doc_refs(
     let mut latest: BTreeMap<(String, String), LiveDocRef> = BTreeMap::new();
     for (segment_idx, seg) in segments.iter().enumerate() {
         for entry in &seg.doc_meta.docs {
-            if manifest.is_tombstoned(&entry.object_type, &entry.object_id, entry.version) {
-                continue;
-            }
             let key = (entry.object_type.clone(), entry.object_id.clone());
             let cand = LiveDocRef {
                 segment_idx,
@@ -1573,11 +1563,11 @@ fn resolve_live_doc_refs(
                 version: entry.version,
                 commit_seq: entry.commit_seq,
             };
-            let replace = latest.get(&key).is_none_or(|old| {
-                (cand.version, cand.commit_seq, cand.segment_idx, cand.doc_id)
-                    > (old.version, old.commit_seq, old.segment_idx, old.doc_id)
-            });
-            if replace {
+            if selects_live_revision(
+                cand,
+                latest.get(&key).copied(),
+                manifest.tombstones.get(&key).copied(),
+            ) {
                 latest.insert(key, cand);
             }
         }

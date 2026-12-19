@@ -125,9 +125,16 @@ def extract_required_axioms(audit_code):
 
 def parse_axiom_report(output):
     parsed = {}
-    for line in output.splitlines():
+    lines = iter(output.splitlines())
+    for line in lines:
         if not line.strip():
             continue
+        if " depends on axioms: [" in line:
+            while line.rstrip().endswith(","):
+                continuation = next(lines, "")
+                if not continuation.strip():
+                    raise ValueError(f"truncated axiom list: {line}")
+                line += "\n" + continuation
         match = AXIOM_HEADER.fullmatch(line)
         if match is None:
             raise ValueError(f"malformed axiom line: {line}")
@@ -187,6 +194,8 @@ def check_swapped_failure(swapped_path, expected_swaps, returncode, failure):
 
 def parser_fixture_check():
     valid_axioms = (
+        ("'Norn.Assurance.wrapped' depends on axioms: [propext,\n Classical.choice,\nQuot.sound]",
+         {"Norn.Assurance.wrapped": {"propext", "Classical.choice", "Quot.sound"}}),
         ("'Norn.Assurance.clean' does not depend on any axioms", {"Norn.Assurance.clean": set()}),
         ("'Norn.Assurance.standard' depends on axioms: [propext, Classical.choice]",
          {"Norn.Assurance.standard": {"propext", "Classical.choice"}}),
@@ -209,6 +218,10 @@ def parser_fixture_check():
         "'Norn.Assurance.repeat' depends on axioms: [propext, propext]",
         "'Norn.Assurance.space' depends on axioms: [propext Classical.choice]",
         "'Norn.Assurance.truncated' depends on axioms: [propext",
+        "'Norn.Assurance.wrap' depends on axioms: [propext,\nwarning: stray output\nQuot.sound]",
+        "'Norn.Assurance.wrap' depends on axioms: [propext,\npropext]",
+        "'Norn.Assurance.wrap' depends on axioms: [propext,\n'Norn.Assurance.missing' depends on axioms: [Quot.sound]",
+        "'Norn.Assurance.wrap' depends on axioms: [propext,\n",
         "bad name depends on axioms: [propext]",
     )
     for output in invalid_axioms:

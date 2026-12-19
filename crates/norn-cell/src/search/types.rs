@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::segment::StoredDocFields;
-use super::visibility_core::projected_fields_valid;
+use super::visibility_core::{DocumentBinding, projected_fields_valid};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct DocKey {
@@ -37,6 +37,7 @@ pub struct SearchDocument {
 pub struct VisibilitySet {
     pub allowed_docs: BTreeSet<(String, String)>,
     pub allowed_fields: BTreeMap<(String, String), BTreeSet<String>>,
+    bound_docs: BTreeMap<(String, String), DocumentBinding>,
 }
 
 impl VisibilitySet {
@@ -53,29 +54,38 @@ impl VisibilitySet {
         Self {
             allowed_docs: pairs.into_iter().collect(),
             allowed_fields: BTreeMap::new(),
+            bound_docs: BTreeMap::new(),
         }
     }
 
     pub fn allow_doc(&mut self, object_type: impl Into<String>, object_id: impl Into<String>) {
-        self.allowed_docs
-            .insert((object_type.into(), object_id.into()));
+        let key = (object_type.into(), object_id.into());
+        self.bound_docs.remove(&key);
+        self.allowed_docs.insert(key);
     }
 
     pub fn revoke_doc(&mut self, object_type: &str, object_id: &str) {
         let key = (object_type.to_owned(), object_id.to_owned());
         self.allowed_docs.remove(&key);
         self.allowed_fields.remove(&key);
+        self.bound_docs.remove(&key);
     }
 
     pub fn bind_projection(
         &mut self,
         key: (String, String),
+        location: (usize, u32),
+        version: u64,
         indexed: &StoredDocFields,
         values: &BTreeMap<String, norn_ir::RuntimeValue>,
         restricted: &BTreeSet<String>,
     ) {
         self.allowed_docs.remove(&key);
         self.allowed_fields.remove(&key);
+        self.bound_docs.remove(&key);
+        if indexed.doc_id != location.1 {
+            return;
+        }
         let mut permitted = BTreeSet::new();
         let mut evidence = Vec::new();
         for (fields, text) in [
@@ -100,6 +110,14 @@ impl VisibilitySet {
         if !restricted.is_empty() {
             self.allowed_fields.insert(key.clone(), permitted);
         }
+        self.bound_docs.insert(
+            key.clone(),
+            DocumentBinding {
+                segment_idx: location.0,
+                doc_id: location.1,
+                version,
+            },
+        );
         self.allowed_docs.insert(key);
     }
 
@@ -122,6 +140,11 @@ impl VisibilitySet {
     #[must_use]
     pub fn permits_key(&self, key: &(String, String)) -> bool {
         self.allowed_docs.contains(key)
+    }
+
+    #[must_use]
+    pub(crate) fn bound_document(&self, key: &(String, String)) -> Option<DocumentBinding> {
+        self.bound_docs.get(key).copied()
     }
 
     #[must_use]

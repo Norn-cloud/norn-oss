@@ -14,39 +14,48 @@ use self::flow_core::{
 };
 use vstd::prelude::*;
 
-verus! {
-    pub(crate) open spec fn bit_set(mask: u64, bit: u64) -> bool {
-        bit < 64u64 && ((mask & (1u64 << bit)) != 0u64)
-    }
+mod semantics {
+    use super::covers_path;
+    use vstd::prelude::*;
 
+    verus! {
+        pub(crate) open spec fn bit_set(mask: u64, bit: u64) -> bool {
+            bit < 64u64 && ((mask & (1u64 << bit)) != 0u64)
+        }
+
+        pub(crate) open spec fn path_bit_covered(
+            paths: Seq<&str>,
+            grants: u64,
+            bit: u64,
+        ) -> bool {
+            bit < 64u64
+                && (bit as int) < paths.len()
+                && exists |parent: int| 0 <= parent < 64
+                    && parent < paths.len()
+                    && bit_set(grants, parent as u64)
+                    && #[trigger] covers_path(paths[parent]@, paths[bit as int]@)
+        }
+
+        pub(crate) open spec fn catalogue_bits_covered(
+            paths: Seq<&str>,
+            required: u64,
+            grants: u64,
+        ) -> bool {
+            forall |bit: u64| bit < 64u64 && #[trigger] bit_set(required, bit)
+                ==> path_bit_covered(paths, grants, bit)
+        }
+    }
+}
+
+pub(crate) use semantics::{bit_set, catalogue_bits_covered, path_bit_covered};
+
+verus! {
     pub(crate) closed spec fn catalogue_len(paths: Seq<&str>) -> int {
         if paths.len() <= 64 {
             paths.len() as int
         } else {
             64
         }
-    }
-
-    pub(crate) open spec fn path_bit_covered(
-        paths: Seq<&str>,
-        grants: u64,
-        bit: u64,
-    ) -> bool {
-        bit < 64u64
-            && (bit as int) < paths.len()
-            && exists |parent: int| 0 <= parent < 64
-                && parent < paths.len()
-                && bit_set(grants, parent as u64)
-                && #[trigger] covers_path(paths[parent]@, paths[bit as int]@)
-    }
-
-    pub(crate) open spec fn catalogue_bits_covered(
-        paths: Seq<&str>,
-        required: u64,
-        grants: u64,
-    ) -> bool {
-        forall |bit: u64| bit < 64u64 && #[trigger] bit_set(required, bit)
-            ==> path_bit_covered(paths, grants, bit)
     }
 
     #[verifier::verify]

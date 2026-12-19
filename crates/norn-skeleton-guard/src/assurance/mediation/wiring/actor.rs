@@ -60,18 +60,51 @@ fn binds_exact_document_location(file: &syn::File) -> bool {
             visibility.revoke_doc(&candidate.0, &candidate.1);
             return;
         }
-        visibility.bind_projection(candidate, indexed, values, &self.restricted);
+        visibility.bind_projection(
+            candidate,
+            self.location,
+            self.version,
+            indexed,
+            values,
+            &self.restricted,
+        );
     }",
     )
 }
 
+fn has_private_bound_docs(file: &syn::File) -> bool {
+    file.items.iter().any(|item| {
+        let syn::Item::Struct(record) = item else {
+            return false;
+        };
+        if record.ident != "VisibilitySet" {
+            return false;
+        }
+        let syn::Fields::Named(fields) = &record.fields else {
+            return false;
+        };
+        fields.named.iter().any(|field| {
+            field
+                .ident
+                .as_ref()
+                .is_some_and(|name| name == "bound_docs")
+                && matches!(field.vis, syn::Visibility::Inherited)
+        })
+    })
+}
+
 fn binds_fields(file: &syn::File) -> bool {
-    exact(
-        file,
-        "bind_projection",
-        "{
+    has_private_bound_docs(file)
+        && exact(
+            file,
+            "bind_projection",
+            "{
         self.allowed_docs.remove(&key);
         self.allowed_fields.remove(&key);
+        self.bound_docs.remove(&key);
+        if indexed.doc_id != location.1 {
+            return;
+        }
         let mut permitted = BTreeSet::new();
         let mut evidence = Vec::new();
         for (fields, text) in [(&indexed.text_fields, true), (&indexed.filter_fields, false),] {
@@ -91,9 +124,43 @@ fn binds_fields(file: &syn::File) -> bool {
             return;
         }
         if !restricted.is_empty() { self.allowed_fields.insert(key.clone(), permitted); }
+        self.bound_docs.insert(
+            key.clone(),
+            DocumentBinding {
+                segment_idx: location.0,
+                doc_id: location.1,
+                version,
+            },
+        );
         self.allowed_docs.insert(key);
     }",
-    )
+        )
+        && exact(
+            file,
+            "revoke_doc",
+            "{
+        let key = (object_type.to_owned(), object_id.to_owned());
+        self.allowed_docs.remove(&key);
+        self.allowed_fields.remove(&key);
+        self.bound_docs.remove(&key);
+    }",
+        )
+        && exact(
+            file,
+            "allow_doc",
+            "{
+        let key = (object_type.into(), object_id.into());
+        self.bound_docs.remove(&key);
+        self.allowed_docs.insert(key);
+    }",
+        )
+        && exact(
+            file,
+            "bound_document",
+            "{
+        self.bound_docs.get(key).copied()
+    }",
+        )
 }
 
 fn is_query_vector_rejection(stmt: &syn::Stmt) -> bool {
@@ -239,7 +306,7 @@ mod tests {
                 ("chain(row.masked.keys())", "chain(std::iter::empty())"),
                 ("query.mode != SearchMode::Trigram", "false"),
                 ("restricted.contains(predicate.field())", "false"),
-                ("&self.restricted)", "&BTreeSet::new())"),
+                ("&self.restricted,", "&BTreeSet::new(),"),
             ],
         );
     }
@@ -265,6 +332,27 @@ mod tests {
                     "self.allowed_fields.insert(key.clone(), permitted)",
                     "self.allowed_fields.remove(&key)",
                 ),
+                (
+                    "bound_docs: BTreeMap<(String, String), DocumentBinding>,",
+                    "pub bound_docs: BTreeMap<(String, String), DocumentBinding>,",
+                ),
+                (
+                    "self.bound_docs.remove(&key);\n        if indexed.doc_id != location.1",
+                    "if indexed.doc_id != location.1",
+                ),
+                ("if indexed.doc_id != location.1 {", "if false {"),
+                ("segment_idx: location.0,", "segment_idx: 0,"),
+                ("doc_id: location.1,", "doc_id: 0,"),
+                ("version,\n            },", "version: 0,\n            },"),
+                ("self.bound_docs.get(key).copied()", "None"),
+                (
+                    "self.allowed_fields.remove(&key);\n        self.bound_docs.remove(&key);\n    }",
+                    "self.allowed_fields.remove(&key);\n    }",
+                ),
+                (
+                    "self.bound_docs.remove(&key);\n        self.allowed_docs.insert(key);",
+                    "self.allowed_docs.insert(key);",
+                ),
             ],
         );
     }
@@ -281,6 +369,8 @@ mod tests {
                     "docs.get(&(0, self.location.1))",
                 ),
                 ("indexed.doc_id != self.location.1", "false"),
+                ("self.location,", "(0, self.location.1),"),
+                ("self.version,", "0,"),
             ],
         );
     }

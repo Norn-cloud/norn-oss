@@ -22,6 +22,15 @@ pub(crate) enum FieldDecision {
     RejectDocument,
 }
 
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct DocumentBinding {
+    pub(crate) segment_idx: usize,
+    pub(crate) doc_id: u32,
+    pub(crate) version: u64,
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) closed spec fn field_decision(restricted: bool, matches_current: bool) -> FieldDecision {
@@ -274,6 +283,51 @@ verus! {
             assert(without_row.drop_first() =~= before.drop_first() + after);
         }
     }
+
+    pub(crate) closed spec fn exact_binding(
+        expected: DocumentBinding,
+        actual: DocumentBinding,
+    ) -> bool {
+        expected.segment_idx == actual.segment_idx
+            && expected.doc_id == actual.doc_id
+            && expected.version == actual.version
+    }
+
+    pub(crate) closed spec fn binding_matches(
+        expected: Option<DocumentBinding>,
+        actual: DocumentBinding,
+    ) -> bool {
+        match expected {
+            Some(bound) => exact_binding(bound, actual),
+            None => true,
+        }
+    }
+
+    pub(crate) closed spec fn permitted_binding(
+        access: Access,
+        predicate_visible: bool,
+        fieldwise: bool,
+        expected: Option<DocumentBinding>,
+        actual: DocumentBinding,
+    ) -> bool {
+        permitted(access, predicate_visible, fieldwise) && binding_matches(expected, actual)
+    }
+
+    #[verifier::verify]
+    proof fn mismatched_binding_is_rejected(
+        access: Access,
+        predicate_visible: bool,
+        fieldwise: bool,
+        bound: DocumentBinding,
+        actual: DocumentBinding,
+    )
+        requires
+            bound.segment_idx != actual.segment_idx
+                || bound.doc_id != actual.doc_id
+                || bound.version != actual.version,
+        ensures
+            !permitted_binding(access, predicate_visible, fieldwise, Some(bound), actual),
+    {}
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -342,4 +396,58 @@ pub(crate) const fn include_document(
         Access::Limited => fieldwise,
         Access::Full => true,
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == binding_matches(expected, actual),
+    r == match expected {
+        Some(bound) => bound.segment_idx == actual.segment_idx
+            && bound.doc_id == actual.doc_id
+            && bound.version == actual.version,
+        None => true,
+    },
+))]
+pub(crate) const fn matches_document_binding(
+    expected: Option<DocumentBinding>,
+    actual: DocumentBinding,
+) -> bool {
+    match expected {
+        Some(bound) => {
+            bound.segment_idx == actual.segment_idx
+                && bound.doc_id == actual.doc_id
+                && bound.version == actual.version
+        }
+        None => true,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == permitted_binding(access, predicate_visible, fieldwise, expected, actual),
+    r == (predicate_visible && access != Access::Denied && (access != Access::Limited || fieldwise)
+        && match expected {
+            Some(bound) => bound.segment_idx == actual.segment_idx
+                && bound.doc_id == actual.doc_id
+                && bound.version == actual.version,
+            None => true,
+        }),
+    r ==> predicate_visible && access != Access::Denied,
+    r && access == Access::Limited ==> fieldwise,
+    expected matches Some(bound) ==> (
+        r ==> (
+            bound.segment_idx == actual.segment_idx
+                && bound.doc_id == actual.doc_id
+                && bound.version == actual.version
+        )
+    ),
+    expected is None ==> (r == permitted(access, predicate_visible, fieldwise)),
+))]
+pub(crate) const fn include_bound_document(
+    access: Access,
+    predicate_visible: bool,
+    fieldwise: bool,
+    expected: Option<DocumentBinding>,
+    actual: DocumentBinding,
+) -> bool {
+    include_document(access, predicate_visible, fieldwise)
+        && matches_document_binding(expected, actual)
 }

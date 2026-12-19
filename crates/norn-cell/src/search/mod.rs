@@ -1,4 +1,5 @@
 pub mod manifest;
+mod revision_core;
 pub mod scoring;
 pub mod segment;
 #[cfg(feature = "native")]
@@ -9,6 +10,7 @@ pub mod types;
 mod visibility_core;
 
 pub use manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
+pub use revision_core::{LiveDocRef, selects_live_revision};
 pub use scoring::{
     AuthorizedCorpus, AuthorizedDoc, BM25_B, BM25_K1, Bm25Outcome, Bm25WandPlanner,
     PostingBlockRef, RRF_K, TrigramOutcome, VectorOutcome, bm25_block_upper_bound, bm25_idf,

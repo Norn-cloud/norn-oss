@@ -14,7 +14,7 @@ use self::bits::{
 use vstd::prelude::*;
 
 verus! {
-    pub(crate) open spec fn bit_prefix_len(paths: Seq<&str>) -> int {
+    pub(crate) closed spec fn bit_prefix_len(paths: Seq<&str>) -> int {
         if paths.len() <= 64 {
             paths.len() as int
         } else {
@@ -22,11 +22,11 @@ verus! {
         }
     }
 
-    pub(crate) open spec fn bit_prefix<'a>(paths: Seq<&'a str>) -> Seq<&'a str> {
+    pub(crate) closed spec fn bit_prefix<'a>(paths: Seq<&'a str>) -> Seq<&'a str> {
         paths.subrange(0, bit_prefix_len(paths))
     }
 
-    pub(crate) open spec fn bytes_equal_prefix(
+    pub(crate) closed spec fn bytes_equal_prefix(
         left: Seq<u8>,
         right: Seq<u8>,
         len: int,
@@ -34,7 +34,7 @@ verus! {
         forall |i: int| 0 <= i < len ==> #[trigger] left[i] == right[i]
     }
 
-    pub(crate) open spec fn bytes_lt(left: Seq<u8>, right: Seq<u8>) -> bool {
+    pub(crate) closed spec fn bytes_lt(left: Seq<u8>, right: Seq<u8>) -> bool {
         (left.len() < right.len() && bytes_equal_prefix(left, right, left.len() as int))
             || exists |k: int| 0 <= k < left.len()
                 && k < right.len()
@@ -42,20 +42,20 @@ verus! {
                 && #[trigger] left[k] < right[k]
     }
 
-    pub(crate) open spec fn path_lt(left: Seq<char>, right: Seq<char>) -> bool {
+    pub(crate) closed spec fn path_lt(left: Seq<char>, right: Seq<char>) -> bool {
         bytes_lt(vstd::utf8::encode_utf8(left), vstd::utf8::encode_utf8(right))
     }
 
-    pub(crate) open spec fn catalogue_ordered(paths: Seq<&str>) -> bool {
+    pub(crate) closed spec fn catalogue_ordered(paths: Seq<&str>) -> bool {
         forall |i: int, j: int| 0 <= i < j && j < paths.len()
             ==> #[trigger] path_lt(paths[i]@, paths[j]@)
     }
 
-    pub(crate) open spec fn is_overflow_entry(paths: Seq<&str>, path: Seq<char>) -> bool {
+    pub(crate) closed spec fn is_overflow_entry(paths: Seq<&str>, path: Seq<char>) -> bool {
         exists |idx: int| 64 <= idx < paths.len() && #[trigger] paths[idx]@ == path
     }
 
-    pub(crate) open spec fn valid_encoded_label(
+    pub(crate) closed spec fn valid_encoded_label(
         paths: Seq<&str>,
         label_bits: u64,
         overflow: Seq<&str>,
@@ -66,7 +66,7 @@ verus! {
                 ==> is_overflow_entry(paths, #[trigger] overflow[k]@))
     }
 
-    pub(crate) open spec fn bit_path_present(
+    pub(crate) closed spec fn bit_path_present(
         paths: Seq<&str>,
         label_bits: u64,
         path: Seq<char>,
@@ -77,14 +77,14 @@ verus! {
             && paths[bit as int]@ == path
     }
 
-    pub(crate) open spec fn overflow_path_present(
+    pub(crate) closed spec fn overflow_path_present(
         overflow: Seq<&str>,
         path: Seq<char>,
     ) -> bool {
         exists |k: int| 0 <= k < overflow.len() && #[trigger] overflow[k]@ == path
     }
 
-    pub(crate) open spec fn encoded_label_has_path(
+    pub(crate) closed spec fn encoded_label_has_path(
         paths: Seq<&str>,
         label_bits: u64,
         overflow: Seq<&str>,
@@ -93,7 +93,7 @@ verus! {
         bit_path_present(paths, label_bits, path) || overflow_path_present(overflow, path)
     }
 
-    pub(crate) open spec fn covered_by_bit_grants(
+    pub(crate) closed spec fn covered_by_bit_grants(
         paths: Seq<&str>,
         grant_bits: u64,
         child: Seq<char>,
@@ -104,7 +104,7 @@ verus! {
             && #[trigger] covers_path(paths[parent]@, child)
     }
 
-    pub(crate) open spec fn covered_by_overflow_grants(
+    pub(crate) closed spec fn covered_by_overflow_grants(
         grant_overflow: Seq<&str>,
         child: Seq<char>,
     ) -> bool {
@@ -112,7 +112,7 @@ verus! {
             && #[trigger] covers_path(grant_overflow[k]@, child)
     }
 
-    pub(crate) open spec fn covered_by_encoded_grants(
+    pub(crate) closed spec fn covered_by_encoded_grants(
         paths: Seq<&str>,
         grant_bits: u64,
         grant_overflow: Seq<&str>,
@@ -122,7 +122,7 @@ verus! {
             || covered_by_overflow_grants(grant_overflow, child)
     }
 
-    pub(crate) open spec fn path_granted_by_label(
+    pub(crate) closed spec fn path_granted_by_label(
         paths: Seq<&str>,
         grant_bits: u64,
         grant_overflow: Seq<&str>,
@@ -133,7 +133,7 @@ verus! {
                 && #[trigger] covers_path(grant, child)
     }
 
-    pub(crate) open spec fn overflow_children_covered(
+    pub(crate) closed spec fn overflow_children_covered(
         paths: Seq<&str>,
         from_overflow: Seq<&str>,
         to_bits: u64,
@@ -148,7 +148,7 @@ verus! {
             )
     }
 
-    pub(crate) open spec fn split_catalogue_flows(
+    pub(crate) closed spec fn split_catalogue_flows(
         paths: Seq<&str>,
         from_bits: u64,
         from_overflow: Seq<&str>,
@@ -159,7 +159,7 @@ verus! {
             && overflow_children_covered(paths, from_overflow, to_bits, to_overflow)
     }
 
-    pub(crate) open spec fn all_encoded_paths_covered(
+    pub(crate) closed spec fn all_encoded_paths_covered(
         paths: Seq<&str>,
         from_bits: u64,
         from_overflow: Seq<&str>,

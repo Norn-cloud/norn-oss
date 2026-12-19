@@ -30,10 +30,16 @@ impl Bodies {
         let tokens: Vec<_> = stream.into_iter().collect();
         let mut tail = tokens.as_slice();
         while let Some((first, rest)) = tail.split_first() {
-            if matches!(tail, [TokenTree::Ident(mode), TokenTree::Ident(function), TokenTree::Ident(_), ..]
-                if mode == "proof" && function == "fn")
+            if let [
+                TokenTree::Ident(mode),
+                TokenTree::Ident(function),
+                TokenTree::Ident(_),
+                signature @ ..,
+            ] = tail
+                && mode == "proof"
+                && function == "fn"
             {
-                tail = rest;
+                tail = signature;
                 while let Some((token, after)) = tail.split_first() {
                     tail = after;
                     if let TokenTree::Group(group) = token
@@ -43,7 +49,9 @@ impl Bodies {
                         self.erase(group.span());
                         break;
                     }
-                    if matches!(token, TokenTree::Punct(p) if p.as_char() == ';') {
+                    if matches!(token, TokenTree::Punct(p) if p.as_char() == ';')
+                        || matches!(token, TokenTree::Ident(name) if name == "fn")
+                    {
                         break;
                     }
                 }
@@ -135,7 +143,11 @@ mod tests {
                 proof fn bounded(x: u8)
                     ensures valid(x) == if x < CAP { true } else { false },
                 { assert(true); }
-                spec fn enough(x: u8) -> bool { x > 0 }
+                pub(crate) open spec fn enough(x: u8) -> bool { x > 0 }
+                proof fn second(x: u8) ensures x == x, { assert(x == x); }
+                pub struct Record { field: u8 }
+                proof fn third(x: u8) ensures x == x, { assert(x <= x); }
+                pub open spec fn last(x: u8) -> bool { x < 42 }
             }
             #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == valid(x),))]
             pub fn check(x: u8) -> bool { x < CAP }
@@ -148,6 +160,8 @@ mod tests {
                 "pub fn check(x: u8) -> bool { CAP > x }",
             ),
             ("x > 0", "x   >  0"),
+            ("assert(x == x);", ""),
+            ("assert(x <= x);", "assert(true);"),
         ] {
             let edit = src.replace(old, new);
             assert_ne!(src, edit);
@@ -156,6 +170,8 @@ mod tests {
         for (old, new) in [
             ("x < CAP", "true"),
             ("x > 0", "true"),
+            ("field: u8", "field: u16"),
+            ("x < 42", "true"),
             ("check(x: u8)", "check(x: u16)"),
             ("pub fn check", "fn check"),
             ("count: u8", "count: u16"),

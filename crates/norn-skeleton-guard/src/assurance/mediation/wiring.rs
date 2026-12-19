@@ -14,6 +14,7 @@ mod frontier;
 mod quantity;
 mod ranks;
 mod read;
+mod replay;
 mod search;
 mod storage;
 
@@ -150,7 +151,8 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
     read::check(root, findings)?;
     ranks::check(root, findings)?;
     frontier::check(root, findings)?;
-    capacity::check(root, findings)
+    capacity::check(root, findings)?;
+    replay::check(root, findings)
 }
 
 #[cfg(test)]

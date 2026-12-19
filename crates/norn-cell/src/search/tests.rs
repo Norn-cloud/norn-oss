@@ -20,9 +20,9 @@ use super::scoring::{
     score_bm25_exhaustive, term_bucket,
 };
 use super::segment::{
-    BlockKind, DocMetaBlock, EncodedSegment, PostingBlock, PostingBlockSummary, PostingDirBlock,
-    SegmentBuildConfig, SegmentBuilder, StoredDocFields, doc_meta_label, posting_dir_label,
-    posting_label,
+    BlockKind, DocMetaBlock, DocMetaEntry, EncodedSegment, PostingBlock, PostingBlockSummary,
+    PostingDirBlock, SegmentBuildConfig, SegmentBuilder, StoredDocFields, doc_meta_label,
+    posting_dir_label, posting_label,
 };
 use super::store::{DisaggregatedSearchStore, DisposableSearchCache, LoadedManifest};
 use super::types::{
@@ -488,9 +488,9 @@ fn governed_projection_rebinds_fields_and_rejects_stale_visible_values() {
         .collect::<BTreeMap<_, _>>();
     let mut visibility = VisibilitySet::empty();
     let restricted = BTreeSet::from(["secret".into()]);
-    visibility.bind_projection(key.clone(), &indexed, &values, &BTreeSet::new());
+    visibility.bind_projection(key.clone(), (0, 7), 1, &indexed, &values, &BTreeSet::new());
     assert!(visibility.permits_field("Report", "partial", "secret"));
-    visibility.bind_projection(key.clone(), &indexed, &values, &restricted);
+    visibility.bind_projection(key.clone(), (0, 7), 1, &indexed, &values, &restricted);
     assert!(visibility.permits_field("Report", "partial", "title"));
     assert!(!visibility.permits_field("Report", "partial", "secret"));
     assert!(visibility.permits_field("Report", "partial", "status"));
@@ -499,19 +499,124 @@ fn governed_projection_rebinds_fields_and_rejects_stale_visible_values() {
         "status".into(),
         norn_ir::RuntimeValue::String("closed".into()),
     );
-    visibility.bind_projection(key.clone(), &indexed, &values, &restricted);
+    visibility.bind_projection(key.clone(), (0, 7), 1, &indexed, &values, &restricted);
     assert!(!visibility.permits_doc("Report", "partial"));
     assert!(!visibility.allowed_fields.contains_key(&key));
     values.insert(
         "status".into(),
         norn_ir::RuntimeValue::String("open".into()),
     );
-    visibility.bind_projection(key.clone(), &indexed, &values, &restricted);
+    visibility.bind_projection(key.clone(), (0, 7), 1, &indexed, &values, &restricted);
     assert!(visibility.permits_doc("Report", "partial"));
-    values.remove("title");
-    visibility.bind_projection(key.clone(), &indexed, &values, &restricted);
+    visibility.bind_projection(key.clone(), (0, 8), 1, &indexed, &values, &restricted);
     assert!(!visibility.permits_doc("Report", "partial"));
     assert!(!visibility.allowed_fields.contains_key(&key));
+    visibility.bind_projection(key.clone(), (0, 7), 1, &indexed, &values, &restricted);
+    assert!(visibility.permits_doc("Report", "partial"));
+    values.remove("title");
+    visibility.bind_projection(key.clone(), (0, 7), 1, &indexed, &values, &restricted);
+    assert!(!visibility.permits_doc("Report", "partial"));
+    assert!(!visibility.allowed_fields.contains_key(&key));
+}
+
+#[test]
+fn governed_binding_enforces_exact_version_location_and_raw_semantics() {
+    let key = ("Report".to_owned(), "doc-1".to_owned());
+    let meta = |doc_id, version, commit_seq, doc_len| DocMetaBlock {
+        docs: vec![DocMetaEntry {
+            doc_id,
+            object_type: "Report".to_owned(),
+            object_id: "doc-1".to_owned(),
+            version,
+            commit_seq,
+            doc_len,
+        }],
+    };
+    let (seg0, seg1) = (meta(2, 1, 10, 4), meta(5, 2, 20, 6));
+    let bm25_query = SearchQuery {
+        mode: SearchMode::Bm25Wand,
+        text: Some("public".to_owned()),
+        vector: None,
+        substring: None,
+        filters: Vec::new(),
+        top_k: 5,
+        include_snippets: false,
+    };
+    let trigram_query = SearchQuery {
+        mode: SearchMode::Trigram,
+        text: None,
+        substring: Some("public".to_owned()),
+        ..bm25_query.clone()
+    };
+    let stored_for = |doc_id| StoredDocFields {
+        doc_id,
+        text_fields: BTreeMap::from([
+            ("title".to_owned(), "public summary".to_owned()),
+            ("secret".to_owned(), "hidden".to_owned()),
+        ]),
+        filter_fields: BTreeMap::from([("status".to_owned(), "open".to_owned())]),
+    };
+    let base = stored_for(5);
+    let values: BTreeMap<_, _> = base
+        .text_fields
+        .into_iter()
+        .chain(base.filter_fields)
+        .map(|(name, value)| (name, norn_ir::RuntimeValue::String(value)))
+        .collect();
+    let restricted = BTreeSet::from(["secret".to_owned()]);
+    let filters = [BTreeMap::new(), BTreeMap::new()];
+    let tombstones = BTreeMap::new();
+    let resolve = |metas: &[&DocMetaBlock], vis: &VisibilitySet, query: &SearchQuery| {
+        AuthorizedCorpus::resolve(metas, &filters, &tombstones, vis, query)
+    };
+
+    let mut exact = VisibilitySet::empty();
+    exact.bind_projection(key.clone(), (1, 5), 2, &stored_for(5), &values, &restricted);
+    let exact_corpus = resolve(&[&seg0, &seg1], &exact, &trigram_query);
+    let selected = exact_corpus.by_location.get(&(1, 5)).expect("exact bound");
+    assert_eq!(
+        (
+            selected.version,
+            selected.doc_len,
+            exact_corpus.by_location.len()
+        ),
+        (2, 0, 1)
+    );
+    assert!(resolve(&[&seg0, &seg1], &exact, &bm25_query).is_empty());
+
+    for (location, version, metas) in [
+        ((1, 5), 3, [&seg0, &seg1]),
+        ((0, 5), 2, [&seg0, &seg1]),
+        ((1, 6), 2, [&seg0, &seg1]),
+        ((0, 2), 1, [&seg0, &seg1]),
+        ((1, 2), 1, [&seg1, &seg0]),
+    ] {
+        let mut mismatched = VisibilitySet::empty();
+        mismatched.bind_projection(
+            key.clone(),
+            location,
+            version,
+            &stored_for(location.1),
+            &values,
+            &BTreeSet::new(),
+        );
+        assert!(mismatched.permits_doc("Report", "doc-1"));
+        assert!(resolve(&metas, &mismatched, &bm25_query).is_empty());
+    }
+
+    let raw = VisibilitySet::from_pairs([key]);
+    let raw_latest = resolve(&[&seg0, &seg1], &raw, &bm25_query);
+    let raw_doc = raw_latest.by_location.get(&(1, 5)).expect("raw latest");
+    assert_eq!((raw_doc.version, raw_doc.doc_len), (2, 6));
+    let raw_older = resolve(&[&seg0], &raw, &bm25_query);
+    assert_eq!(
+        raw_older
+            .by_location
+            .get(&(0, 2))
+            .expect("raw older")
+            .version,
+        1
+    );
 }
 
 #[test]

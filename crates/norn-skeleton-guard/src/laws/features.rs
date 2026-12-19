@@ -93,8 +93,11 @@ pub(crate) fn item_starts_after(tokens: &[TokenTree]) -> bool {
     {
         tail = rest;
     }
-    if let [TokenTree::Ident(modifier), rest @ ..] = tail
-        && (modifier == "broadcast" || modifier == "closed")
+    while let [TokenTree::Ident(modifier), rest @ ..] = tail
+        && matches!(
+            modifier.to_string().as_str(),
+            "broadcast" | "closed" | "open" | "uninterp" | "opaque"
+        )
     {
         tail = rest;
     }
@@ -177,7 +180,9 @@ pub(crate) fn theorem_statement(
             let mut remaining = tail.get(3..)?;
             loop {
                 let (next, rest) = remaining.split_first()?;
-                if matches!(next, TokenTree::Punct(p) if p.as_char() == ';') {
+                if matches!(next, TokenTree::Punct(p) if p.as_char() == ';')
+                    || identifier(Some(next), "fn")
+                {
                     return None;
                 }
                 if matches!(next, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace)

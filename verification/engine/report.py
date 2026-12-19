@@ -411,6 +411,28 @@ def check_controls(controls, units):
             <= disclosure["executable_contracts"].keys()
             and "public_rows_are_exactly_the_permitted_history" in disclosure["theorem_statements"],
             "unbound disclosure transition or history theorem")
+    projection = units["crates/norn-api/src/privacy/projection_core.rs"]
+    require({"project_field", "project_fields", "select_strongest", "apply_mask", "reveal_permitted"}
+            <= projection["executable_contracts"].keys()
+            and {"select_strongest_exact_iff", "raw_release_exact_iff", "withheld_exact_iff",
+                 "revealable_exact_iff", "adding_markings_never_weakens_protection",
+                 "projected_fields_are_exactly_the_permitted_release",
+                 "secret_value_independent_when_non_value_masked"}
+            <= projection["theorem_statements"].keys(), "missing field masking or release theorem")
+    replay = units["crates/norn-kernel/src/action_commit/v2_replay_core.rs"]
+    require({"claim_delta_bound", "same_call_identity", "decide_v2_replay"}
+            <= replay["executable_contracts"].keys()
+            and {"unbound_delta_always_refuses", "fresh_iff_bound_and_empty_slot",
+                 "replayed_binds_same_delta_and_identity", "different_identity_refuses_replay"}
+            <= replay["theorem_statements"].keys(), "unbound V2 replay decision")
+    revisions = units["crates/norn-cell/src/search/revision_core.rs"]
+    visibility = units["crates/norn-cell/src/search/visibility_core.rs"]
+    require("selects_live_revision" in revisions["executable_contracts"]
+            and {"latest_live_is_maximum", "scan_order_and_duplicate_entries_are_inert"}
+            <= revisions["theorem_statements"].keys()
+            and {"matches_document_binding", "include_bound_document"} <= visibility["executable_contracts"].keys()
+            and "mismatched_binding_is_rejected" in visibility["theorem_statements"],
+            "unbound search revision or authorization")
     graph = units["crates/norn-checker/src/feature_reachability/rank_core.rs"]
     require({"build_rank_targets", "validate_rank_targets", "validate_targets"} <= graph["executable_contracts"].keys()
             and "accepted_ranks_are_exact_shortest_distances" in graph["theorem_statements"],

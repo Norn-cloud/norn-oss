@@ -1,5 +1,6 @@
 pub(crate) mod cell_disclosure;
 pub mod disclosure;
+pub(crate) mod projection_core;
 pub(crate) mod read_binding;
 pub(crate) mod row_visibility;
 
@@ -163,20 +164,45 @@ pub struct Projected {
     pub withheld: Vec<String>,
 }
 
-pub(crate) fn strongest(catalog: &MarkingCatalog, markings: &[String]) -> Option<MaskPolicy> {
-    let mut chosen: Option<MaskPolicy> = None;
-    for id in markings {
-        let mask = &catalog.get(id)?.mask;
-        let stronger = match (&chosen, mask) {
-            (None, _) => true,
-            (Some(MaskPolicy::LastN { count: old }), MaskPolicy::LastN { count }) => count < old,
-            (Some(current), candidate) => candidate.strength() > current.strength(),
-        };
-        if stronger {
-            chosen = Some(mask.clone());
-        }
+const fn mask_kind(policy: &MaskPolicy, index: usize) -> projection_core::MaskKind {
+    match policy {
+        MaskPolicy::LastN { count } => projection_core::MaskKind::LastN(*count),
+        MaskPolicy::Pseudonym { .. } => projection_core::MaskKind::Pseudonym(index),
+        MaskPolicy::Redacted {} => projection_core::MaskKind::Redacted,
+        MaskPolicy::Null {} => projection_core::MaskKind::Null,
+        MaskPolicy::Refuse {} => projection_core::MaskKind::Refuse,
     }
-    chosen
+}
+
+const fn mask_mode(mode: projection_core::MaskMode) -> NornMaskMode {
+    match mode {
+        projection_core::MaskMode::Pseudonym => NornMaskMode::Pseudonym,
+        projection_core::MaskMode::Redacted => NornMaskMode::Redacted,
+        projection_core::MaskMode::Null => NornMaskMode::Null,
+        projection_core::MaskMode::LastN => NornMaskMode::LastN,
+        projection_core::MaskMode::Refuse => NornMaskMode::Refuse,
+    }
+}
+
+fn resolve_markings<'a>(
+    catalog: &'a MarkingCatalog,
+    markings: &[String],
+    reveal_check: impl Fn(&str) -> bool,
+) -> (
+    Vec<Option<&'a MaskPolicy>>,
+    Vec<projection_core::MarkingEvidence>,
+) {
+    let mut resolved = Vec::with_capacity(markings.len());
+    let mut entries = Vec::with_capacity(markings.len());
+    for (index, id) in markings.iter().enumerate() {
+        let policy = catalog.get(id).map(|marking| &marking.mask);
+        resolved.push(policy);
+        entries.push(projection_core::MarkingEvidence {
+            policy: policy.map(|mask| mask_kind(mask, index)),
+            reveal_granted: reveal_check(id),
+        });
+    }
+    (resolved, entries)
 }
 
 fn text_of(value: &RuntimeValue) -> String {
@@ -190,56 +216,19 @@ fn text_of(value: &RuntimeValue) -> String {
     )
 }
 
-pub(crate) fn apply(
-    mask: &MaskPolicy,
-    key: Option<&PseudonymKey>,
-    value: &mut RuntimeValue,
-) -> NornMaskMode {
-    if matches!(value, RuntimeValue::Null) {
-        return match mask {
-            MaskPolicy::Pseudonym { .. } => NornMaskMode::Pseudonym,
-            MaskPolicy::Redacted {} => NornMaskMode::Redacted,
-            MaskPolicy::Null {} => NornMaskMode::Null,
-            MaskPolicy::LastN { .. } => NornMaskMode::LastN,
-            MaskPolicy::Refuse {} => NornMaskMode::Refuse,
-        };
-    }
-    match mask {
-        MaskPolicy::Pseudonym { subject } => {
-            if let Some(key) = key {
-                *value = RuntimeValue::String(key.pseudonym(subject, value));
-                NornMaskMode::Pseudonym
-            } else {
-                *value = RuntimeValue::String(REDACTED_TEXT.to_owned());
-                NornMaskMode::Redacted
-            }
-        }
-        MaskPolicy::Redacted {} => {
-            *value = RuntimeValue::String(REDACTED_TEXT.to_owned());
-            NornMaskMode::Redacted
-        }
-        MaskPolicy::Null {} => {
-            *value = RuntimeValue::Null;
-            NornMaskMode::Null
-        }
-        MaskPolicy::LastN { count } => {
-            let text = text_of(value);
-            let chars: Vec<char> = text.chars().collect();
-            let keep = usize::try_from(*count).unwrap_or(usize::MAX);
-            let tail: String = if chars.len() > keep {
-                chars
-                    .get(chars.len().saturating_sub(keep)..)
-                    .unwrap_or_default()
-                    .iter()
-                    .collect()
-            } else {
-                String::new()
-            };
-            *value = RuntimeValue::String(format!("{REDACTED_TEXT}{tail}"));
-            NornMaskMode::LastN
-        }
-        MaskPolicy::Refuse {} => NornMaskMode::Refuse,
-    }
+fn mask_last_n(value: &RuntimeValue, count: u32) -> String {
+    let text = text_of(value);
+    let chars: Vec<char> = text.chars().collect();
+    let keep = usize::try_from(count).unwrap_or(usize::MAX);
+    let start = projection_core::last_n_tail_start(chars.len(), keep);
+    let tail: String = chars.get(start..).unwrap_or_default().iter().collect();
+    format!("{REDACTED_TEXT}{tail}")
+}
+
+struct FieldContext<'a> {
+    property: String,
+    ids: Vec<String>,
+    resolved: Vec<Option<&'a MaskPolicy>>,
 }
 
 fn project<E: SqlEngine>(
@@ -249,27 +238,90 @@ fn project<E: SqlEngine>(
     markings: &BTreeMap<String, Vec<String>>,
     row: &mut ObjectRecord,
 ) -> Projected {
-    let mut projected = Projected::default();
-    for (property, ids) in markings.iter().filter(|(_, ids)| !ids.is_empty()) {
-        let Some(value) = row.values.get_mut(property) else {
-            continue;
-        };
-        let mask = strongest(catalog, ids);
-        let revealable = mask.is_some() && ids.iter().all(|id| host.reveals(actor, id));
-        let mask = mask.unwrap_or(MaskPolicy::Refuse {});
-        let mode = apply(&mask, host.pseudonym_key(), value);
-        if mode == NornMaskMode::Refuse {
-            row.values.remove(property);
-            projected.withheld.push(property.clone());
-        }
-        projected.masked.insert(
-            property.clone(),
-            NornMaskedProperty {
-                mode,
-                markings: ids.clone(),
-                revealable,
+    if markings.values().all(Vec::is_empty) {
+        return Projected::default();
+    }
+    let raw_values = std::mem::take(&mut row.values);
+    let mut pending = Vec::with_capacity(raw_values.len());
+    for (property, value) in raw_values {
+        let ids = markings.get(&property).cloned().unwrap_or_default();
+        let (resolved, entries) = resolve_markings(catalog, &ids, |id| host.reveals(actor, id));
+        let value_is_null = matches!(value, RuntimeValue::Null);
+        pending.push(projection_core::PendingField {
+            key: FieldContext {
+                property,
+                ids,
+                resolved,
             },
-        );
+            value: Some(value),
+            value_is_null,
+            markings: entries,
+        });
+    }
+    let key = host.pseudonym_key();
+    let projected_fields = projection_core::project_fields(pending, key.is_some());
+    let mut projected = Projected::default();
+    for field in projected_fields {
+        let FieldContext {
+            property,
+            ids,
+            resolved,
+        } = field.key;
+        match field.projection {
+            projection_core::FieldProjection::Absent => {}
+            projection_core::FieldProjection::Unmarked(value) => {
+                row.values.insert(property, value);
+            }
+            projection_core::FieldProjection::Masked {
+                mode,
+                value,
+                revealable,
+                withheld,
+            } => {
+                match value {
+                    projection_core::MaskedValue::Removed => {}
+                    projection_core::MaskedValue::KeepNull | projection_core::MaskedValue::Null => {
+                        row.values.insert(property.clone(), RuntimeValue::Null);
+                    }
+                    projection_core::MaskedValue::Redacted => {
+                        row.values.insert(
+                            property.clone(),
+                            RuntimeValue::String(REDACTED_TEXT.to_owned()),
+                        );
+                    }
+                    projection_core::MaskedValue::Pseudonym {
+                        subject_index,
+                        input,
+                    } => {
+                        let masked_value =
+                            match (key, resolved.get(subject_index).copied().flatten()) {
+                                (Some(key), Some(MaskPolicy::Pseudonym { subject })) => {
+                                    RuntimeValue::String(key.pseudonym(subject, &input))
+                                }
+                                _ => RuntimeValue::String(REDACTED_TEXT.to_owned()),
+                            };
+                        row.values.insert(property.clone(), masked_value);
+                    }
+                    projection_core::MaskedValue::LastN { count, input } => {
+                        row.values.insert(
+                            property.clone(),
+                            RuntimeValue::String(mask_last_n(&input, count)),
+                        );
+                    }
+                }
+                if withheld {
+                    projected.withheld.push(property.clone());
+                }
+                projected.masked.insert(
+                    property,
+                    NornMaskedProperty {
+                        mode: mask_mode(mode),
+                        markings: ids,
+                        revealable,
+                    },
+                );
+            }
+        }
     }
     projected
 }
@@ -395,9 +447,9 @@ pub fn reveal<E: SqlEngine>(
         .get(&request.property)
         .cloned()
         .ok_or_else(crate::object_routes::not_found)?;
-    if strongest(&catalog, &ids).is_none()
-        || !ids.iter().all(|marking| host.reveals(&actor, marking))
-    {
+    let (_resolved, entries) =
+        resolve_markings(&catalog, &ids, |marking| host.reveals(&actor, marking));
+    if !projection_core::reveal_permitted(&entries) {
         return Err(reveal_denied());
     }
     let receipt = record_reveal(host, &actor, &row, (&request.property, ids), &purpose, key)?;

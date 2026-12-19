@@ -8,12 +8,17 @@ mod visibility_core;
 use grid::read_binding::ReadCapability;
 use grid::row_visibility::Disclosure;
 use grid::{PublicIdentity, RowBinding, current, exact_grid_observations};
-use visibility_core::{Access, include_document};
+use visibility_core::{Access, DocumentBinding, include_bound_document};
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct SearchRow<'a> {
     binding: RowBinding<'a>,
+    authorized_segment: usize,
+    authorized_document: u32,
+    candidate_type: &'a str,
+    candidate_id: &'a str,
+    candidate: DocumentBinding,
     slot_count: usize,
     slots: Vec<(i64, bool)>,
     row_population: bool,
@@ -33,6 +38,11 @@ verus! {
             && row.row_values && grid::request_bound_spec(row.binding, row.binding.values_binding, ReadCapability::Values)
             && row.source_population && row.source_values
             && grid::occurrence_permitted_spec(row.binding) && !grid::held_by_review(row.binding)
+            && row.candidate_type@ == row.binding.requested.object_type@
+            && row.candidate_id@ == row.binding.requested.id@
+            && row.candidate.version as int == row.binding.requested.version as int
+            && row.candidate.segment_idx == row.authorized_segment
+            && row.candidate.doc_id == row.authorized_document
             && visibility_core::search_fields_valid(row.field_evidence@)
             && row.predicate_visible && (!row.restricted || row.fieldwise_mode)
     }
@@ -50,8 +60,16 @@ verus! {
             Some(Disclosure::Projected(_, _, _)) => if row.restricted { Access::Limited } else { Access::Full },
             _ => Access::Denied,
         };
-        visibility_core::projected_fields_valid(&row.field_evidence)
-            && include_document(access, row.predicate_visible, row.fieldwise_mode)
+        row.binding.requested.version >= 0
+            && row.candidate_type == row.binding.requested.object_type
+            && row.candidate_id == row.binding.requested.id
+            && visibility_core::projected_fields_valid(&row.field_evidence)
+            && include_bound_document(access, row.predicate_visible, row.fieldwise_mode,
+                Some(DocumentBinding {
+                    segment_idx: row.authorized_segment,
+                    doc_id: row.authorized_document,
+                    version: row.binding.requested.version as u64,
+                }), row.candidate)
     }
 
     spec fn selected<'a>(rows: Seq<SearchRow<'a>>) -> Seq<PublicIdentity<'a>>

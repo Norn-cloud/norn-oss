@@ -193,7 +193,14 @@ impl SearchDisclosure {
             visibility.revoke_doc(&candidate.0, &candidate.1);
             return;
         }
-        visibility.bind_projection(candidate, indexed, values, &self.restricted);
+        visibility.bind_projection(
+            candidate,
+            self.location,
+            self.version,
+            indexed,
+            values,
+            &self.restricted,
+        );
     }
 }
 
@@ -301,8 +308,10 @@ async fn read_projection(
 #[cfg(test)]
 mod tests {
     use super::{
-        BTreeMap, BTreeSet, NornQueriedRecord, SearchDisclosure, StoredDocFields, VisibilitySet,
+        BTreeMap, BTreeSet, NornQueriedRecord, SearchDisclosure, SearchMode, SearchQuery,
+        StoredDocFields, VisibilitySet,
     };
+    use norn_cell::search::{AuthorizedCorpus, DocMetaBlock, DocMetaEntry};
 
     #[test]
     fn search_projection_requires_the_same_revision_segment_and_document() {
@@ -314,6 +323,30 @@ mod tests {
                 filter_fields: BTreeMap::new(),
             },
         )]);
+        let query = SearchQuery {
+            mode: SearchMode::Bm25Wand,
+            text: Some("alpha".to_owned()),
+            vector: None,
+            substring: None,
+            filters: Vec::new(),
+            top_k: 5,
+            include_snippets: false,
+        };
+        let empty = DocMetaBlock { docs: Vec::new() };
+        let meta = |doc_id, version, commit_seq| DocMetaBlock {
+            docs: vec![DocMetaEntry {
+                doc_id,
+                object_type: "Invoice".to_owned(),
+                object_id: "inv-1".to_owned(),
+                version,
+                commit_seq,
+                doc_len: 1,
+            }],
+        };
+        let exact = meta(7, 3, 10);
+        let changed_version = meta(7, 4, 11);
+        let swapped_doc_id = meta(8, 3, 10);
+        let filters = [BTreeMap::new(), BTreeMap::new(), BTreeMap::new()];
         for (version, location, permitted) in [
             (3, (2, 7), true),
             (2, (2, 7), false),
@@ -347,6 +380,33 @@ mod tests {
                 permitted
             );
             assert!(visibility.allowed_fields.is_empty());
+            let corpus = AuthorizedCorpus::resolve(
+                &[&empty, &empty, &exact],
+                &filters,
+                &BTreeMap::new(),
+                &visibility,
+                &query,
+            );
+            assert_eq!(corpus.by_location.contains_key(&(2, 7)), permitted);
+            if permitted {
+                for mismatched in [
+                    [&empty, &empty, &changed_version],
+                    [&empty, &exact, &empty],
+                    [&empty, &empty, &swapped_doc_id],
+                    [&empty, &changed_version, &exact],
+                ] {
+                    assert!(
+                        AuthorizedCorpus::resolve(
+                            &mismatched,
+                            &filters,
+                            &BTreeMap::new(),
+                            &visibility,
+                            &query,
+                        )
+                        .is_empty()
+                    );
+                }
+            }
         }
     }
 }
