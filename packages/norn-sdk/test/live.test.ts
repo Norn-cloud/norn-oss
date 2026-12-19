@@ -146,7 +146,7 @@ test("a joining listener receives the refreshed snapshot after the server rechec
 })
 
 test("lost authorization and disconnect discard cached snapshots before any new subscription", async () => {
-  const { client, sockets, flush } = harness()
+  const { client, sockets, flush, timers } = harness()
   const path = "/v1/objects/sample.Note/n"
   const observed: string[] = []
   const stop = client.subscribe(path, snapshot => observed.push(snapshot.digest), { onStale: () => observed.push("stale") })
@@ -158,10 +158,21 @@ test("lost authorization and disconnect discard cached snapshots before any new 
   assert.equal(client.snapshot(path), undefined)
   const other = client.subscribe(path, () => assert.fail("stale snapshot"))
   other()
-  socket.snapshot("s1", "two", {})
-  socket.emit("close", { code: 1006 })
+  socket.snapshot("s1", "late", {})
+  socket.snapshot("s2", "not-subscribed", {})
+  assert.deepEqual(observed, ["one", "stale"])
   assert.equal(client.snapshot(path), undefined)
-  assert.deepEqual(observed, ["one", "two", "stale"])
+  socket.emit("close", { code: 1006 })
+  timers[0]!()
+  await flush()
+  const reconnected = sockets[1]!
+  reconnected.emit("open")
+  assert.deepEqual(reconnected.sent, [{ type: "subscribe", id: "s2", path }])
+  socket.snapshot("s1", "still-late", {})
+  assert.equal(client.snapshot(path), undefined)
+  reconnected.snapshot("s2", "two", {})
+  assert.equal(client.snapshot(path)?.digest, "two")
+  assert.deepEqual(observed, ["one", "stale", "two"])
   stop()
 })
 
@@ -176,7 +187,11 @@ test("stream readers cannot drain queued private data after refusal or cancellat
   socket.refused("s1", "live.denied", "access changed")
   const item = await stream.next()
   assert(!item.done && item.value.kind === "refused")
-  socket.snapshot("s1", "restored", { title: "new" })
+  socket.snapshot("s1", "late", { title: "private after refusal" })
+  socket.refused("s1", "live.denied", "late refusal")
+  assert.equal(client.snapshot(path), undefined)
+  const pending = stream.next()
   await stream.return?.()
+  assert.equal((await pending).done, true)
   assert.equal((await stream.next()).done, true)
 })

@@ -113,7 +113,6 @@ export class LiveClient {
     if (!entry) {
       entry = { id: `s${++this.#next}`, path, subscribers: new Set(), last: undefined, refused: undefined }
       this.#entries.set(path, entry)
-      this.#byId.set(entry.id, entry)
     }
     const subscriber: Subscriber = { ...options, listener }
     entry.subscribers.add(subscriber)
@@ -124,9 +123,7 @@ export class LiveClient {
       const previous = entry.id
       const cached = entry.last !== undefined
       entry.last = undefined
-      this.#byId.delete(previous)
-      entry.id = `s${++this.#next}`
-      this.#byId.set(entry.id, entry)
+      this.#rotateSubscription(entry)
       this.#send({ type: "unsubscribe", id: previous })
       this.#sendSubscribe(entry)
       if (cached) {
@@ -141,8 +138,7 @@ export class LiveClient {
       held.subscribers.delete(subscriber)
       if (held.subscribers.size > 0) return
       this.#entries.delete(held.path)
-      this.#byId.delete(held.id)
-      if (held.refused?.code !== "live.not_subscribable") this.#send({ type: "unsubscribe", id: held.id })
+      if (this.#byId.delete(held.id)) this.#send({ type: "unsubscribe", id: held.id })
       if (this.#entries.size === 0) this.close()
     }
   }
@@ -158,6 +154,7 @@ export class LiveClient {
     }
     const socket = this.#socket
     this.#socket = null
+    this.#byId.clear()
     socket?.close(1000, "done")
     this.#forgetSnapshots()
     this.#setState("idle")
@@ -186,6 +183,11 @@ export class LiveClient {
     if (this.#socket?.readyState === OPEN) this.#socket.send(JSON.stringify(message))
   }
 
+  #rotateSubscription(entry: Entry) {
+    this.#byId.delete(entry.id)
+    entry.id = `s${++this.#next}`
+  }
+
   #sendSubscribe(entry: Entry) {
     if (entry.refused?.code === "live.not_subscribable") return
     const wire = JSON.stringify({ type: "subscribe", id: entry.id, path: entry.path } satisfies LiveClientMessage)
@@ -194,7 +196,7 @@ export class LiveClient {
       entry.refused = refusal
       const subscribers = [...entry.subscribers]
       queueMicrotask(() => {
-        if (this.#byId.get(entry.id) !== entry) return
+        if (this.#entries.get(entry.path) !== entry || entry.refused !== refusal) return
         for (const subscriber of subscribers) {
           if (entry.subscribers.has(subscriber)) subscriber.onRefused?.(refusal)
         }
@@ -202,7 +204,10 @@ export class LiveClient {
       })
       return
     }
-    if (this.#socket?.readyState === OPEN) this.#socket.send(wire)
+    if (this.#socket?.readyState === OPEN) {
+      this.#byId.set(entry.id, entry)
+      this.#socket.send(wire)
+    }
   }
 
   #ensure() {
@@ -256,9 +261,14 @@ export class LiveClient {
         if (id !== null && !entry) return
         const refusal: LiveRefusal = { code: message.code, message: message.message }
         if (entry) {
+          const stale = entry.last !== undefined
           entry.last = undefined
           entry.refused = refusal
-          for (const subscriber of entry.subscribers) subscriber.onRefused?.(refusal)
+          this.#rotateSubscription(entry)
+          for (const subscriber of [...entry.subscribers]) {
+            if (stale && entry.subscribers.has(subscriber)) subscriber.onStale?.()
+            if (entry.subscribers.has(subscriber)) subscriber.onRefused?.(refusal)
+          }
         }
         this.#options.onRefused?.({ ...refusal, id, path: entry?.path ?? null })
         return
@@ -286,6 +296,7 @@ export class LiveClient {
   }
 
   #lost(code: number) {
+    this.#byId.clear()
     this.#forgetSnapshots()
     if (this.#entries.size === 0) return this.#setState("idle")
     if (code === 4401) {
