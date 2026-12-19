@@ -1,5 +1,34 @@
 use super::{Contracts, Manifest, links};
 
+#[test]
+fn longest_owner_prefix_is_the_only_owner_for_a_file() -> Result<(), String> {
+    let manifest = Manifest::parse(
+        r#"
+version = 1
+[owners]
+"crates/norn-cell/src" = "durable"
+"crates/norn-cell/src/search" = "derived"
+[links."durable->derived"]
+provides = ["strict-serializability"]
+consumed_by = ["authorized-snapshot"]
+handoff = "A scoped handoff."
+"#,
+    )?;
+    assert_eq!(
+        manifest
+            .owner_prefix("crates/norn-cell/src/search/index.rs")
+            .map(String::as_str),
+        Some("crates/norn-cell/src/search")
+    );
+    assert_eq!(
+        manifest
+            .owner("crates/norn-cell/src/search/index.rs")
+            .map(String::as_str),
+        Some("derived")
+    );
+    Ok(())
+}
+
 const DEFINITIONS: &str = include_str!("../../../../../verification/engine/interfaces.toml");
 const SPEC: &str = include_str!("../../../../../verification/engine/contracts.toml");
 

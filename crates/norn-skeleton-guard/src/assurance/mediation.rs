@@ -17,6 +17,7 @@ struct Caller<'a> {
     guard: &'a str,
     site: usize,
     function: &'a str,
+    context: Vec<String>,
     active: bool,
     linked: bool,
 }
@@ -26,12 +27,67 @@ impl<'ast> Visit<'ast> for Caller<'_> {
     production_node!(visit_item, Item);
     production_node!(visit_expr, Expr);
 
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        if item.content.is_some() {
+            self.context.push(name(&item.ident));
+            visit::visit_item_mod(self, item);
+            self.context.pop();
+        }
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        let owner = if let syn::Type::Path(path) = item.self_ty.as_ref() {
+            path.path.segments.last().map_or_default(|s| name(&s.ident))
+        } else {
+            String::new()
+        };
+        let owner = match &item.trait_ {
+            Some((_, path, _)) => format!(
+                "{owner}@{}",
+                path.segments
+                    .iter()
+                    .map(|s| name(&s.ident))
+                    .collect::<Vec<_>>()
+                    .join("::")
+            ),
+            None => owner,
+        };
+        self.context.push(owner);
+        visit::visit_item_impl(self, item);
+        self.context.pop();
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        self.context.push(name(&item.ident));
+        visit::visit_item_trait(self, item);
+        self.context.pop();
+    }
+
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
         self.check_block(&f.sig, &f.block);
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
         self.check_block(&f.sig, &f.block);
+    }
+
+    fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+        if let Some(block) = &f.default {
+            let span = block.brace_token.span;
+            let identity = self
+                .context
+                .iter()
+                .cloned()
+                .chain([name(&f.sig.ident)])
+                .collect::<Vec<_>>()
+                .join("::");
+            let active = identity == self.function
+                && (span.open().start().line..=span.close().end().line).contains(&self.site);
+            let outer = std::mem::replace(&mut self.active, active);
+            self.visit_block(block);
+            self.active = outer;
+        }
+        visit::visit_trait_item_fn(self, f);
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
@@ -53,7 +109,14 @@ impl<'ast> Visit<'ast> for Caller<'_> {
 impl Caller<'_> {
     fn check_block(&mut self, sig: &syn::Signature, block: &syn::Block) {
         let span = block.brace_token.span;
-        let active = name(&sig.ident) == self.function
+        let identity = self
+            .context
+            .iter()
+            .cloned()
+            .chain([name(&sig.ident)])
+            .collect::<Vec<_>>()
+            .join("::");
+        let active = identity == self.function
             && (span.open().start().line..=span.close().end().line).contains(&self.site);
         let outer = std::mem::replace(&mut self.active, active);
         self.visit_block(block);
@@ -117,15 +180,31 @@ fn linked(
     if matches.next().is_some() || !contracted(&syntax(root, &unit)?, guard) {
         return Ok(false);
     }
+    let source = syntax(root, path)?;
+    Ok(site_calls_guard(
+        &source,
+        &binding.guard,
+        function,
+        effect.line,
+    ))
+}
+
+pub(super) fn site_calls_guard(
+    source: &syn::File,
+    guard: &str,
+    function: &str,
+    site: usize,
+) -> bool {
     let mut caller = Caller {
         function,
-        guard: &binding.guard,
-        site: effect.line,
+        context: Vec::new(),
+        guard,
+        site,
         active: false,
         linked: false,
     };
-    caller.visit_file(&syntax(root, path)?);
-    Ok(caller.linked)
+    caller.visit_file(source);
+    caller.linked
 }
 
 pub(super) fn check(

@@ -164,7 +164,7 @@ impl<'ast> Visit<'ast> for AllowedFields {
 fn direct_continue(block: &syn::Block) -> bool {
     matches!(
         block.stmts.as_slice(),
-        [syn::Stmt::Expr(syn::Expr::Continue(_), None)]
+        [syn::Stmt::Expr(syn::Expr::Continue(_), _)]
     )
 }
 
@@ -406,12 +406,22 @@ fn method_on(expr: &syn::Expr, method: &str, receiver: &str) -> bool {
 }
 
 fn matches_current_field(check: &syn::ExprMethodCall) -> bool {
-    if check.method != "is_some_and" {
+    let lookup = matches!(check.receiver.as_ref(), syn::Expr::MethodCall(get)
+        if get.method == "get"
+            && is_ident(get.receiver.as_ref(), "values")
+            && get.args.len() == 1
+            && get.args.first().is_some_and(|arg| is_ident(arg, "key")));
+    if check.method != "is_some_and" || !lookup {
         return false;
     }
     let Some(syn::Expr::Closure(closure)) = check.args.first() else {
         return false;
     };
+    let pair = closure.inputs.len() == 1
+        && matches!(closure.inputs.first(), Some(syn::Pat::Ident(current)) if current.ident == "current");
+    if !pair {
+        return false;
+    }
     let syn::Expr::Binary(equal) = closure.body.as_ref() else {
         return false;
     };
@@ -464,6 +474,16 @@ fn current_version_equality(expr: &syn::Expr) -> bool {
             .is_some_and(|arg| field_path(arg, "live", "version"))
 }
 
+fn iterates_field(expr: &syn::Expr, field: &str) -> bool {
+    matches!(expr, syn::Expr::MethodCall(iter)
+        if iter.method == "iter" && last_name_is_field(iter.receiver.as_ref(), field))
+}
+
+fn reference_to_field(expr: &syn::Expr, field: &str) -> bool {
+    matches!(expr, syn::Expr::Reference(reference)
+        if last_name_is_field(reference.expr.as_ref(), field))
+}
+
 fn field_values_match(expr: &syn::Expr) -> bool {
     let syn::Expr::MethodCall(all) = expr else {
         return false;
@@ -474,12 +494,26 @@ fn field_values_match(expr: &syn::Expr) -> bool {
     let syn::Expr::MethodCall(chain) = all.receiver.as_ref() else {
         return false;
     };
-    if chain.method != "chain" || !last_name_is_field(chain.receiver.as_ref(), "text_fields") {
+    if chain.method != "chain"
+        || !iterates_field(chain.receiver.as_ref(), "text_fields")
+        || !chain
+            .args
+            .first()
+            .is_some_and(|arg| reference_to_field(arg, "filter_fields"))
+    {
         return false;
     }
     let Some(syn::Expr::Closure(each)) = all.args.first() else {
         return false;
     };
+    let pair = each.inputs.len() == 1
+        && matches!(each.inputs.first(), Some(syn::Pat::Tuple(tuple))
+            if tuple.elems.len() == 2
+                && matches!(tuple.elems.first(), Some(syn::Pat::Ident(key)) if key.ident == "key")
+                && matches!(tuple.elems.iter().nth(1), Some(syn::Pat::Ident(value)) if value.ident == "value"));
+    if !pair {
+        return false;
+    }
     let mut current_values = CurrentFieldComparison { found: false };
     current_values.visit_expr(each.body.as_ref());
     current_values.found
@@ -724,7 +758,7 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 mod tests {
     use super::{
         AuthorizationMatch, CorpusFilterLoop, CorpusResolution, CurrentSnapshotGrant,
-        LatestAuthorizedGrant, LatestVisibilityCalls, Visit,
+        LatestAuthorizedGrant, LatestVisibilityCalls, ReturnedCall, Visit, body,
     };
 
     fn parsed(source: &str) -> syn::File {
@@ -739,10 +773,40 @@ mod tests {
     }
 
     #[test]
+    fn persisted_evidence_must_flow_to_the_admission_return() {
+        let admitted = parsed(
+            "fn f() { return Ok(crate::marking_evidence::legacy_sparse_allowed(seq, cutoff, now, slots)); }",
+        );
+        let mut returned = ReturnedCall {
+            wanted: "legacy_sparse_allowed",
+            found: false,
+        };
+        if let Some(body) = body(&admitted, "f") {
+            returned.visit_block(body);
+        }
+        assert!(returned.found);
+        let discarded = parsed(
+            "fn f() { let _ = crate::marking_evidence::legacy_sparse_allowed(seq, cutoff, now, slots); return Ok(true); }",
+        );
+        let mut returned = ReturnedCall {
+            wanted: "legacy_sparse_allowed",
+            found: false,
+        };
+        if let Some(body) = body(&discarded, "f") {
+            returned.visit_block(body);
+        }
+        assert!(!returned.found);
+    }
+
+    #[test]
     fn visibility_decision_must_reject_before_continue() {
-        assert!(rejected(
-            "fn f() { for entry in &meta.docs { if !include_document(access, predicate_visible, query.mode == SearchMode::Trigram) { continue; } let candidate = entry; latest.insert(key, candidate); } }"
-        ));
+        let source = include_str!("../../../../../crates/norn-cell/src/search/scoring.rs");
+        let file = parsed(source);
+        let mut visitor = CorpusFilterLoop { found: false };
+        if let Some(resolve) = body(&file, "resolve_latest_authorized") {
+            visitor.visit_block(resolve);
+        }
+        assert!(visitor.found);
         assert!(!rejected(
             "fn f() { for entry in &meta.docs { if !include_document(access, predicate_visible, query.mode == SearchMode::Trigram) { save(); } let candidate = entry; latest.insert(key, candidate); } }"
         ));
@@ -759,11 +823,12 @@ mod tests {
 
     #[test]
     fn row_disclosure_handles_each_decision() {
-        let file = parsed(
-            "fn f() { rows.into_iter().filter_map(|row| { match decide(grant(a, b), evidence, held) { Presentation::Omit => None, Presentation::CountQuarantine => Some(row), Presentation::Withhold => Some(row), Presentation::Project => Some(row) } }); }",
-        );
+        let source = include_str!("../../../../../crates/norn-api/src/object_routes.rs");
+        let file = parsed(source);
         let mut visitor = AuthorizationMatch { found: false };
-        visitor.visit_file(&file);
+        if let Some(disclosures) = body(&file, "held_marked_disclosed") {
+            visitor.visit_block(disclosures);
+        }
         assert!(visitor.found);
         let file = parsed(
             "fn f() { rows.into_iter().filter_map(|row| { match decide(grant(a, b), evidence, held) { Presentation::Project => Some(row) } }); }",
@@ -781,11 +846,12 @@ mod tests {
 
     #[test]
     fn actor_grant_must_follow_current_row_and_index_agreement() {
-        let valid = parsed(
-            "fn f() { if row.version == Some(live.version) && fields.text_fields.iter().chain(&fields.filter_fields).all(|(key,value)| values.get(key).is_some_and(|current| current.as_str() == Some(value.as_str()))) { visibility.allow_doc(ty,id); } }",
-        );
+        let source = include_str!("../../../../../crates/norn-cell-rivet/src/search_actor.rs");
+        let file = parsed(source);
         let mut visitor = CurrentSnapshotGrant { found: false };
-        visitor.visit_file(&valid);
+        if let Some(governed) = body(&file, "governed_query") {
+            visitor.visit_block(governed);
+        }
         assert!(visitor.found);
         let stale = parsed(
             "fn f() { if row.version == Some(live.version) || fields.text_fields.iter().chain(&fields.filter_fields).all(|(key,value)| true) { visibility.allow_doc(ty,id); } }",
@@ -797,29 +863,36 @@ mod tests {
 
     #[test]
     fn actor_grant_is_inside_the_current_latest_row_gate() {
-        let source = "fn f() { for ((ty,id),live) in latest { let Some(row) = read_object(ty,id) else { continue; }; let Some(values) = row.values else { continue; }; if row.version == Some(live.version) && fields.text_fields.iter().chain(&fields.filter_fields).all(|(key,value)| values.get(key).is_some_and(|current| current.as_str() == Some(value.as_str()))) { visibility.allow_doc(ty,id); } } }";
+        let source = include_str!("../../../../../crates/norn-cell-rivet/src/search_actor.rs");
         let valid = parsed(source);
         let mut grant = LatestAuthorizedGrant { found: false };
         let mut calls = LatestVisibilityCalls { count: 0 };
-        grant.visit_file(&valid);
-        calls.visit_file(&valid);
+        if let Some(governed) = body(&valid, "governed_query") {
+            grant.visit_block(governed);
+            calls.visit_block(governed);
+        }
         assert!(grant.found);
         assert_eq!(calls.count, 1);
-        let disjunction = parsed(&source.replace(
+        let mutation = "fn f() { for ((ty,id),live) in latest { let Some(row) = read_object(ty,id) else { continue; }; let Some(values) = row.values else { continue; }; if row.version == Some(live.version) && fields.text_fields.iter().chain(&fields.filter_fields).all(|(key,value)| values.get(key).is_some_and(|current| current.as_str() == Some(value.as_str()))) { visibility.allow_doc(ty,id); } } }";
+        let disjunction = parsed(&mutation.replace(
             "row.version == Some(live.version) &&",
             "row.version == Some(live.version) ||",
         ));
         let mut grant = LatestAuthorizedGrant { found: false };
-        grant.visit_file(&disjunction);
+        if let Some(function) = body(&disjunction, "f") {
+            grant.visit_block(function);
+        }
         assert!(!grant.found);
-        let duplicate = parsed(&source.replace(
+        let duplicate = parsed(&mutation.replace(
             "visibility.allow_doc(ty,id);",
             "visibility.allow_doc(ty,id); visibility.allow_doc(ty,id);",
         ));
         let mut grant = LatestAuthorizedGrant { found: false };
         let mut calls = LatestVisibilityCalls { count: 0 };
-        grant.visit_file(&duplicate);
-        calls.visit_file(&duplicate);
+        if let Some(function) = body(&duplicate, "f") {
+            grant.visit_block(function);
+            calls.visit_block(function);
+        }
         assert!(!grant.found);
         assert_eq!(calls.count, 2);
     }

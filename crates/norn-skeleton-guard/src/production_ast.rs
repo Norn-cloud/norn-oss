@@ -344,6 +344,10 @@ impl<'a> ModuleGraph<'a> {
         }
     }
 
+    pub(crate) fn summary(&self, path: &Path) -> Option<&'a crate::ci::cache::FileScanSummary> {
+        self.summaries.get(path)
+    }
+
     pub(crate) fn file(&self, path: &Path) -> Option<&'a crate::ci::cache::FileScanSummary> {
         self.summaries.get(path).filter(|s| s.facts.production)
     }

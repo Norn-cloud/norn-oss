@@ -49,6 +49,10 @@ const GOALS: [(&str, &str, &str); 5] = [
 struct Law {
     theorem: String,
     domain: String,
+    #[serde(default)]
+    promise: String,
+    #[serde(default)]
+    counterexample: String,
     requires: BTreeSet<String>,
 }
 
@@ -61,9 +65,9 @@ pub(super) struct Policy {
 }
 
 impl Policy {
-    fn parse(raw: &str, audit: &str) -> Result<Self, String> {
+    fn parse(raw: &str, audit: &str, page: &str) -> Result<Self, String> {
         let policy: Self = serde_json::from_str(raw).map_err(|e| format!("{POLICY}: {e}"))?;
-        if policy.format != "norn/proof-policy@1"
+        if policy.format != "norn/proof-policy@2"
             || policy.minimum != "unbounded-composition"
             || policy.laws.len() != GOALS.len()
         {
@@ -81,6 +85,8 @@ impl Policy {
             let axioms = format!("#print axioms Norn.Assurance.{theorem}");
             if law.theorem != theorem
                 || law.domain.trim().is_empty()
+                || law.promise.trim().is_empty()
+                || law.counterexample.trim().is_empty()
                 || law.requires.is_empty()
                 || !audit.lines().any(|line| line == ty)
                 || !audit.lines().any(|line| line == axioms)
@@ -96,17 +102,15 @@ impl Policy {
                 "{POLICY}: journey obligations and required laws disagree"
             ));
         }
+        if !review_rows(page, &policy) {
+            return Err(format!("{PAGE}: promise rows differ from {POLICY}"));
+        }
         Ok(policy)
     }
 
     pub(super) fn load(root: &Path) -> Result<Self, String> {
         let page = read(&root.join(PAGE))?;
-        if !review_rows(&page) {
-            return Err(format!(
-                "{PAGE}: expected one promise and counterexample per law"
-            ));
-        }
-        Self::parse(&read(&root.join(POLICY))?, &read(&root.join(AUDIT))?)
+        Self::parse(&read(&root.join(POLICY))?, &read(&root.join(AUDIT))?, &page)
     }
 
     pub(super) fn compare(
@@ -145,10 +149,8 @@ impl Policy {
     }
 }
 
-fn review_rows(page: &str) -> bool {
-    let mut laws: BTreeSet<_> = GOALS.iter().map(|(id, _, _)| *id).collect();
-    let mut promises = BTreeSet::new();
-    let mut faults = BTreeSet::new();
+fn review_rows(page: &str, policy: &Policy) -> bool {
+    let mut rows = BTreeMap::new();
     for row in page.lines().filter(|s| s.starts_with("| `")) {
         let Some(row) = row.strip_prefix("| `").and_then(|r| r.strip_suffix(" |")) else {
             return false;
@@ -156,20 +158,27 @@ fn review_rows(page: &str) -> bool {
         let Some((id, cells)) = row.split_once("` | ") else {
             return false;
         };
-        let Some((promise, fault)) = cells.split_once(" | ") else {
+        let Some((promise, counterexample)) = cells.split_once(" | ") else {
             return false;
         };
-        if !laws.remove(id)
-            || promise.trim().is_empty()
-            || fault.trim().is_empty()
-            || fault.contains('|')
-            || !promises.insert(promise.trim())
-            || !faults.insert(fault.trim())
+        if promise.contains('|')
+            || counterexample.contains('|')
+            || rows
+                .insert(id, (promise.trim(), counterexample.trim()))
+                .is_some()
         {
             return false;
         }
     }
-    laws.is_empty()
+    rows.len() == GOALS.len()
+        && GOALS.iter().all(|(id, _, _)| {
+            let Some(law) = policy.laws.get(*id) else {
+                return false;
+            };
+            rows.get(id).is_some_and(|(promise, counterexample)| {
+                *promise == law.promise && *counterexample == law.counterexample
+            })
+        })
 }
 
 fn same_words(before: &str, after: &str) -> bool {
@@ -189,42 +198,62 @@ pub(super) fn inputs(root: &Path) -> Result<BTreeMap<&'static str, String>, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{Policy, review_rows, same_words};
+    use super::{Policy, same_words};
 
     #[test]
     fn each_promise_needs_its_own_law_and_counterexample() {
         let page = include_str!("../../../../verification/engine/PROMISES.md");
-        assert!(review_rows(page));
-        assert!(!review_rows(
-            &page.replace("`progress`", "`information-flow`")
-        ));
-        assert!(!review_rows(&page.replace(
-            "Accept a certificate issued for a different program.",
-            ""
-        )));
-        assert!(!review_rows(
-            &page.replace("`information-flow`", "`irrelevant`")
-        ));
+        let policy = include_str!("../../../norn-checker/src/proof_policy.json");
+        let audit = include_str!("../../../../verification/assurance/Audit.lean");
+        assert!(Policy::parse(policy, audit, page).is_ok());
+        assert!(
+            Policy::parse(
+                policy,
+                audit,
+                &page.replace("`progress`", "`information-flow`")
+            )
+            .is_err()
+        );
+        assert!(
+            Policy::parse(
+                policy,
+                audit,
+                &page.replace(
+                    "Accept a certificate issued for a different program.",
+                    "Accept any certificate."
+                )
+            )
+            .is_err()
+        );
+        assert!(
+            Policy::parse(
+                policy,
+                audit,
+                &page.replace("`information-flow`", "`irrelevant`")
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn unrelated_theorems_and_bounded_domains_do_not_meet_the_policy() {
         let policy = include_str!("../../../norn-checker/src/proof_policy.json");
         let audit = include_str!("../../../../verification/assurance/Audit.lean");
-        assert!(Policy::parse(policy, audit).is_ok());
+        let page = include_str!("../../../../verification/engine/PROMISES.md");
+        assert!(Policy::parse(policy, audit, page).is_ok());
         for mutation in [
             policy.replace("unbounded-composition", "exhaustive-finite"),
             policy.replace("observer_noninterference", "refinement_preserves_history"),
             policy.replace("positive-witness", "forbidden-journey"),
             policy.replace("admission-soundness", "version-increases"),
         ] {
-            assert!(Policy::parse(&mutation, audit).is_err());
+            assert!(Policy::parse(&mutation, audit, page).is_err());
         }
         let weaker = audit.replace(
             "Rules m → m.FeatureCompleteness",
             "False → m.FeatureCompleteness",
         );
-        assert!(Policy::parse(policy, &weaker).is_err());
+        assert!(Policy::parse(policy, &weaker, page).is_err());
         assert!(same_words("One promise", "\nOne   promise  "));
     }
 }

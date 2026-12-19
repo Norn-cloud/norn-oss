@@ -41,7 +41,7 @@ pub(super) struct Layer {
     pub(super) gap: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Mediation {
     pub(super) layer: String,
@@ -85,6 +85,18 @@ fn require(all: &[&str], present: impl Iterator<Item = impl AsRef<str>>) -> Resu
         return Err(bad(&format!("missing required dimensions {missing:?}")));
     }
     Ok(())
+}
+
+pub(super) fn lost_mediations(
+    old: &Contracts,
+    current: &Contracts,
+    mut active: impl FnMut(&str) -> bool,
+) -> Vec<String> {
+    old.mediation
+        .iter()
+        .filter(|(key, previous)| current.mediation.get(*key) != Some(*previous) && active(key))
+        .map(|(key, _)| key.clone())
+        .collect()
 }
 
 impl Contracts {
@@ -263,7 +275,14 @@ impl Contracts {
         let commit = git(root, &["rev-parse", "--verify", "--end-of-options", &rev])?;
         let commit = commit.trim_end();
         if let Some(raw) = base_blob(root, commit, CONTRACTS)? {
-            self.regressions(&Self::parse(&raw)?, findings);
+            let old = Self::parse(&raw)?;
+            self.regressions(&old, findings);
+            for key in lost_mediations(&old, self, |key| effects::active_site(graph, key)) {
+                findings.push(violation(
+                    "assurance-regression",
+                    bad(&format!("removed or reassigned mediation binding {key}")),
+                ));
+            }
         }
         if let Some(raw) = base_blob(root, commit, surfaces::OPENAPI)? {
             let (old, writes) = surfaces::api(&raw)?;

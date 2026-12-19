@@ -144,10 +144,16 @@ impl Manifest {
     }
 
     fn owner(&self, file: &str) -> Option<&String> {
+        self.owner_prefix(file)
+            .and_then(|prefix| self.owners.get(prefix))
+    }
+
+    fn owner_prefix(&self, file: &str) -> Option<&String> {
         Path::new(file)
             .ancestors()
             .filter_map(Path::to_str)
-            .find_map(|prefix| self.owners.get(prefix))
+            .find(|prefix| self.owners.contains_key(*prefix))
+            .and_then(|prefix| self.owners.get_key_value(prefix).map(|(key, _)| key))
     }
 
     fn inputs(&self, root: &Path) -> Result<BTreeMap<String, Names>, String> {
@@ -155,7 +161,8 @@ impl Manifest {
         let mut seen = Names::new();
         for file in list_files(root)? {
             let path = file.path.as_str();
-            let owner = self.owner(path);
+            let prefix = self.owner_prefix(path);
+            let owner = prefix.and_then(|prefix| self.owners.get(prefix));
             if owner.is_none()
                 && source_crate(Path::new(path))
                     .and_then(crate::boundaries::get)
@@ -165,18 +172,14 @@ impl Manifest {
                     "{INTERFACES}: production input lacks a domain {path}"
                 ));
             }
-            if let Some(owner) = owner
+            if let (Some(prefix), Some(owner)) = (prefix, owner)
                 && root.join(path).is_file()
             {
                 by_domain
                     .entry(owner.clone())
                     .or_default()
                     .insert(path.to_owned());
-                for prefix in Path::new(path).ancestors().filter_map(Path::to_str) {
-                    if self.owners.contains_key(prefix) {
-                        seen.insert(prefix.to_owned());
-                    }
-                }
+                seen.insert(prefix.clone());
             }
         }
         if let Some(missing) = self.owners.keys().find(|p| !seen.contains(*p)) {

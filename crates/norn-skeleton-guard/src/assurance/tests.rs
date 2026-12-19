@@ -131,6 +131,84 @@ fn exports_are_bound_to_actual_names_and_targets() -> Result<(), String> {
 }
 
 #[test]
+fn effect_identity_and_module_reachability_survive_adversarial_moves() -> Result<(), String> {
+    let path = Path::new("crates/runtime/src/store.rs");
+    let first = effects(
+        path,
+        &parsed(
+            "impl First { fn save(&self) { db.execute(sql); } } impl Second { fn save(&self) {} }",
+        )?,
+    );
+    let moved = effects(
+        path,
+        &parsed(
+            "impl First { fn save(&self) {} } impl Second { fn save(&self) { db.execute(sql); } }",
+        )?,
+    );
+    assert_eq!(first[0].function, "First::save");
+    assert_eq!(moved[0].function, "Second::save");
+    assert_eq!(effects::new_calls(&first, &moved).len(), 1);
+
+    let trait_source = parsed(
+        r"trait Persist {
+            fn save(&self) { db.execute(sql); crate::guards::allow(); }
+            fn other(&self) { db.execute(other); crate::guards::allow(); }
+        }",
+    )?;
+    let trait_default = effects(path, &trait_source);
+    assert_eq!(trait_default[0].function, "Persist::save");
+    assert!(super::mediation::site_calls_guard(
+        &trait_source,
+        "crate::guards::allow",
+        "Persist::save",
+        trait_default[0].line
+    ));
+    assert!(!super::mediation::site_calls_guard(
+        &trait_source,
+        "crate::guards::allow",
+        "Persist::save",
+        trait_default[1].line
+    ));
+
+    let old = crate::production_ast::ModDecl {
+        candidates: vec!["crates/runtime/src/child.rs".into()],
+        test_only: false,
+        modules: vec!["child".into()],
+    };
+    let new = crate::production_ast::ModDecl {
+        candidates: vec!["crates/runtime/src/child.rs".into()],
+        test_only: false,
+        modules: vec!["child".into()],
+    };
+    let test_only = crate::production_ast::ModDecl {
+        candidates: vec!["crates/runtime/src/fixture.rs".into()],
+        test_only: true,
+        modules: vec!["fixture".into()],
+    };
+    assert!(
+        effects::newly_reachable_paths(&[], &[old])
+            .contains(Path::new("crates/runtime/src/child.rs"))
+    );
+    assert!(effects::newly_reachable_paths(&[new], &[]).is_empty());
+    assert!(effects::newly_reachable_paths(&[], &[test_only]).is_empty());
+    Ok(())
+}
+
+#[test]
+fn removed_mediation_fails_only_while_its_effect_remains() -> Result<(), String> {
+    let old = Contracts::parse(SPEC)?;
+    let mut current = Contracts::parse(SPEC)?;
+    current
+        .mediation
+        .remove("crates/norn-cell/src/store.rs::HostStore::init_schema -> execute");
+    let active = super::contracts::lost_mediations(&old, &current, |_| true);
+    let gone = super::contracts::lost_mediations(&old, &current, |_| false);
+    assert_eq!(active.len(), 1);
+    assert_eq!(gone, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
 fn added_sink_including_aliased_and_repeated_calls_needs_mediation() -> Result<(), String> {
     let path = Path::new("crates/runtime/src/store.rs");
     let base = effects(path, &parsed("fn store() { db.execute(sql); }")?);
