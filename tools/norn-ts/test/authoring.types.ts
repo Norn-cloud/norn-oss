@@ -1,4 +1,4 @@
-import { E, Norn, P, T, type Decimal, type Expr, type LifecycleEndings, type LifecycleOutcome, type ObjectDef } from "../src/v2/index.ts"
+import { E, Norn, P, T, type Decimal, type Expr, type LifecycleEndings, type LifecycleOutcome, type ObjectDef, type WriteShape } from "../src/v2/index.ts"
 
 type Require<T extends true> = T
 const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org"], access: "pay.ops" })
@@ -22,6 +22,14 @@ declare module "../src/v2/index.ts" {
     readonly "pay.Invoice": typeof Invoice
   }
 }
+const Evidence = Norn.object(pay, {
+  name: "Evidence", properties: { source: T.text({ maxBytes: 32 }) },
+  links: { invoice: T.link(Invoice, "optional"), payments: T.link(Payout, "many") },
+})
+const attach = Norn.action(pay, {
+  id: "attach", pins: { invoice: Invoice }, produces: { evidence: Evidence },
+  decide: ctx => ({ write: { evidence: { source: "journal", invoice: ctx.invoice } } }),
+})
 const mismatch = Norn.refusal(pay, { code: "mismatch", status: "precondition" })
 const fill = Norn.action(pay, {
   id: "fill", pins: { invoice: "pay.Invoice" }, ownedRows: { invoice: { lines: "entries" } }, refusal: [mismatch],
@@ -41,6 +49,9 @@ const classified = Norn.match([a - b], [{ when: [P.any()], value: "seen" }])
 const hits = Norn.match([a < b], [{ when: [true], value: "under" }], { hitPolicy: "collect" })
 
 export type AuthoringContract = [
+  Require<typeof attach extends { readonly actionId: "pay.attach" } ? true : false>,
+  Require<"invoice" extends keyof WriteShape<typeof Evidence> ? true : false>,
+  Require<"payments" extends keyof WriteShape<typeof Evidence> ? false : true>,
   Require<typeof over extends Expr<boolean> ? true : false>,
   Require<typeof band extends Expr<"high" | "low"> ? true : false>,
   Require<typeof amount extends Expr<Decimal> ? true : false>,

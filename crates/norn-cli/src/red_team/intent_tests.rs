@@ -255,3 +255,35 @@ fn intent_requires_the_installed_goals_ontology() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn metric_aliases_resolve_once_and_parent_links_do_not_supply_evidence() -> Result<()> {
+    let source=SOURCE
+        .replace("rows: Agg.count()", r#"rows: Agg.max("debit")"#)
+        .replace("export const reliableBooks =", r#"
+export const root = Norn.goal(book, { id: "root", name: "Books", scopeOwner: "finance", priorityTier: "strategic_mission" })
+export const reliableBooks ="#)
+        .replace(r#"id: "reliable_books","#,r#"id: "reliable_books", parent: root,"#)
+        .replace("export const postingBalance =", r#"
+const target = reliableBooks
+const metric = pending
+const claim = balanced
+export const postingBalance ="#)
+        .replace("goal: reliableBooks","goal: target")
+        .replace("view: pending","view: metric")
+        .replace("law: balanced","law: claim");
+    let value = check(&source, true)?;
+    let records = value["obligations"]["intent"]["records"]
+        .as_array()
+        .ok_or("missing records")?;
+    assert_eq!(records.len(), 4);
+    let status = |key: &str| {
+        records
+            .iter()
+            .find(|r| r["values"]["id"] == key)
+            .and_then(|r| r["status"].as_str())
+    };
+    assert_eq!(status("book.root"), Some("missing_constraint_or_objective"));
+    assert_eq!(status("book.reliable_books"), Some("linked"));
+    Ok(())
+}

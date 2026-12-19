@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
-use norn_ir::v2::intent::Intent;
-use norn_ir::v2::ty::CoreType;
+use norn_ir::v2::intent::{Intent, numeric_metric};
 use norn_ir::v2::view::ViewValue;
 use serde::de::DeserializeOwned;
 use tsrs_ast::{Kind, Node};
@@ -43,8 +42,7 @@ impl References {
                 .select
                 .iter()
                 .filter(|col| {
-                    matches!(col.value, ViewValue::Aggregate { .. })
-                        && matches!(col.ty, CoreType::Int(_) | CoreType::Decimal(_))
+                    matches!(col.value, ViewValue::Aggregate { .. }) && numeric_metric(&col.ty)
                 })
                 .map(|col| col.name.clone())
                 .collect();

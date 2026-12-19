@@ -198,10 +198,18 @@ impl Scope {
     }
 
     pub(super) fn symbol(&self, name: &'static str) -> Option<&'static str> {
-        self.linked
-            .get(name)
-            .copied()
-            .or_else(|| self.consts.contains_key(name).then_some(name))
+        let mut key = name;
+        for _ in 0..MAX_CONST_HOPS {
+            if let Some(imported) = self.linked.get(key) {
+                return Some(*imported);
+            }
+            let node = Self::unwrap(*self.consts.get(key)?);
+            if node.kind() != Kind::Identifier {
+                return Some(key);
+            }
+            key = node.text();
+        }
+        None
     }
 
     fn import(&mut self, stmt: P<Node>) -> Result<(), CompileError> {
@@ -306,6 +314,9 @@ impl Scope {
     }
 
     pub(super) fn definition_builder(&self, call: P<Node>) -> Option<Builder> {
+        if call.kind() != Kind::CallExpression {
+            return None;
+        }
         let (namespace, name, _) = self.builder_call(call)?;
         if namespace != Namespace::Norn {
             return None;

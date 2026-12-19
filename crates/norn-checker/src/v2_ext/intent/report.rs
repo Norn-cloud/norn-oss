@@ -83,10 +83,10 @@ impl Graph<'_> {
                 priority_tier,
                 parent,
             } => {
-                let bound = self
-                    .declarations
-                    .values()
-                    .any(|entry| entry.intent.goal() == Some(id.as_str()));
+                let bound = self.declarations.values().any(|entry| {
+                    !matches!(&entry.intent, Intent::Goal { .. })
+                        && entry.intent.goal() == Some(id.as_str())
+                });
                 json!({
                     "objectType":item.object_type(), "values":{
                         "id":id, "name":name, "priority_tier":priority_tier,

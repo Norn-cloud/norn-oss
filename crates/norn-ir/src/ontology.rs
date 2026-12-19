@@ -11,6 +11,8 @@ pub struct OntologyPack {
     pub terms: Vec<Term>,
     pub mappings: Vec<Mapping>,
     pub shapes: Vec<Shape>,
+    #[serde(default)]
+    pub extensions: BTreeMap<String, crate::JsonValue>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,6 +64,7 @@ pub struct Term {
     pub semantic_authority: String,
     pub parent_term_id: Option<String>,
     pub domain_term_id: Option<String>,
+    pub superseded_by: Option<String>,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq, Clone, Copy)]
@@ -80,7 +83,7 @@ pub enum TermKind {
 pub enum Status {
     Active,
     Deprecated,
-    Retired,
+    Superseded,
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,8 +128,8 @@ pub struct Shape {
 pub struct Field {
     pub field_id: String,
     pub value_type: FieldType,
-    pub min_count: u32,
-    pub max_count: u32,
+    pub min_count: crate::WholeNumber,
+    pub max_count: crate::WholeNumber,
     pub target_term_id: Option<String>,
 }
 

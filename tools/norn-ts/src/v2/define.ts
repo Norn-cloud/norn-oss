@@ -172,7 +172,7 @@ type Writable<Props> = {
   readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> | DirectInput | undefined
 }
 type Relinkable<Links> = {
-  readonly [K in keyof Links as Links[K] extends LinkSpec<unknown, "one"> ? K : never]?: Links[K] extends LinkSpec<infer Target>
+  readonly [K in keyof Links as Links[K] extends LinkSpec<unknown, "one" | "optional"> ? K : never]?: Links[K] extends LinkSpec<infer Target>
     ? ObjectView<Target> | Operand<string>
     : never
 }

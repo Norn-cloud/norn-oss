@@ -66,8 +66,8 @@ fn validate(registry: &Registry<'_>, instance: &Instance) -> Checked<()> {
             matched = matched.saturating_add(1);
         }
         let values = values.map_or(&[][..], Vec::as_slice);
-        if !u32::try_from(values.len())
-            .is_ok_and(|n| (field.min_count..=field.max_count).contains(&n))
+        if !u64::try_from(values.len())
+            .is_ok_and(|n| (field.min_count.0..=field.max_count.0).contains(&n))
             || !values.iter().all(|value| conforms(registry, field, value))
         {
             return Err(invalid(

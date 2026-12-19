@@ -180,3 +180,87 @@ fn mapping_and_promotion_rules_are_not_advisory() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn predicate_domains_replacements_and_shape_counts_match_the_shared_ir() -> TestResult {
+    let [commerce, _] = fixtures()?;
+    let mut payload = commerce.get("payload").ok_or("missing pack")?.clone();
+    payload["extensions"] = json!({"example/1.0.0":{}});
+    let terms = payload
+        .get_mut("terms")
+        .and_then(Value::as_array_mut)
+        .ok_or("missing terms")?;
+    for (id, kind, state) in [
+        ("condition", "predicate", "active"),
+        ("old-party", "class", "superseded"),
+    ] {
+        terms.push(
+            json!({"termId":format!("norn.example.{id}"),"termKind":kind,"label":id,"definition":id,
+            "status":state,"semanticAuthority":"semantic_only"}),
+        );
+    }
+    let prior = terms.len().checked_sub(1).ok_or("missing prior")?;
+    let predicate = prior.checked_sub(1).ok_or("missing predicate")?;
+    let party = terms
+        .first()
+        .and_then(|term| term.get("termId"))
+        .and_then(Value::as_str)
+        .ok_or("missing class")?
+        .to_owned();
+    payload["terms"][prior]["supersededBy"] = json!(party);
+    payload["terms"][predicate]["domainTermId"] = json!(party);
+    payload["shapes"][0]["fields"][0]["maxCount"] = json!(9_007_199_254_740_992_u64);
+    assert_eq!(
+        validate_ontology_pack(&serde_json::from_value(payload.clone())?),
+        Ok(())
+    );
+    for (index, field, value) in [
+        (predicate, "domainTermId", "norn.company.postal-address"),
+        (prior, "supersededBy", "norn.example.old-party"),
+        (prior, "status", "active"),
+        (0, "domainTermId", party.as_str()),
+    ] {
+        let mut bad = payload.clone();
+        bad["terms"][index][field] = json!(value);
+        assert!(validate_ontology_pack(&serde_json::from_value(bad)?).is_err());
+    }
+    payload["shapes"][0]["fields"][0]["maxCount"] = json!(9_007_199_254_740_994_u64);
+    assert!(validate_ontology_pack(&serde_json::from_value(payload)?).is_err());
+    Ok(())
+}
+
+#[test]
+fn reviewed_mapping_needs_provenance_and_nonempty_https_evidence() -> TestResult {
+    let [commerce, _] = fixtures()?;
+    for (path, replacement) in [
+        ("/mappings", json!([])),
+        ("/sources/0/files", json!([])),
+        ("/sources/0/canonicalUrl", json!("http://example.org/")),
+        ("/mappings/0/externalIri", json!("http://example.org/term")),
+    ] {
+        let mut payload = commerce.get("payload").ok_or("missing pack")?.clone();
+        *payload.pointer_mut(path).ok_or("missing member")? = replacement;
+        assert!(
+            validate_ontology_pack(&serde_json::from_value(payload)?).is_err(),
+            "{path}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn global_changes_recheck_narrower_ontology_registries() -> TestResult {
+    let [_, units] = fixtures()?;
+    let mut local: ArtifactEnvelope = serde_json::from_value(units.clone())?;
+    local.scope.workspace_id = Some("w1".into());
+    let mut candidate = units;
+    candidate["artifactId"] = json!("norn.ontology-pack.another");
+    candidate["payload"]["packId"] = candidate["artifactId"].clone();
+    let mut document: ArtifactEnvelope = serde_json::from_value(candidate)?;
+    let base = [local];
+    let check = |doc| super::check_set(std::slice::from_ref(doc), &base);
+    assert!(check(&document).iter().any(|d| d.code == REGISTRY));
+    document.scope.workspace_id = Some("w2".into());
+    assert!(check(&document).is_empty());
+    Ok(())
+}

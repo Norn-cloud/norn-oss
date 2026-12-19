@@ -37,10 +37,14 @@ fn fixed_release(value: &str) -> bool {
     digest(value) || version(value)
 }
 
+fn secure_iri(value: &str) -> bool {
+    value.starts_with("https://") && iri(value)
+}
+
 fn pinned(source: &Source) -> bool {
     let mut paths = BTreeSet::new();
     if !ident(&source.source_id, "source.")
-        || !iri(&source.canonical_url)
+        || !secure_iri(&source.canonical_url)
         || !date(&source.released_at)
         || !date(&source.retrieved_at)
         || source.released_at > source.retrieved_at
@@ -66,7 +70,11 @@ fn pinned(source: &Source) -> bool {
                     .is_some_and(|tool| ident(&tool.name, "") && version(&tool.version))
         }
         ImportMode::MapOnly | ImportMode::StudyOnly => {
-            source.redistribution == "reference_only" && source.importer.is_none()
+            source.redistribution == "reference_only"
+                && source.importer.is_none()
+                && (source.import_mode == ImportMode::StudyOnly
+                    || !source.files.is_empty()
+                    || digest(source.release_id.rsplit('@').next().unwrap_or_default()))
         }
     }
 }
@@ -80,7 +88,7 @@ fn principal(value: &str) -> bool {
 
 fn validate_review(m: &Mapping, term: &Term, source: &Source) -> bool {
     let base = source.import_mode != ImportMode::StudyOnly
-        && iri(&m.external_iri)
+        && secure_iri(&m.external_iri)
         && !m.justification.trim().is_empty()
         && evidence(&m.evidence_refs)
         && principal(&m.reviewed_by)

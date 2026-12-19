@@ -165,7 +165,8 @@ impl<'a> Graph<'a> {
             let numeric = array(at(metric, "/select")).iter().any(|col| {
                 at(col, "/name").as_str() == Some(column.as_str())
                     && at(col, "/value/kind").as_str() == Some("aggregate")
-                    && matches!(at(col, "/ty/kind").as_str(), Some("int" | "decimal"))
+                    && serde_json::from_value(at(col, "/ty").clone())
+                        .is_ok_and(|ty| norn_ir::v2::intent::numeric_metric(&ty))
             });
             if !numeric {
                 return Err(format!("missing numeric aggregate {view}.{column}"));

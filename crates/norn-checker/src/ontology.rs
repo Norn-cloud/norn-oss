@@ -85,8 +85,14 @@ fn term_table(pack: &OntologyPack) -> Checked<BTreeMap<&str, &Term>> {
     }
     let mut done = BTreeSet::new();
     for (id, term) in &terms {
-        let domain = matches!(term.term_kind, TermKind::Property | TermKind::Action);
-        if domain != term.domain_term_id.is_some()
+        let domain_ok = match term.term_kind {
+            TermKind::Property | TermKind::Action => term.domain_term_id.is_some(),
+            TermKind::Predicate => true,
+            TermKind::Class | TermKind::ValueObject | TermKind::ConceptSchemeRoot => {
+                term.domain_term_id.is_none()
+            }
+        };
+        if !domain_ok
             || term.domain_term_id.as_deref().is_some_and(|d| {
                 !terms
                     .get(d)
@@ -97,6 +103,19 @@ fn term_table(pack: &OntologyPack) -> Checked<BTreeMap<&str, &Term>> {
                 PACK,
                 "payload.terms.domainTermId",
                 format!("invalid domain for {id}"),
+            ));
+        }
+        if (term.status == Status::Superseded) != term.superseded_by.is_some()
+            || term.superseded_by.as_deref().is_some_and(|target| {
+                !terms
+                    .get(target)
+                    .is_some_and(|t| t.status == Status::Active)
+            })
+        {
+            return Err(invalid(
+                PACK,
+                "payload.terms.supersededBy",
+                format!("invalid replacement for {id}"),
             ));
         }
         let mut current = *term;
@@ -147,7 +166,6 @@ fn shape_valid(shape: &Shape) -> bool {
         && shape.fields.iter().all(|field| {
             ident(&field.field_id, "")
                 && fields.insert(field.field_id.as_str())
-                && field.max_count > 0
                 && field.min_count <= field.max_count
                 && match (field.value_type, &field.target_term_id) {
                     (FieldType::TermRef, Some(id)) => ident(id, "norn."),
@@ -168,6 +186,13 @@ fn local(pack: &OntologyPack) -> Checked<()> {
             PACK,
             "payload",
             "expected a versioned ontology with terms and pinned sources",
+        ));
+    }
+    if pack.mappings.is_empty() {
+        return Err(invalid(
+            PACK,
+            "payload.mappings",
+            "at least one reviewed mapping is required",
         ));
     }
     let terms = term_table(pack)?;
@@ -356,11 +381,21 @@ pub(crate) fn check_set(
 ) -> Vec<Diagnostic> {
     let mut issues = Vec::new();
     let mut scopes = BTreeMap::new();
-    for artifact in artifacts {
-        if matches_pack(&artifact.payload, Some(&artifact.artifact_id)) {
-            scopes
-                .entry(crate::entity_scopes::scope_key(&artifact.scope))
-                .or_insert(artifact);
+    for candidate in artifacts {
+        if !matches_pack(&candidate.payload, Some(&candidate.artifact_id)) {
+            continue;
+        }
+        scopes
+            .entry(crate::entity_scopes::scope_key(&candidate.scope))
+            .or_insert((&candidate.scope, candidate));
+        for local in base {
+            if crate::entity_scopes::scope_visible(&local.scope, &candidate.scope)
+                && matches_pack(&local.payload, Some(&local.artifact_id))
+            {
+                scopes
+                    .entry(crate::entity_scopes::scope_key(&local.scope))
+                    .or_insert((&local.scope, candidate));
+            }
         }
     }
     if scopes.is_empty() {
@@ -375,7 +410,7 @@ pub(crate) fn check_set(
         if !matches_pack(&a.payload, Some(&a.artifact_id))
             || !scopes
                 .values()
-                .any(|consumer| crate::entity_scopes::scope_visible(&consumer.scope, &a.scope))
+                .any(|(scope, _)| crate::entity_scopes::scope_visible(scope, &a.scope))
         {
             continue;
         }
@@ -393,9 +428,9 @@ pub(crate) fn check_set(
             ));
         }
     }
-    for a in scopes.values() {
+    for (consumer, a) in scopes.values() {
         let visible = packs.iter().filter_map(|(scope, pack)| {
-            crate::entity_scopes::scope_visible(&a.scope, scope).then_some(pack)
+            crate::entity_scopes::scope_visible(consumer, scope).then_some(pack)
         });
         if let Err(mut errors) = Registry::build(visible) {
             for d in &mut errors {

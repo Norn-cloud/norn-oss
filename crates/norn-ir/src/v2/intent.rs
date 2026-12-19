@@ -1,5 +1,18 @@
+use super::ty::CoreType;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+#[must_use]
+pub fn numeric_metric(column: &CoreType) -> bool {
+    let ty = match column {
+        CoreType::Option { inner } => inner.as_ref(),
+        other => other,
+    };
+    matches!(
+        ty,
+        CoreType::Int(_) | CoreType::Decimal(_) | CoreType::Quantity(_)
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
