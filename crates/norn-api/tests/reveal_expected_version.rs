@@ -202,8 +202,8 @@ fn assert_revealed(
     let hash = receipt
         .get("receiptHash")
         .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
         .ok_or("missing receipt hash")?;
-    assert!(!hash.is_empty());
     Ok((seq, hash.to_owned()))
 }
 
@@ -417,6 +417,12 @@ fn stale_version_is_checked_before_receipt_replay_even_after_reopening() -> Test
     )?;
     assert_eq!(first, again);
     drop(reopened);
+    let receipt = cell
+        .reopen_store()?
+        .read()
+        .receipt_at(first.0)?
+        .ok_or("missing persisted reveal")?;
+    assert_eq!(receipt.hash, first.1);
     cell.assert_reveal_keys(&["first", "second"])
 }
 
