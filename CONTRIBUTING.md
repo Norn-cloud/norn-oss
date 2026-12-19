@@ -29,8 +29,10 @@ Use a `VOPR_ORIGINAL` or `VOPR_REDUCED` file for the first command and a
 `HEGEL_TRACE` file for the second. A `HEGEL_PREFIX` file contains the
 executed steps when replay could not reproduce the original failure.
 Consult the corresponding log for the seed and generator diagnostic.
-The last command requires a Unix host.
-It kills a worker at each commit point and checks recovery in another process.
+The last command requires a Unix host. It kills a worker at each commit
+point and checks recovery in another process. Use `--smoke` for the two
+cases run by the native PR shard when it includes the cell. The WAL worker
+dies after the receipt write and the DELETE worker dies after commit.
 The crash tests cover process death while the OS remains live. The seeded
 campaign samples histories. The exhaustive schedule comparisons apply only
 to the finite programs defined by each test.

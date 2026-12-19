@@ -79,9 +79,10 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
         const tierFilter =
           inventory === null ? null : buildRustNextestFilter(inventory, tier, activePackages)
 
+        const recoverySmoke = tier === "fast" && profile === "pr" && shard === "shard-1" && activePackages?.includes("norn-cell")
         if (tierFilter === "none()") {
-          if (tier === "heavy") {
-            return yield* Effect.fail(new ScriptError({ message: `nextest ${shard} heavy tier selects no tests`, exitCode: 1 }))
+          if (tier === "heavy" || recoverySmoke) {
+            return yield* Effect.fail(new ScriptError({ message: `nextest ${shard} ${tier} tier selects no tests`, exitCode: 1 }))
           }
           yield* writeLine(
             `::notice::nextest ${shard} tier=${tier} profile=${profile} selects no tests in scope; skipping`,
@@ -98,14 +99,14 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
         const testArgs: string[] = []
         if (baseEnv.NORN_CI_CRATES) {
           yield* writeLine(`::notice::nextest crates (${shard}): ${baseEnv.NORN_CI_CRATES}`)
-          if (tier !== "heavy") testArgs.push("--no-tests=pass")
+          if (tier === "all") testArgs.push("--no-tests=pass")
         }
         if (tierFilter !== null) {
           yield* writeLine(
             `::notice::nextest ${shard} tier=${tier} profile=${profile} packages=${activePackages?.length ?? 0}`,
           )
-          if (tier === "fast" && !testArgs.includes("--no-tests=pass")) {
-            testArgs.push("--no-tests=pass")
+          if (tier === "fast") {
+            testArgs.push(recoverySmoke ? "--no-tests=fail" : "--no-tests=pass")
           }
           if (tier === "heavy") {
             testArgs.push("--no-tests=fail", "--success-output=immediate")
@@ -129,8 +130,13 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
 
         if (shard === "all" || shard === "shard-1") {
           yield* removePath(join(targetDir, "nextest/ci-rest-1/junit.xml"))
-          return yield* runInherit(
+          const status = yield* runInherit(
             ["cargo", "nextest", "--profile", "ci-rest-1", "run", "--no-fail-fast", ...testArgs, ...selection],
+            { cwd, env },
+          )
+          if (status !== 0 || !recoverySmoke) return status
+          return yield* runInherit(
+            ["python3", "-B", "scripts/ci/crash_recovery.py", "--smoke", ...scope],
             { cwd, env },
           )
         }

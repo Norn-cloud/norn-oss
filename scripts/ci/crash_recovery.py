@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import json
 import signal
@@ -9,9 +10,9 @@ WORKER = "suites::recovery::process_death::sqlite_process_death_worker"
 PREFIX = "NORN_CRASH "
 
 
-def worker_command() -> list[str]:
+def worker_command(scope: list[str]) -> list[str]:
     build = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "norn-cell", "--lib", "--no-run",
+        ["cargo", "test", "--locked", *scope, "--lib", "--no-run",
          "--message-format=json-render-diagnostics"],
         check=True, stdout=subprocess.PIPE, text=True, timeout=1200,
     )
@@ -61,21 +62,32 @@ async def stop(cmd: list[str], case: str, directory: str) -> None:
 
 
 async def main() -> None:
-    cmd = worker_command()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--workspace", action="store_true")
+    parser.add_argument("--exclude", action="append", default=[])
+    args = parser.parse_args()
+    if args.exclude and (not args.workspace or "norn-cell" in args.exclude):
+        parser.error("workspace scope must include norn-cell")
+    scope = ["--workspace"] if args.workspace else ["-p", "norn-cell"]
+    for package in args.exclude:
+        scope.extend(["--exclude", package])
+    cmd = worker_command(scope)
     points = run(cmd, "points").split()
     required = {"Begun", "FactsApplied", "LinksApplied", "EventsAppended",
                 "EffectsEnqueued", "ReceiptWritten", "Committed"}
     if not required <= set(points) or len(points) != len(set(points)):
         raise RuntimeError(f"invalid CommitPoint matrix: {points}")
-    for journal in ("wal", "delete"):
-        for point in points:
-            case = f"{journal} {point}"
-            with tempfile.TemporaryDirectory() as directory:
-                print(f"Killing at {case}", flush=True)
-                await asyncio.wait_for(stop(cmd, case, directory), timeout=60)
-                if run(cmd, f"verify {case}", directory) != f"verified {case}":
-                    raise RuntimeError(f"missing recovery confirmation for {case}")
-    print(f"Recovered and retried {len(points) * 2} killed transactions")
+    cases = ["wal ReceiptWritten", "delete Committed"] if args.smoke else [
+        f"{journal} {point}" for journal in ("wal", "delete") for point in points
+    ]
+    for case in cases:
+        with tempfile.TemporaryDirectory() as directory:
+            print(f"Killing at {case}", flush=True)
+            await asyncio.wait_for(stop(cmd, case, directory), timeout=60)
+            if run(cmd, f"verify {case}", directory) != f"verified {case}":
+                raise RuntimeError(f"missing recovery confirmation for {case}")
+    print(f"Recovered and retried {len(cases)} killed transactions")
 
 
 if __name__ == "__main__":
