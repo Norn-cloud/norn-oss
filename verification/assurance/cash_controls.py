@@ -62,8 +62,12 @@ FAULTS = {
             "  have chosen : (0, Stage.opened) = account := represented",
             "  have agreement := (histories [.beginCount, .reconcile 5001]).1",
             "  rw [← chosen] at agreement",
-            "  change [Reply.started, .recorded .minor] = [.started, .varianceOutOfBand] at agreement",
-            "  cases agreement",
+            "  have actual : history (execute compiled) ⟨0, []⟩ [.beginCount, .reconcile 5001] =",
+            "      [.started, .recorded .minor] := by decide",
+            "  have required : history (reference compiled) (0, .opened) [.beginCount, .reconcile 5001] =",
+            "      [.started, .varianceOutOfBand] := by decide",
+            "  have impossible := actual.symm.trans (agreement.trans required)",
+            "  cases impossible",
         ]),
     ),
     "accept_major_variance": Fault(
@@ -88,9 +92,10 @@ FAULTS = {
             "    ¬ ∀ (p : Policy) (d : Disk) (i : Command),",
             "      project d (decideRequest p d i) = specified p d.balance d.current i := by",
             "  intro refined",
-            "  have mismatch : Reply.recorded .major = .varianceOutOfBand :=",
-            "    congrArg Prod.snd (refined compiled ⟨0, [.counting]⟩ (.reconcile 5001))",
-            "  cases mismatch",
+            "  have different : project ⟨0, [.counting]⟩",
+            "      (decideRequest compiled ⟨0, [.counting]⟩ (.reconcile 5001)) ≠",
+            "      specified compiled 0 .counting (.reconcile 5001) := by decide",
+            "  exact different (refined compiled ⟨0, [.counting]⟩ (.reconcile 5001))",
             "",
             "theorem accept_major_variance_breaks_execution_refinement :",
             "    ¬ model.ExecutionRefinement := by",
@@ -101,8 +106,12 @@ FAULTS = {
             "  have chosen : (0, Stage.opened) = account := represented",
             "  have agreement := (histories [.beginCount, .reconcile 5001]).1",
             "  rw [← chosen] at agreement",
-            "  change [Reply.started, .recorded .major] = [.started, .varianceOutOfBand] at agreement",
-            "  cases agreement",
+            "  have actual : history (execute compiled) ⟨0, []⟩ [.beginCount, .reconcile 5001] =",
+            "      [.started, .recorded .major] := by decide",
+            "  have required : history (reference compiled) (0, .opened) [.beginCount, .reconcile 5001] =",
+            "      [.started, .varianceOutOfBand] := by decide",
+            "  have impossible := actual.symm.trans (agreement.trans required)",
+            "  cases impossible",
         ]),
     ),
     "drop_committed_stage": Fault(
@@ -317,6 +326,7 @@ if __name__ == "__main__":
             pool.submit(check, source, i, name, fault)
             for i, (name, fault) in enumerate(FAULTS.items())
         ]
-        for task in tasks:
-            task.result()
+        failures = [str(error) for task in tasks if (error := task.exception()) is not None]
+        if failures:
+            raise ValueError("\n".join(failures))
     print(json.dumps(mutants(source), sort_keys=True))

@@ -37,6 +37,8 @@ impl Obligation {
     }
 }
 
+const SPECIFICATION: &str = "@specification";
+
 pub(super) struct Registry(BTreeMap<String, BTreeMap<String, String>>);
 
 impl Registry {
@@ -61,17 +63,28 @@ impl Registry {
         Ok(Self(source))
     }
 
-    pub(super) fn check(&self, module: &str, source: &str) -> Result<Vec<Obligation>, String> {
+    pub(super) fn check(
+        &self,
+        module: &str,
+        source: &str,
+    ) -> Result<(Vec<Obligation>, String), String> {
         let expected = self
             .0
             .get(module)
             .ok_or_else(|| format!("{module}: no registered executable obligations"))?;
         relative_module(module)?;
         let file = syn::parse_file(source).map_err(|error| format!("{module}: {error}"))?;
+        let specification = super::surface::digest_file(source, &file)
+            .map_err(|error| format!("{module}: {error}"))?;
+        if expected.get(SPECIFICATION) != Some(&specification) {
+            return Err(format!(
+                "{module}: missing or changed specification. Review the source diff and compare {SPECIFICATION} with norn-gate registry verus-specs"
+            ));
+        }
         let mut actual = collect(module, &file)?;
         let executable_count = expected
             .keys()
-            .filter(|key| !key.starts_with("proof:"))
+            .filter(|key| key.as_str() != SPECIFICATION && !key.starts_with("proof:"))
             .count();
         if actual.is_empty() || actual.len() != executable_count {
             return Err(format!(
@@ -107,7 +120,7 @@ impl Registry {
                 actual.push(Obligation::new(QueryMode::Proof, symbol.to_owned(), found));
             }
         }
-        Ok(actual)
+        Ok((actual, specification))
     }
 }
 
@@ -273,10 +286,12 @@ fn collect(module: &str, file: &syn::File) -> Result<Vec<Obligation>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Registry, relative_module};
+    use super::super::surface::digest;
+    use super::{Registry, SPECIFICATION, relative_module};
+    use std::collections::BTreeMap;
 
     #[test]
-    fn theorem_statement_is_independent_of_its_proof_body() {
+    fn theorem_statement_is_independent_of_its_proof_body() -> Result<(), String> {
         let path = "crates/norn-kernel/src/example.rs";
         let post = "r => ensures r == value,";
         let theorem = "proof fn preserves(value: u64) ensures value == value,";
@@ -288,6 +303,7 @@ mod tests {
             [(
                 path.to_owned(),
                 [
+                    (SPECIFICATION.to_owned(), digest(&source)?),
                     ("copy".to_owned(), post.to_owned()),
                     ("proof:preserves".to_owned(), theorem.to_owned()),
                 ]
@@ -307,33 +323,75 @@ mod tests {
             source.replace("proof fn", "spec fn"),
             source.replace("proof fn", "#[verifier::external_body] proof fn"),
         ] {
-            assert!(registry.check(path, &omitted).is_err());
+            let mut revised = registry.0.clone();
+            revised
+                .get_mut(path)
+                .ok_or("missing test module")?
+                .insert(SPECIFICATION.to_owned(), digest(&omitted)?);
+            assert!(Registry(revised).check(path, &omitted).is_err());
         }
+        Ok(())
     }
 
     #[test]
-    fn unrelated_lemma_or_changed_attachment_cannot_replace_the_production_contract() {
+    fn unchanged_postcondition_cannot_hide_a_weakened_definition() -> Result<(), String> {
+        let path = "crates/example.rs";
+        let post = "r => ensures r == permitted(x),";
+        let source = format!(
+            "verus! {{ spec fn permitted(x: u8) -> bool {{ x < 5 }} }}
+             #[cfg_attr(verus_keep_ghost, verus_spec({post}))] fn allowed(x: u8) -> bool {{ x < 5 }}"
+        );
+        let mut pins = BTreeMap::from([("allowed".to_owned(), post.to_owned())]);
+        let registry = |values| Registry([(path.to_owned(), values)].into());
+        assert!(registry(pins.clone()).check(path, &source).is_err());
+        pins.insert(SPECIFICATION.to_owned(), digest(&source)?);
+        let approved = registry(pins);
+        let implementation = source.replace(
+            "fn allowed(x: u8) -> bool { x < 5 }",
+            "fn allowed(x: u8) -> bool { x <= 4 }",
+        );
+        assert_ne!(implementation, source);
+        assert_eq!(
+            approved.check(path, &source)?,
+            approved.check(path, &implementation)?
+        );
+        for change in [source.replace("x < 5", "true"), source.replace("u8", "u16")] {
+            assert!(
+                approved
+                    .check(path, &change)
+                    .is_err_and(|e| e.contains("changed specification"))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unrelated_lemma_or_changed_attachment_cannot_replace_the_production_contract()
+    -> Result<(), String> {
         let path = "crates/norn-kernel/src/example.rs";
         let spec = "r => ensures r == value + 1,";
         let source = format!(
             "#[cfg_attr(verus_keep_ghost, verus_spec({spec}))] fn successor(value: u64) -> u64 {{ value + 1 }}
             verus! {{ proof fn unrelated() ensures true {{}} }}"
         );
-        let registry = Registry(
-            [(
-                path.to_owned(),
-                [("successor".to_owned(), spec.to_owned())].into(),
-            )]
-            .into(),
-        );
-        assert!(registry.check(path, &source).is_ok());
+        let registered = |text: &str| -> Result<Registry, String> {
+            Ok(Registry(
+                [(
+                    path.to_owned(),
+                    [
+                        ("successor".to_owned(), spec.to_owned()),
+                        (SPECIFICATION.to_owned(), digest(text)?),
+                    ]
+                    .into(),
+                )]
+                .into(),
+            ))
+        };
+        assert!(registered(&source)?.check(path, &source).is_ok());
         let conversion =
             "impl From<Marker> for &'static str { fn from(_: Marker) -> Self { STRING } }";
-        assert!(
-            registry
-                .check(path, &format!("{source} {conversion}"))
-                .is_ok()
-        );
+        let converted = format!("{source} {conversion}");
+        assert!(registered(&converted)?.check(path, &converted).is_ok());
         let stripped = source.replace(
             &format!("#[cfg_attr(verus_keep_ghost, verus_spec({spec}))]"),
             "",
@@ -352,8 +410,9 @@ mod tests {
             format!("mod other {{ {source} }}"),
             format!("impl Extension for &'static str {{ {source} }}"),
         ] {
-            assert!(registry.check(path, &changed).is_err());
+            assert!(registered(&changed)?.check(path, &changed).is_err());
         }
         assert!(relative_module("../crates/norn-kernel/src/example.rs").is_err());
+        Ok(())
     }
 }

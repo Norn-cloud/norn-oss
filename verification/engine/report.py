@@ -237,10 +237,11 @@ def named_contracts(check, unit, pins):
             theorems[function] = item["contract_sha256"]
         else:
             executables[function] = item["contract_sha256"]
-    require(executables and set(executables) | {"proof:" + name for name in theorems} == pins.keys(),
-            f"{unit}: incomplete named contracts")
-    require(re.fullmatch(r"[a-f0-9]{64}", check.get("specification_sha256", "")),
-            f"{unit}: missing specification digest")
+    require(executables and set(executables) | {"proof:" + name for name in theorems}
+            | {"@specification"} == pins.keys(), f"{unit}: incomplete named contracts")
+    require(re.fullmatch(r"[a-f0-9]{64}", check.get("specification_sha256", ""))
+            and check["specification_sha256"] == pins["@specification"],
+            f"{unit}: missing or changed specification digest")
     return {"executable_contracts": executables, "theorem_statements": theorems,
             "specification_sha256": check["specification_sha256"]}
 
@@ -645,6 +646,10 @@ def combine(folder, revision, base, expected):
            "outdated proof admission")
     reject(lambda: named_contracts({**first_check, "admission_sha256": spock_admission}, first_unit, first_pins),
            "Spock admission accepted for Verus contract")
+    reject(lambda: named_contracts({**first_check, "specification_sha256": "0" * 64}, first_unit, first_pins),
+           "unapproved specification accepted")
+    unpinned = {key: pin for key, pin in first_pins.items() if key != "@specification"}
+    reject(lambda: named_contracts(first_check, first_unit, unpinned), "omitted specification digest")
     truncated = {**first_check, "obligations": first_check["obligations"][:-1]}
     reject(lambda: named_contracts(truncated, first_unit, first_pins), "omitted named contract")
     unbound = {**units, first_unit: {**units[first_unit], "executable_contracts": {"unrelated": "0" * 64}}}

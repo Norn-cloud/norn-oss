@@ -64,7 +64,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("zen-dependency-tree", "", "--root --pin --fixture"),
     ("public-api-boundary", "", "--root --toolchain"),
     ("size-budget", "", "--root --check"),
-    ("registry", "", ""),
+    ("registry", "", "--root"),
 ];
 
 pub(crate) struct Parsed {

@@ -271,9 +271,7 @@ pub(super) fn plan(
         let inputs = closures(root, &modules, cache, jobs)?;
         for (module, inputs) in modules.into_iter().zip(inputs) {
             let source = crate::workspace_policy::read(&root.join(&module))?;
-            let obligations = registry.check(&module, &source)?;
-            let specification_sha256 =
-                super::surface::digest(&source).map_err(|error| format!("{module}: {error}"))?;
+            let (obligations, specification_sha256) = registry.check(&module, &source)?;
             units.push(Unit {
                 id: module.clone(),
                 tool: Tool::Verus,

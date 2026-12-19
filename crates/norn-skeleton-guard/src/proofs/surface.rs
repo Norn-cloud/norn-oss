@@ -84,9 +84,13 @@ impl<'ast> Visit<'ast> for Bodies {
 }
 
 pub(super) fn digest(source: &str) -> Result<String, String> {
-    let file: syn::File = syn::parse_str(source).map_err(|error| error.to_string())?;
+    let file = syn::parse_file(source).map_err(|error| error.to_string())?;
+    digest_file(source, &file)
+}
+
+pub(super) fn digest_file(source: &str, file: &syn::File) -> Result<String, String> {
     let mut bodies = Bodies::default();
-    bodies.visit_file(&file);
+    bodies.visit_file(file);
     let mut normalized = String::new();
     let mut cursor = 0;
     for (start, end) in bodies.ranges {
