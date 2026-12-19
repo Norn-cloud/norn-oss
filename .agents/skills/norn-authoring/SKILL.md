@@ -25,9 +25,11 @@ norn check --source . --json
 norn test --source . <scenario-file-or-directory>
 ```
 
-On versions supporting project discovery, `norn check` finds the project from a nested directory. On older releases list installed source directories explicitly in the parent manifest. A single-file check cannot qualify the assembled app. Use negative controls to confirm the installed CLI enforces any new policy you depend on.
+On versions supporting project discovery, run `norn check` from the app or its installed source pack. Confirm the parent lock and app scope appear in the assembly. On older releases list installed source directories explicitly in the parent manifest. A single-file check cannot qualify the assembled app. Use negative controls to confirm the installed CLI enforces any new policy you depend on.
 
 Routine app, SDK-consumer, model and screen edits use local or in-browser admission. They need no application CI workflow, Rust build, custom frontend bundle or dedicated build machine. Keep engine, shared renderer and generator changes in their own release path. An unavailable build environment for those changes still permits work on the installed runtime.
+
+For a disposable signed trial with a compatible SDK, use `withSignedCell` from `@norn/authoring/testing` with the installed CLI. See `tools/norn-ts/examples/signed-project.ts`. Synthetic identities stay on loopback.
 
 For an authorized local or hosted trial, plan the exact source change against the intended cell. Apply only within the approved scope and revision. Check the real signed session, allowed read, preflight, commit, receipt, reload and replay. Exercise the wrong role, stale input and a different workspace. Check source and aggregate disclosure together. Never substitute a more powerful identity to demonstrate a user's access.
 

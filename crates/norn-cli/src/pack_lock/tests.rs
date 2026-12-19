@@ -108,7 +108,7 @@ fn source_v2_kind_is_integrity_bound_and_only_source_v2_is_discovered() {
         super::project_sources(&lock).unwrap(),
         [PathBuf::from("packs/hr")]
     );
-    let lock_text = String::from_utf8(lock.clone()).unwrap();
+    let lock_text = String::from_utf8(lock).unwrap();
     refuses(
         super::project_sources(lock_text.replace("source-v2", "template").as_bytes()),
         "unsupported packKind",
@@ -131,7 +131,10 @@ fn source_v2_kind_is_integrity_bound_and_only_source_v2_is_discovered() {
     commit_all(&other_world.upstream, "template kind");
     other_world.added();
     let other_lock = std::fs::read(other_world.project.join("norn-packs.lock.json")).unwrap();
-    assert!(super::project_sources(&other_lock).unwrap().is_empty());
+    assert_eq!(
+        super::project_sources(&other_lock).unwrap(),
+        Vec::<PathBuf>::new()
+    );
 }
 
 #[test]
@@ -144,24 +147,40 @@ fn installed_app_sources_join_the_project_graph_without_adopting_pack_scope() {
     );
     app.remote(
         "norn.json",
-        r#"{"sources":["src"],"scope":{"orgId":"other","environmentId":"other"}}"#,
+        r#"{"sources":["authoring"],"scope":{"orgId":"other","environmentId":"other"}}"#,
     );
     app.remote("exact/view.contract", "view");
-    app.remote("src/catalog.ts", r#"import { Norn, T } from "@norn/authoring/v2"
+    app.remote("authoring/catalog.ts", r#"import { Norn, T } from "@norn/authoring/v2"
 export const demo = Norn.domain({ namespace:"demo",version:"1.0.0",scope:["org","environment"],access:"demo.read",timezone:"UTC" })
 export const Item = Norn.object(demo,{name:"Item",implements:["core.Process"],properties:{code:T.text({maxBytes:48})}})
 export const Read = Norn.access(demo,{id:"read",roles:["reader"]})"#);
+    app.remote(
+        "renderer/helper.ts",
+        r#"import { Norn } from "@norn/authoring/v2"
+export const helper = Norn.unregisteredHelper()"#,
+    );
     commit_all(&app.upstream, "typed source");
     write(
         &app.project,
         "norn.json",
-        r#"{"sources":["src"],"scope":{"orgId":"local","environmentId":"dev"},"foundation":true}"#,
+        r#"{"sources":["src","packs"],"scope":{"orgId":"local","environmentId":"dev"},"foundation":true}"#,
+    );
+    write(
+        &app.project,
+        "src/child/norn.json",
+        r#"{"sources":["owned"]}"#,
+    );
+    write(
+        &app.project,
+        "src/child/owned/domain.ts",
+        r#"import { Norn } from "@norn/authoring/v2"
+export const child = Norn.missingChildSource()"#,
     );
     write(
         &app.project,
         "src/pages/app.ts",
         r#"import { Norn, T } from "@norn/authoring/v2"
-import { demo, Item } from "../../packs/hr/src/catalog"
+import { demo, Item } from "../../packs/hr/authoring/catalog"
 export const Sample = Norn.object(demo,{name:"Sample",implements:["core.Process"],properties:{label:T.text({maxBytes:64})},links:{item:T.link(Item,"one")}})"#,
     );
     let root = app.added();
@@ -172,6 +191,19 @@ export const Sample = Norn.object(demo,{name:"Sample",implements:["core.Process"
         },
         ..Default::default()
     };
+    let owner = |relative: &str, floor: &Path| {
+        let start = crate::authoring::TrustedDir::open(&app.project.join(relative)).unwrap();
+        crate::authoring::installed_source_owner(
+            &start,
+            Some(floor),
+            &mut crate::authoring::InvocationBudget::new(),
+        )
+        .unwrap()
+        .map(|dir| dir.display_path().to_path_buf())
+    };
+    assert_eq!(owner("packs/hr", &app.project).as_ref(), Some(&app.project));
+    assert_eq!(owner("packs/hr", &app.project.join("packs")), None);
+    assert_eq!(owner("src/child", &app.project), None);
     let result = crate::run_check_args_confined(&args, &app.project);
     assert_eq!(result.exit_code, 0, "{result:?}");
     for id in ["demo.Item.entity", "demo.Sample.entity"] {

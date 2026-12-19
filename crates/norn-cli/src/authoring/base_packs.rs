@@ -1322,7 +1322,7 @@ export const totals=Norn.view(rows,{{id:"totals",from:{from},{clause}select:{{{s
             "{}",
             vec![
                 serde_json::value::RawValue::from_string(first.clone())?,
-                serde_json::value::RawValue::from_string(second.clone())?,
+                serde_json::value::RawValue::from_string(second)?,
             ],
         )?;
         let normalized: Value = serde_json::from_str(&merged)?;

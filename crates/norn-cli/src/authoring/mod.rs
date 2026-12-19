@@ -756,6 +756,37 @@ fn resolve_check_scope(
     }
 }
 
+pub(crate) fn installed_source_owner(
+    root: &TrustedDir,
+    boundary: Option<&Path>,
+    budget: &mut InvocationBudget,
+) -> Result<Option<TrustedDir>, String> {
+    let path = root.display_path();
+    let Some(parent) = path.parent() else {
+        return Ok(None);
+    };
+    if !path.is_absolute() || boundary.is_some_and(|floor| !parent.starts_with(floor)) {
+        return Ok(None);
+    }
+    let dir = TrustedDir::open(parent)?;
+    let owner = match find_norn_app_root_from_dir(&dir, boundary)? {
+        None => return Ok(None),
+        Some(AppRootMatch::SameAsStart) => dir,
+        Some(AppRootMatch::Ancestor(ancestor)) => ancestor,
+    };
+    let Some(lock) = owner.try_read_regular_file_rel(Path::new("norn-packs.lock.json"), budget)?
+    else {
+        return Ok(None);
+    };
+    let target = path
+        .strip_prefix(owner.display_path())
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let installed = crate::pack_lock::project_sources(lock.as_bytes())?
+        .iter()
+        .any(|entry| entry == target);
+    Ok(installed.then_some(owner))
+}
+
 fn resolve_check_source_scope(
     target: &PinnedSourceTarget,
     app_root: Option<&AppRootMatch>,

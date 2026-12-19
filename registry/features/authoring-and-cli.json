@@ -29,7 +29,7 @@
         "crates/norn-authoring/src/lib.rs"
       ],
       "invariants": [
-        "checker:crates/norn-authoring/src/profile.rs"
+        "checker:crates/norn-authoring/src/compiler/v2/types.rs"
       ],
       "probe": {
         "drive": "Using the native `norn` CLI, compile `fixtures/authoring_v2/commerce/commerce.ts` with `norn compile --org example --env local --out <tmp>/commerce.json`, then run `norn fmt --check` on an authoring source. The legacy `norn profile`, `norn question`, and `norn dashboard` commands are retired compatibility entries and should return their explicit retirement errors; exercise their replacements through `Norn.view` and the v2 compiler/checker.",
@@ -55,17 +55,18 @@
       ],
       "sourcePaths": [
         "crates/norn-cli/src/cell.rs",
-        "crates/norn-api/tests/host_perimeter.rs"
+        "crates/norn-api/tests/host_perimeter.rs",
+        "crates/norn-cli/src/cell_source.rs",
+        "crates/norn-api/src/cell_definitions.rs"
       ],
       "invariants": [
-        "artifact-governance-lean"
+        "checker:crates/norn-checker/src/receipt.rs"
       ],
       "probe": {
-        "drive": "Compile a typed pack with `norn compile`, split its JSON array into one artifact file per element, then run `norn cell plan` and `norn cell apply` against a provisioned cell using a scope-matched bearer token.",
-        "observableEndState": "Against a fresh hosted cell baseline, `norn cell plan` reports a non-empty diff without mutating state and `norn cell apply` installs it atomically; replay reports `unchanged`..",
+        "drive": "Use the same signed owner, scope and typed project for norn cell plan --source . and norn cell apply --source . on an isolated cell with its foundation installed. Check the planned version before applying, then replay and restart.",
+        "observableEndState": "The plan leaves data untouched. Apply installs the admitted definitions once. Replay is a no-op, stale changes refuse and earlier records remain readable.",
         "gotchas": [
-          "`norn compile` emits a JSON array, whereas `norn cell plan|apply` wraps each input `.json` file as one element of the request `artifacts` array; split the compiled output into one artifact-envelope file per element.",
-          "Provisioning already installs baseline revision 1, so assert `plan.nextVersion` over the observed baseline and use a distinct org/env baseline with a scope-matched bearer token."
+          "A service or developer token without definition authority must be refused. A missing foundation requires an explicit migration."
         ]
       }
     },
@@ -91,11 +92,15 @@
         "crates/norn-cli/src/authoring/relationship_reachability.rs",
         "crates/norn-checker/src/admission_analysis.rs",
         "crates/norn-cli/src/red_team.rs",
-        "crates/norn-cli/src/authoring/mod.rs"
+        "crates/norn-cli/src/authoring/mod.rs",
+        "crates/norn-cli/src/authoring/project.rs",
+        "crates/norn-cli/src/pack_lock/mod.rs",
+        "crates/norn-authoring/src/imports.rs"
       ],
       "invariants": [
-        "checker-certificates-correspondence",
-        "artifact-governance-checker-receipt-lean"
+        "checker:crates/norn-checker/src/admission_analysis.rs",
+        "checker:crates/norn-checker/src/entity_model.rs",
+        "checker:crates/norn-cli/src/authoring/project.rs"
       ],
       "probe": {
         "drive": "From a downstream project with `norn.json`, run `norn check` at the project root and `norn check --source <entry.ts>`; also run `norn check --source fixtures/authoring_v2/commerce/commerce.ts --org example --env local` as standalone input, then inspect an admitted definition with `norn explain concept <id> --defs <json> --format json`. Project admission scans the project layout before checking and should reject downstream CI pipelines and separate UI framework dependencies.",
@@ -119,7 +124,8 @@
         "cli:norn dev",
         "cli:norn perform",
         "cli:norn version",
-        "cli:norn-ts codegen"
+        "cli:norn-ts codegen",
+        "cli:norn serve"
       ],
       "sourcePaths": [
         "crates/norn-cli/src/local/dev_server.rs",
@@ -128,7 +134,7 @@
         "tools/norn-ts/src/codegen/v2.ts"
       ],
       "invariants": [
-        "authorization-scope-exactness-lean"
+        "law:trustworthy-reopen"
       ],
       "probe": {
         "drive": "Run `norn dev --source fixtures/authoring_v2/commerce/commerce.ts --org example --env local --bind 127.0.0.1:4040` for an ephemeral loopback cell; use `norn serve --source <path> --org <org> --env <env> --data-dir <dir>` for durable state and restart recovery. Generate SDK declarations with `bun tools/norn-ts/src/cli.ts codegen --ts <artifact-dir> --out <tmp>/client.d.ts`.",
@@ -154,9 +160,7 @@
       "sourcePaths": [
         "crates/norn-cli/src/mcp.rs"
       ],
-      "invariants": [
-        "authorization-scope-exactness-lean"
-      ],
+      "invariants": [],
       "probe": {
         "drive": "Run `norn capabilities`, then send a bounded JSON-RPC `tools/list` line over stdio to `norn mcp`.",
         "observableEndState": "`capabilities` returns paginated tool definitions (`<= 32` per page) and `catalogDigest`; `mcp` serves bounded stdio JSON-RPC.",

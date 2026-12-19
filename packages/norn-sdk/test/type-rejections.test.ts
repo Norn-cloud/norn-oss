@@ -9,14 +9,14 @@ const fixtures = join(import.meta.dir, "../../../tools/norn-ts/fixtures/codegen"
 
 const usage = [
   `import { key, ml, parcel, run, start, tracking } from ${JSON.stringify(join(fixtures, "usage.ts"))}`,
-  `import type { ObjectFields } from ${JSON.stringify(join(import.meta.dir, "../src/index.ts"))}`,
+  `import type { ObjectFields } from ${JSON.stringify(join(import.meta.dir, "../src/legacy/index.ts"))}`,
   `import type { ObjectMap as MlObjects } from ${JSON.stringify(join(fixtures, "ml.d.ts"))}`,
   `import type { ObjectMap as TrackingObjects } from ${JSON.stringify(join(fixtures, "tracking.d.ts"))}`,
   "void [key, ml, parcel, run, start, tracking]",
 ].join("\n")
 
 const resources = [
-  `import { scenarios } from ${JSON.stringify(join(import.meta.dir, "../src/index.ts"))}`,
+  `import { scenarios } from ${JSON.stringify(join(import.meta.dir, "../src/legacy/index.ts"))}`,
   `import { body, client, effect, options, parcel, part } from ${JSON.stringify(join(import.meta.dir, "resources.types.ts"))}`,
   "void [scenarios, body, client, effect, options, parcel, part]",
 ].join("\n")

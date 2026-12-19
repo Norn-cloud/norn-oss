@@ -38,6 +38,16 @@ const PROTOCOLS: [(&str, &str, &str, u64); 9] = [
     (KERNEL_MODELS, "outbox", "outbox", 10),
 ];
 const SCRIPTS: [&str; 3] = ["quantity", "admission", "projection"];
+
+pub(crate) fn enrolled_protocol(path: &str) -> bool {
+    PROTOCOLS.iter().any(|(dir, spec, _, _)| {
+        path.strip_suffix(".spock").and_then(|p| p.rsplit_once('/')) == Some((*dir, *spec))
+    }) || path
+        .strip_suffix(".mjs")
+        .and_then(|p| p.rsplit_once('/'))
+        .is_some_and(|(dir, name)| dir == KERNEL && SCRIPTS.contains(&name))
+}
+
 const INCLUDES: [&str; 3] = ["include!", "include_str!", "include_bytes!"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -278,11 +278,10 @@ impl Upstream {
             .trim_end_matches('/')
             .to_owned();
         let pack_kind = match entry.get("kind") {
-            None => None,
             Some(serde_json::Value::String(kind)) if kind == "source-v2" => {
                 Some(PackKind::SourceV2)
             }
-            Some(serde_json::Value::String(_)) => None,
+            None | Some(serde_json::Value::String(_)) => None,
             Some(_) => {
                 return Err(format!(
                     "{INDEX_FILE} at {commit} has an invalid kind for pack `{pack}`"

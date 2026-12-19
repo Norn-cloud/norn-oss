@@ -1,5 +1,13 @@
 # Ontology registry
 
+[Feature records](features) connect a user-visible capability to implementation
+paths, contracts, named checks and a concrete end state. `evidenceScope`
+describes what the evidence covers. The engine gate resolves HTTP operations
+against the host table, laws and checkers against production symbols, and
+proof and model names against enrolled modules. These structural checks
+establish that a reference exists. Only the relevant proof or model run can
+establish its result. A sample workflow covers the actors and inputs it runs.
+
 [catalog.json](catalog.json) lists packs by ID, kind, path, dependencies, and
 profile pin. Pack and projection evidence paths are repository-relative.
 Optional `artifacts` paths are pack-relative.

@@ -41,6 +41,14 @@ fn project_layout_is_checked_before_source_and_artifact_admission() {
         )?;
         let artifacts = ws.write("build/out.json", "[]")?;
         ws.write("node_modules/example/index.jsx", "export const A = <div />")?;
+        #[cfg(unix)]
+        {
+            ws.write("web/package.json", "{}")?;
+            std::os::unix::fs::symlink(
+                ws.path().join("node_modules"),
+                ws.path().join("web/node_modules"),
+            )?;
+        }
         ws.write(".norn/staging/old/index.html", "old")?;
         ws.write("tools/pipeline.yml", "name: example")?;
         ws.write(

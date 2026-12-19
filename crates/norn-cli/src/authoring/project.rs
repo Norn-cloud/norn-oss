@@ -22,18 +22,18 @@ pub(super) fn check_target(
     boundary: Option<&Path>,
     budget: &mut InvocationBudget,
 ) -> Result<(PinnedSourceTarget, Option<AppRootMatch>), AuthoringFailure> {
-    let target = match source {
-        Some(path) => open_source_target_pinned(path).map_err(AuthoringFailure::Io)?,
-        None => {
-            let cwd = match boundary {
-                Some(root) => root.to_owned(),
-                None => std::env::current_dir().map_err(|e| AuthoringFailure::Io(e.to_string()))?,
-            };
-            PinnedSourceTarget::Directory(TrustedDir::open(&cwd).map_err(AuthoringFailure::Io)?)
-        }
+    let target = if let Some(path) = source {
+        open_source_target_pinned(path).map_err(AuthoringFailure::Io)?
+    } else {
+        let cwd = match boundary {
+            Some(root) => root.to_owned(),
+            None => std::env::current_dir().map_err(|e| AuthoringFailure::Io(e.to_string()))?,
+        };
+        PinnedSourceTarget::Directory(TrustedDir::open(&cwd).map_err(AuthoringFailure::Io)?)
     };
     let start = start_dir(&target);
-    let Some(root) = find_norn_app_root_from_dir(start, boundary).map_err(AuthoringFailure::Io)?
+    let Some(mut root) =
+        find_norn_app_root_from_dir(start, boundary).map_err(AuthoringFailure::Io)?
     else {
         if source.is_none() {
             return Err(AuthoringFailure::Io(
@@ -42,6 +42,13 @@ pub(super) fn check_target(
         }
         return Ok((target, None));
     };
+    if source.is_none() {
+        while let Some(owner) = super::installed_source_owner(root.as_dir(start), boundary, budget)
+            .map_err(AuthoringFailure::Io)?
+        {
+            root = AppRootMatch::Ancestor(owner);
+        }
+    }
     check_layout(root.as_dir(start), budget)?;
     match (source, root) {
         (None, AppRootMatch::Ancestor(dir)) => Ok((
@@ -88,11 +95,7 @@ pub(super) fn scan_sources(
     let mut paths = BTreeSet::new();
     for source in sources {
         let mut scan = root.open_subdir_rel(source)?.scan_top_level(budget)?;
-        let nested = super::fs_io::read_files_in_pinned_subdirs(
-            &scan.subdirs,
-            super::fs_io::is_formattable_file,
-            budget,
-        )?;
+        let nested = super::fs_io::read_project_source_subdirs(&scan.subdirs, budget)?;
         scan.files.extend(nested);
         for mut file in scan.files {
             file.rel_path = source.join(file.rel_path);
@@ -139,7 +142,7 @@ fn visit(
         let rel = relative.join(name);
         let opened = match entry {
             DirEntryKind::Dir(child) => {
-                if matches!(name, ".git" | "node_modules" | ".norn")
+                if matches!(name, ".git" | ".norn")
                     || (name == "target"
                         && child
                             .try_read_regular_file_rel(Path::new("CACHEDIR.TAG"), budget)?

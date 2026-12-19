@@ -12,6 +12,7 @@ use crate::ci::cache::Summaries;
 use crate::violation;
 use crate::workspace_policy::{Findings, read};
 
+mod features;
 pub(crate) mod registry;
 pub(crate) const MANIFEST: &str = "crates/norn-skeleton-guard/src/laws/registry.rs";
 
@@ -587,6 +588,7 @@ pub(crate) fn check(root: &Path, summaries: &Summaries, manifest: &Manifest) -> 
             }
         }
     }
+    findings.extend(features::check(&root, summaries, &ids)?);
     for (path, summary) in summaries {
         if !path.starts_with("crates") || path.iter().any(|p| p == "node_modules") {
             continue;

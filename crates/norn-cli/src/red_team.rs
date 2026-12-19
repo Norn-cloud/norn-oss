@@ -619,6 +619,79 @@ export const desk"#);
     }
 
     #[test]
+    fn each_action_has_one_unambiguous_transition_per_object_type()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = r#"import { Norn, T } from "@norn/authoring/v2"
+
+export const d = Norn.domain({ namespace:"sample",version:"1.0.0",scope:["org","environment"],access:"sample.desk" })
+export const Entry = Norn.object(d,{name:"Entry",implements:["core.Process"],properties:{code:T.text({maxBytes:48})},lifecycle:{states:["open","posted","reversed"],initial:"open"}})
+export const post = Norn.action(d,{id:"post",pins:{first:Entry,second:Entry},decide:(ctx)=>({write:{first:{status:"posted"},second:{status:"posted"}}})})
+export const desk=Norn.access(d,{id:"desk",roles:["staff"]})
+"#;
+        let change = |expr: &str| {
+            source.replace(
+                r#"second:{status:"posted"}"#,
+                &format!("second:{{status:{expr}}}"),
+            )
+        };
+        for expression in [
+            r#""reversed""#,
+            r#"ctx.second.code === "a" ? "posted" : "reversed""#,
+            "ctx.first.status",
+            r#"ctx.second.status === "open" ? "posted" : ctx.second.status"#,
+        ] {
+            let v2::Outcome::Err { diagnostics } =
+                v2::compile_source("post.ts", &change(expression), &v2::Options::default())?
+            else {
+                return Err(format!("accepted unsupported status write {expression}").into());
+            };
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.code == "NORN-V2-LIFECYCLE" && d.message.contains("second")),
+                "{diagnostics:?}"
+            );
+        }
+        for expression in [
+            r#""posted""#,
+            r#"ctx.second.code === "a" ? "posted" : "posted""#,
+            r#"ctx.second.code === "a" ? "posted" : ctx.second.status"#,
+        ] {
+            let envs = fixture_envelopes("post.ts", &change(expression))?;
+            let artifacts: serde_json::Value = serde_json::from_str(&envs)?;
+            let transitions = artifacts
+                .as_array()
+                .ok_or("artifacts")?
+                .iter()
+                .find(|a| a["artifactId"] == "sample.Entry.entity")
+                .and_then(|a| a.pointer("/payload/objectType/lifecycles/0/transitions"))
+                .ok_or("missing entry lifecycle")?;
+            assert_eq!(
+                transitions,
+                &json!([{"id":"post","from":["open","reversed"],"to":"posted"}])
+            );
+        }
+        let conditional = source.replace(
+            r#"first:{status:"posted"},second:{status:"posted"}"#,
+            r#"first:{status:ctx.first.status === "open" ? "posted" : ctx.first.status},second:{status:ctx.second.status !== "open" ? ctx.second.status : "posted"}"#,
+        );
+        let artifacts: serde_json::Value =
+            serde_json::from_str(&fixture_envelopes("post.ts", &conditional)?)?;
+        let transitions = artifacts
+            .as_array()
+            .ok_or("artifacts")?
+            .iter()
+            .find(|a| a["artifactId"] == "sample.Entry.entity")
+            .and_then(|a| a.pointer("/payload/objectType/lifecycles/0/transitions"))
+            .ok_or("missing conditional lifecycle")?;
+        assert_eq!(
+            transitions,
+            &json!([{"id":"post","from":["open"],"to":"posted"}])
+        );
+        Ok(())
+    }
+
+    #[test]
     fn disjunctive_refusals_preserve_the_same_lifecycle_and_duty_findings()
     -> Result<(), Box<dyn std::error::Error>> {
         let combined = r#"import { Norn, T } from "@norn/authoring/v2"

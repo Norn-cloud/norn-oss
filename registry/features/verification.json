@@ -6,11 +6,11 @@
   },
   "domain": "verification",
   "title": "Verification Integrity & Formal Assurance",
-  "summary": "Active Verus/Spock proof stages, historical formal assurance targets, executable correspondence evidence, and workspace enforcement of the end-to-end law registry.",
+  "summary": "The proof inventory and registered implementation checks identify which claims can be exercised on a particular revision.",
   "features": [
     {
       "id": "verification-assurance-certificates",
-      "title": "Formal assurance certificates, OWL-Time Allen algebra, bi-additivity, and semantics proofs",
+      "title": "Certificate binding, temporal relations and outstanding assurance claims",
       "domain": "verification",
       "specContracts": [
         "crates/norn-cert/README.md",
@@ -19,41 +19,29 @@
       "status": "partial",
       "evidenceTier": "unverified",
       "surfaces": [
-        "gate:assurance-ivm-composition-lean",
-        "gate:assurance-linear-conservation-lean",
-        "gate:assurance-specialisation-lean",
-        "gate:bi-additivity-lean",
-        "gate:checker-certificates-correspondence",
-        "gate:data-lineage-lean",
-        "gate:owl-time-allen-lean",
-        "gate:owl-time-allen-verus",
-        "gate:semantics-v1-lean"
+        "gate:verus-manifest",
+        "gate:proof-pins"
       ],
       "sourcePaths": [
         "crates/norn-cert/src/cert_core.rs",
         "crates/norn-cert/src/proof_log.rs",
         "crates/norn-ir/src/v2/proof.rs",
-        "verification/kernel-l1/VersionProof.lean",
         "crates/norn-skeleton-guard/src/proofs.rs",
-        ".github/workflows/ci.yml"
+        ".github/workflows/ci.yml",
+        "crates/norn-expr/src/temporal/allen_core.rs",
+        "crates/norn-skeleton-guard/verus-manifest.json",
+        "crates/norn-skeleton-guard/src/proofs/units.rs"
       ],
       "invariants": [
-        "assurance-ivm-composition-lean",
-        "assurance-linear-conservation-lean",
-        "assurance-specialisation-lean",
-        "bi-additivity-lean",
-        "checker-certificates-correspondence",
-        "data-lineage-lean",
-        "owl-time-allen-lean",
-        "owl-time-allen-verus",
-        "semantics-v1-lean"
+        "theorem:crates/norn-cert/src/cert_core.rs#substituted_certificate_rejected",
+        "theorem:crates/norn-expr/src/temporal/allen_core.rs#exactly_one_relation_holds"
       ],
+      "evidenceScope": "The proofs concern certificate substitution and the uniqueness of interval relations. End-to-end assurance, incremental computation and data lineage remain separate claims.",
       "probe": {
-        "drive": "Review the surviving proof sources and the active CI proof workflow. Run `norn-gate prove --verus` and `norn-gate prove --spock` only in CI or a disposable proof environment; no current unified assurance-certificate coverage-v1 manifest or promoted-gate driver remains. Treat the listed assurance, OWL-Time, bi-additivity, lineage, and semantics IDs as historical targets until an active proof mapping and exact-HEAD run are available.",
-        "observableEndState": "The active Verus/Spock stages report their actual proof results on exact HEAD. This does not establish that every historical assurance-certificate, OWL-Time, bi-additivity, lineage, or semantics target is currently checked or that a model proof covers runtime behavior.",
+        "drive": "Compare the named modules with the proof manifest. Run norn-gate prove --verus and norn-gate prove --spock on the engine revision under review.",
+        "observableEndState": "Record the revision, checked modules, finite domains and outcomes separately. Map a proof to a shipped call only when the correspondence is established.",
         "gotchas": [
-          "The former `verification/coverage-v1/assurance-certificate-obligations.json`, `verification/coverage-v1/promoted-gates.json`, and `scripts/verify-promoted-subsystems.sh` references are retired; the IDs remain historical targets rather than active coverage claims.",
-          "Reference proofs over a model do not constitute an implementation proof without the corresponding translation/evaluator correspondence gate."
+          "Historical coverage reports cannot establish current proof coverage."
         ]
       }
     },
@@ -71,18 +59,21 @@
       ],
       "sourcePaths": [
         "crates/norn-skeleton-guard/src/laws.rs",
-        "crates/norn-skeleton-guard/src/workspace.rs"
+        "crates/norn-skeleton-guard/src/workspace.rs",
+        "crates/norn-skeleton-guard/src/laws/features.rs",
+        "crates/norn-skeleton-guard/src/laws/registry.rs"
       ],
       "invariants": [
-        "law-evidence",
-        "law-proof-escape"
+        "law:atomic-commit",
+        "law:canonical-determinism",
+        "law:dpor-frontier",
+        "law:evaluation-agreement",
+        "law:quantity-conservation",
+        "law:trustworthy-reopen"
       ],
       "probe": {
-        "drive": "Run `norn-gate check --only laws` from the workspace.",
-        "observableEndState": "The current registry contains six laws, each names enabled executable evidence, and the proof escape scan accepts no new occurrences. The guard checks registration; corresponding test jobs execute the evidence.",
-        "gotchas": [
-          "The guard checks evidence registration. The corresponding test jobs execute the evidence."
-        ]
+        "drive": "Run norn-gate check --only laws. In a negative control substitute a missing production symbol, retired gate, absent theorem or unsupported evidence tier.",
+        "observableEndState": "Enabled production anchors and registered evidence resolve. The altered entries are rejected. Record execution of the actual checks separately."
       }
     }
   ]
