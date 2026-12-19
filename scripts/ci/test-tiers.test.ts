@@ -23,6 +23,8 @@ import {
   scanWorkspaceTests,
   selectTsTestFiles,
   verifyInventoryAndParity,
+  verifySimulationInventory,
+  verifySimulationJob,
 } from "./test-tiers.ts"
 
 function evalNextestFilter(expr: string, tc: RustTestCase): boolean {
@@ -233,6 +235,48 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
         )
       }),
     )
+  })
+
+  test("simulation selectors reject missing, duplicate, mistargeted or active sweep entries", () => {
+    const sweep = inventory.rustTests.find(t => t.fullName === "vopr::vopr_nightly_2000_seed_sweep")!
+    const rest = inventory.rustTests.filter(t => t !== sweep)
+    assert.deepEqual(verifySimulationInventory(inventory.rustTests), [])
+    assert.equal(buildRustNextestFilter(inventory, "heavy", []), "none()")
+    assert.equal(buildRustNextestFilter({ ...inventory, rustTests: [sweep] }, "heavy"), "none()")
+    const mutations = [
+      [],
+      [sweep, sweep],
+      [{ ...sweep, ignored: false }],
+      [{ ...sweep, targetName: "other" }],
+      [{ ...sweep, fullName: `${sweep.fullName}_renamed` }],
+    ]
+    return Effect.runPromise(checkProperty("the exact ignored selector must resolve once", mutations, entries =>
+      Effect.sync(() => {
+        const errors = verifySimulationInventory([...rest, ...entries])
+        assert.equal(errors.length, 1)
+        assert.ok(errors[0]!.includes(sweep.fullName))
+      }),
+    ))
+  })
+
+  test("simulation workflow parity rejects silent passes and missing evidence", async () => {
+    const source = await Bun.file(`${REPO}/.github/workflows/nightly.yml`).text()
+    assert.deepEqual(verifySimulationJob(source, "deep-property-dst"), [])
+    const mutations = [
+      ["--no-tests fail", "--no-tests pass"],
+      ["--run-ignored only", "--run-ignored all"],
+      ["test(/^vopr::vopr_nightly_2000_seed_sweep$/)", "test(/vopr/)"],
+      ["scripts/ci/crash_recovery.py", "missing.py"],
+      ["7957704884121269101", "1"],
+      ["hegel-regression", "disabled"],
+      ["${{ runner.temp }}/simulation", "${{ runner.temp }}/other"],
+    ] as const
+    await Effect.runPromise(checkProperty("every broken selector or artifact step fails parity", mutations, ([before, after]) =>
+      Effect.sync(() => {
+        const errors = verifySimulationJob(source.replace(before, after), "deep-property-dst")
+        assert.ok(errors.length > 0, before)
+      }),
+    ))
   })
 
   test("package-scoped filters preserve complement parity for shards and arbitrary package subsets", () => {

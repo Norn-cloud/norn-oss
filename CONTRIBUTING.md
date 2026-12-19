@@ -13,6 +13,25 @@ credentials, or extracted vendor code. Regenerate generated files from admitted 
 Norn-owned code is Apache-2.0. The `cla` check confirms agreement to the terms below
 before merge; sign only for yourself or an authorised organisation.
 
+## Replaying simulation failures
+
+Use the failing commit and the JSON files in its `simulation-*` artifact.
+The numbered files contain the exact operations. Replaying a seed alone also
+depends on the generator at that revision.
+
+```sh
+cargo test --locked -p norn-cell --test suites -- --ignored --exact vopr::replay_history --nocapture < history.json
+cargo test --locked -p norn-cell --test suites -- --ignored --exact cell_host::replay_host_history --nocapture < host.json
+python3 -B scripts/ci/crash_recovery.py
+```
+
+Use a `VOPR_ORIGINAL` or `VOPR_REDUCED` file for the first command and a
+`HEGEL_TRACE` file for the second. The last command requires a Unix host.
+It kills a worker at each commit point and checks recovery in another process.
+The crash tests cover process death while the OS remains live. The seeded
+campaign samples histories. The exhaustive schedule comparisons apply only
+to the finite programs defined by each test.
+
 ## Changing workflows and CI gates
 
 Changes to `.github/`, `scripts/ci/`, Moon config, and `crates/norn-skeleton-guard/`

@@ -56,7 +56,14 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
           .map(line => line.trim())
           .filter(line => line.length > 0)
 
+        const { tier, profile } = yield* resolveEffectiveTestTier(
+          baseEnv.NORN_TEST_TIER,
+          baseEnv.NORN_TEST_PROFILE,
+        )
         if (scope.length === 0) {
+          if (tier === "heavy") {
+            return yield* Effect.fail(new ScriptError({ message: `nextest ${shard} heavy tier has no packages`, exitCode: 1 }))
+          }
           yield* writeLine(`::notice::nextest ${shard} has no packages in scope; skipping`)
           if (shard === "all" || shard === "shard-1") {
             const junitDir = join(targetDir, "nextest/ci-rest-1")
@@ -66,10 +73,6 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
           return 0
         }
 
-        const { tier, profile } = yield* resolveEffectiveTestTier(
-          baseEnv.NORN_TEST_TIER,
-          baseEnv.NORN_TEST_PROFILE,
-        )
         const inventory = tier === "all" ? null : yield* scanWorkspaceTests(cwd)
         const activePackages =
           inventory === null ? undefined : activePackagesFromScope(inventory.rustPackages, scope)
@@ -77,6 +80,9 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
           inventory === null ? null : buildRustNextestFilter(inventory, tier, activePackages)
 
         if (tierFilter === "none()") {
+          if (tier === "heavy") {
+            return yield* Effect.fail(new ScriptError({ message: `nextest ${shard} heavy tier selects no tests`, exitCode: 1 }))
+          }
           yield* writeLine(
             `::notice::nextest ${shard} tier=${tier} profile=${profile} selects no tests in scope; skipping`,
           )
@@ -92,7 +98,7 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
         const testArgs: string[] = []
         if (baseEnv.NORN_CI_CRATES) {
           yield* writeLine(`::notice::nextest crates (${shard}): ${baseEnv.NORN_CI_CRATES}`)
-          testArgs.push("--no-tests=pass")
+          if (tier !== "heavy") testArgs.push("--no-tests=pass")
         }
         if (tierFilter !== null) {
           yield* writeLine(
@@ -101,8 +107,8 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
           if (tier === "fast" && !testArgs.includes("--no-tests=pass")) {
             testArgs.push("--no-tests=pass")
           }
-          if (tier === "heavy" && !baseEnv.NORN_CI_CRATES && shard === "all") {
-            testArgs.push("--no-tests=fail")
+          if (tier === "heavy") {
+            testArgs.push("--no-tests=fail", "--success-output=immediate")
           }
           testArgs.push("-E", tierFilter)
         }

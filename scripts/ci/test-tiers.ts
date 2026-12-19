@@ -1042,6 +1042,8 @@ export function buildRustNextestFilter(
     t => !t.ignored && (pkgFilter === null || pkgFilter.has(t.package)),
   )
 
+  if (tier === "heavy" && !inScope.some(t => t.bucket !== "fast")) return "none()"
+
   const totalByTarget = new Map<string, number>()
   for (const t of inScope) {
     const key = `${t.package}\0${t.targetKind}\0${t.targetName}`
@@ -1113,6 +1115,86 @@ export interface ParityReport {
   }
 }
 
+const simulationCases = [
+  ["transaction_history_regressions", "fast"],
+  ["acyclic_roles_use_the_committed_graph", "fast"],
+  ["cell_host::host_replay_and_independent_observables_regression", "fast"],
+  ["cell_host::historical_refusals_preserve_the_durable_image", "fast"],
+  ["suites::recovery::process_death::retry_after_reopen_matches_both_commit_outcomes", "fast"],
+  ["cell_host::sqlite_and_durable_object_hosts_refine_the_cell_model", "heavy"],
+  ["cell_host::faulted_hosts_refine_the_cell_model", "release-evidence-heavy"],
+  ["cell_host::rollback_and_result_mutants_violate_the_model", "heavy"],
+  ["cell_host::hegel_seed_replay_and_shrinking_match_executed_transitions", "heavy"],
+  ["vopr::history::byte_histories_refine_durable_state", "heavy"],
+  ["vopr::planted_faults_are_detected_by_their_own_oracle", "heavy"],
+  ["dpor_cell_interleavings::equivalence::dpor_exhaustive_four_actor_multi_key_domain", "heavy"],
+  ["dpor_cell_interleavings::equivalence::dpor_exhaustive_asymmetric_multi_step_multi_key_domain", "heavy"],
+  ["dpor_cell_interleavings::oracle_defects::dpor_planted_acyclic_three_edge_cycle_defect_vs_graph_oracle", "heavy"],
+  ["vopr::vopr_nightly_2000_seed_sweep", "ignored"],
+  ["vopr::replay_history", "ignored"],
+  ["cell_host::replay_host_history", "ignored"],
+  ["suites::recovery::process_death::sqlite_process_death_worker", "ignored"],
+] as const
+
+export function verifySimulationInventory(tests: readonly RustTestCase[]): readonly string[] {
+  const errors: string[] = []
+  for (const [fullName, expected] of simulationCases) {
+    const lib = fullName.startsWith("suites::")
+    const matches = tests.filter(t =>
+      t.package === "norn-cell" && t.fullName === fullName &&
+      t.targetKind === (lib ? "lib" : "test") && t.targetName === (lib ? "norn-cell" : "suites"),
+    )
+    const actual = matches.map(t => t.ignored ? "ignored" : t.bucket)
+    if (actual.length !== 1 || actual[0] !== expected) {
+      errors.push(`norn-cell ${fullName} expected one ${expected} test, found ${JSON.stringify(actual)}`)
+    }
+  }
+  return errors
+}
+
+export function verifySimulationJob(source: string, jobId: "deep-property-dst" | "heavy-verify"): readonly string[] {
+  const workflow: unknown = Bun.YAML.parse(source)
+  const job = isRecord(workflow) && isRecord(workflow.jobs) ? workflow.jobs[jobId] : undefined
+  if (!isRecord(job) || !Array.isArray(job.steps)) return [`missing simulation job ${jobId}`]
+  const errors: string[] = []
+  const steps = job.steps.filter(isRecord)
+  const runs = steps.flatMap(step => typeof step.run === "string" && step.if !== false
+    ? [step.run.replaceAll(/\\\s*\n\s*/g, " ").replaceAll(/\s+/g, " ")] : [])
+  const sweep = runs.filter(run => run.includes("-E 'test(/^vopr::vopr_nightly_2000_seed_sweep$/)'"))
+  if (sweep.length !== 1 || !["set -euo pipefail", "--no-tests fail", "--run-ignored only",
+    "-p norn-cell --test suites", "scripts/ci/simulation_log.py"].every(flag => sweep[0]!.includes(flag))) {
+    errors.push(`${jobId} must select exactly the ignored VOPR sweep and fail on an empty selection`)
+  }
+  if (!isRecord(job.env) || String(job.env.HEGEL_TEST_CASES) !== "2000" || job.env.HEGEL_SEED !== "${{ github.run_id }}") {
+    errors.push(`${jobId} needs a per-run seed and 2,000 Hegel cases`)
+  }
+  if (!runs.some(run => run.includes("python3 -B scripts/ci/crash_recovery.py"))) {
+    errors.push(`${jobId} must kill and reopen SQLite`)
+  }
+  if (!runs.some(run => run.includes("bun scripts/ci/rust-nextest.ts all") && run.includes("simulation_log.py"))) {
+    errors.push(`${jobId} must retain heavy coverage and counterexamples`)
+  }
+  if (!steps.some(step => typeof step.uses === "string" && step.uses.startsWith("actions/upload-artifact@") &&
+    typeof step.if === "string" && step.if.includes("always()") && isRecord(step.with) &&
+    step.with.path === "${{ runner.temp }}/simulation" && step.with["if-no-files-found"] === "error")) {
+    errors.push(`${jobId} must upload simulation artifacts on failure`)
+  }
+  if (jobId === "deep-property-dst") {
+    const matrix = isRecord(job.strategy) ? job.strategy.matrix : undefined
+    const suites = isRecord(matrix) ? matrix.suite : undefined
+    if (!Array.isArray(suites) || !["deep-property-dst", "vopr", "hegel-regression"].every(s => suites.includes(s))) {
+      errors.push("nightly must schedule the heavy, VOPR and historical regression jobs")
+    }
+    if (!steps.some(step => isRecord(step.env) && step.env.HEGEL_SEED === "7957704884121269101" &&
+      typeof step.run === "string" && step.run.includes("--no-tests fail") &&
+      step.run.includes("sqlite_and_durable_object_hosts_refine_the_cell_model") &&
+      step.run.includes("faulted_hosts_refine_the_cell_model"))) {
+      errors.push("nightly must retain both historical Hegel selectors")
+    }
+  }
+  return errors
+}
+
 export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonly string[], AppError> {
   return Effect.gen(function* () {
     const errors: string[] = []
@@ -1166,9 +1248,7 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     if (!nightlyYml.includes("scripts/ci/sdk-tests.ts")) {
       errors.push("nightly.yml deep verification must execute heavy TS SDK suites")
     }
-    if (!nightlyYml.includes("vopr_nightly_2000_seed_sweep")) {
-      errors.push("nightly.yml must retain vopr_nightly_2000_seed_sweep")
-    }
+    errors.push(...verifySimulationJob(nightlyYml, "deep-property-dst"))
 
     if (!releaseYml.includes("heavy-verify:")) {
       errors.push("release.yml must define a heavy-verify job")
@@ -1188,9 +1268,7 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     if (!releaseYml.includes("scripts/ci/sdk-tests.ts")) {
       errors.push("release.yml heavy-verify must run heavy TS SDK suites")
     }
-    if (!releaseYml.includes("vopr_nightly_2000_seed_sweep")) {
-      errors.push("release.yml heavy-verify must run vopr_nightly_2000_seed_sweep")
-    }
+    errors.push(...verifySimulationJob(releaseYml, "heavy-verify"))
     if (releaseYml.includes("oven-sh/setup-bun") && !releaseYml.includes("no-cache: true")) {
       errors.push("release.yml oven-sh/setup-bun must set no-cache: true for zizmor compliance")
     }
@@ -1228,6 +1306,7 @@ export function verifyInventoryAndParity(
       errors.push(`unwalked Rust test files detected: ${inv.unwalkedRustTestFiles.join(", ")}`)
     }
 
+    errors.push(...verifySimulationInventory(inv.rustTests))
     const activeRust = inv.rustTests.filter(t => !t.ignored)
     const fastOnly = activeRust.filter(t => t.bucket === "fast")
     const releaseHeavy = activeRust.filter(t => t.bucket === "release-evidence-heavy")
