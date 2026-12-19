@@ -2,6 +2,7 @@ mod history;
 mod scenarios;
 
 use std::fmt::Debug;
+use std::io::Write as _;
 
 use norn_cell::JournalMode;
 
@@ -199,6 +200,7 @@ fn planted_faults_are_detected_by_their_own_oracle() -> VoprResult {
         ),
         (Sabotage::WriteSibling, VoprStep::PoisonAndIsolation, "idle"),
     ] {
+        let mut seeds = Vec::new();
         for seed in [0, 1] {
             let run =
                 |sab| run_oracle_steps(seed, &[step], &mut CoverageCounters::default(), sab, false);
@@ -207,7 +209,13 @@ fn planted_faults_are_detected_by_their_own_oracle() -> VoprResult {
                 .err()
                 .ok_or_else(|| format!("{mutant:?} survived"))?;
             req(&err, err.starts_with(&format!("step={step:?}: {law}:")))?;
+            seeds.push(seed);
         }
+        let report = serde_json::json!({"mutant":format!("{mutant:?}"), "law":law, "seeds":seeds});
+        ok(writeln!(
+            std::io::stderr().lock(),
+            "VOPR_MUTANT_COVERAGE {report}"
+        ))?;
     }
     Ok(())
 }

@@ -987,11 +987,11 @@ fn mutant() -> Settings {
         .at_least_cases(64)
 }
 fn assert_mutant<M: SimulatedCell, H: SimulatedCell>(
-    settings: &Settings,
+    name: &str,
     laws: &[&str],
     ev: impl Fn(&CellOp) -> bool,
 ) {
-    let f = run_cell_host::<M>(settings).expect_err("mutant");
+    let f = run_cell_host::<M>(&mutant()).expect_err("mutant");
     assert!(
         !f.transitions.is_empty()
             && laws.iter().any(|&law| f.reason.contains(law))
@@ -1000,17 +1000,23 @@ fn assert_mutant<M: SimulatedCell, H: SimulatedCell>(
     );
     let replayed = run_cell_host_sequence::<M>(f.transitions.clone())
         .expect_err("reported transitions must reproduce mutant failure");
-    assert!(
-        laws.iter()
-            .any(|&law| replayed.contains(law) && f.reason.contains(law)),
-        "replayed reason mismatch:\nreported: {f}\nreplayed: {replayed}"
-    );
+    let Some(law) = laws
+        .iter()
+        .copied()
+        .find(|&law| replayed.contains(law) && f.reason.contains(law))
+    else {
+        panic!("replayed reason mismatch:\nreported: {f}\nreplayed: {replayed}");
+    };
     if let Some((_, prefix)) = f.transitions.split_last() {
         run_cell_host_sequence::<M>(prefix.to_vec())
             .expect("prefix before failing transition must succeed on mutant");
     }
+    let steps = f.transitions.len();
     run_cell_host_sequence::<H>(f.transitions)
         .expect("mutant counterexample must pass on healthy reference host");
+    let report = json!({"mutant":name, "law":law, "steps":steps});
+    writeln!(std::io::stderr().lock(), "HOST_MUTANT_COVERAGE {report}")
+        .expect("write host controls");
 }
 
 #[test]
@@ -1030,20 +1036,24 @@ fn rollback_and_result_mutants_violate_the_model() {
             assert_mutant::<
                 LawSqlite<true, FaultEngine<CommitsAfterFault<NativeEngine>>>,
                 FaultHost<NativeEngine>,
-            >(&mutant(), ROLLBACK, |o| matches!(o, CellOp::Faulted(_)));
+            >("commit-after-fault", ROLLBACK, |o| {
+                matches!(o, CellOp::Faulted(_))
+            });
         },
         || {
             assert_mutant::<
                 LawSqlite<true, FaultEngine<CallbackLawEngine<RollbackMutant<SWALLOW>>>>,
                 FaultHost<CallbackLawEngine>,
-            >(&mutant(), ROLLBACK, |o| matches!(o, CellOp::Faulted(_)));
+            >("swallow-rollback", ROLLBACK, |o| {
+                matches!(o, CellOp::Faulted(_))
+            });
         },
         || {
             assert_mutant::<
                 LawSqlite<true, FaultEngine<CallbackLawEngine<RollbackMutant<HIDE>>>>,
                 FaultHost<CallbackLawEngine>,
             >(
-                &mutant(),
+                "hide-commit-failure",
                 &[LOST, FAULTED_COMMIT],
                 |o| matches!(o, CellOp::Faulted(f) if f.plan.kind == FaultKind::CommitFails),
             );
@@ -1052,13 +1062,13 @@ fn rollback_and_result_mutants_violate_the_model() {
             assert_mutant::<
                 LawSqlite<false, CallbackLawEngine<RollbackMutant<MISREAD>>>,
                 LawSqlite<false, CallbackLawEngine>,
-            >(&mutant(), &["commit outcome differs"], |_| true);
+            >("misread-commit", &["commit outcome differs"], |_| true);
         },
         || {
             assert_mutant::<
                 LawSqlite<false, NativeEngine, true, DOUBLE_EXECUTION>,
                 LawSqlite<false, NativeEngine, true>,
-            >(&mutant(), &[REFINES], |o| {
+            >("double-execution", &[REFINES], |o| {
                 matches!(o, CellOp::Deliver(_) | CellOp::Exchange(_))
             });
         },
@@ -1066,7 +1076,9 @@ fn rollback_and_result_mutants_violate_the_model() {
             assert_mutant::<
                 LawSqlite<false, NativeEngine, true, STALE_RESULT>,
                 LawSqlite<false, NativeEngine, true>,
-            >(&mutant(), &[STALE], |o| matches!(o, CellOp::Deliver(_)));
+            >("stale-result", &[STALE], |o| {
+                matches!(o, CellOp::Deliver(_))
+            });
         },
     ];
     norn_testkit::finite::check_property(mutants, |m| m());

@@ -565,46 +565,20 @@ function classifyFileFunctions(
     directReasons.set(fn, detectDirectHeavyReasons(fn, rawSrc, relFile))
   }
 
-  const heavyHelperNames = new Set<string>()
-  let changed = true
-  while (changed) {
-    changed = false
+  const visited = new Set<string>()
+  const pending = parsed.fns
+    .filter(fn => !fn.isTest && directReasons.get(fn)!.length > 0)
+    .map(fn => fn.name)
+  while (pending.length > 0) {
+    const helper = pending.pop()!
+    if (visited.has(helper)) continue
+    visited.add(helper)
+    const reference = new RegExp(`\\b${helper}\\s*(?:\\(|::\\s*<)`)
     for (const fn of parsed.fns) {
+      if (helper === fn.name || !reference.test(fn.body)) continue
       const reasons = directReasons.get(fn)!
-      if (reasons.length > 0 && !fn.isTest && !heavyHelperNames.has(fn.name)) {
-        heavyHelperNames.add(fn.name)
-        changed = true
-      }
-    }
-    if (!changed) break
-    for (const fn of parsed.fns) {
-      const reasons = directReasons.get(fn)!
-      for (const helper of heavyHelperNames) {
-        if (helper === fn.name) continue
-        const callRe = new RegExp(`\\b${helper}\\s*(?:::<[^>]*>)?\\s*\\(`)
-        if (callRe.test(fn.body)) {
-          const tag = `helper:${helper}`
-          if (!reasons.includes(tag)) {
-            reasons.push(tag)
-            if (!fn.isTest && !heavyHelperNames.has(fn.name)) {
-              heavyHelperNames.add(fn.name)
-              changed = true
-            }
-          }
-        }
-      }
-    }
-  }
-
-  for (const fn of parsed.fns) {
-    if (!fn.isTest) continue
-    const reasons = directReasons.get(fn)!
-    for (const helper of heavyHelperNames) {
-      const callRe = new RegExp(`\\b${helper}\\s*(?:::<[^>]*>)?\\s*\\(`)
-      if (callRe.test(fn.body)) {
-        const tag = `helper:${helper}`
-        if (!reasons.includes(tag)) reasons.push(tag)
-      }
+      if (!fn.isTest && reasons.length === 0) pending.push(fn.name)
+      reasons.push(`helper:${helper}`)
     }
   }
 

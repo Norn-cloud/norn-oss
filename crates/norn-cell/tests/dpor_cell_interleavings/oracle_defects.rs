@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
 
 use norn_cell::{HostStore, SqliteCell};
 use norn_ir::ObjectTypeDef;
@@ -334,6 +335,15 @@ fn assert_control_matches_naive_oracle(
     (naive_outcomes, rep.traces_explored)
 }
 
+fn record_defect(mutant: &str, reachable: usize, observed: usize) {
+    assert!(
+        observed > 0 && observed < reachable,
+        "{mutant}: {observed} of {reachable}"
+    );
+    let report = json!({ "mutant":mutant, "reachable":reachable, "observed":observed });
+    assert!(writeln!(std::io::stderr().lock(), "DPOR_MUTANT_COVERAGE {report}").is_ok());
+}
+
 fn assert_planted_defect_caught(
     oracle: &CellOracle,
     spec: &OracleSpec<'_>,
@@ -353,16 +363,14 @@ fn assert_planted_defect_caught(
         defect_rep.traces_explored
     );
     let defect_outcomes: BTreeSet<CellOutcome> = defect_rep.outcomes.into_iter().collect();
-    let missed = naive_outcomes
-        .iter()
-        .find(|(out, _)| !defect_outcomes.contains(*out));
     assert!(
-        defect_outcomes.len() < naive_outcomes.len() && missed.is_some(),
-        "{}: planted defect failed to miss any real-cell outcome (defect_outcomes={} naive_outcomes={})",
-        spec.label,
-        defect_outcomes.len(),
-        naive_outcomes.len()
+        defect_outcomes
+            .iter()
+            .all(|out| naive_outcomes.contains_key(out)),
+        "{}: defect produced an unreachable outcome",
+        spec.label
     );
+    record_defect(spec.label, naive_outcomes.len(), defect_outcomes.len());
 }
 
 #[test]
@@ -903,6 +911,11 @@ fn dpor_planted_acyclic_three_edge_cycle_defect_vs_graph_oracle() {
         "dropped acyclic barrier should miss 2 of 3 cycle losers, got traces={} outcomes={}",
         defect_rep.traces_explored,
         defect_outcomes.len()
+    );
+    record_defect(
+        "dropped_acyclic_global_barrier",
+        naive_outcomes.len(),
+        defect_outcomes.len(),
     );
 }
 

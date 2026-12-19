@@ -3,7 +3,7 @@ import re
 import sys
 from pathlib import Path
 
-RECORD = re.compile(r"(?:^|\s)(HEGEL_TRACE|HEGEL_PREFIX|VOPR_ORIGINAL|VOPR_REDUCED|(?:HEGEL|VOPR|DPOR|SQL|BYTE)_COVERAGE) (.*)$")
+RECORD = re.compile(r"(?:^|\s)(HEGEL_TRACE|HEGEL_PREFIX|VOPR_ORIGINAL|VOPR_REDUCED|(?:HEGEL|VOPR|DPOR|SQL|BYTE|HOST_MUTANT|DPOR_MUTANT|VOPR_MUTANT)_COVERAGE) (.*)$")
 HOSTS = {
     "memory", "disk", "restricted-memory", "restricted-disk", "callback",
     "disk-fault", "restricted-fault", "callback-fault", "memory-fault", "network", "callback-network",
@@ -11,7 +11,36 @@ HOSTS = {
 PROGRAMS = {"curated": 10, "four-actors": 256, "asymmetric": 1024}
 
 
+MUTANTS = {
+    "DPOR_MUTANT_COVERAGE": {
+        "dropped_fact_read_footprint", "dropped_subtype_root_canonicalization",
+        "dropped_outgoing_link_adjacency", "dropped_incoming_link_cardinality",
+        "dropped_link_read_adjacency", "dropped_link_endpoint_fact_read", "dropped_timer_write_footprint",
+        "dropped_observation_idempotency_footprint", "dropped_predicate_read_global_barrier",
+        "dropped_acyclic_global_barrier",
+    },
+    "HOST_MUTANT_COVERAGE": {
+        "commit-after-fault", "swallow-rollback", "hide-commit-failure",
+        "misread-commit", "double-execution", "stale-result",
+    },
+    "VOPR_MUTANT_COVERAGE": {"LoseClock", "LeakRefusedWrite", "RetagStaleAck", "WriteSibling"},
+}
+
+
 def require_heavy(records):
+    for tag, expected in MUTANTS.items():
+        group = [v for k, v in records if k == tag]
+        if sorted(v["mutant"] for v in group) != sorted(expected):
+            raise RuntimeError(f"incomplete {tag}: {group}")
+        for v in group:
+            if tag == "DPOR_MUTANT_COVERAGE":
+                valid = 0 < v["observed"] < v["reachable"]
+            elif tag == "HOST_MUTANT_COVERAGE":
+                valid = v["steps"] > 0 and v["law"]
+            else:
+                valid = v["seeds"] == [0, 1] and v["law"]
+            if not valid:
+                raise RuntimeError(f"invalid {tag}: {v}")
     domains = [v for k, v in records if k == "DPOR_COVERAGE"]
     if sorted(v["domain"] for v in domains) != sorted(PROGRAMS) or any(
         v["counts"]["programs"] != PROGRAMS[v["domain"]]

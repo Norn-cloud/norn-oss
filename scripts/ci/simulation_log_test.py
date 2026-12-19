@@ -91,7 +91,11 @@ class SimulationLog(unittest.TestCase):
         ]
         cuts = [("SQL_COVERAGE", {"journal": mode, "crash": 32, "io": 32}) for mode in ("wal", "delete")]
         fuzz = [("BYTE_COVERAGE", {"histories": 2000, "steps": 4100})]
-        rows = hosts + domains + cuts + fuzz
+        controls = [
+            (tag, {"mutant": name, "reachable": 2, "observed": 1, "law": "detected", "steps": 2, "seeds": [0, 1]})
+            for tag, names in script["MUTANTS"].items() for name in sorted(names)
+        ]
+        rows = hosts + domains + cuts + fuzz + controls
         self.replay("heavy", rows)
         self.replay("historical", hosts)
         for i in range(len(rows)):
@@ -102,7 +106,13 @@ class SimulationLog(unittest.TestCase):
         for change in ({"host": "unknown"}, {"cases": 1999}, {"rejected": 1}, {"transitions": 0}, {"maxDepth": 15}):
             with self.assertRaises(RuntimeError):
                 self.replay("historical", hosts[1:] + [(hosts[0][0], {**hosts[0][1], **change})])
+        control = dict(controls)
         for record, change in (
+            (control["DPOR_MUTANT_COVERAGE"], {"observed": 0}),
+            (control["DPOR_MUTANT_COVERAGE"], {"observed": 2}),
+            (control["HOST_MUTANT_COVERAGE"], {"steps": 0}),
+            (control["HOST_MUTANT_COVERAGE"], {"law": ""}),
+            (control["VOPR_MUTANT_COVERAGE"], {"seeds": [0, 0]}),
             (domains[0][1]["counts"], {"programs": 0}),
             (domains[1][1]["counts"], {"total_traces": 0}),
             (cuts[0][1], {"crash": 31}),

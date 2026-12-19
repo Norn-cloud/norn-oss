@@ -424,6 +424,21 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
     )
   })
 
+  test("nested generic calls keep stateful helpers in the heavy tier at every depth", () => {
+    const source = [
+      "#[test] fn indirect() { through::<Vec<Option<u8>>>(); }",
+      "fn through<T>() { middle::<Vec<T>>(); }",
+      "fn middle<T>() { drive::<Vec<T>>(); }",
+      "fn drive<T>() { run_cell_host::<T>(); }",
+      "#[test] fn direct() { drive::<Option<Vec<u8>>>(); }",
+      "#[test] fn plain() { test_drive::<Vec<u8>>(); drive::other(); }",
+    ].join("\n")
+    const entries = new Map(classifyRustSource(source).map(t => [t.name, t.reasons]))
+    assert.deepEqual(entries.get("indirect"), ["helper:through"])
+    assert.deepEqual(entries.get("direct"), ["helper:drive"])
+    assert.deepEqual(entries.get("plain"), [])
+  })
+
   test("insta snapshot tests and helpers calling them classify as heavy and stay out of PR fast tier", () => {
     const fastFilter = buildRustNextestFilter(inventory, "fast")!
     const heavyFilter = buildRustNextestFilter(inventory, "heavy")!

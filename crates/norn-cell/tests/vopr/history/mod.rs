@@ -172,7 +172,7 @@ pub(super) fn regressions() -> VoprResult {
         &[post, Op::Reopen, post],
     )?;
     for seed in [0, 1] {
-        checked(&Trace::seeded(seed, 0, true))?;
+        checked(&Trace::seeded(seed, 16, true))?;
     }
     Ok(())
 }
