@@ -113,6 +113,11 @@ fn new_store(
 
 fn assert_responses_bit_identical(lhs: &SearchResponse, rhs: &SearchResponse, label: &str) {
     assert_eq!(
+        serde_json::to_value(lhs).expect("left"),
+        serde_json::to_value(rhs).expect("right"),
+        "{label}"
+    );
+    assert_eq!(
         lhs.total_hits, rhs.total_hits,
         "{label}: total_hits mismatch"
     );
@@ -313,6 +318,156 @@ async fn publish_single_segment_store(
     (mem, search_store, loaded)
 }
 
+fn partial_search_queries() -> [SearchQuery; 6] {
+    let full_text = SearchQuery {
+        mode: SearchMode::Bm25Exhaustive,
+        text: Some("publicable".to_owned()),
+        vector: None,
+        substring: None,
+        filters: Vec::new(),
+        top_k: 5,
+        include_snippets: true,
+    };
+    let hidden = || {
+        vec![FilterPredicate::Eq {
+            field: "status".to_owned(),
+            value: "closed".to_owned(),
+        }]
+    };
+    let exact = SearchQuery {
+        mode: SearchMode::Trigram,
+        text: None,
+        substring: Some("publicable".to_owned()),
+        ..full_text.clone()
+    };
+    let vector = SearchQuery {
+        mode: SearchMode::Vector,
+        text: None,
+        vector: Some(vec![0.9, 0.1, 0.0, 0.0]),
+        ..full_text.clone()
+    };
+    [
+        SearchQuery {
+            mode: SearchMode::Bm25Wand,
+            filters: hidden(),
+            ..full_text.clone()
+        },
+        SearchQuery {
+            mode: SearchMode::HybridRrf,
+            vector: vector.vector.clone(),
+            ..full_text.clone()
+        },
+        SearchQuery {
+            filters: hidden(),
+            ..exact.clone()
+        },
+        exact,
+        vector,
+        full_text,
+    ]
+}
+
+#[test]
+fn partial_field_visibility_is_noninterfering_across_search_modes() {
+    run_async(async {
+        let mut sparse_docs = vec![
+            make_doc(DocSpec {
+                doc_id: 0,
+                object_type: "Report",
+                object_id: "partial",
+                version: 1,
+                commit_seq: 10,
+                title: "publicable instrumentation notes",
+                secret_note: "",
+                status: "open",
+                embedding: vec![0.9, 0.1, 0.0, 0.0],
+            }),
+            make_doc(DocSpec {
+                doc_id: 1,
+                object_type: "Report",
+                object_id: "complete",
+                version: 1,
+                commit_seq: 11,
+                title: "publicable system summary",
+                secret_note: "routine maintenance",
+                status: "open",
+                embedding: vec![0.8, 0.2, 0.0, 0.0],
+            }),
+        ];
+        if let Some(partial) = sparse_docs.first_mut() {
+            partial.text_fields.remove("secret_note");
+            partial.filter_fields.remove("status");
+        }
+
+        let mut changed_docs = sparse_docs.clone();
+        if let Some(partial) = changed_docs.first_mut() {
+            partial.text_fields.insert(
+                "secret_note".to_owned(),
+                "topsecret queryword concealed-index-term".to_owned(),
+            );
+            partial
+                .filter_fields
+                .insert("status".to_owned(), "closed".to_owned());
+            partial.embedding = Some(vec![0.0, 0.0, 0.1, 0.9]);
+        }
+
+        let config = SegmentBuildConfig {
+            posting_block_size: 2,
+            ..SegmentBuildConfig::default()
+        };
+        let (_mem_a, store_a, loaded_a) = publish_single_segment_store(&sparse_docs, config).await;
+        let (_mem_b, store_b, loaded_b) = publish_single_segment_store(&changed_docs, config).await;
+
+        let mut visibility = VisibilitySet::from_pairs([
+            ("Report".to_owned(), "partial".to_owned()),
+            ("Report".to_owned(), "complete".to_owned()),
+        ]);
+        visibility.set_allowed_fields("Report", "partial", BTreeSet::from(["title".to_owned()]));
+
+        let queries = partial_search_queries();
+        for (index, query) in queries.iter().enumerate() {
+            let left = store_a
+                .query_hybrid(&loaded_a.manifest, &visibility, query)
+                .await
+                .expect("query sparse document");
+            let right = store_b
+                .query_hybrid(&loaded_b.manifest, &visibility, query)
+                .await
+                .expect("query changed hidden fields");
+            assert_responses_bit_identical(&left, &right, &format!("partial field mode {index}"));
+            assert!(left.hits.iter().all(|hit| {
+                hit.object_id != "partial"
+                    || (query.mode == SearchMode::Trigram && query.filters.is_empty())
+            }));
+            assert!(!left.hits.iter().any(|hit| {
+                hit.snippet
+                    .as_deref()
+                    .is_some_and(|s| s.contains("queryword"))
+            }));
+        }
+
+        let public_text = SearchQuery {
+            mode: SearchMode::Trigram,
+            text: None,
+            vector: None,
+            substring: Some("publicable".to_owned()),
+            filters: vec![],
+            top_k: 5,
+            include_snippets: true,
+        };
+        let positive = store_b
+            .query_hybrid(&loaded_b.manifest, &visibility, &public_text)
+            .await
+            .expect("visible partial field search");
+        assert!(positive.hits.iter().any(|hit| hit.object_id == "partial"));
+        assert!(!positive.hits.iter().any(|hit| {
+            hit.snippet
+                .as_deref()
+                .is_some_and(|s| s.contains("queryword"))
+        }));
+    });
+}
+
 #[test]
 fn hidden_document_non_interference_across_all_modes() {
     run_async(async {
@@ -420,7 +575,15 @@ fn block_max_wand_matches_exhaustive_oracle_and_skips_blocks() {
         &[BTreeMap::new()],
         &BTreeMap::new(),
         &visibility,
-        &[],
+        &SearchQuery {
+            mode: SearchMode::Bm25Wand,
+            text: Some("apollo rocket".to_owned()),
+            vector: None,
+            substring: None,
+            filters: Vec::new(),
+            top_k: 5,
+            include_snippets: false,
+        },
     );
 
     let query_terms = canonical_query_terms("apollo rocket");
@@ -492,6 +655,7 @@ fn disaggregated_store_wand_skips_remote_posting_blocks() {
             ..wand_query.clone()
         };
 
+        let prior_skips = store.stats().blocks_skipped_wand;
         let wand_res = store
             .query_hybrid(&loaded.manifest, &visibility, &wand_query)
             .await
@@ -501,9 +665,12 @@ fn disaggregated_store_wand_skips_remote_posting_blocks() {
             .await
             .expect("store exhaustive query");
 
+        assert!(store.stats().blocks_skipped_wand > prior_skips);
         assert!(
-            wand_res.blocks_skipped_wand > 0,
-            "store WAND query must skip posting blocks"
+            serde_json::to_value(&wand_res)
+                .expect("search response")
+                .get("blocks_skipped_wand")
+                .is_none()
         );
         assert!(
             store.stats().blocks_skipped_wand > 0,

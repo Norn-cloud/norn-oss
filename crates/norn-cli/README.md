@@ -5,6 +5,7 @@ Native `norn` CLI for compiling (`@norn/authoring/v2` typed Core: `RuleIR v3`, `
 ## Key workflows
 
 - **Author and check:** `norn compile <path>`, `norn check --source <path> [--org <org> --env <env>] [--foundation|--base <pack>]`, `norn fmt`, `norn profile`, `norn question`, and `norn dashboard`.
+- **Review proof coverage:** `norn check --artifacts artifacts.json --json` includes `featureReachability`, with finite lifecycle topology, action surface obligations, the checker admission receipt binding, and explicit unknown semantic guarantees.
 - **Test and explain:** `norn test --source <path> <scenarios>` and `norn explain <action|law|concept> [id]`.
 - **Packs and cells:** `norn add <pack> --from <repo>`, `norn pack diff|update <pack>`, `norn cell plan|apply|backup|restore|verify-proof`, `norn dev`, `norn serve`, and `norn perform`.
 - **Agent surface:** `norn mcp` exposes bounded read-only tools over stdio; `norn capabilities` lists the available operations and schemas.

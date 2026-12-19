@@ -70,7 +70,10 @@ function load(dir: string, name: string) {
     if (!laws?.total || laws.total < 74 || laws.byEnforcement?.enforced !== laws.total)
       throw Error("Missing UI pack enforcement")
   }
-  return { artifacts, receipt: String(checked.receiptSha256), laws:checked.lawHonestySummary }
+  const reachability = checked.featureReachabilitySummary
+  const assurance = reachability?.admissionReceiptSha256 === checked.receiptSha256
+    ? reachability : { status: "unavailable", semanticCoverage: "unknown" }
+  return { artifacts, receipt: String(checked.receiptSha256), laws:checked.lawHonestySummary, assurance }
 }
 
 export function checkBindings(artifacts: Artifact[], drawer: boolean) {
@@ -186,7 +189,7 @@ export function admitDefinition<T>(dir:string, file:string, namespace:string, ac
 }
 
 export function admission(dir: string) {
-  const {receipt,laws} = load(dir,"pack")
+  const {receipt,laws,assurance} = load(dir,"pack")
   const build = sourceTree(dir) ? {receipt,limits:uiLimits(process.env)}
     : JSON.parse(readFileSync(join(dir,"ui-build.json"),"utf8"))
   if (build.receipt !== receipt) throw Error("Preview pack changed since generation")
@@ -216,5 +219,6 @@ export function admission(dir: string) {
     if (!isDeepStrictEqual(projection,plan)) throw Error("Screen projection changed during admission")
     return { facts:result.facts, definitions, receipt:result.receipt, projection }
   }
-  return {check, bindings, limits, laws:policy.laws, pack:{receipt,laws}}
+  return {check, bindings, limits, laws:policy.laws, pack:{receipt,laws},
+    assurance:{pack:assurance, screens:policy.assurance, orders:orders.assurance, treasury:treasury.assurance}}
 }

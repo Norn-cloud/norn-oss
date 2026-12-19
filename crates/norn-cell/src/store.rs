@@ -34,7 +34,8 @@ use crate::read::{
 };
 use crate::system::{
     DEFINITION_ACTIVE, DEFINITION_ADMISSION_RECEIPT, DEFINITION_REGISTRY, DEFINITION_VERSION,
-    INBOX, MARKING_CURRENT, MARKING_VERSION, META, STORE_FORMAT,
+    INBOX, LEGACY_STORE_FORMAT, MARKING_ADOPTION_META, MARKING_CURRENT, MARKING_VERSION, META,
+    STORE_FORMAT,
 };
 use crate::write::Writer;
 
@@ -852,6 +853,7 @@ fn validate_store_format<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     if has_table(engine, META)?
         && let Some(found) = meta_get(engine, "format")?
         && found != STORE_FORMAT
+        && found != LEGACY_STORE_FORMAT
     {
         return Err(CellError::StoreFormat {
             found,
@@ -1199,6 +1201,20 @@ impl<E: SqlEngine> HostStore<E> {
         for statement in model.schema().statements() {
             conn.execute_batch(statement)?;
         }
+        let current_seq = conn
+            .query_optional(
+                "SELECT \"commit_seq\" FROM \"_norn_clock\" WHERE \"id\"=1",
+                params![],
+                |row| row.get::<i64>(0),
+            )?
+            .unwrap_or(0);
+        if !crate::marking_evidence::watermark_admissible(current_seq, current_seq) {
+            return Err(CellError::StoreFormat {
+                found: "invalid current commit sequence for marking snapshot cutoff".to_owned(),
+                expected: STORE_FORMAT.to_owned(),
+            });
+        }
+        let mut adopt_marking_watermark = false;
         match (meta_get(conn, "format")?, meta_get(conn, "ddl_hash")?) {
             (None, None) => {
                 let cell_id = source(conn)?;
@@ -1211,8 +1227,16 @@ impl<E: SqlEngine> HostStore<E> {
                     meta_insert(conn, k, v)?;
                 }
                 crate::engine_release::stamp_fresh(conn)?;
+                adopt_marking_watermark = true;
             }
             (Some(fmt), Some(found)) if fmt == STORE_FORMAT && found == model.ddl_hash() => {}
+            (Some(fmt), Some(found)) if fmt == LEGACY_STORE_FORMAT && found == model.ddl_hash() => {
+                conn.execute(
+                    &format!("UPDATE \"{META}\" SET \"value\"=?1 WHERE \"key\"='format'"),
+                    params![STORE_FORMAT],
+                )?;
+                adopt_marking_watermark = true;
+            }
             (Some(fmt), _) if fmt != STORE_FORMAT => {
                 return Err(CellError::StoreFormat {
                     found: fmt,
@@ -1223,6 +1247,20 @@ impl<E: SqlEngine> HostStore<E> {
                 return Err(CellError::SchemaMismatch {
                     expected: format!("{STORE_FORMAT} {}", model.ddl_hash()),
                     found: format!("{} {}", fmt.unwrap_or_default(), found.unwrap_or_default()),
+                });
+            }
+        }
+        if adopt_marking_watermark {
+            meta_insert(conn, MARKING_ADOPTION_META, &current_seq.to_string())?;
+        } else {
+            let adopted_through =
+                meta_get(conn, MARKING_ADOPTION_META)?.and_then(|value| value.parse::<i64>().ok());
+            if adopted_through.is_none_or(|value| {
+                !crate::marking_evidence::watermark_admissible(value, current_seq)
+            }) {
+                return Err(CellError::StoreFormat {
+                    found: "norn.cell.store/9 without a valid marking snapshot cutoff".to_owned(),
+                    expected: STORE_FORMAT.to_owned(),
                 });
             }
         }
@@ -1823,8 +1861,19 @@ impl<E: SqlEngine> HostStore<E> {
             } else {
                 actual_version
             }));
+            let commit_store_format = match origin {
+                CommitOrigin::Retained(record) => record.store_format.as_str(),
+                CommitOrigin::Host { .. }
+                | CommitOrigin::Current
+                | CommitOrigin::Provisioning(..) => STORE_FORMAT,
+            };
             let (quantity_batch, new_boundary) = crate::quantity::admit_events(
-                &self.conn, &self.model, &reconciled, boundary, prior_receipt.as_ref(),
+                &self.conn,
+                &self.model,
+                &reconciled,
+                boundary,
+                prior_receipt.as_ref(),
+                commit_store_format,
             )?;
             admitted_boundary.set(boundary.or(new_boundary));
             let effective_batch = &quantity_batch;
@@ -1979,7 +2028,7 @@ impl<E: SqlEngine> HostStore<E> {
             )?;
             crate::transparency::persist_leaf_nodes(&self.conn, receipt.body.commit_seq, &receipt.hash)?;
             let export_head_hash = export_journal::record(
-                &self.conn, commit_model, effective_batch, quantity_input.as_ref(),
+                &self.conn, commit_model, commit_store_format, effective_batch, quantity_input.as_ref(),
                 &receipt, consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries,
             )?;
             crate::invariant::check_commit(self, commit_model, old_commits, &receipt)?;

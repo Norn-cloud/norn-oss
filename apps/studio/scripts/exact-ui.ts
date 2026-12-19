@@ -539,14 +539,14 @@ function main([cmd, file, db, rev, ...extra]: string[]) {
     }
     if (cmd === "check" && !db) {
       const {projection,...admission} = policy().check(compileSource(loadSource(file)))
-      return {...projection,admission}
+      return {...projection,admission,assurance:policy().assurance}
     }
     if (cmd === "verify" && !db) {
       const examples = readdirSync(definitions).filter(f => f.endsWith(".screen.ts")).sort()
         .map(f => policy().check(compileSource(loadSource(join(definitions,f)))))
       const saved = catalog(file)
       try {
-        return {pack:policy().pack, interface:admitInterface(definitions,policy().limits).evidence, laws:policy().laws, lifecycle:exploreScreens(), native:checkScreenChanges(definitions), builtins:verifyOverview(), examples, saved:saved.verify()}
+        return {pack:policy().pack, assurance:policy().assurance, interface:admitInterface(definitions,policy().limits).evidence, laws:policy().laws, lifecycle:exploreScreens(), native:checkScreenChanges(definitions), builtins:verifyOverview(), examples, saved:saved.verify()}
       } finally { saved.close() }
     }
     if (cmd === "source" && db && !rev) {

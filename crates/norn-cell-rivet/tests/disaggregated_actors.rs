@@ -33,8 +33,8 @@ use norn_cell_rivet::git_actor::{
 };
 use norn_cell_rivet::router::{RouteTarget, parse_route_target};
 use norn_cell_rivet::search_actor::{
-    SEARCH_DEFAULT_CACHE_BYTES, SearchActorService, SearchCompactRequest, SearchIndexRequest,
-    SearchQueryRequest, SearchTombstone,
+    FieldVisibilityMask, SEARCH_DEFAULT_CACHE_BYTES, SearchActorService, SearchCompactRequest,
+    SearchIndexRequest, SearchQueryRequest, SearchTombstone,
 };
 
 #[derive(Debug)]
@@ -699,6 +699,26 @@ async fn search_actor_service_non_interference_warm_revocation_and_compaction() 
 
     assert_eq!(resp_a.total_hits, 2);
     assert_eq!(resp_b.total_hits, resp_a.total_hits);
+    assert_eq!(
+        serde_json::to_value(&resp_a)?,
+        serde_json::to_value(&resp_b)?
+    );
+    let mut limited = SearchQueryRequest {
+        query: query.clone(),
+        visibility: vec![("doc.Note".into(), "pub-1".into())],
+        field_masks: vec![FieldVisibilityMask {
+            object_type: "doc.Note".into(),
+            object_id: "pub-1".into(),
+            fields: vec!["title".into()],
+        }],
+    };
+    assert_eq!(svc_b.query(&limited).await?.total_hits, 0);
+    limited.query.mode = SearchMode::Trigram;
+    limited.query.text = None;
+    limited.query.substring = Some("quantum".into());
+    assert_eq!(svc_b.query(&limited).await?.total_hits, 1);
+    limited.query.substring = Some("alpha".into());
+    assert_eq!(svc_b.query(&limited).await?.total_hits, 0);
     assert_eq!(resp_a.hits.len(), 2);
     assert_eq!(resp_b.hits.len(), 2);
     for (hit_a, hit_b) in resp_a.hits.iter().zip(&resp_b.hits) {
@@ -1160,6 +1180,13 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
             expected
         );
     }
+    assert_governed_search(&headers).await?;
+    let outcome = assert_cell_push_fencing(client, headers).await;
+    server.abort();
+    outcome
+}
+
+async fn assert_governed_search(headers: &HeaderMap) -> Result<()> {
     let docs = ["inv:01", "stale", "secret", "mismatch"]
         .into_iter()
         .enumerate()
@@ -1184,12 +1211,23 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
         top_k: 5,
         include_snippets: true,
     };
-    let result = search.governed_query(&query, &headers).await?;
+    let result = search.governed_query(&query, headers).await?;
     assert_eq!(result.total_hits, 1);
     assert_eq!(result.hits[0].object_id, "inv:01");
-    let outcome = assert_cell_push_fencing(client, headers).await;
-    server.abort();
-    outcome
+    assert!(matches!(
+        search
+            .governed_query(
+                &SearchQuery {
+                    mode: SearchMode::Vector,
+                    vector: Some(vec![1.0]),
+                    ..query
+                },
+                headers
+            )
+            .await,
+        Err(norn_cell::search::SearchError::PinMismatch(_))
+    ));
+    Ok(())
 }
 
 async fn assert_cell_push_fencing(

@@ -1,0 +1,291 @@
+import itertools
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tomllib
+
+from controls import CONTROLS, POLICY, ROOT, bridge_material, mutate, sha
+
+sys.path.insert(0, str(ROOT / "verification/assurance"))
+import cash_controls
+import inputs
+import treasury
+import snapshot
+import version_scan
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def read(path):
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(pairs) == len(obj), f"{path}: duplicate field")
+        return obj
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def digest(path):
+    return sha(path.read_bytes())
+
+
+def check_binding(engine, revision):
+    binding = engine["binding"]
+    def git(ref):
+        return subprocess.check_output(["git", "rev-parse", ref], cwd=ROOT, text=True).strip()
+    require(engine["format"] == "norn/engine-assurance@1" and engine["structural_ok"] is True
+            and not engine["review"]["findings"], "inventory failed or changed format")
+    require(binding["revision"] == revision == git("HEAD") and binding["tree"] == git("HEAD^{tree}"),
+            "source revision or tree changed")
+    require(binding["dirty_paths"] == 0 and not subprocess.check_output(
+        ["git", "status", "--porcelain", "--untracked-files=normal"], cwd=ROOT), "dirty source tree")
+    for path, expected in engine["review"]["requirements_sha256"].items():
+        require(digest(ROOT / path) == expected, f"requirements changed at {path}")
+    require(engine["release_ready"] is False, "local evidence cannot establish whole-engine correspondence")
+
+
+def fingerprint(value):
+    return sha(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())
+
+
+def check_network(review, layers, interfaces):
+    network = review["network"]
+    domains, links = network["domains"], network["links"]
+    require(domains.keys() == layers.keys() and links.keys() == interfaces["links"].keys(),
+            "missing domain or handoff")
+    semantics = [digest(ROOT / "verification/assurance" / file)
+                 for file in ("Interfaces.lean", "Semantics.lean")]
+    for name, spec in interfaces["links"].items():
+        left, right = name.split("->")
+        terms = {key: sorted(value) if isinstance(value, list) else value for key, value in spec.items()}
+        require(left != right and terms["handoff"].strip()
+                and set() < set(terms["provides"]) <= set(layers[left]["laws"])
+                and set() < set(terms["consumed_by"]) <= set(layers[right]["laws"]), f"empty or unknown law at {name}")
+        require(links[name] == {"provider": left, "consumer": right, "terms": terms,
+                               "contract_sha256": fingerprint([name, terms, semantics]),
+                               "status": "unknown"}, f"handoff drift or unsupported proof at {name}")
+    owners = interfaces["owners"]
+    paths = {name: set(layer["sources"]) for name, layer in layers.items()}
+    files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, text=True)
+    for path in files.split("\0"):
+        candidates = [p for p in owners if path == p or path.startswith(p + "/")]
+        if candidates:
+            paths[owners[max(candidates, key=len)]].add(path)
+    for name, layer in layers.items():
+        units = {unit: review["units"][unit] for unit in layer["units"]}
+        for unit in units.values():
+            paths[name].update(unit["inputs"])
+        inputs = {path: digest(ROOT / path) for path in paths[name]}
+        incident = {edge: link["contract_sha256"] for edge, link in links.items()
+                    if name in (link["provider"], link["consumer"])}
+        require(incident and all(f"{other}->{name}" in incident for other in layer["requires"]),
+                f"isolated prerequisite at {name}")
+        public = [name, sorted(layer["laws"]), sorted(layer["requires"]), incident]
+        require(domains[name] == {"inputs": inputs, "implementation_sha256": fingerprint([name, inputs, units]),
+                                  "contract_sha256": fingerprint(public)}, f"stale domain keys at {name}")
+    return network
+
+
+def check_journeys(engine):
+    contracts = tomllib.loads((ROOT / "verification/engine/contracts.toml").read_text())
+    layers = contracts["layers"]
+    interfaces = tomllib.loads((ROOT / "verification/engine/interfaces.toml").read_text())
+    network = engine["review"]["network"]
+    feature_links = {}
+    expected = {}
+    for feature, spec in contracts["features"].items():
+        pending = [*spec["layers"], "evolution"]
+        closure = set()
+        while pending:
+            layer = pending.pop()
+            if layer not in closure:
+                closure.add(layer)
+                pending.extend(layers[layer]["requires"])
+        feature_links[feature] = sorted(edge for edge in interfaces["links"] if set(edge.split("->")) <= closure)
+        for dimensions in itertools.product(spec["entries"], spec["profiles"], contracts["observers"]):
+            expected[feature, *dimensions] = closure
+    require(feature_links == network["feature_links"] and set(interfaces["links"]) ==
+            set(itertools.chain.from_iterable(feature_links.values())), "unused or omitted handoff")
+    require(expected and len(expected) == len(engine["journeys"]), "missing or duplicate journey")
+    for row in engine["journeys"]:
+        key = tuple(row[name] for name in ("feature", "entry", "profile", "observer"))
+        required = expected.pop(key, None)
+        require(required and sorted(required) == row["layers"] == row["open_layers"]
+                and row["open_links"] == feature_links[key[0]]
+                and row["status"] == "unknown", f"unbound layer or claim at {key}")
+    require(not expected, "missing observer")
+    return layers, interfaces
+
+
+def check_units(binding, scopes, reports):
+    results = {}
+    for backend, replay in reports.items():
+        require(replay["binding"] == binding and replay["ok"] is True, f"stale or failed {backend}")
+        require(bool(replay["units"]), f"empty {backend} replay")
+        for unit in replay["units"]:
+            name = unit["id"]
+            require(name in scopes and name not in results and unit["failure"] is None
+                    and unit["outcome"] in {"proved", "cached"} and re.fullmatch("[0-9a-f]{64}", unit["key"]),
+                    f"missing, repeated or failed proof unit {name}")
+            kind = scopes[name]["kind"]
+            require((backend == "verus") == (kind == "implementation-contract"), f"wrong prover for {name}")
+            evidence = "cached-verdict" if unit["outcome"] == "cached" else (
+                "sampled" if kind == "trace-or-script" else "checked-proof")
+            results[name] = {"scope": kind, "evidence": evidence, "key": unit["key"]}
+    require(results.keys() == scopes.keys(), "partial replay")
+    return results
+
+
+def check_lean(lean, policy):
+    require(lean["status"] == "passed" and lean["implementation_correspondence"] == "unknown"
+            and not lean["proof_holes"] and not lean["unexpected_axioms"]
+            and not lean["missing_declarations"] and not lean["custom_axiom_declarations"], "unsafe model replay")
+    require(lean["required_laws"].keys() == policy["laws"].keys()
+            and lean["policy_sha256"] == digest(POLICY), "different goals")
+    require(lean["input_sha256"] == snapshot.capture(ROOT), "stale proof inputs")
+    require("leanprover/lean4:v" + lean["lean"] == (ROOT / "verification/kernel-l1/lean-toolchain").read_text().strip(),
+            "wrong Lean toolchain")
+    for name in snapshot.LEAN:
+        file = name + ".lean"
+        require(lean["source_sha256"].get(file) == digest(ROOT / "verification/assurance" / file),
+                f"{file} changed after replay")
+    require(lean["artifact_set_file_sha256"] == digest(ROOT / "crates/norn-checker/tests/fixtures/v2/treasury.json"),
+            "stale graph proof")
+    fixture = ROOT / "crates/norn-checker/tests/fixtures/v2/treasury.json"
+    require(lean["source_sha256"]["Inputs.lean"] == sha(inputs.extract(fixture.read_bytes()).encode()),
+            "stale graph translation")
+    require(lean["treasury_ir_controls"] == treasury.controls(fixture.read_bytes())
+            and len(lean["treasury_ir_controls"]) == 7, "stale treasury inputs or controls")
+    model = ROOT / "verification/assurance/CashShift.lean"
+    require(lean["cash_model_controls"] == cash_controls.mutants(model.read_text())
+            and len(lean["cash_model_controls"]) == 4, "incomplete cash model controls")
+    compiled, scan = version_scan.analyze(ROOT)
+    require(lean["version_scan"] == scan and len(scan["rejected_sources"]) == 6 and
+            lean["source_sha256"]["VersionScanSource.lean"] == scan["translated_sha256"] == sha(compiled.encode()),
+            "stale version scan or omitted control")
+    for law, definition in policy["laws"].items():
+        checked = lean["required_laws"][law]
+        target = "Norn.Assurance." + definition["theorem"]
+        require(checked["theorem"] == definition["theorem"] and checked["rejected_substitution"] is True
+                and target in lean["checked_declarations"] and target in lean["dependencies"], f"unbound theorem for {law}")
+    for declaration in (
+        "Cash.treasury_five_promises", "Cash.unmodified_treasury_refuses_release",
+        "Cash.absent_grant_fails_closed", "Cash.exact_release_identifies_balance", "Cash.recorded_only_once",
+        "compose_engine", "connect_domains", "replace_private_implementation",
+        "Persistence.storage_policy_compatible", "Persistence.journal_preserves_authorized_history",
+        "Persistence.journal_noninterference", "Persistence.dropping_marking_check_changes_result",
+        "Graph.terminal_verdict_iff_nonempty_path", "Graph.negative_verdict_iff_no_nonempty_path",
+        "Graph.unreachable_is_exact_complement", "Graph.returned_terminal_witness_is_shortest",
+        "Probes.version_scan_probe_optimal", "Probes.version_scan_exact_cost",
+        "Probes.all_matching_requires_every_probe", "Probes.repeated_key_can_save_a_probe",
+    ):
+        theorem = "Norn.Assurance." + declaration
+        require(theorem in lean["checked_declarations"] and theorem in lean["dependencies"],
+                f"missing model theorem {theorem}")
+
+
+def check_controls(controls, units):
+    require(controls["policy_sha256"] == digest(POLICY), "stale negative controls")
+    require(controls["handoff"] == bridge_material()[0], "missing or stale grid handoff proof")
+    require(set(controls["controls"]) == {item[0] for item in CONTROLS}, "missing negative control")
+    for name, law, module, function, before, after in CONTROLS:
+        source = (ROOT / module).read_bytes()
+        mutant, _ = mutate(source.decode(), function, before, after)
+        require(module in units and sha(source) == controls["modules"][module], f"{name}: wrong implementation")
+        require(controls["controls"][name] == {
+            "law": law, "module": module, "function": function, "mutant_sha256": sha(mutant.encode()),
+            "failure": "postcondition",
+        }, f"{name}: wrong failure or contract")
+
+
+def reject(change, reason):
+    try:
+        change()
+    except ValueError:
+        return
+    raise ValueError("evidence control survived: " + reason)
+
+
+def combine(folder, revision, expected):
+    names = ("engine", "lean", "verus", "spock", "controls")
+    files = {name: folder / (name + ".json") for name in names}
+    digests = {name: digest(file) for name, file in files.items()}
+    for name, pinned in expected.items():
+        require(digests[name] == pinned, f"wrong job output for {name}")
+    engine, lean, verus, spock, controls = [read(files[name]) for name in names]
+    check_binding(engine, revision)
+    policy = read(POLICY)
+    require(policy == engine["review"]["policy"], "policy differs across tools")
+    layers, interfaces = check_journeys(engine)
+    network = check_network(engine["review"], layers, interfaces)
+    links = dict(network["links"])
+    links.pop("durable->authority")
+    missing = {**engine["review"], "network": {**network, "links": links}}
+    reject(lambda: check_network(missing, layers, interfaces), "omitted restored-read handoff")
+    links["durable->authority"] = {**network["links"]["durable->authority"], "status": "checked-proof"}
+    reject(lambda: check_network(missing, layers, interfaces), "unearned handoff proof")
+    scopes = engine["review"]["units"]
+    replay = {"verus": verus, "spock": spock}
+    units = check_units(engine["binding"], scopes, replay)
+    check_lean(lean, policy)
+    check_controls(controls, units)
+    require(controls["handoff"]["link"] in network["links"], "unregistered handoff proof")
+    reject(lambda: check_controls({**controls, "handoff": {}}, units), "omitted handoff proof")
+    reject(lambda: check_units({**engine["binding"], "tree": "stale"}, scopes, replay), "stale source")
+    reject(lambda: check_units(engine["binding"], scopes, {"verus": verus}), "missing backend")
+    reject(lambda: check_journeys({**engine, "journeys": engine["journeys"][1:]}), "missing observer")
+    reject(lambda: check_lean({**lean, "checked_declarations": ["unrelated"]}, policy), "irrelevant theorem")
+    reject(lambda: check_lean({**lean, "version_scan": {**lean["version_scan"], "rejected_sources": {}}}, policy),
+           "omitted cost control")
+    reject(lambda: check_lean({**lean, "cash_model_controls": {}}, policy), "omitted model fault")
+    reject(lambda: check_lean({**lean, "treasury_ir_controls": {}}, policy), "omitted fixture fault")
+    reject(lambda: check_binding({**engine, "release_ready": True}, revision), "unearned release claim")
+    claims = {law: {
+        "domain": definition["domain"],
+        "conditional_model": "checked-proof",
+        "theorem": definition["theorem"],
+        "implementation": "unknown",
+        "rejected_mutations": [k for k, v in controls["controls"].items() if v["law"] == law],
+        "requires": definition["requires"],
+    } for law, definition in policy["laws"].items()}
+    return {
+        "format": "norn/assurance-replay@1", "binding": engine["binding"], "inputs_sha256": digests,
+        "proof_minimum": policy["minimum"], "claims": claims, "units": units,
+        "domain_impact": network["impact"],
+        "checked_contract_composition": controls["handoff"],
+        "declared_lifecycle": {
+            "certificate_soundness": "checked-proof", "fewest_declared_transitions": "checked-proof",
+            "extraction_and_checker": "unknown",
+            "semantic_reachability": "unknown",
+        },
+        "treasury_instance": {
+            "five_promises_in_model": "checked-proof", "implementation": "unknown",
+            "scope": "one shift, fixed cashier, explicit test policy and actor grant, atomic journal, fair receipt delivery",
+            "fixture": "base policy lacks a release grant",
+            "leakage": "an exact band tells the cashier that the submitted amount equals the balance",
+            "policy_sha256": digest(treasury.OVERLAY),
+            "structural_controls": lean["treasury_ir_controls"],
+            "model_controls": lean["cash_model_controls"],
+        },
+        "journal_to_policy": {
+            "model": "checked-proof", "implementation": "unknown",
+            "scope": "single cell, lossless snapshots, hidden lookups and authorized response histories",
+        },
+        "probe_cost": {
+            **lean["version_scan"], "optimality_in_model": "checked-proof", "implementation": "unknown",
+            "limitation": "a repeated key with the same stable response may save a probe",
+        },
+        "open_handoffs": {edge: link["terms"]["handoff"] for edge, link in network["links"].items()},
+        "journeys": len(engine["journeys"]), "open_boundaries": {k: v["gap"] for k, v in layers.items()},
+        "release_ready": engine["release_ready"], "outstanding": engine["unresolved"],
+    }
+
+
+if __name__ == "__main__":
+    folder, revision, verus, spock, controls = sys.argv[1:]
+    report = combine(Path(folder), revision, {"verus": verus, "spock": spock, "controls": controls})
+    print(json.dumps(report, indent=2, sort_keys=True))

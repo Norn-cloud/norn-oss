@@ -103,8 +103,10 @@ pub fn classify_law_honesty_with_evidence(
             ),
         };
         let mut evidence_digest = None;
-        if let Some((recorded_proof, digest)) =
-            proofs.get(&(law.artifact_id.clone(), law.law_id.clone()))
+        if proof != LawProofStatus::Unknown
+            && let Some((recorded_proof, digest)) =
+                proofs.get(&(law.artifact_id.clone(), law.law_id.clone()))
+            && digest.as_deref().is_some_and(crate::grades::valid_digest)
         {
             proof = *recorded_proof;
             evidence_digest.clone_from(digest);

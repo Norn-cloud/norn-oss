@@ -14,11 +14,12 @@ use crate::{
     privacy::{
         self, DisclosedObject, DisclosedObjectPage, DisclosedObjectQueryPage,
         DisclosedQueriedObject,
-        cell_disclosure::{disclosed_batch, object_disclosed},
+        cell_disclosure::disclosed_batch,
         disclosure::{
             DisclosedListed, project_listed_row, project_object, project_object_page,
-            project_object_query_page, project_queried_object,
+            project_object_query_page,
         },
+        row_visibility::{Presentation, decide, grant},
     },
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
@@ -214,49 +215,6 @@ pub fn uniform_gate<E: SqlEngine>(
     Ok(permitted(host, access, &actor, &every, Values))
 }
 
-pub(crate) type HeldAndMarked = (
-    Vec<bool>,
-    privacy::MarkingCatalog,
-    Vec<Option<std::collections::BTreeMap<String, Vec<String>>>>,
-);
-
-pub(crate) fn held_and_marked<E: SqlEngine>(
-    host: &DevHost<E>,
-    reader: &HostReader<'_, E>,
-    rows: &[(bool, ObjectRecord)],
-) -> Result<HeldAndMarked, Refusal> {
-    let readable: Vec<_> = rows
-        .iter()
-        .filter(|(seen, _)| *seen)
-        .map(|(_, row)| row)
-        .collect();
-    let held = reader
-        .observations_quarantined_batch(MAIN_WORLD, &readable)
-        .map_err(Refusal::host)?;
-    let catalog = host.marking_catalog(reader)?;
-    let marked = if catalog.is_empty() {
-        vec![Some(std::collections::BTreeMap::new()); readable.len()]
-    } else {
-        reader
-            .effective_markings_batch(MAIN_WORLD, &readable)
-            .map_err(Refusal::host)?
-    };
-    let mut metadata = held.into_iter().zip(marked);
-    let (held, marked) = rows
-        .iter()
-        .map(|(seen, _)| {
-            if *seen {
-                metadata.next().ok_or_else(|| {
-                    Refusal::host(norn_cell::CellError::OutOfRange("grid metadata batch"))
-                })
-            } else {
-                Ok((false, None))
-            }
-        })
-        .collect::<Result<_, _>>()?;
-    Ok((held, catalog, marked))
-}
-
 pub fn get_object_page<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
@@ -291,39 +249,29 @@ pub fn get_object_page<E: SqlEngine>(
             )
         })?;
         let exhausted = batch.len() < SCAN_BATCH;
-        let visible: Vec<_> = batch
-            .into_iter()
-            .map(|(row, sources)| {
-                let (pop, vals) = visibility_cache.decide(host, access, &actor, &row);
-                let allowed = pop
-                    && vals
-                    && question_sources_permitted(host, access, &actor, &sources, Population)
-                    && question_sources_permitted(host, access, &actor, &sources, Values);
-                (allowed, row)
-            })
-            .collect();
-        let (quarantined, catalog, marked) = locked(host, access, &mut snapshot, |reader| {
-            held_and_marked(host, reader, &visible)
-        })?;
-        for (((seen, row), quarantined), markings) in
-            visible.into_iter().zip(quarantined).zip(marked)
-        {
-            cursor = Some(row.id.clone());
-            if !seen {
-                continue;
-            }
-            let last_seen = row.id.clone();
-            if quarantined {
-                quarantine_count = quarantine_count.saturating_add(1);
-            } else {
-                records.push(project_object(
-                    host,
-                    &actor,
-                    &catalog,
-                    markings.as_ref(),
+        cursor = batch.last().map(|(row, _)| row.id.clone());
+        let visible = grid_visibility_cached(host, access, &actor, batch, &mut visibility_cache);
+        let checked = held_marked_disclosed(host, access, &actor, visible, &mut snapshot)?;
+        for observed in checked.rows {
+            let (row, markings) = match observed {
+                ObservedRow::Quarantined => {
+                    quarantine_count = quarantine_count.saturating_add(1);
+                    continue;
+                }
+                ObservedRow::Listed { markings: None, .. } => continue,
+                ObservedRow::Listed {
                     row,
-                ));
-            }
+                    markings: Some(marks),
+                } => (row, marks),
+            };
+            let last_seen = row.id.clone();
+            records.push(project_object(
+                host,
+                &actor,
+                &checked.catalog,
+                &markings,
+                row,
+            ));
             if records.len() == limit {
                 return Ok(project_object_page(
                     object_type.to_owned(),
@@ -373,40 +321,15 @@ pub fn get_object<E: SqlEngine>(
     access: &dyn ObjectAccess,
 ) -> Result<DisclosedObject, Refusal> {
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
-    let cell = host.cell()?;
-    let reader = cell.owner().read();
-    if !reader.model().has_type(object_type) {
-        return Err(not_found());
-    }
-    let row = reader
-        .object(MAIN_WORLD, object_type, id)
-        .map_err(Refusal::host)?
-        .ok_or_else(not_found)?;
-    let sources = reader
-        .run_question_source_types(MAIN_WORLD, &row.object_type, &row.id)
-        .map_err(Refusal::host)?;
-    if !row_readable(host, access, &actor, &row)
-        || !question_sources_permitted(host, access, &actor, &sources, Population)
-        || !question_sources_permitted(host, access, &actor, &sources, Values)
-        || reader
-            .observation_is_quarantined(MAIN_WORLD, &row)
-            .map_err(Refusal::host)?
-    {
-        return Err(not_found());
-    }
-    let catalog = host.marking_catalog(&reader)?;
-    let markings = privacy::row_markings(&reader, &catalog, &row)?;
-    let key = (row.object_type.as_str(), row.id.as_str());
-    if markings.is_some() && !object_disclosed(host, cell.owner(), &actor, &catalog, key) {
-        return Err(not_found());
-    }
-    Ok(project_object(
-        host,
-        &actor,
-        &catalog,
-        markings.as_ref(),
+    let (observed, catalog) = observed_object(host, access, &actor, object_type, id)?;
+    let ObservedRow::Listed {
         row,
-    ))
+        markings: Some(markings),
+    } = observed
+    else {
+        return Err(not_found());
+    };
+    Ok(project_object(host, &actor, &catalog, &markings, row))
 }
 
 pub const MAX_QUERY_SCAN: usize = 10_000;
@@ -441,41 +364,68 @@ pub(crate) fn permitted<E: SqlEngine>(
     })
 }
 
+pub(crate) enum ObservedRow {
+    Quarantined,
+    Listed {
+        row: ObjectRecord,
+        markings: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    },
+}
+
 pub(crate) struct RowDisclosures {
-    pub(crate) held: Vec<bool>,
+    pub(crate) rows: Vec<ObservedRow>,
     pub(crate) catalog: privacy::MarkingCatalog,
-    pub(crate) markings: Vec<Option<std::collections::BTreeMap<String, Vec<String>>>>,
-    pub(crate) disclosed: Vec<bool>,
 }
 
 pub(crate) fn held_marked_disclosed<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     actor: &str,
-    seen: &[(bool, ObjectRecord)],
+    seen: Vec<(bool, ObjectRecord)>,
     start: &mut Option<(u64, Option<(u64, u64)>)>,
 ) -> Result<RowDisclosures, Refusal> {
     locked_store(host, access, start, |store, reader| {
-        let (held, catalog, markings) = held_and_marked(host, reader, seen)?;
-        let checks: Vec<_> = seen
-            .iter()
-            .zip(&held)
-            .zip(&markings)
-            .map(|(((_, row), &quarantined), marks)| {
-                (
-                    !quarantined && marks.is_some(),
-                    row.object_type.as_str(),
-                    row.id.as_str(),
-                )
+        let records = seen.iter().map(|(_, row)| row).collect::<Vec<_>>();
+        let held = reader
+            .observations_quarantined_batch(MAIN_WORLD, &records)
+            .map_err(Refusal::host)?;
+        let catalog = host.marking_catalog(reader)?;
+        let markings = reader
+            .effective_markings_batch(MAIN_WORLD, &records)
+            .map_err(Refusal::host)?;
+        let disclosed = disclosed_batch(host, store, actor, &catalog, &records);
+        if [held.len(), markings.len(), disclosed.len()]
+            .into_iter()
+            .any(|n| n != seen.len())
+        {
+            return Err(Refusal::host(norn_cell::CellError::OutOfRange(
+                "grid metadata batch",
+            )));
+        }
+        let rows = seen
+            .into_iter()
+            .zip(held)
+            .zip(markings)
+            .zip(disclosed)
+            .filter_map(|((((values, mut row), held), marks), occurrence)| {
+                match decide(grant(occurrence, values), marks.is_some(), held) {
+                    Presentation::Omit => None,
+                    Presentation::CountQuarantine => Some(ObservedRow::Quarantined),
+                    Presentation::Withhold => {
+                        row.values.clear();
+                        Some(ObservedRow::Listed {
+                            row,
+                            markings: None,
+                        })
+                    }
+                    Presentation::Project => Some(ObservedRow::Listed {
+                        row,
+                        markings: marks,
+                    }),
+                }
             })
             .collect();
-        let disclosed = disclosed_batch(host, store, actor, &catalog, &checks);
-        Ok(RowDisclosures {
-            held,
-            catalog,
-            markings,
-            disclosed,
-        })
+        Ok(RowDisclosures { rows, catalog })
     })
 }
 
@@ -512,6 +462,9 @@ impl RowVisibilityCache {
         actor: &str,
         row: &ObjectRecord,
     ) -> (bool, bool) {
+        if row.scope != host.scope().key() {
+            return (false, false);
+        }
         if self.uniform_mapping {
             if let Some(cached) = self.by_type.get(&row.object_type) {
                 if let Some(pair) = *cached {
@@ -609,31 +562,21 @@ fn scan_listed_where<E: SqlEngine>(
             cursor = Some(last.id.clone());
         }
         let seen = grid_visibility_cached(host, access, actor, batch, &mut visibility_cache);
-        let checked = held_marked_disclosed(host, access, actor, &seen, &mut start)?;
+        let checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
         scan.version = start.unwrap_or_default();
-        for ((((readable, row), quarantined), markings), disclosed) in seen
-            .into_iter()
-            .zip(checked.held)
-            .zip(checked.markings)
-            .zip(checked.disclosed)
-        {
-            if quarantined {
-                if index.is_none() {
-                    scan.quarantined = scan.quarantined.saturating_add(1);
+        for observed in checked.rows {
+            match observed {
+                ObservedRow::Quarantined => {
+                    if index.is_none() {
+                        scan.quarantined = scan.quarantined.saturating_add(1);
+                    }
                 }
-            } else if !disclosed {
-                continue;
-            } else {
-                let listed = project_listed_row(
-                    host,
-                    actor,
-                    readable,
-                    Some(&checked.catalog),
-                    markings.as_ref(),
-                    row,
-                );
-                if object_query::matches(filter, listed.comparable_values()) {
-                    scan.listed.push(listed);
+                ObservedRow::Listed { row, markings } => {
+                    let listed =
+                        project_listed_row(host, actor, &checked.catalog, markings.as_ref(), row);
+                    if object_query::matches(filter, listed.comparable_values()) {
+                        scan.listed.push(listed);
+                    }
                 }
             }
             let visible = if filter.is_empty() {
@@ -820,6 +763,20 @@ pub fn get_queried_object<E: SqlEngine>(
     access: &dyn ObjectAccess,
 ) -> Result<DisclosedQueriedObject, Refusal> {
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
+    let (observed, catalog) = observed_object(host, access, &actor, object_type, id)?;
+    let ObservedRow::Listed { row, markings } = observed else {
+        return Err(not_found());
+    };
+    Ok(project_listed_row(host, &actor, &catalog, markings.as_ref(), row).to_queried())
+}
+
+pub(crate) fn observed_object<E: SqlEngine>(
+    host: &DevHost<E>,
+    access: &dyn ObjectAccess,
+    actor: &str,
+    object_type: &str,
+    id: &str,
+) -> Result<(ObservedRow, privacy::MarkingCatalog), Refusal> {
     let mut start = None;
     let (row, sources) = locked(host, access, &mut start, |reader| {
         if !reader.model().has_type(object_type) {
@@ -837,37 +794,13 @@ pub fn get_queried_object<E: SqlEngine>(
         Ok(Some((row, sources)))
     })?
     .ok_or_else(not_found)?;
-    if !permitted(host, access, &actor, &row, Population)
-        || !question_sources_permitted(host, access, &actor, &sources, Population)
-    {
-        return Err(not_found());
-    }
-    let readable = permitted(host, access, &actor, &row, Values)
-        && question_sources_permitted(host, access, &actor, &sources, Values);
-    let (quarantined, catalog, markings, disclosed) =
-        locked_store(host, access, &mut start, |store, reader| {
-            if !readable {
-                return Ok((false, None, None, true));
-            }
-            let catalog = host.marking_catalog(reader)?;
-            let held = reader
-                .observation_is_quarantined(MAIN_WORLD, &row)
-                .map_err(Refusal::host)?;
-            let markings = privacy::row_markings(reader, &catalog, &row)?;
-            let key = (row.object_type.as_str(), row.id.as_str());
-            let ok =
-                held || markings.is_none() || object_disclosed(host, store, &actor, &catalog, key);
-            Ok((held, Some(catalog), markings, ok))
-        })?;
-    if quarantined || !disclosed {
-        return Err(not_found());
-    }
-    Ok(project_queried_object(
+    let seen = grid_visibility_cached(
         host,
-        &actor,
-        readable,
-        catalog.as_ref(),
-        markings.as_ref(),
-        row,
-    ))
+        access,
+        actor,
+        vec![(row, sources)],
+        &mut RowVisibilityCache::new(access),
+    );
+    let mut checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
+    Ok((checked.rows.pop().ok_or_else(not_found)?, checked.catalog))
 }

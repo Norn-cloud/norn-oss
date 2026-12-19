@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ pub(crate) fn scans(krate: &str) -> bool {
     matches!(krate, "norn-api" | "norn-cell-rivet")
 }
 
-type Routes = BTreeSet<(String, String)>;
+pub(crate) type Routes = BTreeMap<(String, String), (String, String)>;
 
 fn at(rule: &'static str, file: &Path, line: usize, msg: &str) -> Violation {
     violation(rule, format!("{}:{line}: {msg}", file.display()))
@@ -73,7 +73,7 @@ fn variant<'a>(expr: &'a Expr, kind: &str) -> Option<&'a syn::Ident> {
         .then_some(&var.ident)
 }
 
-fn validate_table(file: &syn::File, out: &mut Vec<Violation>) -> Routes {
+pub(crate) fn validate_table(file: &syn::File, out: &mut Vec<Violation>) -> Routes {
     let mut routes = Routes::new();
     let Some(entries) = table_entries(file).filter(|a| !a.elems.is_empty()) else {
         out.push(at(
@@ -113,16 +113,15 @@ fn validate_table(file: &syn::File, out: &mut Vec<Violation>) -> Routes {
         };
         let method = field("method").and_then(string).map(LitStr::value);
         let tpl = field("template").and_then(string).map(LitStr::value);
-        let eff_ok = field("effect")
-            .and_then(|e| variant(e, "RouteEffect"))
-            .is_some_and(|e| e == "Reads" || e == "Commits");
-        if !eff_ok {
+        let effect = field("effect").and_then(|e| variant(e, "RouteEffect"));
+        if !effect.is_some_and(|e| e == "Reads" || e == "Commits") {
             out.push(diag(
                 "route-effect-invalid",
                 "RouteMeta needs RouteEffect::Reads|Commits",
             ));
         }
-        match field("authz").and_then(|e| variant(e, "AuthzPolicy")) {
+        let authz = field("authz").and_then(|e| variant(e, "AuthzPolicy"));
+        match authz {
             Some(p) if p == "CellAuthz" => {}
             Some(p) if p == "PublicHealth" => {
                 if method.as_deref() != Some("GET")
@@ -141,7 +140,11 @@ fn validate_table(file: &syn::File, out: &mut Vec<Violation>) -> Routes {
         }
         match (method, tpl) {
             (Some(m), Some(t)) if METHODS.contains(&m.as_str()) && t.starts_with('/') => {
-                if !routes.insert((m.clone(), t.clone())) {
+                let policy = (
+                    authz.map_or_default(ToString::to_string),
+                    effect.map_or_default(ToString::to_string),
+                );
+                if routes.insert((m.clone(), t.clone()), policy).is_some() {
                     out.push(diag("route-table-invalid", &format!("duplicate {m} {t}")));
                 }
             }
@@ -151,7 +154,7 @@ fn validate_table(file: &syn::File, out: &mut Vec<Violation>) -> Routes {
     routes
 }
 
-fn template_matches(template: &str, path: &str) -> bool {
+pub(crate) fn template_matches(template: &str, path: &str) -> bool {
     let (mut ts, mut ps) = (template.split('/'), path.split('/'));
     loop {
         match (ts.next(), ps.next()) {
@@ -174,9 +177,9 @@ fn template_matches(template: &str, path: &str) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub(crate) struct Dispatch {
-    line: usize,
-    method: Option<String>,
-    path: String,
+    pub(crate) line: usize,
+    pub(crate) method: Option<String>,
+    pub(crate) path: String,
 }
 
 #[derive(Default)]
@@ -476,7 +479,7 @@ pub(crate) fn check(root: &Path, graph: &ModuleGraph<'_>) -> Vec<Violation> {
             continue;
         };
         for d in &file.facts.route_dispatches {
-            let covered = routes.iter().any(|(m, t)| {
+            let covered = routes.keys().any(|(m, t)| {
                 d.method.as_ref().is_none_or(|n| n == m) && template_matches(t, &d.path)
             });
             if !covered {

@@ -1,5 +1,6 @@
 pub(crate) mod cell_disclosure;
 pub mod disclosure;
+pub(crate) mod row_visibility;
 
 pub use disclosure::{
     DisclosedDocument, DisclosedObject, DisclosedObjectPage, DisclosedObjectQueryPage,
@@ -126,11 +127,6 @@ fn built_in_markings() -> impl Iterator<Item = (String, MarkingIr)> {
     .map(|marking| (marking.id.0.clone(), marking))
 }
 
-pub(crate) fn declares(catalog: &MarkingCatalog) -> bool {
-    let built_in = built_in_catalog();
-    catalog.keys().any(|id| !built_in.contains_key(id))
-}
-
 pub(crate) fn built_in_catalog() -> MarkingCatalog {
     static BUILT_IN: std::sync::LazyLock<MarkingCatalog> =
         std::sync::LazyLock::new(|| Arc::new(built_in_markings().collect()));
@@ -158,19 +154,6 @@ pub(crate) fn catalog_of<E: SqlEngine>(
         catalog.extend(built_in_markings());
     }
     Ok((version, Arc::new(catalog)))
-}
-
-pub(crate) fn row_markings<E: SqlEngine>(
-    reader: &HostReader<'_, E>,
-    catalog: &MarkingCatalog,
-    row: &ObjectRecord,
-) -> Result<Option<BTreeMap<String, Vec<String>>>, Refusal> {
-    if catalog.is_empty() {
-        return Ok(Some(BTreeMap::new()));
-    }
-    reader
-        .effective_markings(MAIN_WORLD, &row.object_type, &row.id, None)
-        .map_err(Refusal::host)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -262,24 +245,10 @@ fn project<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
     catalog: &MarkingCatalog,
-    markings: Option<&BTreeMap<String, Vec<String>>>,
+    markings: &BTreeMap<String, Vec<String>>,
     row: &mut ObjectRecord,
 ) -> Projected {
     let mut projected = Projected::default();
-    let Some(markings) = markings else {
-        for property in std::mem::take(&mut row.values).into_keys() {
-            projected.masked.insert(
-                property.clone(),
-                NornMaskedProperty {
-                    mode: NornMaskMode::Refuse,
-                    markings: Vec::new(),
-                    revealable: false,
-                },
-            );
-            projected.withheld.push(property);
-        }
-        return projected;
-    };
     for (property, ids) in markings.iter().filter(|(_, ids)| !ids.is_empty()) {
         let Some(value) = row.values.get_mut(property) else {
             continue;
@@ -409,34 +378,15 @@ pub fn reveal<E: SqlEngine>(
     }
     let (_epoch, actor) =
         crate::object_routes::collection(host, scope, actor, object_type, access)?;
-    let (row, markings, sources) = {
-        let cell = host.cell()?;
-        let reader = cell.owner().read();
-        if !reader.model().has_type(object_type) {
-            return Err(crate::object_routes::not_found());
-        }
-        let row = reader
-            .object(MAIN_WORLD, object_type, id)
-            .map_err(Refusal::host)?
-            .ok_or_else(crate::object_routes::not_found)?;
-        if reader
-            .observation_is_quarantined(MAIN_WORLD, &row)
-            .map_err(Refusal::host)?
-        {
-            return Err(crate::object_routes::not_found());
-        }
-        let markings = reader
-            .effective_markings(MAIN_WORLD, &row.object_type, &row.id, None)
-            .map_err(Refusal::host)?
-            .ok_or_else(crate::object_routes::not_found)?;
-        let sources = reader
-            .run_question_source_types(MAIN_WORLD, &row.object_type, &row.id)
-            .map_err(Refusal::host)?;
-        (row, markings, sources)
-    };
-    if !crate::object_routes::row_and_sources_readable(host, access, &actor, &row, &sources) {
+    let (observed, catalog) =
+        crate::object_routes::observed_object(host, access, &actor, object_type, id)?;
+    let crate::object_routes::ObservedRow::Listed {
+        row,
+        markings: Some(markings),
+    } = observed
+    else {
         return Err(crate::object_routes::not_found());
-    }
+    };
     let ids = markings
         .get(&request.property)
         .filter(|ids| !ids.is_empty())
@@ -447,7 +397,9 @@ pub fn reveal<E: SqlEngine>(
         .get(&request.property)
         .cloned()
         .ok_or_else(crate::object_routes::not_found)?;
-    if !ids.iter().all(|marking| host.reveals(&actor, marking)) {
+    if strongest(&catalog, &ids).is_none()
+        || !ids.iter().all(|marking| host.reveals(&actor, marking))
+    {
         return Err(reveal_denied());
     }
     let receipt = record_reveal(host, &actor, &row, (&request.property, ids), &purpose, key)?;

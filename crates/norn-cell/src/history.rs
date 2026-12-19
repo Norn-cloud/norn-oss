@@ -8,7 +8,7 @@ use crate::codec::hash_json;
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::export::ExportRecord;
-use crate::export_journal::ConsumedInput;
+use crate::export_journal::{ConsumedInput, JournalObservation, JournalTimer};
 use crate::read::{HostReader, LedgerEntry, ObjectRecord, to_i64, to_u64};
 use crate::system::{FACT_VALUES, RECEIPT, RUN};
 use crate::{HostStore, Receipt};
@@ -694,77 +694,37 @@ pub(crate) fn restore_input<E: SqlEngine>(
     store: &mut HostStore<E>,
     record: &ExportRecord,
 ) -> Result<(), CellError> {
-    let Some(input) = &record.consumed_input else {
-        return Ok(());
-    };
     let mismatch = || {
         CellError::HistoricalValueUnproven(format!(
             "consumed input at commit {}",
             record.receipt.body.commit_seq
         ))
     };
-    let decoded = match input.get("kind").and_then(Value::as_str) {
-        Some("observation") => {
-            norn_ir::runtime::decode::<ConsumedInput>(input).map_err(|_err| mismatch())?
-        }
-        Some("timer") => {
-            let row: crate::PendingTimer =
-                norn_ir::runtime::decode(input).map_err(|_err| mismatch())?;
-            ConsumedInput::Timer {
-                commit_seq: row.commit_seq,
-                timer: row.timer,
-            }
-        }
-        Some("result") => {
-            let row: crate::PendingCommand =
-                norn_ir::runtime::decode(input).map_err(|_err| mismatch())?;
-            let runs = norn_ir::runtime::decode(input.get("runs").ok_or_else(mismatch)?)
-                .map_err(|_err| mismatch())?;
-            ConsumedInput::Result {
-                position: row.position,
-                commit_seq: row.commit_seq,
-                command: row.command,
-                result: row.result,
-                runs,
-            }
-        }
-        Some(_) | None => return Err(mismatch()),
+    let input = match (&record.consumed_input, &record.batch.consumes) {
+        (None, None) => return Ok(()),
+        (Some(input), Some(_)) => input,
+        (None, Some(_)) | (Some(_), None) => return Err(mismatch()),
     };
-    match decoded {
-        ConsumedInput::Observation {
+    match ConsumedInput::decode(input).ok_or_else(mismatch)? {
+        ConsumedInput::Observation(JournalObservation {
             position,
             observation_id,
             observed,
-        } => {
+        }) => {
             store.conn.execute(
                 &format!("INSERT OR IGNORE INTO \"{}\" (\"position\",\"observation_id\",\"observed\",\"consumed_commit_seq\") VALUES (?1,?2,?3,NULL)", crate::system::INBOX),
                 params![to_i64(position, "inbox position")?, observation_id, crate::codec::canonical_json(&observed)?],
             )?;
         }
-        ConsumedInput::Timer { commit_seq, timer } => {
+        ConsumedInput::Timer(JournalTimer { commit_seq, timer }) => {
             if store.read().pending_timer(&timer.timer_id)?.as_ref()
                 != Some(&crate::PendingTimer { commit_seq, timer })
             {
                 return Err(mismatch());
             }
         }
-        ConsumedInput::Result {
-            position,
-            commit_seq,
-            command,
-            result,
-            runs,
-        } => {
-            crate::outbox_generations::restore_consumed_result(
-                store,
-                record,
-                position,
-                commit_seq,
-                &command,
-                result.as_ref(),
-                &runs,
-                &mismatch,
-            )?;
+        ConsumedInput::Result(row) => {
+            crate::outbox_generations::restore_consumed_result(store, record, &row, &mismatch)?;
         }
     }
     if crate::export_journal::consumed_input(&store.read(), record.batch.consumes.as_ref())?

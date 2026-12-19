@@ -117,6 +117,9 @@ pub(crate) fn summarize_check(call: CallOutput, detail: Detail) -> CallOutput {
             "obligations" => {
                 out.insert("obligationsSummary".into(), compact(val, 0));
             }
+            "featureReachability" => {
+                out.insert("featureReachabilitySummary".into(), compact(val, 0));
+            }
             "redTeam" => {
                 out.insert("redTeamSummary".into(), compact(val, 0));
             }

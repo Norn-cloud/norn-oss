@@ -7,6 +7,7 @@ use super::{
 };
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
+use crate::marking_evidence::Snapshot;
 use crate::system::{FACT_VALUES, MARKING_CURRENT, MARKING_SNAPSHOT, MARKING_SUBJECT, VERSIONS};
 
 impl<E: SqlEngine> HostReader<'_, E> {
@@ -15,17 +16,30 @@ impl<E: SqlEngine> HostReader<'_, E> {
         world: &str,
         records: &[&ObjectRecord],
     ) -> Result<Vec<Option<EffectiveMarkings>>, CellError> {
-        if world != crate::MAIN_WORLD {
-            return records
-                .iter()
-                .map(|row| self.effective_markings(world, &row.object_type, &row.id, None))
-                .collect();
+        self.conn.read_snapshot(|| {
+            if world != crate::MAIN_WORLD {
+                return records
+                    .iter()
+                    .map(|row| self.effective_markings_for_record(world, row))
+                    .collect();
+            }
+            read_batched(
+                records,
+                &mut |chunk| self.current_marking_chunk(chunk),
+                &mut |row| self.effective_markings_for_record(world, row),
+            )
+        })
+    }
+
+    fn effective_markings_for_record(
+        &self,
+        world: &str,
+        record: &ObjectRecord,
+    ) -> Result<Option<EffectiveMarkings>, CellError> {
+        if self.version(world, &record.object_type, &record.id)? != record.version {
+            return Ok(None);
         }
-        read_batched(
-            records,
-            &mut |chunk| self.current_marking_chunk(chunk),
-            &mut |row| self.effective_markings(world, &row.object_type, &row.id, None),
-        )
+        self.effective_markings(world, &record.object_type, &record.id, None)
     }
 
     fn current_marking_chunk(
@@ -53,14 +67,14 @@ impl<E: SqlEngine> HostReader<'_, E> {
         answered_prefix(grouped, records.len())?
             .into_iter()
             .zip(records)
-            .map(|(rows, record)| self.decode_current_marking_group(&record.object_type, rows))
+            .map(|(rows, record)| self.decode_current_marking_group(record, rows))
             .collect::<Result<Vec<_>, CellError>>()
             .map(Some)
     }
 
     fn decode_current_marking_group(
         &self,
-        object_type: &str,
+        record: &ObjectRecord,
         rows: Vec<SqlRow>,
     ) -> Result<Option<EffectiveMarkings>, CellError> {
         let row = rows.first().ok_or(CellError::OutOfRange("marking group"))?;
@@ -70,28 +84,29 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if to_u64(version, "version")? == 0 {
             return Ok(None);
         }
-        let Some(marked_version) = row.get::<Option<i64>>(5)? else {
-            let fv_type = row.get::<Option<String>>(7)?;
-            let has_slots = row.get::<Option<String>>(0)?.is_some();
-            if fv_type.as_deref() == Some(object_type) && !has_slots {
-                return self.decode_marking_slots(object_type, version, 0, std::iter::empty());
-            }
+        if to_u64(version, "version")? != record.version {
             return Ok(None);
+        }
+        let object_type = record.object_type.as_str();
+        let Some(marked_version) = row.get::<Option<i64>>(5)? else {
+            return self.effective_markings_for_record(crate::MAIN_WORLD, record);
         };
         let Ok(expected_slots) = usize::try_from(row.get::<i64>(6)?) else {
             return Ok(None);
         };
-        if marked_version != version {
+        let Some(snapshot) = Snapshot::bind_snapshot(version, marked_version, expected_slots)
+        else {
             return Ok(None);
-        }
+        };
         let has_slots = row.get::<Option<String>>(0)?.is_some();
-        self.decode_marking_slots(
-            object_type,
-            version,
-            expected_slots,
-            rows.into_iter()
-                .take(if has_slots { usize::MAX } else { 0 }),
-        )
+        Ok(self
+            .decode_marking_slots_with_occurrence(
+                object_type,
+                snapshot,
+                rows.into_iter()
+                    .take(if has_slots { usize::MAX } else { 0 }),
+            )?
+            .map(|(properties, _)| properties))
     }
 }
 

@@ -1,0 +1,36 @@
+# Composition and observation proofs
+
+Run `verification/assurance/check.sh` from a checkout with the version in [lean-toolchain](../kernel-l1/lean-toolchain). CI pins the Linux distribution by SHA-256. The runner builds in a temporary directory, checks the statements in [Audit.lean](Audit.lean) and audits the dependencies of every named theorem. It rejects missing declarations, warnings, proof holes and dependencies outside the standard Lean foundations. Its JSON output includes the input fixture digest and each theorem's reported axioms.
+
+[Assurance.lean](Assurance.lean) uses Lean 4.34.1 and its standard library under the [upstream license](https://github.com/leanprover/lean4/blob/v4.34.1/LICENSE).
+
+| Contract | Reused definition or theorem | Application |
+| --- | --- | --- |
+| Positive reachability | [Relation.TransGen](https://github.com/leanprover/lean4/blob/v4.34.1/src/Init/Core.lean) and transitivity | Compose admission with a nonempty success path. A closed forward set disjoint from success refutes such a path. |
+| Affine consumption | [List.Nodup and List.nodup_cons](https://github.com/leanprover/lean4/blob/v4.34.1/src/Init/Data/List/Pairwise.lean) | Inserting a previously unused right preserves uniqueness. Replaying a recorded right leaves the log unchanged. |
+| Progress | [WellFounded.induction and Nat.lt_wfRel](https://github.com/leanprover/lean4/blob/v4.34.1/src/Init/WF.lean) | An outstanding job whose natural-valued rank strictly decreases reaches a terminal event. A separate theorem covers weak fairness for continuously enabled work. |
+| Observations | [List.filterMap_append](https://github.com/leanprover/lean4/blob/v4.34.1/src/Init/Data/List/Lemmas.lean) | Inserting a hidden document preserves the entire authorized result sequence, including order and count. |
+
+## From a declared path to an authorized outcome
+
+[inputs.py](inputs.py) reads the [treasury fixture](../../crates/norn-checker/tests/fixtures/v2/treasury.json). The graph has a two-step path from open to counting to closed. [Reachability.lean](Reachability.lean) and [Shortest.lean](Shortest.lean) state what any valid certificate establishes about a graph. Their premises include predecessor, closure and distance checks. The Rust checker and the extraction of the graph still need implementation correspondence.
+
+The fixture intentionally has **no declassification grant**. [The checker regression](../../crates/norn-checker/tests/v2_extension.rs) distinguishes reveal from declassification. [treasury.py](treasury.py) checks the structure of both action programs, scope, markings, writes, refusals and policy. It extracts the scale-two amount and minor difference limits, phases and release identifier. Seven input mutations must be rejected for the named reason. This specialized extraction is trusted.
+
+[CashShift.lean](CashShift.lean) models one shift with a fixed cashier, an independent reference transition and an atomic journal. The authorized case adds [a test-only policy rule](treasury-release.json) and a matching actor grant. A missing grant denies the modeled request. The [runtime cases](../../crates/norn-api/tests/v2_actions.rs) use a copy of the input policy in memory, real kernel actions and a SQLite cell. They sample refusals, exact counts, both signs of the difference and values at and beyond the release threshold.
+
+[CashProof.lean](CashProof.lean) instantiates all five [promises](../engine/PROMISES.md) for the authorized model. The step proof covers arbitrary command histories, including retries, recovery of committed state and at-most-once recording. [CashFlow.lean](CashFlow.lean) compares different balances with the same public commands and authorized band releases. An exact band reveals the balance to the cashier. [CashWork.lean](CashWork.lean) gives each eligible amount a successful path, assumes a single-step call and uses weak fairness for abstract receipt delivery. Physical storage, runtime termination, real principals, input extraction and client delivery remain separate obligations. [The mutation checks](cash_controls.py) require a proof failure at the named theorem for a widened band, an accepted major difference, a dropped journal entry or a raw balance release.
+
+## Domain replacement and cost
+
+[Domains.lean](Domains.lean) composes provider guarantees with consumer requirements and transfers observable histories across a private implementation change. [StorageLink.lean](StorageLink.lean) applies that result to a journal and a disclosure decision with a revision check. The implementation and the link must establish their respective premises before the result applies.
+
+[VersionScan.lean](VersionScan.lean) counts host loads through the first different version or host error, or every row on success. Under stable, independently variable responses, an exact adaptive strategy must probe all decisive positions. [The extractor](version_scan.py) checks the kernel loop and its position between claim checking and finalization. This binding is structural. Two paths may share a fact key. A repeated stable key can save a probe, which the model demonstrates. The result gives no elapsed-time or machine-code bound.
+
+## Scope of the models
+
+The deterministic machine theorem composes simulations and transfers an abstract two-run observation invariant to finite implementation histories with the same public input sequence. The model exposes each output and requires every concrete step to match. It has no silent stuttering, nondeterministic scheduler, distributional semantics or timing model. A separate release predicate binds the request, purpose, recipient, world, authority epoch, row and version.
+
+The storage model publishes an indivisible record containing a value, marking, consumed right, receipt and outbox. Recovery drops pending work and retains durable records. These are abstract operations. The proof does not discharge SQLite transaction isolation, WAL behavior, fencing, encryption, power-loss semantics or physical erasure. The [engine report](../engine/README.md) keeps those obligations visible.
+
+Controls include an actual positive path and a fair run, a missing transition system, an impossible initial state, a count leak, a missing index filter, a dropped label, stale and revoked releases, early acknowledgement, duplicate ownership and a lost outbox item. A counterexample establishes a property of the specified mutation. Production regressions also need executable tests and refinement evidence.

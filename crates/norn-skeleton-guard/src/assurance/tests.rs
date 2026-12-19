@@ -1,0 +1,291 @@
+use std::path::Path;
+
+use super::{Contracts, Inventory, effects, evidence, proofs, report, surfaces};
+use crate::production_ast::ModuleGraph;
+
+const SPEC: &str = include_str!("../../../../verification/engine/contracts.toml");
+
+fn parsed(text: &str) -> Result<syn::File, String> {
+    syn::parse_file(text).map_err(|e| e.to_string())
+}
+
+#[test]
+fn no_vacuous_dimension_or_circular_coverage() -> Result<(), String> {
+    for invalid in [
+        SPEC.replace("revoked =", "past ="),
+        SPEC.replace("[profiles.hosted]", "[profiles.other]"),
+        SPEC.replace("[layers.delivery]", "[layers.api]"),
+        SPEC.replace("version = 1", "version = 2"),
+        SPEC.replace("version = 1", "version = 1\nready = true"),
+    ] {
+        assert!(Contracts::parse(&invalid).is_err());
+    }
+    let mut contracts = Contracts::parse(SPEC)?;
+    let source = contracts.layers.get_mut("source").ok_or("source")?;
+    source.requires.insert("checker".to_owned());
+    let action = contracts.features.get("action").ok_or("action")?;
+    assert!(contracts.closure(action).is_err());
+    Ok(())
+}
+
+#[test]
+fn registration_and_implementation_cannot_disappear_together() -> Result<(), String> {
+    let old = Contracts::parse(SPEC)?;
+    let mut changed = Contracts::parse(SPEC)?;
+    let mut out = Vec::new();
+    changed.features.remove("health").ok_or("health")?;
+    let layer = changed.layers.get_mut("commit").ok_or("commit")?;
+    assert!(layer.laws.remove("affine-consumption"));
+    changed.regressions(&old, &mut out);
+    assert_eq!(out.len(), 2);
+    assert!(
+        out.iter()
+            .all(|finding| finding.rule == "assurance-regression")
+    );
+    Ok(())
+}
+
+#[test]
+fn both_directions_of_the_surface_contract_are_required() -> Result<(), String> {
+    let mut contracts = Contracts::parse(SPEC)?;
+    let mut inventory = Inventory::default();
+    for feature in contracts.features.values() {
+        for entry in &feature.entries {
+            inventory.entries.insert(entry.clone(), "fixture".into());
+        }
+    }
+    let mut out = Vec::new();
+    inventory.reconcile(&contracts, &mut out);
+    assert_eq!(out, Vec::<crate::Violation>::new());
+    inventory
+        .entries
+        .remove("sdk get_object")
+        .ok_or("client operation")?;
+    inventory.entries.insert(
+        "GET /v1/objects/{type} PublicHealth Reads".into(),
+        "fixture".into(),
+    );
+    contracts
+        .features
+        .get_mut("health")
+        .ok_or("health")?
+        .entries
+        .insert("cli check".into());
+    inventory.reconcile(&contracts, &mut out);
+    for rule in ["unregistered-entry", "missing-entry", "duplicate-entry"] {
+        assert!(out.iter().any(|finding| finding.rule == rule));
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_client_method_or_operation_is_visible() -> Result<(), String> {
+    let spec =
+        r#"{"paths":{"/feature":{"post":{"operationId":"apply"},"x-norn-commits":["post"]}}}"#;
+    let client =
+        "export interface paths {\n  \"/feature\": {\n    post: operations[\"apply\"]\n  }\n}";
+    let (api, commits) = surfaces::api(spec)?;
+    assert_eq!(
+        commits,
+        std::collections::BTreeSet::from(["POST /feature".to_owned()])
+    );
+    assert!(surfaces::api(&spec.replace("[\"post\"]", "[\"get\"]")).is_err());
+    assert_eq!(api, surfaces::client(client)?);
+    for changed in [
+        client.replace("post", "get"),
+        client.replace("apply", "list"),
+    ] {
+        assert_ne!(api, surfaces::client(&changed)?);
+    }
+    assert!(surfaces::client(&client.replace("operations", "other")).is_err());
+    assert!(surfaces::api(r#"{"paths":{}}"#).is_err());
+    Ok(())
+}
+
+#[test]
+fn exports_are_bound_to_actual_names_and_targets() -> Result<(), String> {
+    let source = r#"#[cfg(feature="checker")] #[wasm_bindgen(js_name = evaluate)] pub fn run() {}"#;
+    let mut inventory = Inventory::default();
+    surfaces::wasm_file("wasm", "checker", &parsed(source)?, &mut inventory)?;
+    assert!(inventory.entries.contains_key("checker evaluate"));
+    for changed in [
+        source.replace("checker", "other"),
+        source.replace("pub fn", "fn"),
+    ] {
+        assert!(
+            surfaces::wasm_file(
+                "wasm",
+                "checker",
+                &parsed(&changed)?,
+                &mut Inventory::default()
+            )
+            .is_err()
+        );
+    }
+    let actors =
+        parsed("impl Handler<Wake> for Store { fn run(&self) {} #[cfg(test)] fn fake() {} }")?;
+    surfaces::actor_file("actors", &actors, &mut inventory)?;
+    assert!(inventory.entries.contains_key("actor Store.run"));
+    assert!(!inventory.entries.contains_key("actor Store.fake"));
+    Ok(())
+}
+
+#[test]
+fn effect_identity_and_module_reachability_survive_adversarial_moves() -> Result<(), String> {
+    let path = Path::new("crates/runtime/src/store.rs");
+    let first = effects(
+        path,
+        &parsed(
+            "impl First { fn save(&self) { db.execute(sql); } } impl Second { fn save(&self) {} }",
+        )?,
+    );
+    let moved = effects(
+        path,
+        &parsed(
+            "impl First { fn save(&self) {} } impl Second { fn save(&self) { db.execute(sql); } }",
+        )?,
+    );
+    assert_eq!(first[0].function, "First::save");
+    assert_eq!(moved[0].function, "Second::save");
+    assert_eq!(effects::new_calls(&first, &moved).len(), 1);
+
+    let trait_source = parsed(
+        r"trait Persist {
+            fn save(&self) { db.execute(sql); crate::guards::allow(); }
+            fn other(&self) { db.execute(other); crate::guards::allow(); }
+        }",
+    )?;
+    let trait_default = effects(path, &trait_source);
+    assert_eq!(trait_default[0].function, "Persist::save");
+    assert!(super::mediation::site_calls_guard(
+        &trait_source,
+        "crate::guards::allow",
+        "Persist::save",
+        trait_default[0].line
+    ));
+    assert!(!super::mediation::site_calls_guard(
+        &trait_source,
+        "crate::guards::allow",
+        "Persist::save",
+        trait_default[1].line
+    ));
+
+    let old = crate::production_ast::ModDecl {
+        candidates: vec!["crates/runtime/src/child.rs".into()],
+        test_only: false,
+        modules: vec!["child".into()],
+    };
+    let new = crate::production_ast::ModDecl {
+        candidates: vec!["crates/runtime/src/child.rs".into()],
+        test_only: false,
+        modules: vec!["child".into()],
+    };
+    let test_only = crate::production_ast::ModDecl {
+        candidates: vec!["crates/runtime/src/fixture.rs".into()],
+        test_only: true,
+        modules: vec!["fixture".into()],
+    };
+    assert!(
+        effects::newly_reachable_paths(&[], &[old])
+            .contains(Path::new("crates/runtime/src/child.rs"))
+    );
+    assert!(effects::newly_reachable_paths(&[new], &[]).is_empty());
+    assert!(effects::newly_reachable_paths(&[], &[test_only]).is_empty());
+    Ok(())
+}
+
+#[test]
+fn removed_mediation_fails_only_while_its_effect_remains() -> Result<(), String> {
+    let old = Contracts::parse(SPEC)?;
+    let mut current = Contracts::parse(SPEC)?;
+    current
+        .mediation
+        .remove("crates/norn-cell/src/store.rs::HostStore::init_schema -> execute");
+    let active = super::contracts::lost_mediations(&old, &current, |_| true);
+    let gone = super::contracts::lost_mediations(&old, &current, |_| false);
+    assert_eq!(active.len(), 1);
+    assert_eq!(gone, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn added_sink_including_aliased_and_repeated_calls_needs_mediation() -> Result<(), String> {
+    let path = Path::new("crates/runtime/src/store.rs");
+    let base = effects(path, &parsed("fn store() { db.execute(sql); }")?);
+    let current = effects(
+        path,
+        &parsed(
+            r"
+        use std::fs::write as save;
+        fn store() { db.execute(sql); db.execute(sql); save(path, data); }
+        #[cfg(test)] fn fixture() { send(message); }
+    ",
+        )?,
+    );
+    let added = effects::new_calls(&base, &current);
+    assert_eq!(added.len(), 2);
+    assert!(added.iter().any(|effect| effect.kind == "filesystem"));
+    assert!(added.iter().any(|effect| effect.kind == "database-write"));
+    Ok(())
+}
+
+#[test]
+fn exact_proof_scope_never_promotes_a_model_or_trace_to_a_journey() -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let contracts = Contracts::parse(SPEC)?;
+    let mut units = proofs::scopes(&root)?;
+    contracts.validate(&root, &units)?;
+    let removed = "crates/norn-kernel/src/action_commit/v2_claims_core.rs";
+    let scope = units.remove(removed).ok_or("missing claims proof")?;
+    assert!(contracts.validate(&root, &units).is_err());
+    let mut run = proofs::Report {
+        ok: true,
+        key: "fixture".into(),
+        elapsed_ms: 0,
+        units: vec![proofs::UnitReport {
+            id: "spock:traces".into(),
+            key: "fixture".into(),
+            outcome: proofs::Outcome::Proved,
+            elapsed_ms: 0,
+            failure: None,
+        }],
+    };
+    assert_eq!(evidence(removed, &scope, Some(&run)).kind, "unknown");
+    let trace = units.get("spock:traces").ok_or("trace")?;
+    assert_eq!(evidence("spock:traces", trace, Some(&run)).kind, "sampled");
+    let item = run.units.first_mut().ok_or("fixture")?;
+    item.id = removed.to_owned();
+    item.outcome = proofs::Outcome::Cached;
+    assert_eq!(evidence(removed, &scope, Some(&run)).kind, "cached-verdict");
+    units.insert(removed.into(), scope);
+    let network = super::domains::Network::load(&root, &contracts, &units, None, &mut Vec::new())?;
+    let review = super::Review {
+        network,
+        policy: super::policy::Policy::load(&root)?,
+        requirements_sha256: super::policy::inputs(&root)?,
+        contracts,
+        surfaces: Inventory::default(),
+        units,
+        findings: Vec::new(),
+    };
+    let layers = review
+        .contracts
+        .features
+        .iter()
+        .map(|(id, f)| Ok((id.as_str(), review.contracts.closure(f)?)))
+        .collect::<Result<_, String>>()?;
+    let summaries = std::collections::BTreeMap::new();
+    let graph = ModuleGraph::new(&summaries);
+    let assessment = report(&review, &layers, &graph, super::binding(&root)?, Some(&run))?;
+    assert!(!assessment.journeys.is_empty());
+    assert!(
+        assessment
+            .journeys
+            .iter()
+            .all(|j| j.open_layers.contains("source")
+                && !j.open_links.is_empty()
+                && j.status == "unknown")
+    );
+    assert!(!assessment.release_ready);
+    Ok(())
+}

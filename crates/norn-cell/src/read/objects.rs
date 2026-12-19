@@ -12,9 +12,10 @@ use super::{HostReader, decode_row, query_projected, to_i64, to_u64};
 use crate::codec::{DecodeContext, ValueOwner};
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params, params_ref};
 use crate::error::CellError;
+use crate::marking_evidence::Snapshot;
 use crate::system::{
-    FACT_VALUES, MARKING_CURRENT, MARKING_OCCURRENCE, MARKING_SNAPSHOT, MARKING_VERSION, VERSIONS,
-    marking_subject,
+    FACT_VALUES, MARKING_ADOPTION_META, MARKING_CURRENT, MARKING_OCCURRENCE, MARKING_SNAPSHOT,
+    MARKING_VERSION, META, VERSIONS, marking_subject,
 };
 
 pub(super) type EffectiveMarkings = BTreeMap<String, Vec<String>>;
@@ -196,6 +197,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         current: bool,
     ) -> Result<bool, CellError> {
         let v_sql = to_i64(version, "marking snapshot version")?;
+        let mut has_marking_slots = false;
         if let Some(subj) = marking_subject(self.conn, world, object_type, id)? {
             let has_any = if current {
                 self.conn
@@ -214,25 +216,37 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
                     )?
                     .is_some()
             };
-            if has_any {
-                return Ok(false);
-            }
+            has_marking_slots = has_any;
         }
         let root = self.root_type(object_type)?;
-        let fv_matches = self
+        let persisted_state = self
             .conn
             .query_optional_ref(
-                &format!("SELECT \"object_type\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"root_type\"=?2 AND \"id\"=?3 AND \"version\"=?4"),
-                params_ref![world, root, id, v_sql],
-                |r| r.get::<String>(0),
-            )?
-            .is_some_and(|stored| stored == object_type);
-        if fv_matches {
-            return Ok(true);
+                &format!(
+                    "SELECT fv.\"object_type\", fv.\"commit_seq\", (SELECT \"value\" FROM \"{META}\" WHERE \"key\"=?5), COALESCE((SELECT \"commit_seq\" FROM \"_norn_clock\" WHERE \"id\"=1),0) FROM \"{FACT_VALUES}\" AS fv WHERE fv.\"world\"=?1 AND fv.\"root_type\"=?2 AND fv.\"id\"=?3 AND fv.\"version\"=?4"
+                ),
+                params_ref![world, root, id, v_sql, MARKING_ADOPTION_META],
+                |r| {
+                    Ok((
+                        r.get::<String>(0)?,
+                        r.get::<i64>(1)?,
+                        r.get::<Option<String>>(2)?,
+                        r.get::<i64>(3)?,
+                    ))
+                },
+            )?;
+        if let Some((stored_type, commit_seq, Some(adopted_through), current_seq)) = persisted_state
+            && let Ok(adopted_through) = adopted_through.parse::<i64>()
+        {
+            return Ok(stored_type == object_type
+                && crate::marking_evidence::legacy_sparse_allowed(
+                    commit_seq,
+                    adopted_through,
+                    current_seq,
+                    has_marking_slots,
+                ));
         }
-        Ok(self
-            .root_row(world, object_type, id)?
-            .is_some_and(|(concrete, _, live_ver)| concrete == object_type && live_ver == version))
+        Ok(false)
     }
 
     pub(crate) fn effective_and_occurrence_markings(
@@ -281,9 +295,9 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             let Ok(expected_slots) = usize::try_from(expected_slots) else {
                 return Ok(None);
             };
-            if marked_v != v_sql {
+            let Some(snapshot) = Snapshot::bind_snapshot(v_sql, marked_v, expected_slots) else {
                 return Ok(None);
-            }
+            };
             let rows = match marking_subject(self.conn, world, object_type, id)? {
                 Some(subj) if current => self.conn.query_ref(
                     &format!("SELECT \"property\", \"version\", \"markings\" FROM \"{MARKING_CURRENT}\" WHERE \"world\" = ?1 AND \"object_type\" = ?2 AND \"subject\" = ?3 ORDER BY \"property\""),
@@ -297,8 +311,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             };
             self.decode_marking_slots_with_occurrence(
                 object_type,
-                v_sql,
-                expected_slots,
+                snapshot,
                 rows.into_iter().map(SqlRow),
             )
         })
@@ -316,49 +329,33 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             .map(|(props, _)| props))
     }
 
-    pub(super) fn decode_marking_slots(
+    pub(super) fn decode_marking_slots_with_occurrence(
         &self,
         object_type: &str,
-        version: i64,
-        expected_slots: usize,
-        rows: impl Iterator<Item = SqlRow>,
-    ) -> Result<Option<EffectiveMarkings>, CellError> {
-        Ok(self
-            .decode_marking_slots_with_occurrence(object_type, version, expected_slots, rows)?
-            .map(|(props, _)| props))
-    }
-
-    fn decode_marking_slots_with_occurrence(
-        &self,
-        object_type: &str,
-        version: i64,
-        expected_slots: usize,
+        mut snapshot: Snapshot,
         rows: impl Iterator<Item = SqlRow>,
     ) -> Result<Option<(EffectiveMarkings, BTreeSet<String>)>, CellError> {
-        let mut result: EffectiveMarkings = self
-            .model
-            .effective_property_markings(object_type)?
-            .into_keys()
-            .map(|p| (p, Vec::new()))
-            .collect();
+        let declared = self.model.effective_property_markings(object_type)?;
+        let mut result: EffectiveMarkings =
+            declared.keys().cloned().map(|p| (p, Vec::new())).collect();
         let mut occ = BTreeSet::new();
-        let mut nonempty = 0_usize;
         for row in rows {
             let property: String = row.get(0)?;
-            if row.get::<i64>(1)? != version {
+            if property != MARKING_OCCURRENCE && !declared.contains_key(&property) {
                 return Ok(None);
             }
             let markings: Vec<String> = serde_json::from_str(&row.get::<String>(2)?)?;
-            if !markings.is_empty() {
-                nonempty = nonempty.saturating_add(1);
-            }
+            let Some(next) = snapshot.accept_slot(row.get::<i64>(1)?, !markings.is_empty()) else {
+                return Ok(None);
+            };
+            snapshot = next;
             if property == MARKING_OCCURRENCE {
                 occ.extend(markings);
             } else {
                 result.insert(property, markings);
             }
         }
-        Ok((nonempty == expected_slots).then_some((result, occ)))
+        Ok(snapshot.is_complete().then_some((result, occ)))
     }
 
     pub fn fact_occurrence_markings(

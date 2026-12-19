@@ -5,9 +5,9 @@ use norn_ir::RuntimeValue;
 
 use super::{
     Cursor, DevHost, DisclosedListed, DisclosedObjectQueryPage, NornAppliedQuery, NornQueryTotal,
-    ObjectAccess, Refusal, RowVisibilityCache, grid_visibility_cached, held_marked_disclosed,
-    locked, object_query, project_listed_row, project_object_query_page, rows_with_sources,
-    snapshot_moved,
+    ObjectAccess, ObservedRow, Refusal, RowVisibilityCache, grid_visibility_cached,
+    held_marked_disclosed, locked, object_query, project_listed_row, project_object_query_page,
+    rows_with_sources, snapshot_moved,
 };
 use object_query::{Kind, ObjectQuery, Op, Operand, Scalar};
 
@@ -83,21 +83,15 @@ pub(super) fn quarantine_count<E: SqlEngine>(
             )?;
             Ok((keys, rows))
         })?;
-        let readable = rows
-            .into_iter()
-            .filter(|(row, sources)| {
-                super::row_and_sources_readable(host, access, actor, row, sources)
-            })
-            .map(|(row, _)| row)
-            .collect::<Vec<_>>();
-        let held = locked(host, access, start, |reader| {
-            reader
-                .observations_quarantined_batch(MAIN_WORLD, &readable.iter().collect::<Vec<_>>())
-                .map_err(Refusal::host)
-        })?;
-        count = count.saturating_add(
-            u64::try_from(held.iter().filter(|&&held| held).count()).unwrap_or(u64::MAX),
-        );
+        let mut visibility = RowVisibilityCache::new(access);
+        let seen = grid_visibility_cached(host, access, actor, rows, &mut visibility);
+        let checked = held_marked_disclosed(host, access, actor, seen, start)?;
+        let held = checked
+            .rows
+            .iter()
+            .filter(|row| matches!(row, ObservedRow::Quarantined))
+            .count();
+        count = count.saturating_add(u64::try_from(held).unwrap_or(u64::MAX));
         if keys.len() < super::SCAN_BATCH {
             return Ok(count);
         }
@@ -240,25 +234,18 @@ fn disclose<E: SqlEngine>(
     visibility_cache: &mut RowVisibilityCache,
 ) -> Result<Vec<DisclosedListed>, Refusal> {
     let visible = grid_visibility_cached(host, access, actor, candidates, visibility_cache);
-    let checked = held_marked_disclosed(host, access, actor, &visible, start)?;
+    let checked = held_marked_disclosed(host, access, actor, visible, start)?;
     let mut out = Vec::new();
-    for ((((readable, row), held), marks), disclosed) in visible
-        .into_iter()
-        .zip(checked.held)
-        .zip(checked.markings)
-        .zip(checked.disclosed)
-    {
-        if held || !disclosed {
-            continue;
+    for observed in checked.rows {
+        if let ObservedRow::Listed { row, markings } = observed {
+            out.push(project_listed_row(
+                host,
+                actor,
+                &checked.catalog,
+                markings.as_ref(),
+                row,
+            ));
         }
-        out.push(project_listed_row(
-            host,
-            actor,
-            readable,
-            Some(&checked.catalog),
-            marks.as_ref(),
-            row,
-        ));
     }
     Ok(out)
 }

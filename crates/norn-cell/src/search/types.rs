@@ -192,7 +192,6 @@ pub struct SearchHit {
 pub struct SearchResponse {
     pub hits: Vec<SearchHit>,
     pub total_hits: u64,
-    pub blocks_skipped_wand: u64,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]

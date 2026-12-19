@@ -359,6 +359,7 @@ fn is_host_bookkeeping_event(event: &norn_ir::RuntimeValue) -> bool {
                 | "definitions.readmitted"
                 | "quantity.transition"
                 | crate::system::STORE_FORMAT
+                | crate::system::LEGACY_STORE_FORMAT
         )
     )
 }
@@ -523,5 +524,26 @@ impl<E: SqlEngine> HostReader<'_, E> {
             )?
             .is_some();
         Ok(recreated)
+    }
+}
+
+#[cfg(test)]
+mod bookkeeping_tests {
+    use super::is_host_bookkeeping_event;
+    use norn_ir::RuntimeValue;
+    use serde_json::json;
+
+    #[test]
+    fn current_and_legacy_store_boundaries_are_bookkeeping_events() {
+        for format in ["norn.cell.store/8", "norn.cell.store/9"] {
+            let event = RuntimeValue::from_json(
+                json!({"type": format, "quantityBoundary": {"seq": 1, "commitSeq": 1}}),
+            )
+            .expect("event");
+            assert!(is_host_bookkeeping_event(&event));
+        }
+        let application =
+            RuntimeValue::from_json(json!({"type": "application.event"})).expect("event");
+        assert!(!is_host_bookkeeping_event(&application));
     }
 }
