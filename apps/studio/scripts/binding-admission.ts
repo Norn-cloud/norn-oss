@@ -53,6 +53,7 @@ export const hostBindings: HostBinding[] = [
   {id:"objects.3",name:"objects",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:["preview","web"]},
   {id:"objects.4",name:"objects",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:["preview","web"]},
   {id:"cards",name:"cards",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:all},
+  {id:"installedViews",name:"installedViews",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web},
   {id:"saved",name:"saved",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:["preview","web"]},
   {id:"compareInputs",name:"compareInputs",effect:"local",arity:2,min_arity:2,arguments:[u,u],surfaces:all},
   {id:"checkSheet",name:"checkSheet",effect:"local",arity:3,min_arity:3,arguments:[u,u,u],surfaces:all},

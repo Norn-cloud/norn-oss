@@ -185,7 +185,7 @@ bun -e '
           if (configured.split(mark).length !== 2) throw Error("Unexpected Work origin")
           writeFileSync(tmp, configured.replace(mark, "const operationsOrigin: string = " + JSON.stringify(origin)))
         } else writeFileSync(tmp, configured)
-      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "work-session.ts") {
+      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "installed-views.ts" || file === "work-session.ts") {
         writeFileSync(tmp, readFileSync(source, "utf8").replace("../src/lib/exact.ts", "./exact.ts"))
       } else {
         copyFileSync(source, tmp)
@@ -226,7 +226,7 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract review.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract review.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts installed-views.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ "$mode" == pack ]]; then

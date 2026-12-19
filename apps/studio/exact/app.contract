@@ -69,6 +69,35 @@ shape SavedPage
   choices: SavedChoice[]
   tiles: SavedTile[]
 
+shape InstalledChoice
+  id: string
+  label: string
+  from: string
+
+shape InstalledField
+  id: string
+  label: string
+  value: string
+  missing: bool
+  markings: string
+  purposes: string
+
+shape InstalledRow
+  id: string
+  fields: InstalledField[]
+
+shape InstalledPage
+  id: string
+  pin: string
+  denied: bool
+  version: string
+  snapshot: string
+  from: string
+  choices: InstalledChoice[]
+  rows: InstalledRow[]
+  limit: number
+  atLimit: bool
+
 shape Book
   local: bool
   range: string
@@ -345,6 +374,17 @@ component App
   task reconnect when watchingDashboards and failed(previews)
     after(1500, syncScreens)
   derive showingSaved = !changing and nav.tab == "operations" and top(nav).name == "work" and top(nav).params.page == "@route.saved"
+  state chosenView = ""
+  state viewScope = ""
+  derive showingViews = !changing and !identity.operations and nav.tab == "operations" and top(nav).name == "work" and top(nav).params.page == "@route.views" and current(identity) and !identity.signedOut and identity.pin != "" and current(c) and !c.work.local and workBook.pages.map(p => p.id).includes("@route.views")
+  resource readings = installedViews(chosenView, viewScope, identity.pin) when showingViews as shape InstalledPage[] else empty()
+  action chooseView(id: string, pin: string)
+    chosenView = id
+    viewScope = pin
+  action refreshViews
+    refresh readings
+  task refreshReadings when showingViews and !pending(readings) and !failed(readings)
+    every(30000, refreshViews)
   resource pages = saved(selected, scope) when showingSaved as shape SavedPage[] else empty()
   action openDashboard(id: string, pin: string)
     selected = id
@@ -564,6 +604,8 @@ component App
                                           DashboardContent(plan=draft, book=workBook, overview=false, layout=layout, changeLayout=changeLayout, pick=chooseWork, inspect=inspect)
                                 else if e.name == "work" and e.params.page == "@route.saved"
                                   SavedDashboards(still=viewport.prefersReducedMotion, selected=selected, pages=pages, unavailable=failed(pages), loading=(pending(pages) or !current(pages)), openDashboard=openDashboard, reloadPage=reloadPage)
+                                else if e.name == "work" and e.params.page == "@route.views"
+                                  InstalledViews(still=viewport.prefersReducedMotion, selected=chosenView, pages=readings, unavailable=failed(readings), loading=(!showingViews or pending(readings) or !current(readings)), choose=chooseView, reloadPage=refreshViews)
                                 else if failed(b)
                                   text "Orders unavailable"
                                 else if pending(b)
@@ -783,6 +825,72 @@ component SavedDashboards
                   if m.value != ""
                     text m.value font="type.stat" testId=`saved-value-${m.id}`
                   text m.status font="type.meta" color="ink.muted" testId=`saved-status-${m.id}`
+
+component InstalledViews
+  props
+    still: bool
+    selected: string
+    pages: InstalledPage[]
+    unavailable: bool
+    loading: bool
+    choose: action
+    reloadPage: action
+  state search = ""
+  action filterViews(value: string)
+    search = value
+  derive term = search.toLowerCase()
+  view
+    column gap=16 testId="installed-views"
+      row align-items="center" gap=12 flex-wrap="wrap"
+        text "Installed views" role="heading" aria-level=1 font="type.stat" flex=1
+        if selected != ""
+          button class=PillAction press=choose("", "") testId="views-back"
+            text "All views"
+        button class=PillAction press=reloadPage testId="views-refresh"
+          text "Refresh"
+      if unavailable
+        text "View unavailable. Check your workspace or choose another view." role="alert" testId="views-error"
+      else if loading
+        LoadingRows(still=still)
+      else
+        for p in pages key=p.id
+          if selected == ""
+            if p.choices.length == 0
+              text "No views declared in this workspace."
+            else
+              text "Your workspace checks access when you open a view." font="type.meta" color="ink.muted"
+              input value=search input=filterViews aria-label="Filter views" placeholder="Find a view or object type" height=44 padding=12 border-radius=12 background-color="surface.well"
+              if p.choices.filter(c => c.id.toLowerCase().includes(term) or c.label.toLowerCase().includes(term) or c.from.toLowerCase().includes(term)).length == 0
+                text "No matching views" font="type.row" color="ink.muted"
+              scroll max-height=500
+                column gap=4
+                  for choice in p.choices.filter(c => c.id.toLowerCase().includes(term) or c.label.toLowerCase().includes(term) or c.from.toLowerCase().includes(term)) key=choice.id
+                    button class=RailView press=choose(choice.id, p.pin) testId=`view-open-${choice.id}` min-height=62
+                      column flex=1 min-width=0 gap=4
+                        text choice.label font="type.strong" text-align="start" overflow-wrap="anywhere"
+                        text choice.from font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
+          else if p.denied
+            text "You don’t have permission to read this view in the current workspace." role="alert" testId="view-denied"
+          else
+            text p.id role="heading" aria-level=2 font="type.strong" overflow-wrap="anywhere"
+            text `${p.from} · Definitions ${p.version} · Snapshot ${p.snapshot}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            if p.rows.length == 0
+              text "No visible rows" testId="view-empty"
+            else
+              scroll max-height=560
+                column gap=8
+                  for item in p.rows key=item.id
+                    row gap=12 flex-wrap="wrap" padding=12 border-radius=12 background-color="surface.well"
+                      for field in item.fields key=field.id
+                        column gap=4 flex=1 min-width=144
+                          text field.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                          text (field.missing ? "No value" : field.value == "" ? "Empty text" : field.value) font="type.row" overflow-wrap="anywhere"
+                          if field.markings != ""
+                            text `Markings · ${field.markings}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                          if field.purposes != ""
+                            text `Purposes · ${field.purposes}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              if p.atLimit
+                text `Showing up to ${p.limit} rows. More may exist.` font="type.meta" color="ink.muted"
 
 component Operations
   props

@@ -9,6 +9,7 @@ const renderers = {
   paid:["collections","orderBook","list-detail"],
   drafts:["dashboards","localScreens","dashboard"],
   saved:["dashboards","saved","dashboard"],
+  views:["dashboards","installedViews","list-detail"],
   datasets:["lake","workspaceMaps","gallery"],
   ontology:["ontology","ontology","list-detail"],
   mappings:["mapper","workspaceMaps","list-detail"],
@@ -22,7 +23,7 @@ type Tone = "indigo" | "violet" | "sky" | "emerald" | "amber" | "rose"
 function page(view:View, id:string, icon:string, tone:Tone, short = id, label = id) {
   const [,source,presentation] = renderers[view]
   return {view,id,label,short,icon,tone,source,presentation,
-    audience:view === "drafts" ? "preview" : view === "saved" ? "session" : "both"}
+    audience:view === "drafts" ? "preview" : view === "saved" || view === "views" ? "session" : "both"}
 }
 function app(id:typeof renderers[View][0],label:string,icon:string,tone:Tone,
   summary:"none"|"purchases"|"balance"|"datasets"|"fields",...pages:ReturnType<typeof page>[]) {
@@ -41,7 +42,8 @@ export function shellDefinition(limits:Limits = uiLimits(process.env)) {
         app("collections","Collections","timer","amber","balance",
           page("outstanding","Outstanding","timer","amber","Due"),page("paid","Paid","checkmark","emerald")),
         app("dashboards","Dashboards","chart","violet","none",
-          page("drafts","Dashboards","chart","sky"),page("saved","Saved","chart","sky")),
+          page("drafts","Dashboards","chart","sky"),page("saved","Saved","chart","sky"),
+          page("views","Views","list","sky")),
       ]},
       {id:"studio",title:"Norn Studio",label:"Studio",short:"Studio",icon:"layers",tone:"violet",apps:[
         app("lake","Data lake","layers","indigo","datasets",page("datasets","Data lake","layers","indigo","Lake","Datasets")),

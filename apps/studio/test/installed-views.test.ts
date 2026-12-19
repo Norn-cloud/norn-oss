@@ -1,0 +1,131 @@
+import { expect, test } from "bun:test"
+import { installedViews } from "../exact/installed-views.ts"
+
+const me = { user: { id: "reader" }, organization: { id: "a b", role: "member" }, environmentId: "dev" }
+const identity = JSON.stringify([me.user.id, me.organization.id])
+const query = "?orgId=a%20b&environmentId=dev"
+const defs = "/api/host/v1/definitions" + query
+const view = {
+  viewId: "shop.order_totals", from: "shop.Order", defaultLimit: 1, maxLimit: 20,
+  select: [
+    { name: "order_no", ty: { kind: "int" } }, { name: "amount", ty: { kind: "decimal" } },
+    { name: "items", ty: { kind: "int" } }, { name: "paid", ty: { kind: "bool" } },
+    { name: "memo", ty: { kind: "option", inner: { kind: "text" } } },
+  ],
+}
+const path = "/api/host/v1/views/" + view.viewId + query + "&limit=1"
+const owner = { name: view.from }
+function catalog(views: unknown[] = [view], scope = { orgId: me.organization.id, environmentId: "dev" }) {
+  const payload = { objectType: owner, extensions: { "norn.v2/1.0.0": { object: owner, views } } }
+  return { version: 3, receiptSha256: "a".repeat(64), admitted: true, artifacts: [{ lifecycle: "draft", scope, payload }] }
+}
+const row = { paid: false, items: 0, order_no: 1, amount: "12.00", memo: null }
+const answer = { viewId: view.viewId, snapshotVersion: 17, rows: [row], limit: 1,
+  fieldMarkings: { amount: ["internal"] }, revealPurposes: { amount: ["accounting"] } }
+
+function session(...replies: unknown[]) {
+  const paths: string[] = []
+  const send = async (url: string, init: RequestInit) => {
+    paths.push(url)
+    expect(init).toEqual({ credentials: "same-origin", cache: "no-store", redirect: "error" })
+    const reply = replies.shift()
+    if (reply === undefined) throw Error("Unexpected request")
+    return reply instanceof Response ? reply : Response.json(reply)
+  }
+  return { paths, read: (id = "", pin = "", user = identity) => installedViews(send, id, pin, user) }
+}
+
+async function discover() {
+  const index = session(me, catalog(), me)
+  const [page] = await index.read()
+  expect(index.paths).toEqual(["/api/me", defs, "/api/me"])
+  expect(page?.choices).toEqual([{ id: view.viewId, label: "Order totals", from: view.from }])
+  expect(page?.rows).toEqual([])
+  return page!.pin
+}
+
+test("discover without querying rows, then read one bounded, ordered and labelled snapshot", async () => {
+  const pin = await discover()
+  const raw = JSON.stringify(answer).replace('"order_no":1', '"order_no":9007199254740993').replace('"12.00"', "0.010")
+  const data = session(me, catalog(), new Response(raw), catalog(), me)
+  const [page] = await data.read(view.viewId, pin)
+  expect(data.paths).toEqual(["/api/me", defs, path, defs, "/api/me"])
+  expect(page).toMatchObject({ version: "3", snapshot: "17", denied: false, limit: 1, atLimit: true, pin })
+  const fields = page!.rows[0]!.fields
+  expect(fields.map(f => f.value)).toEqual(["9007199254740993", "0.010", "0", "false", ""])
+  expect(fields.map(f => f.missing)).toEqual([false, false, false, false, true])
+  expect(fields[1]).toMatchObject({ id: "amount", markings: "internal", purposes: "accounting" })
+  const empty = session(me, catalog(), { ...answer, rows: [] }, catalog(), me)
+  expect((await empty.read(view.viewId, pin))[0]).toMatchObject({ rows: [], denied: false, atLimit: false })
+  expect((await session(me, catalog([]), me).read())[0]?.choices).toEqual([])
+})
+
+test("reject malformed or ambiguous definitions and unknown selections before reading data", async () => {
+  const pin = await discover()
+  for (const invalid of [
+    { ...catalog(), admitted: false }, { ...catalog(), receiptSha256: "" }, catalog([view, view]),
+    catalog([view], { orgId: "other", environmentId: "dev" }), catalog([{ ...view, from: "shop.Invoice" }]),
+    catalog([{ ...view, select: [...view.select, view.select[0]] }]), catalog([{ ...view, defaultLimit: 21 }]),
+  ]) {
+    const data = session(me, invalid, me)
+    await expect(data.read()).rejects.toThrow()
+    expect(data.paths).toEqual(["/api/me", defs])
+  }
+  for (const [id, scope] of [["../shop.Order", pin], ["shop.unknown", pin], [view.viewId, ""], ["", pin]] as const) {
+    const data = session(me, catalog())
+    await expect(data.read(id, scope)).rejects.toThrow()
+    expect(data.paths.every(p => p === "/api/me" || p === defs)).toBe(true)
+  }
+})
+
+test("withhold results if the viewer, membership, environment or definition receipt changes", async () => {
+  const pin = await discover()
+  for (const changed of [
+    { ...me, user: { id: "other" } }, { ...me, environmentId: "prod" },
+    { ...me, organization: { ...me.organization, role: "viewer" } },
+    { ...me, organization: { ...me.organization, id: "other" } },
+  ]) {
+    const before = session(changed)
+    await expect(before.read(view.viewId, pin)).rejects.toThrow("Workspace changed")
+    expect(before.paths).toEqual(["/api/me"])
+    await expect(session(me, catalog(), answer, catalog(), changed).read(view.viewId, pin)).rejects.toThrow("Workspace changed")
+  }
+  for (const changed of [{ ...catalog(), receiptSha256: "b".repeat(64) }, { ...catalog(), version: 4 }]) {
+    await expect(session(me, changed).read(view.viewId, pin)).rejects.toThrow("selection changed")
+    await expect(session(me, catalog(), answer, changed, me).read(view.viewId, pin)).rejects.toThrow("definitions changed")
+  }
+  await expect(session(me).read("", "", JSON.stringify(["reader", "a b", "other"]))).rejects.toThrow("Session changed")
+  for (const status of [401, 404, 409, 500]) {
+    const denied = Response.json(answer, { status })
+    await expect(session(me, catalog(), denied).read(view.viewId, pin)).rejects.toThrow("Dashboard unavailable")
+  }
+})
+
+test("distinguish a declared but forbidden view from no rows, stale access or an unavailable catalog", async () => {
+  const pin = await discover()
+  const forbidden = () => Response.json({ ...answer, reason: "hidden" }, { status: 403 })
+  const data = session(me, catalog(), forbidden(), catalog(), me)
+  const [page] = await data.read(view.viewId, pin)
+  expect(data.paths).toEqual(["/api/me", defs, path, defs, "/api/me"])
+  expect(page).toEqual({ id: view.viewId, pin, version: "3", denied: true, choices: [], from: view.from,
+    snapshot: "", rows: [], limit: 0, atLimit: false })
+  await expect(session(me, forbidden()).read()).rejects.toThrow("Dashboard unavailable")
+  await expect(session(forbidden()).read()).rejects.toThrow("Dashboard unavailable")
+  const other = { ...me, environmentId: "other" }
+  await expect(session(me, catalog(), forbidden(), catalog(), other).read(view.viewId, pin)).rejects.toThrow("Workspace changed")
+  const stale = { ...catalog(), version: 5 }
+  await expect(session(me, catalog(), forbidden(), stale).read(view.viewId, pin)).rejects.toThrow("definitions changed")
+})
+
+test("never display unprojected, oversized, malformed or differently marked responses", async () => {
+  const pin = await discover()
+  for (const invalid of [
+    { viewId: "shop.other" }, { limit: 2 }, { snapshotVersion: -1 }, { fieldMarkings: { foreign: [] } },
+    { revealPurposes: { amount: [false] } }, { rows: [row, row] }, { rows: [{ ...row, extra: true }] },
+    { rows: [{ ...row, items: null }] }, { rows: [{ ...row, paid: 0 }] }, { rows: [{ ...row, amount: ["10"] }] },
+  ]) {
+    const data = session(me, catalog(), { ...answer, ...invalid }, catalog(), me)
+    await expect(data.read(view.viewId, pin)).rejects.toThrow()
+    expect(data.paths).toEqual(["/api/me", defs, path])
+  }
+})
