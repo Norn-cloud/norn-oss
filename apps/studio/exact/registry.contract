@@ -337,10 +337,11 @@ component MobileApplets
                             for mark in pin.marks key=mark.id
                               view flex=1 height=mark.height background-color=vizColor(pin.tone) border-radius=4
                         text pin.caption font="type.meta" color=tagInk(pin.tone)
-                  for item in items.filter(page => page.owner == pin.id) key=item.id
-                    button press=pick(item.id) testId=`shortcut-${item.id}` aria-label=`Go to ${item.label}` aria-current=(selected == item.id ? "page" : "false") class=RailAction height=44 padding="0 8px" gap=7
-                      image iconSource(item.icon) class=IconSmall color=tagInk(pin.tone) aria-hidden=true
-                      text item.label font="type.meta" flex=1 text-align="start"
+            column gap=2
+              for item in items key=item.id
+                button press=pick(item.id) testId=`shortcut-${item.id}` aria-label=`Go to ${item.label}` aria-current=(selected == item.id ? "page" : "false") class=RailAction height=44 padding="0 8px" gap=7
+                  image iconSource(item.icon) class=IconSmall color=tagInk(item.tone) aria-hidden=true
+                  text item.label font="type.meta" flex=1 text-align="start"
           else
             if apps.length == 0 and results.length == 0
               text "No matching apps or pages" font="type.row" color="space.caption"
