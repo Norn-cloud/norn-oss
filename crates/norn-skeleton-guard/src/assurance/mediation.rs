@@ -11,6 +11,8 @@ use crate::{Violation, violation};
 
 use super::{CONTRACTS, Contracts};
 
+mod wiring;
+
 struct Caller<'a> {
     guard: &'a str,
     site: usize,
@@ -139,5 +141,6 @@ pub(super) fn check(
             )));
         }
     }
+    wiring::check(root, findings)?;
     Ok(())
 }
