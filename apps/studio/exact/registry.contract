@@ -487,6 +487,8 @@ style RailView
   :hover
     background-color="fill.hover"
 
+fn recentKey(area: string, page: string): string = `${area.length}:${area}${page}`
+
 component SpaceRail
   props
     readOnly: bool
@@ -510,13 +512,13 @@ component SpaceRail
     dark: bool
   state query = ""
   state choosing = false
-  state recent: Choice[] = []
+  state recent: string[] = []
   derive term = query.toLowerCase()
   derive destinations = spaces.filter(d => d.label.toLowerCase().includes(term))
   derive quick = spaces.length <= 4 ? spaces : spaces.slice(0, 4).map(d => d.id).includes(space) ? spaces.slice(0, 4) : spaces.slice(0, 3).concat(spaces.filter(d => d.id == space))
   derive owner = match first(items.filter(item => item.id == selected)) { case some(page) => page.owner, case none => "" }
   derive flat = pins.filter(pin => pin.pageIds.length > 1).length == 0
-  derive shortcuts = recent.filter(item => !flat and item.owner != owner and items.map(viewItem => viewItem.id).includes(item.id)).slice(0, 3)
+  derive shortcuts = recent.map(saved => items.filter(item => !flat and item.owner != owner and recentKey(space, item.id) == saved)).flat().slice(0, 3)
   derive matches = items.filter(item => query != "" ? item.label.toLowerCase().includes(term) : flat or item.owner == owner)
   action search(value: string)
     query = value
@@ -531,8 +533,8 @@ component SpaceRail
     recent = []
   action openPage(id: string)
     query = ""
-    if id != selected
-      recent = items.filter(item => item.id == selected).concat(recent.filter(item => item.id != selected)).slice(0, 6)
+    if id != selected and items.map(item => item.id).includes(selected)
+      recent = [recentKey(space, selected)].concat(recent.filter(saved => saved != recentKey(space, selected))).slice(0, 6)
     pick(id)
   action visit(id: string)
     query = ""
