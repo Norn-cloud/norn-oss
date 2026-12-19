@@ -181,61 +181,62 @@ pub(super) fn compile(
 ) -> Result<Vec<Value>, AuthoringFailure> {
     let io = |err: norn_authoring::AuthoringError| AuthoringFailure::Io(err.to_string());
     let display = |vpath: &str| {
+        let relative = vpath.trim_start_matches('/');
         source_paths
-            .get(vpath)
-            .map_or_else(|| vpath.trim_start_matches('/'), String::as_str)
-            .to_owned()
+            .get(&format!("/{relative}"))
+            .map_or_else(|| relative.to_owned(), Clone::clone)
     };
-    let v2_opts = current_v2_options();
-    let mut failures = Vec::new();
-    let mut placeholders = BTreeMap::new();
-    for group in v2::module_groups(program, roots).map_err(io)? {
-        let files: Vec<&str> = group.iter().map(String::as_str).collect();
-        let source_path = display(files.first().copied().unwrap_or_default());
-        let outcome = match files.as_slice() {
-            [only] => v2::compile_program(program, only, &v2_opts),
-            _ => v2::compile_program_graph(program, &files, &v2_opts),
+    let Some(first) = roots.first() else {
+        return Ok(Vec::new());
+    };
+    let source_path = display(first);
+    let output = match v2::compile_project(program, roots, &current_v2_options()).map_err(io)? {
+        v2::Outcome::Ok(output) => output,
+        v2::Outcome::Err { diagnostics } => {
+            let mut by_file: BTreeMap<_, Vec<_>> = BTreeMap::new();
+            for diagnostic in &diagnostics {
+                by_file
+                    .entry(diagnostic.source_file.as_deref())
+                    .or_default()
+                    .push(diagnostic);
+            }
+            return Ok(by_file
+                .into_iter()
+                .map(|(source, findings)| {
+                    let paths = source.as_slice();
+                    failure(
+                        if paths.is_empty() { roots } else { paths },
+                        &display,
+                        &json!(findings),
+                    )
+                })
+                .collect());
         }
-        .map_err(io)?;
-        let output = match outcome {
-            v2::Outcome::Ok(output) => output,
-            v2::Outcome::Err { diagnostics } => {
-                failures.push(failure(&files, &display, &json!(diagnostics)));
-                continue;
-            }
-        };
-        let options = EnvelopeOptions {
-            scope: scope.clone(),
-            source_path: source_path.clone(),
-            registry_package_path: None,
-        };
-        match v2::envelopes(&output, &options) {
-            Ok(artifacts) => {
-                for mut artifact in artifacts {
-                    if let Some(shape) = crate::authoring::base_packs::generated_stub_key(&artifact)
-                        && let Some(id) = artifact.get("artifactId").and_then(Value::as_str)
-                    {
-                        if placeholders.get(id) == Some(&shape) {
-                            continue;
-                        }
-                        placeholders.insert(id.to_owned(), shape);
-                    }
-                    let declared = declaring_file(&artifact, &output.modules).map(display);
-                    let path = declared.as_deref().unwrap_or(&source_path);
-                    if let Some(slot) = artifact.pointer_mut("/provenance/sourcePath") {
-                        *slot = Value::String(path.to_owned());
-                    }
-                    emit_artifact(&artifact, path, sink)?;
-                }
-            }
-            Err(message) => failures.push(failure(
-                &files,
+    };
+    let options = EnvelopeOptions {
+        scope: scope.clone(),
+        source_path: source_path.clone(),
+        registry_package_path: None,
+    };
+    let artifacts = match v2::envelopes(&output, &options) {
+        Ok(artifacts) => artifacts,
+        Err(message) => {
+            return Ok(vec![failure(
+                roots,
                 &display,
                 &json!([{ "code": "NORN-V2-ENVELOPE", "message": message }]),
-            )),
+            )]);
         }
+    };
+    for mut artifact in artifacts {
+        let declared = declaring_file(&artifact, &output.modules).map(display);
+        let path = declared.as_deref().unwrap_or(&source_path);
+        if let Some(slot) = artifact.pointer_mut("/provenance/sourcePath") {
+            *slot = Value::String(path.to_owned());
+        }
+        emit_artifact(&artifact, path, sink)?;
     }
-    Ok(failures)
+    Ok(Vec::new())
 }
 
 fn failure(files: &[&str], display: &dyn Fn(&str) -> String, diagnostics: &Value) -> Value {

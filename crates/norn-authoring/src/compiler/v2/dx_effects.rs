@@ -146,10 +146,14 @@ fn ledger<'r>(
     let found = if node.kind() == Kind::Identifier {
         scope
             .symbol(node.text())
-            .and_then(|key| registry.ledgers.get(key))
+            .and_then(|key| registry.locals.ledgers.get(key))
     } else {
         let id = scope.string(node)?;
-        registry.ledgers.values().find(|ledger| ledger.id == id)
+        registry
+            .locals
+            .ledgers
+            .values()
+            .find(|ledger| ledger.id == id)
     };
     found.ok_or_else(|| transfer_error(node, "name a Norn.ledger binding declared above or its id"))
 }

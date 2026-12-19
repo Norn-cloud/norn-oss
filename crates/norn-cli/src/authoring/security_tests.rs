@@ -50,6 +50,7 @@ fn project_layout_is_checked_before_source_and_artifact_admission() {
             )?;
         }
         ws.write(".norn/staging/old/index.html", "old")?;
+        ws.write("lib/copy.ts", "const copy = <T>(v: T): T => structuredClone(v)\nconst rows: Record<string, unknown> = {}")?;
         ws.write("tools/pipeline.yml", "name: example")?;
         ws.write(
             "target/CACHEDIR.TAG",
@@ -79,6 +80,10 @@ fn project_layout_is_checked_before_source_and_artifact_admission() {
             ws.write(file, "name: app")?;
         }
         ws.write("tools/target/ui.ts", "import React = require('react')")?;
+        ws.write(
+            "web/view.tsx",
+            "const app = <label>Allowed</label>; // explanation",
+        )?;
         for mode in 0..3 {
             args.source_input.source = (mode == 1).then(|| entry.clone());
             args.artifact_input.artifacts = (mode == 2).then(|| artifacts.clone());
@@ -88,6 +93,7 @@ fn project_layout_is_checked_before_source_and_artifact_admission() {
                 ".hidden/ui.ts",
                 "web/package.json",
                 "tools/target/ui.ts",
+                "web/view.tsx",
                 "NORN-PROJECT-UI",
                 "NORN-PROJECT-CI",
             ]) {
@@ -100,6 +106,193 @@ fn project_layout_is_checked_before_source_and_artifact_admission() {
         });
         assert_eq!(compiled.exit_code, 1, "{compiled:?}");
         assert!(compiled.stdout.contains("NORN-PROJECT-UI"));
+        Ok(())
+    });
+}
+
+fn assert_source_finding(
+    output: &super::CommandOutput,
+    code: &str,
+    suffix: &str,
+) -> serde_json::Result<()> {
+    assert_eq!(output.exit_code, 1, "{output:?}");
+    let doc: serde_json::Value = serde_json::from_str(&output.stdout)?;
+    let found = doc["failures"].as_array().is_some_and(|failures| {
+        failures.iter().any(|failure| {
+            failure["file"]
+                .as_str()
+                .is_some_and(|path| path.ends_with(suffix))
+                && failure["diagnostics"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item["code"] == code))
+        })
+    });
+    assert!(found, "expected {code} at {suffix}: {doc}");
+    Ok(())
+}
+
+#[test]
+fn project_receipt_survives_relocation_and_matches_cell_compilation() {
+    crate::test_support::assert_hegel(1, |_tc| {
+        let mut prior = None;
+        for dir in ["first", "relocated"] {
+            let ws = TempWorkspace::new(dir)?;
+            ws.write("norn.json", &manifest_json("demo", &["src"], false))?;
+            ws.write(
+                "src/domain.ts",
+                include_str!("../../../../fixtures/examples/purchase-requests/src/purchasing.ts"),
+            )?;
+            let compiled = execute_compile(&CompileArgs {
+                path: ws.path().to_path_buf(),
+                ..Default::default()
+            });
+            assert_eq!(compiled.exit_code, 0, "{compiled:?}");
+            let cell = super::compile_source_to_json(ws.path(), "local", "dev", false, None)
+                .map_err(|failure| format!("{:?}", failure.into_output()))?;
+            assert_eq!(cell, compiled.stdout);
+            let out = ws.write("build/out.json", &cell)?;
+            let mut args = crate::CheckArgs::default();
+            args.artifact_input.foundation.foundation = true;
+            for mode in 0..3 {
+                args.source_input.source = (mode == 1).then(|| ws.path().to_path_buf());
+                args.artifact_input.artifacts = (mode == 2).then(|| out.clone());
+                let result = crate::run_check_args_confined(&args, ws.path());
+                assert_eq!(result.exit_code, 0, "{result:?}");
+                let report: serde_json::Value = serde_json::from_str(&result.stdout)?;
+                let receipt = report["receiptSha256"].as_str().ok_or("missing receipt")?;
+                assert_eq!(prior.get_or_insert_with(|| receipt.to_owned()), receipt);
+            }
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn shared_imports_resolve_qualified_pins_before_lowering_actions() {
+    crate::test_support::assert_hegel(1, |_tc| {
+        let ws = TempWorkspace::new("connected-pins")?;
+        ws.write("norn.json", &manifest_json("demo", &["src"], false))?;
+        ws.write("src/domain.ts", r#"import { Norn } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace:"roster", version:"1.0.0", scope:["org","environment"], access:"roster.read", timezone:"UTC" })"#)?;
+        let action = r#"import { Norn, E } from "@norn/authoring/v2"
+import { app } from "./domain.ts"
+export const future = Norn.refusal(app,{code:"future"})
+export const check = Norn.action(app, {
+  id:"check", pins:{ shift:"roster.Shift" }, refusal:[future],
+  decide:(ctx)=>({ refuse:[Norn.refuseIf(E.orElse(ctx.shift.start,ctx.today)>ctx.today,future)], write:{} }),
+})
+export const access = Norn.access(app,{id:"read",grants:{worker:[check]}})"#;
+        ws.write("src/a-action.ts", action)?;
+        ws.write("src/z-object.ts", r#"import { Norn, T } from "@norn/authoring/v2"
+import { app } from "./domain.ts"
+export const Shift = Norn.object(app, { name:"Shift", implements:["core.Process"], properties:{ start:T.option(T.date()) } })"#)?;
+        let mut args = crate::CheckArgs::default();
+        args.artifact_input.foundation.foundation = true;
+        let run = || crate::run_check_args_confined(&args, ws.path());
+        let accepted = run();
+        assert_eq!(accepted.exit_code, 0, "{accepted:?}");
+        ws.write(
+            "src/a-action.ts",
+            &action.replace("ctx.shift.start", "ctx.shift.missing"),
+        )?;
+        assert_source_finding(&run(), "NORN-V2-NAME", "src/a-action.ts")?;
+        Ok(())
+    });
+}
+
+#[test]
+fn project_qualified_pins_use_declared_fields_without_importing_locals() {
+    crate::test_support::assert_hegel(1, |_tc| {
+        let ws = TempWorkspace::new("qualified-pins")?;
+        let mut args = crate::CheckArgs::default();
+        args.artifact_input.foundation.foundation = true;
+        let run = || crate::run_check_args_confined(&args, ws.path());
+        let orders = r#"import { Norn, E } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace:"orders", version:"1.0.0", scope:["org","environment"], access:"orders.read", timezone:"UTC" })
+export const future = Norn.refusal(app, {code:"future"})
+export const check = Norn.action(app, {
+  id:"check", pins:{ shift:"roster.Shift" }, refusal:[future],
+  decide:(ctx)=>({ refuse:[Norn.refuseIf(E.orElse(ctx.shift.start,ctx.today)>ctx.today,future)], write:{} }),
+})
+export const access = Norn.access(app, {id:"read",grants:{worker:[check]}})"#;
+        let roster = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace:"roster", version:"1.0.0", scope:["org","environment"], access:"roster.read", timezone:"UTC" })
+export const Shift = Norn.object(app, { name:"Shift", implements:["core.Process"], properties:{ start:T.option(T.date()) } })
+export const access = Norn.access(app,{id:"read",roles:["viewer"]})"#;
+        ws.write("orders/check.ts", orders)?;
+        ws.write("roster/shift.ts", roster)?;
+        for roots in [["orders", "roster"], ["roster", "orders"]] {
+            ws.write("norn.json", &manifest_json("demo", &roots, false))?;
+            let accepted = run();
+            assert_eq!(accepted.exit_code, 0, "{accepted:?}");
+            assert!(
+                accepted.stdout.contains("orders.check.action"),
+                "{accepted:?}"
+            );
+            assert!(
+                accepted.stdout.contains("roster.Shift.entity"),
+                "{accepted:?}"
+            );
+        }
+        let compiled = execute_compile(&CompileArgs {
+            path: ws.path().to_path_buf(),
+            ..Default::default()
+        });
+        assert_eq!(compiled.exit_code, 0, "{compiled:?}");
+        let artifacts: Vec<serde_json::Value> = serde_json::from_str(&compiled.stdout)?;
+        let find = |id: &str| {
+            artifacts
+                .iter()
+                .find(|row| row["artifactId"] == id)
+                .ok_or("missing project artifact")
+        };
+        let action = find("orders.check.action")?;
+        assert_eq!(
+            action["dependencies"][0]["artifactId"],
+            "roster.Shift.entity"
+        );
+        for (entry, suffix) in [
+            (action, "orders/check.ts"),
+            (find("roster.Shift.entity")?, "roster/shift.ts"),
+        ] {
+            assert_eq!(entry["provenance"]["sourcePath"], suffix, "{entry}");
+        }
+        let rules = &find("roster.read.policy")?["payload"]["rules"];
+        assert_eq!(rules[0]["allOf"][0]["role"]["anyOf"], json!(["viewer"]));
+        assert_eq!(rules.as_array().map(Vec::len), Some(1));
+        for (source, code) in [
+            (
+                orders.replace(r#"id:"check""#, r#"id:"check",access:"roster.read""#),
+                "NORN-V2-ACCESS",
+            ),
+            (
+                orders.replace("ctx.shift.start", "ctx.shift.missing"),
+                "NORN-V2-NAME",
+            ),
+            (orders.replace(r#""roster.Shift""#, "Shift"), "NORN-V2-NAME"),
+        ] {
+            ws.write("orders/check.ts", &source)?;
+            assert_source_finding(&run(), code, "orders/check.ts")?;
+        }
+        ws.write("orders/check.ts", orders)?;
+        for (source, code) in [
+            (
+                roster.replace("T.option(T.date())", "T.date()"),
+                "NORN-V2-TYPE",
+            ),
+            (
+                roster.replace(r#"roles:["viewer"]"#, r#"grants:{viewer:["orders.check"]}"#),
+                "NORN-V2-ACCESS",
+            ),
+        ] {
+            ws.write("roster/shift.ts", &source)?;
+            let expected = if code == "NORN-V2-TYPE" {
+                "orders/check.ts"
+            } else {
+                "roster/shift.ts"
+            };
+            assert_source_finding(&run(), code, expected)?;
+        }
         Ok(())
     });
 }
