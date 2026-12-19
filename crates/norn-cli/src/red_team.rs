@@ -445,8 +445,10 @@ fn enforce_structural_duplicates(mut output: CommandOutput) -> CommandOutput {
 }
 
 #[cfg(test)]
+mod intent_tests;
+
+#[cfg(test)]
 mod tests {
-    mod intent;
     use super::{check_with_red_team, enforce_strict_anchoring};
     use crate::authoring::CommandOutput;
     use crate::test_support::{flag, rx};
@@ -474,7 +476,10 @@ mod tests {
         Ok(())
     }
 
-    fn fixture_envelopes(path: &str, src: &str) -> Result<String, Box<dyn std::error::Error>> {
+    pub(super) fn fixture_envelopes(
+        path: &str,
+        src: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
         let v2::Outcome::Ok(out) = v2::compile_source(path, src, &v2::Options::default())? else {
             return Err(format!("{path} failed to compile").into());
         };

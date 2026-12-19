@@ -130,7 +130,7 @@ impl Graph<'_> {
                 lower_bound,
                 upper_bound,
             } => {
-                let metric = self.views.get(view).copied().flatten();
+                let metric = self.views.get(view.as_str()).copied().flatten();
                 json!({
                     "objectType":item.object_type(), "values":{
                         "id":id, "name":name, "priority_tier":priority_tier, "scope_owner":owner,

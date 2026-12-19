@@ -1,9 +1,9 @@
 use serde_json::{Value, json};
 
-use super::{check_with_red_team, fixture_envelopes};
+use super::{check_with_red_team, tests::fixture_envelopes};
 use crate::authoring::base_packs::foundation_artifacts_json;
 
-const SOURCE: &str = include_str!("../../../../../tools/norn-ts/examples/journal-intent.ts");
+const SOURCE: &str = include_str!("../../../../tools/norn-ts/examples/journal-intent.ts");
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn context() -> String {

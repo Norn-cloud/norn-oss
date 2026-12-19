@@ -158,7 +158,7 @@ impl<'a> Graph<'a> {
             return Err(format!("{law} must resolve to one attached integrity law"));
         }
         if let Intent::Objective { view, column, .. } = item {
-            let Some(Some(metric)) = self.views.get(view) else {
+            let Some(Some(metric)) = self.views.get(view.as_str()) else {
                 return Err(format!("unknown or ambiguous view {view}"));
             };
             let numeric = array(at(metric, "/select")).iter().any(|col| {
