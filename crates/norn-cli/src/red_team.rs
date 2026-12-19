@@ -573,7 +573,9 @@ mod tests {
             crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&artifacts, &context)?;
         let (report, admitted) = check_with_red_team(&artifacts, &context)?;
         if !admitted {
-            return Ok((report, false));
+            let details: serde_json::Value =
+                serde_json::from_str(&report).map_err(|e| e.to_string())?;
+            return Ok((details["diagnostics"].to_string(), false));
         }
         let output = enforce_strict_anchoring(CommandOutput::ok(report));
         Ok((output.stdout, output.exit_code == 0))
@@ -584,6 +586,14 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let source = include_str!("../tests/fixtures/v2/count_recording.ts");
         let (report, admitted) = count_fixture_admission(source)?;
+        assert!(admitted, "{report}");
+
+        let inherited_key = source
+            .replace("export const Site =", "export const Location =")
+            .replace("name: \"Site\",", "name: \"Location\",")
+            .replace("    expected: marking(\"survey.private\", amount),",
+                "  },\n})\nexport const Site = Norn.object(survey, {\n  name: \"Site\",\n  extends: Location,\n  properties: {\n    expected: marking(\"survey.private\", amount),");
+        let (report, admitted) = count_fixture_admission(&inherited_key)?;
         assert!(admitted, "{report}");
 
         let core_observation = source
@@ -602,18 +612,50 @@ mod tests {
         let (report, admitted) = count_fixture_admission(&core_observation)?;
         assert!(admitted, "{report}");
 
-        let no_basis = source
-            .replace(
-                "  decisionBasis: {\n    kind: \"beginCount\",\n    subject: \"visit\",\n    actorField: \"counted_by\",\n    authority: \"auth\",\n    principalField: \"principal\",\n    activeField: \"status\",\n    scopeField: \"site\",\n    authorityScopeField: \"site\",\n  },\n",
-                "",
-            )
-            .replace(
-                "  decisionBasis: {\n    kind: \"recordCount\",\n    subject: \"visit\",\n    actorField: \"counted_by\",\n    authority: \"auth\",\n    principalField: \"principal\",\n    activeField: \"status\",\n    scopeField: \"site\",\n    authorityScopeField: \"site\",\n    source: { binding: \"site\", key: { code: \"site\" }, measurementField: \"observed\" },\n  },\n",
-                "",
-            );
+        let mut no_basis = source.to_owned();
+        for _ in 0..2 {
+            let (before, tail) = no_basis
+                .split_once("  decisionBasis: {")
+                .ok_or("count binding")?;
+            let (_, after) = tail.split_once("\n  },\n").ok_or("end of count binding")?;
+            no_basis = format!("{before}{after}");
+        }
         assert_ne!(no_basis, source);
         for (unsafe_source, label) in [
             (no_basis, "combined refusal guard without a count declaration"),
+            (
+                source.replace("issued_by: ctx.actor.id", "issued_by: ctx.input.principal"),
+                "caller-provided issuer",
+            ),
+            (
+                source.replace("issuerField: \"issued_by\"", "issuerField: \"principal\""),
+                "principal serving as issuer",
+            ),
+            (
+                source.replace("auth: { status: \"revoked\" }", "auth: { status: \"revoked\", principal: ctx.actor.id }"),
+                "rebind a grant principal",
+            ),
+            (
+                source.replace("auth: { status: \"revoked\" }", "auth: { status: \"revoked\", site: \"new-site\" }"),
+                "rebind a grant scope",
+            ),
+            (
+                source.replace("export const desk = Norn.access(survey, {", "export const renew = Norn.action(survey, { id: \"renew\", pins: { auth: Authorization }, decide: ctx => ({ write: { auth: { status: \"active\" } } }) })\nexport const desk = Norn.access(survey, {")
+                    .replace("registrar: [registerSite,", "registrar: [renew, registerSite,"),
+                "reactivate a revoked grant",
+            ),
+            (
+                source.replace("export const Reading =", "export const ExtraGrant = Norn.object(survey, { name: \"ExtraGrant\", extends: Authorization, properties: { note: text96 } })\nexport const Reading ="),
+                "alternate grant subtype",
+            ),
+            (
+                source.replace("name: \"Reading\",", "name: \"Reading\", markings: [\"survey.private\"],"),
+                "whole evidence row with a classified link",
+            ),
+            (
+                source.replace("    observed: amount,", "    observed: marking(\"survey.private\", amount),"),
+                "marked measurement",
+            ),
             (
                 source.replace("E.abs(difference) <=", "ctx.input.observed <="),
                 "release based on the input instead of the recorded difference",

@@ -20,6 +20,7 @@ pub fn validate_count_contract(
         &binding.actor_field,
         &binding.authority,
         &binding.principal_field,
+        &binding.issuer_field,
         &binding.active_field,
         &binding.scope_field,
         &binding.authority_scope_field,
@@ -29,6 +30,9 @@ pub fn validate_count_contract(
         || binding.actor_field == binding.scope_field
         || binding.actor_field == "status"
         || binding.scope_field == "status"
+        || binding.issuer_field == binding.principal_field
+        || binding.issuer_field == binding.active_field
+        || binding.issuer_field == binding.authority_scope_field
         || binding.principal_field == binding.active_field
         || binding.principal_field == binding.authority_scope_field
         || binding.authority_scope_field == binding.active_field
@@ -108,6 +112,7 @@ pub(crate) struct CountAction {
     pub subject: String,
     pub authority: String,
     pub evidence: Option<String>,
+    pub evidence_link: Option<String>,
     pub instrument: Option<String>,
 }
 
@@ -139,15 +144,18 @@ fn param(rule: &Value) -> Result<(String, CoreType), String> {
     Ok((input.name.clone(), input.ty.clone()))
 }
 
+fn nonnegative_measurement(ty: &CoreType) -> bool {
+    matches!(ty, CoreType::Int(range) if range.lo >= 0)
+        || matches!(ty, CoreType::Decimal(d) if !d.lo.0.starts_with('-'))
+        || matches!(ty, CoreType::Quantity(q) if !q.amount.lo.0.starts_with('-'))
+}
+
 fn check_measurement(action: &Value, rule: &Value) -> Result<String, String> {
     let (name, ty) = param(rule)?;
-    let numeric = matches!(&ty, CoreType::Int(range) if range.lo >= 0)
-        || matches!(&ty, CoreType::Decimal(d) if !d.lo.0.starts_with('-'))
-        || matches!(&ty, CoreType::Quantity(q) if !q.amount.lo.0.starts_with('-'));
     let inputs = at(action, "/inputSchema")
         .as_object()
         .ok_or("missing count input")?;
-    if !numeric
+    if !nonnegative_measurement(&ty)
         || name.starts_with("__")
         || at(action, "/systemParams").get(&name).is_some()
         || inputs.get(&name) != Some(&serde_json::to_value(&ty).map_err(|e| e.to_string())?)
@@ -174,7 +182,7 @@ fn evidence_link(
     action: &Value,
     subject: &ResourceBinding,
     output: &ResourceBinding,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let [edge] = array(at(action, "/linkWrites")) else {
         return Err("recordCount requires exactly one explicit observation link".into());
     };
@@ -182,12 +190,35 @@ fn evidence_link(
         || at(edge, "/objectType") != output.object_type.as_str()
         || at(edge, "/targetBinding") != subject.name.as_str()
         || at(edge, "/targetType") != subject.object_type.as_str()
+        || edge.get("rule").is_some()
         || edge.get("target").is_some()
-        || at(edge, "/link").as_str().is_none_or(str::is_empty)
     {
         return Err("the recorded observation must link to the consumed subject".into());
     }
-    Ok(())
+    at(edge, "/link")
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "count needs a named observation link".into())
+}
+
+#[test]
+fn explicit_link_cannot_also_compute_a_target() {
+    let binding = |name: &str, ty: &str, mode| ResourceBinding {
+        name: name.into(),
+        object_type: norn_ir::ObjectTypeName(ty.into()),
+        mode,
+        object_id_field: None,
+    };
+    let subject = binding("visit", "sample.Visit", BindingMode::Consume);
+    let output = binding("reading", "sample.Reading", BindingMode::Produce);
+    let mut action = serde_json::json!({"linkWrites":[{
+        "alias":"reading","objectType":"sample.Reading","link":"visit",
+        "targetBinding":"visit","targetType":"sample.Visit"
+    }]});
+    assert!(evidence_link(&action, &subject, &output).is_ok());
+    action["linkWrites"][0]["rule"] = serde_json::json!({});
+    assert!(evidence_link(&action, &subject, &output).is_err());
 }
 
 fn check_writes(
@@ -274,11 +305,13 @@ pub(crate) fn declaration(action: &Value, basis: DecisionBasis) -> Result<CountA
         .bindings
         .iter()
         .find(|row| row.mode == BindingMode::Produce);
-    if let Some(producer) = output {
-        evidence_link(action, subject, producer)?;
-    } else if action
-        .get("inputSchema")
-        .is_some_and(|schema| !schema.as_object().is_some_and(serde_json::Map::is_empty))
+    let evidence_link = output
+        .map(|producer| evidence_link(action, subject, producer))
+        .transpose()?;
+    if output.is_none()
+        && action
+            .get("inputSchema")
+            .is_some_and(|schema| !schema.as_object().is_some_and(serde_json::Map::is_empty))
     {
         return Err("beginCount takes no caller input".into());
     }
@@ -294,6 +327,7 @@ pub(crate) fn declaration(action: &Value, basis: DecisionBasis) -> Result<CountA
         authority: authority.object_type.as_str().to_owned(),
         instrument: instrument.map(|row| row.object_type.as_str().to_owned()),
         evidence: output.map(|row| row.object_type.as_str().to_owned()),
+        evidence_link,
     })
 }
 
@@ -301,7 +335,10 @@ pub(super) fn check(world: &World, action: &Value, basis: DecisionBasis) -> Resu
     let count = declaration(action, basis)?;
     let binding = &count.binding;
     let field = |ty: &str, name: &str, kind: &str| -> Result<(), String> {
-        let obj = world.objects.get(ty).ok_or("unknown count object")?;
+        let obj = world
+            .objects
+            .get(ty)
+            .ok_or_else(|| format!("count needs a V2 declaration for {ty}"))?;
         let prop = member(at(obj, "/properties"), name);
         if at(prop, "/type/kind") != kind
             || !array(at(prop, "/markings")).is_empty()
@@ -327,8 +364,22 @@ pub(super) fn check(world: &World, action: &Value, basis: DecisionBasis) -> Resu
         return Err("count authority needs an active state".into());
     }
     field(&count.authority, &binding.principal_field, "text")?;
+    field(&count.authority, &binding.issuer_field, "text")?;
     field(&count.authority, &binding.authority_scope_field, "text")?;
     if let (Some(source), Some(instrument)) = (&binding.source, &count.instrument) {
+        let observation = count
+            .evidence
+            .as_ref()
+            .and_then(|ty| world.objects.get(ty))
+            .ok_or("count evidence needs a V2 declaration")?;
+        let measure = member(at(observation, "/properties"), &source.measurement_field);
+        let ty = serde_json::from_value(at(measure, "/type").clone()).map_err(|e| e.to_string())?;
+        if !array(at(observation, "/markings")).is_empty()
+            || !array(at(measure, "/markings")).is_empty()
+            || !nonnegative_measurement(&ty)
+        {
+            return Err("count evidence needs a public subject link and an unmarked nonnegative measurement".into());
+        }
         for (src, dest) in &source.key {
             field(instrument, src, "text")?;
             field(&count.subject, dest, "text")?;

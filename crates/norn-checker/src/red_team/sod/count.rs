@@ -5,10 +5,14 @@ use norn_ir::v2::decision::DecisionBasis;
 use norn_ir::{ActionRoot, ConsumptionMode, Multiplicity, WriteChange};
 
 use super::super::{
-    ExtractedSet, action_v2_decl, action_v2_ext, push_fact, s, v2_action_transitions,
-    v2_json_array, v2_json_get, v2_json_str,
+    ExtractedSet, action_v2_accepts_receipt, action_v2_decl, action_v2_ext, parent_object_type,
+    push_fact, s, v2_action_transitions, v2_json_array, v2_json_get, v2_json_str,
+    v2_written_enum_state,
 };
-use super::term_immutability::{TermContext, is_immutable_after_produce, link_is_mutable};
+use super::term_immutability::{
+    TermContext, collect_v2_mutating_bindings, is_immutable_after_produce, link_is_mutable,
+    non_v2_action_may_mutate_prop,
+};
 use super::v2_creators::{
     V2CreatorAnalysis, is_exact_host_actor_stamp_rule, is_pure_v2_action, parse_v2_bindings,
     related_object_types,
@@ -87,6 +91,31 @@ fn step<'a>(
     })
 }
 
+fn has_source_identity<'a>(
+    set: &'a ExtractedSet,
+    resource: &'a norn_ir::ObjectTypeDef,
+    fields: &BTreeMap<String, String>,
+) -> bool {
+    let mut current = Some(resource);
+    let mut seen = BTreeSet::new();
+    while let Some(ty) = current {
+        if !seen.insert(ty.name.as_str()) {
+            return false;
+        }
+        if ty.identity.iter().any(|key| {
+            key.properties.len() == fields.len()
+                && key
+                    .properties
+                    .iter()
+                    .all(|p| fields.contains_key(p.as_str()))
+        }) {
+            return true;
+        }
+        current = parent_object_type(set, ty);
+    }
+    false
+}
+
 fn check_evidence(ctx: &TermContext<'_>, finish: &Step<'_>) -> Result<(), String> {
     let spec = &finish.spec;
     let target = spec
@@ -112,22 +141,34 @@ fn check_evidence(ctx: &TermContext<'_>, finish: &Step<'_>) -> Result<(), String
     let [link] = evidence.links.as_slice() else {
         return Err("count observation needs a single subject link".into());
     };
-    if link.target.as_str() != spec.subject
+    if spec.evidence_link.as_deref() != Some(link.id.as_str())
+        || link.target.as_str() != spec.subject
         || !link.cardinality.required
         || link.cardinality.to != Multiplicity::One
         || !link.properties.is_empty()
         || link_is_mutable(ctx, target, link.id.as_str())
-        || evidence
-            .properties
-            .iter()
-            .any(|prop| !is_immutable_after_produce(ctx, target, prop.id.as_str()))
-        || ctx
-            .set
-            .actions
-            .iter()
-            .any(|a| a.action_id != finish.id && a.writes.iter().any(|w| w.entity_kind == target))
     {
-        return Err("count evidence and its required subject link must have one writer and remain immutable".into());
+        return Err(
+            "count evidence needs an immutable required link to the consumed subject".into(),
+        );
+    }
+    if let Some(prop) = evidence
+        .properties
+        .iter()
+        .find(|prop| !is_immutable_after_produce(ctx, target, prop.id.as_str()))
+    {
+        return Err(format!(
+            "count evidence must keep {target}.{} immutable",
+            prop.id.as_str()
+        ));
+    }
+    if ctx
+        .set
+        .actions
+        .iter()
+        .any(|a| a.action_id != finish.id && a.writes.iter().any(|w| w.entity_kind == target))
+    {
+        return Err("count evidence needs a single writer".into());
     }
     let source = spec
         .binding
@@ -139,16 +180,11 @@ fn check_evidence(ctx: &TermContext<'_>, finish: &Step<'_>) -> Result<(), String
         .as_ref()
         .and_then(|ty| ctx.set.object_types.get(ty))
         .ok_or("missing source type")?;
-    if !resource.identity.iter().any(|key| {
-        key.properties.len() == source.key.len()
-            && key
-                .properties
-                .iter()
-                .all(|p| source.key.contains_key(p.as_str()))
-    }) || source
-        .key
-        .keys()
-        .any(|field| !is_immutable_after_produce(ctx, resource.name.as_str(), field))
+    if !has_source_identity(ctx.set, resource, &source.key)
+        || source
+            .key
+            .keys()
+            .any(|field| !is_immutable_after_produce(ctx, resource.name.as_str(), field))
         || source
             .key
             .values()
@@ -158,6 +194,54 @@ fn check_evidence(ctx: &TermContext<'_>, finish: &Step<'_>) -> Result<(), String
             "recordCount must bind a full immutable unique source key to immutable subject fields"
                 .into(),
         );
+    }
+    Ok(())
+}
+
+fn preserves_revocation(action: &ActionRoot, ty: &str, active: &str) -> bool {
+    let related = |name: &str| name == ty;
+    let Some(decl) = is_pure_v2_action(action) else {
+        return !non_v2_action_may_mutate_prop(action, active, &related);
+    };
+    let parsed = parse_v2_bindings(decl);
+    let Ok(changed) = collect_v2_mutating_bindings(action, decl, &parsed, active, &related) else {
+        return false;
+    };
+    changed.into_iter().all(|name| {
+        if action_v2_accepts_receipt(action) || !v2_json_array(decl, "transfers").is_empty() {
+            return false;
+        }
+        let mut writes = v2_json_array(decl, "writes").iter().filter(|write| {
+            v2_json_str(write, "binding") == Some(name)
+                && v2_json_str(write, "property") == Some(active)
+        });
+        writes
+            .next()
+            .and_then(|write| v2_json_get(write, "rule"))
+            .and_then(v2_written_enum_state)
+            .is_some_and(|state| state != "active")
+            && writes.next().is_none()
+    })
+}
+
+fn check_authority(ctx: &TermContext<'_>, spec: &CountAction) -> Result<(), String> {
+    let ty = &spec.authority;
+    let grant = &spec.binding;
+    if ctx.related.get(ty).is_none_or(|types| types.len() != 1)
+        || !ctx
+            .v2_creators
+            .immutable_creator_props
+            .get(ty)
+            .is_some_and(|fields| fields.contains(&grant.issuer_field))
+        || !is_immutable_after_produce(ctx, ty, &grant.principal_field)
+        || !is_immutable_after_produce(ctx, ty, &grant.authority_scope_field)
+        || !ctx
+            .set
+            .actions
+            .iter()
+            .all(|action| preserves_revocation(action, ty, &grant.active_field))
+    {
+        return Err("count authority needs a dedicated grant with an immutable authenticated issuer, principal and scope and no reactivation".into());
     }
     Ok(())
 }
@@ -220,6 +304,7 @@ fn check_pair(ctx: &TermContext<'_>, start: &Step<'_>, finish: &Step<'_>) -> Res
     {
         return Err("a count cannot grant authority, change scope or share its subject with another mutator".into());
     }
+    check_authority(ctx, spec)?;
     check_evidence(ctx, finish)
 }
 

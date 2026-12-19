@@ -292,6 +292,9 @@ where
         &written_props,
         &ids,
     )?;
+    if has_series && decl.decision_basis.is_some() {
+        return Err(invalid("decisionBasis"));
+    }
     let gate = Gate::new(call, authorizer, decl);
     let labels = cached_label_catalog(&policy.markings);
     let clearance = resolve_clearance(call, authorizer, &labels, policy, false)?;
@@ -466,7 +469,7 @@ where
         .any(|alloc| alloc.binding == trigger_row.name);
     let fixed_trigger = (!trigger_generated).then(|| trigger_row.key.clone());
     if let Some(basis) = decl.decision_basis {
-        if (clauses.has_confidential_disallowed_effects() && !basis.is_count()) || has_series {
+        if clauses.has_confidential_disallowed_effects() && !basis.is_count() {
             return Err(invalid("decisionBasis"));
         }
         if basis.is_count() {

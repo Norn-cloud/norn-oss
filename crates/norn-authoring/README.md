@@ -274,8 +274,15 @@ the recorder's read grants and handle adjustments and approvals separately.
 Use the paired [survey actions](../norn-cli/tests/fixtures/v2/count_recording.ts)
 when the same authorized person may open a process, count and record evidence.
 Choose explicit role grants. Keep the masked expected amount outside the
-counter's reveal grants and keep grant issuance with a separate role.
+counter's reveal grants. The grant issuer and the counter can have the same
+role. They must be distinct authenticated principals.
 
+- Bind `issuerField` on both actions to required unmarked text set directly
+  from `ctx.actor.id` by every grant creator. Use a dedicated authorization
+  type. Keep the principal, issuer and scope immutable. Allow suspension
+  or revocation only. Refuse self-issuance before creating a grant.
+  Existing rows without authenticated issuance need explicit review and
+  reissuance under the project's uniqueness rules. Never infer an issuer.
 - Declare `decisionBasis.kind` as `beginCount`. Pin an affine `core.Process`
   first, then a live authorization. Write only `status: "counting"` and
   `counted_by: ctx.actor.id`. This step has no inputs.
@@ -284,12 +291,13 @@ counter's reveal grants and keep grant issuance with a separate role.
   for example `source: { binding: "site", key: { code: "site" }, measurementField: "observed" }`.
   Close the subject and produce one immutable `core.Observation` or
   `data.Observation` with an explicit required link to it. Copy the
-  nonnegative measurement from input. The example records a marked
+  unmarked nonnegative measurement from input. Leave the observation row
+  unmarked so the link can be written. The example records a marked
   difference, releases a named absolute-difference band under policy and
   refuses a major discrepancy.
 - Both steps use the same actor, authority type and scope fields. The native
-  runtime checks the active authorization against the authenticated actor and
-  the subject's scope. Keep any additional company, site, role and validity
+  runtime checks the active authorization, distinct issuer, authenticated
+  counter and subject scope on first use and retry. Keep any additional company, site, role and validity
   checks in the action guards. The action record binds the decision, policy
   and versions of the subject, authority and any measured source.
 

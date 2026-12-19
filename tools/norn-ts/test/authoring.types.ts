@@ -46,7 +46,7 @@ const Census = Norn.object(pay, {
 })
 const CountAuthority = Norn.object(pay, {
   name: "CountAuthority",
-  properties: { principal: T.text({ maxBytes: 32 }), tenant: T.text({ maxBytes: 32 }) },
+  properties: { principal: T.text({ maxBytes: 32 }), issuer: T.text({ maxBytes: 32 }), tenant: T.text({ maxBytes: 32 }) },
   lifecycle: { states: ["active", "revoked"], initial: "active" },
 })
 const CountSubject = Norn.object(pay, {
@@ -63,7 +63,7 @@ const beginCount = Norn.action(pay, {
   pins: { census: Census, authority: CountAuthority },
   decisionBasis: {
     kind: "beginCount", subject: "census", actorField: "person", authority: "authority",
-    principalField: "principal", activeField: "status", scopeField: "tenant", authorityScopeField: "tenant",
+    principalField: "principal", issuerField: "issuer", activeField: "status", scopeField: "tenant", authorityScopeField: "tenant",
   },
   decide: () => ({}),
 })
@@ -74,7 +74,7 @@ const recordCount = Norn.action(pay, {
   produces: { result: CountResult },
   decisionBasis: {
     kind: "recordCount", subject: "count", actorField: "subject", authority: "authority",
-    principalField: "principal", activeField: "status", scopeField: "tenant", authorityScopeField: "tenant",
+    principalField: "principal", issuerField: "issuer", activeField: "status", scopeField: "tenant", authorityScopeField: "tenant",
     source: { binding: "source", key: { source: "subject" }, measurementField: "total" },
   },
   decide: () => ({}),
@@ -100,6 +100,8 @@ export type AuthoringContract = [
   Require<"census" extends BeginCountBasis["subject"] ? true : false>,
   Require<"person" extends BeginCountBasis["actorField"] ? true : false>,
   Require<"missing" extends BeginCountBasis["actorField"] ? false : true>,
+  Require<"issuer" extends BeginCountBasis["issuerField"] ? true : false>,
+  Require<"missing" extends RecordCountBasis["issuerField"] ? false : true>,
   Require<"status" extends BeginCountBasis["activeField"] ? true : false>,
   Require<"principal" extends BeginCountBasis["activeField"] ? false : true>,
   Require<BeginCountBasis extends { source: unknown } ? false : true>,

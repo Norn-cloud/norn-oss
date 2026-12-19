@@ -7,7 +7,7 @@ use tsrs_ast::Node;
 use tsrs_core::P;
 
 use super::dx::Registry;
-use super::syntax::{Record, Scope, is_member_id};
+use super::syntax::{Scope, is_member_id};
 use crate::compiler::types::CompileError;
 
 pub(super) fn count_binding(
@@ -22,6 +22,7 @@ pub(super) fn count_binding(
         "actorField",
         "authority",
         "principalField",
+        "issuerField",
         "activeField",
         "scopeField",
         "authorityScopeField",
@@ -36,6 +37,7 @@ pub(super) fn count_binding(
             "actorField",
             "authority",
             "principalField",
+            "issuerField",
             "activeField",
             "scopeField",
             "authorityScopeField",
@@ -50,6 +52,7 @@ pub(super) fn count_binding(
     let actor_field = identifier(scope, spec.require("actorField")?)?;
     let authority = identifier(scope, spec.require("authority")?)?;
     let principal_field = identifier(scope, spec.require("principalField")?)?;
+    let issuer_field = identifier(scope, spec.require("issuerField")?)?;
     let active_field = identifier(scope, spec.require("activeField")?)?;
     let scope_field = identifier(scope, spec.require("scopeField")?)?;
     let authority_scope_field = identifier(scope, spec.require("authorityScopeField")?)?;
@@ -62,6 +65,7 @@ pub(super) fn count_binding(
         actor_field,
         authority,
         principal_field,
+        issuer_field,
         active_field,
         scope_field,
         authority_scope_field,
@@ -125,6 +129,7 @@ fn validate_properties(
         (binding.subject.as_str(), binding.actor_field.as_str()),
         (binding.subject.as_str(), binding.scope_field.as_str()),
         (binding.authority.as_str(), binding.principal_field.as_str()),
+        (binding.authority.as_str(), binding.issuer_field.as_str()),
         (binding.authority.as_str(), binding.active_field.as_str()),
         (
             binding.authority.as_str(),

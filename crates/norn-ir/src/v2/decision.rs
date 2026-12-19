@@ -53,6 +53,7 @@ pub struct CountBinding {
     pub actor_field: String,
     pub authority: String,
     pub principal_field: String,
+    pub issuer_field: String,
     pub active_field: String,
     pub scope_field: String,
     pub authority_scope_field: String,

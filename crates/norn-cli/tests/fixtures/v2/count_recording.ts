@@ -30,8 +30,8 @@ export const Authorization = Norn.object(survey, {
   name: "Authorization",
   implements: ["core.Process"],
   unique: [["principal", "site"]],
-  properties: { principal: T.text({ maxBytes: 256 }), company: text96, site: text96 },
-  lifecycle: { states: ["active", "revoked"], initial: "active", endings: { revoked: "cancelled" } },
+  properties: { principal: T.text({ maxBytes: 256 }), issued_by: T.text({ maxBytes: 256 }), company: text96, site: text96 },
+  lifecycle: { states: ["active", "suspended", "revoked"], initial: "active", endings: { suspended: "cancelled", revoked: "cancelled" } },
 })
 
 export const Reading = Norn.object(survey, {
@@ -67,13 +67,31 @@ export const grantAuthority = Norn.action(survey, {
   id: "grant_authority",
   produces: { auth: Authorization },
   input: { principal: Authorization.properties.principal, company: Authorization.properties.company, site: Authorization.properties.site },
-  decide: ctx => ({ write: { auth: { principal: ctx.input.principal, company: ctx.input.company, site: ctx.input.site, status: "active" } } }),
+  refusal: [invalid],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.input.principal === ctx.actor.id, invalid)],
+    write: { auth: { principal: ctx.input.principal, issued_by: ctx.actor.id, company: ctx.input.company, site: ctx.input.site, status: "active" } },
+  }),
+})
+
+export const suspendAuthority = Norn.action(survey, {
+  id: "suspend_authority",
+  pins: { auth: Authorization },
+  refusal: [invalid],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.auth.status !== "active", invalid)],
+    write: { auth: { status: "suspended" } },
+  }),
 })
 
 export const revokeAuthority = Norn.action(survey, {
   id: "revoke_authority",
   pins: { auth: Authorization },
-  decide: ctx => ({ write: { auth: { status: "revoked" } } }),
+  refusal: [invalid],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.auth.status !== "active", invalid)],
+    write: { auth: { status: "revoked" } },
+  }),
 })
 
 export const openVisit = Norn.action(survey, {
@@ -90,6 +108,7 @@ export const beginCount = Norn.action(survey, {
   pins: { visit: Visit, auth: Authorization },
   decisionBasis: {
     kind: "beginCount",
+    issuerField: "issued_by",
     subject: "visit",
     actorField: "counted_by",
     authority: "auth",
@@ -100,7 +119,7 @@ export const beginCount = Norn.action(survey, {
   },
   refusal: [invalid],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(ctx.visit.status !== "open" || ctx.auth.status !== "active" || ctx.auth.principal !== ctx.actor.id || ctx.auth.company !== ctx.visit.company || ctx.auth.site !== ctx.visit.site, invalid)],
+    refuse: [Norn.refuseIf(ctx.auth.status !== "active", invalid), Norn.refuseIf(ctx.visit.status !== "open" || ctx.auth.principal !== ctx.actor.id || ctx.auth.company !== ctx.visit.company || ctx.auth.site !== ctx.visit.site, invalid)],
     write: { visit: { status: "counting", counted_by: ctx.actor.id } },
   }),
 })
@@ -113,6 +132,7 @@ export const recordCount = Norn.action(survey, {
   input: { observed: Reading.properties.observed, payload_digest: Reading.properties.payload_digest },
   decisionBasis: {
     kind: "recordCount",
+    issuerField: "issued_by",
     subject: "visit",
     actorField: "counted_by",
     authority: "auth",
@@ -127,7 +147,7 @@ export const recordCount = Norn.action(survey, {
     const difference = E.round(ctx.input.observed - ctx.site.expected, 2, "half_even")
     const band = Norn.declassify(E.abs(difference) === E.dec("0.00") ? "exact" : E.abs(difference) <= E.dec("5.00") ? "minor" : "major", "survey.private", "band")
     return {
-      refuse: [Norn.refuseIf(ctx.visit.status !== "counting" || ctx.auth.status !== "active" || ctx.auth.principal !== ctx.actor.id || ctx.auth.company !== ctx.site.company || ctx.auth.site !== ctx.visit.site || ctx.site.code !== ctx.visit.site || ctx.visit.counted_by !== ctx.actor.id || E.len(ctx.input.payload_digest) !== 64 || band === "major", invalid)],
+      refuse: [Norn.refuseIf(ctx.auth.status !== "active", invalid), Norn.refuseIf(ctx.visit.status !== "counting" || ctx.auth.principal !== ctx.actor.id || ctx.auth.company !== ctx.site.company || ctx.auth.site !== ctx.visit.site || ctx.site.code !== ctx.visit.site || ctx.visit.counted_by !== ctx.actor.id || E.len(ctx.input.payload_digest) !== 64 || band === "major", invalid)],
       write: {
         visit: { status: "closed" },
         reading: { visit: ctx.visit, observation_id: ctx.visit.visit_ref, source_record: ctx.visit.visit_ref, occurred_at: ctx.now, observed_at: ctx.now, source_system: "survey.counter", observable_property: "item.count", payload_digest: ctx.input.payload_digest, observed: ctx.input.observed, difference, band },
@@ -138,6 +158,14 @@ export const recordCount = Norn.action(survey, {
 
 export const desk = Norn.access(survey, {
   id: "desk",
-  declassify: { lead: ["survey.private"] },
-  grants: { registrar: [registerSite, grantAuthority, revokeAuthority], lead: [openVisit, beginCount, recordCount] },
+  separationOfDuties: [
+    { kind: "emergencyStop", action: suspendAuthority },
+    { kind: "emergencyStop", action: revokeAuthority },
+  ],
+  declassify: { lead: ["survey.private"], owner: ["survey.private"] },
+  grants: {
+    registrar: [registerSite, grantAuthority, revokeAuthority],
+    lead: [openVisit, beginCount, recordCount],
+    owner: [registerSite, grantAuthority, revokeAuthority, suspendAuthority, openVisit, beginCount, recordCount],
+  },
 })

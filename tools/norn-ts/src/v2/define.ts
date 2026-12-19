@@ -244,6 +244,7 @@ type CountBasis<Subjects, Pins, Produced, Stage extends "beginCount" | "recordCo
       readonly actorField: CountFields<Subjects[Subject], string>
       readonly authority: Authority
       readonly principalField: CountFields<Pins[Authority], string>
+      readonly issuerField: CountFields<Pins[Authority], string>
       readonly activeField: ActiveFields<Pins[Authority]>
       readonly scopeField: CountFields<Subjects[Subject], string>
       readonly authorityScopeField: CountFields<Pins[Authority], string>

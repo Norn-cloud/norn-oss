@@ -42,6 +42,7 @@ pub(super) fn count(
     let authority_values = authority.state.values.as_ref()?;
     if text(authority_values, &binding.active_field)? != "active"
         || text(authority_values, &binding.principal_field)? != call.actor
+        || text(authority_values, &binding.issuer_field)? == call.actor
     {
         return None;
     }
@@ -182,8 +183,10 @@ pub(super) fn count_writes(
 
 fn numeric(value: &RuntimeValue) -> bool {
     match value {
-        RuntimeValue::Number(_) => true,
-        RuntimeValue::String(value) => norn_ir::Decimal::is_wire_decimal(value),
+        RuntimeValue::Number(value) => value.is_integer() && *value >= norn_ir::Decimal::ZERO,
+        RuntimeValue::String(value) => {
+            !value.starts_with('-') && norn_ir::Decimal::is_wire_decimal(value)
+        }
         RuntimeValue::Null
         | RuntimeValue::Bool(_)
         | RuntimeValue::Array(_)
@@ -302,6 +305,9 @@ mod tests {
     fn count_measurement_accepts_decimal_wire_values() {
         assert!(numeric(&RuntimeValue::String("150.00".into())));
         assert!(numeric(&RuntimeValue::String("0.00".into())));
+        assert!(!numeric(&RuntimeValue::String("-1.00".into())));
+        assert!(numeric(&RuntimeValue::from(2_i64)));
+        assert!(!numeric(&RuntimeValue::from(-1_i64)));
         assert!(!numeric(&RuntimeValue::String("not-a-number".into())));
         assert!(!numeric(&RuntimeValue::Null));
     }
