@@ -11,7 +11,7 @@ pub(super) fn check_source(
     tool_root: Option<&Path>,
 ) -> CommandOutput {
     execute_check_source(&CheckSourceRequest {
-        source,
+        source: Some(source),
         context: None,
         base: &[],
         scope: crate::authoring::ExplicitScope { org, env },

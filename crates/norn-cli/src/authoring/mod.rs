@@ -3,6 +3,7 @@ mod check_artifacts;
 mod compile_scope;
 mod fmt;
 mod fs_io;
+mod project;
 mod relationship_reachability;
 #[cfg(test)]
 mod security_tests;
@@ -212,7 +213,7 @@ pub(crate) struct DashboardArgs {
 }
 
 pub(crate) struct CheckSourceRequest<'a> {
-    pub(crate) source: &'a Path,
+    pub(crate) source: Option<&'a Path>,
     pub(crate) context: Option<&'a Path>,
     pub(crate) base: &'a [PathBuf],
     pub(crate) scope: ExplicitScope<'a>,
@@ -250,16 +251,7 @@ pub(super) struct CompileSourceOptions<'a> {
     pub(super) provenance_root: Option<&'a Path>,
 }
 
-pub(crate) fn read_norn_manifest_from_dir(
-    app_root: &TrustedDir,
-    budget: &mut InvocationBudget,
-) -> Result<Option<NornAppManifest>, String> {
-    let Some(raw) = app_root.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
-        return Ok(None);
-    };
-    let manifest_display = app_root.display_path().join("norn.json");
-    let parsed: Value = serde_json::from_str(&raw)
-        .map_err(|err| format!("{}: invalid JSON: {err}", manifest_display.display()))?;
+fn declared_sources(parsed: &Value, manifest_display: &Path) -> Result<Vec<PathBuf>, String> {
     let items = parsed
         .get("sources")
         .and_then(Value::as_array)
@@ -279,7 +271,35 @@ pub(crate) fn read_norn_manifest_from_dir(
         })?;
         sources.push(validate_safe_relative(text)?);
     }
-    let _validated_base_packs = base_packs::parse_manifest_base_packs(&parsed, &manifest_display)?;
+    Ok(sources)
+}
+
+pub(crate) fn read_norn_manifest_from_dir(
+    app_root: &TrustedDir,
+    budget: &mut InvocationBudget,
+) -> Result<Option<NornAppManifest>, String> {
+    let Some(raw) = app_root.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
+        return Ok(None);
+    };
+    let manifest_display = app_root.display_path().join("norn.json");
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|err| format!("{}: invalid JSON: {err}", manifest_display.display()))?;
+    let mut sources = declared_sources(&parsed, &manifest_display)?;
+    let base_packs = base_packs::parse_manifest_base_packs(&parsed, &manifest_display)?;
+    if let Some(lock) =
+        app_root.try_read_regular_file_rel(Path::new("norn-packs.lock.json"), budget)?
+    {
+        for target in crate::pack_lock::project_sources(lock.as_bytes())? {
+            if base_packs.contains(&target) {
+                continue;
+            }
+            for source in project::installed_sources(app_root, &target, budget)? {
+                if !sources.contains(&source) && !base_packs.contains(&source) {
+                    sources.push(source);
+                }
+            }
+        }
+    }
     let _validated_strict_anchoring =
         base_packs::parse_manifest_strict_anchoring(&parsed, &manifest_display)?;
     let _validated_foundation = base_packs::parse_manifest_foundation(&parsed, &manifest_display)?;
@@ -399,12 +419,10 @@ struct DirCompileState<'a> {
 
 fn compile_source_dir_entries(
     source_dir: &TrustedDir,
+    top_scan: fs_io::TopLevelScan,
     opts: &CompileDirOptions<'_>,
     state: &mut DirCompileState<'_>,
 ) -> Result<(), AuthoringFailure> {
-    let top_scan = source_dir
-        .scan_top_level(state.budget)
-        .map_err(AuthoringFailure::Io)?;
     let mut typescript_files = Vec::new();
     let mut json_files = Vec::new();
     for file in top_scan.files {
@@ -505,12 +523,9 @@ fn compile_manifest_project(
         out: &mut out,
         budget,
     };
-    for rel_source in &manifest.sources {
-        let source_dir = app_root
-            .open_subdir_rel(rel_source)
-            .map_err(AuthoringFailure::Io)?;
-        compile_source_dir_entries(&source_dir, &dir_opts, &mut state)?;
-    }
+    let scan = project::scan_sources(app_root, &manifest.sources, state.budget)
+        .map_err(AuthoringFailure::Io)?;
+    compile_source_dir_entries(app_root, scan, &dir_opts, &mut state)?;
     if out.is_empty() {
         return Err(AuthoringFailure::Io(format!(
             "{}: norn.json sources contain no authoring artifacts",
@@ -576,7 +591,10 @@ pub(super) fn compile_directory_pinned(
         out: &mut out,
         budget,
     };
-    compile_source_dir_entries(root_dir, opts, &mut state)?;
+    let scan = root_dir
+        .scan_top_level(state.budget)
+        .map_err(AuthoringFailure::Io)?;
+    compile_source_dir_entries(root_dir, scan, opts, &mut state)?;
     out.finish("compiled directory artifacts", budget)
         .map_err(AuthoringFailure::Io)
 }
@@ -610,7 +628,8 @@ pub(crate) fn compile_source_to_json(
             provenance_root: None,
         },
     };
-    match open_source_target_pinned(path).map_err(AuthoringFailure::Io)? {
+    let (target, _) = project::check_target(Some(path), None, &mut budget)?;
+    match target {
         PinnedSourceTarget::File {
             parent_dir,
             file_name,
@@ -737,48 +756,57 @@ fn resolve_check_scope(
     }
 }
 
+pub(crate) fn installed_source_owner(
+    root: &TrustedDir,
+    boundary: Option<&Path>,
+    budget: &mut InvocationBudget,
+) -> Result<Option<TrustedDir>, String> {
+    let Some((path, dir)) = root.project_parent(boundary)? else {
+        return Ok(None);
+    };
+    let owner = match find_norn_app_root_from_dir(&dir, boundary)? {
+        None => return Ok(None),
+        Some(AppRootMatch::SameAsStart) => dir,
+        Some(AppRootMatch::Ancestor(ancestor)) => ancestor,
+    };
+    let Some(lock) = owner.try_read_regular_file_rel(Path::new("norn-packs.lock.json"), budget)?
+    else {
+        return Ok(None);
+    };
+    let target = path
+        .strip_prefix(owner.display_path())
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let installed = crate::pack_lock::project_sources(lock.as_bytes())?
+        .iter()
+        .any(|entry| entry == target);
+    Ok(installed.then_some(owner))
+}
+
 fn resolve_check_source_scope(
     target: &PinnedSourceTarget,
     app_root: Option<&AppRootMatch>,
     req: &CheckSourceRequest<'_>,
     budget: &mut InvocationBudget,
 ) -> Result<(String, String, Option<NornAppManifest>), AuthoringFailure> {
-    let (manifest, default_scope) = match target {
-        PinnedSourceTarget::Directory(root_dir) => {
-            let manifest = if matches!(app_root, Some(AppRootMatch::SameAsStart)) {
-                read_norn_manifest_from_dir(root_dir, budget).map_err(AuthoringFailure::Io)?
-            } else {
-                None
-            };
-            let ancestor_scope = if req.scope.org.is_none() && req.scope.env.is_none() {
-                match app_root {
-                    Some(AppRootMatch::Ancestor(dir)) => {
-                        read_norn_scope_from_dir(dir, budget).map_err(AuthoringFailure::Io)?
-                    }
-                    Some(AppRootMatch::SameAsStart) | None => None,
-                }
-            } else {
-                None
-            };
-            let scope = manifest
-                .as_ref()
-                .and_then(|app| app.org_id.as_deref().zip(app.environment_id.as_deref()))
-                .map(|(org, env)| (org.to_owned(), env.to_owned()))
-                .or(ancestor_scope);
-            (manifest, scope)
+    let manifest = match target {
+        PinnedSourceTarget::Directory(dir) if app_root.is_some() => {
+            read_norn_manifest_from_dir(dir, budget).map_err(AuthoringFailure::Io)?
         }
-        PinnedSourceTarget::File { parent_dir, .. } => {
-            let inherited_scope = if req.scope.org.is_none() && req.scope.env.is_none() {
-                match app_root {
-                    Some(matched) => read_norn_scope_from_dir(matched.as_dir(parent_dir), budget)
-                        .map_err(AuthoringFailure::Io)?,
-                    None => None,
-                }
-            } else {
-                None
-            };
-            (None, inherited_scope)
+        _ => None,
+    };
+    let default_scope = if req.scope.org.is_none() && req.scope.env.is_none() {
+        match (app_root, manifest.as_ref()) {
+            (Some(AppRootMatch::SameAsStart), Some(app)) => {
+                app.org_id.clone().zip(app.environment_id.clone())
+            }
+            (Some(matched), _) => {
+                read_norn_scope_from_dir(matched.as_dir(project::start_dir(target)), budget)
+                    .map_err(AuthoringFailure::Io)?
+            }
+            (None, _) => None,
         }
+    } else {
+        None
     };
     let (resolved_org, resolved_env) = resolve_check_scope(
         req,
@@ -822,20 +850,13 @@ pub(crate) fn execute_check_source_run(
     req: &CheckSourceRequest<'_>,
     policy: crate::red_team::CheckPolicy,
 ) -> crate::check_render::CheckRun {
-    let target = match open_source_target_pinned(req.source) {
-        Ok(pinned) => pinned,
-        Err(err) => return CommandOutput::usage_or_io_error(&err).into(),
-    };
-    let start_dir = match &target {
-        PinnedSourceTarget::Directory(dir) => dir,
-        PinnedSourceTarget::File { parent_dir, .. } => parent_dir,
-    };
-    let app_root = match find_norn_app_root_from_dir(start_dir, req.boundary_root) {
-        Ok(matched) => matched,
-        Err(err) => return CommandOutput::usage_or_io_error(&err).into(),
-    };
-
     let mut budget = InvocationBudget::new();
+    let (target, app_root) = match project::check_target(req.source, req.boundary_root, &mut budget)
+    {
+        Ok(pinned) => pinned,
+        Err(failure) => return failure.into_output().into(),
+    };
+    let start_dir = project::start_dir(&target);
     let (manifest_base_packs, manifest_strict_anchoring, reachability) = match app_root.as_ref() {
         Some(matched) => {
             match base_packs::read_check_manifest(matched.as_dir(start_dir), &mut budget) {

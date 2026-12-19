@@ -9,7 +9,7 @@ import {
   definePerformer,
   type Digest,
   type FunctionInvocationEnvelope,
-} from "../src/index.ts"
+} from "../src/legacy/index.ts"
 
 const MANIFEST: Digest = `sha256:${"a".repeat(64)}`
 const DISPATCH: Digest = `sha256:${"b".repeat(64)}`

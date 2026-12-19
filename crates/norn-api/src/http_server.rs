@@ -804,7 +804,7 @@ async fn axum_dispatch<E: SqlEngine + Send + 'static>(
     let method = request.method().as_str().to_owned();
     let path = request.uri().path().to_owned();
     let query = request.uri().query().unwrap_or_default().to_owned();
-    let max_body = route_table::max_body_bytes(&method, &path).min(MAX_BODY_BYTES);
+    let max_body = route_table::http_body_bytes(&method, &path);
     let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, value) in request.headers() {
         if let Ok(text) = value.to_str() {

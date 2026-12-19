@@ -588,7 +588,64 @@ pub(crate) enum PinnedSourceTarget {
     },
 }
 
+pub(super) fn normalized(path: &Path) -> Vec<Component<'_>> {
+    let mut parts: Vec<Component<'_>> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(parts.last(), Some(Component::Normal(_))) {
+                    parts.pop();
+                } else if !matches!(
+                    parts.last(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    parts.push(component);
+                }
+            }
+            Component::Normal(_) | Component::RootDir | Component::Prefix(_) => {
+                parts.push(component);
+            }
+        }
+    }
+    parts
+}
+
 impl TrustedDir {
+    pub(super) fn project_parent(
+        &self,
+        boundary: Option<&Path>,
+    ) -> Result<Option<(PathBuf, Self)>, String> {
+        let absolute = std::path::absolute(self.display_path())
+            .map_err(|error| format!("{}: {error}", self.display_path().display()))?;
+        let path: PathBuf = normalized(&absolute).into_iter().collect();
+        let Some(parent) = path.parent() else {
+            return Ok(None);
+        };
+        if boundary.is_some_and(|floor| !parent.starts_with(floor)) {
+            return Ok(None);
+        }
+        let dir = Self::open(parent)?;
+        #[cfg(unix)]
+        {
+            let identity = |current: &Self| {
+                rustix::fs::fstat(current.as_fd())
+                    .map(|stat| (stat.st_dev, stat.st_ino))
+                    .map_err(|error| format!("{}: {error}", current.display_path().display()))
+            };
+            let relative = path
+                .strip_prefix(parent)
+                .map_err(|error| error.to_string())?;
+            if identity(self)? != identity(&dir.open_subdir_rel(relative)?)? {
+                return Err(format!(
+                    "{}: project path changed while checking",
+                    path.display()
+                ));
+            }
+        }
+        Ok(Some((path, dir)))
+    }
+
     #[cfg(unix)]
     pub(crate) const fn from_fd(fd: std::os::fd::OwnedFd, display_path: PathBuf) -> Self {
         Self { fd, display_path }
@@ -912,6 +969,7 @@ impl TrustedDir {
             Path::new(""),
             0,
             accept,
+            false,
             budget,
             &mut |parent, name, display_path, _rel_path, content| {
                 files.push(PinnedLoadedFile {
@@ -936,6 +994,7 @@ impl TrustedDir {
             Path::new(""),
             0,
             accept,
+            false,
             budget,
             &mut |_parent, _name, display_path, rel_path, content| {
                 files.push(LoadedFile {
@@ -949,15 +1008,15 @@ impl TrustedDir {
     }
 }
 
-enum DirEntryKind {
+pub(super) enum DirEntryKind {
     File(std::fs::File),
     Dir(TrustedDir),
 }
 
-type OnChildEntry<'a> =
+pub(super) type OnChildEntry<'a> =
     dyn FnMut(&str, PathBuf, DirEntryKind, &mut InvocationBudget) -> Result<(), String> + 'a;
 
-fn for_each_child_no_follow(
+pub(super) fn for_each_child_no_follow(
     dir: &TrustedDir,
     budget: &mut InvocationBudget,
     on_entry: &mut OnChildEntry<'_>,
@@ -982,6 +1041,9 @@ fn for_each_child_no_follow(
             let name = entry
                 .to_str()
                 .map_err(|err| format!("non-UTF-8 name under {}: {err}", dir_display.display()))?;
+            if name == "node_modules" {
+                continue;
+            }
             let child = dir_display.join(name);
             let opened = open_entry_no_follow(dir.as_fd(), entry.as_c_str(), &child)?;
             let kind = opened
@@ -1016,6 +1078,9 @@ fn for_each_child_no_follow(
             let Some(name) = raw_name.to_str() else {
                 return Err(format!("non-UTF-8 name under {}", dir_display.display()));
             };
+            if name == "node_modules" {
+                continue;
+            }
             let child = entry.path();
             let kind = std::fs::symlink_metadata(&child)
                 .map_err(|err| format!("{}: {err}", child.display()))?
@@ -1045,6 +1110,22 @@ pub(crate) fn read_files_in_pinned_subdirs(
     accept: fn(&str, &Path) -> bool,
     budget: &mut InvocationBudget,
 ) -> Result<Vec<LoadedFile>, String> {
+    read_subdirs(subdirs, accept, false, budget)
+}
+
+pub(super) fn read_project_source_subdirs(
+    subdirs: &[(PathBuf, Arc<TrustedDir>)],
+    budget: &mut InvocationBudget,
+) -> Result<Vec<LoadedFile>, String> {
+    read_subdirs(subdirs, is_formattable_file, true, budget)
+}
+
+fn read_subdirs(
+    subdirs: &[(PathBuf, Arc<TrustedDir>)],
+    accept: fn(&str, &Path) -> bool,
+    stop_at_manifest: bool,
+    budget: &mut InvocationBudget,
+) -> Result<Vec<LoadedFile>, String> {
     let mut files = Vec::new();
     for (rel_dir, child_dir) in subdirs {
         walk_dir_shared(
@@ -1052,6 +1133,7 @@ pub(crate) fn read_files_in_pinned_subdirs(
             rel_dir,
             1,
             accept,
+            stop_at_manifest,
             budget,
             &mut |_parent, _fname, display_path, rel_path, content| {
                 files.push(LoadedFile {
@@ -1072,6 +1154,7 @@ fn walk_dir_shared(
     rel_prefix: &Path,
     depth: usize,
     accept: fn(&str, &Path) -> bool,
+    stop_at_manifest: bool,
     budget: &mut InvocationBudget,
     on_file: &mut OnWalkFile<'_>,
 ) -> Result<(), String> {
@@ -1080,6 +1163,13 @@ fn walk_dir_shared(
             "{}: directory nesting exceeds {MAX_WALK_DEPTH}",
             dir.display_path().display()
         ));
+    }
+    if stop_at_manifest
+        && dir
+            .try_read_regular_file_rel(Path::new("norn.json"), budget)?
+            .is_some()
+    {
+        return Ok(());
     }
     for_each_child_no_follow(dir, budget, &mut |name, child_display, entry, budget| {
         let child_rel = rel_prefix.join(name);
@@ -1091,6 +1181,7 @@ fn walk_dir_shared(
                         &child_rel,
                         depth.saturating_add(1),
                         accept,
+                        stop_at_manifest,
                         budget,
                         on_file,
                     )?;
@@ -1586,7 +1677,9 @@ pub(crate) fn find_norn_app_root_from_dir_with_limit(
         let next_display = current
             .display_path()
             .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
+            .filter(|dir| {
+                !dir.as_os_str().is_empty() && current.display_path().file_name().is_some()
+            })
             .map_or_else(|| current.display_path().join(".."), Path::to_path_buf);
         let next_dir = TrustedDir::from_fd(parent_fd, next_display);
         if check_norn_json_in_dir_unix(next_dir.as_fd(), next_dir.display_path())? {

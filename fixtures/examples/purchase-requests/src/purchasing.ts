@@ -1,135 +1,143 @@
-import { Norn } from "@norn/authoring"
-import { Schema } from "effect"
+import { E, Norn, T } from "@norn/authoring/v2"
 
-const Currency = Schema.Literals(["EGP", "USD"])
-
-export const Priced = Norn.interfaceType({
-  name: "purchasing.Priced", title: "Priced", version: "0.1.0",
-  properties: Schema.Struct({ currency: Currency }),
+export const purchasing = Norn.domain({
+  namespace: "purchasing",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "purchasing.requests",
 })
 
-export const Supplier = Norn.type({
-  name: "purchasing.Supplier", title: "Supplier", version: "0.1.0", implements: [Priced],
-  properties: Schema.Struct({ supplier_id: Schema.String, supplier_name: Schema.String, currency: Currency }),
-  identity: ["supplier_id"],
+export const Supplier = Norn.object(purchasing, {
+  name: "Supplier",
+  implements: ["canon.Catalog"],
+  properties: {
+    id: T.text({ maxBytes: 64 }),
+    code: T.text({ maxBytes: 64 }),
+    label: T.text({ maxBytes: 128 }),
+    currency: T.enum(["EGP", "USD"]),
+  },
+  unique: [["code"]],
 })
 
-export const PurchaseRequest = Norn.type({
-  name: "purchasing.PurchaseRequest", title: "Purchase request", version: "0.1.0", implements: [Priced],
-  properties: Schema.Struct({
-    request_id: Schema.String,
-    amount: Norn.decimal(2),
-    currency: Currency,
-    requester: Schema.String,
-    supplier_id: Schema.String,
-    status: Schema.Literals(["draft", "submitted", "approved", "rejected"]),
+export const PurchaseRequest = Norn.object(purchasing, {
+  name: "PurchaseRequest",
+  implements: ["core.Process"],
+  properties: {
+    label: T.text({ maxBytes: 128 }),
+    amount: T.decimal({
+      scale: 2,
+      lo: "0.01",
+      hi: "100000000.00",
+      currencySource: { property: "currency" },
+      additivity: { kind: "additive" },
+    }),
+    currency: T.enum(["EGP", "USD"]),
+    requester: T.text({ maxBytes: 256 }),
+  },
+  links: { supplier: T.link(Supplier, "one") },
+  invariants: {
+    amount_is_positive: (request) => E.gt(request.amount, E.dec("0.00")),
+  },
+  lifecycle: { states: ["draft", "submitted", "approved", "rejected"], initial: "draft" },
+})
+
+export const NotRequester = Norn.refusal(purchasing, { code: "not_requester", status: "permission" })
+export const NotDraft = Norn.refusal(purchasing, { code: "not_draft", status: "conflict" })
+export const NotSubmitted = Norn.refusal(purchasing, { code: "not_submitted", status: "conflict" })
+export const MissingSupplierCode = Norn.refusal(purchasing, { code: "missing_supplier_code" })
+export const SupplierCurrencyMismatch = Norn.refusal(purchasing, { code: "supplier_currency_mismatch" })
+
+export const CreateSupplier = Norn.action(purchasing, {
+  id: "supplier_create",
+  produces: { supplier: Supplier },
+  refusal: [MissingSupplierCode],
+  input: {
+    id: Supplier.properties.id,
+    code: Supplier.properties.code,
+    label: Supplier.properties.label,
+    currency: Supplier.properties.currency,
+  },
+  decide: (ctx) => ({
+    refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingSupplierCode)],
+    write: {
+      supplier: {
+        id: ctx.input.id,
+        code: ctx.input.code,
+        label: ctx.input.label,
+        currency: ctx.input.currency,
+      },
+    },
   }),
-  identity: ["request_id"],
-  links: [{ id: "supplier", target: Supplier, cardinality: { to: "one", from: "many", required: true } }],
-  defaults: { status: "draft" },
-  lifecycles: [{
-    property: "status",
-    initial: ["draft"],
-    terminal: ["approved", "rejected"],
-    transitions: [
-      { id: "submit", from: ["draft"], to: "submitted", guards: [{ params: [], body: { lets: [
-        {id: 0, ty: {kind: "decimal", scale: 2, lo: "-792281625142643375935439503.35", hi: "792281625142643375935439503.35"}, op: {kind: "read", path: {alias: "self", property: "amount"}}},
-        {id: 1, ty: {kind: "decimal", scale: 2, lo: "-792281625142643375935439503.35", hi: "792281625142643375935439503.35"}, op: {kind: "const", value: {kind: "decimal", value: "1000.00"}}},
-        {id: 2, ty: {kind: "bool"}, op: {kind: "bin", fun: "gt", lhs: 0, rhs: 1}},
-      ], result: 2 } }] },
-      { id: "submit_small", from: ["draft"], to: "approved", guards: [{ params: [], body: { lets: [
-        {id: 0, ty: {kind: "decimal", scale: 2, lo: "-792281625142643375935439503.35", hi: "792281625142643375935439503.35"}, op: {kind: "read", path: {alias: "self", property: "amount"}}},
-        {id: 1, ty: {kind: "decimal", scale: 2, lo: "-792281625142643375935439503.35", hi: "792281625142643375935439503.35"}, op: {kind: "const", value: {kind: "decimal", value: "1000.00"}}},
-        {id: 2, ty: {kind: "bool"}, op: {kind: "bin", fun: "le", lhs: 0, rhs: 1}},
-      ], result: 2 } }] },
-      { id: "approve", from: ["submitted"], to: "approved" },
-      { id: "reject", from: ["submitted"], to: "rejected" },
+})
+
+export const CreateRequest = Norn.action(purchasing, {
+  id: "request_create",
+  pins: { supplier: Supplier },
+  produces: { request: PurchaseRequest },
+  refusal: [SupplierCurrencyMismatch],
+  input: {
+    label: PurchaseRequest.properties.label,
+    amount: PurchaseRequest.properties.amount,
+    currency: PurchaseRequest.properties.currency,
+  },
+  decide: (ctx) => ({
+    refuse: [Norn.refuseIf(ctx.input.currency !== ctx.supplier.currency, SupplierCurrencyMismatch)],
+    write: {
+      request: {
+        label: ctx.input.label,
+        amount: ctx.input.amount,
+        currency: ctx.input.currency,
+        requester: ctx.actor.id,
+        supplier: ctx.supplier,
+        status: "draft",
+      },
+    },
+  }),
+})
+
+export const Submit = Norn.action(purchasing, {
+  id: "request_submit",
+  pins: { request: PurchaseRequest },
+  refusal: [NotRequester, NotDraft],
+  decide: (ctx) => ({
+    refuse: [
+      Norn.refuseIf(ctx.actor.id !== ctx.request.requester, NotRequester),
+      Norn.refuseIf(ctx.request.status !== "draft", NotDraft),
     ],
-  }],
-})
-
-export const CurrencyMatchesSupplier = Norn.law("currency_matches_supplier", {
-  on: PurchaseRequest,
-  must: (self) => self.amount > 0 && self.currency === self.supplier.currency,
-  because: "A purchase request is for a positive amount in its supplier's currency.",
-})
-
-const RequestRef = Schema.Struct({ request_id: Schema.String })
-
-export const CreateRequest = Norn.action({
-  id: "purchasing.request.create", title: "New purchase request", version: "0.1.0",
-  input: Schema.Struct({
-    request_id: Schema.String, amount: Norn.decimal(2), currency: Currency, supplier_id: Schema.String, requester: Schema.String,
+    write: { request: { status: "submitted" } },
   }),
-  output: RequestRef,
-  fromCaller: ["requester"],
-  slice: [{ name: "supplier", type: Supplier, key: { input: "supplier_id" } }],
-  createLinks: [{ link: "supplier", targetType: Supplier, targetIdField: "supplier_id" }],
-  effect: { kind: "upsert_input_object", type: PurchaseRequest, objectIdField: "request_id", writeMode: { kind: "create_only" } },
-  access: { artifactId: "purchasing.requests.policy", version: "0.1.0" },
 })
 
-export const Submit = Norn.action({
-  id: "purchasing.request.submit", title: "Submit for approval", version: "0.1.0",
-  input: RequestRef, output: RequestRef,
-  effect: { kind: "fire_transition", type: PurchaseRequest, objectIdField: "request_id", lifecycle: "status", transition: "submit" },
-  access: { artifactId: "purchasing.requests.policy", version: "0.1.0" },
+export const Approve = Norn.action(purchasing, {
+  id: "request_approve",
+  pins: { request: PurchaseRequest },
+  refusal: [NotSubmitted],
+  decide: (ctx) => ({
+    refuse: [Norn.refuseIf(ctx.request.status !== "submitted", NotSubmitted)],
+    write: { request: { status: "approved" } },
+  }),
 })
 
-export const SubmitSmall = Norn.action({
-  id: "purchasing.request.submit_small", title: "Submit (up to 1000, approved at once)", version: "0.1.0",
-  input: RequestRef, output: RequestRef,
-  effect: { kind: "fire_transition", type: PurchaseRequest, objectIdField: "request_id", lifecycle: "status", transition: "submit_small" },
-  access: { artifactId: "purchasing.requests.policy", version: "0.1.0" },
+export const Reject = Norn.action(purchasing, {
+  id: "request_reject",
+  pins: { request: PurchaseRequest },
+  refusal: [NotSubmitted],
+  decide: (ctx) => ({
+    refuse: [Norn.refuseIf(ctx.request.status !== "submitted", NotSubmitted)],
+    write: { request: { status: "rejected" } },
+  }),
 })
 
-export const Approve = Norn.action({
-  id: "purchasing.request.approve", title: "Approve", version: "0.1.0",
-  input: RequestRef, output: RequestRef,
-  effect: { kind: "fire_transition", type: PurchaseRequest, objectIdField: "request_id", lifecycle: "status", transition: "approve" },
-  access: { artifactId: "purchasing.requests.policy", version: "0.1.0" },
-})
-
-export const Reject = Norn.action({
-  id: "purchasing.request.reject", title: "Reject", version: "0.1.0",
-  input: RequestRef, output: RequestRef,
-  effect: { kind: "fire_transition", type: PurchaseRequest, objectIdField: "request_id", lifecycle: "status", transition: "reject" },
-  access: { artifactId: "purchasing.requests.policy", version: "0.1.0" },
-})
-
-export const RequestsPolicy = Norn.access({
-  id: "purchasing.requests", title: "Purchase request access", version: "0.1.0",
-  rules: [
-    {
-      ruleId: "requesters_raise_and_submit",
-      actions: [CreateRequest, Submit, SubmitSmall],
-      resourceType: PurchaseRequest,
-      scope: { dimensions: ["org", "environment"] },
-      allOf: [{ role: { anyOf: ["member", "admin", "owner"] } }, { resource: { name: "requester", op: "eq", value: { principalAttribute: "id" } } }],
-    },
-    {
-      ruleId: "purchasing_decides_others_requests",
-      actions: [Approve, Reject],
-      resourceType: PurchaseRequest,
-      scope: { dimensions: ["org", "environment"] },
-      allOf: [{ role: { anyOf: ["admin", "owner"] } }, { resource: { name: "requester", op: "ne", value: { principalAttribute: "id" } } }],
-    },
-    {
-      ruleId: "read_requests",
-      actions: ["norn.read"],
-      resourceType: PurchaseRequest,
-      scope: { dimensions: ["org", "environment"] },
-      allOf: [{ role: { anyOf: ["member", "admin", "owner"] } }],
-    },
-  ],
-})
-
-export const LargeRequests = Norn.approval({
-  id: "purchasing.large_requests",
-  action: Submit,
-  on: PurchaseRequest,
-  when: { property: "amount", op: "gt", value: "1000" },
-  decider: { roles: ["admin", "owner"] },
-  question: "Sign off this purchase request over 1000?",
-  risk: "medium",
+export const RequestsPolicy = Norn.access(purchasing, {
+  id: "requests",
+  grants: {
+    member: [CreateSupplier, CreateRequest, Submit],
+    manager: [Approve, Reject],
+  },
+  abac: {
+    makerChecker: [
+      { action: Approve, requesterField: "requester" },
+      { action: Reject, requesterField: "requester" },
+    ],
+  },
 })

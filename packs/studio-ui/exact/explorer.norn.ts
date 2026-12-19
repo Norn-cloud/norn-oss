@@ -1,11 +1,5 @@
 import { E, Norn, T } from "@norn/authoring/v2"
-
-export const studio = Norn.domain({
-  namespace: "studio",
-  version: "1.0.0",
-  scope: ["org", "environment"],
-  access: "studio.explorer_author",
-})
+import { presetId, studio } from "./preset.norn.ts"
 
 export const explorerAuthor = Norn.access(studio, { id: "explorer_author", roles: ["designer"] })
 
@@ -29,8 +23,12 @@ const family = T.record({
 
 export const Explorer = Norn.object(studio, {
   name: "Explorer",
-  implements: ["studio.ExplorerRevision"],
+  implements: ["canon.Catalog"],
+  unique: [["id"]],
   properties: {
+    id: presetId,
+    code: T.text({ maxBytes: 40 }),
+    label: T.text({ maxBytes: 256 }),
     tabs: T.list(tab, { maxLen: 4 }),
     groupings: T.list(grouping, { maxLen: 2 }),
     palette: T.list(T.enum(["violet", "emerald", "indigo", "amber", "rose", "sky", "gold"]), { maxLen: 7 }),
@@ -71,9 +69,11 @@ export const Explorer = Norn.object(studio, {
 })
 
 export const configureExplorer = Norn.action(studio, {
+  access: "studio.explorer_author",
   id: "configure_explorer",
   produces: { change: Explorer },
   input: {
+    id: Explorer.properties.id,
     tabs: Explorer.properties.tabs,
     groupings: Explorer.properties.groupings,
     palette: Explorer.properties.palette,
@@ -84,6 +84,7 @@ export const configureExplorer = Norn.action(studio, {
   decide: ctx => ({
     write: {
       change: {
+        id: ctx.input.id, code: "explorer", label: "Object explorer",
         tabs: ctx.input.tabs,
         groupings: ctx.input.groupings,
         palette: ctx.input.palette,

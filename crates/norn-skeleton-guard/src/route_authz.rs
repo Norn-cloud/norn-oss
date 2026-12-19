@@ -17,7 +17,7 @@ pub(crate) fn scans(krate: &str) -> bool {
     matches!(krate, "norn-api" | "norn-cell-rivet")
 }
 
-type Routes = BTreeSet<(String, String)>;
+pub(crate) type Routes = BTreeSet<(String, String)>;
 
 fn at(rule: &'static str, file: &Path, line: usize, msg: &str) -> Violation {
     violation(rule, format!("{}:{line}: {msg}", file.display()))
@@ -455,15 +455,17 @@ pub(crate) fn summarize(text: &str, file: &syn::File) -> syn::Result<Vec<Dispatc
     d.err.map_or_else(|| Ok(d.found.into_iter().collect()), Err)
 }
 
+pub(crate) fn declared_routes(root: &Path, out: &mut Vec<Violation>) -> Result<Routes, String> {
+    let file = syn::parse_file(&read(&root.join(TABLE))?).map_err(|error| error.to_string())?;
+    Ok(validate_table(&file, out))
+}
+
 pub(crate) fn check(root: &Path, graph: &ModuleGraph<'_>) -> Vec<Violation> {
     let mut out = Vec::new();
-    let file = match read(&root.join(TABLE))
-        .and_then(|s| syn::parse_file(&s).map_err(|e| e.to_string()))
-    {
-        Ok(f) => f,
+    let routes = match declared_routes(root, &mut out) {
+        Ok(routes) => routes,
         Err(e) => return vec![at("route-table-invalid", Path::new(TABLE), 1, &e)],
     };
-    let routes = validate_table(&file, &mut out);
     for path in graph.production_files().keys().copied() {
         let skip = !source_crate(path).is_some_and(scans)
             || path == Path::new(TABLE)

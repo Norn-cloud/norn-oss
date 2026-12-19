@@ -141,6 +141,29 @@ await cell(async (request, transport) => {
   assert.equal(unlinked.plan.id, plan.id)
   assert.throws(choose, /Stale/)
   assert.equal(((await transport.load("inbox.Observation", plan.id)) as { version: number }).version, 1)
+  const revealPath = "/v1/objects/inbox.Observation/" + plan.id + "/reveal"
+  const expected = {
+    observation_id: plan.id,
+    source_system: sample.source,
+    observable_property: "content",
+    occurred_at: sample.occurredOn,
+    observed_at: sample.recordedAt,
+    payload_digest: sample.digest,
+  }
+  for (const [property, value] of Object.entries(expected)) {
+    const purpose = "Scoped observation review"
+    const result = await request(revealPath, { property, purpose, idempotencyKey: "read-" + property })
+    assert(typeof result.value === "string")
+    const actual = property.endsWith("_at") ? new Date(result.value).toISOString() : result.value
+    assert.equal(actual, value, "Incorrect observation " + property)
+  }
+  const hidden = await request(
+    revealPath,
+    { property: "payload_digest", purpose: "Scoped observation review", idempotencyKey: "hidden-digest" },
+    "observer",
+  )
+  assert.equal(hidden.code, "authz.denied")
+  assert(!("value" in hidden))
   const changedSource = resolver(
     scopedReader(scope, new Map([["m1", message("different source")]]), grants, true),
   )
@@ -154,7 +177,7 @@ await cell(async (request, transport) => {
   const target = selection.chosen.id
   const registered = await request("/v2/actions/inbox.register", {
     ids: { target },
-    input: { title: selection.chosen.label },
+    input: { id: target, title: selection.chosen.label },
     idempotencyKey: "register",
   })
   assert.equal(registered.ok, true)

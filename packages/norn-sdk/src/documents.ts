@@ -1,6 +1,6 @@
 import { HashMap, Option } from "effect"
 import { readJson, type ExactJson } from "./exact-json.ts"
-import type { Schemas } from "./schema.ts"
+import type { Schemas } from "./legacy/schema.ts"
 
 export type ExactValue<T> = unknown extends T ? ExactJson
   : T extends number ? string

@@ -78,9 +78,15 @@ fn slug_part(part: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PackKind {
+    SourceV2,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Entry {
     pub(super) source: Source,
+    pub(super) pack_kind: Option<PackKind>,
     pub(super) path: String,
     pub(super) reference: String,
     pub(super) commit: String,
@@ -125,18 +131,19 @@ pub(super) fn tree_digest(files: &Hashes) -> String {
 
 pub(super) fn entry_digest(pack: &str, entry: &Entry) -> String {
     let (kind, location) = entry.source.fields();
-    digest(&lines(
-        &[
-            ("pack", pack),
-            ("source.kind", kind),
-            ("source.location", &location),
-            ("source.path", &entry.path),
-            ("source.ref", &entry.reference),
-            ("source.commit", &entry.commit),
-            ("target", &entry.target),
-        ],
-        &entry.files,
-    ))
+    let mut fields = vec![
+        ("pack", pack),
+        ("source.kind", kind),
+        ("source.location", &location),
+        ("source.path", &entry.path),
+        ("source.ref", &entry.reference),
+        ("source.commit", &entry.commit),
+        ("target", &entry.target),
+    ];
+    if entry.pack_kind == Some(PackKind::SourceV2) {
+        fields.push(("pack.kind", "source-v2"));
+    }
+    digest(&lines(&fields, &entry.files))
 }
 
 pub(super) fn checked_relative(path: &str) -> Result<PathBuf, String> {
@@ -241,8 +248,12 @@ pub(super) fn read_lock(root: &Root) -> Result<Lock, String> {
     let Some(bytes) = root.read(LOCK_FILE)? else {
         return Ok(Lock::new());
     };
+    parse_lock(&bytes)
+}
+
+pub(super) fn parse_lock(bytes: &[u8]) -> Result<Lock, String> {
     let document: Value =
-        serde_json::from_slice(&bytes).map_err(|error| format!("{LOCK_FILE}: {error}"))?;
+        serde_json::from_slice(bytes).map_err(|error| format!("{LOCK_FILE}: {error}"))?;
     if document.get("format").and_then(Value::as_str) != Some(LOCK_FORMAT) {
         return Err(format!("{LOCK_FILE} is not {LOCK_FORMAT}"));
     }
@@ -297,6 +308,15 @@ fn parse_entry(pack: &str, value: &Value) -> Result<Entry, String> {
             text_at(value, "/source/kind", pack)?,
             text_at(value, "/source/location", pack)?,
         )?,
+        pack_kind: match value.get("packKind") {
+            None => None,
+            Some(Value::String(kind)) if kind == "source-v2" => Some(PackKind::SourceV2),
+            Some(_) => {
+                return Err(format!(
+                    "{LOCK_FILE}: pack `{pack}` has an unsupported packKind"
+                ));
+            }
+        },
         path,
         reference: text_at(value, "/source/ref", pack)?.to_owned(),
         commit: text_at(value, "/source/commit", pack)?.to_owned(),
@@ -335,6 +355,9 @@ pub(super) fn render_lock(lock: &Lock) -> String {
         fields.insert("entrySha256".to_owned(), json!(entry_digest(name, entry)));
         fields.insert("files".to_owned(), hashes_json(&entry.files));
         fields.insert("source".to_owned(), Value::Object(source));
+        if entry.pack_kind == Some(PackKind::SourceV2) {
+            fields.insert("packKind".to_owned(), json!("source-v2"));
+        }
         fields.insert("target".to_owned(), json!(entry.target));
         fields.insert("treeSha256".to_owned(), json!(tree_digest(&entry.files)));
         packs.insert(name.clone(), Value::Object(fields));

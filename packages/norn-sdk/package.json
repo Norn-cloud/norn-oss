@@ -6,16 +6,20 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./live": "./src/live.ts",
     "./session": "./src/session.ts",
     "./telemetry": "./src/telemetry.ts",
     "./performer": "./src/perform.ts",
     "./effect": "./src/effect.ts",
-    "./schema": "./src/schema.ts"
+    "./schema": "./src/schema.ts",
+    "./legacy": "./src/legacy/index.ts",
+    "./legacy/effect": "./src/legacy/effect.ts",
+    "./legacy/live": "./src/legacy/live.ts",
+    "./legacy/schema": "./src/legacy/schema.ts"
   },
   "scripts": {
     "generate": "bun scripts/generate-api.ts ../../sdks/openapi/norn-api.openapi.json src/generated/norn-api.ts",
-    "test": "bun test"
+    "test": "bun test",
+    "generate:legacy": "bun scripts/generate-api.ts ../../sdks/openapi/norn-api.legacy.openapi.json src/legacy/generated/norn-api.ts"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",
