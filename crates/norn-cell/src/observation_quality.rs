@@ -77,10 +77,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
         subjects: &[String],
         row: &ObjectRecord,
     ) -> bool {
+        self.observation_type_is_quarantined_for(subjects, &row.object_type)
+    }
+
+    fn observation_type_is_quarantined_for(&self, subjects: &[String], name: &str) -> bool {
         if subjects.is_empty() {
             return false;
         }
-        let name = row.object_type.as_str();
         let chain = self.model.chain(name).unwrap_or_default();
         crate::review_subjects::quarantined_for_subjects(
             name,
@@ -88,6 +91,27 @@ impl<E: SqlEngine> HostReader<'_, E> {
             &self.model.interface_aliases(name),
             subjects,
         )
+    }
+
+    pub fn quarantined_object_types(
+        &self,
+        parent: &str,
+    ) -> Result<std::collections::BTreeSet<String>, CellError> {
+        self.check_live()?;
+        let subjects = self.review_subjects()?;
+        if subjects.is_empty() {
+            return Ok(std::collections::BTreeSet::new());
+        }
+        Ok(self
+            .model
+            .object_types()
+            .map(|definition| definition.name.as_str())
+            .filter(|name| {
+                self.model.is_a(name, parent)
+                    && self.observation_type_is_quarantined_for(&subjects, name)
+            })
+            .map(str::to_owned)
+            .collect())
     }
 
     pub fn observation_is_quarantined(

@@ -9,7 +9,7 @@ use norn_kernel::action_commit::v2_claims::{
     ClaimRead, ClaimSnapshotState, bind_claims, claim_delta_digest,
 };
 use norn_kernel::action_commit::v2_commit::{
-    V2Admitted, V2CommitPlan, V2Stop, check_v2_commit_with_declassify,
+    V2Admitted, V2CommitPlan, V2Stop, check_v2_commit_with_declassify, decode_v2_replay_slot,
 };
 use norn_kernel::action_commit::v2_exec::claim_key;
 use norn_kernel::{
@@ -259,10 +259,7 @@ fn run<H: CellHost + ?Sized>(
         format!("{}/{}", msg.action_id, msg.idempotency_key),
     );
     let recorded_state = ctx.host.load(&record_key).map_err(|_error| internal())?;
-    let recorded = recorded_state
-        .values
-        .as_ref()
-        .and_then(ActionCallRecord::from_values);
+    let recorded = decode_v2_replay_slot(&recorded_state).map_err(|stop| refuse(stop.refusal()))?;
     let read_rows = read_rows(action, &rows);
     let clearance = ctx
         .defs
@@ -316,7 +313,7 @@ fn run<H: CellHost + ?Sized>(
         ctx.host,
         record,
         &preview,
-        (record_key, recorded_state.version),
+        (record_key, FactVersion::ABSENT),
         &delta,
         after,
         &rows,

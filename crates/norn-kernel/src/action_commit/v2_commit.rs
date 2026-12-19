@@ -7,7 +7,7 @@ use norn_ir::v2::claims::{ClaimDelta, ClaimRefusal};
 use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::label::{IfcSummary, LabelSet};
 
-use crate::cell_host::{CellHost, FactKey, FactVersion, LinkKey};
+use crate::cell_host::{CellHost, FactKey, FactState, FactVersion, LinkKey};
 use crate::refusal::{Refusable, Refusal, RefusalCategory, RefusalReason};
 
 use super::types::{ActionCallRecord, ClaimBinding};
@@ -305,6 +305,14 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
             fences: std::mem::take(&mut self.fences),
             contract_digest,
         })
+    }
+}
+
+pub fn decode_v2_replay_slot(state: &FactState) -> Result<Option<ActionCallRecord>, V2Stop<()>> {
+    match super::recorded_call(state) {
+        crate::replay_decision::Recorded::Empty => Ok(None),
+        crate::replay_decision::Recorded::Record(record) => Ok(Some(record)),
+        crate::replay_decision::Recorded::Unreadable => Err(V2Stop::ReplayMismatch),
     }
 }
 

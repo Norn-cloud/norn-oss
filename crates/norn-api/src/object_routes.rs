@@ -528,38 +528,115 @@ pub(crate) fn grid_visibility_cached<E: SqlEngine>(
         .collect()
 }
 
+struct QuarantineSummary {
+    count: u64,
+    all_held: bool,
+}
+
+fn quarantine_count_within<E: SqlEngine>(
+    host: &DevHost<E>,
+    access: &dyn ObjectAccess,
+    (actor, object_type): (&str, &str),
+    start: &mut Option<(u64, Option<(u64, u64)>)>,
+    visibility_cache: &mut RowVisibilityCache<'_, E>,
+) -> Result<QuarantineSummary, Refusal> {
+    let (roots, all_held) = locked(host, access, start, |reader| {
+        let model = reader.model();
+        if !model.has_type(object_type) {
+            return Err(not_found());
+        }
+        let held = reader
+            .quarantined_object_types(object_type)
+            .map_err(Refusal::host)?;
+        let all_held = !held.is_empty()
+            && model
+                .object_types()
+                .map(|definition| definition.name.as_str())
+                .filter(|name| model.is_a(name, object_type))
+                .all(|name| held.contains(name));
+        let roots = held
+            .iter()
+            .filter(|candidate| {
+                !held
+                    .iter()
+                    .any(|other| other != *candidate && model.is_a(candidate, other))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        Ok((roots, all_held))
+    })?;
+    let mut count = 0_u64;
+    for held_type in roots {
+        let mut after = None;
+        loop {
+            let batch = locked(host, access, start, |reader| {
+                rows_with_sources(
+                    reader,
+                    reader.governed_objects_after(
+                        MAIN_WORLD,
+                        &held_type,
+                        after.as_deref(),
+                        SCAN_BATCH,
+                    ),
+                )
+            })?;
+            let ended = batch.len() < SCAN_BATCH;
+            after = batch.last().map(|(row, _)| row.id.clone());
+            let seen = grid_visibility_cached(visibility_cache, batch);
+            let checked = held_marked_disclosed(host, access, actor, seen, start)?;
+            for observed in checked.rows {
+                if matches!(observed, ObservedRow::Quarantined) {
+                    count = count.saturating_add(1);
+                }
+            }
+            if ended {
+                break;
+            }
+        }
+    }
+    Ok(QuarantineSummary { count, all_held })
+}
+
+type ScanContext<'scan, 'request, E> = (
+    &'scan mut Option<(u64, Option<(u64, u64)>)>,
+    &'scan mut RowVisibilityCache<'request, E>,
+);
+
 fn scan_listed_where<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
-    actor: &str,
-    object_type: &str,
+    context @ (actor, object_type): (&str, &str),
     (after, want, max): (Option<&str>, usize, usize),
     filter: &[object_query::Clause],
+    (start, visibility_cache): ScanContext<'_, '_, E>,
 ) -> Result<Scan, Refusal> {
-    let mut start = None;
     let index = if filter.is_empty() {
         None
     } else {
-        locked(host, access, &mut start, |reader| {
+        locked(host, access, start, |reader| {
+            if !reader.model().has_type(object_type) {
+                return Err(not_found());
+            }
             indexed_grid::residual_filter_index(host, reader, object_type, filter)
         })?
     };
-    let quarantined = if index.is_some() {
-        indexed_grid::quarantine_count(host, access, (actor, object_type), &mut start)?
-    } else {
-        0
-    };
+    let quarantine = quarantine_count_within(host, access, context, start, visibility_cache)?;
     let mut scan = Scan {
         listed: Vec::new(),
-        quarantined,
+        quarantined: quarantine.count,
         exhausted: false,
-        version: (0, None),
+        version: start.unwrap_or_default(),
     };
+    if quarantine.all_held {
+        scan.exhausted = true;
+        locked(host, access, start, |_| Ok(()))?;
+        scan.version = start.unwrap_or_default();
+        return Ok(scan);
+    }
     let mut cursor = after.map(str::to_owned);
-    let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
     loop {
         let take = SCAN_BATCH;
-        let batch = locked(host, access, &mut start, |reader| {
+        let batch = locked(host, access, start, |reader| {
             if !reader.model().has_type(object_type) {
                 return Err(not_found());
             }
@@ -583,16 +660,11 @@ fn scan_listed_where<E: SqlEngine>(
         if let Some((last, _)) = batch.last() {
             cursor = Some(last.id.clone());
         }
-        let seen = grid_visibility_cached(&mut visibility_cache, batch);
-        let checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
-        scan.version = start.unwrap_or_default();
+        let seen = grid_visibility_cached(visibility_cache, batch);
+        let checked = held_marked_disclosed(host, access, actor, seen, start)?;
         for observed in checked.rows {
             match observed {
-                ObservedRow::Quarantined => {
-                    if index.is_none() {
-                        scan.quarantined = scan.quarantined.saturating_add(1);
-                    }
-                }
+                ObservedRow::Quarantined => {}
                 ObservedRow::Withheld(_) | ObservedRow::Projected(..) => {
                     if let Some(listed) =
                         project_listed_row(host, actor, &checked.catalog, observed)
@@ -602,19 +674,16 @@ fn scan_listed_where<E: SqlEngine>(
                     }
                 }
             }
-            let visible = if filter.is_empty() {
-                scan.listed
-                    .len()
-                    .saturating_add(usize::try_from(scan.quarantined).unwrap_or(usize::MAX))
-            } else {
-                scan.listed.len()
-            };
-            if visible > max || scan.listed.len() >= want {
+            if scan.listed.len() > max || scan.listed.len() >= want {
+                locked(host, access, start, |_| Ok(()))?;
+                scan.version = start.unwrap_or_default();
                 return Ok(scan);
             }
         }
         if ended {
             scan.exhausted = true;
+            locked(host, access, start, |_| Ok(()))?;
+            scan.version = start.unwrap_or_default();
             return Ok(scan);
         }
     }
@@ -686,6 +755,8 @@ pub fn get_object_query_within<E: SqlEngine>(
             &Cursor::actor_digest(&actor),
         ],
     )?;
+    let mut start = cursor.as_ref().map(|cursor| (cursor.c, cursor.r));
+    let mut visibility_cache = RowVisibilityCache::new(host, access, &actor);
     let full = query.needs_full_scan();
     if full
         && let Some(page) = indexed_grid::page(
@@ -693,6 +764,7 @@ pub fn get_object_query_within<E: SqlEngine>(
             access,
             (&actor, object_type),
             (&query, &digest, cursor.as_ref()),
+            (&mut start, &mut visibility_cache),
         )?
     {
         return Ok(page);
@@ -702,7 +774,14 @@ pub fn get_object_query_within<E: SqlEngine>(
         _ => (None, usize::MAX),
     };
     let bounds = (from, want, max_scan);
-    let scan = scan_listed_where(host, access, &actor, object_type, bounds, &query.filter)?;
+    let scan = scan_listed_where(
+        host,
+        access,
+        (&actor, object_type),
+        bounds,
+        &query.filter,
+        (&mut start, &mut visibility_cache),
+    )?;
     if let Some(cursor) = &cursor
         && (cursor.c, cursor.r) != scan.version
     {
@@ -711,6 +790,22 @@ pub fn get_object_query_within<E: SqlEngine>(
     if full && !scan.exhausted {
         return Err(scan_bound_exceeded());
     }
+    finish_scan_page(
+        host,
+        (&actor, object_type),
+        (&query, digest, cursor.as_ref()),
+        &scan,
+        full,
+    )
+}
+
+fn finish_scan_page<E: SqlEngine>(
+    host: &DevHost<E>,
+    (actor, object_type): (&str, &str),
+    (query, digest, cursor): (&object_query::ObjectQuery, String, Option<&Cursor>),
+    scan: &Scan,
+    full: bool,
+) -> Result<DisclosedObjectQueryPage, Refusal> {
     let mut matched: Vec<&DisclosedListed> = scan.listed.iter().collect();
     if !query.sort.is_empty() {
         matched.sort_by_cached_key(|&listed| {
@@ -720,7 +815,7 @@ pub fn get_object_query_within<E: SqlEngine>(
             )
         });
     }
-    let begin = match (&cursor, full) {
+    let begin = match (cursor, full) {
         (Some(cursor), true) => matched
             .iter()
             .position(|listed| Cursor::row_digest(listed.id()) == cursor.p)
@@ -740,7 +835,7 @@ pub fn get_object_query_within<E: SqlEngine>(
             v: 2,
             q: digest,
             s: Cursor::scope_digest(&host.scope().key()),
-            a: Cursor::actor_digest(&actor),
+            a: Cursor::actor_digest(actor),
             c: scan.version.0,
             r: scan.version.1,
             p: if full {

@@ -273,7 +273,7 @@ fn project<E: SqlEngine>(
                 row.values.insert(property, value);
             }
             projection_core::FieldProjection::Masked {
-                mode,
+                mut mode,
                 value,
                 revealable,
                 withheld,
@@ -294,11 +294,13 @@ fn project<E: SqlEngine>(
                         input,
                     } => {
                         let masked_value =
-                            match (key, resolved.get(subject_index).copied().flatten()) {
-                                (Some(key), Some(MaskPolicy::Pseudonym { subject })) => {
-                                    RuntimeValue::String(key.pseudonym(subject, &input))
-                                }
-                                _ => RuntimeValue::String(REDACTED_TEXT.to_owned()),
+                            if let (Some(key), Some(MaskPolicy::Pseudonym { subject })) =
+                                (key, resolved.get(subject_index).copied().flatten())
+                            {
+                                RuntimeValue::String(key.pseudonym(subject, &input))
+                            } else {
+                                mode = projection_core::MaskMode::Redacted;
+                                RuntimeValue::String(REDACTED_TEXT.to_owned())
                             };
                         row.values.insert(property.clone(), masked_value);
                     }

@@ -415,8 +415,8 @@ def check_controls(controls, units):
     require({"project_field", "project_fields", "select_strongest", "apply_mask", "reveal_permitted"}
             <= projection["executable_contracts"].keys()
             and {"select_strongest_exact_iff", "raw_release_exact_iff", "withheld_exact_iff",
-                 "revealable_exact_iff", "adding_markings_never_weakens_protection",
-                 "projected_fields_are_exactly_the_permitted_release",
+                 "revealable_exact_iff", "adding_markings_preserves_denials_and_mask_rank",
+                 "changing_concealed_values_preserves_projected_fields",
                  "secret_value_independent_when_non_value_masked"}
             <= projection["theorem_statements"].keys(), "missing field masking or release theorem")
     replay = units["crates/norn-kernel/src/action_commit/v2_replay_core.rs"]

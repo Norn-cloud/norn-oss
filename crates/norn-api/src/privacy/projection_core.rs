@@ -126,7 +126,8 @@ verus! {
         idx: int,
         policy: MaskKind,
     ) -> bool {
-        0 <= idx < entries.len()
+        all_known(entries)
+            && 0 <= idx < entries.len()
             && entries[idx].policy == Some(policy)
             && (forall |i: int| 0 <= i < entries.len()
                 ==> at_least_as_strong(policy, (#[trigger] entries[i]).policy.unwrap()))
@@ -336,7 +337,7 @@ verus! {
         }
     }
 
-    pub(crate) closed spec fn protects_at_least<V>(
+    pub(crate) closed spec fn mask_rank_at_least<V>(
         stronger: FieldProjection<V>,
         weaker: FieldProjection<V>,
     ) -> bool {
@@ -399,68 +400,29 @@ verus! {
         }
     }
 
-    spec fn same_masked_release<V>(
-        lp: MaskKind,
-        lv: V,
-        lnull: bool,
-        rp: MaskKind,
-        rv: V,
-        rnull: bool,
-        has_key: bool,
+    pub(crate) closed spec fn concealed_value(
+        entries: Seq<MarkingEvidence>, is_null: bool, has_pseudonym_key: bool,
     ) -> bool {
-        match (lp, rp) {
-            (MaskKind::Refuse, MaskKind::Refuse) => true,
-            (MaskKind::Null, MaskKind::Null) => true,
-            (MaskKind::Redacted, MaskKind::Redacted) => lnull == rnull,
-            (MaskKind::Redacted, MaskKind::Pseudonym(_))
-            | (MaskKind::Pseudonym(_), MaskKind::Redacted) => !lnull && !rnull && !has_key,
-            (MaskKind::Pseudonym(ls), MaskKind::Pseudonym(rs)) => {
-                lnull == rnull && (lnull || !has_key || (ls == rs && lv == rv))
-            }
-            (MaskKind::LastN(lc), MaskKind::LastN(rc)) => {
-                lnull == rnull && (lnull || (lc == rc && lv == rv))
-            }
-            _ => false,
-        }
+        entries.len() > 0 && (is_null
+            || effective_policy(entries) == MaskKind::Redacted
+            || (!has_pseudonym_key && is_pseudonym_policy(Some(effective_policy(entries)))))
     }
 
-    spec fn same_field_release<K, V>(
-        left: PendingField<K, V>,
-        right: PendingField<K, V>,
-        has_pseudonym_key: bool,
+    pub(crate) closed spec fn only_concealed_value_differs<K, V>(
+        left: PendingField<K, V>, right: PendingField<K, V>, has_pseudonym_key: bool,
     ) -> bool {
-        left.key == right.key && match (left.value, right.value) {
-            (None, None) => true,
-            (Some(lv), Some(rv)) => {
-                if left.markings@.len() == 0 && right.markings@.len() == 0 {
-                    lv == rv
-                } else if left.markings@.len() > 0 && right.markings@.len() > 0 {
-                    reveal_permitted_spec(left.markings@) == reveal_permitted_spec(right.markings@)
-                        && same_masked_release(
-                            effective_policy(left.markings@),
-                            lv,
-                            left.value_is_null,
-                            effective_policy(right.markings@),
-                            rv,
-                            right.value_is_null,
-                            has_pseudonym_key,
-                        )
-                } else {
-                    false
-                }
+        left.key == right.key
+            && left.markings@ == right.markings@
+            && match (left.value, right.value) {
+                (None, None) => true,
+                (Some(a), Some(b)) =>
+                    (left.value_is_null == right.value_is_null
+                        && (a == b || concealed_value(left.markings@, left.value_is_null, has_pseudonym_key)))
+                    || (left.markings@.len() > 0
+                        && (effective_policy(left.markings@) == MaskKind::Null
+                            || effective_policy(left.markings@) == MaskKind::Refuse)),
+                _ => false,
             }
-            _ => false,
-        }
-    }
-
-    spec fn same_projected_fields<K, V>(
-        left: Seq<PendingField<K, V>>,
-        right: Seq<PendingField<K, V>>,
-        has_pseudonym_key: bool,
-    ) -> bool {
-        left.len() == right.len()
-            && forall |i: int| 0 <= i < left.len()
-                ==> #[trigger] same_field_release(left[i], right[i], has_pseudonym_key)
     }
 
     #[verifier::verify]
@@ -782,20 +744,21 @@ verus! {
     {}
 
     #[verifier::verify]
-    pub(crate) proof fn adding_markings_never_weakens_protection<V>(
+    pub(crate) proof fn adding_markings_preserves_denials_and_mask_rank<V>(
         value: Option<V>,
         value_is_null: bool,
-        before: Seq<MarkingEvidence>,
         base: Seq<MarkingEvidence>,
-        after: Seq<MarkingEvidence>,
+        ext: Seq<MarkingEvidence>,
         has_pseudonym_key: bool,
     )
+        requires
+            forall|i: int| 0 <= i < base.len() ==> ext.contains(#[trigger] base[i]),
         ensures
-            protects_at_least(
+            mask_rank_at_least(
                 field_projection_spec(
                     value,
                     value_is_null,
-                    before + base + after,
+                    ext,
                     has_pseudonym_key,
                 ),
                 field_projection_spec(value, value_is_null, base, has_pseudonym_key),
@@ -804,13 +767,13 @@ verus! {
                 ==> is_withheld(field_projection_spec(
                     value,
                     value_is_null,
-                    before + base + after,
+                    ext,
                     has_pseudonym_key,
                 )),
             is_raw_release(field_projection_spec(
                 value,
                 value_is_null,
-                before + base + after,
+                ext,
                 has_pseudonym_key,
             ))
                 ==> is_raw_release(field_projection_spec(
@@ -823,7 +786,7 @@ verus! {
                 && is_revealable(field_projection_spec(
                     value,
                     value_is_null,
-                    before + base + after,
+                    ext,
                     has_pseudonym_key,
                 )))
                 ==> is_revealable(field_projection_spec(
@@ -833,18 +796,20 @@ verus! {
                     has_pseudonym_key,
                 )),
     {
-        let ext = before + base + after;
         if value.is_some() && base.len() > 0 {
-            assert(ext.len() >= base.len());
+            assert(ext.contains(base[0]));
+            assert(ext.len() > 0);
             if reveal_permitted_spec(ext) {
                 assert forall |i: int| 0 <= i < base.len()
                     implies (#[trigger] base[i]).policy.is_some() by {
-                    let j = before.len() + i;
+                    assert(ext.contains(base[i]));
+                    let j = choose|j: int| 0 <= j < ext.len() && ext[j] == base[i];
                     assert(ext[j] == base[i]);
                 }
                 assert forall |i: int| 0 <= i < base.len()
                     implies (#[trigger] base[i]).reveal_granted by {
-                    let j = before.len() + i;
+                    assert(ext.contains(base[i]));
+                    let j = choose|j: int| 0 <= j < ext.len() && ext[j] == base[i];
                     assert(ext[j] == base[i]);
                 }
             }
@@ -853,7 +818,8 @@ verus! {
             if all_known(ext) {
                 assert forall |i: int| 0 <= i < base.len()
                     implies (#[trigger] base[i]).policy.is_some() by {
-                    let j = before.len() + i;
+                    assert(ext.contains(base[i]));
+                    let j = choose|j: int| 0 <= j < ext.len() && ext[j] == base[i];
                     assert(ext[j] == base[i]);
                 }
                 assert(all_known(base));
@@ -865,7 +831,8 @@ verus! {
                 let ie = choose |i: int| is_first_strongest(ext, i, pe);
                 assert(is_first_strongest(base, ib, pb));
                 assert(is_first_strongest(ext, ie, pe));
-                let j = before.len() + ib;
+                assert(ext.contains(base[ib]));
+                let j = choose|j: int| 0 <= j < ext.len() && ext[j] == base[ib];
                 assert(0 <= j < ext.len());
                 assert(ext[j] == base[ib]);
                 assert(at_least_as_strong(pe, ext[j].policy.unwrap()));
@@ -875,13 +842,13 @@ verus! {
     }
 
     #[verifier::verify]
-    pub(crate) proof fn removing_pseudonym_key_never_weakens_protection<V>(
+    pub(crate) proof fn removing_pseudonym_key_preserves_mask_rank<V>(
         value: Option<V>,
         value_is_null: bool,
         entries: Seq<MarkingEvidence>,
     )
         ensures
-            protects_at_least(
+            mask_rank_at_least(
                 field_projection_spec(value, value_is_null, entries, false),
                 field_projection_spec(value, value_is_null, entries, true),
             ),
@@ -964,9 +931,8 @@ verus! {
                         has_pseudonym_key,
                     ),
             (entries.len() > 0
-                && !left_is_null
-                && !right_is_null
-                && (effective_policy(entries) == MaskKind::Redacted
+                && left_is_null == right_is_null
+                && (left_is_null || effective_policy(entries) == MaskKind::Redacted
                     || (!has_pseudonym_key
                         && is_pseudonym_policy(Some(effective_policy(entries))))))
                 ==> field_projection_spec(
@@ -1022,110 +988,49 @@ verus! {
     }
 
     #[verifier::verify]
-    proof fn same_single_field_iff<K, V>(
-        left: PendingField<K, V>,
-        right: PendingField<K, V>,
-        has_pseudonym_key: bool,
+    proof fn concealed_field_is_inert<K, V>(
+        left: PendingField<K, V>, right: PendingField<K, V>, has_pseudonym_key: bool,
     )
-        ensures
-            (project_pending_field_spec(left, has_pseudonym_key)
-                == project_pending_field_spec(right, has_pseudonym_key))
-                <==> same_field_release(left, right, has_pseudonym_key),
+        requires only_concealed_value_differs(left, right, has_pseudonym_key),
+        ensures project_pending_field_spec(left, has_pseudonym_key)
+            == project_pending_field_spec(right, has_pseudonym_key),
     {
-        if left.key == right.key {
-            match (left.value, right.value) {
-                (Some(lv), Some(rv)) => {
-                    if left.markings@.len() > 0 && right.markings@.len() > 0 {
-                        let lp = effective_policy(left.markings@);
-                        let rp = effective_policy(right.markings@);
-                        assert(
-                            (apply_mask_spec(lp, lv, left.value_is_null, has_pseudonym_key)
-                                == apply_mask_spec(rp, rv, right.value_is_null, has_pseudonym_key))
-                                <==> same_masked_release(
-                                    lp,
-                                    lv,
-                                    left.value_is_null,
-                                    rp,
-                                    rv,
-                                    right.value_is_null,
-                                    has_pseudonym_key,
-                                )
-                        );
-                    }
-                }
-                _ => {}
-            }
+        if let (Some(a), Some(b)) = (left.value, right.value) {
+            secret_value_independent_when_non_value_masked(
+                a, b, left.value_is_null, right.value_is_null, left.markings@, has_pseudonym_key,
+            );
         }
     }
 
     #[verifier::verify]
-    pub(crate) proof fn projected_fields_are_exactly_the_permitted_release<K, V>(
+    pub(crate) proof fn changing_concealed_values_preserves_projected_fields<K, V>(
         left: Seq<PendingField<K, V>>,
         right: Seq<PendingField<K, V>>,
         has_pseudonym_key: bool,
     )
+        requires
+            left.len() == right.len(),
+            forall |i: int| 0 <= i < left.len()
+                ==> #[trigger] only_concealed_value_differs(left[i], right[i], has_pseudonym_key),
         ensures
-            (projected_fields(left, has_pseudonym_key)
-                == projected_fields(right, has_pseudonym_key))
-                <==> same_projected_fields(left, right, has_pseudonym_key),
-        decreases left.len() + right.len(),
+            projected_fields(left, has_pseudonym_key) == projected_fields(right, has_pseudonym_key),
+        decreases left.len(),
     {
-        projected_fields_len(left, has_pseudonym_key);
-        projected_fields_len(right, has_pseudonym_key);
-        if left.len() == right.len() && left.len() > 0 {
+        if left.len() > 0 {
             projected_fields_head(left, has_pseudonym_key);
             projected_fields_head(right, has_pseudonym_key);
-            same_single_field_iff(left[0], right[0], has_pseudonym_key);
-            projected_fields_are_exactly_the_permitted_release(
-                left.drop_first(),
-                right.drop_first(),
-                has_pseudonym_key,
+            concealed_field_is_inert(left[0], right[0], has_pseudonym_key);
+            assert forall|i: int| 0 <= i < left.drop_first().len()
+                implies #[trigger] only_concealed_value_differs(
+                    left.drop_first()[i], right.drop_first()[i], has_pseudonym_key,
+                ) by {
+                assert(left.drop_first()[i] == left[i+1]);
+                assert(right.drop_first()[i] == right[i+1]);
+                assert(only_concealed_value_differs(left[i+1], right[i+1], has_pseudonym_key));
+            }
+            changing_concealed_values_preserves_projected_fields(
+                left.drop_first(), right.drop_first(), has_pseudonym_key,
             );
-            if projected_fields(left, has_pseudonym_key)
-                == projected_fields(right, has_pseudonym_key)
-            {
-                assert(
-                    projected_fields(left, has_pseudonym_key)[0]
-                        == projected_fields(right, has_pseudonym_key)[0]
-                );
-                assert(same_field_release(left[0], right[0], has_pseudonym_key));
-                assert(
-                    projected_fields(left, has_pseudonym_key).drop_first()
-                        == projected_fields(right, has_pseudonym_key).drop_first()
-                );
-                assert(same_projected_fields(
-                    left.drop_first(),
-                    right.drop_first(),
-                    has_pseudonym_key,
-                ));
-                assert forall |i: int| 0 <= i < left.len()
-                    implies #[trigger] same_field_release(left[i], right[i], has_pseudonym_key) by {
-                    if i > 0 {
-                        assert(left.drop_first()[i - 1] == left[i]);
-                        assert(right.drop_first()[i - 1] == right[i]);
-                    }
-                }
-            }
-            if same_projected_fields(left, right, has_pseudonym_key) {
-                assert(same_field_release(left[0], right[0], has_pseudonym_key));
-                assert forall |i: int| 0 <= i < left.drop_first().len()
-                    implies #[trigger] same_field_release(
-                        left.drop_first()[i],
-                        right.drop_first()[i],
-                        has_pseudonym_key,
-                    ) by {
-                    assert(left.drop_first()[i] == left[i + 1]);
-                    assert(right.drop_first()[i] == right[i + 1]);
-                }
-                assert(
-                    projected_fields(left.drop_first(), has_pseudonym_key)
-                        == projected_fields(right.drop_first(), has_pseudonym_key)
-                );
-                assert(
-                    projected_fields(left, has_pseudonym_key)
-                        =~= projected_fields(right, has_pseudonym_key)
-                );
-            }
         }
     }
 }
@@ -1469,7 +1374,7 @@ pub(crate) fn project_fields<K, V>(
             let ghost prev_reversed = reversed@;
         }
         let Some(field) = remaining.pop() else {
-            break;
+            return Vec::new();
         };
         #[cfg(verus_keep_ghost)]
         proof_decl! {

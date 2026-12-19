@@ -642,3 +642,349 @@ fn missing_and_stale_classification_are_invisible_to_each_object_reader() {
         }
     }
 }
+
+struct RowPolicy;
+
+impl Authorizer for RowPolicy {
+    fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
+        Ok(())
+    }
+
+    fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
+        let allowed = match request.access.resource().id.as_str() {
+            "e-hidden" | "h-held-hidden" => false,
+            "c-held-pop" | "d-withheld" => request.capability != Values,
+            _ => true,
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(Refusal::invalid("denied"))
+        }
+    }
+}
+
+fn review_grid_rows() -> Vec<norn_cell::FactWriteRow> {
+    [
+        ("review.Claim", "a-held-1", "open", "r1", Some("{}")),
+        ("review.Note", "b-vis-1", "open", "r2", None),
+        ("review.Claim", "c-held-pop", "open", "r3", Some("{}")),
+        ("review.Note", "d-withheld", "open", "r4", None),
+        ("review.Note", "e-hidden", "open", "r5", None),
+        ("review.Claim", "f-held-2", "closed", "r6", Some("{}")),
+        ("review.Note", "g-vis-2", "closed", "r1", None),
+        ("review.Claim", "h-held-hidden", "open", "r7", Some("{}")),
+    ]
+    .into_iter()
+    .map(|(ty, key, status, rank, graph)| {
+        let mut values = BTreeMap::from([
+            ("status".into(), status.into()),
+            ("rank".into(), rank.into()),
+        ]);
+        if let Some(raw) = graph {
+            values.insert("graph".into(), raw.into());
+        }
+        norn_cell::FactWriteRow::Put {
+            object_type: ty.into(),
+            key: key.into(),
+            values,
+        }
+    })
+    .collect()
+}
+
+fn review_grid_fixture() -> (DevHost<NativeEngine>, Model, tempfile::TempDir) {
+    use crate::query_support::governed::GovernedCommit as _;
+    use norn_cell::BindingIndexSpec;
+    use serde_json::{Value, json};
+
+    let dir = tempfile::tempdir().expect("temp");
+    let item = json!({"name":"review.Item","properties":[
+        {"id":"status","type":{"kind":"text"}},{"id":"rank","type":{"kind":"text"}}
+    ]});
+    let note = json!({"name":"review.Note","extends":"review.Item","properties":[]});
+    let claim = json!({"name":"review.Claim","extends":"review.Item","properties":[
+        {"id":"graph","type":{"kind":"text"}}
+    ]});
+    let types: Vec<norn_ir::ObjectTypeDef> = [&item, &note, &claim]
+        .into_iter()
+        .map(|raw| serde_json::from_value(raw.clone()).expect("type"))
+        .collect();
+    let model = Model::from_definitions_with_binding_indexes(
+        &types,
+        &[],
+        &[],
+        &[BindingIndexSpec::sort_and_filter("review.Item", "status")],
+    )
+    .expect("model");
+    let action = json!({"extensions":{"norn.v2/1.0.0":{"action":{"review":{
+        "subjectType":"review.Claim","graphProperty":"graph","keys":{},"inputs":{}
+    }}}}});
+    let defs: Vec<Value> = [
+        (
+            "Item",
+            "entity",
+            json!({"entityVersion":"2.0","objectType":item}),
+        ),
+        (
+            "Note",
+            "entity",
+            json!({"entityVersion":"2.0","objectType":note}),
+        ),
+        (
+            "Claim",
+            "entity",
+            json!({"entityVersion":"2.0","objectType":claim}),
+        ),
+        ("ReviewClaim", "action", action),
+    ]
+    .into_iter()
+    .map(|(name, kind, payload)| {
+        json!({
+            "irVersion":"0.1","artifactId":format!("review.{name}.{kind}"),"kind":kind,
+            "namespace":"review","name":name,"version":"1.0.0","lifecycle":"active",
+            "scope":{"orgId":"example","environmentId":"dev"},"dependencies":[],
+            "provenance":{"source":"system","sourcePath":"test"},"payload":payload
+        })
+    })
+    .collect();
+    let mut store = HostStore::open(
+        &dir.path().join("cell.sqlite"),
+        model.clone(),
+        StoreOptions::default(),
+    )
+    .expect("store");
+    crate::cell_fixture::install_fixture(
+        &mut store,
+        &model,
+        "example/dev",
+        serde_json::to_string(&defs).expect("defs"),
+        "review-grid-parity",
+        1,
+    )
+    .expect("install");
+    store
+        .commit(&norn_cell::CommitBatch {
+            world: norn_cell::MAIN_WORLD.into(),
+            scope: "example/dev".into(),
+            logical_time: 2,
+            writes: review_grid_rows(),
+            ..Default::default()
+        })
+        .expect("seed rows");
+    let host = DevHost::from_store(store, scope(), |_| BTreeMap::new())
+        .expect("host")
+        .with_authorizer(RowPolicy);
+    (host, model, dir)
+}
+
+fn walk_grid(
+    host: &DevHost<NativeEngine>,
+    query: &ScopeQuery,
+    ty: &str,
+    (sort, filter, limit): (Option<&str>, Option<&str>, usize),
+) -> (Vec<(String, bool)>, Vec<u64>, Option<String>) {
+    use norn_api::object_query::ObjectQueryParams;
+
+    let mut after = None;
+    let mut ids = Vec::new();
+    let mut counts = Vec::new();
+    let mut first_cursor = None;
+    loop {
+        let page = get_object_query(
+            host,
+            query,
+            Some("viewer"),
+            ty,
+            &ObjectQueryParams {
+                limit: Some(limit.to_string()),
+                sort: sort.map(str::to_owned),
+                filter: filter.map(str::to_owned),
+                after: after.clone(),
+            },
+            &Mapping,
+        )
+        .expect("grid page");
+        counts.push(page.quarantine_count);
+        for row in &page.records {
+            ids.push((row.id.clone(), row.withheld));
+        }
+        if first_cursor.is_none() {
+            first_cursor.clone_from(&page.next);
+        }
+        if page.next.is_none() {
+            break;
+        }
+        after.clone_from(&page.next);
+    }
+    (ids, counts, first_cursor)
+}
+
+fn assert_grid_bounds_snapshot_and_evidence(
+    host: &DevHost<NativeEngine>,
+    query: &ScopeQuery,
+    model: Model,
+    db_path: &std::path::Path,
+    cursors: Vec<(Option<&str>, String)>,
+) {
+    use crate::query_support::governed::GovernedCommit as _;
+    use norn_api::object_query::ObjectQueryParams;
+    use norn_api::object_routes::get_object_query_within;
+    use norn_cell::FactWriteRow;
+
+    let eq_open = r#"{"all":[{"property":"status","op":"eq","value":"open"}]}"#;
+    let shapes = [
+        (None, None),
+        (Some("status:asc"), None),
+        (None, Some(eq_open)),
+        (Some("rank:asc"), Some(eq_open)),
+    ];
+    for (sort, filter) in shapes {
+        let bounded = get_object_query_within(
+            host,
+            (query, Some("viewer")),
+            "review.Claim",
+            &ObjectQueryParams {
+                limit: Some("10".into()),
+                sort: sort.map(str::to_owned),
+                filter: filter.map(str::to_owned),
+                after: None,
+            },
+            &Mapping,
+            0,
+        )
+        .expect("bounded claim page");
+        assert!(bounded.records.is_empty() && bounded.quarantine_count == 2);
+    }
+    let mut writer = HostStore::open(db_path, model, StoreOptions::default()).expect("writer");
+    writer
+        .commit(&norn_cell::CommitBatch {
+            world: norn_cell::MAIN_WORLD.into(),
+            scope: "example/dev".into(),
+            logical_time: 3,
+            writes: vec![FactWriteRow::Put {
+                object_type: "review.Note".into(),
+                key: "z-added".into(),
+                values: BTreeMap::from([
+                    ("status".into(), "open".into()),
+                    ("rank".into(), "r9".into()),
+                ]),
+            }],
+            ..Default::default()
+        })
+        .expect("advance snapshot");
+    for (sort, cursor) in cursors {
+        let moved = get_object_query(
+            host,
+            query,
+            Some("viewer"),
+            "review.Item",
+            &ObjectQueryParams {
+                limit: Some("1".into()),
+                sort: sort.map(str::to_owned),
+                filter: None,
+                after: Some(cursor),
+            },
+            &Mapping,
+        )
+        .expect_err("moved snapshot");
+        assert_eq!(moved.code, "object.snapshot_moved");
+    }
+    let engine = NativeEngine::open(db_path, StoreOptions::default()).expect("engine");
+    engine
+        .execute(
+            "DELETE FROM _norn_marking_snapshot WHERE world = ?1 AND object_type = ?2 AND id = ?3 AND is_current = 1",
+            &[norn_cell::MAIN_WORLD.into(), "review.Claim".into(), "a-held-1".into()],
+        )
+        .expect("drop evidence");
+    for (sort, filter) in shapes {
+        let (_, counts, _) = walk_grid(host, query, "review.Item", (sort, filter, 1));
+        assert!(counts.iter().all(|&c| c == 1));
+    }
+}
+
+#[test]
+fn indexed_and_unindexed_grid_paths_agree_on_quarantine_release_and_snapshots() {
+    let (host, model, dir) = review_grid_fixture();
+    let query = scope_query("example", "dev");
+    let eq_open = r#"{"all":[{"property":"status","op":"eq","value":"open"}]}"#;
+    let eq_missing = r#"{"all":[{"property":"status","op":"eq","value":"missing"}]}"#;
+    let eq_rank = r#"{"all":[{"property":"rank","op":"eq","value":"r2"}]}"#;
+    let ne_closed = r#"{"all":[{"property":"status","op":"ne","value":"closed"}]}"#;
+    let sorted = vec![
+        ("g-vis-2".into(), false),
+        ("b-vis-1".into(), false),
+        ("d-withheld".into(), true),
+    ];
+    let mut cursors = Vec::new();
+    for limit in [1, 2] {
+        let (unsorted, u_counts, u_cur) =
+            walk_grid(&host, &query, "review.Item", (None, None, limit));
+        assert_eq!(
+            unsorted,
+            vec![
+                ("b-vis-1".into(), false),
+                ("d-withheld".into(), true),
+                ("g-vis-2".into(), false),
+            ]
+        );
+        assert!(u_counts.iter().all(|&c| c == 2));
+        let (idx_rows, idx_counts, idx_cur) = walk_grid(
+            &host,
+            &query,
+            "review.Item",
+            (Some("status:asc"), None, limit),
+        );
+        let (res_rows, res_counts, res_cur) = walk_grid(
+            &host,
+            &query,
+            "review.Item",
+            (Some("rank:asc"), None, limit),
+        );
+        assert_eq!(idx_rows, sorted);
+        assert_eq!(res_rows, sorted);
+        assert!(idx_counts.iter().all(|&c| c == 2) && res_counts.iter().all(|&c| c == 2));
+        if limit == 1 {
+            cursors.extend([
+                (None, u_cur.expect("unsorted cursor")),
+                (Some("status:asc"), idx_cur.expect("indexed cursor")),
+                (Some("rank:asc"), res_cur.expect("residual cursor")),
+            ]);
+        }
+        for (sort, filter, expected) in [
+            (None, Some(eq_open), vec![("b-vis-1".into(), false)]),
+            (None, Some(eq_missing), vec![]),
+            (None, Some(eq_rank), vec![("b-vis-1".into(), false)]),
+            (
+                Some("rank:asc"),
+                Some(eq_open),
+                vec![("b-vis-1".into(), false)],
+            ),
+            (
+                Some("rank:asc"),
+                Some(ne_closed),
+                vec![("b-vis-1".into(), false)],
+            ),
+        ] {
+            let (rows, counts, _) = walk_grid(&host, &query, "review.Item", (sort, filter, limit));
+            assert_eq!(rows, expected);
+            assert!(counts.iter().all(|&c| c == 2));
+        }
+        for (sort, filter) in [
+            (None, None),
+            (Some("status:asc"), None),
+            (None, Some(eq_open)),
+            (Some("rank:asc"), Some(eq_open)),
+        ] {
+            let (rows, counts, _) = walk_grid(&host, &query, "review.Claim", (sort, filter, limit));
+            assert!(rows.is_empty() && counts == vec![2]);
+        }
+    }
+    assert_grid_bounds_snapshot_and_evidence(
+        &host,
+        &query,
+        model,
+        &dir.path().join("cell.sqlite"),
+        cursors,
+    );
+}
