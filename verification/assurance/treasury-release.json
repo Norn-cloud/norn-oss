@@ -1,0 +1,10 @@
+{
+  "ruleId": "test_release_band",
+  "actions": ["norn.declassify"],
+  "resourceType": "norn.Marking",
+  "scope": { "dimensions": ["org", "environment"] },
+  "allOf": [
+    { "role": { "anyOf": ["cashier"] } },
+    { "marking": { "anyOf": ["treasury.blind_count"] } }
+  ]
+}

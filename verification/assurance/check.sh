@@ -23,7 +23,7 @@ fi
 python3 -B inputs.py .
 python3 -B version_scan.py > scan.json
 failed=0
-for module in Inputs Semantics Interfaces Domains Assurance Specification Rules Composition Probes VersionScanSource VersionScan StorageLink Reachability Shortest; do
+for module in Inputs Semantics Interfaces Domains Assurance Specification Rules Composition Probes VersionScanSource VersionScan StorageLink Reachability Shortest CashShift CashFlow CashWork CashProof; do
   lean -o "$module.olean" "$module.lean" >>build.log 2>&1 || failed=1
 done
 if [[ "$failed" == 1 ]]; then
@@ -36,4 +36,5 @@ if ! lean Audit.lean >audit.log 2>&1; then
   python3 -c 'import json; print(json.dumps({"status":"failed","reason":"axiom-audit-build"}))'
   exit 1
 fi
+python3 -B cash_controls.py > cash-controls.json
 python3 -B audit.py "$expected_version" "$repo_root" build.log audit.log

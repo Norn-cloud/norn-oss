@@ -16,4 +16,6 @@
 
 **When a domain changes.** A new storage layout must still return classification evidence for the same object, scope and version on every read. Review the [handoffs](interfaces.toml) if that promise changes. Each implementation must fulfill its part before another domain can rely on it.
 
+**Check the allowed leak.** The treasury fixture has no band release grant. A [test-only policy](../assurance/treasury-release.json) and matching actor grant let a cashier learn the variance band. An exact match discloses the expected balance to anyone who knows the submitted count. A refusal for a major difference also reveals a comparison. Decide whether those disclosures are acceptable before granting this in an application.
+
 **Current scope.** The model depends on explicit step rules. A passing model proof still leaves those rules to be established for the shipped implementation. The implementation controls exercise particular decisions. Whole-engine correspondence remains open.

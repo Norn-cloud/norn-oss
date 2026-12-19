@@ -59,6 +59,8 @@ if policy["minimum"] != "unbounded-composition" or {k: v["theorem"] for k, v in 
 build = pathlib.Path(build_path).read_text()
 audit = pathlib.Path(audit_path).read_text()
 expected = lean_code(pathlib.Path("Audit.lean").read_text())
+if expected.splitlines().count("example : Cash.model.Guarantees := Cash.treasury_five_promises") != 1:
+    raise SystemExit("missing concrete treasury goals")
 for theorem, goal in [*targets.values(), ("compose_engine", "Guarantees")]:
     rules = "Rules" if goal == "Guarantees" else goal + "Rules"
     line = f"example (m : Engine) : {rules} m → m.{goal} := {theorem}"
@@ -134,7 +136,9 @@ result = {
     "lean": expected_version,
     "checked_declarations": sorted(seen),
     "dependencies": {name: sorted(values) for name, values in parsed.items()},
-    "scope": "unbounded conditional engine, journal and version scan models, controls and treasury declared graph",
+    "scope": "unbounded conditional engine, journal, version scan, lifecycle and test-authorized cash count models",
+    "treasury_ir_controls": json.loads(pathlib.Path("treasury-controls.json").read_bytes()),
+    "cash_model_controls": json.loads(pathlib.Path("cash-controls.json").read_bytes()),
     "input_sha256": snapshot,
     "version_scan": json.loads(pathlib.Path("scan.json").read_bytes()),
     "policy_sha256": hashlib.sha256(policy_path.read_bytes()).hexdigest(),

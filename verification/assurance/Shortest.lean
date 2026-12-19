@@ -28,6 +28,7 @@ theorem path_length_bounds_rank
       exact ⟨certificate.positive_seed _ _ start edge,
         distances.from_initial _ _ start edge⟩
   | tail _ edge previous =>
+      specialize previous start
       exact ⟨certificate.positive_closed _ _ previous.1 edge,
         Nat.le_trans (distances.along_positive _ _ previous.1 edge)
           (Nat.succ_le_succ previous.2)⟩

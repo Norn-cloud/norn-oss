@@ -13,7 +13,12 @@ pub(crate) struct Snapshot {
 verus! {
     pub(crate) type Slot = (i64, bool);
 
-    spec fn advance(version: i64, left: int, slot: Slot) -> Option<int> {
+    impl Snapshot {
+        pub(crate) closed spec fn revision(&self) -> i64 { self.version }
+        pub(crate) closed spec fn slots_left(&self) -> int { self.remaining as int }
+    }
+
+    pub(crate) closed spec fn advance(version: i64, left: int, slot: Slot) -> Option<int> {
         if slot.0 != version || (slot.1 && left == 0) {
             None
         } else {
@@ -65,7 +70,7 @@ verus! {
         }
     }
 
-    spec fn watermark_admissible_spec(adopted_through: i64, current_seq: i64) -> bool {
+    pub(crate) closed spec fn watermark_admissible_spec(adopted_through: i64, current_seq: i64) -> bool {
         adopted_through >= 0 && current_seq >= 0 && adopted_through <= current_seq
     }
 
@@ -78,7 +83,7 @@ verus! {
                 ==> !watermark_admissible_spec(adopted_through, current_seq),
     {}
 
-    spec fn legacy_sparse_allowed_spec(
+    pub(crate) closed spec fn legacy_sparse_allowed_spec(
         commit_seq: i64,
         adopted_through: i64,
         current_seq: i64,
@@ -140,7 +145,7 @@ pub(crate) const fn legacy_sparse_allowed(
 impl Snapshot {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
         (r is Some) == (expected > 0 && recorded == expected),
-        r matches Some(s) ==> s.version == expected && s.remaining == count,
+        r matches Some(s) ==> s.revision() == expected && s.slots_left() == count,
     ))]
     pub(crate) const fn bind_snapshot(expected: i64, recorded: i64, count: usize) -> Option<Self> {
         if expected > 0 && recorded == expected {
@@ -154,9 +159,9 @@ impl Snapshot {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-        r matches Some(s) ==> s.version == self.version
-            && advance(self.version, self.remaining as int, (version, nonempty)) == Some(s.remaining as int),
-        (r is None) == (advance(self.version, self.remaining as int, (version, nonempty)) is None),
+        r matches Some(s) ==> s.revision() == self.revision()
+            && advance(self.revision(), self.slots_left(), (version, nonempty)) == Some(s.slots_left()),
+        (r is None) == (advance(self.revision(), self.slots_left(), (version, nonempty)) is None),
     ))]
     pub(crate) const fn accept_slot(self, version: i64, nonempty: bool) -> Option<Self> {
         if version != self.version {
@@ -174,7 +179,7 @@ impl Snapshot {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (self.remaining == 0)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (self.slots_left() == 0)))]
     pub(crate) const fn is_complete(&self) -> bool {
         self.remaining == 0
     }

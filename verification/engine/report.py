@@ -9,7 +9,9 @@ import tomllib
 from controls import CONTROLS, POLICY, ROOT, bridge_material, mutate, sha
 
 sys.path.insert(0, str(ROOT / "verification/assurance"))
+import cash_controls
 import inputs
+import treasury
 import snapshot
 import version_scan
 
@@ -156,6 +158,11 @@ def check_lean(lean, policy):
     fixture = ROOT / "crates/norn-checker/tests/fixtures/v2/treasury.json"
     require(lean["source_sha256"]["Inputs.lean"] == sha(inputs.extract(fixture.read_bytes()).encode()),
             "stale graph translation")
+    require(lean["treasury_ir_controls"] == treasury.controls(fixture.read_bytes())
+            and len(lean["treasury_ir_controls"]) == 7, "stale treasury inputs or controls")
+    model = ROOT / "verification/assurance/CashShift.lean"
+    require(lean["cash_model_controls"] == cash_controls.mutants(model.read_text())
+            and len(lean["cash_model_controls"]) == 4, "incomplete cash model controls")
     compiled, scan = version_scan.analyze(ROOT)
     require(lean["version_scan"] == scan and len(scan["rejected_sources"]) == 6 and
             lean["source_sha256"]["VersionScanSource.lean"] == scan["translated_sha256"] == sha(compiled.encode()),
@@ -166,6 +173,8 @@ def check_lean(lean, policy):
         require(checked["theorem"] == definition["theorem"] and checked["rejected_substitution"] is True
                 and target in lean["checked_declarations"] and target in lean["dependencies"], f"unbound theorem for {law}")
     for declaration in (
+        "Cash.treasury_five_promises", "Cash.unmodified_treasury_refuses_release",
+        "Cash.absent_grant_fails_closed", "Cash.exact_release_identifies_balance", "Cash.recorded_only_once",
         "compose_engine", "connect_domains", "replace_private_implementation",
         "Persistence.storage_policy_compatible", "Persistence.journal_preserves_authorized_history",
         "Persistence.journal_noninterference", "Persistence.dropping_marking_check_changes_result",
@@ -232,6 +241,8 @@ def combine(folder, revision, expected):
     reject(lambda: check_lean({**lean, "checked_declarations": ["unrelated"]}, policy), "irrelevant theorem")
     reject(lambda: check_lean({**lean, "version_scan": {**lean["version_scan"], "rejected_sources": {}}}, policy),
            "omitted cost control")
+    reject(lambda: check_lean({**lean, "cash_model_controls": {}}, policy), "omitted model fault")
+    reject(lambda: check_lean({**lean, "treasury_ir_controls": {}}, policy), "omitted fixture fault")
     reject(lambda: check_binding({**engine, "release_ready": True}, revision), "unearned release claim")
     claims = {law: {
         "domain": definition["domain"],
@@ -250,6 +261,15 @@ def combine(folder, revision, expected):
             "certificate_soundness": "checked-proof", "fewest_declared_transitions": "checked-proof",
             "extraction_and_checker": "unknown",
             "semantic_reachability": "unknown",
+        },
+        "treasury_instance": {
+            "five_promises_in_model": "checked-proof", "implementation": "unknown",
+            "scope": "one shift, fixed cashier, explicit test policy and actor grant, atomic journal, fair receipt delivery",
+            "fixture": "base policy lacks a release grant",
+            "leakage": "an exact band tells the cashier that the submitted amount equals the balance",
+            "policy_sha256": digest(treasury.OVERLAY),
+            "structural_controls": lean["treasury_ir_controls"],
+            "model_controls": lean["cash_model_controls"],
         },
         "journal_to_policy": {
             "model": "checked-proof", "implementation": "unknown",

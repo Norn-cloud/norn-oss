@@ -3,6 +3,7 @@ import Domains
 import StorageLink
 import VersionScan
 import Shortest
+import CashProof
 
 open Norn.Assurance
 
@@ -50,6 +51,11 @@ example (left right : Journal) (queries : List Query)
   journal_noninterference left right queries hiddenLeft hiddenRight
 
 end
+
+example : Cash.model.Guarantees := Cash.treasury_five_promises
+example (actorGrant : Bool) (d : Cash.Disk) (amount : Nat) :
+    Cash.dispatch Treasury.baseRelease actorGrant d (.reconcile amount) = (d, .denied) :=
+  Cash.unmodified_treasury_refuses_release actorGrant d amount
 
 example (m : Engine) : AdmissionSoundnessRules m → m.AdmissionSoundness := admission_soundness
 example (m : Engine) : ExecutionRefinementRules m → m.ExecutionRefinement := execution_refinement
@@ -176,3 +182,23 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.Graph.unreachable_is_exact_complement
 #print axioms Norn.Assurance.Graph.path_length_bounds_rank
 #print axioms Norn.Assurance.Graph.returned_terminal_witness_is_shortest
+#print axioms Norn.Assurance.Cash.absent_grant_fails_closed
+#print axioms Norn.Assurance.Cash.unmodified_treasury_refuses_release
+#print axioms Norn.Assurance.Cash.band_correct
+#print axioms Norn.Assurance.Cash.decision_refinement
+#print axioms Norn.Assurance.Cash.append_projection
+#print axioms Norn.Assurance.Cash.execution_projection
+#print axioms Norn.Assurance.Cash.stage_projection
+#print axioms Norn.Assurance.Cash.reply_projection
+#print axioms Norn.Assurance.Cash.balance_preserved
+#print axioms Norn.Assurance.Cash.release_authorized
+#print axioms Norn.Assurance.Cash.cash_projection_equal
+#print axioms Norn.Assurance.Cash.eligible_from_open
+#print axioms Norn.Assurance.Cash.success_from_counting
+#print axioms Norn.Assurance.Cash.compiled_well_formed
+#print axioms Norn.Assurance.Cash.valid_transition
+#print axioms Norn.Assurance.Cash.closed_persists
+#print axioms Norn.Assurance.Cash.initial_current
+#print axioms Norn.Assurance.Cash.treasury_five_promises
+#print axioms Norn.Assurance.Cash.recorded_only_once
+#print axioms Norn.Assurance.Cash.exact_release_identifies_balance

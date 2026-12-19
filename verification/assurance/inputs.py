@@ -4,6 +4,8 @@ from pathlib import Path
 import re
 import sys
 
+import treasury
+
 
 def name(value):
     if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9._-]+", value):
@@ -39,7 +41,7 @@ def extract(source):
         f'def terminal : List String := {listing(map(name, lifecycle["terminal"]))}',
         f'def edges : List (String × String × String) := {listing(edges)}',
         "end Treasury",
-        "",
+        treasury.extract(source),
     ])
 
 
@@ -47,4 +49,5 @@ if __name__ == "__main__":
     fixture = Path("../../crates/norn-checker/tests/fixtures/v2/treasury.json").read_bytes()
     target = Path(sys.argv[1])
     target.joinpath("Inputs.lean").write_text(extract(fixture))
+    target.joinpath("treasury-controls.json").write_text(json.dumps(treasury.controls(fixture), sort_keys=True))
     target.joinpath("input.sha256").write_text(hashlib.sha256(fixture).hexdigest())
