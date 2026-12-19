@@ -24,7 +24,6 @@ export const PurchaseRequest = Norn.object(purchasing, {
   implements: ["core.Process"],
   properties: {
     label: T.text({ maxBytes: 128 }),
-    request_id: T.text({ maxBytes: 64 }),
     amount: T.decimal({
       scale: 2,
       lo: "0.01",
@@ -36,13 +35,13 @@ export const PurchaseRequest = Norn.object(purchasing, {
     requester: T.text({ maxBytes: 256 }),
   },
   links: { supplier: T.link(Supplier, "one") },
-  unique: [["request_id"]],
   invariants: {
     amount_is_positive: (request) => E.gt(request.amount, E.dec("0.00")),
   },
   lifecycle: { states: ["draft", "submitted", "approved", "rejected"], initial: "draft" },
 })
 
+export const NotRequester = Norn.refusal(purchasing, { code: "not_requester", status: "permission" })
 export const NotDraft = Norn.refusal(purchasing, { code: "not_draft", status: "conflict" })
 export const NotSubmitted = Norn.refusal(purchasing, { code: "not_submitted", status: "conflict" })
 export const SupplierCurrencyMismatch = Norn.refusal(purchasing, { code: "supplier_currency_mismatch" })
@@ -75,7 +74,6 @@ export const CreateRequest = Norn.action(purchasing, {
   refusal: [SupplierCurrencyMismatch],
   input: {
     label: PurchaseRequest.properties.label,
-    request_id: PurchaseRequest.properties.request_id,
     amount: PurchaseRequest.properties.amount,
     currency: PurchaseRequest.properties.currency,
   },
@@ -84,7 +82,6 @@ export const CreateRequest = Norn.action(purchasing, {
     write: {
       request: {
         label: ctx.input.label,
-        request_id: ctx.input.request_id,
         amount: ctx.input.amount,
         currency: ctx.input.currency,
         requester: ctx.actor.id,
@@ -98,9 +95,12 @@ export const CreateRequest = Norn.action(purchasing, {
 export const Submit = Norn.action(purchasing, {
   id: "request_submit",
   pins: { request: PurchaseRequest },
-  refusal: [NotDraft],
+  refusal: [NotRequester, NotDraft],
   decide: (ctx) => ({
-    refuse: [Norn.refuseIf(ctx.request.status !== "draft", NotDraft)],
+    refuse: [
+      Norn.refuseIf(ctx.actor.id !== ctx.request.requester, NotRequester),
+      Norn.refuseIf(ctx.request.status !== "draft", NotDraft),
+    ],
     write: { request: { status: "submitted" } },
   }),
 })

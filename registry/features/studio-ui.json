@@ -40,12 +40,12 @@
         "checker:crates/norn-checker/src/v2_ext/view.rs"
       ],
       "probe": {
-        "drive": "For UI behavior only, run `cd apps/studio && bunx playwright test e2e/dashboards.e2e.ts e2e/views.e2e.ts`; these suites use mocked/stand-in host responses. For a live host, inspect the dashboard calls in `apps/studio/exact/dashboard.ts` against `CellRuntime::dispatch_v1`: the OpenAPI document declares `GET /v1/definitions:list` and `POST /v1/questions:evaluate`, but the current dispatcher has no handlers for either route, so successful live dashboard reads are not currently supported by this host.",
-        "observableEndState": "Stand-in Playwright specs verify Studio rendering and builder interactions only. `CellRuntime` does not currently dispatch `/v1/definitions:list` or `/v1/questions:evaluate`; the dashboard feature remains partial until those real-host routes exist and are exercised. Definition writes also require a host that supports governed install/retire operations.",
+        "drive": "Trace the calls in `apps/studio/exact/dashboard.ts` against `CellRuntime::dispatch_v1`. With a disposable signed session, check whether the catalog and evaluation calls resolve and retain the result of each request.",
+        "observableEndState": "The host currently returns route.not_found for the dashboard catalog and evaluation calls. A complete probe must read a saved dashboard, evaluate its questions and reload the saved change.",
         "gotchas": [
-          "`apps/studio/e2e/dashboards.e2e.ts` and `apps/studio/e2e/views.e2e.ts` use mock/stand-in routes; neither proves live backend persistence.",
+          "The historical dashboards.e2e.ts and views.e2e.ts suites used stand-ins. They are absent from this checkout.",
           "The OpenAPI document declares `GET /v1/definitions:list` and `POST /v1/questions:evaluate`, but `CellRuntime::dispatch_v1` currently returns `route.not_found` for both.",
-          "`norn dev` refuses `/v1/definitions:install` and `/v1/definitions/{id}:retire` with `409 defs.dev_sources_only` (`DEV-ONE-AUTHORITY-1`), so live dashboard/view definition saves require a hosted cell with those operations.",
+          "Check the actual host dispatcher before advertising definition saves. The local runtime lacks the separate install and retire operations.",
           "Never open Studio directly against a shared production cell; always bind `bun run local` to a disposable loopback `norn dev` project."
         ]
       }
@@ -209,10 +209,10 @@
         "assurance-ivm-composition-lean"
       ],
       "probe": {
-        "drive": "For UI behavior only, run `cd apps/studio && bunx playwright test e2e/metrics-builder.e2e.ts e2e/question-save.e2e.ts`; these tests use recorded/stand-in responses. The OpenAPI document declares the `/v1/questions:*` operations, but `CellRuntime::dispatch_v1` currently has no handlers for them, so a successful live metrics/question read is not yet a supported-host probe.",
-        "observableEndState": "Stand-in specs exercise the metrics catalog and question builder UI. The real host currently does not dispatch `/v1/questions:*` (including catalog, answer, trace, and evaluate), so live answer rendering and definition-save behavior remain unverified until real host handlers are added and exercised.",
+        "drive": "Compare the question builder requests with `CellRuntime::dispatch_v1`. In a disposable workspace, record each response and only count a saved answer after an authorized reload.",
+        "observableEndState": "The current host lacks the question handlers for catalog, answer, trace and evaluation. Live answers and persisted definitions remain unverified.",
         "gotchas": [
-          "`e2e/metrics-builder.e2e.ts` and `e2e/question-save.e2e.ts` use mocked/recorded stand-in routes and do not prove live backend persistence.",
+          "The historical metrics-builder.e2e.ts and question-save.e2e.ts suites are absent from this checkout and used stand-in responses.",
           "OpenAPI declares the `/v1/questions:*` routes, but `CellRuntime::dispatch_v1` currently falls through those paths to `route.not_found`.",
           "Verify `/questions` still redirects cleanly to `/metrics` for saved bookmarks."
         ]

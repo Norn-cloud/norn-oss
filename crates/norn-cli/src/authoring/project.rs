@@ -139,7 +139,15 @@ fn visit(
         let rel = relative.join(name);
         let opened = match entry {
             DirEntryKind::Dir(child) => {
-                if matches!(name, ".git" | "node_modules" | ".norn") {
+                if matches!(name, ".git" | "node_modules" | ".norn")
+                    || (name == "target"
+                        && child
+                            .try_read_regular_file_rel(Path::new("CACHEDIR.TAG"), budget)?
+                            .is_some_and(|tag| {
+                                tag.lines().next()
+                                    == Some("Signature: 8a477f597d28d172789f06886806bc55")
+                            }))
+                {
                     return Ok(());
                 }
                 return visit(&child, &rel, depth.saturating_add(1), budget, findings);

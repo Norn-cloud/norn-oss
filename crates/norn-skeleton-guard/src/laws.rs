@@ -3,6 +3,9 @@ use std::path::{Component, Path, PathBuf};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use serde::Serialize;
+use syn::Token;
+use syn::parse::ParseStream;
+use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 
 use crate::ci::cache::Summaries;
@@ -65,23 +68,140 @@ fn disabled(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
+fn cfg_value(meta: &syn::Meta) -> Option<bool> {
+    let syn::Meta::List(list) = meta else {
+        return (meta.path().is_ident("test") || meta.path().is_ident("kani")).then_some(false);
+    };
+    if list.path.is_ident("not") {
+        return cfg_value(&list.parse_args::<syn::Meta>().ok()?).map(|value| !value);
+    }
+    let all = list.path.is_ident("all");
+    if !all && !list.path.is_ident("any") {
+        return None;
+    }
+    let terms = list
+        .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+        .ok()?;
+    let mut result = Some(all);
+    for term in &terms {
+        match cfg_value(term) {
+            Some(value) if value != all => return Some(value),
+            Some(_) => (),
+            None => result = None,
+        }
+    }
+    result
+}
+
+fn enabled(meta: &syn::Meta) -> bool {
+    let syn::Meta::List(list) = meta else {
+        return !meta.path().is_ident("ignore") && !meta.path().is_ident("test");
+    };
+    if list.path.is_ident("cfg") {
+        return list
+            .parse_args::<syn::Meta>()
+            .is_ok_and(|arg| cfg_value(&arg) != Some(false));
+    }
+    if !list.path.is_ident("cfg_attr") {
+        return true;
+    }
+    list.parse_args_with(|input: ParseStream<'_>| {
+        let condition = input.parse::<syn::Meta>()?;
+        let _: Token![,] = input.parse()?;
+        let attrs = Punctuated::<syn::Meta, Token![,]>::parse_terminated(input)?;
+        Ok(cfg_value(&condition) == Some(false)
+            || attrs
+                .iter()
+                .all(|attr| !attr.path().is_ident("path") && enabled(attr)))
+    })
+    .unwrap_or(false)
+}
+
 fn implementation(attrs: &[syn::Attribute]) -> bool {
-    crate::production_ast::production(attrs)
-        && !disabled(attrs)
-        && !attrs.iter().any(|attr| {
-            attr.path().is_ident("cfg_attr")
-                && matches!(&attr.meta, syn::Meta::List(list) if
-                crate::production_ast::parse_cfg_attr_metas(list).is_ok_and(|metas|
-                    metas.iter().any(|meta| matches!(meta,
-                        syn::Meta::List(inner) if inner.path.is_ident("cfg")
-                            && flat_tokens(inner.tokens.clone()) == ["any", "(", ")"]
-                    ))
-                ))
-        })
+    crate::production_ast::production(attrs) && attrs.iter().all(|attr| enabled(&attr.meta))
+}
+
+fn crate_file(package: &Path, relative: &Path) -> Result<PathBuf, String> {
+    if relative.is_absolute() {
+        return Err("crate source path must be relative".to_owned());
+    }
+    let file = package
+        .join(relative)
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    if !file.starts_with(package) {
+        return Err("crate source path resolves outside its package".to_owned());
+    }
+    Ok(file)
+}
+
+fn production_module(
+    package: &Path,
+    cargo: &toml::Value,
+    name: Option<&str>,
+) -> Result<PathBuf, String> {
+    let relative = cargo
+        .get("lib")
+        .and_then(|lib| lib.get("path"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or("src/lib.rs");
+    let lib_root = crate_file(package, Path::new(relative))?;
+    let lib = syn::parse_file(&read(&lib_root)?).map_err(|error| error.to_string())?;
+    if !implementation(&lib.attrs) {
+        return Err("crate library root is disabled".to_owned());
+    }
+    let Some(name) = name else {
+        return Ok(lib_root);
+    };
+    let mut modules = lib.items.iter().filter_map(|item| {
+        if let syn::Item::Mod(module) = item
+            && module.ident == name
+            && crate::production_ast::production(&module.attrs)
+        {
+            return Some(module);
+        }
+        None
+    });
+    let module = modules.next().ok_or("missing implementation module")?;
+    if modules.next().is_some() || module.content.is_some() || !implementation(&module.attrs) {
+        return Err("disabled, inline or ambiguous implementation module".to_owned());
+    }
+    let dir = lib_root
+        .strip_prefix(package)
+        .map_err(|err| err.to_string())?
+        .parent()
+        .ok_or("missing module directory")?;
+    let (paths, _) = crate::production_ast::extract_path_attrs_raw(&module.attrs)
+        .map_err(|error| error.to_string())?;
+    let path = match paths.as_slice() {
+        [] => {
+            let plain = dir.join(format!("{name}.rs"));
+            let nested = dir.join(name).join("mod.rs");
+            if package.join(&plain).is_file() {
+                if package.join(&nested).is_file() {
+                    return Err("multiple module source candidates".to_owned());
+                }
+                plain
+            } else {
+                nested
+            }
+        }
+        [path] => dir.join(path),
+        _ => return Err("multiple module path attributes".to_owned()),
+    };
+    crate_file(package, &path)
 }
 
 fn declares(syntax: &syn::File, owner: Option<&str>, symbol: &str) -> bool {
-    implementation(&syntax.attrs)
+    let has_owner = owner.is_none_or(|name| {
+        syntax.items.iter().any(|item| match item {
+            syn::Item::Struct(def) => def.ident == name && implementation(&def.attrs),
+            syn::Item::Enum(def) => def.ident == name && implementation(&def.attrs),
+            _ => false,
+        })
+    });
+    has_owner
+        && implementation(&syntax.attrs)
         && syntax.items.iter().any(|item| {
             if let syn::Item::Fn(function) = item {
                 return owner.is_none()
@@ -125,9 +245,9 @@ fn check_production(root: &Path, anchor: ProductionAnchor<'_>) -> Result<(), Str
         return Err("production path resolves outside repository".to_owned());
     }
     let package = file
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("production file is not under a crate src directory")?;
+        .ancestors()
+        .find(|ancestor| ancestor.join("Cargo.toml").is_file())
+        .ok_or("production file is not under a Cargo package")?;
     let cargo = crate::workspace_policy::manifest(&package.join("Cargo.toml"))?;
     let crate_name = cargo
         .get("lib")
@@ -141,36 +261,15 @@ fn check_production(root: &Path, anchor: ProductionAnchor<'_>) -> Result<(), Str
     let tail = segments
         .strip_prefix(&[crate_name.as_str()])
         .ok_or("production symbol has the wrong crate prefix")?;
-    if file.parent() != Some(package.join("src").as_path()) {
-        return Err("implementation must be under the crate source root".to_owned());
-    }
-    let module = if file == package.join("src/lib.rs") {
-        None
-    } else {
-        let name = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .ok_or("invalid module name")?;
-        let lib =
-            syn::parse_file(&read(&package.join("src/lib.rs"))?).map_err(|e| e.to_string())?;
-        if !lib.items.iter().any(|item| {
-            matches!(item, syn::Item::Mod(m)
-            if m.ident == name && m.content.is_none() && implementation(&m.attrs))
-        }) {
-            return Err("implementation module is not declared in the crate root".to_owned());
-        }
-        Some(name)
+    let module = match (tail, anchor.owner) {
+        ([_], None) => None,
+        ([owner, _], Some(expected)) if *owner == expected => None,
+        ([name, _], None) => Some(*name),
+        ([name, owner, _], Some(expected)) if *owner == expected => Some(*name),
+        _ => return Err("implementation symbol has an unexpected module or owner".to_owned()),
     };
-    let expected = match anchor.owner {
-        Some(owner) => {
-            tail == [owner, symbol] || module.is_some_and(|name| tail == [name, owner, symbol])
-        }
-        None => tail == [symbol] || module.is_some_and(|name| tail == [name, symbol]),
-    };
-    if !expected {
-        return Err(
-            "production symbol does not match its crate, source module, owner, and item".to_owned(),
-        );
+    if production_module(package, &cargo, module)? != file {
+        return Err("declaration does not resolve to the registered source file".to_owned());
     }
     let syntax = syn::parse_file(&read(&file)?).map_err(|e| e.to_string())?;
     if !declares(&syntax, anchor.owner, symbol) {
@@ -677,11 +776,11 @@ mod production_tests {
     use syn::visit::Visit;
 
     #[test]
-    fn registry_anchors_resolve_and_reject_wrong_crate_or_module() {
+    fn registry_anchors_resolve_and_reject_wrong_crate_or_module() -> Result<(), String> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)
-            .unwrap();
+            .ok_or("no workspace root")?;
         for law in registry::LAWS {
             let anchor = ProductionAnchor {
                 path: law.production_path,
@@ -693,23 +792,23 @@ mod production_tests {
                 assert!(check_production(root, ProductionAnchor { symbol, ..anchor }).is_err());
             }
         }
+        Ok(())
     }
 
     #[test]
-    fn implementation_and_evidence_are_distinct() {
+    fn implementation_and_evidence_are_distinct() -> Result<(), syn::Error> {
         let syntax = syn::parse_file(
             "#[cfg(test)] mod tests { #[test] fn witness() {} }
              #[cfg(all(feature = \"x\", test))] fn fake() {}
              #[cfg(any())] fn fake() {}
              #[test] fn fake() {}
              #[ignore] fn fake() {}
-             #[cfg_attr(test, cfg(any()))] fn fake() {}
+             #[cfg_attr(all(), cfg(any()))] fn fake() {}
              #[cfg(not(test))] fn real() {}
-             impl Actual { fn method() {} }
+             struct Actual; impl Actual { fn method() {} }
              impl Other for Actual { fn spoof() {} }
              mod nested { fn hidden() {} }",
-        )
-        .unwrap();
+        )?;
         let mut evidence = EvidenceSearch::default();
         evidence.visit_file(&syntax);
         assert!(evidence.names.iter().any(|name| name == "witness"));
@@ -719,5 +818,68 @@ mod production_tests {
         assert!(declares(&syntax, Some("Actual"), "method"));
         assert!(!declares(&syntax, Some("Other"), "method"));
         assert!(!declares(&syntax, Some("Actual"), "spoof"));
+        Ok(())
+    }
+
+    #[test]
+    fn production_anchors_resolve_only_active_sources() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let package = root.join("crates/sample");
+        let src = package.join("src");
+        std::fs::create_dir_all(&src)?;
+        std::fs::write(
+            package.join("Cargo.toml"),
+            "[package]\nname = \"sample-crate\"\nversion = \"0.1.0\"\n[lib]\npath = \"src/active.rs\"\n",
+        )?;
+        let anchor = ProductionAnchor {
+            path: "crates/sample/src/worker.rs",
+            owner: Some("Target"),
+            symbol: "sample_crate::worker::Target::run",
+        };
+        let target = "struct Target; impl Target { fn run() {} }";
+        std::fs::write(src.join("lib.rs"), "mod worker;")?;
+        std::fs::write(src.join("worker.rs"), target)?;
+        std::fs::write(src.join("decoy.rs"), target)?;
+        for (root_source, accepted) in [
+            ("pub mod worker;", true),
+            (r#"#[path="worker.rs"] pub mod worker;"#, true),
+            (
+                r#"#[cfg_attr(any(), path="decoy.rs")] pub mod worker;"#,
+                true,
+            ),
+            (r#"#[path="decoy.rs"] pub mod worker;"#, false),
+            (
+                r#"#[cfg_attr(feature="alternate", path="decoy.rs")] pub mod worker;"#,
+                false,
+            ),
+            (
+                r#"#[cfg(feature="a")] mod worker; #[cfg(not(feature="a"))] #[path="decoy.rs"] mod worker;"#,
+                false,
+            ),
+            ("#![cfg(test)]\npub mod worker;", false),
+            ("#![cfg(not(all()))]\npub mod worker;", false),
+            ("#[cfg_attr(all(), cfg(test))] pub mod worker;", false),
+            ("#[cfg_attr(all(), cfg(any()))] pub mod worker;", false),
+            ("#[cfg(not(all()))] pub mod worker;", false),
+            ("", false),
+        ] {
+            std::fs::write(src.join("active.rs"), root_source)?;
+            assert_eq!(
+                check_production(&root, anchor).is_ok(),
+                accepted,
+                "{root_source}"
+            );
+        }
+        std::fs::write(src.join("active.rs"), "mod worker;")?;
+        for source in [
+            "#[cfg(not(all()))] struct Target; impl Target { fn run() {} }",
+            "struct Target; #[cfg_attr(all(), cfg(test))] impl Target { fn run() {} }",
+            "struct Target; impl Target { #[cfg(any())] fn run() {} }",
+        ] {
+            std::fs::write(src.join("worker.rs"), source)?;
+            assert!(check_production(&root, anchor).is_err(), "{source}");
+        }
+        Ok(())
     }
 }

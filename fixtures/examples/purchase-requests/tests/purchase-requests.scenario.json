@@ -28,7 +28,6 @@
         "ids": { "request": "MAT-MR-2026-00005", "supplier": "SUP-0002" },
         "input": {
           "label": "Mismatched currency request",
-          "request_id": "MAT-MR-2026-00005",
           "amount": "3500.00",
           "currency": "USD"
         }
@@ -44,7 +43,6 @@
         "ids": { "request": "MAT-MR-2026-00003", "supplier": "SUP-0002" },
         "input": {
           "label": "Nile paper stock",
-          "request_id": "MAT-MR-2026-00003",
           "amount": "3500.00",
           "currency": "EGP"
         }
@@ -58,6 +56,14 @@
       "actor": { "userId": "guest@example.test", "roles": ["viewer"] },
       "input": { "ids": { "request": "MAT-MR-2026-00003" }, "input": {} },
       "expect": { "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_submit",
+      "idempotencyKey": "other-member-denied",
+      "actor": { "userId": "colleague@example.test", "roles": ["member"] },
+      "input": { "ids": { "request": "MAT-MR-2026-00003" }, "input": {} },
+      "expect": { "refusalCode": "purchasing.not_requester" }
     },
     {
       "op": "action",

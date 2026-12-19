@@ -179,16 +179,7 @@ impl Router {
         }
         let (parts, body) = request.into_parts();
         let has_body = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
-        let reserve_bytes = if has_body {
-            parts
-                .headers
-                .get(http::header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse::<usize>().ok())
-                .map_or(limit, |declared| declared.min(limit).max(1))
-        } else {
-            1
-        };
+        let reserve_bytes = ingress_reservation(has_body, &parts.headers, limit);
         let Some(_ingress_permit) = global_ingress_budget().try_acquire(reserve_bytes) else {
             return json_refusal(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -252,6 +243,17 @@ impl Router {
         *response.headers_mut() = out;
         response
     }
+}
+
+fn ingress_reservation(has_body: bool, headers: &HeaderMap, limit: usize) -> usize {
+    if !has_body {
+        return 1;
+    }
+    headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        .map_or(limit, |declared| declared.min(limit).max(1))
 }
 
 fn resolve_actor_dispatch(

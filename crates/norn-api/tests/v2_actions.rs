@@ -584,3 +584,57 @@ fn malformed_receipt_key_refuses_startup_before_pack_install()
     );
     Ok(())
 }
+
+#[cfg(feature = "native")]
+#[test]
+fn large_startup_definition_upgrade_reopens_after_restart() -> Result<(), Box<dyn std::error::Error>>
+{
+    use norn_api::local_cell::{DEFAULT_LOCAL_CLOCK_MS, LocalCell, LocalCellPacks};
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("cell.db");
+    let small = [serde_json::value::to_raw_value(&serde_json::json!({
+        "irVersion":"0.1","artifactId":"demo.Note.entity","kind":"entity","namespace":"demo",
+        "name":"Note","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},
+        "dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"note.ts"},
+        "payload":{"entityVersion":"2.0","objectType":{"name":"demo.Note","properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}
+    }))?];
+    let large = [serde_json::value::to_raw_value(&serde_json::json!({
+        "irVersion":"0.1","artifactId":"demo.Note.entity","kind":"entity","namespace":"demo",
+        "name":"Note","version":"1.0.1","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},
+        "dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"x".repeat(4_200_000)},
+        "payload":{"entityVersion":"2.0","objectType":{"name":"demo.Note","properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}
+    }))?];
+    let open = |app_artifacts: &[Box<serde_json::value::RawValue>]| {
+        LocalCell::open_wal_file(
+            &path,
+            demo_scope(),
+            DEFAULT_LOCAL_CLOCK_MS,
+            &LocalCellPacks {
+                app_artifacts,
+                ..LocalCellPacks::default()
+            },
+        )
+    };
+
+    let first = open(&small).map_err(refused)?;
+    let first_version = first
+        .active_definitions_version()
+        .map_err(refused)?
+        .ok_or("no active definitions")?;
+    drop(first);
+
+    let upgraded = open(&large).map_err(refused)?;
+    assert_eq!(
+        upgraded.active_definitions_version().map_err(refused)?,
+        first_version.checked_add(1)
+    );
+    drop(upgraded);
+
+    let reopened = open(&large).map_err(refused)?;
+    assert_eq!(
+        reopened.active_definitions_version().map_err(refused)?,
+        first_version.checked_add(1)
+    );
+    Ok(())
+}

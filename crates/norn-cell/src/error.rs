@@ -151,9 +151,8 @@ mod tests {
         connection.execute_batch(
             "CREATE TABLE keyed (value TEXT UNIQUE); INSERT INTO keyed VALUES ('secret')",
         )?;
-        let unique = match connection.execute("INSERT INTO keyed VALUES ('secret')", []) {
-            Err(error) => error,
-            Ok(_) => return Err(rusqlite::Error::InvalidQuery),
+        let Err(unique) = connection.execute("INSERT INTO keyed VALUES ('secret')", []) else {
+            return Err(rusqlite::Error::InvalidQuery);
         };
         assert!(matches!(
             CellError::from(unique).unique_key_conflict(),
@@ -161,9 +160,8 @@ mod tests {
         ));
 
         connection.execute_batch("CREATE TABLE checked (value INTEGER CHECK (value > 0))")?;
-        let constraint = match connection.execute("INSERT INTO checked VALUES (0)", []) {
-            Err(error) => error,
-            Ok(_) => return Err(rusqlite::Error::InvalidQuery),
+        let Err(constraint) = connection.execute("INSERT INTO checked VALUES (0)", []) else {
+            return Err(rusqlite::Error::InvalidQuery);
         };
         assert!(matches!(
             CellError::from(constraint).unique_key_conflict(),

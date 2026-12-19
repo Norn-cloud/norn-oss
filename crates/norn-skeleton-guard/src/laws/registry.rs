@@ -34,7 +34,7 @@ pub(super) const LAWS: &[Law] = &[
     Law {
         id: "atomic-commit",
         statement: "HostStore commits all effects atomically, and each eligible input commits at most once.",
-        production_symbol: "norn_cell::HostStore::commit_guarded_inner",
+        production_symbol: "norn_cell::store::HostStore::commit_guarded_inner",
         production_path: "crates/norn-cell/src/store.rs",
         production_owner: Some("HostStore"),
         enforced_by: &[
@@ -108,7 +108,7 @@ pub(super) const LAWS: &[Law] = &[
     Law {
         id: "trustworthy-reopen",
         statement: "A reopened cell serves only projections that match its verified immutable history.",
-        production_symbol: "norn_cell::HostStore::open",
+        production_symbol: "norn_cell::store::HostStore::open",
         production_path: "crates/norn-cell/src/store.rs",
         production_owner: Some("HostStore"),
         enforced_by: &[
@@ -126,7 +126,7 @@ pub(super) const LAWS: &[Law] = &[
     Law {
         id: "evaluation-agreement",
         statement: "The checker and runtime interpreter agree on the result of a lowered expression, including when evaluation refuses.",
-        production_symbol: "norn_checker_wasm::evaluate_core_program_json",
+        production_symbol: "norn_checker_wasm::core_program::evaluate_core_program_json",
         production_path: "crates/norn-checker-wasm/src/core_program.rs",
         production_owner: None,
         enforced_by: &[Evidence {

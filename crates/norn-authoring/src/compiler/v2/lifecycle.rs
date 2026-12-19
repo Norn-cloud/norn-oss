@@ -190,19 +190,12 @@ fn derive(
             else {
                 continue;
             };
-            let from = if lifecycle.endings.is_empty() {
-                action
-                    .preconditions
-                    .iter()
-                    .find_map(|guard| required_states(&guard.rule.program, &write.binding))
-            } else {
-                admitted_from_states(
-                    &action.preconditions,
-                    &write.binding,
-                    &lifecycle.states,
-                    &to,
-                )
-            }
+            let from = admitted_from_states(
+                &action.preconditions,
+                &write.binding,
+                &lifecycle.states,
+                &to,
+            )
             .unwrap_or_else(|| {
                 lifecycle
                     .states
@@ -329,31 +322,6 @@ fn enum_constant(op: Option<&Op>) -> Option<String> {
     }
 }
 
-fn required_states(core: &CoreProgram, binding: &str) -> Option<Vec<String>> {
-    let ops: BTreeMap<_, _> = core.body.lets.iter().map(|b| (b.id, &b.op)).collect();
-    let is_status = |op: &Op| {
-        matches!(op, Op::Read { path }
-            if path.alias == binding && path.hops.is_empty() && path.property.0 == STATUS)
-    };
-    let Op::Bin {
-        fun: BinOp::Ne,
-        lhs,
-        rhs,
-    } = *ops.get(&core.body.result)?
-    else {
-        return None;
-    };
-    let (left, right) = (*ops.get(lhs)?, *ops.get(rhs)?);
-    let value = if is_status(left) {
-        right
-    } else if is_status(right) {
-        left
-    } else {
-        return None;
-    };
-    Some(vec![enum_constant(Some(value))?])
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StatusVal<'a> {
     Enum(&'a str),
@@ -413,13 +381,13 @@ fn eval_status_expr<'a>(
     ctx: &StatusEvalCtx<'a, '_>,
     id: ValueId,
     depth: usize,
-    memo: &mut BTreeMap<ValueId, StatusVal<'a>>,
+    memo: &mut BTreeMap<ValueId, Option<StatusVal<'a>>>,
 ) -> Option<StatusVal<'a>> {
     if depth > MAX_EVAL_DEPTH {
         return None;
     }
     if let Some(&cached) = memo.get(&id) {
-        return Some(cached);
+        return cached;
     }
     let next_depth = depth.saturating_add(1);
     let entry = ctx.lets.get(&id).copied()?;
@@ -438,14 +406,22 @@ fn eval_status_expr<'a>(
         Op::Un {
             fun: UnOp::Not,
             arg,
-        } => match eval_status_expr(ctx, *arg, next_depth, memo)? {
-            StatusVal::Bool(value) => Some(StatusVal::Bool(!value)),
-            StatusVal::Enum(_) => None,
+        } => match eval_status_expr(ctx, *arg, next_depth, memo) {
+            Some(StatusVal::Bool(value)) => Some(StatusVal::Bool(!value)),
+            Some(StatusVal::Enum(_)) | None => None,
         },
         Op::Bin { fun, lhs, rhs } => {
-            let left = eval_status_expr(ctx, *lhs, next_depth, memo)?;
-            let right = eval_status_expr(ctx, *rhs, next_depth, memo)?;
-            eval_status_bin(*fun, left, right)
+            let left = eval_status_expr(ctx, *lhs, next_depth, memo);
+            let right = eval_status_expr(ctx, *rhs, next_depth, memo);
+            match (left, right) {
+                (Some(a), Some(b)) => eval_status_bin(*fun, a, b),
+                (Some(StatusVal::Bool(known)), None) | (None, Some(StatusVal::Bool(known)))
+                    if matches!((*fun, known), (BinOp::Or, true) | (BinOp::And, false)) =>
+                {
+                    Some(StatusVal::Bool(known))
+                }
+                _ => None,
+            }
         }
         Op::Read { .. }
         | Op::Const {
@@ -486,9 +462,9 @@ fn eval_status_expr<'a>(
         | Op::Declassify { .. }
         | Op::Endorse { .. }
         | Op::ReadSetting { .. } => None,
-    }?;
+    };
     memo.insert(id, val);
-    Some(val)
+    val
 }
 
 fn guard_admitted_states(
@@ -496,7 +472,13 @@ fn guard_admitted_states(
     binding: &str,
     states: &[String],
 ) -> Option<BTreeSet<String>> {
-    if !core.tables.is_empty() || core.body.lets.len() > MAX_GUARD_LETS {
+    if !core.tables.is_empty()
+        || core.body.lets.len() > MAX_GUARD_LETS
+        || !core.body.lets.iter().any(|entry| {
+            matches!(&entry.op, Op::Read { path }
+                if path.alias == binding && path.hops.is_empty() && path.property.0 == STATUS)
+        })
+    {
         return None;
     }
     let lets: BTreeMap<ValueId, &Let> = core
@@ -513,15 +495,11 @@ fn guard_admitted_states(
             state: state.as_str(),
         };
         let mut memo = BTreeMap::new();
-        let StatusVal::Bool(refused) = eval_status_expr(&ctx, core.body.result, 0, &mut memo)?
-        else {
-            return None;
-        };
-        if !refused {
+        if eval_status_expr(&ctx, core.body.result, 0, &mut memo) != Some(StatusVal::Bool(true)) {
             admitted.insert(state.clone());
         }
     }
-    Some(admitted)
+    (admitted.len() < states.len()).then_some(admitted)
 }
 
 fn admitted_from_states(

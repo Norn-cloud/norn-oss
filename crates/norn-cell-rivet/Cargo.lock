@@ -2153,6 +2153,7 @@ dependencies = [
  "rivetkit",
  "serde",
  "serde_json",
+ "sqlite-embedded",
  "tokio",
  "tokio-util",
  "tracing",

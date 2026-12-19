@@ -586,6 +586,32 @@ impl Refusal {
     }
 }
 
+fn refusal_reason_schema() -> utoipa::openapi::schema::Schema {
+    utoipa::openapi::schema::Schema::AnyOf(
+        utoipa::openapi::schema::AnyOfBuilder::new()
+            .item(utoipa::openapi::Ref::from_schema_name(
+                "NornIrRefusalReason",
+            ))
+            .item(
+                utoipa::openapi::schema::ObjectBuilder::new()
+                    .schema_type(utoipa::openapi::schema::Type::Null),
+            )
+            .build(),
+    )
+}
+
+#[must_use]
+pub fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut line = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        line.push_str(": ");
+        line.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Refusal, RefusalCategory, codes};
@@ -613,30 +639,4 @@ mod tests {
         assert_eq!(refusal.status, StatusCode::INTERNAL_SERVER_ERROR.as_u16());
         assert_eq!(refusal.code, codes::HOST_ERROR);
     }
-}
-
-fn refusal_reason_schema() -> utoipa::openapi::schema::Schema {
-    utoipa::openapi::schema::Schema::AnyOf(
-        utoipa::openapi::schema::AnyOfBuilder::new()
-            .item(utoipa::openapi::Ref::from_schema_name(
-                "NornIrRefusalReason",
-            ))
-            .item(
-                utoipa::openapi::schema::ObjectBuilder::new()
-                    .schema_type(utoipa::openapi::schema::Type::Null),
-            )
-            .build(),
-    )
-}
-
-#[must_use]
-pub fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
-    let mut line = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        line.push_str(": ");
-        line.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    line
 }

@@ -53,6 +53,9 @@ fn statement_module_specifier(stmt: P<Node>) -> Option<P<Node>> {
 }
 
 fn call_module_specifier(node: P<Node>) -> Option<P<Node>> {
+    if node.kind() == Kind::ExternalModuleReference {
+        return Some(node.as_external_module_reference().expression());
+    }
     if node.kind() != Kind::CallExpression {
         return None;
     }
@@ -105,9 +108,8 @@ pub fn is_ui_dependency(specifier: &str) -> bool {
             "core" | "platform-browser" | "elements" | "router"
         ) | ("@builder.io", "qwik")
             | ("@stencil", "core")
-            | ("@remix-run", "react")
+            | ("@remix-run" | "@lit", "react")
             | ("@solidjs", "router" | "start")
-            | ("@lit", "react")
             | (
                 "@vue",
                 "runtime-core" | "runtime-dom" | "compiler-sfc" | "server-renderer"
@@ -361,6 +363,8 @@ mod tests {
     fn project_ui_imports_are_syntax_not_text() {
         for (input, expected) in [
             ("import type { Component } from 'react'", Some("react")),
+            ("import React = require('react')", Some("react")),
+            ("import Storage = require('./storage')", None),
             ("export { createApp } from 'vue'", Some("vue")),
             (
                 "const app = require('@angular/core')",

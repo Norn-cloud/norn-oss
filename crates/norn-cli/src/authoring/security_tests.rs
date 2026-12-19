@@ -42,6 +42,11 @@ fn project_layout_is_checked_before_source_and_artifact_admission() {
         let artifacts = ws.write("build/out.json", "[]")?;
         ws.write("node_modules/example/index.jsx", "export const A = <div />")?;
         ws.write(".norn/staging/old/index.html", "old")?;
+        ws.write(
+            "target/CACHEDIR.TAG",
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        )?;
+        ws.write("target/doc/index.html", "generated")?;
         ws.write("tools/check.ts", "const note = \"import 'react'\"")?;
         args.artifact_input.foundation.foundation = true;
         let accepted = run(&args);
@@ -55,6 +60,7 @@ fn project_layout_is_checked_before_source_and_artifact_admission() {
             r#"{"dependencies":{"renderer":"npm:react@18"}}"#,
         )?;
         ws.write("app/.github/workflows/test.yml", "name: app")?;
+        ws.write("tools/target/ui.ts", "import React = require('react')")?;
         for mode in 0..3 {
             args.source_input.source = (mode == 1).then(|| entry.clone());
             args.artifact_input.artifacts = (mode == 2).then(|| artifacts.clone());
@@ -63,6 +69,7 @@ fn project_layout_is_checked_before_source_and_artifact_admission() {
             for expected in [
                 ".hidden/ui.ts",
                 "web/package.json",
+                "tools/target/ui.ts",
                 "NORN-PROJECT-UI",
                 "NORN-PROJECT-CI",
             ] {

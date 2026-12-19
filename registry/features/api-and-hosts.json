@@ -81,12 +81,12 @@
         "artifact-governance-checker-receipt-lean"
       ],
       "probe": {
-        "drive": "Use `norn dev` or a hosted cell to exercise the implemented provision, plan/apply, install, admit, retire, and `/v1/definitions` catalog routes. The OpenAPI document also declares `GET /v1/definitions:list`; inspect `CellRuntime::dispatch_v1` before relying on it, because the current dispatcher does not handle that path.",
-        "observableEndState": "Provisioning and governed plan/apply use the host handlers and CAS on `expectedVersion`; the current `CellRuntime` dispatcher serves `/v1/definitions` but does not serve the OpenAPI-declared `/v1/definitions:list` catalog path. This grouped feature remains partial until the list operation is routed and exercised against a real host.",
+        "drive": "On an authorized disposable cell running `norn serve`, read `GET /v1/definitions`, plan a typed change, apply it at the observed version, then check the next version and stale retry. Test provisioning separately on a provisionable host.",
+        "observableEndState": "The catalog reflects the applied definitions and a stale expectedVersion is refused. The local runtime exposes the catalog and governed plan and apply, but its dispatcher lacks the separate list, install and retire operations.",
         "gotchas": [
           "Applying against a stale `expectedVersion` or as a non-admin/non-owner principal must fail closed.",
           "Use a provisioned hosted cell or durable self-hosted `norn serve` when validating hosted plan/apply behavior; `norn dev` is an ephemeral source-backed development cell.",
-          "The OpenAPI document declares `GET /v1/definitions:list`, but `CellRuntime::dispatch_v1` currently has no handler for it; do not cite Studio mocks as evidence of real-host support.",
+          "The OpenAPI list, install and retire operations have no handlers in `CellRuntime::dispatch_v1`. Record a missing route as a capability gap.",
           "Rivet Git hosting is separately opt-in: unset `NORN_GIT_HOSTING_ENABLED` defaults to false and disables repository actor registration and `/git/*` routes; enabling it requires `true` plus the documented HTTPS, persistent lake, and JWT prerequisites."
         ]
       }

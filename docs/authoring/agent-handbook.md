@@ -5,10 +5,18 @@
 Start with the installed CLI and the nearest `norn.json`. Set `scope.orgId`, `scope.environmentId` and the relative `sources` directories. Choose the appropriate `foundation`, `basePacks` and `strictAnchoring` settings. Reuse an [editable pack](../../packs/README.md) before introducing a second definition of the same concept.
 
 - Run `norn check` to assemble the project. Older versions require `norn check --source .` at its root and explicit source directories for installed packs. Use `norn check --source <path> --org <org> --env <env> --foundation` for a standalone source.
-- Explicit files and artifact bundles still select only those definitions. Project layout checks also examine siblings, including hidden directories. `NORN-PROJECT-UI` identifies recognized independent frontends, JSX and framework imports or dependencies. `NORN-PROJECT-CI` identifies downstream workflow files. Findings include project-relative paths. The checker skips Git internals, installed dependencies and local Norn state. It refuses symbolic links and limits traversal and parsing.
+- Explicit files and artifact bundles still select only those definitions. Project layout checks also examine siblings, including hidden directories. `NORN-PROJECT-UI` identifies recognized independent frontends, JSX and framework imports or dependencies. `NORN-PROJECT-CI` identifies downstream workflow files. Findings include project-relative paths. The checker skips Git internals, installed dependencies, local Norn state and Cargo target directories bearing a cache signature. It refuses symbolic links and limits traversal and parsing.
 - This is a structural check of local files. Dynamic code can evade static detection. A remote cell that sees only compiled artifacts cannot attest to the repository layout. The host still enforces admission, scope and permissions.
 - Generate a client when needed with `norn compile . --client-out generated/norn.ts`. Check behavior with `norn test --source . <scenario-file-or-directory>`. For a live change, use the authorized cell plan, expected revision, signed readback and replay. A passing scenario covers only the cases it runs.
 - The app uses shared UI and authenticated bindings to read installed definitions and invoke actions. Change the installed definitions when the renderer already supports the interaction. If a capability is missing, isolate the shared runtime change and continue checking the model independently. No per-app frontend, login, build or CI is required.
+
+## Install into an existing cell
+
+Use an authorized plan and apply against the same revision. A definition change can carry up to 8 MiB including the request envelope on a host and CLI with this support. Older versions can refuse at 1 MiB. Initial provisioning stays at 1 MiB. Action limits are independent. If the change is larger, select a smaller dependency-complete app or prepare separately admissible revisions. Do not truncate definitions.
+
+A durable cell retains its original foundation on restart. Passing a different `--base` does not replace it. Confirm the foundation is present before installing a dependent app. If a legacy cell lacks it, preserve the ledger and stop for an authorized migration. Never put trusted definitions in a tenant change or remove diagnostics to force an installation.
+
+A refused artifact set can block strict anchoring analysis. Resolve the original admission findings and check the whole project again. The absence of a completed anchoring report cannot establish that the graph is anchored.
 
 ## Relationship checks
 
