@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tsrs_ast::{
     ExternalModuleIndicatorOptions, Kind, Node, NodeFlags, SourceFile, SourceFileParseOptions,
@@ -140,224 +140,74 @@ fn ui_package(specifier: &str) -> bool {
     )
 }
 
-fn is_jsx_virtual_name(effective_name: &str) -> bool {
-    matches!(effective_name, "/input.tsx" | "/input.jsx")
+#[derive(Default)]
+struct AngleSyntax {
+    openings: BTreeMap<u32, u32>,
+    closings: BTreeSet<u32>,
+    recovered: bool,
 }
 
-fn is_valid_jsx_node(source_file: P<SourceFile>, node: P<Node>) -> bool {
-    if node.flags().intersects(NodeFlags::ThisNodeHasError)
-        || has_parse_error_in_span(source_file, node_start(source_file, node), node_end(node))
-    {
-        return false;
+impl AngleSyntax {
+    fn record(&mut self, file: P<SourceFile>, node: P<Node>) {
+        match node.kind() {
+            Kind::TypeAssertionExpression => {
+                self.openings.insert(node_start(file, node), u32::MAX);
+            }
+            Kind::ArrowFunction if node.as_arrow_function().type_parameters().is_some() => {
+                self.openings.insert(node_start(file, node), node_end(node));
+            }
+            Kind::RegularExpressionLiteral => {
+                if let Some(offset) = node_start(file, node).checked_sub(1)
+                    && let Ok(index) = usize::try_from(offset)
+                    && file.get().text().as_bytes().get(index) == Some(&b'<')
+                {
+                    self.closings.insert(offset);
+                }
+            }
+            _ => {}
+        }
     }
-    if node.kind() == Kind::JsxElement {
-        let element = node.as_jsx_element();
-        let opening = element.opening_element;
-        let closing = element.closing_element;
-        let opening_tag = opening.as_jsx_opening_element().tag_name;
-        let closing_tag = closing.as_jsx_closing_element().tag_name();
-        return !opening.flags().intersects(NodeFlags::ThisNodeHasError)
-            && !closing.flags().intersects(NodeFlags::ThisNodeHasError)
-            && !node_text_static(source_file, opening_tag).is_empty()
-            && tag_names_are_equivalent(opening_tag, closing_tag);
-    }
-    if node.kind() == Kind::JsxSelfClosingElement {
-        let tag = node.as_jsx_self_closing_element().tag_name;
-        return !tag.flags().intersects(NodeFlags::ThisNodeHasError)
-            && !node_text_static(source_file, tag).is_empty();
-    }
-    if node.kind() == Kind::JsxFragment {
-        let fragment = node.as_jsx_fragment();
-        return !fragment
-            .opening_fragment
-            .flags()
-            .intersects(NodeFlags::ThisNodeHasError)
-            && !fragment
-                .closing_fragment
-                .flags()
-                .intersects(NodeFlags::ThisNodeHasError);
-    }
-    false
-}
 
-fn normalize_jsx_tag_name(raw: &str) -> Option<String> {
-    let mut normalized = String::new();
-    for segment in raw.split('.') {
-        let part = segment.trim();
-        let first = part.chars().next()?;
-        if !(first == '_' || first == '$' || first.is_alphabetic()) {
-            return None;
+    fn paired(&self, file: P<SourceFile>, node: P<Node>) -> bool {
+        if self.recovered {
+            return true;
         }
-        if !part
-            .chars()
-            .all(|ch| ch == '_' || ch == '$' || ch == '-' || ch.is_alphanumeric())
-        {
-            return None;
-        }
-        if !normalized.is_empty() {
-            normalized.push('.');
-        }
-        normalized.push_str(part);
-    }
-    (!normalized.is_empty()).then_some(normalized)
-}
-
-fn opening_tag_candidate(source_file: P<SourceFile>, node: P<Node>) -> Option<(u32, u32, String)> {
-    if node.kind() == Kind::TypeAssertionExpression {
-        let ty = node.as_type_assertion().type_();
-        let tag_node = if ty.kind() == Kind::TypeReference {
-            ty.as_type_reference_node().type_name()
-        } else {
-            ty
+        let Some(end) = self.openings.get(&node_start(file, node)) else {
+            return false;
         };
-        let tag = normalize_jsx_tag_name(node_text_static(source_file, tag_node))?;
-        return Some((node_start(source_file, node), u32::MAX, tag));
-    }
-    if node.kind() == Kind::ArrowFunction {
-        let arrow = node.as_arrow_function();
-        if arrow.modifiers().is_some() {
-            return None;
-        }
-        let type_params = arrow.type_parameters()?;
-        if type_params.has_trailing_comma() {
-            return None;
-        }
-        let &[param] = type_params.nodes() else {
-            return None;
-        };
-        let decl = param.as_type_parameter_declaration();
-        if decl.modifiers().is_some()
-            || decl.constraint().is_some()
-            || decl.default_type().is_some()
-        {
-            return None;
-        }
-        let tag = normalize_jsx_tag_name(node_text_static(source_file, decl.name()))?;
-        return Some((node_start(source_file, node), node_end(node), tag));
-    }
-    None
-}
-
-fn leftmost_regex_at(
-    source_file: P<SourceFile>,
-    mut node: P<Node>,
-    expected_start: u32,
-) -> Option<P<Node>> {
-    loop {
-        if node_start(source_file, node) != expected_start {
-            return None;
-        }
-        if node.kind() == Kind::RegularExpressionLiteral {
-            return Some(node);
-        }
-        let mut first_child = None;
-        node.for_each_child(&mut |child| {
-            first_child = Some(child);
-            true
-        });
-        node = first_child?;
+        let close = node_start(file, node.as_jsx_element().closing_element);
+        close < *end && self.closings.contains(&close)
     }
 }
 
-fn closing_tag_from_regex(raw: &str, regex_start: u32) -> Option<(u32, String)> {
-    let body = raw.strip_prefix('/')?;
-    let gt_offset = body.find('>')?;
-    let tag_raw = body.get(..gt_offset)?;
-    let tag = normalize_jsx_tag_name(tag_raw)?;
-    let close_len = u32::try_from(gt_offset).ok()?.checked_add(2)?;
-    let close_end = regex_start.checked_add(close_len)?;
-    Some((close_end, tag))
-}
-
-fn closing_tag_candidate(source_file: P<SourceFile>, node: P<Node>) -> Option<(u32, u32, String)> {
-    if node.kind() != Kind::BinaryExpression {
-        return None;
-    }
-    let binary = node.as_binary_expression();
-    let operator = binary.operator_token();
-    if operator.kind() != Kind::LessThanToken {
-        return None;
-    }
-    let lt_start = node_start(source_file, operator);
-    let op_end = node_end(operator);
-    let regex = leftmost_regex_at(source_file, binary.right(), op_end)?;
-    let (close_end, tag) = closing_tag_from_regex(node_text_static(source_file, regex), op_end)?;
-    Some((lt_start, close_end, tag))
-}
-
-fn snippet_is_valid_jsx_element(
-    snippet: &str,
-    remaining: &mut usize,
-) -> Result<bool, &'static str> {
-    let region = Region::new_scratch(64_usize.saturating_mul(1_024));
-    let _scope = region.enter();
-    let opts = SourceFileParseOptions {
-        file_name: "/input.tsx".to_owned(),
-        path: tspath::to_path("/input.tsx", "/", true),
-        external_module_indicator_options: ExternalModuleIndicatorOptions::default(),
-    };
-    let script_kind = ensure_script_kind_from_file_name("/input.tsx");
-    let source_file = parse_source_file_owned(opts, snippet.to_owned(), script_kind);
-    if !source_file.diagnostics().is_empty() {
-        return Ok(false);
-    }
-    let &[stmt] = source_file.statements.nodes() else {
-        return Ok(false);
-    };
-    if stmt.kind() != Kind::ExpressionStatement {
-        return Ok(false);
-    }
-    *remaining = remaining
-        .checked_sub(1)
-        .ok_or("project source exceeds the UI scan node limit")?;
-    let expr = stmt.as_expression_statement().expression();
-    Ok(expr.kind() == Kind::JsxElement && is_valid_jsx_node(source_file, expr))
-}
-
-fn has_ambiguous_jsx_element(
-    source: &str,
-    openings: &mut BTreeMap<String, Vec<(u32, u32)>>,
-    closings: &mut [(u32, u32, String)],
-    remaining: &mut usize,
-) -> Result<bool, &'static str> {
-    if openings.is_empty() || closings.is_empty() {
-        return Ok(false);
-    }
-    for starts in openings.values_mut() {
-        starts.sort_unstable_by_key(|&(start, _)| start);
-    }
-    closings.sort_unstable_by_key(|&(lt_start, _, _)| lt_start);
-    let closings: &[_] = closings;
-    let mut remaining_bytes = MAX_PROJECT_UI_SCAN_BYTES;
-    for (lt_start, close_end, tag) in closings {
-        let Some(starts) = openings.get(tag) else {
-            continue;
-        };
-        let before = starts.partition_point(|&(start, _)| start < *lt_start);
-        let Some(&(open_start, _)) = starts.get(..before).and_then(|prefix| {
-            prefix
-                .iter()
-                .rev()
-                .find(|&&(_, scope_end)| *lt_start < scope_end)
-        }) else {
-            continue;
-        };
-        let (Ok(start_idx), Ok(end_idx)) =
-            (usize::try_from(open_start), usize::try_from(*close_end))
-        else {
-            continue;
-        };
-        let Some(snippet) = source.get(start_idx..end_idx) else {
-            continue;
-        };
-        remaining_bytes = remaining_bytes
-            .checked_sub(snippet.len())
-            .ok_or("project source exceeds the UI scan byte limit")?;
-        if snippet_is_valid_jsx_element(snippet, remaining)? {
-            return Ok(true);
+fn complete_jsx(file: P<SourceFile>, node: P<Node>, hints: Option<&AngleSyntax>) -> bool {
+    match node.kind() {
+        Kind::JsxElement => {
+            if hints.is_some_and(|syntax| !syntax.paired(file, node)) {
+                return false;
+            }
+            let element = node.as_jsx_element();
+            let open = element.opening_element;
+            let close = element.closing_element;
+            let tag = open.as_jsx_opening_element().tag_name;
+            let end_tag = close.as_jsx_closing_element().tag_name();
+            !open.flags().intersects(NodeFlags::ThisNodeHasError)
+                && !close.flags().intersects(NodeFlags::ThisNodeHasError)
+                && !node_text_static(file, tag).is_empty()
+                && node_text_static(file, close).ends_with('>')
+                && tag_names_are_equivalent(tag, end_tag)
         }
+        Kind::JsxSelfClosingElement => {
+            hints.is_none_or(|syntax| syntax.recovered)
+                && node_text_static(file, node).ends_with("/>")
+                && !node_text_static(file, node.as_jsx_self_closing_element().tag_name).is_empty()
+        }
+        Kind::JsxFragment => {
+            hints.is_none_or(|syntax| syntax.recovered)
+                && !node_text_static(file, node.as_jsx_fragment().closing_fragment).is_empty()
+        }
+        _ => false,
     }
-    Ok(false)
 }
 
 pub fn project_ui_dependency(
@@ -367,15 +217,17 @@ pub fn project_ui_dependency(
     if source.len() > MAX_PROJECT_UI_SCAN_BYTES {
         return Err("project source exceeds the UI scan byte limit");
     }
-    let syntax = synthetic_virtual_file_name(file_name);
-    let (dependency, ambiguous) = scan_ui_syntax(source, syntax)?;
-    if dependency.is_none() && ambiguous {
-        let alternative = if is_jsx_virtual_name(syntax) {
-            "/input.ts"
-        } else {
-            "/input.tsx"
-        };
-        return scan_ui_syntax(source, alternative).map(|(found, _)| found);
+    let syntax = match synthetic_virtual_file_name(file_name) {
+        "/input.tsx" | "/input.jsx" => "/input.ts",
+        other => other,
+    };
+    let mut remaining = MAX_PROJECT_UI_SCAN_NODES;
+    let (dependency, angles) = scan_ui_syntax(source, syntax, None, &mut remaining)?;
+    if dependency.is_none()
+        && (angles.recovered || (!angles.openings.is_empty() && !angles.closings.is_empty()))
+    {
+        return scan_ui_syntax(source, "/input.tsx", Some(&angles), &mut remaining)
+            .map(|(found, _)| found);
     }
     Ok(dependency)
 }
@@ -383,62 +235,47 @@ pub fn project_ui_dependency(
 fn scan_ui_syntax(
     source: &str,
     effective_name: &str,
-) -> Result<(Option<String>, bool), &'static str> {
-    let is_jsx = is_jsx_virtual_name(effective_name);
-    let mut openings: BTreeMap<String, Vec<(u32, u32)>> = BTreeMap::new();
-    let mut closings = Vec::new();
-    let mut remaining = MAX_PROJECT_UI_SCAN_NODES;
-    let has_diagnostics = {
-        let region = Region::new_scratch(64_usize.saturating_mul(1_024));
-        let _scope = region.enter();
-        let opts = SourceFileParseOptions {
-            file_name: effective_name.to_owned(),
-            path: tspath::to_path(effective_name, "/", true),
-            external_module_indicator_options: ExternalModuleIndicatorOptions::default(),
-        };
-        let script_kind = ensure_script_kind_from_file_name(effective_name);
-        let source_file = parse_source_file_owned(opts, source.to_owned(), script_kind);
-        let mut pending = source_file.statements.nodes().to_vec();
-        while let Some(node) = pending.pop() {
-            remaining = remaining
-                .checked_sub(1)
-                .ok_or("project source exceeds the UI scan node limit")?;
-            if matches!(
-                node.kind(),
-                Kind::JsxElement | Kind::JsxSelfClosingElement | Kind::JsxFragment
-            ) && is_valid_jsx_node(source_file, node)
-            {
-                return Ok((Some(JSX_UI_MARKER.to_owned()), false));
-            }
-            if let Some(specifier) =
-                statement_module_specifier(node).or_else(|| call_module_specifier(node))
-                && crate::compiler::types::is_string_literal_like(specifier)
-                && is_ui_dependency(specifier.text())
-            {
-                return Ok((Some(specifier.text().to_owned()), false));
-            }
-            if !is_jsx {
-                if let Some((start, scope_end, tag)) = opening_tag_candidate(source_file, node) {
-                    openings.entry(tag).or_default().push((start, scope_end));
-                }
-                if let Some(closing) = closing_tag_candidate(source_file, node) {
-                    closings.push(closing);
-                }
-            }
-            node.for_each_child(&mut |child| {
-                pending.push(child);
-                false
-            });
-        }
-        !source_file.diagnostics().is_empty()
+    hints: Option<&AngleSyntax>,
+    remaining: &mut usize,
+) -> Result<(Option<String>, AngleSyntax), &'static str> {
+    let region = Region::new_scratch(64_usize.saturating_mul(1_024));
+    let _scope = region.enter();
+    let opts = SourceFileParseOptions {
+        file_name: effective_name.to_owned(),
+        path: tspath::to_path(effective_name, "/", true),
+        external_module_indicator_options: ExternalModuleIndicatorOptions::default(),
     };
-    if !is_jsx
-        && !has_diagnostics
-        && has_ambiguous_jsx_element(source, &mut openings, &mut closings, &mut remaining)?
-    {
-        return Ok((Some(JSX_UI_MARKER.to_owned()), false));
+    let script_kind = ensure_script_kind_from_file_name(effective_name);
+    let file = parse_source_file_owned(opts, source.to_owned(), script_kind);
+    *remaining = remaining
+        .checked_sub(file.node_count.get())
+        .ok_or("project source exceeds the UI scan node limit")?;
+    let mut angles = AngleSyntax {
+        recovered: !file.diagnostics().is_empty(),
+        ..AngleSyntax::default()
+    };
+    let record = hints.is_none() && !angles.recovered && source.contains("</");
+    let mut pending = file.statements.nodes().to_vec();
+    while let Some(node) = pending.pop() {
+        if complete_jsx(file, node, hints) {
+            return Ok((Some(JSX_UI_MARKER.to_owned()), angles));
+        }
+        if let Some(specifier) =
+            statement_module_specifier(node).or_else(|| call_module_specifier(node))
+            && crate::compiler::types::is_string_literal_like(specifier)
+            && is_ui_dependency(specifier.text())
+        {
+            return Ok((Some(specifier.text().to_owned()), angles));
+        }
+        if record {
+            angles.record(file, node);
+        }
+        node.for_each_child(&mut |child| {
+            pending.push(child);
+            false
+        });
     }
-    Ok((None, has_diagnostics))
+    Ok((None, angles))
 }
 
 fn synthetic_virtual_file_name(file_name: &str) -> &'static str {
@@ -708,6 +545,30 @@ mod tests {
     }
 
     #[test]
+    fn project_ui_recovery_charges_both_parses_and_does_not_rescan_ranges() {
+        let source = "const app = <label>Allowed</label>; // explanation";
+        let mut budget = super::MAX_PROJECT_UI_SCAN_NODES;
+        let (found, angles) =
+            super::scan_ui_syntax(source, "/input.ts", None, &mut budget).unwrap();
+        assert_eq!(found, None);
+        let used = super::MAX_PROJECT_UI_SCAN_NODES - budget;
+        assert!(used > 0);
+        let mut tight = used;
+        let _ = super::scan_ui_syntax(source, "/input.ts", None, &mut tight).unwrap();
+        assert_eq!(tight, 0);
+        assert!(super::scan_ui_syntax(source, "/input.tsx", Some(&angles), &mut tight).is_err());
+        let repeated = "const clone = <T>(x: T) => x; const ok = a</T>/g;\n".repeat(256);
+        assert_eq!(project_ui_dependency("a.ts", &repeated), Ok(None));
+        let nested = format!("{repeated}const app = <label><i>Allowed</i></label>; // note");
+        assert_eq!(
+            project_ui_dependency("a.ts", &nested).unwrap().as_deref(),
+            Some(JSX_UI_MARKER)
+        );
+        let too_large = " ".repeat(super::MAX_PROJECT_UI_SCAN_BYTES + 1);
+        assert!(project_ui_dependency("a.ts", &too_large).is_err());
+    }
+
+    #[test]
     fn project_ui_distinguishes_ambiguous_jsx_from_generics_and_assertions() {
         let jsx_cases = [
             "const app = <label>Allowed</label>; // explanation",
@@ -770,6 +631,8 @@ mod tests {
                 "const copy = <T>(x: T): T => x; const entries: Record<string, unknown> = {}",
                 "const copy = <T>(x: T): T => x; const ids = new Map<string, number>()",
                 "const copy = <T>(x: T): T => x; const ok = a < b",
+                "const copy = <T,>(input: T) => input; const labels: Record<string, string> = {}",
+                "const copy = <T,>(input: T) => input; const rendered = '<Widget />'",
             ] {
                 assert_eq!(
                     project_ui_dependency(name, input).unwrap().as_deref(),

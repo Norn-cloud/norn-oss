@@ -193,16 +193,11 @@ impl<'a> Module<'a> {
     }
 
     fn same_component(&self, left: &str, right: &str) -> bool {
-        let Some(components) = self.components else {
-            return true;
-        };
-        if components.is_empty() {
-            return true;
-        }
-        match (components.get(left), components.get(right)) {
-            (Some(a), Some(b)) => a == b,
-            _ => false,
-        }
+        self.components.is_some_and(|components| {
+            components
+                .get(left)
+                .is_some_and(|id| components.get(right) == Some(id))
+        })
     }
 
     fn component_actions(&self, owner: &str) -> Vec<&'a ActionDecl> {

@@ -488,6 +488,74 @@ export const spoof = Norn.refusal(app, { code: "spoof" })"#;
 }
 
 #[test]
+fn forward_link_invariants_and_policy_bytes_ignore_unrelated_project_files() {
+    let (_, shift) = ROSTER_INDEPENDENT
+        .split_once("export const Shift = ")
+        .unwrap();
+    let shift = shift.split("export const ops").next().unwrap();
+    let source = format!(
+        "{}\nexport const Shift = {shift}",
+        ORDERS_READ_COMPOSITION.replace("roster.Shift", "orders.Shift")
+    );
+    let opts = Options::default();
+    let first = ("/orders/order.ts", source.as_str());
+    let other = ("/other/note.ts", OTHER_BASE);
+    let alone = expect_ok(&[first], &opts);
+    let docs = envelopes(&alone, &EnvelopeOptions::default()).unwrap();
+    let standalone = expect_ok(&[other], &opts);
+    let other_docs = envelopes(&standalone, &EnvelopeOptions::default()).unwrap();
+    let rule = &alone.core_programs["orders.order.has_start"];
+    assert!(rule.body.lets.iter().any(
+        |entry| matches!(&entry.op, Op::Read { path } if path.property.0 == "start")
+            && matches!(&entry.ty, CoreType::Option { inner } if **inner == CoreType::Date)
+    ));
+    let broken = source.replace("row.shift.start", "row.shift.missing");
+    let invalid = (first.0, broken.as_str());
+    let expected = expect_err(&[invalid], &opts);
+    assert_eq!(expected.len(), 1);
+    assert_eq!(expected[0].code, "NORN-V2-NAME");
+    for (files, invalid_files) in [
+        ([first, other], [invalid, other]),
+        ([other, first], [other, invalid]),
+    ] {
+        let together = expect_ok(&files, &opts);
+        let emitted = envelopes(&together, &EnvelopeOptions::default()).unwrap();
+        for (reference, id) in [
+            (&docs, "orders.ops.policy"),
+            (&other_docs, "other.ops.policy"),
+        ] {
+            assert_eq!(
+                crate::canonical_json(find_artifact(reference, id)).unwrap(),
+                crate::canonical_json(find_artifact(&emitted, id)).unwrap()
+            );
+        }
+        assert_eq!(&together.core_programs["orders.order.has_start"], rule);
+        assert_eq!(expect_err(&invalid_files, &opts), expected);
+    }
+}
+
+#[test]
+fn graph_entry_points_keep_unimported_timer_targets_separate() {
+    let right = OTHER_BASE.replace("export const ops", "export const userAccess");
+    let scheduled = format!(
+        "{right}\nexport const h = Norn.action(app, {{ id: \"h\", pins: {{ note: Note }}, timers: [{{ id: \"t\", after: \"PT1M\", action: \"vault.drain\" }}], decide: (ctx) => ({{ write: {{ note: {{ x: ctx.note.x }} }} }}) }})"
+    );
+    let files = [
+        ("/vault.ts", VAULT_OWNER),
+        ("/other.ts", scheduled.as_str()),
+    ];
+    let Outcome::Err { diagnostics } =
+        super::compile_module_graph(&files, &Options::default()).unwrap()
+    else {
+        panic!("timer acquired an unrelated project action")
+    };
+    assert!(
+        diagnostics.iter().any(|d| d.code == "NORN-V2-EFFECT"),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
 fn explicit_connected_imports_and_base_objects_keep_working() {
     let output = expect_ok(
         &[

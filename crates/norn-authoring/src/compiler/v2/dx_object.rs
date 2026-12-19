@@ -39,9 +39,9 @@ pub(super) fn inherit(
     parent: Option<ObjectDecl>,
     consumption: Option<P<Node>>,
     at: P<Node>,
-) -> Result<Vec<RulePayloadV3>, CompileError> {
+) -> Result<(), CompileError> {
     let Some(parent) = parent else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     let redeclared_status = decl.properties.contains_key(super::lifecycle::STATUS)
         || decl.links.contains_key(super::lifecycle::STATUS);
@@ -125,7 +125,7 @@ pub(super) fn inherit(
     }
     inherit_meta(decl, parent.implements, parent.markings, parent.unique);
     decl.extends = Some(parent.name);
-    Ok(parent.invariants)
+    Ok(())
 }
 
 fn inherit_meta(

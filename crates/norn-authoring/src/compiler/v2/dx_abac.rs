@@ -7,7 +7,7 @@ use tsrs_ast::Node;
 use tsrs_core::P;
 
 use super::dx::{Registry, names};
-use super::dx_policy::{action_ref, is_failed_action};
+use super::dx_policy::action_ref;
 use super::model::{AbacDecl, AbacRuleDecl, MakerCheckerDecl};
 use super::syntax::Scope;
 use crate::compiler::types::CompileError;
@@ -16,59 +16,43 @@ pub(super) fn abac(
     scope: &Scope,
     registry: &Registry,
     node: P<Node>,
-    saw_failed: &mut bool,
-) -> Result<Option<AbacDecl>, CompileError> {
+) -> Result<AbacDecl, CompileError> {
     let record = scope.record(node, &["makerChecker", "rules"], &[])?;
     let mut decl = AbacDecl {
         maker_checker: Vec::new(),
         rules: Vec::new(),
     };
-    let mut skipped = false;
     if let Some(list) = record.get("makerChecker") {
         for item in scope.list(list)? {
-            if let Some(entry) = maker_checker(scope, registry, item, &mut skipped)? {
-                decl.maker_checker.push(entry);
-            }
+            decl.maker_checker
+                .push(maker_checker(scope, registry, item)?);
         }
     }
     if let Some(list) = record.get("rules") {
         for item in scope.list(list)? {
-            if let Some(entry) = rule(scope, registry, item, &mut skipped)? {
-                decl.rules.push(entry);
-            }
+            decl.rules.push(rule(scope, registry, item)?);
         }
-    }
-    if skipped {
-        *saw_failed = true;
     }
     if decl.maker_checker.is_empty() && decl.rules.is_empty() {
-        if skipped {
-            return Ok(None);
-        }
         return Err(access_error(
             node,
             "abac declares at least one makerChecker or rules entry",
         ));
     }
-    Ok(Some(decl))
+    Ok(decl)
 }
 
 fn maker_checker(
     scope: &Scope,
     registry: &Registry,
     node: P<Node>,
-    saw_failed: &mut bool,
-) -> Result<Option<MakerCheckerDecl>, CompileError> {
+) -> Result<MakerCheckerDecl, CompileError> {
     let record = scope.record(
         node,
         &["action", "requesterField", "binding"],
         &["action", "requesterField"],
     )?;
     let action_node = record.require("action")?;
-    if is_failed_action(scope, registry, action_node) {
-        *saw_failed = true;
-        return Ok(None);
-    }
     let action = action_ref(scope, registry, action_node)?;
     let primary = primary(registry, &action, action_node)?;
     if let Some(binding) = record.get("binding")
@@ -96,20 +80,15 @@ fn maker_checker(
             ),
         ));
     }
-    Ok(Some(MakerCheckerDecl {
+    Ok(MakerCheckerDecl {
         action,
         binding: primary.name.clone(),
         object_type: primary.object_type.clone(),
         requester_field: PropertyId(field.to_owned()),
-    }))
+    })
 }
 
-fn rule(
-    scope: &Scope,
-    registry: &Registry,
-    node: P<Node>,
-    saw_failed: &mut bool,
-) -> Result<Option<AbacRuleDecl>, CompileError> {
+fn rule(scope: &Scope, registry: &Registry, node: P<Node>) -> Result<AbacRuleDecl, CompileError> {
     let record = scope.record(
         node,
         &["roles", "actions", "resource"],
@@ -118,13 +97,7 @@ fn rule(
     let roles = names(scope, record.require("roles")?)?;
     let mut actions = Vec::new();
     let mut resource_type: Option<ObjectTypeName> = None;
-    let mut skipped = false;
     for item in scope.list(record.require("actions")?)? {
-        if is_failed_action(scope, registry, item) {
-            skipped = true;
-            *saw_failed = true;
-            continue;
-        }
         let action = action_ref(scope, registry, item)?;
         let object_type = primary(registry, &action, item)?.object_type.clone();
         if resource_type
@@ -140,9 +113,6 @@ fn rule(
         actions.push(action);
     }
     let Some(resource_type) = resource_type else {
-        if skipped {
-            return Ok(None);
-        }
         return Err(access_error(node, "an abac rule names at least one action"));
     };
     let mut resource = BTreeMap::new();
@@ -161,12 +131,12 @@ fn rule(
             resource.insert(name.to_owned(), literal.to_owned());
         }
     }
-    Ok(Some(AbacRuleDecl {
+    Ok(AbacRuleDecl {
         roles,
         actions,
         resource_type,
         resource,
-    }))
+    })
 }
 
 fn primary<'r>(

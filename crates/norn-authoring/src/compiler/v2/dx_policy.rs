@@ -410,7 +410,6 @@ fn access(
         None => Vec::new(),
     };
     let mut grants = BTreeMap::new();
-    let mut saw_failed = false;
     if let Some(node) = record.get("grants") {
         for (role, value, prop) in scope.entries(node)? {
             if !is_member_id(role) {
@@ -418,10 +417,6 @@ fn access(
             }
             let mut actions = Vec::new();
             for item in scope.list(value)? {
-                if is_failed_action(scope, registry, item) {
-                    saw_failed = true;
-                    continue;
-                }
                 actions.push(action_ref(scope, registry, item)?);
             }
             grants.insert(role.to_owned(), actions);
@@ -430,15 +425,14 @@ fn access(
     let reveal = role_markings(scope, record.get("reveal"))?;
     let declassify = role_markings(scope, record.get("declassify"))?;
     let abac = match record.get("abac") {
-        Some(node) => super::dx_abac::abac(scope, registry, node, &mut saw_failed)?,
+        Some(node) => Some(super::dx_abac::abac(scope, registry, node)?),
         None => None,
     };
     let separation_of_duties = match record.get("separationOfDuties") {
-        Some(node) => super::dx_sod::separation_of_duties(scope, registry, node, &mut saw_failed)?,
+        Some(node) => super::dx_sod::separation_of_duties(scope, registry, node)?,
         None => Vec::new(),
     };
-    if !saw_failed
-        && roles.is_empty()
+    if roles.is_empty()
         && grants.is_empty()
         && reveal.is_empty()
         && declassify.is_empty()

@@ -267,8 +267,21 @@ pub fn compile_program_graph(
     files: &[&str],
     options: &Options,
 ) -> Result<Outcome, AuthoringError> {
-    let group = files.iter().map(|file| (*file).to_owned()).collect();
-    compile_groups(program, &[group], options)
+    let groups = module_groups(program, files)?;
+    if groups.len() > 1 {
+        let mut exports = Exports::new();
+        for file in files {
+            exports.insert(
+                crate::vfs::normalize_virtual_path(file)?,
+                graph::top_consts(program.source_file(file)?),
+            );
+        }
+        let diagnostics = graph::duplicates(&exports);
+        if !diagnostics.is_empty() {
+            return Ok(Outcome::Err { diagnostics });
+        }
+    }
+    compile_groups(program, &groups, options)
 }
 
 pub fn compile_project(
@@ -331,18 +344,21 @@ fn compile_groups(
 type Declaration = (String, P<Node>, Builder);
 
 struct PendingInvariants {
-    file_idx: usize,
     def_idx: usize,
     call: P<Node>,
     deferred: dx::DeferredInvariants,
 }
 
+struct PendingFile {
+    scope: Scope,
+    body: Vec<Declaration>,
+    invariants: Vec<PendingInvariants>,
+}
+
 struct PendingComponent {
-    local_objects: BTreeMap<String, ObjectDecl>,
     locals: dx::LocalNames,
     lifecycles: Vec<(String, P<Node>)>,
-    invariants: Vec<PendingInvariants>,
-    files: Vec<(Scope, Vec<Declaration>)>,
+    files: Vec<PendingFile>,
     had_error: bool,
 }
 
@@ -356,18 +372,23 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
     if !diagnostics.is_empty() {
         return Outcome::Err { diagnostics };
     }
-    let mut session = Session::default();
+    let mut session = Session {
+        record_modules: components
+            .iter()
+            .any(|component| component.exports.is_some()),
+        ..Session::default()
+    };
     session.registry.base_objects = options
         .base_objects
         .iter()
         .map(|(name, schema)| (name.0.clone(), schema.to_object_decl()))
         .collect();
-    let collect_schemas = components.len() > 1 || components.iter().any(|c| c.sources.len() > 1);
+    let single = matches!(components, [component] if component.sources.len() == 1);
+    let mut declaration_order = BTreeMap::new();
     let mut pending = Vec::new();
     for (component_idx, component) in components.iter().enumerate() {
         let before_component = diagnostics.len();
         let mut files = Vec::new();
-        let mut invariants = Vec::new();
         for &source in &component.sources {
             let scope = match Scope::new(source, &options.tool_root, component.exports.as_ref()) {
                 Ok(scope) => scope,
@@ -377,16 +398,13 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
                 }
             };
             let declarations = definitions(&scope, source, &mut diagnostics);
-            if !collect_schemas {
-                session.lower(
-                    &scope,
-                    declarations,
-                    component.exports.is_some(),
-                    component_idx,
-                    None,
-                    &mut diagnostics,
+            if single {
+                declaration_order.extend(
+                    declarations
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (name, _, _))| (name.clone(), i)),
                 );
-                continue;
             }
             let (schema, body) = declarations.into_iter().partition(|(_, _, builder)| {
                 matches!(
@@ -394,32 +412,34 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
                     Builder::Domain | Builder::Object | Builder::Setting | Builder::Refusal
                 )
             });
-            let file_idx = files.len();
+            let mut invariants = Vec::new();
             session.lower(
                 &scope,
                 schema,
-                true,
                 component_idx,
-                Some((file_idx, &mut invariants)),
+                &mut invariants,
                 &mut diagnostics,
             );
-            files.push((scope, body));
-        }
-        if collect_schemas {
-            pending.push(PendingComponent {
-                local_objects: std::mem::take(&mut session.registry.local_objects),
-                locals: std::mem::take(&mut session.registry.locals),
-                lifecycles: std::mem::take(&mut session.lifecycles),
+            files.push(PendingFile {
+                scope,
+                body,
                 invariants,
-                files,
-                had_error: diagnostics.len() > before_component,
             });
         }
+        pending.push(PendingComponent {
+            locals: std::mem::take(&mut session.registry.locals),
+            lifecycles: std::mem::take(&mut session.lifecycles),
+            files,
+            had_error: diagnostics.len() > before_component,
+        });
     }
-    if !pending.is_empty() {
-        session.lower_pending(pending, &mut diagnostics);
-    } else if diagnostics.is_empty() {
-        session.close_component(0, &mut diagnostics);
+    session.lower_pending(pending, &mut diagnostics);
+    if single {
+        session
+            .output
+            .definitions
+            .sort_by_key(|def| declaration_order.get(&def.binding).copied());
+        diagnostics.sort_by_key(|diagnostic| diagnostic.start);
     }
     if diagnostics.is_empty() {
         Outcome::Ok(Box::new(session.output))
@@ -431,6 +451,7 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
 #[derive(Default)]
 struct Session {
     output: Output,
+    record_modules: bool,
     ids: BTreeSet<String>,
     registry: dx::Registry,
     access: Vec<(String, P<Node>)>,
@@ -447,32 +468,31 @@ struct Session {
 impl Session {
     fn lower_pending(
         &mut self,
-        mut pending: Vec<PendingComponent>,
+        pending: Vec<PendingComponent>,
         diagnostics: &mut Vec<ProfileDiagnostic>,
     ) {
-        for component in &mut pending {
-            self.registry.local_objects = std::mem::take(&mut component.local_objects);
-            self.registry.locals = std::mem::take(&mut component.locals);
-            let before = diagnostics.len();
-            self.lower_invariants(&component.files, &mut component.invariants, diagnostics);
-            if diagnostics.len() > before {
-                component.had_error = true;
-            }
-            component.local_objects = std::mem::take(&mut self.registry.local_objects);
-            component.locals = std::mem::take(&mut self.registry.locals);
-        }
         let mut failed_components = BTreeSet::new();
         for (component_idx, mut component) in pending.into_iter().enumerate() {
-            self.registry.local_objects = component.local_objects;
             self.registry.locals = component.locals;
             self.lifecycles = component.lifecycles;
             let before = diagnostics.len();
-            for (scope, body) in component.files {
-                self.lower(&scope, body, true, component_idx, None, diagnostics);
+            for file in &mut component.files {
+                self.lower_invariants(
+                    &file.scope,
+                    std::mem::take(&mut file.invariants),
+                    diagnostics,
+                );
             }
-            if diagnostics.len() > before {
-                component.had_error = true;
+            for mut file in component.files {
+                self.lower(
+                    &file.scope,
+                    file.body,
+                    component_idx,
+                    &mut file.invariants,
+                    diagnostics,
+                );
             }
+            component.had_error |= diagnostics.len() > before;
             if component.had_error {
                 failed_components.insert(component_idx);
                 self.clear_component_checks();
@@ -489,14 +509,11 @@ impl Session {
 
     fn lower_invariants(
         &mut self,
-        files: &[(Scope, Vec<Declaration>)],
-        tasks: &mut Vec<PendingInvariants>,
+        scope: &Scope,
+        tasks: Vec<PendingInvariants>,
         diagnostics: &mut Vec<ProfileDiagnostic>,
     ) {
-        for task in tasks.drain(..) {
-            let Some((scope, _)) = files.get(task.file_idx) else {
-                continue;
-            };
+        for task in tasks {
             let lowered = match dx::lower_deferred_invariants(scope, &self.registry, &task.deferred)
             {
                 Ok(lowered) => lowered,
@@ -522,10 +539,6 @@ impl Session {
                 continue;
             }
             let type_name = &task.deferred.object_type.0;
-            if let Some(local) = self.registry.local_objects.get_mut(type_name) {
-                local.invariants = lowered.invariants.clone();
-                local.inherited.invariants = lowered.inherited.clone();
-            }
             if let Some(project) = self.registry.objects.get_mut(type_name) {
                 project.invariants = lowered.invariants.clone();
                 project.inherited.invariants = lowered.inherited.clone();
@@ -546,24 +559,26 @@ impl Session {
         &mut self,
         scope: &Scope,
         declarations: Vec<Declaration>,
-        graph: bool,
         component: usize,
-        mut deferred: Option<(usize, &mut Vec<PendingInvariants>)>,
+        invariants: &mut Vec<PendingInvariants>,
         diagnostics: &mut Vec<ProfileDiagnostic>,
     ) {
-        let defer_invariants = deferred.is_some();
         for (binding, call, builder) in declarations {
-            let (declared, deferred_inv) =
-                match self.lower_decl(scope, builder, &binding, call, defer_invariants) {
-                    Ok(pair) => pair,
-                    Err(err) => {
-                        if builder == Builder::Action {
-                            self.registry.locals.failed_actions.insert(binding);
-                        }
-                        diagnostics.push(err.into_diagnostic());
+            let (declared, deferred_inv) = match self.lower_decl(scope, builder, &binding, call) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    if builder == Builder::Action {
+                        self.registry.locals.failed_actions.insert(binding);
+                    } else if builder == Builder::Access
+                        && err.code == "NORN-V2-ACCESS"
+                        && dx_policy::is_failed_action(scope, &self.registry, err.node)
+                    {
                         continue;
                     }
-                };
+                    diagnostics.push(err.into_diagnostic());
+                    continue;
+                }
+            };
             let clash = declared
                 .cores
                 .iter()
@@ -585,8 +600,31 @@ impl Session {
                 );
                 continue;
             }
+            if matches!(
+                declared.kind,
+                DefinitionKind::Rule | DefinitionKind::Law | DefinitionKind::Affine
+            ) && let Some((namespace, _)) = declared.id.rsplit_once('.')
+                && self
+                    .output
+                    .components
+                    .get(namespace)
+                    .is_some_and(|owner| *owner != component)
+            {
+                diagnostics.push(
+                    CompileError::new(
+                        "NORN-V2-NAME",
+                        format!(
+                            "definition {} belongs to a different module's namespace",
+                            declared.id
+                        ),
+                        call,
+                    )
+                    .into_diagnostic(),
+                );
+                continue;
+            }
             self.record_definition(&declared, component, call);
-            if graph {
+            if self.record_modules {
                 self.output
                     .modules
                     .insert(declared.id.clone(), scope.file().to_owned());
@@ -595,14 +633,11 @@ impl Session {
                 .components
                 .insert(declared.id.clone(), component);
             let def_idx = self.output.definitions.len();
-            if let Some((file_idx, tasks)) = deferred.as_mut()
-                && let Some(deferred_inv) = deferred_inv
-            {
-                tasks.push(PendingInvariants {
-                    file_idx: *file_idx,
+            if let Some(deferred) = deferred_inv {
+                invariants.push(PendingInvariants {
                     def_idx,
                     call,
-                    deferred: deferred_inv,
+                    deferred,
                 });
             }
             self.output.core_programs.extend(declared.cores);
@@ -620,7 +655,6 @@ impl Session {
         builder: Builder,
         binding: &str,
         call: P<Node>,
-        defer_invariants: bool,
     ) -> Result<(dx::Declared, Option<dx::DeferredInvariants>), CompileError> {
         if is_domain_form(builder, call) {
             return dx::lower(
@@ -630,7 +664,6 @@ impl Session {
                 binding,
                 call,
                 &mut self.output.origins,
-                defer_invariants,
             );
         }
         defs::lower(
@@ -804,7 +837,7 @@ impl Session {
                     .values()
                     .any(|domain| domain.namespace == namespace)
             });
-            let local = self.registry.local_objects.contains_key(&object_type);
+            let local = self.registry.local_object(&object_type).is_some();
             if owned && !local {
                 diagnostics.push(
                     CompileError::new(
@@ -842,7 +875,7 @@ impl Session {
                 })
                 .collect();
             for (object_name, call) in self.lifecycles.drain(..) {
-                let Some(object) = self.registry.local_objects.get(&object_name) else {
+                let Some(object) = self.registry.local_object(&object_name) else {
                     continue;
                 };
                 if let Err(message) = lifecycle::validate_object(object, &action_list) {
