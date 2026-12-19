@@ -9,6 +9,50 @@ use crate::{Violation, proofs, violation};
 use super::super::{CONTRACTS, Contracts, effects};
 use super::{INTERFACES, Manifest, Names, endpoints, fingerprint, surface};
 
+const OBLIGATIONS: &str = crate::proofs::PINNED_CONTRACTS;
+
+fn obligation_domains(
+    modules: &BTreeMap<String, BTreeMap<String, String>>,
+    contracts: &Contracts,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut result = BTreeMap::new();
+    for module in modules.keys() {
+        let owners: Vec<_> = contracts
+            .layers
+            .iter()
+            .filter(|(_, layer)| layer.units.contains(module))
+            .map(|(name, _)| name.clone())
+            .collect();
+        let [owner] = owners.as_slice() else {
+            return Err(format!(
+                "{OBLIGATIONS}: missing or ambiguous proof domain for {module}"
+            ));
+        };
+        result.insert(module.clone(), owner.clone());
+    }
+    Ok(result)
+}
+
+fn changed_obligations(before: &str, after: &str, contracts: &Contracts) -> Result<Names, String> {
+    let old_values = crate::proofs::parse_contracts(before)?;
+    let current_values = crate::proofs::parse_contracts(after)?;
+    for (module, pins) in &old_values {
+        let prior = current_values.get(module);
+        for name in pins.keys() {
+            if prior.is_none_or(|entries| !entries.contains_key(name)) {
+                return Err(format!("{OBLIGATIONS}: removed obligation {module}#{name}"));
+            }
+        }
+    }
+    let owners = obligation_domains(&current_values, contracts)?;
+    Ok(owners
+        .into_iter()
+        .filter_map(|(module, owner)| {
+            (old_values.get(&module) != current_values.get(&module)).then_some(owner)
+        })
+        .collect())
+}
+
 fn private_change(path: &str, before: Option<&str>, after: Option<&str>) -> bool {
     if Path::new(path).extension().is_none_or(|ext| ext != "rs") {
         return false;
@@ -114,6 +158,9 @@ impl Impact {
         scopes: &BTreeMap<String, proofs::Scope>,
     ) {
         for path in changes {
+            if path == OBLIGATIONS {
+                continue;
+            }
             if path == "verification/engine/PROMISES.md" {
                 self.all(current, manifest);
                 continue;
@@ -380,6 +427,15 @@ pub(super) fn compare(
         ..Impact::default()
     };
     impact.sources(&changes, contracts, manifest, scopes);
+    let after_obligations = crate::workspace_policy::read(&root.join(OBLIGATIONS))?;
+    match base_blob(root, base, OBLIGATIONS)? {
+        Some(before) => {
+            for domain in changed_obligations(&before, &after_obligations, contracts)? {
+                impact.boundary(OBLIGATIONS, &domain, manifest)?;
+            }
+        }
+        None => impact.all(contracts, manifest),
+    }
     if let (Some(text), Some(interfaces)) = (
         base_blob(root, base, CONTRACTS)?,
         base_blob(root, base, INTERFACES)?,
@@ -399,7 +455,7 @@ pub(super) fn compare(
 
 #[cfg(test)]
 mod tests {
-    use super::{Contracts, Impact, Manifest, Names};
+    use super::{Contracts, Impact, Manifest, Names, changed_obligations};
     use std::collections::BTreeMap;
 
     const INTERFACES: &str = include_str!("../../../../../verification/engine/interfaces.toml");
@@ -633,6 +689,78 @@ mod tests {
         assert!(!plan.full_review);
         assert_eq!(plan.outside_ownership, Names::new());
         assert!(manifest.links.contains_key("source->checker"));
+        Ok(())
+    }
+
+    #[test]
+    fn changed_verus_contracts_map_to_their_domains() -> Result<(), String> {
+        let contracts = Contracts::parse(SPEC)?;
+        let original = crate::proofs::parse_contracts(include_str!(
+            "../../../../../crates/norn-skeleton-guard/verus-obligations.json"
+        ))?;
+        let mut modules = Vec::new();
+        for module in original.keys() {
+            let domain = contracts
+                .layers
+                .iter()
+                .find_map(|(name, layer)| layer.units.contains(module).then(|| name.clone()))
+                .ok_or("module has no owner")?;
+            if modules.first().is_none_or(|(_, prior)| prior != &domain) {
+                modules.push((module.clone(), domain));
+            }
+            if modules.len() == 2 {
+                break;
+            }
+        }
+        let [first, next] = modules.as_slice() else {
+            return Err("two distinct proof domains required".to_owned());
+        };
+        let mut one = original.clone();
+        let (module, domain) = first.clone();
+        *one.get_mut(&module)
+            .and_then(|values| values.values_mut().next())
+            .ok_or("first module has no contract")? += " changed";
+        assert_eq!(
+            changed_obligations(
+                &serde_json::to_string(&original).map_err(|error| error.to_string())?,
+                &serde_json::to_string(&one).map_err(|error| error.to_string())?,
+                &contracts,
+            )?,
+            Names::from([domain.clone()])
+        );
+
+        let mut two = one;
+        let (second, second_domain) = next.clone();
+        *two.get_mut(&second)
+            .and_then(|values| values.values_mut().next())
+            .ok_or("second module has no contract")? += " changed";
+        assert_eq!(
+            changed_obligations(
+                &serde_json::to_string(&original).map_err(|error| error.to_string())?,
+                &serde_json::to_string(&two).map_err(|error| error.to_string())?,
+                &contracts,
+            )?,
+            Names::from([domain, second_domain])
+        );
+        let unchanged = serde_json::to_string(&original).map_err(|error| error.to_string())?;
+        assert!(changed_obligations(&unchanged, &unchanged, &contracts)?.is_empty());
+        for malformed in [
+            r#"{"missing.rs":{"x":"ok"}}"#,
+            r#"{"a.rs":{"x":"ok","x":"different"}}"#,
+            r#"{"a.rs":{"x":"ok"},"a.rs":{"x":"different"}}"#,
+        ] {
+            assert!(changed_obligations(malformed, malformed, &contracts).is_err());
+        }
+        let mut prior_pins = original;
+        prior_pins
+            .get_mut(&module)
+            .ok_or("lost first module")?
+            .insert(
+                "proof:retained".to_owned(),
+                "proof fn retained() ensures true,".to_owned(),
+            );
+        let prior = serde_json::to_string(&prior_pins).map_err(|error| error.to_string())?;
+        assert!(changed_obligations(&prior, &unchanged, &contracts).is_err());
         Ok(())
     }
 

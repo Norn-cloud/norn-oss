@@ -10,21 +10,40 @@ use syn::{Attribute, Meta, Token};
 
 use crate::production_ast::name;
 
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum QueryMode {
+    Exec,
+    Proof,
+}
+
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 pub(super) struct Obligation {
+    pub(super) mode: QueryMode,
     pub(super) function: String,
     pub(super) contract: String,
     pub(super) contract_sha256: String,
+}
+
+impl Obligation {
+    fn new(mode: QueryMode, function: String, contract: String) -> Self {
+        let contract_sha256 = hex::encode(Sha256::digest(contract.as_bytes()));
+        Self {
+            mode,
+            function,
+            contract,
+            contract_sha256,
+        }
+    }
 }
 
 pub(super) struct Registry(BTreeMap<String, BTreeMap<String, String>>);
 
 impl Registry {
     pub(super) fn read(root: &Path, modules: &[String]) -> Result<Self, String> {
-        let path = "crates/norn-skeleton-guard/verus-obligations.json";
+        let path = super::PINNED_CONTRACTS;
         let text = crate::workspace_policy::read(&root.join(path))?;
-        let source: BTreeMap<String, BTreeMap<String, String>> =
-            serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
+        let source = super::parse_contracts(&text)?;
         if source.len() != modules.len()
             || modules
                 .iter()
@@ -47,11 +66,16 @@ impl Registry {
             .0
             .get(module)
             .ok_or_else(|| format!("{module}: no registered executable obligations"))?;
-        let actual = collect(module, source)?;
-        if actual.len() != expected.len() {
+        relative_module(module)?;
+        let file = syn::parse_file(source).map_err(|error| format!("{module}: {error}"))?;
+        let mut actual = collect(module, &file)?;
+        let executable_count = expected
+            .keys()
+            .filter(|key| !key.starts_with("proof:"))
+            .count();
+        if actual.is_empty() || actual.len() != executable_count {
             return Err(format!(
-                "{module}: expected {} named contracts, found {}",
-                expected.len(),
+                "{module}: expected {executable_count} executable contracts, found {}",
                 actual.len()
             ));
         }
@@ -67,6 +91,20 @@ impl Registry {
                     "{module}: changed postcondition for {}",
                     item.function
                 ));
+            }
+        }
+        for (key, statement) in expected {
+            if let Some(symbol) = key.strip_prefix("proof:") {
+                let found = crate::laws::theorem_statement(&file, symbol)
+                    .ok_or_else(|| format!("{module}: missing or ambiguous theorem {symbol}"))?
+                    .to_string();
+                let pinned = statement
+                    .parse::<TokenStream>()
+                    .map_err(|error| format!("{module}: malformed theorem {symbol}: {error}"))?;
+                if found != pinned.to_string() {
+                    return Err(format!("{module}: changed statement for theorem {symbol}"));
+                }
+                actual.push(Obligation::new(QueryMode::Proof, symbol.to_owned(), found));
             }
         }
         Ok(actual)
@@ -141,12 +179,7 @@ impl Functions {
             return;
         };
         let canonical = format!("verus_spec({})", spec.tokens);
-        let digest = hex::encode(Sha256::digest(canonical.as_bytes()));
-        let obligation = Obligation {
-            function: function.clone(),
-            contract: canonical,
-            contract_sha256: digest,
-        };
+        let obligation = Obligation::new(QueryMode::Exec, function.clone(), canonical);
         if self
             .obligations
             .insert(function.clone(), obligation)
@@ -221,11 +254,9 @@ fn relative_module(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn collect(module: &str, source: &str) -> Result<Vec<Obligation>, String> {
-    relative_module(module)?;
-    let file = syn::parse_file(source).map_err(|error| format!("{module}: {error}"))?;
+fn collect(module: &str, file: &syn::File) -> Result<Vec<Obligation>, String> {
     let mut functions = Functions::new();
-    functions.visit_file(&file);
+    functions.visit_file(file);
     if let Some(error) = functions.error {
         return Err(format!("{module}: {error}"));
     }
@@ -234,7 +265,43 @@ fn collect(module: &str, source: &str) -> Result<Vec<Obligation>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Registry, collect};
+    use super::{Registry, relative_module};
+
+    #[test]
+    fn theorem_statement_is_independent_of_its_proof_body() {
+        let path = "crates/norn-kernel/src/example.rs";
+        let post = "r => ensures r == value,";
+        let theorem = "proof fn preserves(value: u64) ensures value == value,";
+        let source = format!(
+            "#[cfg_attr(verus_keep_ghost, verus_spec({post}))] fn copy(value: u64) -> u64 {{ value }}
+            verus! {{ {theorem} {{}} }}"
+        );
+        let registry = Registry(
+            [(
+                path.to_owned(),
+                [
+                    ("copy".to_owned(), post.to_owned()),
+                    ("proof:preserves".to_owned(), theorem.to_owned()),
+                ]
+                .into(),
+            )]
+            .into(),
+        );
+        assert!(registry.check(path, &source).is_ok());
+        assert!(
+            registry
+                .check(path, &source.replace("{}", "{ assert(value == value); }"))
+                .is_ok()
+        );
+        for omitted in [
+            source.replace("value == value", "true"),
+            source.replace("preserves", "unrelated"),
+            source.replace("proof fn", "spec fn"),
+            source.replace("proof fn", "#[verifier::external_body] proof fn"),
+        ] {
+            assert!(registry.check(path, &omitted).is_err());
+        }
+    }
 
     #[test]
     fn unrelated_lemma_or_changed_attachment_cannot_replace_the_production_contract() {
@@ -274,6 +341,6 @@ mod tests {
         ] {
             assert!(registry.check(path, &changed).is_err());
         }
-        assert!(collect("../crates/norn-kernel/src/example.rs", &source).is_err());
+        assert!(relative_module("../crates/norn-kernel/src/example.rs").is_err());
     }
 }

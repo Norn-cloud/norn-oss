@@ -10,17 +10,20 @@ use sha2::{Digest, Sha256};
 use crate::ci::cache::{available_jobs, read_json, write_json};
 use crate::ci::stat_memo::StatMemo;
 
+mod contracts;
 mod obligations;
 mod pins;
 mod results;
 mod tools;
 mod units;
 
+pub(crate) use contracts::parse_contracts;
 pub(crate) use pins::{GUARD, check};
 use tools::Resolved;
 pub(crate) use units::enrolled_protocol;
 use units::{Tool, Unit};
 
+pub(crate) const PINNED_CONTRACTS: &str = "crates/norn-skeleton-guard/verus-obligations.json";
 const SCHEMA: u32 = 1;
 
 #[derive(Clone, Copy, Default)]
@@ -327,7 +330,10 @@ impl Scope {
             | units::Check::SpockScript { .. }
             | units::Check::SpockTraces { .. } => &[],
         };
-        items.iter().map(|item| item.function.as_str())
+        items
+            .iter()
+            .filter(|item| item.mode == obligations::QueryMode::Exec)
+            .map(|item| item.function.as_str())
     }
 }
 

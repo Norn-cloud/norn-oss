@@ -1,3 +1,4 @@
+import json
 import re
 import subprocess
 import tomllib
@@ -8,6 +9,7 @@ from controls import POLICY, ROOT
 SPEC = "verification/engine/contracts.toml"
 LINKS = "verification/engine/interfaces.toml"
 REVIEW = "verification/engine/PROMISES.md"
+OBLIGATIONS = "crates/norn-skeleton-guard/verus-obligations.json"
 
 
 def normalized(value):
@@ -28,6 +30,50 @@ def previous(base, name):
     if not git("ls-tree", "--name-only", base, "--", name).strip():
         return None
     return normalized(tomllib.loads(git("show", f"{base}:{name}")))
+
+
+def previous_json(base, name):
+    if not git("ls-tree", "--name-only", base, "--", name).strip():
+        return None
+    return parse_obligations(git("show", f"{base}:{name}"))
+
+
+def parse_obligations(source):
+    def unique_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate Verus obligation key {key}")
+            result[key] = value
+        return result
+    parsed = json.loads(source, object_pairs_hook=unique_pairs)
+    if not isinstance(parsed, dict) or not parsed:
+        raise ValueError("empty or malformed Verus obligation registry")
+    for module, obligations in parsed.items():
+        if (not isinstance(module, str) or not module.endswith(".rs") or not isinstance(obligations, dict)
+                or not obligations or any(not name or name.strip() != name or not isinstance(contract, str)
+                                          or not contract or contract.strip() != contract
+                                          for name, contract in obligations.items())):
+            raise ValueError(f"malformed Verus obligation module {module}")
+    return parsed
+
+
+def changed_obligation_domains(before, after, layers):
+    if before is None or after is None:
+        return None
+    for module, pins in before.items():
+        if pins.keys() - after.get(module, {}).keys():
+            raise ValueError(f"removed named Verus obligation from {module}")
+    modules = set(before) | set(after)
+    changed = {module for module in modules if before.get(module) != after.get(module)}
+    result = set()
+    for module in modules:
+        owners = {name for name, layer in layers.items() if module in layer["units"]}
+        if len(owners) != 1:
+            raise ValueError(f"Verus obligation module has missing or ambiguous domain owner {module}")
+        if module in changed:
+            result.update(owners)
+    return result
 
 
 def owner(owners, path):
@@ -125,11 +171,14 @@ def check_impact(network, contracts, interfaces, base):
             raise ValueError(f"unknown or duplicate member of {field}")
     old = previous(base, SPEC)
     old_interfaces = previous(base, LINKS)
+    old_obligations = previous_json(base, OBLIGATIONS)
+    current_obligations = parse_obligations((ROOT / OBLIGATIONS).read_text())
+    changed_obligations = changed_obligation_domains(old_obligations, current_obligations, contracts["layers"])
     touched = set(git("diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--").split("\0")) - {""}
     owners = interfaces["owners"]
     local = set()
     outside = set()
-    for path in touched - {SPEC, LINKS, REVIEW}:
+    for path in touched - {SPEC, LINKS, REVIEW, OBLIGATIONS}:
         impacted = {key for key, domain in domains.items() if path in domain["inputs"]}
         if primary := owner(owners, path):
             impacted.add(primary)
@@ -138,14 +187,15 @@ def check_impact(network, contracts, interfaces, base):
             outside.add(path)
     if plan["outside_ownership"] != sorted(outside):
         raise ValueError("unaccounted input outside domain ownership")
-    full = bool(REVIEW in touched or outside or old is None or old_interfaces is None or any(
+    full = bool(REVIEW in touched or outside or old is None or old_interfaces is None or old_obligations is None or any(
         old.get(k, {}) != contracts.get(k, {}) for k in ("profiles", "observers", "mediation")))
     if plan["full_review"] is not full:
         raise ValueError("wrong full-review decision")
     if full:
         expected = set(domains), set(links), set(features)
     else:
-        expected = incremental(plan, old, old_interfaces, contracts, interfaces, local, features, touched)
+        expected = incremental(plan, old, old_interfaces, contracts, interfaces, local, features, touched,
+                               obligation_domains=changed_obligations)
     if refresh_features(contracts, expected[0], expected[2]) != set(plan["refresh_feature_evidence"]):
         raise ValueError("stale or unrelated feature evidence")
     if expected != (set(plan["reprove_domains"]), set(plan["recheck_links"]), set(plan["recompose_features"])):
@@ -176,8 +226,15 @@ def lean_pair(base, path):
     return previous_source, current_source
 
 
-def incremental(plan, old, before, contracts, current, local, features, touched, read_pair=lean_pair):
+def incremental(plan, old, before, contracts, current, local, features, touched,
+                read_pair=lean_pair, obligation_domains=()):
     edges, changed, boundaries = set(), set(), set()
+    if obligation_domains is None:
+        raise ValueError("missing prior Verus obligation registry")
+    if obligation_domains:
+        if OBLIGATIONS not in touched or OBLIGATIONS not in set(plan["boundary_changes"]):
+            raise ValueError("changed Verus contracts need a boundary review")
+        boundaries.update(obligation_domains)
     previous_inputs = before.get("proof_inputs", {})
     for name, paths in previous_inputs.items():
         if not set(paths) <= set(current.get("proof_inputs", {}).get(name, [])):

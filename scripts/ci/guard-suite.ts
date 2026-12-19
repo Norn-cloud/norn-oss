@@ -35,7 +35,11 @@ function verusFixture(raw: unknown) {
   const literal = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
   const cases = Object.entries(raw).map(([path, contracts]) => {
     if (!isRecord(contracts)) throw new Error(`expected contracts for ${path}`)
-    const queries = Object.keys(contracts).map(name => ({ function: name, "mode:": "exec", success: true }))
+    const queries = Object.keys(contracts).map(name => ({
+      function: name.replace(/^proof:/, ""),
+      "mode:": name.startsWith("proof:") ? "proof" : "exec",
+      success: true,
+    }))
     const result = JSON.stringify({
       "verification-results": {
         success: true,
@@ -388,6 +392,7 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       [ok.replaceAll(/"verified":\d+/g, '"verified":0'), "incomplete proof verification"],
       [ok.replaceAll('"is-verifying-entire-crate":true', '"is-verifying-entire-crate":false'), "incomplete proof verification"],
       [ok.replaceAll('"mode:":"exec"', '"mode:":"proof"'), "no successful executable query"],
+      [ok.replaceAll('"mode:":"proof"', '"mode:":"exec"'), "no successful proof query"],
       [`${ok}\n${ok}`, malformed],
     ] as const) {
       for (let attempt = 0; attempt < 2; attempt += 1) {

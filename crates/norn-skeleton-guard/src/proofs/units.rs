@@ -170,6 +170,8 @@ fn closures(
 fn admission_digest() -> String {
     let mut digest = Sha256::new();
     for file in [
+        include_str!("../laws/features.rs"),
+        include_str!("contracts.rs"),
         include_str!("obligations.rs"),
         include_str!("results.rs"),
         include_str!("units.rs"),

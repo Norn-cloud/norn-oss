@@ -1,9 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Deserialize;
 
-use super::obligations::Obligation;
+use super::obligations::{Obligation, QueryMode};
 
 #[derive(Deserialize)]
 struct Query {
@@ -31,9 +31,27 @@ struct Times {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct Verification {
+    success: bool,
+    is_verifying_entire_crate: bool,
+    verified: u64,
+    #[serde(flatten)]
+    diagnostics: Diagnostics,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct Diagnostics {
+    encountered_error: bool,
+    encountered_vir_error: bool,
+    errors: u64,
+}
+
+#[derive(Deserialize)]
 struct Response {
     #[serde(rename = "verification-results")]
-    result: serde_json::Value,
+    result: Verification,
     #[serde(rename = "times-ms")]
     times: Times,
 }
@@ -41,16 +59,13 @@ struct Response {
 pub(super) fn verify(module: &str, output: &str, expected: &[Obligation]) -> Result<(), String> {
     let Response { result, times } = serde_json::from_str(output)
         .map_err(|error| format!("{module}: missing or malformed Verus result: {error}"))?;
-    if result.get("success") != Some(&true.into())
-        || result.get("is-verifying-entire-crate") != Some(&true.into())
-        || result.get("encountered-error") != Some(&false.into())
-        || result.get("encountered-vir-error") != Some(&false.into())
-        || result.get("errors") != Some(&0.into())
-        || !matches!(
-            result.get("verified").and_then(serde_json::Value::as_u64),
-            Some(1..)
-        )
-        || expected.is_empty()
+    if !result.success
+        || !result.is_verifying_entire_crate
+        || result.diagnostics.encountered_error
+        || result.diagnostics.encountered_vir_error
+        || result.diagnostics.errors != 0
+        || result.verified == 0
+        || !expected.iter().any(|entry| entry.mode == QueryMode::Exec)
     {
         return Err(format!(
             "{module}: incomplete proof verification or no required contracts"
@@ -60,7 +75,7 @@ pub(super) fn verify(module: &str, output: &str, expected: &[Obligation]) -> Res
         .file_stem()
         .and_then(std::ffi::OsStr::to_str)
         .ok_or_else(|| format!("{module}: missing proof unit name"))?;
-    let mut verified = BTreeSet::new();
+    let mut verified = BTreeMap::new();
     for query in times.smt.modules.into_iter().flat_map(|m| m.queries) {
         if !query.success {
             return Err(format!(
@@ -68,24 +83,31 @@ pub(super) fn verify(module: &str, output: &str, expected: &[Obligation]) -> Res
                 query.function
             ));
         }
-        if query.mode.as_deref() == Some("exec") {
-            let item = query
-                .function
-                .split_once("::")
-                .filter(|(root, _)| *root == stem)
-                .map_or(query.function.as_str(), |(_, rest)| rest);
-            if !verified.insert(item.to_owned()) {
-                return Err(format!(
-                    "{module}: ambiguous verification result for {item}"
-                ));
-            }
+        let item = query
+            .function
+            .split_once("::")
+            .filter(|(root, _)| *root == stem)
+            .map_or(query.function.as_str(), |(_, rest)| rest);
+        if expected.iter().any(|entry| entry.function == item)
+            && verified.insert(item.to_owned(), query.mode).is_some()
+        {
+            return Err(format!(
+                "{module}: ambiguous verification result for {item}"
+            ));
         }
     }
     for obligation in expected {
-        if !verified.contains(&obligation.function) {
+        let (mode, kind) = match obligation.mode {
+            QueryMode::Exec => ("exec", "executable"),
+            QueryMode::Proof => ("proof", "proof"),
+        };
+        let observed = verified
+            .get(&obligation.function)
+            .and_then(Option::as_deref);
+        if observed != Some(mode) {
             return Err(format!(
-                "{module}: no successful executable query for {} among {verified:?}",
-                obligation.function
+                "{module}: no successful {kind} query for {} (mode {observed:?})",
+                obligation.function,
             ));
         }
     }
@@ -94,11 +116,12 @@ pub(super) fn verify(module: &str, output: &str, expected: &[Obligation]) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::{Obligation, verify};
+    use super::{Obligation, QueryMode, verify};
 
     #[test]
     fn unrelated_or_proof_only_result_cannot_replace_the_required_executable() {
         let expected = [Obligation {
+            mode: QueryMode::Exec,
             function: "validate".to_owned(),
             contract: "verus_spec(result => ensures result,)".to_owned(),
             contract_sha256: "a".repeat(64),
@@ -119,5 +142,34 @@ mod tests {
         assert!(!passes("unrelated", "exec"));
         assert!(!passes("other::validate", "exec"));
         assert!(!passes("validate", "proof"));
+        let required = [
+            expected[0].clone(),
+            Obligation {
+                mode: QueryMode::Proof,
+                function: "sound".to_owned(),
+                contract: "proof fn sound() ensures true,".to_owned(),
+                contract_sha256: "b".repeat(64),
+            },
+        ];
+        let record = record("unit::validate", "exec");
+        assert!(verify("unit.rs", &record, &required).is_err());
+        let check = |name, mode, repeat| {
+            let mut answer: serde_json::Value = serde_json::from_str(&record).unwrap();
+            let queries =
+                answer["times-ms"]["smt"]["smt-run-module-times"][0]["function-breakdown"]
+                    .as_array_mut()
+                    .unwrap();
+            let query = serde_json::json!({"function": name, "mode:": mode, "success": true});
+            queries.push(query.clone());
+            if repeat {
+                queries.push(query);
+            }
+            answer["verification-results"]["verified"] = 2.into();
+            verify("unit.rs", &answer.to_string(), &required).is_ok()
+        };
+        assert!(check("unit::sound", "proof", false));
+        assert!(!check("other::sound", "proof", false));
+        assert!(!check("sound", "exec", false));
+        assert!(!check("sound", "proof", true));
     }
 }

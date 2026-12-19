@@ -211,26 +211,67 @@ def check_journeys(engine):
 def admission_digest():
     path = ROOT / "crates/norn-skeleton-guard/src/proofs"
     return sha(b"".join(bytes.fromhex(digest(path / file)) for file in
-                        ("obligations.rs", "results.rs", "units.rs")))
+                        ("../laws/features.rs", "contracts.rs", "obligations.rs", "results.rs", "units.rs")))
 
 
-def named_contracts(check, unit):
+def named_contracts(check, unit, pins):
     require(check["admission_sha256"] == admission_digest(), f"{unit}: obsolete verifier admission code")
     items = check.get("obligations")
     require(check["module"] == unit and isinstance(items, list) and items and
             {"--no-cheating", "-Zcrate-attr=verus::untrusted", "--output-json", "--time"} <= set(check["flags"]),
             f"{unit}: missing named contracts or verifier settings")
-    required = {}
+    executables, theorems = {}, {}
     for item in items:
         function = item["function"]
-        require(function and function not in required and item["contract"].startswith("verus_spec(")
+        mode = item.get("mode")
+        require(mode in {"exec", "proof"} and function and function not in executables and function not in theorems,
+                f"{unit}: ambiguous or unknown query for {function}")
+        key = ("proof:" if mode == "proof" else "") + function
+        require(key in pins, f"{unit}: unregistered {key}")
+        raw = pins[key] if mode == "proof" else f"verus_spec({pins[key]})"
+        require("".join(item["contract"].split()) == "".join(raw.split())
                 and item["contract_sha256"] == sha(item["contract"].encode()),
-                f"{unit}: repeated or unbound executable contract")
-        required[function] = item["contract_sha256"]
-    return required
+                f"{unit}: unbound contract for {key}")
+        if mode == "proof":
+            require(re.match(r"^proof\s+fn\s+" + re.escape(function) + r"\b", item["contract"]),
+                    f"{unit}: theorem identity differs from statement")
+            theorems[function] = item["contract_sha256"]
+        else:
+            executables[function] = item["contract_sha256"]
+    require(executables and set(executables) | {"proof:" + name for name in theorems} == pins.keys(),
+            f"{unit}: incomplete named contracts")
+    return {"executable_contracts": executables, "theorem_statements": theorems}
+
+
+def product_theorems(units):
+    registry = ROOT / "registry/features"
+    result = {}
+    for domain in read(registry / "schema.json")["$defs"]["domain"]["enum"]:
+        require(re.fullmatch(r"[a-z-]+", domain), "invalid product domain")
+        for feature in read(registry / (domain + ".json"))["features"]:
+            refs = [row.removeprefix("theorem:") for row in feature["invariants"] if row.startswith("theorem:")]
+            require(refs or feature["evidenceTier"] != "checked-proof", "product proof has no theorem")
+            if not refs:
+                continue
+            name = feature["id"]
+            require(name not in result and feature.get("evidenceScope", "").strip(), "ambiguous product theorem scope")
+            references = {}
+            for ref in refs:
+                module, _, symbol = ref.partition("#")
+                unit = units.get(module, {})
+                require(ref not in references and symbol in unit.get("theorem_statements", {}),
+                        f"{name}: no unique theorem verification for {ref}")
+                references[ref] = {"statement_sha256": unit["theorem_statements"][symbol],
+                                   "evidence": unit["evidence"], "unit_key": unit["key"]}
+            result[name] = {"scope": feature["evidenceScope"], "theorems": references,
+                            "whole_feature_correspondence": "unknown"}
+    return result
 
 
 def check_units(binding, scopes, reports):
+    pins = impact.parse_obligations((ROOT / impact.OBLIGATIONS).read_text())
+    require(pins.keys() == {name for name, scope in scopes.items() if scope["kind"] == "implementation-contract"},
+            "Verus module inventory differs from named proof obligations")
     results = {}
     for backend, replay in reports.items():
         require(replay["binding"] == binding and replay["ok"] is True, f"stale or failed {backend}")
@@ -247,7 +288,7 @@ def check_units(binding, scopes, reports):
                 "sampled" if kind == "trace-or-script" else "checked-proof")
             results[name] = {"scope": kind, "evidence": evidence, "key": unit["key"]}
             if backend == "verus":
-                results[name]["executable_contracts"] = named_contracts(scopes[name]["check"], name)
+                results[name].update(named_contracts(scopes[name]["check"], name, pins[name]))
     require(results.keys() == scopes.keys(), "partial replay")
     return results
 
@@ -402,6 +443,9 @@ def combine(folder, revision, base, expected):
     scopes = engine["review"]["units"]
     replay = {"verus": verus, "spock": spock}
     units = check_units(engine["binding"], scopes, replay)
+    products = product_theorems(units)
+    without_proofs = {name: {**unit, "theorem_statements": {}} for name, unit in units.items()}
+    reject(lambda: product_theorems(without_proofs), "executable verification standing in for product theorems")
     wrong = {**verus["units"][0], "key": "0" * 64}
     reject(lambda: replay_keys.validate({**verus, "units": [wrong, *verus["units"][1:]]}, scopes, "verus"),
            "forged unit key")
@@ -412,8 +456,11 @@ def combine(folder, revision, base, expected):
     check_controls(controls, units)
     first_unit = CONTROLS[0][2]
     first_check = scopes[first_unit]["check"]
-    reject(lambda: named_contracts({**first_check, "admission_sha256": "0" * 64}, first_unit),
+    first_pins = read(ROOT / impact.OBLIGATIONS)[first_unit]
+    reject(lambda: named_contracts({**first_check, "admission_sha256": "0" * 64}, first_unit, first_pins),
            "outdated proof admission")
+    truncated = {**first_check, "obligations": first_check["obligations"][:-1]}
+    reject(lambda: named_contracts(truncated, first_unit, first_pins), "omitted named contract")
     unbound = {**units, first_unit: {**units[first_unit], "executable_contracts": {"unrelated": "0" * 64}}}
     reject(lambda: check_controls(controls, unbound), "unrelated executable proof")
     for key, bridge in controls["handoffs"].items():
@@ -444,7 +491,7 @@ def combine(folder, revision, base, expected):
     return {
         "format": "norn/assurance-replay@1", "binding": engine["binding"], "inputs_sha256": digests,
         "proof_minimum": policy["minimum"], "claims": claims, "units": units,
-        "domain_impact": network["impact"],
+        "domain_impact": network["impact"], "product_theorems": products,
         "feature_evidence_sha256": network["feature_evidence_sha256"],
         "model_modules": lean["modules"], "generated_clients": clients,
         "negative_model_theorems": {name: row["counterexample"] for name, row in lean["required_laws"].items()},
