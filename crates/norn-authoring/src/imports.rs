@@ -139,9 +139,9 @@ pub fn project_ui_dependency(source: &str) -> Result<Option<String>, &'static st
     if source.len() > MAX_PROJECT_UI_SCAN_BYTES {
         return Err("project source exceeds the UI scan byte limit");
     }
-    let (dependency, ambiguous) = scan_ui_syntax(source, "/input.tsx")?;
+    let (dependency, ambiguous) = scan_ui_syntax(source, "/input.ts")?;
     if dependency.is_none() && ambiguous {
-        return scan_ui_syntax(source, "/input.ts").map(|(found, _)| found);
+        return scan_ui_syntax(source, "/input.tsx").map(|(found, _)| found);
     }
     Ok(dependency)
 }
@@ -403,6 +403,19 @@ mod tests {
             ("const app = <Widget />", Some(JSX_UI_MARKER)),
             ("// import 'react'\nconst note = '<Widget />'", None),
             ("const value = <T>input", None),
+            (
+                "const copy = <T>(x: T): T => x; const entries: Record<string, unknown> = {}",
+                None,
+            ),
+            (
+                "const copy = <T>(x: T): T => x; const ids = new Map<string, number>()",
+                None,
+            ),
+            (
+                "const copy = <T,>(x: T) => x; const app = <Widget />",
+                Some(JSX_UI_MARKER),
+            ),
+            ("const app = <label>Allowed</label>", Some(JSX_UI_MARKER)),
             ("const id = <T>(x: T) => x; import 'react'", Some("react")),
             ("const app = <>text</>", Some(JSX_UI_MARKER)),
             ("import { rule } from '@norn/authoring/v2'", None),

@@ -50,6 +50,7 @@ fn project_layout_is_checked_before_source_and_artifact_admission() {
             )?;
         }
         ws.write(".norn/staging/old/index.html", "old")?;
+        ws.write("lib/copy.ts", "const copy = <T>(v: T): T => structuredClone(v)\nconst rows: Record<string, unknown> = {}")?;
         ws.write("tools/pipeline.yml", "name: example")?;
         ws.write(
             "target/CACHEDIR.TAG",
@@ -100,6 +101,107 @@ fn project_layout_is_checked_before_source_and_artifact_admission() {
         });
         assert_eq!(compiled.exit_code, 1, "{compiled:?}");
         assert!(compiled.stdout.contains("NORN-PROJECT-UI"));
+        Ok(())
+    });
+}
+
+#[test]
+fn project_qualified_pins_use_declared_fields_without_importing_locals() {
+    crate::test_support::assert_hegel(1, |_tc| {
+        let ws = TempWorkspace::new("qualified-pins")?;
+        let mut args = crate::CheckArgs::default();
+        args.artifact_input.foundation.foundation = true;
+        let run = || crate::run_check_args_confined(&args, ws.path());
+        let orders = r#"import { Norn, E } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace:"orders", version:"1.0.0", scope:["org","environment"], access:"orders.read", timezone:"UTC" })
+export const future = Norn.refusal(app, {code:"future"})
+export const check = Norn.action(app, {
+  id:"check", pins:{ shift:"roster.Shift" }, refusal:[future],
+  decide:(ctx)=>({ refuse:[Norn.refuseIf(E.orElse(ctx.shift.start,ctx.today)>ctx.today,future)], write:{} }),
+})
+export const access = Norn.access(app, {id:"read",grants:{worker:[check]}})"#;
+        let roster = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace:"roster", version:"1.0.0", scope:["org","environment"], access:"roster.read", timezone:"UTC" })
+export const Shift = Norn.object(app, { name:"Shift", implements:["core.Process"], properties:{ start:T.option(T.date()) } })
+export const access = Norn.access(app,{id:"read",roles:["viewer"]})"#;
+        ws.write("orders/check.ts", orders)?;
+        ws.write("roster/shift.ts", roster)?;
+        for roots in [["orders", "roster"], ["roster", "orders"]] {
+            ws.write("norn.json", &manifest_json("demo", &roots, false))?;
+            let accepted = run();
+            assert_eq!(accepted.exit_code, 0, "{accepted:?}");
+            assert!(
+                accepted.stdout.contains("orders.check.action"),
+                "{accepted:?}"
+            );
+            assert!(
+                accepted.stdout.contains("roster.Shift.entity"),
+                "{accepted:?}"
+            );
+        }
+        let compiled = execute_compile(&CompileArgs {
+            path: ws.path().to_path_buf(),
+            ..Default::default()
+        });
+        assert_eq!(compiled.exit_code, 0, "{compiled:?}");
+        let artifacts: Vec<serde_json::Value> = serde_json::from_str(&compiled.stdout)?;
+        let find = |id: &str| {
+            artifacts
+                .iter()
+                .find(|row| row["artifactId"] == id)
+                .ok_or("missing project artifact")
+        };
+        let action = find("orders.check.action")?;
+        assert_eq!(
+            action["dependencies"][0]["artifactId"],
+            "roster.Shift.entity"
+        );
+        for (entry, suffix) in [
+            (action, "orders/check.ts"),
+            (find("roster.Shift.entity")?, "roster/shift.ts"),
+        ] {
+            assert!(
+                entry["provenance"]["sourcePath"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with(suffix)),
+                "{entry}"
+            );
+        }
+        let rules = &find("roster.read.policy")?["payload"]["rules"];
+        assert_eq!(rules[0]["allOf"][0]["role"]["anyOf"], json!(["viewer"]));
+        assert_eq!(rules.as_array().map(Vec::len), Some(1));
+        for (source, code) in [
+            (
+                orders.replace(r#"id:"check""#, r#"id:"check",access:"roster.read""#),
+                "NORN-V2-ACCESS",
+            ),
+            (
+                orders.replace("ctx.shift.start", "ctx.shift.missing"),
+                "NORN-V2-NAME",
+            ),
+            (orders.replace(r#""roster.Shift""#, "Shift"), "NORN-V2-NAME"),
+        ] {
+            ws.write("orders/check.ts", &source)?;
+            let refused = run();
+            assert_eq!(refused.exit_code, 1, "{refused:?}");
+            assert!(refused.stdout.contains(code), "{refused:?}");
+        }
+        ws.write("orders/check.ts", orders)?;
+        for (source, code) in [
+            (
+                roster.replace("T.option(T.date())", "T.date()"),
+                "NORN-V2-TYPE",
+            ),
+            (
+                roster.replace(r#"roles:["viewer"]"#, r#"grants:{viewer:["orders.check"]}"#),
+                "NORN-V2-ACCESS",
+            ),
+        ] {
+            ws.write("roster/shift.ts", &source)?;
+            let refused = run();
+            assert_eq!(refused.exit_code, 1, "{refused:?}");
+            assert!(refused.stdout.contains(code), "{refused:?}");
+        }
         Ok(())
     });
 }

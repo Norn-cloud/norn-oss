@@ -55,9 +55,14 @@ const SCOPE_DIMENSIONS: [&str; 5] = ["org", "tenant", "workspace", "environment"
 
 #[derive(Default)]
 pub(super) struct Registry {
-    domains: BTreeMap<String, DomainDecl>,
     pub(super) objects: BTreeMap<String, ObjectDecl>,
     pub(super) base_objects: BTreeMap<String, ObjectDecl>,
+    pub(super) locals: Bindings,
+}
+
+#[derive(Default)]
+pub(super) struct Bindings {
+    domains: BTreeMap<String, DomainDecl>,
     object_bindings: BTreeMap<String, ObjectTypeName>,
     pub(super) refusals: BTreeMap<String, RefusalDecl>,
     pub(super) actions: BTreeMap<String, String>,
@@ -94,7 +99,10 @@ pub(super) fn lower(
         .insert(scope.origin_key(binding, ""), scope.span(call));
     if builder == Builder::Domain {
         let decl = domain(scope, call)?;
-        registry.domains.insert(binding.to_owned(), decl.clone());
+        registry
+            .locals
+            .domains
+            .insert(binding.to_owned(), decl.clone());
         return Ok(Declared {
             kind: DefinitionKind::Domain,
             id: decl.namespace.clone(),
@@ -107,7 +115,10 @@ pub(super) fn lower(
         Builder::Object => object(scope, registry, &domain, binding, spec),
         Builder::Refusal => {
             let decl = refusal(scope, registry, &domain, spec)?;
-            registry.refusals.insert(binding.to_owned(), decl.clone());
+            registry
+                .locals
+                .refusals
+                .insert(binding.to_owned(), decl.clone());
             Ok(Declared {
                 kind: DefinitionKind::Refusal,
                 id: decl.code.clone(),
@@ -118,8 +129,12 @@ pub(super) fn lower(
         Builder::Action => {
             let (id, decl, cores) =
                 super::dx_action::action(scope, registry, &domain, binding, spec, origins)?;
-            registry.actions.insert(binding.to_owned(), id.clone());
             registry
+                .locals
+                .actions
+                .insert(binding.to_owned(), id.clone());
+            registry
+                .locals
                 .action_bindings
                 .insert(id.clone(), decl.contract.bindings.clone());
             Ok(Declared {
@@ -194,7 +209,7 @@ fn domain_args(
     let decl = (name.kind() == Kind::Identifier)
         .then(|| scope.symbol(name.text()))
         .flatten()
-        .and_then(|key| registry.domains.get(key))
+        .and_then(|key| registry.locals.domains.get(key))
         .ok_or_else(|| {
             CompileError::new(
                 "NORN-V2-DOMAIN",
@@ -353,6 +368,7 @@ fn object(
     let object_type = decl.name.clone();
     registry.objects.insert(type_name.clone(), decl);
     registry
+        .locals
         .object_bindings
         .insert(binding.to_owned(), object_type.clone());
     let (mut invariants, mut cores) =
@@ -619,7 +635,7 @@ pub(super) fn object_ref(
     if node.kind() == Kind::Identifier
         && let Some(name) = scope
             .symbol(node.text())
-            .and_then(|key| registry.object_bindings.get(key))
+            .and_then(|key| registry.locals.object_bindings.get(key))
     {
         return Ok(name.clone());
     }
@@ -803,7 +819,7 @@ pub(super) fn value_type(
             && let ["properties", property] = segments.as_slice()
             && let Some(type_name) = scope
                 .symbol(root.text())
-                .and_then(|key| registry.object_bindings.get(key))
+                .and_then(|key| registry.locals.object_bindings.get(key))
             && let Some(prop) = registry
                 .objects
                 .get(&type_name.0)
@@ -877,7 +893,7 @@ pub(super) fn row_program(
         inputs: &inputs,
         objects: &registry.objects,
         base_objects: &registry.base_objects,
-        settings: &registry.settings,
+        settings: &registry.locals.settings,
     };
     let (core, ty) = Core::program(scope, &env, row.result)?;
     let slice = vec![SliceDeclaration {
