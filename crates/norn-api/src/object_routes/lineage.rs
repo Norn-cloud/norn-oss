@@ -2,7 +2,8 @@ use super::{
     DevHost, HostReader, MAIN_WORLD, ObjectAccess, ObjectRecord, ReadCapability, Refusal,
     ScopeQuery, SqlEngine, collection, locked, not_found, permitted, row_readable,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use utoipa::ToSchema;
 
 const LIMIT: u64 = 32;
@@ -24,6 +25,87 @@ struct FieldChanges {
     logical_time: u64,
     definitions_version: u64,
     changed_properties: Vec<String>,
+    reported_source: Option<ReportedSource>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReportedSource {
+    #[schema(schema_with = crate::objects::source_record_schema)]
+    source_record_ref: norn_ir::SourceRecordRef,
+    source_version: String,
+    #[schema(value_type = String)]
+    mapping_version: norn_ir::MappingVersion,
+    fields: BTreeMap<String, ReportedRule>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReportedRule {
+    source_fields: Vec<String>,
+    transform: String,
+}
+
+fn identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.:@-".contains(&c))
+}
+
+fn reported_source<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    row: &ObjectRecord,
+    receipt: &norn_cell::Receipt,
+) -> Option<ReportedSource> {
+    let ty = norn_kernel::ACTION_CALL_TYPE;
+    let mut writes = receipt.body.written.iter().filter(|w| w.object_type == ty);
+    let write = writes.next()?;
+    if writes.next().is_some() || write.version != 1 {
+        return None;
+    }
+    let call = reader
+        .object_at_version(MAIN_WORLD, ty, &write.key, write.version)
+        .ok()??;
+    if call.scope != row.scope
+        || call.object_type != ty
+        || call.id != write.key
+        || reader
+            .receipt_for_fact_version(MAIN_WORLD, ty, &write.key, write.version)
+            .ok()?
+            .hash
+            != receipt.hash
+    {
+        return None;
+    }
+    unmarked(reader, &call, Some(write.version)).ok()?;
+    unmarked(reader, &call, None).ok()?;
+    let record = norn_kernel::ActionCallRecord::from_values(&call.values)?;
+    if record.object.object_type.as_str() != row.object_type || record.object.key != row.id {
+        return None;
+    }
+    let input = record.input.get("input")?.as_object()?;
+    let raw = input.get("norn_source_mapping")?.as_str()?;
+    if raw.len() > 4096 {
+        return None;
+    }
+    let source: ReportedSource = serde_json::from_str(raw).ok()?;
+    let reference = &source.source_record_ref;
+    if !identifier(&reference.system)
+        || !reference.record.split('/').all(identifier)
+        || !identifier(&source.source_version)
+        || !identifier(source.mapping_version.as_str())
+        || source.fields.is_empty()
+        || source.fields.values().any(|rule| {
+            !identifier(&rule.transform)
+                || rule.source_fields.is_empty()
+                || !rule.source_fields.iter().all(|field| identifier(field))
+        })
+    {
+        return None;
+    }
+    Some(source)
 }
 
 fn unmarked<E: SqlEngine>(
@@ -52,7 +134,7 @@ fn unmarked<E: SqlEngine>(
 #[utoipa::path(get, path = "/v1/objects/{type}/{id}/lineage", operation_id = "get_object_lineage",
     params(ScopeQuery, ("type" = String, Path), ("id" = String, Path)),
     responses(
-        (status = 200, description = "Changes to current properties across the latest 32 proven versions, newest first. Historical values and external source references are omitted.", body = ObjectLineage),
+        (status = 200, description = "Changes to current properties across the latest 32 proven versions, newest first. Reported sources are declarations from the same committed action, not independent source verification. Historical values are omitted.", body = ObjectLineage),
         (status = 400, description = "Invalid request", body = Refusal),
         (status = 403, description = "Scope or authority denied", body = Refusal),
         (status = 404, description = "Object or its evidence unavailable", body = Refusal),
@@ -100,7 +182,7 @@ pub fn get_object_lineage<E: SqlEngine>(
     let mut previous = None::<ObjectRecord>;
     let mut versions = Vec::new();
     for version in baseline.max(1)..=current.version {
-        let (row, body) = locked(host, access, &mut start, |reader| {
+        let (row, body, source) = locked(host, access, &mut start, |reader| {
             let row = reader
                 .object_at_version(MAIN_WORLD, object_type, id, version)
                 .map_err(|_error| not_found())?
@@ -116,13 +198,14 @@ pub fn get_object_lineage<E: SqlEngine>(
             let receipt = reader
                 .receipt_for_fact_version(MAIN_WORLD, object_type, id, version)
                 .map_err(|_error| not_found())?;
-            Ok((row, receipt.body))
+            let source = reported_source(reader, &row, &receipt);
+            Ok((row, receipt.body, source))
         })?;
         if !readable(&row) {
             return Err(not_found());
         }
         if version > baseline {
-            let changed_properties = current
+            let changed_properties: Vec<String> = current
                 .values
                 .keys()
                 .filter(|key| {
@@ -130,12 +213,19 @@ pub fn get_object_lineage<E: SqlEngine>(
                 })
                 .cloned()
                 .collect();
+            let reported_source = source.and_then(|mut source| {
+                source
+                    .fields
+                    .retain(|field, _| changed_properties.binary_search(field).is_ok());
+                (!source.fields.is_empty()).then_some(source)
+            });
             versions.push(FieldChanges {
                 version,
                 commit: body.commit_seq,
                 logical_time: body.logical_time,
                 definitions_version: body.definitions_version,
                 changed_properties,
+                reported_source,
             });
         }
         previous = Some(row);
