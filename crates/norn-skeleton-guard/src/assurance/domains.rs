@@ -38,6 +38,8 @@ struct Manifest {
     version: u32,
     owners: BTreeMap<String, String>,
     links: BTreeMap<String, Terms>,
+    #[serde(default)]
+    proof_inputs: BTreeMap<String, Names>,
 }
 
 #[derive(Serialize)]
@@ -102,6 +104,28 @@ impl Manifest {
                 let edge = format!("{dependency}->{id}");
                 if !self.links.contains_key(&edge) {
                     return Err(format!("{INTERFACES}: missing prerequisite handoff {edge}"));
+                }
+            }
+        }
+        for (id, files) in &self.proof_inputs {
+            if files.is_empty() {
+                return Err(format!("{INTERFACES}: empty proof inputs for {id}"));
+            }
+            if !contracts.layers.contains_key(id) && !self.links.contains_key(id) {
+                return Err(format!("{INTERFACES}: unknown proof input owner {id}"));
+            }
+            for file in files {
+                let path = Path::new(file);
+                if !(file.starts_with("verification/assurance/")
+                    || file.starts_with("verification/engine/"))
+                    || file.contains('\\')
+                    || file.contains(':')
+                    || file.split('/').any(|part| part.is_empty() || part == ".")
+                    || !path
+                        .components()
+                        .all(|component| matches!(component, Component::Normal(_)))
+                {
+                    return Err(format!("{INTERFACES}: invalid proof input {file}"));
                 }
             }
         }
@@ -185,6 +209,28 @@ impl Manifest {
         }
         if let Some(missing) = self.owners.keys().find(|p| !seen.contains(*p)) {
             return Err(format!("{INTERFACES}: no inputs at {missing}"));
+        }
+        for (id, files) in &self.proof_inputs {
+            for path in files {
+                let source = root.join(path);
+                if source.is_symlink() || !source.is_file() {
+                    return Err(format!(
+                        "{INTERFACES}: expected ordinary proof input {path}"
+                    ));
+                }
+                let targets = if self.links.contains_key(id) {
+                    let (provider, consumer) = endpoints(id)?;
+                    [Some(provider), Some(consumer)]
+                } else {
+                    [Some(id.as_str()), None]
+                };
+                for target in targets.into_iter().flatten() {
+                    by_domain
+                        .entry(target.to_owned())
+                        .or_default()
+                        .insert(path.clone());
+                }
+            }
         }
         Ok(by_domain)
     }

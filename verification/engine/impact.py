@@ -35,6 +35,18 @@ def owner(owners, path):
     return owners.get(max(candidates, key=len, default=None))
 
 
+def proof_owners(interfaces, domains):
+    for name, files in interfaces.get("proof_inputs", {}).items():
+        if not files or name not in domains and name not in interfaces["links"]:
+            raise ValueError(f"invalid proof owner {name}")
+        for path in files:
+            if (not path.startswith(("verification/assurance/", "verification/engine/"))
+                    or (ROOT / path).resolve() != ROOT / path or not (ROOT / path).is_file()
+                    or any(p in {"", ".", ".."} for p in path.split("/")) or "\\" in path or ":" in path):
+                raise ValueError(f"invalid proof input {path}")
+            yield name, path
+
+
 def check_impact(network, contracts, interfaces, base):
     plan = network.get("impact")
     if not re.fullmatch("[0-9a-f]{40,64}", base) or not plan or plan.get("base") != base:
@@ -84,6 +96,15 @@ def feature_domains(feature, layers):
 
 def incremental(plan, old, before, contracts, current, local, features, touched):
     edges, changed, boundaries = set(), set(), set()
+    previous_inputs = before.get("proof_inputs", {})
+    for name, paths in previous_inputs.items():
+        if not set(paths) <= set(current.get("proof_inputs", {}).get(name, [])):
+            raise ValueError(f"removed proof binding for {name}")
+    for name, path in proof_owners(current, contracts["layers"]):
+        if path in touched or path not in previous_inputs.get(name, []):
+            local.update(name.split("->"))
+            if name in current["links"]:
+                edges.add(name)
     old_owners, owners = before["owners"], current["owners"]
     moved = {prefix for prefix in old_owners.keys() | owners.keys()
              if old_owners.get(prefix) != owners.get(prefix)}

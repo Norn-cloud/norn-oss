@@ -57,6 +57,21 @@ impl Impact {
             let owner = manifest.owner(path);
             let mut found = owner.is_some();
             self.reprove_domains.extend(owner.cloned());
+            for (id, files) in &manifest.proof_inputs {
+                if !files.contains(path) {
+                    continue;
+                }
+                found = true;
+                if manifest.links.contains_key(id) {
+                    if let Ok((provider, consumer)) = super::endpoints(id) {
+                        self.reprove_domains
+                            .extend([provider.to_owned(), consumer.to_owned()]);
+                        self.recheck_links.insert(id.clone());
+                    }
+                } else {
+                    self.reprove_domains.insert(id.clone());
+                }
+            }
             for (id, layer) in &current.layers {
                 if layer.sources.contains(path)
                     || layer.units.iter().any(|name| {
@@ -152,6 +167,39 @@ impl Impact {
                 self.recheck_links.insert(id.clone());
                 self.reprove_domains
                     .extend([from.to_owned(), to.to_owned()]);
+            }
+        }
+        for (id, old_files) in &old.proof_inputs {
+            let current_files = current.proof_inputs.get(id);
+            if current_files.is_none_or(|files| !old_files.is_subset(files)) {
+                findings.push(violation(
+                    "assurance-regression",
+                    format!("{INTERFACES}: removed proof input binding for {id}"),
+                ));
+                if current.links.contains_key(id) || old.links.contains_key(id) {
+                    let (provider, consumer) = endpoints(id)?;
+                    self.reprove_domains
+                        .extend([provider.to_owned(), consumer.to_owned()]);
+                    self.recheck_links.insert(id.clone());
+                } else {
+                    self.reprove_domains.insert(id.clone());
+                }
+            }
+        }
+        for (id, files) in &current.proof_inputs {
+            if old
+                .proof_inputs
+                .get(id)
+                .is_none_or(|old_files| !files.is_subset(old_files))
+            {
+                if current.links.contains_key(id) {
+                    let (provider, consumer) = endpoints(id)?;
+                    self.reprove_domains
+                        .extend([provider.to_owned(), consumer.to_owned()]);
+                    self.recheck_links.insert(id.clone());
+                } else {
+                    self.reprove_domains.insert(id.clone());
+                }
             }
         }
         Ok(())
@@ -263,6 +311,73 @@ mod tests {
         );
         assert!(plan.full_review && plan.recheck_links.len() == manifest.links.len());
         assert_eq!(plan.recompose_features.len(), contracts.features.len());
+        Ok(())
+    }
+
+    #[test]
+    fn assigned_proof_inputs_recheck_only_their_domain_or_handoff() -> Result<(), String> {
+        let contracts = Contracts::parse(SPEC)?;
+        let mut assigned = Manifest::parse(INTERFACES)?;
+        let path = "verification/assurance/locality-test-fixture.lean";
+        assigned
+            .proof_inputs
+            .insert("durable->authority".into(), Names::from([path.into()]));
+        let mut plan = Impact::default();
+        plan.sources(
+            &Names::from([path.into()]),
+            &contracts,
+            &assigned,
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            plan.reprove_domains,
+            Names::from(["authority".into(), "durable".into()])
+        );
+        assert_eq!(
+            plan.recheck_links,
+            Names::from(["durable->authority".into()])
+        );
+        assert!(plan.outside_ownership.is_empty());
+        assert!(!plan.full_review);
+
+        let mut domain = Manifest::parse(INTERFACES)?;
+        domain
+            .proof_inputs
+            .insert("commit".into(), Names::from([path.into()]));
+        let mut plan = Impact::default();
+        plan.sources(
+            &Names::from([path.into()]),
+            &contracts,
+            &domain,
+            &BTreeMap::new(),
+        );
+        assert_eq!(plan.reprove_domains, Names::from(["commit".into()]));
+        assert!(plan.recheck_links.is_empty());
+        assert!(!plan.full_review);
+
+        let mut unknown = Manifest::parse(INTERFACES)?;
+        unknown
+            .proof_inputs
+            .insert("unassigned-proof".into(), Names::from([path.into()]));
+        assert!(unknown.validate(&contracts).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn removing_an_assigned_proof_input_fails_closed() -> Result<(), String> {
+        let mut old = Manifest::parse(INTERFACES)?;
+        old.proof_inputs.insert(
+            "durable->authority".into(),
+            Names::from(["verification/assurance/locality-test-fixture.lean".into()]),
+        );
+        let current = Manifest::parse(INTERFACES)?;
+        let mut findings = Vec::new();
+        let mut plan = Impact::default();
+        plan.interfaces(&old, &current, &mut findings)?;
+        assert_eq!(findings.len(), 1);
+        assert!(plan.recheck_links.contains("durable->authority"));
+        assert!(plan.reprove_domains.contains("durable"));
+        assert!(plan.reprove_domains.contains("authority"));
         Ok(())
     }
 
