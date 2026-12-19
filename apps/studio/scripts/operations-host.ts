@@ -6,7 +6,7 @@ import { hostedProject } from "./hosted-project.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { sampleSessions } from "./operations-sample.ts"
-import { studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
+import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { homedir } from "node:os"
@@ -15,7 +15,8 @@ const audience = "norn-cell"
 const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
   Response.json(body, { status, headers: { "cache-control": "no-store", "cross-origin-resource-policy": "same-origin", ...headers } })
 const denied = (status = 403) => new Response(null, { status, headers: { "cache-control": "no-store" } })
-const safeSegment = (value: string) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value) && value !== "." && value !== ".."
+const safeSegment = (value: string, limit = 64) =>
+  typeof value === "string" && value.length <= limit && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value) && !value.includes("..")
 async function boundedBytes(request: Request, limit: number) {
   if (!request.body) return new Uint8Array()
   const reader = request.body.getReader()
@@ -53,7 +54,8 @@ export type OperationsWorkspace = {
 
 export type OperationsHostOptions = {
   home: string
-  assets: string
+  serviceOnly?: boolean
+  assets?: string
   definitions?: string
   users: OperationsHostUser[]
   workspaces: OperationsWorkspace[]
@@ -209,15 +211,17 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const studio = options.identity.kind === "studio" ? options.identity : null
   const shared = studio ? studioSession(studio) : null
   const root = resolve(options.home)
-  const assets = resolve(options.assets)
-  if (!isAbsolute(root) || !isAbsolute(assets) || !options.users.length || !options.workspaces.length) throw Error("Invalid operations host configuration")
+  if (options.serviceOnly ? !studio || options.assets !== undefined : !options.assets || !isAbsolute(options.assets))
+    throw Error("Use the signed-in service without web assets, or supply an absolute web directory")
+  const assets = options.assets
+  if (!isAbsolute(root) || !options.users.length || !options.workspaces.length) throw Error("Invalid operations host configuration")
   const workspaceById = new Map(options.workspaces.map(value => [value.id, value]))
   const userById = new Map(options.users.map(value => [value.id, value]))
   if (workspaceById.size !== options.workspaces.length || userById.size !== options.users.length ||
       options.users.some(user => !safeSegment(user.id) || !user.name ||
         Object.entries(user.workspaceRoles).some(([id, roles]) => !workspaceById.has(id) || !Array.isArray(roles) || !roles.length ||
           new Set(roles).size !== roles.length || roles.some(role => typeof role !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/.test(role)))) ||
-      options.workspaces.some(workspace => !safeSegment(workspace.id) || !safeSegment(workspace.environmentId) ||
+      options.workspaces.some(workspace => !safeSegment(workspace.id,128) || !safeSegment(workspace.environmentId) ||
         !workspace.name || typeof workspace.practice !== "boolean" ||
         (workspace.studio ? (!options.definitions || !!Object.keys(workspace.sourcePaths).length ||
           options.users.some(u => Object.hasOwn(u.workspaceRoles,workspace.id))) : !Object.keys(workspace.sourcePaths).length)))
@@ -265,6 +269,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (sample && requestHost === "localhost:" + new URL(issuer).port && request.method === "GET" && !url.pathname.startsWith("/api/"))
         return Response.redirect(issuer + url.pathname, 307)
       if (requestHost !== new URL(browserOrigin).host) return denied(421)
+      if (options.serviceOnly && !url.pathname.startsWith("/work/api/")) return denied(404)
       if (studio && url.pathname === "/work") return Response.redirect(browserOrigin + "/work/", 308)
       if (studio && !url.pathname.startsWith("/work/")) return denied(404)
       const path = studio ? url.pathname.slice("/work".length) : url.pathname
@@ -288,7 +293,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const readPin = gateway && request.method === "GET" ? request.headers.get("x-norn-session") : null
       let session: StudioSession | null = null
       if (profile || gateway || authoring) {
-        try { session = await readSession(request, readPin) } catch { return denied(503) }
+        try { session = await readSession(request, readPin) }
+        catch (error) { return denied(error instanceof MembershipChanged ? 403 : 503) }
         if (!session) return denied(401)
       }
       const activeUser = session && userById.get(session.user.id)
@@ -441,6 +447,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       }
 
       if (request.method !== "GET" && request.method !== "HEAD") return denied(405)
+      if (!assets) return denied(404)
       const found = await fileBody(path, assets)
       const extension = /(?:^|\/)[^/]+\.[A-Za-z0-9]{2,8}$/.test(path)
       const fallback = path === "/" || path === "/studio" || path === "/my-work" || (found === null && !extension && /^\/apps(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))

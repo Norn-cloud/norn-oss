@@ -8,6 +8,8 @@ export type StudioSession = {
   pin: string
 }
 
+export class MembershipChanged extends Error {}
+
 export type StudioService = {
   origin: string
   dispatch?: (request: Request) => Promise<Response>
@@ -18,6 +20,11 @@ const record = (value: unknown): value is Record<string, unknown> =>
 
 function text(value: unknown) {
   if (typeof value !== "string" || !value.trim() || /[\x00-\x1f\x7f]/.test(value)) throw Error("Invalid Studio session")
+  return value
+}
+
+function authentication(value:unknown) {
+  if (value !== "password" && value !== "magic_link" && value !== "oauth") throw Error("Unsupported Studio session")
   return value
 }
 
@@ -32,10 +39,12 @@ export function studioSession({ origin, dispatch = fetch }: StudioService) {
     if (!cookie) return null
     const read = async (path: string): Promise<unknown> => {
       const response = await dispatch(new Request(origin + path, {
-        headers: { cookie, accept: "application/json" }, redirect: "error", cache: "no-store",
+        headers: { cookie, accept: "application/json", ...(path === "/api/me" ? {"x-norn-session-projection":"1"} : {}) },
+        redirect: "error", cache: "no-store",
         signal: AbortSignal.timeout(5000),
       }))
       if (response.status === 401) return null
+      if (response.status === 403) throw new MembershipChanged("Workspace access changed")
       if (response.status !== 200 || response.redirected) throw Error("Studio unavailable")
       return response.json()
     }
@@ -54,6 +63,14 @@ export function studioSession({ origin, dispatch = fetch }: StudioService) {
     const environmentId = me.environmentId === null ? null : text(me.environmentId)
     if (!organization && environmentId) throw Error("Studio workspace changed")
     const scope = mac([user.id, organization?.id, organization?.role, environmentId])
+    if (Object.hasOwn(me,"sessionBinding")) {
+      readPins.delete(key)
+      const binding = me.sessionBinding
+      if (!record(binding) || typeof binding.revision !== "string" || !/^[a-f0-9]{64}$/.test(binding.revision))
+        throw Error("Invalid account session revision")
+      const amr = authentication(binding.authMethod)
+      return { user, organization, environmentId, amr, pin: mac(["membership",binding.revision,amr,scope]) }
+    }
     const known = readPins.get(key)
     if (request.method === "GET" && known && known.until > Date.now() && known.scope === scope && readPin === known.pin)
       return { user, organization, environmentId, amr: known.amr, pin: known.pin }
@@ -62,9 +79,8 @@ export function studioSession({ origin, dispatch = fetch }: StudioService) {
     if (account === null) return null
     if (!record(account) || !record(account.session) || !record(account.user)) throw Error("Invalid Studio account")
     const session = account.session
-    const amr = session.authMethod
-    if (user.id !== session.userId || user.id !== account.user.id ||
-        (amr !== "password" && amr !== "magic_link" && amr !== "oauth"))
+    const amr = authentication(session.authMethod)
+    if (user.id !== session.userId || user.id !== account.user.id)
       throw Error("Studio session changed")
     if (organization && session.activeOrganizationId != null && organization.id !== session.activeOrganizationId)
       throw Error("Studio workspace changed")

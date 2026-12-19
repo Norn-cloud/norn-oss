@@ -379,6 +379,8 @@ component App
     nav = back(nav)
   derive installedPage = top(nav).name == "inbox" or myWork ? "@inbox" : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
   derive installedRecord = top(nav).name == "workDetail" ? top(nav).params.id : ""
+  derive directWorkRoute = top(nav).name == "installedApp" or top(nav).name == "workDetail"
+  derive installedPageAllowed = identity.workApps.filter(app => app.id == installedPage).length > 0
   action openPublished(page: string)
     nav = open(nav, page == "@studio" ? appStudio : page == "@inbox" ? appInbox : page == "" ? (identity.operations ? "/" : appInbox) : path("installedApp", page))
     refresh identity
@@ -476,6 +478,15 @@ component App
           text "This workspace has no available apps for this account." font="type.row"
           button class=PillAction press=accountHome
             text "Back to workspace"
+      else if directWorkRoute and !installedPageAllowed
+        column flex=1 gap=16 align-items="center" justify-content="center" padding=24 background-color="surface.island"
+          text "This app is not available in your current workspace." font="type.row" role="alert" text-align="center"
+          row gap=8 justify-content="center" flex-wrap="wrap"
+            button class=PillAction press=openPublished("@inbox") testId="return-my-work"
+              text "Back to My Work"
+            if identity.designer
+              button class=PillAction press=openPublished("@studio") testId="return-studio"
+                text "Open Studio"
       else if usingApps and identity.designer and (nav.tab == "studio" or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox" and !myWork))
         Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.appPin, org=identity.org, account=identity.name, testing=identity.testing, work=openPublished)
       else if usingApps

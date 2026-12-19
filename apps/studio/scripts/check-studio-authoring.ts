@@ -13,8 +13,13 @@ import type { Outcome, StudioPanel } from "../exact/studio-view.ts"
 import type { Send } from "../exact/work-session.ts"
 
 type Host = Awaited<ReturnType<typeof runOperationsHost>> & { account?: ReturnType<typeof accountService> }
-function accountService() {
-  const origin = "https://studio.example.com"
+export type StudioGateway = {origin:string; forward:(destination:string,request:Request)=>Promise<Response>}
+
+function accountService(gateway?:StudioGateway) {
+  const origin = gateway?.origin ?? "https://studio.example.com"
+  const counts = {profile:0,projected:0,session:0}
+  const forward = (destination:string,path:string,init:RequestInit) =>
+    gateway ? gateway.forward(destination,new Request(origin+path,init)) : fetch(destination+path,init)
   const sessions = new Map(users.map(user => ["example=" + crypto.randomUUID(),user]))
   const cookie = (id: string) => [...sessions.entries()].find(([,user]) => user.id === id)![0]
   let version = 1
@@ -25,13 +30,20 @@ function accountService() {
     const member = sessions.get(request.headers.get("cookie") ?? "")
     if (!member) return new Response(null,{status:401})
     const user = {id:member.id,name:member.name,email:"member@example.org"}
-    if (request.url === origin + "/api/me") return Response.json({
-      user,organization:{id:"company",name:"Test company",role:"owner"},environmentId:"dev",roles:["admin"]})
+    if (request.url === origin + "/api/me") {
+      counts.profile++
+      const projected = request.headers.get("x-norn-session-projection") === "1"
+      if (projected) counts.projected++
+      const sessionBinding = {authMethod:"oauth",revision:version.toString(16).padStart(64,"0")}
+      return Response.json({user,organization:{id:"company",name:"Test company",role:"owner"},environmentId:"dev",roles:["admin"],
+        ...(projected ? {sessionBinding} : {})})
+    }
     assert.equal(request.url,origin + "/api/auth/get-session")
+    counts.session++
     return Response.json({user,session:{id:"session-" + user.id,userId:user.id,authMethod:"oauth",
       activeOrganizationId:"company",updatedAt:"generation-" + version}})
   }
-  return {origin,cookie,dispatch,rotate}
+  return {origin,cookie,dispatch,rotate,forward,counts}
 }
 const members = ["sam","kim","alex","jo","pat"]
 const users = members.map(id => ({id,name:id.toUpperCase(),workspaceRoles:{}}))
@@ -48,7 +60,10 @@ export async function login(host: Host, id: string) {
   const cookie = host.account ? host.account.cookie(id) :
     (await fetch(host.url + "/api/demo/actors/" + id,{method:"POST",headers,body:"{}"})).headers.get("set-cookie")?.split(";")[0]
   assert(cookie,"Test account unavailable.")
-  const send: Send = (path,init) => fetch(host.url + studioPath(origin,path),{...init,headers:{cookie,...headers,...init.headers}})
+  const send: Send = (path,init) => {
+    const options = {...init,headers:{cookie,...headers,...init.headers}}
+    return host.account ? host.account.forward(host.url,studioPath(origin,path),options) : fetch(host.url+path,options)
+  }
   const me = async () => (await send("/api/me",{})).json() as Promise<{sessionPin:string;revision:string;roles:string[]}>
   const initial = await me()
   if (!host.account) assert((await send("/api/workspaces/company/activate",{method:"POST",headers:{"x-norn-session":initial.sessionPin},body:"{}"})).ok)
@@ -605,13 +620,13 @@ async function setup(host: Host) {
   return receipt
 }
 
-export async function studioFixture(shared:boolean,definitions=join(import.meta.dir,"../exact")) {
+export async function studioFixture(shared:boolean,definitions=join(import.meta.dir,"../exact"),gateway?:StudioGateway) {
   const home = await mkdtemp(join(tmpdir(),"studio-authoring-"))
   const assets = join(home,"web")
   await mkdir(assets)
-  const account = shared ? accountService() : undefined
+  const account = shared ? accountService(gateway) : undefined
   const identity = account ? {kind:"studio" as const,origin:account.origin,dispatch:account.dispatch} : {kind:"sample" as const}
-  const options = {home,assets,users,workspaces,identity,port:0,definitions,revision:() => "fixed"}
+  const options = {home,...(gateway ? {serviceOnly:true} : {assets}),users,workspaces,identity,port:0,definitions,revision:() => "fixed"}
   const start = async () => ({...await runOperationsHost(options),...(account ? {account} : {})})
   return {start,home,account}
 }

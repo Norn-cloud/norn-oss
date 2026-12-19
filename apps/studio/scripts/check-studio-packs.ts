@@ -2,12 +2,13 @@ import assert from "node:assert/strict"
 import { existsSync } from "node:fs"
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { adapters, mountedWork, studioIdentity } from "../exact/operations.ts"
+import { adapters, mountedWork, studioIdentity, studioPath } from "../exact/operations.ts"
 import { studioEdit, studioView } from "../exact/studio-client.ts"
 import type { StudioPanel } from "../exact/studio-view.ts"
 import { loadInbox, loadQueue } from "../exact/work-actions.ts"
 import type { Send } from "../exact/work-session.ts"
-import { login, studioFixture } from "./check-studio-authoring.ts"
+import { login, studioFixture, type StudioGateway } from "./check-studio-authoring.ts"
+import { MembershipChanged, studioSession } from "./studio-session.ts"
 
 type Host=Awaited<ReturnType<Awaited<ReturnType<typeof studioFixture>>["start"]>>
 
@@ -21,7 +22,7 @@ function workspace(host:Host,id:string) {
     const request={...init,headers:{...headers,...init.headers}}
     if (path==="/api/me") return account.dispatch(new Request(origin+path,request))
     assert(path.startsWith("/work/api/"))
-    return fetch(host.url+path,request)
+    return account.forward(host.url,path,request)
   }
   const work=mountedWork(send)
   const profile=()=>studioIdentity(send,"",origin)
@@ -29,6 +30,11 @@ function workspace(host:Host,id:string) {
 }
 
 async function scopeChecks(host:Host) {
+  assert.equal(studioPath("", "/api/me"), "/api/me")
+  assert.equal(studioPath("", "/api/studio"), "/api/studio")
+  assert.equal(studioPath("https://studio.norn.cloud", "/api/me"), "/work/api/me")
+  assert.equal(studioPath("https://studio.norn.cloud", "/api/host/v1/definitions"), "/work/api/host/v1/definitions")
+  assert.equal(studioPath("https://studio.norn.cloud", "/api/catalog"), "/api/catalog")
   const {send,work,origin,profile}=workspace(host,"alex")
   const author=await profile()
   assert(!author.operations && author.designer && author.appPin && !author.workPin)
@@ -108,8 +114,55 @@ async function install(host:Host) {
   return appPin
 }
 
-async function checkStudioPacks(project:string) {
-  const {start,home,account}=await studioFixture(true)
+async function bindingChecks() {
+  const origin="https://studio.example.com"
+  const revision = "a".repeat(64)
+  const organization = {id:"workspace_"+"c".repeat(64),name:"Test",role:"owner"}
+  const profile = {user:{id:"alex",name:"Alex",email:"alex@example.org"},organization,environmentId:"warehouse"}
+  let binding:unknown = {revision,authMethod:"password"}
+  let active = true
+  let calls = 0
+  const read = studioSession({origin,dispatch:async request=>{
+    calls++
+    assert.equal(request.url,origin+"/api/me")
+    assert.equal(request.headers.get("x-norn-session-projection"),"1")
+    assert.equal(request.headers.get("cookie"),"test=synthetic")
+    assert.equal(request.headers.has("x-norn-session"),false)
+    if (!active) return new Response(null,{status:403})
+    return Response.json({...profile,sessionBinding:binding})
+  }})
+  const request = new Request(origin+"/work/api/me",{headers:{cookie:"test=synthetic","x-norn-session":"untrusted"}})
+  const initial = await read(request)
+  assert(initial && initial.amr==="password" && !initial.pin.includes(revision))
+  assert.equal((await read(request,initial.pin))?.pin,initial.pin)
+  organization.role="member"
+  assert.notEqual((await read(request,initial.pin))?.pin,initial.pin)
+  organization.role="owner"
+  binding={revision:"b".repeat(64),authMethod:"password"}
+  assert.notEqual((await read(request,initial.pin))?.pin,initial.pin)
+  for (const value of [null,{}, {revision:"",authMethod:"oauth"},{revision,authMethod:"untrusted"}]) {
+    binding=value
+    await assert.rejects(read(request,initial.pin),/session/)
+  }
+  active=false
+  await assert.rejects(read(request,initial.pin),MembershipChanged)
+  assert.equal(calls,9)
+}
+
+async function routeChecks() {
+  const contract=await readFile(join(import.meta.dir,"../exact/app.contract"),"utf8")
+  assert.match(contract,/installedApp "\/apps\/:page"/)
+  assert.match(contract,/workDetail "\/apps\/:page\/records\/:id"/)
+  assert.match(contract,/derive directWorkRoute = top\(nav\)\.name == "installedApp" or top\(nav\)\.name == "workDetail"/)
+  assert.match(contract,/derive installedPageAllowed = identity\.workApps\.filter\(app => app\.id == installedPage\)\.length > 0/)
+  assert.match(contract,/else if directWorkRoute and !installedPageAllowed[\s\S]*testId="return-my-work"/)
+  assert.match(contract,/testId="return-studio"/)
+}
+
+export async function checkStudioPacks(project:string,gateway?:StudioGateway) {
+  await routeChecks()
+  await bindingChecks()
+  const {start,home,account}=await studioFixture(true,undefined,gateway)
   let host:Host | undefined
   try {
     const installed=join(home,"project")
@@ -163,7 +216,12 @@ async function checkStudioPacks(project:string) {
     const inbox=await loadInbox(review.work,adapters,(await review.profile()).workPin)
     assert.equal(inbox.flatMap(group=>group.rows).filter(row=>row.id==="L-1").length,1)
     await kim.act("L-1","approve",{},"","leave-decisions")
+    const before = await sam.me()
+    const oldPins = {"x-norn-session":before.sessionPin,"x-norn-revision":before.revision}
+    const list = "/api/host/v1/objects/company_leave.Record?orgId=company&environmentId=dev"
+    assert.equal((await sam.send(list,{headers:oldPins})).status,200)
     account!.rotate()
+    assert.equal((await sam.send(list,{headers:oldPins})).status,409)
     await assert.rejects(studioView(workspace(host,"alex").work,old,"","apps",""),/Account changed/)
     await host.close()
     host=undefined
@@ -177,6 +235,9 @@ async function checkStudioPacks(project:string) {
     assert.equal(catalog.rows.filter(row=>row.tag==="Pack").length,0)
     assert.equal(catalog.rows.filter(row=>row.tag==="Company object").length,3)
     assert.equal(catalog.rows.filter(row=>row.tag==="App").length,4)
+    assert(account!.counts.projected>0)
+    assert.equal(account!.counts.session,0)
+    return account!.counts
   } finally {
     await host?.close()
     await rm(home,{recursive:true,force:true})
