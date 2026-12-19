@@ -277,7 +277,15 @@ impl Harness {
         });
 
         let client = Client::new(ClientConfig::new(format!("http://default:t@{engine_addr}")));
-        let r = Arc::new(router::Router::new(client, vec![ORIGIN.to_owned()]));
+        let make_router = || router::Router::new(client.clone(), vec![ORIGIN.to_owned()]);
+        for invalid in ["", "dev,", "dev, ,prod", "dev/*", "*"] {
+            assert!(make_router().with_tenant_environments(invalid).is_err());
+        }
+        let r = Arc::new(
+            make_router()
+                .with_tenant_environments("qa, dev")
+                .map_err(anyhow::Error::msg)?,
+        );
         tokio::spawn(async move {
             let _served = axum::serve(router_listener, router::app(r)).await;
         });
@@ -341,6 +349,17 @@ async fn assert_denied_callers_refused_with_known_etag(
         }
     }
 
+    for path in [
+        "/v1/labels?orgId=org_a&environmentId=prod",
+        "/v1/definitions?orgId=org_a&environmentId=dev2",
+        "/v2/analytics/range?orgId=org_a&environmentId=prod",
+        "/v2/search/query?orgId=org_a&environmentId=prod",
+    ] {
+        let denied = harness.get(path, Some(valid_auth), &[known_etag]).await?;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN);
+        assert!(denied.header("etag").is_none());
+        assert_eq!(denied.json()?.get("code"), Some(&json!("scope.denied")));
+    }
     harness.actor_deny.store(true, Ordering::SeqCst);
     for validator in [known_etag, "*"] {
         let cell_denied = harness
