@@ -35,6 +35,18 @@ export function studioSession({ origin, dispatch = fetch }: StudioService) {
   const secret = randomBytes(32)
   const mac = (value: unknown) => createHmac("sha256", secret).update(JSON.stringify(value)).digest("base64url")
   const readPins = new Map<string, Pick<StudioSession,"amr" | "pin"> & { scope: string; until: number }>()
+  const queued = new Map<string,Promise<unknown>>()
+  function queuedProfile(key:string,lookup:()=>Promise<unknown>) {
+    const pending = queued.get(key)
+    if (pending) return pending
+    if (queued.size >= 256) return lookup()
+    const result = new Promise<unknown>(resolve => setImmediate(() => {
+      queued.delete(key)
+      resolve(lookup())
+    }))
+    queued.set(key,result)
+    return result
+  }
   return async (request: Request, readPin?: string | null): Promise<StudioSession | null> => {
     const cookie = request.headers.get("cookie")
     if (!cookie) return null
@@ -50,7 +62,9 @@ export function studioSession({ origin, dispatch = fetch }: StudioService) {
       return response.json()
     }
     const key = mac(cookie)
-    const me = await read("/api/me")
+    const me = await (request.method === "GET" && readPin
+      ? queuedProfile(mac([key,readPin]),() => read("/api/me"))
+      : read("/api/me"))
     if (me === null) {
       readPins.delete(key)
       return null

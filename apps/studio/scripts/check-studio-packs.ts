@@ -149,6 +149,48 @@ async function bindingChecks() {
   assert.equal(calls,9)
 }
 
+async function concurrentProfiles() {
+  const origin="https://studio.example.com"
+  const first=new Request(origin,{headers:{cookie:"id=one"}})
+  const second=new Request(origin,{headers:{cookie:"id=two"}})
+  const write=new Request(origin,{method:"POST",headers:{cookie:"id=one"}})
+  const dispatched=Promise.withResolvers<void>()
+  const resume=Promise.withResolvers<void>()
+  let pause=false, calls=0, revision="a".repeat(64)
+  const read=studioSession({origin,dispatch:async request=>{
+    calls++
+    const current=revision
+    if (pause) {
+      pause=false
+      dispatched.resolve()
+      await resume.promise
+    }
+    const id=request.headers.get("cookie")==="id=one" ? "one" : "two"
+    return Response.json({user:{id,name:id,email:id+"@example.org"},organization:null,environmentId:null,
+      sessionBinding:{authMethod:"password",revision:current}})
+  }})
+  const initial=await read(first)
+  assert(initial)
+  const {pin}=initial
+  const responses=await Promise.all([read(first,pin),read(first,pin),read(first,pin)])
+  assert.equal(calls,2)
+  assert(responses.every(r=>r?.pin===pin))
+  const [,other]=await Promise.all([read(first,pin),read(second,pin),read(first,"other")])
+  assert.equal(calls,5)
+  assert.equal(other?.user.id,"two")
+  await Promise.all([read(write,pin),read(write,pin),read(first),read(first)])
+  assert.equal(calls,9)
+  pause=true
+  const older=read(first,pin)
+  await dispatched.promise
+  revision="b".repeat(64)
+  const later=read(first,pin)
+  resume.resolve()
+  assert.equal((await older)?.pin,pin)
+  assert.notEqual((await later)?.pin,pin)
+  assert.equal(calls,11)
+}
+
 async function routeChecks() {
   const contract=await readFile(join(import.meta.dir,"../exact/app.contract"),"utf8")
   assert.match(contract,/installedApp "\/apps\/:page"/)
@@ -162,6 +204,7 @@ async function routeChecks() {
 export async function checkStudioPacks(project:string,gateway?:StudioGateway) {
   await routeChecks()
   await bindingChecks()
+  await concurrentProfiles()
   const {start,home,account}=await studioFixture(true,undefined,gateway)
   let host:Host | undefined
   try {
