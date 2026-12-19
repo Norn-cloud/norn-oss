@@ -46,7 +46,7 @@ async function run() {
       for (const { id, label } of transfers) {
         const row = await request("/v2/actions/inbox.register", {
           ids: { target: id },
-          input: { title: label },
+          input: { id, title: label },
           idempotencyKey: "register-" + id,
         })
         if (!row.ok) throw Error("Sample unavailable")

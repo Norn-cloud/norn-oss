@@ -48,6 +48,8 @@ export async function cell(
         environment,
         "--data-dir",
         root,
+        "--base",
+        "foundation",
         "--source",
         "src",
         "--bind",
