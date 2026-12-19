@@ -1,5 +1,7 @@
 import { join } from "node:path"
 import { configureWebMCP } from "./webmcp-support.ts"
+import { nativeCli } from "./native-cli.ts"
+import { recordReads } from "../exact/objects.ts"
 import { fileURLToPath } from "node:url"
 import { renameSync } from "node:fs"
 import { createParser } from "@openuidev/lang-core"
@@ -76,6 +78,9 @@ export const overview = [
 if (import.meta.main && process.argv[2] === "--emit-overview") {
   if (!process.argv[3]) throw Error("Missing Exact build directory")
   const { admission } = await import("./screen-admission.ts")
+  const api = Bun.spawnSync([nativeCli(), "openapi"], {timeout: 10000})
+  if (!api.success) throw Error("Runtime API unavailable")
+  const reads = recordReads(JSON.parse(api.stdout.toString()))
   const dir = join(import.meta.dir,"../exact")
   const { admitInterface } = await import("./interface-admission.ts")
   const policy = admission(dir)
@@ -93,12 +98,12 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
     ontology = adapter.projectOntology(artifacts)
 
     const root = fileURLToPath(fixtureRoot)
-    const samplePin = JSON.stringify({ org: "sample-workspace", env: "local", user: "sample-reader", role: "member" })
+    const samplePin = JSON.stringify({ org: "org_demo", env: "dev", user: "sample-reader", role: "member" })
     const files: string[] = []
     for await (const file of new Bun.Glob("objects/*.page.json").scan({ cwd: root })) files.push(file)
     const source = async (path: string) => {
       if (path === "/api/me") return Response.json({ user: { id: "sample-reader" },
-        organization: { id: "sample-workspace", role: "member" }, environmentId: "local" })
+        organization: { id: "org_demo", role: "member" }, environmentId: "dev" })
       if (path.startsWith("/api/host/v1/definitions?")) return Response.json({ admitted: true, artifacts })
       const request = new URL(path, "http://sample.invalid")
       const match = request.pathname.match(/^\/api\/host\/v1\/objects\/([^/]+)$/)
@@ -159,6 +164,7 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
   await Bun.write(output + "/.app.contract.tmp",ui.contract)
   await Bun.write(output + "/.overview.ts.tmp", "export const overview = " + JSON.stringify(admitted) + " as const" +
     "\nexport const shell = " + JSON.stringify(ui.shell) + " as const" +
+    "\nexport const recordSupport = " + JSON.stringify(reads) + " as const" +
     "\nexport const limits = shell.limits" +
     "\nexport const explorer: import(\"./ontology.ts\").ExplorerConfig = " + JSON.stringify(ui.explorer) +
     "\nexport const hostBindings: import(\"./bindings.ts\").HostBindingProjection = " + JSON.stringify(ui.bindings) +

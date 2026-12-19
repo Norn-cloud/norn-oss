@@ -1,26 +1,16 @@
 import { choice, studioModule, type Applet, type ShellSpace } from "./navigation.ts"
 import { workspace } from "./dashboard.ts"
-import { projectMaps, projectOntology } from "./objects.ts"
+import { projectMaps, projectOntology, scopedArtifacts } from "./objects.ts"
 
 type Send = Parameters<typeof workspace>[0]
 const record = (value:unknown): value is Record<string,unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 
 function scopedCatalog(value: unknown, org: string, env: string) {
-  function within(scope: unknown) {
-    return scope === undefined || (record(scope) &&
-      (scope.orgId === undefined || scope.orgId === org) &&
-      (scope.environmentId === undefined || scope.environmentId === env))
-  }
-  if (!record(value) || value.admitted !== true || !Array.isArray(value.artifacts) ||
+  if (!record(value) || value.admitted !== true ||
       !Number.isSafeInteger(value.version) || Number(value.version) < 1 ||
-      typeof value.receiptSha256 !== "string" || !/^[a-f0-9]{64}$/.test(value.receiptSha256) || !within(value.scope))
+      typeof value.receiptSha256 !== "string" || !/^[a-f0-9]{64}$/.test(value.receiptSha256))
     throw Error("Invalid Studio catalog")
-  return value.artifacts.map(row => {
-    if (!record(row)) throw Error("Invalid Studio definition")
-    const artifact = record(row.artifact) ? row.artifact : row
-    if (!within(row.scope) || !within(artifact.scope)) throw Error("Invalid Studio scope")
-    return row
-  })
+  return scopedArtifacts(value,org,env)
 }
 
 export async function installedStudio(send: Send, expected: string, requested: string, spaces: readonly ShellSpace[]) {

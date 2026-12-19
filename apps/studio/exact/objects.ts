@@ -3,12 +3,42 @@ import { readDocument, member } from "../src/lib/exact.ts"
 
 type Field = { id: string; value: string }
 type RecordView = {
-  id: string; key?: string; objectType?: string; name: string; state: string
+  id: string; key?: string; objectType?: string; name: string; state: string; version?: number
   detail: { fields: Field[]; history: Field[]; lineage: Field[]; rules: Field[]; note: string }
 }
 const dict = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
 const valid = (v: unknown): v is string => typeof v === "string" && !!v.trim() && !/[\x00-\x1f\x7f]/.test(v)
 function pair(id: string, value: string): Field { return { id, value } }
+
+export function recordReads(api: unknown) {
+  if (!dict(api) || !dict(api.paths)) throw Error("Missing runtime paths")
+  const paths = api.paths
+  const schemas = dict(api.components) && dict(api.components.schemas) ? api.components.schemas : {}
+  function supports(suffix: string, fields: string[]) {
+    const path = paths["/v1/objects/{type}/{id}/" + suffix]
+    const responses = dict(path) && dict(path.get) ? path.get.responses : null
+    const response = dict(responses) ? responses["200"] : null
+    const content = dict(response) && dict(response.content) ? response.content["application/json"] : null
+    if (!dict(content) || !dict(content.schema)) return false
+    const ref = content.schema.$ref
+    const prefix = "#/components/schemas/"
+    const schema = typeof ref === "string" && ref.startsWith(prefix) ? schemas[ref.slice(prefix.length)] : content.schema
+    const properties = dict(schema) ? schema.properties : null
+    return dict(properties) && fields.every(field => Object.hasOwn(properties, field))
+  }
+  return {
+    links: supports("links", ["objectType", "id", "items"]),
+    history: supports("history", ["objectType", "id", "versions", "truncated"]),
+    lineage: supports("lineage", ["sourceRecordRef", "documentRef", "mappingPin"]),
+    fieldSources: supports("lineage", ["fieldProvenance"]),
+  }
+}
+
+export function requireRecordRead(reads: ReturnType<typeof recordReads>, name: string, section: unknown) {
+  if ((name === "objectLinks" && !reads.links) || (name === "objectTimeline" && !reads.history) ||
+      (name === "evidence" && !(section === "Lineage" ? reads.lineage : section === "History" && reads.history)) ||
+      (name === "fieldLineage" && !reads.fieldSources)) throw Error("Record read unavailable")
+}
 
 export const objectPageLimit = 200
 const defaultSections = ["Overview","Lineage","History","Rules"] as const
@@ -34,7 +64,7 @@ export function collection(type: string, items: RecordView[], stages: string[], 
       details.push({note:detail.note,tabs:sections.map(id => ({id,values:data[id]}))})
     }
     return Object.freeze({
-      id: item.id, key, objectType:item.objectType ?? type, name: item.name, state: item.state, detailIndex, tint: index % 4, index,
+      id: item.id, key, objectType:item.objectType ?? type, name: item.name, state: item.state, version: item.version ?? 0, detailIndex, tint: index % 4, index,
       search: (item.name + " " + item.id).toLowerCase(),
       initials: item.name.match(/[\p{L}\p{N}]+/gu)?.slice(0, 2).map(s => s.slice(0, 1)).join("").toUpperCase() ?? "",
     })
@@ -45,6 +75,18 @@ export function collection(type: string, items: RecordView[], stages: string[], 
   const offset = total ? Number(after) : 0
   const previous = total && offset > items.length ? String(offset - items.length) : ""
   return { id: type, offset, previous, rows, details, states, types: types.map(id => ({ id })), pin, sample: !pin, next, after, last, total, eager }
+}
+
+export function scopedArtifacts(catalog:Record<string,unknown>, org:string, env:string) {
+  const within = (value:unknown) => value === undefined || (dict(value) &&
+    (value.orgId === undefined || value.orgId === org) && (value.environmentId === undefined || value.environmentId === env))
+  if (!within(catalog.scope) || !Array.isArray(catalog.artifacts)) throw Error("Invalid Studio catalog scope")
+  return catalog.artifacts.map((row:unknown) => {
+    if (!dict(row)) throw Error("Invalid Studio definition")
+    const artifact = dict(row.artifact) ? row.artifact : row
+    if (!within(row.scope) || !within(artifact.scope)) throw Error("Invalid Studio scope")
+    return row
+  })
 }
 
 function unpack(raw: unknown) {
@@ -69,7 +111,7 @@ export async function installedMaps(send: (path:string, init:RequestInit)=>Promi
   const definitions:unknown = JSON.parse(await request("/api/host/v1/definitions?" + query))
   if (!dict(definitions) || definitions.admitted !== true || !Array.isArray(definitions.artifacts))
     throw Error("Mapping catalog unavailable")
-  const data = projectMaps(definitions.artifacts)
+  const data = projectMaps(scopedArtifacts(definitions,active.org,active.env))
   await confirm()
   return data
 }
@@ -280,11 +322,10 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
     }
   }
 
-  const types = [...objectTypes.entries()].map(([id, { artifact, spec }]): OntologyType => {
+  const types = [...objectTypes.entries()].map(([id, { spec }]): OntologyType => {
     const implemented = [...new Set([...objectAncestors(id).reverse().flatMap(parent => (objectTypes.get(parent)?.spec.implements ?? []) as string[]), ...(spec.implements ?? []) as string[]])]
     const parts = interfaceClosure(implemented)
     const effectiveInterfaces = parts.map(part => String(part.name))
-    const name = artifact.name
     const description = typeof spec.description === "string" ? spec.description :
       parts.map(part => typeof part.description === "string" ? part.description : "").filter(Boolean).join(" ")
     const links = (relationships.get(id) ?? []).filter(link => objectTypes.has(link.target))
@@ -322,7 +363,7 @@ export async function installedOntology(send: (path: string, init: RequestInit) 
   const envelope: unknown = JSON.parse(await request("/api/host/v1/definitions?" + query))
   if (!dict(envelope) || envelope.admitted !== true || !Array.isArray(envelope.artifacts))
     throw Error("Ontology catalog unavailable")
-  const catalog = projectOntology(envelope.artifacts)
+  const catalog = projectOntology(scopedArtifacts(envelope,active.org,active.env))
   await confirm()
   return catalog
 }
@@ -334,13 +375,13 @@ function display(value: unknown) {
 }
 
 export async function installedObjects(send: (path: string, init: RequestInit) => Promise<Response>, name: string, expected: string, after = "", focus = "", sections:readonly Section[] = defaultSections) {
-  if (after && (!name || !expected || !valid(after))) throw Error("Missing cursor scope")
-  if (focus && (!name || !expected || !valid(focus))) throw Error("Missing record scope")
-  const { request, pin, query, confirm } = await workspace(send, expected)
-  const raw: unknown = JSON.parse(await request("/api/host/v1/definitions?" + query))
+  if (!expected) throw Error("Missing workspace scope")
+  if (after && (!name || !valid(after))) throw Error("Missing cursor scope")
+  if (focus && (!name || !valid(focus) || focus === "." || focus === ".." || after)) throw Error("Missing record scope")
+  const { request, active, pin, query, confirm } = await workspace(send, expected)
+  const {document:raw} = readDocument<unknown>(await request("/api/host/v1/definitions?" + query), "live")
   if (!dict(raw) || raw.admitted !== true) throw Error("Invalid definitions")
-  const artifacts = raw.artifacts
-  if (!Array.isArray(artifacts)) throw Error("Invalid definitions")
+  const artifacts = scopedArtifacts(raw, active.org, active.env)
   const defs = artifacts.flatMap(unpack)
   const ontologyTypes = projectOntology(artifacts).types
   const ontologyById = new Map(ontologyTypes.map(type => [type.id, type]))
@@ -372,7 +413,7 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
     await confirm()
     return collection("", [], [], [], pin, "")
   }
-  const { obj, id } = definition
+  const { id } = definition
   const lc = lifecycleFor(id)
   const stages = dict(lc) && Array.isArray(lc.states) ? lc.states.flatMap(s => {
     const key = dict(s) ? s.name ?? s.id : s
@@ -394,7 +435,9 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
   const records = focus ? (body.id === focus ? [body] : null) : body.records ?? body.items
   if (!Array.isArray(records) || records.length > objectPageLimit) throw Error("Invalid rows")
   const items = records.flatMap((row, index) => {
-    if (!dict(row) || row.withheld || row.suppressed) return []
+    if (!dict(row) || row.scope !== active.org + "/" + active.env) throw Error("Record outside workspace")
+    if (row.withheld || row.suppressed || row.hidden || row.quarantined) return []
+    if (typeof row.version !== "number" || !Number.isSafeInteger(row.version) || row.version < 1) throw Error("Invalid record version")
     const actualType = row.objectType
     if (!valid(actualType) || !ontologyById.has(actualType) || !isSubtype(actualType, id)) return []
     if (row.masked !== undefined && !dict(row.masked)) return []
@@ -422,12 +465,13 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
       const from = Array.isArray(t.from) ? t.from.filter(valid).join(", ") : t.from
       return valid(from) ? [pair("Transition " + (i + 1), from + " → " + t.to)] : []
     }) : rules
-    return [{ id: key, key: JSON.stringify([actualType,key]), objectType: actualType, name, state: state || "Unknown", detail: {
+    return [{ id: key, key: JSON.stringify([actualType,key]), objectType: actualType, version: row.version, name, state: state || "Unknown", detail: {
       rules: rowRules, note: actualType, history: [], lineage: [],
       fields: keys.flatMap(k => { const value = read(k); return value ? [pair(k, value)] : [] }),
     } }]
   })
   await confirm()
+  if (focus && items.length !== 1) throw Error("Record unavailable")
   const next = focus ? "" : body.next ?? body.scannedThrough
   return collection(id, items, stages, defs.map(d => d.id), pin, valid(next) && next !== after ? next : "", after, "", focus ? 1 : 0,false,sections)
 }

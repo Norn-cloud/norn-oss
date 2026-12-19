@@ -159,6 +159,7 @@ test("workspace switching rechecks the reader and confirms the destination befor
 })
 
 const read = (file: string) => Bun.file(join(import.meta.dir, "../../../fixtures/demo/explorer", file))
+const scopePin = JSON.stringify({ org: "org_demo", env: "dev", user: "reader", role: "member" })
 const me = (role = "member") => Response.json({ user: { id: "reader" }, organization: { id: "org_demo", role }, environmentId: "dev" })
 const recorded = async (path: string) => {
   if (path === "/api/me") return me()
@@ -339,7 +340,7 @@ test("installed ontology requires admitted scoped definitions and rechecks membe
 })
 
 test("recorded object and source references use admitted definitions and keep slash IDs intact", async () => {
-  const page = await installedObjects(recorded, "canon.Item", "")
+  const page = await installedObjects(recorded, "canon.Item", scopePin)
   expect(page.rows[0]?.name).toBe("Gold scrap")
   const refs = await evidence(recorded, page.id, page.rows[0]!.id, page.pin, "Lineage")
   expect(refs[2]?.value).toBe("erpnext.three.mapping · 0.2.0")
@@ -350,7 +351,7 @@ test("recorded object and source references use admitted definitions and keep sl
     body.records[0].masked = { label: {} }
     body.records[0].withheldProperties = ["code"]
     return Response.json(body)
-  }, "canon.Item", "")
+  }, "canon.Item", scopePin)
   expect(JSON.stringify(masked)).not.toContain("Gold scrap")
   expect(JSON.stringify(masked)).not.toContain("GOLD")
 })
@@ -358,14 +359,14 @@ test("recorded object and source references use admitted definitions and keep sl
 test("refusal, unadmitted definitions and membership changes never select sample data", async () => {
   let checks = 0
   await expect(installedObjects(async path => path === "/api/me" && ++checks > 1 ? me("viewer") : recorded(path),
-    "canon.Item", "")).rejects.toThrow("Workspace changed")
+    "canon.Item", scopePin)).rejects.toThrow("Workspace changed")
   await expect(installedObjects(async path => path === "/api/me" ? me() : Response.json({ admitted: false, artifacts: [] }),
-    "", "")).rejects.toThrow("Invalid definitions")
-  await expect(installedObjects(async () => new Response(null, { status: 403 }), "", "")).rejects.toThrow()
+    "", scopePin)).rejects.toThrow("Invalid definitions")
+  await expect(installedObjects(async () => new Response(null, { status: 403 }), "", scopePin)).rejects.toThrow()
 })
 
 test("cursor reads keep their scope, encode the cursor once and reject oversized pages", async () => {
-  const page = await installedObjects(recorded, "canon.Item", "")
+  const page = await installedObjects(recorded, "canon.Item", scopePin)
   const readPage = async (path: string) => {
     if (path.includes("/objects/")) expect(path).toContain("?limit=200&after=a%2Fb%3D%3D&")
     return recorded(path)
@@ -373,7 +374,7 @@ test("cursor reads keep their scope, encode the cursor once and reject oversized
   expect((await installedObjects(readPage, page.id, page.pin, "a/b==")).after).toBe("a/b==")
   const full = await installedObjects(async path => {
     if (!path.includes("/objects/")) return recorded(path)
-    const records = Array.from({ length: 200 }, (_, i) => ({ objectType: page.id, id: "item-" + i, values: { label: "Label " + i } }))
+    const records = Array.from({ length: 200 }, (_, i) => ({ objectType: page.id, scope: "org_demo/dev", version: 1, id: "item-" + i, values: { label: "Label " + i } }))
     return Response.json({ objectType: page.id, records })
   }, page.id, page.pin)
   expect(full.rows).toHaveLength(200)
@@ -456,7 +457,7 @@ test("explicit payment status counts request the status view instead of payment 
 })
 
 test("a guarded draft renders the returned verdict, never an install command or model-authored component", async () => {
-  const { pin } = await installedObjects(recorded, "canon.Item", "")
+  const { pin } = await installedObjects(recorded, "canon.Item", scopePin)
   const title = 'Revenue"), Link("Rules'
   const posts: string[] = []
   const result = await proposeDashboard(async (path, init) => {
@@ -472,7 +473,6 @@ test("a guarded draft renders the returned verdict, never an install command or 
   expect(result.tiles).toEqual([{ id: "0", kind: "Chart", title }])
 })
 
-const scopePin = JSON.stringify({ org: "org_demo", env: "dev", user: "reader", role: "member" })
 function scopedRead(expectedPath: string, document: unknown, status = 200) {
   const paths: string[] = []
   let scopeReads = 0
