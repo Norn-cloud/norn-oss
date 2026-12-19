@@ -10,6 +10,7 @@ use crate::{Violation, proofs};
 use super::{Contracts, hash};
 
 mod impact;
+mod surface;
 
 #[cfg(test)]
 mod tests;
@@ -289,6 +290,7 @@ impl Network {
                 )?;
             }
             for (action, names) in [
+                ("Changed public boundaries", &plan.boundary_changes),
                 ("Reprove domains", &plan.reprove_domains),
                 ("Check handoffs", &plan.recheck_links),
                 ("Recompose features", &plan.recompose_features),

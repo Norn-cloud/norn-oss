@@ -7,11 +7,22 @@ use crate::baseline_shrink::base_blob;
 use crate::{Violation, proofs, violation};
 
 use super::super::{CONTRACTS, Contracts, effects};
-use super::{INTERFACES, Manifest, Names, endpoints, fingerprint};
+use super::{INTERFACES, Manifest, Names, endpoints, fingerprint, surface};
+
+fn private_change(path: &str, before: Option<&str>, after: Option<&str>) -> bool {
+    if Path::new(path).extension().is_none_or(|ext| ext != "rs") {
+        return false;
+    }
+    let (Some(before), Some(after)) = (before, after) else {
+        return false;
+    };
+    matches!((surface::boundary(before), surface::boundary(after)), (Ok(old), Ok(new)) if old == new)
+}
 
 #[derive(Serialize, Default)]
 pub(in crate::assurance) struct Impact {
     pub(in crate::assurance) base: String,
+    pub(in crate::assurance) boundary_changes: Names,
     pub(in crate::assurance) reprove_domains: Names,
     pub(in crate::assurance) recheck_links: Names,
     pub(in crate::assurance) recompose_features: Names,
@@ -66,12 +77,55 @@ impl Impact {
         }
     }
 
-    fn ownership(&mut self, old: &Manifest, current: &Manifest) {
-        for (prefix, owner) in old.owners.iter().chain(&current.owners) {
-            if old.owners.get(prefix) != current.owners.get(prefix) {
-                self.reprove_domains.insert(owner.clone());
+    fn boundary(&mut self, path: &str, owner: &str, manifest: &Manifest) -> Result<(), String> {
+        self.boundary_changes.insert(path.to_owned());
+        self.reprove_domains.insert(owner.to_owned());
+        for edge in manifest.links.keys() {
+            let (left, right) = endpoints(edge)?;
+            if owner == left || owner == right {
+                self.recheck_links.insert(edge.clone());
+                self.reprove_domains
+                    .extend([left.to_owned(), right.to_owned()]);
             }
         }
+        Ok(())
+    }
+
+    fn changed_boundaries(
+        &mut self,
+        root: &Path,
+        changes: &Names,
+        old: &Manifest,
+        current: &Manifest,
+    ) -> Result<(), String> {
+        for path in changes {
+            let Some(owner) = current.owner(path).or_else(|| old.owner(path)) else {
+                continue;
+            };
+            let file = root.join(path);
+            let private = file.extension().is_some_and(|ext| ext == "rs")
+                && file.is_file()
+                && !file.is_symlink()
+                && old.owner(path) == current.owner(path)
+                && private_change(
+                    path,
+                    base_blob(root, &self.base, path)?.as_deref(),
+                    std::fs::read_to_string(file).ok().as_deref(),
+                );
+            if !private {
+                self.boundary(path, owner, current)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ownership(&mut self, old: &Manifest, current: &Manifest) -> Result<(), String> {
+        for (prefix, owner) in old.owners.iter().chain(&current.owners) {
+            if old.owners.get(prefix) != current.owners.get(prefix) {
+                self.boundary(prefix, owner, current)?;
+            }
+        }
+        Ok(())
     }
 
     fn interfaces(
@@ -165,7 +219,10 @@ pub(super) fn compare(
         base_blob(root, base, INTERFACES)?,
     ) {
         let old = Manifest::parse(&interfaces)?;
-        impact.ownership(&old, manifest);
+        impact.ownership(&old, manifest)?;
+        if !impact.full_review {
+            impact.changed_boundaries(root, &changes, &old, manifest)?;
+        }
         impact.interfaces(&old, manifest, findings)?;
         impact.contracts(&Contracts::parse(&text)?, contracts, manifest)?;
     } else {
@@ -205,6 +262,38 @@ mod tests {
         );
         assert!(plan.full_review && plan.recheck_links.len() == manifest.links.len());
         assert_eq!(plan.recompose_features.len(), contracts.features.len());
+        Ok(())
+    }
+
+    #[test]
+    fn actual_boundary_changes_recheck_the_two_ends_even_when_law_names_are_unchanged()
+    -> Result<(), String> {
+        let path = "crates/norn-cell/src/history.rs";
+        let before = Some("pub fn read(row: u64) -> u64 { row }");
+        assert!(super::private_change(
+            path,
+            before,
+            Some("pub fn read(row: u64) -> u64 { row + 1 }")
+        ));
+        for changed in [
+            None,
+            Some("pub fn read(row: u64) -> Option<u64> { Some(row) }"),
+            Some("pub fn"),
+        ] {
+            assert!(!super::private_change(path, before, changed));
+        }
+        assert!(!super::private_change("src/client.ts", before, before));
+        let manifest = Manifest::parse(INTERFACES)?;
+        let contracts = Contracts::parse(SPEC)?;
+        let mut plan = Impact::default();
+        plan.boundary(path, "durable", &manifest)?;
+        plan.contracts(&contracts, &contracts, &manifest)?;
+        assert!(plan.boundary_changes.contains(path));
+        assert!(plan.reprove_domains.contains("authority"));
+        assert!(plan.recheck_links.contains("durable->authority"));
+        assert!(!plan.recheck_links.contains("source->checker"));
+        assert!(plan.recompose_features.contains("action"));
+        assert!(!plan.full_review);
         Ok(())
     }
 
