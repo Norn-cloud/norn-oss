@@ -5,7 +5,9 @@ import type { FinancePolicyReader } from "./studio-finance.ts"
 
 export type RebaseResult = { project: Blueprint; conflicts: string[]; changes: string[] }
 
-const clone = <T>(value: T): T => structuredClone(value)
+function clone<T>(value: T): T {
+  return structuredClone(value)
+}
 const canonical = (value: unknown): string => {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`
   if (value && typeof value === "object")

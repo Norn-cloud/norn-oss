@@ -138,7 +138,7 @@ export async function openDrawer(send: Send, drawer: string, currency: string) {
   }
   if (result.kind === "refused") {
     if (result.code === "action.idempotency_conflict" || result.code === "commit.v2.replay_mismatch") return { status: "conflict" }
-    if (result.code.startsWith("authz.")) return { status: "denied" }
+    if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return { status: "denied" }
     return { status: "refused" }
   }
   try {

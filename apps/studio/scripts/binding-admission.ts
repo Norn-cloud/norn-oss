@@ -59,7 +59,7 @@ export const hostBindings: HostBinding[] = [
   {id:"checkSheet",name:"checkSheet",effect:"local",arity:3,min_arity:3,arguments:[u,u,u],surfaces:all},
   {id:"setOrderFlag",name:"setOrderFlag",effect:"action",arity:3,min_arity:3,arguments:[t,n,b],surfaces:preview},
   {id:"localScreens",name:"localScreens",effect:"read",arity:0,min_arity:0,arguments:[],surfaces:preview},
-  {id:"orderBook",name:"orderBook",effect:"read",arity:0,min_arity:0,arguments:[],surfaces:all},
+  {id:"orderBook",name:"orderBook",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:all},
   {id:"catalog",name:"catalog",effect:"read",arity:0,min_arity:0,arguments:[],surfaces:all},
 ]
 

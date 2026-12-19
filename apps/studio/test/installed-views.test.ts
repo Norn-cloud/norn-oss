@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { installedViews } from "../exact/installed-views.ts"
+import { installedPurchases, installedViews } from "../exact/installed-views.ts"
 
 const me = { user: { id: "reader" }, organization: { id: "a b", role: "member" }, environmentId: "dev" }
 const identity = JSON.stringify([me.user.id, me.organization.id])
@@ -15,8 +15,8 @@ const view = {
 }
 const path = "/api/host/v1/views/" + view.viewId + query + "&limit=1"
 const owner = { name: view.from }
-function catalog(views: unknown[] = [view], scope = { orgId: me.organization.id, environmentId: "dev" }) {
-  const payload = { objectType: owner, extensions: { "norn.v2/1.0.0": { object: owner, views } } }
+function catalog(views: unknown[] = [view], scope = { orgId: me.organization.id, environmentId: "dev" }, objectType = owner) {
+  const payload = { objectType, extensions: { "norn.v2/1.0.0": { object: objectType, views } } }
   return { version: 3, receiptSha256: "a".repeat(64), admitted: true, artifacts: [{ lifecycle: "draft", scope, payload }] }
 }
 const row = { paid: false, items: 0, order_no: 1, amount: "12.00", memo: null }
@@ -33,8 +33,45 @@ function session(...replies: unknown[]) {
     if (reply === undefined) throw Error("Unexpected request")
     return reply instanceof Response ? reply : Response.json(reply)
   }
-  return { paths, read: (id = "", pin = "", user = identity) => installedViews(send, id, pin, user) }
+  return { paths, purchases: (user = identity) => installedPurchases(send, user), read: (id = "", pin = "", user = identity) => installedViews(send, id, pin, user) }
 }
+
+function purchasingCatalog(from = "purchasing.Order", kind = "int") {
+  const source = (viewId: string, fields: string[]) => ({ ...view, viewId, from, select: fields.map(name => ({name, ty:{kind}})) })
+  return catalog([source("purchasing.balances", ["total","received","orders"]), source("purchasing.outstanding", ["unpaid"])],
+    undefined, {name:from})
+}
+
+test("unrelated and incomplete catalogs never request orders or their totals", async () => {
+  const incomplete = purchasingCatalog()
+  incomplete.artifacts[0]!.payload.extensions["norn.v2/1.0.0"].views.pop()
+  for (const definitions of [catalog(),catalog([]),incomplete,purchasingCatalog("shop.Order"),purchasingCatalog(undefined,"text")]) {
+    const data = session(me,definitions,me)
+    expect(await data.purchases()).toBeUndefined()
+    expect(data.paths).toEqual(["/api/me",defs,"/api/me"])
+  }
+  const other = session(me)
+  await expect(other.purchases("other")).rejects.toThrow("Session changed")
+  expect(other.paths).toEqual(["/api/me"])
+  await expect(session(me,catalog(),{...me,environmentId:"prod"}).purchases()).rejects.toThrow("Workspace changed")
+})
+
+test("purchasing needs a consistent admitted catalog, permitted rows and a current membership", async () => {
+  const definitions = purchasingCatalog()
+  const orders = {objectType:"purchasing.Order",records:[],total:{count:0,approximate:false},next:null,quarantineCount:0}
+  const balances = {viewId:"purchasing.balances",snapshotVersion:1,rows:[{orders:0,total:0,received:0}]}
+  const open = {viewId:"purchasing.outstanding",snapshotVersion:1,rows:[{unpaid:0}]}
+  const data = session(me,definitions,orders,balances,open,definitions,me)
+  expect(await data.purchases()).toEqual({rows:[],total:0,received:0,unpaid:0})
+  expect(data.paths).toEqual(["/api/me",defs,"/api/host/v1/objects/purchasing.Order?limit=200&"+query.slice(1),
+    "/api/host/v1/views/purchasing.balances"+query,"/api/host/v1/views/purchasing.outstanding"+query,defs,"/api/me"])
+  for (const changed of [catalog(),{...definitions,receiptSha256:"b".repeat(64)}])
+    await expect(session(me,definitions,orders,balances,open,changed).purchases()).rejects.toThrow("View definitions changed")
+  await expect(session(me,definitions,orders,balances,open,definitions,{...me,environmentId:"prod"}).purchases()).rejects.toThrow("Workspace changed")
+  const denied = new Response(null,{status:403})
+  expect(await session(me,definitions,denied,balances,open,definitions,me).purchases()).toBeUndefined()
+  await expect(session(me,definitions,orders,balances,new Response(null,{status:503})).purchases()).rejects.toThrow()
+})
 
 async function discover() {
   const index = session(me, catalog(), me)

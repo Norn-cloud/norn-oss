@@ -25,6 +25,8 @@ test("the complete pack admits together and the renderer covers every mounted pa
   for (const preview of [true,false]) {
     const pages = ui.shell.spaces.flatMap(s => workspaceNavigation(ui.shell.spaces,s.id,preview,{}).pages)
     expect(pages).toHaveLength(preview ? 12 : 13)
+    expect(pages.filter(p => p.owner === "dashboards").map(p => p.id)).toEqual(preview
+      ? [ui.shell.routes.drafts] : [ui.shell.routes.views, ui.shell.routes.saved])
     expect(pages.some(p => p.id === ui.shell.routes.views)).toBe(!preview)
     expect(pages.filter(p => p.owner === "ontology").map(p => p.id)).toEqual(["Ontology"])
     expect(pages.some(p => p.id === ui.shell.routes.saved)).toBe(!preview)
@@ -48,11 +50,13 @@ test("renaming a route moves both its sidebar item and its Exact destination", (
 })
 
 test("wrong audience, audience data, collection renderer, app summary and scope refuse before display", () => {
+  const installed = (s:ReturnType<typeof shellDefinition>) => s.spaces.flatMap(space => space.apps)
+    .flatMap(app => app.pages).find(page => page.view === "views")!
   const mutations: ((input:ReturnType<typeof shellDefinition>) => void)[] = [
     s => { s.spaces[0]!.apps[2]!.pages[0]!.audience = "both" },
-    s => { s.spaces[0]!.apps[2]!.pages[2]!.audience = "preview" },
-    s => { s.spaces[0]!.apps[2]!.pages[2]!.source = "saved" },
-    s => { s.spaces[0]!.apps[2]!.pages[2]!.presentation = "dashboard" },
+    s => { installed(s).audience = "preview" },
+    s => { installed(s).source = "saved" },
+    s => { installed(s).presentation = "dashboard" },
     s => { s.spaces[0]!.apps[0]!.pages[1]!.source = "ontology" },
     s => { s.spaces[0]!.apps[0]!.pages[1]!.presentation = "dashboard" },
     s => { s.spaces[0]!.apps[0]!.summary = "fields" },

@@ -8,15 +8,15 @@ import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailab
 import { importData, transferRecords } from "./work-import.ts"
 import { choice, workspaceNavigation } from "./navigation.ts"
 import { assertHostBinding } from "./bindings.ts"
-import { installedViews } from "./installed-views.ts"
-import { openDrawer, purchasingRead, scopedPath } from "./installed.ts"
+import { installedPurchases, installedViews } from "./installed-views.ts"
+import { openDrawer, type purchasingRead } from "./installed.ts"
 import { fixedOptions, declaredOptions, collectionOptions } from "./cardinality.ts"
 import { exploreOntology, objectTone, explorerColors } from "./ontology.ts"
 import { type OntologyType, installedOntology, collection, evidence, fieldLineage, installedMaps, installedObjects, objectLinks, objectTimeline, proposeDashboard, reply } from "./objects.ts"
 import { automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { present, type MetricValues } from "./screens.ts"
-import { accountProfile, changeSession, memberships, savedDashboard, workspace } from "./dashboard.ts"
+import { accountProfile, changeSession, memberships, savedDashboard } from "./dashboard.ts"
 import type { Result, Storage } from "./app.contract.d.ts"
 
 export const grants = "net.fetch https://studio.example.invalid"
@@ -53,15 +53,11 @@ const dateLabel = (iso: string) => {
   return Number(day) + " " + "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[Number(month) - 1] + " " + year
 }
 
-async function signedPurchases() {
-  const { request, active, query, confirm } = await workspace(send, "")
-  const snapshot = await purchasingRead(path => request("/api/host" + scopedPath(path,query)), active.org + "/" + active.env)
-  await confirm()
-  return operations(snapshot)
-}
-
 function operations(snapshot?: Snapshot): Result<"orderBook"> {
   const overview = present(defaultOverview, limits)
+  const spaces = preview || snapshot ? shell.spaces : shell.spaces.map(space => ({
+    ...space, apps: space.apps.filter(app => !app.pages.some(page => page.source === "orderBook")),
+  }))
   const { rows: orders, total, received, unpaid } = snapshot ?? { rows: [], total: 0, received: 0, unpaid: 0 }
   const open = orders.filter(o => o.amount > o.received)
   const newest = orders[0]?.placed
@@ -78,7 +74,7 @@ function operations(snapshot?: Snapshot): Result<"orderBook"> {
   return {
     connected: !!snapshot, local: preview, range,
     overview, metrics: snapshot ? Object.entries(metrics).map(([id, metric]) => ({ id, ...metric })) : [],
-    ...workspaceNavigation(shell.spaces,"operations",preview,{
+    ...workspaceNavigation(spaces,"operations",preview,{
       purchases:{preview:{caption:snapshot ? usd(total) + " ordered" : "",values:[...orders].reverse().map(o => o.amount)}},
       balance:{badge:snapshot ? String(unpaid) : "",preview:{caption:snapshot ? usd(total - received) + " due" : "",values:open.map(o => o.amount-o.received)}},
     }),
@@ -391,22 +387,19 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
       throw Error("Unconfirmed review")
     })
   }
+  if (name === "orderBook" && typeof args[0] === "string") {
+    if (!preview) return exactHost() === "web" ? installedPurchases(send, args[0]).then(operations) : operations()
+    return fetch("http://127.0.0.1:8765/__norn/purchasing", {
+      credentials: "omit", redirect: "error", cache: "no-store",
+      exactStream: event => {
+        if (event.type !== "message" || typeof event.data !== "string") throw Error("Purchasing disconnected")
+        return operations(JSON.parse(event.data))
+      },
+    })
+  }
   if (args.length !== 0) throw new Error("Unexpected sample parameters")
   switch (name) {
     case "localScreens": return localScreens()
-    case "orderBook":
-      if (!preview) {
-        if (exactHost() !== "web") return operations()
-        return signedPurchases()
-      }
-      return fetch("http://127.0.0.1:8765/__norn/purchasing", {
-        credentials: "omit", redirect: "error", cache: "no-store",
-        exactStream: event => {
-          if (event.type !== "message" || typeof event.data !== "string") throw Error("Purchasing disconnected")
-          const snapshot = JSON.parse(event.data)
-          return operations(snapshot)
-        },
-      })
     case "catalog": return studio()
     default: throw new Error("Unknown sample source")
   }

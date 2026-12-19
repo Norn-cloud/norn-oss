@@ -42,8 +42,8 @@ export function shellDefinition(limits:Limits = uiLimits(process.env)) {
         app("collections","Collections","timer","amber","balance",
           page("outstanding","Outstanding","timer","amber","Due"),page("paid","Paid","checkmark","emerald")),
         app("dashboards","Dashboards","chart","violet","none",
-          page("drafts","Dashboards","chart","sky"),page("saved","Saved","chart","sky"),
-          page("views","Views","list","sky")),
+          page("drafts","Dashboards","chart","sky"),page("views","Views","list","sky"),
+          page("saved","Saved","chart","sky")),
       ]},
       {id:"studio",title:"Norn Studio",label:"Studio",short:"Studio",icon:"layers",tone:"violet",apps:[
         app("lake","Data lake","layers","indigo","datasets",page("datasets","Data lake","layers","indigo","Lake","Datasets")),

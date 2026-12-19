@@ -271,7 +271,7 @@ style SettingChoice
 
 component App
   resource viewport = exactViewport() as shape Viewport
-  resource b = orderBook() when current(identity) and !identity.signedOut and !usingApps as shape Book else empty()
+  resource b = orderBook(identity.pin) when current(identity) and !identity.signedOut and !usingApps and !changing as shape Book else empty()
   resource c = catalog() as shape Catalog else empty()
   state narrow = false
   state sidebarOpen = false persist
@@ -328,7 +328,8 @@ component App
     scheme = dark ? "light" : "dark"
     setScheme(dark ? "light" : "dark")
   derive contextRoute = top(nav).name == "order" ? top(back(nav)) : top(nav)
-  derive work = contextRoute.name == "work" ? contextRoute.params.page : contextRoute.name == "dashboard" ? "@route.drafts" : "@route.summary"
+  derive viewsHome = top(nav).name == "operations" and current(b) and !b.local and !b.connected
+  derive work = contextRoute.name == "work" ? contextRoute.params.page : contextRoute.name == "dashboard" ? "@route.drafts" : viewsHome ? "@route.views" : "@route.summary"
   derive requestedData = top(nav).name == "studioPage" ? top(nav).params.page : "@route.datasets"
   derive legacyMap = requestedData == "Knowledge graph"
   derive data = requestedData == "Objects" or legacyMap ? "@route.ontology" : requestedData
@@ -376,7 +377,7 @@ component App
   derive showingSaved = !changing and nav.tab == "operations" and top(nav).name == "work" and top(nav).params.page == "@route.saved"
   state chosenView = ""
   state viewScope = ""
-  derive showingViews = !changing and !identity.operations and nav.tab == "operations" and top(nav).name == "work" and top(nav).params.page == "@route.views" and current(identity) and !identity.signedOut and identity.pin != "" and current(c) and !c.work.local and workBook.pages.map(p => p.id).includes("@route.views")
+  derive showingViews = !changing and !identity.operations and nav.tab == "operations" and (viewsHome or (top(nav).name == "work" and top(nav).params.page == "@route.views")) and current(identity) and !identity.signedOut and identity.pin != "" and current(c) and !c.work.local and workBook.pages.map(p => p.id).includes("@route.views")
   resource readings = installedViews(chosenView, viewScope, identity.pin) when showingViews as shape InstalledPage[] else empty()
   action chooseView(id: string, pin: string)
     chosenView = id
@@ -573,7 +574,13 @@ component App
                                 if !current(c)
                                   text "Navigation unavailable"
                                 else if (e.name == "work" and !workBook.pages.map(p => p.id).includes(e.params.page)) or (e.name == "dashboard" and !c.work.local)
-                                  text "This page isn’t available in this workspace." font="type.row"
+                                  if pending(b)
+                                    LoadingRows(still=viewport.prefersReducedMotion)
+                                  else
+                                    text "This page isn’t available in this workspace." font="type.row"
+                                    if !c.work.local
+                                      button class=PillAction press=chooseWork("@route.views")
+                                        text "See installed views"
                                 else if e.name == "dashboard" or (e.name == "work" and e.params.page == "@route.drafts")
                                   if failed(previews)
                                     text "Dashboards unavailable. Check the preview process."
@@ -604,14 +611,17 @@ component App
                                           DashboardContent(plan=draft, book=workBook, overview=false, layout=layout, changeLayout=changeLayout, pick=chooseWork, inspect=inspect)
                                 else if e.name == "work" and e.params.page == "@route.saved"
                                   SavedDashboards(still=viewport.prefersReducedMotion, selected=selected, pages=pages, unavailable=failed(pages), loading=(pending(pages) or !current(pages)), openDashboard=openDashboard, reloadPage=reloadPage)
-                                else if e.name == "work" and e.params.page == "@route.views"
+                                else if viewsHome or (e.name == "work" and e.params.page == "@route.views")
                                   InstalledViews(still=viewport.prefersReducedMotion, selected=chosenView, pages=readings, unavailable=failed(readings), loading=(!showingViews or pending(readings) or !current(readings)), choose=chooseView, reloadPage=refreshViews)
                                 else if failed(b)
-                                  text "Orders unavailable"
+                                  text "Couldn’t load your workspace." role="alert"
                                 else if pending(b)
                                   LoadingRows(still=viewport.prefersReducedMotion)
                                 else if !b.connected
-                                  text "Purchasing isn’t connected in this workspace." font="type.row" color="ink.muted"
+                                  text "This page isn’t available in this workspace." font="type.row"
+                                  if !c.work.local
+                                    button class=PillAction press=chooseWork("@route.views")
+                                      text "See installed views"
                                 else if b.rows.length == 0
                                   text "No orders" font="type.row" color="ink.muted"
                                 else if e.name == "order"

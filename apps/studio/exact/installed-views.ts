@@ -1,6 +1,7 @@
 import { member, readDocument } from "../src/lib/exact.ts"
 import { requirePresentation } from "./cardinality.ts"
 import { workspace } from "./dashboard.ts"
+import { purchasingRead, scopedPath } from "./installed.ts"
 import { objectPageLimit } from "./objects.ts"
 
 type Transport = Parameters<typeof workspace>[0]
@@ -96,25 +97,58 @@ function projection(text: string, view: View) {
   return { snapshot: String(doc.snapshotVersion), rows, limit: view.limit, atLimit: rows.length === view.limit }
 }
 
+const host = "/api/host/v1/"
+
+async function openCatalog(send: Transport, identity: string, expected: string) {
+  const denied = Error("View read denied")
+  const { active, query, request, pin, confirm } = await workspace(async (path, init) => {
+    const response = await send(path, init)
+    if (response.status === 403 && (path.startsWith(host + "views/") || path.startsWith(host + "objects/"))) {
+      await response.body?.cancel()
+      throw denied
+    }
+    return response
+  }, expected)
+  if (identity !== JSON.stringify([active.user, active.org])) throw Error("Session changed")
+  const read = async () => catalog(await request(host + "definitions?" + query), active.org, active.env)
+  const defs = await read()
+  async function recheck(ids: string[]) {
+    const current = await read()
+    if (current.version !== defs.version || current.receipt !== defs.receipt ||
+        ids.some(id => JSON.stringify(current.views.get(id)) !== JSON.stringify(defs.views.get(id)))) throw Error("View definitions changed")
+    await confirm()
+  }
+  return { active, query, request, pin, confirm, defs, denied, recheck }
+}
+
+export async function installedPurchases(send: Transport, identity: string) {
+  const { active, query, request, confirm, defs, denied, recheck } = await openCatalog(send, identity, "")
+  const required = { "purchasing.balances": ["orders", "total", "received"], "purchasing.outstanding": ["unpaid"] }
+  const available = Object.entries(required).every(([id, fields]) => {
+    const view = defs.views.get(id)
+    return view?.from === "purchasing.Order" && fields.every(field =>
+      view.columns.some(c => c.name === field && c.kind === "int" && !c.nullable))
+  })
+  if (!available) {
+    await confirm()
+    return undefined
+  }
+  const snapshot = await purchasingRead(path => request("/api/host" + scopedPath(path, query)), active.org + "/" + active.env)
+    .catch((error: unknown) => {
+      if (error !== denied) throw error
+      return undefined
+    })
+  await recheck(Object.keys(required))
+  return snapshot
+}
+
 export async function installedViews(send: Transport, id: string, expected: string, identity: string) {
   if (!!id !== !!expected || (id && !qualified(id))) throw Error("Missing view selection")
   const selection: unknown = expected ? JSON.parse(expected) : [""]
   if (!Array.isArray(selection) || typeof selection[0] !== "string" ||
       (expected && (selection.length !== 3 || !selection[0]))) throw Error("Invalid view selection")
-  const host = "/api/host/v1/"
   const route = host + "views/" + encodeURIComponent(id) + "?"
-  const denied = Error("View read denied")
-  const { active, query, request, pin, confirm } = await workspace(async (path, init) => {
-    const response = await send(path, init)
-    if (path.startsWith(route) && response.status === 403) {
-      await response.body?.cancel()
-      throw denied
-    }
-    return response
-  }, selection[0])
-  if (identity !== JSON.stringify([active.user, active.org])) throw Error("Session changed")
-  const read = async () => catalog(await request(host + "definitions?" + query), active.org, active.env)
-  const defs = await read()
+  const { query, request, pin, confirm, defs, denied, recheck } = await openCatalog(send, identity, selection[0])
   const scope = JSON.stringify([pin, defs.version, defs.receipt])
   if (expected && expected !== scope) throw Error("View selection changed")
   if (!id) {
@@ -131,9 +165,6 @@ export async function installedViews(send: Transport, id: string, expected: stri
     return null
   })
   const result = text === null ? { snapshot: "", rows: [], limit: 0, atLimit: false } : projection(text, view)
-  const current = await read()
-  if (current.version !== defs.version || current.receipt !== defs.receipt ||
-      JSON.stringify(current.views.get(id)) !== JSON.stringify(view)) throw Error("View definitions changed")
-  await confirm()
+  await recheck([id])
   return [{ id, pin: scope, version: defs.version, denied: text === null, choices: [], from: view.from, ...result }]
 }

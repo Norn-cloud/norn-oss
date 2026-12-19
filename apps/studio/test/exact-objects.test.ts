@@ -422,6 +422,8 @@ test("v2 commits need a receipt, recovery keeps the intent and a failed read can
       "purchasing.set_flag",{order:"ORD-1"},{flagged:true},"same-intent")
     expect(late).toEqual({kind:"unknown",code})
   }
+  const denied = await openDrawer(async () => Response.json({ ok:false, refusal:{code:"action.permission_denied"} }, { status:403 }),"X","USD")
+  expect(denied).toEqual({status:"denied"})
   const unknown = await openDrawer(async () => Response.json({ code: "internal.detail" }, { status: 409 }), "X", "USD")
   expect(unknown).toEqual({ status: "refused" })
   const unavailable = await openDrawer(async () => Response.json({ ok: false, refusal: { code: "action.receipt_unavailable" } }, { status: 503 }), "X", "USD")
