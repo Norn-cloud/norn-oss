@@ -116,6 +116,7 @@ fn refused(findings: &[Diagnostic]) -> String {
         "receiptSha256": null,
         "featureReachability": {
             "format": "norn-checker/feature-reachability@1",
+            "proofPolicy": norn_checker::grades::proof_policy(),
             "status": "admission_refused",
             "certificateReplayed": false,
             "admitted": false,

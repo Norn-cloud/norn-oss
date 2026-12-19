@@ -464,6 +464,8 @@ fn feature_summary(report: &Value) -> Option<Value> {
             .as_str()?
             != report.pointer("/receipt/artifactSet/sha256")?.as_str()?
         || features.get("format")?.as_str()? != "norn-checker/feature-reachability@1"
+        || features.get("proofPolicy")? != &norn_checker_wasm::proof_policy()
+        || features.get("semanticCoverage")?.as_str()? != "unknown"
     {
         return None;
     }
@@ -481,6 +483,7 @@ fn feature_summary(report: &Value) -> Option<Value> {
     Some(json!({
         "admissionReceiptSha256": receipt,
         "certificateReplayed": features.get("certificateReplayed")?,
+        "proofPolicy": features.get("proofPolicy")?,
         "actionCount": actions.len(),
         "lifecycleCount": graphs.len(),
         "declaredTerminalPaths": paths,
@@ -750,7 +753,7 @@ fn text(report: &Value, admitted: bool, findings: &[Finding], summaries: &Summar
             summary.get("semanticCoverage").and_then(Value::as_str),
         )
     {
-        lines.push(format!("Reachability includes {actions} actions and {paths}/{graphs} lifecycle graphs with a terminal path. End-to-end behavior is {coverage}."));
+        lines.push(format!("Reachability includes {actions} actions and {paths}/{graphs} lifecycle graphs with a terminal path. End-to-end behavior is {coverage}. All five laws require unbounded proof across the implementation."));
     }
     lines.join("\n")
 }
@@ -766,6 +769,7 @@ mod tests {
         let detail = json!({
             "format": "norn-checker/feature-reachability@1",
             "admissionReceiptSha256": "current", "admitted": true,
+            "proofPolicy": norn_checker_wasm::proof_policy(),
             "inputBinding": {"artifactSetSha256": "artifacts"}, "certificateReplayed": true,
             "features": [{"topology": {"initialToTerminal": "reachable_in_declared_graph"}}],
             "actions": [{"featureId": "sensitive"}], "uncoveredSurfaces": ["ifc_end_to_end"],

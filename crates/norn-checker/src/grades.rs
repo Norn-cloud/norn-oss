@@ -1,6 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ArtifactEnvelope, PropertyTypeName};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, PropertyTypeName};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -9,12 +9,11 @@ use crate::obligations::agreement::{RuleKind, Solver};
 use crate::obligations::evidence::EvidenceIdentity;
 use crate::receipt::{ArtifactRef, RECEIPT_HASH_PROFILE};
 
-pub const GRADES_FORMAT: &str = "norn-checker/grades@1";
+pub const GRADES_FORMAT: &str = "norn-checker/grades@2";
 pub const MODEL_DISAGREEMENT: &str = "core.laws.model_disagreement";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Grade {
-    Proved,
     Checked,
     Unknown,
 }
@@ -23,7 +22,6 @@ impl Grade {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Proved => "proved",
             Self::Checked => "checked",
             Self::Unknown => "unknown",
         }
@@ -46,6 +44,7 @@ pub struct Graded {
     pub member: String,
     pub protected: bool,
     pub grade: Grade,
+    pub evidence_kind: LawProofStatus,
     pub agreement: &'static str,
     pub reason: String,
     pub evidence_digest: Option<String>,
@@ -60,6 +59,7 @@ impl Graded {
             "member": self.member,
             "protected": self.protected,
             "grade": self.grade.as_str(),
+            "evidenceKind": self.evidence_kind.as_str(),
             "agreement": self.agreement,
             "reason": self.reason,
             "evidenceDigest": self.evidence_digest,
@@ -106,48 +106,103 @@ impl Grading {
 }
 
 #[must_use]
+pub fn proof_policy() -> Value {
+    serde_json::from_str(include_str!("proof_policy.json")).unwrap_or(Value::Null)
+}
+
+pub(crate) fn valid_digest(digest: &str) -> bool {
+    let digest = digest.strip_prefix("sha256:").unwrap_or(digest);
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn declared_laws(artifacts: &[ArtifactEnvelope]) -> BTreeMap<(String, String), bool> {
+    let mut laws = BTreeMap::new();
+    for law in crate::v2_ext::v2_laws(artifacts) {
+        let admitted = law.refusal.is_none() && !law.law_id.is_empty();
+        laws.entry((law.artifact_id, law.law_id))
+            .and_modify(|unique| *unique = false)
+            .or_insert(admitted);
+    }
+    for artifact in artifacts.iter().filter(|a| a.kind() == ArtifactKind::Law) {
+        if let Ok(value) = serde_json::to_value(artifact.payload.to_json_value())
+            && let Some(id) = value.get("id").and_then(Value::as_str)
+        {
+            laws.entry((artifact.artifact_id.clone(), id.to_owned()))
+                .and_modify(|unique| *unique = false)
+                .or_insert(!id.is_empty());
+        }
+    }
+    laws
+}
+
+fn local_grade(ev: Option<&Evidence>) -> (Grade, &'static str) {
+    match ev.map(|e| e.proof) {
+        Some(LawProofStatus::CheckedProof) => (
+            Grade::Checked,
+            "the theorem scope and implementation correspondence are unbound",
+        ),
+        Some(LawProofStatus::ExhaustiveFinite) => (
+            Grade::Checked,
+            "exhaustive over a finite domain without a lifting theorem",
+        ),
+        Some(LawProofStatus::BoundedChecked) => (Grade::Checked, "bounded exploration"),
+        Some(LawProofStatus::FrameProved) => (Grade::Checked, "local frame only"),
+        Some(LawProofStatus::Structural | LawProofStatus::Unknown) | None => (
+            Grade::Unknown,
+            "no unique current evidence for the declared law",
+        ),
+    }
+}
+
+#[must_use]
 pub fn grade_rules_with_solver(
-    _artifacts: &[ArtifactEnvelope],
+    artifacts: &[ArtifactEnvelope],
     _base: &[ArtifactEnvelope],
     _registry: &BTreeSet<PropertyTypeName>,
     evidence: &[Evidence],
-    _derive: bool,
+    derive: bool,
     _solver: Option<&mut dyn Solver>,
 ) -> Grading {
-    let grades = evidence
-        .iter()
-        .map(|ev| Graded {
-            kind: RuleKind::Law,
-            artifact_id: ev.artifact_id.clone(),
-            member: ev.member.clone(),
-            protected: ev.artifact_id.starts_with("core."),
-            grade: match ev.proof {
-                LawProofStatus::CheckedProof | LawProofStatus::ExhaustiveFinite
-                    if ev.identity == EvidenceIdentity::Current =>
-                {
-                    Grade::Proved
-                }
-                LawProofStatus::FrameProved | LawProofStatus::BoundedChecked
-                    if ev.identity == EvidenceIdentity::Current =>
-                {
-                    Grade::Checked
-                }
-                LawProofStatus::CheckedProof
-                | LawProofStatus::ExhaustiveFinite
-                | LawProofStatus::FrameProved
-                | LawProofStatus::BoundedChecked
-                | LawProofStatus::Structural
-                | LawProofStatus::Unknown => Grade::Unknown,
-            },
-            agreement: "not-modelled",
-            reason: "graded from Ring-0 proof evidence".to_owned(),
-            evidence_digest: Some(ev.digest.clone()),
+    let mut candidates = BTreeMap::new();
+    for item in evidence {
+        candidates
+            .entry((item.artifact_id.as_str(), item.member.as_str()))
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(item));
+    }
+    let grades = declared_laws(artifacts)
+        .into_iter()
+        .map(|((artifact_id, member), admitted)| {
+            let ev = candidates
+                .get(&(artifact_id.as_str(), member.as_str()))
+                .copied()
+                .flatten()
+                .filter(|ev| {
+                    derive
+                        && admitted
+                        && ev.identity == EvidenceIdentity::Current
+                        && valid_digest(&ev.digest)
+                });
+            let (grade, reason) = local_grade(ev);
+            Graded {
+                kind: RuleKind::Law,
+                protected: artifact_id.starts_with("core."),
+                artifact_id,
+                member,
+                grade,
+                evidence_kind: ev.map_or(LawProofStatus::Unknown, |e| e.proof),
+                agreement: "not-modelled",
+                reason: reason.to_owned(),
+                evidence_digest: ev.map(|e| e.digest.clone()),
+            }
         })
         .collect();
     Grading {
         grades,
-        findings: Vec::new(),
-        checks: Vec::new(),
+        ..Grading::default()
     }
 }
 
@@ -170,6 +225,8 @@ pub fn sidecar(
         .collect();
     let body = json!({
         "format": GRADES_FORMAT,
+        "proofPolicy": proof_policy(),
+        "refused": grading.refused(),
         "hashProfile": RECEIPT_HASH_PROFILE,
         "receiptSha256": receipt_sha256,
         "artifacts": artifact_refs,
@@ -185,4 +242,73 @@ pub fn sidecar(
         obj.insert("sha256".to_owned(), Value::String(sha256));
     }
     Ok(doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Evidence, EvidenceIdentity, Grade, LawProofStatus, grade_rules_with_solver, proof_policy,
+    };
+    use norn_ir::ArtifactEnvelope;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn local_law_evidence_cannot_certify_the_implementation() {
+        let artifacts: Vec<ArtifactEnvelope> =
+            serde_json::from_str(include_str!("../tests/fixtures/v2/treasury.json")).unwrap();
+        let law = crate::v2_ext::v2_laws(&artifacts)
+            .into_iter()
+            .find(|law| law.refusal.is_none())
+            .unwrap();
+        let mut item = Evidence {
+            artifact_id: law.artifact_id.clone(),
+            member: law.law_id.clone(),
+            proof: LawProofStatus::Unknown,
+            identity: EvidenceIdentity::Current,
+            digest: "a".repeat(64),
+        };
+        let grade = |items: &[Evidence], admitted| {
+            let grading =
+                grade_rules_with_solver(&artifacts, &[], &BTreeSet::new(), items, admitted, None);
+            grading
+                .grades
+                .into_iter()
+                .find(|g| g.artifact_id == law.artifact_id && g.member == law.law_id)
+                .unwrap()
+                .grade
+        };
+        for proof in [
+            LawProofStatus::BoundedChecked,
+            LawProofStatus::ExhaustiveFinite,
+            LawProofStatus::FrameProved,
+            LawProofStatus::CheckedProof,
+        ] {
+            item.proof = proof;
+            assert_eq!(grade(std::slice::from_ref(&item), true), Grade::Checked);
+        }
+        assert_eq!(grade(&[], true), Grade::Unknown);
+        assert_eq!(grade(&[item.clone(), item.clone()], true), Grade::Unknown);
+        assert_eq!(grade(std::slice::from_ref(&item), false), Grade::Unknown);
+        for invalid in [
+            Evidence {
+                digest: "stale".into(),
+                ..item.clone()
+            },
+            Evidence {
+                member: "other".into(),
+                ..item.clone()
+            },
+            Evidence {
+                artifact_id: "other".into(),
+                ..item.clone()
+            },
+            Evidence {
+                identity: EvidenceIdentity::Unknown,
+                ..item
+            },
+        ] {
+            assert_eq!(grade(&[invalid], true), Grade::Unknown);
+        }
+        assert_eq!(proof_policy()["minimum"], "unbounded-composition");
+    }
 }

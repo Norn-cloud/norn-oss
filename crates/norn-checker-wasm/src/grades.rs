@@ -71,6 +71,7 @@ pub fn rule_grades_with_context_json(
 ) -> Result<String, AbiError> {
     let grading = grading_with_context(artifacts_json, context_json, None)?;
     let document = json!({
+        "proofPolicy": norn_checker::grades::proof_policy(),
         "grades": grading.grades.iter().map(Graded::to_json).collect::<Vec<_>>(),
         "findings": grading.findings.iter().map(Finding::to_json).collect::<Vec<_>>(),
         "checks": grading.checks,
@@ -105,19 +106,63 @@ pub fn grades_sidecar_with_context_json(
 ) -> Result<String, AbiError> {
     let report: Value =
         serde_json::from_str(report_json).map_err(|error| invalid("report", error.to_string()))?;
-    let receipt = report
+    let actual = crate::check_artifact_set_json(artifacts_json, context_json)?;
+    let checked: Value =
+        serde_json::from_str(&actual).map_err(|error| invalid("report", error.to_string()))?;
+    if ["format", "receipt", "receiptSha256", "admitted"]
+        .iter()
+        .any(|key| report.get(*key) != checked.get(*key))
+    {
+        return Err(invalid(
+            "report",
+            "admission and receipt do not match the candidate and context",
+        ));
+    }
+    let receipt = checked
         .get("receiptSha256")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("report", "the report has no receiptSha256"))?;
-    let pins = report
+    let pins = checked
         .pointer("/receipt/artifactSet/artifacts")
         .and_then(Value::as_array)
         .ok_or_else(|| invalid("report", "the report's receipt has no artifact set"))?
         .iter()
         .map(pin)
         .collect::<Result<Vec<_>, _>>()?;
-    let admitted = report.get("admitted").and_then(Value::as_bool) == Some(true);
+    let admitted = checked.get("admitted").and_then(Value::as_bool) == Some(true);
     let grading = grading_with_context(artifacts_json, context_json, Some(admitted))?;
     let document = sidecar(&grading, receipt, &pins).map_err(AbiError::Receipt)?;
     Ok(crate::abi_json(document))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grades_sidecar_json;
+    use crate::check_artifact_set_json;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn grades_require_the_replayed_admission_input() {
+        let app = include_str!("../../norn-checker/tests/fixtures/v2/treasury.json");
+        let other = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
+        let raw = check_artifact_set_json(app, "null").unwrap();
+        let report: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(report["admitted"], true);
+        let sidecar = grades_sidecar_json(app, &raw).unwrap();
+        let checked: Value = serde_json::from_str(&sidecar).unwrap();
+        assert_eq!(
+            checked["proofPolicy"],
+            report["featureReachability"]["proofPolicy"]
+        );
+        assert!(grades_sidecar_json(other, &raw).is_err());
+        for (key, value) in [
+            ("receiptSha256", json!("stale")),
+            ("admitted", json!(false)),
+            ("receipt", json!({})),
+        ] {
+            let mut forged = report.clone();
+            forged[key] = value;
+            assert!(grades_sidecar_json(app, &forged.to_string()).is_err());
+        }
+    }
 }

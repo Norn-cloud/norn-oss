@@ -190,6 +190,7 @@ pub(crate) fn feature_reachability_for_admission(
     if status != "structural_with_unknown_semantics" {
         report = json!({
             "format": "norn-checker/feature-reachability@1",
+            "proofPolicy": norn_checker::grades::proof_policy(),
             "featureCount": 0, "features": [], "actionCount": 0, "actions": [],
             "semanticCoverage": "unknown", "uncoveredSurfaces": [status],
         });
@@ -232,35 +233,6 @@ pub fn canonical_runtime_value_json(text: &str) -> Result<String, AbiError> {
         "canonical": canonical,
         "sha256": sha256,
     })))
-}
-
-#[cfg(test)]
-mod feature_reachability_tests {
-    use super::check_artifact_set_json;
-    use serde_json::{Value, json};
-
-    #[test]
-    fn refused_admission_is_reflected_in_feature_report() {
-        let artifacts = json!([{
-            "irVersion": "0.1",
-            "artifactId": "test.action",
-            "kind": "action",
-            "namespace": "test",
-            "name": "action",
-            "version": "1.0.0",
-            "lifecycle": "draft",
-            "scope": {"orgId": "org", "environmentId": "dev"},
-            "dependencies": [],
-            "provenance": {"source": "authoring_sdk"},
-            "payload": {"actionId": "test.action"}
-        }]);
-        let report: Value =
-            serde_json::from_str(&check_artifact_set_json(&artifacts.to_string(), "{}").unwrap())
-                .unwrap();
-        assert_eq!(report["admitted"], false);
-        assert_eq!(report["featureReachability"]["admitted"], false);
-        assert_eq!(report["featureReachability"]["status"], "admission_refused");
-    }
 }
 
 fn unsupported_json(unsupported: &norn_checker::tool_ports::Unsupported) -> Value {
@@ -360,4 +332,33 @@ pub fn version_json() -> String {
         "receiptFormat": RECEIPT_FORMAT,
         "exprProfile": EXPR_PROFILE,
     }))
+}
+
+#[cfg(test)]
+mod feature_reachability_tests {
+    use super::check_artifact_set_json;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn refused_admission_is_reflected_in_feature_report() {
+        let artifacts = json!([{
+            "irVersion": "0.1",
+            "artifactId": "test.action",
+            "kind": "action",
+            "namespace": "test",
+            "name": "action",
+            "version": "1.0.0",
+            "lifecycle": "draft",
+            "scope": {"orgId": "org", "environmentId": "dev"},
+            "dependencies": [],
+            "provenance": {"source": "authoring_sdk"},
+            "payload": {"actionId": "test.action"}
+        }]);
+        let report: Value =
+            serde_json::from_str(&check_artifact_set_json(&artifacts.to_string(), "{}").unwrap())
+                .unwrap();
+        assert_eq!(report["admitted"], false);
+        assert_eq!(report["featureReachability"]["admitted"], false);
+        assert_eq!(report["featureReachability"]["status"], "admission_refused");
+    }
 }

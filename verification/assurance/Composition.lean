@@ -1,0 +1,139 @@
+import Rules
+
+namespace Norn.Assurance
+
+variable {m : Engine}
+
+theorem reachable_next {p : m.Program} {x : m.State} (live : m.reachable p x) (i : m.Input) :
+    m.reachable p (m.execute p x i).1 :=
+  Reachable.next live ⟨i, rfl⟩
+
+theorem admission_soundness (r : Rules m) : m.AdmissionSoundness := by
+  obtain ⟨exampleProgram, _, admitted, _⟩ := r.exampleFeature
+  refine ⟨⟨exampleProgram, admitted⟩, ?_⟩
+  intro p accepted
+  obtain ⟨formed, start⟩ := r.check p accepted
+  refine ⟨formed, start, ?_⟩
+  intro x live
+  have inv : m.invariant p x := by
+    refine reachable_invariant (step := m.step p) (law := m.invariant p) (r.init p accepted) ?_ live
+    rintro y _ holds ⟨i, rfl⟩
+    exact (r.preserve p accepted y holds i).1
+  exact ⟨inv, fun i => (r.preserve p accepted x inv i).2⟩
+
+theorem refinement_preserves_final_state
+    {S T I O : Type} {a : Machine S I O} {b : Machine T I O} {rel : S → T → Prop}
+    (simulation : Refines a b rel) (inputs : List I) {x : S} {y : T} (related : rel x y) :
+    rel (Engine.afterInputs a x inputs) (Engine.afterInputs b y inputs) := by
+  induction inputs generalizing x y with
+  | nil => exact related
+  | cons i rest ih => exact ih (simulation x y related i).2
+
+theorem execution_refinement (r : Rules m) : m.ExecutionRefinement := by
+  intro p admitted x live
+  have sim := r.simulate p admitted
+  have linked : ∃ a, m.represents p x a ∧ (m.initial p x → m.specInitial p a) := by
+    by_cases start : m.initial p x
+    · obtain ⟨a, related, initial⟩ := r.beginSpec p admitted x start
+      exact ⟨a, related, fun _ => initial⟩
+    · have reachableLink : ∃ a, m.represents p x a := by
+        refine reachable_invariant (step := m.step p) (law := fun y => ∃ a, m.represents p y a) ?_ ?_ live
+        · intro y initial
+          obtain ⟨a, related, _⟩ := r.beginSpec p admitted y initial
+          exact ⟨a, related⟩
+        · rintro y _ ⟨a, related⟩ ⟨i, rfl⟩
+          exact ⟨_, (sim y a related i).2⟩
+      obtain ⟨a, related⟩ := reachableLink
+      exact ⟨a, related, fun initial => (start initial).elim⟩
+  obtain ⟨a, related, initial⟩ := linked
+  exact ⟨a, related, initial, fun inputs =>
+    ⟨refinement_preserves_history sim inputs related,
+     refinement_preserves_final_state sim inputs related⟩⟩
+
+theorem observer_noninterference (r : Rules m) : m.ObserverNoninterference := by
+  refine ⟨⟨r.observer⟩, ?_⟩
+  intro p admitted o x y left right low pairs
+  induction pairs generalizing x y with
+  | nil => intro _; rfl
+  | cons pair rest ih =>
+    obtain ⟨i, j⟩ := pair
+    rintro ⟨publicInputs, releases, tail⟩
+    obtain ⟨output, next⟩ := r.unwind p admitted o x y left right low i j publicInputs releases
+    have remaining := ih (reachable_next left i) (reachable_next right j) next tail
+    simp only [List.map, history, output, remaining]
+
+theorem feature_completeness (r : Rules m) : m.FeatureCompleteness := by
+  refine ⟨r.exampleFeature, ?_⟩
+  intro p admitted f promised
+  refine ⟨r.seed p admitted f promised, ?_⟩
+  let goal := fun n => ∀ x, r.distance p f x = n → m.reachable p x →
+    m.eligible p f x → m.Succeeds p f x
+  suffices all : ∀ n, goal n from fun x => all (r.distance p f x) x rfl
+  intro n
+  refine Nat.lt_wfRel.wf.induction (C := goal) n ?_
+  intro k smaller x atDistance live eligible
+  obtain ⟨i, client, done | advance⟩ := r.advance p admitted f promised x live eligible
+  · exact .finish client done.1 done.2
+  · have less : r.distance p f (m.execute p x i).1 < k := atDistance ▸ advance.2
+    exact .more client (smaller _ less _ rfl (reachable_next live i) advance.1)
+
+theorem fair_descent (accepted enabled fired finished : Nat → Prop) (work : Nat → Nat)
+    (fair : WeakFair enabled fired)
+    (ready : ∀ n, accepted n → ¬ finished n → enabled n)
+    (step : ∀ n, accepted n → ¬ finished n → finished (n + 1) ∨
+      (accepted (n + 1) ∧ work (n + 1) ≤ work n ∧ (fired n → work (n + 1) < work n))) :
+    ∀ start, accepted start → ∃ last, start ≤ last ∧ finished last := by
+  let goal := fun k => ∀ n, work n = k → accepted n → ∃ t, n ≤ t ∧ finished t
+  suffices all : ∀ k, goal k from fun n => all (work n) n rfl
+  intro k
+  refine Nat.lt_wfRel.wf.induction (C := goal) k ?_
+  intro rank smaller n atRank pending
+  apply Classical.byContradiction
+  intro never
+  have unfinished : ∀ t, n ≤ t → ¬ finished t :=
+    fun t lower done => never ⟨t, lower, done⟩
+  have remains : ∀ t, n ≤ t → accepted t ∧ work t ≤ work n := by
+    intro t later
+    induction later with
+    | refl => exact ⟨pending, Nat.le_refl _⟩
+    | @step t after ih =>
+      have next := (step t ih.1 (unfinished t after)).resolve_left (unfinished _ (Nat.le.step after))
+      exact ⟨next.1, Nat.le_trans next.2.1 ih.2⟩
+  obtain ⟨t, lower, fires⟩ := fair n (fun t later =>
+    ready t (remains t later).1 (unfinished t later))
+  have before := remains t lower
+  have next := (step t before.1 (unfinished t lower)).resolve_left (unfinished _ (Nat.le.step lower))
+  have less : work (t + 1) < rank := atRank ▸ Nat.lt_of_lt_of_le (next.2.2 fires) before.2
+  obtain ⟨last, after, done⟩ := smaller _ less _ rfl next.1
+  exact never ⟨last, Nat.le_trans (Nat.le.step lower) after, done⟩
+
+theorem accepted_progress (r : Rules m) : m.AcceptedProgress := by
+  intro p admitted x live
+  refine ⟨?_, ⟨r.schedule p x, r.schedulerFair p admitted x live⟩, ?_⟩
+  · intro i
+    obtain ⟨n, _, done⟩ := progress_by_decreasing_rank (r.remaining p x i)
+      (fun t => m.call p x i t = some (m.execute p x i)) (r.compute p admitted x live i) 0
+    refine ⟨n, ?_⟩
+    intro k later
+    induction later with
+    | refl => exact done
+    | step _ ih => exact r.stable p admitted x live i _ ih
+  · intro events fair w
+    have reaches : ∀ t, m.reachable p (m.stream p x events t) := by
+      intro t
+      induction t with
+      | zero => exact live
+      | succ t ih => exact reachable_next ih (events t)
+    exact fair_descent (fun n => m.accepted p w (m.stream p x events n))
+      (fun n => m.enabled p w (m.stream p x events n))
+      (fun n => m.fired p w (m.stream p x events n) (events n))
+      (fun n => m.finished p w (m.stream p x events n))
+      (fun n => r.work p w (m.stream p x events n)) (fair w)
+      (fun n => r.ready p admitted w _ (reaches n))
+      (fun n pending unfinished => r.service p admitted w _ (reaches n) pending unfinished (events n))
+
+theorem compose_engine (r : Rules m) : m.Guarantees :=
+  ⟨admission_soundness r, execution_refinement r, observer_noninterference r,
+   feature_completeness r, accepted_progress r⟩
+
+end Norn.Assurance

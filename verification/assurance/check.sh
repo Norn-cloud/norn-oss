@@ -25,11 +25,13 @@ cd "$assurance_dir"
 export LEAN_PATH="$tmp_dir"
 python3 inputs.py "$tmp_dir"
 (cd "$tmp_dir" && lean -o Inputs.olean Inputs.lean) >&2
-if ! lean -o "$tmp_dir/Assurance.olean" "$assurance_dir/Assurance.lean" >"$build_output" 2>&1; then
-  cat "$build_output" >&2
-  python3 -c 'import json; print(json.dumps({"status":"failed","reason":"assurance-build"}))'
-  exit 1
-fi
+for module in Assurance Specification Rules Composition; do
+  if ! lean -o "$tmp_dir/$module.olean" "$assurance_dir/$module.lean" >>"$build_output" 2>&1; then
+    cat "$build_output" >&2
+    python3 -c 'import json; print(json.dumps({"status":"failed","reason":"assurance-build"}))'
+    exit 1
+  fi
+done
 if ! lean "$assurance_dir/Audit.lean" >"$audit_output" 2>&1; then
   cat "$audit_output" >&2
   python3 -c 'import json; print(json.dumps({"status":"failed","reason":"axiom-audit-build"}))'
@@ -37,16 +39,49 @@ if ! lean "$assurance_dir/Audit.lean" >"$audit_output" 2>&1; then
 fi
 
 python3 - "$expected_version" "$assurance_dir/Assurance.lean" "$build_output" "$audit_output" <<'PY'
+import hashlib
 import json
 import pathlib
 import re
+import subprocess
 import sys
 
 expected_version, source_path, build_path, audit_path = sys.argv[1:]
-source = pathlib.Path(source_path).read_text()
+files = [pathlib.Path(name + ".lean") for name in ("Assurance", "Specification", "Rules", "Composition")]
+source = "\n".join(f.read_text() for f in files)
+policy_path = pathlib.Path("../../crates/norn-checker/src/proof_policy.json")
+policy = json.loads(policy_path.read_bytes())
+targets = {
+    "admission-soundness": ("admission_soundness", "AdmissionSoundness"),
+    "execution-refinement": ("execution_refinement", "ExecutionRefinement"),
+    "information-flow": ("observer_noninterference", "ObserverNoninterference"),
+    "feature-completeness": ("feature_completeness", "FeatureCompleteness"),
+    "progress": ("accepted_progress", "AcceptedProgress"),
+}
+if policy["minimum"] != "unbounded-composition" or {k: v["theorem"] for k, v in policy["laws"].items()} != {k: v[0] for k, v in targets.items()}:
+    raise SystemExit("proof policy and required goals disagree")
+
 build = pathlib.Path(build_path).read_text()
 audit = pathlib.Path(audit_path).read_text()
 expected = pathlib.Path("Audit.lean").read_text()
+for theorem, goal in [*targets.values(), ("compose_engine", "Guarantees")]:
+    line = f"example (m : Engine) : Rules m → m.{goal} := {theorem}"
+    if expected.splitlines().count(line) != 1:
+        raise SystemExit("missing independent type check for " + theorem)
+source += "\n" + expected
+swapped = pathlib.Path(build_path).with_name("Swapped.lean")
+substitutions = ["import Composition", "open Norn.Assurance"]
+goals = list(targets.values())
+for i, (_, goal) in enumerate(goals):
+    other = goals[(i + 1) % len(goals)][0]
+    substitutions.append(f"example (m : Engine) : Rules m → m.{goal} := {other}")
+swapped.write_text("\n".join(substitutions) + "\n")
+negative = subprocess.run(["lean", str(swapped)], capture_output=True, text=True, timeout=60)
+failure = negative.stdout + negative.stderr
+if (negative.returncode == 0 or len(re.findall(r"(?i)error: (?:application )?type mismatch", failure)) != len(goals)
+        or any(goal not in failure for _, goal in goals)):
+    print(failure, file=sys.stderr)
+    raise SystemExit("unrelated theorems must fail each goal's type check")
 required = set(re.findall(r"(?m)^#print axioms (Norn[.\w]+)$", expected))
 declared = set(re.findall(r"(?m)^theorem (\w+)", source))
 audited = {name.rsplit(".", 1)[-1] for name in required}
@@ -100,7 +135,11 @@ result = {
     "lean": expected_version,
     "checked_declarations": sorted(seen),
     "dependencies": {name: sorted(values) for name, values in parsed.items()},
-    "scope": "abstract machine, controls and treasury declared graph",
+    "scope": "unbounded conditional model, controls and treasury declared graph",
+    "policy_sha256": hashlib.sha256(policy_path.read_bytes()).hexdigest(),
+    "source_sha256": {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in [*files, pathlib.Path("Audit.lean")]},
+    "implementation_correspondence": "unknown",
+    "required_laws": {k: {"theorem": v[0], "goal": v[1], "rejected_substitution": True} for k, v in targets.items()},
     "artifact_set_file_sha256": pathlib.Path(build_path).with_name("input.sha256").read_text(),
     "missing_declarations": missing,
     "unexpected_axioms": unexpected,

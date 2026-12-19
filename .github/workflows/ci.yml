@@ -809,15 +809,18 @@ jobs:
         run: |
           if norn-gate prove --verus --cached-only --json > "$RUNNER_TEMP/verus.json"; then echo "hit=true" >> "$GITHUB_OUTPUT"; fi
       - name: Install the pinned Rust toolchain for Verus
-        if: ${{ steps.warm.outputs.hit != 'true' }}
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - name: Verify the Verus proof modules
         if: ${{ steps.warm.outputs.hit != 'true' }}
         run: norn-gate prove --verus --json > "$RUNNER_TEMP/verus.json"
+      - name: Reject incorrect implementations at their contracts
+        run: python3 verification/engine/controls.py > "$RUNNER_TEMP/controls.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: engine-verus-${{ github.sha }}
-          path: ${{ runner.temp }}/verus.json
+          path: |
+            ${{ runner.temp }}/verus.json
+            ${{ runner.temp }}/controls.json
           retention-days: 7
           if-no-files-found: error
           overwrite: true

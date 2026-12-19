@@ -108,6 +108,7 @@ pub fn analyze_feature_reachability(artifacts: &[ArtifactEnvelope]) -> Value {
         .collect();
     json!({
         "format": FORMAT,
+        "proofPolicy": crate::grades::proof_policy(),
         "featureCount": features.len().saturating_add(actions.len()),
         "features": features,
         "artifactInventory": inventory(artifacts),
@@ -131,6 +132,7 @@ pub fn validate_feature_reachability_certificate(
         .and_then(Value::as_array)
         .ok_or("missing action records")?;
     if report.get("format").and_then(Value::as_str) != Some(FORMAT)
+        || report.get("proofPolicy") != Some(&crate::grades::proof_policy())
         || report.get("semanticCoverage").and_then(Value::as_str) != Some("unknown")
         || report.get("featureCount") != Some(&json!(actions.len().saturating_add(features.len())))
         || report.get("actionCount") != Some(&json!(actions.len()))
@@ -739,6 +741,9 @@ mod tests {
         let artifacts = [action(&minimal_action(&json!({})))];
         let mut report = analyze_feature_reachability(&artifacts);
         assert!(validate_feature_reachability_certificate(&artifacts, &report).is_ok());
+        let mut downgraded = report.clone();
+        downgraded["proofPolicy"]["minimum"] = json!("exhaustive-finite");
+        assert!(validate_feature_reachability_certificate(&artifacts, &downgraded).is_err());
         report["actions"][0]["inputBinding"]["typedPayloadSha256"] = json!("stale");
         assert!(validate_feature_reachability_certificate(&artifacts, &report).is_err());
         let mut lifecycle = declared_lifecycle();

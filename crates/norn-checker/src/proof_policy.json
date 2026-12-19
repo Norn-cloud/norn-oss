@@ -1,0 +1,31 @@
+{
+  "format": "norn/proof-policy@1",
+  "minimum": "unbounded-composition",
+  "laws": {
+    "admission-soundness": {
+      "theorem": "admission_soundness",
+      "domain": "all admitted programs and all reachable states",
+      "requires": ["admitted-initial-state", "forbidden-journey"]
+    },
+    "execution-refinement": {
+      "theorem": "execution_refinement",
+      "domain": "all histories, outputs and resulting states across all layers",
+      "requires": ["refinement", "cross-feature-composition"]
+    },
+    "information-flow": {
+      "theorem": "observer_noninterference",
+      "domain": "all observers and pairs of histories with equivalent public inputs and permitted releases",
+      "requires": ["observation-equivalence", "forbidden-journey", "cross-feature-composition"]
+    },
+    "feature-completeness": {
+      "theorem": "feature_completeness",
+      "domain": "each promised feature and role from every eligible reachable state, with a nonempty witness",
+      "requires": ["eligible-completeness", "positive-witness"]
+    },
+    "progress": {
+      "theorem": "accepted_progress",
+      "domain": "every accepted request on every fair infinite execution, with a fair continuation",
+      "requires": ["fair-progress"]
+    }
+  }
+}
