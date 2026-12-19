@@ -18,13 +18,14 @@ test("the complete pack admits together and the renderer covers every mounted pa
   expect(policy.pack.laws.byEnforcement.enforced).toBe(total)
   expect(ui.contract).not.toMatch(/@(route|panel|space)\./)
   expect(ui.contract).toContain('press=openPreferences aria-label=t("Settings") testId="compact-settings"')
-  expect(Object.keys(ui.shell.routes)).toHaveLength(14)
+  expect(Object.keys(ui.shell.routes)).toHaveLength(15)
   const source = readFileSync(join(dir,"app.ts"),"utf8")
   const handlers = new Set([...source.matchAll(/(?:name === |case )"([^"]+)"/g)].map(m => m[1]!))
   expect(new Set(ui.bindings.map(op => op.name))).toEqual(handlers)
   for (const preview of [true,false]) {
     const pages = ui.shell.spaces.flatMap(s => workspaceNavigation(ui.shell.spaces,s.id,preview,{}).pages)
-    expect(pages).toHaveLength(13)
+    expect(pages).toHaveLength(preview ? 13 : 14)
+    expect(pages.some(p => p.id === ui.shell.routes.views)).toBe(!preview)
     expect(pages.some(p => p.id === ui.shell.routes.saved)).toBe(!preview)
     expect(pages.some(p => p.id === ui.shell.routes.drafts)).toBe(preview)
   }
@@ -48,6 +49,9 @@ test("renaming a route moves both its sidebar item and its Exact destination", (
 test("wrong audience, audience data, collection renderer, app summary and scope refuse before display", () => {
   const mutations: ((input:ReturnType<typeof shellDefinition>) => void)[] = [
     s => { s.spaces[0]!.apps[2]!.pages[0]!.audience = "both" },
+    s => { s.spaces[0]!.apps[2]!.pages[2]!.audience = "preview" },
+    s => { s.spaces[0]!.apps[2]!.pages[2]!.source = "saved" },
+    s => { s.spaces[0]!.apps[2]!.pages[2]!.presentation = "dashboard" },
     s => { s.spaces[0]!.apps[0]!.pages[1]!.source = "ontology" },
     s => { s.spaces[0]!.apps[0]!.pages[1]!.presentation = "dashboard" },
     s => { s.spaces[0]!.apps[0]!.summary = "fields" },

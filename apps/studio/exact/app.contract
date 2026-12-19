@@ -350,14 +350,9 @@ component App
   task reconnect when watchingDashboards and failed(previews)
     after(1500, syncScreens)
   derive showingSaved = !changing and nav.tab == "operations" and top(nav).name == "work" and top(nav).params.page == "@route.saved"
-  state browsingViews = false
   state chosenView = ""
   state viewScope = ""
-  action switchDashboardSource
-    browsingViews = !browsingViews
-    chosenView = ""
-    viewScope = ""
-  derive showingViews = showingSaved and browsingViews and current(identity) and !identity.signedOut and identity.pin != "" and current(c) and !c.work.local and workBook.pages.map(p => p.id).includes("@route.saved")
+  derive showingViews = !changing and nav.tab == "operations" and top(nav).name == "work" and top(nav).params.page == "@route.views" and current(identity) and !identity.signedOut and identity.pin != "" and current(c) and !c.work.local and workBook.pages.map(p => p.id).includes("@route.views")
   resource readings = installedViews(chosenView, viewScope, identity.pin) when showingViews as shape InstalledPage[] else empty()
   action chooseView(id: string, pin: string)
     chosenView = id
@@ -366,13 +361,13 @@ component App
     refresh readings
   task refreshReadings when showingViews and !pending(readings) and !failed(readings)
     every(30000, refreshViews)
-  resource pages = saved(selected, scope) when showingSaved and !browsingViews as shape SavedPage[] else empty()
+  resource pages = saved(selected, scope) when showingSaved as shape SavedPage[] else empty()
   action openDashboard(id: string, pin: string)
     selected = id
     scope = pin
   action reloadPage
     refresh pages
-  task updates when showingSaved and !browsingViews and !pending(pages) and !failed(pages)
+  task updates when showingSaved and !pending(pages) and !failed(pages)
     every(30000, reloadPage)
   derive compact = viewport.width < 820
   state showSpaces = false
@@ -486,12 +481,9 @@ component App
                                             CashDesk()
                                           DashboardContent(plan=draft, book=workBook, overview=false, layout=layout, changeLayout=changeLayout, pick=chooseWork, inspect=inspect)
                                 else if e.name == "work" and e.params.page == "@route.saved"
-                                  button class=PillAction press=switchDashboardSource testId="dashboard-source" align-self="flex-start"
-                                    text (browsingViews ? "Saved dashboards" : "Browse installed views")
-                                  if browsingViews
-                                    InstalledViews(still=viewport.prefersReducedMotion, selected=chosenView, pages=readings, unavailable=failed(readings), loading=(!showingViews or pending(readings) or !current(readings)), choose=chooseView, reloadPage=refreshViews)
-                                  else
-                                    SavedDashboards(still=viewport.prefersReducedMotion, selected=selected, pages=pages, unavailable=failed(pages), loading=(pending(pages) or !current(pages)), openDashboard=openDashboard, reloadPage=reloadPage)
+                                  SavedDashboards(still=viewport.prefersReducedMotion, selected=selected, pages=pages, unavailable=failed(pages), loading=(pending(pages) or !current(pages)), openDashboard=openDashboard, reloadPage=reloadPage)
+                                else if e.name == "work" and e.params.page == "@route.views"
+                                  InstalledViews(still=viewport.prefersReducedMotion, selected=chosenView, pages=readings, unavailable=failed(readings), loading=(!showingViews or pending(readings) or !current(readings)), choose=chooseView, reloadPage=refreshViews)
                                 else if failed(b)
                                   text "Orders unavailable"
                                 else if pending(b)

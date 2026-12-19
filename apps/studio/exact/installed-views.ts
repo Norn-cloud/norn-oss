@@ -33,7 +33,6 @@ function catalog(text: string, org: string, env: string) {
     if (!record(payload) || !record(payload.extensions)) continue
     const ext = payload.extensions["norn.v2/1.0.0"]
     if (!record(ext) || ext.views === undefined) continue
-    // An admitted cell can retain authoring envelopes whose lifecycle is still draft.
     const scope = artifact.scope
     if (!record(scope) || (scope.orgId !== undefined && scope.orgId !== org) ||
         (scope.environmentId !== undefined && scope.environmentId !== env)) throw Error("View outside workspace")
@@ -120,7 +119,6 @@ export async function installedViews(send: Transport, id: string, expected: stri
   requirePresentation({ kind: "collection" }, "list-detail")
   const path = host + "views/" + encodeURIComponent(id) + "?" + query + "&limit=" + view.limit
   const result = projection(await request(path), view)
-  // snapshotVersion identifies the data, not the definitions used to label it.
   const current = await read()
   if (current.version !== defs.version || current.receipt !== defs.receipt ||
       JSON.stringify(current.views.get(id)) !== JSON.stringify(view)) throw Error("View definitions changed")
