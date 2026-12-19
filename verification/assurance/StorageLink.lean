@@ -48,6 +48,7 @@ inductive Handoff where
   | lookup (q : Query) (row : Cell)
   | published (row : Row)
   | rejected
+  deriving DecidableEq
 
 inductive Response where
   | value (x : Nat)
@@ -121,7 +122,9 @@ theorem publication_preserves_stamp (s : Cell) (expected : Nat) (row : Row) :
   split
   · rename_i ok
     have next : row.stamp.revision = revision (index s) + 1 := ok.2.1.trans (congrArg Nat.succ ok.1)
-    exact ⟨⟨next, ok.2.2⟩, by simp [authorize, index, next, ok.2.2]⟩
+    refine ⟨⟨next, ok.2.2⟩, ?_⟩
+    change index (some row) = (authorize (index s) (.published row)).1
+    simp only [authorize, ite_eq_left (And.intro next ok.2.2)] <;> rfl
   · exact ⟨True.intro, rfl⟩
 
 theorem write_never_decreases_epoch (s : Cell) (expected : Nat) (row : Row) :

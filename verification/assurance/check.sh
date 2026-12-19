@@ -22,12 +22,8 @@ fi
 
 python3 -B inputs.py .
 python3 -B version_scan.py > scan.json
-failed=0
-for module in Inputs Semantics Interfaces Domains Assurance Specification Rules Composition Probes VersionScanSource VersionScan StorageLink Reachability Shortest CashShift CashFlow CashWork CashProof Booking Subscription; do
-  lean -o "$module.olean" "$module.lean" >>build.log 2>&1 || failed=1
-done
-if [[ "$failed" == 1 ]]; then
-  cat build.log >&2
+if ! python3 -B modules.py "$expected_version"; then
+  if [[ -f build.log ]]; then cat build.log >&2; fi
   python3 -c 'import json; print(json.dumps({"status":"failed","reason":"assurance-build"}))'
   exit 1
 fi

@@ -31,9 +31,13 @@ The [kernel decisions](../../crates/norn-kernel/src/quantity/resolution_core.rs)
 
 [Subscription.lean](Subscription.lean) models the cache and undelivered queue of one live path. Every queued item must belong to the currently authorized subscription. Revocation and disconnect discard pending observations. After any history a fresh authorization can still deliver a current frame. Removing only the identifier check lets a delayed frame enter the cache after reauthorization.
 
+[Delivery.lean](Delivery.lean) connects journal replay, current marking and authority checks, and subscription delivery. After a successful server revocation and its observation by the client, an old-epoch query and frames sent before that barrier cannot put values into the cache or pending queue. The two-run result permits different stored values and different delayed frames. It holds across arbitrary further journal commands, lookups, reconnects and disconnects. A separate positive theorem requires a currently visible row to reach the client after installation.
+
 The logical identifier represents both the socket instance and the subscription ID in [the SDK](../../packages/norn-sdk/src/live.ts). The model assumes an observed revocation and an authorized installation. Server notification, transport scheduling, callbacks, resource limits and the correspondence of these identifiers to runtime data remain open. A recipient can retain information that has already been delivered.
 
 ## Domain replacement and cost
+
+[modules.py](modules.py) builds independent Lean files in parallel. Each module key includes its source, toolchain version and the keys of every imported local module. The final audit must depend on every module. CI checks the affected keys for private changes to reservation, storage, subscription, probe and lifecycle proofs, then replays all modules. Editing the storage proof affects the delivery proof and the final audit. Editing the reservation proof affects only that proof and the final audit.
 
 [Domains.lean](Domains.lean) composes provider guarantees with consumer requirements and transfers observable histories across a private implementation change. [StorageLink.lean](StorageLink.lean) applies that result to a journal and a disclosure decision with a revision check. After a successful revocation, every continuation of publishes, reads and revocations keeps the previous epoch unreadable. A matching grant and marking at a newer revision would otherwise resurrect an old grant. Fresh authority can still publish and read. The implementation and the link must establish their respective premises before the result applies.
 

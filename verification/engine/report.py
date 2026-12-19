@@ -14,6 +14,7 @@ from controls import CONTROLS, POLICY, ROOT, bridge_material, mutate, sha
 sys.path.insert(0, str(ROOT / "verification/assurance"))
 import cash_controls
 import inputs
+import modules
 import treasury
 import snapshot
 import version_scan
@@ -82,6 +83,9 @@ def check_network(review, layers, interfaces):
                                "status": "unknown"}, f"handoff drift or unsupported proof at {name}")
     owners = interfaces["owners"]
     paths = {name: set(layer["sources"]) for name, layer in layers.items()}
+    for owner, path in impact.proof_owners(interfaces, layers):
+        for endpoint in owner.split("->"):
+            paths[endpoint].add(path)
     files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, text=True)
     for path in files.split("\0"):
         if name := impact.owner(owners, path):
@@ -99,6 +103,21 @@ def check_network(review, layers, interfaces):
         require(domains[name] == {"inputs": inputs, "implementation_sha256": fingerprint([name, inputs, units]),
                                   "contract_sha256": fingerprint(public)}, f"stale domain keys at {name}")
     return network
+
+
+def check_locality(contracts, interfaces, features):
+    cases = {
+        "Booking": ({"commit"}, set()),
+        "Shortest": ({"checker"}, set()),
+        "StorageLink": ({"durable", "authority", "delivery"}, {"durable->authority", "authority->delivery"}),
+        "Subscription": ({"authority", "delivery"}, {"authority->delivery"}),
+    }
+    for module, (domains, links) in cases.items():
+        touched = {f"verification/assurance/{module}.lean"}
+        impacted = impact.incremental({"boundary_changes": []}, contracts, interfaces, contracts,
+                                      interfaces, set(), features, touched)
+        affected = {feature for feature, edges in features.items() if links.intersection(edges)}
+        require(impacted == (domains, links, affected), f"{module}: incorrect proof impact")
 
 
 def check_journeys(engine):
@@ -174,6 +193,10 @@ def check_lean(lean, policy):
     require(lean["cash_model_controls"] == cash_controls.mutants(model.read_text())
             and len(lean["cash_model_controls"]) == 4, "incomplete cash model controls")
     compiled, scan = version_scan.analyze(ROOT)
+    sources = {name: (ROOT / "verification/assurance" / (name + ".lean")).read_bytes()
+               for name in snapshot.LEAN}
+    sources.update(Inputs=inputs.extract(fixture.read_bytes()).encode(), VersionScanSource=compiled.encode())
+    require(lean["modules"] == modules.manifest(sources, lean["lean"]), "stale proof dependencies")
     require(lean["version_scan"] == scan and len(scan["rejected_sources"]) == 6 and
             lean["source_sha256"]["VersionScanSource.lean"] == scan["translated_sha256"] == sha(compiled.encode()),
             "stale version scan or omitted control")
@@ -201,6 +224,9 @@ def check_lean(lean, policy):
         "Subscription.reauthorization_after_revocation_is_fresh",
         "Subscription.reauthorization_after_disconnect_is_fresh",
         "Subscription.omitting_only_identifier_match_leaks_stale_frame",
+        "Delivery.no_old_values_after_revocation",
+        "Delivery.revoked_observations_independent_of_stored_and_inflight_values",
+        "Delivery.authorized_subscription_receives_value",
         "Probes.version_scan_probe_optimal", "Probes.version_scan_exact_cost",
         "Probes.all_matching_requires_every_probe", "Probes.repeated_key_can_save_a_probe",
     ):
@@ -245,6 +271,7 @@ def combine(folder, revision, base, expected):
     network = check_network(engine["review"], layers, interfaces)
     contracts = engine["review"]["contracts"]
     impact.check_impact(network, contracts, interfaces, base)
+    check_locality(contracts, interfaces, network["feature_links"])
     reject(lambda: impact.check_impact({**network, "impact": None}, contracts, interfaces, base),
            "omitted impact analysis")
     plan = network["impact"]
@@ -277,6 +304,7 @@ def combine(folder, revision, base, expected):
     reject(lambda: check_lean({**lean, "checked_declarations": ["unrelated"]}, policy), "irrelevant theorem")
     reject(lambda: check_lean({**lean, "version_scan": {**lean["version_scan"], "rejected_sources": {}}}, policy),
            "omitted cost control")
+    reject(lambda: check_lean({**lean, "modules": {}}, policy), "missing proof dependencies")
     reject(lambda: check_lean({**lean, "cash_model_controls": {}}, policy), "omitted model fault")
     reject(lambda: check_lean({**lean, "treasury_ir_controls": {}}, policy), "omitted fixture fault")
     reject(lambda: check_binding({**engine, "release_ready": True}, revision), "unearned release claim")
@@ -292,9 +320,11 @@ def combine(folder, revision, base, expected):
         "format": "norn/assurance-replay@1", "binding": engine["binding"], "inputs_sha256": digests,
         "proof_minimum": policy["minimum"], "claims": claims, "units": units,
         "domain_impact": network["impact"],
+        "model_modules": lean["modules"],
         "checked_contract_composition": controls["handoff"],
         "declared_lifecycle": {
             "certificate_soundness": "checked-proof", "fewest_declared_transitions": "checked-proof",
+            "rank_decision": units["crates/norn-checker/src/feature_reachability/rank_core.rs"],
             "extraction_and_checker": "unknown",
             "semantic_reachability": "unknown",
         },
@@ -317,6 +347,13 @@ def combine(folder, revision, base, expected):
         "journal_to_policy": {
             "model": "checked-proof", "implementation": "unknown",
             "scope": "single cell, lossless snapshots, hidden lookups and authorized response histories",
+        },
+        "journal_to_subscription": {
+            "model": "checked-proof", "implementation": "unknown",
+            "handoffs": ["durable->authority", "authority->delivery"],
+            "scope": "one row and live path, successful revocation observed by the SDK, cache and queue values",
+            "open": ["implementation correspondence", "notification delay", "socket and ID binding",
+                     "timing and error channels", "recipient retention"],
         },
         "probe_cost": {
             **lean["version_scan"], "optimality_in_model": "checked-proof", "implementation": "unknown",

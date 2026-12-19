@@ -6,6 +6,7 @@ import Shortest
 import CashProof
 import Booking
 import Subscription
+import Delivery
 
 open Norn.Assurance
 
@@ -88,6 +89,19 @@ example (events : List Subscription.Event) (value : Nat) :
     received.cache = some (s.nextId, value) ∧
       (s.nextId, value) ∈ received.queued ∧ received.authorized = true :=
   Subscription.availability_after_any_history events value
+
+example (s : Delivery.Session) (q : Persistence.Query) (row : Persistence.Row)
+    (present : Persistence.replay s.log = some row) (wasCurrent : q.epoch = row.stamp.epoch)
+    (events : List (Delivery.Event s.client.nextId)) :
+    history (Delivery.watch q s.client.nextId) (Delivery.revoked s row.stamp.revision) events =
+      List.replicate events.length (none, []) :=
+  Delivery.no_old_values_after_revocation s q row present wasCurrent events
+
+example (s : Delivery.Session) (q : Persistence.Query) (row : Persistence.Row)
+    (present : Persistence.replay s.log = some row) (cleared : Persistence.Visible row q) :
+    history (Delivery.watch q s.client.nextId) s [.reconnect, .lookup] =
+      [(none, []), (some (s.client.nextId, row.value), [(s.client.nextId, row.value)])] :=
+  Delivery.authorized_subscription_receives_value s q row present cleared
 
 example : Cash.model.Guarantees := Cash.treasury_five_promises
 example (actorGrant : Bool) (d : Cash.Disk) (amount : Nat) :
@@ -285,3 +299,10 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.Subscription.reauthorization_after_disconnect_is_fresh
 #print axioms Norn.Assurance.Subscription.availability_after_any_history
 #print axioms Norn.Assurance.Subscription.omitting_only_identifier_match_leaks_stale_frame
+#print axioms Norn.Assurance.Delivery.fetch_uses_replayed_row
+#print axioms Norn.Assurance.Delivery.revocation_starts_separation
+#print axioms Norn.Assurance.Delivery.separation_preserved
+#print axioms Norn.Assurance.Delivery.empty_observations
+#print axioms Norn.Assurance.Delivery.no_old_values_after_revocation
+#print axioms Norn.Assurance.Delivery.revoked_observations_independent_of_stored_and_inflight_values
+#print axioms Norn.Assurance.Delivery.authorized_subscription_receives_value
