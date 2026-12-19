@@ -216,8 +216,31 @@ export const Sample = Norn.object(demo,{name:"Sample",implements:["core.Process"
     let mut legacy = read_lock(&root).unwrap();
     legacy.get_mut("hr").unwrap().pack_kind = None;
     super::write_lock(&root, &legacy).unwrap();
-    assert!(super::diff(&root, &app.cache, "hr", None).is_ok());
-    assert!(read_lock(&root).unwrap()["hr"].pack_kind.is_none());
+    let commit = &legacy["hr"].commit;
+    let original = app.copy("authoring/catalog.ts");
+    app.local("norn.json", r#"{"sources":["authoring"]}"#);
+    says(
+        &super::diff(&root, &app.cache, "hr", Some(commit)).unwrap(),
+        "source-v2",
+    );
+    let staged = super::stage_update(&root, &app.cache, "hr", Some(commit)).unwrap();
+    says(&staged, "changed files: 0");
+    says(&staged, "source-v2");
+    super::apply_update(&root, "hr").unwrap();
+    assert_eq!(read_lock(&root).unwrap(), legacy);
+    super::resume_update(&root, &app.cache, "hr", &[]).unwrap();
+    let updated = read_lock(&root).unwrap();
+    assert_eq!(updated["hr"].commit, *commit);
+    assert_eq!(
+        updated["hr"].pack_kind,
+        Some(super::store::PackKind::SourceV2)
+    );
+    assert_eq!(app.copy("authoring/catalog.ts"), original);
+    assert_eq!(app.copy("norn.json"), r#"{"sources":["authoring"]}"#);
+    assert_eq!(owner("packs/hr", &app.project).as_ref(), Some(&app.project));
+    let upgraded = crate::run_check_args_confined(&args, &app.project);
+    assert_eq!(upgraded.exit_code, 0, "{upgraded:?}");
+    assert!(upgraded.stdout.contains("demo.Item.entity"), "{upgraded:?}");
 }
 
 #[test]

@@ -23,7 +23,18 @@ norn pack update purchase-requests --ref <new-commit>
 
 A trusted local Git checkout also works as `--from /path/to/checkout`. Its canonical absolute path becomes the lock source. Keep a portable repository URL when the environment can fetch it directly. Review upstream and local changes before using `--write` or `--continue`.
 
-A fresh `source-v2` lock entry contributes the installed pack's declared source directories. Without a pack manifest the installation directory is the source. Keep editable UI assets, scenarios, adapters and recorded examples alongside the source directory. The containing project selects scope and dependencies. A pack cannot change them through its own manifest. On older CLIs and older unmarked locks, list the relative source directories explicitly in the parent `sources` array. The compiler joins imports across declared source roots and preserves independent module namespaces.
+A fresh `source-v2` lock entry contributes the installed pack's declared source directories. Without a pack manifest the installation directory is the source. Keep editable UI assets, scenarios, adapters and recorded examples alongside the source directory. The containing project selects scope and dependencies. A pack cannot change them through its own manifest. For older CLIs or lock entries without `packKind`, list the relative source directories explicitly in the parent `sources` array. The compiler joins imports across declared source roots and preserves independent module namespaces.
+
+## Refresh an older source lock
+
+Use the full commit already recorded in the lock as `<locked-commit>`. The CLI checks the original upstream index and file hashes. If the index labels this copy `source-v2`, the preview reports the lock update even when there are no file changes.
+
+```sh
+norn pack diff purchase-requests --ref <locked-commit>
+norn pack update purchase-requests --ref <locked-commit>
+```
+
+Review the staged patch. Use `norn pack update purchase-requests --write`, then `norn pack update purchase-requests --continue` and run `norn check`. The final step records the source kind. Local edits remain part of the project. A template or an upstream kind change cannot silently turn into installed source.
 
 ## Runtime checks
 

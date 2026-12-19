@@ -26,6 +26,8 @@ A refused artifact set can block strict anchoring analysis. Resolve the original
 
 For projects using `relationshipReachability` in `norn.json`, pin release checks to a CLI build that enforces the policy. Older builds can silently ignore this key. Before upgrading or rolling back, check a negative fixture with an isolated object in a configured namespace. Require exit code 1 and the missing typed path diagnostic. Run the check on the whole project so all declared references are available.
 
+Creating a link can disclose the identity or existence of a record. The cell checks the lineage of the decision and both endpoints at commit, including marked identity fields. This also applies when the compiler infers a link from a pin. Permission to reveal a value does not authorize declassification of a relationship. Keep the markings intact. When a workflow only needs to compare private evidence, pin the authorized records and check the subject and scope without adding a public association. Test the actual commit and a denied read.
+
 ## Typed Core (`@norn/authoring/v2`)
 
 Produces `norn-core/1` (`RuleIR v3`, `ActionContract v2`, `EntityIR v2`).

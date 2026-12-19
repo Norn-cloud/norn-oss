@@ -280,6 +280,7 @@ fn verified_base(
 
 struct Sides {
     entry: Entry,
+    pack_kind: Option<store::PackKind>,
     commit: String,
     path: String,
     base: Files,
@@ -303,6 +304,7 @@ fn sides(root: &Root, cache: &Path, pack: &str, reference: Option<&str>) -> Resu
     check_collisions(local.keys())?;
     Ok(Sides {
         entry,
+        pack_kind,
         commit,
         path,
         base,
@@ -322,6 +324,9 @@ fn diff(root: &Root, cache: &Path, pack: &str, reference: Option<&str>) -> Resul
         short(&sides.entry.commit),
         short(&sides.commit)
     );
+    if sides.pack_kind != sides.entry.pack_kind {
+        out.push_str("Lock update available: include this source-v2 pack in project checks.\n");
+    }
     section(
         &mut out,
         "Local edits (locked upstream → your copy)",
@@ -398,7 +403,8 @@ fn stage_update(
 ) -> Result<String, String> {
     let _guard = root.lock()?;
     let sides = sides(root, cache, pack, reference)?;
-    if sides.commit == sides.entry.commit && sides.path == sides.entry.path {
+    let record_kind = sides.pack_kind != sides.entry.pack_kind;
+    if !record_kind && sides.commit == sides.entry.commit && sides.path == sides.entry.path {
         return Ok(format!(
             "{pack} is already at upstream {}",
             short(&sides.commit)
@@ -459,6 +465,11 @@ fn stage_update(
         short(&sides.entry.commit),
         short(&sides.commit)
     );
+    if record_kind {
+        out.push_str(
+            "Continuing this update will include this source-v2 pack in project checks.\n",
+        );
+    }
     let _count = writeln!(
         out,
         "changed files: {}",
@@ -735,6 +746,7 @@ fn resume_update(
         pack.to_owned(),
         Entry {
             commit: commit.clone(),
+            pack_kind,
             path: pending.path,
             reference: pending.reference,
             files: pending.theirs,
