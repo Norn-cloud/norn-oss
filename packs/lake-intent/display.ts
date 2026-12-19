@@ -13,6 +13,8 @@ type Anchor = { field: string; segment: number; start: number; end: number }
 export type Mention = Anchor & { id: string; label: string; quote: string; value: string }
 const names: Record<string, string> = {
   amount: "Amount",
+  fee: "Fee",
+  reference: "Reference",
   name: "Recipient",
   site: "Site",
   request: "Request",
@@ -52,6 +54,31 @@ export function phrase(source: Observation, field: string, text: string | undefi
     if (match) return [{ field, segment, start: match.index, end: match.index + match[0].length }]
   }
   return []
+}
+
+export function receiptDetails(source: Observation): Anchor[] {
+  const format = source.record
+  if (source.source !== "media" || (format !== "pdf" && format !== "image")) return []
+  function unique(field: string, label: RegExp, value: RegExp): Anchor[] {
+    const matches: Anchor[] = []
+    for (const [segment, row] of source.segments.entries()) {
+      if ((row.kind !== "image" && row.kind !== "pdf") || row.kind !== format || row.page !== 1) continue
+      const found = value.exec(row.text)
+      if (!found) continue
+      const prefix = row.text.slice(0, found.index).trim()
+      const [x, y, , height] = row.box
+      const labelled = prefix ? label.test(prefix) : source.segments.some((other) =>
+        (other.kind === "pdf" || other.kind === "image") && other.kind === format && other.page === row.page &&
+        other.box[0] + other.box[2] <= x && other.box[1] < y + height && other.box[1] + other.box[3] > y &&
+        label.test(other.text.trim()))
+      if (labelled) matches.push({ field, segment, start: found.index, end: found.index + found[0].length })
+    }
+    return matches.length === 1 ? matches : []
+  }
+  return [
+    ...unique("fee", /^Transfer fee$/i, /\bEGP [0-9,]+\.[0-9]{2}$/),
+    ...unique("reference", /^(?:Transaction ID|Reference)$/i, /\bFT-[0-9]{6}-[0-9]{5}$/),
+  ]
 }
 
 export function previewBoxes(media: Media | undefined, source: Observation, hits: Mention[]) {

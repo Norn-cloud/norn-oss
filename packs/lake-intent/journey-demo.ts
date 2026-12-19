@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { cell } from "./cell.ts"
 import { journey } from "./journey.ts"
-import { mentions, previewBoxes } from "./display.ts"
+import { mentions, previewBoxes, receiptDetails } from "./display.ts"
 import { preview } from "./inbox.ts"
 import { mediaSample } from "./media-samples.ts"
 import { draftIntent } from "./draft.ts"
@@ -17,6 +17,9 @@ await cell(async (...args) => {
       const { source, media } = sample
       const plan = preview(source)
       const hits = mentions(source, plan.options.flatMap((item) => item.hits)).filter((hit) => hit.id === "amount")
+      assert.deepEqual(receiptDetails(source).map((field) => field.field), ["fee", "reference"])
+      assert.deepEqual(receiptDetails({ ...source, segments: source.segments.concat(source.segments) }), [])
+      assert.deepEqual(receiptDetails({ ...source, record: "other" }), [])
       const withoutCurrency = media.words.filter((word) => word.text !== "EGP")
       assert.equal(previewBoxes(media, source, hits).length, 1)
       assert.deepEqual(previewBoxes({ ...media, words: withoutCurrency }, source, hits), [])
@@ -46,6 +49,8 @@ await cell(async (...args) => {
     assert.ok(open.choices.items.every((o) => o.detail === ""))
     assert.match(email.choices.items[0]!.detail, /site/)
     assert.equal(open.selected, "")
+    assert.deepEqual(open.source.missing.map((field) => field.id), ["site"])
+    assert.deepEqual(email.source.missing, [])
     assert.deepEqual(
       open.source.lines[0]!.highlights.map((h) => h.quote),
       ["Ahmed", "5k"],
@@ -204,7 +209,10 @@ await cell(async (...args) => {
         await assert.rejects(confirm(doc, ""), /Choose/)
         await assert.rejects(confirm(doc, "west"), /Choose/)
         assert.equal((await app.detail(id)).done, "")
-        assert.equal(doc.source.boxes.length, 3)
+        assert.equal(doc.source.boxes.length, 5)
+        assert.equal(doc.source.fields.find((f) => f.id === "fee")?.value, "EGP 0.00")
+        assert.equal(doc.source.fields.find((f) => f.id === "reference")?.value, "FT-261217-08364")
+        assert.equal(doc.source.fields.find((f) => f.id === "amount")?.dataType, "Money")
         assert.deepEqual(
           doc.source.boxes.map((b) => b.tone),
           doc.source.fields.map((f) => f.tone),

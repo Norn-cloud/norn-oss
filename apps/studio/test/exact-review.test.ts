@@ -74,6 +74,21 @@ test("repeated segments, overlaps and incomplete locations cannot manufacture a 
   ).toThrow(/span/)
 })
 
+test("missing fields have no invented source or excerpt and distinct mentions get separate ports", () => {
+  const absent = { id: "amount", label: "Amount", dataType: "Money" as const }
+  const fields = [item, { ...item, id: "quantity", start: 10, end: 12, quote: "15" }]
+  const page = reviewSource({ ...input, fields, missing: [absent] })
+  expect(page.fields.map((field) => field.offset)).toEqual([-3.5, 3.5])
+  expect(page.missing).toEqual([absent])
+  const invalid = { ...absent, dataType: "private" as never }
+  expect(() => reviewSource({ ...input, missing: [invalid] })).toThrow(/field type/)
+  expect(() => reviewSource({ ...input, fields: [{ ...item, ...invalid }] })).toThrow(/field type/)
+  expect(() => reviewSummary({ title: "Record", notice: "No original", fields: [{ ...invalid, tone: "rose", value: "A24" }] })).toThrow(/field type/)
+  expect(page.boxes).toEqual([])
+  expect(() => reviewSource({ ...input, missing: [{ ...absent, id: item.id }] })).toThrow(/duplicate/)
+  expect(() => reviewSource({ ...input, missing: [absent, absent] })).toThrow(/duplicate/)
+})
+
 test("page regions require unique fields, in-bounds coordinates and a local preview", () => {
   const box = { id: item.id, left: 10, top: 15, width: 40, height: 10 }
   const page = { ...input, kind: "pdf" as const, originalPath: "/read/doc", preview: "/read/page" }

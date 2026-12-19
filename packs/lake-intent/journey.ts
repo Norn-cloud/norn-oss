@@ -9,7 +9,7 @@ import { retain } from "./adapter/review.ts"
 import type { Inference } from "./adapter/decide.ts"
 import { suggest, weekends } from "./adapter/phrases.ts"
 import { submitRequest } from "./requests.ts"
-import { mail, previewBoxes, folder, requester, mentions, phrase } from "./display.ts"
+import { mail, previewBoxes, folder, requester, mentions, phrase, receiptDetails } from "./display.ts"
 import { mediaSample, type Media } from "./media-samples.ts"
 
 const samples = [
@@ -56,6 +56,8 @@ const tones: Record<string, ReviewTone> = {
   request: "violet",
   dates: "indigo",
   amount: "indigo",
+  fee: "amber",
+  reference: "rose",
   site: "emerald",
   priority: "amber",
 }
@@ -238,7 +240,7 @@ export async function journey(
           ]
         : []
       : plan.options.flatMap((o) => o.hits)
-    const fields = mentions(source, anchors)
+    const fields = mentions(source, item.media?.page ? [...anchors, ...receiptDetails(source)] : anchors)
     const conflictingSites =
       !wrongSpace &&
       !ambiguous &&
@@ -282,7 +284,7 @@ export async function journey(
       image: "Payment screenshot.png",
       audio: "Voice note",
       video: "Recording",
-      email: "Original email",
+      email: item.title,
       text: personal ? "Your message" : "Original message",
     }[format]
     const presentation = reviewSource({
@@ -292,9 +294,16 @@ export async function journey(
       fields: fields.map((f) => ({
         ...f,
         tone: tones[f.field] ?? "neutral",
+        dataType: f.field === "name" ? "Person" : f.field === "site" ? "Location" : f.field === "reference" ? "Reference"
+          : f.field === "amount" || f.field === "fee" ? (f.quote.startsWith("EGP ") ? "Money" : "Number") : "Text",
         value: f.field === "request" ? (kind === "leave" ? "Time off" : "Sign-in issue") : f.value,
       })),
       sender: ref === "mail" ? { name: mail.from, address: mail.address } : undefined,
+      missing: personal || kind !== "transfer" || !fields.length ? [] : ([
+        { id: "name", label: "Recipient", dataType: "Person" },
+        { id: "amount", label: "Amount", dataType: "Money" },
+        { id: "site", label: "Site", dataType: "Location" },
+      ] as const).filter((field) => !fields.some((value) => value.field === field.id)),
       boxes: previewBoxes(item.media, source, fields),
       originalPath: mediaPath,
       preview: item.media?.page ? mediaPath + "/page" : "",
@@ -324,7 +333,6 @@ export async function journey(
         options,
       ),
       personal,
-      hasSite: fields.some((f) => f.field === "site"),
       conflictingSites,
       done: result?.text ?? "",
       selected: result?.choice ?? "",
