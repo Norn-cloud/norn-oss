@@ -60,6 +60,8 @@ def index (s : Cell) : Index := s.map Row.stamp
 
 def revision (i : Index) : Nat := (i.map Stamp.revision).getD 0
 
+def epoch (i : Index) : Nat := (i.map Stamp.epoch).getD 0
+
 def revoke (d : Row) : Row :=
   { d with
     stamp := { d.stamp with revision := d.stamp.revision + 1, epoch := d.stamp.epoch + 1 }
@@ -67,7 +69,8 @@ def revoke (d : Row) : Row :=
     grant := none }
 
 def write (s : Cell) (expected : Nat) (row : Row) : Cell × Handoff :=
-  if expected = revision (index s) ∧ row.stamp.revision = expected + 1 then
+  if expected = revision (index s) ∧ row.stamp.revision = expected + 1
+      ∧ epoch (index s) ≤ row.stamp.epoch then
     (some row, .published row)
   else (s, .rejected)
 
@@ -93,13 +96,14 @@ def disclose (q : Query) : Cell → Response
 
 def ValidInput (i : Index) : Handoff → Prop
   | .lookup _ s => index s = i
-  | .published d => d.stamp.revision = revision i + 1
+  | .published d => d.stamp.revision = revision i + 1 ∧ epoch i ≤ d.stamp.epoch
   | .rejected => True
 
 def authorize : Machine Index Handoff Response
   | i, .lookup q s => (i, if index s = i then disclose q s else .refused)
   | i, .published d =>
-      if d.stamp.revision = revision i + 1 then (some d.stamp, .committed d.stamp.revision)
+      if d.stamp.revision = revision i + 1 ∧ epoch i ≤ d.stamp.epoch then
+        (some d.stamp, .committed d.stamp.revision)
       else (i, .refused)
   | i, .rejected => (i, .refused)
 
@@ -116,9 +120,84 @@ theorem publication_preserves_stamp (s : Cell) (expected : Nat) (row : Row) :
   unfold write
   split
   · rename_i ok
-    have next : row.stamp.revision = revision (index s) + 1 := ok.2.trans (congrArg Nat.succ ok.1)
-    exact ⟨next, by simp [authorize, index, next]⟩
+    have next : row.stamp.revision = revision (index s) + 1 := ok.2.1.trans (congrArg Nat.succ ok.1)
+    exact ⟨⟨next, ok.2.2⟩, by simp [authorize, index, next, ok.2.2]⟩
   · exact ⟨True.intro, rfl⟩
+
+theorem write_never_decreases_epoch (s : Cell) (expected : Nat) (row : Row) :
+    epoch (index s) ≤ epoch (index (write s expected row).1) := by
+  unfold write
+  split
+  · rename_i accepted
+    exact accepted.2.2
+  · exact Nat.le_refl _
+
+theorem storage_never_decreases_epoch (s : Cell) (command : Command) :
+    epoch (index s) ≤ epoch (index (storage s command).1) := by
+  cases command with
+  | read _ => exact Nat.le_refl _
+  | put expected row => exact write_never_decreases_epoch s expected row
+  | revoke expected =>
+      cases s with
+      | none => exact Nat.le_refl _
+      | some row => exact write_never_decreases_epoch (some row) expected (revoke row)
+
+theorem successful_revocation_advances_epoch (row : Row) (expected : Nat)
+    (currentRevision : expected = revision (index (some row))) :
+    epoch (index (storage (some row) (.revoke expected)).1) =
+      epoch (index (some row)) + 1 := by
+  simp [storage, write, revoke, currentRevision, epoch, index, revision]
+
+def storageRun : Cell → List Command → Cell
+  | state, [] => state
+  | state, command :: rest => storageRun (storage state command).1 rest
+
+theorem command_history_never_decreases_epoch (state : Cell) (commands : List Command) :
+    epoch (index state) ≤ epoch (index (storageRun state commands)) := by
+  induction commands generalizing state with
+  | nil => exact Nat.le_refl _
+  | cons command rest ih =>
+      exact Nat.le_trans (storage_never_decreases_epoch state command) (ih _)
+
+theorem stale_epoch_disclosure_is_missing (state : Cell) (query : Query)
+    (stale : query.epoch < epoch (index state)) :
+    disclose query state = .missing := by
+  cases state with
+  | none => simp [epoch, index] at stale
+  | some row =>
+      have older : query.epoch < row.stamp.epoch := by simpa [epoch, index] using stale
+      unfold disclose
+      by_cases visible : Visible row query
+      · have current : row.stamp.epoch = query.epoch := visible.2.1
+        have impossible : False := by omega
+        exact impossible.elim
+      · simp [visible]
+
+theorem revoked_epoch_cannot_be_restored_by_commands (state : Cell) (query : Query)
+    (revokedEpoch : epoch (index state) = query.epoch + 1)
+    (commands : List Command) :
+    disclose query (storageRun state commands) = .missing := by
+  apply stale_epoch_disclosure_is_missing
+  have later := command_history_never_decreases_epoch state commands
+  rw [revokedEpoch] at later
+  omega
+
+theorem successful_revocation_prevents_old_epoch_disclosure (row : Row) (expected : Nat)
+    (query : Query) (commands : List Command)
+    (currentRevision : expected = revision (index (some row)))
+    (oldEpoch : query.epoch = row.stamp.epoch) :
+    disclose query
+      (storageRun (storage (some row) (.revoke expected)).1 commands) = .missing := by
+  apply revoked_epoch_cannot_be_restored_by_commands
+  rw [successful_revocation_advances_epoch row expected currentRevision]
+  simp [epoch, index, oldEpoch]
+
+theorem stale_read_after_history_is_missing (state : Cell) (query : Query)
+    (revokedEpoch : epoch (index state) = query.epoch + 1) (commands : List Command) :
+    (connect storage authorize ((storageRun state commands), index (storageRun state commands))
+      (.read query)).2 = .missing := by
+  simp [connect, storage, authorize,
+    revoked_epoch_cannot_be_restored_by_commands state query revokedEpoch commands]
 
 theorem handoff_matches_published_revision (s : Cell) (input : Command) :
     Preserved s (storage s input) := by
@@ -230,6 +309,38 @@ theorem authorized_publication_then_revocation :
     history (connect journal authorize) ([], none)
       [.put 0 granted, .read intended, .revoke 1, .read intended] =
       [.committed 1, .value 101, .committed 2, .missing] := by
+  decide
+
+def republish (nextEpoch : Nat) : Row :=
+  let stamp := { granted.stamp with revision := 3, epoch := nextEpoch }
+  { granted with stamp := stamp, marking := some stamp, grant := some ⟨stamp, 11, 2⟩ }
+
+def rolledBackEpoch : Row := republish 0
+
+def freshEpochPublication : Row := republish 1
+
+def writeIgnoringEpoch (s : Cell) (expected : Nat) (row : Row) : Cell × Handoff :=
+  if expected = revision (index s) ∧ row.stamp.revision = expected + 1 then
+    (some row, .published row)
+  else (s, .rejected)
+
+theorem rollback_would_restore_old_authority_without_epoch_guard :
+    disclose intended (writeIgnoringEpoch (some (revoke granted)) 2 rolledBackEpoch).1 =
+      .value 101 := by
+  decide
+
+theorem publication_cannot_roll_back_revocation_epoch :
+    (storage (some (revoke granted)) (.put 2 rolledBackEpoch)).2 = .rejected ∧
+      disclose intended (storage (some (revoke granted)) (.put 2 rolledBackEpoch)).1 = .missing := by
+  decide
+
+theorem fresh_authority_remains_available_after_revocation :
+    (connect storage authorize ((some (revoke granted)), (some (revoke granted)).map Row.stamp)
+      (.put 2 freshEpochPublication)).2 = .committed 3 ∧
+    (connect storage authorize
+      (((storage (some (revoke granted)) (.put 2 freshEpochPublication)).1),
+        (storage (some (revoke granted)) (.put 2 freshEpochPublication)).1.map Row.stamp)
+      (.read { intended with epoch := 1 })).2 = .value 101 := by
   decide
 
 theorem dropping_marking_check_changes_result :

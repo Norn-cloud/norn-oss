@@ -46,12 +46,18 @@ def tick (s : State) (e : Event) : State :=
   | .advance => { s with now := now }
   | .post amount =>
       if s.status = .pending ∧ now < s.deadline ∧ 0 < amount ∧ amount ≤ s.held then
-        { s with now := now, posted := s.posted + amount, held := s.held - amount,
+        { s with
+          now := now
+          posted := s.posted + amount
+          held := s.held - amount
           status := if amount = s.held then .posted else .pending }
       else { s with now := now }
   | .void amount =>
       if s.status = .pending ∧ now < s.deadline ∧ 0 < amount ∧ amount ≤ s.held then
-        { s with now := now, released := s.released + amount, held := s.held - amount,
+        { s with
+          now := now
+          released := s.released + amount
+          held := s.held - amount
           status := if amount = s.held then .void else .pending }
       else { s with now := now }
   | .expire =>
@@ -62,20 +68,14 @@ def tick (s : State) (e : Event) : State :=
 theorem tick_conserves (s : State) (e : Event) (h : conserved s) : conserved (tick s e) := by
   rcases e with ⟨clock, action⟩
   cases action with
-  | advance => simpa [tick, conserved] using h
-  | post amount =>
+  | advance => exact h
+  | post _ | void _ | expire =>
       dsimp [tick]
       split
-      · split <;> simp_all [conserved] <;> omega
-      · simpa [conserved] using h
-  | void amount =>
-      dsimp [tick]
-      split
-      · split <;> simp_all [conserved] <;> omega
-      · simpa [conserved] using h
-  | expire =>
-      dsimp [tick]
-      split <;> simp_all [conserved] <;> omega
+      · unfold conserved at h ⊢
+        dsimp only
+        omega
+      · exact h
 
 def run (initial : State) (events : Nat → Event) : Nat → State
   | 0 => initial
@@ -179,7 +179,7 @@ theorem run_time_nondecreasing (initial : State) (events : Nat → Event)
   | zero =>
       have same : first = 0 := by omega
       subst first
-      rfl
+      exact Nat.le_refl _
   | succ last ih =>
       by_cases same : first = last + 1
       · subst first

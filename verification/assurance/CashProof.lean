@@ -31,7 +31,7 @@ theorem closed_persists (p : Policy) (d : Disk) (i : Command) (amount : Nat) (ba
 theorem initial_current (d : Disk) (start : d.journal = []) : d.current = .opened := by
   simp [Disk.current, start]
 
-def admissionRules : AdmissionSoundnessRules model where
+theorem admissionRules : AdmissionSoundnessRules model := {
   exampleProgram := ⟨compiled, rfl, rfl⟩
   check := by
     intro p admitted
@@ -51,8 +51,9 @@ def admissionRules : AdmissionSoundnessRules model where
     unfold Valid
     rw [balance_preserved, stage_projection]
     exact ⟨inv.1, valid_transition p d.balance d.current inv.2 i⟩
+}
 
-def refinementRules : ExecutionRefinementRules model where
+theorem refinementRules : ExecutionRefinementRules model := {
   beginSpec := by
     intro _ _ d initial
     exact ⟨view d, rfl, initial.1, initial_current d initial.2⟩
@@ -62,6 +63,7 @@ def refinementRules : ExecutionRefinementRules model where
     subst a
     have same := execution_projection p d i
     exact ⟨congrArg Prod.snd same, congrArg Prod.fst same⟩
+}
 
 def cashRules : Rules model :=
   ⟨admissionRules, refinementRules, privacyRules, featureRules, workRules⟩
@@ -79,7 +81,9 @@ theorem recorded_only_once (p : Policy) (amount : Nat) (band : Band)
       have noNext : Reply.recorded b ≠ (execute p d i).2 := by
         rw [reply_projection, closed]
         cases sent <;> cases i <;> simp [specified]
-      exact List.not_mem_cons.mpr ⟨noNext, ih _ later remains b⟩
+      rw [history]
+      intro member
+      exact (List.mem_cons.mp member).elim noNext (ih _ later remains b)
 
 theorem exact_release_identifies_balance (p : Policy) (d : Disk) (amount : Nat)
     (counting : d.current = .counting) (bound : amount ≤ p.maximum) :

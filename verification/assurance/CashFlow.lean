@@ -23,7 +23,7 @@ theorem cash_projection_equal (p : Policy) (x y : Disk) (i : Command)
       | counting => rfl
       | closed _ _ sent => cases sent <;> rfl
 
-def privacyRules : ObserverNoninterferenceRules model where
+theorem privacyRules : ObserverNoninterferenceRules model := {
   protectedCase := ⟨compiled, (), ⟨rfl, rfl⟩, True.intro⟩
   contrast := by
     intro p admitted observer _
@@ -50,5 +50,6 @@ def privacyRules : ObserverNoninterferenceRules model where
       [Signal.publicStage (execute p x i).1.current] = [Signal.publicStage (execute p y i).1.current]
     rw [reply_projection p x i, reply_projection p y i, stage_projection p x i, stage_projection p y i, projection]
     exact ⟨rfl, rfl⟩
+}
 
 end Norn.Assurance.Cash

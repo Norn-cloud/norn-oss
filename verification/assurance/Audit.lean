@@ -51,6 +51,12 @@ example (left right : Journal) (queries : List Query)
     history (connect journal authorize) (right, index (replay right)) (queries.map Command.read) :=
   journal_noninterference left right queries hiddenLeft hiddenRight
 
+example (row : Row) (expected : Nat) (query : Query) (commands : List Command)
+    (currentRevision : expected = revision (index (some row)))
+    (oldEpoch : query.epoch = row.stamp.epoch) :
+    disclose query (storageRun (storage (some row) (.revoke expected)).1 commands) = .missing :=
+  successful_revocation_prevents_old_epoch_disclosure row expected query commands currentRevision oldEpoch
+
 end
 
 section
@@ -241,3 +247,17 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.Booking.partial_post_stays_pending
 #print axioms Norn.Assurance.Booking.partial_void_stays_pending
 #print axioms Norn.Assurance.Booking.nonvacuous_fair_expiry
+#print axioms Norn.Assurance.Persistence.write_never_decreases_epoch
+#print axioms Norn.Assurance.Persistence.storage_never_decreases_epoch
+#print axioms Norn.Assurance.Persistence.successful_revocation_advances_epoch
+#print axioms Norn.Assurance.Persistence.command_history_never_decreases_epoch
+#print axioms Norn.Assurance.Persistence.stale_epoch_disclosure_is_missing
+#print axioms Norn.Assurance.Persistence.revoked_epoch_cannot_be_restored_by_commands
+#print axioms Norn.Assurance.Persistence.successful_revocation_prevents_old_epoch_disclosure
+#print axioms Norn.Assurance.Persistence.stale_read_after_history_is_missing
+#print axioms Norn.Assurance.Persistence.rollback_would_restore_old_authority_without_epoch_guard
+#print axioms Norn.Assurance.Persistence.publication_cannot_roll_back_revocation_epoch
+#print axioms Norn.Assurance.Persistence.fresh_authority_remains_available_after_revocation
+#print axioms Norn.Assurance.Cash.admissionRules
+#print axioms Norn.Assurance.Cash.refinementRules
+#print axioms Norn.Assurance.Cash.privacyRules
