@@ -1,37 +1,39 @@
 import { E, Norn, T } from "@norn/authoring/v2"
+import { presetId, studio } from "./preset.norn.ts"
 
-export const studio = Norn.domain({
-  namespace:"studio", version:"1.0.0", scope:["org","environment"], access:"studio.designer",
-})
-export const designer = Norn.access(studio, {id:"designer",roles:["designer"]})
+export const designer = Norn.access(studio, { id:"designer",roles:["designer"] })
 
 export const Shell = Norn.object(studio, {
   name:"Shell",
-  implements:["studio.Interface"],
-  properties:{
+  implements: ["canon.Catalog"],
+  unique: [["id"]],
+  properties: {
+    id: presetId,
+    code: T.text({ maxBytes: 40 }),
+    label: T.text({ maxBytes: 256 }),
     spaces:T.list(T.record({
-      id:T.enum(["operations","studio"]), title:T.text({maxBytes:128}), label:T.text({maxBytes:128}),
-      short:T.text({maxBytes:48}), icon:T.enum(["chart","layers","list"]),
+      id:T.enum(["operations","studio"]), title:T.text({ maxBytes:128 }), label:T.text({ maxBytes:128 }),
+      short:T.text({ maxBytes:48 }), icon:T.enum(["chart","layers","list"]),
       tone:T.enum(["indigo","violet","sky","emerald","amber","rose"]),
       apps:T.list(T.record({
         id:T.enum(["purchasing","collections","dashboards","lake","ontology","mapper","flows","connections"]),
-        label:T.text({maxBytes:128}),
+        label:T.text({ maxBytes:128 }),
         icon:T.enum(["layers","timer","chart","list","adjust","activity","link"]),
         tone:T.enum(["indigo","violet","sky","emerald","amber","rose"]),
         summary:T.enum(["none","purchases","balance","datasets","fields"]),
         pages:T.list(T.record({
-          id:T.text({maxBytes:64}), label:T.text({maxBytes:128}), short:T.text({maxBytes:48}),
+          id:T.text({ maxBytes:64 }), label:T.text({ maxBytes:128 }), short:T.text({ maxBytes:48 }),
           icon:T.enum(["chart","layers","list","timer","checkmark","bookmark","adjust","activity","link"]),
           tone:T.enum(["indigo","violet","sky","emerald","amber","rose"]),
           view:T.enum(["summary","orders","flagged","outstanding","paid","drafts","saved","datasets","ontology","mappings","lineage","flows","connectors"]),
           source:T.enum(["orderBook","localScreens","saved","workspaceMaps","ontology","automationCatalog","connectorCatalog"]),
           presentation:T.enum(["dashboard","list-detail","gallery","timeline"]),
           audience:T.enum(["both","preview","session"]),
-        }),{maxLen:13}),
-      }),{maxLen:8}),
-    }),{maxLen:2}),
-    record_sections:T.list(T.enum(["Overview","History","Lineage","Rules"]),{maxLen:4}),
-    pills:T.int({lo:1,hi:6}), cards:T.int({lo:1,hi:6}), preview:T.int({lo:1,hi:24}), graph:T.int({lo:1,hi:200}),
+        }),{ maxLen:13 }),
+      }),{ maxLen:8 }),
+    }),{ maxLen:2 }),
+    record_sections:T.list(T.enum(["Overview","History","Lineage","Rules"]),{ maxLen:4 }),
+    pills:T.int({ lo:1,hi:6 }), cards:T.int({ lo:1,hi:6 }), preview:T.int({ lo:1,hi:24 }), graph:T.int({ lo:1,hi:200 }),
   },
   invariants:{
     operations_space:s => E.eq(E.fold(s.spaces,0,(n,space) => n + (space.id === "operations" ? 1 : 0)),1),
@@ -83,12 +85,15 @@ export const Shell = Norn.object(studio, {
 })
 
 export const configure = Norn.action(studio, {
-  id:"configure_shell", produces:{change:Shell},
+  access: "studio.designer",
+  id:"configure_shell", produces:{ change:Shell },
   input:{
+    id: Shell.properties.id,
     spaces:Shell.properties.spaces,record_sections:Shell.properties.record_sections,
     pills:Shell.properties.pills,cards:Shell.properties.cards,preview:Shell.properties.preview,graph:Shell.properties.graph,
   },
   decide:ctx => ({write:{change:{
+    id: ctx.input.id, code: "shell", label: "Workspace navigation",
     spaces:ctx.input.spaces,record_sections:ctx.input.record_sections,
     pills:ctx.input.pills,cards:ctx.input.cards,preview:ctx.input.preview,graph:ctx.input.graph,
   }}}),

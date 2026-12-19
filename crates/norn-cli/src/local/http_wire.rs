@@ -9,7 +9,6 @@ pub(super) use norn_api::runtime::percent_decode_path;
 pub(super) use norn_api::runtime::{HttpRequest, HttpResponse, percent_decode_query};
 use serde_json::json;
 
-const MAX_BODY_BYTES: usize = norn_api::http_server::MAX_BODY_BYTES;
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
 const BODY_CHUNK: usize = 8 * 1024;
@@ -55,7 +54,7 @@ pub(super) fn read_http_request(
     }
     let content_length = parse_content_length(&headers)?;
     let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
-    let max_body = norn_api::route_table::max_body_bytes(&method, path).min(MAX_BODY_BYTES);
+    let max_body = norn_api::route_table::http_body_bytes(&method, path);
     if content_length > max_body {
         return Err(synthetic_refusal(
             413,

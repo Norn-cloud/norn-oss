@@ -555,16 +555,21 @@ export function scanPullRequest(terms: Terms, title: string, body: string) {
   const lines = body.split(/\r?\n/)
   const first = lines.indexOf(start)
   const last = lines.indexOf(end)
+  const nextContent = (after: number) => {
+    let index = after + 1
+    while (lines[index] === "") index++
+    return index
+  }
+  const stamp = nextContent(first)
+  const heading = nextContent(stamp)
   if (
-    first < 0 || last <= first + 6 ||
+    first < 0 || nextContent(heading) >= last || nextContent(last) !== lines.length ||
     first !== lines.lastIndexOf(start) || last !== lines.lastIndexOf(end) ||
-    lines[first + 1] !== "" || lines[first + 2] !== `<!-- ${service}-ai-generated:v1 -->` ||
-    lines[first + 3] !== "" || lines[first + 4] !== `## Summary by ${brand}` ||
-    lines[first + 5] !== "" || lines[last - 1] !== "" ||
-    lines.slice(last + 1).some(line => line !== "")
+    lines[stamp] !== `<!-- ${service}-ai-generated:v1 -->` ||
+    lines[heading] !== `## Summary by ${brand}`
   ) return hits
   const offset = title.split("\n").length + 1
-  const metadata = new Set([first, first + 2, first + 4, last])
+  const metadata = new Set([first, stamp, heading, last])
   return hits.filter(([line, term]) => term !== "residue-reviewer" || !metadata.has(line - offset))
 }
 

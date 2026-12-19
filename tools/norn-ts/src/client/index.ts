@@ -1,6 +1,7 @@
 import { Data, Effect, Option, Result } from "effect"
 import { type CalendarDate, type Decimal, type ObjectId, mint } from "../v2/brand.ts"
 import type { Consumption } from "../v2/define.ts"
+import { currencies } from "./currencies.ts"
 import {
   type ActionHookState,
   type ActionRef,
@@ -18,7 +19,7 @@ import { NornRequestError, type CapacitySelection, type NornTransport, type Obje
 import { planCapacity, watchCapacity, type CapacityGoal, type DecisionCertificate, type DecisionResult } from "./decision.ts"
 import { acceptReview, reviewEvidence, type ReviewAnswer, type ReviewCommit } from "./review.ts"
 import type { CapabilityToken, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
-import { type ObjectEnvelope, type QueryTotal, clientRefusal, decodeEnvelope, decodePage, field, isRecord, maskMode } from "./wire.ts"
+import { type ObjectEnvelope, type QueryTotal, clientRefusal, decodeEnvelope, decodePage, exactMember, field, isRecord, maskMode } from "./wire.ts"
 
 export type CoreTypeJson =
   | { readonly kind: "bool" | "currency" | "instant" | "date" | "duration" | "json-ext" }
@@ -101,6 +102,7 @@ export function decodeField(schema: FieldSchema, value: unknown, pointer = ""): 
     case "date":
       return typeof value === "string" && parseDate(value) !== null ? pass(value) : fail(pointer, "a YYYY-MM-DD date")
     case "currency":
+      return typeof value === "string" && currencies.has(value) ? pass(value) : fail(pointer, "a registered currency code")
     case "instant":
     case "duration":
       return typeof value === "string" ? pass(value) : fail(pointer, `a ${schema.kind}`)
@@ -119,10 +121,15 @@ export function decodeField(schema: FieldSchema, value: unknown, pointer = ""): 
   }
 }
 
+function readMember(schema: FieldSchema, parent: object, key: string, value: unknown): unknown {
+  const ty = schema.kind === "option" ? schema.inner : schema
+  return ty.kind === "decimal" || ty.kind === "quantity" ? exactMember(parent, key, value) : value
+}
+
 function decodeEach(schema: FieldSchema, values: ReadonlyArray<unknown>, pointer: string): Decoded<unknown> {
   const out: Array<unknown> = []
   for (const [index, item] of values.entries()) {
-    const decoded = decodeField(schema, item, `${pointer}/${index}`)
+    const decoded = decodeField(schema, readMember(schema, values, String(index), item), `${pointer}/${index}`)
     if (!decoded.ok) return decoded
     out.push(decoded.value)
   }
@@ -134,7 +141,7 @@ export function decodeRecord(fields: Readonly<Record<string, FieldSchema>>, valu
   const row = new Map(Object.entries(value))
   const out: Record<string, unknown> = {}
   for (const [name, schema] of Object.entries(fields)) {
-    const decoded = decodeField(schema, row.get(name), `${pointer}/${name}`)
+    const decoded = decodeField(schema, readMember(schema, value, name, row.get(name)), `${pointer}/${name}`)
     if (!decoded.ok) return decoded
     out[name] = decoded.value
   }
@@ -185,7 +192,7 @@ function decodeValues(
       row[name] = mask
       continue
     }
-    const decoded = decodeField(schema, value, `/${name}`)
+    const decoded = decodeField(schema, readMember(schema, raw, name, value), `/${name}`)
     if (!decoded.ok) return decoded
     row[name] = marks.length > 0 ? revealed(decoded.value) : decoded.value
   }

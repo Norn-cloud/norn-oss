@@ -1,8 +1,15 @@
 # Norn UI
 
-[Exact Studio](apps/studio/README.md) contains the desktop UI, preview tools and examples.
-Use the [Forma theme](apps/studio/exact/app.forma) for tokens and the
-[component registry](apps/studio/exact/registry.contract) for shared controls.
+## Author an app
+
+Declare objects, scoped actions and views with `@norn/authoring/v2`. Reuse an existing signed-in surface. A native `Norn.view` defines a read. Use typed screen builders from the installed renderer. Only use `Norn.page` when both the SDK and the renderer support that declaration, its source and its controls. Check the actual renderer binding before offering the page. A successful domain check alone does not publish an arbitrary page.
+
+Use editable [packs](packs/README.md) and supported typed components. App authors do not write raw Exact `.contract` or `.forma` files, build a frontend or add a login. If a necessary control or binding is missing, record it as a shared renderer gap.
+
+## Maintain the renderer
+
+[Exact Studio](apps/studio/README.md) contains the desktop shell, preview tools and examples. Its maintainers use the [Forma theme](apps/studio/exact/app.forma) for tokens and the [component registry](apps/studio/exact/registry.contract) for shared controls.
+
 Use the [review components](apps/studio/REVIEW.md) for searchable queues, source
 comparisons, explicit decisions and drafts. Use a summary when the original
 is unavailable. A missing location cannot support a source highlight.

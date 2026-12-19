@@ -48,8 +48,8 @@ pub use self::model::{
     AbacDecl, AbacRuleDecl, AccessDecl, ActionDecl, CollaborativeDecl, CommandDecl, CompiledV2Rule,
     DistinctFromDecl, DomainDecl, GuardDecl, LedgerDecl, LexiconDecl, LexiconLayer, LifecycleDecl,
     LinkDecl, LinkWriteDecl, MakerCheckerDecl, NamingSeriesDecl, NoOverlapDecl, ObjectDecl,
-    OwnedRowsDecl, OwnedRowsWriteDecl, PropertyDecl, ReceiptDecl, RefusalDecl, SettingDecl,
-    TimerDecl, TransferDecl, WriteDecl,
+    OwnedRowsDecl, OwnedRowsWriteDecl, PropertyContract, PropertyDecl, ReceiptDecl, RefusalDecl,
+    SettingDecl, TimerDecl, TransferDecl, WriteDecl,
 };
 use self::syntax::{Builder, Exports, Scope};
 
@@ -405,10 +405,7 @@ impl Session {
             if let Payload::ActionDecl(action) = &declared.payload {
                 self.access.push((action.access.clone(), call));
             } else if let Payload::Object(object) = &declared.payload
-                && object
-                    .lifecycle
-                    .as_ref()
-                    .is_some_and(|lifecycle| !lifecycle.endings.is_empty())
+                && object.lifecycle.is_some()
             {
                 self.lifecycles.push((object.name.0.clone(), call));
             } else if let Payload::Rule(rule) = &declared.payload

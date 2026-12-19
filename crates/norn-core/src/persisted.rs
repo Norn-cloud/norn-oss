@@ -34,8 +34,9 @@ pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
         (CoreType::Enum { values }, RuntimeValue::String(text)) => {
             values.contains(text).then(|| Value::Text(text.clone()))
         }
-        (CoreType::Text { .. } | CoreType::Currency, RuntimeValue::String(text)) => {
-            Some(Value::Text(text.clone()))
+        (CoreType::Text { .. }, RuntimeValue::String(text)) => Some(Value::Text(text.clone())),
+        (CoreType::Currency, RuntimeValue::String(text)) => {
+            norn_ir::is_currency_code(text).then(|| Value::Text(text.clone()))
         }
         (CoreType::Date, RuntimeValue::String(text)) => Date::parse(text).map(Value::Date),
         (CoreType::Instant, RuntimeValue::String(text)) => {

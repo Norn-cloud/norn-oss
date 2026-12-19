@@ -134,7 +134,7 @@ assert.equal(prediction.revision, plan.revision)
 assert.equal(calls, 1)
 console.log("Model response checks passed using synthetic replies.")
 
-await cell(async (request, transport) => {
+await cell(async (request, transport, { restart }) => {
   const { version } = await request("/v1/definitions")
   assert(typeof version === "number")
   grants.set("m1", [])
@@ -143,6 +143,29 @@ await cell(async (request, transport) => {
   assert.equal(unlinked.plan.id, plan.id)
   assert.throws(choose, /Stale/)
   assert.equal(((await transport.load("inbox.Observation", plan.id)) as { version: number }).version, 1)
+  const revealPath = "/v1/objects/inbox.Observation/" + plan.id + "/reveal"
+  const expected = {
+    observation_id: plan.id,
+    source_system: sample.source,
+    observable_property: "content",
+    occurred_at: sample.occurredOn,
+    observed_at: sample.recordedAt,
+    payload_digest: sample.digest,
+  }
+  for (const [property, value] of Object.entries(expected)) {
+    const purpose = "Scoped observation review"
+    const result = await request(revealPath, { property, purpose, idempotencyKey: "read-" + property })
+    assert(typeof result.value === "string")
+    const actual = property.endsWith("_at") ? new Date(result.value).toISOString() : result.value
+    assert.equal(actual, value, "Incorrect observation " + property)
+  }
+  const hidden = await request(
+    revealPath,
+    { property: "payload_digest", purpose: "Scoped observation review", idempotencyKey: "hidden-digest" },
+    "observer",
+  )
+  assert.equal(hidden.code, "authz.denied")
+  assert(!("value" in hidden))
   const changedSource = resolver(
     scopedReader(scope, new Map([["m1", message("different source")]]), grants, true),
   )
@@ -156,7 +179,7 @@ await cell(async (request, transport) => {
   const target = selection.chosen.id
   const registered = await request("/v2/actions/inbox.register", {
     ids: { target },
-    input: { title: selection.chosen.label },
+    input: { id: target, title: selection.chosen.label },
     idempotencyKey: "register",
   })
   assert.equal(registered.ok, true)
@@ -203,5 +226,12 @@ await cell(async (request, transport) => {
     "Signed cell refused observer, changed replay and stale definitions. Same receipt on retry.",
     receipt.receiptHash,
   )
-  console.log("Review proposed", result.target, "Target unchanged.")
+  const restored = await restart()
+  assert.deepEqual(await request(path, stage), receipt)
+  assert.equal((await retain(resolver(read), restored.reviewer, scope, "m1")).receipt, unlinked.receipt)
+  assert.deepEqual(await restored.reviewer.load("inbox.Target", target), before)
+  const unauthorized = await request(path, stage, "requester")
+  assert.equal(unauthorized.ok, false)
+  assert.equal((unauthorized.refusal as { code: string }).code, "action.permission_denied")
+  console.log("Review proposed", result.target, "Target unchanged after restart.")
 })

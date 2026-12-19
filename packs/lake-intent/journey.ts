@@ -147,7 +147,7 @@ export async function journey(
   for (const t of transfers) {
     const created = await transport.submit("inbox.register", {
       ids: { target: t.id },
-      input: { title: t.label },
+      input: { id: t.id, title: t.label },
       idempotencyKey: "register-" + t.id,
     })
     if (!created.ok) throw Error("Unable to seed targets")

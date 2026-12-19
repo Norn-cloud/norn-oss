@@ -134,6 +134,31 @@ function vocabulary(type: Concept, rows: unknown[]) {
   return exposed
 }
 
+function typeRank(type: Concept, fields: Concept["fields"], score: ReturnType<typeof ranker>) {
+  const title = score(type.term.words)
+  // Prefer user-facing names. Qualified names and field names remain searchable.
+  let best = Math.max(title ? title + 4 : 0, score([type.name]) * 0.6)
+  for (const field of fields.values()) best = Math.max(best, score(field.term.words) * 0.6)
+  return best
+}
+
+// Catalog terms only schedule the bounded reads. A result always requires a
+// successful scoped read and is scored again on the resulting projection.
+function schedule(types: Map<string, Concept>, query: string) {
+  const score = ranker(query)
+  return Array.from(types.values())
+    .filter((type) => !type.restricted)
+    .map((type) => {
+      let priority = query ? typeRank(type, type.fields, score) : 0
+      if (query)
+        for (const field of type.fields.values())
+          for (const term of field.options.values()) priority = Math.max(priority, score(term.words))
+      return { type: type.name, priority }
+    })
+    .sort((a, b) => b.priority - a.priority || a.type.localeCompare(b.type))
+    .map(({ type }) => ({ type, after: "" }))
+}
+
 export function objectSearch(connect: () => Promise<SearchAuthority>) {
   const tickets = new Map<string, { ticket: Ticket; expires: number }>()
   const secret = crypto.randomUUID()
@@ -209,15 +234,7 @@ export function objectSearch(connect: () => Promise<SearchAuthority>) {
     }
 
     const browse = !focus && !query
-    const titleScore = ranker(query)
-    const work =
-      page?.work ??
-      (focus
-        ? [focus]
-        : Array.from(types.values())
-            .filter((type) => !type.restricted)
-            .sort((a, b) => titleScore(b.term.words) - titleScore(a.term.words) || a.name.localeCompare(b.name))
-      ).map((type) => ({ type: type.name, after: "" }))
+    const work = page?.work ?? (focus ? [{ type: focus.name, after: "" }] : schedule(types, query))
     const batch = work.slice(0, typesPerPass)
     const remaining = work.slice(typesPerPass)
     const first = page?.first ?? true
@@ -296,11 +313,7 @@ export function objectSearch(connect: () => Promise<SearchAuthority>) {
     const sorted: Suggestion[] = []
     for (const { type, fields } of visible) {
       const pointer = emptyPointer(type.name)
-      const name = score(type.term.words)
-      const rank = Array.from(fields.values()).reduce(
-        (best, f) => Math.max(best, score(f.term.words) * 0.6),
-        name ? name + 4 : 0,
-      )
+      const rank = typeRank(type, fields, score)
       if (rank)
         sorted.push({ pointer, stamp: "", kind: "type", score: rank, title: type.term.title, subtitle: "Object type" })
       if (query)
@@ -359,7 +372,7 @@ export function objectSearch(connect: () => Promise<SearchAuthority>) {
           first: first && more,
         },
       })
-    else if (!sorted.length && batch.length && denied.size === batch.length && response.state === "ready")
+    if (!sorted.length && batch.length && denied.size === batch.length && response.state === "ready")
       response.state = "denied"
     return finish()
   }

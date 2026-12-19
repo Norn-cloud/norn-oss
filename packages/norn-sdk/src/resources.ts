@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import type { NornClient, ObjectFields, ObjectMapShape, Operation, RouteCall, RouteResult, Success } from "./client.ts"
 import type { ExactValue } from "./documents.ts"
-import type { Schemas } from "./schema.ts"
+import type { Schemas } from "./legacy/schema.ts"
 
 type ObjectType<O> = keyof O & string
 type QueriedRecord = Schemas["NornQueriedRecord"]

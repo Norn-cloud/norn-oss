@@ -8,3 +8,6 @@ mod review_journey;
 
 #[cfg(feature = "native")]
 mod capacity_journey;
+
+#[cfg(feature = "native")]
+mod temporal_views;

@@ -1,7 +1,7 @@
 import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { Arbitrary, Effect, between, checkProperty, matching } from "../../../tools/norn-ts/test/property.ts"
-import type { SocketLike } from "@norn/sdk/live"
+import type { SocketLike } from "@norn/sdk/legacy/live"
 import { createCollaborativeBinding, createMemoryCrdtAdapter, encodeBase64Url, type SessionFrame } from "@norn/sdk/session"
 import { createCompositeTelemetrySink, createNornEventSink, createPostHogSink, hashTelemetryId, NORN_TELEMETRY_SCHEMA } from "@norn/sdk/telemetry"
 

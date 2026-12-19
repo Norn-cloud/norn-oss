@@ -23,6 +23,7 @@ const BOTTOM_DIGEST: [u8; 32] = [
 pub const LABEL_METADATA_KEY: &str = "norn.label";
 pub const ROWS_LABEL_METADATA_KEY: &str = "norn.rows_label";
 pub const TABLE_METADATA_KEY: &str = "norn.table";
+pub(crate) const TEMPORAL_METADATA_KEY: &str = "norn.temporal";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ColumnValues {
@@ -32,6 +33,8 @@ pub enum ColumnValues {
         values: Vec<Option<i128>>,
     },
     Text(Vec<Option<String>>),
+    Date(Vec<Option<String>>),
+    Instant(Vec<Option<String>>),
     Int(Vec<Option<i64>>),
     Float(Vec<Option<f64>>),
     Bool(Vec<Option<bool>>),
@@ -42,7 +45,7 @@ impl ColumnValues {
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Decimal { values, .. } => values.len(),
-            Self::Text(values) => values.len(),
+            Self::Text(values) | Self::Date(values) | Self::Instant(values) => values.len(),
             Self::Int(values) | Self::TimestampMs(values) => values.len(),
             Self::Float(values) => values.len(),
             Self::Bool(values) => values.len(),
@@ -79,7 +82,7 @@ impl ColumnValues {
                         .map_err(|err| BusError::Arrow(err.to_string()))?,
                 )
             }
-            Self::Text(values) => {
+            Self::Text(values) | Self::Date(values) | Self::Instant(values) => {
                 let mut builder = StringViewBuilder::with_capacity(values.len());
                 for value in values {
                     match value.as_deref() {
@@ -634,7 +637,12 @@ fn extract(table: &SnapshotTable) -> Result<ExtractedTable, BusError> {
         }
         let array = column.values.to_arrow()?;
         let label = label_json(&column.label).map_err(BusError::Encode)?;
-        let meta = std::collections::HashMap::from([(LABEL_METADATA_KEY.to_owned(), label)]);
+        let mut meta = std::collections::HashMap::from([(LABEL_METADATA_KEY.to_owned(), label)]);
+        if matches!(column.values, ColumnValues::Date(_)) {
+            meta.insert(TEMPORAL_METADATA_KEY.to_owned(), "date".to_owned());
+        } else if matches!(column.values, ColumnValues::Instant(_)) {
+            meta.insert(TEMPORAL_METADATA_KEY.to_owned(), "instant".to_owned());
+        }
         fields.push(
             Field::new(column.property.as_str(), array.data_type().clone(), true)
                 .with_metadata(meta),

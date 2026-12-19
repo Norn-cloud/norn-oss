@@ -1,0 +1,25 @@
+{
+  "format": "norn-packs-index/1",
+  "packs": {
+    "purchase-requests": {
+      "kind": "source-v2",
+      "path": "fixtures/examples/purchase-requests",
+      "title": "Purchase requests with independent approval"
+    },
+    "studio-ui": {
+      "kind": "source-v2",
+      "path": "packs/studio-ui",
+      "title": "Studio shell and screen declarations"
+    },
+    "norn-code": {
+      "kind": "source-v2",
+      "path": "packs/norn-code",
+      "title": "Repository and change review policy"
+    },
+    "lake-intent": {
+      "kind": "source-v2",
+      "path": "packs/lake-intent/src",
+      "title": "Evidence proposals and review"
+    }
+  }
+}

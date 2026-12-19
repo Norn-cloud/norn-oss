@@ -1,8 +1,7 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use super::fs_io::{
-    InvocationBudget, PinnedSourceTarget, TrustedDir, display_posix_path,
-    find_norn_app_root_from_dir, open_source_target_pinned,
+    InvocationBudget, PinnedSourceTarget, TrustedDir, display_posix_path, normalized,
 };
 use super::{
     AuthoringFailure, CompileArgs, CompileDirOptions, compile_directory_pinned,
@@ -24,21 +23,8 @@ pub(super) fn compile_with_budget(
     boundary_root: Option<&Path>,
     budget: &mut InvocationBudget,
 ) -> Result<String, AuthoringFailure> {
-    let target = open_source_target_pinned(&args.path).map_err(AuthoringFailure::Io)?;
-    let start_dir = match &target {
-        PinnedSourceTarget::Directory(dir) => dir,
-        PinnedSourceTarget::File { parent_dir, .. } => parent_dir,
-    };
-    let needs_scope = args.scope.org.is_none() && args.scope.env.is_none();
-    let app_root = if needs_scope {
-        find_norn_app_root_from_dir(start_dir, boundary_root).map_err(AuthoringFailure::Io)?
-    } else if start_dir.display_path().is_absolute() {
-        find_norn_app_root_from_dir(start_dir, boundary_root)
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
+    let (target, app_root) = super::project::check_target(Some(&args.path), boundary_root, budget)?;
+    let start_dir = super::project::start_dir(&target);
     let root_dir = app_root
         .as_ref()
         .map_or(start_dir, |matched| matched.as_dir(start_dir));
@@ -112,29 +98,6 @@ pub(super) fn provenance_source_path(display: &str, root: Option<&Path>) -> Stri
     }
 }
 
-fn normalized(path: &Path) -> Vec<Component<'_>> {
-    let mut parts: Vec<Component<'_>> = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if matches!(parts.last(), Some(Component::Normal(_))) {
-                    parts.pop();
-                } else if !matches!(
-                    parts.last(),
-                    Some(Component::RootDir | Component::Prefix(_))
-                ) {
-                    parts.push(component);
-                }
-            }
-            Component::Normal(_) | Component::RootDir | Component::Prefix(_) => {
-                parts.push(component);
-            }
-        }
-    }
-    parts
-}
-
 fn lexical_relative(path: &Path, root: &Path) -> String {
     let path_parts = normalized(path);
     let root_parts = normalized(root);
@@ -171,6 +134,29 @@ mod tests {
             },
             ..CompileArgs::default()
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_project_lookup_rejects_replaced_directories() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let project = base.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let relative = super::lexical_relative(&project, &std::env::current_dir().unwrap());
+        let pinned = super::TrustedDir::open(Path::new(&relative)).unwrap();
+        assert_eq!(
+            pinned.project_parent(Some(&base)).unwrap().unwrap().0,
+            project
+        );
+        std::fs::rename(&project, base.join("prior")).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        assert!(
+            pinned
+                .project_parent(Some(&base))
+                .unwrap_err()
+                .contains("project path changed")
+        );
     }
 
     #[test]

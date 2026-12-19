@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
-    ExtensionNamespace, InterfaceDef, InterfaceName, MarkingId, ObjectTypeDef, ObjectTypeExtension,
-    ObjectTypeName, Property, PropertyId, PropertyType, PropertyTypeDef, PropertyTypeName,
+    ExtensionNamespace, InterfaceDef, InterfaceName, InterfaceProperty, MarkingId, ObjectTypeDef,
+    ObjectTypeExtension, ObjectTypeName, Property, PropertyId, PropertyType, PropertyTypeDef,
+    PropertyTypeName,
 };
 
 use crate::Diagnostic;
@@ -11,7 +12,9 @@ use crate::entity_instance::{
     EffectiveProperty, InvariantPresence, LinkPresence,
 };
 use crate::object_types::{Resolved, codes};
-use crate::property_types::{TypeIndex, error, span_at};
+use crate::property_types::{
+    TypeIndex, TypeResolution, error, resolve_type, span_at, with_contract,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct EntityModel<'a> {
@@ -89,6 +92,8 @@ impl std::fmt::Display for EffectiveViewRefused {
 
 impl std::error::Error for EffectiveViewRefused {}
 
+type Properties<'a> = BTreeMap<&'a PropertyId, &'a Property>;
+type DecimalBindings<'a> = BTreeMap<&'a str, (&'a norn_ir::WholeNumber, &'a norn_ir::UnitRef)>;
 pub(crate) type EffectiveObjects = BTreeMap<usize, (EffectiveObjectType, Vec<EffectiveLink>)>;
 
 #[must_use]
@@ -168,7 +173,7 @@ pub fn effective_object_types(
 ) -> Result<EffectiveObjects, EffectiveViewRefused> {
     let mut state = State::new(model, context, &Roots::DOCUMENT);
     state.prepare()?;
-    Ok(state.effective_objects())
+    Ok(state.effective_objects(false))
 }
 
 fn check_with_effective_objects_in(
@@ -183,8 +188,7 @@ fn check_with_effective_objects_in(
     let effective = match state.prepare() {
         Ok(()) => {
             state.check_registered();
-            let objects = state.effective_objects();
-            state.check_interface_properties(&objects);
+            let objects = state.effective_objects(true);
             return (state.out, Ok(objects));
         }
         Err(refusal) => {
@@ -310,41 +314,136 @@ impl<'a, 'r> State<'a, 'r> {
         Ok(())
     }
 
-    fn check_interface_properties(&mut self, objects: &EffectiveObjects) {
-        for (idx, (object, _)) in objects {
-            if object.interfaces.is_empty() {
+    fn check_interface_properties(
+        &mut self,
+        idx: usize,
+        object: &EffectiveObjectType,
+        properties: &Properties<'a>,
+    ) {
+        let index = idx.to_string();
+        let root = pointer(self.roots.object_types, &index);
+        let positions: BTreeMap<_, _> = self
+            .model
+            .object_types
+            .get(idx)
+            .into_iter()
+            .flat_map(|def| def.properties.iter().enumerate())
+            .map(|(i, prop)| (&prop.id, i))
+            .collect();
+        let mut pending: Vec<_> = object.interfaces.iter().collect();
+        let mut visited = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            if !visited.insert(name) {
                 continue;
             }
-            let ids: BTreeSet<_> = object.properties.iter().map(|p| &p.id).collect();
-            let mut pending: Vec<_> = object.interfaces.iter().collect();
-            let mut visited = BTreeSet::new();
-            while let Some(name) = pending.pop() {
-                if !visited.insert(name) {
-                    continue;
-                }
-                let Some(entry) = self.interfaces.get(name) else {
+            let Some(entry) = self.interfaces.get(name) else {
+                continue;
+            };
+            pending.extend(&entry.def.extends);
+            let mut bindings = DecimalBindings::new();
+            for required in &entry.def.properties {
+                let Some((code, reason)) = self.requirement_error(
+                    properties.get(&required.id).copied(),
+                    required,
+                    &mut bindings,
+                ) else {
                     continue;
                 };
-                pending.extend(&entry.def.extends);
-                for required in &entry.def.properties {
-                    if !ids.contains(&required.id) {
-                        self.out.push(error(
-                            codes::MISSING_INTERFACE_PROPERTY,
-                            format!(
-                                "interface '{}' requires property '{}' on '{}'",
-                                name.as_str(),
-                                required.id.as_str(),
-                                object.name.as_str()
-                            ),
-                            span_at(
-                                &pointer(self.roots.object_types, &idx.to_string()),
-                                &["implements"],
-                            ),
-                        ));
+                let expected = if let PropertyType::Ref { name, .. } = &required.property_type {
+                    format!(" (expected '{}')", name.as_str())
+                } else {
+                    String::new()
+                };
+                let span = match positions.get(&required.id) {
+                    Some(position) => {
+                        span_at(&root, &["properties", &position.to_string(), "type"])
                     }
-                }
+                    None => span_at(&root, &["implements"]),
+                };
+                self.out.push(error(
+                    code,
+                    format!(
+                        "interface '{}' requires property '{}' on '{}'{reason}{expected}",
+                        name.as_str(),
+                        required.id.as_str(),
+                        object.name.as_str(),
+                    ),
+                    span,
+                ));
             }
         }
+    }
+
+    fn requirement_error(
+        &self,
+        property: Option<&'a Property>,
+        required: &'a InterfaceProperty,
+        bindings: &mut DecimalBindings<'a>,
+    ) -> Option<(&'static str, &'static str)> {
+        let Some(property) = property else {
+            return Some((codes::MISSING_INTERFACE_PROPERTY, ""));
+        };
+        let resolve = |ty| resolve_type(ty, self.context.catalog, self.context.registry);
+        let actual = resolve(&property.property_type);
+        let contract = resolve(&required.property_type);
+        let mismatch = (
+            codes::INTERFACE_PROPERTY_TYPE_MISMATCH,
+            " to have a compatible type",
+        );
+        if matches!(actual.resolution, TypeResolution::Unresolved)
+            || matches!(contract.resolution, TypeResolution::Unresolved)
+        {
+            return Some(mismatch);
+        }
+        let expected = &required.property_type;
+        if let PropertyType::Ref { name, .. } = expected {
+            if !actual.names.contains(&name)
+                || (!contract.unit_source().is_empty()
+                    && actual.unit_source() != contract.unit_source())
+            {
+                return Some(mismatch);
+            }
+            if !contract.additivity().is_undeclared()
+                && actual.additivity() != contract.additivity()
+            {
+                return Some((
+                    codes::ADDITIVITY_NOT_REFINED,
+                    " to preserve the declared additivity",
+                ));
+            }
+        } else if let PropertyType::DecimalBinding { group } = expected {
+            let TypeResolution::Base(PropertyType::Decimal {
+                scale,
+                unit: Some(unit),
+                ..
+            }) = actual.resolution
+            else {
+                return Some((
+                    crate::property_types::codes::UNIT_BINDING_REQUIRED,
+                    " to bind a concrete unit and scale",
+                ));
+            };
+            if *bindings.entry(group).or_insert((scale, unit)) != (scale, unit) {
+                return Some((
+                    crate::property_types::codes::UNIT_MISMATCH,
+                    " to share the group's unit and scale",
+                ));
+            }
+        } else {
+            let TypeResolution::Base(base) = actual.resolution else {
+                return Some(mismatch);
+            };
+            let candidate = with_contract(base, actual.additivity(), actual.unit_source());
+            if !interface_type_narrows(&candidate, expected) {
+                return Some(mismatch);
+            }
+        }
+        let nullable = property.constraints.nullable || actual.chain.iter().any(|c| c.nullable);
+        let optional = required.constraints.nullable || contract.chain.iter().any(|c| c.nullable);
+        (nullable && !optional).then_some((
+            codes::INTERFACE_PROPERTY_WIDENS_NULLABILITY,
+            " to be non-null",
+        ))
     }
 
     fn check_registered(&mut self) {
@@ -409,21 +508,26 @@ impl<'a, 'r> State<'a, 'r> {
         out
     }
 
-    fn effective_objects(&self) -> EffectiveObjects {
+    fn effective_objects(&mut self, check_interfaces: bool) -> EffectiveObjects {
         let mut out = BTreeMap::new();
-        for (idx, def) in self.model.object_types.iter().enumerate() {
+        let definitions = self.model.object_types;
+        for (idx, def) in definitions.iter().enumerate() {
             if self
                 .types
                 .get(&def.name)
                 .is_some_and(|e| e.local == Some(idx))
             {
-                out.insert(idx, (self.effective(def), self.effective_links(def)));
+                let (object, properties) = self.effective(def);
+                if check_interfaces && !object.interfaces.is_empty() {
+                    self.check_interface_properties(idx, &object, &properties);
+                }
+                out.insert(idx, (object, self.effective_links(def)));
             }
         }
         out
     }
 
-    fn effective(&self, def: &'a ObjectTypeDef) -> EffectiveObjectType {
+    fn effective(&self, def: &'a ObjectTypeDef) -> (EffectiveObjectType, Properties<'a>) {
         let lineage: Vec<&'a ObjectTypeName> = std::iter::once(&def.name)
             .chain(self.ancestors(&def.name))
             .collect();
@@ -431,7 +535,7 @@ impl<'a, 'r> State<'a, 'r> {
             .iter()
             .filter_map(|n| self.types.get(*n).map(|e| e.def))
             .collect();
-        let mut props_by_id: BTreeMap<&'a PropertyId, &'a Property> = BTreeMap::new();
+        let mut props_by_id: Properties<'a> = BTreeMap::new();
         for owner in lineage_defs.iter().rev() {
             for prop in &owner.properties {
                 props_by_id.insert(&prop.id, prop);
@@ -493,7 +597,7 @@ impl<'a, 'r> State<'a, 'r> {
                     .get(*n)
                     .is_some_and(|es| es.iter().any(|e| !e.links.is_empty()))
             });
-        EffectiveObjectType {
+        let object = EffectiveObjectType {
             referenced_property_types: referenced,
             name: def.name.clone(),
             lineage: lineage.into_iter().cloned().collect(),
@@ -507,12 +611,13 @@ impl<'a, 'r> State<'a, 'r> {
                 has_iface_invariants || lineage_defs.iter().any(|o| !o.invariants.is_empty()),
             ),
             lifecycles,
-        }
+        };
+        (object, props_by_id)
     }
 
     fn effective_properties(
         &self,
-        props_by_id: &BTreeMap<&'a PropertyId, &'a Property>,
+        props_by_id: &Properties<'a>,
         object_markings: &BTreeSet<MarkingId>,
     ) -> (Vec<EffectiveProperty>, BTreeSet<PropertyTypeName>) {
         let mut referenced = BTreeSet::new();
@@ -602,25 +707,126 @@ impl<'a, 'r> State<'a, 'r> {
     }
 }
 
+fn interface_type_narrows(actual: &PropertyType, expected: &PropertyType) -> bool {
+    if !expected.additivity().is_undeclared() && actual.additivity() != expected.additivity() {
+        return false;
+    }
+    match (actual, expected) {
+        (
+            PropertyType::Decimal {
+                scale,
+                rounding,
+                unit,
+                currency_source,
+                per_unit,
+                unit_source,
+                ..
+            },
+            PropertyType::Decimal {
+                scale: required_scale,
+                rounding: required_rounding,
+                unit: required_unit,
+                currency_source: required_currency,
+                per_unit: required_rate,
+                unit_source: required_partition,
+                ..
+            },
+        ) => {
+            scale == required_scale
+                && norn_ir::Rounding::effective(*rounding)
+                    == norn_ir::Rounding::effective(*required_rounding)
+                && unit == required_unit
+                && currency_source == required_currency
+                && per_unit == required_rate
+                && unit_source == required_partition
+        }
+        (PropertyType::Integer { .. }, PropertyType::Integer { .. })
+        | (PropertyType::Text { .. }, PropertyType::Text { format: None })
+        | (PropertyType::JsonExt { .. }, PropertyType::JsonExt { schema: None }) => true,
+        (PropertyType::Enum { values }, PropertyType::Text { format: None }) => !values.is_empty(),
+        (PropertyType::Enum { values }, PropertyType::Enum { values: allowed }) => {
+            let domain: BTreeSet<_> = allowed.iter().map(|v| &v.value).collect();
+            !values.is_empty() && values.iter().all(|v| domain.contains(&v.value))
+        }
+        _ => actual == expected,
+    }
+}
+
 #[test]
 fn required_interface_properties_follow_both_inheritance_chains() -> Result<(), serde_json::Error> {
     use serde_json::json;
-    let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
-        {"name":"demo.Actor","properties":[{"id":"kind","type":{"kind":"text"}}]},
-        {"name":"demo.Member","extends":["demo.Actor"]}
+    let text = json!({"kind":"text"});
+    let letter = json!({"kind":"enum","values":[{"value":"a"}]});
+    let letters = json!({"kind":"enum","values":[{"value":"a"},{"value":"b"}]});
+    let named = json!({"kind":"ref","name":"demo.Name"});
+    let alias = json!({"kind":"ref","name":"demo.Alias"});
+    let optional = json!({"kind":"ref","name":"demo.Optional"});
+    let uri = json!({"kind":"text","format":"uri"});
+    let integer = json!({"kind":"integer"});
+    let sum = json!({"kind":"integer","additivity":{"kind":"additive"}});
+    let smaller_scale = json!({"kind":"decimal","scale":1});
+    let amount = json!({"kind":"decimal","scale":2});
+    let exact = json!({"kind":"decimal","scale":2,"rounding":"refuse"});
+    let rounded = json!({"kind":"decimal","scale":2,"rounding":"half_even"});
+    let additive = json!({"kind":"decimal","scale":2,"additivity":{"kind":"additive"}});
+    let balance = json!({"kind":"decimal","scale":2,"additivity":{"kind":"semi_additive"}});
+    let count = json!({"kind":"ref","name":"demo.Count"});
+    let total = json!({"kind":"ref","name":"demo.Count","additivity":{"kind":"additive"}});
+    let catalog: Vec<PropertyTypeDef> = serde_json::from_value(json!([
+        {"name":"demo.Count","type":{"kind":"integer"}},
+        {"name":"demo.Name","type":text},
+        {"name":"demo.Alias","type":named},
+        {"name":"demo.Optional","type":named,"constraints":{"nullable":true}}
     ]))?;
-    let context = EntityContext {
-        catalog: &[],
-        registry: &BTreeSet::new(),
-        base: EntityModel {
-            interfaces: &interfaces,
-            ..EntityModel::EMPTY
-        },
-        tenant: None,
-    };
-    for (field, missing) in [("entity_kind", true), ("kind", false)] {
+    let mismatch = Some(codes::INTERFACE_PROPERTY_TYPE_MISMATCH);
+    let widens = Some(codes::INTERFACE_PROPERTY_WIDENS_NULLABILITY);
+    for (field, contract, actual, nullable, expected) in [
+        (
+            "entity_kind",
+            &text,
+            &text,
+            false,
+            Some(codes::MISSING_INTERFACE_PROPERTY),
+        ),
+        ("kind", &text, &text, false, None),
+        ("kind", &text, &json!({"kind":"boolean"}), false, mismatch),
+        ("kind", &text, &text, true, widens),
+        ("kind", &text, &letters, false, None),
+        ("kind", &text, &uri, false, None),
+        ("kind", &uri, &letters, false, mismatch),
+        ("kind", &uri, &text, false, mismatch),
+        ("kind", &letters, &letter, false, None),
+        ("kind", &letter, &letters, false, mismatch),
+        ("kind", &named, &text, false, mismatch),
+        ("kind", &integer, &sum, false, None),
+        ("kind", &integer, &total, false, None),
+        ("kind", &sum, &integer, false, mismatch),
+        ("kind", &amount, &exact, false, None),
+        ("kind", &exact, &amount, false, None),
+        ("kind", &exact, &additive, false, None),
+        ("kind", &additive, &amount, false, mismatch),
+        ("kind", &additive, &balance, false, mismatch),
+        ("kind", &amount, &rounded, false, mismatch),
+        ("kind", &rounded, &amount, false, mismatch),
+        ("kind", &amount, &smaller_scale, false, mismatch),
+        ("kind", &count, &total, false, None),
+        (
+            "kind",
+            &total,
+            &count,
+            false,
+            Some(codes::ADDITIVITY_NOT_REFINED),
+        ),
+        ("kind", &named, &alias, false, None),
+        ("kind", &named, &optional, false, widens),
+        ("kind", &optional, &optional, true, None),
+    ] {
+        let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
+            {"name":"demo.Actor","properties":[{"id":"kind","type":contract}]},
+            {"name":"demo.Member","extends":["demo.Actor"]}
+        ]))?;
         let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([
-            {"name":"demo.Parent","properties":[{"id":field,"type":{"kind":"text"}}]},
+            {"name":"demo.Parent","properties":[{"id":field,"type":actual,"constraints":{"nullable":nullable}}]},
             {"name":"demo.Child","extends":"demo.Parent","implements":["demo.Member"]}
         ]))?;
         let findings = check_entity_model(
@@ -628,13 +834,63 @@ fn required_interface_properties_follow_both_inheritance_chains() -> Result<(), 
                 object_types: &objects,
                 ..EntityModel::EMPTY
             },
-            &context,
+            &EntityContext {
+                catalog: &catalog,
+                registry: &BTreeSet::new(),
+                base: EntityModel {
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                tenant: None,
+            },
         );
-        assert_eq!(
-            findings
-                .iter()
-                .any(|d| d.code.as_str() == codes::MISSING_INTERFACE_PROPERTY),
-            missing
+        assert!(
+            findings.iter().map(|d| d.code.as_str()).eq(expected),
+            "{actual} against {contract}, expected {expected:?}, got {findings:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn interface_decimals_bind_per_group() -> Result<(), serde_json::Error> {
+    use crate::property_types::codes::{UNIT_BINDING_REQUIRED, UNIT_MISMATCH};
+    use serde_json::json;
+    let binding = json!({"kind":"decimal-binding","group":"weight"});
+    let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
+        "name":"demo.Measurement","properties":[{"id":"gross","type":binding},{"id":"net","type":binding}]
+    }]))?;
+    let weight =
+        |scale, code| json!({"kind":"decimal","scale":scale,"unit":{"system":"ucum","code":code}});
+    for (net, expected) in [
+        (weight(2, "kg"), None),
+        (weight(3, "kg"), Some(UNIT_MISMATCH)),
+        (weight(2, "g"), Some(UNIT_MISMATCH)),
+        (
+            json!({"kind":"decimal","scale":2}),
+            Some(UNIT_BINDING_REQUIRED),
+        ),
+    ] {
+        let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
+            "name":"demo.Package","implements":["demo.Measurement"],
+            "properties":[{"id":"gross","type":weight(2,"kg")},{"id":"net","type":net}]
+        }]))?;
+        let findings = check_entity_model(
+            &EntityModel {
+                object_types: &objects,
+                interfaces: &interfaces,
+                ..EntityModel::EMPTY
+            },
+            &EntityContext {
+                catalog: &[],
+                registry: &BTreeSet::new(),
+                base: EntityModel::EMPTY,
+                tenant: None,
+            },
+        );
+        assert!(
+            findings.iter().map(|d| d.code.as_str()).eq(expected),
+            "{net} gave {findings:?}"
         );
     }
     Ok(())

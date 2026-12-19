@@ -1,17 +1,16 @@
 import { E, Norn, T } from "@norn/authoring/v2"
-const studio = Norn.domain({
-  namespace: "studio",
-  version: "1.0.0",
-  scope: ["org", "environment"],
-  access: "studio.bindings_author",
-})
+import { presetId, studio } from "./preset.norn.ts"
 
-const author = Norn.access(studio, { id: "bindings_author", roles: ["designer"] })
+export const bindingsAuthor = Norn.access(studio, { id: "bindings_author", roles: ["designer"] })
 
 export const BindingCatalog = Norn.object(studio, {
   name: "BindingCatalog",
-  implements: ["studio.BindingsRevision"],
+  implements: ["canon.Catalog"],
+  unique: [["id"]],
   properties: {
+    id: presetId,
+    code: T.text({ maxBytes: 40 }),
+    label: T.text({ maxBytes: 256 }),
     operations: T.list(T.record({
       id: T.text({ maxBytes: 64 }),
       name: T.text({ maxBytes: 48 }),
@@ -40,8 +39,12 @@ export const BindingCatalog = Norn.object(studio, {
 })
 
 export const configureBindings = Norn.action(studio, {
+  access: "studio.bindings_author",
   id: "configure_bindings",
   produces: { change: BindingCatalog },
-  input: { operations: BindingCatalog.properties.operations },
-  decide: ctx => ({ write: { change: { operations: ctx.input.operations } } }),
+  input: { id: BindingCatalog.properties.id, operations: BindingCatalog.properties.operations },
+  decide: ctx => ({ write: { change: {
+    id: ctx.input.id, code: "bindings", label: "Operation bindings",
+    operations: ctx.input.operations,
+  } } }),
 })

@@ -1,13 +1,8 @@
 import { E, Norn, T } from "@norn/authoring/v2"
 
-const domain = Norn.domain({
-  namespace: "studio",
-  version: "1.0.0",
-  scope: ["org", "environment"],
-  access: "studio.agents_author",
-})
+import { presetId, studio } from "./preset.norn.ts"
 
-export const designer = Norn.access(domain, { id: "agents_author", roles: ["designer"] })
+export const agentsAuthor = Norn.access(studio, { id: "agents_author", roles: ["designer"] })
 
 const Tool = T.record({
   name: T.enum(["norn_pages", "norn_open_page", "norn_order_metrics", "norn_search_types",
@@ -21,10 +16,16 @@ const Tool = T.record({
   description: T.text({ maxBytes: 384 }),
 })
 
-export const AgentCatalog = Norn.object(domain, {
+export const AgentCatalog = Norn.object(studio, {
   name: "AgentCatalog",
-  implements: ["studio.AgentRevision"],
-  properties: { tools: T.list(Tool, { maxLen: 7 }) },
+  implements: ["canon.Catalog"],
+  unique: [["id"]],
+  properties: {
+    id: presetId,
+    code: T.text({ maxBytes: 40 }),
+    label: T.text({ maxBytes: 256 }),
+    tools: T.list(Tool, { maxLen: 7 }),
+  },
   invariants: {
     complete_catalog: catalog => E.eq(E.len(catalog.tools), 7),
     named_tools: catalog => E.fold(catalog.tools, true, (ok, t) =>
@@ -57,9 +58,12 @@ export const AgentCatalog = Norn.object(domain, {
   },
 })
 
-export const configureAgents = Norn.action(domain, {
+export const configureAgents = Norn.action(studio, {
+  access: "studio.agents_author",
   id: "configure_agents",
   produces: { change: AgentCatalog },
-  input: { tools: AgentCatalog.properties.tools },
-  decide: ctx => ({ write: { change: { tools: ctx.input.tools } } }),
+  input: { id: AgentCatalog.properties.id, tools: AgentCatalog.properties.tools },
+  decide: ctx => ({ write: { change: {
+    id: ctx.input.id, code: "agents", label: "Agent tools", tools: ctx.input.tools,
+  } } }),
 })

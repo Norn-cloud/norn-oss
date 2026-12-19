@@ -247,6 +247,72 @@ impl<'a> TypeCatalog<'a> {
             .collect()
     }
 
+    pub fn field_markings(
+        &self,
+        object_type: &ObjectTypeName,
+        property: &str,
+    ) -> impl Iterator<Item = &norn_ir::MarkingId> {
+        let object = self.effective_type(object_type);
+        let field = object.and_then(|ty| ty.property(property));
+        object
+            .into_iter()
+            .flat_map(|ty| &ty.markings)
+            .chain(field.into_iter().flat_map(|p| &p.markings))
+    }
+
+    #[must_use]
+    pub fn named_fields_in_range<'t>(
+        &self,
+        object_type: &ObjectTypeName,
+        submitted: &JsonObject,
+        expected: Option<&BTreeMap<String, norn_ir::PropertyTypeName>>,
+        refinement: Option<&impl Fn(&str) -> Option<&'t norn_ir::v2::ty::CoreType>>,
+    ) -> bool {
+        let Ok(model) = self.effective_model() else {
+            return false;
+        };
+        let Some(object) = model.object_types.get(object_type) else {
+            return expected.is_none_or(BTreeMap::is_empty);
+        };
+        if let Some(names) = expected {
+            let mut declared = object.properties.iter().filter_map(|field| {
+                field
+                    .named_type
+                    .as_ref()
+                    .map(|name| (field.id.as_str(), name))
+            });
+            if names.len() != declared.clone().count()
+                || declared.any(|(id, name)| names.get(id) != Some(name))
+            {
+                return false;
+            }
+        }
+        if object.referenced_property_types.is_empty() {
+            return true;
+        }
+        let Ok(stored) = self.effective_object_values(object_type, submitted) else {
+            return false;
+        };
+        object
+            .properties
+            .iter()
+            .filter(|field| field.named_type.is_some() && !field.is_computed())
+            .all(|field| {
+                let id = field.id.as_str();
+                let Some(value) = stored.get(id) else {
+                    return false;
+                };
+                field.check_runtime_value(value).is_ok()
+                    && refinement.is_none_or(|lookup| {
+                        lookup(id).is_some_and(|ty| {
+                            norn_core::persisted::core(ty, value).is_some_and(|v| {
+                                norn_core::Abs::of(ty).is_ok_and(|bounds| bounds.contains(&v))
+                            })
+                        })
+                    })
+            })
+    }
+
     pub fn effective_object_values(
         &self,
         object_type: &ObjectTypeName,

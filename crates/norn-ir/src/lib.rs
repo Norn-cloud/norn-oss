@@ -104,9 +104,10 @@ pub use entity_v2::object::{
     PropertyUpdatePolicy, ResolutionPolicyName,
 };
 pub use entity_v2::property::{
-    DECIMAL_LITERAL_PATTERN, DecimalLiteral, EnumValue, PROPERTY_TYPE_NAME_PATTERN,
+    DECIMAL_LITERAL_PATTERN, DecimalLiteral, EnumValue, ISO_4217, PROPERTY_TYPE_NAME_PATTERN,
     PropertyAdditivity, PropertyConstraints, PropertyKind, PropertyType, PropertyTypeDef,
     PropertyTypeName, RecordMember, TextFormat, TimezonePolicy, UnitRef, UnitSystem,
+    is_currency_code,
 };
 pub use entity_v2::status::{CALENDAR_DATE_PATTERN, CalendarDate, ResourceStatus};
 pub use entity_v2::{

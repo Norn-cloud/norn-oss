@@ -2,14 +2,15 @@ import { Norn, T } from "@norn/authoring/v2"
 
 export const requests = Norn.domain({
   namespace: "requests",
-  version: "1.0.0",
+  version: "2.0.0",
   scope: ["org", "environment"],
   access: "requests.policy",
 })
 
 export const Request = Norn.object(requests, {
   name: "Request",
-  implements: ["requests.ServiceRequest"],
+  implements: ["core.Process"],
+  unique: [["id"]],
   properties: {
     id: T.text({ maxBytes: 256 }),
     kind: T.enum(["leave", "help"]),
@@ -18,6 +19,13 @@ export const Request = Norn.object(requests, {
     end: T.text({ maxBytes: 10 }),
     priority: T.enum(["urgent", "routine"]),
     queue: T.enum(["accounts", "people"]),
+  },
+  invariants: {
+    stable_request: (row) => row.id !== "" && row.id === row.observation,
+    routed_terms: (row) =>
+      row.kind === "leave"
+        ? row.queue === "people" && row.start !== "" && row.end !== "" && row.start <= row.end
+        : row.queue === "accounts" && row.start === "" && row.end === "",
   },
 })
 

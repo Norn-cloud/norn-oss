@@ -53,7 +53,7 @@ pub(crate) fn expand_foundation_base(foundation: bool, base: &[PathBuf]) -> Vec<
     out
 }
 
-fn is_synthesized_entity(artifact: &Value) -> bool {
+pub(super) fn is_synthesized_entity(artifact: &Value) -> bool {
     artifact.get("kind").and_then(Value::as_str) == Some("entity")
         && artifact
             .get("payload")
@@ -62,6 +62,41 @@ fn is_synthesized_entity(artifact: &Value) -> bool {
             .and_then(|v2| v2.get("synthesizedStub"))
             .and_then(Value::as_bool)
             == Some(true)
+}
+
+pub(super) fn generated_stub_key(value: &Value) -> Option<Value> {
+    if !is_synthesized_entity(value) || value.get("lifecycle")?.as_str()? != "draft" {
+        return None;
+    }
+    let name = value.pointer("/payload/interface/name")?.as_str()?;
+    let payload = serde_json::json!({
+        "entityVersion": "2.0",
+        "interface": { "name": name },
+        "extensions": { (norn_authoring::v2::EXTENSION_KEY): { "synthesizedStub": true } }
+    });
+    let provenance = value.get("provenance")?.as_object()?;
+    if name.is_empty()
+        || value.get("artifactId")?.as_str()? != format!("{name}.entity")
+        || value.get("payload")? != &payload
+        || provenance.len() != 2
+        || provenance.get("source")?.as_str()? != "authoring_sdk"
+        || provenance.get("sourcePath")?.as_str()?.is_empty()
+    {
+        return None;
+    }
+    let mut key = value.clone();
+    key.get_mut("provenance")?
+        .as_object_mut()?
+        .remove("sourcePath")?;
+    Some(key)
+}
+
+pub(crate) fn same_generated_interface_stub(left: &str, right: &str) -> bool {
+    fn parse(raw: &str) -> Option<Value> {
+        generated_stub_key(&serde_json::from_str(raw).ok()?)
+    }
+
+    parse(left).is_some_and(|key| parse(right).as_ref() == Some(&key))
 }
 
 fn is_shadowed_v2_stub(artifact: &Value, base_names: &BTreeSet<String>) -> bool {
@@ -751,7 +786,8 @@ fn exact_artifact_key(raw: &str) -> Option<(String, String)> {
     let value: Value = serde_json::from_str(raw).ok()?;
     let id = value.get("artifactId").and_then(Value::as_str)?.to_owned();
     value.get("version").and_then(Value::as_str)?;
-    let canonical = norn_authoring::compact_canonical_json(&value).ok()?;
+    let key = generated_stub_key(&value);
+    let canonical = norn_authoring::compact_canonical_json(key.as_ref().unwrap_or(&value)).ok()?;
     Some((id, canonical))
 }
 
@@ -809,6 +845,7 @@ fn open_rel_source_target_impl(
 #[cfg(test)]
 mod tests {
     use crate::test_support::{TempWorkspace, repo_root, tools_norn_ts_root};
+    use norn_authoring::{EnvelopeOptions, v2};
     use std::error::Error;
 
     use std::path::PathBuf;
@@ -820,6 +857,33 @@ mod tests {
     use crate::{CheckArgs, run_check_args};
 
     type TestResult = Result<(), Box<dyn Error>>;
+
+    #[test]
+    fn temporal_columns_admit_from_source_and_compiled_artifacts() -> TestResult {
+        use crate::authoring::{AuthoringFailure, compile_source_to_json};
+        let scratch = TempWorkspace::new("temporal-views")?;
+        let source = include_str!("../../../norn-authoring/tests/fixtures/v2/dx/temporal_views.ts");
+        let file = scratch.write("events.ts", source)?;
+        let docs =
+            compile_source_to_json(&file, "org_demo", "dev", false, None).map_err(|error| {
+                match error {
+                    AuthoringFailure::Diagnostics(message) | AuthoringFailure::Io(message) => {
+                        message
+                    }
+                }
+            })?;
+        let compiled = scratch.write("events.json", &docs)?;
+        for (source, artifacts) in [(Some(file), None), (None, Some(compiled))] {
+            admitted(|args| {
+                args.source_input.source = source;
+                args.artifact_input.artifacts = artifacts;
+                args.artifact_input.foundation.foundation = true;
+                args.strict_anchoring = true;
+                scope(args, "org_demo", "dev");
+            })?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn base_identity_conflicts_are_not_shadowed_by_order() -> TestResult {
@@ -894,6 +958,264 @@ mod tests {
         (args.scope.org, args.scope.env) = (Some(org.to_owned()), Some(env.to_owned()));
     }
 
+    fn strict_source(scratch: &TempWorkspace, text: &str) -> Result<Value, Box<dyn Error>> {
+        let file = scratch.write("model.ts", text)?;
+        let mut args = CheckArgs::default();
+        args.output.format = crate::check_render::CheckFormat::Json;
+        args.source_input.source = Some(file);
+        args.artifact_input.foundation.foundation = true;
+        args.strict_anchoring = true;
+        scope(&mut args, "org_demo", "dev");
+        let out = run_check_args(&args);
+        let report: Value = serde_json::from_str(&out.stdout)?;
+        assert_eq!(out.exit_code == 0, report["admitted"] == true, "{report}");
+        Ok(report)
+    }
+
+    #[test]
+    fn typed_money_requires_a_reachable_currency_and_explicit_additivity() -> TestResult {
+        let scratch = TempWorkspace::new("money-dimensions")?;
+        let source = include_str!("../../tests/fixtures/monetary_rows.ts.txt");
+        let v2::Outcome::Ok(output) =
+            v2::compile_source("/rows.ts", source, &v2::Options::default())
+                .map_err(|e| format!("{e:?}"))?
+        else {
+            return Err("monetary rows refused".into());
+        };
+        let artifacts = v2::envelopes(&output, &EnvelopeOptions::default())?;
+        let client = v2::render_client(&artifacts, "rows.ts")?;
+        assert!(client.contains(r#"links: {"lines":{"kind":"links","target":"rows.Line"}}"#));
+        assert!(client.contains(r#"links: {"document":{"kind":"link","target":"rows.Invoice"}}"#));
+        assert!(client.contains(r#"readonly invoice: ObjectId<"rows.Invoice">"#));
+        assert!(client.contains(r#""lines":{"kind":"list""#));
+        for decoder in client
+            .lines()
+            .filter(|line| line.contains("decoder: objectDecoder"))
+        {
+            assert!(!decoder.contains(r#""lines":"#) && !decoder.contains(r#""document":"#));
+        }
+        let fee = |member, links, property| {
+            let decimal = format!(
+                r#"T.decimal({{scale: 2, lo: "0.00", hi: "50.00", currencySource: {{links: [{links}], property: "{property}"}}}})"#
+            );
+            source.replace(member, &format!("{member}, fee: {decimal}"))
+        };
+        let line = "amount: money";
+        let invoice = "total: money";
+        let through_document = fee(line, r#""document""#, "currency");
+        let narrow = source.replace("T.currency()", r#"T.enum(["EGP"])"#);
+        for text in [source, &through_document, &narrow] {
+            let report = strict_source(&scratch, text)?;
+            assert_eq!(report["admitted"], true, "{report}");
+        }
+        let direct = "object_type.validation.interface_property_type_mismatch";
+        let invalid = "metric.validation.invalid_currency";
+        for (text, code) in [
+            (source.replace("additive", "semi_additive"), direct),
+            (
+                source.replace(
+                    r#"currencySource: { links: [], property: "currency" },"#,
+                    "",
+                ),
+                direct,
+            ),
+            (fee(line, r#""unknown""#, "currency"), invalid),
+            (fee(line, "", "amount"), invalid),
+            (
+                fee(line, "", "denomination")
+                    .replace("row_id:", r#"denomination: T.enum(["ZZZ"]), row_id:"#),
+                invalid,
+            ),
+            (fee(invoice, r#""lines""#, "currency"), invalid),
+        ] {
+            let report = strict_source(&scratch, &text)?;
+            assert_eq!(report["admitted"], false, "{report}");
+            let diagnostics = report
+                .pointer("/diagnostics/diagnostics")
+                .and_then(Value::as_array);
+            assert!(
+                diagnostics.is_some_and(|ds| ds.iter().any(|d| d["code"] == code)),
+                "{code}: {report}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn named_fields_bind_the_scoped_registry_and_report_all_bad_sites() -> TestResult {
+        let scratch = TempWorkspace::new("named-properties")?;
+        let source = include_str!("../../tests/fixtures/named_properties.ts.txt");
+        let check = |text: &str| strict_source(&scratch, text);
+        let report = check(source)?;
+        assert_eq!(report["admitted"], true, "{report}");
+        for (old, new) in [
+            ("T.text({ maxBytes: 96 })", "T.bool()"),
+            ("T.enum([\"g\"])", "T.enum([\"g\", \" \"])"),
+            ("T.instant()", "T.date()"),
+            ("scale: 6", "scale: 7"),
+            ("core.display_name", "demo.unknown"),
+        ] {
+            let refused = check(&source.replace(old, new))?;
+            assert_eq!(refused["admitted"], false, "{new}: {refused}");
+        }
+        let missing = check(&source.replace(
+            r#"display_name: T.named("core.display_name", T.text({ maxBytes: 96 })), kind: T.enum(["person"])"#,
+            "other: T.bool()",
+        ))?;
+        let missing = missing
+            .pointer("/diagnostics/diagnostics")
+            .and_then(Value::as_array)
+            .ok_or("missing diagnostics")?;
+        assert_eq!(
+            missing
+                .iter()
+                .filter(|d| d["code"] == "object_type.validation.missing_interface_property")
+                .count(),
+            2,
+            "{missing:?}"
+        );
+        let inline = source
+            .replace("T.named(\"core.time.instant\", T.instant())", "T.instant()")
+            .replace(
+                "T.named(\"core.code\", T.enum([\"clerk\"]))",
+                "T.enum([\"clerk\"])",
+            )
+            .replace("T.named(\"iso8601.date\", T.date())", "T.date()")
+            .replace(
+                "T.named(\"iso8601.date\", T.option(T.date()))",
+                "T.option(T.date())",
+            );
+        let report = check(&inline)?;
+        let sites = report
+            .pointer("/diagnostics/diagnostics")
+            .and_then(Value::as_array)
+            .ok_or("missing diagnostics")?
+            .iter()
+            .filter(|d| d["code"] == "object_type.validation.interface_property_type_mismatch")
+            .map(|d| (d["artifactId"].as_str(), d["span"]["pointer"].as_str()))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(sites.len(), 5, "{report}");
+        assert!(
+            sites
+                .iter()
+                .all(|(_, p)| p.is_some_and(|s| s.ends_with("/type")))
+        );
+        let inherited = source
+            .replace(
+                "name: \"Member\",",
+                "name: \"Member\", extends: \"party.Organization\",",
+            )
+            .replace(
+                "display_name: T.named(\"core.display_name\", T.text({ maxBytes: 96 })), ",
+                "",
+            )
+            .replace("\"person\"", "\"organization\"");
+        let report = check(&format!(
+            r#"{inherited}
+export const add = Norn.action(demo, {{
+  id: "add", produces: {{ row: Member }},
+  decide: (ctx) => ({{ write: {{ row: {{ display_name: "Example", id: "x", kind: "organization" }} }} }}),
+}})"#
+        ))?;
+        assert_eq!(report["admitted"], true, "{report}");
+        Ok(())
+    }
+
+    #[test]
+    fn monetary_views_require_a_fixed_or_visible_currency() -> TestResult {
+        let scratch = TempWorkspace::new("view-currencies")?;
+        let fixture = include_str!("../../tests/fixtures/monetary_rows.ts.txt")
+            .replace("import { E,", "import { Agg, E,");
+        let fee = r#"fee: T.decimal({scale:2,lo:"0.00",hi:"50.00",currencySource:{property:"currency"},additivity:{kind:"additive"}})"#;
+        let base = fixture.replace("amount: money,", &format!("amount: money, {fee},"));
+        let inherited = format!(
+            "{base}\n{}",
+            r#"export const Child=Norn.object(rows,{name:"Child",extends:Line,properties:{site: T.text({maxBytes: 16})}})"#
+        );
+        let linked = base.replace(
+            "currencySource:{property:",
+            r#"currencySource:{links:["document"],property:"#,
+        );
+        let single = linked.replace("T.currency()", r#"T.enum(["EGP"])"#);
+        let non = base.replace(
+            r#"additivity:{kind:"additive"}"#,
+            r#"additivity:{kind:"non_additive"}"#,
+        );
+        let undeclared = base.replace(r#",additivity:{kind:"additive"}"#, "");
+        let split = r#"groupBy:["currency"],"#;
+        let total = r#"code:r=>r.currency,value:Agg.sum("fee"),"#;
+        let sum = r#"value:Agg.sum("fee"),"#;
+        let mismatch = "metric.validation.currency_source_mismatch";
+        let cases = [
+            (&base, "Line", split, total, ""),
+            (&base, "Line", "", "", ""),
+            (
+                &base,
+                "Line",
+                r#"where:r=>r.position>0 && "USD"===r.currency,"#,
+                sum,
+                "",
+            ),
+            (&base, "Line", split, sum, mismatch),
+            (
+                &base,
+                "Line",
+                r#"groupBy:["row_id"],"#,
+                r#"currency:r=>r.row_id,value:Agg.sum("fee"),"#,
+                mismatch,
+            ),
+            (
+                &base,
+                "Line",
+                r#"where:r=>r.currency==="EGP" || r.currency==="USD","#,
+                sum,
+                mismatch,
+            ),
+            (&base, "Line", "", r#"value:Agg.min("fee"),"#, mismatch),
+            (&base, "Line", "", r#"value:Agg.max("fee"),"#, mismatch),
+            (&inherited, "Child", "", sum, mismatch),
+            (&inherited, "Child", split, total, ""),
+            (&linked, "Line", split, total, mismatch),
+            (&single, "Line", "", sum, ""),
+            (
+                &non,
+                "Line",
+                split,
+                total,
+                "metric.validation.invalid_additivity",
+            ),
+            (
+                &undeclared,
+                "Line",
+                split,
+                total,
+                "metric.validation.undeclared_additivity",
+            ),
+        ];
+        for (model, from, clause, select, code) in cases {
+            let text = format!(
+                r#"{model}
+export const totals=Norn.view(rows,{{id:"totals",from:{from},{clause}select:{{{select}n:Agg.count()}}}})"#
+            );
+            let report = strict_source(&scratch, &text)?;
+            assert_eq!(
+                report["admitted"],
+                code.is_empty(),
+                "{from} {clause} {select}: {report}"
+            );
+            if !code.is_empty() {
+                let findings = report
+                    .pointer("/diagnostics/diagnostics")
+                    .and_then(Value::as_array);
+                assert!(
+                    findings.is_some_and(|ds| ds.iter().any(|d| d["code"] == code)),
+                    "{code}: {report}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn foundation_shorthand_and_manifest_flag_load_standard_packs() {
         use crate::test_support::rx;
@@ -955,6 +1277,67 @@ mod tests {
                 json!([expected])
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn generated_interface_stub_equivalence_ignores_only_source_path() -> TestResult {
+        let stub = |source_path: &str, version: &str, extra: Option<(&str, Value)>| {
+            let mut payload = json!({
+                "entityVersion": "2.0",
+                "interface": { "name": "canon.Catalog" },
+                "extensions": {
+                    (norn_authoring::v2::EXTENSION_KEY): { "synthesizedStub": true }
+                }
+            });
+            if let Some((key, value)) = extra {
+                payload[key] = value;
+            }
+            json!({
+                "irVersion": "0.1",
+                "artifactId": "canon.Catalog.entity",
+                "kind": "entity",
+                "namespace": "canon",
+                "name": "Catalog",
+                "version": version,
+                "lifecycle": "draft",
+                "scope": { "orgId": "org_demo", "environmentId": "dev" },
+                "dependencies": [],
+                "provenance": { "source": "authoring_sdk", "sourcePath": source_path },
+                "payload": payload
+            })
+            .to_string()
+        };
+        let first = stub("first.ts", "1.0.0", None);
+        let second = stub("second.ts", "1.0.0", None);
+        let changed_version = stub("second.ts", "2.0.0", None);
+        let changed_payload = stub(
+            "second.ts",
+            "1.0.0",
+            Some(("properties", json!({ "code": { "kind": "text" } }))),
+        );
+
+        assert!(super::same_generated_interface_stub(&first, &second));
+        let merged = super::merge_raw_base_artifacts(
+            "{}",
+            vec![
+                serde_json::value::RawValue::from_string(first.clone())?,
+                serde_json::value::RawValue::from_string(second)?,
+            ],
+        )?;
+        let normalized: Value = serde_json::from_str(&merged)?;
+        assert_eq!(
+            normalized["base"],
+            json!([serde_json::from_str::<Value>(&first)?])
+        );
+        assert!(!super::same_generated_interface_stub(
+            &first,
+            &changed_version
+        ));
+        assert!(!super::same_generated_interface_stub(
+            &first,
+            &changed_payload
+        ));
         Ok(())
     }
 

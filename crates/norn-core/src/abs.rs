@@ -56,8 +56,38 @@ impl From<TrapKind> for Fault {
     }
 }
 
-pub(crate) fn is_currency(text: &str) -> bool {
-    text.len() == 3 && text.bytes().all(|b| b.is_ascii_uppercase())
+#[test]
+fn currency_membership_matches_the_published_domain() -> Result<(), serde_json::Error> {
+    let registry: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../registry/core/artifacts/std.value_types.entity.json"
+    ))?;
+    let domain = registry["payload"]["propertyTypes"]
+        .as_array()
+        .and_then(|types| {
+            types
+                .iter()
+                .find(|ty| ty["name"] == "iso4217.currency_code")
+        })
+        .and_then(|ty| ty["type"]["values"].as_array());
+    let codes: Vec<_> = domain
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["value"].as_str())
+        .collect();
+    assert_eq!(codes.as_slice(), norn_ir::ISO_4217.as_slice());
+    for code in codes {
+        assert!(
+            Abs::Currency.contains(&Value::Text(code.to_owned())),
+            "{code}"
+        );
+    }
+    for code in ["ZZZ", "XXX", "XTS", "usd", "US", "USD "] {
+        assert!(
+            !Abs::Currency.contains(&Value::Text(code.to_owned())),
+            "{code}"
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn dec_bounds(ty: &DecimalTy) -> Result<(i128, i128), String> {
@@ -154,6 +184,19 @@ impl Abs {
     }
 
     #[must_use]
+    pub fn rule_output(ty: &CoreType, value: Value) -> Option<Value> {
+        let domain = Self::of(ty).ok()?;
+        let output = if matches!(domain, Self::Opt { .. })
+            && !matches!(value, Value::None | Value::Some(_))
+        {
+            Value::Some(Box::new(value))
+        } else {
+            value
+        };
+        domain.contains(&output).then_some(output)
+    }
+
+    #[must_use]
     pub fn contains(&self, value: &Value) -> bool {
         let limits = norn_ir::ValueLimits::DEFAULT;
         match (self, value) {
@@ -167,7 +210,7 @@ impl Abs {
             (Self::Dec { scale, lo, hi, .. }, Value::Dec(dec)) => {
                 dec.scale() == *scale && (lo..=hi).contains(&&dec.mantissa())
             }
-            (Self::Currency, Value::Text(text)) => is_currency(text),
+            (Self::Currency, Value::Text(text)) => norn_ir::is_currency_code(text),
             (Self::Text { max_bytes }, Value::Text(text)) => {
                 let max_chars = u64::from(limits.hard_string_max_chars);
                 u32::try_from(text.len()).is_ok_and(|len| len <= *max_bytes)
@@ -611,7 +654,9 @@ pub(crate) fn conform(value: Value, ty: &CompiledType) -> Result<Value, Fault> {
             Ok(Value::Int(n))
         }
         (Value::Int(_), CompiledType::Int { .. }) => Err(TrapKind::OutOfRange.into()),
-        (Value::Text(text), CompiledType::Currency) if is_currency(&text) => Ok(Value::Text(text)),
+        (Value::Text(text), CompiledType::Currency) if norn_ir::is_currency_code(&text) => {
+            Ok(Value::Text(text))
+        }
         (Value::Text(text), CompiledType::Text { byte_cap }) => {
             if check_text_limits(&text, *byte_cap) {
                 Ok(Value::Text(text))

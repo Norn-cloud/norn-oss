@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+mod money;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::MarkingId;
 use norn_ir::entity_v2::object::PropertyId;
@@ -6,7 +8,7 @@ use norn_ir::v2::core::{ReadPath, RulePayloadV3};
 use norn_ir::v2::label::{IntegrityLevel, LabelSet, grants_endorse};
 use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
 use norn_ir::v2::ty::CoreType;
-use norn_ir::v2::view::{ViewIrV2, ViewValue};
+use norn_ir::v2::view::{ViewIrV2, ViewValue, is_view_scalar};
 use serde_json::Value;
 
 use super::{Grants, SLOT, Site, World, approved, codes, describe, granted};
@@ -14,25 +16,6 @@ use crate::ifc::v2::admission::ActionFlows;
 use crate::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
 
 const ROW: &str = "row";
-
-fn supported_column_ty(ty: &CoreType) -> bool {
-    match ty {
-        CoreType::Bool
-        | CoreType::Int(_)
-        | CoreType::Decimal(_)
-        | CoreType::Quantity(_)
-        | CoreType::Currency
-        | CoreType::Text { .. }
-        | CoreType::Enum { .. } => true,
-        CoreType::Option { inner } => supported_column_ty(inner),
-        CoreType::Date
-        | CoreType::Instant
-        | CoreType::Duration
-        | CoreType::List { .. }
-        | CoreType::Record { .. }
-        | CoreType::JsonExt => false,
-    }
-}
 
 struct ViewContext<'a> {
     pointer: &'a str,
@@ -55,8 +38,16 @@ fn validate_view_shape(site: &mut Site<'_>, pointer: &str, view: &ViewIrV2) {
             ),
         );
     }
+    let mut names = BTreeSet::new();
     for (col_index, column) in view.select.iter().enumerate() {
-        if !supported_column_ty(&column.ty) {
+        if !names.insert(&column.name) {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{pointer}/select/{col_index}/name"),
+                format!("{}: duplicate output column {}", view.view_id, column.name),
+            );
+        }
+        if !is_view_scalar(&column.ty) {
             site.push(
                 codes::CORE_ADMIT,
                 &format!("{pointer}/select/{col_index}"),
@@ -91,7 +82,14 @@ fn validate_view_shape(site: &mut Site<'_>, pointer: &str, view: &ViewIrV2) {
 }
 
 impl World {
-    pub(super) fn view(&self, site: &mut Site<'_>, index: usize, raw: &Value, owner: Option<&str>) {
+    pub(super) fn view(
+        &self,
+        site: &mut Site<'_>,
+        index: usize,
+        raw: &Value,
+        owner: Option<&str>,
+        catalog: &crate::EffectiveCatalog,
+    ) {
         let pointer = format!("{SLOT}/views/{index}");
         let view: ViewIrV2 = match serde_json::from_value(raw.clone()) {
             Ok(view) => view,
@@ -118,6 +116,7 @@ impl World {
             return;
         }
         validate_view_shape(site, &pointer, &view);
+        money::check(site, &pointer, &view, catalog);
         let none = Grants::new();
         let access = view.access.as_deref();
         let grants = access.and_then(|id| self.policies.get(id)).unwrap_or(&none);

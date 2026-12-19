@@ -9,13 +9,9 @@ export const review = Norn.domain({
 
 export const Manuscript = Norn.object(review, {
   name: "Manuscript",
-  implements: ["publishing.Submission"],
+  extends: "publishing.Submission",
   properties: {
-    id: T.text({ maxBytes: 64 }),
-    code: T.text({ maxBytes: 64 }),
-    label: T.text({ maxBytes: 240 }),
     revision: T.int({ lo: 1, hi: 1000000 }),
-    submitted_by: T.text({ maxBytes: 256 }),
   },
   lifecycle: { states: ["pending", "accepted", "published"], initial: "pending" },
 })

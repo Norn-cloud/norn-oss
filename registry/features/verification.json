@@ -2,15 +2,15 @@
   "schemaVersion": 1,
   "stopGap": {
     "status": "stop-gap",
-    "retirementTrigger": "Retire once TARGET Norn authoring (concept({ ... }), pinned packs) hosts the feature ontology natively in a Norn cell."
+    "retirementTrigger": "Retire this stop-gap registry when Norn native authoring (typed concept declarations and pinned packs) can represent and govern its feature ontology in a cell."
   },
   "domain": "verification",
   "title": "Verification Integrity & Formal Assurance",
-  "summary": "Formal assurance models, executable correspondence tests, and workspace enforcement of the end-to-end law registry.",
+  "summary": "The proof inventory and registered implementation checks identify which claims can be exercised on a particular revision.",
   "features": [
     {
       "id": "verification-assurance-certificates",
-      "title": "Formal assurance certificates, OWL-Time Allen algebra, bi-additivity, and semantics proofs",
+      "title": "Certificate binding, temporal relations and outstanding assurance claims",
       "domain": "verification",
       "specContracts": [
         "crates/norn-cert/README.md",
@@ -19,37 +19,29 @@
       "status": "partial",
       "evidenceTier": "unverified",
       "surfaces": [
-        "gate:assurance-ivm-composition-lean",
-        "gate:assurance-linear-conservation-lean",
-        "gate:assurance-specialisation-lean",
-        "gate:bi-additivity-lean",
-        "gate:checker-certificates-correspondence",
-        "gate:data-lineage-lean",
-        "gate:owl-time-allen-lean",
-        "gate:owl-time-allen-verus",
-        "gate:semantics-v1-lean"
+        "gate:verus-manifest",
+        "gate:proof-pins"
       ],
       "sourcePaths": [
         "crates/norn-cert/src/cert_core.rs",
         "crates/norn-cert/src/proof_log.rs",
-        "crates/norn-ir/src/v2/proof.rs"
+        "crates/norn-ir/src/v2/proof.rs",
+        "crates/norn-skeleton-guard/src/proofs.rs",
+        ".github/workflows/ci.yml",
+        "crates/norn-expr/src/temporal/allen_core.rs",
+        "crates/norn-skeleton-guard/verus-manifest.json",
+        "crates/norn-skeleton-guard/src/proofs/units.rs"
       ],
       "invariants": [
-        "assurance-ivm-composition-lean",
-        "assurance-linear-conservation-lean",
-        "assurance-specialisation-lean",
-        "bi-additivity-lean",
-        "checker-certificates-correspondence",
-        "data-lineage-lean",
-        "owl-time-allen-lean",
-        "owl-time-allen-verus",
-        "semantics-v1-lean"
+        "theorem:crates/norn-cert/src/cert_core.rs#substituted_certificate_rejected",
+        "theorem:crates/norn-expr/src/temporal/allen_core.rs#exactly_one_relation_holds"
       ],
+      "evidenceScope": "The proofs concern certificate substitution and the uniqueness of interval relations. End-to-end assurance, incremental computation and data lineage remain separate claims.",
       "probe": {
-        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. Inspect `verification/coverage-v1/assurance-certificate-obligations.json` and `verification/coverage-v1/promoted-gates.json` locally; execute the Lean formal gates in CI or a disposable sandbox (`bash scripts/verify-promoted-subsystems.sh`), never via local `cargo`/`rustc` on shared hosts.",
-        "observableEndState": "Every assurance-certificates gate records zero proof holes (`sorry`/`axiom` outside `trusted-assumptions.json`) and passes its correspondence harness on exact HEAD.",
+        "drive": "Compare the named modules with the proof manifest. Run norn-gate prove --verus and norn-gate prove --spock on the engine revision under review.",
+        "observableEndState": "Record the revision, checked modules, finite domains and outcomes separately. Map a proof to a shipped call only when the correspondence is established.",
         "gotchas": [
-          "Reference proofs over a model do not constitute an implementation proof without the corresponding translation/evaluator correspondence gate."
+          "Historical coverage reports cannot establish current proof coverage."
         ]
       }
     },
@@ -67,18 +59,21 @@
       ],
       "sourcePaths": [
         "crates/norn-skeleton-guard/src/laws.rs",
-        "crates/norn-skeleton-guard/src/workspace.rs"
+        "crates/norn-skeleton-guard/src/workspace.rs",
+        "crates/norn-skeleton-guard/src/laws/features.rs",
+        "crates/norn-skeleton-guard/src/laws/registry.rs"
       ],
       "invariants": [
-        "law-evidence",
-        "law-proof-escape"
+        "law:atomic-commit",
+        "law:canonical-determinism",
+        "law:dpor-frontier",
+        "law:evaluation-agreement",
+        "law:quantity-conservation",
+        "law:trustworthy-reopen"
       ],
       "probe": {
-        "drive": "Run `norn-gate check --only laws` from the workspace.",
-        "observableEndState": "All ten laws name enabled executable evidence, and the proof escape scan accepts no new occurrences.",
-        "gotchas": [
-          "The guard checks evidence registration. The corresponding test jobs execute the evidence."
-        ]
+        "drive": "Run norn-gate check --only laws. In a negative control substitute a missing production symbol, retired gate, absent theorem or unsupported evidence tier.",
+        "observableEndState": "Enabled production anchors and registered evidence resolve. The altered entries are rejected. Record execution of the actual checks separately."
       }
     }
   ]

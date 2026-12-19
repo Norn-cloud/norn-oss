@@ -4,10 +4,10 @@ This desktop Exact example runs against one temporary, signed local cell. Use sy
 
 ## Run
 
-Start with the client dependencies and CLI in [the pack guide](README.md). Run these commands from this directory. The first two exercises use a real cell without an inference service.
+Start with the client dependencies and CLI in [the pack guide](README.md). Run these commands from this directory. The exercises use a disposable signed cell and can run offline. The media prerequisites below are required for the journey check.
 
 ```sh
-norn check --source src --org org_demo --env dev --format compact
+norn check --source . --foundation --strict-anchoring --forbid-structural-duplicates --format compact
 bun journey-demo.ts
 bun requests-demo.ts
 bun search-demo.ts
@@ -42,11 +42,17 @@ actions. Its detail response groups the original, locations and fields
 under `source` and the allowed alternatives under `choices.items`. The presenting
 app clears its selection when the source or context changes.
 
+## Submission and review
+
+The requester starts a leave or support process with one stable observation ID. The submitted terms determine the receiving queue. The request contract checks the reference and the terms on every write. It records submission only. A reviewer can propose a match for a separate source but cannot submit or read the request. The requester cannot register a review target.
+
+Use fresh sample cells. Before upgrading a persistent v1 installation, follow the [review data migration](README.md#upgrade-an-existing-review-cell) for observations, targets and evidence. Check existing request IDs for uniqueness and equality to their observation IDs, then validate routing and dates against the v2 request contract before changing writers. The sample never backfills an installed cell.
+
 ## Search boundary
 
 The [search adapter](adapter/object-search.ts) takes a server resolver that supplies the authenticated member, tenant, organization, environment, session, effective grants, locale and a scoped transport. The local sample provides a separate identity for each perspective. Never derive an installed session’s authority from the client’s choice of space.
 
-The adapter ranks object names, terms and disclosed fields from the admitted definitions and authorized object reads. The optional hybrid index can improve ordering only after a same-version read and a local match. It cannot grant access. Each pass considers eight types with at most 50 records each. Sparse matches continue for up to two more passes. The UI shows five results at a time. Follow the continuation to cover the rest. No exhaustive global ranking is implied. A selection expires after five minutes, a session or scope change, a new definition receipt or a change to the selected record.
+Labels and aliases on admitted, unmarked types, fields and options determine which pages to read first. Only authorized pages supply suggestions. The adapter ranks results again after removing masked or withheld fields. The optional hybrid index can improve ordering only after a same-version read and a local match. It cannot grant access. Each pass considers eight types with at most 50 records each. Sparse matches continue for up to two more passes. The UI shows five results at a time. Follow the continuation to cover the rest. No exhaustive global ranking is implied. A selection expires after five minutes, a session or scope change, a new definition receipt or a change to the selected record.
 
 `bun search-demo.ts` exercises authorized reads, denied access, scope changes, disclosure changes and explicit submission with replay on the disposable signed cell. The optional index and injected failures in this check are simulated.
 

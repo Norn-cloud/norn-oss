@@ -7,7 +7,7 @@ use norn_ir::{
 };
 
 use crate::entity_model::{
-    EffectiveObjects, EffectiveViewRefused, EntityContext, EntityModel, check_entity_model,
+    EffectiveObjects, EffectiveViewRefused, EntityContext, EntityModel,
     check_with_effective_objects,
 };
 use crate::entity_scopes::{
@@ -15,6 +15,8 @@ use crate::entity_scopes::{
     is_redundant_unknown_after_scope, scope_key, scope_visible, scoped_path_equation_findings,
 };
 use crate::{Diagnostic, DiagnosticCode, Span};
+
+mod named;
 
 pub mod codes {
     pub const LAYER_SCOPE_MISMATCH: &str = "entity.validation.layer_scope_mismatch";
@@ -144,22 +146,21 @@ fn check_decoded_model(
             base: base.as_model(),
             tenant: context.tenant.map(|tenant| tenant.namespace),
         };
-        let group_findings = if full.is_some() {
-            full_findings.get_or_insert_with(|| {
-                let (model, objects) =
-                    check_with_effective_objects(&local.as_model(), &entity_context);
+        let mut analyze = || {
+            let (model, objects) = check_with_effective_objects(&local.as_model(), &entity_context);
+            let mut result = group_findings(&catalog, context, &base, local, artifacts, model);
+            if let Ok(types) = &objects {
+                named::check(types, local, artifacts, &mut result);
+            }
+            if full.is_some() {
                 effective = Some(objects);
-                group_findings(&catalog, context, &base, local, artifacts, model)
-            })
+            }
+            result
+        };
+        let group_findings = if full.is_some() {
+            full_findings.get_or_insert_with(analyze)
         } else {
-            &group_findings(
-                &catalog,
-                context,
-                &base,
-                local,
-                artifacts,
-                check_entity_model(&local.as_model(), &entity_context),
-            )
+            &analyze()
         };
         findings.extend(
             group_findings
@@ -307,7 +308,80 @@ pub(crate) fn check_entity_layer_with_markings(
         .into_iter()
         .chain(markings)
         .chain(path_findings)
+        .chain(currency_findings(artifacts, views))
         .collect()
+}
+
+fn currency_findings(artifacts: &[ArtifactEnvelope], views: &ScopedViews<'_>) -> Vec<Diagnostic> {
+    use crate::entity_instance::EffectiveKind;
+    use norn_ir::{JsonValue, PropertyType};
+
+    let mut findings = Vec::new();
+    for artifact in artifacts {
+        let ArtifactPayload::Entity(payload) = &artifact.payload else {
+            continue;
+        };
+        let Some(declared) = payload.0.get("objectType").and_then(JsonValue::as_object) else {
+            continue;
+        };
+        if !payload
+            .0
+            .get("extensions")
+            .and_then(JsonValue::as_object)
+            .is_some_and(|ext| ext.contains_key(crate::v2_ext::EXTENSION_KEY))
+        {
+            continue;
+        }
+        let catalog = views.known(artifact).catalog();
+        let Some(Ok(object)) = catalog.object_type(artifact.artifact_id.as_str()) else {
+            continue;
+        };
+        for field in &object.properties {
+            let EffectiveKind::Base(PropertyType::Decimal {
+                currency_source: Some(source),
+                unit,
+                unit_source,
+                ..
+            }) = &field.kind
+            else {
+                continue;
+            };
+            if unit.is_none()
+                && unit_source.is_empty()
+                && crate::metric_interchange::currency_source(catalog, object.name.as_str(), source)
+                    .is_some()
+            {
+                continue;
+            }
+            let id = field.id.as_str();
+            let fields = declared
+                .get("properties")
+                .and_then(JsonValue::as_array)
+                .unwrap_or_default();
+            let at = fields
+                .iter()
+                .position(|f| {
+                    f.as_object()
+                        .and_then(|f| f.get("id"))
+                        .and_then(JsonValue::as_str)
+                        == Some(id)
+                })
+                .map_or_else(
+                    || "/payload/objectType/extends".to_owned(),
+                    |i| format!("/payload/objectType/properties/{i}/type/currencySource"),
+                );
+            findings.push(finding(
+                crate::metric_interchange::codes::INVALID_CURRENCY,
+                format!(
+                    "'{}.{id}' requires one non-null currency source without a quantity unit",
+                    object.name.as_str()
+                ),
+                artifact,
+                &at,
+            ));
+        }
+    }
+    findings
 }
 
 pub(crate) fn check_entity_artifacts_using(
@@ -352,6 +426,12 @@ pub fn dedupe_findings(findings: impl IntoIterator<Item = Diagnostic>) -> Vec<Di
                 && diagnostic.message.starts_with("UI law:"))
                 || diagnostic.code.as_str() == "consistency.normative.conflict"
                 || diagnostic.code.as_str() == "labels.lint.missing_label"
+                || matches!(
+                    diagnostic.code.as_str(),
+                    crate::object_types::codes::MISSING_INTERFACE_PROPERTY
+                        | crate::object_types::codes::INTERFACE_PROPERTY_TYPE_MISMATCH
+                        | crate::object_types::codes::INTERFACE_PROPERTY_WIDENS_NULLABILITY
+                )
                 || STATE_FINDINGS.contains(&diagnostic.code.as_str())
                 || diagnostic.witness.is_some())
             .then(|| diagnostic.message.clone()),

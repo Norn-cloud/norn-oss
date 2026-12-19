@@ -13,7 +13,14 @@ export async function retain(
   const locator = JSON.stringify({ source, record, occurredOn, recordedAt, extractor })
   const receipt = await transport.submit("inbox.observe", {
     ids: { observation: plan.id },
-    input: { digest, locator },
+    input: {
+      observation_id: plan.id,
+      occurred_at: occurredOn,
+      observed_at: recordedAt,
+      source_system: source,
+      digest,
+      locator,
+    },
     idempotencyKey: sha("observe/" + plan.id),
   })
   if (!receipt.ok) throw Error("Observation refused")
@@ -21,7 +28,7 @@ export async function retain(
 }
 
 export function evidenceInput({ id, graph, selection }: ReturnType<ReturnType<typeof resolver>["select"]>) {
-  const input = { graph: JSON.stringify(graph), selection: JSON.stringify(selection) }
+  const input = { id, graph: JSON.stringify(graph), selection: JSON.stringify(selection) }
   for (const value of Object.values(input)) {
     if (Buffer.byteLength(value, "utf8") > 32768) throw Error("Split evidence into smaller anchored chunks")
   }

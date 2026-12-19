@@ -3,8 +3,8 @@ use norn_cell::compute::lineage::{keyed_lineage_handle, keyed_receipt_handle};
 use norn_cell::{MAIN_WORLD, engine::SqlEngine};
 use norn_ir::provenance::FactRef;
 use norn_kernel::action_commit::v2_exec::review::{Finding, accept_stored, propose_stored};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::actions::MAX_ACTION_BODY_BYTES;
 use crate::authz::{
@@ -25,6 +25,15 @@ struct Request {
     acceptance: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Reviewed {
+    ok: bool,
+    definitions_version: u64,
+    evidence: FactRef,
+    proposal: norn_kernel::action_commit::v2_exec::review::Proposal,
+}
+
 pub(in crate::actions::v2) fn http<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
@@ -33,12 +42,12 @@ pub(in crate::actions::v2) fn http<E: SqlEngine>(
     body: &str,
     now: u64,
     accept: bool,
-) -> (StatusCode, Value) {
+) -> (StatusCode, String) {
     match review(host, actor, access, action, body, now, accept) {
         Ok(value) => (StatusCode::OK, value),
-        Err(error) => (
+        Err(error) => super::wire::denied(
             StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            json!({"ok":false,"refusal":error}),
+            &error,
         ),
     }
 }
@@ -81,7 +90,7 @@ fn review<E: SqlEngine>(
     body: &str,
     now: u64,
     accept: bool,
-) -> Result<Value, Refusal> {
+) -> Result<String, Refusal> {
     let subject = super::verified_subject(host, actor)?;
     if body.len() > MAX_ACTION_BODY_BYTES {
         return Err(Refusal::invalid("review request too large"));
@@ -159,7 +168,7 @@ fn review<E: SqlEngine>(
         });
     let proposal = match result {
         Err(Finding::Unavailable | Finding::InvalidMapping) => return Err(not_found()),
-        Err(finding) => return Ok(json!({"ok":false, "finding":finding})),
+        Err(finding) => return Ok(json!({"ok":false, "finding":finding}).to_string()),
         Ok(proposal) => proposal,
     };
     let mut proposal = proposal;
@@ -175,6 +184,11 @@ fn review<E: SqlEngine>(
     };
     proposal.acceptance = digest.as_deref().map(handle);
     if let Some(expected) = request.acceptance {
+        let accepted = |hash: &str| {
+            let receipt = format!("sha256:{}", keyed_receipt_handle(key.as_slice(), hash));
+            json!({"ok":true,"receiptHash":receipt}).to_string()
+        };
+        let rejected = |finding: Finding| json!({"ok":false,"finding":finding}).to_string();
         if proposal.finding == Some(Finding::Replay) {
             if let Some((idempotency_key, original)) = proposal.replay_binding()
                 && handle(original) == expected
@@ -182,14 +196,12 @@ fn review<E: SqlEngine>(
                 let stored =
                     super::super::original_receipt(cell.owner(), action_id, idempotency_key)
                         .map_err(|_error| super::receipt_unavailable())?;
-                return Ok(
-                    json!({"ok":true,"receiptHash": format!("sha256:{}",keyed_receipt_handle(key.as_slice(), &stored.hash))}),
-                );
+                return Ok(accepted(&stored.hash));
             }
-            return Ok(json!({"ok":false,"finding":Finding::Replay}));
+            return Ok(rejected(Finding::Replay));
         }
         if proposal.acceptance.as_deref() != Some(expected.as_str()) {
-            return Ok(json!({"ok":false,"finding":Finding::StaleEvidence}));
+            return Ok(rejected(Finding::StaleEvidence));
         }
         let digest = digest.ok_or_else(not_found)?;
         cell.advance_to(call.turn.now);
@@ -213,21 +225,23 @@ fn review<E: SqlEngine>(
                     .receipt_at(receipt.seq.0)
                     .map_err(|_error| super::receipt_unavailable())?
                     .ok_or_else(super::receipt_unavailable)?;
-                Ok(
-                    json!({"ok":true,"receiptHash": format!("sha256:{}",keyed_receipt_handle(key.as_slice(), &stored.hash))}),
-                )
+                Ok(accepted(&stored.hash))
             }
             Ok(norn_kernel::ActionOutcome::Replayed { .. }) | Err(Finding::Replay) => {
-                Ok(json!({"ok":false,"finding":Finding::Replay}))
+                Ok(rejected(Finding::Replay))
             }
             Err(Finding::Unavailable | Finding::InvalidMapping) => Err(not_found()),
-            Err(_) => Ok(json!({"ok":false,"finding":Finding::StaleEvidence})),
+            Err(_) => Ok(rejected(Finding::StaleEvidence)),
         };
     }
     if !detail && let Some(Finding::Contradiction { code }) = &mut proposal.finding {
         *code = "action.precondition".into();
     }
-    Ok(
-        json!({"ok":true, "definitionsVersion":retained.version, "evidence":request.evidence, "proposal":proposal}),
-    )
+    serde_json::to_string(&Reviewed {
+        ok: true,
+        definitions_version: retained.version,
+        evidence: request.evidence,
+        proposal,
+    })
+    .map_err(Refusal::host)
 }

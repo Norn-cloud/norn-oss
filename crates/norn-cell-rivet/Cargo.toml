@@ -26,10 +26,11 @@ path = "src/bin/norn-cell-rivet.rs"
 test = false
 
 [dependencies]
-norn-api = { path = "../norn-api", features = ["http-server"] }
+norn-api = { path = "../norn-api", features = ["http-server", "datafusion"] }
 norn-canonical = { path = "../norn-canonical" }
 norn-cell = { path = "../norn-cell", default-features = false }
 rivetkit = { version = "=3.1.1", default-features = false, features = ["sqlite-local"] }
+sqlite-embedded = { version = "=3.1.1", default-features = false, features = ["transport"] }
 anyhow = "1.0.100"
 async-trait = "0.1.89"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "http2", "tokio"] }

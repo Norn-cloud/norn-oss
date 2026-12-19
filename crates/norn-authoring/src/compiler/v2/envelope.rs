@@ -10,7 +10,7 @@ use super::invariant::classify_invariant;
 use super::lifecycle;
 use super::model::{
     AccessDecl, ActionDecl, DomainDecl, InheritedSingleton, LedgerDecl, LexiconDecl, NoOverlapDecl,
-    ObjectDecl, RefusalDecl, SettingDecl,
+    ObjectDecl, PropertyDecl, RefusalDecl, SettingDecl,
 };
 use super::{DefinitionKind, Output, Payload};
 use crate::compiler::types::{EnvelopeMeta, EnvelopeOptions, build_envelope};
@@ -254,14 +254,7 @@ impl<'a> Module<'a> {
             .properties
             .iter()
             .filter(|(id, _)| !BTreeSet::contains(&object.inherited.properties, *id))
-            .map(|(id, property)| {
-                let mut value =
-                    property_value(id, &property.ty, ledgered.contains_key(id.as_str()));
-                if !property.markings.is_empty() {
-                    set(&mut value, "markings", json!(property.markings));
-                }
-                value
-            })
+            .map(|(id, property)| property_value(id, property, ledgered.contains_key(id.as_str())))
             .collect();
         let mut object_type = Map::new();
         object_type.insert("name".to_owned(), json!(object.name));
@@ -783,38 +776,37 @@ fn primary_type(action: &ActionDecl) -> Option<&str> {
         .map(|binding| binding.object_type.0.as_str())
 }
 
-fn property_value(id: &str, ty: &CoreType, ledgered: bool) -> Value {
+fn property_value(id: &str, property: &PropertyDecl, ledgered: bool) -> Value {
+    let ty = &property.ty;
     let (inner, nullable) = if let CoreType::Option { inner } = ty {
         (inner.as_ref(), true)
     } else {
         (ty, false)
     };
-    let additivity = || ledgered.then(|| json!({ "kind": "additive" }));
+    let decimal = |spec: &norn_ir::v2::ty::DecimalTy,
+                   unit: Option<&norn_ir::UnitRef>,
+                   constraints: &mut Map<String, Value>| {
+        constraints.insert("min".to_owned(), json!(spec.lo));
+        constraints.insert("max".to_owned(), json!(spec.hi));
+        let mut out = json!({ "kind": "decimal", "scale": spec.scale });
+        if let Some(unit) = unit {
+            set(&mut out, "unit", json!(unit));
+        }
+        if let Some(rounding) = &spec.rounding {
+            set(&mut out, "rounding", json!(rounding));
+        }
+        out
+    };
     let mut constraints = Map::new();
-    let property_type = match inner {
+    let mut property_type = match inner {
         CoreType::Bool => json!({ "kind": "boolean" }),
         CoreType::Int(range) => {
             constraints.insert("min".to_owned(), json!(range.lo.to_string()));
             constraints.insert("max".to_owned(), json!(range.hi.to_string()));
-            let mut out = json!({ "kind": "integer" });
-            if let Some(additive) = additivity() {
-                set(&mut out, "additivity", additive);
-            }
-            out
+            json!({ "kind": "integer" })
         }
-        CoreType::Decimal(spec) => {
-            constraints.insert("min".to_owned(), json!(spec.lo));
-            constraints.insert("max".to_owned(), json!(spec.hi));
-            let mut out = json!({ "kind": "decimal", "scale": spec.scale });
-            if let Some(rounding) = &spec.rounding {
-                set(&mut out, "rounding", json!(rounding));
-            }
-            if let Some(additive) = additivity() {
-                set(&mut out, "additivity", additive);
-            }
-            out
-        }
-        CoreType::Quantity(spec) => json!({ "kind": "decimal", "scale": spec.amount.scale }),
+        CoreType::Decimal(spec) => decimal(spec, None, &mut constraints),
+        CoreType::Quantity(spec) => decimal(&spec.amount, Some(&spec.unit), &mut constraints),
         CoreType::Enum { values } => {
             let values: Vec<Value> = values
                 .iter()
@@ -825,7 +817,14 @@ fn property_value(id: &str, ty: &CoreType, ledgered: bool) -> Value {
         CoreType::Instant => json!({ "kind": "timestamp", "timezone": "utc" }),
         CoreType::Date => json!({ "kind": "date" }),
         CoreType::Duration => json!({ "kind": "duration" }),
-        CoreType::Currency | CoreType::Text { .. } => json!({ "kind": "text" }),
+        CoreType::Currency => {
+            let values: Vec<_> = norn_ir::ISO_4217
+                .iter()
+                .map(|value| json!({"value": value}))
+                .collect();
+            json!({ "kind": "enum", "values": values })
+        }
+        CoreType::Text { .. } => json!({ "kind": "text" }),
         CoreType::List { .. }
         | CoreType::Record { .. }
         | CoreType::JsonExt
@@ -834,7 +833,33 @@ fn property_value(id: &str, ty: &CoreType, ledgered: bool) -> Value {
     if nullable {
         constraints.insert("nullable".to_owned(), Value::Bool(true));
     }
+    if let Some(name) = &property.contract.named {
+        property_type = json!({ "kind": "ref", "name": name });
+    }
+    if let Some(source) = &property.contract.currency_source {
+        set(
+            &mut property_type,
+            "currencySource",
+            json!({ "links": source.links, "property": source.property }),
+        );
+    }
+    if !property.contract.additivity.is_undeclared() {
+        set(
+            &mut property_type,
+            "additivity",
+            json!(property.contract.additivity),
+        );
+    } else if ledgered {
+        set(
+            &mut property_type,
+            "additivity",
+            json!({ "kind": "additive" }),
+        );
+    }
     let mut out = json!({ "id": id, "type": property_type });
+    if !property.markings.is_empty() {
+        set(&mut out, "markings", json!(property.markings));
+    }
     if !constraints.is_empty() {
         set(&mut out, "constraints", Value::Object(constraints));
     }

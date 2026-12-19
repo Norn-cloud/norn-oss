@@ -109,7 +109,6 @@ export function concepts(artifacts: unknown[], locale = "en") {
       fields.set(id, { term: label(name, id), options })
     }
     const term = label(name)
-    term.words.push(name)
     const concept = { name, term, parent: parent?.name ?? "", fields, restricted }
     all.set(name, concept)
     return concept

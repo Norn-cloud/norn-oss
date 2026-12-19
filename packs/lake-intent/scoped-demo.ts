@@ -25,7 +25,7 @@ await cell(async (request, transport, { baseUrl, bearer }) => {
       (
         await transport.submit("inbox.register", {
           ids: { target: id },
-          input: { title: label },
+          input: { id, title: label },
           idempotencyKey: "register-" + id,
         })
       ).ok,

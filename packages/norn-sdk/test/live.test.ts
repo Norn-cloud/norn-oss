@@ -2,7 +2,7 @@ import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { Arbitrary, Effect, between, checkProperty, literals, matching, oneOf } from "../../../tools/norn-ts/test/property.ts"
 import { createHttpTransport, createNornClient, objectDecoder, objectIdOf } from "../../../tools/norn-ts/src/client/index.ts"
-import { LiveClient, type LiveClientRefusal, type LiveRefusal, type SocketLike } from "@norn/sdk/live"
+import { LiveClient, type LiveClientRefusal, type LiveRefusal, type SocketLike } from "@norn/sdk/legacy/live"
 
 type Listener = (event: { code?: number; data?: unknown }) => void
 

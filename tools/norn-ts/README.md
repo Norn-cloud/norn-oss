@@ -15,13 +15,88 @@ bun src/cli.ts codegen --ts <artifacts.json|artifact-dir> [--base <artifacts.jso
 ```
 
 The generated declaration contains deterministic `ActionMap`, `ObjectMap` and
-`DefinitionsDigest` types for `@norn/sdk`. Use `--base` (for example,
-`registry/core/artifacts`) for shared value types and supertypes; `--check` fails
-when output differs. For typed authoring modules, prefer native `norn compile
---client-out`.
+`DefinitionsDigest` types for the earlier `@norn/sdk/legacy` client. Use
+`--base` for shared value types and supertypes. Use `--check` to detect
+changes. For current typed modules, generate callers with
+`norn compile . --client-out generated/norn.ts` and use the V2 transport in
+`@norn/authoring/client`.
+
+## Try a signed local workflow
+
+Run `bun examples/signed-project.ts` with the matching `norn` CLI and
+foundation installed. The [example](examples/signed-project.ts) uses
+`withSignedCell` from `@norn/authoring/testing` to start a disposable
+loopback cell, exercise the purchase request scenario and reopen the same
+data without passing the source. It checks actor refusals, readback,
+workspace isolation, identical retries and a changed amount.
+
+The helper needs Bun and a local CLI. It generates an ephemeral test issuer
+and user tokens for this instance only. Get a fresh transport after
+`cell.restart()`. The issuer, host and temporary directory close when the
+callback finishes or fails. Keep this helper out of deployed clients and
+test production access separately with the actual signed-in identity.
 
 Authoring references: the [v2 guide](../../crates/norn-authoring/README.md) and
 the [agent handbook](../../docs/authoring/agent-handbook.md).
+
+Generated clients check currency inputs and projected values against the
+published `iso4217.currency_code` definition. After updating the registry,
+run `bun tools/norn-ts/test/registry-currencies.ts` from the repository root
+to refresh the SDK's copy.
+
+## Read a generated row
+
+Regenerate clients with `norn compile --client-out` after updating the CLI.
+An object's `decoder` checks the stored properties returned by a read.
+When the object declares relationships, its `links` member describes the
+target types and cardinalities. It contains no instance IDs. Actions still
+require the declared object IDs.
+
+The HTTP client reads decimal and quantity fields as exact strings using
+the original JSON number tokens. Custom transports that parse JSON before
+the SDK sees it must provide these values as decimal strings. The decoder
+refuses a JavaScript number once the original digits are unavailable.
+
+Action outputs and review proposals have no generated row decoder. The
+HTTP client returns numeric tokens as text when they would change on a
+JavaScript round trip or lie outside the safe integer range. Other numbers
+retain their numeric type. A custom fetch implementation should expose
+`response.text()` or return exact decimal strings in `response.json()`.
+If a successful response has already lost its digits, retry the same intent
+and idempotency key with a transport that preserves the response text.
+
+## Mix expressions with operators
+
+Within a compiled action, `E.dec("0.00")` can appear beside a decimal property
+in a conditional, comparison or fold. Expressions keep their original types,
+including optionality. Use `E.orElse` to supply a value when an input can be null.
+The compiler extracts the expression tree without evaluating the callback in JavaScript.
+
+A match can inspect a computed quantity such as `Norn.match([a - b], arms)`.
+The `collect` policy returns a list. A comparison or conditional can feed
+`Norn.declassify(a > b, "pricing.amount", "comparison")`. The native checker
+still requires an authorized release of that marking. Use `E.sub(a, b)` when
+the TypeScript result itself must retain a decimal brand.
+
+Use the declaration directly when available, for example
+`pins: { invoice: Invoice }`. For a forward reference such as
+`pins: { invoice: "rows.Invoice" }`, include this type-only association in
+a project `.d.ts` file alongside the sources.
+
+```ts
+import type { Invoice } from "./rows"
+
+declare module "@norn/authoring/v2" {
+  interface ObjectBindings {
+    readonly "rows.Invoice": typeof Invoice
+  }
+}
+```
+
+The qualified name must match the declared object. The SDK can then check
+field names, writes, owned row inputs and inherited fields for a qualified
+`extends` name. The declaration has no runtime
+effect. The native compiler still resolves the actual object in the pack.
 
 ## Exports
 

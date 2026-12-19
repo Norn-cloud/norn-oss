@@ -104,8 +104,8 @@ test("a packed preview keeps its generated limits and refuses a different policy
       copyFileSync(join(dir,file),join(bundle,file))
     }
     expect(admission(bundle).limits.graph).toBe(1)
-    const file = join(uiPack(bundle),"exact/shell.norn.ts")
-    const changed = readFileSync(file,"utf8").replace("1.0.0","1.0.1")
+    const file = join(uiPack(bundle),"exact/preset.norn.ts")
+    const changed = readFileSync(file,"utf8").replace("2.0.0","2.0.1")
     writeFileSync(file,changed)
     expect(() => admission(bundle)).toThrow("Preview pack changed")
   } finally { rmSync(bundle,{recursive:true,force:true}) }

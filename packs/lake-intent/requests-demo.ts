@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { cell } from "./cell.ts"
 import { submitRequest } from "./requests.ts"
 
-await cell(async (_request, reviewer, { requester: transport }) => {
+await cell(async (request, reviewer, { requester: transport, restart }) => {
   const args = {
     kind: "leave",
     observation: "request-demo-1",
@@ -20,7 +20,7 @@ await cell(async (_request, reviewer, { requester: transport }) => {
   assert.equal(wrongActor.refusal.code, "action.permission_denied")
   const wrongAction = await transport.submit("inbox.register", {
     ids: { target: "test-transfer" },
-    input: { title: "Synthetic transfer" },
+    input: { id: "test-transfer", title: "Synthetic transfer" },
     idempotencyKey: "requester-wrong-role",
   })
   assert.equal(wrongAction.ok, false)
@@ -49,5 +49,23 @@ await cell(async (_request, reviewer, { requester: transport }) => {
     idempotencyKey: "reject-misrouted",
   })
   assert.equal(forged.ok, false)
-  console.log("Signed create-only request submission, retry receipt and checked readback passed.")
+  assert.match(first.receipt, /^sha256:[0-9a-f]{64}$/)
+  const restored = await restart()
+  assert.deepEqual(await restored.requester.load("requests.Request", args.observation), stored)
+  assert.deepEqual(await submitRequest(restored.requester, args), first)
+  await assert.rejects(submitRequest(restored.reviewer, args), /Request refused/)
+  for (const role of ["observer", "reviewer"]) {
+    const denied = await request("/v1/objects/requests.Request/" + args.observation, undefined, role)
+    assert.equal(denied.code, "authz.denied")
+    assert(!("values" in denied))
+  }
+  const conflict = await restored.requester.submit("requests.submit", {
+    ids: { request: args.observation },
+    input: { ...args, priority: "urgent" },
+    idempotencyKey: "request-" + args.observation,
+  })
+  assert.equal(conflict.ok, false)
+  assert.equal(conflict.refusal.code, "action.idempotency_conflict")
+  assert.deepEqual(await restored.requester.load("requests.Request", args.observation), stored)
+  console.log("Signed request, role refusals, readback and replay across restart passed.", first.receipt)
 })
