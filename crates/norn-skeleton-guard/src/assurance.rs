@@ -14,6 +14,7 @@ use crate::{Violation, proofs, route_authz, workspace};
 mod contracts;
 mod effects;
 mod mediation;
+mod policy;
 mod surfaces;
 
 #[cfg(test)]
@@ -38,6 +39,8 @@ const CORE_LAWS: &[&str] = &[
 
 #[derive(Serialize)]
 struct Review {
+    policy: policy::Policy,
+    requirements_sha256: BTreeMap<&'static str, String>,
     contracts: Contracts,
     surfaces: Inventory,
     units: BTreeMap<String, proofs::Scope>,
@@ -45,6 +48,7 @@ struct Review {
 }
 
 fn review(root: &Path, graph: &ModuleGraph<'_>, base: Option<&str>) -> Result<Review, String> {
+    let policy = policy::Policy::load(root)?;
     let contracts = Contracts::parse(&read(&root.join(CONTRACTS))?)?;
     let units = proofs::scopes(root)?;
     contracts.validate(root, &units)?;
@@ -53,9 +57,12 @@ fn review(root: &Path, graph: &ModuleGraph<'_>, base: Option<&str>) -> Result<Re
     let surfaces = Inventory::scan(root, graph, &mut findings)?;
     surfaces.reconcile(&contracts, &mut findings);
     if let Some(base) = base {
-        contracts.compare(root, base, graph, &surfaces, &mut findings)?;
+        let commit = contracts.compare(root, base, graph, &surfaces, &mut findings)?;
+        policy.compare(root, &commit, &mut findings)?;
     }
     Ok(Review {
+        policy,
+        requirements_sha256: policy::inputs(root)?,
         contracts,
         surfaces,
         units,
@@ -76,7 +83,7 @@ fn hash(bytes: impl AsRef<[u8]>) -> String {
 }
 
 #[derive(PartialEq, Eq, Serialize)]
-struct Binding {
+pub struct Binding {
     revision: String,
     tree: String,
     dirty_paths: usize,
@@ -84,7 +91,7 @@ struct Binding {
     rust: &'static str,
 }
 
-fn binding(root: &Path) -> Result<Binding, String> {
+pub fn binding(root: &Path) -> Result<Binding, String> {
     let revision = git(root, &["rev-parse", "--verify", "HEAD"])?
         .trim()
         .to_owned();
@@ -131,6 +138,7 @@ struct Journey<'a> {
     profile: &'a str,
     observer: &'a str,
     layers: &'a BTreeSet<String>,
+    open_layers: BTreeSet<&'a str>,
     status: &'static str,
 }
 
@@ -226,13 +234,28 @@ fn report<'a>(
         for entry in &f.entries {
             for profile in &f.profiles {
                 for observer in contracts.observers.keys() {
+                    let open_layers = closure
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|layer| {
+                            contracts
+                                .layers
+                                .get(*layer)
+                                .is_none_or(|l| !l.gap.is_empty())
+                        })
+                        .collect::<BTreeSet<_>>();
                     journeys.push(Journey {
                         feature,
                         entry,
                         profile,
                         observer,
                         layers: closure,
-                        status: "unknown",
+                        status: if open_layers.is_empty() {
+                            "awaiting-composition"
+                        } else {
+                            "unknown"
+                        },
+                        open_layers,
                     });
                 }
             }
@@ -286,6 +309,11 @@ impl Report<'_> {
         )?;
         writeln!(
             out,
+            "Proof minimum {}. Review the five promises in verification/engine/PROMISES.md",
+            self.review.policy.minimum
+        )?;
+        writeln!(
+            out,
             "Structural inventory: {} entries, {} client operations, {} feature contracts",
             self.review.surfaces.entries.len(),
             self.review.surfaces.client.len(),
@@ -297,6 +325,9 @@ impl Report<'_> {
             self.journeys.len(),
             self.unresolved.len()
         )?;
+        for (layer, requirement) in &self.review.contracts.layers {
+            writeln!(out, "Open at {layer} — {}", requirement.gap)?;
+        }
         for finding in &self.review.findings {
             writeln!(out, "{finding}")?;
         }

@@ -181,6 +181,8 @@ fn exact_proof_scope_never_promotes_a_model_or_trace_to_a_journey() -> Result<()
     assert_eq!(evidence(removed, &scope, Some(&run)).kind, "cached-verdict");
     units.insert(removed.into(), scope);
     let review = super::Review {
+        policy: super::policy::Policy::load(&root)?,
+        requirements_sha256: super::policy::inputs(&root)?,
         contracts,
         surfaces: Inventory::default(),
         units,
@@ -196,6 +198,12 @@ fn exact_proof_scope_never_promotes_a_model_or_trace_to_a_journey() -> Result<()
     let graph = ModuleGraph::new(&summaries);
     let assessment = report(&review, &layers, &graph, super::binding(&root)?, Some(&run))?;
     assert!(!assessment.journeys.is_empty());
+    assert!(
+        assessment
+            .journeys
+            .iter()
+            .all(|j| j.open_layers.contains("source") && j.status == "unknown")
+    );
     assert!(!assessment.release_ready);
     Ok(())
 }

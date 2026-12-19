@@ -1,0 +1,168 @@
+import itertools
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tomllib
+
+from controls import CONTROLS, POLICY, ROOT, mutate, sha
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def read(path):
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(pairs) == len(obj), f"{path}: duplicate field")
+        return obj
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def digest(path):
+    return sha(path.read_bytes())
+
+
+def check_binding(engine, revision):
+    binding = engine["binding"]
+    def git(ref):
+        return subprocess.check_output(["git", "rev-parse", ref], cwd=ROOT, text=True).strip()
+    require(engine["format"] == "norn/engine-assurance@1" and engine["structural_ok"] is True
+            and not engine["review"]["findings"], "inventory failed or changed format")
+    require(binding["revision"] == revision == git("HEAD") and binding["tree"] == git("HEAD^{tree}"),
+            "source revision or tree changed")
+    require(binding["dirty_paths"] == 0 and not subprocess.check_output(
+        ["git", "status", "--porcelain", "--untracked-files=normal"], cwd=ROOT), "dirty source tree")
+    for path, expected in engine["review"]["requirements_sha256"].items():
+        require(digest(ROOT / path) == expected, f"requirements changed at {path}")
+    require(engine["release_ready"] is False, "local evidence cannot establish whole-engine correspondence")
+
+
+def check_journeys(engine):
+    contracts = tomllib.loads((ROOT / "verification/engine/contracts.toml").read_text())
+    layers = contracts["layers"]
+    expected = {}
+    for feature, spec in contracts["features"].items():
+        pending = [*spec["layers"], "evolution"]
+        closure = set()
+        while pending:
+            layer = pending.pop()
+            if layer not in closure:
+                closure.add(layer)
+                pending.extend(layers[layer]["requires"])
+        for dimensions in itertools.product(spec["entries"], spec["profiles"], contracts["observers"]):
+            expected[feature, *dimensions] = closure
+    require(expected and len(expected) == len(engine["journeys"]), "missing or duplicate journey")
+    for row in engine["journeys"]:
+        key = tuple(row[name] for name in ("feature", "entry", "profile", "observer"))
+        required = expected.pop(key, None)
+        require(required and set(row["layers"]) == required == set(row["open_layers"])
+                and row["status"] == "unknown", f"unbound layer or claim at {key}")
+    require(not expected, "missing observer")
+    return layers
+
+
+def check_units(binding, scopes, reports):
+    results = {}
+    for backend, replay in reports.items():
+        require(replay["binding"] == binding and replay["ok"] is True, f"stale or failed {backend}")
+        require(bool(replay["units"]), f"empty {backend} replay")
+        for unit in replay["units"]:
+            name = unit["id"]
+            require(name in scopes and name not in results and unit["failure"] is None
+                    and unit["outcome"] in {"proved", "cached"} and re.fullmatch("[0-9a-f]{64}", unit["key"]),
+                    f"missing, repeated or failed proof unit {name}")
+            kind = scopes[name]["kind"]
+            require((backend == "verus") == (kind == "implementation-contract"), f"wrong prover for {name}")
+            evidence = "cached-verdict" if unit["outcome"] == "cached" else (
+                "sampled" if kind == "trace-or-script" else "checked-proof")
+            results[name] = {"scope": kind, "evidence": evidence, "key": unit["key"]}
+    require(results.keys() == scopes.keys(), "partial replay")
+    return results
+
+
+def check_lean(lean, policy):
+    require(lean["status"] == "passed" and lean["implementation_correspondence"] == "unknown"
+            and not lean["proof_holes"] and not lean["unexpected_axioms"]
+            and not lean["missing_declarations"] and not lean["custom_axiom_declarations"], "unsafe model replay")
+    require(lean["required_laws"].keys() == policy["laws"].keys()
+            and lean["policy_sha256"] == digest(POLICY), "different goals")
+    for name in ("Semantics", "Interfaces", "Domains", "Specification", "Rules", "Assurance", "Composition", "Audit"):
+        file = name + ".lean"
+        require(lean["source_sha256"].get(file) == digest(ROOT / "verification/assurance" / file),
+                f"{file} changed after replay")
+    require(lean["artifact_set_file_sha256"] == digest(ROOT / "crates/norn-checker/tests/fixtures/v2/treasury.json"),
+            "stale graph proof")
+    for law, definition in policy["laws"].items():
+        checked = lean["required_laws"][law]
+        target = "Norn.Assurance." + definition["theorem"]
+        require(checked["theorem"] == definition["theorem"] and checked["rejected_substitution"] is True
+                and target in lean["checked_declarations"] and target in lean["dependencies"], f"unbound theorem for {law}")
+    require("Norn.Assurance.compose_engine" in lean["checked_declarations"], "missing composition")
+
+
+def check_controls(controls, units):
+    require(controls["policy_sha256"] == digest(POLICY), "stale negative controls")
+    require(set(controls["controls"]) == {item[0] for item in CONTROLS}, "missing negative control")
+    for name, law, module, function, before, after in CONTROLS:
+        source = (ROOT / module).read_bytes()
+        mutant, _ = mutate(source.decode(), function, before, after)
+        require(module in units and sha(source) == controls["modules"][module], f"{name}: wrong implementation")
+        require(controls["controls"][name] == {
+            "law": law, "module": module, "function": function, "mutant_sha256": sha(mutant.encode()),
+            "failure": "postcondition",
+        }, f"{name}: wrong failure or contract")
+
+
+def reject(change, reason):
+    try:
+        change()
+    except ValueError:
+        return
+    raise ValueError("evidence control survived: " + reason)
+
+
+def combine(folder, revision, expected):
+    names = ("engine", "lean", "verus", "spock", "controls")
+    files = {name: folder / (name + ".json") for name in names}
+    digests = {name: digest(file) for name, file in files.items()}
+    for name, pinned in expected.items():
+        require(digests[name] == pinned, f"wrong job output for {name}")
+    engine, lean, verus, spock, controls = [read(files[name]) for name in names]
+    check_binding(engine, revision)
+    policy = read(POLICY)
+    require(policy == engine["review"]["policy"], "policy differs across tools")
+    layers = check_journeys(engine)
+    scopes = engine["review"]["units"]
+    replay = {"verus": verus, "spock": spock}
+    units = check_units(engine["binding"], scopes, replay)
+    check_lean(lean, policy)
+    check_controls(controls, units)
+    reject(lambda: check_units({**engine["binding"], "tree": "stale"}, scopes, replay), "stale source")
+    reject(lambda: check_units(engine["binding"], scopes, {"verus": verus}), "missing backend")
+    reject(lambda: check_journeys({**engine, "journeys": engine["journeys"][1:]}), "missing observer")
+    reject(lambda: check_lean({**lean, "checked_declarations": ["unrelated"]}, policy), "irrelevant theorem")
+    reject(lambda: check_binding({**engine, "release_ready": True}, revision), "unearned release claim")
+    claims = {law: {
+        "domain": definition["domain"],
+        "conditional_model": "checked-proof",
+        "theorem": definition["theorem"],
+        "implementation": "unknown",
+        "rejected_mutations": [k for k, v in controls["controls"].items() if v["law"] == law],
+        "requires": definition["requires"],
+    } for law, definition in policy["laws"].items()}
+    return {
+        "format": "norn/assurance-replay@1", "binding": engine["binding"], "inputs_sha256": digests,
+        "proof_minimum": policy["minimum"], "claims": claims, "units": units,
+        "journeys": len(engine["journeys"]), "open_boundaries": {k: v["gap"] for k, v in layers.items()},
+        "release_ready": engine["release_ready"], "outstanding": engine["unresolved"],
+    }
+
+
+if __name__ == "__main__":
+    folder, revision, verus, spock, controls = sys.argv[1:]
+    report = combine(Path(folder), revision, {"verus": verus, "spock": spock, "controls": controls})
+    print(json.dumps(report, indent=2, sort_keys=True))

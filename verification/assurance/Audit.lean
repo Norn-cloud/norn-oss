@@ -1,12 +1,13 @@
 import Composition
+import Domains
 
 open Norn.Assurance
 
-example (m : Engine) : Rules m → m.AdmissionSoundness := admission_soundness
-example (m : Engine) : Rules m → m.ExecutionRefinement := execution_refinement
-example (m : Engine) : Rules m → m.ObserverNoninterference := observer_noninterference
-example (m : Engine) : Rules m → m.FeatureCompleteness := feature_completeness
-example (m : Engine) : Rules m → m.AcceptedProgress := accepted_progress
+example (m : Engine) : AdmissionSoundnessRules m → m.AdmissionSoundness := admission_soundness
+example (m : Engine) : ExecutionRefinementRules m → m.ExecutionRefinement := execution_refinement
+example (m : Engine) : ObserverNoninterferenceRules m → m.ObserverNoninterference := observer_noninterference
+example (m : Engine) : FeatureCompletenessRules m → m.FeatureCompleteness := feature_completeness
+example (m : Engine) : AcceptedProgressRules m → m.AcceptedProgress := accepted_progress
 example (m : Engine) : Rules m → m.Guarantees := compose_engine
 
 
@@ -81,6 +82,10 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.Controls.hidden_row_cannot_change_count_or_order
 #print axioms Norn.Assurance.Controls.missing_index_filter_is_detected
 #print axioms Norn.Assurance.Controls.retained_subscription_after_revocation_is_detected
+#print axioms Norn.Assurance.domain_history
+#print axioms Norn.Assurance.connect_domains
+#print axioms Norn.Assurance.replace_private_implementation
+#print axioms Norn.Assurance.reachable_after_inputs
 #print axioms Norn.Assurance.reachable_next
 #print axioms Norn.Assurance.admission_soundness
 #print axioms Norn.Assurance.refinement_preserves_final_state

@@ -1,4 +1,4 @@
-import Assurance
+import Semantics
 
 namespace Norn.Assurance
 
@@ -24,7 +24,10 @@ structure Engine where
   observe : Observer → Output → Visible
   publicState : Program → Observer → State → List Visible
   publicInput : Program → Observer → Input → List Visible
+  protectedObserver : Program → Observer → Prop
+  secretState : Program → Observer → State → List Visible
   releases : Program → Observer → State → Input → List Visible
+  permitted : Program → Observer → State → Input → Visible → Prop
   promised : Program → Feature → Prop
   eligible : Program → Feature → State → Prop
   client : Program → Feature → State → Input → Prop
@@ -69,8 +72,18 @@ def aligned (m : Engine) (p : m.Program) (o : m.Observer) (x y : m.State) : List
     m.releases p o x i = m.releases p o y j ∧
     m.aligned p o (m.execute p x i).1 (m.execute p y j).1 rest
 
+def PrivateVariation (p : m.Program) (o : m.Observer) (x y : m.State) (i j : m.Input) : Prop :=
+  m.secretState p o x ≠ m.secretState p o y ∧
+  m.publicState p o x = m.publicState p o y ∧
+  m.publicInput p o i = m.publicInput p o j ∧
+  m.releases p o x i = m.releases p o y j
+
 def ObserverNoninterference : Prop :=
-  Nonempty m.Observer ∧
+  (∃ p o, m.admitted p ∧ m.protectedObserver p o) ∧
+  (∀ p, m.admitted p → ∀ o, m.protectedObserver p o →
+    ∃ x y i j, m.reachable p x ∧ m.reachable p y ∧ m.PrivateVariation p o x y i j) ∧
+  (∀ p, m.admitted p → ∀ o x, m.reachable p x → ∀ i value,
+    value ∈ m.releases p o x i → m.permitted p o x i value) ∧
   ∀ p, m.admitted p → ∀ o x y, m.reachable p x → m.reachable p y →
     m.publicState p o x = m.publicState p o y →
     ∀ pairs, m.aligned p o x y pairs →

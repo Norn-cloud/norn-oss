@@ -47,6 +47,19 @@ pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
         ("spock", [spock.as_str(), SPOCK_DIGEST, "prove --spock"]),
     ];
     let mut findings = Vec::new();
+    for (job, command) in [
+        ("assurance", "verification/engine/report.py"),
+        ("verus", "verification/engine/controls.py"),
+        ("verus", "prove --verus --bind --json"),
+        ("spock", "prove --spock --bind --json"),
+    ] {
+        if !job_section(&text, job).contains(command) {
+            findings.push(violation(
+                GUARD,
+                format!("{WORKFLOW}: missing {command} in {job}"),
+            ));
+        }
+    }
     for (job, needles) in required {
         let section = job_section(&text, job);
         for needle in needles {

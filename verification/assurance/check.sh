@@ -25,7 +25,7 @@ cd "$assurance_dir"
 export LEAN_PATH="$tmp_dir"
 python3 inputs.py "$tmp_dir"
 (cd "$tmp_dir" && lean -o Inputs.olean Inputs.lean) >&2
-for module in Assurance Specification Rules Composition; do
+for module in Semantics Interfaces Domains Assurance Specification Rules Composition; do
   if ! lean -o "$tmp_dir/$module.olean" "$assurance_dir/$module.lean" >>"$build_output" 2>&1; then
     cat "$build_output" >&2
     python3 -c 'import json; print(json.dumps({"status":"failed","reason":"assurance-build"}))'
@@ -47,7 +47,7 @@ import subprocess
 import sys
 
 expected_version, source_path, build_path, audit_path = sys.argv[1:]
-files = [pathlib.Path(name + ".lean") for name in ("Assurance", "Specification", "Rules", "Composition")]
+files = [pathlib.Path(name + ".lean") for name in ("Semantics", "Interfaces", "Domains", "Assurance", "Specification", "Rules", "Composition")]
 source = "\n".join(f.read_text() for f in files)
 policy_path = pathlib.Path("../../crates/norn-checker/src/proof_policy.json")
 policy = json.loads(policy_path.read_bytes())
@@ -65,7 +65,8 @@ build = pathlib.Path(build_path).read_text()
 audit = pathlib.Path(audit_path).read_text()
 expected = pathlib.Path("Audit.lean").read_text()
 for theorem, goal in [*targets.values(), ("compose_engine", "Guarantees")]:
-    line = f"example (m : Engine) : Rules m → m.{goal} := {theorem}"
+    rules = "Rules" if goal == "Guarantees" else goal + "Rules"
+    line = f"example (m : Engine) : {rules} m → m.{goal} := {theorem}"
     if expected.splitlines().count(line) != 1:
         raise SystemExit("missing independent type check for " + theorem)
 source += "\n" + expected
@@ -74,7 +75,7 @@ substitutions = ["import Composition", "open Norn.Assurance"]
 goals = list(targets.values())
 for i, (_, goal) in enumerate(goals):
     other = goals[(i + 1) % len(goals)][0]
-    substitutions.append(f"example (m : Engine) : Rules m → m.{goal} := {other}")
+    substitutions.append(f"example (m : Engine) : {goal}Rules m → m.{goal} := {other}")
 swapped.write_text("\n".join(substitutions) + "\n")
 negative = subprocess.run(["lean", str(swapped)], capture_output=True, text=True, timeout=60)
 failure = negative.stdout + negative.stderr

@@ -1,4 +1,5 @@
 import Rules
+import Assurance
 
 namespace Norn.Assurance
 
@@ -8,9 +9,8 @@ theorem reachable_next {p : m.Program} {x : m.State} (live : m.reachable p x) (i
     m.reachable p (m.execute p x i).1 :=
   Reachable.next live ⟨i, rfl⟩
 
-theorem admission_soundness (r : Rules m) : m.AdmissionSoundness := by
-  obtain ⟨exampleProgram, _, admitted, _⟩ := r.exampleFeature
-  refine ⟨⟨exampleProgram, admitted⟩, ?_⟩
+theorem admission_soundness (r : AdmissionSoundnessRules m) : m.AdmissionSoundness := by
+  refine ⟨r.exampleProgram, ?_⟩
   intro p accepted
   obtain ⟨formed, start⟩ := r.check p accepted
   refine ⟨formed, start, ?_⟩
@@ -29,7 +29,7 @@ theorem refinement_preserves_final_state
   | nil => exact related
   | cons i rest ih => exact ih (simulation x y related i).2
 
-theorem execution_refinement (r : Rules m) : m.ExecutionRefinement := by
+theorem execution_refinement (r : ExecutionRefinementRules m) : m.ExecutionRefinement := by
   intro p admitted x live
   have sim := r.simulate p admitted
   have linked : ∃ a, m.represents p x a ∧ (m.initial p x → m.specInitial p a) := by
@@ -50,8 +50,19 @@ theorem execution_refinement (r : Rules m) : m.ExecutionRefinement := by
     ⟨refinement_preserves_history sim inputs related,
      refinement_preserves_final_state sim inputs related⟩⟩
 
-theorem observer_noninterference (r : Rules m) : m.ObserverNoninterference := by
-  refine ⟨⟨r.observer⟩, ?_⟩
+theorem reachable_after_inputs {p : m.Program} {x : m.State} (live : m.reachable p x)
+    (inputs : List m.Input) : m.reachable p (Engine.afterInputs (m.execute p) x inputs) := by
+  induction inputs generalizing x with
+  | nil => exact live
+  | cons i rest ih => exact ih (reachable_next live i)
+
+theorem observer_noninterference (r : ObserverNoninterferenceRules m) : m.ObserverNoninterference := by
+  refine ⟨r.protectedCase, ?_, r.authorize, ?_⟩
+  · intro p admitted o protectedCase
+    obtain ⟨x, y, left, right, i, j, initialX, initialY, contrast⟩ :=
+      r.contrast p admitted o protectedCase
+    exact ⟨_, _, i, j, reachable_after_inputs (m := m) (p := p) (.start initialX) left,
+      reachable_after_inputs (m := m) (p := p) (.start initialY) right, contrast⟩
   intro p admitted o x y left right low pairs
   induction pairs generalizing x y with
   | nil => intro _; rfl
@@ -59,10 +70,10 @@ theorem observer_noninterference (r : Rules m) : m.ObserverNoninterference := by
     obtain ⟨i, j⟩ := pair
     rintro ⟨publicInputs, releases, tail⟩
     obtain ⟨output, next⟩ := r.unwind p admitted o x y left right low i j publicInputs releases
-    have remaining := ih (reachable_next left i) (reachable_next right j) next tail
+    have remaining := ih _ _ (reachable_next left i) (reachable_next right j) next tail
     simp only [List.map, history, output, remaining]
 
-theorem feature_completeness (r : Rules m) : m.FeatureCompleteness := by
+theorem feature_completeness (r : FeatureCompletenessRules m) : m.FeatureCompleteness := by
   refine ⟨r.exampleFeature, ?_⟩
   intro p admitted f promised
   refine ⟨r.seed p admitted f promised, ?_⟩
@@ -107,7 +118,7 @@ theorem fair_descent (accepted enabled fired finished : Nat → Prop) (work : Na
   obtain ⟨last, after, done⟩ := smaller _ less _ rfl next.1
   exact never ⟨last, Nat.le_trans (Nat.le.step lower) after, done⟩
 
-theorem accepted_progress (r : Rules m) : m.AcceptedProgress := by
+theorem accepted_progress (r : AcceptedProgressRules m) : m.AcceptedProgress := by
   intro p admitted x live
   refine ⟨?_, ⟨r.schedule p x, r.schedulerFair p admitted x live⟩, ?_⟩
   · intro i
@@ -133,7 +144,7 @@ theorem accepted_progress (r : Rules m) : m.AcceptedProgress := by
       (fun n pending unfinished => r.service p admitted w _ (reaches n) pending unfinished (events n))
 
 theorem compose_engine (r : Rules m) : m.Guarantees :=
-  ⟨admission_soundness r, execution_refinement r, observer_noninterference r,
-   feature_completeness r, accepted_progress r⟩
+  ⟨admission_soundness r.admission, execution_refinement r.execution,
+   observer_noninterference r.privacy, feature_completeness r.features, accepted_progress r.progress⟩
 
 end Norn.Assurance

@@ -20,7 +20,7 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   check [PATHS...]       Full CI-confidence check (default): guards + rustfmt/locks/name-gate + Verus/Spock proofs + cargo
                          Opt out: --no-proofs, --no-locks, --no-fmt, --no-cargo; narrow: --verus, --spock, --only; lint: --clippy
   lint | local           Run guards/lints, rustfmt, optional --proofs/--check/--clippy/--test (aliases: pre-push, preflight)
-  prove                  Verify Verus modules and Spock models
+  prove                  Verify Verus modules and Spock models. --json --bind includes the source identity
   assurance              Reconcile feature contracts with sources and print the open obligations
                          --json, --require-complete, --verus, --spock, --cold, --cached-only
   runnable-status        Check registered release evidence (--junit PATH)
@@ -50,7 +50,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "prove",
-        "--verus --spock --cold --cached-only --print-key --no-cache --json",
+        "--verus --spock --cold --cached-only --print-key --no-cache --json --bind",
         "--root --spock-bin --cache-dir --jobs",
     ),
     (
@@ -559,7 +559,21 @@ fn run_check(
     Ok(ok)
 }
 
+#[derive(Serialize)]
+struct BoundProofReport<'a> {
+    binding: norn_skeleton_guard::assurance::Binding,
+    #[serde(flatten)]
+    replay: &'a proofs::Report,
+}
+
 fn run_prove(root: &Path, p: &Parsed) -> Result<bool, String> {
+    if p.has("--bind") && (!p.has("--json") || p.has("--print-key")) {
+        return Err("--bind requires a JSON replay report".to_owned());
+    }
+    let initial = p
+        .has("--bind")
+        .then(|| norn_skeleton_guard::assurance::binding(root))
+        .transpose()?;
     let mode = if p.has("--print-key") {
         proofs::Mode::PrintKey
     } else if p.has("--cached-only") {
@@ -595,7 +609,18 @@ fn run_prove(root: &Path, p: &Parsed) -> Result<bool, String> {
     let report = proofs::run(root, &opts)?;
     let mut out = io::stdout().lock();
     if p.has("--json") {
-        let line = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        let line = if let Some(binding) = initial {
+            if binding != norn_skeleton_guard::assurance::binding(root)? {
+                return Err("engine sources changed during proof replay".to_owned());
+            }
+            serde_json::to_string_pretty(&BoundProofReport {
+                binding,
+                replay: &report,
+            })
+        } else {
+            serde_json::to_string_pretty(&report)
+        }
+        .map_err(|e| e.to_string())?;
         writeln!(out, "{line}").map_err(|e| e.to_string())?;
     } else if matches!(mode, proofs::Mode::PrintKey) {
         writeln!(out, "{}", report.key).map_err(|e| e.to_string())?;

@@ -258,7 +258,7 @@ impl Contracts {
         graph: &ModuleGraph<'_>,
         inventory: &surfaces::Inventory,
         findings: &mut Vec<Violation>,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         let rev = format!("{base}^{{commit}}");
         let commit = git(root, &["rev-parse", "--verify", "--end-of-options", &rev])?;
         let commit = commit.trim_end();
@@ -288,6 +288,7 @@ impl Contracts {
                 ));
             }
         }
-        effects::compare(root, commit, graph, self, findings)
+        effects::compare(root, commit, graph, self, findings)?;
+        Ok(commit.to_owned())
     }
 }

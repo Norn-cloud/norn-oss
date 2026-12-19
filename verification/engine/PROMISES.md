@@ -1,0 +1,17 @@
+# Five promises to review
+
+| What must always be true | Deliberate fault the checks must catch |
+| --- | --- |
+| The checker admits only well-formed programs and every reachable state respects their laws. | Accept a certificate issued for a different program. |
+| Every execution agrees with the independent specification, including stored state, refusals, crashes and retries. | Consume a right twice after a lost reply. |
+| An observer learns only what policy permits, including counts, rank, errors, caches and later reads. | Omit a search filter, read with an old grant or drop a marking on disk. |
+| Every eligible user can reach the advertised result through the advertised client. | Deny every request or remove the only working client action. |
+| Every call terminates and accepted work reaches a permitted outcome under the stated scheduling assumptions. | Reuse exhausted fuel, lose an outbox item or starve a runnable job. |
+
+**Review the scope.** Which users, roles and clients are promised access? Can a stranger, former user, operator, storage reader or another tenant tell whether the row exists? Which releases are allowed, for which version, purpose and recipient? Which failures are legal? Which scheduler, storage, network and compiler behavior is trusted? A proof checker cannot decide product intent.
+
+**Minimum for a correctness claim.** Require machine-checked proof of all five promises over unbounded executions of the implementation, composed across all required layers for the exact release and profile. Cover every legal input, every reachable state, arbitrary history length, pairs of histories for information flow, and all fair infinite runs for progress. Require a reachable eligible case, a positive client journey, a real secret variation for protected observers and a fair continuation. A finite subproblem contributes only through a checked lifting theorem that covers the entire claimed domain.
+
+**What CI must show.** Check the exact theorem types, replay the proofs, check correspondence to the current code and executable inputs, and reject each deliberately wrong implementation for the intended reason. A syntax error, prover crash, unrelated theorem, empty premise or missing boundary cannot satisfy a control. Show the first unproved link and remaining assumptions. Keep finite exploration, tests, local proofs and conditional model theorems separately labeled. Changing what is promised requires updating this review page.
+
+**Current scope.** The model depends on explicit step rules. A passing model proof still leaves those rules to be established for the shipped implementation. The implementation controls exercise particular decisions. Whole-engine correspondence remains open.

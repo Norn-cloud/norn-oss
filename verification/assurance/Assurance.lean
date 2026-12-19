@@ -1,13 +1,9 @@
-import Std
+import Semantics
 import Inputs
 
 namespace Norn.Assurance
 
 variable {S T U I O : Type}
-
-inductive Reachable (step : S → S → Prop) (initial : S → Prop) : S → Prop
-  | start {s} : initial s → Reachable step initial s
-  | next {s t} : Reachable step initial s → step s t → Reachable step initial t
 
 theorem reachable_invariant
     {step : S → S → Prop} {initial law : S → Prop}
@@ -55,15 +51,6 @@ theorem treasury_declared_reachability :
   have first : treasuryStep "open" "counting" := ⟨"begin_count", by decide⟩
   have last : treasuryStep "counting" "closed" := ⟨"reconcile_count", by decide⟩
   exact ⟨"open", "closed", by decide, by decide, .tail (.single first) last⟩
-
-abbrev Machine (State Input Output : Type) := State → Input → State × Output
-
-def history (machine : Machine S I O) (state : S) : List I → List O
-  | [] => []
-  | i :: rest => (machine state i).2 :: history machine (machine state i).1 rest
-
-def Refines (left : Machine S I O) (right : Machine T I O) (rel : S → T → Prop) : Prop :=
-  ∀ x y, rel x y → ∀ i, (left x i).2 = (right y i).2 ∧ rel (left x i).1 (right y i).1
 
 theorem refinements_compose
     {a : Machine S I O} {b : Machine T I O} {c : Machine U I O}
@@ -120,9 +107,6 @@ theorem progress_by_decreasing_rank (rank : Nat → Nat) (terminal : Nat → Pro
   · have less : rank (s + 1) < m := atRank ▸ decreases s done
     obtain ⟨t, after, finish⟩ := smaller _ less (s + 1) rfl
     exact ⟨t, Nat.le_trans (Nat.le_succ s) after, finish⟩
-
-def WeakFair (enabled fired : Nat → Prop) : Prop :=
-  ∀ start, (∀ t, start ≤ t → enabled t) → ∃ t, start ≤ t ∧ fired t
 
 theorem progress_under_weak_fairness
     {accepted enabled fired terminal : Nat → Prop}

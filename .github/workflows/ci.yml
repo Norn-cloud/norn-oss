@@ -701,8 +701,8 @@ jobs:
 
   assurance:
     name: engine assurance
-    needs: [plan, gate]
-    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
+    needs: [plan, gate, verus, spock]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.gate.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -746,6 +746,25 @@ jobs:
         run: |
           set -euo pipefail
           verification/assurance/check.sh | tee "$RUNNER_TEMP/lean.json"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: engine-verus-${{ github.sha }}
+          path: ${{ runner.temp }}/replay
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: engine-spock-${{ github.sha }}
+          path: ${{ runner.temp }}/replay
+      - name: Bind all evidence to the tested tree and expose open contracts
+        env:
+          VERUS_SHA: ${{ needs.verus.outputs.report }}
+          CONTROLS_SHA: ${{ needs.verus.outputs.controls }}
+          SPOCK_SHA: ${{ needs.spock.outputs.report }}
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/engine.json" "$RUNNER_TEMP/lean.json" "$RUNNER_TEMP/replay/"
+          python3 -B verification/engine/report.py "$RUNNER_TEMP/replay" "$GITHUB_SHA" "$VERUS_SHA" "$SPOCK_SHA" "$CONTROLS_SHA" > "$RUNNER_TEMP/assessment.json"
+          jq -r '.claims | to_entries[] | "- **\(.key)** — model \(.value.conditional_model), implementation \(.value.implementation)"' "$RUNNER_TEMP/assessment.json" >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.open_boundaries | to_entries[] | "- Open at **\(.key)** — \(.value)"' "$RUNNER_TEMP/assessment.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
@@ -753,6 +772,7 @@ jobs:
           path: |
             ${{ runner.temp }}/engine.json
             ${{ runner.temp }}/lean.json
+            ${{ runner.temp }}/assessment.json
           retention-days: 7
           if-no-files-found: error
           overwrite: true
@@ -760,6 +780,9 @@ jobs:
   verus:
     name: verus
     needs: [plan, gate]
+    outputs:
+      report: ${{ steps.digests.outputs.report }}
+      controls: ${{ steps.digests.outputs.controls }}
     if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -807,14 +830,19 @@ jobs:
       - name: Check for cached Verus verdicts
         id: warm
         run: |
-          if norn-gate prove --verus --cached-only --json > "$RUNNER_TEMP/verus.json"; then echo "hit=true" >> "$GITHUB_OUTPUT"; fi
+          if norn-gate prove --verus --cached-only --bind --json > "$RUNNER_TEMP/verus.json"; then echo "hit=true" >> "$GITHUB_OUTPUT"; fi
       - name: Install the pinned Rust toolchain for Verus
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - name: Verify the Verus proof modules
         if: ${{ steps.warm.outputs.hit != 'true' }}
-        run: norn-gate prove --verus --json > "$RUNNER_TEMP/verus.json"
+        run: norn-gate prove --verus --bind --json > "$RUNNER_TEMP/verus.json"
       - name: Reject incorrect implementations at their contracts
         run: python3 verification/engine/controls.py > "$RUNNER_TEMP/controls.json"
+      - id: digests
+        run: |
+          set -euo pipefail
+          echo "report=$(sha256sum "$RUNNER_TEMP/verus.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "controls=$(sha256sum "$RUNNER_TEMP/controls.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: engine-verus-${{ github.sha }}
@@ -834,6 +862,8 @@ jobs:
   spock:
     name: spock
     needs: [plan, gate]
+    outputs:
+      report: ${{ steps.digests.outputs.report }}
     if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -876,7 +906,11 @@ jobs:
           key: norn-proofs-spock-${{ steps.key.outputs.key }}
           restore-keys: norn-proofs-spock-
       - name: Check protocol models, prove invariants and replay traces
-        run: norn-gate prove --spock --json > "$RUNNER_TEMP/spock.json"
+        run: norn-gate prove --spock --bind --json > "$RUNNER_TEMP/spock.json"
+      - id: digests
+        run: |
+          set -euo pipefail
+          echo "report=$(sha256sum "$RUNNER_TEMP/spock.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: engine-spock-${{ github.sha }}
