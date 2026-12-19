@@ -339,8 +339,13 @@ impl<E: SqlEngine> CellRuntime<E> {
         packs: &LocalCellPacks<'_>,
         seal: Option<PackSeal>,
     ) -> Result<Self, Refusal> {
-        Self::open_base(engine, scope, clock_ms, packs.base_artifacts, seal)?
-            .apply_startup_pack(packs.app_artifacts)
+        let runtime = Self::open_base(engine, scope, clock_ms, packs.base_artifacts, seal)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::actions::v2::bind_receipt_key(&runtime.host)?;
+        runtime
+            .clock
+            .advance_to(runtime.host.cell()?.now().as_millis());
+        runtime.apply_startup_pack(packs.app_artifacts)
     }
 
     fn open_base(
@@ -1375,12 +1380,7 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
     ) -> Result<Self, Refusal> {
         let engine =
             norn_cell::engine::NativeEngine::open(db_path, options).map_err(Refusal::host)?;
-        let runtime = Self::open_base(engine, scope, clock_ms, packs.base_artifacts, seal)?;
-        crate::actions::v2::bind_receipt_key(&runtime.host)?;
-        runtime
-            .clock
-            .advance_to(runtime.host.cell()?.now().as_millis());
-        runtime.apply_startup_pack(packs.app_artifacts)
+        Self::open_engine(engine, scope, clock_ms, packs, seal)
     }
 
     pub fn backup_file(source: &std::path::Path, target: &std::path::Path) -> Result<(), Refusal> {
