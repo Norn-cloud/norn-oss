@@ -1,7 +1,38 @@
 import { expect, test } from "bun:test"
 import { uiLimits } from "../exact/cardinality.ts"
+import { exploreOntology } from "../exact/ontology.ts"
 import { reviewEntry, reviewLookup } from "../exact/lookup.ts"
 import { intentRuns, reviewChoices, reviewSource, reviewSummary, type ReviewInput } from "../exact/review.ts"
+
+test("review maps keep cross-page links attached to both authorized types exactly once", () => {
+  const ids = ["A","B","C","D","E","F","G"]
+  const types = ids.map((id,i) => ({
+    id, label:id, namespace:"demo", owner:"", manager:"", description:"", sourceDomain:"",
+    fieldCount:0, fields:[], mappings:[], interfaces:[],
+    incoming:[{id:"from",label:"Points from",targetType:ids[(i+ids.length-1)%ids.length]!,description:""}],
+    outgoing:[ids[(i+1)%ids.length]!, "B", "hidden"].map((targetType,j) =>
+      ({id:"link"+j, label:"Points to", targetType, description:""})),
+  }))
+  for (let n=1; n<=ids.length; n++) {
+    const edges = types.flatMap(t => t.outgoing
+      .filter(e => e.targetType !== "hidden" && (n > 1 || e.targetType === t.id))
+      .map(e => JSON.stringify([t.id,e.id]))).sort()
+    const result = exploreOntology(types,uiLimits({NORN_UI_GRAPH_NODES:String(n)}))
+    for (const plan of result.layouts) {
+      expect(plan.windows.flatMap(w => w.nodes.map(p => p.id)).sort()).toEqual(ids)
+      const windows = plan.windows.concat(plan.connections)
+      expect(windows.flatMap(w => w.paths.map(p=>p.id)).sort()).toEqual(edges)
+      for (const w of windows) {
+        const visible = new Set(w.nodes.map(node => node.id))
+        if (plan.id === "Links") expect(w.islands.map(z => z.id)).toEqual(["Connected"])
+        expect(visible.size).toBe(w.nodes.length)
+        expect(visible.size).toBeLessThanOrEqual(n)
+        expect(w.nodes.every(p => p.icon === result.items.find(t => t.id === p.id)?.icon)).toBe(true)
+        expect(w.paths.every(p=>visible.has(p.start) && visible.has(p.end))).toBe(true)
+      }
+    }
+  }
+})
 
 test("message runs preserve the exact words around a choice, in either order", () => {
   const text = "📆 Next weekend, time off?"

@@ -433,6 +433,7 @@ component App
                       row flex=1 min-height=0 background-color=tint
                         if exploring
                           ObjectSpace(catalog=typeIndex, loading=pending(typeIndex), unavailable=failed(typeIndex), retry=retryTypes, width=viewport.width, expected=identity.pin, initialMap=legacyMap, selected=studioObject, remember=rememberObject)
+                            StudioRecords(width=viewport.width, definitions=typeIndex.items)
                         if !compact and e.name == "work" and current(b) and b.connected and b.rows.length > 0 and (e.params.page == "@route.orders" or e.params.page == "@route.flagged" or e.params.page == "@route.paid" or e.params.page == "@route.outstanding")
                           for queue in [e.params.page] key=queue
                             OrderInbox(book=b, page=queue, flag=flag, reviewing=reviewing, status=reviewStatus)
@@ -1776,6 +1777,7 @@ shape MapIsland
 
 shape MapNode
   id: string
+  icon: string
   label: string
   tone: string
   x: number
@@ -1796,6 +1798,7 @@ shape MapEdge
 shape GraphLayout
   id: string
   windows: GraphWindow[]
+  connections: GraphWindow[]
 
 shape GraphWindow
   id: string
@@ -1838,6 +1841,10 @@ component ObjectSpace
   derive map = mode == "Map" or (mode == "" and initialMap)
   derive results = catalog.items.filter(t => t.search.includes(needle))
   derive active = match first(catalog.items.filter(t => t.id == selected)) { case some(t) => t.id, case none => catalog.initial }
+  task showSelectedType when !loading and !unavailable and !map and tab != "Records" and active != "" and needle == "" key=active
+    change(revealType)
+  action revealType
+    scrollIntoView("ontology-types", active, block="nearest", behavior="instant")
   action find(value: string)
     term = value
   action chooseMode(value: string)
@@ -1885,6 +1892,10 @@ component ObjectSpace
     hidden = []
     filter = ""
     isolate = false
+  slot
+    activeTypeId = active
+    openLinkedType = inspect
+    selectObjectView = changeTab
   view
     column role="region" aria-label="Ontology" flex=1 min-width=0 min-height=0 gap=8 padding=(width < 820 ? "0" : "8px 8px 8px 0")
       if loading
@@ -1915,7 +1926,7 @@ component ObjectSpace
                   text item.label font="type.strong"
                 view flex=1
                 OptionControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
-              ObjectBrowser(width=width, initial=item.id, definitions=catalog.items)
+              children
             else
               row class=Island flex=1 min-width=0 min-height=0 testId="ontology-surface"
                 column width=(width < 1260 ? 184 : 214) min-height=0 border-right-width=1 border-right-style="solid" border-right-color="line.hairline"
@@ -1925,12 +1936,12 @@ component ObjectSpace
                       image glyph("search") color="ink.muted" class=IconSmall aria-hidden=true
                       input value=term input=find placeholder="Type or field" aria-label="Find object types" flex=1 min-width=0 font="type.row" color="ink.primary" border-width=0 background-color="transparent"
                       text `${results.length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums"
-                  scroll flex=1 min-height=0
-                    column padding="0 7px 10px" gap=2
-                      if results.length == 0
-                        text "No matching types" padding=12 font="type.row" color="ink.muted"
+                  if results.length == 0
+                    text "No matching types" padding="14px 18px" font="type.row" color="ink.muted"
+                  else
+                    list id="ontology-types" appearance="none" virtualized=true estimated-item-height=42 initial-item-count=18 flex=1 min-height=0
                       for t in results key=t.id
-                        button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? softColor(t.tone) : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
+                        button class=RailView margin="1px 7px" press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? softColor(t.tone) : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
                           row width=22 height=22 border-radius=7 flex-shrink=0 align-items="center" justify-content="center" background-color=(active == t.id ? tagInk(t.tone) : softColor(t.tone))
                             image iconSource(t.icon) class=IconControl color=(active == t.id ? "surface.island" : tagInk(t.tone)) aria-hidden=true
                           text t.label flex=1 min-width=0 font=(active == t.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
@@ -2245,6 +2256,37 @@ style MappingRow
   :hover
     box-shadow="shadow.control"
 
+shape GraphQuery
+  focus: string
+  offset: number
+  across: bool
+  ids: string[]
+  allVisible: bool
+
+shape GraphSlice
+  page: GraphWindow[]
+  index: number
+  total: number
+  across: bool
+  hasLinks: bool
+
+fn clipIslands(zones: MapIsland[], ids: string[]): MapIsland[] = zones.map(z => MapIsland(z, ids=z.ids.filter(id => ids.includes(id)))).filter(z => z.ids.length > 0)
+
+fn clipWindow(w: GraphWindow, ids: string[]): GraphWindow = GraphWindow(w, nodes=w.nodes.filter(n => ids.includes(n.id)), paths=w.paths.filter(p => ids.includes(p.start) and ids.includes(p.end)), islands=clipIslands(w.islands, ids))
+
+fn graphOffset(pages: GraphWindow[], focus: string): number = match first(pages.filter(w => w.nodes.filter(n => n.id == focus).length > 0)) {
+  case some(page) => pages.filter(p => p.start < page.start).length,
+  case none => 0
+}
+
+fn chooseWindow(pages: GraphWindow[], i: number, hasLinks: bool, q: GraphQuery): GraphSlice = GraphSlice(page=pages.slice(i, i + 1).map(w => q.allVisible ? w : clipWindow(w, q.ids)), index=i, total=pages.length, across=q.across and hasLinks, hasLinks=hasLinks)
+
+fn focusPage(pages: GraphWindow[], hasLinks: bool, q: GraphQuery): GraphSlice = chooseWindow(pages, q.offset >= 0 and q.offset < pages.length ? q.offset : graphOffset(pages, q.focus), hasLinks, q)
+
+fn graphPages(plan: GraphLayout, links: GraphWindow[], q: GraphQuery): GraphSlice = focusPage(q.across and links.length > 0 ? links : q.allVisible ? plan.windows : plan.windows.filter(w => w.nodes.filter(n => q.ids.includes(n.id)).length > 0), links.length > 0, q)
+
+fn graphSlice(plan: GraphLayout, q: GraphQuery): GraphSlice = graphPages(plan, q.allVisible ? plan.connections : plan.connections.filter(w => w.paths.filter(edge => q.ids.includes(edge.start) and q.ids.includes(edge.end)).length > 0), q)
+
 component OntologyMap
   props
     catalog: OntologyIndex
@@ -2264,15 +2306,21 @@ component OntologyMap
     search: action
     clearFilters: action
     sample: bool
-  derive matches = catalog.items.filter(t => t.search.includes(term.trim().toLowerCase())).map(t => t.id)
   state offset = 0
   state pagingFor = ""
-  derive eligible = matches.filter(id => !hidden.includes(id) and (!isolate or item.neighbors.includes(id)))
-  derive windows = plan.windows.filter(w => w.nodes.filter(n => eligible.includes(n.id)).length > 0)
-  derive focusStart = match first(windows.filter(w => w.nodes.filter(n => n.id == item.id).length > 0)) { case some(w) => w.start, case none => 0 }
-  derive index = pagingFor == item.id and offset < windows.length ? offset : windows.filter(w => w.start < focusStart).length
-  derive visible = match windows.at(index) { case some(w) => w.nodes.filter(n => eligible.includes(n.id)).map(n => n.id), case none => [] }
-  derive lines = match windows.at(index) { case some(w) => w.paths.filter(p => visible.includes(p.start) and visible.includes(p.end)), case none => [] }
+  state showConnections = false
+  derive matches = catalog.items.filter(t => t.search.includes(term.trim().toLowerCase()))
+  derive allVisible = hidden.length == 0 and !isolate and term.trim() == ""
+  derive ids = allVisible ? [] : matches.filter(t => !hidden.includes(t.id) and (!isolate or item.neighbors.includes(t.id))).map(t => t.id)
+  derive slice = graphSlice(plan, GraphQuery(focus=item.id, offset=(pagingFor == item.id ? offset : -1), across=showConnections, ids=ids, allVisible=allVisible))
+  derive index = slice.index
+  derive across = slice.across
+  derive visible = match first(slice.page) { case some(w) => w.nodes.map(n => n.id), case none => [] }
+  derive lines = match first(slice.page) { case some(w) => w.paths, case none => [] }
+  action toggleConnections
+    showConnections = !across
+    pagingFor = ""
+    offset = 0
   action move(i: number)
     offset = i
     pagingFor = item.id
@@ -2282,11 +2330,15 @@ component OntologyMap
         OptionControl(options=catalog.modes, selected="Map", pick=chooseMode, label="Ontology view", tid="ontology-view")
         column gap=4 flex=1
           text `${visible.length} of ${catalog.items.length} types · ${lines.length} ${lines.length == 1 ? "relationship" : "relationships"}` testId="graph-count" color="ink.muted" font="type.meta"
-        if windows.length > 1
+        if slice.hasLinks
+          button class=PillAction gap=6 press=toggleConnections aria-pressed=across testId="map-connections"
+            image glyph("link") class=IconSmall aria-hidden=true
+            text (across ? "Back to map" : "Cross-page links")
+        if slice.total > 1
           button class=Tool press=move(index - 1) disabled=(index == 0) aria-label="Previous map page"
             image glyph("back") class=IconSmall aria-hidden=true
-          text `${index + 1} / ${windows.length}` font="type.meta" color="ink.muted"
-          button class=Tool press=move(index + 1) disabled=(index + 1 >= windows.length) aria-label="Next map page"
+          text `${index + 1} / ${slice.total}` font="type.meta" color="ink.muted"
+          button class=Tool press=move(index + 1) disabled=(index + 1 >= slice.total) aria-label="Next map page"
             image glyph("chevron") class=IconSmall aria-hidden=true
         OptionControl(options=catalog.groupings, selected=plan.id, pick=group, label="Group objects", tid="graph-group")
         button class=PillAction gap=7 press=toggleControls aria-expanded=controls testId="graph-filters"
@@ -2298,13 +2350,12 @@ component OntologyMap
           button class=PillAction press=clearFilters testId="graph-reset"
             text "Reset filters"
         if controls
-          scroll max-height=140
-            column padding="0 22px 10px" gap=2
-              for t in catalog.items.filter(t => matches.includes(t.id)) key=t.id
-                button class=RailView press=toggle(t.id) testId=`show-${t.id}` aria-pressed=(!hidden.includes(t.id)) height=32 gap=10
-                  view height=8 width=8 border-radius=4 background-color=tagInk(t.tone)
-                  text t.label flex=1 text-align="start" font="type.row" color=(hidden.includes(t.id) ? "ink.muted" : "ink.primary")
-                  text (hidden.includes(t.id) ? "Hidden" : "Visible") font="type.meta" color="ink.muted"
+          list appearance="none" virtualized=true estimated-item-height=34 initial-item-count=12 height=140 min-height=0
+            for t in matches key=t.id
+              button class=RailView margin="1px 16px" press=toggle(t.id) testId=`show-${t.id}` aria-pressed=(!hidden.includes(t.id)) height=32 gap=10
+                view height=8 width=8 border-radius=4 background-color=tagInk(t.tone)
+                text t.label flex=1 text-align="start" font="type.row" color=(hidden.includes(t.id) ? "ink.muted" : "ink.primary")
+                text (hidden.includes(t.id) ? "Hidden" : "Visible") font="type.meta" color="ink.muted"
       if visible.length == 0
         column flex=1 align-items="center" justify-content="center" gap=12
           text "No object types match these filters." font="type.row"
@@ -2312,7 +2363,7 @@ component OntologyMap
             text "Show all types"
       else
         scroll flex=1 min-height=0 min-width=0
-          match windows.at(index)
+          match first(slice.page)
             case none
               text "No objects on this page" font="type.row"
             case some(window)
@@ -2323,7 +2374,7 @@ component OntologyMap
                       row gap=8 padding="16px 22px" align-items="center"
                         view width=8 height=8 border-radius=4 background-color=tagInk(zone.tone)
                         text zone.label color=tagInk(zone.tone) font="type.strong"
-                        text `${zone.ids.filter(id => visible.includes(id)).length}` color=tagInk(zone.tone) font="type.meta"
+                        text `${zone.ids.length}` color=tagInk(zone.tone) font="type.meta"
                   svg position="absolute" inset=0 width=908 height=window.height aria-hidden=true pointer-events="none"
                     for edge in lines.filter(e => e.start != item.id and e.end != item.id) key=edge.id
                       path d=edge.d fill="none" stroke="ink.muted" stroke-width=1.2 opacity=0.2
@@ -2334,10 +2385,10 @@ component OntologyMap
                   for edge in lines.filter(e => (e.start == item.id and e.x >= 0) or (e.end == item.id and e.endX >= 0)) key=edge.id
                     row position="absolute" left=((edge.start == item.id ? edge.x : edge.endX) - 66) top=((edge.start == item.id ? edge.y : edge.endY) - 12) width=132 height=24 align-items="center" justify-content="center" pointer-events="none"
                       text edge.label padding="3px 7px" border-radius=8 color=tagInk(item.tone) font="type.meta" background-color="surface.island" overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
-                  for node in window.nodes.filter(n => visible.includes(n.id)) key=node.id
+                  for node in window.nodes key=node.id
                     button press=focus(node.id) aria-pressed=(node.id == item.id) testId=`node-${node.id}` display="flex" flex-direction="column" align-items="center" gap=5 position="absolute" left=(node.x - 70) top=(node.y - 21) width=140 padding=0 border-width=0 background-color="transparent" cursor="pointer"
                       row width=38 height=38 border-radius=21 border-style="solid" border-width=2 border-color=(node.id == item.id ? tagInk(node.tone) : "surface.island") align-items="center" justify-content="center" background-color=(node.id == item.id ? tagInk(node.tone) : "surface.island")
-                        image glyph("layers") class=IconAction aria-hidden=true color=(node.id == item.id ? "surface.island" : tagInk(node.tone))
+                        image iconSource(node.icon) class=IconAction aria-hidden=true color=(node.id == item.id ? "surface.island" : tagInk(node.tone))
                       text node.label padding="3px 8px" border-radius=10 background-color="surface.island" color="ink.primary" font="type.meta" overflow-wrap="anywhere"
       row padding="18px 24px" gap=14 align-items="center" border-top-width=1 border-top-color="line.hairline" border-top-style="solid" flex-wrap="wrap"
         if visible.includes(item.id)
@@ -2358,6 +2409,15 @@ component OntologyMap
           text "Select a visible node to inspect its relationships." font="type.row" color="ink.muted"
         if sample
           text "Sample" font="type.meta" color="ink.muted"
+
+component StudioRecords
+  props
+    width: number
+    definitions: ObjectType[]
+  inject
+    activeTypeId: string
+  view
+    ObjectBrowser(width=width, initial=activeTypeId, definitions=definitions)
 
 component ObjectBrowser
   props
